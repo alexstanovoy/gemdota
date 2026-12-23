@@ -243,14 +243,34 @@ class ChangeOfACrate(flow.GateRepository):
         self.write("crates/sample/src/lib.rs", '#[path = "../../gemdota2_ui/src/shared.rs"]\nmod shared;\n')
         self.write("crates/gemdota2_audio/src/lib.rs", 'include!("../../../tools/guard.rs");\nfn page() { tools.join("serve.py") }\n')
         self.write("crates/gemdota2_native/src/lib.rs", 'fn page() { checkout.join("tools/serve.py") }\n')
+        self.assert_touched({"crates/gemdota2_ui/src/shared.rs": {"gemdota2_ui", "sample"}, "tools/guard.rs": {"gemdota2_audio"},
+                             "tools/serve.py": {"gemdota2_audio", "gemdota2_native"}})
+
+    def test_a_file_that_a_crate_names_from_its_manifest_is_part_of_it_as_well(self):
+        self.write("crates/sample/src/deep/er.rs", 'fn style() { Path::new(env!("CARGO_MANIFEST_DIR")).join("../gemdota2_ui/assets/hud.css") }\n')
+        self.write("crates/gemdota2_audio/src/lib.rs", 'const PAGE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../gemdota2_ui/assets/page.xml"));\n')
+        self.assert_touched({"crates/gemdota2_ui/assets/hud.css": {"gemdota2_ui", "sample"}, "crates/gemdota2_ui/assets/page.xml": {"gemdota2_ui", "gemdota2_audio"}})
+
+    def test_a_script_is_part_of_a_crate_with_all_that_it_imports_however_far(self):
+        self.write("crates/sample/src/lib.rs", 'fn page() { checkout.join("tools/serve.py") }\n')
+        self.write("tools/serve.py", "import os, leases as held\n")
+        self.write("tools/leases.py", "def lease():\n    from locks import lock\n    import serve\n")
+        self.write("crates/gemdota2_audio/probe/check.py", "import page\n")
+        self.write("tools/unrelated.py", "import page\n")
+        self.assert_touched({"tools/leases.py": {"sample"}, "tools/locks.py": {"sample"}, "tools/page.py": {"gemdota2_audio"}, "tools/unrelated.py": None})
+
+    def assert_touched(self, files: dict[str, set[str] | None]):
+        """That a change of each file, or that it is new or gone, touches these crates. None: no crate."""
         self.commit()
         self.git("branch", "-f", "main")
-        for name, touched in (("crates/gemdota2_ui/src/shared.rs", {"gemdota2_ui", "sample"}), ("tools/guard.rs", {"gemdota2_audio"}),
-                              ("tools/serve.py", {"gemdota2_audio", "gemdota2_native"})):
+        for name, touched in files.items():
             with self.subTest(name=name):
                 self.write(name, "changed")
-                self.assertEqual(self.of_crates()["clippy"], touched)
-                (self.repo / name).unlink()
+                self.assertEqual(self.of_crates().get("clippy"), touched)
+                self.back()
+                (self.repo / name).unlink(missing_ok=True)
+                self.assertEqual(self.of_crates().get("clippy"), touched if self.git("ls-files", name) else None)
+                self.back()
 
     def test_a_browser_test_that_no_step_would_run_is_found_wherever_it_hides(self):
         self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod chromium {\n    #[test]\n    fn page() {}\n}\n")
@@ -298,6 +318,15 @@ class ThisRepository(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertTrue((ROOT / file).is_file())
                 self.assertIn(Path(source).parts[1], gate_scope.touched_by({file}, self.crates))
+
+    def test_what_the_scripts_import_that_a_crate_starts_touches_it(self):
+        for file, touched in (("tools/serve_web.py", {"gemdota2_cooker", "gemdota2_e2e"}), ("tools/pack_cache.py", {"gemdota2_cooker", "gemdota2_e2e"}),
+                              ("tools/browser.py", {"gemdota2_web"}), ("tools/bench_replay.py", set())):
+            with self.subTest(file=file):
+                self.assertEqual(gate_scope.touched_by({file}, self.crates), touched)
+        names = gate_scope.with_consumers({"gemdota2_web"}, self.crates)
+        scope = gate_scope.Scope(tuple(crate for crate in self.crates if crate.name in names), self.crates, "")
+        self.assertLessEqual({"audio-probe", "browser-tests"}, {step.name for step in gate_steps.steps(ROOT, "extended", "", scope)})
 
     def test_every_test_that_starts_a_browser_is_where_a_step_looks_for_it(self):
         self.assertEqual(never_run(ROOT), [])

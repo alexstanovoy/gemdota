@@ -20,6 +20,7 @@ from gate_machine import ROOT, Refusal, git
 SHARED = re.compile(r"Cargo\.(?:toml|lock)|\.cargo/.+|clippy\.toml|rust-toolchain(?:\.toml)?|tools/gate[^/]*")
 LIBRARIES = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 FILE_NAME = re.compile(r'"([^"\s\\]+\.\w+)"')
+IMPORT = re.compile(r"^\s*(?:from|import)\s+(.+)", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -101,15 +102,30 @@ def is_in(file: str, crate: Crate) -> bool:
 
 
 def named_outside(crate: Crate, root: Path) -> set[str]:
-    """The files outside a crate that its sources name: to compile them (`#[path]`, `include_str!`), which cargo tells
-    nobody, or to start them in a test. They name them from the file they are in, from the top of the checkout or from tools/."""
+    """The files outside a crate that its sources name: to compile them (`#[path]`, `include_str!`), which cargo tells nobody, or
+    to start them in a test, with what such a script imports. They name them from the file they are in, from the manifest of the
+    crate, from the top of the checkout or from tools/."""
     found = set()
     for source in (root / crate.directory).rglob("*.rs"):
         here = source.relative_to(root).parent
         for name in FILE_NAME.findall(source.read_text(errors="replace")):
-            places = (here, Path(), Path("tools")) if "/" in name else (here, Path("tools"))
-            found |= {os.path.normpath(place / name) for place in places}
+            places = (here, Path(crate.directory), Path(), Path("tools")) if "/" in name else (here, Path("tools"))
+            found |= {os.path.normpath(place / name.lstrip("/")) for place in places}
+    own = {source.relative_to(root).as_posix() for source in (root / crate.directory).rglob("*.py")}
+    found |= imported_by(own | {file for file in found if file.endswith(".py")}, root)
     return {file for file in found if not is_in(file, crate)}
+
+
+def imported_by(scripts: set[str], root: Path) -> set[str]:
+    """The modules of tools/ that these scripts import, however far. Any word of an import may be the name of one."""
+    found, left = set(), [*scripts]
+    while left:
+        source = root / left.pop()
+        lines = IMPORT.findall(source.read_text(errors="replace")) if source.is_file() else []
+        more = {f"tools/{word}.py" for line in lines for word in re.findall(r"\w+", line)} - found
+        found |= more
+        left += more
+    return found
 
 
 def with_consumers(names: set[str], crates: tuple[Crate, ...]) -> set[str]:
