@@ -1,24 +1,24 @@
 //! The ring that shows how far a unit reaches while its cast waits for an aim.
 use super::{
-    ControlPoint, ControlPoints, EffectBinding, EffectStage, FxAction, FxEffectId, FxStart, FxVec3,
+    ControlPoint, ControlPoints, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
     LiveEffect, Quat, root_of, windup::Surroundings,
 };
+use crate::hydrate::ParticleTree;
 use dotaoss_proto::EntityId;
 use gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE;
 use gemdota2_engine::api::GameTime;
-use gemdota2_particles::CpIndex;
+use gemdota2_particles::{CpIndex, Initializer, Operator, ScalarInput, bridge::Update, emit::Mode};
+use std::sync::Arc;
+
+/// How many straight pieces the ring is made of. Stock makes it of 23, which on a wide ring are
+/// so long that they run through the edges of the high ground.
+const PIECES: u32 = 96;
 
 /// Whose reach is marked, and how far it goes in world units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CastRange {
     pub unit: EntityId,
     pub range: i32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Ring {
-    marks: CastRange,
-    leaves: bool,
 }
 
 /// Where the unit of `marks` stands, unless it is out of sight or dead.
@@ -28,8 +28,39 @@ fn foot(marks: CastRange, around: Surroundings<'_>) -> Option<FxVec3> {
     alive.then(|| root_of(&unit, around.terrain).position)
 }
 
+/// Have the stock ring follow the ground under it. Its points are a third of the way there on the
+/// first step, and go on only while the unit moves.
+pub(crate) fn lay_on_ground(ring: &mut ParticleTree) {
+    let Some(system) = Arc::get_mut(&mut ring.definition) else {
+        return;
+    };
+    // The last point closes the ring where the first one is.
+    let points = PIECES + 1;
+    system.max_particles = points as usize;
+    for stage in &mut system.emitters {
+        if let Mode::Burst { count, .. } = &mut stage.function.mode {
+            *count = ScalarInput::literal(points as f32);
+        }
+    }
+    for stage in &mut system.initializers {
+        if let Initializer::RingWave { even_per_turn, .. } = &mut stage.function {
+            *even_per_turn = Some(PIECES);
+        }
+    }
+    for stage in &mut system.operators {
+        if let Update::Particle(operator) = &mut stage.function
+            && let Operator::Ground(ground) = &mut **operator
+        {
+            ground.lerp = 0.0;
+            ground.lerp_cp = None;
+            ground.tolerance = 0.0;
+        }
+    }
+}
+
 impl EffectStage {
-    /// Keep the ring of `wanted` under its unit, and end any other.
+    /// Keep the ring of `wanted` under its unit, and take any other away. That does not wait for
+    /// the game time, which stands still in a pause.
     pub(super) fn sync_cast_range(
         &mut self,
         wanted: Option<CastRange>,
@@ -39,26 +70,21 @@ impl EffectStage {
         let wanted = wanted.zip(around);
         let wanted = wanted.and_then(|(marks, around)| Some((marks, foot(marks, around)?)));
         let mut shown = false;
+        let mut over = Vec::new();
         for effect in &mut self.active {
-            let EffectBinding::CastRange(ring) = &mut effect.binding else {
+            let EffectBinding::CastRange(marked) = effect.binding else {
                 continue;
             };
-            if ring.leaves {
-                continue;
-            }
             match wanted {
-                Some((marks, foot)) if marks == ring.marks => {
+                Some((marks, foot)) if marks == marked => {
                     let points = &mut effect.points;
                     points.set_transform(CpIndex::ORIGIN, foot, Quat::IDENTITY);
                     shown = true;
                 }
-                _ => {
-                    ring.leaves = true;
-                    let end = [FxAction::EndCap, FxAction::Release];
-                    effect.pending_actions.extend(end);
-                }
+                _ => over.push(effect.start.id),
             }
         }
+        self.retire_effects(&over);
         if let Some((marks, foot)) = wanted
             && !shown
         {
@@ -84,10 +110,6 @@ impl EffectStage {
             };
             points.set(look, radius_and_opacity);
         }
-        let ring = Ring {
-            marks,
-            leaves: false,
-        };
         self.push_live_effect(LiveEffect {
             ability: None,
             template: Some(CAST_RANGE_PARTICLE),
@@ -100,7 +122,7 @@ impl EffectStage {
             tree,
             launch: None,
             points,
-            binding: EffectBinding::CastRange(ring),
+            binding: EffectBinding::CastRange(marks),
             last_sync_micros: Some(game_micros),
             pending_actions: Vec::new(),
         });

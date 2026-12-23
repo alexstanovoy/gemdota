@@ -5,7 +5,7 @@
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 mod face;
 
-use crate::overlay_pages::OverlayPageRegistry;
+use crate::{effects::lay_on_ground, overlay_pages::OverlayPageRegistry};
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
@@ -3223,7 +3223,12 @@ pub fn compile_selection_particles(
         }
         let (tree, pending) = compile_particle_set(pack, assets, &entry.path, entry.set, hydrated);
         any_pending |= pending;
-        compiled.extend(tree.map(|tree| (key, tree)));
+        compiled.extend(tree.map(|mut tree| {
+            if key == gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE {
+                lay_on_ground(&mut tree);
+            }
+            (key, tree)
+        }));
     }
     any_pending
 }

@@ -5,3 +5,4 @@ mod duel;
 mod floaters;
 mod items;
 mod live;
+mod ring;

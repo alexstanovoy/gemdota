@@ -46,6 +46,7 @@ mod missile;
 mod windup;
 
 pub use cast_range::CastRange;
+pub(crate) use cast_range::lay_on_ground;
 use missile::{Figures, Homing};
 use windup::{Surroundings, Windup};
 
@@ -80,7 +81,7 @@ enum EffectBinding {
     SelectionFlash {
         unit_id: EntityId,
     },
-    CastRange(cast_range::Ring),
+    CastRange(CastRange),
 }
 
 /// Active unit selection/hover inputs used to drive stock Dota 7029 selection ring `.vpcf`s.
