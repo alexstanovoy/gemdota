@@ -23,6 +23,9 @@ pub struct PanelPlacement {
     pub height: Option<LayoutUnit>,
     /// Planar Z rotation in binary angles (65536 = 1 full turn).
     pub rotate_z: Option<i32>,
+    /// Drawn this much larger about the middle, without a new layout.
+    pub scale: Option<crate::Ratio>,
+    pub opacity: Option<crate::Ratio>,
 }
 
 impl PanelPlacement {
@@ -50,6 +53,12 @@ impl PanelPlacement {
                 rotation: rot,
                 ..Transform::default()
             };
+        }
+        if let Some(scale) = self.scale {
+            style.pre_scale = scale;
+        }
+        if let Some(opacity) = self.opacity {
+            style.opacity = opacity;
         }
     }
 }

@@ -11,6 +11,7 @@ pub use controls::{
     TormentorTimer, Winner,
 };
 mod feed;
+mod floaters;
 mod hero_demo;
 mod scoreboard;
 pub use hero_demo::{
@@ -24,6 +25,7 @@ pub use notice::Notice;
 pub use scoreboard::{ScoreRow, Scoreboard};
 mod slots;
 pub use feed::{Kill, Participant, Side};
+pub use floaters::{Floater, FloaterKind, MAX_FLOATERS};
 pub use shop::{
     CombineNode, CombineTree, MAX_COMBINE_PARTS, MAX_COMBINE_UPGRADES, MAX_QUICKBUY_SLOTS, Offer,
     Product, QuickBuyBuyback, QuickBuySlot, QuickBuyView, ShopTab, ShopView,

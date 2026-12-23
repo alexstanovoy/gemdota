@@ -1098,8 +1098,8 @@ fn bind_diagonal_connectors(
                 margin_left: Some(crate::LayoutUnit::px(COMBINE_CENTER_X)),
                 margin_top: Some(crate::LayoutUnit::px(start_y - half_t)),
                 width: Some(crate::LayoutUnit::px(len_tenths).scaled(1, 10)),
-                height: None,
                 rotate_z: Some(crate::PanelPlacement::rotate_z_hundredths_deg(deg100)),
+                ..crate::PanelPlacement::default()
             },
         )?;
     }

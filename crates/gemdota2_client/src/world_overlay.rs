@@ -14,7 +14,10 @@ use gemdota2_draw::{OverlayFrame, ResidencyKey};
 use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, WorldFrame};
 use gemdota2_ui::{
     HealthTickSheet, HealthTicks, Image as UiImage, Locale, Ratio, UiText, UiTime, Viewport,
-    hud::{MAX_WORLD_PLATES, PlateKind, TowerBarSprites, WorldBars, WorldOverlayView, WorldPlate},
+    hud::{
+        Floater, MAX_WORLD_PLATES, PlateKind, TowerBarSprites, WorldBars, WorldOverlayView,
+        WorldPlate,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -129,6 +132,14 @@ impl WorldOverlayStage {
     #[must_use]
     pub fn clamped_frames(&self) -> u64 {
         self.surface.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+    }
+
+    /// Put these numbers over the plates from the next refresh on.
+    pub fn show_floaters(&mut self, floaters: &[Floater]) -> Result<(), ClientError> {
+        if let Some((bars, _)) = &mut self.surface {
+            bars.show_floaters(floaters)?;
+        }
+        Ok(())
     }
 
     /// Bind interpolated world-space unit plates and marquee into the native Panorama underlay,

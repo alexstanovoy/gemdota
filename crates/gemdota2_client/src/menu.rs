@@ -580,6 +580,18 @@ impl MenuStage {
         self.settings_store.bools.get("dota_enable_range_finder") == Some(&true)
     }
 
+    pub(crate) fn shows_damage_numbers(&self) -> bool {
+        self.settings_store
+            .bools
+            .get("dota_hud_disable_damage_numbers")
+            != Some(&true)
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn set_setting(&mut self, name: &str, on: bool) {
+        self.settings_store.set_bool(name, on);
+    }
+
     #[must_use]
     pub fn settings_open(&self) -> bool {
         self.settings_open && self.settings.is_some()

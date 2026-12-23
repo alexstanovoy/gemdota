@@ -7,6 +7,7 @@ include!("../../../tools/product_guard.rs");
 
 pub mod audio;
 pub mod cast;
+pub mod combat_floaters;
 pub mod effects;
 mod face;
 pub mod fog;
@@ -276,6 +277,7 @@ pub struct Client {
     pointer_in_world: bool,
     hovered_unit: Option<EntityId>,
     marquee: Option<MarqueeDrag>,
+    floaters: combat_floaters::CombatFloaters,
     last_select_key_tap: Option<(EntityId, Instant)>,
     unit_combat_meta: BTreeMap<String, gemdota2_assets::UnitCombatMeta>,
     pan_keys: [bool; 4],
@@ -359,6 +361,7 @@ impl Client {
             pointer_in_world: false,
             hovered_unit: None,
             marquee: None,
+            floaters: combat_floaters::CombatFloaters::default(),
             last_select_key_tap: None,
             unit_combat_meta: BTreeMap::new(),
             pan_keys: [false; 4],
@@ -465,6 +468,12 @@ impl Client {
         f: impl FnOnce(&mut Match, &mut dyn FnMut(TickContext<'_>)) -> R,
     ) -> R {
         self.audio.seat = seat;
+        let audience = combat_floaters::Audience {
+            hitter: seat,
+            earner: seat.or(self.session.app().viewpoint().focus),
+            damage: self.menu.shows_damage_numbers(),
+        };
+        let floaters = &mut self.floaters;
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let cast = &mut self.cast;
@@ -473,6 +482,7 @@ impl Client {
             cast.observe_tick(&ctx);
             effects.observe_tick(terrain, &ctx);
             audio.observe_tick(terrain, &ctx);
+            floaters.observe(&ctx, audience);
         };
         f(&mut self.session, &mut on_tick)
     }
@@ -524,6 +534,7 @@ impl Client {
     /// `reset_network`, and `open_recording`.
     pub(crate) fn reset_session_state(&mut self, at: Instant, reset_hydrated: bool) {
         self.router.cancel();
+        self.floaters.clear();
         self.menu.clear_searching();
         self.menu.set_dashboard_over_match(false);
         self.modal_surface = None;
@@ -2345,6 +2356,39 @@ impl Client {
     #[must_use]
     pub fn world_overlay(&self) -> &world_overlay::WorldOverlayStage {
         &self.world_overlay
+    }
+
+    #[must_use]
+    pub fn floaters(&self) -> &combat_floaters::CombatFloaters {
+        &self.floaters
+    }
+
+    /// The pixel that shows the point `above` the ground at `spot`, in world units.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn pixel_of(&self, at: Instant, spot: Vec2, above: i64) -> Option<[u32; 2]> {
+        let snap = self.session.snapshot(at);
+        let hero = snap.frame.as_ref()?.hero(snap.authority.seat?);
+        let hero = hero.map(|hero| hero.observation().pos);
+        let camera = self
+            .camera
+            .camera(at, self.viewport, &self.terrain, hero)
+            .ok()?;
+        let ground = i64::from(self.terrain.height_at(spot).raw);
+        let point = [
+            i64::from(spot.x.raw),
+            i64::from(spot.y.raw),
+            ground + (above << 16),
+        ];
+        let ([x, y], _) = camera.project_screen_q6(point)?;
+        let pixel = [u32::try_from(x / 64).ok()?, u32::try_from(y / 64).ok()?];
+        (pixel[0] < self.viewport[0] && pixel[1] < self.viewport[1]).then_some(pixel)
+    }
+
+    /// Set a setting by its stock name, as its checkbox does.
+    #[cfg(feature = "snapshot")]
+    pub fn set_setting(&mut self, name: &str, on: bool) {
+        self.menu.set_setting(name, on);
     }
 
     #[must_use]
@@ -5490,6 +5534,14 @@ impl Client {
         {
             let _span = tracing::trace_span!("unit_plates").entered();
             let page_keys = self.overlay_pages.keys();
+            self.floaters.advance(&combat_floaters::Stage {
+                frame,
+                camera: &camera,
+                terrain: &self.terrain,
+                viewport: self.viewport,
+                combat_meta: &self.unit_combat_meta,
+            });
+            self.world_overlay.show_floaters(self.floaters.shown())?;
             let wo = self.world_overlay.refresh(
                 &world_overlay::WorldOverlayContext {
                     frame,

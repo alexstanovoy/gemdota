@@ -1,0 +1,83 @@
+/* Numbers that rise from a hit or a payment. A root is as wide as the longest number, so that its
+   middle is known before the text is measured, and scales about that middle. */
+
+.Floater {
+    width: 320px;
+    height: 80px;
+    overflow: noclip;
+}
+
+.FloaterRow {
+    horizontal-align: center;
+    vertical-align: center;
+    flow-children: right;
+    overflow: noclip;
+}
+
+.FloaterCoin {
+    width: 30px;
+    height: 30px;
+    margin-right: 4px;
+    vertical-align: center;
+    background-image: url("s2r://panorama/images/hud/icon_gold_psd.vtex");
+    background-size: 100%;
+    visibility: collapse;
+}
+
+.FloaterStack {
+    vertical-align: center;
+    overflow: noclip;
+}
+
+.FloaterStack Label {
+    font-family: Radiance, "Radiance", sans-serif;
+    font-size: 36px;
+    font-weight: black;
+    color: #000000;
+}
+
+/* Four dark copies around the number are its outline, and a fifth below them its shadow. */
+.FloaterEdge0 {
+    transform: translate3d( -2px, 0px, 0px );
+}
+
+.FloaterEdge1 {
+    transform: translate3d( 2px, 0px, 0px );
+}
+
+.FloaterEdge2 {
+    transform: translate3d( 0px, -2px, 0px );
+}
+
+.FloaterEdge3 {
+    transform: translate3d( 0px, 2px, 0px );
+    text-shadow: 1px 3px 0px 0.8 #000000;
+}
+
+.FloaterPhysical .FloaterNumber {
+    color: #ffffff;
+}
+
+.FloaterMagical .FloaterNumber {
+    color: #b45cff;
+}
+
+.FloaterPure .FloaterNumber {
+    color: #ffc81e;
+}
+
+.FloaterGold .FloaterNumber {
+    color: #ffd84a;
+}
+
+.FloaterGold .FloaterCoin {
+    visibility: visible;
+}
+
+.FloaterGold .FloaterStack Label {
+    font-size: 30px;
+}
+
+.FloaterCritical .FloaterStack Label {
+    font-size: 50px;
+}

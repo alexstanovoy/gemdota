@@ -3,6 +3,7 @@
 //! and RTS drag-selection marquee (`selection_box.vcss_c` `#DragSelectionBox`).
 //!
 //! Mounted on its own dedicated underlay `Ui` document so `MatchHud` remains strictly incremental.
+use super::floaters::{self, Floater, Floaters};
 use crate::{
     Document, Error, HealthTicks, Image, LayoutUnit, Panel, PanelId, PanelPlacement, PlayerText,
     Ratio, Stock, Ui, UiText, UiTime, Viewport, Work, menu::markup::parse_layout_xml, stock::root,
@@ -15,6 +16,9 @@ pub const MAX_WORLD_PLATES: usize = 64;
 const WORLD_BARS_XML: &str = include_str!("../../assets/hud/world_bars.xml");
 const WORLD_BARS_CSS: &str = include_str!("../../assets/hud/world_bars.css");
 const WORLD_BARS_CSS_PATH: &str = "panorama/styles/gemdota/world_bars.vcss_c";
+const FLOATERS_CSS: &str = include_str!("../../assets/hud/floaters.css");
+const FLOATERS_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/floaters.css";
+const FLOATERS_CSS_PATH: &str = "panorama/styles/gemdota/floaters.vcss_c";
 const SELECTION_BOX_CSS: &str = "s2r://panorama/styles/selection_box.css";
 const SELECTION_BOX_CSS_COMPILED: &str = "panorama/styles/selection_box.vcss_c";
 
@@ -167,6 +171,7 @@ pub struct WorldBars {
     plates: Vec<PlateSlot>,
     marquee: PanelId,
     metrics: [PlateMetrics; 11],
+    floaters: Floaters,
 }
 
 impl WorldBars {
@@ -181,10 +186,14 @@ impl WorldBars {
         layout.styles.push(StyleInclude {
             path: SELECTION_BOX_CSS.into(),
         });
+        layout.styles.push(StyleInclude {
+            path: FLOATERS_CSS_INCLUDE.into(),
+        });
         let tree = root(&mut layout)?;
         for idx in 0..MAX_WORLD_PLATES {
             tree.children.push(plate_xml(idx));
         }
+        floaters::compose(tree);
         tree.children.push(Xml {
             kind: "Panel".into(),
             id: Some("DragSelectionBox".into()),
@@ -196,9 +205,12 @@ impl WorldBars {
         });
 
         let doc = Document::from(layout);
-        let mut ui = stock.mount_with_styles(doc, |path| {
-            (path == WORLD_BARS_CSS_PATH).then_some(WORLD_BARS_CSS)
+        let mut ui = stock.mount_with_styles(doc, |path| match path {
+            WORLD_BARS_CSS_PATH => Some(WORLD_BARS_CSS),
+            FLOATERS_CSS_PATH => Some(FLOATERS_CSS),
+            _ => None,
         })?;
+        let floaters = Floaters::new(&mut ui)?;
 
         let mut plates = Vec::with_capacity(MAX_WORLD_PLATES);
         for idx in 0..MAX_WORLD_PLATES {
@@ -303,6 +315,7 @@ impl WorldBars {
             plates,
             marquee,
             metrics,
+            floaters,
         })
     }
 
@@ -329,6 +342,16 @@ impl WorldBars {
                 hp_bar: shown(slot.hp_bar)?,
             })
         })
+    }
+
+    /// Show these numbers over the plates, the last one on top.
+    pub fn show_floaters(&mut self, floaters: &[Floater]) -> Result<(), Error> {
+        self.floaters.bind(&mut self.ui, floaters)
+    }
+
+    /// The labels of the numbers on screen.
+    pub fn shown_floaters(&self) -> impl Iterator<Item = &Panel> {
+        self.floaters.shown(&self.ui)
     }
 
     pub fn resize(&mut self, viewport: Viewport) {
@@ -457,7 +480,7 @@ impl WorldBars {
                     margin_top: Some(ly0),
                     width: Some((lx1 - lx0).max(LayoutUnit::px(1))),
                     height: Some((ly1 - ly0).max(LayoutUnit::px(1))),
-                    rotate_z: None,
+                    ..PanelPlacement::default()
                 },
             )?;
         } else {
@@ -475,7 +498,7 @@ fn no_hit() -> Vec<Attribute> {
     }]
 }
 
-fn node(kind: &str, id: &str, classes: &[&str], children: Vec<Xml>) -> Xml {
+pub(super) fn node(kind: &str, id: &str, classes: &[&str], children: Vec<Xml>) -> Xml {
     Xml {
         kind: kind.into(),
         id: Some(id.into()),
