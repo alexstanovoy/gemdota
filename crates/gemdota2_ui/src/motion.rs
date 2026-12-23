@@ -24,21 +24,20 @@ impl UiTime {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Easing {
     Linear,
-    Cubic([Ratio; 4]),
+    /// How far the middle two points of the curve have come.
+    Cubic([Ratio; 2]),
     Steps(i32, bool),
 }
 
 impl Easing {
-    pub(crate) const EASE: Self =
-        Self::Cubic([Ratio(16384), Ratio(6554), Ratio(16384), Ratio(65536)]);
+    pub(crate) const EASE: Self = Self::Cubic([Ratio(6554), Ratio::ONE]);
 
     pub(crate) fn parse(s: &str) -> Option<Self> {
         let points = match s {
             "linear" => return Some(Self::Linear),
-            "ease" => [25, 10, 25, 100],
-            "ease-in" => [42, 0, 100, 100],
-            "ease-out" => [0, 0, 58, 100],
-            "ease-in-out" => [42, 0, 58, 100],
+            "ease" => return Some(Self::EASE),
+            // The game reads no more of these than where their middle points are in height.
+            "ease-in" | "ease-out" | "ease-in-out" => [Ratio::ZERO, Ratio::ONE],
             _ => {
                 let (kind, values) = s.strip_suffix(')')?.split_once('(')?;
                 let mut args = values.split(',').map(str::trim);
@@ -49,16 +48,12 @@ impl Easing {
                 if kind != "cubic-bezier" {
                     return None;
                 }
-                let mut c = [Ratio::ZERO; 4];
-                for item in &mut c {
-                    *item = Ratio::parse(args.next()?)?;
-                }
-                return Some(Self::Cubic(c));
+                let mut point = || Ratio::parse(args.next()?);
+                let [_, first, _, second] = [point()?, point()?, point()?, point()?];
+                [first, second]
             }
         };
-        Some(Self::Cubic(
-            points.map(|p| Ratio(div_round(p * 65536, 100))),
-        ))
+        Some(Self::Cubic(points))
     }
 
     fn at(self, x: Ratio) -> Ratio {
@@ -68,21 +63,9 @@ impl Easing {
                 let step = ((i64::from(x.0) * i64::from(n)) >> 16) + i64::from(start);
                 Ratio(div_round(step * 65536, i64::from(n))).min(Ratio::ONE)
             }
-            Self::Cubic([x1, y1, x2, y2]) => {
-                if x == Ratio::ZERO || x == Ratio::ONE {
-                    return x;
-                }
-                let (mut lo, mut hi) = (0, 65536);
-                for _ in 0..16 {
-                    let mid = (lo + hi) / 2;
-                    if cubic(x1, x2, Ratio(mid)) < x {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                cubic(y1, y2, Ratio(hi))
-            }
+            // Time runs along the curve itself. A browser would look up where the curve is at that
+            // time; the game does not, so its easings are gentler than their names in a browser.
+            Self::Cubic([first, second]) => cubic(first, second, x),
         }
     }
 }
@@ -266,6 +249,7 @@ impl Value {
                     translation: std::array::from_fn(|i| {
                         length(a.translation[i], b.translation[i], t)
                     }),
+                    depth: lerp_u(a.depth, b.depth, t),
                     scale: std::array::from_fn(|i| ratio(a.scale[i], b.scale[i])),
                     rotation: lerp(a.rotation, b.rotation, t),
                     skew: std::array::from_fn(|i| lerp(a.skew[i], b.skew[i], t)),
@@ -418,10 +402,12 @@ impl Ui {
             node.tracks.clear();
             node.pending_transition = None;
             node.snap_transition = false;
+            node.leaves = false;
             return;
         }
         let transition_override = node.pending_transition.take();
         let snap = std::mem::take(&mut node.snap_transition);
+        let leaves = std::mem::take(&mut node.leaves);
         let old = &self.rows[i].style;
         let sequence = style
             .animation
@@ -460,7 +446,7 @@ impl Ui {
                     }
                     continue;
                 }
-                let mut spec = timing(style, name);
+                let mut spec = timing(if leaves { old } else { style }, name);
                 if let (Some(timing), Some((_, extra_delay))) = (&mut spec, transition_override) {
                     timing.delay = timing.delay.max(extra_delay);
                 }
@@ -549,9 +535,64 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::lerp_color;
+    use super::{Easing, lerp_color};
     use crate::{DocumentId, Ratio, Ui, UiTime, Viewport};
     use heatel::panorama::{Layout, Panel, StyleInclude, parse_css};
+
+    /// How far an easing has come at each quarter of its time, in thousandths.
+    fn quarters(easing: &str) -> [i32; 3] {
+        let easing = Easing::parse(easing).unwrap();
+        [16384, 32768, 49152].map(|at| (easing.at(Ratio(at)).0 * 1000 + 32768) / 65536)
+    }
+
+    #[test]
+    fn easing_follows_the_height_of_its_curve_whatever_its_middle_points_are_in_time() {
+        for easing in ["ease-in", "ease-out", "ease-in-out"] {
+            assert_eq!(quarters(easing), [156, 500, 844], "{easing}");
+        }
+        assert_eq!(quarters("ease"), [198, 538, 858]);
+        assert_eq!(quarters("cubic-bezier(0, 0.9, 0, 0.9)"), [522, 800, 928]);
+        assert_eq!(quarters("linear"), [250, 500, 750]);
+    }
+
+    #[test]
+    fn a_panel_that_leaves_keeps_its_own_pace_and_one_that_changes_takes_the_new_one() {
+        let css = "#Root { width: 640px; height: 360px; }
+            #Window { opacity: 1; transition-property: opacity; transition-duration: 0.2s;
+                transition-timing-function: linear; }
+            #Window.Hidden { opacity: 0; transition-duration: 0.4s; }";
+        let panel = |id: &str, children| Panel {
+            kind: "Panel".into(),
+            id: Some(id.into()),
+            children,
+            ..Panel::default()
+        };
+        let sheet = parse_css(css).unwrap();
+        let halfway = |leaves: bool| {
+            let layout = Layout {
+                styles: vec![StyleInclude {
+                    path: "test.css".into(),
+                }],
+                root: Some(panel("Root", vec![panel("Window", Vec::new())])),
+                ..Layout::default()
+            };
+            let id = DocumentId::new(404).unwrap();
+            let size = Viewport::new(640, 360).unwrap();
+            let mut ui = Ui::from_styles(id, size, layout, |_| Ok(sheet.clone())).unwrap();
+            ui.present(UiTime::ZERO).unwrap();
+            let window = ui.resolve(ui.root(), "Window").unwrap();
+            if leaves {
+                ui.leave(window, "Hidden").unwrap();
+            } else {
+                ui.toggle(window, "Hidden", true).unwrap();
+            }
+            ui.flush();
+            ui.present(UiTime::from_micros(100_000)).unwrap();
+            ui.panel(window).unwrap().style.opacity
+        };
+        assert_eq!(halfway(true), Ratio(32768));
+        assert_eq!(halfway(false), Ratio(49152));
+    }
 
     #[test]
     fn lerp_color_uses_premultiplied_alpha_without_dark_fringe() {

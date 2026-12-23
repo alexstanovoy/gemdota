@@ -623,6 +623,43 @@ fn bind_stock_placeholders(ui: &mut Ui) -> Result<(), Error> {
 }
 
 impl Settings {
+    /// Show the whole window at once, also if it was on its way out.
+    pub fn open(&mut self) -> Result<(), Error> {
+        for panel in self.window()? {
+            self.ui.toggle(panel, "Hidden", false)?;
+            self.ui.cancel_motion(panel)?;
+        }
+        self.ui.toggle(self.ui.root(), "Closing", false)?;
+        self.ui.flush();
+        Ok(())
+    }
+
+    /// Let the window fade over what is behind it, as its own sheet tells.
+    pub fn close(&mut self) -> Result<(), Error> {
+        for panel in self.window()? {
+            self.ui.leave(panel, "Hidden")?;
+        }
+        self.ui.toggle(self.ui.root(), "Closing", true)?;
+        self.ui.flush();
+        Ok(())
+    }
+
+    /// Whether something of a closed window is still to be seen.
+    pub fn is_fading(&self) -> Result<bool, Error> {
+        let mut fades = false;
+        for panel in self.window()? {
+            fades |= self.ui.is_moving(panel)?;
+        }
+        Ok(fades)
+    }
+
+    /// The window, and what dims the screen behind it where the game has that.
+    fn window(&self) -> Result<Vec<PanelId>, Error> {
+        let window = self.ui.named("PopupSettingsReborn")?;
+        let dimmed = self.ui.named("BlurBackground").ok();
+        Ok(dimmed.into_iter().chain([window]).collect())
+    }
+
     /// Mount the full stock `PopupSettingsReborn` tree, omitting only capability-gated keys
     /// rejected by `accept` (e.g. `VSyncToggle` on hosts without swapchain present-mode control).
     pub fn mount(mut stock: Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Self, Error> {

@@ -2,10 +2,15 @@ use crate::{LayoutUnit as U, Length, Ratio, Rect, Style, geometry::div_round, st
 
 type Point = [U; 2];
 
+/// How far the eye is from the screen, in CSS pixels, when no sheet says otherwise.
+const PERSPECTIVE: i32 = 1000;
+
 /// Planar CSS transform about the panel's transform-origin. One turn is 65536 brads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transform {
     pub translation: [Length; 2],
+    /// How far the panel has come towards the eye, in CSS pixels.
+    pub depth: U,
     pub scale: [Ratio; 2],
     pub rotation: i32,
     pub skew: [i32; 2],
@@ -15,6 +20,7 @@ impl Default for Transform {
     fn default() -> Self {
         Self {
             translation: [Length::ZERO; 2],
+            depth: U::ZERO,
             scale: [Ratio::ONE; 2],
             rotation: 0,
             skew: [0; 2],
@@ -30,7 +36,22 @@ pub(crate) fn angle(s: &str) -> Option<i32> {
     }
 }
 
+/// A share of the size has no meaning for depth: panels are flat.
+fn depth(s: &str) -> Option<U> {
+    match Length::parse(s)? {
+        Length::Px(depth) => Some(depth),
+        _ => Some(U::ZERO),
+    }
+}
+
 impl Transform {
+    /// How large the panel looks from where the eye is.
+    fn perspective(self) -> Ratio {
+        let eye = U::px(PERSPECTIVE).raw();
+        let distance = (eye - self.depth.raw()).max(1);
+        Ratio(div_round(i64::from(eye) << 16, i64::from(distance)))
+    }
+
     pub(crate) fn parse(mut value: &str) -> Option<Self> {
         let mut result = Self::default();
         if value == "none" {
@@ -48,12 +69,13 @@ impl Transform {
                     if let Some(y) = args.next() {
                         result.translation[1] = Length::parse(y)?;
                     }
+                    if let Some(z) = args.next() {
+                        result.depth = depth(z)?;
+                    }
                 }
                 "translatex" => result.translation[0] = Length::parse(first)?,
                 "translatey" => result.translation[1] = Length::parse(first)?,
-                "translatez" => {
-                    Length::parse(first)?;
-                }
+                "translatez" => result.depth = depth(first)?,
                 "scale" | "scale3d" | "scale2d" => {
                     let x = Ratio::parse(first)?;
                     result.scale = [x, args.next().map_or(Some(x), Ratio::parse)?];
@@ -160,11 +182,11 @@ impl Affine {
                     .resolve(rect.size[a])
         });
         let delta: Point = std::array::from_fn(|a| {
-            t.translation[a]
-                .scaled(style.scale[a])
-                .resolve(rect.size[a])
+            let shift = t.translation[a].scaled(style.scale[a]);
+            t.perspective().apply(shift.resolve(rect.size[a]))
         });
-        let [sx, sy] = t.scale.map(|v| v.product(style.pre_scale));
+        let size = style.pre_scale.product(t.perspective());
+        let [sx, sy] = t.scale.map(|v| v.product(size));
         let (sin, cos) = sin_cos(t.rotation.wrapping_add(style.pre_rotate));
         let [tx, ty] = t.skew.map(tan_ratio);
         // Compose Rotation * Scale * Skew: [[1, tx], [ty, 1]].

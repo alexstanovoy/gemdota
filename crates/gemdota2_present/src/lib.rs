@@ -906,6 +906,11 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn fading_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.client.fading_ui()
+    }
+
+    #[must_use]
     pub fn active_texture_links(&self) -> &[Link<Texture>] {
         self.client.active_texture_links()
     }

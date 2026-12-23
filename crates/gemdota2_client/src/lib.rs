@@ -1113,7 +1113,7 @@ impl Client {
             audio_needed_hash: self.audio.needed_clips_fingerprint(),
             audio_library_rev: self.audio.library.revision(),
             menu_dashboard_mounted: self.menu.has_dashboard(),
-            settings_open: self.menu.settings_open() || self.settings_requested,
+            settings_open: self.menu.shows_settings() || self.settings_requested,
             menu_idle_tier: if self.menu_idle_frames >= 30 {
                 2
             } else if self.menu_idle_frames >= 10 {
@@ -1417,7 +1417,7 @@ impl Client {
             && blocking_shards_resolved
             && settings_buckets_ready;
         let want_settings = self.settings_requested
-            || self.menu.settings_open()
+            || self.menu.shows_settings()
             || self.menu.settings_needs_remount()
             || idle_premount_settings;
         let want_hud = in_match || preparing_hud_ready;
@@ -2796,6 +2796,12 @@ impl Client {
         }
         let phase = self.phase();
         self.menu.base_ui(phase).or_else(|| self.hud.ui())
+    }
+
+    /// A closed window which still fades over the active screen.
+    #[must_use]
+    pub fn fading_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.menu.fading_ui()
     }
 
     #[must_use]
@@ -4973,21 +4979,26 @@ impl Client {
             _ if self.menu.has_selection() => ActiveSurface::Selection,
             _ => ActiveSurface::None,
         };
+        let modal_surface = if !self.menu.shows_settings() {
+            None
+        } else if phase == Phase::Selecting && self.menu.has_selection() {
+            Some(ActiveSurface::ModalOverSelection)
+        } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
+            Some(ActiveSurface::ModalOverDashboard)
+        } else if snap.frame.is_some()
+            && self.hud.is_mounted()
+            && !self.holding_live_match_surface()
+        {
+            Some(ActiveSurface::ModalOverHud)
+        } else {
+            None
+        };
         let target_surface = if self.boot_shader_loading_active() && self.menu.has_boot_loading() {
             ActiveSurface::BootLoading
+        } else if let Some(modal) = modal_surface {
+            modal
         } else if self.menu.settings_open() {
-            if phase == Phase::Selecting && self.menu.has_selection() {
-                ActiveSurface::ModalOverSelection
-            } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
-                ActiveSurface::ModalOverDashboard
-            } else if snap.frame.is_some()
-                && self.hud.is_mounted()
-                && !self.holding_live_match_surface()
-            {
-                ActiveSurface::ModalOverHud
-            } else {
-                ActiveSurface::Settings
-            }
+            ActiveSurface::Settings
         } else if phase == Phase::Selecting {
             if self.menu.has_selection() {
                 ActiveSurface::Selection

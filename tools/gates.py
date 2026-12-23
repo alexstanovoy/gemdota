@@ -198,7 +198,7 @@ ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
     "crates/gemdota2_ui/assets/menu/pregame.css": 3,
     "crates/gemdota2_ui/assets/menu/queue.css": 55,
     "crates/gemdota2_ui/assets/menu/queue_controls.css": 7,
-    "crates/gemdota2_ui/assets/menu/settings.css": 2,
+    "crates/gemdota2_ui/assets/menu/settings.css": 3,
 }
 
 # G42: Universal game-rule ItemId constants permitted in product runtime code.

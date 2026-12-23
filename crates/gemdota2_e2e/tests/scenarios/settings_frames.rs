@@ -190,14 +190,99 @@ fn blurred(pixels: &[f32], width: usize, sigma: f32, edge: usize) -> Vec<f32> {
     places.map(|at| along(&across, at, width)).collect()
 }
 
-/// While the settings close, the menu behind them turns from blurred to sharp. On the way it must
-/// look like itself out of focus. Drawn too coarsely, its small letters are blocks.
+/// What stands out from its surroundings in a part of the screen seen from so far away that it is
+/// `size` as large: letters do, what is out of focus behind them does not.
+fn outlines(picture: &[f32], width: usize, size: f32, [x, y, w, h]: [usize; 4]) -> Vec<f32> {
+    const NEAR: isize = 3;
+    let middle = [width as f32, (picture.len() / width) as f32].map(|side| side / 2.0);
+    let at = |x: isize, y: isize| {
+        let [x, y] = [(x as f32, middle[0]), (y as f32, middle[1])]
+            .map(|(at, middle)| (at + 0.5 - middle) / size + middle - 0.5);
+        let [left, top] = [x, y].map(|at| at as usize);
+        let [across, down] = [x - left as f32, y - top as f32];
+        let row = |y: usize| {
+            let row = &picture[y * width + left..][..2];
+            row[0] + (row[1] - row[0]) * across
+        };
+        row(top) + (row(top + 1) - row(top)) * down
+    };
+    let places = (0..w * h).map(|i| [(x + i % w) as isize, (y + i / w) as isize]);
+    places
+        .map(|[x, y]| {
+            let near = [(-NEAR, 0), (NEAR, 0), (0, -NEAR), (0, NEAR)];
+            let around = near.map(|(dx, dy)| at(x + dx, y + dy));
+            at(x, y) - around.iter().sum::<f32>() / 4.0
+        })
+        .collect()
+}
+
+/// The window goes away as a whole: its letters stay whole while they get fainter and smaller, until
+/// after a quarter of a second nothing of them is left.
+#[test]
+fn the_letters_of_the_settings_stay_whole_while_the_window_fades() {
+    const SIZE: [u32; 2] = [1920, 1080];
+    /// The right column of keys, behind which the menu is empty.
+    const KEYS: [usize; 4] = [1130, 440, 360, 200];
+    const LEAVES: usize = 15;
+    let _gpu = super::gpu_permit();
+    let mut screen = screen(SIZE);
+    for _ in 0..60 {
+        screen.settle();
+    }
+    screen.presenter.open_settings(true);
+    for _ in 0..FRAMES {
+        screen.settle();
+    }
+    let everything = [0, 0, SIZE[0] as usize, SIZE[1] as usize];
+    let open = screen.brightness(everything);
+    // The window ends forty pixels further than it was from an eye a thousand pixels away.
+    let sizes = (0..=80).map(|step| 1.0 - 0.0005 * step as f32);
+    let sizes: Vec<_> = sizes
+        .map(|size| outlines(&open, SIZE[0] as usize, size, KEYS))
+        .collect();
+    screen.presenter.open_settings(false);
+    let mut broken = Vec::new();
+    let mut strengths = Vec::new();
+    for frame in 0..=LEAVES {
+        screen.settle();
+        let shown = outlines(&screen.brightness(everything), SIZE[0] as usize, 1.0, KEYS);
+        let best = sizes
+            .iter()
+            .map(|size| (likeness(&shown, size), size))
+            .max_by(|(a, _), (b, _)| a.total_cmp(b));
+        let (alike, size) = best.expect("sizes to compare with");
+        let product = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        let strength = product(&shown, size) / product(size, size);
+        strengths.push(strength);
+        let boxes = screen.boxes();
+        if boxes > 0 || (strength > 0.1 && alike < 0.8) {
+            broken.push((frame, boxes, (alike * 1000.0) as u32));
+        }
+    }
+    expect(
+        broken,
+        Expected::contract("whole letters in every frame", Vec::new()),
+    );
+    // From frame to frame letters land differently on the pixels, which counts more than one step.
+    let brighter = strengths.windows(4).position(|near| near[3] >= near[0]);
+    expect(
+        brighter,
+        Expected::contract("no frame is as strong as the third before it", None),
+    );
+    expect(
+        [0, LEAVES / 2, LEAVES].map(|frame| (strengths[frame] * 4.0).round() as i32),
+        Expected::contract("strong, about half as strong, gone", [3, 2, 0]),
+    );
+}
+
+/// Once the settings are gone, the menu behind them still turns from blurred to sharp. On the way it
+/// must look like itself out of focus. Drawn too coarsely, its small letters are blocks.
 #[test]
 fn the_letters_of_the_menu_never_turn_into_blocks_while_the_settings_close() {
     /// The blur reaches three times its deviation, which is no more than six pixels.
     const EDGE: usize = 18;
     let _gpu = super::gpu_permit();
-    let mut screen = screen([1280, 720]);
+    let mut screen = screen([1920, 1080]);
     for _ in 0..60 {
         screen.settle();
     }
@@ -221,9 +306,14 @@ fn the_letters_of_the_menu_never_turn_into_blocks_while_the_settings_close() {
     screen.save("settings");
     screen.presenter.open_settings(false);
     let mut blocks = Vec::new();
+    let mut fading = 0;
     for frame in 0..FRAMES {
         screen.settle();
         screen.save(&format!("settings_close_{frame:02}"));
+        if screen.presenter.fading_ui().is_some() {
+            fading += 1;
+            continue;
+        }
         let shown = screen.brightness([x, y, width, height]);
         let likeness = softer.iter().map(|softer| likeness(&shown, softer));
         let best = likeness.fold(0.0, f32::max);
@@ -234,5 +324,9 @@ fn the_letters_of_the_menu_never_turn_into_blocks_while_the_settings_close() {
     expect(
         blocks,
         Expected::contract("every frame shows the letters, only softer", Vec::new()),
+    );
+    expect(
+        fading < FRAMES / 2,
+        Expected::contract("the window is gone long before the last frame", true),
     );
 }

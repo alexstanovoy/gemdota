@@ -237,6 +237,7 @@ impl Ui {
             tracks: Vec::new(),
             pending_transition: None,
             snap_transition: false,
+            leaves: false,
             animation: None,
             shown: false,
             children_shown: false,

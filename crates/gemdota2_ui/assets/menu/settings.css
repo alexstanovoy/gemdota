@@ -10,3 +10,8 @@ DOTASettingsEnum .EnumButton {
     margin: 0px 2px 2px 6px;
     wash-color: none;
 }
+
+/* Whatever dims the screen behind a window dims the window itself once it goes. */
+#SettingsPopupHost.Closing #BlurBackground {
+    z-index: 1;
+}

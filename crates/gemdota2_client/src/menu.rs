@@ -29,6 +29,8 @@ use std::{
 /// Upper bound on host commands buffered between frames so unhandled commands never grow unbounded.
 pub const MAX_HOST_COMMANDS: usize = 64;
 const MAX_NAV_HISTORY: usize = 32;
+/// How long after a window has begun to leave the game brings what is behind it back into focus.
+const SHARPENS_AFTER_MICROS: u64 = 80_000;
 
 /// Target-neutral presentation mode choice mapped to `wgpu::PresentMode` inside `present`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +416,8 @@ pub struct MenuStage {
     capabilities: MenuCapabilities,
     present_mode: PresentModeSetting,
     settings_open: bool,
+    /// Since when the settings are closed and fade over the screen that has the input again.
+    settings_closed_at: Option<UiTime>,
     pending_settings_open: bool,
     dashboard_over_match: bool,
     popup_blur: bool,
@@ -462,6 +466,7 @@ impl Default for MenuStage {
             capabilities: MenuCapabilities::default(),
             present_mode: PresentModeSetting::Fifo,
             settings_open: false,
+            settings_closed_at: None,
             pending_settings_open: false,
             dashboard_over_match: false,
             popup_blur: false,
@@ -595,6 +600,22 @@ impl MenuStage {
     #[must_use]
     pub fn settings_open(&self) -> bool {
         self.settings_open && self.settings.is_some()
+    }
+
+    /// Whether the settings are to be seen: open, or on their way out.
+    #[must_use]
+    pub fn shows_settings(&self) -> bool {
+        (self.settings_open || self.settings_closed_at.is_some()) && self.settings.is_some()
+    }
+
+    /// Whether the dashboard is out of focus, for something is in front of it.
+    fn blurs_dashboard(&self) -> bool {
+        let settings = self.settings.as_ref().zip(self.settings_closed_at);
+        let is_leaving = settings.is_some_and(|((settings, _), closed_at)| {
+            let now = settings.ui.time().as_micros();
+            now.saturating_sub(closed_at.as_micros()) < SHARPENS_AFTER_MICROS
+        });
+        self.popup_blur || self.settings_open || is_leaving
     }
 
     pub fn take_pending_settings_open(&mut self) -> bool {
@@ -840,8 +861,9 @@ impl MenuStage {
 
     pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), ClientError> {
         self.popup_blur = blurred;
+        let blurs = self.blurs_dashboard();
         if let Some((dash, _)) = &mut self.dashboard {
-            dash.set_popup_blur(self.popup_blur || self.settings_open)?;
+            dash.set_popup_blur(blurs)?;
             dash.ui.flush();
         }
         Ok(())
@@ -860,16 +882,23 @@ impl MenuStage {
         let next = open && self.settings.is_some();
         if self.settings_open != next {
             self.settings_open = next;
+            self.settings_closed_at = None;
             if !next {
                 self.listening_key = None;
-                if let Some((settings, _)) = &mut self.settings
-                    && settings.set_listening(None).is_ok()
-                {
-                    settings.ui.flush();
-                }
             }
+            if let Some((settings, _)) = &mut self.settings {
+                let turned = if next {
+                    settings.open()
+                } else {
+                    settings.set_listening(None).and_then(|()| settings.close())
+                };
+                debug_assert!(turned.is_ok(), "settings window: {turned:?}");
+                let is_leaving = !next && turned.is_ok();
+                self.settings_closed_at = is_leaving.then(|| settings.ui.time());
+            }
+            let blurs = self.blurs_dashboard();
             if let Some((dash, _)) = &mut self.dashboard
-                && dash.set_popup_blur(self.popup_blur || next).is_ok()
+                && dash.set_popup_blur(blurs).is_ok()
             {
                 dash.ui.flush();
             }
@@ -1034,6 +1063,7 @@ impl MenuStage {
         self.selection = None;
         self.locale = None;
         self.settings_open = false;
+        self.settings_closed_at = None;
         self.pending_settings_open = false;
         self.popup_blur = false;
         self.settings_needs_remount = false;
@@ -1082,7 +1112,7 @@ impl MenuStage {
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
         dash.set_can_quit(self.capabilities.can_quit)?;
-        dash.set_popup_blur(self.popup_blur || self.settings_open)?;
+        dash.set_popup_blur(self.blurs_dashboard())?;
         dash.ui.flush();
         let hero_count = dash
             .ui
@@ -1111,6 +1141,7 @@ impl MenuStage {
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
         self.settings = Some((settings, surface));
+        self.settings_closed_at = None;
         self.settings_needs_remount = false;
         Ok(())
     }
@@ -1402,6 +1433,13 @@ impl MenuStage {
         self.settings.as_ref().map(|(s, _)| &s.ui)
     }
 
+    /// The settings once they are closed, while they fade over the screen that has the input again.
+    #[must_use]
+    pub fn fading_ui(&self) -> Option<&Ui> {
+        self.settings_ui()
+            .filter(|_| self.settings_closed_at.is_some())
+    }
+
     pub fn settings_ui_mut(&mut self) -> Option<&mut Ui> {
         self.settings.as_mut().map(|(s, _)| &mut s.ui)
     }
@@ -1521,6 +1559,9 @@ impl MenuStage {
         settings
             .ui
             .present(UiTime::from_micros(at.nanos() / 1000))?;
+        if !settings.is_fading()? {
+            self.settings_closed_at = None;
+        }
         Ok(Some(&settings.ui))
     }
 
@@ -1550,9 +1591,11 @@ impl MenuStage {
         phase: Phase,
         lobby: LobbyView<'_>,
     ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
+        let blurs = self.blurs_dashboard();
         let Some((dash, surface)) = &mut self.dashboard else {
             return Ok(None);
         };
+        dash.set_popup_blur(blurs)?;
         let ui_time = UiTime::from_micros(at.nanos() / 1000);
         let mode_tok = self
             .locale

@@ -218,6 +218,8 @@ struct Node {
     tracks: Vec<motion::Track>,
     pending_transition: Option<(UiTime, i32)>,
     snap_transition: bool,
+    /// Its next change of style takes the time which the style it has now asks for.
+    leaves: bool,
     animation: Option<Box<motion::Animation>>,
     shown: bool,
     children_shown: bool,
@@ -406,6 +408,19 @@ impl Ui {
         self.nodes[i].pending_transition = Some((trigger, extra_delay_micros.max(0)));
         self.pending_transitions.push(i);
         Ok(())
+    }
+
+    /// Let a panel go at the pace it has while it is there, not at that of the state it goes to.
+    pub(crate) fn leave(&mut self, id: PanelId, class: &str) -> Result<(), Error> {
+        let i = self.check(id)?;
+        self.nodes[i].leaves = true;
+        self.pending_transitions.push(i);
+        self.toggle(id, class, true)?;
+        Ok(())
+    }
+
+    pub(crate) fn is_moving(&self, id: PanelId) -> Result<bool, Error> {
+        Ok(self.nodes[self.check(id)?].moving())
     }
 
     pub(crate) fn cancel_motion(&mut self, id: PanelId) -> Result<(), Error> {
@@ -712,6 +727,7 @@ impl Ui {
                                 node.tracks.clear();
                                 node.pending_transition = None;
                                 node.snap_transition = false;
+                                node.leaves = false;
                             }
                         }
                         i = self.nodes[i].end;
@@ -726,6 +742,7 @@ impl Ui {
             for i in self.pending_transitions.drain(..) {
                 self.nodes[i].pending_transition = None;
                 self.nodes[i].snap_transition = false;
+                self.nodes[i].leaves = false;
             }
             self.dirty.clear();
             self.update_labels(work);

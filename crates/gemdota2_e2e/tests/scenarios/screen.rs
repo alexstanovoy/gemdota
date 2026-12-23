@@ -315,7 +315,8 @@ impl Screen {
             });
             boxed.count()
         };
-        let screens = self.presenter.base_ui().into_iter();
-        screens.chain(self.presenter.active_ui()).map(boxed).sum()
+        let shown = &self.presenter;
+        let screens = [shown.base_ui(), shown.active_ui(), shown.fading_ui()];
+        screens.into_iter().flatten().map(boxed).sum()
     }
 }
