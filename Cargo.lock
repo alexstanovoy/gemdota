@@ -1235,6 +1235,7 @@ dependencies = [
  "blake3",
  "dotaoss_core",
  "dotaoss_proto",
+ "dotaoss_replay",
  "dotaoss_server",
  "gemdota2_assets",
  "gemdota2_audio",

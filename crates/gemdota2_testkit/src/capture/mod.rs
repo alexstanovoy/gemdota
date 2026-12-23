@@ -12,6 +12,7 @@ mod chromium;
 pub mod compare;
 pub mod native;
 mod process_group;
+pub mod transitions;
 pub mod web;
 pub mod world_actors;
 

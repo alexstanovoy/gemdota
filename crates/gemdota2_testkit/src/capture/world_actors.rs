@@ -125,7 +125,7 @@ const fn selected_over(pixels: u32, id: &'static str, template: &'static str) ->
 }
 
 /// How far over the ground Puck hovers in the picture.
-const HOVERING: u32 = 40;
+pub(super) const HOVERING: u32 = 40;
 
 /// The heroes of [`PORTRAIT_STAGES`], each made to stand by itself: the first half for Radiant, the
 /// others for Dire. With the two that players have they are as many as a match may have.
@@ -258,6 +258,20 @@ impl DemoStage {
     }
 }
 
+/// Clicks the unit in the middle of the picture, this many pixels over its feet, and points elsewhere.
+pub(super) fn select_unit(pixels: u32) -> Vec<PointerStep> {
+    let body = [VIEWPORT[0] / 2, VIEWPORT[1] / 2 - pixels];
+    let nobody = [40, VIEWPORT[1] / 3];
+    let gestures = [
+        (body, PointerGesture::Move),
+        (body, PointerGesture::Down),
+        (body, PointerGesture::Up),
+        (nobody, PointerGesture::Move),
+    ];
+    let steps = gestures.map(|(at, gesture)| PointerStep::pixel_gesture(at, gesture, 0));
+    steps.to_vec()
+}
+
 struct WorldRecording {
     replay: Vec<u8>,
     /// Of every [`Moment`].
@@ -333,19 +347,10 @@ impl WorldStage {
             Hands::OffAlt => vec![press, alt(KeyStep::up("AltLeft", 0))],
         };
         let point = |pixel, gesture| PointerStep::pixel_gesture(pixel, gesture, 0);
-        let nobody = [40, VIEWPORT[1] / 3];
         let pointer_steps = match self.hands {
             Hands::OnAltAlone => vec![point([0, 0], PointerGesture::Lost)],
             Hands::Elsewhere => vec![point([0, 0], PointerGesture::FocusLost)],
-            Hands::Selecting(pixels) => {
-                let body = [VIEWPORT[0] / 2, VIEWPORT[1] / 2 - pixels];
-                vec![
-                    point(body, PointerGesture::Move),
-                    point(body, PointerGesture::Down),
-                    point(body, PointerGesture::Up),
-                    point(nobody, PointerGesture::Move),
-                ]
-            }
+            Hands::Selecting(pixels) => select_unit(pixels),
             _ => Vec::new(),
         };
         FrameSpec {
@@ -551,7 +556,7 @@ fn play_throws(path: &Path) -> [u32; THROWS] {
     ticks
 }
 
-fn hero(key: &str) -> HeroId {
+pub(super) fn hero(key: &str) -> HeroId {
     dotaoss_core::hero_by_key(key).expect("a stock hero")
 }
 

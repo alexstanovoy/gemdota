@@ -45,6 +45,7 @@ gemdota2_engine = { workspace = true, features = ["snapshot"] }
 gemdota2_feed = { workspace = true, features = ["snapshot"] }
 dotaoss_proto.workspace = true
 dotaoss_core.workspace = true
+dotaoss_replay = { workspace = true, features = ["reader", "writer"] }
 dotaoss_server.workspace = true
 gemdota2_assets = { workspace = true, optional = true }
 gemdota2_cooker = { workspace = true, optional = true }

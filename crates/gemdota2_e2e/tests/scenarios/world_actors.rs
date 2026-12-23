@@ -618,6 +618,38 @@ fn a_portrait_stands_before_the_colours_the_game_puts_behind_it() {
     );
 }
 
+/// How much of the legs and the belly of the mount of Snapfire, which her saddle keeps the sun from,
+/// is all but black, in hundredths, and their colour on the whole.
+fn mount_in_the_shade(frame: &FrameCapture) -> (usize, [usize; 3]) {
+    const ACROSS: std::ops::Range<usize> = 935..988;
+    const DOWN: std::ops::Range<usize> = 537..573;
+    let width = frame.meta.viewport[0] as usize;
+    let pixels = DOWN.flat_map(|y| ACROSS.map(move |x| 4 * (y * width + x)));
+    let skin: Vec<_> = pixels.map(|at| &frame.rgba8[at..at + 3]).collect();
+    let black = skin
+        .iter()
+        .filter(|pixel| pixel.iter().all(|&level| level < 24));
+    let colour = [0, 1, 2].map(|channel| {
+        let sum: usize = skin.iter().map(|pixel| usize::from(pixel[channel])).sum();
+        sum / skin.len()
+    });
+    (100 * black.count() / skin.len(), colour)
+}
+
+#[test]
+fn a_mount_is_no_blacker_in_the_shade_of_its_rider_than_in_the_game() {
+    let (black, [red, green, blue]) = mount_in_the_shade(frame("portrait_snapfire"));
+    println!("{black} hundredths of the mount are black, on the whole it is {red} {green} {blue}");
+    expect(
+        (black <= 5, red > 70, red > 3 * green / 2, red > 2 * blue),
+        Expected::contract(
+            "build 7029 while it runs: hero.vfx lights what the sun does not reach by the sky and \
+             the ground, so that its red skin shows on the near legs and the belly too",
+            (true, true, true, true),
+        ),
+    );
+}
+
 /// Saves every frame, for whoever wants to look at them beside those of the game.
 #[test]
 fn every_stage_can_be_looked_at() {

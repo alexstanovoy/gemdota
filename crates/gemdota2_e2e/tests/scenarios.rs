@@ -61,6 +61,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod sounds;
     mod team;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod transitions;
     mod ui;
     mod voices;
     mod world;
