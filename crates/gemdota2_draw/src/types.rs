@@ -414,15 +414,13 @@ impl PageFormat {
         }
     }
 
+    /// Whether a frame can be drawn to it. Everything is blended as light, so the target has to turn
+    /// that into stored numbers by itself: one of 8 bits a channel that does not is refused.
     #[must_use]
     pub const fn is_output_format(self) -> bool {
         matches!(
             self,
-            Self::Bgra8Unorm
-                | Self::Bgra8UnormSrgb
-                | Self::Rgba8Unorm
-                | Self::Rgba8UnormSrgb
-                | Self::Rgba16Float
+            Self::Bgra8UnormSrgb | Self::Rgba8UnormSrgb | Self::Rgba16Float
         )
     }
 

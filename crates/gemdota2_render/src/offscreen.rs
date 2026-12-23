@@ -767,7 +767,7 @@ impl Offscreen {
             {
                 continue;
             }
-            let mut frame = cull::view_uniform(panel.view, [rw, rh], false)?;
+            let mut frame = cull::view_uniform(panel.view, [rw, rh])?;
             frame.time[0] = ctx.time_secs;
             queue.write_buffer(&self.portrait_frames[idx], 0, bytemuck::bytes_of(&frame));
             uploaded += size_of::<GpuFrame>() as u64;
@@ -1024,7 +1024,7 @@ impl Offscreen {
             {
                 continue;
             }
-            let mut frame = cull::view_uniform(scene.view, [rw, rh], false)?;
+            let mut frame = cull::view_uniform(scene.view, [rw, rh])?;
             frame.time[0] = ctx.time_secs;
             ctx.queue
                 .write_buffer(&self.particle_frames[idx], 0, bytemuck::bytes_of(&frame));

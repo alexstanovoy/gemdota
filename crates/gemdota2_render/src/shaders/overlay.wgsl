@@ -242,7 +242,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
         let mask_ycocg = ((q.flags.z >> 17u) & 1u) != 0u;
         let m = decode_color(mask_texel, mask_ycocg);
         // A mask covers by the number it holds, not by the light that number would stand for.
-        let mask_val = m.a * display(vec3f(max(m.r, max(m.g, m.b))), 1u).x;
+        let mask_val = m.a * linear_to_srgb_rgb(vec3f(max(m.r, max(m.g, m.b)))).x;
         let mask_factor = mix(1.0, mask_val, q.shadow_mask.y);
         color.a *= mask_factor;
         alpha_scale *= mask_factor;
@@ -277,18 +277,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
     }
     rgb *= wash;
     if premul_src {
-        let premul_rgb = rgb * alpha_scale;
-        let a = color.a;
-        if frame.encode_srgb == 0u {
-            return vec4f(premul_rgb, a);
-        }
-        let base_part = select(
-            vec3f(0.0),
-            display(min(premul_rgb / max(a, 1e-4), vec3f(1.0)), 1u) * a,
-            a > 1e-4,
-        );
-        let add_part = display(max(premul_rgb - vec3f(a), vec3f(0.0)), 1u);
-        return vec4f(min(base_part + add_part, vec3f(1.0)), a);
+        return vec4f(rgb * alpha_scale, color.a);
     }
-    return vec4f(display(rgb, frame.encode_srgb) * color.a, color.a);
+    return vec4f(rgb * color.a, color.a);
 }

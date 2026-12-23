@@ -2170,8 +2170,7 @@ impl Renderer {
         {
             return Err(Error::Invalid("output attachment"));
         }
-        let encode = !self.config.format.is_srgb() && config_wgpu != texture::HDR;
-        let mut frame = cull::view_uniform(view, self.config.size, encode)?;
+        let mut frame = cull::view_uniform(view, self.config.size)?;
         frame.light[3] = f32::from(self.view_state.has_fow_clouds);
         frame.spec_sky[3] = f32::from(self.view_state.has_hf_flow);
         frame.counts[0] = self.point_lights.len().min(MAX_VISIBLE_POINT_LIGHTS) as u32;

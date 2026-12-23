@@ -9,7 +9,7 @@ struct GpuFrame {
     fog_bounds: vec4f,
     planes: array<vec4i, 12>,
     fraction: u32,
-    encode_srgb: u32,
+    unused: u32,
     viewport: vec2f,
     time: vec4f,
     sky: vec4f,
@@ -225,12 +225,6 @@ fn distance_fog_factor(
     let t = saturate((d - (fog_start + fog_offset)) / (fog_end - fog_start));
     let factor = select(0.0, pow(max(t, 1e-6), fog_exponent), t > 0.0);
     return min(fog_max_density, factor);
-}
-
-fn display(linear: vec3f, encode_srgb: u32) -> vec3f {
-    if encode_srgb == 0u { return linear; }
-    let c = max(linear, vec3f(0.0));
-    return select(1.055 * pow(max(c, vec3f(1e-6)), vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308));
 }
 
 // Eight 16-byte rows in gemdota2_particles::gpu::Particle order.

@@ -36,15 +36,12 @@ fn border(p: vec2i) -> vec4f {
     if frame.time.w > 0.5 && filled {
         // Sample the 16x16x16 sRGB color-correction LUT in exact sRGB space so dark tones
         // decode losslessly without gamma-2.2 dark crush.
-        let srgb_in = display(linear, 1u);
+        let srgb_in = linear_to_srgb_rgb(linear);
         let lut_coord = (clamp(srgb_in, vec3f(0.0), vec3f(1.0)) * 15.0 + 0.5) / 16.0;
         let graded_srgb = textureSampleLevel(color_lut, clamp_sampler, lut_coord, 0.0).rgb;
         linear = srgb_to_linear_rgb(graded_srgb);
     }
     let edge = border(p);
     let out_alpha = select(max(edge.a, pixel.a), 1.0, has_env);
-    return vec4f(
-        display(mix(linear, edge.rgb, edge.a), frame.encode_srgb),
-        out_alpha,
-    );
+    return vec4f(mix(linear, edge.rgb, edge.a), out_alpha);
 }

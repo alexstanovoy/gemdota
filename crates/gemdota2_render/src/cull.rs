@@ -135,11 +135,7 @@ pub(crate) fn reflect_view_uniform(
     reflect
 }
 
-pub(crate) fn view_uniform(
-    view: View,
-    viewport: [u32; 2],
-    encode_srgb: bool,
-) -> Result<GpuFrame, Error> {
+pub(crate) fn view_uniform(view: View, viewport: [u32; 2]) -> Result<GpuFrame, Error> {
     let norm = view
         .light_direction
         .iter()
@@ -304,7 +300,7 @@ pub(crate) fn view_uniform(
         fog_bounds: view.fog_bounds,
         planes: frusta,
         fraction: view.sample.raw(),
-        encode_srgb: u32::from(encode_srgb),
+        unused: 0,
         time: [0.0, e.water_z, 0.0, lut_enabled],
         viewport: viewport.map(|n| n as f32),
     })
@@ -410,10 +406,7 @@ mod tests {
             exposure: 1.,
             environment: None,
         };
-        assert_eq!(
-            super::view_uniform(view, [1, 1], false).unwrap().shade[3],
-            0.
-        );
+        assert_eq!(super::view_uniform(view, [1, 1]).unwrap().shade[3], 0.);
         let zone = Environment {
             shade: [0.25, 0.5, 0.75],
             distance_fog: [0., 0.25, 0.5],
@@ -424,7 +417,7 @@ mod tests {
             ..Default::default()
         };
         view.environment = Some(zone);
-        let frame = super::view_uniform(view, [1, 1], false).unwrap();
+        let frame = super::view_uniform(view, [1, 1]).unwrap();
         assert_eq!(frame.shade, [0.25, 0.5, 0.75, 1.]);
         assert_eq!(frame.fog, [0., 0.25, 0.5, 16.]);
         assert_eq!(frame.veil, [0.5, 0.25, 0., 128.]);
@@ -445,7 +438,7 @@ mod tests {
         ] {
             view.environment = Some(invalid);
             assert_eq!(
-                super::view_uniform(view, [1, 1], false).err(),
+                super::view_uniform(view, [1, 1]).err(),
                 Some(Error::Invalid("environment"))
             );
         }
@@ -489,7 +482,7 @@ mod tests {
             exposure: 1.,
             environment: None,
         };
-        let mut frame = super::view_uniform(view, [64, 64], false).unwrap();
+        let mut frame = super::view_uniform(view, [64, 64]).unwrap();
         frame.sim_offset = [offset_b[0], offset_b[1], 0.0, 0.0];
         let reflected = super::reflect_view_uniform(&frame, view, [32, 32]);
         assert_eq!(reflected.sim_offset, frame.sim_offset);

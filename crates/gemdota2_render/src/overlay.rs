@@ -822,7 +822,6 @@ impl Paint {
         let mut uploaded = 0u64;
         let frame = GpuFrame {
             viewport: [blur.atlas_size[0] as f32, blur.atlas_size[1] as f32],
-            encode_srgb: 0,
             ..GpuFrame::default()
         };
         let frame_bytes = bytemuck::bytes_of(&frame);
