@@ -8,6 +8,7 @@ use super::{
     fields::Fields,
     hud::{MapOverview, cook_keymap, cook_locale_table, cook_shop_catalog},
     install::{compiled, mount_digest},
+    parallel::in_order,
     partition::{self, HeroPartitionInput, PartitionAudit, PartitionRoots, ScenePartitionInput},
     standing::standing_units,
     world::{entity_lumps, read_map_overview, resolve_map_frame},
@@ -31,7 +32,7 @@ use heatel::{
     panorama::{Panel as PanoramaPanel, read_layout_in},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -1163,21 +1164,32 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         .filter(|template| cooked_appearances.contains(&template.name))
         .filter_map(|template| Some((template.name.clone(), template.model.clone()?)))
         .collect();
-    let mut model_geom_cache: BTreeMap<String, ModelCombatGeom> = BTreeMap::new();
-    let mut model_windup_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let distinct_models: BTreeSet<String> = cooked_models
+        .values()
+        .map(|model| normalize_asset_path(model))
+        .collect();
+    let distinct_models: Vec<String> = distinct_models.into_iter().collect();
+    let model_facts = in_order(distinct_models, |model| {
+        let facts = ModelFacts {
+            geometry: extract_model_combat_geom(&install, &model),
+            attack_particles: if options.include_particles {
+                attack_animation_particles(&install, &model)?
+            } else {
+                BTreeSet::new()
+            },
+        };
+        Ok((model, facts))
+    })?;
+    let model_facts: BTreeMap<String, ModelFacts> = model_facts.into_iter().collect();
     let mut unit_combat_meta: Vec<UnitCombatMeta> = Vec::new();
     for template in catalog.iter() {
+        let facts = cooked_models
+            .get(&template.name)
+            .and_then(|model| model_facts.get(&normalize_asset_path(model)));
         if options.include_particles && cooked_appearances.contains(&template.name) {
-            let mut particles = match template.model.as_deref().map(normalize_asset_path) {
-                Some(model) => match model_windup_cache.entry(model) {
-                    Entry::Occupied(known) => known.get().clone(),
-                    Entry::Vacant(new) => {
-                        let started = attack_animation_particles(&install, new.key())?;
-                        new.insert(started).clone()
-                    }
-                },
-                None => BTreeSet::new(),
-            };
+            let mut particles = facts
+                .map(|facts| facts.attack_particles.clone())
+                .unwrap_or_default();
             particles.extend(template.windup_particles.iter().cloned());
             for path in particles {
                 let path = normalize_asset_path(&path);
@@ -1205,17 +1217,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 particle_count += 1;
             }
         }
-        let geom = template
-            .model
-            .as_deref()
-            .filter(|_| cooked_appearances.contains(&template.name))
-            .map(|raw_model| {
-                let norm = normalize_asset_path(raw_model);
-                *model_geom_cache
-                    .entry(norm.clone())
-                    .or_insert_with(|| extract_model_combat_geom(&install, &norm))
-            })
-            .unwrap_or_default();
+        let geom = facts.map(|facts| facts.geometry).unwrap_or_default();
         const INV_Q16: f64 = 1.0 / 65536.0;
         let scale_f = super::math::fmul(f64::from(template.scale.q16()), INV_Q16);
         let scaled_i16 = |opt: Option<f32>| -> Option<i16> {
@@ -2198,6 +2200,13 @@ fn attack_animation_particles(install: &Install, model: &str) -> Result<BTreeSet
         .flat_map(|activity| graph.activity_particles(activity))
         .map(str::to_owned)
         .collect())
+}
+
+/// What a cook reads from the model of a unit besides the model itself.
+struct ModelFacts {
+    geometry: ModelCombatGeom,
+    /// The particles that its attack animations start.
+    attack_particles: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Default)]

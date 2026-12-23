@@ -6,8 +6,8 @@
 //!   blobs/<b3>.gd2b       # immutable logical bundles (Cache-Control: public, max-age=31536000, immutable)
 //! ```
 use crate::{
-    CLIENT_ABI, Completion, Compression, CurrentIndex, EncodedStore, Epoch, Error, Pack, Request,
-    Result, Tier, format_hex32, pack::MAX_MANIFEST, parse_hex32,
+    CLIENT_ABI, Completion, Compression, CurrentIndex, EncodedBundle, EncodedStore, Epoch, Error,
+    Pack, Request, Result, Tier, format_hex32, pack::MAX_MANIFEST, parse_hex32,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -132,24 +132,45 @@ impl Cache {
     /// Atomically publish all `.gd2b` blobs, the `.gd2m` manifest, and `current.json`
     /// after verifying every bundle decodes cleanly.
     pub fn store_encoded(&self, encoded: &EncodedStore) -> Result<Pack> {
+        let pack = self.begin_store(encoded)?;
+        for bundle in &encoded.bundles {
+            self.store_bundle(&pack, bundle)?;
+        }
+        self.finish_store(encoded)?;
+        Ok(pack)
+    }
+
+    /// The first of three steps of [`Self::store_encoded`], for a caller that stores the bundles of
+    /// a pack at once: open its manifest and make the directories.
+    pub fn begin_store(&self, encoded: &EncodedStore) -> Result<Pack> {
         let pack = Pack::open_manifest(
             &encoded.manifest,
             Some(encoded.root_b3),
             Some(encoded.identity),
         )?;
-        let requests: Vec<Request> = pack.requests(Epoch::new(0)).collect();
-        if requests.len() != encoded.bundles.len() {
+        if pack.bucket_count() != encoded.bundles.len() {
             return Err(Error::Invalid("store bundle count"));
         }
         fs::create_dir_all(self.root.join("roots"))?;
         fs::create_dir_all(self.root.join("blobs"))?;
-        for (req, bundle) in requests.into_iter().zip(&encoded.bundles) {
-            if bundle.bundle_b3 != req.digest() || bundle.bytes.len() != req.byte_len() {
-                return Err(Error::Invalid("store bundle digest or length"));
-            }
-            pack.decode(req, &bundle.bytes)?;
-            replace(&self.blob_path(bundle.bundle_b3), &bundle.bytes)?;
+        Ok(pack)
+    }
+
+    /// Verify one bundle against the manifest that names it, and write it.
+    pub fn store_bundle(&self, pack: &Pack, bundle: &EncodedBundle) -> Result<()> {
+        let mut requests = pack.requests(Epoch::new(0));
+        let req = requests
+            .nth(bundle.bucket.index())
+            .ok_or(Error::Invalid("store bundle count"))?;
+        if bundle.bundle_b3 != req.digest() || bundle.bytes.len() != req.byte_len() {
+            return Err(Error::Invalid("store bundle digest or length"));
         }
+        pack.decode(req, &bundle.bytes)?;
+        replace(&self.blob_path(bundle.bundle_b3), &bundle.bytes)
+    }
+
+    /// Write the manifest once all of its bundles are there, and make it the current one.
+    pub fn finish_store(&self, encoded: &EncodedStore) -> Result<()> {
         replace(&self.manifest_path(encoded.root_b3), &encoded.manifest)?;
 
         let mut current = self.read_current().unwrap_or_else(|_| CurrentIndex {
@@ -158,8 +179,7 @@ impl Cache {
         });
         current.abi = CLIENT_ABI;
         current.roots.insert(encoded.identity.tier, encoded.root_b3);
-        replace(&self.current_path(), current.to_json().as_bytes())?;
-        Ok(pack)
+        replace(&self.current_path(), current.to_json().as_bytes())
     }
 
     /// Cryptographically verify a root manifest AND every bundle it references on disk.

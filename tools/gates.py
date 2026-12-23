@@ -40,6 +40,7 @@ PRODUCT_DENY = {
     "gemdota2_testkit",
     "gemdota2_e2e",
     "gemdota2_scratch",
+    "rayon",
     "png",
     "texture2ddecoder",
     "meshoptimizer-rs",

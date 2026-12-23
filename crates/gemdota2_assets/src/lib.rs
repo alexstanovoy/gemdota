@@ -53,8 +53,8 @@ pub use model::Model;
 pub use pack::{
     Abi, Bucket, BucketId, BucketRole, BucketSpec, CLIENT_ABI, Codec, DecodedBundle, EncodedBundle,
     EncodedStore, FORMAT_VERSION, FrameRow, HeroBuckets, Identity, MapBuckets, Pack,
-    PartitionLayout, Request, SCHEMA_VERSION, SceneBuckets, Screen, ScreenPlan, UiParticleBucket,
-    UnitBucket, Writer,
+    PartitionLayout, PreparedEntry, Request, SCHEMA_VERSION, SceneBuckets, Screen, ScreenPlan,
+    UiParticleBucket, UnitBucket, Writer,
 };
 pub use particle::ParticleSet;
 pub use schema::{

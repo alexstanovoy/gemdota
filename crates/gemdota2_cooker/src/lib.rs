@@ -24,6 +24,7 @@ mod math;
 mod mesh;
 mod models;
 mod panorama;
+mod parallel;
 mod particle;
 pub mod partition;
 mod plan;
@@ -44,6 +45,7 @@ pub use coverage::Coverage;
 pub use hud::{cook_keymap, cook_shop_catalog};
 pub use install::{Install, install_digest, mount_digest};
 pub use models::model;
+pub use parallel::store_pack;
 pub use partition::{BucketStats, PartitionAudit, audit_partition};
 pub use plan::{Audit, Cooked, Plan};
 pub use scoped::{

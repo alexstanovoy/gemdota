@@ -8,6 +8,7 @@ mod effects;
 mod geometry;
 mod loadouts;
 mod material;
+mod parallel;
 mod templates;
 mod textures;
 

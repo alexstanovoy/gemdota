@@ -3,6 +3,7 @@ use super::{Studio, reader};
 use crate::{
     Error, Result,
     install::{Install, compiled},
+    parallel::in_order,
 };
 use dotaoss_proto::{AbilityId, ItemId, RuneKind};
 use gemdota2_audio::{ANNOUNCER, Book, Cast, Catalog, Routing, VoiceBank};
@@ -25,17 +26,21 @@ impl Studio<'_> {
         let things = things();
         // Two heroes may share a clip, which then ships with the first by name.
         let heroes: BTreeSet<&String> = self.input.heroes.iter().collect();
-        for hero in heroes {
-            if let Some(path) = talkers.get(&hero.to_ascii_lowercase()) {
-                let cast = Cast::Hero {
-                    class: hero,
-                    targets: &targets,
-                    things: &things,
-                };
-                let book = self.lines(read_book(self.install, path)?, cast)?;
-                banks.push(self.bank(hero, vec![book])?);
-            }
-        }
+        let with_lines = heroes.into_iter().filter_map(|hero| {
+            let path = talkers.get(&hero.to_ascii_lowercase())?;
+            Some((hero, path))
+        });
+        let with_lines: Vec<(&String, &String)> = with_lines.collect();
+        let studio = &*self;
+        banks.extend(in_order(with_lines, |(hero, path)| {
+            let cast = Cast::Hero {
+                class: hero,
+                targets: &targets,
+                things: &things,
+            };
+            let book = studio.lines(read_book(studio.install, path)?, cast)?;
+            studio.bank(hero, vec![book])
+        })?);
         Ok(banks)
     }
 

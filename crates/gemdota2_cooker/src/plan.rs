@@ -1,14 +1,21 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
+//!
+//! The imports of one stratum do not wait for each other and run on all cores, as do the encoders of
+//! bundles. What they make is put together in the order of the work list, so a pack is the same
+//! whatever the number of threads.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use super::{Install, install::compiled, textures::texture_with_svg_size};
+use rayon::prelude::*;
+
+use super::{Install, install::compiled, parallel::in_order, textures::texture_with_svg_size};
 use crate::{COOK_FINGERPRINT, Error, Result};
 use gemdota2_assets::{
     Appearance, Asset, BootDescriptor, Codec, EncodedStore, Id, Identity, Kind, Link,
-    MatchDescriptor, Material, Model, ParticleSet, PartitionLayout, SoundBank, SourceMap,
-    SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
-    WorldChunk, Writer,
+    MatchDescriptor, Material, Model, ParticleSet, PartitionLayout, PreparedEntry, SoundBank,
+    SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture,
+    Tier, World, WorldChunk, Writer,
     descriptor::logical_link,
     texture::{Class, Role},
 };
@@ -21,9 +28,9 @@ pub struct Plan {
     ready: BTreeMap<Id, (Link<Appearance>, Appearance)>,
     boot_descriptor: Option<BootDescriptor>,
     match_descriptor: Option<MatchDescriptor>,
-    overviews: BTreeMap<String, Vec<u8>>,
+    overviews: Arc<BTreeMap<String, Vec<u8>>>,
     /// The units a world leaves out because they are drawn as units, by the world's path.
-    units: BTreeMap<String, BTreeSet<String>>,
+    units: Arc<BTreeMap<String, BTreeSet<String>>>,
     svg_sizes: BTreeMap<Id, [u32; 2]>,
 }
 
@@ -71,8 +78,8 @@ impl Plan {
             ready: BTreeMap::new(),
             boot_descriptor: None,
             match_descriptor: None,
-            overviews: BTreeMap::new(),
-            units: BTreeMap::new(),
+            overviews: Arc::default(),
+            units: Arc::default(),
             svg_sizes: BTreeMap::new(),
         }
     }
@@ -90,7 +97,7 @@ impl Plan {
     /// Supply loose overview metadata (`resource/overviews/<map>.txt`) for an addon map
     /// whose overview file lives outside the VPK archive.
     pub fn set_overview(&mut self, world_path: &str, bytes: Vec<u8>) {
-        self.overviews.insert(compiled(world_path), bytes);
+        Arc::make_mut(&mut self.overviews).insert(compiled(world_path), bytes);
     }
 
     pub(super) fn overview_for(&self, world_path: &str) -> Option<&[u8]> {
@@ -99,7 +106,7 @@ impl Plan {
 
     /// Leave the units of these names out of a world.
     pub(super) fn leave_out(&mut self, world_path: &str, units: BTreeSet<String>) {
-        self.units.insert(compiled(world_path), units);
+        Arc::make_mut(&mut self.units).insert(compiled(world_path), units);
     }
 
     pub(super) fn units_on(&self, world_path: &str) -> Option<&BTreeSet<String>> {
@@ -263,28 +270,37 @@ impl Plan {
         if self.pending.len() >= 1 << 18 && !self.pending.contains_key(&key.id()) {
             return Err(Error::Limit("cook queue"));
         }
-        self.pending
-            .entry(key.id())
-            .and_modify(|job| {
-                if keep_source
-                    && let Task::Model {
-                        keep_source: ref mut flag,
-                        ..
-                    } = job.task
-                {
-                    *flag = true;
-                }
-            })
-            .or_insert_with(|| Job {
+        let task = Task::Model {
+            key,
+            class,
+            keep_source,
+        };
+        self.enqueue(
+            key.id(),
+            Job {
                 path: normalized,
-                task: Task::Model {
-                    key,
-                    class,
-                    keep_source,
-                },
-            });
+                task,
+            },
+        );
         Ok(key)
     }
+
+    /// Whoever asks first for an asset decides how it is imported, but the source of a model is kept
+    /// if anybody needs it.
+    fn enqueue(&mut self, id: Id, job: Job) {
+        let keeps = matches!(
+            job.task,
+            Task::Model {
+                keep_source: true,
+                ..
+            }
+        );
+        let known = self.pending.entry(id).or_insert(job);
+        if keeps && let Task::Model { keep_source, .. } = &mut known.task {
+            *keep_source = true;
+        }
+    }
+
     pub fn source_model(&mut self, path: &str) -> Result<Link<SourceModel>> {
         self.schedule(path, &[], Task::Original)
     }
@@ -315,15 +331,14 @@ impl Plan {
             && h > 0
         {
             let clamped = [w.min(2048), h.min(2048)];
-            self.svg_sizes
-                .entry(link.id())
-                .and_modify(|cur| {
-                    cur[0] = cur[0].max(clamped[0]);
-                    cur[1] = cur[1].max(clamped[1]);
-                })
-                .or_insert(clamped);
+            self.widen_svg(link.id(), clamped);
         }
         Ok(link)
+    }
+
+    fn widen_svg(&mut self, id: Id, size: [u32; 2]) {
+        let widest = self.svg_sizes.entry(id).or_insert(size);
+        *widest = [widest[0].max(size[0]), widest[1].max(size[1])];
     }
 
     pub fn material(&mut self, path: &str, class: Class) -> Result<Link<Material>> {
@@ -420,8 +435,20 @@ impl Plan {
         let identity = self.identity_with_codec(install, digest, codec);
         let (writer, missing) = self.populate_writer(install, identity)?;
         let layout = build_layout(&writer)?;
+        let partition = writer.partition(layout)?;
+        // The largest take longest, so they go first. Each has an encoder of its own, so that its
+        // bytes do not depend on what the same thread encoded before.
+        let mut order: Vec<usize> = (0..partition.bucket_count()).collect();
+        order.sort_by_cached_key(|&ord| std::cmp::Reverse(partition.bucket_raw_bytes(ord)));
+        let mut buckets = in_order(order.into_par_iter().with_max_len(1), |ord| {
+            let mut encoder = super::codec::FrameEncoder::new(codec)?;
+            let bucket = partition.encode_bucket(ord, |raw| encoder.encode(raw))?;
+            Ok((ord, bucket))
+        })?;
+        buckets.sort_unstable_by_key(|&(ord, _)| ord);
+        let buckets = buckets.into_iter().map(|(_, bucket)| bucket).collect();
         let mut encoder = super::codec::FrameEncoder::new(codec)?;
-        let store = writer.finish_partitioned(layout, |raw| encoder.encode(raw))?;
+        let store = partition.finish(buckets, |raw| encoder.encode(raw))?;
         Ok(Cooked {
             identity,
             store,
@@ -445,36 +472,97 @@ impl Plan {
         for (key, appearance) in std::mem::take(&mut self.ready).into_values() {
             writer.insert(key, &appearance)?;
         }
-        while let Some((id, job)) = self.pending.pop_last() {
-            if !matches!(
-                job.task,
-                Task::Addon(..)
-                    | Task::PanoramaBytes(..)
-                    | Task::SoundBank(..)
-                    | Task::WorldChunk(..)
-                    | Task::TextureBytes(..)
-            ) && !install.contains(&job.path)
-            {
-                if matches!(
-                    job.task,
-                    Task::Panorama(_) | Task::Texture(_, Class::Interface, _)
-                ) {
-                    return Err(Error::MissingPanorama {
-                        path: job.path,
-                        origin: "cook plan".into(),
-                    });
+        while let Some(stratum) = self.pop_stratum() {
+            let imports = in_order(stratum.into_par_iter().rev(), |(id, job)| {
+                self.import_alone(install, id, job)
+            })?;
+            for import in imports {
+                match import {
+                    Import::Made { entry, children } => {
+                        writer.insert_prepared(*entry)?;
+                        self.absorb(*children)?;
+                    }
+                    Import::Absent { id, path } => {
+                        writer.absent(id)?;
+                        missing.push(path);
+                    }
                 }
-                writer.absent(id)?;
-                missing.push(job.path);
-                continue;
             }
-            self.import(install, &job, &mut writer)
-                .map_err(|source| Error::Import {
-                    path: job.path,
-                    source: Box::new(source),
-                })?;
         }
         Ok((writer, missing))
+    }
+
+    /// Take every job of the highest kind that is left. None of them can add another one to it.
+    fn pop_stratum(&mut self) -> Option<Vec<(Id, Job)>> {
+        let (&highest, _) = self.pending.last_key_value()?;
+        let lowest = Id::from_parts(highest.kind(), [0; 16]);
+        Some(self.pending.split_off(&lowest).into_iter().collect())
+    }
+
+    /// Import one asset with a work list of its own for what it needs.
+    fn import_alone(&self, install: &Install, id: Id, job: Job) -> Result<Import> {
+        let brings_its_bytes = matches!(
+            job.task,
+            Task::Addon(..)
+                | Task::PanoramaBytes(..)
+                | Task::SoundBank(..)
+                | Task::WorldChunk(..)
+                | Task::TextureBytes(..)
+        );
+        if !brings_its_bytes && !install.contains(&job.path) {
+            if matches!(
+                job.task,
+                Task::Panorama(_) | Task::Texture(_, Class::Interface, _)
+            ) {
+                return Err(Error::MissingPanorama {
+                    path: job.path,
+                    origin: "cook plan".into(),
+                });
+            }
+            return Ok(Import::Absent { id, path: job.path });
+        }
+        let mut children = Self {
+            overviews: Arc::clone(&self.overviews),
+            units: Arc::clone(&self.units),
+            svg_sizes: self
+                .svg_sizes
+                .get(&id)
+                .map(|&size| (id, size))
+                .into_iter()
+                .collect(),
+            ..Self::new(self.tier, self.skip)
+        };
+        let mut made = Prepare {
+            tier: self.tier,
+            entry: None,
+        };
+        children
+            .import(install, &job, &mut made)
+            .map_err(|source| Error::Import {
+                path: job.path,
+                source: Box::new(source),
+            })?;
+        let entry = made
+            .entry
+            .ok_or(Error::Invalid("import without an asset"))?;
+        Ok(Import::Made {
+            entry: Box::new(entry),
+            children: Box::new(children),
+        })
+    }
+
+    /// Add what an import needs to the work list.
+    fn absorb(&mut self, children: Self) -> Result<()> {
+        if self.pending.len() + children.pending.len() > 1 << 18 {
+            return Err(Error::Limit("cook queue"));
+        }
+        for (id, job) in children.pending {
+            self.enqueue(id, job);
+        }
+        for (id, size) in children.svg_sizes {
+            self.widen_svg(id, size);
+        }
+        Ok(())
     }
 
     /// Run the real importers and typed validation without retaining a full
@@ -608,12 +696,30 @@ impl Plan {
     }
 }
 
+/// What came of one job.
+enum Import {
+    Made {
+        entry: Box<PreparedEntry>,
+        children: Box<Plan>,
+    },
+    Absent {
+        id: Id,
+        path: String,
+    },
+}
+
 trait Sink {
     fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()>;
 }
-impl Sink for Writer {
+/// Keeps the one asset that an import makes.
+struct Prepare {
+    tier: Tier,
+    entry: Option<PreparedEntry>,
+}
+impl Sink for Prepare {
     fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()> {
-        Ok(Writer::insert(self, key, value)?)
+        self.entry = Some(PreparedEntry::new(self.tier, key, value)?);
+        Ok(())
     }
 }
 struct Inspect {

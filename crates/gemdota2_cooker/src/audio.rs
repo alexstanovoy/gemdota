@@ -4,7 +4,8 @@
 mod voice;
 
 use super::{
-    Install, PanoramaClosure, Plan, fields::wide, install::compiled, scoped::MapChoice, world,
+    Install, PanoramaClosure, Plan, fields::wide, install::compiled, parallel::in_order,
+    scoped::MapChoice, world,
 };
 use crate::{Error, Result};
 use dotaoss_core::NEUTRAL_ABILITIES;
@@ -535,12 +536,14 @@ fn collect_markers<'a>(
     models: &'a BTreeMap<String, String>,
     bindings: &mut Bindings,
 ) -> Result<BTreeMap<&'a str, Markers>> {
-    let mut by_model: BTreeMap<&str, Markers> = BTreeMap::new();
+    let distinct: BTreeSet<&str> = models.values().map(String::as_str).collect();
+    let distinct: Vec<&str> = distinct.into_iter().collect();
+    let by_model = in_order(&distinct, |&model| {
+        Ok((model, model_sounds(install, model)?))
+    })?;
+    let by_model: BTreeMap<&str, Markers> = by_model.into_iter().collect();
     let mut markers = BTreeMap::new();
     for (template, model) in models {
-        if !by_model.contains_key(model.as_str()) {
-            by_model.insert(model, model_sounds(install, model)?);
-        }
         let sounds = &by_model[model.as_str()];
         sounds.played.iter().for_each(|name| bindings.marker(name));
         for role in [Trigger::PreAttack, Trigger::AttackLaunched] {

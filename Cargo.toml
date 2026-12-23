@@ -76,6 +76,7 @@ gemdota2_gpu_types = { path = "crates/gemdota2_gpu_types", default-features = fa
 gemdota2_wire = { path = "crates/gemdota2_wire", default-features = false }
 gemdota2_testkit = { path = "crates/gemdota2_testkit", default-features = false }
 gemdota2_scratch = { path = "crates/gemdota2_scratch", default-features = false }
+rayon = { version = "1.12", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

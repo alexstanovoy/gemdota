@@ -13,7 +13,7 @@ mod cli {
     use gemdota2_assets::{Cache, Codec, Pack, Tier};
     use gemdota2_cooker::{
         CookOptions, Error, HeroSelection, MapChoice, Result, cook_abi_hex, cook_pack,
-        inspect_replay, options_from_replay,
+        inspect_replay, options_from_replay, store_pack,
     };
     use std::{env, path::PathBuf, process::ExitCode};
 
@@ -330,7 +330,7 @@ mod cli {
 
         let report = cook_pack(&options)?;
         let cache = Cache::new(&cli.store);
-        let _pack = cache.store_encoded(&report.cooked.store)?;
+        store_pack(&cache, &report.cooked.store)?;
         println!(
             "CAS store written: {} (root={})",
             cli.store.display(),

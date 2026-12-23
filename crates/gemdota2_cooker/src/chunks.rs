@@ -6,7 +6,8 @@
 //! chunks, and packs water and remaining static props into compact 32 B
 //! `StaticVertex` chunks (each strictly `<= 16 MiB` raw, tightly bounded for
 //! GPU frustum culling).
-use std::collections::BTreeMap;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 use heatel::{
     Budget,
@@ -211,7 +212,18 @@ pub(super) fn cook_world_chunks(
         });
     }
 
-    let mut models: BTreeMap<String, Option<CachedModel>> = BTreeMap::new();
+    let paths: BTreeSet<String> = raw_placements
+        .iter()
+        .map(|raw| compiled(&raw.model))
+        .collect();
+    let models: BTreeMap<String, Option<CachedModel>> = paths
+        .into_par_iter()
+        .map(|path| {
+            let model = decode_model(install, &path);
+            (path, model)
+        })
+        .collect();
+    let model_at = |path: &str| models.get(path).and_then(Option::as_ref);
     let mut mat_classes: BTreeMap<String, Option<MaterialClass>> = BTreeMap::new();
 
     // Lightweight transform-only pass to group repeated rigid prop placements.
@@ -245,7 +257,7 @@ pub(super) fn cook_world_chunks(
         if entries.len() < 2 {
             continue;
         }
-        let Some(cached) = decode_model_cached(install, &mut models, &model_path) else {
+        let Some(cached) = model_at(&model_path) else {
             continue;
         };
         let model = &cached.model;
@@ -386,7 +398,7 @@ pub(super) fn cook_world_chunks(
             continue;
         }
         let model_path = compiled(&raw.model);
-        let Some(cached) = decode_model_cached(install, &mut models, &model_path) else {
+        let Some(cached) = model_at(&model_path) else {
             stats.dropped_missing_model = stats.dropped_missing_model.saturating_add(1);
             continue;
         };
@@ -698,18 +710,6 @@ fn wide_clamp(value: f64) -> i32 {
     } else {
         scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
     }
-}
-
-fn decode_model_cached<'a>(
-    install: &Install,
-    cache: &'a mut BTreeMap<String, Option<CachedModel>>,
-    compiled_path: &str,
-) -> Option<&'a CachedModel> {
-    if !cache.contains_key(compiled_path) {
-        let decoded = decode_model(install, compiled_path);
-        cache.insert(compiled_path.to_owned(), decoded);
-    }
-    cache.get(compiled_path).and_then(Option::as_ref)
 }
 
 fn decode_model(install: &Install, compiled_path: &str) -> Option<CachedModel> {

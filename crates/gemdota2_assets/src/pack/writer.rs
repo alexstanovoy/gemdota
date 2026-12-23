@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     Asset, Bucket, BucketId, BucketRole, Codec, Entry, Error, FORMAT_VERSION, HeroBuckets, Id,
     Identity, Link, MANIFEST_MAGIC, MAX_BUCKETS, MAX_ENTRIES, MAX_MANIFEST, MAX_TOTAL_RAW,
-    ManifestBody, MapBuckets, Pack, Result, SCHEMA_VERSION, SceneBuckets, Screen, ScreenPlan,
+    ManifestBody, MapBuckets, Pack, Result, SCHEMA_VERSION, SceneBuckets, Screen, ScreenPlan, Tier,
     UiParticleBucket, UnitBucket,
     bundle::{compress_frame_lz4, encode_bundle},
 };
@@ -84,6 +84,34 @@ struct StoredEntry {
     raw_estimate: u64,
 }
 
+/// One validated asset, ready for [`Writer::insert_prepared`]. Preparing takes no writer, so many
+/// can be prepared at once.
+pub struct PreparedEntry {
+    id: Id,
+    tier: Tier,
+    entry: StoredEntry,
+}
+
+impl PreparedEntry {
+    pub fn new<T: Asset>(tier: Tier, link: Link<T>, value: &T) -> Result<Self> {
+        let refs = value.inspect(tier)?;
+        let page = value.to_page();
+        let raw_estimate = page.raw_bytes_estimate();
+        if raw_estimate == 0 || raw_estimate as usize > super::MAX_BUNDLE_RAW {
+            return Err(Error::Limit("raw payload"));
+        }
+        Ok(Self {
+            id: link.id(),
+            tier,
+            entry: StoredEntry {
+                page,
+                refs,
+                raw_estimate,
+            },
+        })
+    }
+}
+
 /// Pack v13 format writer.
 ///
 /// Entries may be inserted in any order; [`Self::finish`] (default single/per-kind buckets for
@@ -110,26 +138,21 @@ impl Writer {
     }
 
     pub fn insert<T: Asset>(&mut self, link: Link<T>, value: &T) -> Result<()> {
-        let id = link.id();
+        self.check(link.id())?;
+        self.insert_prepared(PreparedEntry::new(self.identity.tier, link, value)?)
+    }
+
+    pub fn insert_prepared(&mut self, prepared: PreparedEntry) -> Result<()> {
+        let PreparedEntry { id, tier, entry } = prepared;
         self.check(id)?;
-        let refs = value.inspect(self.identity.tier)?;
-        let page = value.to_page();
-        let raw_estimate = page.raw_bytes_estimate();
-        if raw_estimate == 0
-            || raw_estimate as usize > super::MAX_BUNDLE_RAW
-            || self.total_raw + raw_estimate > MAX_TOTAL_RAW
-        {
+        if tier != self.identity.tier {
+            return Err(Error::Invalid("tier of a prepared entry"));
+        }
+        if self.total_raw + entry.raw_estimate > MAX_TOTAL_RAW {
             return Err(Error::Limit("raw payload"));
         }
-        self.total_raw += raw_estimate;
-        self.entries.insert(
-            id,
-            Some(StoredEntry {
-                page,
-                refs,
-                raw_estimate,
-            }),
-        );
+        self.total_raw += entry.raw_estimate;
+        self.entries.insert(id, Some(entry));
         Ok(())
     }
 
@@ -276,6 +299,16 @@ impl Writer {
     where
         F: FnMut(&[u8]) -> Result<(Codec, Vec<u8>)>,
     {
+        let partition = self.partition(layout)?;
+        let buckets = (0..partition.bucket_count())
+            .map(|ord| partition.encode_bucket(ord, &mut encode_frame))
+            .collect::<Result<_>>()?;
+        partition.finish(buckets, encode_frame)
+    }
+
+    /// Check an explicit logical [`PartitionLayout`] and assign every entry its slot. The buckets of
+    /// the result do not depend on each other, so a caller can encode them in any order or at once.
+    pub fn partition(self, layout: PartitionLayout) -> Result<Partition> {
         if layout.buckets.len() > MAX_BUCKETS {
             return Err(Error::Limit("buckets"));
         }
@@ -366,92 +399,155 @@ impl Writer {
             }
         }
 
-        // 4. Encode each logical bucket into its `.gd2b` bundle (Frame 0 = solid metadata,
-        //    Frames 1..N = 16-byte-aligned bulk blobs with relocated `ByteSpan` offsets).
-        let mut manifest_buckets: Vec<Bucket> = Vec::with_capacity(layout.buckets.len());
-        let mut encoded_bundles: Vec<EncodedBundle> = Vec::with_capacity(layout.buckets.len());
-        let mut total_encoded_raw = 0_u64;
+        Ok(Partition {
+            identity: self.identity,
+            entries: self.entries,
+            layout,
+            ordered_entries,
+            id_to_slot,
+            by_id,
+            primary_ranges,
+        })
+    }
+}
 
-        for (ord, spec) in layout.buckets.iter().enumerate() {
-            let bid = BucketId(ord as u16);
-            let (start, end) = primary_ranges[ord];
-            let mut extra_slots: Vec<u32> = Vec::with_capacity(spec.extra.len());
-            for &id in &spec.extra {
-                let &slot = id_to_slot
-                    .get(&id)
-                    .ok_or(Error::Invalid("unknown extra slot entry"))?;
-                if (start..end).contains(&(slot as usize)) {
-                    continue;
-                }
-                if ordered_entries[slot as usize].bucket.is_none() {
-                    return Err(Error::Invalid("absent extra slot entry"));
-                }
-                extra_slots.push(slot);
+/// A checked partition whose buckets are still to be encoded.
+pub struct Partition {
+    identity: Identity,
+    entries: BTreeMap<Id, Option<StoredEntry>>,
+    layout: PartitionLayout,
+    ordered_entries: Vec<Entry>,
+    id_to_slot: BTreeMap<Id, u32>,
+    by_id: Vec<u32>,
+    primary_ranges: Vec<(usize, usize)>,
+}
+
+/// One bucket of a [`Partition`]: its row in the manifest and its bundle.
+pub struct EncodedBucket {
+    row: Bucket,
+    bundle: EncodedBundle,
+}
+
+impl Partition {
+    #[must_use]
+    pub fn bucket_count(&self) -> usize {
+        self.layout.buckets.len()
+    }
+
+    /// About how much there is to encode in a bucket.
+    #[must_use]
+    pub fn bucket_raw_bytes(&self, ord: usize) -> u64 {
+        let spec = &self.layout.buckets[ord];
+        let sizes = spec.primary.iter().chain(&spec.extra);
+        sizes
+            .filter_map(|id| self.entries.get(id)?.as_ref())
+            .map(|entry| entry.raw_estimate)
+            .sum()
+    }
+
+    /// Encode one logical bucket into its `.gd2b` bundle (Frame 0 = solid metadata,
+    /// Frames 1..N = 16-byte-aligned bulk blobs with relocated `ByteSpan` offsets).
+    pub fn encode_bucket<F>(&self, ord: usize, encode_frame: F) -> Result<EncodedBucket>
+    where
+        F: FnMut(&[u8]) -> Result<(Codec, Vec<u8>)>,
+    {
+        let spec = &self.layout.buckets[ord];
+        let bid = BucketId(ord as u16);
+        let (start, end) = self.primary_ranges[ord];
+        let mut extra_slots: Vec<u32> = Vec::with_capacity(spec.extra.len());
+        for &id in &spec.extra {
+            let &slot = self
+                .id_to_slot
+                .get(&id)
+                .ok_or(Error::Invalid("unknown extra slot entry"))?;
+            if (start..end).contains(&(slot as usize)) {
+                continue;
             }
-            extra_slots.sort_unstable();
-            extra_slots.dedup();
-
-            let total_in_bundle = (end - start) + extra_slots.len();
-            let mut meta_frame = Vec::new();
-            u32::try_from(total_in_bundle)
-                .map_err(|_| Error::Limit("bundle entry count"))?
-                .write(&mut meta_frame);
-            let mut bulk_builder = BulkBuilder::new();
-
-            for slot in (start..end).chain(extra_slots.iter().map(|&s| s as usize)) {
-                let id = ordered_entries[slot].id;
-                let stored = self
-                    .entries
-                    .get(&id)
-                    .and_then(Option::as_ref)
-                    .ok_or(Error::Invalid("missing bundle payload"))?;
-                stored
-                    .page
-                    .write_to_bundle(&mut meta_frame, &mut bulk_builder)?;
+            if self.ordered_entries[slot as usize].bucket.is_none() {
+                return Err(Error::Invalid("absent extra slot entry"));
             }
+            extra_slots.push(slot);
+        }
+        extra_slots.sort_unstable();
+        extra_slots.dedup();
 
-            let bulk_frames = bulk_builder.into_frames();
-            let (wire, raw_len, raw_digest, codec) =
-                encode_bundle(bid.0, &meta_frame, &bulk_frames, &mut encode_frame)?;
-            total_encoded_raw = total_encoded_raw
-                .checked_add(u64::from(raw_len))
-                .ok_or(Error::Limit("raw payload"))?;
-            if total_encoded_raw > MAX_TOTAL_RAW {
-                return Err(Error::Limit("raw payload"));
-            }
-            let bundle_b3 = *blake3::hash(&wire).as_bytes();
-            let stored_len = wire.len() as u32;
+        let total_in_bundle = (end - start) + extra_slots.len();
+        let mut meta_frame = Vec::new();
+        u32::try_from(total_in_bundle)
+            .map_err(|_| Error::Limit("bundle entry count"))?
+            .write(&mut meta_frame);
+        let mut bulk_builder = BulkBuilder::new();
 
-            let mut deps = spec.deps.clone();
-            deps.sort_unstable();
-            deps.dedup();
-            manifest_buckets.push(Bucket {
-                role: spec.role,
-                name: spec.name.clone(),
-                deps,
-                codec,
-                bundle_b3,
-                stored_len,
-                raw_len,
-                raw_digest,
-                slot_start: start as u32,
-                slot_end: end as u32,
-                extra_slots,
-            });
-            encoded_bundles.push(EncodedBundle {
-                bucket: bid,
-                name: spec.name.clone(),
-                role: spec.role,
-                bundle_b3,
-                raw_digest,
-                stored_len,
-                raw_len,
-                codec,
-                bytes: wire,
-            });
+        for slot in (start..end).chain(extra_slots.iter().map(|&s| s as usize)) {
+            let id = self.ordered_entries[slot].id;
+            let stored = self
+                .entries
+                .get(&id)
+                .and_then(Option::as_ref)
+                .ok_or(Error::Invalid("missing bundle payload"))?;
+            stored
+                .page
+                .write_to_bundle(&mut meta_frame, &mut bulk_builder)?;
         }
 
-        // 5. Sort lookup tables canonically and encode `.gd2m` manifest.
+        let bulk_frames = bulk_builder.into_frames();
+        let (wire, raw_len, raw_digest, codec) =
+            encode_bundle(bid.0, &meta_frame, &bulk_frames, encode_frame)?;
+        let bundle_b3 = *blake3::hash(&wire).as_bytes();
+        let stored_len = wire.len() as u32;
+
+        let mut deps = spec.deps.clone();
+        deps.sort_unstable();
+        deps.dedup();
+        let row = Bucket {
+            role: spec.role,
+            name: spec.name.clone(),
+            deps,
+            codec,
+            bundle_b3,
+            stored_len,
+            raw_len,
+            raw_digest,
+            slot_start: start as u32,
+            slot_end: end as u32,
+            extra_slots,
+        };
+        let bundle = EncodedBundle {
+            bucket: bid,
+            name: spec.name.clone(),
+            role: spec.role,
+            bundle_b3,
+            raw_digest,
+            stored_len,
+            raw_len,
+            codec,
+            bytes: wire,
+        };
+        Ok(EncodedBucket { row, bundle })
+    }
+
+    /// Write the manifest over the encoded buckets, which are given in the order of the layout.
+    pub fn finish<F>(self, buckets: Vec<EncodedBucket>, mut encode_frame: F) -> Result<EncodedStore>
+    where
+        F: FnMut(&[u8]) -> Result<(Codec, Vec<u8>)>,
+    {
+        let in_order = (0_usize..)
+            .zip(&buckets)
+            .all(|(ord, bucket)| bucket.bundle.bucket.index() == ord);
+        if buckets.len() != self.bucket_count() || !in_order {
+            return Err(Error::Invalid("encoded buckets of another partition"));
+        }
+        let total_raw: u64 = buckets.iter().map(|b| u64::from(b.row.raw_len)).sum();
+        if total_raw > MAX_TOTAL_RAW {
+            return Err(Error::Limit("raw payload"));
+        }
+        let (manifest_buckets, encoded_bundles): (Vec<Bucket>, Vec<EncodedBundle>) = buckets
+            .into_iter()
+            .map(|encoded| (encoded.row, encoded.bundle))
+            .unzip();
+        let layout = self.layout;
+
+        // Sort lookup tables canonically and encode `.gd2m` manifest.
         let mut heroes = layout.heroes;
         heroes.sort_by_key(|h| h.hero_id);
         let mut units = layout.units;
@@ -466,8 +562,8 @@ impl Writer {
         let body = ManifestBody {
             identity: self.identity,
             buckets: manifest_buckets,
-            entries: ordered_entries,
-            by_id,
+            entries: self.ordered_entries,
+            by_id: self.by_id,
             plans: layout.plans,
             heroes,
             units,

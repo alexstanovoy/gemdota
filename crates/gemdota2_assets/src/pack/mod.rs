@@ -12,7 +12,10 @@ pub use bundle::{
     decode_bundle_wire, decompress_frame, encode_bundle, parse_flat_header,
     transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
 };
-pub use writer::{BucketSpec, EncodedBundle, EncodedStore, PartitionLayout, Writer};
+pub use writer::{
+    BucketSpec, EncodedBucket, EncodedBundle, EncodedStore, Partition, PartitionLayout,
+    PreparedEntry, Writer,
+};
 
 use std::{collections::BTreeSet, fmt, ops::Range};
 

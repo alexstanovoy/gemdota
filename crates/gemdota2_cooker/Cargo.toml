@@ -25,6 +25,7 @@ heatel_dota.workspace = true
 libm.workspace = true
 lz4_flex = { workspace = true, features = ["std", "safe-decode", "checked-decode", "safe-encode"] }
 png.workspace = true
+rayon.workspace = true
 resvg.workspace = true
 ruzstd = { workspace = true, features = ["std"] }
 texture2ddecoder.workspace = true
