@@ -45,6 +45,11 @@ class Scope:
     def __contains__(self, name: str) -> bool:
         return any(crate.name == name for crate in self.crates)
 
+    def __str__(self) -> str:
+        """How many crates that is."""
+        count = len(self.crates)
+        return f"all {count} crates" if count == len(self.workspace) else f"{count} crate{'' if count == 1 else 's'}"
+
     def packages(self, names: Iterable[str]) -> tuple[str, ...]:
         """How cargo is told to take these crates."""
         chosen = sorted(set(names))
@@ -80,15 +85,20 @@ def crate_of(package: dict, names: set[str], root: Path) -> Crate:
 
 def changed_files(base: str | None) -> tuple[str, set[str]]:
     """What the change is measured from, and its files. One that has moved counts at both its places."""
-    known = git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/main")
-    base = base or ("origin/main" if known else "main")
+    itself = base is None and not git("for-each-ref", "refs/remotes/origin/main")
+    base = base or ("main" if itself else "origin/main")
     try:
         start = git("merge-base", "HEAD", base)
     except Refusal:
         raise Refusal(2, f"GATE-FAIL HEAD has no merge-base with {base}: name another with --base, or check every crate with --all") from None
     edited = git("diff", "--name-only", "--no-renames", "-z", start)
     added = git("ls-files", "--others", "--exclude-standard", "-z")
-    return f"{base} ({start[:12]})", {name for name in (edited + "\0" + added).split("\0") if name}
+    files = {name for name in (edited + "\0" + added).split("\0") if name}
+    if itself and (git("branch", "--show-current") == base or not files and start == git("rev-parse", "HEAD")):
+        # What was committed there would be no change.
+        raise Refusal(2, f"GATE-FAIL HEAD is {base} itself, and there is no origin/{base} to tell what changed on it: name a commit with --base, or check "
+                      "every crate with --all")
+    return f"{base} ({start[:12]})", files
 
 
 def touched_by(files: set[str], crates: tuple[Crate, ...], root: Path = ROOT) -> set[str]:
@@ -142,7 +152,8 @@ def scope(tier: str, base: str | None, every_crate: bool, root: Path = ROOT) -> 
         return Scope(crates, crates, "every crate")
     since, files = changed_files(base)
     if shared := sorted(file for file in files if SHARED.fullmatch(file)):
-        return Scope(crates, crates, f"every crate: {shared[0]} changed since {since}")
+        name = os.fsencode(shared[0]).decode(errors="backslashreplace")
+        return Scope(crates, crates, f"every crate: {name} changed since {since}")
     names = touched = touched_by(files, crates, root)
     if tier == "extended":
         names = with_consumers(touched, crates)

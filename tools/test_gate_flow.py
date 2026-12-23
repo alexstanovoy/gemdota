@@ -217,7 +217,7 @@ class GateRepository(unittest.TestCase):
         self.trace.write_text("")
         done = self.gate(*arguments, **environment)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertRegex(done.stdout.splitlines()[-1], r"^GATE-OK (standard|extended|full) \(")
+        self.assertRegex(done.stdout.splitlines()[-1], r"^GATE-OK (standard|extended|full) \((\d+ crates?|all \d+ crates)\): ")
         self.told = done.stdout
         return sorted(self.trace.read_text().splitlines())
 
@@ -245,7 +245,7 @@ class GateFlow(GateRepository):
 
     def test_a_standard_gate_runs_all_that_needs_no_browser(self):
         self.assertEqual(self.passes(), self.calls(STANDARD))
-        self.assertIn("GATE-OK standard (11 steps ran, 0 had passed", self.told)
+        self.assertIn(f"GATE-OK standard (all {len(CRATES)} crates): 11 steps ran, 0 had passed", self.told)
         self.assertRegex(self.told, r"ok      tests \S+ s \(3 passed, 0 failed, 1 ignored\)")
 
     def test_each_tier_holds_the_ones_before_it(self):
@@ -307,7 +307,7 @@ class GateFlow(GateRepository):
     def test_nothing_that_passed_runs_again_with_the_same_tree(self):
         self.passes()
         self.assertEqual(self.passes(), [])
-        self.assertIn("GATE-OK standard (0 steps ran, 11 had passed", self.told)
+        self.assertIn(f"GATE-OK standard (all {len(CRATES)} crates): 0 steps ran, 11 had passed", self.told)
         self.assertEqual(self.passes("--again"), self.calls(STANDARD))
 
     def test_a_run_after_a_failure_goes_on_where_it_stopped(self):

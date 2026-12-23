@@ -45,9 +45,9 @@ class Refusal(Exception):
 
 
 def git(*arguments: str, cwd: Path = ROOT, environment: dict[str, str] | None = None) -> str:
-    """What git says about the repository `cwd` is in, whichever one a hook that runs the gate names."""
+    """What git says about the repository `cwd` is in, whichever one a hook that runs the gate names. A name of a file in it need not be text."""
     around = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
-    done = subprocess.run(["git", *arguments], cwd=cwd, env=around | (environment or {}), capture_output=True, text=True)
+    done = subprocess.run(["git", *arguments], cwd=cwd, env=around | (environment or {}), capture_output=True, text=True, errors="surrogateescape")
     if done.returncode != 0:
         raise Refusal(2, f"GATE-FAIL git {' '.join(arguments[:2])}: {done.stderr.strip()}")
     return done.stdout.strip()

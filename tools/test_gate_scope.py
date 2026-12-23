@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Which crates tools/gate checks after a change: in the scratch repository of tools/test_gate_flow.py, and in this one."""
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -86,6 +87,7 @@ class ChangeOfACrate(flow.GateRepository):
     def test_standard_checks_the_crate_that_changed_and_nothing_that_builds_on_it(self):
         self.assertEqual(self.passes(), self.calls(STATIC, OF_UI))
         self.assertIn("  crates  gemdota2_ui changed since main (", self.told)
+        self.assertIn("GATE-OK standard (1 crate): ", self.told)
 
     def test_standard_runs_the_scenarios_when_they_changed_and_the_tests_of_no_other_crate(self):
         self.back()
@@ -105,6 +107,7 @@ class ChangeOfACrate(flow.GateRepository):
             "tests": tests(WITH_UI, f"--lib --bins --test ui {SKIPPED}"), "doc-tests": tests(WITH_UI, "--doc"), "clippy": clippy(*WITH_UI)}))
         self.assertIn("gemdota2_ui changed since main (", self.told)
         self.assertIn("; built on that: gemdota2_client, gemdota2_e2e, gemdota2_native, gemdota2_testkit, gemdota2_web\n", self.told)
+        self.assertIn("GATE-OK extended (6 crates): ", self.told)
 
     def test_extended_starts_no_browser_for_a_crate_that_no_page_is_built_of(self):
         self.back()
@@ -196,6 +199,7 @@ class ChangeOfACrate(flow.GateRepository):
         self.assertEqual(self.of_crates(), {})
         self.assertEqual(self.passes(), self.calls(STATIC, {"test-gate-more": "test_gate_more.py"}))
         self.assertIn("  crates  no crate: none changed since main (", self.told)
+        self.assertIn("GATE-OK standard (0 crates): ", self.told)
 
     # --- what counts as a change
 
@@ -239,6 +243,33 @@ class ChangeOfACrate(flow.GateRepository):
         self.refused(2, "GATE-FAIL HEAD has no merge-base with main: ")
         self.assertEqual(self.of_crates("--all")["clippy"], {"every crate"})
 
+    def test_the_main_branch_is_not_compared_with_itself(self):
+        """A commit on it would be no change, whatever is in it."""
+        itself = "GATE-FAIL HEAD is main itself, and there is no origin/main to tell what changed on it: name a commit with --base, or check every crate with --all"
+        self.git("checkout", "-q", "main")
+        self.refused(2, itself)
+        self.commit()
+        for tier in ("standard", "extended"):
+            self.refused(2, itself, tier)
+        self.git("checkout", "-q", "--detach")
+        self.refused(2, itself)
+        self.assertEqual(self.of_crates("--base", "HEAD~1")["clippy"], {"gemdota2_ui"})
+        self.assertEqual(self.of_crates("--all")["clippy"], {"every crate"})
+        self.assertEqual(self.of_crates("full")["clippy"], {"every crate"})
+        self.git("checkout", "-q", "main")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD~1")
+        self.assertEqual(self.of_crates()["clippy"], {"gemdota2_ui"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.of_crates(), {}, "it is all there already")
+
+    def test_a_name_that_is_no_text_counts_as_any_other(self):
+        name = os.fsencode(self.repo / "crates/sample/src") + b"/\xff.txt"
+        with open(name, "w"):
+            self.assertEqual(self.of_crates()["clippy"], {"gemdota2_ui", "sample"})
+        os.rename(name, os.fsencode(self.repo / "tools") + b"/gate\xff")
+        self.assertEqual(self.of_crates()["clippy"], {"every crate"})
+        self.assertIn(r"  crates  every crate: tools/gate\xff changed since main (", self.told)
+
     def test_a_file_that_other_crates_compile_or_start_is_part_of_them_as_well(self):
         self.write("crates/sample/src/lib.rs", '#[path = "../../gemdota2_ui/src/shared.rs"]\nmod shared;\n')
         self.write("crates/gemdota2_audio/src/lib.rs", 'include!("../../../tools/guard.rs");\nfn page() { tools.join("serve.py") }\n')
@@ -260,7 +291,7 @@ class ChangeOfACrate(flow.GateRepository):
         self.assert_touched({"tools/leases.py": {"sample"}, "tools/locks.py": {"sample"}, "tools/page.py": {"gemdota2_audio"}, "tools/unrelated.py": None})
 
     def assert_touched(self, files: dict[str, set[str] | None]):
-        """That a change of each file, or that it is new or gone, touches these crates. None: no crate."""
+        """That each file touches these crates when it is new or has changed, and when it is gone. None: no crate."""
         self.commit()
         self.git("branch", "-f", "main")
         for name, touched in files.items():
@@ -268,9 +299,10 @@ class ChangeOfACrate(flow.GateRepository):
                 self.write(name, "changed")
                 self.assertEqual(self.of_crates().get("clippy"), touched)
                 self.back()
-                (self.repo / name).unlink(missing_ok=True)
-                self.assertEqual(self.of_crates().get("clippy"), touched if self.git("ls-files", name) else None)
-                self.back()
+                if (self.repo / name).is_file():
+                    (self.repo / name).unlink()
+                    self.assertEqual(self.of_crates().get("clippy"), touched)
+                    self.back()
 
     def test_a_browser_test_that_no_step_would_run_is_found_wherever_it_hides(self):
         self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod chromium {\n    #[test]\n    fn page() {}\n}\n")
@@ -290,8 +322,14 @@ class ChangeOfACrate(flow.GateRepository):
                 self.assertEqual(never_run(self.repo), [name.removeprefix("crates/")])
                 (self.repo / name).unlink()
 
-    def test_a_step_for_no_crate_that_changed_is_none(self):
-        self.refused(2, "no such step: scenarios (steps for what changed: ", "--only", "scenarios")
+    def test_a_step_for_no_crate_that_changed_is_refused_with_the_way_to_run_it(self):
+        self.refused(2, "GATE-FAIL scenarios: for no crate that changed; --all checks every crate\n", "--only", "scenarios", "--only", "tests")
+        told = self.refused(2, "GATE-FAIL no such step: wasm-check (steps: ", "--only", "wasm-check", "--only", "scenarios")
+        self.assertNotIn("--all", told)
+        self.refused(3, "GATE-PARTIAL", "--all", "--only", "scenarios")
+
+    def test_a_full_gate_takes_no_base(self):
+        self.refused(2, "tools/gate: error: argument --base: not allowed with full, which checks every crate", "full", "--base", "main")
 
 
 class ThisRepository(unittest.TestCase):

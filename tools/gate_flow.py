@@ -468,14 +468,19 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="say what would run and run nothing")
     parser.add_argument("--only", action="append", default=[], metavar="STEP", help="run this step, and the builds it needs, to iterate on it; may be "
                         "given again; never a pass")
-    return parser.parse_args(argv)
+    options = parser.parse_args(argv)
+    if options.base and options.tier == "full":
+        parser.error("argument --base: not allowed with full, which checks every crate")
+    return options
 
 
-def chosen_names(steps: list[Step], only: list[str]) -> set[str]:
+def chosen_names(steps: list[Step], only: list[str], of_every_crate: list[Step]) -> set[str]:
     names = {step.name for step in steps}
-    unknown = sorted(set(only) - names)
-    if unknown:
-        raise Refusal(2, f"GATE-FAIL no such step: {', '.join(unknown)} (steps for what changed: {', '.join(step.name for step in steps)})")
+    left_out = sorted(set(only) - names)
+    if unknown := sorted(set(left_out) - {step.name for step in of_every_crate}):
+        raise Refusal(2, f"GATE-FAIL no such step: {', '.join(unknown)} (steps: {', '.join(step.name for step in of_every_crate)})")
+    if left_out:
+        raise Refusal(2, f"GATE-FAIL {', '.join(left_out)}: for no crate that changed; --all checks every crate")
     return set(only) | {step.name for step in steps if set(step.builds_for) & set(only)} if only else names
 
 
@@ -521,8 +526,9 @@ def gate(options: argparse.Namespace) -> int:
     needs_an_ignored_target()
     tree, machine = tree_key(), gate_machine.key()
     scope = gate_scope.scope(options.tier, options.base, options.all)  # after the tree, so that no later change goes unseen
-    steps = gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""), scope, options.wasm)
-    names = chosen_names(steps, options.only)
+    steps, of_every_crate = (gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""), crates, options.wasm)
+                             for crates in (scope, gate_scope.Scope(scope.workspace, scope.workspace, "")))
+    names = chosen_names(steps, options.only, of_every_crate)
     logs = SCRATCH / options.tier
     logs.mkdir(parents=True, exist_ok=True)
     passed = Passed((ROOT / git("rev-parse", "--git-common-dir")).resolve() / "gate-passed", hashlib.sha256((tree + machine).encode()).hexdigest())
@@ -540,10 +546,10 @@ def gate(options: argparse.Namespace) -> int:
                 runner.take(audit.step())
             elif missing is not None and due and not options.dry_run:
                 print(f"  --      build-audit: skipped ({missing})")
-        return conclude(options, runner, time.monotonic() - began)
+        return conclude(options, runner, scope, time.monotonic() - began)
 
 
-def conclude(options: argparse.Namespace, runner: Runner, seconds: float) -> int:
+def conclude(options: argparse.Namespace, runner: Runner, scope: gate_scope.Scope, seconds: float) -> int:
     tally = runner.tally
     told = f"{len(tally.ran)} steps ran, {len(tally.reused)} had passed; {seconds:.0f} s"
     failure = runner.outcome()  # asked once no signal is left to its handler
@@ -556,5 +562,5 @@ def conclude(options: argparse.Namespace, runner: Runner, seconds: float) -> int
     if options.only:
         print(f"GATE-PARTIAL {options.tier}: only {', '.join(options.only)} ({told}): that is not a pass")
         return 3
-    print(f"GATE-OK {options.tier} ({told})")
+    print(f"GATE-OK {options.tier} ({scope}): {told}")
     return 0
