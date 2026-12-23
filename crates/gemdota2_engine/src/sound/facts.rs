@@ -4,13 +4,13 @@ use super::{
     Part, Soundtrack, change,
     desk::Desk,
     projection::point,
-    scene::{Digest, Loop, Missile, Scene, name, rewarded},
+    scene::{Digest, Loop, Missile, Scene, name},
 };
-use crate::api::{Fact, TickContext};
+use crate::api::{Fact, TickContext, gold_earned};
 use alloc::{collections::BTreeMap, vec::Vec};
 use dotaoss_proto::{
-    EntityId, EventKind, Fixed, FlightEnd, GoldAward, Inflictor, ItemId, ObjectiveKind, SlotId,
-    Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    EntityId, EventKind, Fixed, FlightEnd, Inflictor, ItemId, ObjectiveKind, SlotId, Team,
+    TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{
     Audience, AudioEngine, End, Error, HookId, Key, Origins, Point, Request, Source, Trigger,
@@ -186,6 +186,16 @@ impl Tick<'_> {
     }
 
     fn fact(&mut self, fact: &Fact<'_>) -> Result<(), Error> {
+        let paid = self.pays(fact.event());
+        self.happened(fact, paid)?;
+        if paid {
+            self.own(Trigger::GoldAward, "", fact.occurrence().id(), Part::Purse)?;
+        }
+        Ok(())
+    }
+
+    /// What everyone hears of a fact, which has `paid` the player or has not.
+    fn happened(&mut self, fact: &Fact<'_>, paid: bool) -> Result<(), Error> {
         let id = fact.occurrence().id();
         match fact.event() {
             EventKind::AbilityCast { .. } => self.cast(id, fact.event()),
@@ -240,19 +250,13 @@ impl Tick<'_> {
                 unit,
                 killer,
                 denied,
-                awards,
-                bounty_gross,
                 ..
             } => {
-                let awards = awards.as_deref().map(Vec::as_slice);
-                let coins = self.paid(*killer, awards, *bounty_gross);
                 // A hero that ends its own life has denied nobody.
                 let own = killer.filter(|killer| killer != unit);
                 let deny = *denied && own.is_some() && own == self.hero();
                 self.death(id, *unit)?;
-                if coins {
-                    self.own(Trigger::GoldAward, "", id, Part::Purse)?;
-                } else if deny {
+                if deny && !paid {
                     self.own(Trigger::Deny, "", id, Part::Purse)?;
                 }
                 Ok(())
@@ -264,21 +268,19 @@ impl Tick<'_> {
         }
     }
 
-    /// Whether a fall filled the player's own purse. Without a breakdown of who was paid, the
-    /// bounty is the last hitter's.
-    fn paid(
-        &self,
-        killer: Option<EntityId>,
-        awards: Option<&[GoldAward]>,
-        bounty: Option<u16>,
-    ) -> bool {
-        if let Some(awards) = awards {
-            let mut own = awards.iter().filter(|a| Some(a.recipient) == self.seat);
-            return own.any(|award| award.gross > 0);
-        }
-        let killer = killer.and_then(|id| self.scene.seen(self.view, id));
-        let owner = killer.and_then(|killer| killer.owner);
-        owner.is_some() && owner == self.seat && rewarded(awards, bounty)
+    /// Whether `event` filled the player's own purse.
+    fn pays(&self, event: &EventKind) -> bool {
+        let Some(seat) = self.seat else {
+            return false;
+        };
+        let player = self.view.player(seat);
+        player.is_some_and(|player| {
+            let payee = |unit| {
+                let seen = self.scene.seen(self.view, unit)?;
+                Some((seen.owner, seen.team))
+            };
+            gold_earned(event, (seat, player.team), payee) > 0
+        })
     }
 
     /// Items, runes and the places of the map.
