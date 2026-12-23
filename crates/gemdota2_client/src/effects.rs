@@ -40,10 +40,12 @@ use std::{
     sync::Arc,
 };
 
+mod cast_range;
 mod flight;
 mod missile;
 mod windup;
 
+pub use cast_range::CastRange;
 use missile::{Figures, Homing};
 use windup::{Surroundings, Windup};
 
@@ -78,6 +80,7 @@ enum EffectBinding {
     SelectionFlash {
         unit_id: EntityId,
     },
+    CastRange(cast_range::Ring),
 }
 
 /// Active unit selection/hover inputs used to drive stock Dota 7029 selection ring `.vpcf`s.
@@ -96,6 +99,7 @@ pub struct EffectSyncContext<'a> {
     pub terrain: &'a TerrainGrid,
     pub game_micros: i64,
     pub selection: SelectionRingInputs<'a>,
+    pub cast_range: Option<CastRange>,
     pub poses: &'a ActorPoses<'a>,
     /// What windups have started since the last frame.
     pub cues: Vec<WindupCue>,
@@ -146,7 +150,9 @@ impl LiveEffect {
     pub fn is_selection(&self) -> bool {
         matches!(
             self.binding,
-            EffectBinding::Selection { .. } | EffectBinding::SelectionFlash { .. }
+            EffectBinding::Selection { .. }
+                | EffectBinding::SelectionFlash { .. }
+                | EffectBinding::CastRange(_)
         )
     }
 
@@ -488,7 +494,9 @@ impl EffectStage {
                 (MAX_ACTIVE_PROJECTILE_EFFECTS, LiveEffect::is_projectile)
             }
             EffectBinding::Windup(_) => (MAX_ACTIVE_WINDUP_EFFECTS, LiveEffect::is_windup),
-            EffectBinding::Selection { .. } | EffectBinding::SelectionFlash { .. } => {
+            EffectBinding::Selection { .. }
+            | EffectBinding::SelectionFlash { .. }
+            | EffectBinding::CastRange(_) => {
                 (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection)
             }
         };
@@ -597,6 +605,7 @@ impl EffectStage {
             terrain,
             game_micros,
             selection,
+            cast_range,
             poses,
             cues,
         } = ctx;
@@ -619,6 +628,11 @@ impl EffectStage {
             self.start_windups(&cues, figures.around);
             live_projectile_ids = self.sync_missiles(figures, game_micros);
         }
+        self.sync_cast_range(
+            cast_range,
+            figures.map(|figures| figures.around),
+            game_micros,
+        );
 
         // 1b. Spawn / update stock Dota 7029 steady selection & hover rings (`selected_ring.vpcf`)
         //     plus one-shot click flashes (`select_unit.vpcf`) on explicit selection clicks.
@@ -929,6 +943,7 @@ impl EffectStage {
                         *ending_sent = true;
                     }
                 }
+                EffectBinding::CastRange(_) => {}
                 EffectBinding::SelectionFlash { unit_id } => {
                     if let Some(frame) = frame
                         && let Some(unit) = frame.unit(*unit_id)

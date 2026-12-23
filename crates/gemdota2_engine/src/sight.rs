@@ -131,7 +131,10 @@ pub fn spot_visible(
     })
 }
 
-fn standing_rooted<'a>(all: &'a [Vec2], felled: &[u32]) -> impl Iterator<Item = Vec2> + 'a {
+pub(crate) fn standing_rooted<'a>(
+    all: &'a [Vec2],
+    felled: &[u32],
+) -> impl Iterator<Item = Vec2> + 'a {
     let mut down = alloc::vec![false; all.len()];
     for &idx in felled {
         if let Some(slot) = down.get_mut(idx as usize) {

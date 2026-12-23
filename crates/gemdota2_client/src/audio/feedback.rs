@@ -3,12 +3,13 @@
 //! client already shows, so Live and Replay sound the same.
 use super::AudioStage;
 use crate::{Client, ClientError};
-use dotaoss_proto::{Audience, Body, EntityId, PingKind, RejectReason, Speaker, Target, Team};
-use gemdota2_engine::api::{
-    Action, AppError, ChatLine, Input, Instant, MatchSnapshot, Outcome, Perspective, Phase,
-    SoundStage, Soundtrack, VoiceOrder,
+use dotaoss_proto::{
+    Audience, Body, EntityId, ItemSlot, PingKind, RejectReason, Speaker, Target, Team,
 };
-use gemdota2_feed::{Fault, MatchError};
+use gemdota2_engine::api::{
+    Action, ChatLine, Input, Instant, MatchSnapshot, Outcome, Perspective, Phase, SoundStage,
+    Soundtrack, VoiceOrder,
+};
 use gemdota2_ui::Cue;
 
 /// A chat line older than this when it is first seen is history.
@@ -95,13 +96,16 @@ impl AudioStage {
         }
     }
 
-    fn follow_refusals(&mut self, refused: Option<(u32, RejectReason)>, hero: Option<EntityId>) {
-        if refused == std::mem::replace(&mut self.heard.refused, refused) {
-            return;
-        }
-        if let Some((_, reason)) = refused {
-            self.sound(|track| track.refuse(reason, hero));
-        }
+    /// Why the server refused an order, once for each one it `refused`.
+    fn news_of_refusal(&mut self, refused: Option<(u32, RejectReason)>) -> Option<RejectReason> {
+        let known = std::mem::replace(&mut self.heard.refused, refused);
+        refused
+            .filter(|_| refused != known)
+            .map(|(_, reason)| reason)
+    }
+
+    pub(crate) fn refuse(&mut self, reason: RejectReason, item: bool, hero: Option<EntityId>) {
+        self.sound(|track| track.refuse(reason, item, hero));
     }
 
     fn follow_chat(&mut self, snap: &MatchSnapshot<'_>) {
@@ -151,7 +155,7 @@ impl AudioStage {
 }
 
 /// The hero of the seat this client plays from.
-fn own_hero(snap: &MatchSnapshot<'_>) -> Option<EntityId> {
+pub(crate) fn own_hero(snap: &MatchSnapshot<'_>) -> Option<EntityId> {
     let (frame, seat) = (snap.frame.as_ref()?, snap.authority.seat?);
     frame.players().iter().find(|p| p.slot == seat)?.unit
 }
@@ -200,22 +204,18 @@ impl Client {
                 let item = false;
                 VoiceOrder::Cast { ability, item }
             }
+            Action::Use(slot, _) => {
+                let id = match unit.neutral {
+                    Some(neutral) if slot == ItemSlot::NEUTRAL => neutral.artifact,
+                    _ => dotaoss_core::admission::item_in(unit, slot)?.id,
+                };
+                let ability = dotaoss_core::item_def(id)?.key;
+                let item = true;
+                VoiceOrder::Cast { ability, item }
+            }
             _ => return None,
         };
         Some(Spoken::Order(unit.id, order, action.target()))
-    }
-
-    /// The client turned an order down before any server saw it. That is heard like a refusal.
-    pub(crate) fn deny(&mut self, at: Instant, error: &MatchError) {
-        match error {
-            MatchError::App(AppError::Session(Fault::Illegal(reason))) => {
-                let hero = own_hero(&self.session.snapshot(at));
-                self.audio.sound(|track| track.refuse(*reason, hero));
-            }
-            // The order named something the player cannot act on or no longer sees.
-            MatchError::App(AppError::Input(_)) => self.audio.press("cancel"),
-            _ => {}
-        }
     }
 
     /// The player marked the minimap. No server repeats that to them.
@@ -230,6 +230,9 @@ impl Client {
     /// Sound everything up to `at`: the score, what was pressed or told, and the world on screen.
     pub(crate) fn sound_frame(&mut self, at: Instant) -> Result<(), ClientError> {
         self.unsounded = false;
+        if let Some(reason) = self.audio.news_of_refusal(self.session.app().rejection()) {
+            self.refuse(at, self.asked, reason);
+        }
         let snap = self.session.snapshot(at);
         let stage = self.sound_stage(&snap);
         let typing = self.hud.match_hud().is_some_and(|hud| hud.chat_active())
@@ -259,7 +262,6 @@ impl Client {
         audio.follow_chat(&snap);
         let frame = snap.frame.as_ref();
         let hero = own_hero(&snap);
-        audio.follow_refusals(app.rejection(), hero);
         if stage == SoundStage::Draft {
             audio.library.cast(None, std::iter::empty());
         }

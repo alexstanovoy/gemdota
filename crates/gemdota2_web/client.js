@@ -714,6 +714,8 @@ export function bindWebClient({
                 flush();
                 detachSocket(true);
                 client.disconnect(stamp(ms));
+            } else if (kind === "cursor" && i < cmds.length) {
+                canvas.style.cursor = cmds[i++];
             }
         }
     }

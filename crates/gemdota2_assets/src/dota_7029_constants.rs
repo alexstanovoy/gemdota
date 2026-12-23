@@ -142,9 +142,15 @@ pub const SELECTION_SELECTED_RING_PARTICLE: &str = "particles/ui_mouseactions/se
 /// Stock one-shot selection click flash particle. [source: vpk:particles/ui_mouseactions/select_unit.vpcf_c]
 pub const SELECTION_UNIT_PARTICLE: &str = "particles/ui_mouseactions/select_unit.vpcf";
 
-/// Stock unit selection & hover `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE and SELECTION_UNIT_PARTICLE]
-pub const SELECTION_PARTICLE_PATHS: [&str; 2] =
-    [SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE];
+/// Stock ring of a range: CP1.x is its radius, CP1.y its opacity. [source: vpk:particles/ui_mouseactions/range_ring.vpcf_c]
+pub const CAST_RANGE_PARTICLE: &str = "particles/ui_mouseactions/range_ring.vpcf";
+
+/// Stock unit selection, hover & cast range `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE and CAST_RANGE_PARTICLE]
+pub const SELECTION_PARTICLE_PATHS: [&str; 3] = [
+    SELECTION_SELECTED_RING_PARTICLE,
+    SELECTION_UNIT_PARTICLE,
+    CAST_RANGE_PARTICLE,
+];
 
 /// Steady `selected_ring.vpcf` CP1 RGB (0..255) for active selected unit. [source: binary:particles/ui_mouseactions/selected_ring.vpcf]
 pub const SELECTION_RING_ACTIVE_CP1: [f32; 3] = [255.0, 255.0, 255.0];

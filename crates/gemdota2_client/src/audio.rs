@@ -1,5 +1,6 @@
 //! Soundtrack projection, perspective/epoch re-anchoring, and bounded multi-block audio mixing.
 mod feedback;
+pub(crate) use feedback::own_hero;
 mod library;
 
 use crate::{ClientError, cast::ReachedMarker, hydrate};

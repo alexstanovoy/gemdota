@@ -27,7 +27,7 @@ use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{ModifiersState, PhysicalKey},
-    window::{CursorGrabMode, Fullscreen, Window, WindowId},
+    window::{CursorGrabMode, CursorIcon, Fullscreen, Window, WindowId},
 };
 
 const INITIAL_SIZE: [u32; 2] = [1280, 720];
@@ -641,6 +641,14 @@ impl WindowHost {
                     self.fullscreen = on;
                     if let Some(window) = &self.window {
                         window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                    }
+                }
+                HostCommand::SetTargetCursor(on) => {
+                    if let Some(window) = &self.window {
+                        window.set_cursor(match on {
+                            true => CursorIcon::Crosshair,
+                            false => CursorIcon::Default,
+                        });
                     }
                 }
                 HostCommand::Quit => {

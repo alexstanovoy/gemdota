@@ -1090,11 +1090,7 @@ impl World {
             self.confirm_target(stamp, id)?;
         }
 
-        let ability = match action {
-            Action::Learn(s) | Action::Cast(s, _) | Action::ToggleAuto(s) => Some(s),
-            _ => None,
-        };
-        if let Some(index) = ability {
+        if let Some(index) = action.slot() {
             let binding =
                 |view: &WorldView| crate::input::Binding::at(view, view.unit(actor)?, slot, index);
             let displayed = binding(observed).ok_or(InputError::InvalidSlot)?;

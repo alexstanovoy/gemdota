@@ -10,8 +10,8 @@ use gemdota2_assets::{Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
-    CameraRig, ChatLine, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective,
-    Phase, SelectionAction, SelectionScreen, action_hotkey,
+    CameraRig, CastPreferences, ChatLine, Chord, Duration, Gesture, Input, Instant, Keys,
+    LobbyView, PaintRegion, Perspective, Phase, SelectionAction, SelectionScreen, action_hotkey,
 };
 use gemdota2_ui::{
     Image as UiImage, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
@@ -139,6 +139,8 @@ pub enum HostCommand {
     },
     SetPresentMode(PresentModeSetting),
     SetFullscreen(bool),
+    /// Show the cursor that picks a target, or the usual one again.
+    SetTargetCursor(bool),
     Quit,
 }
 
@@ -444,6 +446,8 @@ pub struct MenuStage {
     recordings: Vec<LocalRecording>,
     shader_loading: Option<(u32, u32)>,
     commands: VecDeque<HostCommand>,
+    /// The cursor the host was last told to show.
+    picks_target: bool,
     rebind_errors: u64,
 }
 
@@ -490,6 +494,7 @@ impl Default for MenuStage {
             recordings: Vec::new(),
             shader_loading: None,
             commands: VecDeque::new(),
+            picks_target: false,
             rebind_errors: 0,
         }
     }
@@ -551,6 +556,28 @@ impl MenuStage {
     #[must_use]
     pub fn has_selection(&self) -> bool {
         self.selection.is_some()
+    }
+
+    /// How the settings say abilities and items are cast.
+    pub(crate) fn cast_preferences(&self) -> CastPreferences {
+        let store = &self.settings_store;
+        let on = |name: &str| store.bools.get(name).copied().unwrap_or(false);
+        let timeout = store.sliders.get("dota_ability_self_cast_timeout");
+        // The slider counts in seconds.
+        let millis = timeout.map_or(0, |seconds| seconds.millis().max(0));
+        CastPreferences {
+            quick_abilities: on("DefaultAbilityQuickcastCheckBox"),
+            quick_items: on("DefaultItemQuickcastCheckBox"),
+            double_tap_abilities: on("dota_ability_quick_cast"),
+            double_tap_items: on("dota_item_double_tap_self_cast"),
+            alt_double_tap: on("dota_smart_doubletap"),
+            double_tap: Duration::from_nanos(millis as u64 * 1_000_000),
+        }
+    }
+
+    /// Whether the settings ask for the range of what is being aimed.
+    pub(crate) fn shows_cast_range(&self) -> bool {
+        self.settings_store.bools.get("dota_enable_range_finder") == Some(&true)
     }
 
     #[must_use]
@@ -967,6 +994,13 @@ impl MenuStage {
         if let Some((dash, _)) = &mut self.dashboard {
             dash.set_hero_showcase_tab(tab);
             self.bump_dashboard_revision();
+        }
+    }
+
+    /// Tell the host which cursor to show, if it is another one than before.
+    pub(crate) fn tell_cursor(&mut self, picks_target: bool) {
+        if std::mem::replace(&mut self.picks_target, picks_target) != picks_target {
+            self.push_command(HostCommand::SetTargetCursor(picks_target));
         }
     }
 

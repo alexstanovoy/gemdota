@@ -2,11 +2,14 @@
 //! observation. Final admission still runs when the app consumes the input.
 mod pointer;
 use crate::api::{
-    AbilityKeybind, AbilityPress, Action, Chord, Control, Hotkey, Input, InputError, Keys,
-    MatchSnapshot, PauseRight, Picker, PlaybackKey, Presented, Tick, WorldFrame,
+    AbilityKeybind, AbilityPress, Action, CastSlot, Chord, Control, Duration, Hotkey, Input,
+    InputError, Instant, Keys, MatchSnapshot, PauseRight, Picker, PlaybackKey, Presented, Tick,
+    WorldFrame,
 };
-use crate::input::Binding;
-use dotaoss_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target, Vec2};
+use crate::input::{Binding, item_at};
+use dotaoss_proto::{
+    AbilitySlot, Aim, AlternateAction, Audience, EntityId, RejectReason, SlotId, Target, Vec2,
+};
 pub use pointer::{Gesture, Hover, PointerError, PointerInput};
 
 #[must_use]
@@ -31,8 +34,46 @@ pub enum KeyRoute {
     Learn,
     Aim(Aim),
     Quick(Aim),
+    /// What was pressed cannot be used now, wherever it would be aimed.
+    Refused(CastSlot, RejectReason),
     Issue(Input),
     IssueBatch(alloc::vec::Vec<Input>),
+}
+
+/// How the player wants abilities and items to be cast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CastPreferences {
+    /// Cast at the cursor as soon as the key is pressed.
+    pub quick_abilities: bool,
+    pub quick_items: bool,
+    /// Pressing twice casts on oneself.
+    pub double_tap_abilities: bool,
+    pub double_tap_items: bool,
+    /// The longest time between the two.
+    pub double_tap: Duration,
+    /// ALT with the key does at once what pressing it twice does.
+    pub alt_double_tap: bool,
+}
+
+impl Default for CastPreferences {
+    fn default() -> Self {
+        Self {
+            quick_abilities: false,
+            quick_items: false,
+            double_tap_abilities: true,
+            double_tap_items: true,
+            double_tap: Duration::from_nanos(600_000_000),
+            alt_double_tap: true,
+        }
+    }
+}
+
+/// How a button that casts was pressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Press {
+    Aimed,
+    Quick,
+    Alternate,
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +96,10 @@ pub struct InputRouter {
     keys: Keys,
     captured: Option<(gemdota2_ui::Pointer, Hover)>,
     pending: Option<Pending>,
+    /// The button pressed last, while a second press of it can still be a double tap.
+    tap: Option<(Instant, Binding)>,
     learn: bool,
+    preferences: CastPreferences,
 }
 
 impl InputRouter {
@@ -64,18 +108,45 @@ impl InputRouter {
             keys,
             captured: None,
             pending: None,
+            tap: None,
             learn: false,
+            preferences: CastPreferences::default(),
         }
+    }
+
+    pub fn set_preferences(&mut self, preferences: CastPreferences) {
+        self.preferences = preferences;
     }
 
     pub fn cancel(&mut self) {
         self.pending = None;
+        self.tap = None;
         self.learn = false;
     }
 
     #[must_use]
     pub fn has_pending_or_learn(&self) -> bool {
         self.pending.is_some() || self.learn
+    }
+
+    /// Whether the next click says what an order is aimed at.
+    #[must_use]
+    pub fn aims(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// The unit whose cast waits for an aim, and how far it reaches, in whole world units.
+    #[must_use]
+    pub fn reach(&self, frame: &WorldFrame<'_>) -> Option<(EntityId, i32)> {
+        let Intent::Spell(binding) = self.pending.as_ref()?.intent else {
+            return None;
+        };
+        let actor = frame.unit(binding.actor)?.observation();
+        let range = match binding.slot {
+            CastSlot::Ability(slot) => actor.abilities.get(usize::from(slot.0))?.range?,
+            CastSlot::Item(slot) => item_at(actor, binding.seat, slot)?.range,
+        };
+        (range > 0).then_some((actor.id, range))
     }
 
     #[must_use]
@@ -159,7 +230,7 @@ impl InputRouter {
         let Some(frame) = snap.frame.as_ref() else {
             return Ok(KeyRoute::Ignored);
         };
-        self.route_seated_key(key, shift, frame, seat, snap.selected_unit)
+        self.route_seated_key(key, shift, frame, seat, snap.selected_unit, Some(snap.at))
     }
 
     fn route_pause(&self, snap: &MatchSnapshot<'_>) -> KeyRoute {
@@ -245,7 +316,7 @@ impl InputRouter {
         let Some((key, shift)) = self.keys.command(chord) else {
             return Ok(KeyRoute::Ignored);
         };
-        self.route_seated_key(key, shift, frame, seat, None)
+        self.route_seated_key(key, shift, frame, seat, None, None)
     }
 
     fn route_seated_key(
@@ -255,6 +326,7 @@ impl InputRouter {
         frame: &WorldFrame<'_>,
         seat: SlotId,
         selected_unit: Option<EntityId>,
+        at: Option<Instant>,
     ) -> Result<KeyRoute, InputError> {
         match key {
             Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
@@ -327,6 +399,7 @@ impl InputRouter {
             Hotkey::Attack => Intent::Attack,
             Hotkey::Hold | Hotkey::Stop => {
                 self.learn = false;
+                self.tap = None;
                 let action = if key == Hotkey::Stop {
                     Action::Stop
                 } else {
@@ -334,33 +407,28 @@ impl InputRouter {
                 };
                 return Ok(KeyRoute::Issue(order(stamp, action, shift)));
             }
-            Hotkey::Cast(position) | Hotkey::Quick(position) | Hotkey::Alternate(position) => {
-                let slot = position.resolve(actor)?;
-                let binding = Binding::at(frame.shop_view(), actor, seat, slot)
-                    .ok_or(InputError::InvalidSlot)?;
-                if matches!(key, Hotkey::Alternate(_)) {
-                    self.learn = false;
-                    let action = match binding.alternate {
-                        Some(AlternateAction::ToggleAuto) => Action::ToggleAuto(slot),
-                        Some(AlternateAction::SelfUnit) => {
-                            Action::Cast(slot, Target::Unit(actor.id))
-                        }
-                        Some(AlternateAction::SelfPosition) => {
-                            Action::Cast(slot, Target::Pos(actor.pos))
-                        }
-                        _ => return Ok(KeyRoute::Ignored),
+            Hotkey::Cast(place) | Hotkey::Quick(place) | Hotkey::Alternate(place) => {
+                let slot = place.resolve(actor)?;
+                let press = match key {
+                    Hotkey::Alternate(_) => Press::Alternate,
+                    Hotkey::Quick(_) => Press::Quick,
+                    _ if self.preferences.quick(slot) => Press::Quick,
+                    _ => Press::Aimed,
+                };
+                let Some(binding) = Binding::at(frame.shop_view(), actor, seat, slot) else {
+                    self.cancel();
+                    return match slot {
+                        CastSlot::Item(_) => Ok(KeyRoute::Refused(slot, RejectReason::EmptySlot)),
+                        CastSlot::Ability(_) => Err(InputError::InvalidSlot),
                     };
-                    return Ok(KeyRoute::Issue(order(stamp, action, shift)));
-                }
-                return Ok(self.arm(
-                    AbilityPress { stamp, binding },
-                    shift,
-                    matches!(key, Hotkey::Quick(_)),
-                ));
+                };
+                let button = AbilityPress { stamp, binding };
+                return Ok(self.arm(button, press, shift, frame, at));
             }
             _ => unreachable!("local shortcuts already handled"),
         };
         self.learn = false;
+        self.tap = None;
         self.pending = Some(Pending {
             first: stamp,
             seat,
@@ -393,22 +461,58 @@ impl InputRouter {
         });
         KeyRoute::Aim(Aim::Point)
     }
-    pub fn ability(&mut self, button: AbilityPress, shift: bool) -> KeyRoute {
-        self.arm(button, shift, false)
+
+    fn ability(
+        &mut self,
+        button: AbilityPress,
+        shift: bool,
+        frame: &WorldFrame<'_>,
+        at: Instant,
+    ) -> KeyRoute {
+        self.arm(button, Press::Aimed, shift, frame, Some(at))
     }
 
-    fn arm(&mut self, button: AbilityPress, shift: bool, quick: bool) -> KeyRoute {
+    fn arm(
+        &mut self,
+        button: AbilityPress,
+        press: Press,
+        shift: bool,
+        frame: &WorldFrame<'_>,
+        at: Option<Instant>,
+    ) -> KeyRoute {
         self.pending = None;
+        let earlier = self.tap.take();
+        let learn = core::mem::take(&mut self.learn);
         let AbilityPress { stamp, binding } = button;
-        if core::mem::take(&mut self.learn) {
-            return KeyRoute::Issue(Input::Play(stamp, Action::Learn(binding.slot)));
+        if learn
+            && press != Press::Alternate
+            && let CastSlot::Ability(slot) = binding.slot
+        {
+            return KeyRoute::Issue(Input::Play(stamp, Action::Learn(slot)));
         }
-        if binding.aim == Aim::Own {
-            return KeyRoute::Issue(order(
-                stamp,
-                Action::Cast(binding.slot, Target::None),
-                shift,
-            ));
+        let Some(actor) = frame.unit(binding.actor).map(|unit| unit.observation()) else {
+            return KeyRoute::Ignored;
+        };
+        let toggles = binding.alternate == Some(AlternateAction::ToggleAuto);
+        let alternate = press == Press::Alternate && (self.preferences.alt_double_tap || toggles);
+        // Two presses do not switch how an ability casts by itself, which only ALT does.
+        let twice = !toggles && self.preferences.is_double_tap(binding, earlier, at);
+        if (alternate || twice)
+            && let Some(action) = binding.alternate(actor, frame.map_id())
+        {
+            return KeyRoute::Issue(order(stamp, action, shift));
+        }
+        // A refused press can be the first of two: a dispenser out of one ward still switches.
+        self.tap = at.map(|at| (at, binding));
+        if let Some(reason) = binding.refusal(actor) {
+            return KeyRoute::Refused(binding.slot, reason);
+        }
+        let Some(aim) = binding.aim else {
+            return KeyRoute::Refused(binding.slot, RejectReason::NotCastable);
+        };
+        if aim == Aim::Own {
+            self.tap = None;
+            return KeyRoute::Issue(order(stamp, binding.slot.cast(Target::None), shift));
         }
         self.pending = Some(Pending {
             first: stamp,
@@ -417,10 +521,10 @@ impl InputRouter {
             intent: Intent::Spell(binding),
             shift,
         });
-        if quick {
-            KeyRoute::Quick(binding.aim)
+        if press == Press::Quick {
+            KeyRoute::Quick(aim)
         } else {
-            KeyRoute::Aim(binding.aim)
+            KeyRoute::Aim(aim)
         }
     }
 
@@ -467,14 +571,21 @@ impl InputRouter {
                 {
                     return Err(InputError::ChangedBinding);
                 }
-                let aim = match (binding.aim, target) {
+                let aim = binding.aim.ok_or(InputError::InvalidTarget)?;
+                let aim = match (aim, target) {
                     (Aim::Unit | Aim::Building, Some(unit)) => unit,
-                    (Aim::Point | Aim::Building | Aim::Tree, _) => Target::Pos(ground()?),
+                    (Aim::Point | Aim::Building, _) => Target::Pos(ground()?),
+                    (Aim::Tree, unit) => match (ray.tree(), unit) {
+                        (Some(tree), _) => Target::Pos(tree),
+                        (None, Some(unit)) if binding.is_given() => unit,
+                        _ => return Err(InputError::NoTree),
+                    },
                     _ => return Err(InputError::InvalidTarget),
                 };
-                Action::Cast(binding.slot, aim)
+                binding.slot.cast(aim)
             }
         };
+        self.tap = None;
         Ok(Some(order(stamp, action, pending.shift)))
     }
 }
@@ -484,10 +595,38 @@ fn order(stamp: Presented, action: Action, shift: bool) -> Input {
     if shift { input.with_shift() } else { input }
 }
 
+impl CastPreferences {
+    fn quick(&self, slot: CastSlot) -> bool {
+        match slot {
+            CastSlot::Ability(_) => self.quick_abilities,
+            CastSlot::Item(_) => self.quick_items,
+        }
+    }
+
+    /// Whether pressing `button` at `at` is the second of two presses in a row.
+    fn is_double_tap(
+        &self,
+        button: Binding,
+        earlier: Option<(Instant, Binding)>,
+        at: Option<Instant>,
+    ) -> bool {
+        let wanted = match button.slot {
+            CastSlot::Ability(_) => self.double_tap_abilities,
+            CastSlot::Item(_) => self.double_tap_items,
+        };
+        let (Some((first, pressed)), Some(at)) = (earlier, at) else {
+            return false;
+        };
+        let close = at.since(first).is_ok_and(|gap| gap <= self.double_tap);
+        wanted && close && pressed == button
+    }
+}
+
 impl AbilityKeybind {
-    fn resolve(self, actor: &dotaoss_proto::UnitView) -> Result<AbilitySlot, InputError> {
+    fn resolve(self, actor: &dotaoss_proto::UnitView) -> Result<CastSlot, InputError> {
         match self {
-            Self::Slot(index) => Ok(AbilitySlot(index)),
+            Self::Item(slot) => Ok(CastSlot::Item(slot)),
+            Self::Slot(index) => Ok(CastSlot::Ability(AbilitySlot(index))),
             Self::Ultimate => actor
                 .abilities
                 .iter()
@@ -495,7 +634,7 @@ impl AbilityKeybind {
                     a.visible && dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate)
                 })
                 .and_then(|i| u8::try_from(i).ok())
-                .map(AbilitySlot)
+                .map(|slot| CastSlot::Ability(AbilitySlot(slot)))
                 .ok_or(InputError::InvalidSlot),
         }
     }

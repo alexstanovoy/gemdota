@@ -1,9 +1,9 @@
 //! Resolve a cooked Pack v8 `DefaultKeymap` template once at load. Interpret
 //! binder names as data. In particular no console command in a profile is executed.
 use crate::api::Perspective;
-use alloc::{collections::BTreeMap, string::String};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::str::FromStr;
-use dotaoss_proto::Team;
+use dotaoss_proto::{ItemSlot, Team};
 use gemdota2_assets::DefaultKeymap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +85,11 @@ impl Chord {
         out
     }
 
+    /// This key with ALT held, and nothing for one that is pressed with ALT already.
+    fn with_alt(self) -> Option<Self> {
+        (!self.alt).then_some(Self { alt: true, ..self })
+    }
+
     fn add(&mut self, modifier: &str) -> Result<(), KeyError> {
         let flag = if modifier.eq_ignore_ascii_case("ALT") {
             &mut self.alt
@@ -148,10 +153,33 @@ fn w3c_code_token(code: &str) -> Option<&str> {
     })
 }
 
+/// What a chord casts, by its place in the interface. An item is cast like an ability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AbilityKeybind {
     Slot(u8),
     Ultimate,
+    Item(ItemSlot),
+}
+
+impl AbilityKeybind {
+    /// A place by the stock name of its binder, without the way it is cast.
+    fn from_binder(name: &str) -> Option<Self> {
+        Some(match name {
+            "AbilityPrimary1" => Self::Slot(0),
+            "AbilityPrimary2" => Self::Slot(1),
+            "AbilityPrimary3" => Self::Slot(2),
+            "AbilitySecondary1" => Self::Slot(3),
+            "AbilitySecondary2" => Self::Slot(4),
+            "AbilityUltimate" => Self::Ultimate,
+            "InventoryTP" => Self::Item(ItemSlot::TOWN_PORTAL),
+            "InventoryNeutral" => Self::Item(ItemSlot::NEUTRAL),
+            _ => {
+                let place = name.strip_prefix("Inventory")?.parse::<u8>().ok()?;
+                let main = 1..=dotaoss_core::rules::INVENTORY_SLOTS as u8;
+                Self::Item(ItemSlot(main.contains(&place).then_some(place - 1)?))
+            }
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,22 +272,13 @@ fn action(name: &str) -> Option<Hotkey> {
                 .unwrap_or(name);
             let (binder, mode): (&str, fn(AbilityKeybind) -> Hotkey) =
                 if let Some(key) = name.strip_suffix("AutoCast") {
-                    (key, Alternate)
+                    (key.strip_suffix("Quick").unwrap_or(key), Alternate)
                 } else if let Some(key) = name.strip_suffix("QuickCast") {
                     (key, Quick)
                 } else {
                     (name, Cast)
                 };
-            let slot = match binder {
-                "AbilityPrimary1" => AbilityKeybind::Slot(0),
-                "AbilityPrimary2" => AbilityKeybind::Slot(1),
-                "AbilityPrimary3" => AbilityKeybind::Slot(2),
-                "AbilitySecondary1" => AbilityKeybind::Slot(3),
-                "AbilitySecondary2" => AbilityKeybind::Slot(4),
-                "AbilityUltimate" => AbilityKeybind::Ultimate,
-                _ => return None,
-            };
-            Some(mode(slot))
+            AbilityKeybind::from_binder(binder).map(mode)
         }
     }
 }
@@ -288,6 +307,26 @@ impl Default for Keys {
     }
 }
 
+/// Which of two intents keeps a chord that a template gives to both. The stock templates put the
+/// scroll on the key of an ability or of the scoreboard, and items on ALT with an ability's key.
+fn precedence(key: Hotkey) -> u8 {
+    match key {
+        Hotkey::Alternate(AbilityKeybind::Item(_)) => 0,
+        Hotkey::Alternate(_) => 1,
+        Hotkey::Cast(AbilityKeybind::Item(_)) | Hotkey::Quick(AbilityKeybind::Item(_)) => 2,
+        _ => 3,
+    }
+}
+
+fn bind(keys: &mut BTreeMap<Chord, Hotkey>, chord: Chord, intent: Hotkey) -> Result<(), KeyError> {
+    match keys.get(&chord) {
+        Some(&bound) if bound == intent || precedence(bound) > precedence(intent) => {}
+        Some(&bound) if precedence(bound) == precedence(intent) => return Err(KeyError::Conflict),
+        _ => drop(keys.insert(chord, intent)),
+    }
+    Ok(())
+}
+
 impl Keys {
     /// Load a named template (or `keymap.default_template` when `None`) from a
     /// cooked Pack v8 `DefaultKeymap`.
@@ -309,8 +348,8 @@ impl Keys {
                 if playback.insert(chord, pb).is_some_and(|old| old != pb) {
                     return Err(KeyError::Conflict);
                 }
-            } else if keys.insert(chord, intent).is_some_and(|old| old != intent) {
-                return Err(KeyError::Conflict);
+            } else {
+                bind(&mut keys, chord, intent)?;
             }
         }
         for (&chord, &pb) in &playback {
@@ -413,6 +452,31 @@ impl Keys {
             .map(|(&chord, _)| chord)
     }
 
+    /// The chord shown on the button of `place`: the one that casts it, or casts it quickly.
+    #[must_use]
+    pub fn chord_for_cast(&self, place: AbilityKeybind) -> Option<Chord> {
+        let bound = |wanted| {
+            let mut bindings = self.bindings.iter();
+            bindings.find_map(|(&chord, &key)| (key == wanted).then_some(chord))
+        };
+        bound(Hotkey::Cast(place)).or_else(|| bound(Hotkey::Quick(place)))
+    }
+
+    /// Take `target` off its chord, and what ALT and that chord were derived to do with it.
+    fn release(&mut self, target: Hotkey) {
+        if let Hotkey::Cast(place) | Hotkey::Quick(place) = target {
+            let derived = self
+                .bindings
+                .iter()
+                .filter(|&(_, &key)| key == target)
+                .filter_map(|(chord, _)| chord.with_alt())
+                .collect::<Vec<_>>();
+            self.bindings
+                .retain(|chord, key| *key != Hotkey::Alternate(place) || !derived.contains(chord));
+        }
+        self.bindings.retain(|_, key| *key != target);
+    }
+
     /// Rebind a stock Panorama bind action to `chord`, replacing any prior chord for that action
     /// and clearing any conflicting owner of `chord`.
     pub fn rebind_action(&mut self, name: &str, chord: Chord) -> Result<Hotkey, KeyError> {
@@ -423,8 +487,17 @@ impl Keys {
             self.bindings.retain(|_, hk| *hk != target);
             self.bindings.entry(chord).or_insert(target);
         } else {
-            self.bindings.retain(|_, hk| *hk != target);
+            self.release(target);
+            if let Some(&owner @ (Hotkey::Cast(_) | Hotkey::Quick(_))) = self.bindings.get(&chord) {
+                self.release(owner);
+            }
             self.bindings.insert(chord, target);
+            if let Hotkey::Cast(place) | Hotkey::Quick(place) = target
+                && let Some(chord) = chord.with_alt()
+            {
+                let alternate = Hotkey::Alternate(place);
+                self.bindings.entry(chord).or_insert(alternate);
+            }
         }
         Ok(target)
     }
@@ -436,7 +509,7 @@ impl Keys {
         };
         let before_bindings = self.bindings.len();
         let before_playback = self.playback.len();
-        self.bindings.retain(|_, hk| *hk != target);
+        self.release(target);
         if let Hotkey::Playback(pb) = target {
             self.playback.retain(|_, entry| *entry != pb);
         }

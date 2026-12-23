@@ -16,6 +16,7 @@ pub mod input;
 pub mod menu;
 pub mod overlay_pages;
 pub(crate) mod plan;
+mod refusal;
 pub mod transition;
 pub mod view;
 pub mod world_overlay;
@@ -51,10 +52,11 @@ use gemdota2_draw::{
     Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
-    AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
-    Hover, Input, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot,
-    PaintRegion, PanoramaError, Phase, PickError, PointerError, PointerInput, SelectionScreen,
-    Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WorldError, WorldFrame,
+    AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, FrameHeader,
+    Gesture, Hover, Input, InputError, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud,
+    MatchSnapshot, PaintRegion, PanoramaError, Phase, PickError, PointerError, PointerInput,
+    SelectionScreen, Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WorldError,
+    WorldFrame,
 };
 use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -305,6 +307,8 @@ pub struct Client {
     #[cfg(feature = "snapshot")]
     last_digest: Option<FrameDigest>,
     input_errors: u64,
+    /// What the last order that cast something cast it from.
+    asked: Option<CastSlot>,
     pending_scrub_seek: Option<(Instant, Tick)>,
     last_at: Instant,
     settings_requested: bool,
@@ -385,6 +389,7 @@ impl Client {
             #[cfg(feature = "snapshot")]
             last_digest: None,
             input_errors: 0,
+            asked: None,
             pending_scrub_seek: None,
             last_at: at,
             settings_requested: false,
@@ -3010,6 +3015,7 @@ impl Client {
     }
 
     pub fn drain_host_commands(&mut self) -> Vec<HostCommand> {
+        self.menu.tell_cursor(self.router.aims());
         self.menu.drain_commands()
     }
 
@@ -3432,11 +3438,17 @@ impl Client {
             _ => {}
         }
         let spoken = self.spoken(at, &input);
-        let order = matches!(input, Input::Play(..) | Input::QueueOrder(..));
+        let order = match &input {
+            Input::Play(_, action) | Input::QueueOrder(_, action) => Some(action.slot()),
+            _ => None,
+        };
+        if let Some(Some(slot)) = order {
+            self.asked = Some(slot);
+        }
         let given = self.observe_session(|session, obs| session.input_with(at, input, obs));
         match (&given, spoken) {
             (Ok(()), Some(spoken)) => self.audio.answer(&spoken),
-            (Err(error), _) if order => self.deny(at, error),
+            (Err(error), _) if let Some(slot) = order => self.deny(at, slot, error),
             _ => {}
         }
         given?;
@@ -3786,6 +3798,7 @@ impl Client {
                 .seat
                 .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
                 .map(|h| h.observation().pos);
+            self.router.set_preferences(self.menu.cast_preferences());
             let route = match self.router.press_snapshot(chord, repeat, &snap) {
                 Ok(route) => route,
                 Err(_) => {
@@ -3904,11 +3917,12 @@ impl Client {
                     self.input(at, input)?;
                 }
             }
-            KeyRoute::Quick(_) if auth.seat.is_some() => {
-                if let Some(cmd) = self.resolve_quick_cast(at) {
-                    self.input(at, cmd)?;
-                }
-            }
+            KeyRoute::Quick(_) if auth.seat.is_some() => match self.resolve_quick_cast(at) {
+                Ok(Some(cmd)) => self.input(at, cmd)?,
+                Ok(None) => {}
+                Err(error) => self.miss(at, error),
+            },
+            KeyRoute::Refused(slot, reason) => self.refuse(at, Some(slot), reason),
             KeyRoute::Quick(_)
             | KeyRoute::Ignored
             | KeyRoute::Consumed
@@ -3921,21 +3935,29 @@ impl Client {
         Ok(consumed)
     }
 
-    fn resolve_quick_cast(&mut self, at: Instant) -> Option<Input> {
+    /// Cast what was just pressed at the cursor.
+    fn resolve_quick_cast(&mut self, at: Instant) -> Result<Option<Input>, InputError> {
         let snap = self.session.snapshot(at);
-        let seat = snap.authority.seat?;
-        let frame = snap.frame?;
+        let (Some(seat), Some(frame)) = (snap.authority.seat, snap.frame) else {
+            return Ok(None);
+        };
         let hero_pos = frame.hero(seat).map(|h| h.observation().pos);
-        let cam = self
+        let camera = self
             .camera
-            .camera(at, self.viewport, &self.terrain, hero_pos)
-            .ok()?;
-        let depth = self.terrain.ray_depth(&cam, self.cursor).ok()?;
-        let mut picker = frame.picker(&cam, self.cursor, depth).ok()?;
+            .camera(at, self.viewport, &self.terrain, hero_pos);
+        let Some((cam, depth)) = camera.ok().and_then(|cam| {
+            let depth = self.terrain.ray_depth(&cam, self.cursor).ok()?;
+            Some((cam, depth))
+        }) else {
+            return Err(InputError::InvalidTarget);
+        };
+        let Ok(mut picker) = frame.picker(&cam, self.cursor, depth) else {
+            return Err(InputError::InvalidTarget);
+        };
         picker.set_active_unit(snap.selected_unit);
         self.cast
             .consider_posed_units(&mut picker, &frame, &self.terrain, &self.unit_combat_meta);
-        self.router.release(&picker).ok().flatten()
+        self.router.release(&picker)
     }
 
     /// Whether native hosts should confine the OS cursor inside the active match viewport
@@ -4064,6 +4086,8 @@ impl Client {
         };
 
         let mut follow_focus: Option<SlotId> = None;
+        let mut missed = None;
+        self.router.set_preferences(self.menu.cast_preferences());
         let outcome = {
             let snap = self.session.snapshot(at);
             let Some(frame) = &snap.frame else {
@@ -4130,8 +4154,11 @@ impl Client {
                         }
                         Some((hover, route))
                     }
-                    Err(_) => {
+                    Err(error) => {
                         self.input_errors = self.input_errors.saturating_add(1);
+                        if let PointerError::Order(error) = error {
+                            missed = Some(error);
+                        }
                         None
                     }
                 }
@@ -4271,8 +4298,15 @@ impl Client {
         } else if matches!(gesture, Gesture::Down) && (dragging_hud || dragging_marquee) {
             self.camera.clear_edge_pan(at);
         }
+        if let Some(error) = missed {
+            self.miss(at, error);
+        }
         if let Some((hover, route)) = outcome {
             match route {
+                KeyRoute::Refused(slot, reason) => {
+                    self.refuse(at, Some(slot), reason);
+                    return Ok(hover);
+                }
                 KeyRoute::Issue(input) => {
                     if matches!(gesture, Gesture::Move)
                         && let Input::Transport(Control::Seek(tick)) = input
@@ -5495,6 +5529,12 @@ impl Client {
                 hovered_unit: self.hovered_unit,
                 combat_meta: &self.unit_combat_meta,
             },
+            cast_range: snap
+                .frame
+                .as_ref()
+                .filter(|_| self.menu.shows_cast_range())
+                .and_then(|frame| self.router.reach(frame))
+                .map(|(unit, range)| effects::CastRange { unit, range }),
             poses: &poses,
             cues,
         });

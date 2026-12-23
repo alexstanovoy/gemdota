@@ -130,7 +130,7 @@ impl InputRouter {
                             KeyRoute::IssueBatch(commands)
                         }
                         crate::api::HudPress::Ability(ability) => {
-                            self.ability(ability, input.shift)
+                            self.ability(ability, input.shift, ray.frame(), input.at)
                         }
                         crate::api::HudPress::FocusWorld(pos) => KeyRoute::FocusWorld(pos),
                         crate::api::HudPress::MinimapPing(pos) => KeyRoute::MinimapPing(pos),

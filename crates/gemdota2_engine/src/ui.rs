@@ -5,15 +5,15 @@ mod hero_demo;
 mod shop;
 mod tooltip;
 use crate::api::{
-    Action, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome, PauseRight, Perspective,
-    Phase, Presented, Speed, Tick, TickRate, WorldFrame,
+    AbilityKeybind, Action, CastSlot, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome,
+    PauseRight, Perspective, Phase, Presented, Speed, Tick, TickRate, WorldFrame,
 };
 use crate::input::Binding;
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, EffectView, Fixed, Heard, HeroId,
-    Inflictor, ItemId, ItemView, MapRuleSource, PlayerView, SlotId, Speaker, TalentSlot, Target,
-    Team, UnitKind, UnitView, Vec2,
+    Inflictor, ItemId, ItemSlot, ItemView, MapRuleSource, PlayerView, SlotId, Speaker, TalentSlot,
+    Target, Team, UnitKind, UnitView, Vec2,
 };
 use gemdota2_ui::{
     ActionId, Error, Image, LayoutUnit, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio,
@@ -36,6 +36,7 @@ const TALENT_TOGGLE_KEY: u32 = (1 << 18) + 1;
 const TALENT_ATTR_KEY: u32 = (1 << 18) + 2;
 const TALENT_SLOT_BASE: u32 = (1 << 18) + 16;
 const LEARN_ABILITY_BASE: u32 = (1 << 18) + 64;
+const USE_ITEM_BASE: u32 = (1 << 18) + 128;
 const TRANSPORT_PLAY_PAUSE_KEY: u32 = (1 << 19) + 1;
 const TRANSPORT_SKIP_BACK_60_KEY: u32 = (1 << 19) + 2;
 const TRANSPORT_SKIP_BACK_10_KEY: u32 = (1 << 19) + 3;
@@ -119,17 +120,19 @@ pub enum HudPress {
     HudStateChanged,
 }
 
+/// The button of an ability or of an item was pressed.
 pub struct AbilityPress {
     pub(crate) stamp: Presented,
     pub(crate) binding: Binding,
 }
 
 impl AbilityPress {
-    pub fn aim(&self) -> Aim {
+    /// Absent for an item that only works by itself.
+    pub fn aim(&self) -> Option<Aim> {
         self.binding.aim
     }
     pub fn cast(self, target: Target) -> Input {
-        Input::Play(self.stamp, Action::Cast(self.binding.slot, target))
+        Input::Play(self.stamp, self.binding.slot.cast(target))
     }
 }
 
@@ -137,6 +140,28 @@ struct Button {
     panel: PanelId,
     binding: Option<Binding>,
     revision: u64,
+}
+
+impl Button {
+    fn new(panel: PanelId) -> Self {
+        Self {
+            panel,
+            binding: None,
+            revision: 0,
+        }
+    }
+
+    /// Cast `binding` from now on. A press that began on another one is void.
+    fn bind(&mut self, binding: Option<Binding>, changed_feed: bool) -> Result<(), Error> {
+        if changed_feed || self.binding != binding {
+            self.revision = self
+                .revision
+                .checked_add(1)
+                .ok_or(Error::Limit("ability binding revision"))?;
+            self.binding = binding;
+        }
+        Ok(())
+    }
 }
 
 /// Capture the disclosed speaker at receipt. A replacement in the same seat
@@ -189,6 +214,7 @@ pub struct MatchHud {
     ability_buttons: Vec<PanelId>,
     item_hosts: Vec<PanelId>,
     item_buttons: Vec<PanelId>,
+    item_slots: Vec<Button>,
     abilities: Vec<hud::AbilitySlot>,
     buffs: Vec<hud::BuffSlot>,
     shown: Option<DisplayedHud>,
@@ -222,6 +248,7 @@ pub struct MatchHud {
     last_hotkey_commandable: Option<bool>,
     alt_held: bool,
     flipped: bool,
+    notice: Option<hud::Notice>,
 }
 
 fn ui_time(at: Instant) -> UiTime {
@@ -237,12 +264,9 @@ impl MatchHud {
         let buttons = ability_buttons
             .iter()
             .copied()
-            .map(|panel| Button {
-                panel,
-                binding: None,
-                revision: 0,
-            })
+            .map(Button::new)
             .collect::<Vec<_>>();
+        let item_slots = item_buttons.iter().copied().map(Button::new).collect();
         let hero_demo = hero_demo::HeroDemoState::new(hud.hero_demo_controls());
         Self {
             controls: Default::default(),
@@ -257,6 +281,7 @@ impl MatchHud {
             ability_buttons,
             item_hosts,
             item_buttons,
+            item_slots,
             shown: None,
             top_slots: [None; 10],
             top_revision: 0,
@@ -292,7 +317,18 @@ impl MatchHud {
             last_hotkey_commandable: None,
             alt_held: false,
             flipped: false,
+            notice: None,
         }
+    }
+
+    /// Tell the player why something is turned down, by the stock name of the line.
+    pub fn notify(&mut self, at: Instant, line: &str) -> Result<(), Error> {
+        let text = self.hud.ui.token(line)?;
+        self.notice = Some(hud::Notice {
+            at: ui_time(at),
+            text,
+        });
+        Ok(())
     }
 
     pub fn set_alt_held(&mut self, held: bool) {
@@ -823,6 +859,29 @@ impl MatchHud {
                 unit,
             },
         );
+        let mut items = if let Some(actor) = unit {
+            inventory(
+                &actor.items,
+                actor.town_portal.as_ref(),
+                actor.neutral.as_ref(),
+                actor.mana,
+                frame.rate(),
+                &self.item_icons,
+            )?
+        } else if let Some(kit) = player.and_then(|p| p.kit.as_ref()) {
+            inventory(
+                &kit.items,
+                kit.town_portal.as_ref(),
+                kit.neutral.as_ref(),
+                0,
+                frame.rate(),
+                &self.item_icons,
+            )?
+        } else {
+            hud::Inventory::default()
+        };
+        let user = unit.zip(inspected_seat).filter(|_| unit_can_command);
+        self.arm_items(&mut items, frame, user)?;
         let tip = self.resolve_tooltip(frame, player, unit);
         let mut shop = self.shop.view();
         let tick = frame.header().tick;
@@ -884,28 +943,9 @@ impl MatchHud {
             },
             gold,
             flipped: self.flipped,
+            notice: self.notice.as_ref(),
             abilities: &self.abilities,
-            inventory: if let Some(actor) = unit {
-                inventory(
-                    &actor.items,
-                    actor.town_portal.as_ref(),
-                    actor.neutral.as_ref(),
-                    actor.mana,
-                    frame.rate(),
-                    &self.item_icons,
-                )?
-            } else if let Some(kit) = player.and_then(|p| p.kit.as_ref()) {
-                inventory(
-                    &kit.items,
-                    kit.town_portal.as_ref(),
-                    kit.neutral.as_ref(),
-                    0,
-                    frame.rate(),
-                    &self.item_icons,
-                )?
-            } else {
-                hud::Inventory::default()
-            },
+            inventory: items,
             hero: match (unit_player, unit) {
                 (Some(p), Some(actor)) if p.unit == Some(actor.id) => Some(stats(actor, p)),
                 (_, Some(actor)) => Some(unit_stats(actor)),
@@ -1485,18 +1525,13 @@ impl MatchHud {
             let visible = slots.next();
             let binding = if can_command && let Some(unit) = actor {
                 visible.and_then(|(slot, _)| {
-                    Binding::at(frame.shop_view(), unit, seat, AbilitySlot(slot as u8))
+                    let slot = CastSlot::Ability(AbilitySlot(slot as u8));
+                    Binding::at(frame.shop_view(), unit, seat, slot)
                 })
             } else {
                 None
             };
-            if changed_feed || button.binding != binding {
-                button.revision = button
-                    .revision
-                    .checked_add(1)
-                    .ok_or(Error::Limit("ability binding revision"))?;
-                button.binding = binding;
-            }
+            button.bind(binding, changed_feed)?;
             if let Some((slot, a)) = visible {
                 let level = a.level.unwrap_or(0);
                 let learned = level > 0;
@@ -1505,22 +1540,14 @@ impl MatchHud {
                 let can_level_up = can_command && actor.is_some() && a.learnable == Some(true);
                 let hotkey = if learned && can_command && actor.is_some() && !a.passive {
                     let is_ult = dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate);
-                    let action_name = if is_ult {
-                        Some("AbilityUltimate")
-                    } else {
-                        match slot {
-                            0 => Some("AbilityPrimary1"),
-                            1 => Some("AbilityPrimary2"),
-                            2 => Some("AbilityPrimary3"),
-                            3 => Some("AbilitySecondary1"),
-                            4 => Some("AbilitySecondary2"),
-                            _ => None,
-                        }
-                    };
-                    action_name
-                        .and_then(|name| self.keys.as_ref()?.chord_for_action(name))
-                        .and_then(|chord| PlayerText::new(&chord.display()).ok())
-                        .map(UiText::Player)
+                    hotkey(
+                        self.keys.as_ref(),
+                        if is_ult {
+                            AbilityKeybind::Ultimate
+                        } else {
+                            AbilityKeybind::Slot(slot as u8)
+                        },
+                    )
                 } else {
                     None
                 };
@@ -1551,6 +1578,37 @@ impl MatchHud {
         }
         if slots.next().is_some() {
             return Err(Error::Limit("missing ability button"));
+        }
+        Ok(())
+    }
+
+    /// Let the player use what `inventory` shows of `actor`, by pointer and by key.
+    fn arm_items(
+        &mut self,
+        inventory: &mut hud::Inventory,
+        frame: &WorldFrame<'_>,
+        actor: Option<(&UnitView, SlotId)>,
+    ) -> Result<(), Error> {
+        let stamp = frame.presented();
+        let changed_feed = self.shown.is_some_and(|d| {
+            let p = d.stamp;
+            (p.match_id, p.viewer, p.epoch) != (stamp.match_id, stamp.viewer, stamp.epoch)
+        });
+        let shown = inventory.items.iter_mut();
+        let shown = shown.chain([&mut inventory.teleport, &mut inventory.neutral]);
+        for (index, (shown, button)) in shown.zip(&mut self.item_slots).enumerate() {
+            let place = item_place(index);
+            let binding = actor.zip(place).and_then(|((unit, seat), place)| {
+                Binding::at(frame.shop_view(), unit, seat, CastSlot::Item(place))
+            });
+            button.bind(binding, changed_feed)?;
+            let usable = binding.is_some_and(|binding| binding.aim.is_some());
+            shown.enabled = usable;
+            shown.action =
+                binding.map(|_| ActionId::new(USE_ITEM_BASE + index as u32, button.revision));
+            shown.hotkey = place
+                .filter(|_| usable)
+                .and_then(|place| hotkey(self.keys.as_ref(), AbilityKeybind::Item(place)));
         }
         Ok(())
     }
@@ -1847,7 +1905,13 @@ impl MatchHud {
                     offset as u8,
                 ))))));
             }
-            let Some(button) = self.buttons.get(action.key() as usize) else {
+            let button = match action.key().checked_sub(USE_ITEM_BASE) {
+                Some(index) if (index as usize) < self.item_slots.len() => {
+                    self.item_slots.get(index as usize)
+                }
+                _ => self.buttons.get(action.key() as usize),
+            };
+            let Some(button) = button else {
                 return Ok(self.shown.and_then(|displayed| {
                     self.shop
                         .resolve(action, displayed.stamp, displayed.command_seat, shift)
@@ -1907,6 +1971,24 @@ impl MatchHud {
         }
         None
     }
+}
+
+/// The slot an item is used from by its place among the item buttons: two rows, the backpack that
+/// nothing is used from, the scroll and the neutral item.
+fn item_place(index: usize) -> Option<ItemSlot> {
+    const SCROLL: usize = dotaoss_core::rules::INVENTORY_SLOTS + 3;
+    match index {
+        0..dotaoss_core::rules::INVENTORY_SLOTS => Some(ItemSlot(index as u8)),
+        SCROLL => Some(ItemSlot::TOWN_PORTAL),
+        index if index == SCROLL + 1 => Some(ItemSlot::NEUTRAL),
+        _ => None,
+    }
+}
+
+/// The key that casts from `place`, as it is shown on its button.
+fn hotkey(keys: Option<&crate::keys::Keys>, place: AbilityKeybind) -> Option<UiText> {
+    let chord = keys?.chord_for_cast(place)?;
+    PlayerText::new(&chord.display()).ok().map(UiText::Player)
 }
 
 pub(super) fn modifier_stem(key: &str) -> &str {

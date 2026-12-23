@@ -21,9 +21,15 @@ impl Soundtrack {
         self.here(hooks.and_then(|hooks| hooks.panel_sound(event)))
     }
 
-    /// The server refused an order of the player's `hero`, who says so where stock has a line
-    /// for it. A reason stock has no sound for gets its plain denial.
-    pub fn refuse(&mut self, reason: RejectReason, hero: Option<EntityId>) -> Result<bool, Error> {
+    /// An order of the player's `hero`, to use an `item` or for something else, was refused. The
+    /// hero says so where stock has a line for it. A reason stock has no sound for gets its plain
+    /// denial.
+    pub fn refuse(
+        &mut self,
+        reason: RejectReason,
+        item: bool,
+        hero: Option<EntityId>,
+    ) -> Result<bool, Error> {
         let line = match reason {
             RejectReason::OnCooldown => Some(VoiceEvent::NotReady),
             RejectReason::NotEnoughMana => Some(VoiceEvent::NoMana),
@@ -34,11 +40,17 @@ impl Soundtrack {
         }
         self.press(match reason {
             RejectReason::HeroDead => "hero_dead",
+            RejectReason::OnCooldown if item => "item_cooldown",
             RejectReason::OnCooldown => "ability_cooldown",
             RejectReason::NotEnoughMana => "no_mana",
             RejectReason::NotEnoughGold => "no_gold",
             RejectReason::NotLearned | RejectReason::CannotLearn => "not_learned",
             RejectReason::NoCharges | RejectReason::NoScanCharge => "no_charges",
+            RejectReason::Disabled | RejectReason::NotReady | RejectReason::ItemRestricted
+                if item =>
+            {
+                "muted"
+            }
             RejectReason::Disabled => "silenced",
             RejectReason::NotAtShop => "not_at_secret_shop",
             RejectReason::CannotLockCombining => "cannot_lock_combining",

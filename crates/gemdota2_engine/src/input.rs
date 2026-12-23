@@ -1,6 +1,8 @@
+use dotaoss_core::admission::{Verdict, item_in, item_readiness, neutral_as_item};
+use dotaoss_core::{AllyUse, item_def, item_view_alternate_action};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, Order, SlotId, TalentSlot, Target,
-    UnitView, Vec2,
+    AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, ItemId, ItemSlot, ItemView, MapId,
+    Order, RejectReason, SlotId, TalentSlot, Target, UnitView, Vec2,
 };
 
 /// A displayed revision, never reconstructed from the latest receipt.
@@ -15,16 +17,47 @@ pub struct Presented {
     pub(crate) fraction: u16,
 }
 
+impl Presented {
+    /// The match this shows a moment of, and which run of it: a jump begins another.
+    #[must_use]
+    pub fn scope(&self) -> (u64, u64) {
+        (self.match_id, self.epoch)
+    }
+}
+
+/// Where on a unit a cast comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastSlot {
+    Ability(AbilitySlot),
+    Item(ItemSlot),
+}
+
+/// What is cast from a [`CastSlot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Content {
+    Ability(AbilityId),
+    Item { id: ItemId, wards: bool },
+}
+
+/// The item `actor` of `seat` holds in `slot`. An equipped neutral item is one like any other.
+pub(crate) fn item_at(actor: &UnitView, seat: SlotId, slot: ItemSlot) -> Option<ItemView> {
+    if slot == ItemSlot::NEUTRAL {
+        return neutral_as_item(actor.neutral?, seat);
+    }
+    item_in(actor, slot).copied()
+}
+
 /// The full displayed identity. A repeated ability ID cannot erase a layout
 /// change and a missing revision bump cannot hide a change in behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Binding {
     pub seat: SlotId,
     pub actor: EntityId,
-    pub slot: AbilitySlot,
-    pub aim: Aim,
+    pub slot: CastSlot,
+    /// Absent for an item that only works by itself.
+    pub aim: Option<Aim>,
     pub alternate: Option<AlternateAction>,
-    ability: AbilityId,
+    content: Content,
     layout: u32,
 }
 
@@ -33,21 +66,99 @@ impl Binding {
         view: &dotaoss_proto::WorldView,
         actor: &UnitView,
         seat: SlotId,
-        slot: AbilitySlot,
+        slot: CastSlot,
     ) -> Option<Self> {
-        let ability = actor
-            .abilities
-            .get(usize::from(slot.0))
-            .filter(|a| a.visible)?;
+        let (aim, alternate, content, layout) = match slot {
+            CastSlot::Ability(slot) => {
+                let ability = actor
+                    .abilities
+                    .get(usize::from(slot.0))
+                    .filter(|a| a.visible)?;
+                (
+                    Some(ability.aim),
+                    dotaoss_core::unit_ability_alternate_action(view, actor, ability),
+                    Content::Ability(ability.id),
+                    actor.ability_layout_epoch,
+                )
+            }
+            CastSlot::Item(slot) => {
+                let item = item_at(actor, seat, slot)?;
+                let (id, wards) = (item.id, item.dispenser.is_some());
+                let content = Content::Item { id, wards };
+                (item.aim, item_view_alternate_action(&item), content, 0)
+            }
+        };
         Some(Self {
             seat,
             actor: actor.id,
             slot,
-            aim: ability.aim,
-            alternate: dotaoss_core::unit_ability_alternate_action(view, actor, ability),
-            ability: ability.id,
-            layout: actor.ability_layout_epoch,
+            aim,
+            alternate,
+            content,
+            layout,
         })
+    }
+
+    /// Why an item cannot be used whatever it is aimed at. An ability is judged when it is cast.
+    pub fn refusal(&self, actor: &UnitView) -> Option<RejectReason> {
+        let CastSlot::Item(slot) = self.slot else {
+            return None;
+        };
+        let item = item_at(actor, self.seat, slot)?;
+        let Verdict::Illegal(reason) = item_readiness(actor, slot, &item) else {
+            return None;
+        };
+        // One given to an ally costs no mana and does not wait.
+        let resting = matches!(
+            reason,
+            RejectReason::OnCooldown | RejectReason::NotEnoughMana
+        );
+        (!(resting && self.is_given())).then_some(reason)
+    }
+
+    /// Whether using it on an ally hands one over.
+    pub fn is_given(&self) -> bool {
+        let Content::Item { id, .. } = self.content else {
+            return false;
+        };
+        item_def(id).is_some_and(|def| matches!(def.ally, Some(AllyUse::Give { .. })))
+    }
+
+    /// What pressing twice, or with ALT, does.
+    pub fn alternate(&self, actor: &UnitView, map: MapId) -> Option<Action> {
+        let target = match self.alternate? {
+            AlternateAction::ToggleAuto => {
+                let CastSlot::Ability(slot) = self.slot else {
+                    return None;
+                };
+                return Some(Action::ToggleAuto(slot));
+            }
+            AlternateAction::SwitchMode => match (self.slot, self.content) {
+                (CastSlot::Item(slot), Content::Item { wards: true, .. }) => {
+                    return Some(Action::SwitchWard(slot));
+                }
+                _ => Target::None,
+            },
+            AlternateAction::NoneTarget => Target::None,
+            AlternateAction::SelfUnit => Target::Unit(actor.id),
+            AlternateAction::SelfPosition => Target::Pos(actor.pos),
+            // A scroll that names no target goes to the fountain.
+            AlternateAction::Fountain if self.aim == Some(Aim::Building) => Target::None,
+            AlternateAction::Fountain => {
+                let map = dotaoss_core::map_of(map);
+                Target::Pos(dotaoss_core::fountain_pos(map, actor.team))
+            }
+        };
+        Some(self.slot.cast(target))
+    }
+}
+
+impl CastSlot {
+    pub fn cast(self, target: Target) -> Action {
+        match self {
+            Self::Ability(slot) => Action::Cast(slot, target),
+            Self::Item(slot) => Action::Use(slot, target),
+        }
     }
 }
 
@@ -75,6 +186,8 @@ pub enum Action {
     LearnTalent(TalentSlot),
     LearnAttributeBonus,
     Cast(AbilitySlot, Target),
+    Use(ItemSlot, Target),
+    SwitchWard(ItemSlot),
 }
 
 impl Action {
@@ -108,6 +221,20 @@ impl Action {
             Self::LearnTalent(talent) => Order::LearnTalent { talent },
             Self::LearnAttributeBonus => Order::LearnAttributeBonus,
             Self::Cast(slot, target) => Order::Cast { slot, target },
+            Self::Use(slot, target) => Order::Use { slot, target },
+            Self::SwitchWard(slot) => Order::SwitchWard { slot },
+        }
+    }
+
+    /// The button whose content this order relies on.
+    #[must_use]
+    pub fn slot(self) -> Option<CastSlot> {
+        match self {
+            Self::Learn(slot) | Self::Cast(slot, _) | Self::ToggleAuto(slot) => {
+                Some(CastSlot::Ability(slot))
+            }
+            Self::Use(slot, _) | Self::SwitchWard(slot) => Some(CastSlot::Item(slot)),
+            _ => None,
         }
     }
 
@@ -116,7 +243,7 @@ impl Action {
     pub fn target(self) -> Option<EntityId> {
         match self {
             Self::Follow(unit) => Some(unit),
-            Self::Attack(target) | Self::Cast(_, target) => match target {
+            Self::Attack(target) | Self::Cast(_, target) | Self::Use(_, target) => match target {
                 Target::Unit(unit) | Target::VectorUnit { unit, .. } => Some(unit),
                 _ => None,
             },
@@ -136,6 +263,8 @@ pub enum InputError {
     Hidden,
     InvalidSlot,
     InvalidTarget,
+    /// Only a tree would do.
+    NoTree,
     InvalidText,
 }
 

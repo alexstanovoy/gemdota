@@ -32,7 +32,7 @@ pub mod api {
     pub use super::camera::{CameraRig, TerrainGrid};
     pub use super::earnings::{Payee, gold_earned};
     pub use super::glyph::{GlyphAtlas, GlyphError};
-    pub use super::input::{Action, InputError, Presented, RoutedOrder};
+    pub use super::input::{Action, CastSlot, InputError, Presented, RoutedOrder};
     pub use super::keys::{
         AbilityKeybind, Chord, Hotkey, KeyError, Keys, PlaybackKey, action_hotkey,
     };
@@ -42,7 +42,9 @@ pub mod api {
         TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
-    pub use super::router::{Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput};
+    pub use super::router::{
+        CastPreferences, Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput,
+    };
     pub use super::selection::{
         HeroMeta, SelectionAction, SelectionScreen, compute_hero_inspect_stats,
     };

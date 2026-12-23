@@ -48,8 +48,8 @@ the same ticks, and Native and Web pull the same samples from it.
   model, in the world and on the portrait.
 
 Known gaps: `calc_distant_dsp` has no filter, so a few far sounds play without their muffling.
-`ui_startup` music and gank music are not played. The client has no order to use or sell an item
-yet, so the refusals of those orders are bound and never heard. Nobody tells a client that a
+`ui_startup` music and gank music are not played. The client has no order to sell an item
+yet, so the sound of a sale is bound and never heard. Nobody tells a client that a
 purchase was an expensive one or that a death ends in a reincarnation, and the lines for those stay
 unsaid. The interface raises the sounds that stylesheets name, and not those in an action of a
 layout. No layout of a pack has such an action.

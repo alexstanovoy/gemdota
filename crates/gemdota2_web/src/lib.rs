@@ -208,7 +208,8 @@ impl WebClient {
     }
 
     /// Drain browser-actionable host commands as flat tagged strings:
-    /// `["connect", address, name, role_code, ...]` and `["disconnect", ...]`.
+    /// `["connect", address, name, role_code, ...]`, `["disconnect", ...]` and
+    /// `["cursor", style, ...]`.
     pub fn take_host_commands(&mut self) -> Vec<String> {
         let cmds = self.presenter.drain_host_commands();
         let mut out = Vec::new();
@@ -232,6 +233,10 @@ impl WebClient {
                 }
                 HostCommand::Disconnect => {
                     out.push("disconnect".to_owned());
+                }
+                HostCommand::SetTargetCursor(on) => {
+                    let style = if on { "crosshair" } else { "" };
+                    out.extend(["cursor", style].map(str::to_owned));
                 }
                 HostCommand::SetPresentMode(_)
                 | HostCommand::SetFullscreen(_)

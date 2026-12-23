@@ -8,6 +8,8 @@ use gemdota2_anim::{BonePose, Rotation, SequenceGraph};
 use gemdota2_assets::model::Lod;
 
 const ONE: i64 = 1 << 30;
+/// How far above its foot a tree can still be pointed at.
+const TREE_HEIGHT: Fixed = Fixed::from_int(256);
 type Vector = [i64; 3];
 type Axes = [Vector; 3];
 
@@ -431,6 +433,33 @@ impl Picker<'_, '_> {
             x: component(self.end[0])?,
             y: component(self.end[1])?,
         })
+    }
+
+    /// The standing tree under the cursor: the first one the ray passes on its way to the ground.
+    pub fn tree(&self) -> Option<Vec2> {
+        let ground = self.ground().ok()?;
+        let eye = self.camera.eye.0;
+        let rise = (eye[2] - self.end[2]).max(1);
+        let crown = i64::from(TREE_HEIGHT.raw).min(rise);
+        let above = |axis: usize| -> Option<Fixed> {
+            let shift = i128::from(eye[axis] - self.end[axis]) * i128::from(crown);
+            let raw = i128::from(self.end[axis]) + shift / i128::from(rise);
+            Some(Fixed {
+                raw: i32::try_from(raw).ok()?,
+            })
+        };
+        let above = Vec2 {
+            x: above(0)?,
+            y: above(1)?,
+        };
+        let terrain = dotaoss_core::terrain_of(dotaoss_core::map_of(self.frame.map_id()));
+        let rooted = terrain.tree_positions();
+        let rooted = crate::sight::standing_rooted(&rooted, self.frame.felled_trees());
+        let radius = Fixed::from_int(dotaoss_core::rules::TREE_RADIUS).squared_radius_raw()?;
+        rooted
+            .chain(self.frame.planted_trees().iter().copied())
+            .filter(|&tree| dotaoss_core::segment_distance_squared(tree, ground, above) <= radius)
+            .min_by_key(|&tree| tree.distance_squared(above))
     }
 
     pub fn attack(&self) -> Result<Input, PickError> {

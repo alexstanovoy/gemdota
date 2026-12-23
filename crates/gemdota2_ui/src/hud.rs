@@ -18,7 +18,9 @@ pub use hero_demo::{
     DEMO_NEUTRAL_CAMP_COUNT, HeroDemoAdvanced, HeroDemoControlView, HeroDemoPickOption,
     HeroDemoSpawnerOption, HeroDemoView,
 };
+mod notice;
 mod shop;
+pub use notice::Notice;
 pub use scoreboard::{ScoreRow, Scoreboard};
 mod slots;
 pub use feed::{Kill, Participant, Side};
@@ -100,12 +102,15 @@ pub struct HudFacts<'a> {
     pub hero_demo: HeroDemoView,
     pub gold: i32,
     pub flipped: bool,
+    /// What was turned down last.
+    pub notice: Option<&'a Notice>,
 }
 
 pub struct Hud {
     pub ui: Ui,
     slots: Slots,
     feed: feed::Feed,
+    notices: notice::Notices,
     shop: shop::Shop,
     scores: scoreboard::Scores,
     buttons: controls::Controls,
@@ -170,6 +175,7 @@ impl Hud {
         let scores = scoreboard::Scores::new(&ui)?;
         let shop = shop::Shop::new(&mut ui, catalog)?;
         let feed = feed::Feed::new(&mut ui)?;
+        let notices = notice::Notices::new(&ui)?;
         let slots = Slots::new(&ui, ability_capacity)?;
         let minimap = ui.named("minimap")?;
         let minimap_frame = ui.named("minimap_block")?;
@@ -182,6 +188,7 @@ impl Hud {
             ui,
             slots,
             feed,
+            notices,
             shop,
             scores,
             buttons,
@@ -315,6 +322,7 @@ impl Hud {
             .bind(&mut self.ui, facts.scoreboard, &facts.top)?;
         self.shop.bind(&mut self.ui, &facts.shop)?;
         self.feed.bind(&mut self.ui, at, facts.kills)?;
+        self.notices.bind(&mut self.ui, at, facts.notice)?;
         self.status.bind(&mut self.ui, facts)?;
         self.talents.bind(&mut self.ui, &facts.talents)?;
         let root_panel = self.ui.root();
