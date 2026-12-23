@@ -128,9 +128,17 @@ impl FogGrid {
             },
             _ => CacheKey::Clear,
         };
-        let [now, snapshot] = frame.map_or([self.shown_at; 2], |frame| {
-            [frame.game_time(), frame.snapshot_time()].map(GameTime::micros)
+        let times = frame.map_or([self.shown_at; 2], |frame| {
+            [frame.snapshot_time(), frame.game_time()].map(GameTime::micros)
         });
+        self.turn(key, times)
+    }
+
+    /// Go on towards what was seen until `snapshot`, and from there to what `key` lets its side see
+    /// until `now`, both in microseconds of the match.
+    fn turn(&mut self, key: CacheKey, [snapshot, now]: [i64; 2]) -> Option<FogPatch> {
+        // Only a broken feed turns the clock back, and there is nothing to fade from by such a clock.
+        let went_back = now < self.shown_at;
         let last = self.last_key.take().filter(|_| self.initialized);
         let mut changed = Changed::default();
         if last.as_ref() != Some(&key) {
@@ -138,7 +146,7 @@ impl FogGrid {
             changed.join(self.fade_to(snapshot));
             self.look(&key);
         }
-        let is_cut = last.is_none_or(|last| last != key && !last.turns_into(&key));
+        let is_cut = went_back || last.is_none_or(|last| last != key && !last.turns_into(&key));
         self.last_key = Some(key);
         if is_cut {
             self.current.copy_from_slice(&self.target);
@@ -652,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn the_time_going_back_leaves_a_fade_where_it_is() {
+    fn nothing_fades_towards_a_time_that_has_passed() {
         let mut grid = dawning(1);
         grid.fade_to(125_000);
         let shown = grid.texels()[0];
@@ -662,6 +670,46 @@ mod tests {
             "nothing changes"
         );
         assert_eq!(grid.texels(), [shown]);
+    }
+
+    /// What a flying unit sees that stands alone at a point of the map.
+    fn seen_from(x: i32, y: i32) -> CacheKey {
+        let alone = SightCircle {
+            pos: Vec2::from_ints(x, y),
+            radius: Fixed::from_int(1800),
+            flying: true,
+            cone: None,
+        };
+        CacheKey::Team {
+            map_id: MapId::DOTA,
+            bounds_bits: DOTA_BOUNDS.map(f32::to_bits),
+            sources: vec![alone],
+            felled: Vec::new(),
+            planted: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_shows_at_once_what_is_seen_by_then() {
+        const SIZE: u32 = 32;
+        let alone = |key| {
+            let mut grid = FogGrid::new(SIZE);
+            grid.turn(key, [0; 2]);
+            grid.current
+        };
+        let [here, there] = [|| seen_from(4_000, 4_000), || seen_from(12_000, 12_000)];
+        let mut grid = FogGrid::new(SIZE);
+        grid.turn(here(), [5_000_000; 2]);
+        let patch = grid.turn(there(), [1_000_000; 2]).expect("another view");
+        assert_eq!(patch.size, [SIZE; 2]);
+        assert_eq!(grid.texels(), alone(there()));
+
+        // From there on it goes by the clock as it is, and may go back while the fog still turns.
+        grid.turn(here(), [1_000_000, 1_100_000]);
+        assert!(grid.texels().iter().any(|level| (1..255).contains(level)));
+        assert_ne!(grid.texels(), alone(here()));
+        grid.turn(here(), [500_000; 2]);
+        assert_eq!(grid.texels(), alone(here()));
     }
 
     #[test]
