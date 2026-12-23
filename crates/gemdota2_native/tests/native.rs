@@ -138,7 +138,7 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
         loader.sync_wants(now_ns, &b, &p);
 
         for _ in 0..200 {
-            loader.wait_timeout(Duration::from_millis(10));
+            loader.wait_timeout(gemdota2_scratch::hang_guard());
             for (req, res) in loader.drain() {
                 now_ns += 1_000_000;
                 match res {
@@ -170,7 +170,7 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
         loader.sync_wants(now_ns, &b, &p);
 
         for _ in 0..200 {
-            loader.wait_timeout(Duration::from_millis(10));
+            loader.wait_timeout(gemdota2_scratch::hang_guard());
             for (req, res) in loader.drain() {
                 now_ns += 1_000_000;
                 match res {
@@ -211,7 +211,7 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
         loader.sync_wants(now_ns, &b, &p);
 
         for _ in 0..200 {
-            loader.wait_timeout(Duration::from_millis(10));
+            loader.wait_timeout(gemdota2_scratch::hang_guard());
             for (req, res) in loader.drain() {
                 now_ns += 1_000_000;
                 match res {

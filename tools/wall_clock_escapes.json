@@ -1,0 +1,35 @@
+{
+  "cap": 5,
+  "escapes": [
+    {
+      "file": "crates/gemdota2_audio/tests/audio/engine.rs",
+      "symbol": "cost_of_projected_fight_and_full_vmix_at_240_hz",
+      "rule": "clock-read",
+      "reason": "An ignored measurement that prints what the sound of a frame costs; it asserts nothing about time."
+    },
+    {
+      "file": "crates/gemdota2_testkit/src/capture/mod.rs",
+      "symbol": "wait_until",
+      "rule": "sleep",
+      "reason": "Another process writes what it looks for and cannot wake it; how often it looks changes no result, and it gives up after the hang guard."
+    },
+    {
+      "file": "crates/gemdota2_testkit/src/capture/web.rs",
+      "symbol": "await_batch",
+      "rule": "bounded-wait",
+      "reason": "Between two waits it only looks whether the browser still runs; it gives up once no frame has come for the hang guard."
+    },
+    {
+      "file": "crates/gemdota2_testkit/src/capture/web.rs",
+      "symbol": "next_request",
+      "rule": "bounded-wait",
+      "reason": "Between two waits it only looks whether the server stops; nothing has been read by then, so no request is lost."
+    },
+    {
+      "file": "crates/gemdota2_testkit/src/capture/web.rs",
+      "symbol": "run_one_end_user_case",
+      "rule": "sleep",
+      "reason": "That a page asks no more can only be seen by waiting; a busy machine makes it ask less in that time and never more, so it cannot fail a page that is right."
+    }
+  ]
+}

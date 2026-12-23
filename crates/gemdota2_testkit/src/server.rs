@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-const IO_GUARD: Duration = Duration::from_secs(10);
+const IO_GUARD: Duration = gemdota2_scratch::hang_guard();
 
 pub struct Server {
     address: SocketAddr,

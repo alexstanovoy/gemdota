@@ -744,6 +744,7 @@ impl Drop for NativePackLoader {
 mod tests {
     use super::*;
     use gemdota2_assets::{Identity, Link, SourcePanorama, Tier, Writer};
+    use gemdota2_scratch::hang_guard;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn make_test_pack(count: usize) -> (Arc<Pack>, Vec<Vec<u8>>) {
@@ -811,7 +812,7 @@ mod tests {
 
         let mut got = BTreeMap::new();
         for _ in 0..200 {
-            pool.wait_timeout(Duration::from_millis(10));
+            pool.wait_timeout(hang_guard());
             for (req, res) in pool.drain() {
                 got.insert(req.ordinal(), res.map(|_| ()));
             }
@@ -842,7 +843,7 @@ mod tests {
         pool.submit(Priority::Blocking, &reqs1);
         let mut done = 0usize;
         for _ in 0..200 {
-            pool.wait_timeout(Duration::from_millis(10));
+            pool.wait_timeout(hang_guard());
             done += pool.drain().len();
             if done == reqs1.len() {
                 break;
@@ -877,7 +878,7 @@ mod tests {
             pool.submit(Priority::Blocking, &[req]);
             let mut got = false;
             for _ in 0..200 {
-                pool.wait_timeout(Duration::from_millis(10));
+                pool.wait_timeout(hang_guard());
                 if !pool.drain().is_empty() {
                     got = true;
                     break;
@@ -903,11 +904,13 @@ mod tests {
         let shards = Arc::new(shards);
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let gate_worker = Arc::clone(&gate);
+        let (blocked, worker_blocks) = mpsc::channel();
         let started_ords = Arc::new(Mutex::new(Vec::<usize>::new()));
         let started_worker = Arc::clone(&started_ords);
         let load_fn = Arc::new(move |p: &Pack, req: Request| {
             started_worker.lock().unwrap().push(req.ordinal());
             if req.ordinal() == 0 {
+                blocked.send(()).unwrap();
                 let (m, cv) = &*gate_worker;
                 let mut released = m.lock().unwrap();
                 while !*released {
@@ -922,12 +925,9 @@ mod tests {
         let reqs1: Vec<Request> = pack.requests(epoch1).collect();
         // Submit [0, 1] on a 1-worker pool (max_inflight = 2): worker blocks on 0, 1 sits in channel.
         pool.sync_wants(0, &[reqs1[0], reqs1[1]], &[]);
-        for _ in 0..200 {
-            if started_ords.lock().unwrap().contains(&0) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
+        worker_blocks
+            .recv_timeout(hang_guard())
+            .expect("the worker starts bucket 0");
         // Cancel [1] before worker finishes [0]; worker must skip [1] completely.
         pool.sync_wants(1_000_000, &[reqs1[0]], &[]);
         {
@@ -937,7 +937,7 @@ mod tests {
         }
         let mut got = Vec::new();
         for _ in 0..200 {
-            pool.wait_timeout(Duration::from_millis(10));
+            pool.wait_timeout(hang_guard());
             got.extend(pool.drain().into_iter().map(|(r, _)| r.ordinal()));
             if got.contains(&0) {
                 break;
@@ -956,7 +956,7 @@ mod tests {
         pool.sync_wants(2_000_000, &[reqs2[0]], &[]);
         let mut got2 = Vec::new();
         for _ in 0..200 {
-            pool.wait_timeout(Duration::from_millis(10));
+            pool.wait_timeout(hang_guard());
             got2.extend(pool.drain().into_iter().map(|(r, _)| r.ordinal()));
             if !got2.is_empty() {
                 break;
@@ -971,6 +971,7 @@ mod tests {
         let shards = Arc::new(shards);
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let gate_worker = Arc::clone(&gate);
+        let (blocked, worker_blocks) = mpsc::channel();
         let started = Arc::new(Mutex::new(Vec::<(u64, usize)>::new()));
         let started_worker = Arc::clone(&started);
         let load_fn = Arc::new(move |p: &Pack, req: Request| {
@@ -979,6 +980,7 @@ mod tests {
                 .unwrap()
                 .push((req.epoch().raw(), req.ordinal()));
             if req.epoch().raw() == 1 && req.ordinal() == 0 {
+                blocked.send(()).unwrap();
                 let (m, cv) = &*gate_worker;
                 let mut released = m.lock().unwrap();
                 while !*released {
@@ -992,12 +994,9 @@ mod tests {
         let reqs1: Vec<Request> = pack.requests(Epoch::new(1)).collect();
         // Queue [0, 1] on epoch 1: worker blocks on (1, 0), (1, 1) sits in the shared channel.
         pool.sync_wants(0, &[reqs1[0], reqs1[1]], &[]);
-        for _ in 0..200 {
-            if started.lock().unwrap().contains(&(1, 0)) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
+        worker_blocks
+            .recv_timeout(hang_guard())
+            .expect("the worker starts bucket 0");
 
         // Switch immediately to epoch 2: epoch 1's in-flight jobs [0, 1] MUST be cancelled!
         let _ = pool.rebind_epoch(Epoch::new(2));
@@ -1010,7 +1009,7 @@ mod tests {
         }
         let mut got = Vec::new();
         for _ in 0..200 {
-            pool.wait_timeout(Duration::from_millis(10));
+            pool.wait_timeout(hang_guard());
             got.extend(pool.drain().into_iter().map(|(r, _)| r.ordinal()));
             if got.contains(&2) {
                 break;
