@@ -155,6 +155,32 @@ impl Stage {
         reset.expect("reset the soundtrack");
     }
 
+    /// The same, so many ticks later in a recording.
+    fn skip(&mut self, ticks: u32) {
+        self.tick += ticks;
+        self.game_tick += i64::from(ticks);
+        self.leap();
+    }
+
+    /// Show the match in the same way while none of its clips has been fetched yet.
+    fn show_unfetched(&mut self, ticks: u32, change: impl Fn(&Self, &mut WorldView)) {
+        let clips = core::mem::replace(&mut self.media, Media::new(64 << 20));
+        self.show(ticks, change);
+        self.media = clips;
+    }
+
+    /// When each sound that lasts was started, in samples from the first of them.
+    fn onsets(&self) -> Vec<u64> {
+        let lasting = self.lasting();
+        let commands = self.track.commands().iter();
+        let onsets = commands.filter_map(|command| match command.action {
+            Action::Start(start) if lasting.contains_key(&start.id) => Some(command.header.at.0),
+            _ => None,
+        });
+        let onsets: Vec<u64> = onsets.collect();
+        onsets.iter().map(|onset| onset - onsets[0]).collect()
+    }
+
     /// Every sound that has started and is not over, without those that stock starts from within one.
     fn lasting(&self) -> BTreeMap<VoiceId, (String, Place)> {
         let mut going = BTreeMap::new();
@@ -377,6 +403,82 @@ fn of_three_wraiths_that_come_into_view_at_once_and_side_by_side_each_is_heard()
         }
         stage.leap();
     }
+}
+
+/// By how many ticks a clip may come late: not at all, within the time for which stock keeps an equal
+/// sound from the ears, and after that.
+const LATE: [u32; 8] = [0, 1, 2, 3, 4, 6, 10, 30];
+
+/// What makes all that is in view new.
+type Bring<'a> = &'a dyn Fn(&mut Stage);
+
+/// Let equal loops start at once after each thing that may bring them about, with their clip late by
+/// each of [`LATE`]. All must be heard, one as long after the other as if it had come in time.
+fn check_late(
+    stage: &mut Stage,
+    group: &dyn Fn(&Stage, &mut WorldView),
+    expected: &[(String, Place)],
+) {
+    let brought: [(&str, Bring<'_>); 3] = [
+        ("they come into view", &|_| ()),
+        ("a leap in a recording", &|stage| stage.skip(900)),
+        ("a new connection", &Stage::leap),
+    ];
+    let mut in_time = None;
+    for (by, bring) in brought {
+        for late in LATE {
+            expect(
+                stage.show(10, |_, _| ()),
+                Expected::self_check("nothing is heard before", Vec::new()),
+            );
+            bring(stage);
+            stage.show_unfetched(late, group);
+            println!("{by}, {late} ticks without a clip");
+            expect(
+                stage.show(45, group),
+                Expected::contract("each of them is heard", expected.to_vec()),
+            );
+            let onsets = stage.onsets();
+            let in_time = in_time.get_or_insert_with(|| onsets.clone());
+            expect(
+                onsets,
+                Expected::contract("as far apart as with their clip at hand", in_time.clone()),
+            );
+        }
+    }
+}
+
+/// No screen waits for a sound. After a leap, a new connection, or as a group comes into view, the
+/// clip that all of it shares may still be on its way.
+#[test]
+fn two_equal_shields_are_each_heard_however_late_their_clip_comes() {
+    let (shield, hum) = ("abaddon_aphotic_shield", "Hero_Abaddon.AphoticShield.Loop");
+    let mut stage = Stage::new(&[shield]);
+    let own = stage.own;
+    let units = stage.plain.units.iter();
+    let ally = units.filter(|unit| unit.team == Team::Radiant && unit.id != own);
+    let ally = ally.map(|unit| unit.id).next().expect("an ally in view");
+    let mut both = heard([own, ally].map(|unit| (hum, With(unit.index()))));
+    both.sort();
+    let group = move |stage: &Stage, view: &mut WorldView| {
+        let mut units = view.units.iter_mut();
+        let beside = units.find(|unit| unit.id == ally).expect("the ally");
+        beside.pos = stage.east(100);
+        for bearer in [own, ally] {
+            lay(view, bearer, EffectId::APHOTIC_SHIELD, own, shield);
+        }
+    };
+    check_late(&mut stage, &group, &both);
+}
+
+#[test]
+fn three_equal_wraiths_are_each_heard_however_late_their_clip_comes() {
+    let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
+    let mut stage = Stage::new(&[wraith]);
+    let all = [100, 200, 300];
+    let shown = all.map(|x| (wraith, Team::Radiant, x));
+    let group = move |stage: &Stage, view: &mut WorldView| zones(stage, view, &shown);
+    check_late(&mut stage, &group, &heard(all.map(|x| (hum, East(x)))));
 }
 
 #[test]

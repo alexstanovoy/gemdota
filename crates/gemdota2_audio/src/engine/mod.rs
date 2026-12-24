@@ -127,6 +127,8 @@ struct Playing {
 struct Live {
     id: VoiceId,
     job: Job,
+    /// When it was first heard, which may be later than it was due.
+    began: Time,
     state: State,
     playing: Option<Playing>,
     deadline: Option<Time>,
@@ -449,6 +451,7 @@ impl AudioEngine {
         };
         for live in &mut self.active {
             shift(&mut live.job.request.at);
+            shift(&mut live.began);
             if let Some(deadline) = &mut live.deadline {
                 shift(deadline);
             }

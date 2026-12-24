@@ -73,8 +73,9 @@ impl AudioEngine {
     }
 
     pub(super) fn expire(&mut self) -> Result<(), Error> {
-        self.repeats
-            .retain(|r| self.clock.sample(r.expires).is_none_or(|at| at > self.now));
+        let mut repeats = std::mem::take(&mut self.repeats);
+        repeats.retain(|repeat| self.holds(repeat));
+        self.repeats = repeats;
         let mut i = 0;
         while i < self.active.len() {
             let v = &self.active[i];
@@ -197,7 +198,7 @@ impl AudioEngine {
         }
         live.deadline = self.wake(&live.job, &out, elapsed);
         self.stop_requests(&live.job, &out);
-        self.effects(&live.job, live.id, out)?;
+        self.effects(&live.job, live.id, live.began, out)?;
         let last = self.active.len();
         self.active.push(live);
         self.active.swap(i, last);
@@ -273,7 +274,9 @@ impl AudioEngine {
                 !voice.looping && clip.is_some_and(|clip| clip.loop_range().is_none())
             });
             if job.lasting && !once {
+                // It is due anew then, which is always later than now.
                 job.request.at = over;
+                job.due = None;
                 self.pending.push(Pending {
                     job,
                     prepared: Some(Box::new((out, state))),
@@ -329,11 +332,13 @@ impl AudioEngine {
         let deadline = self.wake(&job, &out, 0);
         let terminal = out.queue.is_some() || !out.writes.is_empty() || out.dependent;
         let (kind, duration, track) = (out.kind, out.duration, out.queue.clone());
-        self.effects(&job, id, out)?;
+        let began = self.logical(job.request.at);
+        self.effects(&job, id, began, out)?;
         if keep {
             self.active.push(Live {
                 id,
                 job,
+                began,
                 state,
                 playing,
                 deadline,
@@ -435,7 +440,14 @@ impl AudioEngine {
         })
     }
 
-    fn effects(&mut self, job: &Job, id: VoiceId, out: Evaluation) -> Result<(), Error> {
+    /// Do what a sound that `began` then does to others.
+    fn effects(
+        &mut self,
+        job: &Job,
+        id: VoiceId,
+        began: Time,
+        out: Evaluation,
+    ) -> Result<(), Error> {
         for tag in out.unsupported {
             self.report(job, Decision::Unsupported(tag));
         }
@@ -453,15 +465,20 @@ impl AudioEngine {
                 return Err(Error::WorkLimit);
             }
             let source = job.source;
-            let expires = job.request.at.offset(block.duration);
+            // Not from when it was due: its clip may have come late.
+            let expires = began.offset(block.duration);
             let point = vector(self.view.resolve(source).ok_or(Error::StaleEpoch)?.point);
-            self.repeats.push(Repeat {
+            let repeat = Repeat {
                 block,
                 event: job.event,
                 source,
                 point,
                 expires,
-            });
+            };
+            // A sound that goes on raises its block again whenever it is looked at.
+            if self.holds(&repeat) {
+                self.repeats.push(repeat);
+            }
         }
         for (path, event, args, independent) in out.children {
             let mut request = job.request;
@@ -487,10 +504,10 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// Until when another start of the same sound keeps `job` from starting.
+    /// Until when another start of the same sound keeps `job` from starting, which is later than now.
     fn blocked(&self, job: &Job) -> Option<Time> {
         let here = vector(self.view.resolve(job.source).expect("authorized").point);
-        let mut repeats = self.repeats.iter();
+        let mut repeats = self.repeats.iter().filter(|r| self.holds(r));
         let block = repeats.find(|r| {
             let m = &r.block.matcher;
             m.matches(self.catalog.name(job.event), self.catalog.name(r.event))
@@ -498,6 +515,12 @@ impl AudioEngine {
                 && (r.block.distance < 0 || length(difference(here, r.point)) <= r.block.distance)
         });
         block.map(|block| block.expires)
+    }
+
+    /// Whether a block is not over yet.
+    fn holds(&self, repeat: &Repeat) -> bool {
+        let over = self.clock.sample(repeat.expires);
+        over.is_none_or(|over| over > self.now)
     }
 
     fn sync_delay(&self, track: Option<&Queue>) -> u64 {

@@ -40,7 +40,8 @@ the same ticks, and Native and Web pull the same samples from it.
   a loop of its own. A zone is known by its spell, side and center, for the number that a view
   gives it changes as another ends. The loop of a missile moves with it, and between two ticks it is
   where the frame draws the missile. Stock keeps a second start of some sounds from the ears for a
-  while. What lasts is not over by then, so it waits its turn and is heard after that.
+  while. What lasts is not over by then, so it waits its turn and is heard after that. That while
+  counts from when the first is heard, which is later than it was due if its clip came late.
 - **What comes after the cast.** No fact tells that a spell strikes some time after its cast or
   rolls on from there. The values of the ability do, and the rows `after:` and `rolls:` name them.
   Whoever is told where the cast was aimed hears each of these on its moment. Whoever is not hears
