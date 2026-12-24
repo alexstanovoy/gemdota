@@ -5,10 +5,10 @@ use super::{
     hud_heroes::{demo_of, expect_that, panel, place, place_of, texts},
     screen::{Screen, at},
 };
-use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemSlot};
+use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemSlot, ItemView, NEUTRAL_SLOT, Target};
 use gemdota2_engine::api::{Action, Gesture};
 use gemdota2_present::{HostEvent, Modifiers};
-use gemdota2_testkit::{Expected, expect};
+use gemdota2_testkit::{Expected, Install, expect};
 use gemdota2_ui::Ratio;
 
 const NOWHERE: [u32; 2] = [960, 500];
@@ -32,7 +32,7 @@ fn give(screen: &mut Screen, keys: &[&str]) {
     wait(screen, 20);
 }
 
-fn mean(colours: &[[u8; 3]]) -> [f32; 3] {
+pub(super) fn mean(colours: &[[u8; 3]]) -> [f32; 3] {
     let sum = |channel: usize| colours.iter().map(|c| f32::from(c[channel])).sum::<f32>();
     [sum(0), sum(1), sum(2)].map(|sum| sum / colours.len() as f32)
 }
@@ -40,7 +40,7 @@ fn mean(colours: &[[u8; 3]]) -> [f32; 3] {
 /// The middle of an icon, without the key, the charges and the edges.
 const MIDDLE: [usize; 4] = [15, 13, 30, 18];
 
-fn face(screen: &Screen, slot: usize) -> [f32; 3] {
+pub(super) fn face(screen: &Screen, slot: usize) -> [f32; 3] {
     part_of_face(screen, slot, MIDDLE)
 }
 
@@ -57,7 +57,7 @@ fn part_of_face(screen: &Screen, slot: usize, part: [usize; 4]) -> [f32; 3] {
     mean(&screen.colours([x + left, y + top, wide, high]))
 }
 
-fn expect_face(seen: [f32; 3], filmed: [u8; 3], what: &'static str) {
+pub(super) fn expect_face(seen: [f32; 3], filmed: [u8; 3], what: &'static str) {
     let pairs = seen.iter().zip(filmed);
     let is_near = pairs
         .into_iter()
@@ -116,10 +116,48 @@ fn a_ward_dispenser_shows_which_ward_is_next() {
         ([50, 120, 140], "a Sentry Ward has blue ones"),
         ([128, 116, 56], "and the other one is next again"),
     ];
-    for (n, (colour, what)) in filmed.into_iter().enumerate() {
+    let shown = |screen: &Screen, label: &str| {
+        let id = panel(screen.ui(), &["inventory_slot_0", label]);
+        let label = screen.ui().panel(id).unwrap();
+        label.geometry.visible.then(|| label.text.clone()).flatten()
+    };
+    // Two of the one and one of the other, each with its number in its own corner.
+    give(&mut screen, &["item_ward_observer"]);
+    let counts = [["2", "1"], ["1", "2"], ["2", "1"]];
+    for (n, ((colour, what), wanted)) in filmed.into_iter().zip(counts).enumerate() {
         screen.save(&format!("faces_dispenser_{n}"));
         expect_face(face(&screen, 0), colour, what);
+        expect(
+            ["ItemCharges", "ItemAltCharges"].map(|label| shown(&screen, label)),
+            Expected::contract(
+                "the ward that is next, and how many there are of the other",
+                wanted.map(|count| Some(count.to_owned())),
+            ),
+        );
         screen.act(Action::SwitchWard(ItemSlot(0)));
+    }
+}
+
+#[test]
+fn power_treads_have_another_green_for_the_colour_blind() {
+    let _gpu = super::gpu_permit();
+    let install = Install::open();
+    let mut screen = demo_of(HeroId::JUGGERNAUT);
+    give(&mut screen, &["item_power_treads"]);
+    let pictures = [
+        "power_treads_str",
+        "power_treads_int",
+        "power_treads_agi",
+        "power_treads_agi_colorblind",
+    ];
+    for _ in 0..2 {
+        press_key(&mut screen, SLOT_KEYS[0], 20);
+    }
+    for (is_on, wanted) in [(false, pictures[2]), (true, pictures[3])] {
+        let client = screen.presenter.client_mut();
+        client.set_setting("dota_hud_colorblind", is_on);
+        wait(&mut screen, 10);
+        expect_icon(&screen, &install, "inventory_slot_0", wanted, &pictures);
     }
 }
 
@@ -144,6 +182,167 @@ fn a_bottle_is_as_full_as_it_has_charges() {
     }
 }
 
+/// A picture of an item as the install has it.
+struct StockIcon {
+    size: [usize; 2],
+    colours: Vec<u8>,
+}
+
+impl StockIcon {
+    fn read(install: &Install, name: &str) -> Self {
+        let path = format!("panorama/images/items/{name}_png.vtex_c");
+        let picture = install.read(&path).expect("a picture of the install");
+        let picture = heatel::Texture::parse(&picture).expect("a picture");
+        Self {
+            size: [picture.width() as usize, picture.height() as usize],
+            colours: picture.to_rgba8().expect("its colours"),
+        }
+    }
+
+    /// The colour at a place of a slot that the whole of the picture covers.
+    fn at(&self, slot: [usize; 2], place: [usize; 2]) -> [u8; 3] {
+        let [across, down] = [0, 1].map(|axis| self.size[axis] as f32 / slot[axis] as f32);
+        let [x, y] = [0, 1].map(|axis| {
+            let from_middle = place[axis] as f32 + 0.5 - slot[axis] as f32 / 2.0;
+            (self.size[axis] as f32 / 2.0 + from_middle * across.min(down)) as usize
+        });
+        let [r, g, b, _] = self.colours.as_chunks::<4>().0[y * self.size[0] + x];
+        [r, g, b]
+    }
+}
+
+/// How far the icon of a slot is from a picture: the mean over the cells of a grid. The edges are left
+/// out, which a slot covers.
+fn distance(screen: &Screen, slot: &str, icon: &StockIcon) -> f32 {
+    const GRID: [usize; 2] = [6, 4];
+    let [x, y, width, height] = place(screen.ui(), &[slot, "ButtonSize"]);
+    let shown = screen.colours([x, y, width, height]);
+    let size = [width, height];
+    let ends = |axis: usize, cell: usize| {
+        let edge = size[axis] / 5;
+        let end = |cell: usize| edge + (size[axis] - 2 * edge) * cell / GRID[axis];
+        end(cell)..end(cell + 1)
+    };
+    let apart = (0..GRID[0] * GRID[1]).map(|cell| {
+        let [across, down] = [ends(0, cell % GRID[0]), ends(1, cell / GRID[0])];
+        let within = down.flat_map(|y| across.clone().map(move |x| [x, y]));
+        let pairs = within.map(|[x, y]| (shown[y * width + x], icon.at(size, [x, y])));
+        let (shown, stock): (Vec<_>, Vec<_>) = pairs.unzip();
+        let pairs = mean(&shown).into_iter().zip(mean(&stock));
+        pairs.map(|(a, b)| (a - b).abs()).sum::<f32>() / 3.0
+    });
+    apart.sum::<f32>() / (GRID[0] * GRID[1]) as f32
+}
+
+/// The slot shows one of the pictures of its item, and none of the others is as near.
+pub(super) fn expect_icon(
+    screen: &Screen,
+    install: &Install,
+    slot: &str,
+    wanted: &str,
+    others: &[&str],
+) {
+    screen.save(&format!("icon_{wanted}"));
+    let near = distance(screen, slot, &StockIcon::read(install, wanted));
+    let others = others.iter().filter(|name| **name != wanted);
+    let others: Vec<_> = others
+        .map(|name| {
+            (
+                *name,
+                distance(screen, slot, &StockIcon::read(install, name)),
+            )
+        })
+        .collect();
+    expect_that(
+        (wanted, near, &others),
+        near < 12.0 && others.iter().all(|(_, far)| *far > near + 4.0),
+        "it is the picture that the state asks for",
+    );
+}
+
+fn held(screen: &Screen, slot: usize) -> ItemView {
+    let bag = hero(screen, HeroId::JUGGERNAUT).items;
+    bag[slot].expect("the item")
+}
+
+#[test]
+fn what_is_switched_by_hand_shows_the_picture_of_its_state() {
+    let _gpu = super::gpu_permit();
+    let install = Install::open();
+    let mut screen = demo_of(HeroId::JUGGERNAUT);
+    let items = [
+        ("item_rapier", "rapier", "rapier_alt"),
+        (
+            "item_berserkers_sabatons",
+            "berserkers_sabatons",
+            "berserkers_sabatons_active",
+        ),
+    ];
+    give(&mut screen, &items.map(|(key, ..)| key));
+    for (slot, (_, off, on)) in items.into_iter().enumerate() {
+        let name = format!("inventory_slot_{slot}");
+        for wanted in [off, on, off] {
+            // A Rapier is not ready for a while, and dark until then.
+            while !held(&screen, slot).cooldown_left.is_zero() {
+                wait(&mut screen, 10);
+            }
+            wait(&mut screen, 10);
+            expect_icon(&screen, &install, &name, wanted, &[off, on]);
+            press_key(&mut screen, SLOT_KEYS[slot], 20);
+        }
+    }
+    let artifact = item("item_stonefeather_satchel");
+    let satchel = Cheat::EquipNeutral {
+        tier: dotaoss_core::neutral_artifact_tier(artifact).expect("a neutral item"),
+        artifact,
+        enchantment: None,
+        curio_boost: false,
+    };
+    screen.act(Action::Setup(satchel));
+    let sides = [
+        "stonefeather_satchel_feathers",
+        "stonefeather_satchel_rocks",
+    ];
+    let slot = "inventory_neutral_slot";
+    for wanted in [sides[0], sides[1], sides[0]] {
+        // It takes six seconds until it can be used again.
+        wait(&mut screen, 400);
+        expect_icon(&screen, &install, slot, wanted, &sides);
+        let neutral = ItemSlot(NEUTRAL_SLOT as u8);
+        screen.act(Action::Use(neutral, Target::None));
+    }
+}
+
+#[test]
+fn tranquil_boots_have_another_picture_while_they_are_broken() {
+    let _gpu = super::gpu_permit();
+    let install = Install::open();
+    let mut screen = demo_of(HeroId::JUGGERNAUT);
+    give(&mut screen, &["item_tranquil_boots"]);
+    // The name of the brown ones says the opposite of what they are shown for.
+    let sides = ["tranquil_boots", "tranquil_boots_active"];
+    let slot = "inventory_slot_0";
+    expect_icon(&screen, &install, slot, sides[0], &sides);
+    let mut beside = hero(&screen, HeroId::JUGGERNAUT).pos;
+    beside.x += Fixed::from_int(150);
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::AXE,
+        enemy: true,
+        at: beside,
+    }));
+    let enemy = hero(&screen, HeroId::AXE).id;
+    screen.act(Action::Attack(Target::Unit(enemy)));
+    wait(&mut screen, 120);
+    expect_that(
+        held(&screen, 0).cooldown_left,
+        !held(&screen, 0).cooldown_left.is_zero(),
+        "an attack breaks them",
+    );
+    // Dark, as it is not ready.
+    screen.save("icon_boots_broken");
+    expect_face(face(&screen, 0), [40, 41, 37], "the brown ones");
+}
+
 // ---- what is not ready ----
 
 const CURSOR: &str = "CursorCooldown";
@@ -161,10 +360,8 @@ fn told(ticks: u32) -> [String; 3] {
     [-1.0, 0.0, 1.0].map(|off| format!("{:.1}", (tenths + off).round() / 10.0))
 }
 
-/// Presses a key again while what it does is not ready. Both numbers of the time that is left: that
-/// at the cursor, and the whole seconds of the slot.
-fn expect_unready(screen: &mut Screen, key: &str, slot: &[&str], left: impl Fn(&Screen) -> u32) {
-    screen.hand(Gesture::Move, NOWHERE);
+/// Presses a key whose order is refused for `reason`. A host is told so, and goes on.
+fn expect_refused(screen: &mut Screen, key: &str, reason: &str) {
     for down in [true, false] {
         let event = HostEvent::Key {
             code: key,
@@ -172,17 +369,19 @@ fn expect_unready(screen: &mut Screen, key: &str, slot: &[&str], left: impl Fn(&
             down,
             repeat: false,
         };
-        // A host is told of an order that is refused, and goes on.
         if let Err(refused) = screen.presenter.on_event(at(screen.now), event) {
             let why = format!("{refused:?}");
-            expect_that(
-                &why,
-                why.contains("OnCooldown"),
-                "it is refused for its cooldown",
-            );
+            expect_that(&why, why.contains(reason), "it is refused for its reason");
         }
         screen.settle();
     }
+}
+
+/// Presses a key again while what it does is not ready. Both numbers of the time that is left: that
+/// at the cursor, and the whole seconds of the slot.
+fn expect_unready(screen: &mut Screen, key: &str, slot: &[&str], left: impl Fn(&Screen) -> u32) {
+    screen.hand(Gesture::Move, NOWHERE);
+    expect_refused(screen, key, "OnCooldown");
     let ticks = left(screen);
     let seen = at_cursor(screen).unwrap_or_default();
     expect_that(
@@ -201,11 +400,13 @@ fn expect_unready(screen: &mut Screen, key: &str, slot: &[&str], left: impl Fn(&
     );
     // The letters stand beside the cursor, white on what is dark behind them.
     let [x, y, width, height] = place(screen.ui(), &[CURSOR]);
-    let by = [
-        x.abs_diff(NOWHERE[0] as usize),
-        y.abs_diff(NOWHERE[1] as usize),
-    ];
-    expect_that(by, by[0] <= 2 && by[1] <= 2, "it stands at the cursor");
+    let by = [x, y].map(|edge| edge as i32);
+    let by = [0, 1].map(|axis| by[axis] - NOWHERE[axis] as i32);
+    expect_that(
+        by,
+        (17..=19).contains(&by[0]) && by[1].abs() <= 2,
+        "it stands beside the cursor by the margin of the game",
+    );
     let bright = screen.colours([x, y, width, height]);
     let bright = bright.iter().filter(|c| c.iter().all(|&v| v > 200)).count();
     expect_that(bright, bright > 20, "it can be read");
@@ -259,6 +460,36 @@ fn an_item_that_is_not_ready_tells_tenths_at_the_cursor() {
     }
     expect_unready(&mut screen, SLOT_KEYS[0], &slot, item_left);
     screen.save("cursor_item_short");
+}
+
+/// As filmed in the game: the words stand where the time stands that is left of a cooldown.
+#[test]
+fn a_key_without_the_mana_for_it_tells_so_at_the_cursor() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    screen.act(Action::Setup(Cheat::Levels { count: 5 }));
+    screen.act(Action::Learn(AbilitySlot(0)));
+    screen.act(Action::Setup(Cheat::SetVitals {
+        target: Target::None,
+        hp: None,
+        mana: Some(5),
+    }));
+    screen.hand(Gesture::Move, NOWHERE);
+    expect_refused(&mut screen, "KeyQ", "Mana");
+    screen.save("cursor_no_mana");
+    let words = panel(screen.ui(), &[CURSOR, "NotEnoughManaLabel"]);
+    let words = screen.ui().panel(words).unwrap();
+    expect(
+        (words.geometry.visible, words.text.as_deref()),
+        Expected::contract("the words of the game", (true, Some("NO MANA"))),
+    );
+    let [x, y, ..] = place(screen.ui(), &[CURSOR]);
+    let wanted = [NOWHERE[0] as usize + 18, NOWHERE[1] as usize];
+    expect_that(
+        [x, y],
+        x.abs_diff(wanted[0]) <= 1 && y.abs_diff(wanted[1]) <= 2,
+        "beside the cursor",
+    );
 }
 
 // ---- the box of a drag ----
@@ -389,9 +620,35 @@ fn a_search_finds_what_the_game_finds_and_lights_the_first() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
     open_shop(&mut screen, "GridBasicsTab");
+    // Column, first row and height of the white line in the field.
+    let caret = |screen: &Screen| {
+        let [left, top, width, height] = [1560usize, 46, 140, 38];
+        let colours = screen.colours([left, top, width, height]);
+        let is_lit = |x: usize, y: usize| colours[y * width + x].iter().all(|&v| v > 230);
+        let mut columns = (0..width).filter_map(|x| {
+            let lit = (0..height).filter(|&y| is_lit(x, y));
+            let first = lit.clone().next()?;
+            (lit.count() >= 20).then_some((x, first))
+        });
+        let (x, first) = columns.next()?;
+        let rows = (first..height).take_while(|&y| is_lit(x, y)).count();
+        Some((x + left, first + top, rows))
+    };
+    let mut carets = vec![caret(&screen)];
     screen.click(&["shop", "SearchTextEntry"], 14);
+    screen.save("shop_search_empty");
+    carets.push(caret(&screen));
     type_in(&mut screen, "tread");
     screen.save("shop_search_tread");
+    carets.push(caret(&screen));
+    // Two pixels behind the last letter, from the eighth row above the small letters.
+    expect(
+        carets,
+        Expected::contract(
+            "a caret of 23 rows moves with the text",
+            vec![None, Some((1580, 52, 23)), Some((1626, 52, 23))],
+        ),
+    );
     let names = texts(screen.ui(), &["shop", "SearchResults"]);
     let wanted = [
         "Power Treads",

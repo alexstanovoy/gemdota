@@ -418,6 +418,19 @@ impl Client {
         Ok(self.send())
     }
 
+    /// Sends an order for the own hero that the app has no input for.
+    pub fn order(&mut self, order: dotaoss_proto::Order) {
+        let order = dotaoss_proto::ClientMsg::Order {
+            seq: 0,
+            unit: None,
+            order,
+            seen: None,
+            queue: false,
+        };
+        let frame = encode_frame_to_vec(&order).expect("an order");
+        self.wire.write_all(&frame).expect("send an order");
+    }
+
     fn pump(
         &mut self,
         now: Instant,

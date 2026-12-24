@@ -6,7 +6,7 @@ use super::{
     screen::Screen,
 };
 use dotaoss_proto::{Cheat, HeroId, HeroUpgrades, SlotId};
-use gemdota2_engine::api::Action;
+use gemdota2_engine::api::{Action, Gesture};
 use gemdota2_present::Modifiers;
 use gemdota2_testkit::{Expected, expect};
 
@@ -47,6 +47,28 @@ fn upgrades(screen: &Screen) -> HeroUpgrades {
 fn expect_place(seen: [usize; 4], filmed: [usize; 4], what: &'static str) {
     let is_near = seen.iter().zip(&filmed).all(|(a, b)| a.abs_diff(*b) <= 2);
     expect_that((seen, filmed), is_near, what);
+}
+
+/// Where the letters begin and end in a line of text, and the ground around them. They are at least
+/// `apart` brighter or darker.
+fn letters(screen: &Screen, path: &[&str], apart: u8) -> ([usize; 2], [u8; 3], [u8; 3]) {
+    let [x, y, width, height] = place(screen.ui(), path);
+    let pixels = screen.colours([x, y, width, height]);
+    let middle = |channel: usize| {
+        let mut values: Vec<u8> = pixels.iter().map(|colour| colour[channel]).collect();
+        values.sort_unstable();
+        values[values.len() / 2]
+    };
+    let ground = [0, 1, 2].map(middle);
+    let far = |colour: &[u8; 3]| colour[1].abs_diff(ground[1]);
+    let within = pixels.iter().enumerate();
+    let inked = within.filter(|(_, colour)| far(colour) >= apart);
+    let columns = inked.map(|(index, _)| x + index % width);
+    let ends = columns.fold([usize::MAX, 0], |[first, last], column| {
+        [first.min(column), last.max(column)]
+    });
+    let strongest = pixels.iter().max_by_key(|colour| far(colour));
+    (ends, ground, *strongest.expect("a text with pixels"))
 }
 
 /// Whether the golden rim of what is selected, which is a pixel and a half wide, is on its side.
@@ -91,6 +113,28 @@ fn a_scepter_waits_in_the_inventory_until_its_option_is_chosen_with_its_key() {
         window,
         [497, 467, 926, 433],
         "the window is where Dota has it",
+    );
+    let ends = ["Option0", "Option1", "Option2"].map(|option| {
+        let [_, y, _, height] = place(screen.ui(), &[PICKER, option, "@first:Panel"]);
+        y + height
+    });
+    expect_that(
+        ends,
+        ends.iter().all(|end| end.abs_diff(842) <= 1),
+        "the options are as high as the highest of them",
+    );
+    let tag = [PICKER, "Option0", "Upgrade0", "UpgradeKind"];
+    let ([first, last], ..) = letters(&screen, &tag, 60);
+    expect_that(
+        [first, last],
+        first.abs_diff(571) <= 1 && last.abs_diff(620) <= 1,
+        "the word is as small as its tag is low",
+    );
+    let (_, ground, ink) = letters(&screen, &[PICKER, "ConfirmButton"], 20);
+    expect_that(
+        (ground, ink),
+        ground.iter().all(|v| v.abs_diff(69) <= 4) && ink.iter().all(|&v| v <= 28),
+        "dark letters on grey while there is nothing to confirm",
     );
     let told = texts(screen.ui(), &[PICKER]);
     let wanted = [
@@ -243,6 +287,21 @@ fn the_card_of_spells_opens_and_closes_and_tells_all_ten_recipes() {
     let mut screen = hero_with_levels();
     let button = ["abilities", "Ability5", "InvokerSpellCardButton"];
     screen.save("spell_card_closed");
+    // Dota tells of Invoke over its own button alone.
+    for (path, wanted) in [
+        (&button[..], false),
+        (&["abilities", "Ability5", "ButtonSize"], true),
+    ] {
+        let pixel = screen.middle_of(path);
+        screen.hand(Gesture::Move, pixel);
+        wait(&mut screen, 40);
+        let told = texts(screen.ui(), &["Tooltips"]);
+        expect_that(
+            (path, &told),
+            told.is_empty() != wanted,
+            "a tooltip where Dota has one",
+        );
+    }
     let is_open = |screen: &Screen| !has_class(screen, &[CARD], "Hidden");
     expect(
         is_open(&screen),

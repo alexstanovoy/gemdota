@@ -1,7 +1,8 @@
 //! What the HUD of a match shows a player who points at things and holds keys down.
 use super::{
     deterministic_capture::native_harness,
-    hud_heroes::panel,
+    hud_heroes::{expect_that, panel},
+    hud_states::mean,
     menu_screens::menu_pack_dir,
     screen::{LOADING, Screen},
 };
@@ -193,9 +194,36 @@ fn the_tree_opens_and_closes_after_all_talents_are_learned_with_keys() {
     });
     expect(
         off.into_iter()
-            .filter(|&(_, by)| by > 24)
+            .filter(|&(_, by)| by > 3)
             .collect::<Vec<_>>(),
         Expected::contract("the trunk goes from orange to gold", Vec::new()),
+    );
+    // The four levels from the top, each with the ground around its number.
+    const LEVELS: [(usize, [f32; 3]); 4] = [
+        (622, [69.5, 52.2, 38.3]),
+        (677, [71.2, 53.4, 38.5]),
+        (732, [62.0, 47.0, 35.3]),
+        (787, [64.1, 48.5, 35.8]),
+    ];
+    let shown = LEVELS.map(|(y, _)| mean(&screen.colours([742, y, 40, 32])));
+    let pairs = shown.iter().zip(LEVELS);
+    let is_near = pairs.into_iter().all(|(seen, (_, filmed))| {
+        let mut channels = seen.iter().zip(filmed);
+        channels.all(|(a, b)| (a - b).abs() < 5.0)
+    });
+    expect_that(shown, is_near, "the levels glow");
+    // The words of a learned talent, and the numbers in them, are of one colour.
+    let [number, word] = [[566, 634, 26, 14], [600, 634, 130, 14]].map(|part| {
+        let colours = screen.colours(part);
+        let brightest = colours
+            .iter()
+            .max_by_key(|c| u32::from(c[0]) + u32::from(c[2]));
+        *brightest.expect("a part with pixels")
+    });
+    expect_that(
+        (number, word),
+        number[0] > number[2] + 60 && word[0] > word[2] + 60,
+        "a learned talent is golden, with its number",
     );
     let after = [(); 3].map(|()| {
         screen.click(&["StatBranch"], 30);

@@ -2,6 +2,7 @@
 use super::{
     deterministic_capture::{native_harness, playable_showcase_pack_dir},
     gpu_permit,
+    hud_heroes::expect_that,
     menu_screens::menu_pack_dir,
     screen::{Screen, at},
 };
@@ -9,7 +10,10 @@ use dotaoss_proto::{HeroId, SlotId};
 use gemdota2_engine::api::Phase;
 use gemdota2_present::{Modifiers, api::HostCommand};
 use gemdota2_testkit::{Expected, capture::decode_png, expect, hero_card};
-use gemdota2_ui::{Panel, PanelId};
+use gemdota2_ui::{
+    Panel, PanelId, PlayerText,
+    menu::{LOBBY_MAPS, LOBBY_MODES, LobbyRow},
+};
 
 const SCREEN: [u32; 2] = [1920, 1080];
 const NOWHERE: [u32; 2] = [960, 1070];
@@ -356,6 +360,101 @@ fn the_lobbies_look_as_in_the_game() {
         Expected::contract(
             "every spot has the colour of the game",
             Vec::<String>::new(),
+        ),
+    );
+}
+
+/// Where a panel is: left, top, width and height in pixels.
+fn place(screen: &Screen, path: &[&str]) -> [i32; 4] {
+    let bounds = panel(screen, path).geometry.bounds();
+    let bounds = screen.ui().viewport().physical(bounds);
+    bounds.map(|edge| edge.raw().div_euclid(64))
+}
+
+/// No service lists lobbies yet. This is how those would look that one told of.
+#[test]
+fn listed_lobbies_stand_in_rows_under_the_headings_of_their_columns() {
+    let _gpu = gpu_permit();
+    let mut screen = lobbies(menu_pack_dir(native_harness()));
+    let token = |name: &str| screen.ui().token(name).expect("a text of the game");
+    let row = |name: &str, players, locked| LobbyRow {
+        name: PlayerText::new(name).expect("a name"),
+        players,
+        capacity: 10,
+        mode: token(LOBBY_MODES[0]),
+        map: token(LOBBY_MAPS[0]),
+        // The pack has no names of regions, as nothing tells of one.
+        region: token("DOTA_Custom_Lobby_List_Region_Header"),
+        locked,
+    };
+    let rows = vec![
+        row("Friday inhouse", 7, false),
+        row("Practice with friends", 2, true),
+        row("One against one", 1, false),
+    ];
+    screen.presenter.client_mut().list_lobbies(rows);
+    rest(&mut screen);
+    screen.save("lobbies_listed");
+    let rows = ["LobbyRow0", "LobbyRow1", "LobbyRow2", "LobbyRow3"];
+    let shown = rows.map(|row| is_shown(&screen, &[row]));
+    expect(
+        shown,
+        Expected::contract("a row for each of them", [true, true, true, false]),
+    );
+    let read = rows[..3].iter().map(|row| letters(&screen, &[row]));
+    expect(
+        read.collect::<Vec<_>>(),
+        Expected::contract(
+            "what is told of each",
+            vec![
+                "All Pick Friday inhouse 7 / 10 Dota Region".to_owned(),
+                "All Pick Practice with friends 2 / 10 Dota Region".to_owned(),
+                "All Pick One against one 1 / 10 Dota Region".to_owned(),
+            ],
+        ),
+    );
+    // Where a column begins, in the headings and in each row.
+    let lefts = |column: &str| {
+        let panels = screen.ui().panels().iter();
+        let cells = panels.filter(|panel| {
+            let is_of_column = panel.classes.iter().any(|class| class == column);
+            is_of_column && panel.geometry.visible
+        });
+        let bounds = cells.map(|panel| screen.ui().viewport().physical(panel.geometry.bounds()));
+        let lefts = bounds.map(|bounds| bounds[0].raw().div_euclid(64));
+        lefts.collect::<Vec<_>>()
+    };
+    let columns = [
+        "GameColumn",
+        "LobbyNameColumn",
+        "PlayersColumn",
+        "MapColumn",
+        "RegionColumn",
+    ];
+    let lefts = columns.map(lefts);
+    let is_straight =
+        |lefts: &Vec<i32>| lefts.len() == 4 && lefts.iter().all(|x| x.abs_diff(lefts[0]) <= 2);
+    expect_that(
+        &lefts,
+        lefts.iter().all(is_straight),
+        "each stands under its heading",
+    );
+    let tops = [0, 1, 2].map(|row| place(&screen, &[rows[row]])[1]);
+    expect(
+        [tops[1] - tops[0], tops[2] - tops[1]],
+        Expected::contract("rows of 37 pixels", [37, 37]),
+    );
+    // The lock is as grey as steel, and stands before the name of the game.
+    let is_locked = [0, 1, 2].map(|row| {
+        let [x, y, _, height] = place(&screen, &[rows[row]]).map(|edge| edge as usize);
+        let icon = screen.colours([x, y, 30, height]);
+        icon.iter().filter(|[r, _, b]| *b > 110 && b > r).count() > 40
+    });
+    expect(
+        is_locked,
+        Expected::contract(
+            "only the one with a password has a lock",
+            [false, true, false],
         ),
     );
 }

@@ -55,6 +55,8 @@ mod scenarios {
     mod hud_shop;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_states;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_watchers;
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;
@@ -107,6 +109,7 @@ mod scenarios {
     mod sounds;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod spells;
+    mod switched_items;
     mod team;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod transitions;

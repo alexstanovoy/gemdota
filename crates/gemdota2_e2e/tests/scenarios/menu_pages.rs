@@ -68,6 +68,19 @@ fn between(frames: &[Vec<[u8; 3]>]) -> Vec<usize> {
         .collect()
 }
 
+/// The page that is left lies under the new one for 100 ms as it was: a frame differs from it by as
+/// much of the new page as has come. Cut off at once, it is a tenth of the way off in the first
+/// frame already, and a sixth after 50 ms, whichever the two pages are.
+fn expect_old_page_stays(name: &str, frames: &[Vec<[u8; 3]>]) {
+    let whole = difference(&frames[0], &frames[FRAMES]);
+    let gone = [1, 3].map(|frame| difference(&frames[0], &frames[frame]) / whole);
+    expect_that(
+        (name, gone),
+        gone[0] < 0.05 && gone[1] < 0.14,
+        "the page that is left is still there after 50 ms",
+    );
+}
+
 #[test]
 fn every_page_of_the_menu_fades_away_while_the_next_one_fades_in() {
     let _gpu = super::gpu_permit();
@@ -81,13 +94,7 @@ fn every_page_of_the_menu_fades_away_while_the_next_one_fades_in() {
             seen.len() >= 6 && seen.iter().all(|&frame| frame <= 32),
             "at least 100 ms and at most half a second between one page and the next",
         );
-        let whole = difference(&frames[0], &frames[FRAMES]);
-        let early = difference(&frames[0], &frames[3]);
-        expect_that(
-            (name, early, whole),
-            early < whole,
-            "the page that is left is still there after 50 ms",
-        );
+        expect_old_page_stays(name, &frames);
     }
 }
 
@@ -100,10 +107,11 @@ fn the_profile_comes_and_goes_like_the_other_pages() {
         ("profile", "FriendlistBottom"),
         ("home_again", "TopBarHome"),
     ] {
-        let seen = between(&film(&mut screen, name, button));
+        let frames = film(&mut screen, name, button);
         expect(
-            seen.len() >= 6,
+            between(&frames).len() >= 6,
             Expected::contract("the profile fades like the others", true),
         );
+        expect_old_page_stays(name, &frames);
     }
 }
