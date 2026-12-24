@@ -8,8 +8,9 @@ use super::{
 use alloc::vec::Vec;
 use dotaoss_core::{Dec, heading_of};
 use dotaoss_proto::Angle;
+use table::{Amount, Cover, Half, ROWS, Sum, Term};
 
-const TABLE: &str = include_str!("../../data/aims_7029.tsv");
+mod table;
 
 /// The numbers a row may ask for.
 pub(super) struct Figures<F> {
@@ -34,82 +35,71 @@ pub(super) struct Hand {
 impl<F: Fn(&str) -> Option<Dec>> Figures<F> {
     /// Every shape that the table has for the ability with this key.
     pub(super) fn shapes(&self, key: &str, hand: Hand) -> Vec<AimShape> {
-        let rows = TABLE.lines().filter(|line| !line.starts_with('#'));
-        let rows = rows.filter(|line| line.split('\t').nth(1) == Some(key));
-        let shapes = rows.filter_map(|row| self.shape(row, hand));
+        let rows = ROWS.iter().filter(|row| row.key == key);
+        let shapes = rows.filter_map(|row| self.shape(row.cover, hand));
         shapes.filter(AimShape::has_extent).collect()
     }
 
     /// How far from the caster the lines go that the table has for the ability with this key.
     pub(super) fn length(&self, key: &str) -> Option<i32> {
-        let rows = TABLE.lines().map(|line| line.split('\t'));
-        let lengths = rows.filter_map(|mut cells| {
-            let is_long = matches!(cells.next()?, "line" | "wedge") && cells.next()? == key;
-            let length = cells.next().filter(|_| is_long)?;
-            self.whole(length.strip_prefix("cursor:").unwrap_or(length))
+        let rows = ROWS.iter().filter(|row| row.key == key);
+        let lengths = rows.filter_map(|row| match row.cover {
+            Cover::Line { length, .. } | Cover::Wedge { radius: length, .. } => self.whole(length),
+            Cover::Area { .. } | Cover::Target { .. } => None,
         });
         lengths.max().filter(|length| *length > 0)
     }
 
-    fn shape(&self, row: &str, hand: Hand) -> Option<AimShape> {
-        let mut cells = row.split('\t');
-        let [kind, _] = [cells.next()?, cells.next()?];
-        let mut cell = || cells.next();
-        match kind {
-            "area" => Some(AimShape::Area {
+    fn shape(&self, cover: Cover, hand: Hand) -> Option<AimShape> {
+        Some(match cover {
+            Cover::Area { radius } => AimShape::Area {
                 at: hand.cursor,
-                radius: self.whole(cell()?)?,
-            }),
-            "target" => Some(AimShape::Around {
+                radius: self.whole(radius)?,
+            },
+            Cover::Target { radius } => AimShape::Around {
                 at: hand.unit.unwrap_or(hand.cursor),
-                radius: self.whole(cell()?)?,
-            }),
-            "line" => {
-                let length = cell()?;
-                let length = match length.strip_prefix("cursor:") {
-                    Some(most) => hand.reach(self.whole(most)?),
-                    None => self.whole(length)?,
-                };
-                let near = self.half(cell()?, length)?;
-                let far = self.half(cell()?, length)?;
-                Some(hand.line(length, [near, far]))
+                radius: self.whole(radius)?,
+            },
+            Cover::Line {
+                length,
+                to_cursor,
+                halves: [near, far],
+            } => {
+                let most = self.whole(length)?;
+                let length = if to_cursor { hand.reach(most) } else { most };
+                hand.line(length, [self.half(near, length)?, self.half(far, length)?])
             }
-            "wedge" => {
-                let radius = self.whole(cell()?)?;
-                let [length, far] = fan(radius, self.thousandths(cell()?)?);
-                Some(hand.line(length, [0, far]))
+            Cover::Wedge { radius, degrees } => {
+                let [length, far] = fan(self.whole(radius)?, self.thousandths(degrees)?);
+                hand.line(length, [0, far])
             }
-            _ => None,
-        }
+        })
     }
 
     /// How far a line is to each side of its middle at an end `length` away.
-    fn half(&self, text: &str, length: i32) -> Option<i32> {
-        match text.strip_prefix("arc:") {
-            Some(degrees) => Some(fan(length, self.thousandths(degrees)?)[1]),
-            None => self.whole(text),
+    fn half(&self, half: Half, length: i32) -> Option<i32> {
+        match half {
+            Half::Fan(degrees) => Some(fan(length, self.thousandths(degrees)?)[1]),
+            Half::Units(units) => self.whole(units),
         }
     }
 
-    fn whole(&self, text: &str) -> Option<i32> {
-        i32::try_from(self.thousandths(text)? / DEC_ONE).ok()
+    fn whole(&self, sum: Sum) -> Option<i32> {
+        i32::try_from(self.thousandths(sum)? / DEC_ONE).ok()
     }
 
-    fn thousandths(&self, text: &str) -> Option<i64> {
-        let term = |term: &str| {
-            let (name, parts) = term.split_once('/').unwrap_or((term, "1"));
+    fn thousandths(&self, Sum(first, second): Sum) -> Option<i64> {
+        let term = |Term { amount, parts }: Term| {
             let units = |whole: i32| i64::from(whole) * DEC_ONE;
-            let amount = match name {
-                "range" => units(self.range),
-                "attack" => units(self.attack),
-                _ => match name.strip_prefix('$') {
-                    Some(key) => i64::from((self.value)(key)?.0),
-                    None => units(name.parse().ok()?),
-                },
+            let amount = match amount {
+                Amount::Range => units(self.range),
+                Amount::Attack => units(self.attack),
+                Amount::Value(key) => i64::from((self.value)(key)?.0),
+                Amount::Whole(whole) => units(whole),
             };
-            amount.checked_div(parts.parse().ok()?)
+            Some(amount / i64::from(parts))
         };
-        text.split('+').map(term).sum()
+        Some(term(first)? + second.map_or(Some(0), term)?)
     }
 }
 
@@ -244,6 +234,33 @@ mod tests {
         assert_eq!(bolt, [AimShape::Around { at, radius: 310 }]);
     }
 
+    /// Build 7029 shows it 260 to each side and 2,200 long.
+    #[test]
+    fn a_cast_that_scepter_makes_a_wave_shows_it_with_scepter_alone() {
+        let data = ability_data("tidehunter_gush").expect("the ability");
+        let shapes = |has_scepter| {
+            let bonuses = HeroBonusContext {
+                has_scepter,
+                ..HeroBonusContext::default()
+            };
+            let figures = Figures {
+                range: 700,
+                attack: 0,
+                value: |name: &str| Some(bonuses.value(data.find(name)?, 3)),
+            };
+            let [x, y] = FROM;
+            let hand = Hand {
+                caster: Vec2::from_ints(x, y),
+                facing: Angle::from_brads(0),
+                cursor: Vec2::from_ints(x + 800, y),
+                unit: None,
+            };
+            figures.shapes(data.key, hand)
+        };
+        assert_eq!(shapes(false), []);
+        assert_eq!(shapes(true), [line(2_200, [260; 2])]);
+    }
+
     /// It has a reach only with a talent.
     #[test]
     fn a_blast_without_a_reach_shows_nothing() {
@@ -269,9 +286,8 @@ mod tests {
     }
 
     #[test]
-    fn every_row_can_be_read_and_names_values_its_ability_has() {
-        let rows = TABLE.lines().filter(|line| !line.starts_with('#'));
-        let keys: Vec<&str> = rows.map(|row| row.split('\t').nth(1).expect(row)).collect();
+    fn every_row_names_values_its_ability_has() {
+        let keys = ROWS.each_ref().map(|row| row.key);
         assert!(keys.len() > 100, "{} rows", keys.len());
         for key in &keys {
             let rows = keys.iter().filter(|other| *other == key).count();

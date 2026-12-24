@@ -1,6 +1,8 @@
 # What Dota 7.42a, build 7029, shows on the ground while a cast waits for its aim, for every ability it shows more for than its range.
 # Read from what the client of build 7029 draws for each ability of a hero at its highest level, and from which values of its script it takes.
-# Vector casts are not here: their drag shows them.
+# Vector casts are not here: their drag shows them. Two more of the abilities have no row:
+#   snapfire_scatterblast shows three particle systems of its own, and none of the shapes below is like them.
+#   bristleback_bristleback, which is cast at a point with Shard, has a line that is 0 long, so nothing of it shows.
 #
 # area   ability  radius                 a circle under the cursor
 # target ability  radius                 the same around the unit under the cursor, if there is one
@@ -51,6 +53,7 @@ area	mars_arena_of_blood	$radius
 area	medusa_gorgon_grasp	$radius
 area	meepo_earthbind	$radius
 area	meepo_fling_release	$impact_radius
+area	monkey_king_wukongs_command	$second_radius
 area	obsidian_destroyer_sanity_eclipse	$radius
 area	oracle_rain_of_destiny	$radius
 area	phantom_lancer_doppelwalk	$target_aoe
@@ -144,6 +147,7 @@ line	shadow_demon_shadow_poison	range	$radius	$radius
 line	shadow_shaman_ether_shock	range+$end_radius	$start_radius	$end_radius
 line	shredder_timber_chain	range	$chain_radius	$chain_radius
 line	spectre_spectral_dagger	range	$dagger_radius	$dagger_radius
+line	tidehunter_gush	$cast_range_scepter	$aoe_scepter	$aoe_scepter
 line	treant_natures_grasp	range	$latch_range	$latch_range
 line	troll_warlord_whirling_axes_ranged	range	$axe_width	arc:$axe_spread
 line	vengefulspirit_wave_of_terror	range	$wave_width	$wave_width
