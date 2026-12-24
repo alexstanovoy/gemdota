@@ -518,3 +518,23 @@
     width: 221px;
     horizontal-align: center;
 }
+
+/* The box of a drag that selects units. A window of build 7029 shows a line of pure green 1 px wide
+   outside of the drag, a quarter as strong on either side of it, and 10/255 of green inside. The
+   sheet `selection_box` is grey, for the box of `dota_draw_simple_selection_box`, which is off. */
+#DragSelectionBox,
+#DragSelectionInside {
+    border: 1px solid #00ff0040;
+}
+
+#DragSelectionLine {
+    width: 100%;
+    height: 100%;
+    border: 1px solid #00ff00;
+}
+
+#DragSelectionInside {
+    width: 100%;
+    height: 100%;
+    background-color: #00ff000a;
+}

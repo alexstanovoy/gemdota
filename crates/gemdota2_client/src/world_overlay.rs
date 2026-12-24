@@ -1,6 +1,6 @@
 //! Native Dota 7029 world-space overhead healthbars (`CDotaHealthBarsLayerRenderer`
 //! 1080p geometry & palette + stock creep SVGs + `healthbar_sheet.vtex` ticks),
-//! RTS marquee selection box (`selection_box.vcss_c`), and unit ring/anchor queries.
+//! the box of a drag that selects units, and unit ring/anchor queries.
 //!
 //! Mounted on its OWN dedicated Panorama underlay surface (`WorldOverlayStage`) composited
 //! underneath `MatchHud` so `MatchHud` stays strictly incremental every frame.

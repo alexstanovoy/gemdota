@@ -1,6 +1,6 @@
 //! Native Dota 7029 world-space overhead healthbar pool (`CDotaHealthBarsLayerRenderer`
 //! measured 1080p geometry & palette + stock creep SVGs + `healthbar_sheet.vtex` ticks)
-//! and RTS drag-selection marquee (`selection_box.vcss_c` `#DragSelectionBox`).
+//! and the green box of a drag that selects units, which the game draws itself as well.
 //!
 //! Mounted on its own dedicated underlay `Ui` document so `MatchHud` remains strictly incremental.
 use super::floaters::{self, Floater, Floaters};
@@ -20,8 +20,15 @@ const WORLD_BARS_CSS_PATH: &str = "panorama/styles/gemdota/world_bars.vcss_c";
 const FLOATERS_CSS: &str = include_str!("../../assets/hud/floaters.css");
 const FLOATERS_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/floaters.css";
 const FLOATERS_CSS_PATH: &str = "panorama/styles/gemdota/floaters.vcss_c";
-const SELECTION_BOX_CSS: &str = "s2r://panorama/styles/selection_box.css";
-const SELECTION_BOX_CSS_COMPILED: &str = "panorama/styles/selection_box.vcss_c";
+/// The parts of the box around what is selected, from the outside: the line, and a softer one on
+/// either side of it.
+const SELECTION_BOX: [&str; 3] = [
+    "DragSelectionBox",
+    "DragSelectionLine",
+    "DragSelectionInside",
+];
+/// How far its outermost part reaches beyond the corners of the drag.
+const SELECTION_BOX_REACH: LayoutUnit = LayoutUnit::px(2);
 
 /// The bars the game has, of either side: which rules of `world_bars.css` one follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,7 +240,7 @@ pub struct ShownPlate<'a> {
 }
 
 /// Retained Panorama document hosting native Dota 7029 world-space unit healthbars and
-/// the stock `#DragSelectionBox` marquee.
+/// the box of a drag.
 pub struct WorldBars {
     ui: Ui,
     plates: Vec<PlateSlot>,
@@ -243,17 +250,11 @@ pub struct WorldBars {
 }
 
 impl WorldBars {
-    /// Mount the native Dota 7029 world-space overhead healthbar overlay + stock
-    /// `selection_box.vcss_c` into a dedicated underlay `Ui`. Returns `Err(Error::MissingLayout)`
-    /// on minimal non-HUD packs that omit `selection_box.vcss_c`.
+    /// Mount the native Dota 7029 world-space overhead healthbar overlay into a dedicated underlay
+    /// `Ui`. Returns `Err(Error::MissingLayout)` on minimal packs that have no HUD.
     pub fn mount(mut stock: Stock<'_>) -> Result<Self, Error> {
-        if !stock.has_asset(SELECTION_BOX_CSS_COMPILED) {
-            return Err(Error::MissingLayout(SELECTION_BOX_CSS_COMPILED.into()));
-        }
+        stock.layout("DOTAHud")?;
         let mut layout = parse_layout_xml(WORLD_BARS_XML)?;
-        layout.styles.push(StyleInclude {
-            path: SELECTION_BOX_CSS.into(),
-        });
         layout.styles.push(StyleInclude {
             path: FLOATERS_CSS_INCLUDE.into(),
         });
@@ -262,15 +263,17 @@ impl WorldBars {
             tree.children.push(plate_xml(idx));
         }
         floaters::compose(tree);
-        tree.children.push(Xml {
-            kind: "Panel".into(),
-            id: Some("DragSelectionBox".into()),
-            attributes: vec![Attribute {
-                name: "hittest".into(),
-                value: "false".into(),
-            }],
-            ..Xml::default()
-        });
+        let part = |inside: Option<Xml>, name: &str| {
+            Some(Xml {
+                kind: "Panel".into(),
+                id: Some(name.into()),
+                attributes: no_hit(),
+                children: inside.into_iter().collect(),
+                ..Xml::default()
+            })
+        };
+        tree.children
+            .extend(SELECTION_BOX.into_iter().rev().fold(None, part));
 
         let doc = Document::from(layout);
         let mut ui = stock.mount_with_styles(doc, |path| match path {
@@ -566,10 +569,10 @@ impl WorldBars {
             self.ui.set_panel_placement(
                 self.marquee,
                 PanelPlacement {
-                    margin_left: Some(lx0),
-                    margin_top: Some(ly0),
-                    width: Some((lx1 - lx0).max(LayoutUnit::px(1))),
-                    height: Some((ly1 - ly0).max(LayoutUnit::px(1))),
+                    margin_left: Some(lx0 - SELECTION_BOX_REACH),
+                    margin_top: Some(ly0 - SELECTION_BOX_REACH),
+                    width: Some(lx1 - lx0 + SELECTION_BOX_REACH.scaled(2, 1)),
+                    height: Some(ly1 - ly0 + SELECTION_BOX_REACH.scaled(2, 1)),
                     ..PanelPlacement::default()
                 },
             )?;

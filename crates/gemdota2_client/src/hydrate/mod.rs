@@ -2031,7 +2031,7 @@ pub struct BuiltWorldBars {
 }
 
 /// Mount Dota 7029's native world-space overhead healthbar + marquee box document
-/// (`world_bars.xml`/`world_bars.css` + stock `selection_box.vcss_c` + `healthbar_sheet.vtex`
+/// (`world_bars.xml`/`world_bars.css` + `healthbar_sheet.vtex`
 /// + creep SVGs + hero mini-icons), reusing `PanoramaShared`.
 ///
 /// Returns `None` while any required shard is still pending; returns `Some(None)` if the pack

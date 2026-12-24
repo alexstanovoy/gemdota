@@ -715,7 +715,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
     );
     let _ = enemy_pos;
 
-    // 6. Verify stock Panorama `WorldBars` (`dota_hud_hero_healthbars.vxml_c` + `selection_box.vcss_c`)
+    // 6. Verify stock Panorama `WorldBars` (`dota_hud_hero_healthbars.vxml_c` + the marquee)
     //    and cooked KV `RingRadius` resolution on a dedicated underlay surface.
     let stock = panorama::install().mount(
         DocumentId::new(502).expect("doc id"),

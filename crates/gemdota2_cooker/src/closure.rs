@@ -66,10 +66,6 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
         "HUD StatBranchDrawer child",
     ),
     (
-        "panorama/layout/selection_box.vxml_c",
-        "RTS drag-selection marquee box",
-    ),
-    (
         "panorama/layout/dashboard_background_default.vxml_c",
         "Dashboard default background",
     ),
@@ -458,10 +454,7 @@ fn static_root_mask(tag: &str) -> u8 {
 fn dynamic_path_mask(path: &str) -> u8 {
     if path.contains("dashboard_background") || path.contains("dashboard_tabs_heroes") {
         ROOT_DASHBOARD
-    } else if path.contains("dota_hud_")
-        || path.contains("selection_box")
-        || path == HERO_DEMO_HUD_LAYOUT_PATH
-    {
+    } else if path.contains("dota_hud_") || path == HERO_DEMO_HUD_LAYOUT_PATH {
         ROOT_HUD
     } else {
         ROOT_CORE
