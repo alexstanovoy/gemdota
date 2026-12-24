@@ -346,8 +346,9 @@ impl InputRouter {
         let auth = snap.authority;
         match key {
             PlaybackKey::CenterHero => KeyRoute::CenterHero,
+            // A player with a seat looks through it alone. The same keys pick control groups there.
             PlaybackKey::FocusSeat(idx) => {
-                if snap.frame.is_some() {
+                if snap.frame.is_some() && auth.seat.is_none() {
                     KeyRoute::Issue(Input::Focus(Some(SlotId(idx))))
                 } else {
                     KeyRoute::Ignored
@@ -424,7 +425,9 @@ impl InputRouter {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);
             }
-            Hotkey::Pause | Hotkey::Playback(_) => return Ok(KeyRoute::Ignored),
+            Hotkey::Pause | Hotkey::Playback(_) | Hotkey::Talent(_) => {
+                return Ok(KeyRoute::Ignored);
+            }
             Hotkey::TeamChat | Hotkey::AllChat => {
                 self.cancel();
                 return Ok(KeyRoute::Chat(if key == Hotkey::TeamChat {

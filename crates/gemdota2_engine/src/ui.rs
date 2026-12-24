@@ -11,11 +11,12 @@ mod shop;
 mod tooltip;
 use crate::api::{
     AbilityKeybind, Action, CastSlot, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome,
-    PauseRight, Perspective, Phase, Presented, Speed, Tick, TickRate, WorldFrame,
+    PauseRight, Perspective, Phase, Presented, Speed, TalentPick, Tick, TickRate, WorldFrame,
 };
 use crate::input::Binding;
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 pub use bar::{placeholder, told_by_badge};
+use dotaoss_core::rules::TALENT_LEVELS;
 use dotaoss_proto::{
     AbilityId, AbilitySlot, AlternateAction, Audience, Body, DamageKind, EffectView, EntityId,
     Fixed, Heard, HeroId, Inflictor, ItemId, ItemSlot, ItemView, MapRuleSource, PlayerView, SlotId,
@@ -40,6 +41,14 @@ pub use tooltip::{TooltipAuditEntry, all_tooltip_audit_entries};
 // shop products use 1<<16 + item, shop UI controls use 1<<17 + idx,
 // talent controls use TALENT_BASE + idx, and native controls use u32::MAX - idx.
 const TOP_FOCUS_BASE: u32 = 1 << 15;
+/// The level that opens the highest talents.
+const TRUNK_TOP_LEVEL: u8 = TALENT_LEVELS[TALENT_LEVELS.len() - 1];
+/// The names that the key table has for what the open tree learns.
+const TALENT_PICK_ACTIONS: [&str; 3] = [
+    "TalentUpgradeStatLeft",
+    "TalentUpgradeStatRight",
+    "TalentUpgradeAttribute",
+];
 const TALENT_TOGGLE_KEY: u32 = (1 << 18) + 1;
 const TALENT_ATTR_KEY: u32 = (1 << 18) + 2;
 const TALENT_SLOT_BASE: u32 = (1 << 18) + 16;
@@ -224,6 +233,10 @@ pub struct MatchHud {
     top_revision: u64,
     talent_open: bool,
     talent_revision: u64,
+    /// What each key of the open tree learns, by the number of its [`TalentPick`].
+    talent_picks: [Option<Action>; 3],
+    /// Whether the open tree had something to learn.
+    talent_offers: bool,
     chat_active: bool,
     chat_channel: hud::Channel,
     chat_draft: String,
@@ -296,6 +309,8 @@ impl MatchHud {
             top_revision: 0,
             talent_open: false,
             talent_revision: 1,
+            talent_picks: [None; 3],
+            talent_offers: false,
             chat_active: false,
             chat_channel: hud::Channel::Allies,
             chat_draft: String::new(),
@@ -501,6 +516,13 @@ impl MatchHud {
     #[must_use]
     pub fn talents_open(&self) -> bool {
         self.talent_open
+    }
+
+    /// What a key of the open tree orders: the lowest talent of its side that there is to learn.
+    pub fn learn_talent_input(&self, pick: TalentPick) -> Option<Input> {
+        let shown = self.shown.filter(|shown| shown.command_seat.is_some())?;
+        let action = self.talent_picks[pick as usize]?;
+        Some(Input::Play(shown.stamp, action))
     }
 
     /// Open interactive chat input for a seated player (`Team` or `All`).
@@ -930,7 +952,15 @@ impl MatchHud {
             self.hotkeys_dirty = false;
             self.last_hotkey_commandable = Some(can_command);
         }
-        let talents = self.build_talents(frame, player, can_command);
+        let mut talents = self.build_talents(frame, player, can_command);
+        self.talent_picks = talent_picks(&talents);
+        // Once the last choice is made, the tree closes. It can still be opened to look at.
+        let offers = self.talent_picks.iter().any(Option::is_some);
+        if self.talent_offers && !offers {
+            self.talent_open = false;
+            talents.open = false;
+        }
+        self.talent_offers = offers && talents.open;
         let transport = self.build_transport(snap, frame, player);
         let hero_demo = self.hero_demo.build_view(
             &self.hud.ui,
@@ -1283,7 +1313,9 @@ impl MatchHud {
                 right: make_choice(7),
             },
         ];
-        let progress = Ratio::fraction(u32::from(p.level.min(25)), 25);
+        // Build 7029 fills the trunk from the first level to the last that opens a talent.
+        let risen = p.level.min(TRUNK_TOP_LEVEL).saturating_sub(1);
+        let progress = Ratio::fraction(u32::from(risen), u32::from(TRUNK_TOP_LEVEL - 1));
         let hotkey = can_command
             .then(|| {
                 self.keys
@@ -1305,6 +1337,10 @@ impl MatchHud {
             attribute_bonus_available: attr_avail,
             attribute_bonus_action: (can_command && attr_avail)
                 .then(|| ActionId::new(TALENT_ATTR_KEY, self.talent_revision)),
+            pick_keys: TALENT_PICK_ACTIONS.map(|action| {
+                let chord = self.keys.as_ref()?.chord_for_action(action)?;
+                PlayerText::new(&chord.display()).ok().map(UiText::Player)
+            }),
             show_hotkey: self.learn_held && any_learnable && hotkey.is_some(),
             hotkey,
         }
@@ -2098,6 +2134,21 @@ fn item_place(index: usize) -> Option<ItemSlot> {
         index if index == SCROLL + 1 => Some(ItemSlot::NEUTRAL),
         _ => None,
     }
+}
+
+/// What the keys of the talent tree learn of it.
+fn talent_picks(tree: &hud::TalentTreeView) -> [Option<Action>; 3] {
+    let lowest = |side: usize| {
+        let tiers = tree.tiers.iter().map(|tier| [&tier.left, &tier.right]);
+        let tier = tiers
+            .map(|sides| sides[side])
+            .position(|choice| choice.action.is_some())?;
+        Some(Action::LearnTalent(TalentSlot((2 * tier + side) as u8)))
+    };
+    let attributes = tree
+        .attribute_bonus_action
+        .map(|_| Action::LearnAttributeBonus);
+    [lowest(0), lowest(1), attributes]
 }
 
 /// The key that casts from `place`, as it is shown on its button.

@@ -1,9 +1,10 @@
 //! Interactive Talent Tree (`DOTAHudTalentDisplay` pips + `DOTAStatBranch` drawer).
 //! Driven strictly by authoritative `TalentView` and `dotaoss_core` data, mode-blind.
 use crate::{
-    ActionId, Document, Error, LocKey, PanelId, Ratio, SpecialValue, Stock, Ui,
+    ActionId, Document, Error, LocKey, PanelId, Ratio, SpecialValue, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
+use heatel::panorama::Panel;
 
 /// One selectable talent branch on a tier row (left or right).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,9 +46,14 @@ pub struct TalentTreeView {
     pub attribute_bonus_action: Option<ActionId>,
     /// Active keybind display string for `#StatBranchHotkey` (`LearnStats`), when bound.
     pub hotkey: Option<String>,
+    /// The keys that learn while the tree is open: the left talent, the right one and the attributes.
+    pub pick_keys: [Option<UiText>; 3],
     /// True iff `#StatBranchHotkey` should be shown (controlled hero with bound key).
     pub show_hotkey: bool,
 }
+
+/// How many levels the Attribute Bonus has.
+const ATTRIBUTE_LEVELS: u8 = 7;
 
 /// Degrees between the marks of the Attribute Bonus in `attributes_pips_mask_7`, and from where the
 /// stock sector begins to the first of them.
@@ -74,6 +80,31 @@ const TIER_IDS: [(&str, u8, u8, &str); 4] = [
     ("UpgradeOption4", 8, 7, "StatRow25"),
 ];
 
+/// What each key of the open tree learns, by the class of its badge in the stock layout and the one
+/// that shows it.
+const PICKS: [(&str, &str); 3] = [
+    ("LeftBranch", "LeftBranchActive"),
+    ("RightBranch", "RightBranchActive"),
+    ("StatChoice", "AttributeChoiceActive"),
+];
+
+/// Gives the labels of the badges names of their own to bind them by, in place of the stock binding.
+fn name_pick_keys(area: &mut Panel) -> Result<(), Error> {
+    for (pick, (class, _)) in PICKS.into_iter().enumerate() {
+        let has = |panel: &Panel, class: &str| panel.classes.iter().any(|held| held == class);
+        let mut badges = area.children.iter_mut();
+        let badge = badges.find(|panel| has(panel, "StatHotkey") && has(panel, class));
+        let label = badge.and_then(|badge| badge.children.first_mut());
+        let label = label.ok_or_else(|| Error::MissingPanel(class.into()))?;
+        label.id = Some(format!("PickKey{pick}"));
+        let mut attributes = label.attributes.iter_mut();
+        if let Some(text) = attributes.find(|attribute| attribute.name == "text") {
+            text.value.clear();
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let mut branch = stock.load_path("panorama/layout/hud/dota_hud_stat_branch.vxml_c")?;
     let branch_root = root(&mut branch)?;
@@ -93,6 +124,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
             }
         }
     }
+    name_pick_keys(element(branch_root, "LowerTalentArea")?)?;
     let drawer = element(root(&mut doc.layout)?, "StatBranchDrawer")?;
     if !drawer.children.iter().any(|c| c.kind == "DOTAStatBranch") {
         drawer
@@ -126,6 +158,10 @@ pub(super) struct Talents {
     level_bar: Option<PanelId>,
     level_bar_blur: Option<PanelId>,
     upgrade_stat: Option<PanelId>,
+    /// The marks of the levels of the Attribute Bonus in the tree.
+    stat_levels: Vec<PanelId>,
+    /// Where the badges of the keys stand, and the label of each.
+    pick_keys: Option<(PanelId, [PanelId; 3])>,
     tiers: Vec<TierPanels>,
     last: Option<TalentTreeView>,
 }
@@ -148,7 +184,17 @@ impl Talents {
         let level_bar_blur =
             stat_branch.and_then(|sb| ui.resolve(sb, "StatLevelProgressBarBlur").ok());
         let upgrade_stat = dialog.and_then(|d| ui.resolve(d, "UpgradeStat").ok());
+        let stat_levels = upgrade_stat.into_iter().flat_map(|stat| {
+            let ui = &ui;
+            (0..ATTRIBUTE_LEVELS).filter_map(move |n| ui.resolve(stat, &format!("StatUp{n}")).ok())
+        });
+        let stat_levels = stat_levels.collect();
 
+        let pick_keys = dialog.and_then(|dialog| {
+            let area = ui.resolve(dialog, "LowerTalentArea").ok()?;
+            let label = |pick: usize| ui.resolve(area, &format!("PickKey{pick}")).ok();
+            Some((area, [label(0)?, label(1)?, label(2)?]))
+        });
         let mut tiers = Vec::new();
         if let (Some(sb), Some(dlg)) = (stat_branch, dialog)
             && let Ok(column) = ui.resolve(dlg, "StatBranchColumn")
@@ -193,6 +239,8 @@ impl Talents {
             level_bar,
             level_bar_blur,
             upgrade_stat,
+            stat_levels,
+            pick_keys,
             tiers,
             last: None,
         })
@@ -212,7 +260,8 @@ impl Talents {
                     .tiers
                     .iter()
                     .any(|t| t.left.learnable || t.right.learnable);
-            ui.toggle(sb, "ShowStatBranch", view.has_tree && view.open)?;
+            // The trunk of the icon shows the level by this name, whether or not the tree is open.
+            ui.toggle(sb, "ShowStatBranch", view.has_tree)?;
             ui.toggle(sb, "TreeHasHighlight", any_learnable)?;
             ui.bind_action(sb, view.has_tree.then_some(view.toggle_action).flatten())?;
         }
@@ -319,10 +368,31 @@ impl Talents {
             }
         }
 
+        if let Some((area, labels)) = self.pick_keys {
+            let offered = |side: fn(&TalentTier) -> &TalentChoice| {
+                let mut choices = view.tiers.iter().map(side);
+                choices.any(|choice| choice.action.is_some())
+            };
+            let offers = [
+                offered(|tier| &tier.left),
+                offered(|tier| &tier.right),
+                view.attribute_bonus_action.is_some(),
+            ];
+            for (pick, (_, shows)) in PICKS.into_iter().enumerate() {
+                let key = view.pick_keys[pick].clone();
+                ui.toggle(area, shows, offers[pick] && key.is_some())?;
+                ui.native_text(labels[pick], key)?;
+            }
+        }
         if let Some(btn) = self.upgrade_stat {
             ui.toggle(btn, "could_level_up", view.attribute_bonus_available)?;
             ui.toggle(btn, "TalentBranchActive", any_talent_active)?;
-            ui.toggle(btn, "StatBranchComplete", view.attribute_bonus_level >= 7)?;
+            let level = view.attribute_bonus_level;
+            ui.toggle(btn, "StatBranchComplete", level >= ATTRIBUTE_LEVELS)?;
+            for (mark, n) in self.stat_levels.iter().zip(0..) {
+                ui.toggle(*mark, "active_level", n < level)?;
+                ui.toggle(*mark, "next_level", n == level)?;
+            }
             ui.set_enabled(btn, view.attribute_bonus_action.is_some())?;
             ui.bind_action(btn, view.attribute_bonus_action)?;
         }

@@ -200,6 +200,14 @@ pub enum PlaybackKey {
     CenterHero,
 }
 
+/// What the keys of the open talent tree learn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TalentPick {
+    Left,
+    Right,
+    Attributes,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
     Cast(AbilityKeybind),
@@ -215,6 +223,8 @@ pub enum Hotkey {
     PurchaseQuickbuy,
     PurchaseSticky,
     TalentTree,
+    /// Heeded only while the tree is open. The same keys do something else without it.
+    Talent(TalentPick),
     Glyph,
     Scan,
     SelectCourier,
@@ -253,6 +263,9 @@ fn action(name: &str) -> Option<Hotkey> {
         "HeroStop" => Some(Stop),
         "LearnAbilities" => Some(Learn),
         "TalentTree" | "LearnStats" => Some(TalentTree),
+        "TalentUpgradeStatLeft" => Some(Talent(TalentPick::Left)),
+        "TalentUpgradeStatRight" => Some(Talent(TalentPick::Right)),
+        "TalentUpgradeAttribute" => Some(Talent(TalentPick::Attributes)),
         "ScoreboardToggle" | "SpectatorScoreboard" => Some(Scoreboard),
         "ShopToggle" => Some(ShopToggle),
         "PurchaseQuickbuy" => Some(PurchaseQuickbuy),
@@ -293,9 +306,11 @@ fn action(name: &str) -> Option<Hotkey> {
 pub struct Keys {
     bindings: BTreeMap<Chord, Hotkey>,
     playback: BTreeMap<Chord, PlaybackKey>,
+    talents: BTreeMap<Chord, TalentPick>,
     extra_actions: BTreeMap<String, Chord>,
     default_bindings: BTreeMap<Chord, Hotkey>,
     default_playback: BTreeMap<Chord, PlaybackKey>,
+    default_talents: BTreeMap<Chord, TalentPick>,
     default_extra_actions: BTreeMap<String, Chord>,
 }
 
@@ -304,9 +319,11 @@ impl Default for Keys {
         Self {
             bindings: BTreeMap::new(),
             playback: BTreeMap::new(),
+            talents: BTreeMap::new(),
             extra_actions: BTreeMap::new(),
             default_bindings: BTreeMap::new(),
             default_playback: BTreeMap::new(),
+            default_talents: BTreeMap::new(),
             default_extra_actions: BTreeMap::new(),
         }
         .with_playback_defaults()
@@ -341,6 +358,7 @@ impl Keys {
         let preset = keymap.template(name).ok_or(KeyError::Template)?;
         let mut keys = BTreeMap::new();
         let mut playback = BTreeMap::new();
+        let mut talents = BTreeMap::new();
         let mut extra_actions = BTreeMap::new();
         for entry in &preset.bindings {
             let Some(intent) = action(&entry.action) else {
@@ -354,6 +372,8 @@ impl Keys {
                 if playback.insert(chord, pb).is_some_and(|old| old != pb) {
                     return Err(KeyError::Conflict);
                 }
+            } else if let Hotkey::Talent(pick) = intent {
+                talents.insert(chord, pick);
             } else {
                 bind(&mut keys, chord, intent)?;
             }
@@ -363,13 +383,16 @@ impl Keys {
         }
         let default_bindings = keys.clone();
         let default_playback = playback.clone();
+        let default_talents = talents.clone();
         let default_extra_actions = extra_actions.clone();
         Ok(Self {
             bindings: keys,
             playback,
+            talents,
             extra_actions,
             default_bindings,
             default_playback,
+            default_talents,
             default_extra_actions,
         })
     }
@@ -452,6 +475,10 @@ impl Keys {
                 .find(|&(_, &entry)| entry == pb)
                 .map(|(&chord, _)| chord);
         }
+        if let Hotkey::Talent(pick) = target {
+            let mut bound = self.talents.iter();
+            return bound.find_map(|(&chord, &entry)| (entry == pick).then_some(chord));
+        }
         self.bindings
             .iter()
             .find(|&(_, &hk)| hk == target)
@@ -492,6 +519,9 @@ impl Keys {
             self.playback.insert(chord, pb);
             self.bindings.retain(|_, hk| *hk != target);
             self.bindings.entry(chord).or_insert(target);
+        } else if let Hotkey::Talent(pick) = target {
+            self.talents.retain(|_, entry| *entry != pick);
+            self.talents.insert(chord, pick);
         } else {
             self.release(target);
             if let Some(&owner @ (Hotkey::Cast(_) | Hotkey::Quick(_))) = self.bindings.get(&chord) {
@@ -515,17 +545,24 @@ impl Keys {
         };
         let before_bindings = self.bindings.len();
         let before_playback = self.playback.len();
+        let before_talents = self.talents.len();
         self.release(target);
         if let Hotkey::Playback(pb) = target {
             self.playback.retain(|_, entry| *entry != pb);
         }
-        self.bindings.len() != before_bindings || self.playback.len() != before_playback
+        if let Hotkey::Talent(pick) = target {
+            self.talents.retain(|_, entry| *entry != pick);
+        }
+        self.bindings.len() != before_bindings
+            || self.playback.len() != before_playback
+            || self.talents.len() != before_talents
     }
 
     /// Restore the cooked `DefaultKeymap` + default playback bindings loaded at startup.
     pub fn reset_defaults(&mut self) {
         self.bindings = self.default_bindings.clone();
         self.playback = self.default_playback.clone();
+        self.talents = self.default_talents.clone();
         self.extra_actions = self.default_extra_actions.clone();
     }
 
@@ -542,6 +579,11 @@ impl Keys {
 
     pub fn lookup(&self, chord: Chord) -> Option<Hotkey> {
         self.bindings.get(&chord).copied()
+    }
+
+    /// What a key learns while the talent tree is open.
+    pub fn lookup_talent(&self, chord: Chord) -> Option<TalentPick> {
+        self.talents.get(&chord).copied()
     }
 
     pub fn lookup_playback(&self, chord: Chord) -> Option<PlaybackKey> {

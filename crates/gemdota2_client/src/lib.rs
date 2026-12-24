@@ -4122,6 +4122,20 @@ impl Client {
             }
         }
 
+        // The open talent tree has keys of its own, which come before what they do without it.
+        if down
+            && let Some(hud) = self.hud.match_hud().filter(|hud| hud.talents_open())
+            && let Some(chord) =
+                Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
+            && let Some(pick) = self.router.keys().lookup_talent(chord)
+        {
+            let learned = hud.learn_talent_input(pick).filter(|_| !repeat);
+            if let Some(command) = learned {
+                self.input(at, command)?;
+            }
+            return Ok(true);
+        }
+
         let had_pending = self.router.has_pending_or_learn();
         let (auth, hero_pos, route) = {
             let snap = self.session.snapshot(at);

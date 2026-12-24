@@ -1,6 +1,7 @@
 //! What the HUD of a match shows a player who points at things and holds keys down.
 use super::{
     deterministic_capture::native_harness,
+    hud_heroes::panel,
     menu_screens::menu_pack_dir,
     screen::{LOADING, Screen},
 };
@@ -112,6 +113,97 @@ fn a_talent_to_choose_lights_the_tree_and_its_tab_opens_the_choice() {
     expect(
         is_open,
         Expected::contract("the tab opens the talents", true),
+    );
+}
+
+/// Which talents are marked as learned, by the number that the layout has for each.
+fn learned_talents(screen: &Screen) -> Vec<u8> {
+    let ui = screen.ui();
+    let is_chosen = |&number: &u8| {
+        let name = format!("Upgrade{number}");
+        let choice = panel(ui, &["statbranchdialog", "StatBranchColumn", &name]);
+        let classes = &ui.panel(choice).expect("a choice").classes;
+        classes.iter().any(|class| class == "BranchChosen")
+    };
+    (1..=8).filter(is_chosen).collect()
+}
+
+/// Pointing at the icon shows the tree as well, but not as one that is open.
+fn is_tree_open(screen: &Screen) -> bool {
+    let tree = panel(screen.ui(), &["statbranchdialog"]);
+    let classes = &screen.ui().panel(tree).expect("the tree").classes;
+    classes.iter().any(|class| class == "ShowStatBranch")
+}
+
+/// Presses a key and lets go of it, and waits until what it does is done.
+fn press_key(screen: &mut Screen, code: &str) {
+    for down in [true, false] {
+        screen.key(code, Modifiers::default(), down);
+        screen.settle();
+    }
+    for _ in 0..30 {
+        screen.settle();
+    }
+}
+
+/// The key table of the game binds 1 and 2 to the left and the right talent, and 3 to the attributes.
+/// As filmed in the game, the tree stays open while there is something to learn, and then closes.
+#[test]
+fn the_tree_opens_and_closes_after_all_talents_are_learned_with_keys() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    screen.act(Action::Setup(Cheat::Levels { count: 29 }));
+    screen.click(&["StatBranch"], 30);
+    screen.save("talents_open");
+    let mut seen = vec![(learned_talents(&screen).len(), is_tree_open(&screen))];
+    for code in ["Digit1", "Digit2"].into_iter().cycle().take(8) {
+        press_key(&mut screen, code);
+        seen.push((learned_talents(&screen).len(), is_tree_open(&screen)));
+    }
+    screen.save("talents_learned");
+    let wanted = (0..=8).map(|learned| (learned, true)).collect();
+    expect(
+        seen,
+        Expected::contract("each key learns a talent of the open tree", wanted),
+    );
+    let bonuses = [(); 7].map(|()| {
+        press_key(&mut screen, "Digit3");
+        is_tree_open(&screen)
+    });
+    screen.save("talents_and_attributes_learned");
+    let mut wanted = [true; 7];
+    wanted[6] = false;
+    expect(
+        bonuses,
+        Expected::contract("the last thing to learn closes the tree", wanted),
+    );
+    // Down the middle of the trunk, as measured on build 7029.
+    const TRUNK: [(usize, [u8; 3]); 6] = [
+        (963, [241, 116, 32]),
+        (973, [239, 145, 68]),
+        (978, [237, 160, 86]),
+        (983, [235, 175, 103]),
+        (988, [233, 190, 121]),
+        (998, [219, 200, 141]),
+    ];
+    let off = TRUNK.map(|(y, filmed)| {
+        let seen = screen.colours([741, y, 1, 1])[0];
+        let apart = seen.iter().zip(filmed).map(|(a, b)| a.abs_diff(b));
+        (y, apart.max().unwrap_or(0))
+    });
+    expect(
+        off.into_iter()
+            .filter(|&(_, by)| by > 24)
+            .collect::<Vec<_>>(),
+        Expected::contract("the trunk goes from orange to gold", Vec::new()),
+    );
+    let after = [(); 3].map(|()| {
+        screen.click(&["StatBranch"], 30);
+        is_tree_open(&screen)
+    });
+    expect(
+        after,
+        Expected::contract("the tree still opens and closes", [true, false, true]),
     );
 }
 
