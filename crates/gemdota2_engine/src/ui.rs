@@ -583,6 +583,14 @@ impl MatchHud {
         self.talent_open
     }
 
+    /// Whether the open tree has its keys to itself. Whoever watches learns nothing with them, and
+    /// they do what they do without it.
+    #[must_use]
+    pub fn takes_talent_keys(&self) -> bool {
+        let commands = |shown: DisplayedHud| shown.command_seat.is_some();
+        self.talent_open && self.shown.is_some_and(commands)
+    }
+
     /// What a key of the open tree orders: the lowest talent of its side that there is to learn.
     pub fn learn_talent_input(&self, pick: TalentPick) -> Option<Input> {
         let shown = self.shown.filter(|shown| shown.command_seat.is_some())?;
@@ -1019,6 +1027,9 @@ impl MatchHud {
         }
         let mut talents = self.build_talents(frame, player, can_command);
         self.talent_picks = talent_picks(&talents);
+        for (key, pick) in talents.pick_keys.iter_mut().zip(&self.talent_picks) {
+            *key = key.take().filter(|_| pick.is_some());
+        }
         // Once the last choice is made, the tree closes. It can still be opened to look at.
         let offers = self.talent_picks.iter().any(Option::is_some);
         if self.talent_offers && !offers {

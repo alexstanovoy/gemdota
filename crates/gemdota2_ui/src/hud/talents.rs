@@ -47,6 +47,7 @@ pub struct TalentTreeView {
     /// Active keybind display string for `#StatBranchHotkey` (`LearnStats`), when bound.
     pub hotkey: Option<String>,
     /// The keys that learn while the tree is open: the left talent, the right one and the attributes.
+    /// Those of the keys that learn something now.
     pub pick_keys: [Option<UiText>; 3],
     /// True iff `#StatBranchHotkey` should be shown (controlled hero with bound key).
     pub show_hotkey: bool,
@@ -369,19 +370,9 @@ impl Talents {
         }
 
         if let Some((area, labels)) = self.pick_keys {
-            let offered = |side: fn(&TalentTier) -> &TalentChoice| {
-                let mut choices = view.tiers.iter().map(side);
-                choices.any(|choice| choice.action.is_some())
-            };
-            let offers = [
-                offered(|tier| &tier.left),
-                offered(|tier| &tier.right),
-                view.attribute_bonus_action.is_some(),
-            ];
-            for (pick, (_, shows)) in PICKS.into_iter().enumerate() {
-                let key = view.pick_keys[pick].clone();
-                ui.toggle(area, shows, offers[pick] && key.is_some())?;
-                ui.native_text(labels[pick], key)?;
+            for ((label, (_, shows)), key) in labels.iter().zip(PICKS).zip(&view.pick_keys) {
+                ui.toggle(area, shows, key.is_some())?;
+                ui.native_text(*label, key.clone())?;
             }
         }
         if let Some(btn) = self.upgrade_stat {
@@ -402,42 +393,36 @@ impl Talents {
     }
 }
 
-/// Tells what a talent does. Where the rules have no number for it, its words stand alone.
+/// Tells what a talent does. Its numbers have the colour of its words, unlike those of an ability.
 fn tell(ui: &mut Ui, label: PanelId, choice: &TalentChoice) -> Result<(), Error> {
-    ui.set_specials(label, Some(1), choice.specials.clone())?;
     let text = choice.name.as_ref().and_then(|name| ui.locale.get(name));
-    let words = text.and_then(|text| words_alone(text, &choice.specials));
-    if let Some(words) = words {
-        return ui.set_rich_html(label, Some(&words));
+    match text.map(|text| in_words(text, &choice.specials)) {
+        Some(words) => ui.set_rich_html(label, Some(&words)),
+        None => ui.set_token(label, choice.name.clone()),
     }
-    ui.set_token(label, choice.name.clone())
 }
 
-/// A text without the numbers that `known` does not have, and without the signs beside them. None if
-/// it has them all.
-fn words_alone(text: &str, known: &[SpecialValue]) -> Option<String> {
+/// A text with its numbers in it. One that is not `known` is left out, and so are the signs beside it.
+fn in_words(text: &str, known: &[SpecialValue]) -> String {
     let mut words = String::new();
     let mut rest = text;
-    let mut is_whole = true;
     while let Some((before, (name, after))) = rest
         .split_once("{s:")
         .and_then(|(before, tail)| Some((before, tail.split_once('}')?)))
     {
-        if known
-            .iter()
-            .any(|value| value.name.eq_ignore_ascii_case(name))
-        {
+        let mut known = known.iter();
+        let value = known.find(|value| value.name.eq_ignore_ascii_case(name));
+        if let Some(number) = value.and_then(|value| value.levels.first()) {
             words.push_str(before);
-            words.push_str(&format!("{{s:{name}}}"));
+            words.push_str(number);
             rest = after;
         } else {
-            is_whole = false;
             words.push_str(before.trim_end_matches(['+', '-']));
             rest = after.trim_start_matches('%');
         }
     }
     words.push_str(rest);
-    (!is_whole).then(|| words.trim().to_owned())
+    words.trim().to_owned()
 }
 
 #[cfg(test)]
@@ -446,18 +431,18 @@ mod tests {
 
     #[test]
     fn a_talent_keeps_its_words_when_its_number_is_not_known() {
-        assert_eq!(
-            words_alone("+{s:chance}% Dodge Chance", &[]).as_deref(),
-            Some("Dodge Chance")
-        );
+        assert_eq!(in_words("+{s:chance}% Dodge Chance", &[]), "Dodge Chance");
     }
 
     #[test]
-    fn a_talent_whose_numbers_are_known_is_told_as_it_is() {
+    fn a_talent_whose_numbers_are_known_is_told_with_them() {
         let known = SpecialValue {
             name: "chance".into(),
             levels: vec!["20".into()],
         };
-        assert_eq!(words_alone("+{s:Chance}% Dodge Chance", &[known]), None);
+        assert_eq!(
+            in_words("+{s:Chance}% Dodge Chance", &[known]),
+            "+20% Dodge Chance"
+        );
     }
 }

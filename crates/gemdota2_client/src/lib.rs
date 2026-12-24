@@ -4122,9 +4122,9 @@ impl Client {
             }
         }
 
-        // The open talent tree has keys of its own, which come before what they do without it.
+        // The open talent tree of a player has keys of its own, which come before what they do without it.
         if down
-            && let Some(hud) = self.hud.match_hud().filter(|hud| hud.talents_open())
+            && let Some(hud) = self.hud.match_hud().filter(|hud| hud.takes_talent_keys())
             && let Some(chord) =
                 Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
             && let Some(pick) = self.router.keys().lookup_talent(chord)
