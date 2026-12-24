@@ -288,11 +288,23 @@ impl Screen {
     }
 
     pub fn hand(&mut self, gesture: Gesture, pixel: [u32; 2]) {
+        self.point(gesture, pixel, false);
+    }
+
+    /// A press of the left button while Shift is held.
+    pub fn click_with_shift(&mut self, pixel: [u32; 2]) {
+        for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+            self.point(gesture, pixel, true);
+            self.settle();
+        }
+    }
+
+    fn point(&mut self, gesture: Gesture, pixel: [u32; 2], shift: bool) {
         let event = HostEvent::Pointer {
             source: Pointer::Mouse,
             gesture,
             pixel,
-            shift: false,
+            shift,
         };
         let taken = self.presenter.on_event(at(self.now), event);
         taken.expect("a movement of the hand");

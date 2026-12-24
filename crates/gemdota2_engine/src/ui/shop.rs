@@ -836,9 +836,9 @@ impl Shop {
             SHOP_SEARCH_KEY => self.search_focused = true,
             SHOP_CLEAR_SEARCH_KEY => self.clear_search(),
             _ => {
-                let (item, is_sold) = self.item_of(action)?;
+                let item = self.item_of(action)?;
                 self.selected = Some(item);
-                if shift && is_sold {
+                if shift && self.is_for_gold(item) {
                     self.quick_buy = Some(item);
                 }
                 self.last = None;
@@ -853,12 +853,18 @@ impl Shop {
         self.last = None;
     }
 
-    /// The item that an action of the open shop stands for, and whether gold buys it. No match has
-    /// neutral items for gold.
-    fn item_of(&self, action: ActionId) -> Option<(ItemId, bool)> {
+    /// Whether gold buys an item, wherever the shop shows it. It buys no neutral item. A recipe has
+    /// no place of its own in the shop, only in a tree.
+    fn is_for_gold(&self, item: ItemId) -> bool {
+        let mut places = self.stock.iter().filter(|stocked| stocked.item == item);
+        places.all(|stocked| stocked.neutral.is_none())
+    }
+
+    /// The item that an action of the open shop stands for.
+    fn item_of(&self, action: ActionId) -> Option<ItemId> {
         let key = action.key();
         if key == SHOP_COMBINE_SELECTED {
-            return Some((self.selected?, true));
+            return self.selected;
         }
         let within = |base: u32, count: usize| {
             let index = key.checked_sub(base)? as usize;
@@ -873,14 +879,13 @@ impl Shop {
             None
         };
         if let Some(node) = node {
-            return Some((ItemId(u16::try_from(node.item.get() - 1).ok()?), true));
+            return Some(ItemId(u16::try_from(node.item.get() - 1).ok()?));
         }
         let index = key.checked_sub(FIRST_PRODUCT)? as usize;
         self.offers
             .get(index)
             .filter(|offer| offer.action == action)?;
-        let stocked = self.stock.get(index)?;
-        Some((stocked.item, stocked.neutral.is_none()))
+        Some(self.stock.get(index)?.item)
     }
 
     /// Takes the item under the pointer, wherever the shop or the quick buy shows it.

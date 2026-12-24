@@ -274,6 +274,46 @@ fn a_mouse_that_rests_takes_the_same_item_each_time() {
     }
 }
 
+/// Gold buys no neutral item, so none waits in the quick buy for it, wherever the shop shows it.
+#[test]
+fn shift_with_a_left_click_puts_no_neutral_item_into_the_quick_buy() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    open_shop(&mut screen, "GridNeutralsTab");
+    screen.click(&["shop", "ViewAllButton"], 30);
+    let chosen = ["shop", "ItemCombines", "CombineSelected"];
+    let state = |screen: &Screen| {
+        let hud = screen.presenter.client().match_hud().unwrap().hud();
+        let shown = hud.shop_item_at_panel(panel(&hud.ui, &chosen));
+        let is_filled = is_shown(screen, &["quickbuy", "QuickBuySlot0"]);
+        (shown.map(|shown| shown.get() - 1), is_filled)
+    };
+    let number = |key| Some(u32::from(item(key).0));
+    let in_grid = place_of(screen.ui(), cell(&screen, "item_chipped_vest", Some(1)));
+    let [x, y, width, height] = in_grid;
+    screen.click_with_shift([x + width / 2, y + height / 2].map(|side| side as u32));
+    wait(&mut screen, 30);
+    let from_grid = state(&screen);
+    let pixel = screen.middle_of(&chosen);
+    screen.click_with_shift(pixel);
+    wait(&mut screen, 30);
+    screen.save("quick_buy_neutral");
+    let vest = number("item_chipped_vest");
+    expect(
+        [from_grid, state(&screen)],
+        Expected::contract("the item is chosen, and no more", [(vest, false); 2]),
+    );
+    screen.click(&["shop", "GridBasicsTab"], 30);
+    show_tree(&mut screen, "item_boots");
+    let pixel = screen.middle_of(&chosen);
+    screen.click_with_shift(pixel);
+    wait(&mut screen, 30);
+    expect(
+        state(&screen),
+        Expected::contract("what gold buys goes there", (number("item_boots"), true)),
+    );
+}
+
 #[test]
 fn a_left_click_on_the_quick_buy_takes_nothing_either() {
     let _gpu = super::gpu_permit();
