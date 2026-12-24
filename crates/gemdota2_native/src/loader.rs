@@ -275,8 +275,8 @@ pub fn spawn_recording_load(
     rx
 }
 
-/// Check that `dir` holds a pack of this client and the manifest of every tier that its index names.
-/// It is asked before the window opens. The manifest itself is read on a thread of its own once the
+/// Check that `dir` holds a pack of this client, and that the manifest of every tier that its index
+/// names is whole. It is asked before the window opens. A thread of its own opens the pack once the
 /// texture formats of the GPU are known (`spawn_pack_open`).
 pub fn preflight_pack_dir(dir: &Path) -> io::Result<()> {
     if !dir.is_dir() {
@@ -310,6 +310,10 @@ pub fn preflight_pack_dir(dir: &Path) -> io::Result<()> {
                 format!("its manifest {path} is missing"),
             ));
         }
+        cache.open_root(root).map_err(|err| {
+            let path = manifest.display();
+            io::Error::other(format!("its manifest {path} is damaged: {err}"))
+        })?;
     }
     Ok(())
 }

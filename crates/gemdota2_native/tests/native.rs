@@ -291,10 +291,25 @@ fn native_host_refuses_a_pack_that_cannot_be_opened_and_tells_what_is_wrong() {
         roots: [(gemdota2_assets::Tier::Bc, [7; 32])].into(),
     };
     std::fs::write(no_manifest.join("current.json"), index.to_json()).expect("write an index");
-    let manifest = no_manifest
-        .join("roots")
-        .join(format!("{}.gd2m", "07".repeat(32)));
-    for (dir, problem) in [
+    let manifest_of = |dir: &std::path::Path| {
+        let name = format!("{}.gd2m", "07".repeat(32));
+        dir.join("roots").join(name)
+    };
+    let manifest = manifest_of(&no_manifest);
+    let damaged = [
+        ("blank", Vec::new(), "invalid manifest header"),
+        ("cut", b"GD2M".repeat(20), "invalid manifest header"),
+        ("foreign", vec![7; 400], "invalid manifest magic"),
+    ];
+    let damaged = damaged.map(|(name, bytes, reason)| {
+        let dir = scratch.join(name);
+        std::fs::create_dir_all(dir.join("roots")).expect("create a pack directory");
+        std::fs::write(dir.join("current.json"), index.to_json()).expect("write an index");
+        std::fs::write(manifest_of(&dir), bytes).expect("write a damaged manifest");
+        let path = manifest_of(&dir).display().to_string();
+        (dir, format!("its manifest {path} is damaged: {reason}"))
+    });
+    let absent = [
         (
             &missing,
             "there is no such directory, so it has no current.json".to_owned(),
@@ -317,7 +332,9 @@ fn native_host_refuses_a_pack_that_cannot_be_opened_and_tells_what_is_wrong() {
             &no_manifest,
             format!("its manifest {} is missing", manifest.display()),
         ),
-    ] {
+    ];
+    let damaged = damaged.iter().map(|(dir, problem)| (dir, problem.clone()));
+    for (dir, problem) in absent.into_iter().chain(damaged) {
         let pack = dir.display().to_string();
         let expected =
             format!("gemdota2_native: --pack {pack} cannot be used: {problem}.\n{HOW_TO_COOK}");
