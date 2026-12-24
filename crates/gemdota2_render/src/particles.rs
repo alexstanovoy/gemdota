@@ -1546,7 +1546,7 @@ impl Renderer {
             scene: Some(&self.view_state.targets.hdr),
             resident: &self.resident,
         };
-        let spare = self.config.max_bytes.saturating_sub(self.resident_bytes);
+        let spare = self.spare_bytes();
         let particles = self.particles.get_or_insert_with(|| Particles {
             pool: SpritePool::default(),
             live: false,

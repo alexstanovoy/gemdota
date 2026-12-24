@@ -58,8 +58,9 @@ use std::{
 
 pub const PRODUCT_SAFE: bool = gemdota2_client::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE;
 
-/// Default GPU payload budget per active `Renderer`.
-const DEFAULT_GPU_MAX_BYTES: u64 = 1024 << 20;
+/// Default GPU payload budget per active `Renderer`. A recorded match of ten heroes, 55 minutes
+/// long, takes 1.3 GiB of it at the largest screens, and others may have more in them.
+const DEFAULT_GPU_MAX_BYTES: u64 = 2048 << 20;
 /// Maximum host staging bytes per incremental `Upload` batch.
 const UPLOAD_STAGING_BYTES: usize = 768 << 20;
 /// Shared static identity bone palette passed only when spawning a new animated body.
@@ -251,7 +252,8 @@ pub(crate) struct GpuScene {
     failed_world: bool,
     last_world_stats: Option<WorldUploadStats>,
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
-    failed_actors: BTreeSet<(Link<Model>, u16)>,
+    /// The models that could not be taken in, each with the room there was then.
+    failed_actors: BTreeMap<(Link<Model>, u16), u64>,
     actor_pool_caps: BTreeMap<ModelId, usize>,
     particle_models: BTreeMap<ParticleModelKey, ParticleModelPool>,
     failed_particle_models: BTreeSet<ParticleModelKey>,
@@ -271,7 +273,8 @@ pub(crate) struct GpuScene {
     /// The instances whose faces are moved by what they say.
     speaking: Vec<InstanceId>,
     last_anim_program_key: Option<ResidencyKey>,
-    last_failed_anim_key: Option<ResidencyKey>,
+    /// The program that could not be installed last, and the room there was then.
+    last_failed_anim_key: Option<(ResidencyKey, u64)>,
     /// The units the pose program leaves out, which have been told of.
     refused_poses: Vec<RefusedPose>,
     has_overlay: bool,
@@ -1411,6 +1414,20 @@ impl Presenter {
         scene.map_or(&[], |scene| scene.refused_poses.as_slice())
     }
 
+    /// Whether the body of a unit is drawn at all, and whether its animations move it.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn body_of(&self, unit: InstanceKey) -> [bool; 2] {
+        let scene = self.scene.as_ref();
+        let body = scene.and_then(|scene| {
+            let id = scene.projection.instance_id_for_part(false, unit, 0)?;
+            Some((scene, id))
+        });
+        body.map_or([false; 2], |(scene, id)| {
+            [true, scene.renderer.is_animated(id)]
+        })
+    }
+
     /// The trees of the world as it is drawn now.
     #[must_use]
     pub fn shown_forest(&self) -> Option<&Forest> {
@@ -1835,7 +1852,7 @@ impl Presenter {
             let mut actors_ready = true;
             for (_tpl, rig) in self.client.cast().ordered_rigs() {
                 if !scene.actor_models.contains_key(&(rig.model, rig.skin))
-                    && !scene.failed_actors.contains(&(rig.model, rig.skin))
+                    && !scene.has_failed(rig.model, rig.skin)
                 {
                     actors_ready = false;
                     break;
@@ -2195,9 +2212,12 @@ impl Presenter {
         } else {
             let anim_key =
                 animation_program_key(&animated_actors, &actor_revisions, &wearable_merges);
+            let room = scene.renderer.resident_remaining_bytes();
             let needs_rebuild = (scene.last_anim_program_key != Some(anim_key)
                 || !scene.renderer.animation_accepts(anim_time))
-                && scene.last_failed_anim_key != Some(anim_key);
+                && !scene
+                    .last_failed_anim_key
+                    .is_some_and(|(key, was)| key == anim_key && room <= was);
             if needs_rebuild {
                 self.anim_program_rebuilds = self.anim_program_rebuilds.saturating_add(1);
                 match scene.renderer.set_animation_with_wearables(
@@ -2215,7 +2235,10 @@ impl Presenter {
                     Err(err) if is_recoverable_residency_error(&err) => {
                         self.residency_failures = self.residency_failures.saturating_add(1);
                         scene.last_anim_program_key = None;
-                        scene.last_failed_anim_key = Some(anim_key);
+                        if scene.last_failed_anim_key.is_none() {
+                            tracing::warn!(error = %err, room, "nobody moves for want of room");
+                        }
+                        scene.last_failed_anim_key = Some((anim_key, room));
                     }
                     Err(err) => return Err(err.into()),
                 }
@@ -2980,7 +3003,7 @@ impl GpuScene {
             failed_world: false,
             last_world_stats: None,
             actor_models: BTreeMap::new(),
-            failed_actors: BTreeSet::new(),
+            failed_actors: BTreeMap::new(),
             actor_pool_caps: BTreeMap::new(),
             particle_models: BTreeMap::new(),
             failed_particle_models: BTreeSet::new(),
@@ -3021,6 +3044,13 @@ impl GpuScene {
         })
     }
 
+    /// Whether a model could not be taken in, and there is no more room for it than there was.
+    fn has_failed(&self, link: Link<Model>, skin: u16) -> bool {
+        let room = self.renderer.available_budget().remaining_payload_bytes;
+        let failed = self.failed_actors.get(&(link, skin));
+        failed.is_some_and(|&was| room <= was)
+    }
+
     fn admit_actor_model(
         &mut self,
         pack: &Pack,
@@ -3031,7 +3061,7 @@ impl GpuScene {
         residency_failures: &mut u64,
     ) -> Result<bool, PresentError> {
         let map_key = (link, skin);
-        if self.actor_models.contains_key(&map_key) || self.failed_actors.contains(&map_key) {
+        if self.actor_models.contains_key(&map_key) || self.has_failed(link, skin) {
             return Ok(false);
         }
         let capacity = actor_pool_capacity(is_hero);
@@ -3045,7 +3075,10 @@ impl GpuScene {
         match self.admit_model(pack, assets, spec, residency_failures)? {
             ModelAdmission::Pending => Ok(false),
             ModelAdmission::Failed => {
-                self.failed_actors.insert(map_key);
+                let room = self.renderer.available_budget().remaining_payload_bytes;
+                if self.failed_actors.insert(map_key, room).is_none() {
+                    tracing::warn!(room, "a model could not be taken in, its units stay unseen");
+                }
                 Ok(false)
             }
             ModelAdmission::Resident(resident_id) => {
@@ -3637,7 +3670,7 @@ impl GpuScene {
                 continue;
             }
             let needs_base = !self.actor_models.contains_key(&(rig.model, rig.skin))
-                && !self.failed_actors.contains(&(rig.model, rig.skin));
+                && !self.has_failed(rig.model, rig.skin);
             if needs_base {
                 if budget.exhausted() || actor_used_bytes >= actor_cap {
                     actors_done = false;
@@ -3660,14 +3693,14 @@ impl GpuScene {
                         .max(1);
                     actor_used_bytes = actor_used_bytes.saturating_add(delta);
                     budget.charge(delta, 1);
-                } else if !self.failed_actors.contains(&(rig.model, rig.skin)) {
+                } else if !self.has_failed(rig.model, rig.skin) {
                     actors_done = false;
                 }
             }
             if rig.is_hero && self.actor_models.contains_key(&(rig.model, rig.skin)) {
                 for w in &rig.wearables {
                     let needs_w = !self.actor_models.contains_key(&(w.model, w.skin))
-                        && !self.failed_actors.contains(&(w.model, w.skin));
+                        && !self.has_failed(w.model, w.skin);
                     if !needs_w {
                         continue;
                     }
@@ -3692,7 +3725,7 @@ impl GpuScene {
                             .max(1);
                         actor_used_bytes = actor_used_bytes.saturating_add(delta);
                         budget.charge(delta, 1);
-                    } else if !self.failed_actors.contains(&(w.model, w.skin)) {
+                    } else if !self.has_failed(w.model, w.skin) {
                         actors_done = false;
                     }
                 }

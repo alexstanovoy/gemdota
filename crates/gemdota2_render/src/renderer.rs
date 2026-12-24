@@ -800,7 +800,7 @@ impl Renderer {
         }
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let bytes = page.data.len() as u64;
-        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+        if bytes > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
         let id = self
@@ -838,7 +838,7 @@ impl Renderer {
         }
         let rows = sheet_rows(sequences);
         let bytes = size_of_val(rows.as_slice()) as u64;
-        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+        if bytes > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
         let added = self
@@ -860,7 +860,7 @@ impl Renderer {
         }
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let bytes = page.data.len() as u64;
-        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+        if bytes > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
         let id =
@@ -879,9 +879,7 @@ impl Renderer {
         let identity = identity.into();
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let mat_bytes = size_of::<GpuMaterial>() as u64;
-        if !self.resident.materials.contains(identity.key)
-            && self.resident_bytes.saturating_add(mat_bytes) > self.config.max_bytes
-        {
+        if !self.resident.materials.contains(identity.key) && mat_bytes > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
         let (id, added) =
@@ -918,7 +916,7 @@ impl Renderer {
                     .saturating_mul(size_of::<GpuBone>() as u64),
             );
         let added_bytes = geom_bytes.saturating_add(table_bytes);
-        if self.resident_bytes.saturating_add(added_bytes) > self.config.max_bytes {
+        if added_bytes > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
@@ -964,7 +962,7 @@ impl Renderer {
         let slot_bytes = u64::from(new_slots).saturating_mul(size_of::<GpuSlot>() as u64);
         let projected_added = geom_bytes.saturating_add(slot_bytes);
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
-        if self.resident_bytes.saturating_add(projected_added) > self.config.max_bytes {
+        if projected_added > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
         let before_bytes = self.resident.geometry_and_slot_bytes();
@@ -1106,11 +1104,19 @@ impl Renderer {
     /// Remaining GPU residency capacity available for subsequent world/model/page admissions.
     #[must_use]
     pub fn available_budget(&self) -> ResidencyBudget {
-        let rem_payload = self.config.max_bytes.saturating_sub(self.resident_bytes);
         ResidencyBudget {
             remaining_buckets: self.resident.remaining_buckets(),
-            remaining_payload_bytes: rem_payload,
+            remaining_payload_bytes: self.spare_bytes(),
         }
+    }
+
+    /// How much more of the world, of models and of their pictures there is room for. Poses keep
+    /// theirs until they take it: with none left for them nobody on the screen would move.
+    pub(crate) fn spare_bytes(&self) -> u64 {
+        let most = POSE_BYTES.min(self.config.max_bytes / 16);
+        let held_back = most.saturating_sub(self.pose_bytes());
+        let taken = self.resident_bytes.saturating_add(held_back);
+        self.config.max_bytes.saturating_sub(taken)
     }
 
     /// Whether newly admitted geometry/materials still need `prepare()` before drawing.
@@ -1787,7 +1793,7 @@ impl Renderer {
                 .render_device
                 .cached_overlay_texture(k, m.format, m.size, m.layers, m.mips)
         {
-            if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            if bytes > self.spare_bytes() {
                 return Err(Error::Limit("GPU payload"));
             }
             let sheet = crate::overlay::Sheet {
@@ -1814,7 +1820,7 @@ impl Renderer {
             &limits,
         )?;
         let bytes = page.data.len() as u64;
-        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+        if bytes > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
         let view = self
@@ -2897,6 +2903,10 @@ fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
             24
         }
 }
+
+/// What poses may take before anything else has the room: more than those of ten heroes with all
+/// their creeps, summons and buildings.
+const POSE_BYTES: u64 = 64 << 20;
 
 fn payload_base(config: Config, scene: &Scene<'_>) -> u64 {
     let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);

@@ -3,7 +3,7 @@ use crate::stock_support as stock;
 
 use gemdota2_render::{Batching, GameTime, Renderer, Sample, snapshot::Snapshot};
 #[cfg(feature = "deterministic-render")]
-use gemdota2_render::{Bone, Epoch, Error, InstanceId, ModelId};
+use gemdota2_render::{Bone, Epoch, Error, InstanceId, ModelId, Page, PageFormat, ResidencyKey};
 use stock::{Stock, publish, view};
 
 fn capture(
@@ -493,6 +493,36 @@ fn clips_that_fit_the_budget_to_the_byte_are_not_refused() {
         "{refused:?}"
     );
     assert_eq!(axes.pose(&mut tight, &["ACT_DOTA_ATTACK"]), expected);
+}
+
+/// Pictures and models come before there is anybody to pose, and go on coming until they are
+/// refused.
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn a_unit_moves_though_pictures_have_taken_all_the_room_they_get() {
+    let axes = Axes::new(1);
+    let expected = axes.pose(&mut axes.renderer(), &["ACT_DOTA_ATTACK"]);
+    let mut full = axes.renderer();
+    let free = full.max_bytes() - full.resident_bytes();
+    full.set_external_particle_bytes(free - (32 << 20)).unwrap();
+    for side in [1024_u32, 64] {
+        let texels = vec![255; (side * side * 4) as usize];
+        let page = Page {
+            size: [side; 2],
+            display: [side; 2],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &texels,
+        };
+        let refused = (0..256_u32).find_map(|count| {
+            let id = [side, count].map(u32::to_le_bytes).concat();
+            let key = ResidencyKey::from_tagged(b"picture", &id);
+            full.admit_page(key, None, &page).err()
+        });
+        assert_eq!(refused, Some(Error::Limit("GPU payload")));
+    }
+    assert!(axes.pose(&mut full, &["ACT_DOTA_ATTACK"]) == expected);
 }
 
 #[cfg(feature = "deterministic-render")]

@@ -119,6 +119,19 @@ impl Renderer {
         self.animation.is_some()
     }
 
+    /// Whether the installed program poses an instance.
+    #[must_use]
+    pub fn is_animated(&self, id: InstanceId) -> bool {
+        let animation = self.animation.as_ref();
+        animation.is_some_and(|animation| animation.owners.contains(&id))
+    }
+
+    /// What the installed program and the clips take of the GPU.
+    pub(crate) fn pose_bytes(&self) -> u64 {
+        let program = self.animation.as_ref();
+        self.clips.bytes() + program.map_or(0, |program| program.bytes)
+    }
+
     /// Bytes of skeletons and clips uploaded since they were last released.
     #[must_use]
     pub fn clip_upload_bytes(&self) -> u64 {
@@ -278,7 +291,7 @@ impl Renderer {
         let state_bytes = bytemuck::cast_slice(batch.instances());
         let links_bytes: &[u8] = bytemuck::cast_slice(&merge_links);
         let bytes = (state_bytes.len() + links_bytes.len() + 16) as u64;
-        let kept = self.clips.bytes() + self.animation.as_ref().map_or(0, |a| a.bytes);
+        let kept = self.pose_bytes();
         if state_bytes.len().max(links_bytes.len()) as u64 > limits.storage_cap() {
             return Err(Error::Limit("animation pages"));
         }
