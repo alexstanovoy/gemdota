@@ -1679,7 +1679,7 @@ fn has_scepter(players: &[PlayerView], unit: &UnitView) -> bool {
 #[derive(Clone, Copy)]
 struct CorpseUnitMeta {
     template: UnitTemplateId,
-    /// What it lies in, by day and by night.
+    /// What it will lie in, by day and by night.
     forms: [Option<Link<Appearance>>; 2],
     kind: UnitKind,
     modifiers: ActivityFlags,
@@ -1688,8 +1688,10 @@ struct CorpseUnitMeta {
 struct CorpseState {
     epoch: u64,
     template: UnitTemplateId,
-    /// What it lies in, by day and by night.
+    /// What it lies in if it died by day, and if by night.
     forms: [Option<Link<Appearance>>; 2],
+    /// Whether it died by night, once it has been seen dead. The next dawn does not turn it back.
+    died_by_night: Option<bool>,
     kind: UnitKind,
     instance_key: InstanceKey,
     death_time: GameTime,
@@ -1914,6 +1916,7 @@ impl Cast {
                                 epoch,
                                 template: meta.template,
                                 forms: meta.forms,
+                                died_by_night: None,
                                 kind: meta.kind,
                                 instance_key: InstanceKey {
                                     slot: dead_id.index(),
@@ -2539,7 +2542,8 @@ impl Cast {
                 continue;
             }
             let plain = Look::plain(corpse.template);
-            let form = corpse.forms[usize::from(is_night)];
+            let by_night = *corpse.died_by_night.get_or_insert(is_night);
+            let form = corpse.forms[usize::from(by_night)];
             let formed = Look { form, ..plain };
             let look = if rigs.contains_key(&formed) {
                 formed
