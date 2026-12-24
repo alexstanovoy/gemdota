@@ -11,6 +11,9 @@ use heatel::texture::{
     embedded_image,
 };
 
+/// The most mips a texture may have.
+const MOST_LEVELS: u8 = 15;
+
 /// Which top mips are dropped. UI and lookups always retain their authored resolution.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Trim {
@@ -18,15 +21,99 @@ pub struct Trim {
     pub levels: u8,
     /// As many as it takes for no side to be longer.
     pub longest: Option<u32>,
+    /// But none that would leave the largest picture of a sheet smaller than this.
+    pub picture: u32,
 }
 
 impl Trim {
-    fn first_level(self, meta: &TextureMeta) -> u8 {
+    fn first_level(self, meta: &TextureMeta) -> Result<u8> {
         let longest = meta.width.max(meta.height);
-        let within = |level: &u8| self.longest.is_none_or(|most| longest >> level <= most);
-        let last = meta.mip_count - 1;
-        (self.levels.min(last)..last).find(within).unwrap_or(last)
+        Ok(self.first_level_of(longest, largest_picture(meta)?, meta.mip_count))
     }
+
+    pub(super) fn first_level_of(self, longest: u32, picture: u32, levels: u8) -> u8 {
+        let is_small = |level: &u8| {
+            let within = self.longest.is_none_or(|most| longest >> level <= most);
+            within || picture >> (level + 1) < self.picture
+        };
+        let last = levels - 1;
+        let first = self.levels.min(last);
+        (first..last).find(is_small).unwrap_or(last)
+    }
+}
+
+/// Some large sheets have no smaller level that could be taken for them, so it is made. None where
+/// there is no need.
+fn shrunk(
+    source: &[u8],
+    vtex: &VTex,
+    trim: Trim,
+    tier: Tier,
+    class: Class,
+) -> Result<Option<Texture>> {
+    let meta = vtex.meta();
+    let is_picture = matches!(vtex.content(), TextureContent::Colour)
+        && meta.encoding_hint().is_none()
+        && meta.flags.face_count() == 1
+        && !meta.flags.is_volume()
+        && meta.depth <= 1;
+    if !is_picture || meta.mip_count != 1 || class == Class::Interface {
+        return Ok(None);
+    }
+    let longest = meta.width.max(meta.height);
+    let halvings = trim.first_level_of(longest, largest_picture(meta)?, MOST_LEVELS);
+    if halvings == 0 {
+        return Ok(None);
+    }
+    let (mut rgba, mut extent) = decode_vtex_mip0(source)?;
+    let mut meta = meta.clone();
+    for _ in 0..halvings {
+        (rgba, extent) = halved(&rgba, extent);
+        let display = meta.display_rect;
+        meta.display_rect = display.map(|sides| sides.map(|side| (side / 2).max(1)));
+    }
+    single_image(rgba, extent, Some(&meta), tier, class, Role::Colour).map(Some)
+}
+
+/// A picture half as wide and as high, with its extent. Each of its texels is the mean of four. An odd
+/// last row or column is left out.
+fn halved(rgba: &[u8], [width, height]: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
+    let (texels, _) = rgba.as_chunks::<4>();
+    let at = |x: u32, y: u32| {
+        let [x, y] = [x.min(width - 1), y.min(height - 1)];
+        texels[(y * width + x) as usize]
+    };
+    let mean = |x: u32, y: u32| {
+        let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+        std::array::from_fn::<u8, 4, _>(|channel| {
+            let sum: u16 = four.iter().map(|texel| u16::from(texel[channel])).sum();
+            ((sum + 2) / 4) as u8
+        })
+    };
+    let half = [width, height].map(|side| (side / 2).max(1));
+    let places = (0..half[1]).flat_map(|y| (0..half[0]).map(move |x| (x, y)));
+    let texels = places.flat_map(|(x, y)| mean(x * 2, y * 2)).collect();
+    (texels, half)
+}
+
+/// The longer side of the largest picture of a sheet, or of the texture if it is none, in texels.
+fn largest_picture(meta: &TextureMeta) -> Result<u32> {
+    let whole = meta.width.max(meta.height);
+    let Some(sheet) = &meta.sheet else {
+        return Ok(whole);
+    };
+    let frames = sheet.sequences.iter().flat_map(|sequence| &sequence.frames);
+    let mut largest = 0;
+    for image in frames.flat_map(|frame| &frame.images) {
+        let [left, top, right, bottom] = image.uncropped;
+        for (from, to, side) in [(left, right, meta.width), (top, bottom, meta.height)] {
+            let share = super::fields::wide(to, 32)? - super::fields::wide(from, 32)?;
+            largest = largest.max((share * i64::from(side)) >> 32);
+        }
+    }
+    // A sheet that names no picture is drawn whole.
+    let largest = u32::try_from(largest).map_err(|_| Error::Invalid("picture of a sheet"))?;
+    Ok(if largest == 0 { whole } else { largest })
 }
 
 /// `skip` is the requested number of top mips to drop.
@@ -34,6 +121,7 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
     let trim = Trim {
         levels: skip,
         longest: None,
+        picture: 0,
     };
     texture_with_svg_size(source, tier, class, role, trim, None)
 }
@@ -78,13 +166,18 @@ pub fn texture_with_svg_size(
     }
     let vtex = VTex::parse(source)?;
     let meta = vtex.meta();
-    if meta.mip_count == 0 || meta.mip_count > 15 {
+    if meta.mip_count == 0 || meta.mip_count > MOST_LEVELS {
         return Err(Error::Invalid("texture mip count"));
+    }
+    if role == Role::Colour
+        && let Some(texture) = shrunk(source, &vtex, trim, tier, class)?
+    {
+        return Ok(texture);
     }
     let first = if class == Class::Interface || role == Role::Lookup {
         0
     } else {
-        trim.first_level(meta)
+        trim.first_level(meta)?
     };
     let smaller = svg_size.map_or(0, |target| {
         halvings([meta.width, meta.height].map(u32::from), target)
@@ -490,24 +583,6 @@ fn halvings(extent: [u32; 2], target: [u32; 2]) -> u8 {
     (0..15)
         .take_while(|&times| (0..2).all(|a| extent[a] >> (times + 1) >= target[a].max(1)))
         .count() as u8
-}
-
-/// Each pixel is the mean of four. An odd last row or column is left out.
-fn halved(rgba: &[u8], [width, height]: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
-    let half = [width / 2, height / 2];
-    let stride = width as usize * 4;
-    let mut out = Vec::with_capacity(half[0] as usize * half[1] as usize * 4);
-    for y in 0..half[1] as usize {
-        for x in 0..half[0] as usize {
-            let at = 2 * y * stride + 8 * x;
-            out.extend((at..at + 4).map(|i| {
-                let four = [i, i + 4, i + stride, i + stride + 4];
-                let sum: u32 = four.iter().map(|&i| u32::from(rgba[i])).sum();
-                ((sum + 2) / 4) as u8
-            }));
-        }
-    }
-    (out, half)
 }
 
 fn svg(
@@ -958,6 +1033,20 @@ mod tests {
         let cooked = texture(&file, Tier::Bc, Class::Hero, Role::Lookup, 0)
             .expect("valid VTEX with ASCII DATA block must cook as VTEX, not SVG");
         assert_eq!(cooked.extent(), [4, 4]);
+    }
+
+    #[test]
+    fn a_halved_picture_has_the_mean_of_four_texels_for_each() {
+        let texel = |value: u8| [value, 0, 255, value];
+        let picture: Vec<u8> = [10, 20, 0, 0, 30, 41, 0, 8]
+            .into_iter()
+            .flat_map(texel)
+            .collect();
+        let half = [texel(25), texel(2)].concat();
+        assert_eq!(halved(&picture, [4, 2]), (half, [2, 1]));
+        // A single row has nothing below it.
+        let row: Vec<u8> = [10, 20].into_iter().flat_map(texel).collect();
+        assert_eq!(halved(&row, [2, 1]), (texel(15).to_vec(), [1, 1]));
     }
 
     #[test]

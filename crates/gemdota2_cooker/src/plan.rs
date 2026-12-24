@@ -54,6 +54,8 @@ struct Job {
 enum Detail {
     /// Of a model that nothing draws but particles which never fill a screen with it.
     Distant,
+    /// Of what particles draw by themselves, pictures on a sheet more often than not.
+    Sheet,
     #[default]
     Full,
 }
@@ -61,6 +63,26 @@ enum Detail {
 /// The longest side of a [`Detail::Distant`] texture. Seen from afar, or as a part of a hero, a model of
 /// a particle is some hundred pixels large, on the largest screens too.
 const MAX_DISTANT_SIDE: u32 = 1024;
+/// The longest side of a [`Detail::Sheet`] texture, but for one whose pictures would be smaller than
+/// [`MIN_PICTURE_SIDE`] then. Most sprites of a spell are up to two hundred pixels large on a screen
+/// and soft all over: smoke, fire and light.
+const MAX_SHEET_SIDE: u32 = 1024;
+const MIN_PICTURE_SIDE: u32 = 80;
+
+impl Detail {
+    fn trim(self, levels: u8) -> Trim {
+        let (longest, picture) = match self {
+            Self::Distant => (Some(MAX_DISTANT_SIDE), 0),
+            Self::Sheet => (Some(MAX_SHEET_SIDE), MIN_PICTURE_SIDE),
+            Self::Full => (None, 0),
+        };
+        Trim {
+            levels,
+            longest,
+            picture,
+        }
+    }
+}
 
 enum Task {
     World(Link<World>),
@@ -251,7 +273,7 @@ impl Plan {
 
     /// Schedule what a particle system draws by itself, a sheet of pictures more often than not.
     pub(super) fn sprite(&mut self, path: &str, class: Class) -> Result<Link<Texture>> {
-        let detail = std::mem::take(&mut self.detail);
+        let detail = std::mem::replace(&mut self.detail, Detail::Sheet);
         let link = self.texture(path, class, Role::Colour);
         self.detail = detail;
         link
@@ -743,10 +765,7 @@ impl Plan {
             Task::Texture(key, class, role) => {
                 let source = install.read(&job.path)?;
                 let svg_size = self.svg_sizes.get(&key.id()).copied();
-                let trim = Trim {
-                    levels: self.skip,
-                    longest: (job.detail == Detail::Distant).then_some(MAX_DISTANT_SIDE),
-                };
+                let trim = job.detail.trim(self.skip);
                 writer.insert(
                     key,
                     &texture_with_svg_size(&source, self.tier, class, role, trim, svg_size)?,
@@ -870,5 +889,33 @@ mod tests {
         assert_eq!(detail(&[of_particle]), Detail::Distant);
         assert_eq!(detail(&[of_particle, of_unit]), Detail::Full);
         assert_eq!(detail(&[of_unit, of_particle]), Detail::Full);
+    }
+
+    #[test]
+    fn a_picture_only_sprites_draw_is_a_sheet_and_whole_for_whoever_else_draws_it() {
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let sheet = plan.sprite("a.vtex", Class::Hero).unwrap();
+        assert_eq!(plan.pending[&sheet.id()].detail, Detail::Sheet);
+        let whole = plan.texture("a.vtex", Class::Hero, Role::Colour).unwrap();
+        assert_eq!(sheet, whole);
+        plan.sprite("a.vtex", Class::Hero).unwrap();
+        assert_eq!(plan.pending[&sheet.id()].detail, Detail::Full);
+    }
+
+    #[test]
+    fn a_large_sheet_is_halved_unless_its_pictures_would_be_too_small() {
+        let first = |detail: Detail, longest, picture| {
+            let levels = 12;
+            detail.trim(0).first_level_of(longest, picture, levels)
+        };
+        // Eight by eight pictures of smoke, and one picture over all of it.
+        assert_eq!(first(Detail::Sheet, 2048, 255), 1);
+        assert_eq!(first(Detail::Sheet, 2048, 2048), 1);
+        assert_eq!(first(Detail::Sheet, 4096, 511), 2);
+        // Sparks, which would be blurs of forty texels, stop short of the longest side.
+        assert_eq!(first(Detail::Sheet, 2048, 84), 0);
+        assert_eq!(first(Detail::Sheet, 4096, 255), 1);
+        assert_eq!(first(Detail::Sheet, 1024, 511), 0);
+        assert_eq!(first(Detail::Full, 4096, 511), 0);
     }
 }
