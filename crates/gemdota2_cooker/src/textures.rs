@@ -67,12 +67,28 @@ fn shrunk(
     }
     let (mut rgba, mut extent) = decode_vtex_mip0(source)?;
     let mut meta = meta.clone();
+    meta.display_rect = unpadded(extent, meta.display_rect);
     for _ in 0..halvings {
         (rgba, extent) = halved(&rgba, extent);
         let display = meta.display_rect;
         meta.display_rect = display.map(|sides| sides.map(|side| (side / 2).max(1)));
     }
     single_image(rgba, extent, Some(&meta), tier, class, Role::Colour).map(Some)
+}
+
+/// The part of a picture that is no padding, by the size its file has for it. Pictures are padded to
+/// powers of two. Any other size is that of what the picture was made from, such as the one texel of
+/// a plain colour that got its transparency from elsewhere, and all of the picture shows.
+fn unpadded(stored: [u32; 2], shown: Option<[u32; 2]>) -> Option<[u32; 2]> {
+    let sides = shown?;
+    let is_padded = |(stored, shown): (u32, u32)| {
+        stored == shown || shown.checked_next_power_of_two() == Some(stored)
+    };
+    stored
+        .into_iter()
+        .zip(sides)
+        .all(is_padded)
+        .then_some(sides)
 }
 
 /// A picture half as wide and as high, with its extent. Each of its texels is the mean of four. An odd
@@ -184,8 +200,7 @@ pub fn texture_with_svg_size(
     });
     let first = first.max(smaller.min(meta.mip_count - 1));
     let extent = [meta.width, meta.height].map(|v| (v >> first).max(1));
-    let display = meta
-        .display_rect
+    let display = unpadded([meta.width, meta.height], meta.display_rect)
         .map_or(extent, |size| size.map(|v| (v >> first).max(1)));
     let faces = meta.flags.face_count();
     let layers = meta
@@ -569,7 +584,7 @@ fn embedded_jpeg(
         .map_err(|_| Error::Invalid("JPEG pixels"))?;
     let info = decoder.info().ok_or(Error::Invalid("JPEG dimensions"))?;
     let mut extent = [u32::from(info.width), u32::from(info.height)];
-    let display = meta.display_rect.unwrap_or(extent);
+    let display = unpadded(extent, meta.display_rect).unwrap_or(extent);
     let times = target_size.map_or(0, |target| halvings(extent, target));
     for _ in 0..times {
         (rgba, extent) = halved(&rgba, extent);
@@ -1047,6 +1062,18 @@ mod tests {
         // A single row has nothing below it.
         let row: Vec<u8> = [10, 20].into_iter().flat_map(texel).collect();
         assert_eq!(halved(&row, [2, 1]), (texel(15).to_vec(), [1, 1]));
+    }
+
+    #[test]
+    fn a_picture_is_cut_to_the_size_it_was_padded_from_and_to_no_other() {
+        let shown = |stored, sides| unpadded(stored, Some(sides));
+        assert_eq!(shown([256, 256], [256, 170]), Some([256, 170]));
+        assert_eq!(shown([4096, 8192], [3200, 4800]), Some([3200, 4800]));
+        assert_eq!(shown([64, 64], [64, 64]), Some([64, 64]));
+        // Sizes of what they were made from.
+        assert_eq!(shown([128, 128], [1, 1]), None);
+        assert_eq!(shown([512, 256], [512, 60]), None);
+        assert_eq!(unpadded([128, 128], None), None);
     }
 
     #[test]
