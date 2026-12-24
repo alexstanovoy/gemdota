@@ -519,6 +519,50 @@ fn a_field_to_type_in_has_a_cursor_of_its_own() {
     );
 }
 
+/// The biography of a hero is the one text of the menu that is longer than its place.
+#[test]
+fn a_text_that_is_dragged_is_held_by_a_closed_hand() {
+    let _gpu = super::gpu_permit();
+    let mut screen = menu();
+    screen.click(&["TopBarHeroes"], 30);
+    screen.click(&["HeroGrid", &hero_card(HeroId::AXE)], 30);
+    screen.click(&["HeroesSecondaryNav", "HeroesAbout"], 60);
+    let [x, y] = screen.middle_of(&["AboutTabContents", "HeroOverview"]);
+    screen.presenter.drain_host_commands();
+    let steps = [
+        (Gesture::Move, [x, y]),
+        (Gesture::Down, [x, y]),
+        (Gesture::Move, [x, y - 40]),
+        (Gesture::Up, [x, y - 40]),
+    ];
+    let told = steps.map(|(gesture, pixel)| {
+        screen.hand(gesture, pixel);
+        screen.settle();
+        screen.presenter.drain_host_commands()
+    });
+    let [closed, usual] = [CursorKind::HandClosed, CursorKind::Dashboard]
+        .map(|kind| vec![HostCommand::SetCursor(kind)]);
+    expect(
+        told,
+        Expected::contract(
+            "the hand closes with the button, and opens with it",
+            [Vec::new(), closed, Vec::new(), usual],
+        ),
+    );
+}
+
+#[test]
+fn the_pack_has_a_picture_for_every_cursor() {
+    let _gpu = super::gpu_permit();
+    let screen = menu();
+    let mut missing = Vec::from(CursorKind::FILES);
+    missing.retain(|&(kind, _)| screen.presenter.cursor_image(kind, 32).is_none());
+    expect(
+        missing,
+        Expected::contract("no cursor falls back to the one of the system", Vec::new()),
+    );
+}
+
 #[test]
 fn a_cursor_has_as_many_pixels_as_the_display_wants() {
     let _gpu = super::gpu_permit();

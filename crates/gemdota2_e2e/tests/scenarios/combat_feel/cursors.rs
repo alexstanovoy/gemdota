@@ -3,7 +3,9 @@
 use super::live::Player;
 use dotaoss_proto::{UnitView, Vec2};
 use gemdota2_assets::CursorKind::{self, *};
+use gemdota2_engine::api::Gesture;
 use gemdota2_testkit::{Expected, expect};
+use gemdota2_ui::LayoutUnit;
 
 /// The cursor after this many steps to the side of a unit, or over its waist.
 fn over(player: &mut Player, unit: &UnitView, aside: i32) -> CursorKind {
@@ -76,6 +78,54 @@ fn a_point_to_spend_is_offered_with_its_own_cursor() {
     expect(
         [before, learning],
         Expected::contract("the cursor of a skill point", [Default, LearnAbility]),
+    );
+}
+
+/// Build 7029 has these two pictures but shows them nowhere.
+#[test]
+fn an_item_of_the_shop_tells_whether_it_can_be_bought() {
+    let mut player = Player::with(&[]);
+    let at = player.ear.now();
+    let is_open = player.ear.client.toggle_shop(at).expect("open the shop");
+    expect(is_open, Expected::self_check("the shop is open", true));
+    player.ear.frames(30);
+    let ui = player.ear.client.active_ui().expect("the HUD");
+    let items = ui.panels().iter().filter(|panel| {
+        let is_item = panel.kind == "DOTAShopItem" && panel.geometry.visible;
+        is_item
+            && panel
+                .geometry
+                .bounds()
+                .size
+                .iter()
+                .all(|side| side.raw() > 0)
+    });
+    let items = items.map(|panel| {
+        let rect = panel.geometry.bounds();
+        let middle = [0, 1].map(|axis| rect.origin[axis].raw() + rect.size[axis].raw() / 2);
+        let is_offered = panel.classes.iter().any(|class| class == "CanPurchase");
+        let pixel = middle.map(|v| ui.viewport().scale(LayoutUnit::from_raw(v)).raw() / 64);
+        (pixel.map(|v| v as u32), is_offered)
+    });
+    let items: Vec<_> = items.collect();
+    let mut wrong = Vec::new();
+    for &(pixel, is_offered) in &items {
+        player.ear.pointer(Gesture::Move, pixel);
+        player.ear.frame();
+        let shown = player.cursor();
+        if shown != if is_offered { Buy } else { CannotBuy } {
+            wrong.push((pixel, is_offered, shown));
+        }
+    }
+    let kinds = [true, false].map(|is_offered| items.iter().any(|item| item.1 == is_offered));
+    player.ear.pointer(Gesture::Move, [400, 690]);
+    player.ear.frame();
+    expect(
+        (kinds, wrong, player.cursor()),
+        Expected::contract(
+            "gold for what can be bought and copper for the rest, and none of them elsewhere",
+            ([true, true], Vec::new(), Default),
+        ),
     );
 }
 

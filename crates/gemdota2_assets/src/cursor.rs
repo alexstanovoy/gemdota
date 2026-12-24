@@ -25,12 +25,16 @@ tags! {
         SpellIllegal = 13,
         SpellWalk = 14,
         LearnAbility = 15,
+        Buy = 16,
+        CannotBuy = 17,
+        HandClosed = 18,
+        ItemDrop = 19,
     }
 }
 
 impl CursorKind {
     /// Each with the name of its files, `resource/cursor/cursor_NAME.bmp`.
-    pub const FILES: [(Self, &str); 16] = [
+    pub const FILES: [(Self, &str); 20] = [
         (Self::Dashboard, "db_default"),
         (Self::Text, "db_ibeam"),
         (Self::Default, "default"),
@@ -47,6 +51,10 @@ impl CursorKind {
         (Self::SpellIllegal, "spell_illegal"),
         (Self::SpellWalk, "spell_walkto"),
         (Self::LearnAbility, "learn_ability"),
+        (Self::Buy, "buy"),
+        (Self::CannotBuy, "cannot_buy"),
+        (Self::HandClosed, "hand_closed"),
+        (Self::ItemDrop, "item_drop"),
     ];
 
     #[must_use]
@@ -178,7 +186,7 @@ mod tests {
         for (kind, name) in CursorKind::FILES {
             assert_eq!((kind.name(), CursorKind::named(name)), (name, Some(kind)));
         }
-        assert_eq!(CursorKind::named("buy"), None);
+        assert_eq!(CursorKind::named("coach"), None);
     }
 
     #[test]

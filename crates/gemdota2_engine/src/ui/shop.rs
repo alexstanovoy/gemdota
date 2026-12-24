@@ -386,6 +386,12 @@ impl Shop {
         (!self.ids.is_empty()).then(|| ActionId::new(SHOP_TOGGLE_KEY, self.revision))
     }
 
+    /// Whether the player could buy an item now, if the shop has it at all.
+    pub fn sells(&self, item: hud::ItemId) -> Option<bool> {
+        let offer = self.offers.iter().find(|offer| offer.item == item)?;
+        Some(offer.can_purchase)
+    }
+
     pub fn offer_cost(&self, item: ItemId) -> Option<u32> {
         let target = handle(item);
         if let Some(o) = self.offers.iter().find(|o| o.item == target) {

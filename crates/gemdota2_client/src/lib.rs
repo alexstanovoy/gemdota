@@ -3225,15 +3225,19 @@ impl Client {
     /// The cursor for where the pointer is: that of a menu, of the HUD, or of what lies under it.
     fn cursor_kind(&self) -> CursorKind {
         let menu = self.menu.active_ui(self.phase());
-        let hud = self.hud.match_hud().map(gemdota2_engine::api::MatchHud::ui);
-        if menu.or(hud).is_some_and(gemdota2_ui::Ui::hovers_text_entry) {
+        let hud = self.hud.match_hud();
+        let ui = menu.or(hud.map(gemdota2_engine::api::MatchHud::ui));
+        if ui.is_some_and(gemdota2_ui::Ui::is_dragged) {
+            CursorKind::HandClosed
+        } else if ui.is_some_and(gemdota2_ui::Ui::hovers_text_entry) {
             CursorKind::Text
         } else if menu.is_some() || !matches!(self.phase(), Phase::Playing | Phase::Ended(_)) {
             CursorKind::Dashboard
         } else if self.pointer_in_world && self.marquee.is_none() {
             self.world_cursor
         } else {
-            CursorKind::Default
+            let shop = hud.and_then(gemdota2_engine::api::MatchHud::shop_cursor);
+            shop.unwrap_or(CursorKind::Default)
         }
     }
 

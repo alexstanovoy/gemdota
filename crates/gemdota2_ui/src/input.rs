@@ -83,6 +83,11 @@ impl Ui {
     pub fn hovered(&self) -> Option<PanelId> {
         self.input.hover
     }
+    /// Whether the pointer holds the contents of a panel, which move with it.
+    #[must_use]
+    pub fn is_dragged(&self) -> bool {
+        self.input.content_drag.is_some()
+    }
     /// Whether the pointer is over a field to type in.
     #[must_use]
     pub fn hovers_text_entry(&self) -> bool {

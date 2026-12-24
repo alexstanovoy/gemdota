@@ -15,6 +15,7 @@ use dotaoss_proto::{
     Inflictor, ItemId, ItemSlot, ItemView, MapRuleSource, PlayerView, SlotId, Speaker, TalentSlot,
     Target, Team, UnitKind, UnitView, Vec2,
 };
+use gemdota2_assets::CursorKind;
 use gemdota2_ui::{
     ActionId, Error, Image, LayoutUnit, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio,
     Ui, UiText, UiTime, Viewport, Work, hud,
@@ -1951,6 +1952,18 @@ impl MatchHud {
             cursor = self.hud.ui.panel(id).ok().and_then(|p| p.parent);
         }
         Ok(None)
+    }
+
+    /// The cursor over an item of the open shop, for a player who can buy there.
+    #[must_use]
+    pub fn shop_cursor(&self) -> Option<CursorKind> {
+        self.shown?.command_seat?;
+        let item = self.hud.shop_item_at_panel(self.hud.ui.hovered()?)?;
+        Some(if self.shop.sells(item)? {
+            CursorKind::Buy
+        } else {
+            CursorKind::CannotBuy
+        })
     }
 
     /// Context (right) click on HUD surfaces: buy hovered shop/quick-buy/sticky item,
