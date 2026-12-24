@@ -81,7 +81,7 @@ pub(crate) fn scalar_input(input: &source::FloatInput) -> Option<ScalarInput> {
             },
             Some(mapping),
         ),
-        I::ParticleNoise(noise) => (super::decode::side_of_vector(noise)?, Some(&noise.mapping)),
+        I::Unsupported { kind, .. } => return super::unread::scalar(kind),
         _ => return None,
     };
     Some(ScalarInput {
@@ -241,7 +241,7 @@ pub(crate) fn vector_input(input: &source::VectorInput) -> Option<VectorInput> {
             scalar_input(&inputs[1])?,
             scalar_input(&inputs[2])?,
         ])),
-        I::Unsupported { kind, literal } => super::decode::beside_point(kind, *literal)?,
+        I::Unsupported { kind, .. } => super::unread::vector(kind)?,
         _ => return None,
     })
 }

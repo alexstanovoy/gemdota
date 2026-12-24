@@ -1,11 +1,11 @@
 //! Keep values the format reader would otherwise reduce to a class name.
 //! Normalization is confined to the cook. Runtime instructions never see KV3.
 
-use super::{Operator, PreEmission, attributes, undecoded};
+use super::{Operator, PreEmission, attributes, undecoded, unread};
 use crate::{
     CpIndex, Force, Initializer, ModelAnimation, ModelParts, Pick, RendererExtras, ScalarInput,
     ScalarMapping, ScalarSource, SequenceOrder, SetMethod, TimeRange, Vec3, VectorInput,
-    VectorMeasure, VisibilityInputs, geometry::Path,
+    VisibilityInputs, geometry::Path,
 };
 use heatel::{
     Error, Resource, Result,
@@ -540,10 +540,8 @@ fn drawn_once(item: &Value) -> Value {
 /// The most a point's speed is told apart from, in units a second.
 const TOP_SPEED: f64 = 100_000.;
 
-/// Names the inputs the reader has no kind for by ones it has. The speed of a point is what a
-/// function of its own puts at a point nothing else reads, what is beside a point carries the
-/// point in the name of its kind, and one side of a vector is noise over it that has no scale and
-/// no range, by the number of the side.
+/// Has the inputs come through that the reader has no kind for. The speed of a point is what a
+/// function of its own puts at a point nothing else reads. The others are left to [`unread`].
 fn normalize_inputs(document: &mut Document) {
     let mut speeds = BTreeMap::new();
     for list in ["m_Emitters", "m_Initializers", "m_Operators"] {
@@ -589,85 +587,18 @@ fn named(item: &Value, speeds: &mut BTreeMap<i64, i64>, depth: usize) -> Value {
     let mut function: Object = inputs
         .map(|(key, input)| (key.to_owned(), named(input, speeds, depth + 1)))
         .collect();
-    let own = |key: &str| item.get(key).and_then(Value::as_i64).unwrap_or(0);
-    let point = own("m_nControlPoint");
-    match item.get("m_nType").and_then(Value::as_str) {
-        Some("PF_TYPE_CONTROL_POINT_SPEED") => {
-            let last = source::MAX_CONTROL_POINT as i64;
-            let spare = last - speeds.len() as i64;
-            let spare = *speeds.entry(point).or_insert(spare);
-            function.insert("m_nType", "PF_TYPE_CONTROL_POINT_COMPONENT");
-            function.insert("m_nControlPoint", Value::Int(spare));
-            function.insert("m_nVectorComponent", Value::Int(0));
-        }
-        Some("PF_TYPE_PARTICLE_VECTOR_COMPONENT") => {
-            let color = || Value::Int(i64::from(source::Field::COLOR.id()));
-            let field = item.get("m_nVectorAttribute").cloned();
-            let side = own("m_nVectorComponent") as f64;
-            function.insert("m_nType", "PF_TYPE_PARTICLE_NOISE");
-            function.insert("m_nNoiseType", "PF_NOISE_TYPE_PERLIN");
-            function.insert("m_nNoiseTurbulence", "PF_NOISE_TURB_NONE");
-            function.insert("m_nNoiseModifier", "PF_NOISE_MODIFIER_NONE");
-            function.insert("m_nNoiseInputVectorAttribute", field.unwrap_or_else(color));
-            function.insert("m_nNoiseOctaves", Value::Int(1));
-            for none in ["m_flNoiseScale", "m_flNoiseOutputMin", "m_flNoiseOutputMax"] {
-                function.insert(none, Value::Float(0.));
-            }
-            function.insert("m_flNoiseOffset", Value::Float(side));
-        }
-        Some(kind @ "PVEC_TYPE_CP_RELATIVE_DIR") => {
-            let direction = item.get("m_vCPRelativeDir");
-            let ahead = || Value::Array([1., 0., 0.].map(Value::Float).to_vec());
-            function.insert("m_nType", format!("{kind} {point}"));
-            function.insert("m_vLiteralValue", direction.cloned().unwrap_or_else(ahead));
-        }
-        Some(kind @ "PVEC_TYPE_CP_RELATIVE_POSITION") => {
-            let offset = item.get("m_vCPRelativePosition");
-            let here = || Value::Array([0.; 3].map(Value::Float).to_vec());
-            function.insert("m_nType", format!("{kind} {point}"));
-            function.insert("m_vLiteralValue", offset.cloned().unwrap_or_else(here));
-        }
-        _ => {}
+    if let Some(name) = unread::name(item) {
+        function.insert("m_nType", name);
+    }
+    if item.get("m_nType").and_then(Value::as_str) == Some("PF_TYPE_CONTROL_POINT_SPEED") {
+        let point = item.get("m_nControlPoint").and_then(Value::as_i64);
+        let spare = source::MAX_CONTROL_POINT as i64 - speeds.len() as i64;
+        let spare = *speeds.entry(point.unwrap_or(0)).or_insert(spare);
+        function.insert("m_nType", "PF_TYPE_CONTROL_POINT_COMPONENT");
+        function.insert("m_nControlPoint", Value::Int(spare));
+        function.insert("m_nVectorComponent", Value::Int(0));
     }
     function.into()
-}
-
-/// The side of a vector that [`normalize_inputs`] named so.
-pub(super) fn side_of_vector(noise: &source::ParticleNoise) -> Option<ScalarSource> {
-    if noise.scale != 0. || noise.output != [0.; 2] {
-        return None;
-    }
-    let axis = match noise.offset {
-        0. => Vec3::X,
-        1. => Vec3::Y,
-        2. => Vec3::Z,
-        _ => return None,
-    };
-    let vector = VectorInput::Attribute {
-        field: super::attributes::vector_field(noise.field)?,
-        initial: false,
-        scale: Vec3::ONE,
-    };
-    let sides = [vector, VectorInput::Literal(axis)];
-    Some(ScalarSource::Measured(Box::new((
-        VectorMeasure::Dot,
-        sides,
-    ))))
-}
-
-/// The input whose kind [`normalize_inputs`] gave a point to.
-pub(super) fn beside_point(kind: &str, beside: [f32; 3]) -> Option<VectorInput> {
-    let (kind, point) = kind.split_once(' ')?;
-    let cp = CpIndex::new(point.parse().ok()?)?;
-    let beside = Some(Vec3::from_array(beside)).filter(|beside| beside.is_finite())?;
-    match kind {
-        "PVEC_TYPE_CP_RELATIVE_DIR" => Some(VectorInput::PointDirection {
-            cp,
-            direction: beside,
-        }),
-        "PVEC_TYPE_CP_RELATIVE_POSITION" => Some(VectorInput::PointOffset { cp, offset: beside }),
-        _ => None,
-    }
 }
 
 /// Whether a function's parameter leaves it to run at every age of its system.

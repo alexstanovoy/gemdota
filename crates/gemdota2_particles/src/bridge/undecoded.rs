@@ -35,7 +35,7 @@ fn keys(item: &Value, names: &[(&str, &'static str)]) -> Object {
     keys
 }
 
-fn scalar_input(item: &Value, key: &str, absent: f32) -> Option<ScalarInput> {
+pub(super) fn scalar_input(item: &Value, key: &str, absent: f32) -> Option<ScalarInput> {
     if item.get(key).is_none() {
         return Some(ScalarInput::literal(absent));
     }
