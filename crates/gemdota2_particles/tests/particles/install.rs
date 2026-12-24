@@ -846,6 +846,127 @@ fn every_effect_is_gone_after_it_is_told_to_end() {
     assert_eq!(left, endless);
 }
 
+/// A row of the table the cooker binds systems with, that says of its system that it is over by
+/// itself, and what it gives its control points.
+struct OverByItself {
+    path: &'static str,
+    given: Vec<(usize, Vec3)>,
+}
+
+fn over_by_themselves() -> Vec<OverByItself> {
+    // Of the longest that a level has.
+    let number = |said: &str| match said.strip_prefix('$') {
+        None => said.parse().unwrap_or(1.0),
+        Some(name) if name.contains("duration") || name.contains("time") => LONGEST_VALUE,
+        Some(name) if name.contains("delay") || name.contains("interval") => 1.0,
+        Some(name) if name.contains("speed") => 1000.0,
+        Some(_) => 300.0,
+    };
+    let point = |said: &'static str| {
+        let (index, source) = said.split_once('=')?;
+        let numbers: Vec<_> = source.split(',').map(number).collect();
+        let place = match numbers[..] {
+            [x, y, z] => Vec3::new(x, y, z),
+            _ if source.contains("caster") || source.contains("bearer") => Vec3::ZERO,
+            _ => Vec3::X * 300.0,
+        };
+        Some((index.trim_end_matches('?').parse().ok()?, place))
+    };
+    let table = include_str!("../../../gemdota2_cooker/data/effects_7029.tsv");
+    let rows = table.lines().filter(|line| !line.starts_with('#'));
+    let rows = rows.map(|row| row.split('\t').collect::<Vec<_>>());
+    let rows = rows.filter(|row| row[4].split(' ').next() == Some("out"));
+    rows.map(|row| OverByItself {
+        path: row[3],
+        given: row[5].split(' ').filter_map(point).collect(),
+    })
+    .collect()
+}
+
+/// Longer than what any ability that says so to such a system lasts.
+const LONGEST_VALUE: f32 = 6.0;
+
+/// Nothing ends such a system for as long as the match shows it, so what does not stop by itself
+/// stays on the screen until the last resort of the client takes it away.
+#[test]
+fn a_system_that_nothing_ends_is_over_by_itself() {
+    fn living(system: &gemdota2_particles::SystemInstance, found: &mut BTreeSet<String>) {
+        if !system.particles().is_empty() {
+            found.insert(system.definition().path.to_string());
+        }
+        for child in system.children() {
+            living(child, found);
+        }
+    }
+    let mut endless: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for OverByItself { path, given } in over_by_themselves() {
+        let mut points = ControlPoints::default();
+        points.set_terrain(Arc::new(Ground));
+        points.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+        for (index, place) in given {
+            points.set_transform(CpIndex::new(index).unwrap(), place, Quat::IDENTITY);
+        }
+        points.complete();
+        let effect = bridge::compile(path, install()).unwrap();
+        let start = Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(5).unwrap(),
+            variation: 7,
+            held: false,
+        };
+        let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+        for frame in 1..=OVER_AFTER_FRAMES {
+            let time = GameTime::from_micros(frame * 33_333);
+            sim.advance(time, &points).unwrap();
+        }
+        let mut found = BTreeSet::new();
+        living(sim.root(), &mut found);
+        if !found.is_empty() {
+            endless.entry(path).or_default().extend(found);
+        }
+    }
+    assert_eq!(endless, BTreeMap::new());
+}
+
+/// Longer than anything of the game takes to fade after a cast, of which brambles take the longest.
+/// The client gives up on an effect after twenty seconds.
+const OVER_AFTER_FRAMES: i64 = 18 * 30;
+
+/// The system of its tail turns the point it is born at to the way the arrow goes, and nothing but
+/// the arrow moves that point.
+#[test]
+fn the_tail_of_an_arrow_flies_with_it() {
+    let effect = bridge::compile(&install().hero("mirana_spell_arrow"), install()).unwrap();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 7,
+        held: true,
+    };
+    let mut points = ControlPoints::default();
+    points.set_terrain(Arc::new(Ground));
+    points.complete();
+    let speed = Vec3::X * 900.;
+    points.set_transform(CpIndex::new(1).unwrap(), speed, Quat::IDENTITY);
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    for step in 1..=30 {
+        let now = GameTime::from_micros(step * 16_667);
+        sim.advance(now, &points).unwrap();
+    }
+    let arrow = sim.root().particles().pos()[0];
+    assert!((arrow.x - 450.).abs() < 1., "{arrow}");
+    let tails = sim.root().children().iter().filter(|child| {
+        let path = &child.definition().path;
+        path.contains("ribbon")
+    });
+    let born: Vec<_> = tails.flat_map(|tail| tail.particles().pos()).collect();
+    assert_eq!(born.len(), 8, "two ribbons of four points");
+    for tail in born {
+        let behind = arrow.x - tail.x;
+        assert!((70.0..140.0).contains(&behind), "{behind} behind the arrow");
+    }
+}
+
 /// The missiles of every attack the unit scripts give one, hero or not.
 fn attack_missiles() -> BTreeSet<String> {
     let archive = install();

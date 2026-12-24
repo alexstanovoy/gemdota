@@ -498,12 +498,14 @@ impl<R: Resources> Compiler<'_, R> {
                     |update| matches!(&update.function, Update::Particle(op) if op.gives(pick)),
                 )
         };
+        let never_whole = system.operators.iter().any(leaves_a_trace_of_its_fade);
         let renderers = lower_list(
             &system.renderers,
             &mut self.coverage.renderer_gaps,
             |i, class, _| {
                 let mut extras = decoded.renderer_extras.get(&i).copied().unwrap_or_default();
                 extras.parts = extras.parts.settled(given, defaults);
+                extras.shadeless |= never_whole;
                 let renderer = Renderer::compile(
                     class,
                     decoded.shakes.get(&i).copied(),
@@ -876,6 +878,16 @@ fn record(unsupported: &mut BTreeMap<String, usize>, class: &impl Class) {
 
 trait Class: std::fmt::Debug {
     fn unsupported_name(&self) -> Option<&str>;
+}
+
+/// Whether it fades particles in and stops short of the end. Stock writes the alpha only while the
+/// fade lasts, so what the last step before its end left stays.
+fn leaves_a_trace_of_its_fade(operator: &source::Function<source::Operator>) -> bool {
+    let fades_in = matches!(
+        operator.class,
+        source::Operator::FadeInSimple { time, field: source::Field::ALPHA } if time > 0.0
+    );
+    fades_in && operator.timing.end_cap != source::EndCap::On
 }
 
 /// The one model a system draws. None if it has a choice.

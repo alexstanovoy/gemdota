@@ -50,6 +50,8 @@ pub struct RendererExtras {
     pub parts: ModelParts<Pick>,
     /// None for models that stand still.
     pub animation: Option<ModelAnimation>,
+    /// Its models cast no shadow.
+    pub shadeless: bool,
     pub visibility: Option<VisibilityInputs>,
 }
 
@@ -170,6 +172,7 @@ impl Default for RendererExtras {
                 choice: Pick::Always(1),
             },
             animation: None,
+            shadeless: false,
             visibility: None,
         }
     }

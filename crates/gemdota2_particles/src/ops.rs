@@ -1725,10 +1725,11 @@ impl Initializer {
                     frame.transform_point(local * factor)
                 };
                 particle.pos = warp(particle.pos, factor);
-                particle.prev_pos = warp(
-                    particle.prev_pos,
-                    Vec3::ONE + (factor - Vec3::ONE) * previous_scale,
-                );
+                let factor = Vec3::ONE + (factor - Vec3::ONE) * previous_scale;
+                particle.prev_pos = warp(particle.prev_pos, factor);
+                // Stock keeps a speed as the way from one position to the next, so that is
+                // stretched along with them.
+                particle.vel = warp(frame.pos + particle.vel, factor) - frame.pos;
             }
             Self::NormalOffsetVec {
                 cp,

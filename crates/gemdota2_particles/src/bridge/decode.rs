@@ -260,6 +260,7 @@ fn extras(item: &Value) -> RendererExtras {
         parts: model_parts(item),
         animation: flag("m_bAnimated").then(|| animation(item)).flatten(),
         visibility: visibility(item),
+        shadeless: flag("m_bDisableShadows"),
     }
 }
 

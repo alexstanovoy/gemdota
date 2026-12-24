@@ -209,9 +209,26 @@ impl CpuParticleSim {
                     break;
                 }
             }
+            self.end_if_spent();
         }
         self.at = to;
         Ok(())
+    }
+
+    /// Many systems keep what has faded until they are told to end. Nobody tells one that nobody has.
+    fn end_if_spent(&mut self) {
+        if self.root.held || !self.root.is_spent() {
+            return;
+        }
+        match self.root.phase {
+            Phase::Running => {
+                self.root.stop(Phase::EndCap, None);
+                self.root.clear_what_cannot_die();
+            }
+            // It has stopped without an end cap, and none is to come.
+            Phase::Draining => self.root.destroy(),
+            _ => {}
+        }
     }
 
     /// Apply at the current instant, in cue order, after advancing to its timestamp.
@@ -354,6 +371,30 @@ impl SystemInstance {
         for child in &mut self.children {
             child.destroy();
         }
+    }
+
+    /// Takes all particles away, those below it too.
+    fn clear(&mut self) {
+        self.counts.culled += self.pool.len() as u64;
+        self.pool.truncate(0);
+        for child in &mut self.children {
+            child.clear();
+        }
+    }
+
+    /// Whether nothing is to come any more, and all there is has lived for as long as it should.
+    fn is_spent(&self) -> bool {
+        let pool = &self.pool;
+        let mut ages = pool.age.iter().zip(&pool.lifetime);
+        let mut children = self.children.iter().zip(&self.definition.children);
+        let is_to_come = self.phase != Phase::Draining && self.pending_emission(false);
+        !is_to_come
+            && ages.all(|(age, lifetime)| age >= lifetime)
+            && children.all(|(child, spec)| match child.phase {
+                Phase::Dead => true,
+                Phase::Pending => spec.end_cap,
+                _ => child.is_spent(),
+            })
     }
 
     /// Takes away what has ended and would stay for good: nobody has it any more.
@@ -580,8 +621,7 @@ impl SystemInstance {
         }
         if let Some((destroy, cap)) = stop {
             if destroy {
-                self.counts.culled += self.pool.len() as u64;
-                self.pool.truncate(0);
+                self.clear();
             }
             self.stop(if cap { Phase::EndCap } else { Phase::Draining }, parent);
         }

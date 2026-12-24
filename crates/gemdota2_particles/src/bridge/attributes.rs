@@ -838,14 +838,18 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             end,
             proportional,
             field,
-        } => Operator::RampScalar {
-            spline: None,
-            field: ramp_field(*field, status_effect_only)?,
-            rate: *rate,
-            start: *start,
-            end: *end,
-            proportional: *proportional,
-        },
+        } => {
+            // Over the whole life means for as long as the particle is there, which may be longer.
+            let is_endless = *proportional && *start == [0.0; 2] && *end == [1.0; 2];
+            Operator::RampScalar {
+                spline: None,
+                field: ramp_field(*field, status_effect_only)?,
+                rate: *rate,
+                start: *start,
+                end: if is_endless { [f32::MAX; 2] } else { *end },
+                proportional: *proportional,
+            }
+        }
         S::LerpEndCapScalar {
             field,
             output,

@@ -490,6 +490,29 @@ fn model_of(system: &Authored) -> (ModelParts<u32>, Option<Playing>) {
     (parts, playing)
 }
 
+/// A simple fade-in is over before it has come to the end: build 7029 gives a particle no more of it
+/// from then on, and leaves it a little fainter than it was made. What is not whole casts no shadow.
+#[test]
+fn a_model_casts_a_shadow_unless_told_not_to_or_still_faded_in() {
+    let casts = |renderer: Keys<'_>, fade: Option<Keys<'_>>| {
+        let mut system = modelled(&[], renderer);
+        if let Some(fade) = fade {
+            system = system.with("m_Operators", "C_OP_FadeInSimple", fade);
+        }
+        let samples = drawn(&system.run(&ControlPoints::default()));
+        let Primitive::Model { casts_shadow, .. } = samples[0].primitive else {
+            panic!("{samples:?}");
+        };
+        casts_shadow
+    };
+    let at_the_end = Value::String("PARTICLE_ENDCAP_ENDCAP_ON".into());
+    assert!(casts(&[], None));
+    assert!(!casts(&[("m_bDisableShadows", Value::Bool(true))], None));
+    assert!(!casts(&[], Some(&[])));
+    assert!(casts(&[], Some(&[("m_nFieldOutput", Value::Int(16))])));
+    assert!(casts(&[], Some(&[("m_nOpEndCapState", at_the_end)])));
+}
+
 /// A model points its X axis along its particle's normal, or its Z when told to. How build 7029
 /// rolls it about that hangs on where the normal points: Huskar's spear flies along X with its blade
 /// upright, which lies flat in the model.

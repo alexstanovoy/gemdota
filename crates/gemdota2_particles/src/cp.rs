@@ -430,6 +430,8 @@ pub struct ControlPoints {
     /// The points this system, or the one that made it, has set itself: what it keeps when it
     /// takes the rest from the system above.
     own: CpMask,
+    /// Those of which only the turn is its own, and which go where the system above takes them.
+    turned: CpMask,
     cuts: CpMask,
     terrain: Option<Arc<dyn crate::geometry::Terrain>>,
     pub(crate) visibility: Option<Arc<dyn Visibility>>,
@@ -451,6 +453,7 @@ impl Default for ControlPoints {
             written: CpMask::of(CpIndex::ORIGIN),
             complete: false,
             own: CpMask::EMPTY,
+            turned: CpMask::EMPTY,
             cuts: CpMask::EMPTY,
             terrain: None,
             visibility: None,
@@ -620,7 +623,8 @@ impl ControlPoints {
         self.terrain.clone_from(&frame.terrain);
         self.visibility.clone_from(&frame.visibility);
         let old = self.written;
-        for cp in CpMask(old.0 & !self.own.0 & !frame.written.0).indices() {
+        let own = self.own.union(self.turned);
+        for cp in CpMask(old.0 & !own.0 & !frame.written.0).indices() {
             let i = cp.get();
             self.points[i] = ControlPoint::default();
             self.model_origin[i] = None;
@@ -628,7 +632,7 @@ impl ControlPoints {
             self.bones[i] = None;
             self.remember(i);
         }
-        self.written = self.own.union(frame.written);
+        self.written = own.union(frame.written);
         for cp in frame.written.indices() {
             let i = cp.get();
             let target = &frame.points[i];
@@ -649,8 +653,8 @@ impl ControlPoints {
         }
     }
 
-    /// Takes the points of the system above, except those this system set itself. What the
-    /// system above set stays set here.
+    /// Takes the points of the system above, except those this system set itself, and the turn of
+    /// those it only turned. What the system above set stays set here.
     pub(crate) fn inherit(&mut self, parent: &Self) {
         self.cuts = CpMask(parent.cuts.0 & !self.own.0);
         self.complete = parent.complete;
@@ -659,9 +663,17 @@ impl ControlPoints {
         let inherited = CpMask((self.written.0 | parent.written.0) & !self.own.0);
         for cp in inherited.indices() {
             let index = cp.get();
+            let turns = [
+                self.points[index].orientation,
+                self.previous_orientation[index],
+            ];
             self.points[index].clone_from(&parent.points[index]);
             self.previous[index] = parent.previous[index];
             self.previous_orientation[index] = parent.previous_orientation[index];
+            if self.turned.contains_all(CpMask::of(cp)) {
+                self.points[index].set_orientation(turns[0]);
+                self.previous_orientation[index] = turns[1];
+            }
             self.bones[index].clone_from(&parent.bones[index]);
             self.previous_bones[index].clone_from(&parent.previous_bones[index]);
             self.bone_transforms[index].clone_from(&parent.bone_transforms[index]);
@@ -670,7 +682,7 @@ impl ControlPoints {
             self.model_origin[index] = parent.model_origin[index];
             self.previous_model_origin[index] = parent.previous_model_origin[index];
         }
-        self.written = self.own.union(parent.written);
+        self.written = self.own.union(self.turned).union(parent.written);
     }
 
     /// Sets a point's position as a function of the system does.
@@ -682,7 +694,8 @@ impl ControlPoints {
     /// Sets a point's orientation as a function of the system does.
     pub(crate) fn write_orientation(&mut self, cp: CpIndex, orientation: Quat) {
         self.points[cp.get()].set_orientation(orientation);
-        self.mark_own(cp);
+        self.written = self.written.with(cp);
+        self.turned = self.turned.with(cp);
     }
 
     /// Turns a point to face a unit direction, as the heading of a particle turns the points it

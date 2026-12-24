@@ -221,6 +221,7 @@ pub enum Primitive {
         rotation: Quat,
         /// None for a model that stands still.
         playing: Option<Playing>,
+        casts_shadow: bool,
     },
     /// Shines as far as the sample's radius, as strongly as its alpha.
     Light {
@@ -405,6 +406,7 @@ impl Batch<'_> {
                     offset: model.offset.eval(&at, &mut rng),
                     rotation_degrees,
                     rotation: rotation.normalize(),
+                    casts_shadow: !extras.shadeless,
                     playing: extras.animation.map(|animation| {
                         let scale = |field| at.current.get(field).max(0.);
                         Playing {

@@ -847,6 +847,49 @@ fn timed_position_warp_scales_a_radius_relative_offset_in_the_cp_frame() {
     assert_eq!(sim.root().particles().radius(), &[8.]);
 }
 
+/// Light Strike Array throws its sparks up the slower, and later down, the older it is.
+#[test]
+fn a_position_warp_stretches_the_speed_a_particle_already_has() {
+    let mut f = fixture();
+    let literal = source::VectorInput::Literal;
+    f.0.emitters.push(burst(1., 0.5));
+    let thrown = |speed: [f32; 3]| {
+        stage(source::Initializer::VelocityFromCp {
+            velocity: literal(speed),
+            transform: source::Transform::Identity,
+            scale: 1.,
+            direction_only: false,
+        })
+    };
+    f.0.initializers.push(thrown([10., 0., 100.]));
+    f.0.initializers
+        .push(stage(source::Initializer::PositionWarp(Box::new(
+            source::Warp {
+                min: literal([1.; 3]),
+                max: literal([2., 1., -4.]),
+                control_point: source::ControlPoint::new(0).unwrap(),
+                scale_control_point: None,
+                radius_component: None,
+                time: 1.,
+                start_time: 0.,
+                previous_scale: 1.,
+                invert: false,
+                use_count: false,
+            },
+        ))));
+    f.0.initializers.push(thrown([0., 7., 0.]));
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::new(0).unwrap(), Vec3::ONE * 50., Quat::IDENTITY);
+    let mut sim = f.start(&points);
+    sim.advance(GameTime::from_micros(500_000), &points)
+        .unwrap();
+    assert_eq!(
+        sim.root().particles().vel(),
+        &[Vec3::new(15., 7., -150.)],
+        "half way to the far corner of the warp, and only what it had before it"
+    );
+}
+
 /// Build 7029 starts every texture entry out with its base sprite, whatever shape the renderer
 /// draws, and passes over the entries that are switched off.
 #[test]
@@ -1159,6 +1202,38 @@ fn an_angle_ramps_swings_and_remaps_in_radians() {
         let ((change, _), (_, turn)) = (on(SCRATCH), on(YAW));
         assert_ne!(change, 0., "{class} changed nothing");
         assert_eq!(turn, change, "{class}");
+    }
+}
+
+/// An arrow is told to live for a fifth of a second and flies on until its spell ends it. All that
+/// time it rolls.
+#[test]
+fn a_ramp_over_the_whole_life_goes_on_for_as_long_as_its_particle_is_there() {
+    const SCRATCH: i64 = 18;
+    let after_three_lives = |class: &str, rates: &[&'static str]| {
+        let rates = rates.iter().map(|key| (*key, Value::Float(2.)));
+        let keys: Vec<_> = rates.chain([("m_nField", Value::Int(SCRATCH))]).collect();
+        let mut f = fixture();
+        f.0.operators = from_keys("m_Operators", class, &keys).operators;
+        f.0.emitters.push(burst(1., 0.));
+        let points = ControlPoints::default();
+        let mut sim = f.start(&points);
+        let life = sim.root().particles().lifetime()[0];
+        for step in 1..=60 {
+            let now = f64::from(step) / 20. * f64::from(life);
+            let now = GameTime::from_micros((now * 1e6) as i64);
+            sim.advance(now, &points).unwrap();
+        }
+        sim.root().particles().scratch()[0][0] / (2. * life)
+    };
+    let range = ["m_RateMin", "m_RateMax"];
+    for (class, rates, lives) in [
+        ("C_OP_RampScalarLinear", &range[..], 3.),
+        // The game closes the window of its kin at the end of the life.
+        ("C_OP_RampScalarLinearSimple", &["m_Rate"], 1.),
+    ] {
+        let ramped = after_three_lives(class, rates);
+        assert!((ramped - lives).abs() < 0.06, "{class}: {ramped} lives");
     }
 }
 
