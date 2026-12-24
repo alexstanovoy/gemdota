@@ -1650,15 +1650,24 @@ fn color_base(s: &str) -> Option<Color> {
         "pink" => [255, 192, 203, 255],
         "brown" => [165, 42, 42, 255],
         "coral" => [255, 127, 80, 255],
+        "cornflowerblue" => [100, 149, 237, 255],
         "crimson" => [220, 20, 60, 255],
         "darkblue" => [0, 0, 139, 255],
+        "darkcyan" => [0, 139, 139, 255],
         "darkgray" | "darkgrey" => [169, 169, 169, 255],
         "darkgreen" => [0, 100, 0, 255],
+        "darkorange" => [255, 140, 0, 255],
         "darkred" => [139, 0, 0, 255],
+        "darkslategray" | "darkslategrey" => [47, 79, 79, 255],
+        "deepskyblue" => [0, 191, 255, 255],
         "dimgray" | "dimgrey" => [105, 105, 105, 255],
         "dodgerblue" => [30, 144, 255, 255],
+        "firebrick" => [178, 34, 34, 255],
         "forestgreen" => [34, 139, 34, 255],
         "goldenrod" => [218, 165, 32, 255],
+        "greenyellow" => [173, 255, 47, 255],
+        "hotpink" => [255, 105, 180, 255],
+        "indianred" => [205, 92, 92, 255],
         "indigo" => [75, 0, 130, 255],
         "ivory" => [255, 255, 240, 255],
         "khaki" => [240, 230, 140, 255],
@@ -1694,8 +1703,32 @@ fn color_base(s: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnimationDirection, AnimationFill, Blur, U, Viewport, parse_animation_shorthand, parse_blur,
+        AnimationDirection, AnimationFill, Blur, U, Viewport, color, parse_animation_shorthand,
+        parse_blur,
     };
+
+    #[test]
+    fn a_colour_has_the_value_that_css_gives_its_name() {
+        for (name, value) in [
+            ("grey", "#808080"),
+            ("lightgray", "#d3d3d3"),
+            ("firebrick", "#b22222"),
+            ("aqua", "#00ffff"),
+            ("darkgray", "#a9a9a9"),
+            ("darkcyan", "#008b8b"),
+            ("darkslategray", "#2f4f4f"),
+            ("greenyellow", "#adff2f"),
+            ("cornflowerblue", "#6495ed"),
+            ("darkorange", "#ff8c00"),
+            ("deepskyblue", "#00bfff"),
+            ("dimgray", "#696969"),
+            ("hotpink", "#ff69b4"),
+            ("indianred", "#cd5c5c"),
+        ] {
+            assert!(color(value).is_some());
+            assert_eq!(color(name), color(value), "{name}");
+        }
+    }
 
     #[test]
     fn the_numbers_of_a_blur_add_up_to_one_deviation() {
