@@ -294,8 +294,7 @@ impl Talents {
                 ui.set_enabled(btn, choice.action.is_some())?;
                 ui.bind_action(btn, choice.action)?;
                 if show_drawer {
-                    ui.set_specials(lbl, Some(1), choice.specials.clone())?;
-                    ui.set_token(lbl, choice.name.clone())?;
+                    tell(ui, lbl, choice)?;
                 }
             }
         }
@@ -310,5 +309,65 @@ impl Talents {
 
         self.last = Some(view.clone());
         Ok(())
+    }
+}
+
+/// Tells what a talent does. Where the rules have no number for it, its words stand alone.
+fn tell(ui: &mut Ui, label: PanelId, choice: &TalentChoice) -> Result<(), Error> {
+    ui.set_specials(label, Some(1), choice.specials.clone())?;
+    let text = choice.name.as_ref().and_then(|name| ui.locale.get(name));
+    let words = text.and_then(|text| words_alone(text, &choice.specials));
+    if let Some(words) = words {
+        return ui.set_rich_html(label, Some(&words));
+    }
+    ui.set_token(label, choice.name.clone())
+}
+
+/// A text without the numbers that `known` does not have, and without the signs beside them. None if
+/// it has them all.
+fn words_alone(text: &str, known: &[SpecialValue]) -> Option<String> {
+    let mut words = String::new();
+    let mut rest = text;
+    let mut is_whole = true;
+    while let Some((before, (name, after))) = rest
+        .split_once("{s:")
+        .and_then(|(before, tail)| Some((before, tail.split_once('}')?)))
+    {
+        if known
+            .iter()
+            .any(|value| value.name.eq_ignore_ascii_case(name))
+        {
+            words.push_str(before);
+            words.push_str(&format!("{{s:{name}}}"));
+            rest = after;
+        } else {
+            is_whole = false;
+            words.push_str(before.trim_end_matches(['+', '-']));
+            rest = after.trim_start_matches('%');
+        }
+    }
+    words.push_str(rest);
+    (!is_whole).then(|| words.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_talent_keeps_its_words_when_its_number_is_not_known() {
+        assert_eq!(
+            words_alone("+{s:chance}% Dodge Chance", &[]).as_deref(),
+            Some("Dodge Chance")
+        );
+    }
+
+    #[test]
+    fn a_talent_whose_numbers_are_known_is_told_as_it_is() {
+        let known = SpecialValue {
+            name: "chance".into(),
+            levels: vec!["20".into()],
+        };
+        assert_eq!(words_alone("+{s:Chance}% Dodge Chance", &[known]), None);
     }
 }
