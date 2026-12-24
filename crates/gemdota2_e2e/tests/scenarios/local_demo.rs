@@ -499,33 +499,9 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
     let t_shop = clock.now().expect("t_shop");
     let _ = client.prepare_frame(t_shop).expect("prepare shop frame");
     let bottle_px = {
-        let ui = client.hud_ui().expect("HUD UI for Bottle");
-        let bottle_idx = ui
-            .panels()
-            .iter()
-            .filter(|p| {
-                p.text
-                    .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case("Bottle"))
-            })
-            .find_map(|p| {
-                let mut cur = p.parent;
-                while let Some(pid) = cur {
-                    let parent = ui.panel(pid).ok()?;
-                    if let Some(idx) = parent
-                        .name
-                        .as_deref()
-                        .and_then(|n| n.strip_prefix("Result"))
-                        .and_then(|s| s.parse::<usize>().ok())
-                    {
-                        return Some(idx);
-                    }
-                    cur = parent.parent;
-                }
-                None
-            })
-            .expect("Bottle entry in mounted shop");
-        child_center_px(ui, ui.root(), &format!("Product{bottle_idx}"))
+        let hud = client.match_hud().expect("HUD for Bottle").hud();
+        let bottle = super::hud_demo::find_cell(hud, "item_bottle", None);
+        panel_center_px(&hud.ui, bottle.expect("Bottle entry in mounted shop"))
     };
     let t_hb = clock.now().expect("t_hb");
     client

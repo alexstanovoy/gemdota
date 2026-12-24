@@ -28,6 +28,7 @@ pub use hero_demo::{
 mod neutrals;
 mod notice;
 mod shop;
+mod shop_search;
 mod spell_card;
 mod upgrade_picker;
 pub use cursor_cooldown::Unready;

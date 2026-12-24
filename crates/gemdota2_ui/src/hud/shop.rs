@@ -1,4 +1,6 @@
-use super::{HUD_CSS_INCLUDE, ItemId, NeutralPart, NeutralShelf, NeutralsView, neutrals};
+use super::{
+    HUD_CSS_INCLUDE, ItemId, NeutralPart, NeutralShelf, NeutralsView, neutrals, shop_search,
+};
 use crate::{
     ActionId, Document, Error, Image, LayoutUnit, LocKey, Locale, PanelId, PanelPlacement,
     PlayerText, Stock, Ui, UiText,
@@ -300,15 +302,16 @@ pub(super) fn compose(
 
 struct Listing {
     grid: PanelId,
-    found: Option<Found>,
+    /// Absent for what no search finds.
+    entry: Option<shop_search::Entry>,
     last: Option<Offer>,
 }
 
-/// A row among what a search finds.
-struct Found {
+/// A row among what a search finds, and what of the catalogue it shows as it was offered then.
+struct ResultRow {
     row: PanelId,
     purchase: PanelId,
-    searchable: String,
+    shown: Option<(usize, Offer)>,
 }
 
 struct CombinePanels {
@@ -351,6 +354,10 @@ pub(super) struct Shop {
     results: PanelId,
     catalog: Vec<Product>,
     listings: Vec<Listing>,
+    rows: Vec<ResultRow>,
+    /// What the search finds, by the places in the catalogue.
+    found: Vec<usize>,
+    focus: Option<PanelId>,
     catalog_bound: bool,
     combines: Option<CombinePanels>,
     quickbuy: Option<QuickBuyPanels>,
@@ -419,6 +426,9 @@ impl Shop {
             results,
             catalog: catalog.to_vec(),
             listings: Vec::new(),
+            rows: Vec::new(),
+            found: Vec::new(),
+            focus: None,
             catalog_bound: catalog.is_empty(),
             combines,
             quickbuy,
@@ -436,11 +446,13 @@ impl Shop {
     pub fn product_at_panel(&self, ui: &Ui, panel: PanelId) -> Option<&Product> {
         let mut cursor = Some(panel);
         while let Some(id) = cursor {
-            let holds = |row: &Listing| {
-                let mut found = row.found.iter();
-                row.grid == id || found.any(|found| found.row == id || found.purchase == id)
-            };
-            if let Some(index) = self.listings.iter().position(holds) {
+            let row = self
+                .rows
+                .iter()
+                .find(|row| row.row == id || row.purchase == id);
+            let found = row.and_then(|row| Some(row.shown?.0));
+            let index = found.or_else(|| self.listings.iter().position(|row| row.grid == id));
+            if let Some(index) = index {
                 return self.catalog.get(index);
             }
             cursor = ui.panel(id).ok()?.parent;
@@ -530,25 +542,19 @@ impl Shop {
                 .copied()
                 .ok_or_else(|| Error::MissingPanel(format!("Product{index}")))?;
             ui.bind_image(ui.resolve(cell, "ItemImage")?, item.icon.clone())?;
-            let found = result_rows.get(&index).map(|&row| {
-                let purchase = ui.resolve(row, "ShopItem")?;
-                ui.bind_image(ui.resolve(purchase, "ItemImage")?, item.icon.clone())?;
-                ui.string(row, "item_name", UiText::Token(item.name.clone()))?;
-                let mut searchable = ui.locale.get(&item.name).unwrap_or_default().to_lowercase();
-                if let Some(alias) = item.alias.as_ref().and_then(|key| ui.locale.get(key)) {
-                    searchable.push(' ');
-                    searchable.push_str(&alias.to_lowercase());
-                }
-                Ok::<_, Error>(Found {
-                    row,
-                    purchase,
-                    searchable,
-                })
-            });
+            let is_found = !item.is_enchantment();
             listings.push(Listing {
                 grid: cell,
-                found: found.transpose()?,
+                entry: is_found.then(|| shop_search::Entry::new(&ui.locale, item)),
                 last: None,
+            });
+        }
+        for row in result_rows.into_values() {
+            ui.set_visible(row, false)?;
+            self.rows.push(ResultRow {
+                row,
+                purchase: ui.resolve(row, "ShopItem")?,
+                shown: None,
             });
         }
         self.listings = listings;
@@ -608,31 +614,52 @@ impl Shop {
             if row.last == Some(fact) {
                 continue;
             }
-            // Nobody buys a neutral item, so that no frame tells whether it can be bought.
-            let sold = product.neutral.is_none();
-            let purchase = row.found.as_ref().map(|found| found.purchase);
-            for cell in [Some(row.grid), purchase].into_iter().flatten() {
-                ui.bind_action(cell, Some(fact.action))?;
-                bind_shop_item_classes(
-                    ui,
-                    cell,
-                    ShopItemState {
-                        can_purchase: fact.can_purchase && sold,
-                        secret_shop: fact.secret_shop,
-                        at_other_shop: fact.at_other_shop && sold,
-                        out_of_stock: fact.stock == Some(0),
-                        owned: fact.owned,
-                        stock: fact.stock,
-                    },
-                )?;
-            }
-            if let Some(found) = &row.found {
-                ui.number(found.row, "item_cost", fact.cost as i32)?;
-            }
+            bind_offer(ui, row.grid, product, fact)?;
             row.last = Some(fact);
         }
+        self.bind_results(ui, view)?;
         self.crafting.bind(ui, &view.neutrals)?;
         self.bind_combines(ui, view.combines)
+    }
+
+    /// Shows what the search found, the best of it first and marked as the one that is chosen.
+    fn bind_results(&mut self, ui: &mut Ui, view: &ShopView<'_>) -> Result<(), Error> {
+        for (place, row) in self.rows.iter_mut().enumerate() {
+            let shown = self
+                .found
+                .get(place)
+                .map(|&index| (index, view.offers[index]));
+            if row.shown == shown {
+                continue;
+            }
+            ui.set_visible(row.row, shown.is_some())?;
+            if let Some((index, offer)) = shown {
+                let product = &self.catalog[index];
+                let icon = ui.resolve(row.purchase, "ItemImage")?;
+                ui.bind_image(icon, product.icon.clone())?;
+                ui.string(row.row, "item_name", UiText::Token(product.name.clone()))?;
+                ui.number(row.row, "item_cost", offer.cost as i32)?;
+                ui.toggle(row.row, "Even", place % 2 == 0)?;
+                let tier = product.neutral.map(|shelf| shelf.tier);
+                ui.toggle(row.row, "NeutralItem", tier.is_some())?;
+                for other in 1..=neutrals::NEUTRAL_TIERS as u8 {
+                    let class = format!("NeutralTier{other}");
+                    ui.toggle(row.row, &class, tier == Some(other))?;
+                }
+                ui.number(row.row, "tier_number", i32::from(tier.unwrap_or(0)))?;
+                bind_offer(ui, row.purchase, product, offer)?;
+            }
+            row.shown = shown;
+        }
+        // As in the game, what is found takes the focus from the field, which goes on being written in.
+        let best = self.rows.first().filter(|row| row.shown.is_some());
+        let field = view.search_focused.then_some(self.search);
+        let focus = best.map(|best| best.row).or(field);
+        if self.focus != focus {
+            ui.set_focus(focus)?;
+            self.focus = focus;
+        }
+        Ok(())
     }
 
     fn bind_combines(&mut self, ui: &mut Ui, tree: Option<&CombineTree>) -> Result<(), Error> {
@@ -780,7 +807,7 @@ impl Shop {
         Ok(())
     }
 
-    fn filter(&self, ui: &mut Ui, view: &ShopView<'_>) -> Result<(), Error> {
+    fn filter(&mut self, ui: &mut Ui, view: &ShopView<'_>) -> Result<(), Error> {
         let query = view
             .query
             .as_ref()
@@ -826,15 +853,17 @@ impl Shop {
                 ui.set_selected(contents, selected)?;
             }
         }
+        self.found = if searching {
+            let listings = self.listings.iter().zip(view.offers).enumerate();
+            let entries = listings.filter_map(|(index, (listing, offer))| {
+                Some((index, listing.entry.as_ref()?, offer.cost))
+            });
+            shop_search::find(entries, &query)
+        } else {
+            Vec::new()
+        };
         if searching {
-            let mut empty = true;
-            for item in self.listings.iter().filter_map(|row| row.found.as_ref()) {
-                let show = query
-                    .split_whitespace()
-                    .all(|s| item.searchable.contains(s));
-                ui.set_visible(item.row, show)?;
-                empty &= !show;
-            }
+            let empty = self.found.is_empty();
             ui.toggle(self.results, "Empty", empty)?;
             ui.toggle(
                 ui.resolve(self.results, "SearchResultsContents")?,
@@ -844,6 +873,22 @@ impl Shop {
         }
         Ok(())
     }
+}
+
+/// Shows on one panel what the shop offers of a product.
+fn bind_offer(ui: &mut Ui, cell: PanelId, product: &Product, offer: Offer) -> Result<(), Error> {
+    // Nobody buys a neutral item, so that no frame tells whether it can be bought.
+    let sold = product.neutral.is_none();
+    ui.bind_action(cell, Some(offer.action))?;
+    let state = ShopItemState {
+        can_purchase: offer.can_purchase && sold,
+        secret_shop: offer.secret_shop,
+        at_other_shop: offer.at_other_shop && sold,
+        out_of_stock: offer.stock == Some(0),
+        owned: offer.owned,
+        stock: offer.stock,
+    };
+    bind_shop_item_classes(ui, cell, state)
 }
 
 struct ShopItemState {

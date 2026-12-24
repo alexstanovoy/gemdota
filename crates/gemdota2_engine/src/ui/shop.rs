@@ -252,7 +252,8 @@ impl MatchHud {
         let locale = stock.locale();
         for column in &catalog.categories {
             let tab = match column.tab {
-                ShopTab::Basic => hud::ShopTab::Basics,
+                // Build 7029 has the Secret Shop as the last column of the basics.
+                ShopTab::Basic | ShopTab::Secret => hud::ShopTab::Basics,
                 ShopTab::Upgrades => hud::ShopTab::Upgrades,
                 _ => continue,
             };
@@ -665,13 +666,17 @@ impl Shop {
                                      q: Quote,
                                      owned_override: Option<bool>,
                                      action: Option<ActionId>| {
+                        // Nobody buys a neutral item, and the game has it in the frame of what
+                        // can be bought.
+                        let is_neutral = neutrals::shelves().any(|(_, item)| item == item_id);
                         hud::CombineNode {
                             item: handle(item_id),
                             icon: item_icons.get(&item_id).cloned(),
                             owned: owned_override.unwrap_or(q.owned),
-                            can_purchase: can_command && q.available(),
+                            can_purchase: is_neutral || can_command && q.available(),
                             secret_shop: is_secret_item(item_id),
-                            at_other_shop: q.availability == PurchaseAvailability::NoShop,
+                            at_other_shop: !is_neutral
+                                && q.availability == PurchaseAvailability::NoShop,
                             action,
                         }
                     };
