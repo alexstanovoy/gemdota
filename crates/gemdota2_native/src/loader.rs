@@ -10,8 +10,8 @@ use gemdota2_assets::{
     LoadJob, Loader, Pack, Priority, Request,
 };
 use gemdota2_present::api::{
-    Instant as EngineInstant, LocalRecording, Match, Perspective, RecordingCompatibility,
-    check_recording_size, inspect_recording_preamble,
+    Instant as EngineInstant, LocalRecording, MAX_RECORDING_BYTES, Match, Perspective,
+    RecordingCompatibility, check_recording_size, inspect_recording_preamble,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -200,16 +200,26 @@ pub fn read_recording_sync(
     perspective: Perspective,
 ) -> io::Result<Match> {
     let path = path.as_ref();
-    let file = fs::metadata(path)?;
-    if !file.is_file() {
+    // To open a pipe would wait for someone who writes into it.
+    if !fs::metadata(path)?.is_file() {
         return Err(io::Error::other(format!(
             "{} is not a file",
             path.display()
         )));
     }
-    check_recording_size(file.len()).map_err(io::Error::other)?;
-    let bytes = fs::read(path)?;
+    let file = File::open(path)?;
+    // One that is too large is refused before a byte of it is read.
+    check_recording_size(file.metadata()?.len()).map_err(io::Error::other)?;
+    let bytes = read_up_to_one_past(MAX_RECORDING_BYTES, file)?;
     Match::recording(bytes, at, perspective).map_err(|e| io::Error::other(e.to_string()))
+}
+
+/// All that there is to read. A file that has grown past the limit is read one byte further than
+/// that, which is enough to refuse it for its size.
+fn read_up_to_one_past(limit: u64, source: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Scan local `.drp` recordings on a background thread so `WindowHost` never runs `read_dir`
@@ -771,6 +781,14 @@ mod tests {
     use gemdota2_assets::{Identity, Link, SourcePanorama, Tier, Writer};
     use gemdota2_scratch::hang_guard;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_file_that_never_ends_is_read_one_byte_past_the_limit() {
+        let endless = read_up_to_one_past(1000, io::repeat(7)).expect("it can be read");
+        assert_eq!(endless.len(), 1001);
+        let short = read_up_to_one_past(1000, [1, 2, 3].as_slice()).expect("it can be read");
+        assert_eq!(short, [1, 2, 3]);
+    }
 
     fn make_test_pack(count: usize) -> (Arc<Pack>, Vec<Vec<u8>>) {
         let identity = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);

@@ -766,14 +766,19 @@ export function bindWebClient({
         attachSocket(socket);
     }
 
-    // Plays a recording that the player has chosen or dropped. The menu tells why one cannot be.
+    // Plays a recording that the player has chosen or dropped. The menu tells why one cannot be. While
+    // one is read, others are ignored.
+    let readsRecording = false;
     async function openRecording(file) {
-        if (!file || !client.admits_recording(file.size)) return;
+        if (!file || readsRecording || !client.admits_recording(file.size)) return;
+        readsRecording = true;
         try {
             const bytes = new Uint8Array(await file.arrayBuffer());
             if (!closed) client.play_recording(stamp(lastMs), bytes);
         } catch (err) {
             if (!closed) client.on_recording_error(String(err));
+        } finally {
+            readsRecording = false;
         }
     }
 

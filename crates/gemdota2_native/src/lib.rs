@@ -2,6 +2,7 @@
 //! the callback. A suspended or failed route never owns the engine.
 pub mod file_dialog;
 pub mod loader;
+pub mod recording;
 
 use cpal::{
     FromSample, SampleFormat, SizedSample, StreamError, SupportedStreamConfig,

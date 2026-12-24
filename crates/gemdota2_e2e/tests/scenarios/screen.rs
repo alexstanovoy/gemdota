@@ -173,11 +173,11 @@ impl Screen {
         );
     }
 
-    /// Puts a recording on, with the pack that is mounted, as a host does.
-    pub fn install_recording(&mut self, recording: Match) {
-        let now = at(self.now);
-        self.presenter.install_recording_session(now, recording);
-        let mounted = self.presenter.mount_pack(now, Arc::clone(&self.pack));
+    /// Mounts the pack again, as a host does once something else is on.
+    pub fn mount_again(&mut self) {
+        let mounted = self
+            .presenter
+            .mount_pack(at(self.now), Arc::clone(&self.pack));
         mounted.expect("mount the pack again");
     }
 

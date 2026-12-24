@@ -8,8 +8,9 @@ use gemdota2_native::{
     file_dialog::FileDialog,
     loader::{
         NativePackLoader, preflight_pack_dir, read_recording_sync, spawn_pack_open,
-        spawn_recording_load, spawn_recordings_scan,
+        spawn_recordings_scan,
     },
+    recording::RecordingLoad,
 };
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeroId,
@@ -22,7 +23,7 @@ use gemdota2_present::api::{
 use std::{
     collections::BTreeMap,
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -107,7 +108,7 @@ struct WindowHost {
     initial_demo_hero: Option<HeroId>,
     pack_loader: Option<NativePackLoader>,
     pending_pack_open: Option<PackOpenReceiver>,
-    pending_recording: Option<mpsc::Receiver<Result<Match, String>>>,
+    recording: RecordingLoad,
     pending_recordings_scan: Option<mpsc::Receiver<Vec<LocalRecording>>>,
     file_dialog: Option<FileDialog>,
     has_presented_ready: bool,
@@ -315,50 +316,35 @@ impl WindowHost {
         }
     }
 
-    fn poll_pending_recording(&mut self) {
-        let Some(rx) = &self.pending_recording else {
+    /// Play the recording that was opened, once it is read.
+    fn poll_recording(&mut self) {
+        let at = self.now();
+        let is_on = self
+            .recording
+            .finish(&mut self.presenter, at, Duration::ZERO);
+        if !is_on {
+            return;
+        }
+        self.net = None;
+        // Keep the existing worker pool and Arc<Pack>; rebind already-decoded
+        // completions in memory via Completion::rebind with zero disk I/O.
+        let Some(loader) = &mut self.pack_loader else {
             return;
         };
-        let outcome = match rx.try_recv() {
-            Ok(outcome) => outcome,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.pending_recording = None;
-                return;
-            }
-        };
-        self.pending_recording = None;
-        match outcome {
-            Ok(session) => {
-                let at = self.now();
-                self.net = None;
-                self.presenter.install_recording_session(at, session);
-                // Keep the existing worker pool and Arc<Pack>; rebind already-decoded
-                // completions in memory via Completion::rebind with zero disk I/O.
-                if let Some(loader) = &mut self.pack_loader {
-                    match self.presenter.mount_pack(at, loader.pack()) {
-                        Ok(epoch) => {
-                            let rebound = loader.rebind_epoch(epoch);
-                            for comp in rebound {
-                                if let Err(err) = self.presenter.on_pack_ready(at, comp) {
-                                    tracing::warn!(error = %err, "rebound shard error");
-                                }
-                            }
-                            self.presenter.hydrate_pack(at);
-                            let (blocking, prefetch) =
-                                self.presenter.desired_shard_requests_prioritized();
-                            loader.sync_wants(at.nanos(), &blocking, &prefetch);
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "remount pack after opening recording failed");
-                        }
+        match self.presenter.mount_pack(at, loader.pack()) {
+            Ok(epoch) => {
+                let rebound = loader.rebind_epoch(epoch);
+                for comp in rebound {
+                    if let Err(err) = self.presenter.on_pack_ready(at, comp) {
+                        tracing::warn!(error = %err, "rebound shard error");
                     }
                 }
+                self.presenter.hydrate_pack(at);
+                let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
+                loader.sync_wants(at.nanos(), &blocking, &prefetch);
             }
             Err(err) => {
-                tracing::warn!(error = %err, "background recording open failed");
-                self.presenter
-                    .report_host_error(format!("Cannot open recording: {err}"));
+                tracing::warn!(error = %err, "remount pack after opening recording failed");
             }
         }
     }
@@ -399,7 +385,7 @@ impl WindowHost {
         self.file_dialog = None;
         match choice {
             Ok(Some(path)) => {
-                self.open_local_recording(&path);
+                self.open_recording(path, self.presenter.recording_perspective());
             }
             Ok(None) => {}
             Err(reason) => self.refuse_choice(&reason),
@@ -480,16 +466,10 @@ impl WindowHost {
     }
 
     /// Open a recording that the player has chosen or dropped on the window.
-    fn open_local_recording(&mut self, path: &Path) {
-        if self.presenter.admits_recording() {
-            let perspective = self.presenter.recording_perspective();
-            self.open_recording_file(path.to_owned(), perspective);
-        }
-    }
-
-    fn open_recording_file(&mut self, path: PathBuf, perspective: Perspective) {
+    fn open_recording(&mut self, path: PathBuf, perspective: Perspective) {
         let at = self.now();
-        self.pending_recording = Some(spawn_recording_load(path, at, perspective));
+        self.recording
+            .begin(&mut self.presenter, at, path, perspective);
     }
 
     /// Show a cursor of the game, or that of the desktop where it has no picture or cannot be drawn.
@@ -556,7 +536,7 @@ impl WindowHost {
                 HostCommand::Disconnect => self.disconnect_from_server(),
                 HostCommand::RefreshRecordings => self.refresh_recordings(),
                 HostCommand::OpenRecording { path, perspective } => {
-                    self.open_recording_file(path.into(), perspective);
+                    self.open_recording(path.into(), perspective);
                 }
                 HostCommand::ChooseRecording => self.choose_recording(),
             }
@@ -668,7 +648,9 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.show_cursor(event_loop, self.cursor_kind)
             }
-            WindowEvent::DroppedFile(path) => self.open_local_recording(&path),
+            WindowEvent::DroppedFile(path) => {
+                self.open_recording(path, self.presenter.recording_perspective());
+            }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
@@ -785,7 +767,7 @@ impl ApplicationHandler for WindowHost {
                     tracing::warn!(error = %err, "audio forecast error");
                 }
                 self.sync_net();
-                self.poll_pending_recording();
+                self.poll_recording();
                 self.poll_pending_recordings_scan();
                 self.poll_file_dialog();
                 self.process_host_commands(event_loop);
@@ -933,7 +915,7 @@ fn run() -> io::Result<()> {
         initial_demo_hero,
         pack_loader: None,
         pending_pack_open: None,
-        pending_recording: None,
+        recording: RecordingLoad::default(),
         pending_recordings_scan: None,
         file_dialog: None,
         has_presented_ready: false,

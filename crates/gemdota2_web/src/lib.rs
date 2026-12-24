@@ -206,8 +206,8 @@ impl WebClient {
         })
     }
 
-    /// Whether a recording of so many bytes may take the place of what is on. If not, the menu tells
-    /// why.
+    /// Whether a recording of so many bytes may take the place of what is on. If not, the menu or the
+    /// HUD tells why.
     pub fn admits_recording(&mut self, size: f64) -> bool {
         if !self.presenter.admits_recording() {
             return false;
@@ -226,9 +226,13 @@ impl WebClient {
     }
 
     /// Play a recording instead of what is on, with the pack that is mounted. What is on stays if
-    /// the recording is broken, and the menu tells why.
+    /// the recording is broken, and the menu tells why. A match that has begun since the file was
+    /// chosen stays as well.
     pub fn play_recording(&mut self, micros: u64, bytes: Vec<u8>) -> Result<bool, String> {
         let at = self.stamp(micros)?;
+        if !self.presenter.admits_recording() {
+            return Ok(false);
+        }
         let perspective = self.presenter.recording_perspective();
         let opened = self.presenter.open_recording(at, bytes, perspective);
         // The menu has the reason by now.

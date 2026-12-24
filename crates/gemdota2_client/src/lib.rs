@@ -2866,12 +2866,13 @@ impl Client {
     }
 
     /// Whether a recording may take the place of what is on. A match goes on until its player leaves
-    /// it, and the menu says so.
+    /// it, and the menu says so, or the HUD while there is one.
     pub fn admits_recording(&mut self) -> bool {
         let is_free =
             self.session.is_recording() || matches!(self.phase(), Phase::Offline | Phase::Ended(_));
         if !is_free {
             self.report_host_error("Cannot open recording: leave the match first".to_owned());
+            self.notify(self.last_at, "DotaOSS_Recording_LeaveMatchFirst");
         }
         is_free
     }

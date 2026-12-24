@@ -29,8 +29,8 @@ pub use gemdota2_engine::api::Manual;
 
 pub use gemdota2_client::resolve_hero_name;
 pub use gemdota2_feed::{
-    LocalConfig, Match, MatchError, RecordingCompatibility, check_recording_size,
-    inspect_recording_preamble,
+    LocalConfig, MAX_RECORDING_BYTES, Match, MatchError, RecordingCompatibility,
+    check_recording_size, inspect_recording_preamble,
 };
 pub use gemdota2_render::{Batching, RenderDevice, ShaderWarmProgress};
 pub use gemdota2_ui::{

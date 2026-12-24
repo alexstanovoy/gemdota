@@ -990,7 +990,7 @@ impl Presenter {
         self.client.set_dashboard_view(view);
     }
 
-    /// Whether a recording may take the place of what is on. If not, the menu tells why.
+    /// Whether a recording may take the place of what is on. If not, the menu or the HUD tells why.
     pub fn admits_recording(&mut self) -> bool {
         self.client.admits_recording()
     }

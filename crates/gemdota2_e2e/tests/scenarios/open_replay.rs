@@ -7,7 +7,7 @@ use super::{
 };
 use dotaoss_proto::HeroId;
 use gemdota2_engine::api::Phase;
-use gemdota2_native::loader::spawn_recording_load;
+use gemdota2_native::recording::RecordingLoad;
 use gemdota2_present::api::HostCommand;
 use gemdota2_scratch::{Scratch, hang_guard};
 use gemdota2_testkit::{Expected, capture::cases::playable_combat_replay, expect};
@@ -68,20 +68,30 @@ fn replays() -> Screen {
     screen
 }
 
-/// Opens a file as the desktop client does once it is chosen or dropped.
-fn open(screen: &mut Screen, file: &Path) {
+/// Chooses a file or drops it, as the desktop client takes it.
+fn choose(screen: &mut Screen, loads: &mut RecordingLoad, file: &Path) {
     let view = screen.presenter.recording_perspective();
-    let loading = spawn_recording_load(file.to_owned(), at(screen.now), view);
-    match loading.recv_timeout(hang_guard()).expect("an answer") {
-        Ok(recording) => screen.install_recording(recording),
-        Err(reason) => {
-            let reason = format!("Cannot open recording: {reason}");
-            screen.presenter.report_host_error(reason);
-        }
+    let now = at(screen.now);
+    loads.begin(&mut screen.presenter, now, file.to_owned(), view);
+}
+
+/// Waits until the file is read, and tells whether it plays.
+fn finish(screen: &mut Screen, loads: &mut RecordingLoad) -> bool {
+    let now = at(screen.now);
+    let plays = loads.finish(&mut screen.presenter, now, hang_guard());
+    if plays {
+        screen.mount_again();
     }
     for _ in 0..30 {
         screen.settle();
     }
+    plays
+}
+
+fn open(screen: &mut Screen, file: &Path) -> bool {
+    let mut loads = RecordingLoad::default();
+    choose(screen, &mut loads, file);
+    finish(screen, &mut loads)
 }
 
 /// The red line at the top of the menu, if one can see it.
@@ -150,26 +160,104 @@ fn a_file_that_is_no_replay_leaves_the_menu_with_the_reason_in_sight() {
     );
 }
 
+/// What the HUD says of a file while a match is on.
+const LEAVE_FIRST: &str = "Cannot open recording: leave the match first";
+
+/// The line in the middle of the HUD, if one can read it, and how many of its pixels are white.
+fn refusal(screen: &Screen) -> Option<(String, bool)> {
+    let ui = screen.ui();
+    let line = ui.resolve(ui.root(), "ErrorMsg").expect("the stock line");
+    let line = ui.panel(line).expect("a panel that was found");
+    if !line.geometry.visible {
+        return None;
+    }
+    let [[left, top], [width, height]] = {
+        let rect = line.geometry.bounds();
+        [rect.origin, rect.size].map(|pair| pair.map(|v| (v.raw() / 64) as usize))
+    };
+    let picture = screen.picture();
+    let pixels = (top..top + height).flat_map(|y| (left..left + width).map(move |x| (x, y)));
+    let bright = pixels.filter(|(x, y)| {
+        let at = 4 * (y * SCREEN[0] as usize + x);
+        picture[at..at + 3].iter().all(|&channel| channel > 200)
+    });
+    Some((line.text.clone()?, bright.count() > 300))
+}
+
 #[test]
-fn a_file_dropped_on_a_match_does_not_end_it() {
+fn a_file_dropped_on_a_match_does_not_end_it_and_the_hud_says_why() {
     let _gpu = gpu_permit();
+    let files = Files::new();
     let mut screen = replays();
-    let in_menu = screen.presenter.admits_recording();
     screen.play_demo(HeroId::SHADOW_FIEND);
-    let in_match = screen.presenter.admits_recording();
+    let before = refusal(&screen);
+    let mut loads = RecordingLoad::default();
+    choose(&mut screen, &mut loads, &files.path("good"));
+    // It takes a moment to appear.
+    for _ in 0..40 {
+        screen.settle();
+    }
+    screen.save("open_replay_in_a_match");
+    let told = refusal(&screen);
+    for _ in 0..150 {
+        screen.settle();
+    }
     expect(
-        (
-            in_menu,
-            in_match,
-            screen.presenter.client().menu_status_message(),
-        ),
+        (before, told, refusal(&screen), screen.presenter.phase()),
         Expected::contract(
-            "it is not even read, and the menu says what to do first",
+            "white letters say what to do first, and go again; the match goes on",
             (
-                true,
-                false,
-                Some("Cannot open recording: leave the match first"),
+                None,
+                Some((LEAVE_FIRST.to_owned(), true)),
+                None,
+                Phase::Playing,
             ),
+        ),
+    );
+    expect(
+        finish(&mut screen, &mut loads),
+        Expected::contract("the file was not even read", false),
+    );
+}
+
+#[test]
+fn a_match_that_begins_while_a_replay_is_read_goes_on() {
+    let _gpu = gpu_permit();
+    let files = Files::new();
+    let mut screen = replays();
+    let mut loads = RecordingLoad::default();
+    choose(&mut screen, &mut loads, &files.path("good"));
+    screen.play_demo(HeroId::SHADOW_FIEND);
+    let plays = finish(&mut screen, &mut loads);
+    let told = refusal(&screen).map(|(text, _)| text);
+    // Who watches a recording has no seat.
+    let shown = screen.presenter.match_snapshot(at(screen.now));
+    let is_player = shown.authority.seat.is_some();
+    expect(
+        (plays, is_player, screen.presenter.phase(), told),
+        Expected::contract(
+            "the replay does not take the place of the match, and the HUD says why",
+            (false, true, Phase::Playing, Some(LEAVE_FIRST.to_owned())),
+        ),
+    );
+}
+
+#[test]
+fn of_many_files_dropped_at_once_the_first_is_opened() {
+    let _gpu = gpu_permit();
+    let files = Files::new();
+    let mut screen = replays();
+    let mut loads = RecordingLoad::default();
+    for name in ["good", "cut", "foreign", "large"] {
+        choose(&mut screen, &mut loads, &files.path(name));
+    }
+    let first = finish(&mut screen, &mut loads);
+    let second = finish(&mut screen, &mut loads);
+    expect(
+        ([first, second], screen.presenter.phase()),
+        Expected::contract(
+            "the first plays, and the rest is not read",
+            ([true, false], Phase::Playing),
         ),
     );
 }
@@ -179,6 +267,9 @@ mod chromium {
     use super::*;
     use crate::scenarios::deterministic_capture::capture_out_dir;
     use gemdota2_testkit::capture::PlayedPage;
+
+    /// The time of the last frame, as the client takes it.
+    const NOW: &str = "BigInt(Math.round(document.timeline.currentTime * 1000))";
 
     fn save(page: &mut PlayedPage, name: &str) -> Vec<u8> {
         let picture = page.picture().expect("a picture of the page");
@@ -234,8 +325,9 @@ mod chromium {
                 page.choose_file("recording", &good)
                     .expect("choose the replay");
             }
+            // It is short, and can be over by the time that a slow machine has loaded its map.
             page.wait_for(
-                "window.__client.phase() === 'Playing' && window.__client.is_screen_ready()",
+                "window.__client.phase() !== 'Offline' && window.__client.is_screen_ready()",
             )
             .expect("the replay plays");
             page.frames(10).expect("draw it");
@@ -245,5 +337,64 @@ mod chromium {
                 Expected::contract("without an error", Vec::<String>::new()),
             );
         }
+    }
+
+    #[test]
+    fn a_match_that_begins_while_a_page_reads_a_replay_goes_on() {
+        let _gpu = gpu_permit();
+        let files = Files::new();
+        let pack = playable_showcase_pack_dir(native_harness());
+        let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu");
+        // The page gets the bytes of a file only when the test lets it.
+        page.eval(
+            "(() => {
+                const read = File.prototype.arrayBuffer;
+                window.__reads = 0;
+                window.__gate = new Promise(open => { window.__open = open; });
+                File.prototype.arrayBuffer = async function () {
+                    window.__reads += 1;
+                    await window.__gate;
+                    const bytes = await read.call(this);
+                    setTimeout(() => { window.__read = true; });
+                    return bytes;
+                };
+                return true;
+            })()",
+        )
+        .expect("hold the files back");
+        for name in ["good", "cut"] {
+            page.drop_file([900, 500], &files.path(name))
+                .expect("drop a file");
+        }
+        page.eval(&format!(
+            "window.__client.launch_demo('nevermore', {NOW}), true"
+        ))
+        .expect("begin a match");
+        let is_on =
+            "window.__client.phase() === 'Playing' && window.__client.is_screen_ready() || null";
+        page.wait_for(is_on).expect("the match is on");
+        let before = save(&mut page, "open_replay_in_a_match_before");
+        page.eval("window.__open(), true").expect("let it read");
+        page.wait_for("window.__read").expect("it was read");
+        page.frames(12).expect("let the page say something");
+        let after = save(&mut page, "open_replay_in_a_match");
+        let reads = page.eval("window.__reads").expect("count the files");
+        // Only a recording can be told whom to watch.
+        let watch = format!("window.__client.watch_player({NOW}, 0, 1)");
+        let watch =
+            format!("(() => {{ try {{ {watch}; return true; }} catch {{ return false; }} }})()");
+        let watches = page.eval(&watch).expect("ask for a recording");
+        expect(
+            (
+                page.phase().expect("the phase"),
+                reads.as_u64(),
+                watches.as_bool(),
+                before != after,
+            ),
+            Expected::contract(
+                "one file is read, and the match that has begun meanwhile stays",
+                ("Playing".to_owned(), Some(1), Some(false), true),
+            ),
+        );
     }
 }

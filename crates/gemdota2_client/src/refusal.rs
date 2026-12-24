@@ -92,7 +92,7 @@ impl Client {
         self.notify(at, line);
     }
 
-    fn notify(&mut self, at: Instant, line: &str) {
+    pub(crate) fn notify(&mut self, at: Instant, line: &str) {
         let told = self.hud.match_hud_mut().map(|hud| hud.notify(at, line));
         if let Some(Err(_)) = told {
             self.input_errors = self.input_errors.saturating_add(1);
