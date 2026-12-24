@@ -784,6 +784,23 @@ impl<'a> WorldFrame<'a> {
         Some((proj.pos, ticks_between(self.earlier, next)))
     }
 
+    /// Where a missile of this frame is on its way to its next place. None if that is not known.
+    pub fn projectile_between(&self, missile: &dotaoss_proto::ProjectileView) -> Option<Vec2> {
+        let (next, ticks) = self.projectile_next(missile.id)?;
+        let whole = i64::from(ticks.max(1)) << 16;
+        let elapsed = i64::from(self.since_snapshot_q16()).min(whole);
+        let along = |from: Fixed, to: Fixed| {
+            let way = i64::from(to.raw) - i64::from(from.raw);
+            Fixed {
+                raw: (i64::from(from.raw) + way * elapsed / whole) as i32,
+            }
+        };
+        Some(Vec2 {
+            x: along(missile.pos.x, next.x),
+            y: along(missile.pos.y, next.y),
+        })
+    }
+
     /// How many ticks apart the snapshots are that this frame is between, or one if none follows.
     pub fn snapshot_ticks(&self) -> u32 {
         self.next

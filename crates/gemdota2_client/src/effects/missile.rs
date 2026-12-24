@@ -304,13 +304,6 @@ struct Course {
     into: f32,
 }
 
-impl Course {
-    fn now(&self) -> Option<Vec2> {
-        let (next, seconds) = self.next?;
-        Some(self.start.lerp(next, (self.into / seconds).min(1.0)))
-    }
-}
-
 impl Missile<'_> {
     fn follow(&self, effect: &mut LiveEffect) {
         let EffectBinding::Projectile { path, .. } = &mut effect.binding else {
@@ -420,6 +413,12 @@ impl Missile<'_> {
         }
     }
 
+    /// Where it is on its way to its next place, if that is known.
+    fn between(&self) -> Option<Vec2> {
+        let frame = self.figures.around.frame;
+        frame.projectile_between(self.missile).map(ground_plane)
+    }
+
     fn sight(&self, known: Option<&Flight>) -> Option<Sighting> {
         let frame = self.figures.around.frame;
         let course = self.course();
@@ -447,7 +446,7 @@ impl Missile<'_> {
         // One there is no next for lands before the next snapshot, if it can.
         let lands = (target - start).length() <= speed * self.interval() * 1.01;
         let landing_now = || lands.then(|| start.lerp(target, course.into / self.interval()));
-        let missile = course.now().or_else(landing_now).unwrap_or(start);
+        let missile = self.between().or_else(landing_now).unwrap_or(start);
         Some(Sighting {
             micros: self.micros,
             missile,
@@ -516,8 +515,8 @@ impl Missile<'_> {
 
     /// Where one that flies straight on is, so far above the ground.
     fn sets_out(&self, lift: f32) -> FxVec3 {
-        let course = self.course();
-        let place = course.now().unwrap_or(course.start).extend(0.0);
+        let start = ground_plane(self.missile.pos);
+        let place = self.between().unwrap_or(start).extend(0.0);
         place.with_z(self.figures.ground_under(place) + lift)
     }
 
