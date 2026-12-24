@@ -2,14 +2,14 @@
 //! values of the script of the ability, by the names they go by there.
 use super::{Aim, CastSlot, DragStart, InputRouter, Picker, Vec2, WorldFrame};
 use crate::ui::HeroBonusContext;
-use dotaoss_core::{AbilityData, Dec, ability_data};
+use dotaoss_core::{AbilityData, Dec, ability_data, clamp_to_map};
 use dotaoss_proto::Fixed;
 
 /// A drag that aims a cast, from the press on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Drag {
     pub start: DragStart,
-    /// The ground under the press, which for a unit is not where the unit stands.
+    /// The ground under the press, on the map. For a unit it is not where the unit stands.
     pub press: Vec2,
 }
 
@@ -26,18 +26,19 @@ impl Drag {
             DragStart::Spot(spot) => spot,
             DragStart::Unit(unit) => frame.unit(unit)?.position(),
         };
-        let moved = (cursor != self.press).then_some(cursor);
+        let moved = (clamp_to_map(cursor) != self.press).then_some(cursor);
         Some([from, pointed_to(caster, from, moved)])
     }
 }
 
 /// Where a cast from `from` points to: to where the hand `moved`, or without a move on from where
-/// the caster stands. Never to `from` itself, which is no way at all.
+/// the caster stands. It is on the map, as a server puts it there anyway, and never `from` itself,
+/// which is no way at all.
 fn pointed_to(caster: Vec2, from: Vec2, moved: Option<Vec2>) -> Vec2 {
     let on = from + (from - caster);
-    let north = from + Vec2::from_ints(0, 1);
-    let ends = [moved.unwrap_or(on), on, north];
-    ends.into_iter().find(|end| *end != from).unwrap_or(north)
+    let [north, south] = [1, -1].map(|step| from + Vec2::from_ints(0, step));
+    let ends = [moved.unwrap_or(on), on, north].map(clamp_to_map);
+    ends.into_iter().find(|end| *end != from).unwrap_or(south)
 }
 
 /// What the game takes where a script gives no length or width.
@@ -186,6 +187,7 @@ impl InputRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dotaoss_proto::{AbilitySlot, Target};
 
     fn sizes(key: &str, range: i32, scepter: bool) -> Sizes {
         let data = ability_data(key).expect(key);
@@ -251,13 +253,42 @@ mod tests {
 
     #[test]
     fn a_still_hand_points_on_from_the_caster_and_never_nowhere() {
-        let [caster, west] = [Vec2::from_ints(500, 500), Vec2::from_ints(200, 500)];
-        let further = Vec2::from_ints(-100, 500);
+        let [caster, west] = [Vec2::from_ints(500, 500), Vec2::from_ints(300, 500)];
+        let further = Vec2::from_ints(100, 500);
         assert_eq!(pointed_to(caster, west, None), further);
         assert_eq!(pointed_to(caster, west, Some(west)), further);
-        let up = Vec2::from_ints(200, 900);
+        let up = Vec2::from_ints(300, 900);
         assert_eq!(pointed_to(caster, west, Some(up)), up);
         let north = Vec2::from_ints(500, 501);
         assert_eq!(pointed_to(caster, caster, None), north);
+    }
+
+    /// A server takes of an order what is on the map, and what is shown has to be that too.
+    #[test]
+    fn near_the_edge_of_the_map_a_cast_points_to_where_a_server_has_it_go() {
+        let far = dotaoss_core::rules::MAP_SIZE;
+        let at = Vec2::from_ints;
+        let still = |caster, from, end| (caster, from, None, end);
+        let casts = [
+            still(at(700, 9_000), at(100, 9_200), at(0, 9_400)),
+            still(at(9_000, far - 700), at(9_200, far - 100), at(9_400, far)),
+            still(at(700, far - 700), at(100, far - 100), at(0, far)),
+            // On from the edge there is no way, and beyond the north neither.
+            still(at(9_000, far - 700), at(9_000, far), at(9_000, far - 1)),
+            (
+                at(700, 9_000),
+                at(100, 9_200),
+                Some(at(-90, 9_900)),
+                at(0, 9_900),
+            ),
+        ];
+        for (caster, start, moved, end) in casts {
+            let shown = pointed_to(caster, start, moved);
+            assert_eq!(shown, end, "from {start:?}");
+            let target = Target::Vector { start, end: shown };
+            let slot = AbilitySlot(0);
+            let order = dotaoss_proto::Order::Cast { slot, target };
+            assert_eq!(dotaoss_core::order_on_map(order.clone()), order);
+        }
     }
 }

@@ -741,6 +741,7 @@ impl Binding {
     /// A drag that begins under the cursor of `ray`, from where this cast can start by what it takes.
     fn drag(&self, ray: &Picker<'_, '_>) -> Result<Drag, InputError> {
         let press = ray.ground().map_err(|_| InputError::InvalidTarget)?;
+        let press = dotaoss_core::clamp_to_map(press);
         let takes = |target| self.takes(ray.frame(), target);
         let unit = ray.hit().map(|hit| hit.id());
         let unit = unit.filter(|&unit| takes(Target::VectorUnit { unit, end: press }));
