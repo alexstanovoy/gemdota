@@ -197,7 +197,8 @@ impl<T: Clone + Eq> Cell<T> {
         ui.set_selected(self.button, present && value.selected)?;
         ui.bind_image(self.icon, value.icon.clone())?;
         ui.set_visible(self.icon, present)?;
-        ui.toggle(id, "no_level", !self.item && !value.learned)?;
+        // The styles know an empty slot for items by the same class as an ability not learned yet.
+        ui.toggle(id, "no_level", !value.learned)?;
         ui.toggle(id, "is_passive", value.passive)?;
         ui.toggle(id, "could_level_up", show_level_up)?;
         ui.toggle(id, "show_level_up_tab", show_level_up)?;

@@ -2165,6 +2165,7 @@ fn inventory(
     if let Some(neutral) = neutral {
         slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
         slots.neutral.icon = icons.get(&neutral.artifact).cloned();
+        slots.neutral.learned = true;
         slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
     }
     Ok(slots)

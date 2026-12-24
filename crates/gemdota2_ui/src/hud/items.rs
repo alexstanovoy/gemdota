@@ -105,7 +105,8 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     let row = element(root(&mut stash)?, "stash_row")?;
     for slot in 0..STASH_SLOTS {
         let mut item = widget("DOTAAbilityPanel", format!("stash_slot_{slot}"));
-        item.classes.push("InventoryItem".into());
+        item.classes
+            .extend(["InventoryItem", "Stash"].map(String::from));
         row.children.push(item);
     }
     doc.register(stash)?;

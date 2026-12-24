@@ -174,8 +174,8 @@ fn the_headings_of_items_have_the_colours_of_the_game() {
 }
 
 /// An item comes into the hands of a hero while its picture is not loaded, with nothing wrong with the
-/// GPU: the host was short of memory and has let go of it. The slot is as dark as it was until the
-/// picture is there, and shows it then as if it had never been late.
+/// GPU: the host was short of memory and has let go of it. The slot is about as dark as it was
+/// until the picture is there, and shows it then as if it had never been late.
 #[test]
 fn an_item_whose_picture_is_late_leaves_its_slot_empty_until_it_comes() {
     /// More than a file takes to load.
@@ -209,7 +209,25 @@ fn an_item_whose_picture_is_late_leaves_its_slot_empty_until_it_comes() {
         Expected::contract("only the one waits for a picture", [false, true]),
     );
     expect(
-        late.1 == in_time.1,
-        Expected::contract("the slot is empty, and then has the item in it", true),
+        in_time.1.len(),
+        Expected::contract("the slot is empty, and then has the item in it", 2),
+    );
+    let ends = |seen: &[Vec<[u8; 3]>]| [seen.first().cloned(), seen.last().cloned()];
+    expect(
+        ends(&late.1) == ends(&in_time.1),
+        Expected::contract("so it is when the picture is late", true),
+    );
+    // The styles take the picture of the well from a slot that has an item.
+    let empty = in_time.1[0].as_flattened();
+    let [_, waits @ .., _] = &late.1[..] else {
+        panic!("the slot has not changed");
+    };
+    let apart = waits.iter().flat_map(|shown| {
+        let pairs = shown.as_flattened().iter().zip(empty);
+        pairs.map(|(a, b)| a.abs_diff(*b))
+    });
+    expect(
+        apart.max().is_none_or(|most| most <= 12),
+        Expected::contract("and is about as dark as an empty one until then", true),
     );
 }
