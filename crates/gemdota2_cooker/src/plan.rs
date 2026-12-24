@@ -805,8 +805,9 @@ impl Plan {
             }
             Task::TextureBytes(key, ref texture) => writer.insert(key, texture.as_ref()),
             Task::Material(key, class) => {
-                let material =
-                    install.resource(&job.path, |r| super::materials::read(r, self, class))?;
+                let material = install.resource(&job.path, |r| {
+                    super::materials::read(install, r, self, class)
+                })?;
                 writer.insert(key, &material)
             }
         }

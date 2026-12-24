@@ -3,7 +3,7 @@ use heatel::{
     material::{MaterialParameter as Input, Source2Material},
 };
 
-use super::Plan;
+use super::{Plan, install::Install};
 use crate::{Error, Result};
 use gemdota2_assets::{
     Material,
@@ -11,8 +11,18 @@ use gemdota2_assets::{
     texture::{Class, Role},
 };
 
-pub(super) fn read(resource: &Resource<'_>, plan: &mut Plan, class: Class) -> Result<Material> {
+pub(super) fn read(
+    install: &Install,
+    resource: &Resource<'_>,
+    plan: &mut Plan,
+    class: Class,
+) -> Result<Material> {
     let data = Source2Material::read(resource, &mut Budget::new(16 << 20))?;
+    // The game draws a surface whose wind it cannot find, and so do we.
+    let is_there = |(name, input): &(&str, Input<'_>)| match input {
+        Input::Texture(path) if is_wind(name) => install.contains_resource(path),
+        _ => true,
+    };
     let mut convert = |(name, input): (&str, Input<'_>)| {
         let value = match input {
             Input::Int(i) => Value::Int(i),
@@ -31,10 +41,20 @@ pub(super) fn read(resource: &Resource<'_>, plan: &mut Plan, class: Class) -> Re
     };
     Ok(Material {
         shader: data.shader_name().to_owned(),
-        parameters: data.parameters().map(&mut convert).collect::<Result<_>>()?,
+        parameters: data
+            .parameters()
+            .filter(is_there)
+            .map(&mut convert)
+            .collect::<Result<_>>()?,
         attributes: data.attributes().map(convert).collect::<Result<_>>()?,
         render_attributes: data.render_attributes_used().map(str::to_owned).collect(),
     })
+}
+
+/// Whether an input only sways a surface in the wind. The client has none, so nothing it draws
+/// depends on such an input. Any other one has to be there.
+fn is_wind(slot: &str) -> bool {
+    matches!(slot, "g_tWindMask" | "g_tWindNoise")
 }
 
 // Source 2 shader semantics, including indexed terrain inputs (`g_tColor0..3`,
