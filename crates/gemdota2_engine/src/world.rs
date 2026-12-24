@@ -5,6 +5,8 @@ pub use courier::CourierCommand;
 mod cast;
 pub use cast::{CastCommit, Windup};
 mod occurrence;
+mod orbs;
+pub(crate) use orbs::Orbs;
 mod scene;
 use crate::api::{
     Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,
@@ -212,6 +214,7 @@ struct Record {
     scan: Option<ScanState>,
     radars: Vec<dotaoss_proto::RadarView>,
     bosses: BossFalls,
+    orbs: Arc<Orbs>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -236,6 +239,7 @@ pub struct World {
     rate: TickRate,
     pregame: u32,
     bosses: BossFalls,
+    orbs: Arc<Orbs>,
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
@@ -271,6 +275,7 @@ impl World {
             rate: start.rate,
             pregame: start.pregame,
             bosses: BossFalls::default(),
+            orbs: Arc::default(),
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
@@ -382,6 +387,7 @@ impl World {
         if matches!(control, Control::Seek(_)) {
             *finished = false;
             self.bosses = BossFalls::default();
+            self.orbs = Arc::default();
             self.reset()?;
             return Ok(true);
         }
@@ -470,6 +476,12 @@ impl World {
         Ok(())
     }
 
+    fn record_orbs(&mut self, view: &WorldView, events: &[EventKind]) {
+        if self.orbs.is_changed_by(view, events) {
+            Arc::make_mut(&mut self.orbs).record(view, events);
+        }
+    }
+
     fn commit_record(
         &mut self,
         tick: Tick,
@@ -482,6 +494,7 @@ impl World {
         for skipped in &view.skipped_ticks {
             let skipped_game_tick = skipped.tick.index().min(view.game_tick().index());
             self.bosses.record(skipped_game_tick, &skipped.events);
+            self.record_orbs(&view, &skipped.events);
             on_tick(TickContext {
                 rate: self.rate,
                 preset: self.preset,
@@ -494,6 +507,7 @@ impl World {
             });
         }
         self.bosses.record(view.game_tick().index(), events);
+        self.record_orbs(&view, events);
         on_tick(TickContext {
             rate: self.rate,
             preset: self.preset,
@@ -533,6 +547,7 @@ impl World {
             scan,
             radars,
             bosses: self.bosses,
+            orbs: Arc::clone(&self.orbs),
             playout,
             sequence,
             view,
@@ -597,6 +612,7 @@ impl World {
             preset: self.preset,
             objectives: self.objectives,
             bosses: earlier.bosses,
+            orbs: &earlier.orbs,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -634,6 +650,7 @@ pub struct WorldFrame<'a> {
     preset: dotaoss_proto::RulePreset,
     objectives: dotaoss_proto::ObjectiveSet,
     bosses: BossFalls,
+    orbs: &'a Orbs,
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -676,6 +693,9 @@ impl<'a> WorldFrame<'a> {
     }
     pub fn boss_falls(&self) -> BossFalls {
         self.bosses
+    }
+    pub(crate) fn orbs(&self) -> &Orbs {
+        self.orbs
     }
     pub fn raw_game_tick(&self) -> u32 {
         self.earlier.game_tick().index()
@@ -1252,7 +1272,7 @@ pub fn collect_perspective_sight(
 mod tests {
     use super::*;
     use crate::clock::{Clock, Manual};
-    use alloc::vec;
+    use alloc::{string::String, vec};
     use dotaoss_proto::SkippedTick;
 
     fn at_ms(ms: u64) -> Instant {
@@ -1261,6 +1281,57 @@ mod tests {
         })
         .now()
         .unwrap()
+    }
+
+    /// What `viewer` knows of the orbs around a hero of Radiant after each tick, of which each has the
+    /// keys that the hero presses, or nothing while the hero is out of sight.
+    fn orbs_known_to(viewer: Team, ticks: &[Option<&str>]) -> Vec<String> {
+        use dotaoss_core::heroes::invoker::ORBS;
+        const KEYS: &str = "QWE";
+        let mut orbs = Orbs::default();
+        let hero = EntityId::new(1, 1);
+        let kind = dotaoss_proto::UnitKind::Hero;
+        let unit = test_unit(hero, kind, Team::Radiant, None, SlotId(0), vec![], vec![]);
+        let after = ticks.iter().map(|keys| {
+            let view = WorldView {
+                viewer: Some(viewer),
+                units: keys.map(|_| unit.clone()).into_iter().collect(),
+                ..WorldView::default()
+            };
+            let casts = keys.unwrap_or_default().chars();
+            let casts = casts.map(|key| EventKind::AbilityCast {
+                caster: hero,
+                ability: ORBS[KEYS.find(key).unwrap()],
+                point: None,
+                target: None,
+                facing: None,
+                level: None,
+                audience: None,
+            });
+            orbs.record(&view, &casts.collect::<Vec<_>>());
+            let around = orbs.around(hero).iter();
+            let key = |orb| KEYS.as_bytes()[ORBS.iter().position(|other| other == orb).unwrap()];
+            around.map(|orb| char::from(key(orb))).collect()
+        });
+        after.collect()
+    }
+
+    #[test]
+    fn a_fourth_orb_takes_the_place_of_the_oldest() {
+        let known = orbs_known_to(Team::Radiant, &[Some("Q"), Some("QE"), Some("W")]);
+        assert_eq!(known, ["Q", "QQE", "QEW"]);
+    }
+
+    #[test]
+    fn the_orbs_of_an_enemy_are_not_known_once_it_was_out_of_sight() {
+        let known = orbs_known_to(Team::Dire, &[Some("QQQ"), None, Some(""), Some("W")]);
+        assert_eq!(known, ["QQQ", "", "", "W"]);
+    }
+
+    #[test]
+    fn a_side_knows_the_orbs_of_its_own_hero_when_it_is_not_there() {
+        let known = orbs_known_to(Team::Radiant, &[Some("QQQ"), None, Some("")]);
+        assert_eq!(known, ["QQQ"; 3]);
     }
 
     #[test]

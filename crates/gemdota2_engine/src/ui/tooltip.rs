@@ -1494,8 +1494,11 @@ struct BuffQuery<'a> {
 }
 
 fn buff_tooltip(ui: &Ui, q: BuffQuery<'_>, rate: TickRate) -> Option<hud::Tooltip> {
-    let effect = visible_effects(q.unit, q.harmful).nth(q.index)?;
-    let def = dotaoss_core::effect_def(effect.id)?;
+    let shown = super::bar::effects(q.unit, q.frame.orbs()).into_iter();
+    let shown = shown.filter_map(|effect| Some((effect, dotaoss_core::effect_def(effect.id)?)));
+    let (effect, def) = shown
+        .filter(|(_, def)| def.harmful == q.harmful)
+        .nth(q.index)?;
     let caster = effect
         .caster
         .and_then(|cid| q.frame.unit(cid))
@@ -2177,12 +2180,6 @@ fn topbar_tooltip(
             text,
             style_class: None,
         },
-    })
-}
-
-fn visible_effects(unit: &UnitView, harmful: bool) -> impl Iterator<Item = &EffectView> {
-    unit.effects.iter().filter(move |e| {
-        dotaoss_core::effect_def(e.id).is_some_and(|d| !d.hidden && d.harmful == harmful)
     })
 }
 

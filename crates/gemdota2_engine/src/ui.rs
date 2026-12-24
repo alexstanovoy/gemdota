@@ -876,7 +876,7 @@ impl MatchHud {
         let mut top = scoreboard(frame)?;
         top.alt_pressed = self.alt_held;
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
-        self.collect_buffs(unit);
+        self.collect_buffs(frame, unit);
         let displayed_hero = unit
             .and_then(|u| u.hero)
             .or_else(|| unit_player.map(|p| p.hero));
@@ -1357,16 +1357,13 @@ impl MatchHud {
         self.buff_icons.innate.clone()
     }
 
-    fn collect_buffs(&mut self, unit: Option<&UnitView>) {
+    fn collect_buffs(&mut self, frame: &WorldFrame<'_>, unit: Option<&UnitView>) {
         self.buffs.clear();
         let Some(actor) = unit else { return };
-        for effect in &actor.effects {
+        for effect in bar::effects(actor, frame.orbs()) {
             let Some(def) = dotaoss_core::effect_def(effect.id) else {
                 continue;
             };
-            if def.hidden {
-                continue;
-            }
             let icon = self.resolve_effect_icon(actor, effect, def.key);
             let duration = effect
                 .ticks_left

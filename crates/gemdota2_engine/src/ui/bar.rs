@@ -1,6 +1,8 @@
-//! Which entries of a unit's kit have a button on its bar.
+//! Which entries of a unit's kit have a button on its bar, and which of its effects an icon over it.
+use crate::world::Orbs;
+use alloc::vec::Vec;
 use dotaoss_core::Behavior;
-use dotaoss_proto::{AbilityId, AbilityView, HeroId};
+use dotaoss_proto::{AbilityId, AbilityView, EffectView, HeroId, Inflictor, UnitView};
 
 /// The buttons of a bar in their order, each with the slot of the kit it stands for.
 pub(super) fn buttons(
@@ -50,4 +52,32 @@ pub(super) fn innate_of(hero: HeroId) -> Option<AbilityId> {
         let innate = |key: &&&str| dotaoss_core::ability_data(key).is_some_and(|data| data.innate);
         AbilityId::from_key(scripted.find(innate)?)
     })
+}
+
+/// The effects of a unit that have an icon, in their order. The first of its orbs makes room for all
+/// that are around it.
+pub(super) fn effects<'a>(unit: &'a UnitView, orbs: &Orbs) -> Vec<&'a EffectView> {
+    let mut shown = Vec::new();
+    let mut around = orbs.around(unit.id);
+    for effect in &unit.effects {
+        if dotaoss_core::effect_def(effect.id).is_none_or(|def| def.hidden) {
+            continue;
+        }
+        if orb_of(effect).is_none() {
+            shown.push(effect);
+            continue;
+        }
+        for &orb in core::mem::take(&mut around) {
+            let mut kinds = unit.effects.iter();
+            shown.extend(kinds.find(|kind| orb_of(kind) == Some(orb)));
+        }
+    }
+    shown
+}
+
+fn orb_of(effect: &EffectView) -> Option<AbilityId> {
+    match effect.inflictor {
+        Some(Inflictor::Ability(ability)) if Orbs::is_orb(ability) => Some(ability),
+        _ => None,
+    }
 }
