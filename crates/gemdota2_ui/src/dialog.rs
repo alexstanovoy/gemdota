@@ -355,6 +355,14 @@ pub struct SpecialValue {
     pub levels: Vec<Arc<str>>,
 }
 
+impl SpecialValue {
+    /// Whether it is what a use costs, which the tooltips tell by icons and not among the values.
+    #[must_use]
+    pub fn is_cost(&self) -> bool {
+        matches!(&*self.name, "abilitymanacost" | "abilitycooldown")
+    }
+}
+
 enum Part {
     Open(String),
     Close,

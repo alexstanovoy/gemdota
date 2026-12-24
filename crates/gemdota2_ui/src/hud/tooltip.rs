@@ -845,12 +845,7 @@ impl Tooltips {
 
         // Format cooked special values into stock `#AbilityAttributes` (`+3 All Attributes`)
         // and `#AbilityExtraAttributes` (`RADIUS: 315`, `DURATION: 1.8 / 2.2 / ...`).
-        // What it costs is told by icons.
-        let costs = ["abilitymanacost", "abilitycooldown"];
-        let listed = d
-            .specials
-            .iter()
-            .filter(|value| !costs.contains(&&*value.name));
+        let listed = d.specials.iter().filter(|value| !value.is_cost());
         let (attrs_html, extra_html) =
             format_special_attributes(&ui.locale, name.as_str(), d.level, listed);
         if let Ok(attrs_panel) = ui.resolve(id, "AbilityAttributes") {

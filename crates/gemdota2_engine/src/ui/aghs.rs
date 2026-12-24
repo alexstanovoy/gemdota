@@ -158,7 +158,8 @@ impl Upgrades<'_> {
         let listed = if option.is_some() {
             Vec::new()
         } else if granted {
-            own_values(&specials)
+            let own = specials.iter().filter(|value| !value.is_cost());
+            own.cloned().collect()
         } else {
             changed_values(key, bonus, &specials)
         };
@@ -174,13 +175,6 @@ impl Upgrades<'_> {
             cooldown_tenths,
         })
     }
-}
-
-/// The values of an ability without what it costs, which is told by icons.
-fn own_values(specials: &[SpecialValue]) -> Vec<SpecialValue> {
-    let costs = ["abilitymanacost", "abilitycooldown"];
-    let own = specials.iter().filter(|told| !costs.contains(&&*told.name));
-    own.cloned().collect()
 }
 
 /// The values of an ability that `bonus` gives or changes.
