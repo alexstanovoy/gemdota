@@ -312,9 +312,6 @@ impl Status {
     pub fn aghs_panels(&self) -> &[PanelId] {
         &self.aghs
     }
-    pub fn innate_panel(&self) -> Option<PanelId> {
-        self.innate
-    }
     pub fn innate_icon(&self) -> Option<PanelId> {
         self.innate_icon
     }

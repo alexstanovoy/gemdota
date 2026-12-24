@@ -323,9 +323,6 @@ impl Hud {
     pub fn aghs_panels(&self) -> &[PanelId] {
         self.status.aghs_panels()
     }
-    pub fn innate_panel(&self) -> Option<PanelId> {
-        self.status.innate_panel()
-    }
     pub fn innate_icon(&self) -> Option<PanelId> {
         self.status.innate_icon()
     }

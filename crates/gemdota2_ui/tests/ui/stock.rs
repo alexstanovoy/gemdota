@@ -41,6 +41,16 @@ use gemdota2_ui::{
     },
 };
 
+/// The panel that is around the icon of the innate.
+fn innate_display(hud: &Hud) -> gemdota2_ui::PanelId {
+    let mut panel = hud.ui.panel(hud.innate_icon().unwrap()).unwrap();
+    while panel.kind != "DOTAInnateDisplay" {
+        let around = panel.parent.expect("a DOTAInnateDisplay around the icon");
+        panel = hud.ui.panel(around).unwrap();
+    }
+    panel.id
+}
+
 fn axe() -> HeroStats {
     HeroStats {
         hero: HeroId::new(2).unwrap(),
@@ -3521,7 +3531,7 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
         },
     )
     .unwrap();
-    let innate_display = hud.innate_panel().unwrap();
+    let innate_display = innate_display(&hud);
     assert!(
         hud.ui
             .panel(innate_display)
@@ -4251,8 +4261,8 @@ fn innate_icon_centered_stragiint_visible_damage_armor_tooltip_and_courier_hotke
     hud.ui.present(UiTime::from_micros(500_000)).unwrap();
 
     // 1) Innate button centered within ±1 px (64 q6 units) of .InnateFrame.
-    let innate_display = hud.innate_panel().expect("mounted DOTAInnateDisplay");
-    let innate_icon = hud.ui.resolve(innate_display, "InnateIcon").unwrap();
+    let innate_icon = hud.innate_icon().expect("mounted #InnateIcon");
+    let innate_display = innate_display(&hud);
     let innate_frame = hud
         .ui
         .descendants(innate_display)

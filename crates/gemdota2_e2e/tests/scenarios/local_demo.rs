@@ -1150,7 +1150,7 @@ fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
 
     // Verify HasAbilityToSpend lifted #debuffs strictly above #LevelUpTab and hovering the debuff
     // shows Battle Hunger's real non-zero numbers (20 dps, 22% slow), NOT Lina's ability tooltip.
-    let (has_spend, debuff_above_tab, debuff_px) = {
+    let (has_spend, debuff_above_tab, debuff, debuff_px) = {
         let ui = client.hud_ui().expect("HUD UI");
         let elems = ui.resolve(ui.root(), "HUDElements").expect("HUDElements");
         let has_spend = ui
@@ -1182,7 +1182,12 @@ fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
         let debuff_bottom = dq[1].raw() + dq[3].raw();
         let cx = ((i64::from(dq[0].raw()) + i64::from(dq[2].raw()) / 2) / 64) as u32;
         let cy = ((i64::from(dq[1].raw()) + i64::from(dq[3].raw()) / 2) / 64) as u32;
-        (has_spend, debuff_bottom <= tab_top + 64, [cx, cy])
+        (
+            has_spend,
+            debuff_bottom <= tab_top + 64,
+            debuff_panel.id,
+            [cx, cy],
+        )
     };
     clock.port_mut().nanos += 8_000_000;
     let t_hov = clock.now().expect("t_hov");
@@ -1216,6 +1221,22 @@ fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
         Expected::contract(
             "HasAbilityToSpend lifts #debuffs above + tabs and hovering Battle Hunger shows authoritative non-zero DPS (20) & slow (22%)",
             (true, true, true, true, true),
+        ),
+    );
+    // Build 7029 has the window 21 pixels to the right of the icon, and an arrow between them.
+    let gap = {
+        let ui = client.hud_ui().expect("HUD UI after debuff hover");
+        let window = ui.resolve(ui.root(), "DOTATooltipBuffWindow");
+        let contents = ui.resolve(window.expect("DOTATooltipBuffWindow"), "Contents");
+        let [icon, contents] = [debuff, contents.expect("Contents")]
+            .map(|id| ui.panel(id).expect("a mounted panel").geometry.bounds());
+        (contents.origin[0] - icon.origin[0] - icon.size[0]).raw() / 64
+    };
+    expect(
+        (gap, (19..=23).contains(&gap)),
+        Expected::contract(
+            "the tooltip of an effect opens to the right of its icon",
+            (gap, true),
         ),
     );
 
