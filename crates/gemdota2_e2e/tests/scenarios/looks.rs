@@ -248,15 +248,53 @@ fn longest_run(is_there: impl Iterator<Item = bool>) -> usize {
     longest
 }
 
+/// Whether each pixel of an area is covered by something that is not there in another frame.
+fn covered(frame: &FrameCapture, ground: &FrameCapture, area: Area) -> Vec<bool> {
+    let pairs = pixels(frame, area).zip(pixels(ground, area));
+    pairs
+        .map(|(with, without)| (0..3).any(|part| (with[part] - without[part]).abs() > 48))
+        .collect()
+}
+
+/// A mask of so many columns with everything within so many pixels of what is in it.
+fn spread(mask: &[bool], columns: usize, by: usize) -> Vec<bool> {
+    let reach = |at: usize, end: usize| at.saturating_sub(by)..(at + by + 1).min(end);
+    let along = mask.chunks(columns).flat_map(|row| {
+        (0..columns).map(move |column| reach(column, columns).any(|column| row[column]))
+    });
+    let along: Vec<_> = along.collect();
+    let rows = mask.len() / columns;
+    let places = (0..rows).flat_map(|row| (0..columns).map(move |column| (row, column)));
+    places
+        .map(|(row, column)| reach(row, rows).any(|row| along[row * columns + column]))
+        .collect()
+}
+
+/// What of a mask is thick: not limbs, blades or what flies about, whichever way they point. Small
+/// holes count as filled.
+fn solid(mask: &[bool], columns: usize) -> Vec<bool> {
+    const HOLE: usize = 3;
+    const THIN: usize = 7;
+    let not = |mask: Vec<bool>| -> Vec<bool> { mask.into_iter().map(|is_in| !is_in).collect() };
+    let shrunk = |mask, by| not(spread(&not(mask), columns, by));
+    let filled = shrunk(spread(mask, columns, HOLE), HOLE);
+    spread(&shrunk(filled, THIN), columns, THIN)
+}
+
+/// How wide the thick part of the ball is on the screen below its health bar.
+fn width_of_ball(frame: &FrameCapture, ground: &FrameCapture) -> usize {
+    const BELOW: Area = [700, 300, 520, 460];
+    let columns = BELOW[2] as usize;
+    let body = solid(&covered(frame, ground, BELOW), columns);
+    let rows = body.chunks(columns).skip(200);
+    let widths = rows.map(|row| longest_run(row.iter().copied()));
+    widths.max().unwrap_or(0)
+}
+
 /// How wide a body is on the screen below its health bar, and how high to the right of that.
 fn size_on_screen(frame: &FrameCapture, ground: &FrameCapture, left: u32) -> [usize; 2] {
     const BAR: [u32; 2] = [1030, 500];
-    let changed = |area: Area| -> Vec<bool> {
-        let pairs = pixels(frame, area).zip(pixels(ground, area));
-        pairs
-            .map(|(with, without)| (0..3).any(|part| (with[part] - without[part]).abs() > 48))
-            .collect()
-    };
+    let changed = |area: Area| covered(frame, ground, area);
     let below = changed([left, BAR[1], 1220 - left, 260]);
     let rows = below.chunks((1220 - left) as usize);
     let beside = changed([BAR[0], 300, 190, 460]);
@@ -294,6 +332,13 @@ fn a_form_takes_as_much_of_the_screen_as_in_the_game() {
         let widths = width.start * 3 / 4..width.end * 5 / 4;
         hold("as wide", widths.contains(&seen[0]), (id, seen, widths));
         if stage.subject() == BALL {
+            // 276 on film.
+            let width = width_of_ball(during, ground);
+            hold(
+                "as wide without its limbs",
+                (225..=325).contains(&width),
+                width,
+            );
             // 226 to 238 on film.
             hold("as high", (190..=260).contains(&seen[1]), (id, seen));
         }
