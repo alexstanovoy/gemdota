@@ -468,17 +468,13 @@ impl AudioEngine {
             // Not from when it was due: its clip may have come late.
             let expires = began.offset(block.duration);
             let point = vector(self.view.resolve(source).ok_or(Error::StaleEpoch)?.point);
-            let repeat = Repeat {
+            self.repeats.push(Repeat {
                 block,
                 event: job.event,
                 source,
                 point,
                 expires,
-            };
-            // A sound that goes on raises its block again whenever it is looked at.
-            if self.holds(&repeat) {
-                self.repeats.push(repeat);
-            }
+            });
         }
         for (path, event, args, independent) in out.children {
             let mut request = job.request;
