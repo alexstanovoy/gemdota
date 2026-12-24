@@ -3,6 +3,7 @@
 mod aim;
 mod cursor;
 mod pointer;
+mod preview;
 use crate::api::{
     AbilityKeybind, AbilityPress, Action, CastSlot, Chord, Control, Duration, Hotkey, Input,
     InputError, Instant, Keys, MatchSnapshot, PauseRight, Picker, PlaybackKey, Presented, Tick,

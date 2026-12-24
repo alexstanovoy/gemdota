@@ -170,8 +170,8 @@ pub const SELECTION_SELECTED_RING_PARTICLE: &str = "particles/ui_mouseactions/se
 /// Stock one-shot selection click flash particle. [source: vpk:particles/ui_mouseactions/select_unit.vpcf_c]
 pub const SELECTION_UNIT_PARTICLE: &str = "particles/ui_mouseactions/select_unit.vpcf";
 
-/// Stock ring of a range: CP1.x is its radius, CP1.y its opacity. [source: vpk:particles/ui_mouseactions/range_ring.vpcf_c]
-pub const CAST_RANGE_PARTICLE: &str = "particles/ui_mouseactions/range_ring.vpcf";
+/// Stock ring of a range: CP0 is its middle and CP1.x its radius. [source: vpk:particles/ui_mouseactions/range_display.vpcf_c]
+pub const CAST_RANGE_PARTICLE: &str = "particles/ui_mouseactions/range_display.vpcf";
 
 /// Stock preview of a cast along a drag: CP1 and CP2 are its ends, CP3.xy its radii there, CP4 its colour, which CP6.x turns on. [source: vpk:particles/ui_mouseactions/range_finder_cone.vpcf_c]
 pub const AIM_CONE_PARTICLE: &str = "particles/ui_mouseactions/range_finder_cone.vpcf";
@@ -189,11 +189,23 @@ pub const AIM_WALL_PARTICLE: &str = "particles/ui_mouseactions/range_finder_cone
 pub const AIM_LANDING_PARTICLE: &str =
     "particles/ui_mouseactions/range_finder_generic_aoe_nocenter.vpcf";
 
+/// Stock preview of a cast ahead of its caster, two lines on the ground: CP0 and CP1 are its ends, CP2.yz how far the lines are from its middle there, CP15 their colour. [source: vpk:particles/ui_mouseactions/range_finder_linear.vpcf_c]
+pub const AIM_LINE_PARTICLE: &str = "particles/ui_mouseactions/range_finder_linear.vpcf";
+
+/// Stock preview of a cast on an area: CP2 is its middle and CP3.x its radius. [source: vpk:particles/ui_mouseactions/range_finder_aoe.vpcf_c]
+pub const AIM_AREA_PARTICLE: &str = "particles/ui_mouseactions/range_finder_aoe.vpcf";
+
+/// The same for a cast at a unit. [source: vpk:particles/ui_mouseactions/range_finder_targeted_aoe_b.vpcf_c]
+pub const AIM_TARGET_PARTICLE: &str = "particles/ui_mouseactions/range_finder_targeted_aoe_b.vpcf";
+
 /// CP4 of the previews, their colour by 255: the one that they are authored with. [source: vpk:particles/ui_mouseactions/range_finder_cone.vpcf_c]
 pub const AIM_CONE_CP4: [f32; 3] = [0.0, 255.0, 0.0];
 
-/// Stock unit selection, hover, cast range & aim `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE, CAST_RANGE_PARTICLE, AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE and AIM_LANDING_PARTICLE]
-pub const SELECTION_PARTICLE_PATHS: [&str; 7] = [
+/// CP15 of the previews that are two lines: the colour they are authored with. [source: vpk:particles/ui_mouseactions/range_finder_linear_pointer_source.vpcf_c]
+pub const AIM_LINE_CP15: [f32; 3] = [0.0, 1.0, 0.0];
+
+/// Stock unit selection, hover, cast range & aim `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE, CAST_RANGE_PARTICLE, AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE, AIM_LANDING_PARTICLE, AIM_LINE_PARTICLE, AIM_AREA_PARTICLE and AIM_TARGET_PARTICLE]
+pub const SELECTION_PARTICLE_PATHS: [&str; 10] = [
     SELECTION_SELECTED_RING_PARTICLE,
     SELECTION_UNIT_PARTICLE,
     CAST_RANGE_PARTICLE,
@@ -201,6 +213,9 @@ pub const SELECTION_PARTICLE_PATHS: [&str; 7] = [
     AIM_CONE_LONG_PARTICLE,
     AIM_WALL_PARTICLE,
     AIM_LANDING_PARTICLE,
+    AIM_LINE_PARTICLE,
+    AIM_AREA_PARTICLE,
+    AIM_TARGET_PARTICLE,
 ];
 
 /// Steady `selected_ring.vpcf` CP1 RGB (0..255) for active selected unit. [source: binary:particles/ui_mouseactions/selected_ring.vpcf]

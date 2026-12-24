@@ -141,7 +141,7 @@ pub struct EffectSyncContext<'a> {
     pub game_micros: i64,
     pub selection: SelectionRingInputs<'a>,
     pub cast_range: Option<CastRange>,
-    pub cast_aim: Option<CastAim>,
+    pub cast_aims: Vec<CastAim>,
     pub poses: &'a ActorPoses<'a>,
     /// What windups have started since the last frame.
     pub cues: Vec<WindupCue>,
@@ -691,7 +691,7 @@ impl EffectStage {
             game_micros,
             selection,
             cast_range,
-            cast_aim,
+            cast_aims,
             poses,
             cues,
             markers,
@@ -729,7 +729,8 @@ impl EffectStage {
             figures.map(|figures| figures.around),
             game_micros,
         );
-        self.sync_cast_aim(cast_aim.filter(|_| frame.is_some()), terrain, game_micros);
+        let cast_aims = frame.map_or(&[][..], |_| &cast_aims);
+        self.sync_cast_aims(cast_aims, terrain, game_micros);
 
         // 1b. Spawn / update stock Dota 7029 steady selection & hover rings (`selected_ring.vpcf`)
         //     plus one-shot click flashes (`select_unit.vpcf`) on explicit selection clicks.

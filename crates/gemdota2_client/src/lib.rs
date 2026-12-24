@@ -5951,7 +5951,7 @@ impl Client {
             }
         }
         drop(faces_span);
-        let mut cast_aim = None;
+        let mut cast_aims = Vec::new();
         if target_surface == ActiveSurface::Hud
             && self.pointer_in_world
             && self.marquee.is_none()
@@ -5969,7 +5969,7 @@ impl Client {
             self.hovered_unit = picker.hit().map(|h| h.id());
             self.world_cursor = self.router.cursor(&picker);
             if self.menu.shows_cast_range() {
-                cast_aim = self.router.cast_aim(&picker);
+                cast_aims = self.router.cast_aims(&picker);
             }
         } else if target_surface != ActiveSurface::Hud {
             self.hovered_unit = None;
@@ -6042,9 +6042,9 @@ impl Client {
                 .frame
                 .as_ref()
                 .filter(|_| self.menu.shows_cast_range())
-                .and_then(|frame| self.router.reach(frame))
+                .and_then(|frame| self.router.marked_reach(frame))
                 .map(|(unit, range)| effects::CastRange { unit, range }),
-            cast_aim,
+            cast_aims,
             poses: &poses,
             cues,
             markers,

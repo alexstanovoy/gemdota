@@ -1,0 +1,153 @@
+# What Dota 7.42a, build 7029, shows on the ground while a cast waits for its aim, for every ability it shows more for than its range.
+# Read from what the client of build 7029 draws for each ability of a hero at its highest level, and from which values of its script it takes.
+# Vector casts are not here: their drag shows them.
+#
+# area   ability  radius                 a circle under the cursor
+# target ability  radius                 the same around the unit under the cursor, if there is one
+# line   ability  length  start  end     from the caster towards the cursor, this wide to each side at its two ends
+# wedge  ability  radius  angle          the part of a circle around the caster that is this many degrees wide
+#   $name is a value of the ability at its level, and range is how far the cast reaches, attack how far the caster attacks.
+#   a+b is a sum and a/2 a part. cursor:a ends at the cursor, or where a ends if that is nearer.
+#   arc:a is as wide as a fan of a degrees is at that length.
+area	abyssal_underlord_firestorm	$radius
+area	abyssal_underlord_pit_of_malice	$radius
+area	alchemist_acid_spray	$radius
+area	ancient_apparition_ice_vortex	$radius
+area	arc_warden_magnetic_field	$radius
+area	arc_warden_spark_wraith	$radius
+area	batrider_flamebreak	$explosion_radius
+area	batrider_sticky_napalm	$radius
+area	bex_tendril	$attack_range
+area	bloodseeker_blood_bath	$radius
+area	broodmother_spin_web	$radius
+area	crystal_maiden_crystal_nova	$radius
+area	dark_seer_vacuum	$radius
+area	dark_willow_bramble_maze	$placement_range
+area	dark_willow_terrorize	$destination_radius
+area	death_prophet_silence	$radius
+area	disruptor_kinetic_field	$radius
+area	disruptor_static_storm	$radius
+area	dragon_knight_fireball	$radius
+area	ember_spirit_sleight_of_fist	$radius
+area	enigma_black_hole	$radius
+area	enigma_midnight_pulse	$radius
+area	faceless_void_chronosphere	$radius
+area	furion_force_of_nature	$area_of_effect
+area	gyrocopter_call_down	$radius
+area	hoodwink_bushwhack	$trap_radius
+area	invoker_emp	$area_of_effect
+area	invoker_sun_strike	$area_of_effect
+area	juggernaut_healing_ward	$healing_ward_aura_radius
+area	keeper_of_the_light_blinding_light	$radius
+area	keeper_of_the_light_will_o_wisp	$radius
+target	kez_talon_toss	$radius
+area	kunkka_torrent	$radius
+area	largo_frogstomp	$radius
+area	leshrac_split_earth	$radius
+area	lich_ice_spire	$aura_radius
+area	lina_light_strike_array	$light_strike_array_aoe
+area	lone_druid_entangle	$active_radius
+area	mars_arena_of_blood	$radius
+area	medusa_gorgon_grasp	$radius
+area	meepo_earthbind	$radius
+area	meepo_fling_release	$impact_radius
+area	obsidian_destroyer_sanity_eclipse	$radius
+area	oracle_rain_of_destiny	$radius
+area	phantom_lancer_doppelwalk	$target_aoe
+area	phoenix_launch_fire_spirit	$radius
+area	primal_beast_rock_throw	$impact_radius
+area	puck_dream_coil	$coil_radius
+area	puck_waning_rift	$radius
+area	pugna_nether_blast	$radius
+area	rattletrap_rocket_flare	$radius
+area	riki_smoke_screen	$radius
+area	riki_tricks_of_the_trade	$radius
+area	ringmaster_spotlight	$radius
+area	ringmaster_tame_the_beasts	$start_width
+area	ringmaster_wheel	$mesmerize_radius
+area	rubick_telekinesis_land	$radius
+area	rubick_telekinesis_land_self	$radius
+area	sandking_scorpion_strike	$radius
+area	shadow_shaman_mass_serpent_ward	$spawn_radius
+area	shadow_shaman_urnaconda	$impact_radius
+area	shredder_chakram	$radius
+area	silencer_curse_of_the_silent	$radius
+area	skywrath_mage_mystic_flare	$radius
+area	slark_depth_shroud	$radius
+area	snapfire_mortimer_kisses	$impact_radius
+area	snapfire_spit_creep	$impact_radius
+area	sniper_concussive_grenade	$radius
+area	sniper_shrapnel	$radius
+area	techies_land_mines	$placement_radius
+area	techies_minefield_sign	$aura_radius
+area	techies_sticky_bomb	$radius
+area	techies_suicide	$radius
+area	tinker_deploy_turrets	$drop_aoe_radius
+area	tiny_avalanche	$radius
+area	tiny_tree_channel	$splash_radius
+area	undying_decay	$radius
+area	viper_nethertoxin	$radius
+area	viper_nose_dive	$corrosive_radius
+area	warlock_rain_of_chaos	$aoe
+area	warlock_upheaval	$aoe
+area	witch_doctor_maledict	$radius
+area	zuus_cloud	$cloud_radius
+target	alchemist_unstable_concoction_throw	$midair_explosion_radius
+target	antimage_mana_void	$mana_void_aoe_radius
+target	bex_eldritch_grasp	$tentacle_range
+target	centaur_double_edge	$radius
+target	enchantress_little_friends	$radius
+target	grimstroke_soul_chain	$chain_latch_radius
+target	jakiro_liquid_fire	$radius
+target	lich_frost_nova	$radius
+target	nyx_assassin_jolt	$aoe
+target	obsidian_destroyer_astral_imprisonment	$damage_radius
+target	omniknight_purification	$radius
+target	primal_beast_pulverize	$splash_radius
+target	shadow_demon_disseminate	$radius
+target	sven_storm_bolt	$bolt_aoe
+target	tiny_toss	$radius
+target	treant_eyes_in_the_forest	$vision_aoe
+target	winter_wyvern_splinter_blast	$split_radius
+target	winter_wyvern_winters_curse	$radius
+line	bex_shriek	range	$projectile_width_start	$projectile_width_end
+line	brewmaster_cinder_brew	cursor:range	$barrel_width	$barrel_width
+line	brewmaster_cinder_brew	cursor:range	$projectile_width	$projectile_width
+line	clinkz_burning_barrage	$range	$projectile_width	$projectile_width
+line	crystal_maiden_crystal_clone	$hop_distance	36	36
+line	dawnbreaker_celestial_hammer	cursor:$range	$projectile_radius	$projectile_radius
+line	death_prophet_carrion_swarm	range	$start_radius	$end_radius
+line	dragon_knight_breathe_fire	range	$start_radius	$end_radius
+line	drow_ranger_multishot	attack+$arrow_range_base	0	arc:$arrow_angle
+line	drow_ranger_wave_of_silence	range	$wave_width	$wave_width
+line	earthshaker_fissure	range	$fissure_radius/4	$fissure_radius/4
+line	earthshaker_fissure	range	$fissure_radius	$fissure_radius
+line	elder_titan_earth_splitter	range	$crack_width	$crack_width
+line	jakiro_dual_breath	range	$start_radius	$end_radius
+line	jakiro_ice_path	range	$path_radius	$path_radius
+line	jakiro_macropyre	range+$path_width/2	$path_width/2	$path_width/2
+line	lina_dragon_slave	range	$dragon_slave_width_initial	$dragon_slave_width_end
+line	lion_impale	range+$length_buffer	$width	$width
+line	magnataur_shockwave	range	$shock_width	$shock_width
+line	magnataur_skewer	cursor:$range	$skewer_radius	$skewer_radius
+line	mars_spear	$spear_range	$spear_width	$spear_width
+line	mirana_arrow	range	$arrow_width	$arrow_width
+line	monkey_king_boundless_strike	range	$strike_radius	$strike_radius
+line	morphling_waveform	cursor:range	$width	$width
+line	nyx_assassin_impale	range	$width	$width
+line	pudge_meat_hook	range	$hook_width	$hook_width
+line	queenofpain_sonic_wave	$distance	$starting_aoe	$final_aoe
+line	rattletrap_hookshot	range	$latch_radius	$latch_radius
+line	ringmaster_impalement	range	$dagger_width	$dagger_width
+line	sandking_burrowstrike	cursor:range	$burrow_width	$burrow_width
+line	shadow_demon_shadow_poison	range	$radius	$radius
+line	shadow_shaman_ether_shock	range+$end_radius	$start_radius	$end_radius
+line	shredder_timber_chain	range	$chain_radius	$chain_radius
+line	spectre_spectral_dagger	range	$dagger_radius	$dagger_radius
+line	treant_natures_grasp	range	$latch_range	$latch_range
+line	troll_warlord_whirling_axes_ranged	range	$axe_width	arc:$axe_spread
+line	vengefulspirit_wave_of_terror	range	$wave_width	$wave_width
+line	venomancer_venomous_gale	range	$radius	$radius
+line	void_spirit_astral_step	cursor:$max_travel_distance	$radius	$radius
+line	windrunner_powershot	range	$arrow_width	$arrow_width
+wedge	mars_gods_rebuke	$radius	$angle

@@ -7,10 +7,10 @@ use crate::hydrate::ParticleTree;
 use dotaoss_proto::EntityId;
 use gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE;
 use gemdota2_engine::api::GameTime;
-use gemdota2_particles::{CpIndex, Initializer, Operator, ScalarInput, bridge::Update, emit::Mode};
+use gemdota2_particles::{CpIndex, Initializer, ScalarInput, bridge::SystemDefinition, emit::Mode};
 use std::sync::Arc;
 
-/// How many straight pieces a ring on the ground is made of. Stock makes it of 23, which on a wide ring are
+/// How many pieces a ring on the ground is made of. Stock makes it of 24, which on a wide ring are
 /// so long that they run through the edges of the high ground.
 const RING_PIECES: u32 = 96;
 
@@ -28,32 +28,38 @@ fn foot(marks: CastRange, around: Surroundings<'_>) -> Option<FxVec3> {
     alive.then(|| root_of(&unit, around.terrain).position)
 }
 
-/// Have the stock ring of a reach follow the ground under it. Its points are a third of the way there on the
-/// first step, and go on only while the unit moves.
+/// Have the lines that the stock ring of a reach is made of follow the ground under them.
 pub(crate) fn lay_reach(ring: &mut ParticleTree) {
     let Some(system) = Arc::get_mut(&mut ring.definition) else {
         return;
     };
-    // The last point closes the ring where the first one is.
-    let points = RING_PIECES + 1;
-    system.max_particles = points as usize;
-    for stage in &mut system.emitters {
-        if let Mode::Burst { count, .. } = &mut stage.function.mode {
-            *count = ScalarInput::literal(points as f32);
+    for part in &mut system.children {
+        if let Some(line) = Arc::get_mut(&mut part.definition) {
+            lay_line(line);
         }
     }
-    for stage in &mut system.initializers {
-        if let Initializer::RingWave { even_per_turn, .. } = &mut stage.function {
+}
+
+fn lay_line(line: &mut SystemDefinition) {
+    let rings = line
+        .initializers
+        .iter_mut()
+        .map(|stage| &mut stage.function);
+    let mut is_ring = false;
+    for ring in rings {
+        if let Initializer::RingWave { even_per_turn, .. } = ring {
             *even_per_turn = Some(ScalarInput::literal(RING_PIECES as f32));
+            is_ring = true;
         }
     }
-    for stage in &mut system.operators {
-        if let Update::Particle(operator) = &mut stage.function
-            && let Operator::Ground(ground) = &mut **operator
-        {
-            ground.lerp = 0.0;
-            ground.lerp_cp = None;
-            ground.tolerance = 0.0;
+    if !is_ring {
+        return;
+    }
+    line.max_particles = RING_PIECES as usize;
+    line.room = line.max_particles;
+    for stage in &mut line.emitters {
+        if let Mode::Burst { count, .. } = &mut stage.function.mode {
+            *count = ScalarInput::literal(RING_PIECES as f32);
         }
     }
 }
@@ -102,14 +108,14 @@ impl EffectStage {
         };
         let mut points = ControlPoints::default();
         points.set_transform(CpIndex::ORIGIN, foot, Quat::IDENTITY);
-        if let Some(look) = CpIndex::new(1) {
-            let opacity = 1.0;
-            let radius_and_opacity = ControlPoint {
-                pos: FxVec3::new(marks.range as f32, opacity, 0.0),
+        if let Some(size) = CpIndex::new(1) {
+            let radius = ControlPoint {
+                pos: FxVec3::new(marks.range as f32, 0.0, 0.0),
                 ..ControlPoint::default()
             };
-            points.set(look, radius_and_opacity);
+            points.set(size, radius);
         }
+        points.complete();
         self.push_live_effect(LiveEffect {
             ability: None,
             template: Some(CAST_RANGE_PARTICLE),

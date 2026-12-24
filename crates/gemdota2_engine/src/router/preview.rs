@@ -1,0 +1,290 @@
+//! What a cast covers while it waits for its aim. Neither the scripts of the game nor a match say
+//! it: the code of each ability does. `data/aims_7029.tsv` holds what that shows, and from which
+//! values of the script.
+use super::{
+    Vec2,
+    aim::{AimShape, DEC_ONE, along},
+};
+use alloc::vec::Vec;
+use dotaoss_core::{Dec, heading_of};
+use dotaoss_proto::Angle;
+
+const TABLE: &str = include_str!("../../data/aims_7029.tsv");
+
+/// The numbers a row may ask for.
+pub(super) struct Figures<F> {
+    /// How far the cast reaches, in whole world units.
+    pub range: i32,
+    /// How far the caster attacks.
+    pub attack: i32,
+    /// A value of the script of the ability, at the level cast.
+    pub value: F,
+}
+
+/// Where the cast would come from and go to.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hand {
+    pub caster: Vec2,
+    pub facing: Angle,
+    pub cursor: Vec2,
+    /// Where the unit under the cursor stands.
+    pub unit: Option<Vec2>,
+}
+
+impl<F: Fn(&str) -> Option<Dec>> Figures<F> {
+    /// Every shape that the table has for the ability with this key.
+    pub(super) fn shapes(&self, key: &str, hand: Hand) -> Vec<AimShape> {
+        let rows = TABLE.lines().filter(|line| !line.starts_with('#'));
+        let rows = rows.filter(|line| line.split('\t').nth(1) == Some(key));
+        let shapes = rows.filter_map(|row| self.shape(row, hand));
+        shapes.filter(AimShape::has_extent).collect()
+    }
+
+    /// How far from the caster the lines go that the table has for the ability with this key.
+    pub(super) fn length(&self, key: &str) -> Option<i32> {
+        let rows = TABLE.lines().map(|line| line.split('\t'));
+        let lengths = rows.filter_map(|mut cells| {
+            let is_long = matches!(cells.next()?, "line" | "wedge") && cells.next()? == key;
+            let length = cells.next().filter(|_| is_long)?;
+            self.whole(length.strip_prefix("cursor:").unwrap_or(length))
+        });
+        lengths.max().filter(|length| *length > 0)
+    }
+
+    fn shape(&self, row: &str, hand: Hand) -> Option<AimShape> {
+        let mut cells = row.split('\t');
+        let [kind, _] = [cells.next()?, cells.next()?];
+        let mut cell = || cells.next();
+        match kind {
+            "area" => Some(AimShape::Area {
+                at: hand.cursor,
+                radius: self.whole(cell()?)?,
+            }),
+            "target" => Some(AimShape::Around {
+                at: hand.unit.unwrap_or(hand.cursor),
+                radius: self.whole(cell()?)?,
+            }),
+            "line" => {
+                let length = cell()?;
+                let length = match length.strip_prefix("cursor:") {
+                    Some(most) => hand.reach(self.whole(most)?),
+                    None => self.whole(length)?,
+                };
+                let near = self.half(cell()?, length)?;
+                let far = self.half(cell()?, length)?;
+                Some(hand.line(length, [near, far]))
+            }
+            "wedge" => {
+                let radius = self.whole(cell()?)?;
+                let [length, far] = fan(radius, self.thousandths(cell()?)?);
+                Some(hand.line(length, [0, far]))
+            }
+            _ => None,
+        }
+    }
+
+    /// How far a line is to each side of its middle at an end `length` away.
+    fn half(&self, text: &str, length: i32) -> Option<i32> {
+        match text.strip_prefix("arc:") {
+            Some(degrees) => Some(fan(length, self.thousandths(degrees)?)[1]),
+            None => self.whole(text),
+        }
+    }
+
+    fn whole(&self, text: &str) -> Option<i32> {
+        i32::try_from(self.thousandths(text)? / DEC_ONE).ok()
+    }
+
+    fn thousandths(&self, text: &str) -> Option<i64> {
+        let term = |term: &str| {
+            let (name, parts) = term.split_once('/').unwrap_or((term, "1"));
+            let units = |whole: i32| i64::from(whole) * DEC_ONE;
+            let amount = match name {
+                "range" => units(self.range),
+                "attack" => units(self.attack),
+                _ => match name.strip_prefix('$') {
+                    Some(key) => i64::from((self.value)(key)?.0),
+                    None => units(name.parse().ok()?),
+                },
+            };
+            amount.checked_div(parts.parse().ok()?)
+        };
+        text.split('+').map(term).sum()
+    }
+}
+
+impl Hand {
+    /// How far away the cursor is, and no more than `most` unless that is nothing.
+    fn reach(self, most: i32) -> i32 {
+        let far = (self.cursor - self.caster).length_squared().isqrt() >> 16;
+        let far = i32::try_from(far).unwrap_or(i32::MAX);
+        if most > 0 { far.min(most) } else { far }
+    }
+
+    fn line(self, length: i32, radii: [i32; 2]) -> AimShape {
+        // With the cursor on the caster it goes the way it looks.
+        let way = self.cursor - self.caster;
+        let way = if way == Vec2::ZERO {
+            heading_of(self.facing)
+        } else {
+            way
+        };
+        AimShape::Line {
+            end: self.caster + along(way, length),
+            radii,
+        }
+    }
+}
+
+/// How far ahead and to each side the edges of a fan of so many thousandths of a degree end.
+fn fan(radius: i32, millidegrees: i64) -> [i32; 2] {
+    let half = (millidegrees * 65_536 / (2 * 360 * DEC_ONE)) as u16;
+    let edge = along(heading_of(Angle::from_brads(half)), radius);
+    [edge.x, edge.y].map(|side| side.to_int())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::HeroBonusContext;
+    use dotaoss_core::ability_data;
+    use dotaoss_proto::Fixed;
+
+    const FROM: [i32; 2] = [4_000, 4_000];
+
+    /// What is shown for an ability at its highest level with the cursor so far to the east.
+    fn shown(key: &str, range: i32, cursor: i32) -> Vec<AimShape> {
+        shown_with(0, key, range, cursor)
+    }
+
+    /// With `more` than each value of its script says.
+    fn shown_with(more: i32, key: &str, range: i32, cursor: i32) -> Vec<AimShape> {
+        let data = ability_data(key).expect(key);
+        let bonuses = HeroBonusContext::default();
+        let figures = Figures {
+            range,
+            attack: 625,
+            value: |key: &str| {
+                let value = bonuses.value(data.find(key)?, 3);
+                Some(Dec(value.0 + more * DEC_ONE as i32))
+            },
+        };
+        let [x, y] = FROM;
+        let hand = Hand {
+            caster: Vec2::from_ints(x, y),
+            facing: Angle::from_brads(0x4000),
+            cursor: Vec2::from_ints(x + cursor, y),
+            unit: Some(Vec2::from_ints(x + cursor, y + 90)),
+        };
+        figures.shapes(key, hand)
+    }
+
+    /// Build 7029 marks a range for these too, though their scripts give them none.
+    #[test]
+    fn a_cast_without_a_range_reaches_as_far_as_its_lines_go() {
+        let length = |key: &str| {
+            let data = ability_data(key).expect(key);
+            let bonuses = HeroBonusContext::default();
+            let figures = Figures {
+                range: 0,
+                attack: 0,
+                value: |name: &str| Some(bonuses.value(data.find(name)?, 3)),
+            };
+            figures.length(key)
+        };
+        assert_eq!(length("mars_spear"), Some(1_200));
+        assert_eq!(length("mars_gods_rebuke"), Some(575));
+        assert_eq!(length("sven_storm_bolt"), None);
+    }
+
+    fn line(length: i32, radii: [i32; 2]) -> AimShape {
+        let end = Vec2::from_ints(FROM[0] + length, FROM[1]);
+        AimShape::Line { end, radii }
+    }
+
+    #[test]
+    fn a_hook_shows_a_corridor_as_long_as_it_flies_wherever_the_cursor_is() {
+        for cursor in [200, 5_000] {
+            let corridor = shown("pudge_meat_hook", 1_300, cursor);
+            assert_eq!(corridor, [line(1_300, [100; 2])]);
+        }
+    }
+
+    #[test]
+    fn a_wave_is_as_wide_at_each_end_as_its_script_says() {
+        let wave = shown("death_prophet_carrion_swarm", 900, 800);
+        assert_eq!(wave, [line(900, [110, 300])]);
+    }
+
+    /// Build 7029 has the sides of this one 540 apart from its middle, 197 ahead of the caster.
+    #[test]
+    fn a_blow_in_front_of_the_caster_shows_the_sides_of_its_wedge() {
+        let blow = shown("mars_gods_rebuke", 575, 800);
+        let [AimShape::Line { end, radii }] = blow[..] else {
+            panic!("one wedge: {blow:?}");
+        };
+        assert_eq!(radii, [0, 540]);
+        assert_eq!(end.x.to_int() - FROM[0], 196);
+        let aside = end.y - Fixed::from_int(FROM[1]);
+        assert!(aside.abs() < Fixed::from_int(1));
+    }
+
+    #[test]
+    fn a_blast_shows_its_circle_under_the_cursor_even_out_of_range() {
+        let at = Vec2::from_ints(FROM[0] + 2_000, FROM[1]);
+        let circle = |radius| [AimShape::Area { at, radius }];
+        let blast = shown("lina_light_strike_array", 700, 2_000);
+        assert_eq!(blast, circle(250));
+    }
+
+    #[test]
+    fn a_blast_from_a_unit_shows_its_circle_around_the_unit_under_the_cursor() {
+        let at = Vec2::from_ints(FROM[0] + 500, FROM[1] + 90);
+        let bolt = shown("sven_storm_bolt", 600, 500);
+        assert_eq!(bolt, [AimShape::Around { at, radius: 310 }]);
+    }
+
+    /// It has a reach only with a talent.
+    #[test]
+    fn a_blast_without_a_reach_shows_nothing() {
+        assert_eq!(shown("nyx_assassin_jolt", 600, 500), []);
+        assert_eq!(shown_with(600, "nyx_assassin_jolt", 600, 500).len(), 1);
+    }
+
+    #[test]
+    fn a_dash_ends_at_the_cursor_and_no_farther_than_it_goes() {
+        let near = shown("sandking_burrowstrike", 800, 300);
+        assert_eq!(near, [line(300, [150; 2])]);
+        let far = shown("sandking_burrowstrike", 800, 3_000);
+        assert_eq!(far, [line(800, [150; 2])]);
+    }
+
+    #[test]
+    fn with_the_cursor_on_the_caster_it_goes_the_way_the_caster_looks() {
+        let [AimShape::Line { end, .. }] = shown("pudge_meat_hook", 1_300, 0)[..] else {
+            panic!("one corridor");
+        };
+        let [x, y] = [end.x, end.y].map(Fixed::to_int);
+        assert_eq!([x, y], [FROM[0], FROM[1] + 1_300]);
+    }
+
+    #[test]
+    fn every_row_can_be_read_and_names_values_its_ability_has() {
+        let rows = TABLE.lines().filter(|line| !line.starts_with('#'));
+        let keys: Vec<&str> = rows.map(|row| row.split('\t').nth(1).expect(row)).collect();
+        assert!(keys.len() > 100, "{} rows", keys.len());
+        for key in &keys {
+            let rows = keys.iter().filter(|other| *other == key).count();
+            let shapes = shown_with(1, key, 800, 500);
+            assert_eq!(shapes.len(), rows, "{key}");
+            for shape in shapes {
+                let is_wide = match shape {
+                    AimShape::Area { radius, .. } | AimShape::Around { radius, .. } => radius > 0,
+                    AimShape::Line { radii, .. } => radii[1] > 0,
+                    _ => false,
+                };
+                assert!(is_wide, "{key}: {shape:?}");
+            }
+        }
+    }
+}

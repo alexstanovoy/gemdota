@@ -1,12 +1,14 @@
-//! What a cast that is aimed by a drag reaches, for as long as the drag goes on. Its sizes are
-//! values of the script of the ability, by the names they go by there.
+//! What a cast covers while it waits for its aim, and that of a drag for as long as the drag goes
+//! on. The sizes are values of the script of the ability, by the names they go by there.
 use super::{
-    Aim, Binding, CastSlot, DragStart, InputError, InputRouter, Pending, Picker, Target, Vec2,
-    WorldFrame,
+    Aim, Binding, CastSlot, DragStart, InputError, InputRouter, Intent, Pending, Picker, Target,
+    Vec2, WorldFrame,
+    preview::{Figures, Hand},
 };
 use crate::ui::HeroBonusContext;
+use alloc::{vec, vec::Vec};
 use dotaoss_core::{AbilityData, Dec, ability_data, clamp_to_map};
-use dotaoss_proto::Fixed;
+use dotaoss_proto::{EntityId, Fixed};
 
 /// A drag that aims a cast, from the press on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,21 +72,27 @@ fn pointed_to(caster: Vec2, from: Vec2, moved: Option<Vec2>) -> Vec2 {
 const DEFAULT_LENGTH: i32 = 800;
 const DEFAULT_RADIUS: i32 = 125;
 /// A [`Dec`] counts in thousandths.
-const DEC_ONE: i64 = 1_000;
+pub(super) const DEC_ONE: i64 = 1_000;
 
-/// A cast that a drag aims, as the game shows it on the ground.
+/// A cast that waits for its aim, as the game shows it on the ground.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CastAim {
     /// Where the caster stands.
     pub caster: Vec2,
-    /// Where the drag began.
+    /// Where the drag began, or the caster without one.
     pub start: Vec2,
     pub shape: AimShape,
 }
 
-/// The ground a dragged cast covers.
+/// The ground a cast covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AimShape {
+    /// From the caster to its end, this wide to each side at the two.
+    Line { end: Vec2, radii: [i32; 2] },
+    /// Around where it is aimed.
+    Area { at: Vec2, radius: i32 },
+    /// Around the unit it is aimed at.
+    Around { at: Vec2, radius: i32 },
     /// Along the drag, as wide as these radii at its two ends.
     Cone {
         end: Vec2,
@@ -95,6 +103,20 @@ pub enum AimShape {
     Wall { ends: [Vec2; 2], radii: [i32; 2] },
     /// Around the end of the drag, or as near to it as the cast goes.
     Landing { at: Vec2, radius: i32 },
+}
+
+impl AimShape {
+    /// Whether it covers anything. What some talent widens may cover nothing without it.
+    pub(super) fn has_extent(&self) -> bool {
+        match *self {
+            Self::Line { radii, .. } | Self::Cone { radii, .. } | Self::Wall { radii, .. } => {
+                radii.iter().any(|radius| *radius > 0)
+            }
+            Self::Area { radius, .. }
+            | Self::Around { radius, .. }
+            | Self::Landing { radius, .. } => radius > 0,
+        }
+    }
 }
 
 /// The sizes in the script of an ability.
@@ -169,7 +191,7 @@ impl Sizes {
 }
 
 /// `length` whole world units in the direction of `way`, which goes somewhere.
-fn along(way: Vec2, length: i32) -> Vec2 {
+pub(super) fn along(way: Vec2, length: i32) -> Vec2 {
     let whole = way.length_squared().isqrt().max(1);
     let part = |side: Fixed| Fixed {
         raw: (((i64::from(side.raw) * i64::from(length)) << Fixed::FRAC_BITS) / whole) as i32,
@@ -181,31 +203,97 @@ fn along(way: Vec2, length: i32) -> Vec2 {
 }
 
 impl InputRouter {
-    /// What the drag that goes on now reaches with its end under the cursor of `ray`.
+    /// What the cast that waits for its aim would cover with the cursor of `ray`.
     #[must_use]
-    pub fn cast_aim(&self, ray: &Picker<'_, '_>) -> Option<CastAim> {
-        let pending = self.pending.as_ref()?;
-        let binding = pending.dragged()?;
-        let frame = ray.frame();
-        let caster = frame.unit(binding.actor)?;
+    pub fn cast_aims(&self, ray: &Picker<'_, '_>) -> Vec<CastAim> {
+        self.covered(ray).unwrap_or_default()
+    }
+
+    /// The unit whose cast waits for its aim, and how far away its range is marked, in whole world
+    /// units. A cast with no range of its own is marked as far as its lines go.
+    #[must_use]
+    pub fn marked_reach(&self, frame: &WorldFrame<'_>) -> Option<(EntityId, i32)> {
+        self.reach(frame).or_else(|| {
+            let (binding, aimed) = self.aimed(frame)?;
+            let length = aimed.figures().length(aimed.key)?;
+            Some((binding.actor, length))
+        })
+    }
+
+    /// The ability whose cast waits for its aim.
+    fn aimed(&self, frame: &WorldFrame<'_>) -> Option<(Binding, Aimed)> {
+        let Intent::Spell(binding) = self.pending.as_ref()?.intent else {
+            return None;
+        };
         let CastSlot::Ability(slot) = binding.slot else {
             return None;
         };
-        let actor = caster.observation();
+        let actor = frame.unit(binding.actor)?.observation();
         let ability = actor.abilities.get(usize::from(slot.0))?;
-        debug_assert!(matches!(ability.aim, Aim::Vector));
-        let data: &AbilityData = ability_data(dotaoss_core::ability_def(ability.id)?.key)?;
-        let level = usize::from(ability.level?.max(1) - 1);
-        let bonuses = HeroBonusContext::of_unit(frame, actor);
-        let value = |key: &str| Some(bonuses.value(data.find(key)?, level));
-        let sizes = Sizes::new(ability.range.unwrap_or_default(), value);
-        let caster = caster.position();
-        let [start, end] = pending.drag?.ends(frame, caster, ray.ground().ok()?)?;
-        Some(CastAim {
+        let key = dotaoss_core::ability_def(ability.id)?.key;
+        let aimed = Aimed {
+            key,
+            data: ability_data(key)?,
+            level: usize::from(ability.level?.max(1) - 1),
+            bonuses: HeroBonusContext::of_unit(frame, actor),
+            range: ability.range.unwrap_or_default(),
+            attack: actor.attack_range.to_int(),
+        };
+        Some((binding, aimed))
+    }
+
+    fn covered(&self, ray: &Picker<'_, '_>) -> Option<Vec<CastAim>> {
+        let frame = ray.frame();
+        let (binding, aimed) = self.aimed(frame)?;
+        let unit = frame.unit(binding.actor)?;
+        let (caster, cursor) = (unit.position(), ray.ground().ok()?);
+        let figures = aimed.figures();
+        if binding.aim == Some(Aim::Vector) {
+            let drag = self.pending.as_ref()?.drag?;
+            let [start, end] = drag.ends(frame, caster, cursor)?;
+            let shape = Sizes::new(aimed.range, figures.value).laid_out(start, end);
+            return Some(vec![CastAim {
+                caster,
+                start,
+                shape,
+            }]);
+        }
+        let hand = Hand {
+            caster,
+            facing: unit.observation().facing,
+            cursor,
+            unit: ray
+                .hit()
+                .and_then(|hit| Some(frame.unit(hit.id())?.position())),
+        };
+        let shapes = figures.shapes(aimed.key, hand).into_iter();
+        let start = caster;
+        let aim = |shape| CastAim {
             caster,
             start,
-            shape: sizes.laid_out(start, end),
-        })
+            shape,
+        };
+        Some(shapes.map(aim).collect())
+    }
+}
+
+/// What an ability that waits for its aim has by its script and its caster.
+struct Aimed {
+    key: &'static str,
+    data: &'static AbilityData,
+    level: usize,
+    bonuses: HeroBonusContext,
+    range: i32,
+    attack: i32,
+}
+
+impl Aimed {
+    fn figures(&self) -> Figures<impl Fn(&str) -> Option<Dec>> {
+        Figures {
+            range: self.range,
+            attack: self.attack,
+            value: |key: &str| Some(self.bonuses.value(self.data.find(key)?, self.level)),
+        }
     }
 }
 

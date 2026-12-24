@@ -53,21 +53,23 @@ fn a_ring_lies_on_the_ground_all_the_way_around() {
         let at = gemdota2_particles::GameTime::from_micros(at);
         sim.advance(at, &ring.points).expect("a step of the ring");
         let mut off = 0_f32;
+        let mut lines = 0;
         sim.root().render(|batch| {
-            // The system below the line darkens the ground with one flat sprite.
-            let line = batch.samples().filter(|_| batch.particles.len() > 1);
-            for sample in line {
+            lines += 1;
+            for sample in batch.samples() {
                 let [x, y, z] = sample.position.to_array();
                 let ground = dotaoss_proto::Vec2 {
                     x: raw(x),
                     y: raw(y),
                 };
                 let ground = terrain.height_at(ground).raw as f32 / 65536.0;
-                // Stock holds the line 24 units over the ground.
-                off = off.max((z - ground - 24.0).abs());
+                // Stock holds the shadow of the ring 2 units over the ground, and its edge and what
+                // is lit inside it 20.
+                let held = [2.0, 20.0].map(|height| (z - ground - height).abs());
+                off = off.max(held[0].min(held[1]));
             }
         });
-        worst.push(off < 1.0);
+        worst.push(off < 1.0 && lines == 3);
     }
     expect(
         worst,

@@ -502,7 +502,7 @@ fn expect_spent_dagon(frames: &[FrameCapture]) {
 fn expect_reach(frames: &[FrameCapture]) {
     let frame = frame(frames, "dagon_aimed");
     let rings = frame.effects.iter();
-    let rings = rings.filter(|effect| effect.root.contains("range_ring"));
+    let rings = rings.filter(|effect| effect.root.contains("range_display"));
     let rings = rings.map(|ring| {
         let drawn = ring.draws.iter().filter(|draw| draw.count > 0);
         (ring.points[1][0], drawn.count())
@@ -510,14 +510,14 @@ fn expect_reach(frames: &[FrameCapture]) {
     expect(
         rings.collect::<Vec<_>>(),
         Expected::contract(
-            "one ring, 640 units wide as the item says, of a line and the ground it shades",
-            vec![(640.0, 2)],
+            "one ring, 640 units wide as the item says, of an edge, the light in it and its shade",
+            vec![(640.0, 3)],
         ),
     );
     let called_off = &self::frame(frames, "dagon_called_off_in_a_pause").effects;
     let left = called_off
         .iter()
-        .filter(|effect| effect.root.contains("range_ring"));
+        .filter(|effect| effect.root.contains("range_display"));
     expect(
         left.count(),
         Expected::owner(
