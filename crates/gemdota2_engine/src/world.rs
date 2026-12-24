@@ -1283,6 +1283,25 @@ mod tests {
         .unwrap()
     }
 
+    /// A hero of Radiant with these abilities.
+    fn orb_bearer(id: EntityId, abilities: &[dotaoss_proto::AbilityId]) -> UnitView {
+        let abilities = abilities.iter().map(|&id| test_ability(id, 1)).collect();
+        let kind = dotaoss_proto::UnitKind::Hero;
+        test_unit(id, kind, Team::Radiant, None, SlotId(0), abilities, vec![])
+    }
+
+    fn orb_cast(caster: EntityId, ability: dotaoss_proto::AbilityId) -> EventKind {
+        EventKind::AbilityCast {
+            caster,
+            ability,
+            point: None,
+            target: None,
+            facing: None,
+            level: None,
+            audience: None,
+        }
+    }
+
     /// What `viewer` knows of the orbs around a hero of Radiant after each tick, of which each has the
     /// keys that the hero presses, or nothing while the hero is out of sight.
     fn orbs_known_to(viewer: Team, ticks: &[Option<&str>]) -> Vec<String> {
@@ -1290,24 +1309,23 @@ mod tests {
         const KEYS: &str = "QWE";
         let mut orbs = Orbs::default();
         let hero = EntityId::new(1, 1);
-        let kind = dotaoss_proto::UnitKind::Hero;
-        let unit = test_unit(hero, kind, Team::Radiant, None, SlotId(0), vec![], vec![]);
+        let unit = orb_bearer(hero, &ORBS);
         let after = ticks.iter().map(|keys| {
+            let is_told = viewer == Team::Radiant || keys.is_some();
+            let player = test_player(
+                SlotId(0),
+                Team::Radiant,
+                dotaoss_core::HEROES[0].id,
+                is_told.then_some(hero),
+            );
             let view = WorldView {
                 viewer: Some(viewer),
                 units: keys.map(|_| unit.clone()).into_iter().collect(),
+                players: vec![player],
                 ..WorldView::default()
             };
             let casts = keys.unwrap_or_default().chars();
-            let casts = casts.map(|key| EventKind::AbilityCast {
-                caster: hero,
-                ability: ORBS[KEYS.find(key).unwrap()],
-                point: None,
-                target: None,
-                facing: None,
-                level: None,
-                audience: None,
-            });
+            let casts = casts.map(|key| orb_cast(hero, ORBS[KEYS.find(key).unwrap()]));
             orbs.record(&view, &casts.collect::<Vec<_>>());
             let around = orbs.around(hero).iter();
             let key = |orb| KEYS.as_bytes()[ORBS.iter().position(|other| other == orb).unwrap()];
@@ -1332,6 +1350,41 @@ mod tests {
     fn a_side_knows_the_orbs_of_its_own_hero_when_it_is_not_there() {
         let known = orbs_known_to(Team::Radiant, &[Some("QQQ"), None, Some("")]);
         assert_eq!(known, ["QQQ"; 3]);
+    }
+
+    /// As with a Morphling that is itself again after it was Invoker.
+    #[test]
+    fn a_hero_that_loses_the_three_abilities_loses_its_orbs() {
+        use dotaoss_core::heroes::invoker::ORBS;
+        let hero = EntityId::new(1, 1);
+        let view = |abilities: &[_]| WorldView {
+            viewer: Some(Team::Radiant),
+            units: vec![orb_bearer(hero, abilities)],
+            ..WorldView::default()
+        };
+        let mut orbs = Orbs::default();
+        orbs.record(&view(&ORBS), &[orb_cast(hero, ORBS[0])]);
+        assert_eq!(orbs.around(hero), [ORBS[0]]);
+        let itself = view(&[]);
+        assert!(orbs.is_changed_by(&itself, &[]));
+        orbs.record(&itself, &[]);
+        assert!(orbs.around(hero).is_empty());
+    }
+
+    #[test]
+    fn those_that_left_the_world_leave_room_for_the_orbs_of_others() {
+        use dotaoss_core::heroes::invoker::ORBS;
+        let mut orbs = Orbs::default();
+        for index in 1..=100 {
+            let hero = EntityId::new(index, 1);
+            let view = WorldView {
+                viewer: Some(Team::Radiant),
+                units: vec![orb_bearer(hero, &ORBS)],
+                ..WorldView::default()
+            };
+            orbs.record(&view, &[orb_cast(hero, ORBS[0])]);
+            assert_eq!(orbs.around(hero), [ORBS[0]], "bearer {index}");
+        }
     }
 
     #[test]

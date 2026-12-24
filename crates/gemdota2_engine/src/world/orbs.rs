@@ -2,7 +2,7 @@
 //! knows, and not of how many he has. Each cast of one is told, and three stay.
 use alloc::collections::BTreeMap;
 use dotaoss_core::heroes::invoker::ORBS;
-use dotaoss_proto::{AbilityId, EntityId, EventKind, Team, WorldView};
+use dotaoss_proto::{AbilityId, EntityId, EventKind, WorldView};
 
 const AROUND: usize = 3;
 /// More heroes than a match can have with orbs.
@@ -11,7 +11,6 @@ const MAX_BEARERS: usize = 32;
 /// Those of one hero, oldest first.
 #[derive(Clone, Copy, Debug)]
 struct Ring {
-    side: Team,
     orbs: [AbilityId; AROUND],
     count: usize,
 }
@@ -44,28 +43,22 @@ impl Orbs {
     /// Whether `events` or what is in sight changes anything, which is rarely so.
     pub fn is_changed_by(&self, view: &WorldView, events: &[EventKind]) -> bool {
         events.iter().any(|event| conjured(event).is_some())
-            || self
-                .0
-                .iter()
-                .any(|(&id, ring)| !is_followed(view, id, ring))
+            || self.0.keys().any(|&id| !is_followed(view, id))
     }
 
     pub fn record(&mut self, view: &WorldView, events: &[EventKind]) {
+        self.0.retain(|&id, _| is_followed(view, id));
         for (bearer, orb) in events.iter().filter_map(conjured) {
-            let Some(side) = view.unit(bearer).map(|unit| unit.team) else {
-                continue;
-            };
-            if self.0.len() >= MAX_BEARERS && !self.0.contains_key(&bearer) {
+            let is_known = self.0.contains_key(&bearer);
+            if !is_followed(view, bearer) || !is_known && self.0.len() >= MAX_BEARERS {
                 continue;
             }
             let ring = self.0.entry(bearer).or_insert(Ring {
-                side,
                 orbs: [orb; AROUND],
                 count: 0,
             });
             ring.put(orb);
         }
-        self.0.retain(|&id, ring| is_followed(view, id, ring));
     }
 }
 
@@ -78,7 +71,12 @@ fn conjured(event: &EventKind) -> Option<(EntityId, AbilityId)> {
     }
 }
 
-/// Whether every cast of a hero is told. One of the enemy may conjure others out of sight.
-fn is_followed(view: &WorldView, id: EntityId, ring: &Ring) -> bool {
-    view.unit(id).is_some() || view.viewer.is_none_or(|viewer| viewer == ring.side)
+/// Whether every cast of a bearer is told, and it still has an ability to cast. An enemy may conjure
+/// others while it is out of sight. A dead hero of the own side has its orbs when it is back, and
+/// until then the view has it as the unit of its player. Anything else has left the world.
+fn is_followed(view: &WorldView, id: EntityId) -> bool {
+    match view.unit(id) {
+        Some(unit) => unit.abilities.iter().any(|slot| Orbs::is_orb(slot.id)),
+        None => view.players.iter().any(|player| player.unit == Some(id)),
+    }
 }
