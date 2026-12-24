@@ -8,6 +8,7 @@ pub mod api;
 #[cfg(feature = "snapshot")]
 pub mod capture;
 pub mod gpu;
+mod refusals;
 
 pub use gemdota2_client::{
     AudioGains, Client, ClientError, DashboardView, HostCommand, HostEvent, LocalRecording,
@@ -51,6 +52,7 @@ use gemdota2_render::{
     from_wgpu_format, pack_texture_residency_key, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
+use refusals::Refusals;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -142,8 +144,25 @@ struct ModelPoolSpec {
 enum ModelAdmission {
     /// Its data is still on the way.
     Pending,
-    Failed,
+    /// There was no more room than this.
+    Refused(u64),
+    /// No room would help it.
+    Broken,
+    /// It has nothing to draw, as what only marks a place does.
+    Empty,
     Resident(ModelId),
+}
+
+impl ModelAdmission {
+    /// What an `err` in the way of a model means, with this much room.
+    const fn refused_by(err: &gemdota2_render::Error, room: u64) -> Self {
+        match err {
+            gemdota2_render::Error::Limit(_) | gemdota2_render::Error::DrawBudget(_) => {
+                Self::Refused(room)
+            }
+            _ => Self::Broken,
+        }
+    }
 }
 
 /// Tells of each unit that stands still because its pose was refused, once for as long as it does.
@@ -249,20 +268,19 @@ pub(crate) struct GpuScene {
     /// Warned of once.
     has_too_many_trees: bool,
     world_upload_cursor: Option<WorldUploadCursor>,
-    failed_world: bool,
+    refused_world: Refusals<()>,
     last_world_stats: Option<WorldUploadStats>,
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
-    /// The models that could not be taken in, each with the room there was then.
-    failed_actors: BTreeMap<(Link<Model>, u16), u64>,
+    refused_actors: Refusals<(Link<Model>, u16)>,
     actor_pool_caps: BTreeMap<ModelId, usize>,
     particle_models: BTreeMap<ParticleModelKey, ParticleModelPool>,
-    failed_particle_models: BTreeSet<ParticleModelKey>,
+    refused_particle_models: Refusals<ParticleModelKey>,
     scene_worlds: BTreeMap<Link<World>, StaticWorldHandle>,
-    failed_scene_worlds: BTreeSet<Link<World>>,
+    refused_scene_worlds: Refusals<Link<World>>,
     portrait_bg_pages: BTreeMap<Link<Texture>, PageId>,
-    failed_portrait_bgs: BTreeSet<Link<Texture>>,
+    refused_backdrops: Refusals<Link<Texture>>,
     particle_pages: BTreeMap<Link<Texture>, PageId>,
-    failed_particles: BTreeSet<Link<Texture>>,
+    refused_particles: Refusals<Link<Texture>>,
     live_particles: LiveParticleEngine,
     drawn_models: Vec<DrawnModel>,
     had_live_particles: bool,
@@ -288,6 +306,8 @@ pub(crate) struct GpuScene {
     uploaded_overlay_slots: BTreeSet<usize>,
     /// Slots drawn as nothing because the file of their picture is still loading.
     awaited_overlay_slots: BTreeSet<usize>,
+    /// Slots drawn as nothing because their picture could not be taken in.
+    refused_overlay_slots: Refusals<usize>,
     material_texture_slots: Option<([u8; 32], BTreeSet<usize>)>,
     released_consumed_slots: BTreeSet<usize>,
     last_release_watermark: Option<BlobReleaseWatermark>,
@@ -1329,9 +1349,12 @@ impl Presenter {
         Ok(self.client.on_event(at, event)?)
     }
 
-    /// Configure the GPU residency byte ceiling applied to newly initialized `Renderer`s.
+    /// How many bytes the world, models and pictures may take on the GPU from now on.
     pub fn set_gpu_max_bytes(&mut self, max_bytes: u64) {
         self.gpu_max_bytes = max_bytes;
+        if let Some(scene) = &mut self.scene {
+            scene.renderer.set_max_bytes(max_bytes);
+        }
     }
 
     #[must_use]
@@ -1808,7 +1831,7 @@ impl Presenter {
                 }
                 #[cfg(not(feature = "snapshot"))]
                 let _ = mutated_3d;
-                (done, scene.failed_world)
+                (done, scene.is_world_refused())
             };
             if world_failed {
                 let scene = self.scene.as_mut().expect("scene built above");
@@ -1848,7 +1871,7 @@ impl Presenter {
             let overlays_ready =
                 scene.overlay_page_generation == self.client.overlay_page_generation();
             let world_ready =
-                scene.world_admitted || scene.failed_world || target_match_world.is_none();
+                scene.world_admitted || scene.is_world_refused() || target_match_world.is_none();
             let mut actors_ready = true;
             for (_tpl, rig) in self.client.cast().every_rig() {
                 if !scene.actor_models.contains_key(&(rig.model, rig.skin))
@@ -1915,7 +1938,7 @@ impl Presenter {
                     .flatten()
                 {
                     let idx = p.get() as usize;
-                    if idx >= base && !scene.uploaded_overlay_slots.contains(&idx) {
+                    if idx >= base && !scene.is_slot_settled(idx) {
                         needed_pages.push(idx);
                     }
                 }
@@ -2353,7 +2376,7 @@ impl Presenter {
                     .client
                     .particle_texture_links()
                     .iter()
-                    .all(|l| s.particle_pages.contains_key(l) || s.failed_particles.contains(l))
+                    .all(|link| s.is_page_settled(*link))
         });
         let match_steady_ready = in_match
             && self.client.pending_transition_target().is_none()
@@ -2405,7 +2428,7 @@ impl Presenter {
             .enumerate()
             .skip(base)
         {
-            if scene.uploaded_overlay_slots.contains(&idx) {
+            if scene.is_slot_settled(idx) {
                 continue;
             }
             if let OverlayPageSource::Pack(link) = entry
@@ -2467,8 +2490,7 @@ impl Presenter {
         }
         let mut pending_particle_tex: BTreeSet<Link<Texture>> = BTreeSet::new();
         for &link in client.particle_texture_links() {
-            if !scene.particle_pages.contains_key(&link) && !scene.failed_particles.contains(&link)
-            {
+            if !scene.is_page_settled(link) {
                 pending_particle_tex.insert(link);
             }
         }
@@ -3008,20 +3030,20 @@ impl GpuScene {
             forest: ForestSlots::default(),
             has_too_many_trees: false,
             world_upload_cursor: None,
-            failed_world: false,
+            refused_world: Refusals::default(),
             last_world_stats: None,
             actor_models: BTreeMap::new(),
-            failed_actors: BTreeMap::new(),
+            refused_actors: Refusals::default(),
             actor_pool_caps: BTreeMap::new(),
             particle_models: BTreeMap::new(),
-            failed_particle_models: BTreeSet::new(),
+            refused_particle_models: Refusals::default(),
             drawn_models: Vec::new(),
             scene_worlds: BTreeMap::new(),
-            failed_scene_worlds: BTreeSet::new(),
+            refused_scene_worlds: Refusals::default(),
             portrait_bg_pages: BTreeMap::new(),
-            failed_portrait_bgs: BTreeSet::new(),
+            refused_backdrops: Refusals::default(),
             particle_pages: BTreeMap::new(),
-            failed_particles: BTreeSet::new(),
+            refused_particles: Refusals::default(),
             live_particles: LiveParticleEngine::default(),
             had_live_particles: false,
             untold: Vec::new(),
@@ -3040,6 +3062,7 @@ impl GpuScene {
             base_overlay_pages: 0,
             uploaded_overlay_slots: BTreeSet::new(),
             awaited_overlay_slots: BTreeSet::new(),
+            refused_overlay_slots: Refusals::default(),
             material_texture_slots: None,
             released_consumed_slots: BTreeSet::new(),
             last_release_watermark: None,
@@ -3052,11 +3075,42 @@ impl GpuScene {
         })
     }
 
-    /// Whether a model could not be taken in, and there is no more room for it than there was.
+    /// How many bytes more the GPU has room for.
+    fn room(&self) -> u64 {
+        self.renderer.available_budget().remaining_payload_bytes
+    }
+
+    /// Whether a model could not be taken in, and could not now.
     fn has_failed(&self, link: Link<Model>, skin: u16) -> bool {
-        let room = self.renderer.available_budget().remaining_payload_bytes;
-        let failed = self.failed_actors.get(&(link, skin));
-        failed.is_some_and(|&was| room <= was)
+        self.refused_actors.stands(&(link, skin), self.room())
+    }
+
+    /// Whether something of the match that there was no room for may fit now.
+    fn is_another_try_due(&self) -> bool {
+        let room = self.room();
+        self.refused_actors.any_is_due(room)
+            || self.refused_particle_models.any_is_due(room)
+            || self.refused_particles.any_is_due(room)
+    }
+
+    fn is_world_refused(&self) -> bool {
+        self.refused_world.stands(&(), self.room())
+    }
+
+    /// Whether all has been done for a picture of the interface that can be done now.
+    fn is_slot_settled(&self, slot: usize) -> bool {
+        self.uploaded_overlay_slots.contains(&slot)
+            || self.refused_overlay_slots.stands(&slot, self.room())
+    }
+
+    /// Whether all has been done for a picture that effects draw with that can be done now.
+    fn is_page_settled(&self, link: Link<Texture>) -> bool {
+        self.particle_pages.contains_key(&link) || self.refused_particles.stands(&link, self.room())
+    }
+
+    fn is_particle_model_settled(&self, key: &ParticleModelKey) -> bool {
+        self.particle_models.contains_key(key)
+            || self.refused_particle_models.stands(key, self.room())
     }
 
     fn admit_actor_model(
@@ -3082,14 +3136,29 @@ impl GpuScene {
         };
         match self.admit_model(pack, assets, spec, residency_failures)? {
             ModelAdmission::Pending => Ok(false),
-            ModelAdmission::Failed => {
-                let room = self.renderer.available_budget().remaining_payload_bytes;
-                if self.failed_actors.insert(map_key, room).is_none() {
-                    tracing::warn!(room, "a model could not be taken in, its units stay unseen");
+            ModelAdmission::Refused(room) => {
+                if self.refused_actors.refuse(map_key, room) {
+                    let model = link;
+                    tracing::warn!(
+                        ?model,
+                        skin,
+                        room,
+                        "no room for a model, its units stay unseen"
+                    );
                 }
                 Ok(false)
             }
+            ModelAdmission::Broken => {
+                self.refused_actors.give_up(map_key);
+                tracing::warn!(model = ?link, skin, "a model is broken, its units stay unseen");
+                Ok(false)
+            }
+            ModelAdmission::Empty => {
+                self.refused_actors.give_up(map_key);
+                Ok(false)
+            }
             ModelAdmission::Resident(resident_id) => {
+                self.refused_actors.forget(&map_key);
                 self.actor_models.insert(map_key, resident_id);
                 self.actor_pool_caps.insert(resident_id, capacity);
                 Ok(true)
@@ -3116,24 +3185,34 @@ impl GpuScene {
         let Some(lod) = model.levels().next() else {
             return Ok(ModelAdmission::Pending);
         };
+        let mask = spec.mask.unwrap_or(model.default_mask);
+        if model
+            .visible(lod, mask)
+            .all(|mesh| mesh.primitives.is_empty())
+        {
+            return Ok(ModelAdmission::Empty);
+        }
         let avail = self.renderer.available_budget();
         let staging_bytes = UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
         let mut upload = Upload::new(pack, assets, staging_bytes);
-        let staged = avail.remaining_buckets > 0
-            && staging_bytes > 0
-            && upload
-                .model_for_renderer(
-                    &self.renderer,
-                    model,
-                    lod,
-                    spec.mask.unwrap_or(model.default_mask),
-                    usize::from(spec.skin),
-                    spec.capacity as u32,
-                )
-                .is_ok();
-        if !staged {
+        if avail.remaining_buckets == 0 || staging_bytes == 0 {
             *residency_failures = residency_failures.saturating_add(1);
-            return Ok(ModelAdmission::Failed);
+            return Ok(ModelAdmission::Refused(avail.remaining_payload_bytes));
+        }
+        let staged = upload.model_for_renderer(
+            &self.renderer,
+            model,
+            lod,
+            mask,
+            usize::from(spec.skin),
+            spec.capacity as u32,
+        );
+        if let Err(err) = staged {
+            *residency_failures = residency_failures.saturating_add(1);
+            return Ok(ModelAdmission::refused_by(
+                &err,
+                avail.remaining_payload_bytes,
+            ));
         }
         match upload.admit_into(
             &mut self.renderer,
@@ -3146,7 +3225,7 @@ impl GpuScene {
                 .map_or(ModelAdmission::Pending, |&id| ModelAdmission::Resident(id))),
             Err(err) if is_recoverable_residency_error(&err) => {
                 *residency_failures = residency_failures.saturating_add(1);
-                Ok(ModelAdmission::Failed)
+                Ok(ModelAdmission::refused_by(&err, self.room()))
             }
             Err(err) => Err(err.into()),
         }
@@ -3187,6 +3266,13 @@ impl GpuScene {
         Ok(refused)
     }
 
+    /// Go without the world of the match for now, and leave no part of it on the GPU.
+    fn refuse_world(&mut self) -> Result<(), PresentError> {
+        let _ = self.release_main_world()?;
+        self.refused_world.refuse((), self.room());
+        Ok(())
+    }
+
     /// Release all resident and partially-uploaded main-world static groups and environment
     /// textures in place without destroying `Renderer`, overlay pages, or offscreen menu worlds.
     fn release_main_world(&mut self) -> Result<bool, PresentError> {
@@ -3205,7 +3291,7 @@ impl GpuScene {
         self.world_admitted = false;
         self.forest = ForestSlots::default();
         self.admitted_world_link = None;
-        self.failed_world = false;
+        self.refused_world.forget_all();
         self.last_world_stats = None;
         self.released_consumed_slots.clear();
         self.last_release_watermark = None;
@@ -3232,6 +3318,7 @@ impl GpuScene {
             self.overlay_glyph_side = glyph_side;
             self.uploaded_overlay_slots.clear();
             self.awaited_overlay_slots.clear();
+            self.refused_overlay_slots.forget_all();
             self.overlay_page_generation = client.overlay_page_generation();
             self.overlay_atlas_generation = client.overlay_atlas_generation();
             enabled = true;
@@ -3266,7 +3353,7 @@ impl GpuScene {
         budget: &mut TransitionBudget,
         counters: &mut ResidencyCounters<'_>,
     ) -> Result<(bool, bool), PresentError> {
-        if self.failed_world {
+        if self.is_world_refused() {
             return Ok((false, false));
         }
         let map_assets = gemdota2_client::hydrate::active_map_assets(desc, target_map);
@@ -3304,8 +3391,7 @@ impl GpuScene {
                 remaining_payload_bytes = avail.remaining_payload_bytes,
                 "world admission skipped due to exhausted GPU budget"
             );
-            let _ = self.release_main_world()?;
-            self.failed_world = true;
+            self.refuse_world()?;
             *counters.residency_failures = counters.residency_failures.saturating_add(1);
             return Ok((false, true));
         }
@@ -3358,8 +3444,7 @@ impl GpuScene {
             }
             Err(err) if is_recoverable_residency_error(&err) => {
                 tracing::warn!(error = %err, "world admission failed; releasing partial world");
-                let _ = self.release_main_world()?;
-                self.failed_world = true;
+                self.refuse_world()?;
                 *counters.residency_failures = counters.residency_failures.saturating_add(1);
                 Ok((false, true))
             }
@@ -3393,8 +3478,7 @@ impl GpuScene {
                 .enumerate()
                 .skip(base)
                 .filter(|(idx, entry)| {
-                    matches!(entry, OverlayPageSource::Owned(_))
-                        && !self.uploaded_overlay_slots.contains(idx)
+                    matches!(entry, OverlayPageSource::Owned(_)) && !self.is_slot_settled(*idx)
                 })
                 .map(|(idx, _)| idx)
                 .collect();
@@ -3414,11 +3498,12 @@ impl GpuScene {
             Phase::Starting | Phase::Playing | Phase::Ended(_)
         );
         let needs_main_world = !self.world_admitted
-            && !self.failed_world
+            && !self.is_world_refused()
             && (active_match_phase || pack.boot_descriptor_key().is_none());
         if client.pending_transition_target().is_none()
             && self.world_upload_cursor.is_none()
             && !needs_main_world
+            && !self.is_another_try_due()
             && !client.holding_live_match_surface()
             && !self.renderer.needs_prepare()
             && self.pack_graph == Some(graph)
@@ -3482,7 +3567,10 @@ impl GpuScene {
             client.phase(),
             Phase::Starting | Phase::Playing | Phase::Ended(_)
         );
-        if !self.world_admitted && !self.failed_world && (active_match_phase || desc.is_none()) {
+        if !self.world_admitted
+            && !self.is_world_refused()
+            && (active_match_phase || desc.is_none())
+        {
             let (_done, world_mutated) = self.admit_target_world(
                 pack,
                 assets,
@@ -3500,7 +3588,7 @@ impl GpuScene {
 
         // 5. Admit newly-ready particle sprite textures (bounded by `budget` while holding).
         for &link in client.particle_texture_links() {
-            if self.particle_pages.contains_key(&link) || self.failed_particles.contains(&link) {
+            if self.is_page_settled(link) {
                 continue;
             }
             if budget.exhausted() {
@@ -3534,9 +3622,7 @@ impl GpuScene {
     /// room for it.
     fn has_pages_of_effects(&self, client: &Client) -> bool {
         let mut links = client.particle_texture_links().iter();
-        links.all(|link| {
-            self.particle_pages.contains_key(link) || self.failed_particles.contains(link)
-        })
+        links.all(|link| self.is_page_settled(*link))
     }
 
     fn sync_overlay_generation(&mut self, client: &Client) {
@@ -3545,6 +3631,7 @@ impl GpuScene {
             self.renderer.reset_overlay_static_pages();
             self.uploaded_overlay_slots.clear();
             self.awaited_overlay_slots.clear();
+            self.refused_overlay_slots.forget_all();
             self.overlay_page_generation = generation;
         }
     }
@@ -3563,7 +3650,7 @@ impl GpuScene {
         for &idx in slots {
             if idx < OVERLAY_STATIC_PAGE_BASE as usize
                 || idx >= entries.len()
-                || self.uploaded_overlay_slots.contains(&idx)
+                || self.is_slot_settled(idx)
             {
                 continue;
             }
@@ -3623,6 +3710,8 @@ impl GpuScene {
                         counters.overlay_upload_fallbacks.saturating_add(1);
                     *counters.residency_failures = counters.residency_failures.saturating_add(1);
                     self.renderer.set_overlay_page_placeholder_at(idx)?;
+                    self.refused_overlay_slots.refuse(idx, self.room());
+                    continue;
                 }
                 Err(err) => return Err(err.into()),
             }
@@ -3757,7 +3846,7 @@ impl GpuScene {
         // 3. Bounded particle sprite texture admission within the same frame budget.
         let mut particles_done = true;
         for &link in client.particle_texture_links() {
-            if self.particle_pages.contains_key(&link) || self.failed_particles.contains(&link) {
+            if self.is_page_settled(link) {
                 continue;
             }
             if budget.exhausted() {
@@ -3776,7 +3865,7 @@ impl GpuScene {
                 mutated_3d = true;
                 let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
                 budget.charge(delta.max(1), 1);
-            } else if !self.failed_particles.contains(&link) {
+            } else if !self.is_page_settled(link) {
                 particles_done = false;
             }
         }
@@ -3786,7 +3875,7 @@ impl GpuScene {
             && models_done
             && world_done
             && particles_done
-            && !self.failed_world;
+            && !self.is_world_refused();
         if mutated_3d {
             if all_done {
                 self.renderer.prepare()?;
@@ -3983,9 +4072,7 @@ impl GpuScene {
                     skin: 0,
                     mask,
                 };
-                if self.particle_models.contains_key(&key)
-                    || self.failed_particle_models.contains(&key)
-                {
+                if self.is_particle_model_settled(&key) {
                     continue;
                 }
                 if budget.exhausted() {
@@ -3996,7 +4083,7 @@ impl GpuScene {
                     mutated = true;
                     let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
                     budget.charge(delta.max(1), 1);
-                } else if !self.failed_particle_models.contains(&key) {
+                } else if !self.is_particle_model_settled(&key) {
                     done = false;
                 }
             }
@@ -4011,7 +4098,7 @@ impl GpuScene {
         key: ParticleModelKey,
         residency_failures: &mut u64,
     ) -> Result<bool, PresentError> {
-        if self.particle_models.contains_key(&key) || self.failed_particle_models.contains(&key) {
+        if self.is_particle_model_settled(&key) {
             return Ok(false);
         }
         let Some(AssetState::Ready(model)) = pack.key(key.link).map(|key| assets.get(key)) else {
@@ -4026,8 +4113,20 @@ impl GpuScene {
         };
         match self.admit_model(pack, assets, spec, residency_failures)? {
             ModelAdmission::Pending => Ok(false),
-            ModelAdmission::Failed => {
-                self.failed_particle_models.insert(key);
+            ModelAdmission::Refused(room) => {
+                if self.refused_particle_models.refuse(key, room) {
+                    let model = key.link;
+                    tracing::warn!(?model, room, "no room for a model that effects draw");
+                }
+                Ok(false)
+            }
+            ModelAdmission::Broken => {
+                self.refused_particle_models.give_up(key);
+                tracing::warn!(model = ?key.link, "a model that effects draw is broken");
+                Ok(false)
+            }
+            ModelAdmission::Empty => {
+                self.refused_particle_models.give_up(key);
                 Ok(false)
             }
             ModelAdmission::Resident(resident) => {
@@ -4038,6 +4137,7 @@ impl GpuScene {
                     bones: model.bones.len(),
                     reach: model_reach(model, key.mask),
                 };
+                self.refused_particle_models.forget(&key);
                 self.particle_models.insert(key, pool);
                 Ok(true)
             }
@@ -4053,18 +4153,18 @@ impl GpuScene {
         particle_upload_failures: &mut u64,
         residency_failures: &mut u64,
     ) -> Result<bool, PresentError> {
-        if self.particle_pages.contains_key(&link) || self.failed_particles.contains(&link) {
+        if self.is_page_settled(link) {
             return Ok(false);
         }
         let Some(key) = pack.key(link) else {
-            self.failed_particles.insert(link);
+            self.refused_particles.give_up(link);
             *particle_upload_failures = particle_upload_failures.saturating_add(1);
             return Ok(false);
         };
         match assets.get(key) {
             AssetState::Pending => Ok(false),
             AssetState::Missing(_) => {
-                self.failed_particles.insert(link);
+                self.refused_particles.give_up(link);
                 *particle_upload_failures = particle_upload_failures.saturating_add(1);
                 Ok(false)
             }
@@ -4097,7 +4197,7 @@ impl GpuScene {
                         Ok(page) => match self.renderer.admit_page(rkey, Some(rkey), &page) {
                             Ok(page) => page,
                             Err(err) if is_recoverable_residency_error(&err) => {
-                                self.failed_particles.insert(link);
+                                self.refused_particles.refuse(link, self.room());
                                 *particle_upload_failures =
                                     particle_upload_failures.saturating_add(1);
                                 *residency_failures = residency_failures.saturating_add(1);
@@ -4106,7 +4206,7 @@ impl GpuScene {
                             Err(err) => return Err(err.into()),
                         },
                         Err(_) => {
-                            self.failed_particles.insert(link);
+                            self.refused_particles.give_up(link);
                             *particle_upload_failures = particle_upload_failures.saturating_add(1);
                             return Ok(false);
                         }
@@ -4121,6 +4221,7 @@ impl GpuScene {
                         return Err(err.into());
                     }
                 }
+                self.refused_particles.forget(&link);
                 self.particle_pages.insert(link, page);
                 Ok(true)
             }
@@ -4136,7 +4237,7 @@ impl GpuScene {
         residency_failures: &mut u64,
     ) -> Result<bool, PresentError> {
         if self.portrait_bg_pages.contains_key(&texture)
-            || self.failed_portrait_bgs.contains(&texture)
+            || self.refused_backdrops.stands(&texture, self.room())
         {
             return Ok(false);
         }
@@ -4152,7 +4253,8 @@ impl GpuScene {
                     Ok(page) => Some(page),
                     Err(err) if is_recoverable_residency_error(&err) => {
                         *residency_failures = residency_failures.saturating_add(1);
-                        None
+                        self.refused_backdrops.refuse(texture, self.room());
+                        return Ok(false);
                     }
                     Err(err) => return Err(err.into()),
                 },
@@ -4162,7 +4264,7 @@ impl GpuScene {
             _ => None,
         };
         let Some(page) = page else {
-            self.failed_portrait_bgs.insert(texture);
+            self.refused_backdrops.give_up(texture);
             return Ok(false);
         };
         self.portrait_bg_pages.insert(texture, page);
@@ -4203,7 +4305,7 @@ impl GpuScene {
             }
             if let Some(wlink) = sp.world_link
                 && !self.scene_worlds.contains_key(&wlink)
-                && !self.failed_scene_worlds.contains(&wlink)
+                && !self.refused_scene_worlds.stands(&wlink, self.room())
                 && let Some(wkey) = pack.key(wlink)
                 && let AssetState::Ready(world) = assets.get(wkey)
                 && assets.is_closure_resolved(pack, wkey)
@@ -4212,7 +4314,7 @@ impl GpuScene {
                 let staging_bytes =
                     UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
                 if avail.remaining_buckets == 0 || staging_bytes == 0 {
-                    self.failed_scene_worlds.insert(wlink);
+                    self.refused_scene_worlds.refuse(wlink, self.room());
                     *residency_failures = residency_failures.saturating_add(1);
                 } else {
                     let mut upload = Upload::new(pack, assets, staging_bytes);
@@ -4230,7 +4332,7 @@ impl GpuScene {
                             admitted_any = true;
                         }
                         Err(err) if is_recoverable_residency_error(&err) => {
-                            self.failed_scene_worlds.insert(wlink);
+                            self.refused_scene_worlds.refuse(wlink, self.room());
                             *residency_failures = residency_failures.saturating_add(1);
                         }
                         Err(err) => return Err(err.into()),

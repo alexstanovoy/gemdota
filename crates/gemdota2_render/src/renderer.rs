@@ -1101,6 +1101,11 @@ impl Renderer {
         )
     }
 
+    /// Nothing that is there already goes for want of room, however little is left.
+    pub fn set_max_bytes(&mut self, max_bytes: u64) {
+        self.config.max_bytes = max_bytes;
+    }
+
     /// Remaining GPU residency capacity available for subsequent world/model/page admissions.
     #[must_use]
     pub fn available_budget(&self) -> ResidencyBudget {
