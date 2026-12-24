@@ -91,7 +91,7 @@ impl Desk {
 /// How many milliseconds ahead of the card the press of a button begins to sound that was made
 /// before a frame of this length. The button is let go of beside itself, so that it does nothing.
 fn click(desk: &mut Desk, nanos: u64) -> i64 {
-    let pixel = desk.ear.panel(&["DOTASettingsButton"]);
+    let pixel = desk.ear.panel(&["DOTASettingsRebornButton"]);
     desk.ear.client.take_sounded();
     let at = desk.ear.now();
     let point = |desk: &mut Desk, at, gesture, pixel| {
@@ -103,7 +103,7 @@ fn click(desk: &mut Desk, nanos: u64) -> i64 {
     point(desk, at, Gesture::Down, pixel);
     desk.frame(nanos);
     let sounded = desk.ear.client.take_sounded();
-    let click = sounded.iter().find(|s| s.event == "ui_select_md");
+    let click = sounded.iter().find(|s| s.event == "ui_rollover_micro");
     let starts = click.expect("a click that sounds at once").at.0 as i64;
     let played = desk.ear.client.supervisor_mut().metrics().played.0 as i64;
     let at = desk.ear.now();

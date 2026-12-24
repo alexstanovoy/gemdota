@@ -412,7 +412,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         .expect("sync initial settings");
 
     // Click Settings button on Dashboard -> opens modal and sets PopupBackgroundBlur!
-    let settings_btn_px = panel_center_px(menu.dashboard_ui().unwrap(), "DOTASettingsButton");
+    let settings_btn_px = panel_center_px(menu.dashboard_ui().unwrap(), "DOTASettingsRebornButton");
     menu.on_dashboard_pointer(
         t0,
         Phase::Offline,
@@ -441,7 +441,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     expect(
         (menu.settings_open(), dash_blurred),
         Expected::contract(
-            "clicking DOTASettingsButton opens Settings modal and activates Dashboard PopupBackgroundBlur",
+            "clicking DOTASettingsRebornButton opens Settings modal and activates Dashboard PopupBackgroundBlur",
             (true, true),
         ),
     );

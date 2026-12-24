@@ -14,7 +14,7 @@ const SILENT: [&[&str]; 4] = [&[]; 4];
 /// What turning to a page of the menu sounds like.
 const PAGE: &[&str] = &["ui_topmenu_select", "ui_topmenu_swt"];
 /// What the style of the gear gives to a press.
-const GEAR: &[&str] = &["ui_settings_slide_in", "ui_select_md"];
+const GEAR: &[&str] = &["ui_rollover_micro"];
 
 /// A place in the menu with nothing to point at.
 const BESIDE_THE_MENU: [u32; 2] = [4, 400];
@@ -109,7 +109,7 @@ fn first_on_screen(ear: &Ear, kind: &str) -> [u32; 2] {
 #[test]
 fn the_gear_and_a_switch_of_the_settings_answer_as_stock_does() {
     let mut ear = Ear::at_menu();
-    let gear: &[&str] = &["DOTASettingsButton"];
+    let gear: &[&str] = &["DOTASettingsRebornButton"];
     check(&mut ear, BESIDE_THE_MENU, &[(gear, [&[], GEAR, &[], &[]])]);
     settle(&mut ear, BESIDE_THE_MENU);
     let switch = first_on_screen(&ear, "ToggleButton");
@@ -156,7 +156,10 @@ fn a_press_that_is_dragged_away_is_heard_as_a_press_and_no_more() {
         drag.map(|made| step(&mut ear, made))
     };
     expect(
-        [dragged(&["TopBarLearn"]), dragged(&["DOTASettingsButton"])],
+        [
+            dragged(&["TopBarLearn"]),
+            dragged(&["DOTASettingsRebornButton"]),
+        ],
         Expected::contract(
             "nothing is heard of letting go elsewhere",
             [steps(SILENT), steps([&[], GEAR, &[], &[]])],

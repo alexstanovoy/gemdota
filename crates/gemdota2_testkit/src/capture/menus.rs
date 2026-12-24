@@ -47,7 +47,7 @@ pub struct MenuStage {
 use Step::{Click, ClickAndWait, ClickCard, Leave, PointAtCard};
 
 const HEROES: Step = Click(&["TopBarHeroes"]);
-const OPEN_SETTINGS: Step = Click(&["DOTASettingsButton"]);
+const OPEN_SETTINGS: Step = Click(&["DOTASettingsRebornButton"]);
 /// Two of its panels are named `CloseButton`. The one that closes it comes first.
 const CLOSE_SETTINGS: [&str; 2] = ["@first:PopupSettingsReborn", "@first:Button"];
 const ABOUT: Step = Click(&["HeroesSecondaryNav", "HeroesAbout"]);

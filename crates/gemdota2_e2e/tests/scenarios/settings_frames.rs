@@ -92,7 +92,7 @@ fn boxed_frames_after_a_cold_start(behind: Behind) -> Vec<(usize, usize)> {
     };
     until(&mut screen, |presenter| {
         let shown = presenter.active_ui();
-        shown.is_some_and(|ui| ui.resolve(ui.root(), "DOTASettingsButton").is_ok())
+        shown.is_some_and(|ui| ui.resolve(ui.root(), "DOTASettingsRebornButton").is_ok())
     });
     if matches!(behind, Behind::Match) {
         let now = at(screen.now);

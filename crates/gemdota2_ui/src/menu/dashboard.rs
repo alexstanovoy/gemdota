@@ -864,7 +864,7 @@ fn build_shell(
             "TopBarViolators",
             "PlusButtonParticlesOverlay",
             "TopBarDescendingContent",
-            "DOTASettingsRebornButton",
+            "DOTASettingsButton",
             "DOTASettingsViolator",
         ],
     );
@@ -918,14 +918,6 @@ fn build_shell(
             ..Default::default()
         },
     );
-    let settings_btn = element(top, "DOTASettingsButton")?;
-    if !settings_btn
-        .classes
-        .iter()
-        .any(|c| c == "ActiveSettingsButton")
-    {
-        settings_btn.classes.push("ActiveSettingsButton".into());
-    }
 
     let mut doc = Document::from(layout);
 
@@ -1202,7 +1194,7 @@ impl Dashboard {
             (nav_buttons[1], MenuAction::OpenPage(MenuPage::Heroes)),
             (nav_buttons[2], MenuAction::OpenPage(MenuPage::Lobbies)),
             (nav_buttons[3], MenuAction::OpenPage(MenuPage::Ladder)),
-            (ui.named("DOTASettingsButton")?, MenuAction::Settings),
+            (ui.named("DOTASettingsRebornButton")?, MenuAction::Settings),
             (quit_button, MenuAction::Quit),
             (profile_dock, MenuAction::OpenPage(MenuPage::Profile)),
             (return_btn, MenuAction::ReturnToGame),
