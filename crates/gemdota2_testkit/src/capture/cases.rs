@@ -3505,6 +3505,13 @@ fn build_hud_shop_neutrals_tab(replay: &Path, pack: &Path) -> FrameSpec {
         false,
         250_000_000,
     );
+    push_click(
+        &mut spec.pointer_steps,
+        &["shop", "ViewAllButton"],
+        false,
+        false,
+        250_000_000,
+    );
     spec.pointer_steps.push(PointerStep::hover_panel(
         &["shop", "GridNeutralsCategory", "@first:DOTAShopItem"],
         TOOLTIP_SETTLE_NS,
@@ -3518,7 +3525,10 @@ fn verify_hud_shop_neutrals_tab(cap: &FrameCapture) -> Vec<String> {
         cap.ui.panels.iter().map(|p| (p.slot, p)).collect();
     if let Some(cat) = find_panel(&cap.ui.panels, "GridNeutralsCategory") {
         if !cat.classes.iter().any(|c| c == "ShowAllNeutralItems") {
-            errs.push("expected .ShowAllNeutralItems on #GridNeutralsCategory".into());
+            errs.push(
+                "expected .ShowAllNeutralItems on #GridNeutralsCategory after clicking #ViewAllButton"
+                    .into(),
+            );
         }
         let shop_items: Vec<&PanelSnapshot> = cap
             .ui

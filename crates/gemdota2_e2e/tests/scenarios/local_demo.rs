@@ -209,17 +209,6 @@ fn embedded_hero_demo_handles_high_ability_count_heroes_and_web_entrypoint() {
         .as_ref()
         .and_then(|f| f.hero(SlotId(0)))
         .map_or(0, |h| h.observation().abilities.len());
-    let invoker_vis = snap
-        .frame
-        .as_ref()
-        .and_then(|f| f.hero(SlotId(0)))
-        .map_or(0, |h| {
-            h.observation()
-                .abilities
-                .iter()
-                .filter(|a| a.visible)
-                .count()
-        });
     hud.bind(&snap, client.session().app().quotes_for(&snap))
         .expect("bind high-ability hero HUD without limit error");
     let hud_elements = hud
@@ -234,9 +223,9 @@ fn embedded_hero_demo_handles_high_ability_count_heroes_and_web_entrypoint() {
         .iter()
         .any(|c| c == "SixAbilities");
     expect(
-        (invoker_abs >= 6, has_six == (invoker_vis >= 6)),
+        (invoker_abs >= 6, has_six),
         Expected::contract(
-            "high-ability hero exposes >=6 abilities and matches SixAbilities on #HUDElements to visible count",
+            "high-ability hero exposes >=6 abilities and has SixAbilities on #HUDElements before it invokes any",
             (true, true),
         ),
     );
@@ -1789,7 +1778,8 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         ),
     );
 
-    // 7b. Open stock HeroPickerCard picker, filter via #HeroSearchTextEntry ("axe"), and pick Axe.
+    // 7b. Open stock HeroPickerCard picker, search via #HeroSearchTextEntry ("axe"), and pick Axe.
+    // The cards all stay, and what is not found has no action. Traxex is found with Axe.
     click_demo_id(&mut client, &mut clock, "SpawnHeroButton");
     let visible_cards_before_search = {
         let ui = client.hud_ui().expect("hud");
@@ -1808,16 +1798,18 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .expect("type search char");
     }
     step(&mut client, &mut clock, 3);
-    let visible_cards_after_search = {
+    let (visible_cards_after_search, found_cards, axe_card) = {
         let ui = client.hud_ui().expect("hud");
         let list = ui.resolve(demo_root_id, "HeroList").expect("HeroList");
-        ui.descendants(list)
-            .expect("desc")
-            .iter()
+        let cards = ui.descendants(list).expect("desc").iter();
+        let cards: Vec<_> = cards
             .filter(|p| p.classes.iter().any(|c| c == "HeroPickerCard") && p.geometry.visible)
-            .count()
+            .collect();
+        let found: Vec<_> = cards.iter().filter(|p| p.action.is_some()).collect();
+        (cards.len(), found.len(), panel_center_px(ui, found[0].id))
     };
-    click_demo_id(&mut client, &mut clock, "DemoHeroPick0");
+    click_px(&mut client, &mut clock, axe_card);
+    step(&mut client, &mut clock, 3);
     let picked_name = {
         let ui = client.hud_ui().expect("hud");
         let lbl = ui
@@ -1828,12 +1820,13 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
     expect(
         (
             visible_cards_before_search >= 2,
-            visible_cards_after_search == 1,
+            visible_cards_after_search == visible_cards_before_search,
+            found_cards,
             picked_name.eq_ignore_ascii_case("Axe"),
         ),
         Expected::contract(
-            "stock HeroPickerCard grid filters live via #HeroSearchTextEntry and selects Axe",
-            (true, true, true),
+            "stock HeroPickerCard grid searches live via #HeroSearchTextEntry and selects Axe",
+            (true, true, 2, true),
         ),
     );
 
