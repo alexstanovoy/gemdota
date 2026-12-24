@@ -22,6 +22,7 @@ pub(super) struct ItemArt<'a> {
     pub switches: &'a Switches,
     /// Absent for who sees both sides.
     pub viewer: Option<Team>,
+    pub colorblind: bool,
 }
 
 impl MatchHud {
@@ -37,6 +38,7 @@ impl MatchHud {
             bearer,
             switches: frame.switches(),
             viewer: frame.perspective().viewer(),
+            colorblind: self.colorblind,
         }
     }
 }
@@ -66,12 +68,15 @@ impl<'a> ItemArt<'a> {
             item.dispenser
                 .filter(|wards| wards.sentry_active)
                 .map(|_| ItemFace::Sentries),
+            item.mode
+                .filter(|&mode| self.colorblind && mode == Attribute::Agility)
+                .map(|_| ItemFace::AgilityForColorblind),
             item.mode.map(face_of_attribute),
             is_on.map(|is_on| match is_on {
                 true => ItemFace::SwitchedOn,
                 false => ItemFace::SwitchedOff,
             }),
-            item.cooldown_left.is_zero().then_some(ItemFace::Ready),
+            (!item.cooldown_left.is_zero()).then_some(ItemFace::Cooling),
         ];
         let mut states = states.into_iter().flatten();
         states

@@ -268,6 +268,7 @@ pub struct MatchHud {
     talent_open: bool,
     talent_revision: u64,
     /// What each key of the open tree learns, by the number of its [`TalentPick`].
+    colorblind: bool,
     talent_picks: [Option<Action>; 3],
     /// Whether the open tree had something to learn.
     talent_offers: bool,
@@ -347,6 +348,7 @@ impl MatchHud {
             top_revision: 0,
             talent_open: false,
             talent_revision: 1,
+            colorblind: false,
             talent_picks: [None; 3],
             talent_offers: false,
             upgrade_choice: Default::default(),
@@ -480,6 +482,11 @@ impl MatchHud {
     }
 
     /// The icons of items that change with what is done with them.
+    /// Whether what is told apart by colour alone has the colours for those who do not see all of them.
+    pub fn set_colorblind(&mut self, colorblind: bool) {
+        self.colorblind = colorblind;
+    }
+
     pub fn set_item_faces(&mut self, faces: ItemFaces) {
         self.item_faces = faces;
     }
@@ -1726,6 +1733,7 @@ impl MatchHud {
                     cooldown: cooldown(a.cooldown_left.count(), frame.rate())?,
                     charges: (a.charges > 0 || !a.charge_restore_left.is_zero())
                         .then_some(u16::from(a.charges)),
+                    other_charges: None,
                     recharge: actor
                         .and_then(|unit| tooltip::charge_period(a, unit, &upgrades, frame.rate()))
                         .map(|period| recharge(a.charge_restore_left.count(), period, frame.rate()))
@@ -2293,6 +2301,12 @@ fn item_slot(
         icon: art.icon_of(value).cloned(),
         cooldown: cooldown(value.cooldown_left.count(), rate)?,
         charges: value.charges.map(u16::from),
+        other_charges: value.dispenser.map(|wards| {
+            u16::from(match wards.sentry_active {
+                true => wards.observers,
+                false => wards.sentries,
+            })
+        }),
         recharge: item_recharge(value, rate)?,
         passive: value.aim.is_none(),
         mana_cost: value

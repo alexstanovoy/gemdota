@@ -5330,6 +5330,7 @@ impl Client {
             if let Some(hud) = self.hud.match_hud_mut() {
                 hud.set_keys(self.router.keys());
                 hud.set_hero_marks(self.menu.hero_marks());
+                hud.set_colorblind(self.menu.is_colorblind());
             }
             let app = self.session.app();
             if self.hud.bind_snapshot(app, &snap)? {

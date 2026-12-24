@@ -47,6 +47,8 @@ pub struct Slot<T> {
     pub mana_cost: u16,
     pub cooldown: Option<Cooldown>,
     pub charges: Option<u16>,
+    /// How many there are of what the item holds beside what it uses next.
+    pub other_charges: Option<u16>,
     /// Until the next charge comes back, for what gets them back by itself. Nothing remains once it
     /// has them all.
     pub recharge: Option<Cooldown>,
@@ -77,6 +79,7 @@ impl<T> Default for Slot<T> {
             mana_cost: 0,
             cooldown: None,
             charges: None,
+            other_charges: None,
             recharge: None,
             hotkey: None,
             selected: false,
@@ -295,6 +298,9 @@ impl<T: Clone + Eq> Cell<T> {
             self.item && value.charges.is_some() && value.recharge.is_some(),
         )?;
         ui.set_progress(self.charge_ring, value.recharge.map(Cooldown::elapsed))?;
+        ui.toggle(id, "show_item_alt_charges", value.other_charges.is_some())?;
+        let other_charges = i32::from(value.other_charges.unwrap_or(0));
+        ui.number(id, "item_alt_charge_count", other_charges)?;
         ui.number(id, "mana_cost", i32::from(value.mana_cost))?;
         let seconds = cooldown.map_or(0, |c| c.remaining_micros.div_ceil(1_000_000));
         ui.number(id, "cooldown_timer", seconds as i32)?;

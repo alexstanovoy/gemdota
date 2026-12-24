@@ -123,7 +123,7 @@ tags! {
         Agility = 4,
         Intelligence = 5,
         Sentries = 6,
-        Ready = 7,
+        Cooling = 7,
         Empty = 8,
         OneCharge = 9,
         TwoCharges = 10,
@@ -136,6 +136,7 @@ tags! {
         IllusionRune = 17,
         InvisibilityRune = 18,
         ShieldRune = 19,
+        AgilityForColorblind = 20,
     }
 }
 

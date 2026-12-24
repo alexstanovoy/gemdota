@@ -25,9 +25,14 @@ pub(crate) const ITEM_FACES: &[(&str, ItemFace, &str)] = &[
     ),
     ("item_power_treads", Strength, "power_treads_str"),
     ("item_power_treads", Agility, "power_treads_agi"),
+    (
+        "item_power_treads",
+        AgilityForColorblind,
+        "power_treads_agi_colorblind",
+    ),
     ("item_power_treads", Intelligence, "power_treads_int"),
     ("item_ward_dispenser", Sentries, "ward_dispenser_sentry"),
-    ("item_tranquil_boots", Ready, "tranquil_boots_active"),
+    ("item_tranquil_boots", Cooling, "tranquil_boots_active"),
     ("item_bottle", Empty, "bottle_empty"),
     ("item_bottle", OneCharge, "bottle_small"),
     ("item_bottle", TwoCharges, "bottle_medium"),
@@ -42,10 +47,30 @@ pub(crate) const ITEM_FACES: &[(&str, ItemFace, &str)] = &[
     ("item_bottle", ShieldRune, "bottle_shield"),
 ];
 
+pub(crate) fn picture_path(picture: &str) -> String {
+    format!("panorama/images/items/{picture}_png.vtex_c")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use crate::Install;
+    use std::{collections::BTreeSet, path::PathBuf};
+
+    /// The client picks these pictures itself, so that its library has their names.
+    #[test]
+    fn every_face_is_a_picture_of_the_install_that_the_client_names() {
+        let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR"));
+        let install = Install::open(&dota_dir).expect("open the install");
+        let library = std::fs::read(dota_dir.join("bin/linuxsteamrt64/libclient.so"));
+        let library = library.expect("read the client library");
+        let names: BTreeSet<&[u8]> = library.split(|&byte| byte == 0).collect();
+        for (_, _, picture) in ITEM_FACES {
+            assert!(install.contains(&picture_path(picture)), "no {picture}");
+            let is_named = names.contains(picture.as_bytes());
+            assert!(is_named, "the client does not name {picture}");
+        }
+    }
 
     #[test]
     fn every_face_is_of_an_item_of_the_rules_and_has_a_state_of_its_own() {

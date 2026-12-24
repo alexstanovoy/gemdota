@@ -629,6 +629,10 @@ impl MenuStage {
         self.settings_store.bools.get("dota_enable_range_finder") == Some(&true)
     }
 
+    pub(crate) fn is_colorblind(&self) -> bool {
+        self.settings_store.bools.get("dota_hud_colorblind") == Some(&true)
+    }
+
     pub(crate) fn shows_damage_numbers(&self) -> bool {
         self.settings_store
             .bools

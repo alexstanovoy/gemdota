@@ -14,7 +14,10 @@ use super::{
     standing::{standing_units, worn_effects},
     world::{entity_lumps, read_map_overview, resolve_map_frame},
 };
-use crate::{Error, Result, item_faces::ITEM_FACES};
+use crate::{
+    Error, Result,
+    item_faces::{ITEM_FACES, picture_path},
+};
 use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
 use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_anim::SequenceGraph;
@@ -1179,8 +1182,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             else {
                 continue;
             };
-            let path = format!("panorama/images/items/{picture}_png.vtex_c");
-            let texture = plan.texture(&path, Class::Interface, Role::Colour)?;
+            let texture = plan.texture(&picture_path(picture), Class::Interface, Role::Colour)?;
             roots.hud_icons.insert(texture.id());
             item_faces.push(ItemFaceArt {
                 id: id.0,
