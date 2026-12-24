@@ -812,6 +812,12 @@ fn pause_and_invulnerability_look_the_same_whether_they_are_on() {
         screen.hand(Gesture::Move, [960, 400]);
         wait(&mut screen, 20);
         screen.save(&format!("demo_{name}_on"));
+        // The styles of the game draw a selected button like any other, so that the picture alone
+        // would hide a wrong state.
+        expect(
+            (name, screen.ui().panel(id).unwrap().state.selected),
+            Expected::contract("the button is not selected", (name, false)),
+        );
         let on = screen.colours(part);
         let other = off.iter().zip(&on).filter(|(off, on)| off != on).count();
         expect(

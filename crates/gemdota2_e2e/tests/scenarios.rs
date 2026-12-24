@@ -37,7 +37,7 @@ mod scenarios {
     mod hud_hands;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_heroes;
-    #[cfg(feature = "render")]
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_interactions;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_match;
