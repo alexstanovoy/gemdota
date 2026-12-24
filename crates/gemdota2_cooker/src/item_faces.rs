@@ -1,11 +1,11 @@
 //! The icons of items that look different in some state. The script of an item names one icon alone,
 //! and the client of build 7029 picks the others itself: these are the ones whose names it holds, by
 //! the state in which it was filmed to show them. Pictures without a name in it, as `buckler_active`,
-//! are never shown.
+//! are never shown. Those of Radiance and Stonefeather Satchel are missing here, as not every view tells
+//! their state: the client shows both as the shop does.
 use gemdota2_assets::ItemFace::{self, *};
 
 pub(crate) const ITEM_FACES: &[(&str, ItemFace, &str)] = &[
-    ("item_radiance", SwitchedOff, "radiance_inactive"),
     ("item_armlet", SwitchedOn, "armlet_active"),
     (
         "item_berserkers_sabatons",
@@ -13,16 +13,6 @@ pub(crate) const ITEM_FACES: &[(&str, ItemFace, &str)] = &[
         "berserkers_sabatons_active",
     ),
     ("item_rapier", SwitchedOn, "rapier_alt"),
-    (
-        "item_stonefeather_satchel",
-        SwitchedOn,
-        "stonefeather_satchel_feathers",
-    ),
-    (
-        "item_stonefeather_satchel",
-        SwitchedOff,
-        "stonefeather_satchel_rocks",
-    ),
     ("item_power_treads", Strength, "power_treads_str"),
     ("item_power_treads", Agility, "power_treads_agi"),
     (

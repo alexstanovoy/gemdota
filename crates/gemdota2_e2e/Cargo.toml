@@ -26,6 +26,7 @@ gemdota2_present = { workspace = true, features = ["snapshot"] }
 gemdota2_web.workspace = true
 dotaoss_core.workspace = true
 dotaoss_proto.workspace = true
+dotaoss_replay = { workspace = true, features = ["reader"] }
 gemdota2_engine.workspace = true
 gemdota2_scratch.workspace = true
 gemdota2_testkit.workspace = true

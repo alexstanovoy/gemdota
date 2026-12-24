@@ -67,25 +67,26 @@ pub(super) fn expect_face(seen: [f32; 3], filmed: [u8; 3], what: &'static str) {
 
 // ---- items ----
 
+/// Whether an Armlet is on is told by its effect. Of a Radiance nothing tells it, and it keeps the
+/// icon that it has in the shop.
 #[test]
-fn a_radiance_and_an_armlet_show_whether_they_are_on() {
+fn an_armlet_shows_whether_it_is_on_and_a_radiance_stays_as_in_the_shop() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::JUGGERNAUT);
     give(&mut screen, &["item_radiance", "item_armlet"]);
-    screen.save("faces_fresh");
-    expect_face(face(&screen, 0), [221, 175, 39], "Radiance is on at first");
-    expect_face(face(&screen, 1), [107, 77, 89], "Armlet is off at first");
-    for slot in [0, 1] {
-        press_key(&mut screen, SLOT_KEYS[slot], 20);
+    let armlets = [
+        ("fresh", [107, 77, 89], "Armlet is off at first"),
+        ("switched", [140, 94, 106], "Armlet is switched on"),
+        ("again", [107, 77, 89], "Armlet is off again"),
+    ];
+    for (name, armlet, what) in armlets {
+        screen.save(&format!("faces_{name}"));
+        expect_face(face(&screen, 0), [221, 175, 39], "Radiance as in the shop");
+        expect_face(face(&screen, 1), armlet, what);
+        for key in &SLOT_KEYS[..2] {
+            press_key(&mut screen, key, 20);
+        }
     }
-    screen.save("faces_switched");
-    expect_face(face(&screen, 0), [149, 105, 44], "Radiance is switched off");
-    expect_face(face(&screen, 1), [140, 94, 106], "Armlet is switched on");
-    for slot in [0, 1] {
-        press_key(&mut screen, SLOT_KEYS[slot], 20);
-    }
-    expect_face(face(&screen, 0), [221, 175, 39], "Radiance is on again");
-    expect_face(face(&screen, 1), [107, 77, 89], "Armlet is off again");
 }
 
 #[test]
@@ -299,15 +300,17 @@ fn what_is_switched_by_hand_shows_the_picture_of_its_state() {
         curio_boost: false,
     };
     screen.act(Action::Setup(satchel));
-    let sides = [
+    // Not every match tells its side, so it has the icon of the shop on both of them.
+    let icons = [
+        "stonefeather_satchel",
         "stonefeather_satchel_feathers",
         "stonefeather_satchel_rocks",
     ];
     let slot = "inventory_neutral_slot";
-    for wanted in [sides[0], sides[1], sides[0]] {
+    for _ in 0..3 {
         // It takes six seconds until it can be used again.
         wait(&mut screen, 400);
-        expect_icon(&screen, &install, slot, wanted, &sides);
+        expect_icon(&screen, &install, slot, icons[0], &icons);
         let neutral = ItemSlot(NEUTRAL_SLOT as u8);
         screen.act(Action::Use(neutral, Target::None));
     }

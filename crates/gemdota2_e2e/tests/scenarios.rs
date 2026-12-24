@@ -109,7 +109,6 @@ mod scenarios {
     mod sounds;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod spells;
-    mod switched_items;
     mod team;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod transitions;

@@ -1050,7 +1050,7 @@ impl MatchHud {
                 faces: &self.hud_portraits,
             },
         );
-        let item_art = self.item_art(frame, unit);
+        let item_art = self.item_art(unit);
         let mut items = if let Some(actor) = unit {
             inventory(
                 &actor.items,
@@ -1144,7 +1144,7 @@ impl MatchHud {
             unready: self.unready.as_ref(),
             abilities: &self.abilities,
             inventory: items,
-            handling: self.items.handling(self.item_art(frame, unit)),
+            handling: self.items.handling(self.item_art(unit)),
             stash,
             hero: match (unit_player, unit) {
                 (Some(p), Some(actor)) if p.unit == Some(actor.id) => {
@@ -2350,7 +2350,7 @@ fn inventory(
     }
     if let Some(neutral) = neutral {
         slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
-        slots.neutral.icon = art.icon_of_neutral(neutral).cloned();
+        slots.neutral.icon = art.icons.get(&neutral.artifact).cloned();
         slots.neutral.learned = true;
         slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
     }

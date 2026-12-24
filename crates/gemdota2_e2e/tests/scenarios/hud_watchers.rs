@@ -5,15 +5,17 @@ use super::{
     hud_states::{expect_face, expect_icon, face},
     screen::{Screen, at},
 };
-use dotaoss_proto::{Cheat, HeroId, ItemSlot, Order, RuneKind, SlotId, Target, Team};
+use dotaoss_proto::{Cheat, Fixed, HeroId, ItemSlot, Order, RuneKind, SlotId, Target, Team};
+use dotaoss_replay::reader::scan_keyframes;
 use gemdota2_engine::api::{Action, Control, Input, Perspective, Phase, Tick};
 use gemdota2_feed::Match;
 use gemdota2_present::Modifiers;
 use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Install, Server, expect};
+use std::io::Cursor;
 
-const ON: [u8; 3] = [221, 175, 39];
-const OFF: [u8; 3] = [149, 105, 44];
+/// The icon of a Radiance in the shop.
+const RADIANCE: [u8; 3] = [221, 175, 39];
 /// Longer than the time between two keyframes of a recording.
 const LONG: usize = 1080;
 
@@ -47,6 +49,28 @@ impl Play {
     fn tick(&mut self) -> u32 {
         self.own.frame().header().tick
     }
+
+    /// The other hero walks until the own one does not reach it any more.
+    fn part(&mut self) {
+        let away = |x: Fixed| x + Fixed::from_int(1500);
+        let place = |client: &mut Client, seat| {
+            let frame = client.frame();
+            let hero = frame.hero(SlotId(seat)).expect("a hero");
+            hero.position()
+        };
+        let own = place(&mut self.own, 0);
+        let seen = self.other.frame().presented();
+        let mut target = own;
+        target.x = away(away(own.x));
+        self.other.act(Input::Play(seen, Action::Move(target)));
+        for _ in 0..600 {
+            self.pass(1);
+            if place(&mut self.other, 1).x > away(own.x) {
+                return;
+            }
+        }
+        panic!("the other hero did not get away");
+    }
 }
 
 /// The recording of what is played, and what `play` tells of it.
@@ -67,10 +91,11 @@ fn record<T>(name: &str, play: impl FnOnce(&mut Play) -> T) -> (Vec<u8>, T) {
     (std::fs::read(&path).expect("a recording"), told)
 }
 
-/// Axe buys a Radiance, switches it off, and on again after more than one keyframe. Nobody is near
-/// him all the while. The recording, and the first ticks after both switches.
+/// Axe buys a Radiance, switches it off, and on again after more than one keyframe. The other Axe is
+/// out of its reach by then. The recording, and the first ticks after both switches.
 fn match_with_a_radiance(name: &str) -> (Vec<u8>, [u32; 2]) {
     record(name, |play| {
+        play.part();
         play.give("item_radiance");
         [(); 2].map(|()| {
             play.use_first();
@@ -80,6 +105,30 @@ fn match_with_a_radiance(name: &str) -> (Vec<u8>, [u32; 2]) {
             tick
         })
     })
+}
+
+/// Makes the end of a stretch between two keyframes unreadable. Its tick is still told, for which the
+/// reader unpacks its first two MiB. Its frame of Zstandard (RFC 8878) stays as long as it was.
+fn spoil(stretch: &mut [u8]) {
+    const MAGIC: usize = 4;
+    const WINDOW: usize = 1;
+    expect(
+        stretch[MAGIC],
+        Expected::self_check("the frame has nothing but blocks", 0),
+    );
+    let readable = stretch.len() / 20 * 19;
+    let mut block = MAGIC + 1 + WINDOW;
+    while block < stretch.len() {
+        let head = [stretch[block], stretch[block + 1], stretch[block + 2], 0];
+        let head = u32::from_le_bytes(head);
+        let is_repeated = head >> 1 & 3 == 1;
+        let length = if is_repeated { 1 } else { head as usize >> 3 };
+        let body = block + 3..block + 3 + length;
+        block = body.end;
+        if body.start > readable {
+            stretch[body].fill(0xff);
+        }
+    }
 }
 
 /// A recording that stands still, with the first hero on the HUD.
@@ -110,39 +159,61 @@ fn seek(screen: &mut Screen, tick: u32) {
     tell(screen, Input::Transport(Control::Seek(Tick::new(tick))), 40);
 }
 
+/// No view tells whether a Radiance is on, and so it has the icon of the shop all the while.
 #[test]
-fn a_seek_never_turns_the_icon_of_a_radiance_round() {
+fn a_radiance_has_the_icon_of_the_shop_for_every_watcher_on_or_off() {
     let _gpu = super::gpu_permit();
     let (bytes, [off, on]) = match_with_a_radiance("watched_radiance");
     let mut screen = watch(bytes);
     let steps = [
-        (off - 10, ON, "it is on before it is switched off"),
-        (off + 10, OFF, "and off right after that"),
-        (on - 10, OFF, "it is still off after another keyframe"),
-        (off + 10, OFF, "and when one goes back"),
-        (on + 10, ON, "it is on after it was switched on"),
-        (on + 900, ON, "and still on after one more keyframe"),
+        (off - 10, "before it is switched off"),
+        (off + 10, "right after that"),
+        (on - 10, "after another keyframe"),
+        (off + 10, "when one goes back"),
+        (on + 10, "after it was switched on"),
+        (on + 900, "after one more keyframe"),
     ];
-    for (tick, wanted, what) in steps {
+    for (tick, what) in steps {
         for perspective in [Perspective::Spectator, Perspective::Team(Team::Radiant)] {
             tell(&mut screen, Input::Perspective(perspective), 0);
             seek(&mut screen, tick);
-            expect_face(face(&screen, 0), wanted, what);
+            expect_face(face(&screen, 0), RADIANCE, what);
         }
     }
-    // The other way of reading a recording again: the same tick with another perspective.
-    tell(&mut screen, Input::Perspective(Perspective::Spectator), 40);
-    expect_face(
-        face(&screen, 0),
-        ON,
-        "it is on in the other perspective as well",
-    );
-
-    seek(&mut screen, on - 10);
-    screen.save("watched_radiance_off");
+    seek(&mut screen, off - 10);
     tell(&mut screen, Input::Transport(Control::Resume), 90);
-    screen.save("watched_radiance_on");
-    expect_face(face(&screen, 0), ON, "played over the switch, it is on");
+    screen.save("watched_radiance");
+    expect_face(face(&screen, 0), RADIANCE, "when a switch is played over");
+}
+
+/// Whoever drags the slider waits for each seek. The time that one takes is that of the ticks it reads,
+/// and those are the ones since the nearest keyframe, whatever the heroes have: what is before it
+/// cannot be read here.
+#[test]
+fn a_seek_reads_nothing_from_before_the_nearest_keyframe() {
+    let (mut bytes, _) = match_with_a_radiance("seek_with_a_radiance");
+    let keyframes = scan_keyframes(&mut Cursor::new(&bytes)).expect("the keyframes");
+    let [(_, start), (last, end)] = keyframes[..] else {
+        panic!("a match of two keyframes: {keyframes:?}");
+    };
+    spoil(&mut bytes[start as usize..end as usize]);
+    for perspective in [Perspective::Spectator, Perspective::Team(Team::Radiant)] {
+        let seek = |tick: u32| {
+            let mut session = Match::recording(bytes.clone(), at(0), perspective)
+                .expect("the first tick can be read");
+            let seek = Input::Transport(Control::Seek(Tick::new(tick)));
+            session.input(at(1), seek).ok()?;
+            Some(session.snapshot(at(1)).frame?.header().tick)
+        };
+        expect(
+            seek(last - 10),
+            Expected::self_check("the stretch before is spoiled", None),
+        );
+        expect(
+            seek(last + 100),
+            Expected::contract("the seek does not need it", Some(last + 100)),
+        );
+    }
 }
 
 #[test]

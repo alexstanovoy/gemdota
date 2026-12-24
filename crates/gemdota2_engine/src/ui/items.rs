@@ -182,7 +182,7 @@ impl MatchHud {
         let shop = &self.shop;
         self.items.see(frame, unit, seat, |item| shop.has(item));
         let stash = &self.items.items[BAG_SLOTS..];
-        let art = self.item_art(frame, unit);
+        let art = self.item_art(unit);
         for (slot, item) in shown.stash.iter_mut().zip(stash) {
             if let Some(item) = item {
                 *slot = item_slot(item, i32::MAX, frame.rate(), art)?;
