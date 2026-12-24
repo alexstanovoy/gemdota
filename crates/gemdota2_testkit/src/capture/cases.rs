@@ -3162,7 +3162,8 @@ fn verify_hud_topbar_live_player_ult_diamond(cap: &FrameCapture) -> Vec<String> 
             }
         }
     }
-    // Verify all 10 TopBar player-color strips (#PlayerColor) exist with PlayerColor0..9 classes.
+    // Verify all 10 TopBar player-color strips (#PlayerColor) exist. The first place of a side has a
+    // hero and its PlayerColor0..9 class, and those that nobody has are without one.
     for idx in 0..10 {
         let slot_id = if idx < 5 {
             format!("RadiantPlayer{idx}")
@@ -3171,8 +3172,13 @@ fn verify_hud_topbar_live_player_ult_diamond(cap: &FrameCapture) -> Vec<String> 
         };
         let color_cls = format!("PlayerColor{idx}");
         if let Some(slot) = find_panel(&cap.ui.panels, &slot_id) {
-            if !slot.classes.iter().any(|c| c == &color_cls) {
-                errs.push(format!("expected .{color_cls} on TopBar #{slot_id}"));
+            let colors = slot.classes.iter().filter(|c| c.starts_with("PlayerColor"));
+            let colors: Vec<_> = colors.map(String::as_str).collect();
+            let expected: &[&str] = if idx % 5 == 0 { &[&color_cls] } else { &[] };
+            if colors != expected {
+                errs.push(format!(
+                    "expected {expected:?} on TopBar #{slot_id}, got {colors:?}"
+                ));
             }
             let has_strip = cap.ui.panels.iter().any(|p| {
                 p.visible

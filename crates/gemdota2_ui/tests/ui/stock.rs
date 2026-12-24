@@ -4493,7 +4493,24 @@ fn topbar_player_colors_empty_bars_right_aligned_courier_and_buyback_header() {
     hud.bind(UiTime::ZERO, &facts).unwrap();
     hud.ui.present(UiTime::from_micros(2_000_000)).unwrap();
 
-    // 1) All 10 TopBar slots resolve Dota 7029's exact HeroSlot0Color..HeroSlot9Color on #PlayerColor.
+    // 1) An empty TopBar slot has a white #PlayerColor.
+    for empty_slot in ["RadiantPlayer1", "DirePlayer4"] {
+        let slot = hud.ui.resolve(hud.ui.root(), empty_slot).unwrap();
+        let strip = hud.ui.resolve(slot, "PlayerColor").unwrap();
+        assert_eq!(
+            hud.ui.panel(strip).unwrap().style.background,
+            Some([0xFF; 4]),
+            "empty {empty_slot} #PlayerColor must be white"
+        );
+    }
+
+    // 2) All 10 TopBar slots resolve Dota 7029's exact HeroSlot0Color..HeroSlot9Color on #PlayerColor.
+    let empty = facts.top.clone();
+    for slot in facts.top.radiant.iter_mut().chain(&mut facts.top.dire) {
+        slot.hero.get_or_insert(HeroId::new(2).unwrap());
+    }
+    hud.bind(UiTime::from_micros(2_010_000), &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(2_020_000)).unwrap();
     let expected_colors: [[u8; 4]; 10] = [
         [0x33, 0x75, 0xFF, 0xFF],
         [0x66, 0xFF, 0xBF, 0xFF],
@@ -4523,7 +4540,10 @@ fn topbar_player_colors_empty_bars_right_aligned_courier_and_buyback_header() {
         );
     }
 
-    // 2) Empty TopBar slots never paint black HealthBar/ManaBar under Alt or Spectator mode.
+    // 3) Empty TopBar slots never paint black HealthBar/ManaBar under Alt or Spectator mode.
+    facts.top = empty;
+    hud.bind(UiTime::from_micros(2_030_000), &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(2_040_000)).unwrap();
     for empty_slot in [
         "RadiantPlayer1",
         "RadiantPlayer2",
@@ -4552,7 +4572,7 @@ fn topbar_player_colors_empty_bars_right_aligned_courier_and_buyback_header() {
         );
     }
 
-    // 3) Courier controls right-aligned inside #courier with all 4 buttons (Select, Burst, Shield, Deliver).
+    // 4) Courier controls right-aligned inside #courier with all 4 buttons (Select, Burst, Shield, Deliver).
     let courier = hud.ui.resolve(hud.ui.root(), "courier").unwrap();
     let courier_rect = hud.ui.panel(courier).unwrap().geometry.rect;
     let controls = hud.ui.resolve(courier, "CourierControls").unwrap();

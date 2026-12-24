@@ -17,6 +17,11 @@ DOTAHud #spectator_options.ExpandBroadcastControls #FogDropDown {
     visibility: visible;
 }
 
+/* The strip over a place in the top bar that nobody has. */
+DOTATopBarPlayer #PlayerColor {
+    background-color: white;
+}
+
 DOTATopBarPlayer.PlayerColor0 #PlayerColor,
 DOTAScoreboardPlayer.PlayerColor0 #PlayerColor {
     background-color: HeroSlot0Color;

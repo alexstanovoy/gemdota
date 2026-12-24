@@ -111,13 +111,10 @@ pub struct TopBar {
 
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let mut top = stock.layout("DOTATopBar")?;
-    for (team_index, team) in ["Radiant", "Dire"].into_iter().enumerate() {
+    for team in ["Radiant", "Dire"] {
         let parent = element(root(&mut top)?, &format!("TopBar{team}PlayersContainer"))?;
         for slot in 0..5 {
-            let mut player = widget("DOTATopBarPlayer", format!("{team}Player{slot}"));
-            player
-                .classes
-                .push(format!("PlayerColor{}", team_index * 5 + slot));
+            let player = widget("DOTATopBarPlayer", format!("{team}Player{slot}"));
             parent.children.push(player);
         }
     }
@@ -610,6 +607,9 @@ impl Status {
             {
                 continue;
             }
+            // A place that nobody has is white.
+            let colour = format!("PlayerColor{index}");
+            ui.toggle(id, &colour, player.hero.is_some())?;
             let portrait = ui.resolve(id, "HeroImage")?;
             ui.bind_image(portrait, player.portrait.clone())?;
             ui.bind_action(portrait, player.action)?;
