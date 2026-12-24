@@ -53,6 +53,8 @@ mod scenarios {
     mod hud_roster;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_shop;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_states;
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;

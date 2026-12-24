@@ -890,6 +890,13 @@ mod chromium {
         let web = web.expect("capture the demo in the browser");
         let mut failures = Vec::new();
         for ((stage, native), web) in DemoStage::ALL.iter().zip(&native).zip(&web) {
+            let is_shown = stage.shown().is_none_or(|name| {
+                let mut panels = native.ui.panels.iter();
+                panels.any(|panel| panel.id == name && panel.visible)
+            });
+            if !is_shown {
+                failures.push(format!("{}: what it is of is not there", stage.id()));
+            }
             let compared = compare_captures(native, web, &ParityPolicy::native_vs_web());
             if let Some(out) = capture_out_dir() {
                 save_comparison_artifacts(&out, stage.id(), native, web, &compared)

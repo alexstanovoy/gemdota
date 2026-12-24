@@ -1,5 +1,5 @@
 //! The HUD of the hero demo with what a hand opens there: the pictures of build 7029 that show the
-//! picker, the neutral items, and what is told of a hero.
+//! picker, the neutral items, what is told of a hero, and what Invoker chooses and looks up.
 use super::{
     CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameSpec, PointerGesture,
     PointerStep,
@@ -12,6 +12,10 @@ const VIEWPORT: [u32; 2] = [1920, 1080];
 const SETTLED: u64 = 500_000_000;
 /// A place in the world beside the hero, for a spell.
 const GROUND: [u32; 2] = [1100, 400];
+/// The button of the demo panel that gives a Scepter, which has no name.
+const SCEPTER_BUTTON: [u32; 2] = [140, 364];
+/// Where a drag over the world begins and how far it has come.
+const DRAG: [[u32; 2]; 2] = [[700, 300], [1000, 520]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemoStage {
@@ -29,10 +33,18 @@ pub enum DemoStage {
     ItemTree,
     /// The ring around the charges of Sniper, one of which is on its way back.
     ChargeRing,
+    /// The window in which Invoker chooses what his Scepter does, with one option selected.
+    UpgradeChoice,
+    /// The card that tells the spells of Invoker.
+    SpellCard,
+    /// What is told of the innate ability of Kunkka.
+    Innate,
+    /// The box of a drag that selects units.
+    SelectionBox,
 }
 
 impl DemoStage {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::Picker,
         Self::Neutrals,
         Self::EmptySlot,
@@ -40,6 +52,10 @@ impl DemoStage {
         Self::Madstone,
         Self::ItemTree,
         Self::ChargeRing,
+        Self::UpgradeChoice,
+        Self::SpellCard,
+        Self::Innate,
+        Self::SelectionBox,
     ];
 
     #[must_use]
@@ -52,6 +68,10 @@ impl DemoStage {
             Self::Madstone => "demo_madstone",
             Self::ItemTree => "demo_item_tree",
             Self::ChargeRing => "demo_charge_ring",
+            Self::UpgradeChoice => "demo_upgrade_choice",
+            Self::SpellCard => "demo_spell_card",
+            Self::Innate => "demo_innate",
+            Self::SelectionBox => "demo_selection_box",
         }
     }
 
@@ -89,13 +109,38 @@ impl DemoStage {
                 ],
                 &["quickbuy", "ShopButton"],
             ),
+            Self::UpgradeChoice => (
+                &[
+                    &["inventory_slot_0", "AbilityButton"],
+                    &["AghanimUpgradePicker", "Option1"],
+                ],
+                &["AghanimUpgradePicker", "Option1"],
+            ),
+            Self::SpellCard => (
+                &[&["abilities", "Ability5", "InvokerSpellCardButton"]],
+                &["InvokerSpellCard", "HideNames"],
+            ),
+            Self::Innate => (&[], &["@first:DOTAInnateDisplay", "InnateIcon"]),
+            Self::SelectionBox => (&[], &["quickbuy", "ShopButton"]),
+        }
+    }
+
+    /// What must be on the screen for the picture to show anything, by its name.
+    #[must_use]
+    pub const fn shown(self) -> Option<&'static str> {
+        match self {
+            Self::UpgradeChoice => Some("AghanimUpgradePicker"),
+            Self::SpellCard => Some("InvokerSpellCard"),
+            Self::Innate => Some("DOTATooltipInnateWindow"),
+            _ => None,
         }
     }
 
     #[must_use]
     pub fn spec(self, pack: &Path) -> FrameSpec {
         let hero = match self {
-            Self::EmptySlot => HeroId::INVOKER,
+            Self::EmptySlot | Self::UpgradeChoice | Self::SpellCard => HeroId::INVOKER,
+            Self::Innate => HeroId::KUNKKA,
             Self::Aghanim => HeroId::HUSKAR,
             Self::ChargeRing => HeroId::SNIPER,
             _ => HeroId::AXE,
@@ -108,7 +153,14 @@ impl DemoStage {
                 PointerStep::panel_gesture(path, PointerGesture::Up, SETTLED),
             ]
         };
-        let mut pointer_steps: Vec<_> = clicks.iter().flat_map(press).collect();
+        let mut pointer_steps = Vec::new();
+        if self == Self::UpgradeChoice {
+            pointer_steps.extend([
+                PointerStep::pixel_gesture(SCEPTER_BUTTON, PointerGesture::Down, 0),
+                PointerStep::pixel_gesture(SCEPTER_BUTTON, PointerGesture::Up, SETTLED),
+            ]);
+        }
+        pointer_steps.extend(clicks.iter().flat_map(press));
         if self == Self::ChargeRing {
             pointer_steps.extend([
                 PointerStep::pixel_gesture(GROUND, PointerGesture::Down, 0),
@@ -116,7 +168,15 @@ impl DemoStage {
             ]);
             pointer_steps.extend([(); 60].map(|()| PointerStep::move_pixel(GROUND, SETTLED)));
         }
-        pointer_steps.push(PointerStep::hover_panel(rest, SETTLED));
+        if self == Self::SelectionBox {
+            let [from, to] = DRAG;
+            pointer_steps.extend([
+                PointerStep::pixel_gesture(from, PointerGesture::Down, 0),
+                PointerStep::move_pixel(to, SETTLED),
+            ]);
+        } else {
+            pointer_steps.push(PointerStep::hover_panel(rest, SETTLED));
+        }
         FrameSpec {
             id: self.id().to_owned(),
             scene: CaptureScene::HeroDemo {
