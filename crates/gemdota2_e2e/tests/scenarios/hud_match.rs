@@ -166,25 +166,39 @@ fn the_marks_on_a_shield_are_as_dark_as_in_the_game() {
 }
 
 /// The colour of each row of the health and of the mana under it in the bar of a kind with this
-/// name over it: the middle one of the pixels in the left part of the bar, which is full.
+/// name over it: the middle one of the pixels in the left part of the bar, which is full. Of the bars
+/// that are whole in the picture and clear of the panels it is the one nearest to whole pixels, as
+/// all of the game are.
 fn rows(stage: HudStage, kind: &str, name: Option<&str>) -> Vec<[u8; 3]> {
     let frame = frame(stage);
-    let mut plates = frame.ui.world_plates.iter();
+    let [across, down] = [frame.image.width, frame.image.height].map(|side| side as i32);
+    let is_whole = |[x, y, width, height]: [i32; 4]| {
+        x >= 0 && y >= 0 && x + width <= across && y + height <= down * 3 / 4
+    };
+    let plates = frame.ui.world_plates.iter();
     let plate = plates
-        .find(|plate| plate.class == kind && plate.name.as_deref() == name)
+        .filter(|plate| plate.class == kind && plate.name.as_deref() == name)
+        .filter(|plate| is_whole(plate.frame_q6.map(|side| side / 64)))
+        .min_by_key(|plate| plate.frame_q6[1] % 64)
         .expect(kind);
     let [x, y, _, height] = plate.frame_q6.map(|side| (side / 64) as usize);
-    let across = frame.image.width as usize;
     let row = |line: usize| {
         let mut pixels: Vec<[u8; 3]> = (x + 4..x + 24)
-            .map(|column| (line * across + column) * 4)
+            .map(|column| (line * across as usize + column) * 4)
             .map(|at| [0, 1, 2].map(|part| frame.rgba8[at + part]))
             .collect();
         pixels.sort_by_key(|pixel| pixel.iter().map(|part| u32::from(*part)).sum::<u32>());
         pixels[pixels.len() / 2]
     };
+    let rows: Vec<_> = (y..y + height).map(row).collect();
     let is_lit = |row: &[u8; 3]| row.iter().any(|part| *part > 80);
-    (y..y + height).map(row).filter(is_lit).collect()
+    if !kind.starts_with("PlateCreep") {
+        return rows.into_iter().filter(is_lit).collect();
+    }
+    // The picture of a creep's bar has the ground above and under its black edges.
+    let from_edge = rows.into_iter().skip_while(is_lit);
+    let inside = from_edge.skip_while(|row| !is_lit(row));
+    inside.take_while(is_lit).collect()
 }
 
 /// Each row of a bar has the colour the same row has in build 7029: the shades of health from the
@@ -225,6 +239,20 @@ fn the_bars_have_the_shades_of_the_game_row_by_row() {
         [103, 24, 1],
         [85, 17, 0],
     ];
+    let creep = [
+        [75, 139, 54],
+        [74, 133, 53],
+        [64, 117, 45],
+        [64, 117, 45],
+        [64, 117, 45],
+    ];
+    let foe_creep = [
+        [122, 68, 50],
+        [120, 65, 49],
+        [105, 57, 42],
+        [105, 57, 42],
+        [105, 57, 42],
+    ];
     let hero = |health: [[u8; 3]; 8]| [&health[..], &mana[..]].concat();
     let bars = [
         (
@@ -240,6 +268,13 @@ fn the_bars_have_the_shades_of_the_game_row_by_row() {
             hero(ally),
         ),
         (HudStage::Roshan, "PlateBoss", None, boss.to_vec()),
+        (HudStage::Creeps, "PlateCreepAlly", None, creep.to_vec()),
+        (
+            HudStage::Creeps,
+            "PlateCreepEnemy",
+            None,
+            foe_creep.to_vec(),
+        ),
     ];
     for (stage, kind, name, wanted) in bars {
         let seen = rows(stage, kind, name);

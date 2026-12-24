@@ -293,12 +293,12 @@
 }
 
 .PlateCreepAlly #HPBar .ProgressBarLeft {
-    wash-color: #1f6b10;
+    wash-color: #8fff67;
 }
 
 .PlateCreepEnemy #HPBar .ProgressBarLeft,
 .PlateCreepNeutral #HPBar .ProgressBarLeft {
-    wash-color: #781c10;
+    wash-color: #e67f5f;
 }
 
 /* --- Notched bars of the stock sheet (`healthbar_sheet.vtex`), each in the colour of its side --- */

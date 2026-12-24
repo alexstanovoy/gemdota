@@ -45,6 +45,8 @@ struct Recording {
     open: u32,
     /// The hero of Radiant is where a Tormentor hangs in its chasm.
     tormentor: u32,
+    /// Creeps of both sides have come to the open ground.
+    creeps: u32,
     roshan: [i32; 2],
     courier: [i32; 2],
     barracks: [i32; 2],
@@ -67,10 +69,12 @@ pub enum HudStage {
     Barracks,
     Ancient,
     Tormentor,
+    /// The open ground with a wave of either side.
+    Creeps,
 }
 
 impl HudStage {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Units,
         Self::Roshan,
         Self::Base,
@@ -79,6 +83,7 @@ impl HudStage {
         Self::Barracks,
         Self::Ancient,
         Self::Tormentor,
+        Self::Creeps,
     ];
 
     #[must_use]
@@ -92,6 +97,7 @@ impl HudStage {
             Self::Barracks => "hud_barracks",
             Self::Ancient => "hud_ancient",
             Self::Tormentor => "hud_tormentor",
+            Self::Creeps => "hud_creeps",
         }
     }
 
@@ -107,6 +113,7 @@ impl HudStage {
             Self::Barracks => (recording.open, recording.barracks),
             Self::Ancient => (recording.open, recording.ancient),
             Self::Tormentor => (recording.tormentor, CHASM),
+            Self::Creeps => (recording.creeps, OPEN_GROUND),
         };
         FrameSpec {
             id: self.id().to_owned(),
@@ -186,8 +193,8 @@ fn place(view: &WorldView, kind: UnitKind) -> [i32; 2] {
 }
 
 /// The night, then the day of a later hour at which nothing protects the base of Radiant any more,
-/// and a visit to the Tormentor. Tells the last tick of each.
-fn later_hours(players: &mut [Client; 2]) -> [u32; 3] {
+/// a visit to the Tormentor, and creeps on the open ground. Tells the last tick of each.
+fn later_hours(players: &mut [Client; 2]) -> [u32; 4] {
     setup(&mut players[0], Cheat::TimeOfDay { night: true });
     let night = wait(players, TURN_TICKS);
     let view = players[0].frame().snapshot();
@@ -205,7 +212,12 @@ fn later_hours(players: &mut [Client; 2]) -> [u32; 3] {
     }
     let open = wait(players, TURN_TICKS);
     setup(&mut players[0], teleport([CHASM[0] - 550, CHASM[1]]));
-    [night, open, wait(players, CAST_TICKS)]
+    let tormentor = wait(players, CAST_TICKS);
+    for (enemy, aside) in [(false, -350), (true, 350)] {
+        let at = beside(OPEN_GROUND, aside, aside / 2);
+        setup(&mut players[0], Cheat::CreateCreeps { enemy, at });
+    }
+    [night, open, tormentor, wait(players, 2 * LEAD_TICKS)]
 }
 
 /// The recording is whole once the server is gone.
@@ -279,7 +291,7 @@ fn play(path: &Path) -> Recording {
         }
     }
     wait(&mut players, 4 * LEAD_TICKS);
-    let [night, open, tormentor] = later_hours(&mut players);
+    let [night, open, tormentor, creeps] = later_hours(&mut players);
     let [radiant, dire] = &mut players;
     radiant.act(Input::Leave);
     dire.act(Input::EndTurn);
@@ -291,6 +303,7 @@ fn play(path: &Path) -> Recording {
         night,
         open,
         tormentor,
+        creeps,
         roshan: whole(dotaoss_core::ROSHAN_DAY_PIT),
         courier,
         barracks,
