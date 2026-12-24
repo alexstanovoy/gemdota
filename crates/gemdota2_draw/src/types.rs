@@ -889,7 +889,10 @@ pub struct PointLightDraw {
 pub struct Environment {
     pub sky_tint: [f32; 3],
     pub ambient_direction: [f32; 3],
+    /// Colours the light on the rims of heroes. Black stands for none given, and leaves it white.
     pub ambient_unscaled: [f32; 3],
+    /// Whether nothing at all falls on what is drawn, and its rims stay dark as well.
+    pub is_unlit: bool,
     pub shade: [f32; 3],
     pub shade_unscaled: [f32; 3],
     pub ground: [f32; 3],
@@ -935,6 +938,7 @@ impl Default for Environment {
             sky_tint: [0.0; 3],
             ambient_direction: [0.0; 3],
             ambient_unscaled: [0.0; 3],
+            is_unlit: false,
             shade: [0.0; 3],
             shade_unscaled: [0.0; 3],
             ground: [0.0; 3],

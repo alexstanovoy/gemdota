@@ -300,7 +300,7 @@ pub(crate) fn view_uniform(view: View, viewport: [u32; 2]) -> Result<GpuFrame, E
         fog_bounds: view.fog_bounds,
         planes: frusta,
         fraction: view.sample.raw(),
-        unused: 0,
+        is_unlit: u32::from(e.is_unlit),
         time: [0.0, e.water_z, 0.0, lut_enabled],
         viewport: viewport.map(|n| n as f32),
     })

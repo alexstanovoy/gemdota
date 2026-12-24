@@ -520,6 +520,8 @@ pub struct EnvironmentSnapshot {
     pub ambient_direction: [f32; 3],
     #[serde(default)]
     pub ambient_unscaled: [f32; 3],
+    #[serde(default)]
+    pub is_unlit: bool,
     pub shade: [f32; 3],
     #[serde(default)]
     pub shade_unscaled: [f32; 3],
@@ -577,6 +579,7 @@ impl From<Environment> for EnvironmentSnapshot {
             sky_tint: e.sky_tint,
             ambient_direction: e.ambient_direction,
             ambient_unscaled: e.ambient_unscaled,
+            is_unlit: e.is_unlit,
             shade: e.shade,
             shade_unscaled: e.shade_unscaled,
             ground: e.ground,

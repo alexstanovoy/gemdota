@@ -266,6 +266,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
         if frame.shade.w > 0.0 && any(frame.ambient_unscaled.rgb > vec3f(0.0)) {
             rim *= frame.ambient_unscaled.rgb;
         }
+        rim *= f32(1u - frame.is_unlit);
         rim *= max(b.g, m.hero.y) * max(0.0, n.z) * fresnel.r * (1.0 - metal);
         if (m.extra_flags.x & 8u) != 0u && m.env_params.x > 0.0 {
             let env_mask = max(select(b.r, metal, m.env_params.z > 0.5), m.env_params.y);

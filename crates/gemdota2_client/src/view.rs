@@ -341,6 +341,7 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
             sky_tint: sky_tint.to_array(),
             ambient_direction: sky_dir.normalize_or(Vec3::Z).to_array(),
             ambient_unscaled: ambient_unscaled.max(Vec3::ZERO).to_array(),
+            is_unlit: false,
             shade: shade.to_array(),
             shade_unscaled: shade_unscaled.to_array(),
             ground: ground.to_array(),
@@ -469,6 +470,7 @@ pub fn sample_lighting(
                 night.environment.ambient_unscaled,
                 t,
             ),
+            is_unlit: false,
             shade: lerp3(day.environment.shade, night.environment.shade, t),
             shade_unscaled: lerp3(
                 day.environment.shade_unscaled,
@@ -911,14 +913,12 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
     let shade = light
         .shadow
         .map(|c| srgb_255_to_linear(c, light.shadow_scale));
-    // One that nothing falls on is a black shape, without so much as a gleam on its edges. Black
-    // itself would say that no colour was given, and the edges would then shine at full strength.
-    let (specular, ambient_unscaled) = if light.scale > 0.0 || light.ambient_scale > 0.0 {
-        let full = |colour: [f32; 3]| colour.map(|c| srgb_255_to_linear(c, 1.0));
-        (full(light.specular), full(light.ambient))
-    } else {
-        ([0.0; 3], [f32::MIN_POSITIVE; 3])
-    };
+    // One that nothing falls on is a black shape, without so much as a gleam on its edges.
+    let is_unlit = light.scale <= 0.0 && light.ambient_scale <= 0.0;
+    let specular = light
+        .specular
+        .map(|c| srgb_255_to_linear(c, f32::from(!is_unlit)));
+    let ambient_unscaled = light.ambient.map(|c| srgb_255_to_linear(c, 1.0));
     let ambient_direction = Vec3::from_array(light.ambient_direction)
         .normalize_or(Vec3::Z)
         .to_array();
@@ -927,6 +927,7 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
         sky_tint: [1.0; 3],
         ambient_direction,
         ambient_unscaled,
+        is_unlit,
         shade,
         ground: shade,
         specular,

@@ -9,7 +9,7 @@ struct GpuFrame {
     fog_bounds: vec4f,
     planes: array<vec4i, 12>,
     fraction: u32,
-    unused: u32,
+    is_unlit: u32,
     viewport: vec2f,
     time: vec4f,
     sky: vec4f,

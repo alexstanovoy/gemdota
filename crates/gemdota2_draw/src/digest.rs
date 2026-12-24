@@ -393,6 +393,7 @@ impl CanonicalHasher {
             sky_tint,
             ambient_direction,
             ambient_unscaled,
+            is_unlit,
             shade,
             shade_unscaled,
             ground,
@@ -434,6 +435,7 @@ impl CanonicalHasher {
         self.f32_slice("environment.sky_tint", sky_tint)?;
         self.f32_slice("environment.ambient_direction", ambient_direction)?;
         self.f32_slice("environment.ambient_unscaled", ambient_unscaled)?;
+        self.bool(*is_unlit);
         self.f32_slice("environment.shade", shade)?;
         self.f32_slice("environment.shade_unscaled", shade_unscaled)?;
         self.f32_slice("environment.ground", ground)?;
