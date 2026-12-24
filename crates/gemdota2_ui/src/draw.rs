@@ -1234,15 +1234,10 @@ fn mask_uv_for(quad_rect: Rect, mask_rect: Rect) -> [u32; 4] {
 }
 
 fn resolve_radial_clip(panel: &Panel) -> Option<RadialClip> {
-    if let Some(value) = panel.value
-        && !matches!(panel.kind.as_str(), "ProgressBar" | "CircularProgressBar")
-    {
-        return Some(RadialClip {
-            center_q16: [32768, 32768],
-            start_turn: 0,
-            sweep_turn: value.raw().clamp(0, 65536),
-        });
-    }
+    let swept = panel
+        .value
+        .filter(|_| !matches!(panel.kind.as_str(), "ProgressBar" | "CircularProgressBar"))
+        .map(|value| value.raw().clamp(0, 65536));
     if let Some(CssClip::Radial {
         center,
         start_turn,
@@ -1262,10 +1257,14 @@ fn resolve_radial_clip(panel: &Panel) -> Option<RadialClip> {
         return Some(RadialClip {
             center_q16,
             start_turn,
-            sweep_turn,
+            sweep_turn: swept.unwrap_or(sweep_turn),
         });
     }
-    None
+    swept.map(|sweep_turn| RadialClip {
+        center_q16: [32768, 32768],
+        start_turn: 0,
+        sweep_turn,
+    })
 }
 
 #[derive(Clone)]

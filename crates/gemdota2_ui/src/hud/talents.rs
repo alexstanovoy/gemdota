@@ -49,6 +49,22 @@ pub struct TalentTreeView {
     pub show_hotkey: bool,
 }
 
+/// Degrees between the marks of the Attribute Bonus in `attributes_pips_mask_7`, and from where the
+/// stock sector begins to the first of them.
+const ATTRIBUTE_PIP_PITCH: u32 = 18;
+const ATTRIBUTE_PIPS_BEGIN: u32 = 27;
+
+/// How much of a turn the sector over the marks takes to show so many of them.
+fn attribute_pips_sweep(level: u8) -> Option<Ratio> {
+    match level {
+        0 => Some(Ratio::ZERO),
+        level => Ratio::fraction(
+            ATTRIBUTE_PIPS_BEGIN + ATTRIBUTE_PIP_PITCH * u32::from(level),
+            360,
+        ),
+    }
+}
+
 /// Stock Dota `dota_hud_stat_branch.vxml_c` upgrade slot mapping per tier `[lvl 10, 15, 20, 25]`:
 /// `(option_panel, left_num, right_num, pip_row_panel)`.
 const TIER_IDS: [(&str, u8, u8, &str); 4] = [
@@ -103,7 +119,8 @@ pub(super) struct Talents {
     /// The golden light around the tree while there is something to choose, and the tab over it.
     level_frame: Option<PanelId>,
     level_up_tab: Option<PanelId>,
-    attribute_pips: Option<PanelId>,
+    /// The dark marks of the Attribute Bonus, and the golden ones over them.
+    attribute_pips: Option<[PanelId; 2]>,
     drawer: Option<PanelId>,
     dialog: Option<PanelId>,
     level_bar: Option<PanelId>,
@@ -121,8 +138,10 @@ impl Talents {
         let stat_branch_hotkey = ui.named("StatBranchHotkey").ok();
         let level_frame = ui.named("level_stats_frame").ok();
         let level_up_tab = level_frame.and_then(|frame| ui.resolve(frame, "LevelUpTab").ok());
-        let attribute_pips =
-            stat_branch.and_then(|sb| ui.resolve(sb, "AttributePipsContainer").ok());
+        let attribute_pips = stat_branch.and_then(|sb| {
+            let marks = ui.resolve(sb, "AttributePipsContainer").ok()?;
+            Some([marks, ui.resolve(marks, "AttributePips").ok()?])
+        });
         let drawer = ui.named("StatBranchDrawer").ok();
         let dialog = ui.named("statbranchdialog").ok();
         let level_bar = stat_branch.and_then(|sb| ui.resolve(sb, "StatLevelProgressBar").ok());
@@ -210,8 +229,9 @@ impl Talents {
         if let Some(tab) = self.level_up_tab {
             ui.bind_action(tab, view.toggle_action.filter(|_| can_choose))?;
         }
-        if let Some(pips) = self.attribute_pips {
-            ui.toggle(pips, "HideAttributePips", view.attribute_bonus_level == 0)?;
+        if let Some([marks, learned]) = self.attribute_pips {
+            ui.toggle(marks, "HideAttributePips", !view.has_tree)?;
+            ui.set_progress(learned, attribute_pips_sweep(view.attribute_bonus_level))?;
         }
         if let Some(bar) = self.level_bar {
             ui.set_progress(bar, view.level_progress)?;
