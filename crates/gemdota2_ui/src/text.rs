@@ -686,20 +686,30 @@ impl Ui {
             grid,
             buffer: UnicodeBuffer::new(),
         };
-        let mut out = Label {
-            em,
-            ..Label::default()
-        };
-        let mut offset = 0;
         let paragraph_spacing = style.paragraph_spacing.max(U::ZERO);
-        for (idx, line) in text.split('\n').enumerate() {
-            if idx > 0 && paragraph_spacing > U::ZERO {
-                shaper.top += paragraph_spacing;
+        let mut set = |width: Option<U>| {
+            let mut out = Label {
+                em,
+                ..Label::default()
+            };
+            shaper.top = U::ZERO;
+            let mut offset = 0;
+            for (idx, line) in text.split('\n').enumerate() {
+                if idx > 0 && paragraph_spacing > U::ZERO {
+                    shaper.top += paragraph_spacing;
+                }
+                shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
+                offset += line.len() + 1;
             }
-            let width = (style.wrap && !style.shrink && !style.ellipsis).then_some(room[0]);
-            shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
-            offset += line.len() + 1;
-        }
+            out
+        };
+        let wraps = style.wrap && !style.ellipsis;
+        let grows = row.style.layout.size[1] == crate::Length::Fit;
+        // A label takes another line where it may grow by one, and makes its text smaller where not.
+        let wrapped = (wraps && (!style.shrink || grows)).then(|| set(Some(room[0])));
+        let mut out = wrapped
+            .filter(|out| !style.shrink || out.size[1] <= room[1])
+            .unwrap_or_else(|| set(None));
         if style.ellipsis && room[0] > U::ZERO {
             shaper.apply_ellipsis(room[0], &mut out);
         }

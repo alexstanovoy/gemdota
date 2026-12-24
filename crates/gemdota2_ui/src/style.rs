@@ -127,6 +127,12 @@ impl Length {
         }
     }
 
+    /// The size at the start of `s`. Some stock rules lack the semicolon after it, and the game
+    /// takes the size and leaves out the rest.
+    fn leading(s: &str) -> Option<Self> {
+        Self::parse(s).or_else(|| Self::parse(s.split_whitespace().next()?))
+    }
+
     pub(crate) fn absolute(self, basis: U) -> Option<U> {
         match self {
             Self::Px(p) => Some(p),
@@ -711,12 +717,12 @@ impl Style {
                     self.radii[3] = r;
                 }
             }
-            "width" => set(&mut layout.size[0], Length::parse(v)),
-            "height" => set(&mut layout.size[1], Length::parse(v)),
-            "min-width" => set(&mut layout.min[0], Length::parse(v)),
-            "max-width" => set(&mut layout.max[0], Length::parse(v)),
-            "min-height" => set(&mut layout.min[1], Length::parse(v)),
-            "max-height" => set(&mut layout.max[1], Length::parse(v)),
+            "width" => set(&mut layout.size[0], Length::leading(v)),
+            "height" => set(&mut layout.size[1], Length::leading(v)),
+            "min-width" => set(&mut layout.min[0], Length::leading(v)),
+            "max-width" => set(&mut layout.max[0], Length::leading(v)),
+            "min-height" => set(&mut layout.min[1], Length::leading(v)),
+            "max-height" => set(&mut layout.max[1], Length::leading(v)),
             "position" => {
                 for (slot, word) in layout.offset.iter_mut().zip(parts) {
                     set(slot, Length::parse(word));

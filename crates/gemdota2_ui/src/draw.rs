@@ -1019,7 +1019,7 @@ fn emit_blur_composite(
         shadow_blur: 0,
         shadow_mode: ShadowMode::None,
         silhouette: false,
-        blend: style.blend,
+        blend: g.blend,
         gradient: None,
         opacity_mask,
         opacity_brush,
@@ -1974,7 +1974,8 @@ impl Writer<'_> {
             return;
         }
         if let Some(brush) = style.border_brush {
-            let base = style.border_color[0].unwrap_or([255; 4]);
+            let drawn = widths.iter().position(|&width| width > 0).unwrap_or(0);
+            let base = style.border_color[drawn].unwrap_or([255; 4]);
             if base[3] == 0 {
                 return;
             }
@@ -2091,7 +2092,7 @@ impl Writer<'_> {
         let (filters, blend) = if self.suppress_root_effects {
             (Filters::NONE, BlendMode::Normal)
         } else {
-            (self.panel.geometry.filters, style.blend)
+            (self.panel.geometry.filters, self.panel.geometry.blend)
         };
         let is_plain = is_glyph || matches!(source, Source::Solid) || spec.silhouette;
         let filters = if is_plain {

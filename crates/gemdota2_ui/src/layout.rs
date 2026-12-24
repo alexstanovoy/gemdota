@@ -2,6 +2,7 @@ use crate::{
     Affine, Align, Error, Flow, LayoutStyle, LayoutUnit as U, Length, Overflow, PanelId, Ratio,
     Rect, Ui, Viewport, Visibility, Work, filters::Filters,
 };
+use gemdota2_gpu_types::overlay::BlendMode;
 
 type Pair = [U; 2];
 const ZERO: Pair = [U::ZERO; 2];
@@ -20,6 +21,7 @@ pub struct Geometry {
     pub mask_panel: Option<PanelId>,
     pub opacity: Ratio,
     pub filters: Filters,
+    pub blend: BlendMode,
     pub visible: bool,
     pub hittable: bool,
     pub scroll: Pair,
@@ -67,6 +69,7 @@ struct Placement {
     clip: Rect,
     opacity: Ratio,
     filters: Filters,
+    blend: BlendMode,
     /// Whether a panel around is blurred with all that is in it.
     is_blurred: bool,
     visible: bool,
@@ -306,6 +309,7 @@ impl Ui {
                 clip: bounds,
                 opacity: Ratio::ONE,
                 filters: Filters::NONE,
+                blend: BlendMode::Normal,
                 is_blurred: false,
                 visible: true,
                 hit: true,
@@ -646,6 +650,11 @@ impl Ui {
         let room = inset.inside(rect.size);
         let opacity = placement.opacity.product(row.style.opacity);
         let filters = Filters::of(&row.style).within(placement.filters);
+        // A panel is mixed with what is under it together with all that it holds.
+        let blend = match row.style.blend {
+            BlendMode::Normal => placement.blend,
+            own => own,
+        };
         // What is blurred as one picture is filtered as one too, once it is blurred.
         let is_picture = row.style.blur.is_active() && !placement.is_blurred;
         let visible =
@@ -688,6 +697,7 @@ impl Ui {
             mask_panel: active_mask,
             opacity,
             filters,
+            blend,
             visible,
             hittable: hit && self.nodes[i].hit,
             scroll,
@@ -703,6 +713,7 @@ impl Ui {
             clip,
             opacity,
             filters: if is_picture { Filters::NONE } else { filters },
+            blend: if is_picture { BlendMode::Normal } else { blend },
             is_blurred: placement.is_blurred || is_picture,
             visible,
             hit: hit && self.nodes[i].hit_children,
@@ -1092,19 +1103,17 @@ fn tooltip_origin(
     side: crate::hud::Edge,
 ) -> Pair {
     use crate::hud::Edge;
-    let mut point: Pair =
-        std::array::from_fn(|a| anchor.origin[a] + (anchor.size[a] - size[a]).scaled(1, 2));
+    // What it shows is in the middle, whatever room its frame leaves around that.
+    let mut point: Pair = std::array::from_fn(|a| {
+        let frame = padding.after[a] - padding.before[a];
+        anchor.origin[a] + (anchor.size[a] - size[a] + frame).scaled(1, 2)
+    });
     match side {
         Edge::Right => point[0] = anchor.end(0),
         Edge::Left => point[0] = anchor.origin[0] - size[0],
         Edge::Above => point[1] = anchor.origin[1] - size[1],
         Edge::Below => point[1] = anchor.end(1),
-        // What it shows is in the middle, whatever room its frame leaves for an arrow.
-        Edge::Over => {
-            for (axis, point) in point.iter_mut().enumerate() {
-                *point += (padding.after[axis] - padding.before[axis]).scaled(1, 2);
-            }
-        }
+        Edge::Over => {}
     }
     std::array::from_fn(|a| point[a].clamp(U::ZERO, (view.size[a] - size[a]).max(U::ZERO)))
 }
