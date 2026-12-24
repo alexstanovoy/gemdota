@@ -1860,3 +1860,180 @@ fn a_selection_ring_comes_down_to_the_water_around_a_unit_that_stands_still() {
         assert!((height - WATER - above).abs() < 2.0, "{landed:?}");
     }
 }
+
+/// The points of a mark on the ground, as the game sets them.
+fn mark_points() -> ControlPoints {
+    let mut points = ControlPoints::default();
+    // Nothing of what only some players have on theirs.
+    let plain = [3, 5, 13, 14, 21].map(|index| (index, Vec3::ZERO));
+    let own = [
+        (0, Vec3::ZERO),
+        (1, Vec3::Z * 240.),
+        (2, Vec3::new(1.1, 2., 0.)),
+        (7, Vec3::new(0.2, 0.4, 1.)),
+    ];
+    for (index, place) in plain.into_iter().chain(own) {
+        points.set_transform(CpIndex::new(index).unwrap(), place, Quat::IDENTITY);
+    }
+    points
+}
+
+/// What rides on a point that an effect sets itself does not leap by where that point first is.
+#[test]
+fn the_sign_of_a_mark_hangs_over_it_wherever_it_is_set() {
+    let system = "particles/ui_mouseactions/ping_world.vpcf";
+    let marked = Vec3::new(5632., -5888., 128.);
+    let hangs = marked + Vec3::Z * 240.;
+    let mut points = mark_points();
+    for (index, place) in [(0, marked), (1, hangs)] {
+        points.set_transform(CpIndex::new(index).unwrap(), place, Quat::IDENTITY);
+    }
+    let effect = bridge::compile(system, install()).unwrap();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 7,
+        held: false,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    // The sign has risen to its place after 0.3 seconds.
+    for frame in 1..=12 {
+        sim.advance(GameTime::from_micros(frame * 33_333), &points)
+            .unwrap();
+    }
+    let mut signs = Vec::new();
+    sim.root().render(|batch| {
+        use heatel::particle::Renderer as R;
+        if let R::Sprites(sprites) = &batch.renderer.class
+            && let Some(texture) = &sprites.look.texture
+            && texture.ends_with("ping_world.vtex")
+        {
+            signs.extend(batch.samples().map(|sample| sample.position));
+        }
+    });
+    assert!(!signs.is_empty(), "the mark shows its sign");
+    for sign in signs {
+        assert!(sign.distance(hangs) < 1., "{sign} is not at {hangs}");
+    }
+}
+
+/// What the points of a mark multiply the looks of its parts by, for one who knows the hero so well.
+fn scales_of_a_mark(level: f32) -> Vec<gemdota2_particles::CommonScales> {
+    use gemdota2_particles::gpu::compute::{Evaluator, Launch};
+    let _gpu = crate::gpu_permit();
+    let (device, queue) = device::device();
+    let effect = bridge::compile("particles/ui_mouseactions/ping_world.vpcf", install()).unwrap();
+    let mut points = mark_points();
+    let known = Vec3::new(0., level, 0.);
+    points.set_transform(CpIndex::new(3).unwrap(), known, Quat::IDENTITY);
+    let launch = Launch {
+        definition: effect.definition,
+        start: Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(5).unwrap(),
+            variation: 7,
+            held: false,
+        },
+        points: &points,
+    };
+    let mut evaluator = Evaluator::new(&device, &queue, &[launch]).unwrap();
+    for frame in 1..=12 {
+        let at = GameTime::from_micros(frame * 33_333);
+        let points = std::slice::from_ref(&points);
+        evaluator.dispatch(at, points, &[], None).unwrap();
+    }
+    evaluator.runs().iter().map(|run| run.scales).collect()
+}
+
+/// The badge under the sign is not there for one who has yet to learn, and a plain sign gives way
+/// to it.
+#[test]
+fn the_badge_of_a_mark_is_as_opaque_as_its_point_tells() {
+    let halves = |level| {
+        let scales = scales_of_a_mark(level).into_iter();
+        scales
+            .map(|scales| (scales.alpha * 2.) as u32)
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(halves(0.), BTreeSet::from([0, 2]));
+    assert_eq!(halves(1.), BTreeSet::from([0, 1, 2]));
+}
+
+#[test]
+fn the_glow_of_a_mark_is_of_the_colour_of_who_set_it() {
+    let own = mark_points()[CpIndex::new(7).unwrap()].pos;
+    let scales = scales_of_a_mark(0.);
+    let glows = scales.iter().filter(|scales| scales.tint == own).count();
+    assert!(glows > 0, "{scales:?}");
+    let others = scales.iter().filter(|scales| scales.tint != own);
+    assert!(others.clone().count() > 0);
+    others.for_each(|scales| assert_eq!(scales.tint, Vec3::ONE));
+}
+
+/// The names of the textures that a mark on the ground draws with, so long after it was set.
+fn drawn_by_mark(system: &str, micros: i64) -> BTreeSet<String> {
+    let points = mark_points();
+    let effect = bridge::compile(system, install()).unwrap();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 7,
+        held: false,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    for frame in 1..=micros / 33_333 {
+        sim.advance(GameTime::from_micros(frame * 33_333), &points)
+            .unwrap();
+    }
+    let mut drawn = BTreeSet::new();
+    sim.root().render(|batch| {
+        use heatel::particle::Renderer as R;
+        let look = match &batch.renderer.class {
+            R::Sprites(sprites) => &sprites.look,
+            R::Trails(trails) => &trails.look,
+            _ => return,
+        };
+        if batch.samples().next().is_some() {
+            let name = look
+                .texture
+                .as_deref()
+                .and_then(|path| path.rsplit('/').next());
+            drawn.extend(name.map(str::to_owned));
+        }
+    });
+    drawn
+}
+
+/// Of the signs that all kinds of marks share, each switched on over a range of one control point,
+/// a plain mark shows its own, over the ring and the beam.
+#[test]
+fn a_mark_shows_the_sign_of_its_kind_and_no_other() {
+    let drawn = drawn_by_mark("particles/ui_mouseactions/ping_world.vpcf", 300_000);
+    let signs = |name: &&String| name.starts_with("ping_") && !name.ends_with("_highlight.vtex");
+    let signs: Vec<_> = drawn.iter().filter(signs).collect();
+    assert_eq!(signs, ["ping_world.vtex"], "{drawn:?}");
+    assert!(drawn.contains("beam_generic_2.vtex"), "{drawn:?}");
+}
+
+#[test]
+fn a_mark_is_gone_once_its_time_is_over() {
+    let system = "particles/ui_mouseactions/ping_world.vpcf";
+    assert_eq!(drawn_by_mark(system, 6_000_000), BTreeSet::new());
+}
+
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[test]
+fn marks_on_the_ground_play_alike_on_the_cpu_and_the_gpu() {
+    let _gpu = crate::gpu_permit();
+    let marks = ["world", "danger_x", "waypoint"];
+    let marks = marks.map(|name| format!("particles/ui_mouseactions/ping_{name}.vpcf"));
+    let instants: Vec<_> = (0..30).map(|frame| frame * 33_333).collect();
+    match_devices(
+        &marks,
+        &mark_points(),
+        &instants,
+        |_| Vec::new(),
+        |_, _| {},
+        |_, _| {},
+    );
+}

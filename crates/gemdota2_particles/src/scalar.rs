@@ -316,6 +316,22 @@ impl ScalarInput {
         }
     }
 
+    /// Whether every particle finds the same, which changes with the system or its points alone.
+    pub(crate) fn is_of_system(&self) -> bool {
+        match &self.source {
+            ScalarSource::ControlPointComponent { .. }
+            | ScalarSource::SystemAge
+            | ScalarSource::EndCapAge => true,
+            ScalarSource::Combined(both) => {
+                let is_steady = |input: &Self| {
+                    input.is_of_system() || matches!(input.source, ScalarSource::Literal(_))
+                };
+                both.1.iter().all(is_steady)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn eval(&self, at: &ScalarContext<'_>, rng: &mut SplitMix64) -> f32 {
         let raw = match self.source {
             ScalarSource::Combined(ref both) => {

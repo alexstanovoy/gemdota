@@ -148,6 +148,11 @@ impl VectorInput {
         }
     }
 
+    /// Whether every particle finds the same, which changes with the points alone.
+    pub(crate) fn is_of_points(&self) -> bool {
+        matches!(self, Self::ControlPointValue { .. })
+    }
+
     pub(crate) fn eval(&self, at: &ScalarContext<'_>, rng: &mut SplitMix64) -> Vec3 {
         match self {
             Self::Literal(value) => *value,

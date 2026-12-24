@@ -685,15 +685,23 @@ impl ControlPoints {
         self.written = self.own.union(self.turned).union(parent.written);
     }
 
-    /// Sets a point's position as a function of the system does.
+    /// Sets a point's position as a function of the system does. Where it is first set it has not
+    /// moved to, so nothing that follows it leaps there.
     pub(crate) fn write_position(&mut self, cp: CpIndex, position: Vec3) {
         self.points[cp.get()].pos = position;
+        if !self.own.contains_all(CpMask::of(cp)) {
+            self.previous[cp.get()] = position;
+        }
         self.mark_own(cp);
     }
 
-    /// Sets a point's orientation as a function of the system does.
+    /// Sets a point's orientation as a function of the system does, which is no turn at first.
     pub(crate) fn write_orientation(&mut self, cp: CpIndex, orientation: Quat) {
         self.points[cp.get()].set_orientation(orientation);
+        let is_set = self.own.union(self.turned).contains_all(CpMask::of(cp));
+        if !is_set {
+            self.previous_orientation[cp.get()] = self.points[cp.get()].orientation;
+        }
         self.written = self.written.with(cp);
         self.turned = self.turned.with(cp);
     }

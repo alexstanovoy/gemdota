@@ -12,8 +12,8 @@
 
 use super::Particle;
 use crate::{
-    Action, Batch, ControlPoints, CpuParticleSim, DrawCounts, EffectId, GameTime, Start,
-    SystemInstance, Vec3, bridge::SystemDefinition,
+    Action, Batch, CommonScales, ControlPoints, CpuParticleSim, DrawCounts, EffectId, GameTime,
+    Start, SystemInstance, Vec3, bridge::SystemDefinition,
 };
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -75,6 +75,7 @@ pub struct Run {
     pub renderer: usize,
     /// How strongly the renderer's fades let it draw, up to 1.
     pub strength: f32,
+    pub scales: CommonScales,
     /// Its system's age and the longest step its particles last took, in seconds.
     pub age: f32,
     pub step: f32,
@@ -153,6 +154,7 @@ impl Frame {
                     span,
                     renderer: batch.ordinal,
                     strength: batch.strength,
+                    scales: batch.common_scales(),
                     age,
                     step,
                     sighted_at: batch.sighted_at(),

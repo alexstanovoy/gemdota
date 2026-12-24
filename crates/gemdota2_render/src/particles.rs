@@ -357,7 +357,18 @@ impl LiveParticleEngine {
             }
             let mut draw = item.sprites[at].draw;
             draw.count = span.count;
-            draw.alpha_scale *= run.strength;
+            draw.alpha_scale *= run.strength * run.scales.alpha;
+            draw.radius_scale *= run.scales.radius;
+            let tint = run.scales.tint.to_array();
+            let paint = |color: &mut [f32; 3]| {
+                for (part, scale) in color.iter_mut().zip(tint) {
+                    *part *= scale;
+                }
+            };
+            paint(&mut draw.look.color_scale);
+            if let SpriteShape::Trail(trail) = &mut draw.look.shape {
+                paint(&mut trail.tail_color);
+            }
             draw.clock = SpriteClock {
                 age: run.age,
                 step: run.step,

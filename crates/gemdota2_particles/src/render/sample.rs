@@ -242,7 +242,53 @@ pub struct Playing {
     pub looping: bool,
 }
 
+/// What the alpha, the radius and the colour of all particles of a system are multiplied by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommonScales {
+    pub alpha: f32,
+    pub radius: f32,
+    pub tint: Vec3,
+}
+
+impl CommonScales {
+    pub const NONE: Self = Self {
+        alpha: 1.0,
+        radius: 1.0,
+        tint: Vec3::ONE,
+    };
+}
+
 impl Batch<'_> {
+    /// What the system and its points have to say on how all its particles look.
+    #[must_use]
+    pub fn common_scales(&self) -> CommonScales {
+        let Some(surface) = &self.renderer.inputs.surface else {
+            return CommonScales::NONE;
+        };
+        let at = ScalarContext::of_system(
+            self.system.control_points(),
+            self.system.age_micros() as f32 / 1_000_000.,
+            self.system.end_age().unwrap_or(0.),
+        );
+        // What draws at random is not of the system.
+        let mut unused = particle_random(self.system.seed(), 0, self.ordinal);
+        let [alpha, radius] = [&surface.alpha, &surface.radius].map(|scale| {
+            let scale = scale
+                .is_of_system()
+                .then(|| scale.eval(&at, &mut unused).max(0.0));
+            scale.unwrap_or(1.0)
+        });
+        let color = &surface.color;
+        let tint = color
+            .is_of_points()
+            .then(|| color.eval(&at, &mut unused).max(Vec3::ZERO));
+        CommonScales {
+            alpha,
+            radius,
+            tint: tint.unwrap_or(Vec3::ONE),
+        }
+    }
+
     pub fn samples(&self) -> impl Iterator<Item = Sample> + '_ {
         let mut distance = 0.;
         (0..self.particles.len()).filter_map(move |index| {

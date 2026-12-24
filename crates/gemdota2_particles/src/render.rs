@@ -2,7 +2,7 @@
 //! resources resolve, including secondary layers and model overrides.
 
 mod sample;
-pub use sample::{Paint, Playing, Primitive, Sample};
+pub use sample::{CommonScales, Paint, Playing, Primitive, Sample};
 
 use crate::{
     CpIndex, CpMask, ParticleDefaults, ParticlePool, ScalarField, SystemInstance, Vec3,
