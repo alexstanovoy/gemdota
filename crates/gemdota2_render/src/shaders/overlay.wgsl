@@ -178,7 +178,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
         let hole_max = half_size - q.border.yz;
         let hole_half = 0.5 * (hole_max - hole_min);
         if all(hole_half > vec2f(0.0)) {
-            let radii = max(q.radii, vec4f(blur + min(blur, 128.0)));
+            let radii = max(q.radii, vec4f(1.5 * blur));
             let depth = -sd_rounded_box(p - 0.5 * (hole_min + hole_max), hole_half, radii);
             let light = clamp(depth / blur, 0.0, 1.0);
             if light == 1.0 { discard; }

@@ -1877,6 +1877,83 @@ fn outer_shadow_surrounds_the_panel_box_without_a_gap_and_never_paints_under_it(
     assert_eq!(filled(7, panel[3] - 1), 255);
 }
 
+/// How dark an inner shadow with `inset 1px 2px 4px 2px` makes each pixel of a square panel of 40, on a
+/// display with `scale` pixels for each of them.
+fn inner_shadow(scale: i32) -> Vec<u8> {
+    use gemdota2_render::OverlayShadow;
+
+    let size = 40 * scale;
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([size as u32; 2], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let atlas = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[255],
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &[atlas],
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let end = size * 64;
+    let shadow = Quad {
+        corners: [[0, 0], [end, 0], [end, end], [0, end]],
+        clip: [0, 0, end, end],
+        tint: [1., 0., 0., 1.],
+        mask: true,
+        border: [4, 1, 0, 3].map(|inset| inset * scale * 64),
+        shadow_blur: 4 * scale * 64,
+        shadow_mode: OverlayShadow::Inset,
+        ..Quad::default()
+    };
+    let quads = Delta::Quads {
+        first: QuadIndex::new(0),
+        items: &[shadow],
+    };
+    apply(&mut renderer, 0, &[quads]).unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    image
+        .color
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| pixel[3])
+        .collect()
+}
+
+#[test]
+fn an_inner_shadow_is_as_round_in_4k_as_in_1080p() {
+    let [usual, dense] = [1, 2].map(inner_shadow);
+    let at = |x: usize, y: usize| usual[y * 40 + x];
+    // Four pixels are whole at the top, and light is back four further down, over the square of the way.
+    let down = [2, 3, 4, 5, 6, 7, 8].map(|y| at(20, y));
+    assert_eq!(down, [255, 255, 251, 219, 155, 60, 0]);
+    // In the corner it goes around a circle of 6, one and a half times the blur.
+    assert!(at(4, 5) > at(9, 5), "{} {}", at(4, 5), at(9, 5));
+    for (x, y) in (0..40).flat_map(|y| (0..40).map(move |x| (x, y))) {
+        let four = [(0, 0), (1, 0), (0, 1), (1, 1)]
+            .map(|(right, down)| u32::from(dense[(2 * y + down) * 80 + 2 * x + right]));
+        let mean = four.iter().sum::<u32>() / 4;
+        let off = mean.abs_diff(u32::from(at(x, y)));
+        // A corner that does not grow with the display is off by 34.
+        assert!(off <= 9, "{off} at {x}, {y}: {four:?} and {}", at(x, y));
+    }
+}
+
 #[test]
 fn particle_pipelines_compiled_once() {
     use bytemuck::Zeroable;
