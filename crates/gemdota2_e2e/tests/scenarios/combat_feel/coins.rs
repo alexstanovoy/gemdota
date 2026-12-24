@@ -55,10 +55,27 @@ fn rings(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usize
     heard.iter().filter(|name| *name == COINS).count()
 }
 
+/// Where the heroes of two other players stand, one of each side.
+const ALLY: u32 = 1;
+const ENEMY: u32 = 2;
+
 /// How many times coins fly up as the last unit on a quiet stage falls.
 fn throws(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usize {
     let mut stage = Stage::open();
-    let body = stage.stand(0, stage.enemy.clone(), kind);
+    // The match has one player of each side.
+    let mut ally = stage.view().players[0].clone();
+    ally.slot = SlotId(2);
+    stage.view().players.push(ally);
+    let others = [
+        (ALLY, stage.hero.clone(), SlotId(2)),
+        (ENEMY, stage.enemy.clone(), SlotId(1)),
+    ];
+    for (index, like, owner) in others {
+        stage.stand(index, like, UnitKind::Hero);
+        let hero = stage.view().units.last_mut();
+        hero.expect("who has just come").owner = Some(owner);
+    }
+    let body = stage.stand(3, stage.enemy.clone(), kind);
     stage.raised([], 3);
     let event = event(&stage, body);
     let fallen = stage.view().units.pop().expect("who falls");
@@ -113,6 +130,10 @@ fn no_coins_fly_up_from_a_deny_a_hero_a_building_or_what_others_kill() {
         fall(body, Some(stage.hero.id), Some(240), vec![own])
     };
     let by_a_tower = |stage: &Stage, body| fall(body, Some(stage.tower), Some(41), vec![]);
+    let by_another = |index: u32| {
+        let killer = Some(EntityId::side(1000 + index));
+        move |_: &Stage, body| fall(body, killer, Some(41), vec![])
+    };
     let by_itself = |_: &Stage, body| fall(body, None, Some(41), vec![]);
     let falls = [
         ("a deny", throws(UnitKind::CreepMelee, deny)),
@@ -124,6 +145,18 @@ fn no_coins_fly_up_from_a_deny_a_hero_a_building_or_what_others_kill() {
         ("a tower", throws(UnitKind::Tower, last_hit)),
         ("a courier", throws(UnitKind::Courier, last_hit)),
         ("hit by a tower", throws(UnitKind::CreepMelee, by_a_tower)),
+        (
+            "hit by an ally",
+            throws(UnitKind::CreepMelee, by_another(ALLY)),
+        ),
+        (
+            "a neutral hit by an ally",
+            throws(UnitKind::CreepNeutral, by_another(ALLY)),
+        ),
+        (
+            "hit by an enemy",
+            throws(UnitKind::CreepNeutral, by_another(ENEMY)),
+        ),
         ("hit by nobody", throws(UnitKind::CreepMelee, by_itself)),
     ];
     expect(
