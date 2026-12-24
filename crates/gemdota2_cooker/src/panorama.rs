@@ -1,9 +1,12 @@
 //! Follow layout and stylesheet dependencies in source order. The host names
 //! roots and decides which stylesheet images are needed before first paint.
-use super::{Install, Plan, install::compiled};
+use super::{Install, Plan, install::compiled, models::resource_file};
 use crate::{Error, Result};
 use gemdota2_assets::texture::{Class, Role};
-use heatel::panorama::{read_layout, read_style};
+use heatel::{
+    Resource,
+    panorama::{read_layout, read_style},
+};
 use std::collections::BTreeSet;
 
 impl Plan {
@@ -125,6 +128,27 @@ impl Plan {
         }
         Ok(ids)
     }
+}
+
+/// A layout or a sheet without what only the tools of the game read, which is half of a sheet:
+/// where each rule was in a source that nobody has (`SrMa`), and how it was compiled (`RED2`).
+/// Any other file stays as it is.
+pub(super) fn without_tool_data(file: Vec<u8>) -> Vec<u8> {
+    let is_tool_data = |kind: &[u8; 4]| matches!(kind, b"SrMa" | b"RED2");
+    let Ok(resource) = Resource::parse(&file) else {
+        return file;
+    };
+    let blocks = resource.blocks();
+    if !resource.trailing().is_empty() || !blocks.iter().any(|block| is_tool_data(&block.kind)) {
+        return file;
+    }
+    let kept: Option<Vec<_>> = blocks
+        .iter()
+        .filter(|block| !is_tool_data(&block.kind))
+        .map(|block| Some((block.kind, resource.bytes(block).ok()?)))
+        .collect();
+    let lean = kept.and_then(|kept| resource_file(resource.version(), &kept));
+    lean.unwrap_or(file)
 }
 
 fn stylesheet(uri: &str) -> String {

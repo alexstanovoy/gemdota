@@ -1098,6 +1098,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_has_every_layout_and_sheet_whole_in_less_than_two_thirds_of_their_bytes() {
+        use super::super::panorama::without_tool_data;
+        let (_, install) = open_full_install();
+        let closure = PanoramaClosure::walk(&install).expect("full Panorama closure");
+        let [mut all_bytes, mut packed_bytes] = [0; 2];
+        let mut packed = |path: &str| {
+            let file = install.read(path).expect("read a Panorama file");
+            let lean = without_tool_data(file.clone());
+            all_bytes += file.len();
+            packed_bytes += lean.len();
+            [file, lean]
+        };
+        for path in &closure.layouts {
+            let [file, lean] = packed(path).map(|bytes| heatel::panorama::read_layout(&bytes));
+            assert!(
+                file.expect("a layout") == lean.expect("a packed layout"),
+                "{path}"
+            );
+        }
+        for path in &closure.stylesheets {
+            let [file, lean] = packed(path).map(|bytes| read_style(&bytes));
+            let mut file = file.expect("a sheet");
+            file.source_map.clear();
+            assert!(file == lean.expect("a packed sheet"), "{path}");
+        }
+        assert!(
+            packed_bytes * 3 < all_bytes * 2,
+            "{packed_bytes} of {all_bytes}"
+        );
+    }
+
+    #[test]
     fn closure_classifies_all_tags_has_zero_missing_and_sizes_courier_svgs() {
         let (_, install) = open_full_install();
         let closure = PanoramaClosure::walk(&install).expect("full Panorama closure");

@@ -778,7 +778,7 @@ impl Plan {
             Task::Panorama(key) => writer.insert(
                 key,
                 &SourcePanorama {
-                    bytes: install.read(&job.path)?.into(),
+                    bytes: super::panorama::without_tool_data(install.read(&job.path)?).into(),
                 },
             ),
             Task::PanoramaBytes(key, ref payload) => writer.insert(key, payload),

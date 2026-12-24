@@ -267,55 +267,21 @@ pub(super) fn strip_source_model(bytes: &[u8]) -> Vec<u8> {
         return bytes.to_vec();
     }
 
-    let header_len = 16usize;
-    let table_len = blocks.len().saturating_mul(12);
-    let kept_bytes: usize = blocks
+    // An empty block keeps the others at their index.
+    let kept: Option<Vec<_>> = blocks
         .iter()
-        .filter(|b| !is_strippable(&b.kind))
-        .map(|b| (b.size as usize).next_multiple_of(16))
-        .sum();
-    let mut out = Vec::with_capacity(header_len + table_len + kept_bytes + 16);
-    out.extend_from_slice(&0u32.to_le_bytes()); // file_size (patched at end)
-    out.extend_from_slice(&12u16.to_le_bytes()); // header_version
-    out.extend_from_slice(&resource.version().to_le_bytes());
-    out.extend_from_slice(&8u32.to_le_bytes()); // block table offset relative to pos 8
-    out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
-    out.resize(header_len + table_len, 0);
-
-    for (idx, block) in blocks.iter().enumerate() {
-        let entry_pos = header_len + idx * 12;
-        out[entry_pos..entry_pos + 4].copy_from_slice(&block.kind);
-        let offset_field_pos = entry_pos + 4;
-        if is_strippable(&block.kind) {
-            let rel = match u32::try_from(out.len().saturating_sub(offset_field_pos)) {
-                Ok(v) => v,
-                Err(_) => return bytes.to_vec(),
+        .map(|block| {
+            let bytes = if is_strippable(&block.kind) {
+                &[]
+            } else {
+                resource.bytes(block).ok()?
             };
-            out[offset_field_pos..offset_field_pos + 4].copy_from_slice(&rel.to_le_bytes());
-            out[offset_field_pos + 4..offset_field_pos + 8].copy_from_slice(&0u32.to_le_bytes());
-            continue;
-        }
-        let Ok(payload) = resource.bytes(block) else {
-            return bytes.to_vec();
-        };
-        let aligned = out.len().next_multiple_of(16);
-        out.resize(aligned, 0);
-        let start = out.len();
-        out.extend_from_slice(payload);
-        let (Ok(rel), Ok(size)) = (
-            u32::try_from(start.saturating_sub(offset_field_pos)),
-            u32::try_from(payload.len()),
-        ) else {
-            return bytes.to_vec();
-        };
-        out[offset_field_pos..offset_field_pos + 4].copy_from_slice(&rel.to_le_bytes());
-        out[offset_field_pos + 4..offset_field_pos + 8].copy_from_slice(&size.to_le_bytes());
-    }
-
-    let Ok(file_size) = u32::try_from(out.len()) else {
+            Some((block.kind, bytes))
+        })
+        .collect();
+    let Some(out) = kept.and_then(|kept| resource_file(resource.version(), &kept)) else {
         return bytes.to_vec();
     };
-    out[0..4].copy_from_slice(&file_size.to_le_bytes());
 
     // Verify round-trip parse + rig + animation extraction before accepting stripped bytes.
     let Ok(reparsed) = Resource::parse(&out) else {
@@ -330,6 +296,39 @@ pub(super) fn strip_source_model(bytes: &[u8]) -> Vec<u8> {
         return bytes.to_vec();
     }
     out
+}
+
+/// The file of a resource that has these blocks. `None` if that is too long for its header.
+pub(super) fn resource_file(version: u16, blocks: &[([u8; 4], &[u8])]) -> Option<Vec<u8>> {
+    let header_len = 16usize;
+    let table_len = blocks.len().saturating_mul(12);
+    let block_bytes: usize = blocks
+        .iter()
+        .map(|(_, bytes)| bytes.len().next_multiple_of(16))
+        .sum();
+    let mut out = Vec::with_capacity(header_len + table_len + block_bytes + 16);
+    out.extend_from_slice(&0u32.to_le_bytes()); // file_size (patched at end)
+    out.extend_from_slice(&12u16.to_le_bytes()); // header_version
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&8u32.to_le_bytes()); // block table offset relative to pos 8
+    out.extend_from_slice(&u32::try_from(blocks.len()).ok()?.to_le_bytes());
+    out.resize(header_len + table_len, 0);
+
+    for (index, (kind, bytes)) in blocks.iter().enumerate() {
+        if !bytes.is_empty() {
+            out.resize(out.len().next_multiple_of(16), 0);
+        }
+        let entry = header_len + index * 12;
+        let offset = u32::try_from(out.len() - (entry + 4)).ok()?;
+        let size = u32::try_from(bytes.len()).ok()?;
+        out[entry..entry + 4].copy_from_slice(kind);
+        out[entry + 4..entry + 8].copy_from_slice(&offset.to_le_bytes());
+        out[entry + 8..entry + 12].copy_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    let file_size = u32::try_from(out.len()).ok()?;
+    out[0..4].copy_from_slice(&file_size.to_le_bytes());
+    Some(out)
 }
 
 #[cfg(test)]
