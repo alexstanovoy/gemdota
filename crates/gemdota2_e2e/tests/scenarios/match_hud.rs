@@ -480,7 +480,7 @@ fn shop_combines_quickbuy_sticky_and_zero_alloc_quotes_work_end_to_end() {
 
     let combines_vis = hud
         .ui()
-        .panel(hud.ui().resolve(shop_panel, "ItemCombines").unwrap())
+        .panel(hud.ui().resolve(shop_panel, "CombineSelected").unwrap())
         .unwrap()
         .geometry
         .visible;

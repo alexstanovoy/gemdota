@@ -245,10 +245,7 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
         let hidden_overlay = is_permanently_collapsed_in_game_overlay(kind)
             || matches!(
                 kind,
-                "PopupManager"
-                    | "DOTADashboardPopupManager"
-                    | "DOTAGameEnd"
-                    | "DOTAShopItemCombines"
+                "PopupManager" | "DOTADashboardPopupManager" | "DOTAGameEnd"
             );
         if panel.id != ui.root() && hidden_overlay {
             // Keep DOTAHudPreGame visible when it IS the mounted root (HeroPick screen),

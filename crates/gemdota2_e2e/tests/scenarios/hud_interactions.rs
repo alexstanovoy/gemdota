@@ -316,12 +316,22 @@ fn live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays() {
     rig.click(button);
     rig.settle_render(250_000_000, None);
     let hud = rig.presenter.client().match_hud().unwrap().hud();
+    let axe = ItemId::from_key("item_ogre_axe").unwrap();
     let offered = find_cell(hud, "item_ogre_axe", None).expect("the shop sells an Ogre Axe");
     let offered = panel_center(&hud.ui, offered);
-    let tree_is_shown = |rig: &LiveRig| {
-        let ui = rig.presenter.active_ui().unwrap();
-        let tree = ui.resolve(ui.root(), "ItemCombines").unwrap();
-        ui.panel(tree).unwrap().geometry.visible
+    // The item that the tree is of, while there is one.
+    let tree_of = |rig: &LiveRig| {
+        let hud = rig.presenter.client().match_hud().unwrap().hud();
+        let chosen = hud.ui.resolve(hud.ui.root(), "CombineSelected").unwrap();
+        let is_shown = hud.ui.panel(chosen).unwrap().geometry.visible;
+        let shown = hud.shop_item_at_panel(chosen).filter(|_| is_shown);
+        shown.map(|shown| shown.get() - 1)
+    };
+    let bag = |rig: &mut LiveRig| -> Vec<ItemId> {
+        let match_now = rig.presenter.match_snapshot(rig.clock.now().unwrap());
+        let frame = match_now.frame.as_ref().unwrap();
+        let unit = frame.hero(SlotId(0)).unwrap().observation();
+        unit.items.iter().flatten().map(|held| held.id).collect()
     };
     let gold = |rig: &mut LiveRig| rig.rad_player().and_then(|player| player.gold).unwrap();
     let before = gold(&mut rig);
@@ -330,7 +340,7 @@ fn live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays() {
         rig.step(3);
     }
     rig.settle_render(250_000_000, Some("hud_live_shop_left_click"));
-    let clicked = (gold(&mut rig) >= before, tree_is_shown(&rig));
+    let clicked = (gold(&mut rig) >= before, tree_of(&rig), bag(&mut rig));
     let rich = gold(&mut rig);
     let t = rig.clock.now().unwrap();
     rig.presenter
@@ -345,10 +355,16 @@ fn live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays() {
     rig.step(5);
     rig.settle_render(100_000_000, None);
     expect(
-        (clicked, gold(&mut rig) < rich, tree_is_shown(&rig)),
+        (clicked, gold(&mut rig) < rich, tree_of(&rig), bag(&mut rig)),
         Expected::contract(
-            "three left clicks cost nothing and show the tree; a right one pays and closes it",
-            ((true, true), true, false),
+            "three left clicks cost nothing and show the tree of the Ogre Axe; a right one pays for \
+             it, closes the tree and brings the axe",
+            (
+                (true, Some(u32::from(axe.0)), Vec::new()),
+                true,
+                None,
+                vec![axe],
+            ),
         ),
     );
 }

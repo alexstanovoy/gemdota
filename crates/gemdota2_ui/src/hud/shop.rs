@@ -312,14 +312,13 @@ struct Found {
 }
 
 struct CombinePanels {
-    host: PanelId,
-    /// What the items stand in.
+    /// What the items stand in, and under it their lines to the chosen one.
     area: PanelId,
+    connectors: PanelId,
     selected: PanelId,
-    parts: Vec<PanelId>,
-    upgrades: Vec<PanelId>,
-    up_connectors: Vec<PanelId>,
-    part_connectors: Vec<PanelId>,
+    /// The places of a row, each with its line.
+    parts: Vec<[PanelId; 2]>,
+    upgrades: Vec<[PanelId; 2]>,
 }
 
 struct QuickBuyPanels {
@@ -375,28 +374,18 @@ impl Shop {
         let clear_search = ui.resolve(host, "ClearSearchButton")?;
         let results = ui.resolve(host, "SearchResults")?;
         let combines = ui.resolve(host, "ItemCombines").ok().and_then(|c| {
-            let area = ui.resolve(c, "ItemsContainer").ok()?;
-            let selected = ui.resolve(c, "CombineSelected").ok()?;
-            let parts = (0..MAX_COMBINE_PARTS)
-                .filter_map(|i| ui.resolve(c, &format!("CombinePart{i}")).ok())
-                .collect();
-            let upgrades = (0..MAX_COMBINE_UPGRADES)
-                .filter_map(|i| ui.resolve(c, &format!("CombineInto{i}")).ok())
-                .collect();
-            let up_connectors = (0..MAX_COMBINE_UPGRADES)
-                .filter_map(|i| ui.resolve(c, &format!("CombineUpConn{i}")).ok())
-                .collect();
-            let part_connectors = (0..MAX_COMBINE_PARTS)
-                .filter_map(|i| ui.resolve(c, &format!("CombinePartConn{i}")).ok())
-                .collect();
+            let named = |name: &str| ui.resolve(c, name).ok();
+            let row = |count, item: &str, line: &str| -> Option<Vec<[PanelId; 2]>> {
+                let numbered = |part: &str, i| named(&format!("{part}{i}"));
+                let places = (0..count).map(|i| Some([numbered(item, i)?, numbered(line, i)?]));
+                places.collect()
+            };
             Some(CombinePanels {
-                host: c,
-                area,
-                selected,
-                parts,
-                upgrades,
-                up_connectors,
-                part_connectors,
+                area: named("ItemsContainer")?,
+                connectors: named("ConnectorsContainer")?,
+                selected: named("CombineSelected")?,
+                parts: row(MAX_COMBINE_PARTS, "CombinePart", "CombinePartConn")?,
+                upgrades: row(MAX_COMBINE_UPGRADES, "CombineInto", "CombineUpConn")?,
             })
         });
         let quickbuy = ui.named("quickbuy").ok().and_then(|qb| {
@@ -655,55 +644,44 @@ impl Shop {
             return Ok(());
         }
         self.combine_items.clear();
-        let Some(tree) = tree.filter(|t| t.selected.is_some()) else {
-            ui.set_visible(panels.host, false)?;
+        // The ground of the tree stays without one, and the shop over it where it is.
+        let tree = tree.and_then(|tree| Some((tree, tree.selected.as_ref()?)));
+        ui.set_visible(panels.connectors, tree.is_some())?;
+        ui.set_visible(panels.area, tree.is_some())?;
+        let Some((tree, selected)) = tree else {
             self.last_combines = Some(None);
             return Ok(());
         };
-        ui.set_visible(panels.host, true)?;
-
-        let selected = tree.selected.as_ref();
-        let rows = [
-            (&panels.upgrades, &tree.builds_into[..]),
-            (&panels.parts, &tree.parts[..]),
-        ];
-        for (slots, nodes) in rows {
-            for (idx, &slot) in slots.iter().enumerate() {
-                bind_combine_node(ui, slot, nodes.get(idx))?;
-            }
-        }
-        bind_combine_node(ui, panels.selected, selected)?;
+        bind_combine_node(ui, panels.selected, Some(selected))?;
         ui.flush();
+        let above = i32::from(!tree.builds_into.is_empty());
         let place = CombinePlace {
             area: ui.panel(panels.area)?.geometry.content_box.size,
             item: ui.panel(panels.selected)?.geometry.rect.size,
-            rows: 1 + rows.iter().filter(|(_, nodes)| !nodes.is_empty()).count() as i32,
+            rows: above + 1 + i32::from(!tree.parts.is_empty()),
         };
-        let above = i32::from(!tree.builds_into.is_empty());
         let middle = place.middle(0, 1, above);
         place.put(ui, panels.selected, middle)?;
-        if let Some(node) = selected {
-            self.combine_items.push((panels.selected, node.item));
-        }
+        self.combine_items.push((panels.selected, selected.item));
         let is_gold = |node: &CombineNode| node.owned || node.can_purchase;
-        let connectors = [&panels.up_connectors, &panels.part_connectors];
-        for (row, ((slots, nodes), connectors)) in [0, above + 1]
-            .into_iter()
-            .zip(rows.into_iter().zip(connectors))
-        {
-            let count = nodes.len().min(slots.len());
-            for (idx, &connector) in connectors.iter().enumerate() {
-                let node = nodes.get(idx).filter(|_| idx < count);
+        let rows = [
+            (0, &panels.upgrades, &tree.builds_into),
+            (above + 1, &panels.parts, &tree.parts),
+        ];
+        for (row, slots, nodes) in rows {
+            let count = nodes.len().min(slots.len()) as i32;
+            for (idx, &[slot, connector]) in slots.iter().enumerate() {
+                let node = nodes.get(idx);
+                bind_combine_node(ui, slot, node)?;
                 ui.set_visible(connector, node.is_some())?;
                 ui.toggle(connector, "Visible", node.is_some())?;
                 let Some(node) = node else {
                     continue;
                 };
-                let at = place.middle(idx as i32, count as i32, row);
-                place.put(ui, slots[idx], at)?;
-                self.combine_items.push((slots[idx], node.item));
-                let ends = [selected.is_some_and(is_gold), is_gold(node)];
-                bind_connector(ui, connector, ends, middle, at)?;
+                let at = place.middle(idx as i32, count, row);
+                place.put(ui, slot, at)?;
+                self.combine_items.push((slot, node.item));
+                bind_connector(ui, connector, [selected, node].map(is_gold), middle, at)?;
             }
         }
         self.last_combines = Some(owned_tree);

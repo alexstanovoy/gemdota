@@ -6,9 +6,10 @@ use super::{
     screen::Screen,
 };
 use dotaoss_proto::{
-    AbilitySlot, AbilityView, Cheat, Fixed, HeroId, ItemSlot, SlotId, Target, UnitKind, Vec2,
+    AbilitySlot, AbilityView, Cheat, Fixed, HeroId, ItemId, ItemSlot, SlotId, Target, UnitKind,
+    Vec2,
 };
-use gemdota2_engine::api::{Action, Gesture};
+use gemdota2_engine::api::{Action, AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
 
 /// Where nothing of the HUD is, so that no tooltip covers what is looked at.
@@ -29,6 +30,11 @@ fn show_tree(screen: &mut Screen, key: &str) {
 fn is_shown(screen: &Screen, path: &[&str]) -> bool {
     let ui = screen.ui();
     ui.panel(panel(ui, path)).unwrap().geometry.visible
+}
+
+/// Whether the shop shows what an item is made of and goes into.
+fn has_tree(screen: &Screen) -> bool {
+    is_shown(screen, &["shop", "ItemCombines", "CombineSelected"])
 }
 
 fn light([r, g, b]: [u8; 3]) -> i32 {
@@ -147,12 +153,12 @@ fn a_left_click_shows_the_tree_of_an_item_and_only_the_right_button_takes_it() {
     };
     open_shop(&mut screen, "GridBasicsTab");
     expect(
-        is_shown(&screen, &["shop", "ItemCombines"]),
+        has_tree(&screen),
         Expected::contract("no tree before a click", false),
     );
     show_tree(&mut screen, "item_boots");
     screen.save("shop_left_click");
-    let seen = |screen: &Screen| (held(screen), is_shown(screen, &["shop", "ItemCombines"]));
+    let seen = |screen: &Screen| (held(screen), has_tree(screen));
     let first = seen(&screen);
     show_tree(&mut screen, "item_boots");
     let again = seen(&screen);
@@ -186,6 +192,88 @@ fn a_left_click_shows_the_tree_of_an_item_and_only_the_right_button_takes_it() {
     );
 }
 
+/// The first line of the screen where the shop is, over the world with its many colours: it has one
+/// from side to side.
+fn top_of_the_shop(screen: &Screen) -> usize {
+    const WIDTH: usize = 340;
+    let strip = screen.colours([1560, 0, WIDTH, 400]);
+    let mut lines = strip.chunks(WIDTH);
+    let is_plain = |line: &[[u8; 3]]| {
+        let first = line[0];
+        let mut parts = line.iter().flat_map(|colour| colour.iter().zip(&first));
+        parts.all(|(part, first)| part.abs_diff(*first) <= 2)
+    };
+    lines.position(is_plain).expect("the shop is open")
+}
+
+/// The game keeps the ground of the tree without one, so that nothing moves under the mouse.
+#[test]
+fn the_shop_stays_where_it_is_as_a_tree_comes_and_goes() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let seen = |screen: &mut Screen, name: &str| {
+        look_away(screen);
+        screen.save(&format!("shop_{name}"));
+        let ground = place(screen.ui(), &["shop", "ItemCombines"]);
+        (has_tree(screen), top_of_the_shop(screen), ground)
+    };
+    open_shop(&mut screen, "GridBasicsTab");
+    let opened = seen(&mut screen, "no_tree");
+    show_tree(&mut screen, "item_boots");
+    let chosen = seen(&mut screen, "tree");
+    take(&mut screen, "item_boots", None);
+    let bought = seen(&mut screen, "bought");
+    screen.click(&["shop", "GridNeutralsTab"], 30);
+    let neutral = seen(&mut screen, "neutrals");
+    screen.click(&["shop", "SearchTextEntry"], 4);
+    type_in(&mut screen, "tread");
+    let sought = seen(&mut screen, "sought");
+    let ground = [1520, 776, 400, 98];
+    expect(
+        [opened, chosen, bought, neutral, sought],
+        Expected::contract(
+            "the top of the shop is at line 36, with a tree and without",
+            [false, true, false, false, false].map(|tree| (tree, 36, ground)),
+        ),
+    );
+}
+
+/// As a player does who looks at an item and then takes two of it: the mouse rests all the time.
+#[test]
+fn a_mouse_that_rests_takes_the_same_item_each_time() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let keys = [
+        "item_ogre_axe",
+        "item_ring_of_protection",
+        "item_blink",
+        "item_boots",
+    ];
+    open_shop(&mut screen, "GridBasicsTab");
+    let bag = |screen: &Screen| -> Vec<ItemId> {
+        let unit = hero(screen, HeroId::AXE);
+        unit.items.iter().flatten().map(|held| held.id).collect()
+    };
+    let mut wanted = Vec::new();
+    for key in keys {
+        let [x, y, width, height] = place_of(screen.ui(), cell(&screen, key, None));
+        let pixel = [x + width / 2, y + height / 2].map(|side| side as u32);
+        let right = Gesture::Context(AllyClick::Follow);
+        for gesture in [Gesture::Move, Gesture::Down, Gesture::Up, right, right] {
+            screen.hand(gesture, pixel);
+            wait(&mut screen, 30);
+        }
+        wanted.extend([item(key); 2]);
+        let mut held = bag(&screen);
+        held.sort_unstable();
+        wanted.sort_unstable();
+        expect(
+            (key, held),
+            Expected::contract("left, right, right: two of the item", (key, wanted.clone())),
+        );
+    }
+}
+
 #[test]
 fn a_left_click_on_the_quick_buy_takes_nothing_either() {
     let _gpu = super::gpu_permit();
@@ -203,7 +291,7 @@ fn a_left_click_on_the_quick_buy_takes_nothing_either() {
         Expected::contract("the left button takes no scroll", before),
     );
     let pixel = screen.middle_of(&sticky);
-    let right = Gesture::Context(gemdota2_engine::api::AllyClick::Follow);
+    let right = Gesture::Context(AllyClick::Follow);
     screen.hand(right, pixel);
     wait(&mut screen, 20);
     let after = count(&screen);
