@@ -1,8 +1,10 @@
+use crate::upgrade::{upgrade_of, waits_for_choice};
 use dotaoss_core::admission::{Verdict, item_in, item_readiness, neutral_as_item};
+use dotaoss_core::rules::INVENTORY_SLOTS;
 use dotaoss_core::{AllyUse, item_def, item_view_alternate_action};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, ItemId, ItemSlot, ItemView, MapId,
-    Order, RejectReason, SlotId, TalentSlot, Target, UnitView, Vec2,
+    Order, PlayerView, RejectReason, SlotId, TalentSlot, Target, UnitView, UpgradeKind, Vec2,
 };
 
 /// A displayed revision, never reconstructed from the latest receipt.
@@ -97,6 +99,23 @@ impl Binding {
             content,
             layout,
         })
+    }
+
+    /// The upgrade that the item in this slot of `actor` stands for, while it waits for the choice of
+    /// what it does. That is all such an item can be used for.
+    pub fn upgrade_to_choose(
+        &self,
+        players: &[PlayerView],
+        actor: &UnitView,
+    ) -> Option<UpgradeKind> {
+        let Content::Item { id, .. } = self.content else {
+            return None;
+        };
+        let upgrade = upgrade_of(id)?;
+        let player = players.iter().find(|player| player.slot == self.seat)?;
+        let is_used =
+            matches!(self.slot, CastSlot::Item(slot) if usize::from(slot.0) < INVENTORY_SLOTS);
+        (is_used && waits_for_choice(player, actor, upgrade)).then_some(upgrade)
     }
 
     /// Why a press comes to nothing, whatever it would be aimed at. `alternate` is what it does
@@ -208,11 +227,14 @@ pub enum Action {
     /// Keep an item from being built into another, or no longer.
     LockCombining(ItemSlot, bool),
     DropFromStash(ItemSlot),
+    /// Choose for good which numbered option of a Scepter or a Shard the hero has.
+    ChooseUpgrade(UpgradeKind, u8),
 }
 
 impl Action {
     pub fn order(self) -> Order {
         match self {
+            Self::ChooseUpgrade(upgrade, option) => Order::ChooseUpgrade { upgrade, option },
             Self::Glyph => Order::Glyph,
             Self::Scan(at) => Order::Scan { at },
             Self::Buyback => Order::Buyback,

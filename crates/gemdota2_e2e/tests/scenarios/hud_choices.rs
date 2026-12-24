@@ -1,0 +1,331 @@
+//! What a player opens over the bar of a hero to choose from or to look up: what its Scepter and
+//! its Shard do, and which orbs make which spell. The places were measured on build 7029.
+use super::{
+    hud_demo::{press_control, wait},
+    hud_heroes::{colourfulness, demo_of, expect_that, panel, place, texts},
+    screen::Screen,
+};
+use dotaoss_proto::{Cheat, HeroId, HeroUpgrades, SlotId};
+use gemdota2_engine::api::Action;
+use gemdota2_present::Modifiers;
+use gemdota2_testkit::{Expected, expect};
+
+const PICKER: &str = "AghanimUpgradePicker";
+const CARD: &str = "InvokerSpellCard";
+/// Long enough for what is opened or closed to be done moving.
+const MOVE_FRAMES: usize = 20;
+
+fn press_key(screen: &mut Screen, code: &str) {
+    for down in [true, false] {
+        screen.key(code, Modifiers::default(), down);
+        screen.settle();
+    }
+    wait(screen, MOVE_FRAMES);
+}
+
+fn has_class(screen: &Screen, path: &[&str], class: &str) -> bool {
+    let row = screen.ui().panel(panel(screen.ui(), path)).unwrap();
+    row.classes.iter().any(|held| held == class)
+}
+
+fn is_shown(screen: &Screen, path: &[&str]) -> bool {
+    let id = panel(screen.ui(), path);
+    screen.ui().panel(id).unwrap().geometry.visible
+}
+
+fn upgrades(screen: &Screen) -> HeroUpgrades {
+    let seen = screen
+        .presenter
+        .match_snapshot(super::screen::at(screen.now));
+    let frame = seen.frame.as_ref().expect("a match is on");
+    let mut players = frame.players().iter();
+    let own = players.find(|player| player.slot == SlotId(0));
+    own.and_then(|own| own.upgrades).expect("the own upgrades")
+}
+
+/// Whether two places are the same but for what a stroke is rounded to.
+fn expect_place(seen: [usize; 4], filmed: [usize; 4], what: &'static str) {
+    let is_near = seen.iter().zip(&filmed).all(|(a, b)| a.abs_diff(*b) <= 2);
+    expect_that((seen, filmed), is_near, what);
+}
+
+/// Whether the golden rim of what is selected, which is a pixel and a half wide, is on its side.
+fn has_golden_rim(screen: &Screen, option: &str) -> bool {
+    let [x, y, _, height] = place(screen.ui(), &[PICKER, option, "@first:Panel"]);
+    let rim = screen.colours([x, y + 10, 2, height - 20]);
+    let golden = rim
+        .iter()
+        .filter(|[r, g, b]| *r > 200 && *g > 180 && *b < 200);
+    golden.count() * 3 > rim.len()
+}
+
+fn hero_with_levels() -> Screen {
+    let mut screen = demo_of(HeroId::INVOKER);
+    screen.act(Action::Setup(Cheat::Levels { count: 14 }));
+    screen
+}
+
+#[test]
+fn a_scepter_waits_in_the_inventory_until_its_option_is_chosen_with_its_key() {
+    let _gpu = super::gpu_permit();
+    let mut screen = hero_with_levels();
+    press_control(&mut screen, "ScepterSelectedHeroes");
+    wait(&mut screen, MOVE_FRAMES);
+    screen.save("upgrade_scepter_waits");
+    expect(
+        (
+            upgrades(&screen).scepter_option,
+            has_class(&screen, &["inventory_slot_0"], "activate_to_use"),
+            is_shown(&screen, &["inventory_slot_0", "HotkeyText"]),
+        ),
+        Expected::contract(
+            "the Scepter waits to be used, and its key is told",
+            (0, true, true),
+        ),
+    );
+
+    press_key(&mut screen, "KeyZ");
+    screen.save("upgrade_scepter_open");
+    let window = place(screen.ui(), &[PICKER]);
+    expect_place(
+        window,
+        [497, 467, 926, 433],
+        "the window is where Dota has it",
+    );
+    let told = texts(screen.ui(), &[PICKER]);
+    let wanted = [
+        "Choose Scepter Upgrade",
+        "ICE WALL",
+        "TORNADO",
+        "SUN STRIKE",
+        "OPTION 1",
+        "OPTION 2",
+        "OPTION 3",
+        "CONFIRM",
+    ];
+    let missing: Vec<_> = wanted
+        .into_iter()
+        .filter(|name| !told.iter().any(|text| text.eq_ignore_ascii_case(name)))
+        .collect();
+    expect_that(
+        (missing.clone(), &told),
+        missing.is_empty(),
+        "every option is told",
+    );
+    let is_ready = |screen: &Screen| {
+        let button = panel(screen.ui(), &[PICKER, "ConfirmButton"]);
+        !screen.ui().panel(button).unwrap().state.disabled
+    };
+    expect(
+        is_ready(&screen),
+        Expected::contract("there is nothing to confirm yet", false),
+    );
+
+    screen.click(&[PICKER, "Option1"], MOVE_FRAMES);
+    screen.save("upgrade_scepter_selected");
+    let rims = ["Option0", "Option1", "Option2"].map(|option| has_golden_rim(&screen, option));
+    expect(
+        (rims, is_ready(&screen)),
+        Expected::contract("the second is selected alone", ([false, true, false], true)),
+    );
+    // The stock badge has a crystal that is grey until the Scepter works, and then as the orb.
+    let crystal = |screen: &Screen| {
+        let orb = place(
+            screen.ui(),
+            &["InvokerAghsStatusContainer", "InvokerAghsWex"],
+        );
+        let [x, y, width, height] = orb;
+        let below = [x + width / 4, y + height + 2, width / 2, height / 2];
+        colourfulness(screen, below)
+    };
+    let dark = crystal(&screen);
+
+    screen.click(&[PICKER, "ConfirmButton"], MOVE_FRAMES);
+    screen.save("upgrade_scepter_chosen");
+    let lit = crystal(&screen);
+    expect(
+        (
+            upgrades(&screen).scepter_option,
+            is_shown(&screen, &[PICKER]),
+            has_class(&screen, &["inventory_slot_0"], "activate_to_use"),
+        ),
+        Expected::contract(
+            "the choice is made and its window is gone",
+            (2, false, false),
+        ),
+    );
+    expect_that(
+        (dark, lit),
+        lit > dark + 10,
+        "the crystal is lit in the colour of the option",
+    );
+}
+
+#[test]
+fn a_shard_is_chosen_by_hand_after_its_window_was_closed_twice() {
+    let _gpu = super::gpu_permit();
+    let mut screen = hero_with_levels();
+    press_control(&mut screen, "ShardSelectedHeroes");
+    wait(&mut screen, MOVE_FRAMES);
+    let item = ["inventory_slot_0", "AbilityButton"];
+    let mut states = Vec::new();
+    screen.click(&item, MOVE_FRAMES);
+    screen.save("upgrade_shard_open");
+    states.push(is_shown(&screen, &[PICKER]));
+    expect_place(
+        place(screen.ui(), &[PICKER]),
+        [497, 628, 926, 272],
+        "the window is where Dota has it",
+    );
+    press_key(&mut screen, "Escape");
+    states.push(is_shown(&screen, &[PICKER]));
+    screen.click(&item, MOVE_FRAMES);
+    states.push(is_shown(&screen, &[PICKER]));
+    screen.click(&[PICKER, "CloseButton"], MOVE_FRAMES);
+    states.push(is_shown(&screen, &[PICKER]));
+    expect(
+        (states, upgrades(&screen).shard_option),
+        Expected::contract(
+            "Escape and the cross close it, and nothing is chosen",
+            (vec![true, false, true, false], 0),
+        ),
+    );
+    screen.click(&item, MOVE_FRAMES);
+    screen.click(&[PICKER, "Option2"], MOVE_FRAMES);
+    screen.click(&[PICKER, "ConfirmButton"], MOVE_FRAMES);
+    screen.save("upgrade_shard_chosen");
+    let held = upgrades(&screen);
+    expect(
+        (
+            held.shard,
+            held.shard_option,
+            has_class(&screen, &["inventory_slot_0"], "no_level"),
+        ),
+        Expected::contract("the Shard is used up for the third option", (true, 3, true)),
+    );
+}
+
+/// The keys of every spell on the card, column by column, by the colour of the orb behind each.
+fn recipes(screen: &Screen) -> Vec<Vec<(String, String)>> {
+    let ui = screen.ui();
+    let column = |(name, spells)| {
+        let spell = |index: usize| {
+            let row = format!("Spell{index}");
+            let mut keys = String::new();
+            for orb in 0..3 {
+                let container = format!("KeyContainer{orb}");
+                let path = [CARD, name, row.as_str(), container.as_str()];
+                keys.push_str(&texts(ui, &path).concat());
+                let colours = [("QuasColor", 'q'), ("WexColor", 'w'), ("ExortColor", 'e')];
+                let colour = colours
+                    .iter()
+                    .find(|(class, _)| has_class(screen, &path, class));
+                keys.push(colour.expect("a coloured key").1);
+            }
+            let label = panel(ui, &[CARD, name, &row, "AbilityName"]);
+            let spell = ui.panel(label).unwrap().text.clone();
+            (keys, spell.unwrap_or_default().to_uppercase())
+        };
+        (0..spells).map(spell).collect()
+    };
+    [
+        ("SpellColumn0", 3),
+        ("SpellColumn3", 4),
+        ("SpellColumn6", 3),
+    ]
+    .map(column)
+    .into()
+}
+
+#[test]
+fn the_card_of_spells_opens_and_closes_and_tells_all_ten_recipes() {
+    let _gpu = super::gpu_permit();
+    let mut screen = hero_with_levels();
+    let button = ["abilities", "Ability5", "InvokerSpellCardButton"];
+    screen.save("spell_card_closed");
+    let is_open = |screen: &Screen| !has_class(screen, &[CARD], "Hidden");
+    expect(
+        is_open(&screen),
+        Expected::contract("the card is closed at first", false),
+    );
+    screen.click(&button, MOVE_FRAMES);
+    screen.save("spell_card_open");
+    expect_place(
+        place(screen.ui(), &[CARD]),
+        [738, 700, 444, 148],
+        "the card is where Dota has it",
+    );
+    let wanted = [
+        &[
+            ("QqQqQq", "COLD SNAP"),
+            ("QqQqWw", "GHOST WALK"),
+            ("QqQqEe", "ICE WALL"),
+        ][..],
+        &[
+            ("WwWwWw", "E.M.P."),
+            ("WwWwQq", "TORNADO"),
+            ("WwWwEe", "ALACRITY"),
+            ("QqWwEe", "DEAFENING BLAST"),
+        ],
+        &[
+            ("EeEeEe", "SUN STRIKE"),
+            ("EeEeQq", "FORGE SPIRIT"),
+            ("EeEeWw", "CHAOS METEOR"),
+        ],
+    ];
+    let own = |&(keys, name): &(&str, &str)| (keys.to_owned(), name.to_owned());
+    let wanted: Vec<Vec<_>> = wanted.map(|column| column.iter().map(own).collect()).into();
+    expect(
+        recipes(&screen),
+        Expected::contract("the spells of Dota's card in its order", wanted),
+    );
+
+    let ground = |screen: &Screen, column: &str| {
+        let [x, y, _, _] = place(screen.ui(), &[CARD, column, "Spell0", "KeyContainer0"]);
+        screen.colours([x + 6, y + 12, 3, 3])[4]
+    };
+    let [quas, wex, exort] =
+        ["SpellColumn0", "SpellColumn3", "SpellColumn6"].map(|column| ground(&screen, column));
+    expect_that(
+        [quas, wex, exort],
+        quas[2] > quas[0] + 40 && wex[0] > wex[1] + 20 && exort[0] > exort[2] + 60,
+        "a blue key, a violet one and an orange one",
+    );
+
+    let narrow = place(screen.ui(), &[CARD])[2];
+    screen.click(&[CARD, "HideNames"], MOVE_FRAMES);
+    screen.save("spell_card_names");
+    let wide = place(screen.ui(), &[CARD])[2];
+    expect(
+        (narrow, wide),
+        Expected::contract("the names widen each column by 110", (444, 774)),
+    );
+    screen.click(&[CARD, "CloseSpellCard"], MOVE_FRAMES);
+    expect(
+        is_open(&screen),
+        Expected::contract("the card closes by its own button", false),
+    );
+    let mut states = Vec::new();
+    for _ in 0..2 {
+        screen.click(&button, MOVE_FRAMES);
+        states.push(is_open(&screen));
+    }
+    expect(
+        states,
+        Expected::contract("the button opens it again and closes it", vec![true, false]),
+    );
+}
+
+#[test]
+fn no_other_hero_has_a_card_of_spells() {
+    let _gpu = super::gpu_permit();
+    let screen = demo_of(HeroId::AXE);
+    let buttons = (0..4).filter(|slot| {
+        let slot = format!("Ability{slot}");
+        is_shown(&screen, &["abilities", &slot, "InvokerSpellCardButton"])
+    });
+    expect(
+        (buttons.count(), is_shown(&screen, &[CARD])),
+        Expected::contract("Axe has neither the button nor the card", (0, false)),
+    );
+}

@@ -3371,6 +3371,20 @@ fn resolve_hero_demo_addon_event(
             amount: u16::from(award.primary),
         }));
     }
+    for cheat in &mut cheats {
+        // The rules grant the upgrade at once. In Dota the hero gets the item, and one that chooses
+        // what it does uses the item for that.
+        if let dotaoss_proto::Cheat::ToggleUpgrade { scepter } = *cheat {
+            let (is_to_get, item) = if scepter {
+                (ctx.upgrades_to_get[0], dotaoss_core::SCEPTER_ITEM)
+            } else {
+                (ctx.upgrades_to_get[1], dotaoss_core::SHARD_ITEM)
+            };
+            if is_to_get {
+                *cheat = dotaoss_proto::Cheat::Item { item };
+            }
+        }
+    }
     let host_command =
         dotaoss_client::hero_demo::hero_demo_host_command(&effect).map(|cmd| match cmd {
             dotaoss_client::hero_demo::HostCommand::Pause => {

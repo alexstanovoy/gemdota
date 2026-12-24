@@ -54,6 +54,10 @@ pub struct Slot<T> {
     pub selected: bool,
     /// What can be switched about how it is cast, and whether it is on.
     pub automatic: Option<(Automatic, bool)>,
+    /// Whether an item waits to be used for good.
+    pub waits_for_use: bool,
+    /// What shows the card of the spells that the ability mixes.
+    pub spell_card: Option<ActionId>,
 }
 
 impl<T> Default for Slot<T> {
@@ -77,6 +81,8 @@ impl<T> Default for Slot<T> {
             hotkey: None,
             selected: false,
             automatic: None,
+            waits_for_use: false,
+            spell_card: None,
         }
     }
 }
@@ -163,6 +169,7 @@ struct Cell<T> {
     level_up_tab: Option<PanelId>,
     level_up_light: Option<PanelId>,
     level_pips: Vec<PanelId>,
+    spell_card: PanelId,
     item: bool,
     external: Option<PanelId>,
     last: Option<Slot<T>>,
@@ -199,6 +206,7 @@ impl<T: Clone + Eq> Cell<T> {
             level_up_tab,
             level_up_light,
             level_pips,
+            spell_card: ui.resolve(host, "InvokerSpellCardButton")?,
             item,
             external: None,
             last: None,
@@ -263,6 +271,10 @@ impl<T: Clone + Eq> Cell<T> {
         ui.toggle(id, "auto_castable", automatic)?;
         ui.toggle(id, "auto_cast_enabled", is_on(Automatic::Cast))?;
         ui.toggle(id, "alt_cast_enabled", is_on(Automatic::Alternate))?;
+        ui.toggle(id, "activate_to_use", present && value.waits_for_use)?;
+        let card = value.spell_card.filter(|_| present);
+        ui.toggle(self.spell_card, "Hidden", card.is_none())?;
+        ui.bind_action(self.spell_card, card)?;
         ui.toggle(id, "insufficient_mana", value.insufficient_mana)?;
         ui.toggle(id, "in_cooldown", cooldown.is_some())?;
         ui.toggle(id, "no_mana_cost", value.mana_cost == 0)?;

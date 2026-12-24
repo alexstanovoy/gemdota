@@ -37,7 +37,7 @@ pub use menu::{
 };
 pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 
-use dotaoss_proto::{Aim, ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
+use dotaoss_proto::{Aim, ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, UpgradeKind, Vec2};
 use gemdota2_anim::{
     Age, AnimIntent, Animator, BoneMatrices, DrawKey as AnimDrawKey, InstanceId as AnimInstanceId,
     MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId, Perspective as AnimPerspective,
@@ -4309,6 +4309,7 @@ impl Client {
             }
             KeyRoute::Quick(_) if auth.seat.is_some() => self.quick_cast(at)?,
             KeyRoute::Refused(slot, reason) => self.refuse(at, slot, reason),
+            KeyRoute::ChooseUpgrade(upgrade) => self.choose_upgrade(at, upgrade)?,
             KeyRoute::Quick(_)
             | KeyRoute::Ignored
             | KeyRoute::Consumed
@@ -4320,6 +4321,16 @@ impl Client {
             | KeyRoute::HudStateChanged => {}
         }
         Ok(consumed)
+    }
+
+    /// Open the window in which the hero chooses what this upgrade does.
+    fn choose_upgrade(&mut self, at: Instant, upgrade: UpgradeKind) -> Result<(), ClientError> {
+        if let Some(hud) = self.hud.match_hud_mut() {
+            hud.choose_upgrade(upgrade);
+        }
+        let snap = self.session.snapshot(at);
+        self.hud.bind_snapshot(self.session.app(), &snap)?;
+        Ok(())
     }
 
     /// Cast what is aimed at the cursor.
@@ -4734,6 +4745,10 @@ impl Client {
             match route {
                 KeyRoute::Refused(slot, reason) => {
                     self.refuse(at, slot, reason);
+                    return Ok(hover);
+                }
+                KeyRoute::ChooseUpgrade(upgrade) => {
+                    self.choose_upgrade(at, upgrade)?;
                     return Ok(hover);
                 }
                 KeyRoute::Issue(input) => {

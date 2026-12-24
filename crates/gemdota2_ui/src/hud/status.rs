@@ -143,6 +143,15 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
 /// What the stock layout names the three options after.
 const OPTION_ORBS: [&str; 3] = ["Quas", "Wex", "Exort"];
 
+/// What the badge of Aghanim's items shows and does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Aghs {
+    scepter: bool,
+    shard: bool,
+    options: [Option<u8>; 2],
+    choose: Option<ActionId>,
+}
+
 pub(super) struct Status {
     center_block: PanelId,
     xp: PanelId,
@@ -170,7 +179,7 @@ pub(super) struct Status {
     last_hero_class: Option<String>,
     /// The orbs that tell the options of a hero that chooses, in the order of the options.
     aghs_orbs: Vec<PanelId>,
-    last_aghs: Option<(bool, bool, [Option<u8>; 2])>,
+    last_aghs: Option<Aghs>,
     last_has_innate: Option<bool>,
     last_buffs: Vec<BuffSlot>,
 }
@@ -278,17 +287,19 @@ impl Status {
         })
     }
 
-    fn bind_aghs(
-        &mut self,
-        ui: &mut Ui,
-        state: (bool, bool, [Option<u8>; 2]),
-    ) -> Result<(), Error> {
+    fn bind_aghs(&mut self, ui: &mut Ui, state: Aghs) -> Result<(), Error> {
         if self.last_aghs == Some(state) {
             return Ok(());
         }
-        let (scepter, shard, [scepter_option, shard_option]) = state;
+        let Aghs {
+            scepter,
+            shard,
+            options: [scepter_option, shard_option],
+            choose,
+        } = state;
         let chosen = |choice: Option<u8>, option: usize| choice.map(usize::from) == Some(option);
         for &badge in &self.aghs {
+            ui.bind_action(badge, choose)?;
             ui.toggle(badge, "HasScepter", scepter)?;
             ui.toggle(badge, "HasShard", shard)?;
             for (orb, option) in OPTION_ORBS.iter().zip(1..) {
@@ -553,7 +564,13 @@ impl Status {
             }
             self.last_hero_class = hero_class.map(str::to_owned);
         }
-        self.bind_aghs(ui, (scepter, shard, facts.upgrade_options))?;
+        let aghs = Aghs {
+            scepter,
+            shard,
+            options: facts.upgrade_options,
+            choose: facts.choose_upgrade,
+        };
+        self.bind_aghs(ui, aghs)?;
         let has_innate = facts.has_innate.unwrap_or(facts.hero.is_some());
         if let Some(innate_id) = self.innate
             && self.last_has_innate != Some(has_innate)

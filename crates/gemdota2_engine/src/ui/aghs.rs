@@ -56,10 +56,35 @@ impl Upgrades<'_> {
         unit: Option<&UnitView>,
         owner: &HeroBonusContext,
     ) -> hud::AghanimStatus {
+        let told = |aghanim| {
+            let mut item = self.item(hero, unit, owner, aghanim);
+            // The values of an option are told only where it is chosen.
+            let options = item.sets.iter_mut().filter(|set| set.choice.is_some());
+            for upgrade in options.flat_map(|set| &mut set.upgrades) {
+                upgrade.listed.clear();
+            }
+            item
+        };
         hud::AghanimStatus {
-            scepter: self.item(hero, unit, owner, Aghanim::Scepter),
-            shard: self.item(hero, unit, owner, Aghanim::Shard),
+            scepter: told(Aghanim::Scepter),
+            shard: told(Aghanim::Shard),
         }
+    }
+
+    /// What `unit` can choose from, by the numbers of the options.
+    pub fn options(
+        &self,
+        unit: &UnitView,
+        owner: &HeroBonusContext,
+        aghanim: Aghanim,
+    ) -> Vec<(u8, Vec<hud::Upgrade>)> {
+        let sets = unit
+            .hero
+            .map(|hero| self.sets(hero, Some(unit), owner, aghanim));
+        let options = sets.into_iter().flatten();
+        options
+            .filter_map(|(option, upgrades)| Some((option?, upgrades)))
+            .collect()
     }
 
     /// What the shop tells a buyer, which leaves the numbers out. A hero that chooses learns of its options when it has the item.
@@ -92,6 +117,29 @@ impl Upgrades<'_> {
             Aghanim::Scepter => (scepter, owner.scepter_option),
             Aghanim::Shard => (shard, owner.shard_option),
         };
+        let sets = self.sets(hero, unit, owner, aghanim);
+        let sets = sets.into_iter().map(|(option, upgrades)| hud::UpgradeSet {
+            choice: option.map(|option| match chosen {
+                None => hud::Choice::Open,
+                Some(chosen) if chosen == option => hud::Choice::Chosen,
+                Some(_) => hud::Choice::Declined,
+            }),
+            upgrades,
+        });
+        hud::AghanimItem {
+            owned,
+            sets: sets.collect(),
+        }
+    }
+
+    /// The upgrades of an item by the number of the option that brings them, if it has any.
+    fn sets(
+        &self,
+        hero: HeroId,
+        unit: Option<&UnitView>,
+        owner: &HeroBonusContext,
+        aghanim: Aghanim,
+    ) -> Vec<(Option<u8>, Vec<hud::Upgrade>)> {
         let script = self.scripts.get(&hero);
         let scripted = script.map_or(&[][..], |script| &script.upgrades);
         let mut sets: Vec<(Option<u8>, Vec<hud::Upgrade>)> = Vec::new();
@@ -106,18 +154,7 @@ impl Upgrades<'_> {
             }
         }
         sets.sort_by_key(|&(option, _)| option);
-        let sets = sets.into_iter().map(|(option, upgrades)| hud::UpgradeSet {
-            choice: option.map(|option| match chosen {
-                None => hud::Choice::Open,
-                Some(chosen) if chosen == option => hud::Choice::Chosen,
-                Some(_) => hud::Choice::Declined,
-            }),
-            upgrades,
-        });
-        hud::AghanimItem {
-            owned,
-            sets: sets.collect(),
-        }
+        sets
     }
 
     fn upgrade(
@@ -155,9 +192,7 @@ impl Upgrades<'_> {
         let def = id.and_then(dotaoss_core::ability_def).filter(|_| granted);
         let costs = def.map(|def| ability_costs(def, &owner, self.rate));
         let (mana, cooldown_tenths) = costs.unwrap_or_default();
-        let listed = if option.is_some() {
-            Vec::new()
-        } else if granted {
+        let listed = if granted {
             let own = specials.iter().filter(|value| !value.is_cost());
             own.cloned().collect()
         } else {
@@ -167,7 +202,11 @@ impl Upgrades<'_> {
             icon: id.and_then(|id| self.icons.get(&id).cloned()),
             name: opt_token(self.ui, &prefix)?,
             description,
-            level: held.and_then(|held| held.level).map(u16::from),
+            // A spell that has yet to be mixed will be of the first level.
+            level: match held {
+                Some(held) => held.level.map(u16::from),
+                None => option.map(|_| 1),
+            },
             listed,
             specials,
             granted,

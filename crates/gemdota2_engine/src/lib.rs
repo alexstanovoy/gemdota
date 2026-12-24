@@ -20,6 +20,7 @@ mod selection;
 mod sight;
 mod sound;
 mod ui;
+mod upgrade;
 mod world;
 
 pub mod api {

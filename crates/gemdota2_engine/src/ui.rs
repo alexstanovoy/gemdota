@@ -8,7 +8,9 @@ mod items;
 pub(crate) mod minimap;
 mod neutrals;
 mod shop;
+mod spell_card;
 mod tooltip;
+mod upgrade_choice;
 use crate::api::{
     AbilityKeybind, Action, CastSlot, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome,
     PauseRight, Perspective, Phase, Presented, Speed, TalentPick, Tick, TickRate, WorldFrame,
@@ -237,6 +239,8 @@ pub struct MatchHud {
     talent_picks: [Option<Action>; 3],
     /// Whether the open tree had something to learn.
     talent_offers: bool,
+    upgrade_choice: upgrade_choice::UpgradeChoice,
+    spell_card: spell_card::SpellCard,
     chat_active: bool,
     chat_channel: hud::Channel,
     chat_draft: String,
@@ -311,6 +315,8 @@ impl MatchHud {
             talent_revision: 1,
             talent_picks: [None; 3],
             talent_offers: false,
+            upgrade_choice: Default::default(),
+            spell_card: Default::default(),
             chat_active: false,
             chat_channel: hud::Channel::Allies,
             chat_draft: String::new(),
@@ -998,6 +1004,10 @@ impl MatchHud {
         let user = unit.zip(inspected_seat).filter(|_| unit_can_command);
         self.arm_items(&mut items, frame, user)?;
         let stash = self.see_items(&mut items, frame, user)?;
+        let chooser = player.zip(unit).filter(|_| unit_can_command);
+        let upgrade_picker = self.build_upgrade_picker(frame, chooser);
+        let choose_upgrade = self.badge_action();
+        let spell_card = self.build_spell_card(unit);
         let tip = self.resolve_tooltip(frame, player, unit);
         let mut shop = self.shop.view();
         let tick = frame.header().tick;
@@ -1087,6 +1097,9 @@ impl MatchHud {
             is_no_hero: hero_class.is_none(),
             scepter,
             shard,
+            choose_upgrade,
+            upgrade_picker: upgrade_picker.as_ref(),
+            spell_card: spell_card.as_ref(),
             upgrade_options: [upgrades.scepter_option, upgrades.shard_option],
             madstone: unit_player.and_then(|player| {
                 let seconds = neutrals::game_seconds(frame);
@@ -1672,6 +1685,8 @@ impl MatchHud {
                     hotkey,
                     selected: a.on && automatic.is_none(),
                     automatic: automatic.map(|kind| (kind, a.on)),
+                    waits_for_use: false,
+                    spell_card: spell_card::is_mixer(a.id).then(spell_card::toggle_action),
                 });
             }
         }
@@ -1701,7 +1716,12 @@ impl MatchHud {
                 Binding::at(frame.shop_view(), unit, seat, CastSlot::Item(place))
             });
             button.bind(binding, changed_feed)?;
-            let usable = binding.is_some_and(|binding| binding.aim.is_some());
+            let waits = binding.zip(actor).is_some_and(|(binding, (unit, _))| {
+                binding.upgrade_to_choose(frame.players(), unit).is_some()
+            });
+            let usable = waits || binding.is_some_and(|binding| binding.aim.is_some());
+            shown.waits_for_use = waits;
+            shown.passive &= !waits;
             shown.enabled = usable;
             shown.action =
                 binding.map(|_| ActionId::new(USE_ITEM_BASE + index as u32, button.revision));
@@ -1884,6 +1904,12 @@ impl MatchHud {
             }
             if let Some(press) = self.choose_item_entry(action) {
                 return Ok(press);
+            }
+            if let Some(press) = self.press_upgrade_choice(action) {
+                return Ok(press);
+            }
+            if let Some(press) = self.press_spell_card(action) {
+                return Ok(Some(press));
             }
             if let Some(press) = self.hero_demo.resolve_action(self.shown, action) {
                 return Ok(Some(press));

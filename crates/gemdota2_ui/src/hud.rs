@@ -27,12 +27,16 @@ pub use hero_demo::{
 mod neutrals;
 mod notice;
 mod shop;
+mod spell_card;
+mod upgrade_picker;
 pub use neutrals::{
     Crafter, Madstone, NEUTRAL_TIERS, NeutralItem, NeutralPart, NeutralShelf, NeutralsView,
     TierTime,
 };
 pub use notice::Notice;
 pub use scoreboard::{ScoreRow, Scoreboard};
+pub use spell_card::{ORB_KINDS, ORBS_OF_SPELL, OrbKey, SpellCard, SpellRecipe};
+pub use upgrade_picker::{PickerOption, UpgradeItem, UpgradePicker};
 mod slots;
 pub use feed::{Kill, Participant, Side};
 pub use floaters::{Floater, FloaterKind, MAX_FLOATERS};
@@ -46,7 +50,9 @@ pub(crate) mod tooltip;
 mod transport;
 mod world_bars;
 pub use crate::SpecialValue;
-use crate::{Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root};
+use crate::{
+    ActionId, Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root,
+};
 use heatel::panorama::StyleInclude;
 pub use items::{CarriedItem, ItemEntry, ItemHandling, ItemMenu, StashView};
 use slots::Slots;
@@ -113,6 +119,11 @@ pub struct HudFacts<'a> {
     pub shard: bool,
     /// The numbers of what the hero has chosen of the Scepter and of the Shard.
     pub upgrade_options: [Option<u8>; 2],
+    /// What the badge does, for a hero with an upgrade that waits for its choice and that no item
+    /// stands for.
+    pub choose_upgrade: Option<ActionId>,
+    pub upgrade_picker: Option<&'a UpgradePicker>,
+    pub spell_card: Option<&'a SpellCard>,
     /// Absent for one that has none, or does not tell.
     pub madstone: Option<Madstone>,
     /// Whether the inspected unit has an innate ability (`None` defaults to `hero.is_some()`).
@@ -134,6 +145,8 @@ pub struct Hud {
     items: items::Items,
     feed: feed::Feed,
     notices: notice::Notices,
+    upgrade_picker: upgrade_picker::Picker,
+    spell_card: spell_card::Card,
     shop: shop::Shop,
     scores: scoreboard::Scores,
     buttons: controls::Controls,
@@ -189,6 +202,8 @@ impl Hud {
         scoreboard::compose(&mut stock, &mut doc)?;
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
         talents::compose(&mut stock, &mut doc)?;
+        upgrade_picker::compose(&mut stock, &mut doc)?;
+        spell_card::compose(&mut stock, &mut doc)?;
         transport::compose(&mut stock, &mut doc)?;
         hero_demo::compose(&mut stock, &mut doc)?;
         tooltip::compose(&mut stock, &mut doc)?;
@@ -201,6 +216,8 @@ impl Hud {
         let shop = shop::Shop::new(&mut ui, catalog)?;
         let feed = feed::Feed::new(&mut ui)?;
         let notices = notice::Notices::new(&ui)?;
+        let upgrade_picker = upgrade_picker::Picker::new(&mut ui)?;
+        let spell_card = spell_card::Card::new(&mut ui)?;
         let slots = Slots::new(&ui, ability_capacity)?;
         let items = items::Items::new(&mut ui, slots.held_item_hosts().collect())?;
         let minimap = ui.named("minimap")?;
@@ -217,6 +234,8 @@ impl Hud {
             items,
             feed,
             notices,
+            upgrade_picker,
+            spell_card,
             shop,
             scores,
             buttons,
@@ -392,6 +411,9 @@ impl Hud {
         self.shop.bind(&mut self.ui, &facts.shop)?;
         self.feed.bind(&mut self.ui, at, facts.kills)?;
         self.notices.bind(&mut self.ui, at, facts.notice)?;
+        self.upgrade_picker
+            .bind(&mut self.ui, facts.upgrade_picker)?;
+        self.spell_card.bind(&mut self.ui, facts.spell_card)?;
         self.status.bind(&mut self.ui, facts)?;
         self.talents.bind(&mut self.ui, &facts.talents)?;
         self.madstone.bind(&mut self.ui, facts.madstone)?;

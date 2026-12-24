@@ -316,8 +316,9 @@ impl MatchHud {
 
     /// Closes the menu of an item or of the courier, if one is open.
     pub fn close_menus(&mut self) -> bool {
+        let of_upgrade = self.close_upgrade_choice();
         let of_courier = core::mem::take(&mut self.controls.courier_menu);
-        self.items.menu.take().is_some() || of_courier
+        self.items.menu.take().is_some() || of_courier || of_upgrade
     }
 
     pub(super) fn choose_item_entry(&mut self, action: ActionId) -> Option<Option<HudPress>> {

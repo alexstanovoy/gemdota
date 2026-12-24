@@ -36,6 +36,8 @@ mod scenarios {
     mod gpu_scene;
     mod hosted_lobby;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_choices;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_demo;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_gameplay;

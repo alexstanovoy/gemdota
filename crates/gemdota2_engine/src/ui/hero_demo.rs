@@ -4,6 +4,7 @@
 //! button constants, rune tables, or per-button match arms.
 use super::{DisplayedHud, HudPress, MatchHud};
 use crate::api::{Action, Control, Input, MatchSnapshot, PauseRight, WorldFrame};
+use crate::upgrade::{UPGRADES, chooses, is_held};
 use alloc::{borrow::ToOwned, collections::BTreeMap, format, string::String, vec::Vec};
 use dotaoss_proto::{Attribute, Cheat, CheatSwitches, HeroId, Vec2};
 use gemdota2_assets::{HeroDemoAddon, HeroDemoArgKind};
@@ -56,6 +57,9 @@ pub struct DemoContext {
     pub invulnerable: bool,
     pub hero_at: Vec2,
     pub spawn_hero: Option<HeroId>,
+    /// Whether what is selected is a hero that chooses what an upgrade does and is yet to get it:
+    /// the Scepter and the Shard.
+    pub upgrades_to_get: [bool; 2],
 }
 
 /// Resolved effect of a single Hero Demo addon button press or toggle query.
@@ -258,12 +262,16 @@ impl HeroDemoState {
 
         let invulnerable =
             unit.is_some_and(|u| u.statuses.bits & dotaoss_proto::StatusFlags::INVULNERABLE != 0);
+        let upgrades_to_get = unit.zip(player).map_or([false; 2], |(unit, player)| {
+            UPGRADES.map(|upgrade| chooses(player, unit) && !is_held(player, unit, upgrade))
+        });
         self.demo_ctx = Some(DemoContext {
             cheats,
             night: frame.night(),
             invulnerable,
             hero_at,
             spawn_hero,
+            upgrades_to_get,
         });
         self.paused = snap.pause.is_some();
         self.can_pause = matches!(

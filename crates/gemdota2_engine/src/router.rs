@@ -14,7 +14,8 @@ use aim::Drag;
 pub use aim::{AimShape, CastAim};
 use dotaoss_core::{ability_aimed_right, admission::TargetingContext};
 use dotaoss_proto::{
-    AbilitySlot, Aim, AlternateAction, Audience, EntityId, RejectReason, SlotId, Target, Vec2,
+    AbilitySlot, Aim, AlternateAction, Audience, EntityId, RejectReason, SlotId, Target,
+    UpgradeKind, Vec2,
 };
 pub use pointer::{Gesture, Hover, PointerError, PointerInput};
 
@@ -42,6 +43,8 @@ pub enum KeyRoute {
     OpenSettings,
     ToggleScoreboard,
     HudStateChanged,
+    /// A Scepter or a Shard was used that waits for the choice of what it does.
+    ChooseUpgrade(UpgradeKind),
     Learn,
     Aim(Aim),
     Quick(Aim),
@@ -593,6 +596,10 @@ impl InputRouter {
             self.cancel();
             return KeyRoute::Ignored;
         };
+        if let Some(upgrade) = binding.upgrade_to_choose(frame.players(), actor) {
+            self.cancel();
+            return KeyRoute::ChooseUpgrade(upgrade);
+        }
         let toggles = binding.alternate == Some(AlternateAction::ToggleAuto);
         let alternate = press == Press::Alternate && (self.preferences.alt_double_tap || toggles);
         // Two presses do not switch how an ability casts by itself, which only ALT does.

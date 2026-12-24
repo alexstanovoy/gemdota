@@ -61,7 +61,7 @@ pub struct AghanimStatus {
     pub shard: AghanimItem,
 }
 
-fn snippet(layout: &Layout, name: &str) -> Result<Panel, Error> {
+pub(super) fn snippet(layout: &Layout, name: &str) -> Result<Panel, Error> {
     let found = layout.snippets.iter().find(|snippet| snippet.name == name);
     found
         .map(|snippet| snippet.panel.clone())
@@ -145,6 +145,19 @@ pub(super) fn bind_rows(
     Ok(())
 }
 
+/// Tells one of several options, counted from zero, with its number.
+pub(super) fn bind_option(
+    ui: &mut Ui,
+    parent: PanelId,
+    option: usize,
+    upgrades: &[Upgrade],
+) -> Result<(), Error> {
+    bind_rows(ui, parent, upgrades, true)?;
+    ui.toggle(parent, "MultipleOptions", true)?;
+    ui.toggle(parent, &format!("Option{}", option + 1), true)?;
+    ui.number(parent, "option_index", option as i32 + 1)
+}
+
 fn costs(ui: &mut Ui, row: PanelId, upgrade: &Upgrade) -> Result<(), Error> {
     let mana = (!upgrade.mana.is_empty()).then(|| UiText::Levels(upgrade.mana.clone().into()));
     let cooldown = (!upgrade.cooldown_tenths.is_empty())
@@ -172,12 +185,15 @@ pub(super) fn bind(ui: &mut Ui, window: PanelId, status: &AghanimStatus) -> Resu
             ui.toggle(panel, "NoUpgrade", set.is_none())?;
             let choice = set.and_then(|set| set.choice);
             let upgrades = set.map_or(&[][..], |set| &set.upgrades);
-            bind_rows(ui, panel, upgrades, choice.is_some())?;
+            if choice.is_some() {
+                bind_option(ui, panel, option, upgrades)?;
+            } else {
+                bind_rows(ui, panel, upgrades, false)?;
+            }
             ui.toggle(panel, "MultipleOptions", choice.is_some())?;
             ui.toggle(panel, &format!("Option{}", option + 1), choice.is_some())?;
             ui.toggle(panel, "Choosen", choice == Some(Choice::Chosen))?;
             ui.toggle(panel, "Inactive", choice == Some(Choice::Declined))?;
-            ui.number(panel, "option_index", option as i32 + 1)?;
         }
     }
     Ok(())

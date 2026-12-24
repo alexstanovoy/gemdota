@@ -85,6 +85,7 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
 pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
     // C++-filled HUD & Draft containers
     ("DOTATopBarPlayer", "C++ child of DOTATopBar"),
+    ("DOTASpellCardRow", "C++ child of DOTASpellCard"),
     (
         "DOTAAbilityPanel",
         "C++ child of DOTAAbilityList & DOTAInventory",
