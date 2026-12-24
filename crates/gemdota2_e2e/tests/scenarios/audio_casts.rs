@@ -203,6 +203,18 @@ impl Duel {
         ticks: u64,
         orders: &[(u64, &str, Aim)],
     ) -> (Heard, Vec<String>) {
+        let (track, end) = self.follow(listens, ticks, orders, |_, _, _| {});
+        take(&self.bank, &self.media, &track, end)
+    }
+
+    /// Listen in the same way, and `watch` the seat and its soundtrack after each tick.
+    pub(super) fn follow(
+        &mut self,
+        listens: usize,
+        ticks: u64,
+        orders: &[(u64, &str, Aim)],
+        mut watch: impl FnMut(u64, &mut Soundtrack, &mut Client),
+    ) -> (Soundtrack, Sample) {
         let rate = self.clients[listens].app().rate().expect("a rate");
         let seat = listens as u16;
         let at = PLACE.map(|v| v * 1000);
@@ -246,13 +258,9 @@ impl Duel {
             track
                 .commit_until(end, &self.media)
                 .expect("commit the samples");
+            watch(tick, track, &mut self.clients[listens]);
         }
-        take(
-            &self.bank,
-            &self.media,
-            &track.expect("a tick was observed"),
-            end,
-        )
+        (track.expect("a tick was observed"), end)
     }
 }
 

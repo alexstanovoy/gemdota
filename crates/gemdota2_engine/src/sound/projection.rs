@@ -4,7 +4,7 @@ use super::{
     Soundtrack,
     scene::{Digest, name},
 };
-use crate::api::{TerrainGrid, TickContext, WorldPoint};
+use crate::api::{TerrainGrid, TickContext, WorldFrame, WorldPoint};
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::{EntityId, Fixed, SlotId, UnitView, Vec2, WorldView};
 use gemdota2_audio::{Emitter, Error, Listener, Point, View};
@@ -71,6 +71,22 @@ impl Grants {
 
 pub(super) fn point(at: Vec2, elevation: &mut dyn FnMut(Vec2) -> Option<Fixed>) -> Option<Point> {
     Some(thousandths(WorldPoint::at(at, elevation(at)?)))
+}
+
+/// Where something is that goes from one place to the next, `elapsed` of `whole` after the first.
+fn part_way([from, to]: [Vec2; 2], elapsed: i64, whole: i64) -> Vec2 {
+    let whole = whole.max(1);
+    let along = |from: Fixed, to: Fixed| {
+        let way = i64::from(to.raw) - i64::from(from.raw);
+        let gone = way * elapsed.clamp(0, whole) / whole;
+        Fixed {
+            raw: (i64::from(from.raw) + gone) as i32,
+        }
+    };
+    Vec2 {
+        x: along(from.x, to.x),
+        y: along(from.y, to.y),
+    }
 }
 
 /// A place in the thousandths of a map unit that the audio crate measures the world in.
@@ -159,17 +175,30 @@ impl Soundtrack {
         self.grants.bodies.extend(gone);
     }
 
-    /// Move granted emitters to where the frame on screen draws them. A unit or a missile that the
-    /// frame does not draw yet keeps its place, and one no longer granted stays silent.
+    /// Move granted emitters to where the frame on screen draws them, which is between two ticks. A
+    /// unit or a missile that the frame does not draw yet keeps its place, and one no longer
+    /// granted stays silent.
     pub fn project_frame(
         &mut self,
-        shown: impl Iterator<Item = (EntityId, WorldPoint)>,
+        frame: &WorldFrame<'_>,
+        terrain: &TerrainGrid,
         listener: Listener,
     ) -> Result<(), Error> {
-        for (id, at) in shown {
-            let unit = self.grants.emitters.get_mut(&id);
-            if let Some(emitter) = unit.or_else(|| self.grants.flights.get_mut(&id)) {
+        for unit in frame.units() {
+            if let Some(emitter) = self.grants.emitters.get_mut(&unit.observation().id) {
+                let at = WorldPoint::at(unit.position(), unit.ground(terrain));
                 emitter.point = thousandths(at);
+            }
+        }
+        let on_ground = |at| thousandths(WorldPoint::at(at, terrain.height_at(at)));
+        let elapsed = i64::from(frame.since_snapshot_q16());
+        for missile in frame.projectiles() {
+            if let Some(emitter) = self.grants.flights.get_mut(&missile.id) {
+                let next = frame.projectile_next(missile.id);
+                let at = next.map_or(missile.pos, |(next, ticks)| {
+                    part_way([missile.pos, next], elapsed, i64::from(ticks) << 16)
+                });
+                emitter.point = on_ground(at);
             }
         }
         let view = self.grants.view(listener);

@@ -38,7 +38,8 @@ the same ticks, and Native and Web pull the same samples from it.
   every sound of such a role for a minute and refuses one that goes on. A row for an effect names
   the stock modifier, since most spells lay several and one of them has the sound. Each bearer has
   a loop of its own. A zone is known by its spell, side and center, for the number that a view
-  gives it changes as another ends. The loop of a missile moves with it.
+  gives it changes as another ends. The loop of a missile moves with it, and between two ticks it is
+  where the frame draws the missile.
 - **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
   withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
   where the aimed unit stands, or else the caster.

@@ -220,6 +220,12 @@ impl AudioEngine {
     pub fn clock(&self) -> Clock {
         self.clock
     }
+    /// Where a source is heard now. None for one that this listener is not granted.
+    #[must_use]
+    pub fn place(&self, source: crate::Source) -> Option<crate::Point> {
+        Some(self.view.resolve(source)?.point)
+    }
+
     pub fn commands(&self) -> &[Command] {
         &self.commands
     }

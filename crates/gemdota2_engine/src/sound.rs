@@ -283,6 +283,12 @@ impl Soundtrack {
         Ok(voice.map(|f| (f.voice, f.micros)))
     }
 
+    /// Where a source is heard now. None for one that this viewer is not granted.
+    #[must_use]
+    pub fn place(&self, source: audio::Source) -> Option<audio::Point> {
+        self.engine.place(source)
+    }
+
     pub fn epoch(&self) -> Epoch {
         self.epoch
     }

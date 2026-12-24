@@ -9,9 +9,11 @@ use gemdota2_audio::{
     Action, Audience, Definition, Epoch, Listener, Media, Perspective, Point, Sample, Seed,
     SoundBank, Source, Trigger, VoiceId,
 };
-use gemdota2_engine::api::{ClientApp, Clock, Instant, Soundtrack, TerrainGrid, TickRate};
+use gemdota2_engine::api::{
+    ClientApp, Clock, Duration, Instant, Soundtrack, TerrainGrid, TickRate,
+};
 use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
-use gemdota2_testkit::{Expected, Manual, Server, expect};
+use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -430,6 +432,52 @@ fn a_missile_is_heard_where_it_flies_and_not_where_it_was_launched() {
     expect(
         stage.show(1, |_, _| {}),
         Expected::contract("and ends with its flight", heard([])),
+    );
+}
+
+#[test]
+fn between_two_ticks_a_missile_is_heard_where_the_frame_draws_it() {
+    let orb = "puck_illusory_orb";
+    let mut duel = Duel::new(HeroId::PUCK, &[orb]);
+    duel.refresh();
+    let half = Duration::from_nanos(1_000_000_000 / 30 / 2);
+    let mut seen = 0;
+    let mut elsewhere = Vec::new();
+    duel.follow(0, 40, &[(1, orb, Aim::Ground)], |_, track, client| {
+        let listener = Listener::new(Point([0; 3]), [1, 0, 0]).expect("a listener");
+        let ground = TerrainGrid::default();
+        let mut places = |client: &mut Client| {
+            let frame = client.frame();
+            let shot = frame.projectiles().first()?;
+            let id: EntityId = shot.id;
+            let next = frame.projectile_next(id)?.0;
+            track
+                .project_frame(&frame, &ground, listener)
+                .expect("project the frame");
+            let emitter = Soundtrack::emitter(id, 0);
+            let heard = track.place(Source::Follow(emitter))?.0[0];
+            let part = frame.since_snapshot_q16();
+            let [from, to] = [shot.pos, next].map(|at| ((i64::from(at.x.raw) * 1000) >> 16) as i32);
+            Some((part, from, heard, to))
+        };
+        let at_first = places(client);
+        client.elapse(half);
+        let later = places(client);
+        for (part, from, heard, to) in at_first.into_iter().chain(later) {
+            let way = (i64::from(to - from) * i64::from(part.min(1 << 16))) >> 16;
+            let drawn = i64::from(from) + way;
+            if (i64::from(heard) - drawn).abs() > 100 {
+                elsewhere.push((from, to, drawn, heard));
+            }
+            seen += usize::from(part % (1 << 16) != 0 && from != to);
+        }
+    });
+    expect(
+        (seen >= 5, elsewhere),
+        Expected::contract(
+            "looked at between its ticks, the orb is heard where it is drawn",
+            (true, Vec::new()),
+        ),
     );
 }
 
