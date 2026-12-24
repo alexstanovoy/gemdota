@@ -672,8 +672,9 @@ impl Ui {
         } else {
             placement.mask_panel
         };
-        // The size is settled now, also where it came from what is within. What takes a share of it
-        // has to keep its margins inside.
+        // The size is settled now, also where it came from what is within, and what takes a share of it
+        // stays inside: with its margins, at most as large as all of it, and in a row or a column no
+        // larger than what the others leave, which can be nothing.
         self.nodes[i].cache.bounded = [true; 2];
         self.measure_children(i, room, work);
         let content = self.content_size(i, room, [false; 2]);
@@ -1245,6 +1246,36 @@ mod tests {
         };
         assert_eq!(rect("Place"), Rect::px(0, 0, 66, 40));
         assert_eq!(rect("Shade"), Rect::px(0, 4, 66, 36));
+    }
+
+    #[test]
+    fn a_share_of_a_parent_that_fits_its_children_takes_no_more_than_they_leave() {
+        let rest = |flow: &str, share: &str| {
+            let css = format!(
+                "#Root {{ width: 300px; height: 300px; overflow: noclip; }}
+                 #Place {{ flow-children: {flow}; }}
+                 #Picture {{ width: 100px; height: 60px; }}
+                 #Rest {{ {share} }}"
+            );
+            let place = box_panel(
+                "Place",
+                vec![box_panel("Picture", vec![]), box_panel("Rest", vec![])],
+            );
+            let ui = mount_css(&css, box_panel("Root", vec![place]));
+            let rect = |name| {
+                let id = ui.resolve(ui.root(), name).unwrap();
+                ui.panel(id).unwrap().geometry.rect
+            };
+            assert_eq!(rect("Place"), Rect::px(0, 0, 100, 60), "{flow} {share}");
+            rect("Rest")
+        };
+        let row = Rect::px(100, 0, 0, 20);
+        assert_eq!(rest("right", "width: 50%; height: 20px;"), row);
+        assert_eq!(rest("right", "width: 100%; height: 20px;"), row);
+        let column = Rect::px(0, 60, 20, 0);
+        assert_eq!(rest("down", "width: 20px; height: 50%;"), column);
+        let whole = Rect::px(0, 0, 100, 60);
+        assert_eq!(rest("none", "width: 120%; height: 120%;"), whole);
     }
 
     /// The styles of the badge of Aghanim and of that of an innate. In the game (build 7029) the first has
