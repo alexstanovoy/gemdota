@@ -9,6 +9,7 @@ pub mod buildings;
 pub mod cases;
 mod cdp;
 mod chromium;
+pub mod combat;
 pub mod compare;
 pub mod hud_demo;
 pub mod hud_match;

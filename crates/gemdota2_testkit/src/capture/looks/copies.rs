@@ -47,10 +47,18 @@ const fn coat(id: &'static str, caster: &'static str) -> LookStage {
     copies(id, caster, 1300)
 }
 
+/// It looks away from the caster, as the game was filmed. The other way round its legs are in its own
+/// shadow, and what paints it by the light that falls on it leaves them as they are.
 const fn coat_of_victim(id: &'static str, caster: &'static str) -> LookStage {
+    let look = change_of_victim(coat(id, caster), [250, 0]);
     LookStage {
+        spell: SpellStage {
+            looks_away: true,
+            is_pinned: true,
+            ..look.spell
+        },
         stays: true,
-        ..change_of_victim(coat(id, caster), [250, 0])
+        ..look
     }
 }
 

@@ -1,7 +1,7 @@
 //! Somebody who watches a recorded match on a screen, from one tick to another and back.
 use super::effects::device::read;
 use dotaoss_proto::Vec2;
-use gemdota2_engine::api::{Clock, Control, Input, Instant, Perspective, Tick};
+use gemdota2_engine::api::{Clock, Control, Input, Instant, Perspective, Tick, WorldFrame};
 use gemdota2_feed::Match;
 use gemdota2_present::{HostEvent, Modifiers, Presenter};
 use gemdota2_render::Batching;
@@ -169,6 +169,12 @@ impl Viewer {
             }
         }
         panic!("tick {tick} is never played");
+    }
+
+    /// The match as it is on the screen.
+    pub fn frame(&self) -> WorldFrame<'_> {
+        let shown = self.presenter.match_snapshot(at(self.nanos));
+        shown.frame.expect("a match that is played")
     }
 
     /// Plays on up to the very moment of `spec`, and has a `look` at every frame on the way.

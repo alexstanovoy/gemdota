@@ -3,12 +3,13 @@
 //! native Vulkan and in headless Chromium WebGPU.
 use super::{
     attack_projectiles::attack_pack_dir,
+    change::{Picture, of_pixels},
     deterministic_capture::{capture_out_dir, native_harness},
     viewer::Viewer,
 };
 mod change;
 mod over;
-use change::Picture;
+mod straight;
 use gemdota2_testkit::{
     Expected,
     capture::{
@@ -24,6 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
+use straight::Band;
 
 /// A spell, a system that grows for it as build 7029 has it by its own list of what lives at the
 /// moment of a picture, and all of the systems on that list that grow from it and draw something.
@@ -306,7 +308,7 @@ const OF_THE_GAME: [(&str, &str, &[&str]); 24] = [
 ];
 
 /// Those of them that no frame of ours shows, and why.
-const NOT_SHOWN: [(&str, &str); 6] = [
+const NOT_SHOWN: [(&str, &str); 8] = [
     (
         "faceless_void_chrono_speed",
         "it draws the body that wears it again",
@@ -322,6 +324,12 @@ const NOT_SHOWN: [(&str, &str); 6] = [
     (
         "windrunner_spell_powershot_trail_g",
         "it is born of particles that nothing emits",
+    ),
+    // Only the editor of the game throws these at who stands still.
+    ("windrunner_tailwind_maintain_sparkles", "she stands still"),
+    (
+        "windrunner_tailwind_maintain_sparkles_smaller",
+        "she stands still",
     ),
     (
         "windrunner_tailwind_maintain_sparkles_smaller_legs",
@@ -384,8 +392,10 @@ fn roots_of(stage: &SpellStage) -> Vec<String> {
 /// A stage that was watched once, from before the order to the last moment the game was filmed at.
 struct Film {
     before: Picture,
+    before_band: Band,
     /// One for each moment.
     pictures: Vec<Picture>,
+    bands: Vec<Band>,
     /// The systems that drew something on any frame in between.
     systems: BTreeSet<String>,
 }
@@ -420,16 +430,19 @@ fn film(native: &NativeHarness, stage: &SpellStage) -> Film {
             let [width, height] = spec.viewport;
             save_png(&path, width, height, &pixels).expect("write a picture");
         }
-        change::of_pixels(spec.viewport, &pixels)
+        let picture = of_pixels(spec.viewport, &pixels);
+        (picture, Band::of(spec.viewport, &pixels))
     };
-    let before = take(&before, PathBuf::from(stage.id).join("00_before.png"));
+    let (before, before_band) = take(&before, PathBuf::from(stage.id).join("00_before.png"));
     let pictures = stage.filmed.iter();
-    let pictures = pictures
-        .map(|after| take(&stage.spec_of_picture(*after, pack), stage.picture(*after)))
-        .collect();
+    let pictures =
+        pictures.map(|after| take(&stage.spec_of_picture(*after, pack), stage.picture(*after)));
+    let (pictures, bands) = pictures.unzip();
     Film {
         before,
+        before_band,
         pictures,
+        bands,
         systems,
     }
 }

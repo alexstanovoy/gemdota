@@ -3,18 +3,21 @@
 use super::{
     CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameSpec,
     attacks::{order, settle, setup, teleport},
+    combat::COMBAT_STAGES,
     world_actors::on_map,
 };
 use crate::{Client, Server};
 use dotaoss_proto::{
-    AbilitySlot, Cheat, ControlKind, HeroId, ItemSlot, Target, Ticks, UnitView, Vec2,
+    AbilitySlot, Cheat, ControlKind, DemoUnit, EventKind, HeroId, ItemSlot, ModifierSpec,
+    NeutralId, Target, Team, Ticks, UnitView, Vec2,
 };
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 const VIEWPORT: [u32; 2] = [1920, 1080];
@@ -24,6 +27,8 @@ pub const STAGE: [i32; 2] = [-3900, -3500];
 const AWAY: [i32; 2] = [-6200, -5600];
 /// Who the spells are cast on.
 const VICTIM: &str = "npc_dota_hero_axe";
+/// Who a player is that commands a creep.
+const COMMANDER: &str = "npc_dota_hero_sven";
 /// Long enough for a hero to turn right around, and to stand still after.
 const TURN_TICKS: u32 = 20;
 /// Ticks played before the order.
@@ -31,6 +36,8 @@ const LEAD_TICKS: u32 = 10;
 const TICKS_A_SECOND: u32 = 30;
 /// When a caster that aimed at the ground by a victim is told to stay: once it has cast.
 const STAY_TICKS: u32 = 13;
+/// How long before the order something is cast that is to be there by then.
+const READY_TICKS: u32 = 90;
 /// How long an order to learn takes to come about.
 const LEARN_TICKS: u32 = 3;
 /// How many ticks later than its own a moment of the game's pictures is looked at. A screen is two
@@ -39,6 +46,15 @@ const LEARN_TICKS: u32 = 3;
 const SHOWN_AFTER: u32 = 1;
 /// The game was filmed at a fifth of its speed.
 const FRAMES_PER_TICK: u8 = 5;
+
+/// Who of a stage is told over and over to do nothing once the spell is cast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Still {
+    Nobody,
+    Caster,
+    Victim,
+    Everybody,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Aim {
@@ -50,6 +66,8 @@ pub(super) enum Aim {
     Caster,
     /// At a place of the stage.
     At([i32; 2]),
+    /// At the first of those that nobody plays.
+    Bystander,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,10 +80,34 @@ pub(super) enum Deed {
     Nightfall,
     /// The enemy is hexed, by no spell in particular.
     Hex,
+    /// The caster attacks the enemy.
+    Attack,
+    /// The enemy walks to a place of the stage.
+    Approach([i32; 2]),
+}
+
+/// What the caster has at hand before the order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ready {
+    Nothing,
+    Learned(&'static str),
+    /// Cast by itself with every attack.
+    Autocast(&'static str),
+    Carried(&'static str),
+    /// Cast a few seconds before.
+    Cast(&'static str, Aim),
+}
+
+/// A hero that nobody plays.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bystander {
+    pub hero: &'static str,
+    pub is_enemy: bool,
+    pub stands: [i32; 2],
 }
 
 /// What else it takes to look at who is on a stage, and not at what they cast. They face the camera
-/// then, as the game was filmed for that.
+/// then, unless they [look away](SpellStage::looks_away), as the game was filmed for that.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Showing {
     /// How many levels of its ability the caster has.
@@ -91,6 +133,16 @@ pub(super) enum Then {
     Stop,
     /// Nothing itself, but day breaks.
     Dawn,
+    /// Nothing itself, but the enemy walks to a place of the stage.
+    WalkOff([i32; 2]),
+}
+
+/// What the moments of a stage are counted from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Beginning {
+    Order,
+    /// The blow that sets off the item the caster carries, which is one of many by chance.
+    ItemProc,
 }
 
 /// Someone casts something, perhaps with an enemy about. Places are from the middle of the stage.
@@ -98,11 +150,18 @@ pub(super) enum Then {
 pub struct SpellStage {
     /// Also what the folder of the game's pictures is called.
     pub id: &'static str,
+    /// A hero, or a creep of the jungle on the side of the first player.
     pub(super) caster: &'static str,
     pub(super) deed: Deed,
     pub(super) stands: [i32; 2],
     pub(super) aim: Aim,
     pub(super) victim: Option<[i32; 2]>,
+    /// How fast the victim walks, if not as fast as it does by itself.
+    pub(super) pace: Option<i32>,
+    /// The victim is put back in its place on every tick. What hangs on it pushes it away here, and
+    /// does not in the game.
+    pub(super) is_pinned: bool,
+    pub(super) begins: Beginning,
     /// So many ticks after the order.
     pub(super) then: Option<(u32, Then)>,
     /// How much of the match is recorded after the order.
@@ -111,6 +170,16 @@ pub struct SpellStage {
     pub(super) is_idle: bool,
     pub(super) showing: Option<Showing>,
     pub(super) slow_wave: Option<SlowWave>,
+    pub(super) ready: Ready,
+    pub(super) bystanders: &'static [Bystander],
+    /// Which of them dies of the next blow.
+    pub(super) frail: Option<usize>,
+    /// The victim turns its back on the caster, so that both of them face east.
+    pub(super) looks_away: bool,
+    /// Who does nothing but what they are there for.
+    pub(super) still: Still,
+    /// All others are of the same level as the caster, and live through it.
+    pub(super) is_even: bool,
     /// When the game was filmed, in milliseconds after the order.
     pub filmed: &'static [u32],
 }
@@ -139,11 +208,20 @@ pub(super) const fn spell(
         stands: [stands, 0],
         aim,
         victim: None,
+        pace: None,
+        is_pinned: false,
+        begins: Beginning::Order,
         then: None,
         recorded: SpellStage::RECORDED_TICKS,
         is_idle: false,
         showing: None,
         slow_wave: None,
+        ready: Ready::Nothing,
+        bystanders: &[],
+        frail: None,
+        looks_away: false,
+        still: Still::Nobody,
+        is_even: false,
         filmed,
     }
 }
@@ -367,6 +445,8 @@ pub struct SpellRecording {
     pub replay: Vec<u8>,
     /// The first tick that has the order.
     pub ordered: u32,
+    /// The one the moments of the stage are counted from.
+    pub began: u32,
 }
 
 /// Every hero a stage draws, by its asset key.
@@ -392,6 +472,23 @@ pub fn place_spec(id: &str, pack: &Path) -> FrameSpec {
     }
 }
 
+/// Turns the hero of whoever says so away from a caster.
+fn face_east() -> Cheat {
+    face([STAGE[0] + 5000, STAGE[1]])
+}
+
+fn face_camera() -> Cheat {
+    face([STAGE[0], STAGE[1] - 5000])
+}
+
+fn face(place: [i32; 2]) -> Cheat {
+    let [x, y] = on_map(place);
+    Cheat::SetFacing {
+        target: Target::None,
+        toward: Vec2::from_ints(x, y),
+    }
+}
+
 impl SpellStage {
     /// How much of a match is recorded after the order: a little more than is looked at.
     pub const RECORDED_TICKS: u32 = 170;
@@ -400,7 +497,7 @@ impl SpellStage {
     #[must_use]
     pub fn named(id: &str) -> &'static Self {
         let stages = SPELL_STAGES.iter().chain(&LATE_STAGES);
-        let mut stages = stages.chain(&PASSING_STAGES);
+        let mut stages = stages.chain(&PASSING_STAGES).chain(&COMBAT_STAGES);
         stages.find(|stage| stage.id == id).expect("a known stage")
     }
 
@@ -421,13 +518,24 @@ impl SpellStage {
         Some(at)
     }
 
-    /// The game's picture of a moment it was filmed at, below the directory of the reference set.
+    /// What the picture of a moment that is looked at is called, below a directory of pictures.
     #[must_use]
     pub fn picture(&self, after: u32) -> PathBuf {
         let mut filmed = self.filmed.iter();
         let index = filmed.position(|own| *own == after);
         let number = index.expect("a moment that was filmed") + 1;
         Path::new(self.id).join(format!("{number:02}_{after:04}ms.png"))
+    }
+
+    /// The game's picture of that moment, below the directory of its film. The game was filmed at
+    /// more moments than are looked at, so the number a picture begins with is not the same there.
+    #[must_use]
+    pub fn picture_of_the_game(&self, film: &Path, after: u32) -> PathBuf {
+        let ends = format!("_{after:04}ms.png");
+        let pictures = fs::read_dir(film.join(self.id)).into_iter().flatten();
+        let mut pictures = pictures.flatten().map(|picture| picture.path());
+        let found = pictures.find(|path| path.to_string_lossy().ends_with(&ends));
+        found.unwrap_or_else(|| film.join(self.picture(after)))
     }
 
     /// The moment at which the game was also asked for all that lives.
@@ -451,21 +559,26 @@ impl SpellStage {
     /// The stage's match, recorded once per process.
     #[must_use]
     pub fn recording(&self) -> SpellRecording {
-        type Done = Vec<((&'static str, bool), SpellRecording)>;
+        type Done = BTreeMap<(&'static str, bool), Arc<OnceLock<SpellRecording>>>;
         static RECORDINGS: OnceLock<Mutex<Done>> = OnceLock::new();
-        let own = (self.id, self.is_idle);
-        let done = RECORDINGS.get_or_init(Mutex::default).lock();
-        let mut done = done.unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, recording)) = done.iter().find(|(known, _)| *known == own) {
-            return recording.clone();
-        }
-        let scratch = Scratch::new(&format!("spell_{}", self.id));
-        let path = scratch.join("match.drp");
-        let ordered = self.play(&path);
-        let replay = fs::read(&path).expect("read the recording of a spell");
-        let recording = SpellRecording { replay, ordered };
-        done.push((own, recording.clone()));
-        recording
+        let own = {
+            let done = RECORDINGS.get_or_init(Mutex::default).lock();
+            let mut done = done.unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(done.entry((self.id, self.is_idle)).or_default())
+        };
+        // Those of other stages may be recorded meanwhile.
+        let recording = own.get_or_init(|| {
+            let scratch = Scratch::new(&format!("spell_{}", self.id));
+            let path = scratch.join("match.drp");
+            let [ordered, began] = self.play(&path);
+            let replay = fs::read(&path).expect("read the recording of a spell");
+            SpellRecording {
+                replay,
+                ordered,
+                began,
+            }
+        });
+        recording.clone()
     }
 
     /// With all in their places and nothing cast.
@@ -475,7 +588,7 @@ impl SpellStage {
         self.spec_at(&recording, recording.ordered - 1, pack)
     }
 
-    /// So many milliseconds after the order.
+    /// So many milliseconds after it began.
     #[must_use]
     pub fn spec_after(&self, after: u32, pack: &Path) -> FrameSpec {
         let recording = self.recording();
@@ -486,7 +599,7 @@ impl SpellStage {
             fraction_q16: sixteenths as u16,
             ..self.spec_at(
                 &recording,
-                recording.ordered + SHOWN_AFTER + (sixteenths >> 16) as u32,
+                recording.began + SHOWN_AFTER + (sixteenths >> 16) as u32,
                 pack,
             )
         }
@@ -516,53 +629,23 @@ impl SpellStage {
         }
     }
 
-    /// Records the match and tells the tick the order came on.
-    fn play(&self, path: &Path) -> u32 {
+    /// Records the match and tells the tick the order came on, and the one it all begins with.
+    fn play(&self, path: &Path) -> [u32; 2] {
         let server = Server::solo_cheats_recording(path.to_path_buf());
-        let mut players = server.playing([hero(self.caster), hero(VICTIM)]);
+        let is_creep = dotaoss_core::hero_by_key(self.caster).is_none();
+        let player = if is_creep { COMMANDER } else { self.caster };
+        let mut players = server.playing([hero(player), hero(VICTIM)]);
         let [caster, victim] = &mut players;
-        setup(caster, Cheat::StartGame);
-        setup(caster, Cheat::AllVision { on: true });
-        setup(caster, Cheat::CreepSpawning { on: false });
-        setup(caster, Cheat::TimeOfDay { night: false });
-        setup(caster, Cheat::Levels { count: 24 });
-        settle(caster, victim);
-        self.prepare(caster, victim);
-        let from = |[x, y]: [i32; 2]| on_map([STAGE[0] + x, STAGE[1] + y]);
-        turn(caster, victim);
-        setup(caster, teleport(from(self.stands)));
-        setup(victim, teleport(self.victim.map_or(on_map(AWAY), from)));
-        order(caster, Action::Stop);
-        order(victim, Action::Stop);
-        for _ in 0..TURN_TICKS {
-            Client::step(caster, victim);
-        }
-        setup(caster, Cheat::Refresh);
-        settle(caster, victim);
-        let aim = match self.aim {
-            Aim::Nothing => Target::None,
-            Aim::Victim => Target::Unit(own_hero(caster, VICTIM).id),
-            Aim::Caster => Target::Unit(own_hero(caster, self.caster).id),
-            Aim::At(place) => {
-                let [x, y] = from(place);
-                Target::Pos(Vec2::from_ints(x, y))
-            }
+        self.set_up(caster, victim, is_creep);
+        self.make_ready(caster, victim);
+        let deed = if self.is_idle {
+            Action::Stop
+        } else {
+            self.deed(caster)
         };
-        let deed = match self.deed {
-            Deed::Ability(key) => Action::Cast(slot_of(own_hero(caster, self.caster), key), aim),
-            Deed::Item(key) => Action::Use(pocket_of(own_hero(caster, self.caster), key), aim),
-            Deed::Learn(key) => Action::Learn(slot_of(own_hero(caster, self.caster), key)),
-            Deed::Nightfall => Action::Setup(Cheat::TimeOfDay { night: true }),
-            Deed::Hex => Action::Setup(Cheat::Control {
-                target: Target::Unit(own_hero(caster, VICTIM).id),
-                control: ControlKind::Hex,
-                ticks: Ticks::new(self.recorded),
-            }),
-        };
-        let deed = if self.is_idle { Action::Stop } else { deed };
         let turned = [
-            own_hero(caster, self.caster).facing,
-            own_hero(victim, VICTIM).facing,
+            own_unit(caster, self.caster).facing,
+            own_unit(victim, VICTIM).facing,
         ];
         // What is cast straight ahead lands elsewhere for a hero that stands a few degrees off.
         assert_eq!(
@@ -570,17 +653,108 @@ impl SpellStage {
             [0, 1 << 15],
             "the caster faces due east and the victim due west"
         );
-        if self.showing.is_some() {
-            for player in [&mut *caster, &mut *victim] {
-                let [x, y] = on_map([STAGE[0], STAGE[1] - 5000]);
-                let toward = Vec2::from_ints(x, y);
-                let target = Target::None;
-                setup(player, Cheat::SetFacing { target, toward });
-            }
+        if self.looks_away {
+            setup(victim, face_east());
+            settle(caster, victim);
+        } else if self.showing.is_some() {
+            setup(caster, face_camera());
+            setup(victim, face_camera());
             settle(caster, victim);
         }
-        order(caster, deed);
+        let is_victims = matches!(self.deed, Deed::Approach(_));
+        order(
+            if is_victims {
+                &mut *victim
+            } else {
+                &mut *caster
+            },
+            deed,
+        );
         let ordered = caster.frame().header().tick + 1;
+        let began = self.go_on(caster, victim, deed, ordered);
+        caster.act(Input::Leave);
+        victim.act(Input::EndTurn);
+        caster.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        [ordered, began.expect("a blow sets off the item")]
+    }
+
+    /// Has both heroes in their places, facing each other, with all they have learned and carry.
+    fn set_up(&self, caster: &mut Client, victim: &mut Client, is_creep: bool) {
+        setup(caster, Cheat::StartGame);
+        setup(caster, Cheat::AllVision { on: true });
+        setup(caster, Cheat::CreepSpawning { on: false });
+        setup(caster, Cheat::TimeOfDay { night: false });
+        setup(caster, Cheat::Levels { count: 24 });
+        if self.is_even {
+            setup(victim, Cheat::Levels { count: 24 });
+        }
+        settle(caster, victim);
+        if !is_creep {
+            self.prepare(caster, victim);
+        }
+        turn(caster, victim);
+        if is_creep {
+            self.bring_creep(caster, victim);
+        } else {
+            setup(caster, teleport(on_stage(self.stands)));
+        }
+        setup(victim, teleport(self.place_of_victim()));
+        order(caster, Action::Stop);
+        order(victim, Action::Stop);
+        for _ in 0..TURN_TICKS {
+            Client::step(caster, victim);
+        }
+        setup(caster, Cheat::Refresh);
+        settle(caster, victim);
+    }
+
+    fn place_of_victim(&self) -> [i32; 2] {
+        self.victim.map_or(on_map(AWAY), on_stage)
+    }
+
+    /// Brings whoever else is about, and casts what is to be there before the order.
+    fn make_ready(&self, caster: &mut Client, victim: &mut Client) {
+        self.bring_bystanders(caster, victim);
+        self.set_pace(caster, victim);
+        let Ready::Cast(key, aim) = self.ready else {
+            return;
+        };
+        let aim = self.target_of(aim, caster);
+        let slot = slot_of(own_unit(caster, self.caster), key);
+        order(caster, Action::Cast(slot, aim));
+        for _ in 0..READY_TICKS {
+            Client::step(caster, victim);
+        }
+        setup(caster, Cheat::Refresh);
+        settle(caster, victim);
+    }
+
+    fn deed(&self, caster: &mut Client) -> Action {
+        let aim = self.target_of(self.aim, caster);
+        match self.deed {
+            Deed::Ability(key) => Action::Cast(slot_of(own_unit(caster, self.caster), key), aim),
+            Deed::Item(key) => Action::Use(pocket_of(own_unit(caster, self.caster), key), aim),
+            Deed::Learn(key) => Action::Learn(slot_of(own_unit(caster, self.caster), key)),
+            Deed::Nightfall => Action::Setup(Cheat::TimeOfDay { night: true }),
+            Deed::Hex => Action::Setup(Cheat::Control {
+                target: Target::Unit(own_unit(caster, VICTIM).id),
+                control: ControlKind::Hex,
+                ticks: Ticks::new(self.recorded),
+            }),
+            Deed::Attack => Action::Attack(aim),
+            Deed::Approach(place) => walk_to(place),
+        }
+    }
+
+    /// Plays on after the order, and tells the tick it all begins with, if it does.
+    fn go_on(
+        &self,
+        caster: &mut Client,
+        victim: &mut Client,
+        deed: Action,
+        ordered: u32,
+    ) -> Option<u32> {
+        let mut began = (self.begins == Beginning::Order).then_some(ordered);
         let walks_up = self.victim.is_some() && matches!(self.aim, Aim::At(_));
         for tick in 0..self.recorded {
             if walks_up && tick == STAY_TICKS {
@@ -593,15 +767,101 @@ impl SpellStage {
                     // A player whose hero has died has nobody to give an order to.
                     setup(victim, Cheat::TimeOfDay { night: false });
                 }
+                Some((at, Then::WalkOff(place))) if at == tick => order(victim, walk_to(place)),
                 _ => {}
+            }
+            let is_off = matches!(self.then, Some((at, Then::WalkOff(_))) if at <= tick);
+            if self.is_pinned && !is_off {
+                self.pin(victim);
+            }
+            if tick > STAY_TICKS {
+                self.keep_still(caster, victim, is_off);
             }
             self.go_on_showing(caster, tick);
             Client::step(caster, victim);
+            if began.is_none() {
+                if self.has_gone_off(caster.events()) {
+                    began = Some(caster.frame().header().tick);
+                } else {
+                    self.weaken(caster);
+                }
+            }
         }
-        caster.act(Input::Leave);
-        victim.act(Input::EndTurn);
-        caster.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
-        ordered
+        began
+    }
+
+    /// Puts the victim back in its place, and turns it the way it is to look: an idle hero turns to
+    /// whoever is near.
+    fn pin(&self, victim: &mut Client) {
+        setup(victim, teleport(self.place_of_victim()));
+        if self.looks_away {
+            setup(victim, face_east());
+        }
+    }
+
+    /// An idle hero turns to whoever is near and goes for them. A victim that walks off is not to
+    /// stop.
+    fn keep_still(&self, caster: &mut Client, victim: &mut Client, is_off: bool) {
+        let is_still = matches!(self.still, Still::Caster | Still::Everybody);
+        let caster = (caster, self.caster, is_still);
+        let is_still = matches!(self.still, Still::Victim | Still::Everybody) && !is_off;
+        let victim = (victim, VICTIM, is_still);
+        for (player, key, _) in [caster, victim].into_iter().filter(|own| own.2) {
+            let units = &player.frame().snapshot().units;
+            let acts = units.iter().any(|unit| unit.channel.is_some());
+            // One that has died takes no orders.
+            if !acts && units.iter().any(|unit| is_called(unit, key)) {
+                order(player, Action::Stop);
+            }
+        }
+    }
+
+    fn has_gone_off(&self, events: &[EventKind]) -> bool {
+        let Ready::Carried(key) = self.ready else {
+            return false;
+        };
+        let carried = dotaoss_core::item_by_key(key);
+        let mut events = events.iter();
+        events.any(
+            |event| matches!(event, EventKind::ItemProc { item, .. } if Some(*item) == carried),
+        )
+    }
+
+    /// Puts the creep that is the caster in its place, facing east, for the player to command.
+    fn bring_creep(&self, commander: &mut Client, other: &mut Client) {
+        let id = NeutralId::from_key(self.caster).expect("a creep of the jungle");
+        let [x, y] = on_stage(self.stands);
+        let unit = DemoUnit::Neutral { id };
+        let (team, at) = (Team::Radiant, Vec2::from_ints(x, y));
+        setup(commander, Cheat::SpawnUnit { unit, team, at });
+        settle(commander, other);
+        let creep = own_unit(commander, self.caster).id;
+        let target = Target::Unit(creep);
+        let [x, y] = on_stage([5000, self.stands[1]]);
+        let toward = Vec2::from_ints(x, y);
+        setup(commander, Cheat::SetFacing { target, toward });
+        let stamp = commander.frame().presented();
+        commander.act(Input::Select(stamp, creep));
+    }
+
+    /// Has the victim walk as fast as it does in the game's pictures.
+    fn set_pace(&self, caster: &mut Client, victim: &mut Client) {
+        let Some(pace) = self.pace else {
+            return;
+        };
+        let own = own_unit(victim, VICTIM).move_speed.to_int();
+        let lasting = Cheat::ApplyModifier {
+            target: Target::None,
+            spec: ModifierSpec {
+                move_speed: pace * 10_000 / own,
+                ..ModifierSpec::NOMINAL
+            },
+            ticks: Ticks::new(2 * READY_TICKS + self.recorded),
+        };
+        setup(victim, lasting);
+        settle(caster, victim);
+        let walks = own_unit(victim, VICTIM).move_speed.to_int();
+        assert!(walks.abs_diff(pace) <= 2, "it walks at {walks} for {pace}");
     }
 
     /// Learns what is left to learn of an ability that nobody casts, and has whoever is to fall do so.
@@ -615,15 +875,15 @@ impl SpellStage {
             && tick.is_multiple_of(LEARN_TICKS)
             && tick / LEARN_TICKS < u32::from(showing.levels)
         {
-            let slot = slot_of(own_hero(caster, self.caster), key);
+            let slot = slot_of(own_unit(caster, self.caster), key);
             order(caster, Action::Learn(slot));
         }
         if let Some((faller, at)) = showing.falls
             && at == tick
         {
             let own = match faller {
-                Faller::Caster => own_hero(caster, self.caster).id,
-                Faller::Victim => own_hero(caster, VICTIM).id,
+                Faller::Caster => own_unit(caster, self.caster).id,
+                Faller::Victim => own_unit(caster, VICTIM).id,
             };
             let target = Target::Unit(own);
             setup(caster, Cheat::Destroy { target });
@@ -634,41 +894,117 @@ impl SpellStage {
     fn prepare(&self, caster: &mut Client, victim: &mut Client) {
         let boons = self.showing.map_or(&[][..], |showing| showing.boons);
         for key in boons {
-            let item = dotaoss_core::item_by_key(key).expect("a stock item");
-            setup(caster, Cheat::Item { item });
-            settle(caster, victim);
+            give(key, caster, victim);
         }
         match self.deed {
-            Deed::Learn(_) | Deed::Nightfall | Deed::Hex => {}
-            Deed::Ability(key) => {
-                let slot = slot_of(own_hero(caster, self.caster), key);
-                let levels = self.showing.map_or(u8::MAX, |showing| showing.levels);
-                let is_left = |hero: &UnitView| {
-                    let ability = &hero.abilities[slot.0 as usize];
-                    ability.learnable == Some(true) && ability.level < Some(levels)
-                };
-                while is_left(own_hero(caster, self.caster)) {
-                    order(caster, Action::Learn(slot));
-                    settle(caster, victim);
-                }
-            }
-            Deed::Item(key) => {
-                let item = dotaoss_core::item_by_key(key).expect("a stock item");
-                setup(caster, Cheat::Item { item });
+            Deed::Ability(key) => self.learn(key, caster, victim),
+            Deed::Item(key) => give(key, caster, victim),
+            _ => {}
+        }
+        match self.ready {
+            Ready::Nothing => {}
+            Ready::Learned(key) | Ready::Cast(key, _) => self.learn(key, caster, victim),
+            Ready::Carried(key) => give(key, caster, victim),
+            Ready::Autocast(key) => {
+                self.learn(key, caster, victim);
+                let slot = slot_of(own_unit(caster, self.caster), key);
+                order(caster, Action::ToggleAuto(slot));
                 settle(caster, victim);
             }
         }
     }
+
+    fn learn(&self, key: &str, caster: &mut Client, victim: &mut Client) {
+        let slot = slot_of(own_unit(caster, self.caster), key);
+        let levels = self.showing.map_or(u8::MAX, |showing| showing.levels);
+        let is_left = |hero: &UnitView| {
+            let ability = &hero.abilities[slot.0 as usize];
+            ability.learnable == Some(true) && ability.level < Some(levels)
+        };
+        while is_left(own_unit(caster, self.caster)) {
+            order(caster, Action::Learn(slot));
+            settle(caster, victim);
+        }
+    }
+
+    fn bring_bystanders(&self, caster: &mut Client, victim: &mut Client) {
+        for bystander in self.bystanders {
+            let [x, y] = on_stage(bystander.stands);
+            let created = Cheat::CreateHero {
+                hero: hero(bystander.hero),
+                enemy: bystander.is_enemy,
+                at: Vec2::from_ints(x, y),
+            };
+            setup(caster, created);
+            settle(caster, victim);
+        }
+        if self.is_even && !self.bystanders.is_empty() {
+            setup(caster, Cheat::LevelBots { count: 24 });
+            settle(caster, victim);
+        }
+        if self.frail.is_some() {
+            self.weaken(caster);
+            settle(caster, victim);
+        }
+    }
+
+    /// Leaves whoever is to die of the next blow a single health, which grows back.
+    fn weaken(&self, caster: &mut Client) {
+        let Some(frail) = self.frail else {
+            return;
+        };
+        let vitals = Cheat::SetVitals {
+            target: Target::Unit(own_unit(caster, self.bystanders[frail].hero).id),
+            hp: Some(1),
+            mana: None,
+        };
+        setup(caster, vitals);
+    }
+
+    fn target_of(&self, aim: Aim, caster: &mut Client) -> Target {
+        match aim {
+            Aim::Nothing => Target::None,
+            Aim::Victim => Target::Unit(own_unit(caster, VICTIM).id),
+            Aim::Caster => Target::Unit(own_unit(caster, self.caster).id),
+            Aim::Bystander => Target::Unit(own_unit(caster, self.bystanders[0].hero).id),
+            Aim::At(place) => {
+                let [x, y] = on_stage(place);
+                Target::Pos(Vec2::from_ints(x, y))
+            }
+        }
+    }
+}
+
+fn give(key: &str, caster: &mut Client, victim: &mut Client) {
+    let item = dotaoss_core::item_by_key(key).expect("a stock item");
+    setup(caster, Cheat::Item { item });
+    settle(caster, victim);
 }
 
 fn hero(key: &str) -> HeroId {
     dotaoss_core::hero_by_key(key).expect("a stock hero")
 }
 
-fn own_hero<'a>(player: &'a mut Client, key: &str) -> &'a UnitView {
+/// Whether a unit is of that name, be it a hero or a creep.
+fn is_called(unit: &UnitView, key: &str) -> bool {
+    let own = unit.template.and_then(|template| template.key());
+    own == Some(key)
+}
+
+fn own_unit<'a>(player: &'a mut Client, key: &str) -> &'a UnitView {
     let mut units = player.frame().snapshot().units.iter();
-    let own = units.find(|unit| unit.hero == Some(hero(key)));
-    own.expect("the hero of the player")
+    let own = units.find(|unit| is_called(unit, key));
+    own.unwrap_or_else(|| panic!("no {key} is there"))
+}
+
+/// A place of the stage as one of the map.
+fn on_stage([x, y]: [i32; 2]) -> [i32; 2] {
+    on_map([STAGE[0] + x, STAGE[1] + y])
+}
+
+fn walk_to(place: [i32; 2]) -> Action {
+    let [x, y] = on_stage(place);
+    Action::Move(Vec2::from_ints(x, y))
 }
 
 pub(super) fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {

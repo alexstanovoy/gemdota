@@ -29,6 +29,7 @@ const fn turned(id: &'static str, caster: &'static str, deed: Deed, during: u32)
     LookStage {
         spell: SpellStage {
             deed,
+            looks_away: true,
             showing: Some(Showing {
                 levels: ALL,
                 boons: &[],

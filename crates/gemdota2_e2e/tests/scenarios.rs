@@ -18,7 +18,11 @@ mod scenarios {
     mod buildings;
     mod buyback;
     mod camera;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod change;
     mod clock;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod combat;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod combat_feel;
     mod courier;

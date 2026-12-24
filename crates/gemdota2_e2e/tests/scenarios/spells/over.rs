@@ -117,6 +117,33 @@ fn a_spell_that_is_switched_off_leaves_the_ground_as_if_it_had_never_been() {
     );
 }
 
+/// The match goes on behind a window that is covered, and nobody draws it. What ended there fades from
+/// when it did, and not from when it is seen again.
+#[test]
+fn what_ended_behind_a_covered_window_has_faded_when_it_is_seen_again() {
+    let native = native_harness();
+    let stage = SpellStage::named("pudge_rot_switched_off");
+    // Clear of the flies about the caster, which begin anew once somebody looks.
+    let ground = Patch([[-60, -40], [-25, 60]]);
+    let _gpu = gpu_permit();
+    let (mut rots, began) = watch(native, stage, STAGE);
+    let (mut idle, idle_began) = watch(native, &stage.untouched(), STAGE);
+    rots.play_to(began + SWITCHED_OFF - 5, false);
+    idle.play_to(idle_began + SWITCHED_OFF - 5, false);
+    let runs = rots.runs("pudge_rot").len();
+    let reeks = ground.unlike(native, [&rots, &idle]) > 1000;
+    rots.play_to(began + SWITCHED_OFF + 59, true);
+    rots.play_to(began + SWITCHED_OFF + 60, false);
+    idle.play_to(idle_began + SWITCHED_OFF + 60, false);
+    expect(
+        (runs, reeks, ground.unlike(native, [&rots, &idle])),
+        Expected::contract(
+            "two seconds after it is switched off nothing is left of it on the very first frame",
+            (2, true, 0),
+        ),
+    );
+}
+
 /// It rises a second after the cast, and nothing but the values of its ability tells for how long it
 /// stays: told of no time at all it would be gone in the same moment.
 #[test]
