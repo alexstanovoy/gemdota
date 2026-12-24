@@ -163,8 +163,13 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
         "Dashboard profile dock source",
     ),
     ("DOTAAvatarImage", "Dashboard & lobby avatar image"),
-    ("DOTALobbyBrowser", "Lobbies browser page"),
-    ("DOTALobbyBrowserInstance", "Lobbies browser row"),
+    ("DOTALobbyBrowser", "source of the filters of the lobbies"),
+    (
+        "DOTACustomGamesLobbyListPage",
+        "page of the lobbies, which looks as that of the arcade",
+    ),
+    ("DOTACustomLobbyList", "table of the lobbies"),
+    ("DOTACustomLobbyListRow", "row of the table of the lobbies"),
     ("DOTALobby", "Lobby room page"),
     ("DOTALobbyPlayerRow", "Lobby room player row"),
     ("PopupLobbySettings", "Lobby settings dialog"),
@@ -470,7 +475,9 @@ fn dynamic_tag_mask(tag: &str) -> u8 {
         | "PopupLobbySettings" => ROOT_DASHBOARD,
         "DOTATooltipAbility" | "DOTAAbilityDetails" => ROOT_HUD | ROOT_TOOLTIPS,
         "DOTALobbyBrowser"
-        | "DOTALobbyBrowserInstance"
+        | "DOTACustomGamesLobbyListPage"
+        | "DOTACustomLobbyList"
+        | "DOTACustomLobbyListRow"
         | "DOTALobby"
         | "DOTALobbyPlayerRow"
         | "DOTAHeroGridNew"

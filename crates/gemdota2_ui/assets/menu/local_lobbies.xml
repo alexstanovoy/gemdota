@@ -3,36 +3,23 @@
         <include src="s2r://panorama/styles/dotastyles.vcss" />
         <include src="s2r://panorama/styles/dashboard_page_profile_battle_stats.vcss" />
         <include src="s2r://panorama/styles/popups/popups_shared.vcss" />
+        <include src="s2r://panorama/styles/dashboard_page_custom_games_lobby_list.vcss" />
         <include src="s2r://panorama/styles/gemdota/pages.vcss" />
     </styles>
     <Panel id="LobbiesPage">
-        <Panel class="CustomMenuPage">
-            <Panel class="PageHeading">
-                <Label class="PageTitle" text="#DotaOSS_Lobbies_Title" />
-            </Panel>
-            <Panel id="DirectJoinPane" class="Column DashboardCard DirectJoin Spaced">
-                <Label class="SectionTitle" text="#DotaOSS_Lobbies_Direct" />
-                <Label class="Caption FormLabel Spaced" text="#DotaOSS_Lobbies_ServerAddress" />
-                <TextEntry id="ServerAddress" class="Field" placeholder="127.0.0.1:7420" />
-                <Label id="DirectJoinStatus" class="Hint Spaced" />
-                <Panel class="Row Spaced">
-                    <TextButton id="JoinLocalServer" class="ButtonBevel FormAction" text="#DotaOSS_Lobbies_JoinLocal" />
-                    <Panel class="Grow" />
-                    <TextButton id="JoinServer" class="ButtonBevel Green FormAction" text="#DotaOSS_Lobbies_Join" />
-                </Panel>
-            </Panel>
+        <DOTACustomGamesLobbyListPage id="LobbyBrowser" />
+        <Panel id="DirectJoinPane">
+            <Label class="Caption" text="#DotaOSS_Lobbies_ServerAddress" />
+            <TextEntry id="ServerAddress" placeholder="127.0.0.1:7420" />
+            <Label id="DirectJoinStatus" class="Hint" />
+            <Button id="JoinLocalServer" class="GenericButton ButtonBevel">
+                <Label text="#DotaOSS_Lobbies_JoinLocal" />
+            </Button>
+            <Button id="JoinServer" class="GenericButton ButtonBevel">
+                <Label text="#DotaOSS_Lobbies_Join" />
+            </Button>
         </Panel>
         <Panel id="LobbyDrawer" hittest="false">
-            <Panel id="LobbySelector">
-                <Panel id="LobbySelectorContent">
-                    <DOTALobbyBrowser id="LobbyBrowser" />
-                    <Panel id="CreateLobby">
-                        <Button id="CreateLobbyButton" class="PlayButton">
-                            <Label id="CreateLobbyText" text="#DOTA_Create_Lobby" />
-                        </Button>
-                    </Panel>
-                </Panel>
-            </Panel>
             <DOTALobby id="Lobby" hittest="false" />
         </Panel>
         <Button id="LobbyPlayButton" class="PlayButton">

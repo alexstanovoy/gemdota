@@ -239,33 +239,34 @@ fn a_lobby_needs_a_name_and_is_left_without_a_trace() {
     }
 }
 
-/// A pixel, and its colour in build 7029 (the browser and the dialog) or in build 6997, which has the
-/// same sheets for the room, but without a connection does not let one in.
+/// A pixel, and its colour in build 7029 (the list of the arcade and the dialog) or in build 6997,
+/// which has the same sheets for the room, but without a connection does not let one in.
 type Spot = ([usize; 2], [u8; 3]);
 
-/// The ground of the drawer, the bar over the list, the edge of the list, two lists to choose from
-/// with an arrow, the field, and the buttons.
+/// The bar over the table with a line between two of its columns, the edges of the table, the field to
+/// search in, the grey button beside it, the one to join a lobby, which is off, and the arrows to
+/// refresh. What the ground shows through is left out, as the game has another one there.
 const BROWSER: [Spot; 13] = [
-    ([1205, 150], [27, 29, 33]),
-    ([1205, 400], [16, 18, 20]),
-    ([1205, 800], [5, 6, 6]),
-    ([1400, 124], [0, 0, 0]),
-    ([1866, 400], [0, 0, 0]),
-    ([1230, 400], [23, 25, 29]),
-    ([1400, 732], [39, 44, 44]),
-    ([1514, 747], [255, 255, 255]),
-    ([1700, 806], [0, 0, 0]),
-    ([1700, 864], [29, 34, 34]),
-    ([1550, 960], [15, 26, 54]),
-    ([1550, 998], [22, 39, 74]),
-    ([1550, 1020], [20, 22, 25]),
+    ([1400, 197], [0, 0, 0]),
+    ([552, 207], [56, 56, 56]),
+    ([266, 500], [0, 0, 0]),
+    ([1653, 500], [0, 0, 0]),
+    ([900, 803], [0, 0, 0]),
+    ([300, 818], [20, 20, 20]),
+    ([300, 846], [33, 33, 33]),
+    ([264, 830], [71, 71, 71]),
+    ([800, 819], [59, 66, 74]),
+    ([900, 850], [76, 86, 94]),
+    ([1530, 820], [21, 23, 27]),
+    ([1530, 850], [31, 33, 37]),
+    ([1640, 162], [129, 129, 131]),
 ];
-/// What the page is like behind the dialog, which darkens it and leaves it sharp: the ground of the
-/// drawer, the white arrow of a list, and black. That is how build 6997 shows the same page.
+/// What the page is like behind the dialog, which darkens it and leaves it sharp: its ground, the white
+/// arrow of a list, and black. That is how build 6997 darkens the same colours.
 const BEHIND: [Spot; 3] = [
     ([1205, 150], [7, 7, 7]),
-    ([1813, 744], [45, 45, 45]),
-    ([1866, 400], [6, 6, 6]),
+    ([1059, 173], [45, 45, 45]),
+    ([1400, 197], [6, 6, 6]),
 ];
 /// The ground of the dialog, what is right behind its heading, its fields, the arrow of a list, a
 /// ticked box, the mark of what is missing, and the buttons, of which one cannot be used yet.

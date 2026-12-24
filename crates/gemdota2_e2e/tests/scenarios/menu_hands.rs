@@ -453,9 +453,11 @@ fn letters_stand_in_the_middle_of_the_controls_they_are_on() {
     let _gpu = super::gpu_permit();
     let mut screen = menu();
     screen.click(&["TopBarCollection"], 30);
-    let mut off = off_controls(
-        &screen,
-        &["JoinServer", "CreateLobbyButton", "SubmitButton"],
+    let mut off = off_controls(&screen, &["JoinServer", "SubmitButton"]);
+    // The game has these letters over the middle.
+    expect(
+        off_middle(&screen, "CreateLobbyButton"),
+        Expected::contract("CREATE LOBBY stands 3 px higher", -3.0),
     );
     screen.click(&["FriendlistBottom"], 30);
     off.extend(off_controls(&screen, &["OpenReplay", "RefreshHistory"]));

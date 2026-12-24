@@ -906,6 +906,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         players: 2,
         capacity: 10,
         mode: install().locale.token("DOTA_GoodGuys").unwrap(),
+        map: install().locale.token("DotaOSS_Map_Dota").unwrap(),
         region: install().locale.token("DOTA_BadGuys").unwrap(),
         locked: true,
     };

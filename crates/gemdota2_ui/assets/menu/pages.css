@@ -281,45 +281,65 @@
 .RecordCell {
     width: 122px;
 }
-.DirectJoin {
-    width: 640px;
-}
 
-/* The drawer of the stock play tab, with the numbers of play.vcss. What is in the browser ends above
-   the bottom there, and the ground is black from there on. */
+/* The lobbies look as the list of the arcade does. The strip over its table has the filters of the
+   stock browser of lobbies, and the row under its buttons the way to a server by its address. */
 #LobbiesPage,
 #LobbyDrawer {
     width: 100%;
     height: 100%;
 }
+#LobbyFilters {
+    width: 840px;
+    height: 40px;
+    flow-children: right;
+}
+#LobbyFilters .FilterHeader,
+#LobbyFilters DropDown {
+    margin-left: 0px;
+    margin-right: 10px;
+    horizontal-align: left;
+    vertical-align: center;
+}
+#NoLobbies {
+    margin-top: 25px;
+    horizontal-align: center;
+}
+/* The mark of a game of the arcade, which tells more about it, is the lock of a lobby here. */
+#InfoIcon {
+    opacity: 0;
+}
+.LobbyPassworded #InfoIcon {
+    opacity: 1;
+    background-image: url("s2r://panorama/images/icon_locked_png.vtex");
+}
+#DirectJoinPane {
+    width: 1392px;
+    height: 40px;
+    margin-top: 875px;
+    horizontal-align: center;
+    flow-children: right;
+}
+#DirectJoinPane > Label {
+    vertical-align: center;
+}
+#ServerAddress {
+    width: 334px;
+    height: 36px;
+    margin-left: 14px;
+}
+#DirectJoinStatus {
+    width: fill-parent-flow(1);
+    margin-left: 14px;
+}
+#JoinServer {
+    margin-right: 0px;
+}
+
+/* The drawer of the stock play tab, with the numbers of play.vcss. */
 #LobbyDrawer {
     margin-top: 57px;
     transform: translateX(44px);
-}
-#LobbySelector {
-    width: 720px;
-    height: 100%;
-    margin-right: 46px;
-    horizontal-align: right;
-    background-color: black;
-    box-shadow: black 0px 0px 8px 0px;
-}
-#LobbySelectorContent {
-    width: 100%;
-    padding-top: 16px;
-    padding-right: 40px;
-    flow-children: down;
-    background-color: gradient( linear, 100% 0%, 100% 100%, from( #111111 ), color-stop( 0.01, #202327 ), color-stop( 0.2, #141619 ), to( #000000 ) );
-}
-#LobbyBrowser {
-    width: 100%;
-    height: 860px;
-}
-#CreateLobby {
-    width: 100%;
-    margin-top: 12px;
-    padding: 8px 16px 0px 8px;
-    horizontal-align: right;
 }
 .PlayButton {
     width: 330px;
@@ -347,24 +367,6 @@
     text-overflow: shrink;
     text-shadow: 0px 0px 5px #000000;
     text-transform: uppercase;
-}
-#CreateLobbyButton {
-    min-height: 36px;
-    padding: 0px;
-    horizontal-align: right;
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #102149cc ), to( #1e3565cc ) );
-    border-top: 1px solid #486ca944;
-    border-left: 1px solid #486ca944;
-}
-#CreateLobbyButton:hover {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #102149ff ), to( #345288 ) );
-}
-#CreateLobbyText {
-    width: 100%;
-    margin-top: 12px;
-    font-size: 22px;
-    font-weight: thin;
-    letter-spacing: 2px;
 }
 #LobbyPlayButton {
     margin-right: 58px;

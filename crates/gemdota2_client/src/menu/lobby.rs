@@ -106,7 +106,7 @@ impl Lobbies {
     fn field(&mut self, name: &str) -> Option<&mut String> {
         let settings = self.form.as_mut().map(|form| &mut form.settings);
         match name {
-            "LobbyPasswordEntry" => Some(&mut self.search),
+            "LobbySearchTextEntry" => Some(&mut self.search),
             "GameNameTextEntry" => Some(&mut settings?.name),
             "PasswordTextEntry" => Some(&mut settings?.password),
             _ => None,

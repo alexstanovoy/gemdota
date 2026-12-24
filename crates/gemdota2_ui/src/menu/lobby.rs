@@ -1,5 +1,5 @@
-//! The lobbies of the menu: the stock drawer with its browser and its room, and the stock dialog
-//! that asks for the settings of a lobby.
+//! The lobbies of the menu: the stock list of the arcade with the filters of the stock browser of
+//! lobbies, the stock room, and the stock dialog that asks for the settings of a lobby.
 use super::{
     Controls,
     dashboard::{MenuAction, attr, remove_by_class, text_panel},
@@ -51,6 +51,7 @@ pub struct LobbyRow {
     pub players: u16,
     pub capacity: u16,
     pub mode: LocKey,
+    pub map: LocKey,
     pub region: LocKey,
     pub locked: bool,
 }
@@ -80,19 +81,10 @@ fn option(name: &str, token: &str) -> Xml {
     text_panel("Label", Some(name), &[], Some(&format!("#{token}")))
 }
 
-/// The stock templates of the drawer. What nothing stands behind here is left out of them.
-pub(super) fn register(
-    stock: &mut Stock<'_>,
-    doc: &mut Document,
-    browser_capacity: u16,
-) -> Result<(), Error> {
+/// The lists of the stock browser of lobbies that tell which lobbies to show, side by side.
+fn filters(stock: &mut Stock<'_>) -> Result<Xml, Error> {
     let mut browser = stock.layout("DOTALobbyBrowser")?;
     let tree = root(&mut browser)?;
-    let rows =
-        (0..browser_capacity).map(|i| widget("DOTALobbyBrowserInstance", format!("LobbyRow{i}")));
-    element(tree, "LobbyInstanceContainer")?
-        .children
-        .extend(rows);
     let all_regions = option("AllRegions", "dota_lobby_browser_all_regions");
     element(tree, "RegionDropdown")?.children = vec![all_regions];
     let modes = LOBBY_MODES.iter().enumerate();
@@ -100,8 +92,85 @@ pub(super) fn register(
     let mut options = vec![option("AllGameModes", "dota_lobby_browser_all_game_modes")];
     options.extend(modes);
     element(tree, "GameModeDropdown")?.children = options;
-    doc.register(browser)?;
-    doc.register(stock.layout("DOTALobbyBrowserInstance")?)?;
+    let mut filters = widget("Panel", "LobbyFilters".into());
+    for name in ["RegionDropdownContainer", "GameModeDropdownContainer"] {
+        let mut filter = element(tree, name)?.clone();
+        filter.classes = vec!["LeftRightFlow".into()];
+        filters.children.push(filter);
+    }
+    Ok(filters)
+}
+
+/// The first panel under this one that has the class.
+fn by_class<'a>(node: &'a mut Xml, class: &str) -> Result<&'a mut Xml, Error> {
+    let mut open = vec![node];
+    while let Some(panel) = open.pop() {
+        if panel.classes.iter().any(|held| held == class) {
+            return Ok(panel);
+        }
+        open.extend(panel.children.iter_mut().rev());
+    }
+    Err(Error::MissingPanel(class.into()))
+}
+
+/// The page of the arcade that lists lobbies, made to list those of the game.
+fn register_browser(
+    stock: &mut Stock<'_>,
+    doc: &mut Document,
+    browser_capacity: u16,
+) -> Result<(), Error> {
+    let mut page = stock.layout("DOTACustomGamesLobbyListPage")?;
+    page.styles.push(include("lobby_browser.vcss"));
+    page.styles.push(include("gemdota/pages.vcss"));
+    let tree = root(&mut page)?;
+    // It is a part of a page here, which fades as a whole.
+    tree.classes.clear();
+    tree.children.push(filters(stock)?);
+    let submit = by_class(tree, "GenericButton")?;
+    submit.id = Some("SubmitButton".into());
+    set_text(only_label(submit)?, "#dota_lobby_submit_filter");
+    let create = by_class(tree, "CreateLobbyButton")?;
+    create.id = Some("CreateLobbyButton".into());
+    set_text(only_label(create)?, "#DOTA_Create_Lobby");
+    doc.register(page)?;
+
+    let mut list = stock.layout("DOTACustomLobbyList")?;
+    list.styles.push(include("gemdota/pages.vcss"));
+    let tree = root(&mut list)?;
+    set_text(
+        only_label(element(tree, "HeaderGame")?)?,
+        "#dota_lobby_browser_header_game_mode",
+    );
+    let rows =
+        (0..browser_capacity).map(|i| widget("DOTACustomLobbyListRow", format!("LobbyRow{i}")));
+    element(tree, "LobbyListPanel")?.children.extend(rows);
+    let nothing = text_panel(
+        "Label",
+        Some("NoLobbies"),
+        &[],
+        Some("#dota_lobby_browser_no_lobbies"),
+    );
+    tree.children.push(nothing);
+    doc.register(list)?;
+
+    let mut row = stock.layout("DOTACustomLobbyListRow")?;
+    row.styles.push(include("gemdota/pages.vcss"));
+    doc.register(row)
+}
+
+fn only_label(node: &mut Xml) -> Result<&mut Xml, Error> {
+    let mut labels = node.children.iter_mut();
+    let label = labels.find(|child| child.kind == "Label");
+    label.ok_or(Error::NoRoot)
+}
+
+/// The stock templates of the page. What nothing stands behind here is left out of them.
+pub(super) fn register(
+    stock: &mut Stock<'_>,
+    doc: &mut Document,
+    browser_capacity: u16,
+) -> Result<(), Error> {
+    register_browser(stock, doc, browser_capacity)?;
 
     let mut room = stock.layout("DOTALobby")?;
     let tree = root(&mut room)?;
@@ -221,8 +290,8 @@ pub(super) fn dialog(
 /// The panels of the lobbies that change with what goes on.
 pub(super) struct LobbyPanels {
     direct_join: PanelId,
-    selector: PanelId,
     browser: PanelId,
+    nothing: PanelId,
     entries: Vec<PanelId>,
     room: PanelId,
     play_button: PanelId,
@@ -241,8 +310,8 @@ impl LobbyPanels {
         let entries = (0..browser_capacity).map(|n| ui.resolve(browser, &format!("LobbyRow{n}")));
         let panels = Self {
             direct_join: ui.named("DirectJoinPane")?,
-            selector: ui.named("LobbySelector")?,
             browser,
+            nothing: ui.resolve(browser, "NoLobbies")?,
             entries: entries.collect::<Result<_, _>>()?,
             room: ui.named("Lobby")?,
             play_button: ui.named("LobbyPlayButton")?,
@@ -252,7 +321,11 @@ impl LobbyPanels {
         };
         let Self { room, dialog, .. } = panels;
         for (parent, name, action) in [
-            (browser, "RefreshButton", MenuAction::RefreshLobbies),
+            (
+                browser,
+                "LobbyListRefreshButton",
+                MenuAction::RefreshLobbies,
+            ),
             (browser, "SubmitButton", MenuAction::RefreshLobbies),
             (room, "LeaveLobbyButton", MenuAction::Leave),
             (room, "DestroyLobbyButton", MenuAction::Leave),
@@ -270,6 +343,14 @@ impl LobbyPanels {
             let panel = ui.resolve(parent, name)?;
             controls.bind(ui, panel, action, 0)?;
         }
+        // Nothing is ever chosen in the list, as no service fills it yet.
+        let join = ui.resolve(browser, "ConnectButton")?;
+        ui.string(
+            browser,
+            "connect_button_text",
+            UiText::Token(ui.token("DOTA_Join_Lobby")?),
+        )?;
+        ui.set_enabled(join, false)?;
         let create = ui.named("CreateLobbyButton")?;
         controls.bind(ui, create, MenuAction::CreateLobby, 0)?;
         controls.bind(ui, panels.play_button, MenuAction::StartLobby, 0)?;
@@ -299,16 +380,11 @@ impl LobbyPanels {
         revision: u64,
     ) -> Result<(), Error> {
         ui.set_visible(self.direct_join, room.is_none())?;
-        ui.set_visible(self.selector, room.is_none())?;
+        ui.set_visible(self.browser, room.is_none())?;
         ui.set_visible(self.room, room.is_some())?;
         let can_start = room.is_some_and(|room| room.hosted.is_some());
-        ui.set_visible(self.play_button, room.is_none() || can_start)?;
-        let caption = if room.is_some() {
-            "Dota_Lobby_Start_Game"
-        } else {
-            "DOTA_Join_Lobby"
-        };
-        ui.set_token(self.play_text, Some(ui.token(caption)?))?;
+        ui.set_visible(self.play_button, can_start)?;
+        ui.set_token(self.play_text, Some(ui.token("Dota_Lobby_Start_Game")?))?;
         ui.toggle(self.play_button, "LobbyLeaderStart", can_start)?;
         ui.set_enabled(self.play_button, can_start)?;
         let Some(room) = room else {
@@ -381,24 +457,30 @@ impl LobbyPanels {
         rows: &[LobbyRow],
         search: &str,
     ) -> Result<(), Error> {
-        ui.number(self.browser, "lobbies_available", rows.len() as i32)?;
-        ui.toggle(self.browser, "NoLobbies", rows.is_empty())?;
+        ui.set_visible(self.nothing, rows.is_empty())?;
         for (n, &panel) in self.entries.iter().enumerate() {
             ui.set_visible(panel, n < rows.len())?;
             let Some(row) = rows.get(n) else {
                 continue;
             };
-            ui.string(panel, "game_name", UiText::Player(row.name.clone()))?;
-            let slots = UiText::Count {
-                current: row.players,
-                total: row.capacity,
-            };
-            ui.string(panel, "slots", slots)?;
-            ui.string(panel, "game_mode", UiText::Token(row.mode.clone()))?;
-            ui.string(panel, "region", UiText::Token(row.region.clone()))?;
+            ui.string(panel, "lobby_name", UiText::Player(row.name.clone()))?;
+            for (field, count) in [
+                ("lobby_players", row.players),
+                ("lobby_max_players", row.capacity),
+            ] {
+                ui.string(panel, field, UiText::Number(count.into()))?;
+            }
+            for (field, token) in [
+                ("lobby_game", &row.mode),
+                ("lobby_map", &row.map),
+                ("lobby_region", &row.region),
+            ] {
+                ui.string(panel, field, UiText::Token(token.clone()))?;
+            }
             ui.toggle(panel, "LobbyPassworded", row.locked)?;
+            ui.toggle(panel, "ConnectionQualityUnavailable", true)?;
         }
-        let entry = ui.resolve(self.browser, "LobbyPasswordEntry")?;
+        let entry = ui.resolve(self.browser, "LobbySearchTextEntry")?;
         type_in(ui, entry, search)
     }
 
