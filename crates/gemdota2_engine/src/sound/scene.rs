@@ -81,6 +81,7 @@ pub(super) enum Loop {
     Effect(EntityId, ItemId),
     Curse(EntityId, dotaoss_proto::AbilityId),
     Zone(u32),
+    Flight(EntityId),
     Depart(SlotId),
     Arrive(SlotId),
 }

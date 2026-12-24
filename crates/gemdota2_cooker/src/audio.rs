@@ -240,6 +240,17 @@ impl<'a> Studio<'a> {
             .collect()
     }
 
+    /// What the facts of an ability or an item start, whatever result they tell.
+    fn told<'s>(&'s self, roles: &'s [Trigger], subject: &str) -> Vec<&'s str> {
+        let results = Trigger::results().filter_map(|label| self.bindings.result(label));
+        let named = results.flat_map(|role| self.bindings.bindings(role, subject));
+        let named = named.map(|binding| binding.event.as_str());
+        self.events(roles, subject)
+            .into_iter()
+            .chain(named)
+            .collect()
+    }
+
     fn table<'s>(&'s self, roles: &'s [Trigger]) -> impl Iterator<Item = &'s str> {
         roles.iter().flat_map(move |&role| {
             let subjects = self.bindings.subjects(role);
@@ -260,7 +271,7 @@ impl<'a> Studio<'a> {
             } else {
                 Theme::Abilities
             };
-            add(theme, self.events(&Trigger::ABILITY, ability));
+            add(theme, self.told(&Trigger::ABILITY, ability));
         }
         for template in self.input.models.keys() {
             let hero = self.input.heroes.contains(template);
@@ -274,13 +285,8 @@ impl<'a> Studio<'a> {
                 add(Theme::Draft, self.bindings.events(role, hero).collect());
             }
         }
-        let reach = Trigger::BLOW_RESULTS.map(|label| self.bindings.result(label));
-        let struck: Vec<Trigger> = reach.into_iter().flatten().collect();
         for item in &dotaoss_core::ITEMS {
-            add(Theme::Items, self.events(&Trigger::ITEM, item.key));
-            for &role in &struck {
-                add(Theme::Items, self.bindings.events(role, item.key).collect());
-            }
+            add(Theme::Items, self.told(&Trigger::ITEM, item.key));
         }
         for (theme, roles) in [
             (
@@ -455,7 +461,7 @@ impl<'a> Shelf<'a> {
         for hero in input.heroes {
             let mut events = studio.events(&Trigger::UNIT, hero);
             for ability in input.hero_abilities.get(hero).into_iter().flatten() {
-                events.extend(studio.events(&Trigger::ABILITY, ability));
+                events.extend(studio.told(&Trigger::ABILITY, ability));
             }
             let clips = self.unclaimed(catalog, events, plan)?;
             for &clip in &clips {

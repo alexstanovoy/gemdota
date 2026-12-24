@@ -395,13 +395,13 @@ impl Tick<'_> {
         else {
             return Ok(());
         };
-        let target = target.as_deref().copied();
-        let mut origins = self.between(Some(*caster), target);
-        origins.point = point.and_then(|at| self.point(at));
-        // A passive that goes off by itself, as a bash does, is told like a cast.
-        let cast = self.desk.ability(*ability, Trigger::AbilityCast);
-        let cast = cast.or_else(|| self.desk.ability(*ability, Trigger::AbilityProc));
+        let (user, target) = (Some(*caster), target.as_deref().copied());
+        let mut origins = self.between(user, target);
+        origins.point = self.ground_of(*point, [target, user]);
+        let mut roles = Trigger::ACTIVATION.into_iter();
+        let cast = roles.find_map(|role| self.desk.ability(*ability, role));
         self.fire(cast, id, Part::Cast, origins)?;
+        self.qualify(id, Inflictor::Ability(*ability), user, target, origins)?;
         let Some(target) = target else {
             return Ok(());
         };
@@ -570,29 +570,61 @@ impl Tick<'_> {
         target: Option<EntityId>,
     ) -> Result<(), Error> {
         let mut origins = self.between(caster, target);
-        origins.point = at.and_then(|at| self.point(at));
-        let used = self
-            .desk
-            .item(item, Trigger::ItemUsed)
-            .or_else(|| self.desk.item(item, Trigger::ItemConsumed));
+        origins.point = self.ground_of(at, [target, caster]);
+        let mut roles = Trigger::USE.into_iter();
+        let used = roles.find_map(|role| self.desk.item(item, role));
         self.fire(used, id, Part::Use, origins)?;
-        let Some(target) = target else {
-            return Ok(());
-        };
         // Something thrown is heard on its target when it arrives.
-        if !self.digest.launched.contains(&Inflictor::Item(item)) {
+        if target.is_some() && !self.digest.launched.contains(&Inflictor::Item(item)) {
             let outcome = self.desk.item(item, Trigger::ItemOutcome);
             self.fire(outcome, id, Part::Outcome, origins)?;
         }
+        self.qualify(id, Inflictor::Item(item), caster, target, origins)
+    }
+
+    /// Where a layer that stock puts on the ground is heard: at the aimed spot, or where the first
+    /// of `units` in view stands. The aim of an enemy is withheld, and a spell without one tells
+    /// no spot at all.
+    fn ground_of(&mut self, aim: Option<Vec2>, units: [Option<EntityId>; 2]) -> Option<Point> {
+        let mut stand = units.into_iter().flatten();
+        let at = aim.or_else(|| stand.find_map(|id| Some(self.view.unit(id)?.pos)))?;
+        self.point(at)
+    }
+
+    /// What is heard of a use only on a friend or only on an enemy, only of one team, or only as a
+    /// toggle goes on or off.
+    fn qualify(
+        &mut self,
+        id: u64,
+        used: Inflictor,
+        user: Option<EntityId>,
+        target: Option<EntityId>,
+        origins: Origins,
+    ) -> Result<(), Error> {
         let team = |id| self.scene.seen(self.view, id).map(|seen| seen.team);
-        let friendly = caster.and_then(team).zip(team(target)).map(|(a, b)| a == b);
-        let side = match friendly {
-            Some(true) => Trigger::ItemAlly,
-            Some(false) => Trigger::ItemEnemy,
-            None => return Ok(()),
-        };
-        let side = self.desk.item(item, side);
-        self.fire(side, id, Part::Side, origins)
+        let own = user.and_then(team);
+        if let Some((own, other)) = own.zip(target.and_then(team)) {
+            let side = if own == other {
+                Trigger::ItemAlly
+            } else {
+                Trigger::ItemEnemy
+            };
+            self.fire(self.desk.inflictor(used, side), id, Part::Side, origins)?;
+        }
+        let turned = user.and_then(|user| {
+            let mut held = self.view.unit(user)?.abilities.iter();
+            Some(held.find(|held| used == Inflictor::Ability(held.id))?.on)
+        });
+        let results = [
+            own.map(|own| Trigger::TEAM_RESULTS[usize::from(own == Team::Dire)]),
+            turned.map(|on| Trigger::TOGGLE_RESULTS[usize::from(on)]),
+        ];
+        for label in results.into_iter().flatten() {
+            let role = self.desk.hooks.result(label);
+            let hook = role.and_then(|role| self.desk.inflictor(used, role));
+            self.fire(hook, id, Part::Notice, origins)?;
+        }
+        Ok(())
     }
 
     fn teleported(&mut self, id: u64, slot: SlotId) -> Result<(), Error> {
@@ -682,6 +714,16 @@ impl Tick<'_> {
             if let Some(hook) = self.desk.ability(zone.ability, Trigger::ZoneStart) {
                 let origins = self.spot(zone.center);
                 wanted.insert(Loop::Zone(zone.id), (hook, origins));
+            }
+        }
+        // What an ability sends across the ground is heard from where it was first seen.
+        for missile in &view.projectiles {
+            let hook = missile.inflictor;
+            let hook =
+                hook.and_then(|inflictor| self.desk.inflictor(inflictor, Trigger::ZoneStart));
+            if let Some(hook) = hook {
+                let origins = self.spot(missile.pos);
+                wanted.insert(Loop::Flight(missile.id), (hook, origins));
             }
         }
         self.portals(&mut wanted);

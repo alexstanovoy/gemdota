@@ -84,6 +84,7 @@ impl Soundtrack {
         if !self.forecast.subjects.insert(subject) {
             return;
         }
+        let results = Trigger::results().filter_map(|label| desk.hooks.result(label));
         let hooks: Vec<HookId> = match subject {
             Subject::Interface => [Trigger::Interface, Trigger::Panorama]
                 .into_iter()
@@ -101,13 +102,12 @@ impl Soundtrack {
                 .into_iter()
                 .filter_map(|role| desk.hooks.lookup(role, name))
                 .collect(),
-            Subject::Ability(id) => Trigger::ABILITY
-                .into_iter()
-                .filter_map(|role| desk.ability(id, role))
-                .collect(),
+            Subject::Ability(id) => {
+                let roles = Trigger::ABILITY.into_iter().chain(results);
+                roles.filter_map(|role| desk.ability(id, role)).collect()
+            }
             Subject::Item(id) => {
-                let reach = Trigger::BLOW_RESULTS.map(|label| desk.hooks.result(label));
-                let roles = Trigger::ITEM.into_iter().chain(reach.into_iter().flatten());
+                let roles = Trigger::ITEM.into_iter().chain(results);
                 roles.filter_map(|role| desk.item(id, role)).collect()
             }
         };
