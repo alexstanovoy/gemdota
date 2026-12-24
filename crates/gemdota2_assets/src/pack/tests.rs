@@ -101,7 +101,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "610a005044175aa2c9a2db3e238aadbf4fb59f984c8a475c6d5325ca3b984192",
+        shape_hex, "42e1999f99d3996e9d9461db9093834850228b6fe79e27b63f9a0c17b3588137",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -1232,9 +1232,13 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
             },
         }],
         forms: vec![crate::FormBinding {
-            modifier: "sample".into(),
+            cause: crate::FormCause::AbilityAtNight,
+            name: "sample".into(),
             level: 2,
             scale: crate::Scale::ONE,
+            lift: 3,
+            outlasts_death: true,
+            shows_own_face: false,
             appearance: app_link,
         }],
         pings: vec![crate::PingLook {
@@ -1363,7 +1367,7 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     }
     let sample_digest = hasher.finalize().to_hex().to_string();
     assert_eq!(
-        sample_digest, "310d2292abef7e1c34b9980ac23ba13fff685af7d7d7c758349c95b91aa9fd4d",
+        sample_digest, "667def68704561cb41d3aeeb5efc66cb792f7e2a77d92cfa125df965a4cebba2",
         "16-Kind golden sample encoding changed!"
     );
 

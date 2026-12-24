@@ -8,7 +8,7 @@ mod face;
 use crate::{effects::lay_reach, face::Piece, overlay_pages::OverlayPageRegistry};
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::learn_face;
-use gemdota2_anim::SequenceGraph;
+use gemdota2_anim::{BonePose, Rotation, SequenceGraph};
 use gemdota2_assets::{
     Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor,
     MinimapIcon, Model, NamedParticle, Pack, Scale, SourceModel, SourcePanorama, SourceParticle,
@@ -256,14 +256,30 @@ impl Hydrated {
     }
 }
 
-/// Decode and cache a `SequenceGraph` by its content-addressed `Link<SourceModel>`.
+fn in_shape(mut graph: SequenceGraph, model: &Model) -> Option<SequenceGraph> {
+    let bones = model.cloth.iter().flat_map(|cloth| &cloth.settled);
+    let moves = bones.map(|settled| {
+        let moved = BonePose {
+            translation: settled.position.map(i64::from),
+            rotation: Rotation::from_bits(settled.rotation)?,
+            ..BonePose::IDENTITY
+        };
+        Some((usize::from(settled.bone), moved))
+    });
+    let moves = moves.collect::<Option<Vec<_>>>()?;
+    graph.settle(moves).ok()?;
+    Some(graph)
+}
+
+/// Decode and cache the `SequenceGraph` of a model by its content-addressed `Link<SourceModel>`.
 /// Returns `None` without caching while the `SourceModel` is still `Pending`.
 pub fn sequence_graph(
     hydrated: &mut Hydrated,
     pack: &Pack,
     assets: &Assets,
-    source: Link<SourceModel>,
+    model: &Model,
 ) -> Option<Arc<SequenceGraph>> {
+    let source = model.source?;
     if let Some(cached) = hydrated.sequence_graphs.get(&source) {
         return cached.as_ref().map(Arc::clone);
     }
@@ -294,6 +310,7 @@ pub fn sequence_graph(
     let parsed = match heatel::Resource::parse(&raw.bytes)
         .ok()
         .and_then(|resource| SequenceGraph::read_lazy(&resource).ok())
+        .and_then(|graph| in_shape(graph, model))
     {
         Some(graph) => Some(Arc::new(graph)),
         None => {
@@ -3006,8 +3023,8 @@ impl Resources for PackParticleResources<'_> {
 
     fn model_sequences(&self, model: &str, names: &[String]) -> Option<Vec<u32>> {
         let link = Link::<Model>::model(model, self.class).ok()?;
-        let source = match self.assets.get(self.pack.key(link)?) {
-            AssetState::Ready(model) => model.source?,
+        let model = match self.assets.get(self.pack.key(link)?) {
+            AssetState::Ready(model) => model,
             AssetState::Pending => {
                 self.saw_pending.set(true);
                 return None;
@@ -3018,9 +3035,9 @@ impl Resources for PackParticleResources<'_> {
             &mut self.hydrated.borrow_mut(),
             self.pack,
             self.assets,
-            source,
+            model,
         ) else {
-            let key = self.pack.key(source)?;
+            let key = self.pack.key(model.source?)?;
             if matches!(self.assets.get(key), AssetState::Pending) {
                 self.saw_pending.set(true);
             }

@@ -40,7 +40,7 @@ pub use cue::{
 };
 pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{
-    Aghanim, AppearanceBinding, BootDescriptor, FormBinding, HERO_LOADOUT_SCENE_BUCKET,
+    Aghanim, AppearanceBinding, BootDescriptor, FormBinding, FormCause, HERO_LOADOUT_SCENE_BUCKET,
     HeroDemoAddon, HeroDemoArgKind, HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction,
     HeroDemoUnitSpawner, HeroScriptMeta, MapAssets, MatchDescriptor, NamedParticle, NamedPath,
     ObjectivePose, ObjectiveState, ParticleBinding, PingLook, PlacedUnit, SceneCamera,

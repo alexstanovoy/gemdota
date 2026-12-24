@@ -586,6 +586,12 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             continue;
         }
         if let Ok(appearance) = cosmetics.assemble(&install, template, &[], &mut plan) {
+            let portrait = appearance.portrait.as_ref();
+            let effect = portrait.and_then(|portrait| portrait.effect.as_ref());
+            let folders = [
+                hero_model_subdir(model_path),
+                effect.and_then(|effect| hero_particle_subdir(&effect.path)),
+            ];
             let link = plan.appearance(appearance)?;
             appearance_links.insert(template.name.clone(), link);
             roots
@@ -594,10 +600,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 .or_default()
                 .insert(link.id());
             // Data-driven summon attribution: non-core unit whose model lives under a hero's
-            // own `models/heroes/<dir>/` directory belongs to that hero's bucket.
+            // own `models/heroes/<dir>/` directory belongs to that hero's bucket. So does one whose
+            // portrait plays what lives in the folder of that hero's particles.
+            let mut folders = folders.into_iter().flatten();
             if !roots.unit_groups.contains_key(&template.name)
-                && let Some(dir) = hero_model_subdir(model_path)
-                && let Some(&owner_id) = hero_model_dir_to_id.get(&dir)
+                && let Some(&owner_id) = folders.find_map(|dir| hero_model_dir_to_id.get(&dir))
                 && let Some(hero_entry) = roots.heroes.get_mut(&owner_id)
             {
                 hero_entry.summon_templates.insert(template.name.clone());
@@ -608,7 +615,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut form_bindings = Vec::new();
     for form in super::forms::rows()? {
         // What heroes turn into goes with them, and what they make of others with every match.
-        let owner = match hero_model_subdir(form.model) {
+        let folder = form.hero.map(str::to_owned);
+        let owner = match folder.or_else(|| hero_model_subdir(form.model)) {
             Some(dir) => match hero_model_dir_to_id.get(&dir) {
                 Some(owner) => Some(owner),
                 None => continue,
@@ -629,9 +637,13 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             None => roots.match_core.insert(link.id()),
         };
         form_bindings.push(FormBinding {
-            modifier: form.modifier.to_owned(),
+            cause: form.cause,
+            name: form.name.to_owned(),
             level: form.level,
             scale: form.scale,
+            lift: form.lift,
+            outlasts_death: form.outlasts_death,
+            shows_own_face: form.portrait.is_some(),
             appearance: link,
         });
     }
@@ -1499,6 +1511,14 @@ fn hero_model_subdir(model_path: &str) -> Option<String> {
     (!dir.is_empty()).then(|| dir.to_owned())
 }
 
+/// The hero whose folder a particle system is in: `hero_<dir>` among those of the heroes.
+fn hero_particle_subdir(particle_path: &str) -> Option<String> {
+    let path = normalize_asset_path(particle_path);
+    let mut folders = path.split('/').skip_while(|folder| *folder != "heroes");
+    let dir = folders.nth(1)?.strip_prefix("hero_")?;
+    (!dir.is_empty()).then(|| dir.to_owned())
+}
+
 fn resolve_heroes(catalog: &Catalog, selection: &HeroSelection) -> Result<Vec<String>> {
     match selection {
         HeroSelection::All => Ok(catalog
@@ -2125,6 +2145,23 @@ fn extract_model_combat_geom(install: &Install, raw_model_path: &str) -> ModelCo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_particle_system_belongs_to_the_hero_whose_folder_it_is_in() {
+        let owner = |path| hero_particle_subdir(path);
+        assert_eq!(
+            owner("particles/u/heroes/hero_x_y/z.vpcf"),
+            Some("x_y".into())
+        );
+        for of_nobody in [
+            "particles/u/heroes/hero_/z.vpcf",
+            "particles/u/heroes/z.vpcf",
+            "particles/hero_x_y/z.vpcf",
+            "",
+        ] {
+            assert_eq!(owner(of_nobody), None, "{of_nobody}");
+        }
+    }
 
     #[test]
     fn recipe_items_resolve_to_stock_recipe_texture_and_boss_innate_layouts_exist() {

@@ -1,0 +1,249 @@
+//! Which form a unit is in, by what it wears, what it has learned and the time of day.
+use super::*;
+use dotaoss_proto::{
+    ActivityView, Aim, Angle, Attributes, Fixed, GameSpan, Inflictor, StatusFlags, Team, Ticks,
+    UnitKind, Vec2,
+};
+
+const SELF: u32 = 1;
+const OTHER: u32 = 2;
+
+fn unit(index: u32, effects: Vec<EffectView>, abilities: Vec<AbilityView>) -> UnitView {
+    UnitView {
+        id: EntityId::new(index, 0),
+        kind: UnitKind::Hero,
+        team: Team::Radiant,
+        pos: Vec2::ZERO,
+        facing: Angle::default(),
+        hp: 700,
+        max_hp: 1000,
+        mana: 250,
+        max_mana: 400,
+        move_speed: Fixed::ZERO,
+        attack_damage: 60,
+        attack_range: Fixed::ZERO,
+        attack_time: GameSpan::ZERO,
+        attack_point: GameSpan::ZERO,
+        attack_speed: 100,
+        armor: Fixed::ZERO,
+        magic_resist: Fixed::ZERO,
+        collision: Fixed::ZERO,
+        bound: Fixed::ZERO,
+        vision_radius: None,
+        true_sight_radius: None,
+        statuses: StatusFlags::default(),
+        attributes: Attributes::ZERO,
+        primary: None,
+        hero: None,
+        owner: None,
+        level: 6,
+        abilities,
+        items: Vec::new(),
+        effects,
+        attack_damage_min: 55,
+        attack_damage_max: 65,
+        hp_regen: Fixed::ZERO,
+        mana_regen: Fixed::ZERO,
+        town_portal: None,
+        neutral_creep: None,
+        cast: None,
+        queue: Vec::new(),
+        status_resist: Fixed::ZERO,
+        evasion: Fixed::ZERO,
+        seen_by: None,
+        hit_health: None,
+        vision_grant: None,
+        cast_rates: None,
+        gathering: None,
+        lit_for: None,
+        forced: None,
+        channel: None,
+        creep_tier: None,
+        action_phase: None,
+        attack_speed_fraction: 0,
+        ability_layout_epoch: 0,
+        active_item: None,
+        controllable_by: None,
+        neutral: None,
+        is_illusion: false,
+        model_team_override: None,
+        barriers: Vec::new(),
+        activity: ActivityView::default(),
+        summoned_by: None,
+        control_host: None,
+        template: None,
+        objective_ready: None,
+        deny: None,
+    }
+}
+
+/// A few things the simulator knows that can be on a unit, each other than the last.
+fn effect(number: usize) -> &'static dotaoss_core::EffectDef {
+    let mut known = dotaoss_core::EFFECTS.iter().filter(|def| !def.retired);
+    known.nth(number).expect("many effects")
+}
+
+fn ability(number: usize) -> &'static dotaoss_core::AbilityDef {
+    let mut known = dotaoss_core::ABILITIES.iter();
+    let mut named = known.by_ref().filter(|def| !def.key.is_empty());
+    named.nth(number).expect("many abilities")
+}
+
+fn worn(number: usize, caster: u32, of: usize) -> EffectView {
+    EffectView {
+        id: effect(number).id,
+        ticks_left: None,
+        stacks: None,
+        caster: Some(EntityId::new(caster, 0)),
+        inflictor: Some(Inflictor::Ability(ability(of).id)),
+        ticks_total: None,
+        effective_controls: 0,
+    }
+}
+
+fn learned(number: usize, level: Option<u8>) -> AbilityView {
+    AbilityView {
+        id: ability(number).id,
+        level,
+        max_level: 4,
+        cooldown_left: Ticks::ZERO,
+        mana_cost: None,
+        range: None,
+        aim: Aim::Own,
+        passive: true,
+        on: false,
+        learnable: None,
+        charges: 0,
+        charge_restore_left: Ticks::ZERO,
+        visible: true,
+        enabled: None,
+    }
+}
+
+fn looks(digest: u8) -> Link<Appearance> {
+    Link::from_digest([digest; 16])
+}
+
+/// A row of the table of forms, with an appearance of this number.
+fn row(cause: FormCause, name: &str, level: u8, appearance: u8) -> FormBinding {
+    FormBinding {
+        cause,
+        name: name.to_owned(),
+        level,
+        scale: Scale::ONE,
+        lift: 0,
+        outlasts_death: false,
+        shows_own_face: false,
+        appearance: looks(appearance),
+    }
+}
+
+fn forms(rows: Vec<FormBinding>) -> Forms {
+    Forms::read(&MatchDescriptor {
+        forms: rows,
+        ..MatchDescriptor::default()
+    })
+}
+
+/// The number of the appearance `unit` has by day, with nobody else in view.
+fn alone(forms: &Forms, unit: &UnitView) -> Option<Link<Appearance>> {
+    forms.of(unit, |_| None, false).map(|form| form.appearance)
+}
+
+#[test]
+fn a_unit_is_in_the_form_of_what_is_on_it_for_as_long_as_that_lasts() {
+    let forms = forms(vec![row(FormCause::Modifier, effect(0).key, 1, 7)]);
+    assert_eq!(alone(&forms, &unit(SELF, vec![], vec![])), None);
+    let turned = unit(SELF, vec![worn(1, SELF, 0), worn(0, SELF, 0)], vec![]);
+    assert_eq!(alone(&forms, &turned), Some(looks(7)));
+}
+
+#[test]
+fn of_two_things_on_a_unit_the_last_one_shows() {
+    let forms = forms(vec![
+        row(FormCause::Modifier, effect(0).key, 1, 7),
+        row(FormCause::Modifier, effect(1).key, 1, 8),
+    ]);
+    let on = |order: [usize; 2]| unit(SELF, order.map(|n| worn(n, OTHER, 0)).to_vec(), vec![]);
+    assert_eq!(alone(&forms, &on([0, 1])), Some(looks(8)));
+    assert_eq!(alone(&forms, &on([1, 0])), Some(looks(7)));
+}
+
+#[test]
+fn a_form_grows_with_the_ability_of_whoever_put_it_on() {
+    let levels = [1, 2, 3].map(|n| row(FormCause::Modifier, effect(0).key, n, n));
+    let forms = forms(levels.to_vec());
+    let victim = unit(SELF, vec![worn(0, OTHER, 5)], vec![]);
+    let of_level = |level| {
+        let caster = unit(OTHER, vec![], vec![learned(5, level)]);
+        let known = |id| (id == caster.id).then_some(&caster);
+        forms.of(&victim, known, false).map(|form| form.appearance)
+    };
+    let seen = [Some(1), Some(2), Some(3), Some(4)].map(of_level);
+    assert_eq!(seen, [1, 2, 3, 3].map(|n| Some(looks(n))));
+    // Nobody tells the level of an enemy, nor of one who is out of sight.
+    assert_eq!(of_level(None), Some(looks(1)));
+    assert_eq!(alone(&forms, &victim), Some(looks(1)));
+}
+
+#[test]
+fn a_learned_ability_changes_a_unit_from_its_level_on_and_an_enemy_not_at_all() {
+    let levels = [2, 3].map(|n| row(FormCause::Ability, ability(3).key, n, n));
+    let forms = forms(levels.to_vec());
+    let of_level = |level| alone(&forms, &unit(SELF, vec![], vec![learned(3, level)]));
+    let seen = [Some(0), Some(1), Some(2), Some(3), Some(4), None].map(of_level);
+    let shown = [None, None, Some(2), Some(3), Some(3), None];
+    assert_eq!(seen, shown.map(|n| n.map(looks)));
+}
+
+#[test]
+fn a_form_of_the_night_is_gone_by_day() {
+    let forms = forms(vec![row(FormCause::AbilityAtNight, ability(3).key, 1, 7)]);
+    let hunter = unit(SELF, vec![], vec![learned(3, Some(1))]);
+    let at = |is_night| {
+        let form = forms.of(&hunter, |_| None, is_night);
+        form.map(|form| form.appearance)
+    };
+    assert_eq!([at(false), at(true)], [None, Some(looks(7))]);
+}
+
+#[test]
+fn what_is_on_a_unit_shows_over_what_it_has_learned() {
+    let forms = forms(vec![
+        row(FormCause::Modifier, effect(0).key, 1, 7),
+        row(FormCause::Ability, ability(3).key, 1, 8),
+    ]);
+    let abilities = vec![learned(3, Some(1))];
+    let turned = unit(SELF, vec![worn(0, OTHER, 0)], abilities);
+    assert_eq!(alone(&forms, &turned), Some(looks(7)));
+}
+
+/// Build 7029 has some lie there in their form, and others as they were before it.
+#[test]
+fn a_corpse_keeps_what_was_learned_and_only_such_forms_as_outlast_death() {
+    let forms = forms(vec![
+        row(FormCause::Modifier, effect(0).key, 1, 7),
+        FormBinding {
+            outlasts_death: true,
+            ..row(FormCause::Modifier, effect(1).key, 1, 8)
+        },
+        row(FormCause::Ability, ability(3).key, 1, 9),
+    ]);
+    let corpse = |effects, abilities| {
+        let dying = unit(SELF, effects, abilities);
+        let form = forms.of_corpse(&dying, |_| None, false);
+        form.map(|form| form.appearance)
+    };
+    assert_eq!(corpse(vec![worn(0, SELF, 0)], vec![]), None);
+    let both = vec![worn(1, SELF, 0), worn(0, SELF, 0)];
+    assert_eq!(corpse(both, vec![]), Some(looks(8)));
+    let grown = vec![learned(3, Some(1))];
+    assert_eq!(corpse(vec![worn(0, SELF, 0)], grown), Some(looks(9)));
+}
+
+#[test]
+fn a_row_of_what_the_simulator_does_not_know_is_no_form() {
+    let forms = forms(vec![row(FormCause::Modifier, "of_nobody", 1, 7)]);
+    assert!(forms.is_empty());
+    assert_eq!(forms.all().count(), 0);
+}

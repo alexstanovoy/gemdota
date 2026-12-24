@@ -1,17 +1,35 @@
-# What a modifier makes of whoever has it, in Dota 7.42a, build 7029.
-# Measured there: the model and the scale of a unit before the modifier and once it has settled.
+# What a modifier or an ability makes of whoever has it, in Dota 7.42a, build 7029.
+# Measured there: the model and the scale of a unit before it and once it has settled, how far over
+# the ground its model is held, whether the unit still looks like this when it is dead, and which
+# entry of portraits.txt lights the portrait where that shows the unit itself, and in what pose.
 #
-# modifier, the least level of its ability, model, skin, how many times as large as without it
-modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1
-modifier_dragon_knight_dragon_form	1	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	0	1.1
-modifier_dragon_knight_dragon_form	2	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	1	1.15
-modifier_dragon_knight_dragon_form	3	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	2	1.2
-modifier_dragon_knight_dragon_form	4	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	3	1.3
-modifier_lion_voodoo	1	models/props_gameplay/frog.vmdl	0	1
-modifier_lone_druid_true_form	1	models/heroes/lone_druid/true_form.vmdl	0	0.9
-modifier_lycan_shapeshift	1	models/heroes/lycan/lycan_wolf.vmdl	0	1
-modifier_muerta_pierce_the_veil_buff	1	models/heroes/muerta/muerta_ult.vmdl	0	1.3
-modifier_shadow_shaman_voodoo	1	models/props_gameplay/chicken.vmdl	0	1
-modifier_sheepstick_debuff	1	models/props_gameplay/pig.vmdl	0	1
-modifier_terrorblade_metamorphosis	1	models/heroes/terrorblade/demon.vmdl	0	0.9
-modifier_undying_flesh_golem	1	models/heroes/undying/undying_flesh_golem.vmdl	0	1.15
+# Left out, for one look cannot say it: a unit that takes the looks of another one it copies, and
+# what hides among trees, runes or towers as one of these (a banana peel is what it is in the open).
+#
+# cause, its name, the least level of the ability, model, skin, how many times as large as without it
+# and then, where it applies: lift=, outlasts_death, portrait=, portrait_pose=, portrait_effect=, and
+# hero= with the folder of the one hero that has it, if the model is not in there. Without either,
+# every match has it.
+modifier	modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1	lift=120	portrait=bex_ultimate_portrait	portrait_pose=howling_mass	portrait_effect=particles/units/heroes/hero_bex/bex_howling_mass_portrait.vpcf
+modifier	modifier_dragon_knight_dragon_form	1	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	0	1.1
+modifier	modifier_dragon_knight_dragon_form	2	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	1	1.15
+modifier	modifier_dragon_knight_dragon_form	3	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	2	1.2
+modifier	modifier_dragon_knight_dragon_form	4	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	3	1.3
+modifier	modifier_hexxed	1	models/props_gameplay/pig.vmdl	0	1
+modifier	modifier_lion_voodoo	1	models/props_gameplay/frog.vmdl	0	1
+modifier	modifier_lone_druid_true_form	1	models/heroes/lone_druid/true_form.vmdl	0	0.9	outlasts_death
+modifier	modifier_lycan_shapeshift	1	models/heroes/lycan/lycan_wolf.vmdl	0	1
+modifier	modifier_monkey_king_transform	1	models/props_gameplay/banana_prop_open.vmdl	0	1.6534	hero=monkey_king
+modifier	modifier_muerta_pierce_the_veil_buff	1	models/heroes/muerta/muerta_ult.vmdl	0	1.3
+modifier	modifier_nyx_assassin_burrow	1	models/heroes/nerubian_assassin/mound.vmdl	0	1.1
+modifier	modifier_pangolier_gyroshell	1	models/heroes/pangolier/pangolier_gyroshell2.vmdl	0	1
+modifier	modifier_pangolier_rollup	1	models/heroes/pangolier/pangolier_gyroshell2.vmdl	0	1
+modifier	modifier_ringmaster_the_box_buff	1	models/heroes/ringmaster/ringmaster_box.vmdl	0	1
+modifier	modifier_shadow_shaman_voodoo	1	models/props_gameplay/chicken.vmdl	0	1
+modifier	modifier_sheepstick_debuff	1	models/props_gameplay/pig.vmdl	0	1
+modifier	modifier_terrorblade_metamorphosis	1	models/heroes/terrorblade/demon.vmdl	0	0.9
+modifier	modifier_undying_flesh_golem	1	models/heroes/undying/undying_flesh_golem.vmdl	0	1.15	outlasts_death
+ability	tiny_grow	1	models/heroes/tiny/tiny_02/tiny_02.vmdl	0	1
+ability	tiny_grow	2	models/heroes/tiny/tiny_03/tiny_03.vmdl	0	1
+ability	tiny_grow	3	models/heroes/tiny/tiny_04/tiny_04.vmdl	0	1
+at_night	night_stalker_hunter_in_the_night	1	models/heroes/nightstalker/nightstalker_night.vmdl	0	1

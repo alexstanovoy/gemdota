@@ -1566,6 +1566,8 @@ mod tests {
             hide_particles: false,
             activity: String::new(),
             fallback_activity: String::new(),
+            pose: None,
+            effect: None,
         };
         let (view, _) = hud_portrait_view(&portrait, Sample::START, false);
         let on_panel = |yaw_deg: f32, pitch_deg: f32| {

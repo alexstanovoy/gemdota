@@ -13,11 +13,29 @@ pub struct Cloth {
     /// Older PHYS revisions have no position-driven partition field.
     pub first_position_driven: Option<u16>,
     pub bones: Vec<Option<u16>>,
+    /// How a soft body is moved by its own weight. Empty for a body that is not soft.
+    pub settled: Vec<Settled>,
 }
 wire!(Cloth {
     static_nodes,
     first_position_driven,
-    bones
+    bones,
+    settled
+});
+
+/// How a bone is moved and turned from where a clip has it, in the space of its parent.
+#[derive(Clone, Copy, Debug)]
+pub struct Settled {
+    pub bone: u16,
+    /// With 16 fractional bits.
+    pub position: [i32; 3],
+    /// With 30 fractional bits.
+    pub rotation: [i32; 4],
+}
+wire!(Settled {
+    bone,
+    position,
+    rotation
 });
 impl Cloth {
     pub(crate) fn validate(&self, bones: usize) -> Result<()> {
@@ -31,6 +49,15 @@ impl Cloth {
             || self.bones.iter().flatten().any(|&b| b as usize >= bones)
         {
             return Err(Error::Invalid("cloth controller map"));
+        }
+        let is_placed = |settled: &Settled| {
+            let parts = settled.rotation.map(i128::from);
+            let length: i128 = parts.iter().map(|part| part * part).sum();
+            // Of length one, but for less than a millionth.
+            usize::from(settled.bone) < bones && (length - (1 << 60)).abs() < 1 << 40
+        };
+        if self.settled.len() > bones || !self.settled.iter().all(is_placed) {
+            return Err(Error::Invalid("settled shape"));
         }
         Ok(())
     }

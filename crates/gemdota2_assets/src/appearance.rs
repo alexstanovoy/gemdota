@@ -1,8 +1,8 @@
 //! One resolved appearance for a visible form and its explicitly selected
 //! cosmetics. Consumers share the same body, equipment, tags and replacements.
 use crate::{
-    Error, HeroId, Link, Material, Model, ParticleSet, Placement, Result, Scale, TemplateId, Tier,
-    schema::Id, wire::wire,
+    Error, HeroId, Link, Material, Model, NamedParticle, ParticleSet, Placement, Result, Scale,
+    TemplateId, Tier, schema::Id, wire::wire,
 };
 
 /// Styles are keys in an ordered KV block. Some shipped keys are nonnumeric.
@@ -243,6 +243,10 @@ pub struct Portrait {
     /// What the camera was set up for, and what a body that has no such sequence does instead.
     pub activity: String,
     pub fallback_activity: String,
+    /// The activity modifier it does that with, if the body has a sequence for it.
+    pub pose: Option<String>,
+    /// What plays on whoever it shows, such as the glow of their eyes.
+    pub effect: Option<NamedParticle>,
 }
 wire!(Portrait {
     position,
@@ -253,7 +257,9 @@ wire!(Portrait {
     background,
     hide_particles,
     activity,
-    fallback_activity
+    fallback_activity,
+    pose,
+    effect
 });
 
 #[derive(Clone, Debug, PartialEq)]
@@ -324,7 +330,7 @@ impl LoadoutPortrait {
 }
 
 impl Portrait {
-    pub(crate) fn validate(&self) -> Result<Option<Id>> {
+    pub(crate) fn validate(&self) -> Result<Vec<Id>> {
         let light = &self.light;
         if [
             self.position,
@@ -355,21 +361,25 @@ impl Portrait {
             || self.far <= 0.0
             || self.activity.len() > 128
             || self.activity.chars().any(char::is_control)
+            || self.pose.as_ref().is_some_and(|pose| pose.len() > 128)
         {
             return Err(Error::Invalid("portrait framing"));
         }
-        if let Some(background) = &self.background {
-            if background
+        if let Some(background) = &self.background
+            && background
                 .tints
                 .as_flattened()
                 .iter()
                 .any(|v| !v.is_finite())
-            {
-                return Err(Error::Invalid("portrait tint"));
-            }
-            return Ok(Some(background.material.id()));
+        {
+            return Err(Error::Invalid("portrait tint"));
         }
-        Ok(None)
+        let background = self
+            .background
+            .iter()
+            .map(|background| background.material.id());
+        let effect = self.effect.iter().map(|effect| effect.set.id());
+        Ok(background.chain(effect).collect())
     }
 }
 
@@ -407,10 +417,8 @@ impl Appearance {
             refs.extend(change.particle.map(Link::id));
             refs.extend(change.model.map(Link::id));
         }
-        if let Some(p) = &self.portrait
-            && let Some(bg_id) = p.validate()?
-        {
-            refs.push(bg_id);
+        if let Some(portrait) = &self.portrait {
+            refs.extend(portrait.validate()?);
         }
         if self.anim.attack.range_tiers.len() > 32
             || self.anim.attack.speed_tiers.len() > 32

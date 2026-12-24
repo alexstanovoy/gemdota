@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Install, Plan, UnitTemplate, catalog::scale};
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Appearance, LoadoutPortrait, Selection, TemplateId,
+    Appearance, LoadoutPortrait, NamedParticle, Selection, TemplateId,
     appearance::{Background, Choice, Equipment, Field, Light, Part, Portrait, StyleId, Visual},
     texture::Class,
 };
@@ -62,6 +62,8 @@ struct RawLoadoutEntry {
 struct PortraitExtra {
     activity: Option<String>,
     specular: Option<[f32; 3]>,
+    /// What plays on whoever the portrait shows.
+    effect: Option<String>,
 }
 
 struct Item {
@@ -376,13 +378,19 @@ impl Cosmetics {
         unit: Option<&UnitTemplate>,
         plan: &mut Plan,
     ) -> Result<Appearance> {
-        let portrait = if self.portraits.is_empty() {
+        let mut portrait = if self.portraits.is_empty() {
             None
         } else {
-            self.portrait_for(form.model, plan)?
+            self.portrait_for(form.portrait.unwrap_or(form.model), plan)?
         };
+        if let Some(portrait) = &mut portrait {
+            portrait.pose = form.portrait_pose.map(str::to_owned);
+            if let Some(path) = form.portrait_effect {
+                portrait.effect = Some(portrait_effect(path, plan)?);
+            }
+        }
         Ok(Appearance {
-            template: TemplateId::named(&format!("{}/{}", form.modifier, form.level)),
+            template: TemplateId::named(&format!("{}/{}", form.name, form.level)),
             hero: unit.and_then(|unit| unit.hero),
             placement: None,
             scale: form.scale,
@@ -491,6 +499,8 @@ impl Cosmetics {
                 hide_particles,
                 activity,
                 fallback_activity: self.portrait_default_activity.clone().unwrap_or_default(),
+                pose: None,
+                effect: None,
                 background: None,
                 light: Light {
                     position: req_vec3(|e| e.light_position, "PortraitLightPosition")?,
@@ -537,8 +547,20 @@ impl Cosmetics {
             .and_then(|e| e.specular)
             .or_else(|| default_extra.and_then(|e| e.specular))
             .unwrap_or([0.0; 3]);
-        portrait(&self.portraits, model, activities, specular, plan)
+        let mut portrait = portrait(&self.portraits, model, activities, specular, plan)?;
+        if let Some(portrait) = &mut portrait {
+            let effect = own_extra.and_then(|extra| extra.effect.as_deref());
+            portrait.effect = effect.map(|path| portrait_effect(path, plan)).transpose()?;
+        }
+        Ok(portrait)
     }
+}
+
+fn portrait_effect(path: &str, plan: &mut Plan) -> Result<NamedParticle> {
+    Ok(NamedParticle {
+        path: path.to_owned(),
+        set: plan.portrait_particle(path, Class::Hero)?,
+    })
 }
 
 fn wearable(
@@ -828,9 +850,11 @@ fn scan_portrait_extras(bytes: &[u8]) -> PortraitExtras {
                 && let Some(rgb) = parse_rgb_255(val)
             {
                 extra.specular = Some(rgb);
+            } else if field.eq_ignore_ascii_case("PortraitParticle") && !val.is_empty() {
+                extra.effect = Some(val.to_owned());
             }
         }
-        if extra.activity.is_some() || extra.specular.is_some() {
+        if extra.activity.is_some() || extra.specular.is_some() || extra.effect.is_some() {
             out.entries.insert(key.to_ascii_lowercase(), extra);
         }
     }
@@ -870,6 +894,8 @@ fn portrait(
         hide_particles: frame.hide_particles,
         activity,
         fallback_activity,
+        pose: None,
+        effect: None,
         background,
         light: Light {
             position: light.position,

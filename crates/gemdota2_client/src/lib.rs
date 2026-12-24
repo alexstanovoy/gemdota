@@ -6506,9 +6506,7 @@ fn stage_isolated_portrait_actors(
     let graph = if let Some(cached) = graph_cache.get(&base_link) {
         cached.clone()
     } else {
-        let resolved = model
-            .source
-            .and_then(|src| hydrate::sequence_graph(hydrated, pack, assets, src));
+        let resolved = hydrate::sequence_graph(hydrated, pack, assets, model);
         if resolved.is_some() || assets.is_closure_resolved(pack, model_key) {
             graph_cache.insert(base_link, resolved.clone());
         }

@@ -4,8 +4,9 @@ use super::{
     install::compiled,
 };
 use crate::{Error, Result};
+use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
-    deform::{Cloth, Controller, Delta, Face, Op, Rule, Target},
+    deform::{Cloth, Controller, Delta, Face, Op, Rule, Settled, Target},
     model::{Bone, Mesh},
 };
 use heatel::{
@@ -50,7 +51,14 @@ pub(super) fn cloth(
         .collect::<Result<_>>()?;
     let index =
         |key| u16::try_from(fe.number(key)?).map_err(|_| Error::Invalid("cloth node index"));
+    // Only the skin of a soft body has a volume to keep.
+    let settled = if fe.rows("m_Prisms").is_empty() {
+        Vec::new()
+    } else {
+        settled(resource)?
+    };
     Ok(Some(Cloth {
+        settled,
         static_nodes: index("m_nStaticNodes")?,
         first_position_driven: fe
             .get("m_nFirstPositionDrivenNode")
@@ -58,6 +66,20 @@ pub(super) fn cloth(
             .transpose()?,
         bones,
     }))
+}
+
+fn settled(resource: &Resource<'_>) -> Result<Vec<Settled>> {
+    let graph = SequenceGraph::read_lazy(resource)?;
+    let far = |_| Error::Invalid("settled bone");
+    let moves = graph.settled()?.into_iter().map(|(bone, moved)| {
+        let [x, y, z] = moved.translation.map(i32::try_from);
+        Ok(Settled {
+            bone: u16::try_from(bone).map_err(far)?,
+            position: [x.map_err(far)?, y.map_err(far)?, z.map_err(far)?],
+            rotation: moved.rotation.bits(),
+        })
+    });
+    moves.collect()
 }
 
 pub(super) fn face(

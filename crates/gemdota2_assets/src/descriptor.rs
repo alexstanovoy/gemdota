@@ -281,21 +281,49 @@ pub struct AppearanceBinding {
 }
 wire!(AppearanceBinding { name, appearance });
 
-/// What a unit looks like for as long as it has a modifier.
+/// What gives a unit another look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FormCause {
+    /// A modifier on it, for as long as that lasts.
+    Modifier,
+    /// An ability it has learned.
+    Ability,
+    /// An ability it has, at night.
+    AbilityAtNight,
+}
+wire_enum!(FormCause {
+    0 => Modifier,
+    1 => Ability,
+    2 => AbilityAtNight,
+});
+
+/// What a unit looks like for as long as something makes it so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormBinding {
-    /// The modifier, by its name in the game.
-    pub modifier: String,
-    /// The least level of the ability it comes from. The form of the highest level reached counts.
+    pub cause: FormCause,
+    /// The modifier or the ability, by its name in the game.
+    pub name: String,
+    /// The least level of the ability. The form of the highest level reached counts.
     pub level: u8,
     /// How many times as large it is as the unit is without it.
     pub scale: Scale,
+    /// How far over the ground its model is held, in units of the model.
+    pub lift: u16,
+    /// Whether the unit still looks this way when it is dead.
+    pub outlasts_death: bool,
+    /// Whether the portrait shows the unit itself, as the portrait of the form lights it, in the
+    /// place of what it has become.
+    pub shows_own_face: bool,
     pub appearance: Link<Appearance>,
 }
 wire!(FormBinding {
-    modifier,
+    cause,
+    name,
     level,
     scale,
+    lift,
+    outlasts_death,
+    shows_own_face,
     appearance
 });
 
@@ -639,6 +667,11 @@ impl BootDescriptor {
         {
             out.push(bg.material.id());
         }
+        let effect = self
+            .default_portrait
+            .iter()
+            .filter_map(|p| p.effect.as_ref());
+        out.extend(effect.map(|effect| effect.set.id()));
         for sw in &self.scene_worlds {
             out.push(sw.world.id());
             for em in &sw.particles {
@@ -931,7 +964,7 @@ pub struct MatchDescriptor {
     pub ability_particles: Vec<ParticleBinding>,
     pub unit_combat_meta: Vec<UnitCombatMeta>,
     pub selection_particles: Vec<NamedParticle>,
-    /// In the order of their modifiers, and of the levels of each.
+    /// In the order of what gives them, and of the levels of each.
     pub forms: Vec<FormBinding>,
     pub pings: Vec<PingLook>,
     pub hero_demo: Option<HeroDemoAddon>,
@@ -1012,7 +1045,7 @@ impl MatchDescriptor {
             validate_path(&sel.path)?;
         }
         let form_order = |one: &FormBinding, other: &FormBinding| {
-            (&one.modifier, one.level) < (&other.modifier, other.level)
+            (one.cause, &one.name, one.level) < (other.cause, &other.name, other.level)
         };
         if !self.forms.is_sorted_by(form_order) {
             return Err(Error::Invalid("form order"));

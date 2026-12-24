@@ -1,24 +1,36 @@
-//! What a modifier makes a unit look like. The scripts of the game do not say it: its code does.
-//! `data/forms_7029.tsv` holds what that was seen to do, and the models themselves with their
-//! cameras come from the install.
+//! What modifiers and abilities make a unit look like. The scripts of the game do not say it: its
+//! code does. `data/forms_7029.tsv` holds what that was seen to do, and the models themselves with
+//! their cameras come from the install.
 use super::catalog;
 use crate::{Error, Result};
-use gemdota2_assets::Scale;
+use gemdota2_assets::{FormCause, Scale};
 
 const TABLE: &str = include_str!("../data/forms_7029.tsv");
 
-/// One form of whoever has a modifier.
+/// One form of whoever has a modifier or an ability.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    /// The modifier, by its name in the game.
-    pub modifier: &'static str,
-    /// The least level of the ability it comes from.
+    pub cause: FormCause,
+    /// The modifier or the ability, by its name in the game.
+    pub name: &'static str,
+    /// The least level of the ability.
     pub level: u8,
     pub model: &'static str,
     /// Which of the looks of the model it is.
     pub skin: u16,
     /// How many times as large it is as the unit is without it.
     pub scale: Scale,
+    /// How far over the ground its model is held, in units of the model.
+    pub lift: u16,
+    pub outlasts_death: bool,
+    /// The folder of the models of the one hero that has it, where its own model is not in there.
+    pub hero: Option<&'static str>,
+    /// The entry of `portraits.txt` that shows the unit itself in the place of the model.
+    pub portrait: Option<&'static str>,
+    /// The activity modifier it strikes its pose with there.
+    pub portrait_pose: Option<&'static str>,
+    /// What plays on the portrait, where its entry does not say it.
+    pub portrait_effect: Option<&'static str>,
 }
 
 /// Every row of the table.
@@ -35,8 +47,9 @@ fn read(table: &'static str) -> Result<Vec<Row>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let is_sorted =
-        rows.is_sorted_by(|one, other| (one.modifier, one.level) < (other.modifier, other.level));
+    let is_sorted = rows.is_sorted_by(|one, other| {
+        (one.cause, one.name, one.level) < (other.cause, other.name, other.level)
+    });
     if !is_sorted {
         return Err(Error::Invalid("order of forms"));
     }
@@ -45,18 +58,50 @@ fn read(table: &'static str) -> Result<Vec<Row>> {
 
 fn row(line: &'static str) -> Option<Row> {
     let cells: Vec<&str> = line.split('\t').collect();
-    let &[modifier, level, model, skin, scale] = &cells[..] else {
-        return None;
+    let (&[cause, name, level, model, skin, scale], more) = cells.split_first_chunk()?;
+    let cause = match cause {
+        "modifier" => FormCause::Modifier,
+        "ability" => FormCause::Ability,
+        "at_night" => FormCause::AbilityAtNight,
+        _ => return None,
     };
-    let mut known = dotaoss_core::EFFECTS.iter().filter(|known| !known.retired);
-    known.find(|known| known.key == modifier)?;
-    Some(Row {
-        modifier,
+    let is_known = match cause {
+        FormCause::Modifier => {
+            let mut known = dotaoss_core::EFFECTS.iter().filter(|known| !known.retired);
+            known.any(|known| known.key == name)
+        }
+        FormCause::Ability | FormCause::AbilityAtNight => dotaoss_core::ABILITIES
+            .iter()
+            .any(|known| known.key == name),
+    };
+    let mut row = Row {
+        cause,
+        name: is_known.then_some(name)?,
         level: level.parse().ok().filter(|&level| level > 0)?,
         model: Some(model).filter(|model| model.ends_with(".vmdl"))?,
         skin: skin.parse().ok()?,
         scale: catalog::scale(scale).ok()?,
-    })
+        lift: 0,
+        outlasts_death: false,
+        hero: None,
+        portrait: None,
+        portrait_pose: None,
+        portrait_effect: None,
+    };
+    for cell in more {
+        match cell.split_once('=').unwrap_or((cell, "")) {
+            ("outlasts_death", "") => row.outlasts_death = true,
+            ("lift", lift) => row.lift = lift.parse().ok()?,
+            ("hero", folder) if !folder.is_empty() => row.hero = Some(folder),
+            ("portrait", entry) if !entry.is_empty() => row.portrait = Some(entry),
+            ("portrait_pose", pose) if !pose.is_empty() => row.portrait_pose = Some(pose),
+            ("portrait_effect", path) if path.ends_with(".vpcf") => {
+                row.portrait_effect = Some(path);
+            }
+            _ => return None,
+        }
+    }
+    Some(row)
 }
 
 #[cfg(test)]
@@ -64,9 +109,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_row_of_the_table_can_be_read_and_names_a_modifier_the_simulator_has() {
+    fn every_row_of_the_table_can_be_read_and_names_what_the_simulator_has() {
         let rows = rows().expect("the table");
-        assert!(rows.len() > 10, "{} rows", rows.len());
+        assert!(rows.len() > 20, "{} rows", rows.len());
     }
 
     /// The first row of the table, with one of its cells changed.
@@ -80,10 +125,19 @@ mod tests {
 
     #[test]
     fn a_row_that_cannot_be_read_is_an_error() {
-        let [no_such, level, model] = [(0, "of_nobody"), (1, "0"), (2, "models/a")]
-            .map(|(cell, text)| first_with(cell, text));
-        let (short, _) = level.rsplit_once('\t').expect("cells");
-        for line in [no_such, level, model, short] {
+        let changed = [
+            (0, "somehow"),
+            (1, "of_nobody"),
+            (2, "0"),
+            (3, "models/a"),
+            (5, "1\tlift=high"),
+            (5, "1\tportrait="),
+            (5, "1\thero="),
+            (5, "1\tunheard_of"),
+        ];
+        let short = first_with(5, "").trim_end();
+        let changed = changed.map(|(cell, text)| first_with(cell, text));
+        for line in changed.into_iter().chain([short]) {
             let refused = read(line).expect_err(line);
             assert!(refused.to_string().contains(line), "{refused}");
         }
@@ -91,7 +145,7 @@ mod tests {
 
     #[test]
     fn forms_out_of_order_are_an_error() {
-        let two = [first_with(1, "2"), first_with(1, "1")];
+        let two = [first_with(2, "2"), first_with(2, "1")];
         let refused = read(two.join("\n").leak()).expect_err("out of order");
         assert!(refused.to_string().contains("order of forms"), "{refused}");
     }

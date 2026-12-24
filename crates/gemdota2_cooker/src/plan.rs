@@ -52,6 +52,8 @@ struct Job {
 /// How much of a texture is ever seen. The most that anybody asks for counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Detail {
+    /// Of what plays on the small portrait of a match, and nowhere else.
+    Portrait,
     /// Of a model that never fills a screen: what particles draw, and what a hero turns into, which
     /// no page of the menu shows.
     Distant,
@@ -69,10 +71,15 @@ const MAX_DISTANT_SIDE: u32 = 1024;
 /// and soft all over: smoke, fire and light.
 const MAX_SHEET_SIDE: u32 = 1024;
 const MIN_PICTURE_SIDE: u32 = 80;
+/// The same two of a [`Detail::Portrait`] texture. The portrait is a sixth as high as a screen, so a
+/// sprite on it is no larger than half of what it would be in the match.
+const MAX_PORTRAIT_SIDE: u32 = MAX_SHEET_SIDE / 2;
+const MIN_PORTRAIT_PICTURE_SIDE: u32 = MIN_PICTURE_SIDE / 2;
 
 impl Detail {
     fn trim(self, levels: u8) -> Trim {
         let (longest, picture) = match self {
+            Self::Portrait => (Some(MAX_PORTRAIT_SIDE), MIN_PORTRAIT_PICTURE_SIDE),
             Self::Distant => (Some(MAX_DISTANT_SIDE), 0),
             Self::Sheet => (Some(MAX_SHEET_SIDE), MIN_PICTURE_SIDE),
             Self::Full => (None, 0),
@@ -272,6 +279,18 @@ impl Plan {
         link
     }
 
+    /// Schedule a particle system that plays on the small portrait of a match.
+    pub(super) fn portrait_particle(
+        &mut self,
+        path: &str,
+        class: Class,
+    ) -> Result<Link<ParticleSet>> {
+        let detail = std::mem::replace(&mut self.detail, Detail::Portrait);
+        let link = self.particle(path, class);
+        self.detail = detail;
+        link
+    }
+
     /// Schedule a model that only a match ever shows, to its camera and on the small portrait.
     pub(super) fn distant_model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
         let detail = std::mem::replace(&mut self.detail, Detail::Distant);
@@ -282,7 +301,11 @@ impl Plan {
 
     /// Schedule what a particle system draws by itself, a sheet of pictures more often than not.
     pub(super) fn sprite(&mut self, path: &str, class: Class) -> Result<Link<Texture>> {
-        let detail = std::mem::replace(&mut self.detail, Detail::Sheet);
+        let least = match self.detail {
+            Detail::Portrait => Detail::Portrait,
+            _ => Detail::Sheet,
+        };
+        let detail = std::mem::replace(&mut self.detail, least);
         let link = self.texture(path, class, Role::Colour);
         self.detail = detail;
         link
@@ -909,6 +932,21 @@ mod tests {
         assert_eq!(sheet, whole);
         plan.sprite("a.vtex", Class::Hero).unwrap();
         assert_eq!(plan.pending[&sheet.id()].detail, Detail::Full);
+    }
+
+    #[test]
+    fn a_sheet_that_only_a_portrait_shows_is_smaller_than_one_that_a_match_shows_too() {
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let detail = |plan: &mut Plan, own: Detail| {
+            plan.detail = own;
+            let sheet = plan.sprite("a.vtex", Class::Hero).unwrap();
+            plan.pending[&sheet.id()].detail
+        };
+        assert_eq!(detail(&mut plan, Detail::Portrait), Detail::Portrait);
+        assert_eq!(detail(&mut plan, Detail::Full), Detail::Sheet);
+        assert_eq!(detail(&mut plan, Detail::Portrait), Detail::Sheet);
+        let first = |detail: Detail| detail.trim(0).first_level_of(2048, 255, 12);
+        assert_eq!([Detail::Sheet, Detail::Portrait].map(first), [1, 2]);
     }
 
     #[test]

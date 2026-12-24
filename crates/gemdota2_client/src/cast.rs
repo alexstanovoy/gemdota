@@ -189,6 +189,8 @@ pub struct ActorRig {
     pub skin: u16,
     pub is_hero: bool,
     pub scale: f32,
+    /// How far over the ground it is held, scaled as it is drawn.
+    pub lift: f32,
     /// Scaled world-space upper Z extent derived from `.vmdl_c` geometry/hitboxes for terrain sink.
     pub bounds_height: f32,
     pub graph: Arc<SequenceGraph>,
@@ -203,6 +205,20 @@ pub struct ActorRig {
     pub hitboxes: Option<Arc<Hitboxes>>,
     pub wearables: Vec<WearableSpec>,
     pub portrait: Option<PortraitSpec>,
+}
+
+impl ActorRig {
+    fn lift_q16(&self) -> i32 {
+        libm::roundf(self.lift * 65536.0) as i32
+    }
+
+    /// Where its model is, of a unit that stands here.
+    fn held(&self, root: AttachmentPose) -> AttachmentPose {
+        AttachmentPose {
+            position: root.position + Vec3::Z * self.lift,
+            ..root
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1640,6 +1656,8 @@ fn rate_from_bp(rate_bp: u32) -> Rate {
 #[derive(Clone, Copy)]
 struct CorpseUnitMeta {
     template: UnitTemplateId,
+    /// What it lies in, by day and by night.
+    forms: [Option<Link<Appearance>>; 2],
     kind: UnitKind,
     modifiers: ActivityFlags,
 }
@@ -1647,6 +1665,8 @@ struct CorpseUnitMeta {
 struct CorpseState {
     epoch: u64,
     template: UnitTemplateId,
+    /// What it lies in, by day and by night.
+    forms: [Option<Link<Appearance>>; 2],
     kind: UnitKind,
     instance_key: InstanceKey,
     death_time: GameTime,
@@ -1832,6 +1852,9 @@ impl Cast {
                         facing,
                         ..
                     } => {
+                        // Its death has already taken from it what it had alive.
+                        let alive = self.unit_meta.remove(dead_id);
+                        let forms = alive.map(|meta| meta.forms).unwrap_or_default();
                         let meta = ctx
                             .view()
                             .and_then(|v| v.unit(*dead_id))
@@ -1839,11 +1862,12 @@ impl Cast {
                             .and_then(|u| {
                                 Some(CorpseUnitMeta {
                                     template: u.template?,
+                                    forms,
                                     kind: u.kind,
                                     modifiers: u.activity.modifiers,
                                 })
                             })
-                            .or_else(|| self.unit_meta.remove(dead_id));
+                            .or(alive);
                         let Some(meta) = meta else {
                             continue;
                         };
@@ -1866,6 +1890,7 @@ impl Cast {
                             CorpseState {
                                 epoch,
                                 template: meta.template,
+                                forms: meta.forms,
                                 kind: meta.kind,
                                 instance_key: InstanceKey {
                                     slot: dead_id.index(),
@@ -1896,10 +1921,17 @@ impl Cast {
                     {
                         self.unit_meta.pop_first();
                     }
+                    let known = |id| view.unit(id);
+                    let lies_in = |is_night| {
+                        let form = self.forms.of_corpse(unit, known, is_night);
+                        form.map(|form| form.appearance)
+                    };
+                    let forms = [false, true].map(lies_in);
                     self.unit_meta.insert(
                         unit.id,
                         CorpseUnitMeta {
                             template,
+                            forms,
                             kind: unit.kind,
                             modifiers: unit.activity.modifiers,
                         },
@@ -1977,11 +2009,14 @@ impl Cast {
         &self.forms
     }
 
-    /// The form a modifier has given `unit`.
+    /// The form `unit` is in.
     #[must_use]
     pub fn form_of(&self, unit: &UnitView, frame: &WorldFrame<'_>) -> Option<Form> {
+        if self.forms.is_empty() {
+            return None;
+        }
         let known = |id| frame.unit(id).map(|unit| unit.observation());
-        self.forms.of(unit, known)
+        self.forms.of(unit, known, frame.night())
     }
 
     /// What `unit` is drawn as: its form as soon as that can be drawn.
@@ -2160,7 +2195,7 @@ impl Cast {
         if self.rigs.insert(look, rig).is_some() {
             self.anims.retain(|_, anim| anim.look != look);
             for corpse in self.corpses.values_mut() {
-                if Look::plain(corpse.template) == look {
+                if corpse.anim.as_ref().is_some_and(|anim| anim.look == look) {
                     corpse.anim = None;
                 }
             }
@@ -2207,6 +2242,7 @@ impl Cast {
             appearance,
             key,
             scale: times(own, form.scale),
+            lift: form.lift,
         };
         self.try_build_and_insert_rig(hydrated, pack, assets, look, art)
     }
@@ -2430,7 +2466,7 @@ impl Cast {
 
             let z = unit.ground(terrain);
             let mut transform = DrawTransform::IDENTITY;
-            transform.origin[2] = z.raw;
+            transform.origin[2] = z.raw.saturating_add(rig.lift_q16());
             transform.scale = rig.scale;
             let [red, green, blue] = unit.placed().map_or([1.0; 3], |placed| {
                 placed
@@ -2466,6 +2502,7 @@ impl Cast {
         self.corpses.retain(|_, corpse| corpse.epoch == epoch);
         let mut retired_corpses = Vec::new();
         let rigs = &self.rigs;
+        let is_night = frame.night();
         let pose_errors = &mut self.pose_errors;
         let actors_capped = &mut self.actors_capped;
         for (&entity_id, corpse) in &mut self.corpses {
@@ -2476,10 +2513,20 @@ impl Cast {
                 corpse.anim = None;
                 continue;
             }
-            let look = Look::plain(corpse.template);
+            let plain = Look::plain(corpse.template);
+            let form = corpse.forms[usize::from(is_night)];
+            let formed = Look { form, ..plain };
+            let look = if rigs.contains_key(&formed) {
+                formed
+            } else {
+                plain
+            };
             let Some(rig) = rigs.get(&look) else {
                 continue;
             };
+            if corpse.anim.as_ref().is_some_and(|anim| anim.look != look) {
+                corpse.anim = None;
+            }
             let Some(die_act) = rig.activities.die else {
                 retired_corpses.push(entity_id);
                 continue;
@@ -2530,7 +2577,10 @@ impl Cast {
             let sink_q16 = libm::roundf(sink_units * 65536.0) as i32;
             let z: Fixed = terrain.height_at(corpse.pos);
             let mut transform = DrawTransform::IDENTITY;
-            transform.origin[2] = z.raw.saturating_sub(sink_q16);
+            transform.origin[2] = z
+                .raw
+                .saturating_sub(sink_q16)
+                .saturating_add(rig.lift_q16());
             transform.scale = rig.scale;
             let instance = Instance {
                 from: transform,
@@ -2682,7 +2732,7 @@ impl<'a> ActorPoses<'a> {
     ) -> Option<AttachmentPose> {
         let root = root_of(unit, terrain);
         self.posed(unit, false, |rig, bones| {
-            attachment_of(rig, bones, root, name)
+            attachment_of(rig, bones, rig.held(root), name)
         })
     }
 
@@ -2697,7 +2747,7 @@ impl<'a> ActorPoses<'a> {
     ) -> Option<AttachmentPose> {
         let root = root_of(unit, terrain);
         self.posed(unit, true, |rig, bones| {
-            attachment_of(rig, bones, root, name)
+            attachment_of(rig, bones, rig.held(root), name)
         })
     }
 
@@ -2722,7 +2772,7 @@ impl<'a> ActorPoses<'a> {
             Some(Body {
                 hitboxes: Arc::clone(rig.hitboxes.as_ref()?),
                 joints: joints.collect(),
-                root: root_of(unit, terrain),
+                root: rig.held(root_of(unit, terrain)),
             })
         })
     }
@@ -2794,6 +2844,8 @@ struct Art<'a> {
     appearance: &'a Appearance,
     key: Option<AssetKey<Appearance>>,
     scale: Scale,
+    /// How far over the ground it is held, in units of its model.
+    lift: u16,
 }
 
 impl<'a> Art<'a> {
@@ -2802,6 +2854,7 @@ impl<'a> Art<'a> {
             appearance,
             key,
             scale: appearance.scale,
+            lift: 0,
         }
     }
 }
@@ -2944,13 +2997,13 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         appearance,
         key: appearance_key,
         scale,
+        lift,
     } = art;
     let model_key = pack.key(appearance.base.model)?;
     let AssetState::Ready(model) = assets.get(model_key) else {
         return None;
     };
-    let source = model.source?;
-    let graph = hydrate::sequence_graph(hydrated, pack, assets, source)?;
+    let graph = hydrate::sequence_graph(hydrated, pack, assets, model)?;
     let (cast_bindings, attack_binding) = build_cooked_bindings(&graph, &appearance.anim);
     let attack_particles = attack_particles(&graph);
     let lod = model.levels().next()?;
@@ -3018,6 +3071,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         skin: appearance.base.skin,
         is_hero: appearance.hero.is_some(),
         scale,
+        lift: f32::from(lift) * scale,
         bounds_height,
         graph,
         bone_count: model.bones.len(),
