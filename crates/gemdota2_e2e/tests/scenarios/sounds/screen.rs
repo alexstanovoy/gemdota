@@ -76,8 +76,8 @@ impl Screen {
     }
 
     /// Have faces do nothing by themselves from now on.
-    pub fn idle_faces(&mut self) {
-        self.presenter.client_mut().idle_faces();
+    pub fn still_faces(&mut self) {
+        self.presenter.client_mut().still_faces();
     }
 
     /// How many faces did not fit their models so far.

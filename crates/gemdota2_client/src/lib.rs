@@ -3428,8 +3428,8 @@ impl Client {
 
     /// Have faces do nothing by themselves from now on, neither blink nor smile.
     #[cfg(feature = "snapshot")]
-    pub fn idle_faces(&mut self) {
-        self.faces.are_idle = true;
+    pub fn still_faces(&mut self) {
+        self.faces.are_still = true;
     }
 
     /// Every sound the mixer started since the last call. The first call begins to listen.
@@ -5972,6 +5972,7 @@ impl Client {
             let state = body.and_then(|body| body.state(anim_time));
             let mover = face::Mover {
                 body: state,
+                // Build 7029 plays the scenes of faces on portraits alone.
                 scene: None,
                 voice: voice(unit),
             };

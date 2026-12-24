@@ -1,6 +1,6 @@
-//! Moves the faces of all who are drawn, in the world and on portraits: their animations and the
-//! scenes they play by themselves have them blink and smile, and what they say moves their lips. A
-//! line is heard a little after it was mixed, so a face follows what had been mixed by the last frame.
+//! Moves the faces of all who are drawn, in the world and on portraits: their animations move them,
+//! and what they say moves their lips. A portrait plays a scene of its own over that, and blinks and
+//! smiles by it. A line is heard a little after it was mixed, so a face follows what had been mixed by the last frame.
 use dotaoss_proto::EntityId;
 use gemdota2_anim::{
     AnimState, PoseValue,
@@ -57,7 +57,7 @@ pub(crate) struct Faces {
     pub mask: Option<Vec<FaceOffset>>,
     /// Whether a test has all faces do nothing by themselves, to see what a voice does alone.
     #[cfg(any(test, feature = "snapshot"))]
-    pub are_idle: bool,
+    pub are_still: bool,
 }
 
 impl Faces {
@@ -70,7 +70,7 @@ impl Faces {
         };
         #[cfg(any(test, feature = "snapshot"))]
         let mover = Mover {
-            scene: mover.scene.filter(|_| !self.are_idle),
+            scene: mover.scene.filter(|_| !self.are_still),
             ..mover
         };
         let mut poses = Vec::with_capacity(face.len());
@@ -101,9 +101,7 @@ impl Faces {
             actor.face = moved;
         }
     }
-}
 
-impl Faces {
     /// Leaves a face as it is modelled.
     fn fail(&mut self, cause: &str) {
         if !std::mem::replace(&mut self.has_failed, true) {
