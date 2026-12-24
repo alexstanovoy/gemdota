@@ -237,7 +237,7 @@ pub struct MatchHud {
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
     minimap_frustum: Option<[[Ratio; 2]; 4]>,
-    minimap_fog: Option<hud::MinimapFog>,
+    minimap_fog: Option<Arc<hud::MinimapFog>>,
     pings: Vec<TimedPing>,
     transport: TransportState,
     hero_demo: hero_demo::HeroDemoState,
@@ -446,7 +446,7 @@ impl MatchHud {
     }
 
     /// Supply the fog of the world as the minimap shows it, or nothing where all is seen.
-    pub fn set_minimap_fog(&mut self, fog: Option<hud::MinimapFog>) {
+    pub fn set_minimap_fog(&mut self, fog: Option<Arc<hud::MinimapFog>>) {
         self.minimap_fog = fog;
     }
 
@@ -1369,7 +1369,7 @@ impl MatchHud {
             let marks = &self.minimap_marks;
             let is_dark = |at: [Ratio; 2]| {
                 fog.as_ref()
-                    .is_some_and(|fog: &hud::MinimapFog| fog.covers(at))
+                    .is_some_and(|fog: &Arc<hud::MinimapFog>| fog.covers(at))
             };
             let per_second = i64::from(dotaoss_proto::TickRate::DOTA.per_second());
             let clock = (frame.game_time().micros() * per_second).div_euclid(1_000_000);

@@ -791,12 +791,12 @@ fn fog_on_the_minimap_is_as_fine_as_sight() {
         .iter()
         .filter(|block| block.to[0] - block.from[0] < 16)
         .count();
-    let dark = fog.alpha.iter().filter(|&&alpha| alpha > 0).count();
+    let dark = fog.alpha().iter().filter(|&&alpha| alpha > 0).count();
     expect(
         (
-            [fog.cols, fog.rows],
+            fog.size(),
             narrow > 20,
-            dark > 0 && dark < fog.alpha.len(),
+            dark > 0 && dark < fog.alpha().len(),
         ),
         Expected::contract(
             "the grid of sight, with fine edges",
@@ -817,7 +817,7 @@ fn fog_on_the_minimap_is_as_fine_as_sight() {
             .clone()
             .expect("a map");
         let fog = map.fog.as_ref().expect("fog");
-        fog.alpha.iter().filter(|&&alpha| alpha == 0).count()
+        fog.alpha().iter().filter(|&&alpha| alpha == 0).count()
     };
     let by_day = seen(&screen);
     screen.act(Action::Setup(Cheat::TimeOfDay { night: true }));

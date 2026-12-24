@@ -505,7 +505,7 @@ impl HudStage {
         }
     }
 
-    pub fn set_minimap_fog(&mut self, fog: Option<gemdota2_ui::hud::MinimapFog>) {
+    pub fn set_minimap_fog(&mut self, fog: Option<Arc<gemdota2_ui::hud::MinimapFog>>) {
         if let Some((hud, _)) = &mut self.hud {
             hud.set_minimap_fog(fog);
         }

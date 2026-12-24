@@ -1690,7 +1690,7 @@ fn emit(
             w.clip = scissor(viewport, g.clip.intersect(g.bounds()));
             if let Some(fog) = &map.fog {
                 let map_box = g.content_box;
-                let cells = [fog.cols, fog.rows].map(i32::from);
+                let cells = fog.size().map(i32::from);
                 let edge = |axis: usize, cell: u16| {
                     map_box.origin[axis] + map_box.size[axis].scaled(i32::from(cell), cells[axis])
                 };

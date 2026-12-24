@@ -16,13 +16,15 @@ pub struct Marker {
     pub action: Option<ActionId>,
 }
 
-/// How dark the fog of war makes each cell of the minimap, row by row from the top: nothing where
-/// it is seen.
+/// How dark the fog of war makes each cell of the minimap. All that is drawn and asked of it on
+/// every picture is worked out once, when it is made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MinimapFog {
-    pub cols: u16,
-    pub rows: u16,
-    pub alpha: Vec<u8>,
+    size: [u16; 2],
+    alpha: Vec<u8>,
+    /// A cell darker than this is out of sight.
+    half_dark: u8,
+    blocks: Vec<FogBlock>,
 }
 
 /// Cells of the fog that are as dark as each other, side by side and one under the other.
@@ -35,6 +37,37 @@ pub struct FogBlock {
 }
 
 impl MinimapFog {
+    /// The fog of a map with this many columns and rows, row by row from the top: nothing where it
+    /// is seen. Without a cell for each of them there is no fog.
+    #[must_use]
+    pub fn new(size: [u16; 2], alpha: Vec<u8>) -> Self {
+        let darkest = alpha.iter().max().copied().unwrap_or(0);
+        Self {
+            size,
+            half_dark: darkest / 2,
+            blocks: blocks(size, &alpha),
+            alpha,
+        }
+    }
+
+    /// The columns and rows.
+    #[must_use]
+    pub const fn size(&self) -> [u16; 2] {
+        self.size
+    }
+
+    /// How dark each cell is, row by row from the top.
+    #[must_use]
+    pub fn alpha(&self) -> &[u8] {
+        &self.alpha
+    }
+
+    /// All that is dark, each cell in one block.
+    #[must_use]
+    pub fn blocks(&self) -> &[FogBlock] {
+        &self.blocks
+    }
+
     /// Whether the place at `center` is out of sight.
     #[must_use]
     pub fn covers(&self, center: [Ratio; 2]) -> bool {
@@ -42,57 +75,53 @@ impl MinimapFog {
             let cell = i64::from(at.raw()) * i64::from(count) / i64::from(Ratio::ONE.raw());
             cell.clamp(0, i64::from(count.max(1)) - 1) as usize
         };
-        let [x, y] = [cell(center[0], self.cols), cell(center[1], self.rows)];
-        let alpha = self.alpha.get(y * usize::from(self.cols) + x);
-        let darkest = self.alpha.iter().max();
-        alpha
-            .zip(darkest)
-            .is_some_and(|(alpha, darkest)| *alpha > darkest / 2)
+        let [x, y] = [0, 1].map(|axis| cell(center[axis], self.size[axis]));
+        let alpha = self.alpha.get(y * usize::from(self.size[0]) + x);
+        alpha.is_some_and(|alpha| *alpha > self.half_dark)
     }
+}
 
-    /// All that is dark in as few blocks as runs of rows make: a run goes on down for as long as
-    /// the row under it has the same one.
-    #[must_use]
-    pub fn blocks(&self) -> Vec<FogBlock> {
-        let cols = usize::from(self.cols);
-        let mut done = Vec::new();
-        if cols == 0 || self.alpha.len() != cols * usize::from(self.rows) {
-            return done;
-        }
-        let mut open: Vec<FogBlock> = Vec::new();
-        for (y, row) in (0u16..).zip(self.alpha.chunks_exact(cols)) {
-            let mut runs: Vec<FogBlock> = Vec::new();
-            let mut x = 0u16;
-            for run in row.chunk_by(|a, b| a == b) {
-                let end = x + run.len() as u16;
-                if run[0] > 0 {
-                    runs.push(FogBlock {
-                        from: [x, y],
-                        to: [end, y + 1],
-                        alpha: run[0],
-                    });
-                }
-                x = end;
-            }
-            // Both are in the order of their columns, so one pass pairs them.
-            let mut above = open.drain(..).peekable();
-            for run in &mut runs {
-                while let Some(ended) = above.next_if(|block| block.from[0] < run.from[0]) {
-                    done.push(ended);
-                }
-                let same = |block: &FogBlock| {
-                    (block.from[0], block.to[0], block.alpha) == (run.from[0], run.to[0], run.alpha)
-                };
-                if let Some(block) = above.next_if(same) {
-                    run.from[1] = block.from[1];
-                }
-            }
-            done.extend(above);
-            open = runs;
-        }
-        done.extend(open);
-        done
+/// All that is dark in as few blocks as runs of rows make: a run goes on down for as long as the
+/// row under it has the same one.
+fn blocks([cols, rows]: [u16; 2], alpha: &[u8]) -> Vec<FogBlock> {
+    let cols = usize::from(cols);
+    let mut done = Vec::new();
+    if cols == 0 || alpha.len() != cols * usize::from(rows) {
+        return done;
     }
+    let mut open: Vec<FogBlock> = Vec::new();
+    for (y, row) in (0u16..).zip(alpha.chunks_exact(cols)) {
+        let mut runs: Vec<FogBlock> = Vec::new();
+        let mut x = 0u16;
+        for run in row.chunk_by(|a, b| a == b) {
+            let end = x + run.len() as u16;
+            if run[0] > 0 {
+                runs.push(FogBlock {
+                    from: [x, y],
+                    to: [end, y + 1],
+                    alpha: run[0],
+                });
+            }
+            x = end;
+        }
+        // Both are in the order of their columns, so one pass pairs them.
+        let mut above = open.drain(..).peekable();
+        for run in &mut runs {
+            while let Some(ended) = above.next_if(|block| block.from[0] < run.from[0]) {
+                done.push(ended);
+            }
+            let same = |block: &FogBlock| {
+                (block.from[0], block.to[0], block.alpha) == (run.from[0], run.to[0], run.alpha)
+            };
+            if let Some(block) = above.next_if(same) {
+                run.from[1] = block.from[1];
+            }
+        }
+        done.extend(above);
+        open = runs;
+    }
+    done.extend(open);
+    done
 }
 
 /// Animated minimap ping driven deterministically by `UiTime` (`progress` in `0..=1`).
@@ -108,7 +137,7 @@ pub struct MinimapPing {
 pub struct Minimap {
     pub terrain: Image,
     pub sight: Option<Image>,
-    pub fog: Option<MinimapFog>,
+    pub fog: Option<Arc<MinimapFog>>,
     /// Paint order, back to front. Omit hidden entities.
     pub markers: Vec<Marker>,
     /// Active timed minimap pings.
@@ -202,14 +231,10 @@ mod tests {
             b'+' => 90,
             _ => 0,
         };
-        let fog = MinimapFog {
-            cols: 4,
-            rows: 5,
-            alpha: rows.iter().flat_map(|row| row.bytes().map(shade)).collect(),
-        };
-        let blocks = fog.blocks();
-        let mut drawn = vec![0u8; fog.alpha.len()];
-        for block in &blocks {
+        let alpha = rows.iter().flat_map(|row| row.bytes().map(shade));
+        let fog = MinimapFog::new([4, 5], alpha.collect());
+        let mut drawn = vec![0u8; fog.alpha().len()];
+        for block in fog.blocks() {
             for y in block.from[1]..block.to[1] {
                 for x in block.from[0]..block.to[0] {
                     let cell = &mut drawn[usize::from(y) * 4 + usize::from(x)];
@@ -218,8 +243,16 @@ mod tests {
                 }
             }
         }
-        assert_eq!(drawn, fog.alpha);
+        assert_eq!(drawn, fog.alpha());
         // The top row, the two sides under it, and the cell that is half dark.
-        assert_eq!(blocks.len(), 4);
+        assert_eq!(fog.blocks().len(), 4);
+    }
+
+    #[test]
+    fn a_place_is_covered_where_its_cell_is_more_than_half_as_dark_as_the_darkest() {
+        let fog = MinimapFog::new([4, 1], vec![200, 101, 100, 0]);
+        let middles = [1, 3, 5, 7].map(|eighths| Ratio::fraction(eighths, 8).expect("a share"));
+        let covered = middles.map(|x| fog.covers([x, Ratio::ZERO]));
+        assert_eq!(covered, [true, true, false, false]);
     }
 }

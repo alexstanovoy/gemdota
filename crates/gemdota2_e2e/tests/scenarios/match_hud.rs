@@ -1175,7 +1175,7 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
             let whole = [-256, -256, 18944, 18944];
             let mut grid = FogGrid::new(FOG_GRID_SIZE);
             grid.update(Some(frame), Some(whole.map(|side| side as f32)));
-            grid.minimap_fog(Some(frame), whole, whole.map(|side| side as f32))
+            grid.minimap_fog(whole, whole.map(|side| side as f32))
         };
         let mut hud = mount_full_hud();
         hud.set_minimap_fog(fog_of(rad_frame));
@@ -1204,10 +1204,10 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
                 .as_ref()
                 .zip(spec_fog.as_ref())
                 .is_some_and(|(rf, sf)| {
-                    let rad_clear = rf.alpha.iter().filter(|&&a| a == 0).count();
-                    let rad_dark = rf.alpha.iter().filter(|&&a| a > 0).count();
-                    let spec_clear = sf.alpha.iter().filter(|&&a| a == 0).count();
-                    let spec_dark = sf.alpha.iter().filter(|&&a| a > 0).count();
+                    let rad_clear = rf.alpha().iter().filter(|&&a| a == 0).count();
+                    let rad_dark = rf.alpha().iter().filter(|&&a| a > 0).count();
+                    let spec_clear = sf.alpha().iter().filter(|&&a| a == 0).count();
+                    let spec_dark = sf.alpha().iter().filter(|&&a| a > 0).count();
                     rad_clear > 0 && rad_dark > 0 && spec_clear > rad_clear && spec_dark > 0
                 });
 

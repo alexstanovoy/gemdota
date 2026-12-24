@@ -10,6 +10,7 @@ use gemdota2_engine::api::{
     GameTime, SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight,
 };
 use gemdota2_ui::hud::MinimapFog;
+use std::sync::Arc;
 
 /// Resolution of the R8 visibility mask (`256 x 256` = 64 KiB).
 pub const FOG_GRID_SIZE: u32 = 256;
@@ -80,7 +81,12 @@ pub struct FogGrid {
     initialized: bool,
     sight: SightEvaluator,
     last_key: Option<CacheKey>,
+    /// The fog as the minimap has it, until a cell changes.
+    minimap: Option<(MinimapBounds, Arc<MinimapFog>)>,
 }
+
+/// The bounds of the map and of the grid the minimap has the fog in.
+type MinimapBounds = ([i32; 4], [f32; 4]);
 
 impl FogGrid {
     #[must_use]
@@ -94,6 +100,7 @@ impl FogGrid {
             initialized: false,
             sight: SightEvaluator::new(),
             last_key: None,
+            minimap: None,
         }
     }
 
@@ -139,7 +146,16 @@ impl FogGrid {
 
     /// Go on towards what was seen until `snapshot`, and from there to what `key` lets its side see
     /// until `now`, both in microseconds of the match.
-    fn turn(&mut self, key: CacheKey, [snapshot, now]: [i64; 2]) -> Option<FogPatch> {
+    fn turn(&mut self, key: CacheKey, times: [i64; 2]) -> Option<FogPatch> {
+        let Changed { from, to } = self.go_on(key, times);
+        if from[0] >= to[0] {
+            return None;
+        }
+        self.minimap = None;
+        Some(self.patch(from, to))
+    }
+
+    fn go_on(&mut self, key: CacheKey, [snapshot, now]: [i64; 2]) -> Changed {
         // Only a broken feed turns the clock back, and there is nothing to fade from by such a clock.
         let went_back = now < self.shown_at;
         let last = self.last_key.take().filter(|_| self.initialized);
@@ -155,11 +171,13 @@ impl FogGrid {
             self.current.copy_from_slice(&self.target);
             self.shown_at = now;
             self.initialized = true;
-            return Some(self.patch([0, 0], [self.size as usize; 2]));
+            return Changed {
+                from: [0; 2],
+                to: [self.size as usize; 2],
+            };
         }
         changed.join(self.fade_to(now));
-        let Changed { from, to } = changed;
-        (from[0] < to[0]).then(|| self.patch(from, to))
+        changed
     }
 
     /// Work out what `key` lets its side see.
@@ -233,21 +251,35 @@ impl FogGrid {
         }
     }
 
-    /// The fog of the world as the minimap has it, cell by cell, so that both always agree.
+    /// The fog of the world as of the last `update` as the minimap has it, cell by cell, so that
+    /// both always agree. For as long as nothing in it changes it is the same one.
     #[must_use]
     pub fn minimap_fog(
-        &self,
-        frame: Option<&WorldFrame<'_>>,
+        &mut self,
         map_bounds: [i32; 4],
         fog_bounds: [f32; 4],
-    ) -> Option<MinimapFog> {
-        let side = self.size as usize;
-        let [left, bottom, width, height] = map_bounds.map(|edge| edge as f32);
-        let is_flat = |[_, _, width, height]: [f32; 4]| !(width > 0.0 && height > 0.0);
-        let is_clear = frame?.all_vision();
-        if is_clear || side == 0 || is_flat(fog_bounds) || is_flat([left, bottom, width, height]) {
+    ) -> Option<Arc<MinimapFog>> {
+        let is_flat = |[width, height]: [f32; 2]| !(width > 0.0 && height > 0.0);
+        let is_clear = !matches!(self.last_key, Some(CacheKey::Team { .. }));
+        let map_size = [map_bounds[2], map_bounds[3]].map(|side| side as f32);
+        let has_none = is_clear || self.size == 0;
+        if has_none || is_flat([fog_bounds[2], fog_bounds[3]]) || is_flat(map_size) {
             return None;
         }
+        let bounds = (map_bounds, fog_bounds);
+        if let Some((made_for, fog)) = &self.minimap
+            && *made_for == bounds
+        {
+            return Some(fog.clone());
+        }
+        let fog = Arc::new(self.copy_for_minimap(bounds));
+        self.minimap = Some((bounds, fog.clone()));
+        Some(fog)
+    }
+
+    fn copy_for_minimap(&self, (map_bounds, fog_bounds): MinimapBounds) -> MinimapFog {
+        let side = self.size as usize;
+        let [left, bottom, width, height] = map_bounds.map(|edge| edge as f32);
         // The cell of the world's grid under the middle of each cell of the map's, along an axis.
         let under = |axis: usize, start: f32, step: f32| -> Vec<usize> {
             let cell = |at: usize| {
@@ -266,11 +298,8 @@ impl FogGrid {
         let cells = rows
             .iter()
             .flat_map(|row| columns.iter().map(move |column| row * side + column));
-        Some(MinimapFog {
-            cols: side as u16,
-            rows: side as u16,
-            alpha: cells.map(|cell| dark(self.current[cell])).collect(),
-        })
+        let alpha = cells.map(|cell| dark(self.current[cell])).collect();
+        MinimapFog::new([side as u16; 2], alpha)
     }
 }
 
@@ -682,6 +711,36 @@ mod tests {
             felled: Vec::new(),
             planted: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_minimap_keeps_its_fog_until_a_cell_or_its_bounds_change() {
+        const MAP: [i32; 4] = [-256, -256, 18944, 18944];
+        let mut grid = FogGrid::new(32);
+        assert!(grid.minimap_fog(MAP, DOTA_BOUNDS).is_none(), "nothing yet");
+        grid.turn(seen_from(4_000, 4_000), [0; 2]);
+        let first = grid.minimap_fog(MAP, DOTA_BOUNDS).expect("fog");
+        for micros in [0, 16_000, 500_000] {
+            let patch = grid.turn(seen_from(4_000, 4_000), [micros; 2]);
+            assert_eq!(patch, None, "nothing changes");
+            let same = grid.minimap_fog(MAP, DOTA_BOUNDS).expect("fog");
+            assert!(Arc::ptr_eq(&first, &same), "made anew at {micros}");
+        }
+
+        let mut last = first;
+        for micros in [600_000, 700_000] {
+            let patch = grid.turn(seen_from(5_000, 4_000), [500_000, micros]);
+            assert!(patch.is_some(), "it turns");
+            let next = grid.minimap_fog(MAP, DOTA_BOUNDS).expect("fog");
+            assert!(last != next, "what was seen before at {micros}");
+            last = next;
+        }
+        let moved = [0, 0, 9216, 9216];
+        let other = grid.minimap_fog(moved, DOTA_BOUNDS).expect("fog");
+        assert!(last != other, "of other bounds");
+
+        grid.turn(CacheKey::Clear, [700_000; 2]);
+        assert!(grid.minimap_fog(moved, DOTA_BOUNDS).is_none(), "all seen");
     }
 
     #[test]

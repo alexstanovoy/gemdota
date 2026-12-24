@@ -972,7 +972,7 @@ fn spectator_both_teams_fow_unions_radiant_and_dire_while_fogging_unseen_areas()
     let sees_dire = sample_at(grid.texels(), dire_hero) == 255;
     let fogs_unseen = sample_at(grid.texels(), unseen_corner) == 0;
     let has_minimap_fog = grid
-        .minimap_fog(Some(frame), [0, 0, 18432, 18432], dota_bounds)
+        .minimap_fog([0, 0, 18432, 18432], dota_bounds)
         .is_some();
 
     // Enabling explicit all_vision cheat clears FoW everywhere.
@@ -994,7 +994,7 @@ fn spectator_both_teams_fow_unions_radiant_and_dire_while_fogging_unseen_areas()
     let _ = grid.update(Some(frame_all), Some(dota_bounds));
     let all_vision_clears = sample_at(grid.texels(), unseen_corner) == 255;
     let all_vision_no_minimap_fog = grid
-        .minimap_fog(Some(frame_all), [0, 0, 18432, 18432], dota_bounds)
+        .minimap_fog([0, 0, 18432, 18432], dota_bounds)
         .is_none();
 
     radiant.act(Input::Leave);
