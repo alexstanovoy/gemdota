@@ -15,7 +15,7 @@ use crate::api::{
     AbilityKeybind, Action, CastSlot, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome,
     PauseRight, Perspective, Phase, Presented, Speed, TalentPick, Tick, TickRate, WorldFrame,
 };
-use crate::input::Binding;
+use crate::input::{Binding, item_at};
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 pub use bar::{placeholder, told_by_badge};
 use dotaoss_core::rules::TALENT_LEVELS;
@@ -149,6 +149,35 @@ impl AbilityPress {
     }
 }
 
+/// What an ability or an item lacks to be used: time, mana or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unready {
+    cooldown_micros: Option<u32>,
+    lacks_mana: bool,
+}
+
+impl Unready {
+    /// What `slot` of a unit lacks, whose player has this seat.
+    pub fn of(actor: &UnitView, seat: SlotId, slot: CastSlot, rate: TickRate) -> Option<Self> {
+        let (left, cost) = match slot {
+            CastSlot::Ability(slot) => {
+                let ability = actor.abilities.get(usize::from(slot.0))?;
+                (ability.cooldown_left, ability.mana_cost)
+            }
+            CastSlot::Item(slot) => {
+                let item = item_at(actor, seat, slot)?;
+                (item.cooldown_left, Some(item.mana_cost))
+            }
+        };
+        let cooldown_micros = micros(left.count(), rate).ok().filter(|&left| left > 0);
+        let lacks_mana = cost.is_some_and(|cost| cost > actor.mana);
+        (cooldown_micros.is_some() || lacks_mana).then_some(Self {
+            cooldown_micros,
+            lacks_mana,
+        })
+    }
+}
+
 struct Button {
     panel: PanelId,
     binding: Option<Binding>,
@@ -275,6 +304,7 @@ pub struct MatchHud {
     learn_held: bool,
     flipped: bool,
     notice: Option<hud::Notice>,
+    unready: Option<hud::Unready>,
 }
 
 fn ui_time(at: Instant) -> UiTime {
@@ -355,6 +385,7 @@ impl MatchHud {
             learn_held: false,
             flipped: false,
             notice: None,
+            unready: None,
         }
     }
 
@@ -366,6 +397,17 @@ impl MatchHud {
             text,
         });
         Ok(())
+    }
+
+    /// Tell at the cursor, a pixel of the screen, what was asked for and is not ready.
+    pub fn tell_unready(&mut self, at: Instant, cursor: [u32; 2], unready: Unready) {
+        let [x, y] = cursor.map(|along| i32::try_from(along).unwrap_or(i32::MAX));
+        self.unready = Some(hud::Unready {
+            at: ui_time(at),
+            cursor: self.hud.ui.viewport().point(x, y),
+            cooldown_micros: unready.cooldown_micros,
+            lacks_mana: unready.lacks_mana,
+        });
     }
 
     pub fn set_alt_held(&mut self, held: bool) {
@@ -1070,6 +1112,7 @@ impl MatchHud {
             gold,
             flipped: self.flipped,
             notice: self.notice.as_ref(),
+            unready: self.unready.as_ref(),
             abilities: &self.abilities,
             inventory: items,
             handling: self.items.handling(&self.item_icons),

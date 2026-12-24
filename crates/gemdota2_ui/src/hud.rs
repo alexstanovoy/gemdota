@@ -9,6 +9,7 @@ pub use aghanim::{
 pub use chat::{Channel, ChatView, Message};
 pub use minimap::{FogBlock, Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
+mod cursor_cooldown;
 pub use controls::{
     BossTimers, Buyback, Courier, CourierAbility, CourierState, Death, GameEnd, HudControls,
     RoshanPit, RoshanStatus, RoshanTimer, TeamAbility, TormentorSide, TormentorStatus,
@@ -29,6 +30,7 @@ mod notice;
 mod shop;
 mod spell_card;
 mod upgrade_picker;
+pub use cursor_cooldown::Unready;
 pub use neutrals::{
     Crafter, Madstone, NEUTRAL_TIERS, NeutralItem, NeutralPart, NeutralShelf, NeutralsView,
     TierTime,
@@ -137,6 +139,8 @@ pub struct HudFacts<'a> {
     pub flipped: bool,
     /// What was turned down last.
     pub notice: Option<&'a Notice>,
+    /// What was asked for last before it was ready.
+    pub unready: Option<&'a Unready>,
 }
 
 pub struct Hud {
@@ -145,6 +149,7 @@ pub struct Hud {
     items: items::Items,
     feed: feed::Feed,
     notices: notice::Notices,
+    cursor_cooldown: cursor_cooldown::CursorCooldown,
     upgrade_picker: upgrade_picker::Picker,
     spell_card: spell_card::Card,
     shop: shop::Shop,
@@ -216,6 +221,7 @@ impl Hud {
         let shop = shop::Shop::new(&mut ui, catalog)?;
         let feed = feed::Feed::new(&mut ui)?;
         let notices = notice::Notices::new(&ui)?;
+        let cursor_cooldown = cursor_cooldown::CursorCooldown::new(&mut ui)?;
         let upgrade_picker = upgrade_picker::Picker::new(&mut ui)?;
         let spell_card = spell_card::Card::new(&mut ui)?;
         let slots = Slots::new(&ui, ability_capacity)?;
@@ -234,6 +240,7 @@ impl Hud {
             items,
             feed,
             notices,
+            cursor_cooldown,
             upgrade_picker,
             spell_card,
             shop,
@@ -411,6 +418,7 @@ impl Hud {
         self.shop.bind(&mut self.ui, &facts.shop)?;
         self.feed.bind(&mut self.ui, at, facts.kills)?;
         self.notices.bind(&mut self.ui, at, facts.notice)?;
+        self.cursor_cooldown.bind(&mut self.ui, facts.unready)?;
         self.upgrade_picker
             .bind(&mut self.ui, facts.upgrade_picker)?;
         self.spell_card.bind(&mut self.ui, facts.spell_card)?;

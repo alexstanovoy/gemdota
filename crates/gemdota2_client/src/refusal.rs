@@ -1,7 +1,7 @@
 //! What the player asked for and does not get: the line that says why, and its sound.
 use crate::Client;
 use dotaoss_proto::{RejectReason, StatusFlags};
-use gemdota2_engine::api::{AppError, CastSlot, InputError, Instant};
+use gemdota2_engine::api::{AppError, CastSlot, InputError, Instant, Unready};
 use gemdota2_feed::{Fault, MatchError};
 
 /// The stock line for `reason`, of an order that used an `item` or did not, by a unit in the state
@@ -62,8 +62,20 @@ impl Client {
         let hero = crate::audio::own_hero(&snap);
         let frame = snap.frame.as_ref();
         let unit = frame.and_then(|frame| frame.unit(snap.selected_unit.or(hero)?));
-        let statuses = unit.map_or(StatusFlags::default(), |unit| unit.observation().statuses);
+        let observed = unit.map(|unit| unit.observation());
+        let statuses = observed.map_or(StatusFlags::default(), |unit| unit.statuses);
+        let is_unready = matches!(
+            reason,
+            RejectReason::OnCooldown | RejectReason::NotEnoughMana
+        );
+        let unready = slot.filter(|_| is_unready).and_then(|slot| {
+            let (seat, rate) = (snap.authority.seat?, frame?.rate());
+            Unready::of(observed?, seat, slot, rate)
+        });
         self.audio.refuse(reason, item, hero);
+        if let Some((hud, unready)) = self.hud.match_hud_mut().zip(unready) {
+            hud.tell_unready(at, self.cursor, unready);
+        }
         if let Some(line) = line(reason, item, statuses) {
             self.notify(at, line);
         }
