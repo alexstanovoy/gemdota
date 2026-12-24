@@ -4020,7 +4020,7 @@ impl GpuScene {
                 live: *live,
                 key: ParticleModelKey {
                     link: listed.link,
-                    skin: u16::try_from(live.skin).ok()?,
+                    skin: model.picked_skin(live.skin),
                     mask: mesh_groups(model, live.parts)?,
                 },
                 pose: client.particle_pose(model, live.playing),

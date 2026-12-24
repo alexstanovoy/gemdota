@@ -406,6 +406,15 @@ impl Model {
         freed
     }
 
+    /// The skin that a particle picks by its number. It stays with the first where there is no such
+    /// skin: the bombs of build 7029 that Techies throw pick the third of a model without any.
+    #[must_use]
+    pub fn picked_skin(&self, number: u32) -> u16 {
+        let picked = u16::try_from(number).ok();
+        let picked = picked.filter(|&skin| usize::from(skin) < self.skins.len());
+        picked.unwrap_or(0)
+    }
+
     pub fn material(&self, primitive: &Primitive, skin: usize) -> Option<Link<Material>> {
         if skin == 0 {
             return Some(primitive.material);
@@ -662,5 +671,36 @@ impl VertexBuffer {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_skins(count: usize) -> Model {
+        let skin = Skin {
+            name: String::new(),
+            materials: Vec::new(),
+        };
+        Model {
+            source: None,
+            bones: Vec::new(),
+            attachments: Vec::new(),
+            groups: Vec::new(),
+            default_mask: 1,
+            skins: vec![skin; count],
+            switch_distances: Vec::new(),
+            meshes: Vec::new(),
+            cloth: None,
+        }
+    }
+
+    #[test]
+    fn a_particle_that_picks_a_skin_its_model_lacks_gets_the_first() {
+        let picked =
+            |skins| [0, 1, 2, u32::MAX].map(|number| with_skins(skins).picked_skin(number));
+        assert_eq!(picked(0), [0; 4]);
+        assert_eq!(picked(3), [0, 1, 2, 0]);
     }
 }
