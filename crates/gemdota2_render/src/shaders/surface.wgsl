@@ -123,14 +123,22 @@ fn mip_scale(m: GpuMaterial) -> f32 {
     return bitcast<f32>(m.extra_flags.z);
 }
 
+// Where on the textures of its material a place of a mesh lies.
+fn texcoord(i: Interpolants, m: GpuMaterial) -> vec2f {
+    if m.flags.x != 1u { return i.uv; }
+    let place = vec3f(i.uv, 1.0);
+    return vec2f(dot(m.uv_transform[0].xyz, place), dot(m.uv_transform[1].xyz, place));
+}
+
 fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
     let layer = m.layers.x;
-    let dx = dpdx(i.uv) * mip_scale(m);
-    let dy = dpdy(i.uv) * mip_scale(m);
+    let place = texcoord(i, m);
+    let dx = dpdx(place) * mip_scale(m);
+    let dy = dpdy(place) * mip_scale(m);
     let du = dx * m.uv_main.xy;
     let dv = dy * m.uv_main.xy;
     let packed = m.lookups.z != 0u;
-    var sample_uv = i.uv;
+    var sample_uv = place;
     var scroll_alpha = 1.0;
     if (m.flags.x == 0u || m.flags.x == 2u) && m.hero.z != 0.0 {
         var scroll_speed = 1.0;
@@ -138,7 +146,7 @@ fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
             let s = textureSampleGrad(
                 fresnel_warp,
                 repeat_sampler,
-                fract(i.uv) * m.uv_warps.xy,
+                fract(place) * m.uv_warps.xy,
                 m.lookups.x,
                 dx * m.uv_warps.xy,
                 dy * m.uv_warps.xy,
@@ -146,7 +154,7 @@ fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
             scroll_speed = s.g;
             scroll_alpha = s.a;
         }
-        sample_uv = i.uv + m.hero.xy * scroll_speed * frame.time.x;
+        sample_uv = place + m.hero.xy * scroll_speed * frame.time.x;
     }
     let uv = fract(sample_uv) * m.uv_main.xy;
     let first = decode_color(textureSampleGrad(colors, repeat_sampler, uv, layer, du, dv), packed);
@@ -162,10 +170,11 @@ fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
 @fragment fn shadow_fragment(i: Interpolants) {
     let m = materials[i.material];
     let slot = slots[i.owner];
-    let du = dpdx(i.uv) * m.uv_main.xy;
-    let dv = dpdy(i.uv) * m.uv_main.xy;
+    let place = texcoord(i, m);
+    let du = dpdx(place) * m.uv_main.xy;
+    let dv = dpdy(place) * m.uv_main.xy;
     if m.secondary_cutoff.w > 0.0 {
-        let raw = textureSampleGrad(colors, repeat_sampler, fract(i.uv) * m.uv_main.xy, m.layers.x, du, dv);
+        let raw = textureSampleGrad(colors, repeat_sampler, fract(place) * m.uv_main.xy, m.layers.x, du, dv);
         if decode_color(raw, m.lookups.z != 0u).a * i.tint.a * m.tint.a < m.secondary_cutoff.w { discard; }
     }
     if slot.response.x == 1.0 && slot.status.a == 1.0 { discard; }
@@ -255,12 +264,15 @@ struct Surface {
 }
 
 fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3f, reach: f32) -> Surface {
-    let du = dpdx(i.uv) * mip_scale(m);
-    let dv = dpdy(i.uv) * mip_scale(m);
+    let place = texcoord(i, m);
+    let du = dpdx(place) * mip_scale(m);
+    let dv = dpdy(place) * mip_scale(m);
+    let mesh_du = dpdx(i.uv) * mip_scale(m);
+    let mesh_dv = dpdy(i.uv) * mip_scale(m);
     var n = normalize(select(-i.normal, i.normal, front));
     var ts = vec3f(0.0, 0.0, 1.0);
     if m.flags.y != 0u {
-        let raw = textureSampleGrad(normals, repeat_sampler, fract(i.uv) * m.uv_main.zw, m.layers.y, du * m.uv_main.zw, dv * m.uv_main.zw);
+        let raw = textureSampleGrad(normals, repeat_sampler, fract(place) * m.uv_main.zw, m.layers.y, du * m.uv_main.zw, dv * m.uv_main.zw);
         ts = decode_normal(raw, m.flags.y);
         let bump = m.detail_tint_bump.w;
         if bump != 1.0 {
@@ -276,10 +288,10 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
     var a = vec4f(0.0);
     var b = vec4f(1.0);
     if m.flags.z != 0u && m.flags.x <= 2u {
-        a = textureSampleGrad(mask_one, repeat_sampler, fract(i.uv) * m.uv_masks.xy, m.layers.z, du * m.uv_masks.xy, dv * m.uv_masks.xy);
+        a = textureSampleGrad(mask_one, repeat_sampler, fract(place) * m.uv_masks.xy, m.layers.z, du * m.uv_masks.xy, dv * m.uv_masks.xy);
     }
     if m.flags.w != 0u {
-        b = textureSampleGrad(mask_two, repeat_sampler, fract(i.uv) * m.uv_masks.zw, m.layers.w, du * m.uv_masks.zw, dv * m.uv_masks.zw);
+        b = textureSampleGrad(mask_two, repeat_sampler, fract(place) * m.uv_masks.zw, m.layers.w, du * m.uv_masks.zw, dv * m.uv_masks.zw);
     }
     var base_rgb = base.rgb;
     var tint = m.tint.rgb * i.tint.rgb;
@@ -304,8 +316,8 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
             let cr = cos(rot);
             let rmat = mat2x2f(vec2f(cr, sr), vec2f(-sr, cr));
             let d_uv = fract(rmat * (i.uv * m.detail_params.zw) + m.detail_uv.xy) * m.uv_detail.xy;
-            let d_du = (rmat * (du * m.detail_params.zw)) * m.uv_detail.xy;
-            let d_dv = (rmat * (dv * m.detail_params.zw)) * m.uv_detail.xy;
+            let d_du = (rmat * (mesh_du * m.detail_params.zw)) * m.uv_detail.xy;
+            let d_dv = (rmat * (mesh_dv * m.detail_params.zw)) * m.uv_detail.xy;
             let texel = textureSampleGrad(detail_tex, repeat_sampler, d_uv, m.extra_flags.y, d_du, d_dv);
             let detail = texel.rgb * m.detail_tint_bump.rgb;
             let weight = max(a.r, m.detail_params.y) * m.detail_params.x;
@@ -328,7 +340,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
         let look_index = look_of(i.owner);
         if look_index != NO_LOOK {
             let look = status_looks[look_index];
-            let painted = paint_status(base_rgb, i.uv, look, du, dv);
+            let painted = paint_status(base_rgb, i.uv, look, mesh_du, mesh_dv);
             base_rgb = painted.color;
             glow += painted.self_illum;
             own = base.rgb;

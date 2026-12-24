@@ -644,6 +644,9 @@ pub struct Material {
     pub mip_scale: f32,
     /// `global_lit_simple` `F_OVERLAY`: apply negative depth bias to prevent terrain z-fighting.
     pub overlay_bias: bool,
+    /// `hero`: where on its textures a place of the mesh lies: the rows that turn the coordinates of
+    /// the one into those of the other.
+    pub texcoord: [[f32; 3]; 2],
     /// `hero` `F_DETAIL` detail texture (`g_tDetail`).
     pub detail: Option<Image>,
     /// `hero` `[g_flDetailBlendFactor, g_flDetailBlendToFull, scale_x, scale_y]`.
@@ -690,6 +693,7 @@ impl Material {
             shines_by_green: false,
             mip_scale: 1.0,
             overlay_bias: false,
+            texcoord: [[1., 0., 0.], [0., 1., 0.]],
             detail: None,
             detail_params: [0.0, 0.0, 1.0, 1.0],
             detail_offset_rot_mode: [0.0; 4],

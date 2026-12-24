@@ -40,6 +40,17 @@ fn normal((image, packing): (Image, Packing)) -> (Image, NormalPacking) {
     )
 }
 
+/// What turns the coordinates of a mesh into the place of its texture: the stock shaders scale and
+/// turn the texture about its middle, then shift it.
+fn texcoord_rows(scale: [f32; 3], rotation_degrees: f32, offset: [f32; 3]) -> [[f32; 3]; 2] {
+    let (sin, cos) = libm::sincosf(rotation_degrees.to_radians());
+    let row = |axis: usize, [u, v]: [f32; 2]| {
+        let [u, v] = [u * scale[axis], v * scale[axis]];
+        [u, v, 0.5 + offset[axis] - 0.5 * (u + v)]
+    };
+    [row(0, [cos, -sin]), row(1, [sin, cos])]
+}
+
 struct Params<'a>(&'a assets::Material);
 
 impl Params<'_> {
@@ -799,6 +810,11 @@ impl<'a> Surfaces<'a> {
                 m.warp_after_shadow = p.enabled("g_bDiffuseWarpApplyShadowsAfterWarp");
                 m.rim = scale("g_vRimLightColor", "g_flRimLightScale");
                 m.emission = scale("g_vSelfIllumTint", "g_flSelfIllumScale");
+                m.texcoord = texcoord_rows(
+                    p.rgb("g_vTexCoordScale", [1.; 3]),
+                    p.scalar("g_flTexCoordRotation", 0.),
+                    p.rgb("g_vTexCoordOffset", [0.; 3]),
+                );
                 let detail_mode = int_param("F_DETAIL");
                 if detail_mode != 0 {
                     m.detail = texture("g_tDetail")?.map(|v| v.0);
@@ -977,7 +993,23 @@ impl<'a> Surfaces<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::dota_filmic;
+    use super::{dota_filmic, texcoord_rows};
+
+    /// The sheet of gold on who rolls in build 7029 is four times as wide as its mesh.
+    #[test]
+    fn a_texture_is_scaled_and_turned_about_its_middle_and_then_shifted() {
+        let place = |rows: [[f32; 3]; 2], [u, v]: [f32; 2]| {
+            rows.map(|[along, across, shift]| along * u + across * v + shift)
+        };
+        let is_at = |[u, v]: [f32; 2], [x, y]: [f32; 2]| (u - x).abs().max((v - y).abs()) < 1e-6;
+        let plain = texcoord_rows([1.0; 3], 0.0, [0.0; 3]);
+        assert_eq!(place(plain, [0.2, 0.9]), [0.2, 0.9]);
+        let scaled = texcoord_rows([4.0, 2.0, 0.0], 0.0, [0.0; 3]);
+        assert!(is_at(place(scaled, [0.5, 0.5]), [0.5, 0.5]));
+        assert!(is_at(place(scaled, [0.75, 0.75]), [1.5, 1.0]));
+        let turned = texcoord_rows([1.0; 3], 90.0, [0.1, 0.0, 0.0]);
+        assert!(is_at(place(turned, [1.0, 0.5]), [0.6, 1.0]));
+    }
 
     #[test]
     fn dota_filmic_is_monotonic_clamped_and_matches_7029_points() {

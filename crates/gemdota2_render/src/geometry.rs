@@ -409,6 +409,11 @@ pub(crate) fn pack_material_meta(
     } else {
         material.scroll_uv
     };
+    if material.surface == Surface::Hero {
+        for (row, texcoord) in uv_transform.iter_mut().zip(material.texcoord) {
+            *row = with_w(texcoord, 0.);
+        }
+    }
     let of_family = if material.surface == Surface::Hero {
         [material.illumination, 0.0]
     } else {
@@ -420,6 +425,7 @@ pub(crate) fn pack_material_meta(
         .chain(terrain_secondary.iter().flatten())
         .chain(&hero)
         .chain(&of_family)
+        .chain(material.texcoord.iter().flatten())
         .chain(&material.detail_params)
         .chain(&material.detail_offset_rot_mode)
         .chain(&material.detail_tint)
