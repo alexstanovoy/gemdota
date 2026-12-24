@@ -11,8 +11,10 @@ use std::{
 pub struct Cooker {
     pub graph: SoundEventGraph,
     loaded: BTreeSet<String>,
-    /// The soundevents of each unit by its file, in lower case.
-    units: BTreeMap<String, BTreeSet<String>>,
+    /// The soundevents of each loaded file, in lower case.
+    files: BTreeMap<String, BTreeSet<String>>,
+    /// Those of the files that belong to a unit.
+    units: BTreeSet<String>,
     /// Manifest references missing from the selected mounts. Explicit roots are mandatory.
     pub unavailable: Vec<(String, String)>,
 }
@@ -104,12 +106,12 @@ impl Cooker {
                         detail: e.to_string(),
                     })?;
             } else if path.ends_with(".vsndevts_c") {
-                self.graph
-                    .read_events(&resource, &mut budget)
-                    .map_err(|e| AudioError::Scoped {
-                        path: path.clone(),
-                        detail: e.to_string(),
-                    })?;
+                let names = self.read_events(&resource, &mut budget);
+                let names = names.map_err(|e| AudioError::Scoped {
+                    path: path.clone(),
+                    detail: e.to_string(),
+                })?;
+                self.files.insert(path.clone(), names);
             } else {
                 return Err(AudioError::InvalidValue(format!(
                     "unexpected sound resource {path}"
@@ -120,6 +122,37 @@ impl Cooker {
         Ok(())
     }
 
+    /// Add the soundevents of one file, and tell their names in lower case.
+    fn read_events(
+        &mut self,
+        resource: &Resource,
+        budget: &mut Budget,
+    ) -> heatel::Result<BTreeSet<String>> {
+        let Some(data) = resource.data_in(budget).transpose()? else {
+            return self
+                .graph
+                .read_events(resource, budget)
+                .map(|()| BTreeSet::new());
+        };
+        if let Some(rows) = data.get("m_SoundEvents").and_then(Value::as_array) {
+            // Older builds have rows instead, which the graph turns into definitions itself.
+            let names = rows
+                .iter()
+                .filter_map(|row| row.get("m_SoundName")?.as_str());
+            let names = names.map(str::to_ascii_lowercase).collect();
+            self.graph.read_events(resource, budget)?;
+            return Ok(names);
+        }
+        let events = data
+            .as_object()
+            .into_iter()
+            .flat_map(|events| events.iter());
+        let events = events.filter(|(_, event)| event.as_object().is_some());
+        let names = events.map(|(name, _)| name.to_ascii_lowercase()).collect();
+        self.graph.add_events(data, budget)?;
+        Ok(names)
+    }
+
     /// Load the soundevents of one unit and remember that they are its own.
     pub fn load_unit<E: fmt::Display>(
         &mut self,
@@ -127,21 +160,7 @@ impl Cooker {
         path: &str,
     ) -> Result<(), AudioError> {
         self.load(read, path)?;
-        let path = asset(path)?;
-        if self.units.contains_key(&path) {
-            return Ok(());
-        }
-        let scoped = |detail: String| AudioError::Scoped {
-            path: path.clone(),
-            detail,
-        };
-        let bytes = read(&path).map_err(|e| scoped(e.to_string()))?;
-        let resource = Resource::parse(&bytes).map_err(|e| scoped(e.to_string()))?;
-        let mut own = SoundEventGraph::default();
-        own.read_events(&resource, &mut Budget::new(512 << 20))
-            .map_err(|e| scoped(e.to_string()))?;
-        let names = own.event_names().map(str::to_ascii_lowercase).collect();
-        self.units.insert(path, names);
+        self.units.insert(asset(path)?);
         Ok(())
     }
 
@@ -149,9 +168,11 @@ impl Cooker {
     /// file `owner`.
     pub(crate) fn is_foreign(&self, owner: Option<&str>, event: &str) -> bool {
         let owner = owner.and_then(|path| asset(path).ok());
-        let own = owner.and_then(|path| self.units.get(&path));
-        !own.is_some_and(|names| names.contains(event))
-            && self.units.values().any(|names| names.contains(event))
+        let has = |path: &String| {
+            let names = self.files.get(path);
+            names.is_some_and(|names| names.contains(event))
+        };
+        !owner.is_some_and(|path| has(&path)) && self.units.iter().any(has)
     }
 
     /// Read authored bindings without deciding which gameplay occurrence owns a cue.
