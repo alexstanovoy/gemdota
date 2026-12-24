@@ -54,7 +54,7 @@ pub mod api {
     pub use super::sound::{Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage};
     pub use super::ui::{
         AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, Gift, HeroBonusContext,
-        HeroDemoArt, HeroMark, HeroMarks, HudPress, MatchHud, MinimapIcons, Purchase,
+        HeroDemoArt, HeroMark, HeroMarks, HudPress, ItemFaces, MatchHud, MinimapIcons, Purchase,
         PurchaseAvailability, Quote, QuoteParts, ResolvedDemoEvent, StatParts, Unready,
         ability_specials_from_core, hero_ability_tooltip, item_specials_from_core, placeholder,
         talent_specials_from_core, told_by_badge, upgrade_specials_from_core,

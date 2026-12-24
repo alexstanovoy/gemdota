@@ -27,8 +27,8 @@ use gemdota2_draw::{
     VisibilityProxy,
 };
 use gemdota2_engine::api::{
-    HeroMeta, Instant, MatchHud, MinimapIcons, PaintRegion, PickMesh, SelectionScreen, Soundtrack,
-    TickRate, compute_hero_inspect_stats,
+    HeroMeta, Instant, ItemFaces, MatchHud, MinimapIcons, PaintRegion, PickMesh, SelectionScreen,
+    Soundtrack, TickRate, compute_hero_inspect_stats,
 };
 use gemdota2_particles::{
     CpIndex, Hitbox, Hitboxes, ModelParts, Pick, Quat, Vec3,
@@ -1357,6 +1357,13 @@ pub fn build_hud_with_shared(
         }
     }
 
+    let mut item_faces = ItemFaces::new();
+    for entry in &match_desc.item_faces {
+        if let Some(img) = register_texture(entry.texture).ok()? {
+            item_faces.insert((ItemId(entry.id), entry.face), img);
+        }
+    }
+
     let minimap_link = map_assets
         .as_ref()
         .and_then(|m| m.minimap)
@@ -1463,6 +1470,7 @@ pub fn build_hud_with_shared(
         ready_map_frame(pack, assets, Some(boot), active_map).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
+    match_hud.set_item_faces(item_faces);
     match_hud.set_minimap_marks(marks);
     match_hud.set_stat_parts(crate::stats::parts);
     let mut reg_path = |path: &str| -> Option<Option<UiImage>> {

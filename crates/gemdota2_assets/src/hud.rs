@@ -114,6 +114,40 @@ pub struct IconArt {
 }
 wire!(IconArt { id, texture });
 
+// What makes an item look different from how the shop shows it.
+tags! {
+    pub enum ItemFace {
+        SwitchedOn = 1,
+        SwitchedOff = 2,
+        Strength = 3,
+        Agility = 4,
+        Intelligence = 5,
+        Sentries = 6,
+        Ready = 7,
+        Empty = 8,
+        OneCharge = 9,
+        TwoCharges = 10,
+        WaterRune = 11,
+        BountyRune = 12,
+        HasteRune = 13,
+        DamageRune = 14,
+        ArcaneRune = 15,
+        RegenerationRune = 16,
+        IllusionRune = 17,
+        InvisibilityRune = 18,
+        ShieldRune = 19,
+    }
+}
+
+/// The icon of an item while it is in a state of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemFaceArt {
+    pub id: u16,
+    pub face: ItemFace,
+    pub texture: Link<Texture>,
+}
+wire!(ItemFaceArt { id, face, texture });
+
 /// One icon of the minimap, by its name in `scripts/mod_textures.txt`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MinimapIcon {

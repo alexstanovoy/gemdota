@@ -4,6 +4,7 @@ mod aghs;
 mod bar;
 pub(crate) mod controls;
 mod hero_demo;
+mod item_face;
 mod items;
 pub(crate) mod minimap;
 mod neutrals;
@@ -30,6 +31,8 @@ use gemdota2_ui::{
     Ui, UiText, UiTime, Viewport, Work, hud,
 };
 pub use hero_demo::{DemoContext, DemoHostCommand, HeroDemoArt, ResolvedDemoEvent};
+use item_face::ItemArt;
+pub use item_face::ItemFaces;
 pub use minimap::{HeroMark, HeroMarks, MinimapIcons};
 pub use shop::{Gift, Purchase, PurchaseAvailability, Quote, QuoteParts};
 pub use tooltip::{
@@ -284,6 +287,7 @@ pub struct MatchHud {
     stat_parts: StatPartsFn,
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
+    item_faces: ItemFaces,
     buff_icons: BuffIcons,
     placeholder_icons: BTreeMap<&'static str, Image>,
     scripts: BTreeMap<HeroId, HeroScriptMeta>,
@@ -361,6 +365,7 @@ impl MatchHud {
             stat_parts: whole,
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
+            item_faces: ItemFaces::new(),
             buff_icons: BuffIcons::default(),
             placeholder_icons: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -472,6 +477,11 @@ impl MatchHud {
         self.hero_portraits = hero_portraits;
         self.ability_icons = ability_icons;
         self.minimap = minimap;
+    }
+
+    /// The icons of items that change with what is done with them.
+    pub fn set_item_faces(&mut self, faces: ItemFaces) {
+        self.item_faces = faces;
     }
 
     /// Supply stock selection portraits, minimap hero icons, item icons, and cooked minimap bounds.
@@ -1022,6 +1032,7 @@ impl MatchHud {
                 faces: &self.hud_portraits,
             },
         );
+        let item_art = self.item_art(frame, unit);
         let mut items = if let Some(actor) = unit {
             inventory(
                 &actor.items,
@@ -1029,7 +1040,7 @@ impl MatchHud {
                 actor.neutral.as_ref(),
                 actor.mana,
                 frame.rate(),
-                &self.item_icons,
+                item_art,
             )?
         } else if let Some(kit) = player.and_then(|p| p.kit.as_ref()) {
             inventory(
@@ -1038,7 +1049,7 @@ impl MatchHud {
                 kit.neutral.as_ref(),
                 0,
                 frame.rate(),
-                &self.item_icons,
+                item_art,
             )?
         } else {
             hud::Inventory::default()
@@ -1115,7 +1126,7 @@ impl MatchHud {
             unready: self.unready.as_ref(),
             abilities: &self.abilities,
             inventory: items,
-            handling: self.items.handling(&self.item_icons),
+            handling: self.items.handling(self.item_art(frame, unit)),
             stash,
             hero: match (unit_player, unit) {
                 (Some(p), Some(actor)) if p.unit == Some(actor.id) => {
@@ -2274,11 +2285,11 @@ fn item_slot(
     value: &ItemView,
     unit_mana: i32,
     rate: TickRate,
-    icons: &BTreeMap<ItemId, Image>,
+    art: ItemArt<'_>,
 ) -> Result<hud::ItemSlot, Error> {
     Ok(hud::ItemSlot {
         content: hud::ItemId::new(u32::from(value.id.0) + 1),
-        icon: icons.get(&value.id).cloned(),
+        icon: art.icon_of(value).cloned(),
         cooldown: cooldown(value.cooldown_left.count(), rate)?,
         charges: value.charges.map(u16::from),
         recharge: item_recharge(value, rate)?,
@@ -2299,10 +2310,10 @@ fn inventory(
     neutral: Option<&dotaoss_proto::NeutralEquipmentView>,
     unit_mana: i32,
     rate: TickRate,
-    icons: &BTreeMap<ItemId, Image>,
+    art: ItemArt<'_>,
 ) -> Result<hud::Inventory, Error> {
     let mut slots = hud::Inventory::default();
-    let item = |value: &ItemView| item_slot(value, unit_mana, rate, icons);
+    let item = |value: &ItemView| item_slot(value, unit_mana, rate, art);
     for (slot, value) in slots.items.iter_mut().zip(items) {
         if let Some(value) = value {
             *slot = item(value)?;
@@ -2313,7 +2324,8 @@ fn inventory(
     }
     if let Some(neutral) = neutral {
         slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
-        slots.neutral.icon = icons.get(&neutral.artifact).cloned();
+        let artifact = dotaoss_core::admission::neutral_as_item(*neutral, SlotId(0));
+        slots.neutral.icon = artifact.and_then(|item| art.icon_of(&item)).cloned();
         slots.neutral.learned = true;
         slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
     }

@@ -25,6 +25,7 @@ mod heightfield;
 mod hero_demo;
 mod hud;
 mod install;
+mod item_faces;
 mod materials;
 mod math;
 mod mesh;

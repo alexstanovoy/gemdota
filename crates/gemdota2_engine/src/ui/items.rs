@@ -1,8 +1,8 @@
 //! What the hand does with items: it carries one from its slot to another, out of the bag or into
 //! the shop, and asks for the menu of one.
 use super::{
-    Action, ActionId, BTreeMap, DisplayedHud, EntityId, Error, HudPress, Image, Input, ItemId,
-    ItemSlot, ItemView, LayoutUnit, MatchHud, Pointer, PointerEvent, SlotId, UiText, UnitView, Vec,
+    Action, ActionId, DisplayedHud, EntityId, Error, HudPress, Input, ItemArt, ItemId, ItemSlot,
+    ItemView, LayoutUnit, MatchHud, Pointer, PointerEvent, SlotId, UiText, UnitView, Vec,
     WorldFrame, hud, item_slot, ui_time,
 };
 use crate::api::Instant;
@@ -120,7 +120,7 @@ impl ItemHands {
         ItemEntry::ALL.into_iter().filter(offered).collect()
     }
 
-    pub(super) fn handling(&self, icons: &BTreeMap<ItemId, Image>) -> hud::ItemHandling {
+    pub(super) fn handling(&self, art: ItemArt<'_>) -> hud::ItemHandling {
         let action = |entry: &ItemEntry| {
             let place = ItemEntry::ALL.iter().position(|other| other == entry);
             let key = ITEM_MENU_BASE + place.unwrap_or_default() as u32;
@@ -133,7 +133,9 @@ impl ItemHands {
         let carried = self.held.filter(|held| held.carried);
         let carried = carried.map(|held| hud::CarriedItem {
             slot: held.slot,
-            icon: self.items[held.slot].and_then(|item| icons.get(&item.id).cloned()),
+            icon: self.items[held.slot]
+                .and_then(|item| art.icon_of(&item))
+                .cloned(),
             at: held.at,
         });
         hud::ItemHandling { menu, carried }
@@ -180,9 +182,10 @@ impl MatchHud {
         let shop = &self.shop;
         self.items.see(frame, unit, seat, |item| shop.has(item));
         let stash = &self.items.items[BAG_SLOTS..];
+        let art = self.item_art(frame, unit);
         for (slot, item) in shown.stash.iter_mut().zip(stash) {
             if let Some(item) = item {
-                *slot = item_slot(item, i32::MAX, frame.rate(), &self.item_icons)?;
+                *slot = item_slot(item, i32::MAX, frame.rate(), art)?;
                 slot.enabled = true;
             }
         }

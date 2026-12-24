@@ -14,15 +14,16 @@ use super::{
     standing::{standing_units, worn_effects},
     world::{entity_lumps, read_map_overview, resolve_map_frame},
 };
-use crate::{Error, Result};
+use crate::{Error, Result, item_faces::ITEM_FACES};
 use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
 use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, FormBinding, HeroArt,
-    HeroScriptMeta, IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, MinimapIcon,
-    NamedParticle, NamedPath, Pack, ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter,
-    SceneWorldEntry, ShopCatalog, SourcePanorama, Texture, Tier, UnitCombatMeta,
+    HeroScriptMeta, IconArt, ItemFaceArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt,
+    MinimapIcon, NamedParticle, NamedPath, Pack, ParticleBinding, PlacedUnit, SceneCamera,
+    SceneParticleEmitter, SceneWorldEntry, ShopCatalog, SourcePanorama, Texture, Tier,
+    UnitCombatMeta,
     dota_7029_constants::{
         ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY, SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
     },
@@ -730,6 +731,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut unit_icons = MinimapArt::default();
     let mut ability_icons: Vec<IconArt> = Vec::new();
     let mut item_icons: Vec<IconArt> = Vec::new();
+    let mut item_faces: Vec<ItemFaceArt> = Vec::new();
     let mut shop_catalog = ShopCatalog::default();
     let mut default_keymap = DefaultKeymap::default();
     let mut scene_worlds: Vec<SceneWorldEntry> = Vec::new();
@@ -1172,6 +1174,21 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .into_iter()
             .map(|(id, texture)| IconArt { id, texture })
             .collect();
+        for &(item, face, picture) in ITEM_FACES {
+            let Some(id) = dotaoss_core::item_by_key(item).filter(|_| item_keys.contains(item))
+            else {
+                continue;
+            };
+            let path = format!("panorama/images/items/{picture}_png.vtex_c");
+            let texture = plan.texture(&path, Class::Interface, Role::Colour)?;
+            roots.hud_icons.insert(texture.id());
+            item_faces.push(ItemFaceArt {
+                id: id.0,
+                face,
+                texture,
+            });
+        }
+        item_faces.sort_by_key(|art| (art.id, art.face));
     }
 
     // 5. Particles & 6. Audio for participating heroes & abilities.
@@ -1414,6 +1431,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         unit_icons,
         ability_icons,
         item_icons,
+        item_faces,
         shop_catalog,
         ability_particles,
         unit_combat_meta,

@@ -6,7 +6,9 @@ mod cast;
 pub use cast::{CastCommit, Windup};
 mod occurrence;
 mod orbs;
+mod toggles;
 pub(crate) use orbs::Orbs;
+pub(crate) use toggles::Toggles;
 mod scene;
 use crate::api::{
     Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,
@@ -215,6 +217,7 @@ struct Record {
     radars: Vec<dotaoss_proto::RadarView>,
     bosses: BossFalls,
     orbs: Arc<Orbs>,
+    toggles: Arc<Toggles>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -240,6 +243,7 @@ pub struct World {
     pregame: u32,
     bosses: BossFalls,
     orbs: Arc<Orbs>,
+    toggles: Arc<Toggles>,
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
@@ -276,6 +280,7 @@ impl World {
             pregame: start.pregame,
             bosses: BossFalls::default(),
             orbs: Arc::default(),
+            toggles: Arc::default(),
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
@@ -388,6 +393,7 @@ impl World {
             *finished = false;
             self.bosses = BossFalls::default();
             self.orbs = Arc::default();
+            self.toggles = Arc::default();
             self.reset()?;
             return Ok(true);
         }
@@ -476,9 +482,13 @@ impl World {
         Ok(())
     }
 
-    fn record_orbs(&mut self, view: &WorldView, events: &[EventKind]) {
+    /// Keeps what only the events tell of units, and not the view.
+    fn remember(&mut self, view: &WorldView, events: &[EventKind]) {
         if self.orbs.is_changed_by(view, events) {
             Arc::make_mut(&mut self.orbs).record(view, events);
+        }
+        if self.toggles.is_changed_by(view, events) {
+            Arc::make_mut(&mut self.toggles).record(view, events);
         }
     }
 
@@ -494,7 +504,7 @@ impl World {
         for skipped in &view.skipped_ticks {
             let skipped_game_tick = skipped.tick.index().min(view.game_tick().index());
             self.bosses.record(skipped_game_tick, &skipped.events);
-            self.record_orbs(&view, &skipped.events);
+            self.remember(&view, &skipped.events);
             on_tick(TickContext {
                 rate: self.rate,
                 preset: self.preset,
@@ -507,7 +517,7 @@ impl World {
             });
         }
         self.bosses.record(view.game_tick().index(), events);
-        self.record_orbs(&view, events);
+        self.remember(&view, events);
         on_tick(TickContext {
             rate: self.rate,
             preset: self.preset,
@@ -548,6 +558,7 @@ impl World {
             radars,
             bosses: self.bosses,
             orbs: Arc::clone(&self.orbs),
+            toggles: Arc::clone(&self.toggles),
             playout,
             sequence,
             view,
@@ -613,6 +624,7 @@ impl World {
             objectives: self.objectives,
             bosses: earlier.bosses,
             orbs: &earlier.orbs,
+            toggles: &earlier.toggles,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -651,6 +663,7 @@ pub struct WorldFrame<'a> {
     objectives: dotaoss_proto::ObjectiveSet,
     bosses: BossFalls,
     orbs: &'a Orbs,
+    toggles: &'a Toggles,
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -696,6 +709,9 @@ impl<'a> WorldFrame<'a> {
     }
     pub(crate) fn orbs(&self) -> &Orbs {
         self.orbs
+    }
+    pub(crate) fn toggles(&self) -> &Toggles {
+        self.toggles
     }
     pub fn raw_game_tick(&self) -> u32 {
         self.earlier.game_tick().index()

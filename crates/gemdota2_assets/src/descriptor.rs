@@ -1,9 +1,9 @@
 //! Split Pack v13 descriptors (`BootDescriptor` in `boot` bucket, `MatchDescriptor` in
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
-    Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame,
-    MinimapArt, ParticleSet, Result, Scale, ShopCatalog, SoundBank, SourceMap, SourceModel,
-    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
+    Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, HeroArt, IconArt, ItemFaceArt, Link,
+    MapFrame, MinimapArt, ParticleSet, Result, Scale, ShopCatalog, SoundBank, SourceMap,
+    SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
@@ -960,6 +960,8 @@ pub struct MatchDescriptor {
     pub unit_icons: MinimapArt,
     pub ability_icons: Vec<IconArt>,
     pub item_icons: Vec<IconArt>,
+    /// In the order of the items, and of the faces of each.
+    pub item_faces: Vec<ItemFaceArt>,
     pub shop_catalog: ShopCatalog,
     pub ability_particles: Vec<ParticleBinding>,
     pub unit_combat_meta: Vec<UnitCombatMeta>,
@@ -975,6 +977,7 @@ wire!(MatchDescriptor {
     unit_icons,
     ability_icons,
     item_icons,
+    item_faces,
     shop_catalog,
     ability_particles,
     unit_combat_meta,
@@ -1000,6 +1003,7 @@ impl MatchDescriptor {
         for icon in &self.item_icons {
             out.push(icon.texture.id());
         }
+        out.extend(self.item_faces.iter().map(|icon| icon.texture.id()));
         for p in &self.ability_particles {
             out.push(p.set.id());
         }
@@ -1022,6 +1026,7 @@ impl MatchDescriptor {
         let counts = [
             self.ability_icons.len(),
             self.item_icons.len(),
+            self.item_faces.len(),
             self.ability_particles.len(),
             self.unit_combat_meta.len(),
             self.selection_particles.len(),
@@ -1033,6 +1038,10 @@ impl MatchDescriptor {
         }
         if !self.ability_icons.windows(2).all(|w| w[0].id < w[1].id)
             || !self.item_icons.windows(2).all(|w| w[0].id < w[1].id)
+            || !self
+                .item_faces
+                .windows(2)
+                .all(|w| (w[0].id, w[0].face) < (w[1].id, w[1].face))
         {
             return Err(Error::Invalid("match hud art order"));
         }
