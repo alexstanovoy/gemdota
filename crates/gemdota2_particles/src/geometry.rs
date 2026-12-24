@@ -512,8 +512,13 @@ impl Ground {
                 terrain.trace(start, end)
             };
             if !matches!(trace, Trace::Unavailable) {
+                // What rides on a point that has just jumped has yet to follow it, so the trace
+                // holds for where the point was.
+                let moves = self
+                    .references
+                    .map(|cp| cp.map_or(Vec3::ZERO, |c| at.points.displacement(c)));
                 *cache = Some(GroundSample {
-                    anchors,
+                    anchors: [anchors[0] - moves[0], anchors[1] - moves[1]],
                     direction,
                     trace,
                     height,

@@ -1917,6 +1917,62 @@ fn the_sign_of_a_mark_hangs_over_it_wherever_it_is_set() {
     }
 }
 
+/// A hill before `4000` along the way, and lower land behind it.
+#[derive(Debug)]
+struct Cliff;
+
+impl gemdota2_particles::geometry::Terrain for Cliff {
+    fn trace(&self, start: Vec3, end: Vec3) -> gemdota2_particles::geometry::Trace {
+        use gemdota2_particles::geometry::Trace;
+        let height = if start.x < 4000. { 384. } else { 128. };
+        if start.z < height || end.z > height {
+            return Trace::Miss;
+        }
+        Trace::Hit {
+            position: Vec3::new(start.x, start.y, height),
+            normal: Vec3::Z,
+        }
+    }
+}
+
+/// The ring looks for the ground while its unit is already gone, and must look again after it.
+#[test]
+fn a_ring_lies_on_the_ground_its_unit_jumped_to_and_not_as_high_as_before() {
+    let effect = bridge::compile("particles/ui_mouseactions/selected_ring.vpcf", install());
+    let mut points = ControlPoints::default();
+    points.set_terrain(Arc::new(Cliff));
+    let stand = |points: &mut ControlPoints, place: Vec3| {
+        let looks = [(1, Vec3::splat(255.)), (2, Vec3::new(70., 255., 0.))];
+        for (index, value) in [0, 4, 5].map(|own| (own, place)).into_iter().chain(looks) {
+            points.set_transform(CpIndex::new(index).unwrap(), value, Quat::IDENTITY);
+        }
+    };
+    stand(&mut points, Vec3::new(2112., 3128., 384.));
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 0,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.unwrap().definition, start, &points);
+    let jumps = 30;
+    for frame in 1..=60 {
+        if frame == jumps {
+            stand(&mut points, Vec3::new(5066., 5716., 128.));
+        }
+        sim.advance(GameTime::from_micros(frame * 33_333), &points)
+            .unwrap();
+    }
+    let mut heights = Vec::new();
+    sim.root().render(|batch| {
+        heights.extend(batch.samples().map(|sample| sample.position.z));
+    });
+    assert!(!heights.is_empty(), "there is a ring");
+    for height in heights {
+        assert!((128. ..=140.).contains(&height), "the ring is at {height}");
+    }
+}
+
 /// What the points of a mark multiply the looks of its parts by, for one who knows the hero so well.
 fn scales_of_a_mark(level: f32) -> Vec<gemdota2_particles::CommonScales> {
     use gemdota2_particles::gpu::compute::{Evaluator, Launch};
