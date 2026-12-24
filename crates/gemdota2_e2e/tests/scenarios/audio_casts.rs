@@ -642,9 +642,6 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         };
         let mut heard: Vec<&str> = bound.into_iter().filter(|event| !silent(event)).collect();
         heard.sort_unstable();
-        // One that comes several times may come again before the second is over.
-        let mut started = started;
-        started.dedup();
         if started != heard || !endless.is_empty() || loud == heard.is_empty() {
             wrong.push((key, heard, started, endless, loud));
         }
