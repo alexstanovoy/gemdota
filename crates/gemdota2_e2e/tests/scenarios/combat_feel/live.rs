@@ -24,11 +24,17 @@ fn id(key: &str) -> ItemId {
 pub struct Player {
     pub ear: Ear,
     cursor: CursorKind,
+    /// Where the pointer was put last.
+    pixel: [u32; 2],
 }
 
 impl Player {
     pub fn with(items: &[&str]) -> Self {
-        let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+        Self::of(HeroId::SHADOW_FIEND, items)
+    }
+
+    pub fn of(hero: HeroId, items: &[&str]) -> Self {
+        let mut ear = Ear::in_demo(hero);
         ear.cheat(Cheat::Levels { count: 11 });
         for item in items {
             ear.cheat(Cheat::Item { item: id(item) });
@@ -40,6 +46,7 @@ impl Player {
         let mut player = Self {
             ear,
             cursor: CursorKind::Dashboard,
+            pixel: [0; 2],
         };
         let held = player.hero().items;
         let held = held.iter().take(items.len());
@@ -79,7 +86,13 @@ impl Player {
     pub fn point(&mut self, spot: Vec2, waist: i64) {
         let at = self.ear.now();
         let pixel = self.ear.client.pixel_of(at, spot, waist);
-        self.ear.pointer(Gesture::Move, pixel.expect("on screen"));
+        self.pixel = pixel.expect("on screen");
+        self.ear.pointer(Gesture::Move, self.pixel);
+    }
+
+    /// Press or let go of a button where the pointer is.
+    pub fn hold(&mut self, gesture: Gesture) {
+        self.ear.pointer(gesture, self.pixel);
     }
 
     fn click(&mut self, spot: Vec2, waist: i64) {

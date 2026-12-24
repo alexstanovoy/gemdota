@@ -44,13 +44,14 @@ impl InputRouter {
             },
             Intent::Spell(binding) => {
                 let ground = ray.ground().ok();
-                let target = match (binding.aim, under) {
-                    (Some(Aim::Point), _) => ground.map(Target::Pos),
-                    (_, unit) => unit.map(|unit| Target::Unit(unit.id)),
+                let (spot, target) = match (binding.aim, under) {
+                    (Some(Aim::Vector), _) => pending.vector(binding, ray).ok().unzip(),
+                    (Some(Aim::Point), _) => (ground, ground.map(Target::Pos)),
+                    (_, unit) => (ground, unit.map(|unit| Target::Unit(unit.id))),
                 };
                 if target.is_some_and(|target| pending.refuses(frame, target)) {
                     CursorKind::SpellIllegal
-                } else if ground.is_some_and(|ground| self.is_out_of_reach(frame, ground)) {
+                } else if (spot.or(ground)).is_some_and(|spot| self.is_out_of_reach(frame, spot)) {
                     CursorKind::SpellWalk
                 } else if under.is_none() {
                     CursorKind::Spell

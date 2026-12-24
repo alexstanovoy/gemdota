@@ -657,9 +657,8 @@ impl InputRouter {
             .and_then(|id| frame.unit(id))
             .filter(|u| frame.unit_controllable_by(u.observation(), pending.seat))
             .or_else(|| frame.hero(pending.seat))
-            .ok_or(InputError::NoHero)?;
-        let caster = actor.position();
-        let actor = actor.observation();
+            .ok_or(InputError::NoHero)?
+            .observation();
         if Some(actor.id) != pending.actor {
             return Err(InputError::ChangedBinding);
         }
@@ -679,15 +678,7 @@ impl InputRouter {
                 }
                 let aim = binding.aim.ok_or(InputError::InvalidTarget)?;
                 let aim = match (aim, target) {
-                    (Aim::Vector, _) => {
-                        let drag = pending.drag.map_or_else(|| binding.drag(ray), Ok)?;
-                        let ends = drag.ends(frame, caster, ground()?);
-                        let [_, end] = ends.ok_or(InputError::InvalidTarget)?;
-                        match drag.start {
-                            DragStart::Spot(start) => Target::Vector { start, end },
-                            DragStart::Unit(unit) => Target::VectorUnit { unit, end },
-                        }
-                    }
+                    (Aim::Vector, _) => pending.vector(binding, ray)?.1,
                     (Aim::Unit | Aim::Building, Some(unit)) => unit,
                     (Aim::Point | Aim::Building, _) => Target::Pos(ground()?),
                     (Aim::Tree, unit) => match (ray.tree(), unit) {

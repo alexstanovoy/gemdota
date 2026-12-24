@@ -1,9 +1,9 @@
 //! The cursor tells what a click would do. Which one build 7029 shows was read off its client, and the
 //! pictures with the pixel that points are those of the installed game.
 use super::live::Player;
-use dotaoss_proto::{UnitView, Vec2};
+use dotaoss_proto::{AbilitySlot, HeroId, UnitView, Vec2};
 use gemdota2_assets::CursorKind::{self, *};
-use gemdota2_engine::api::Gesture;
+use gemdota2_engine::api::{Action, AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
 use gemdota2_ui::LayoutUnit;
 
@@ -64,6 +64,66 @@ fn a_spell_is_aimed_with_a_cursor_that_tells_what_stops_it() {
         Expected::contract(
             "over the ground, over an enemy in reach, over oneself, and out of reach",
             [Spell, SpellEnemy, SpellIllegal, SpellWalk],
+        ),
+    );
+}
+
+/// Swashbuckle begins where the button goes down and flies the way it is dragged. Who stands under
+/// the pointer is no target of it, and how far the hand drags is no way to walk.
+#[test]
+fn a_cast_that_a_drag_aims_is_judged_by_where_the_drag_begins() {
+    let mut player = Player::of(HeroId::PANGOLIER, &[]);
+    player.ear.order(Action::Learn(AbilitySlot(0)));
+    player.ear.frames(10);
+    let enemy = player.enemy(300, 200);
+    let hero = player.hero();
+    player.key("KeyQ", false);
+    let aimed = [(&hero, 250), (&enemy, 0), (&hero, 900)]
+        .map(|(unit, aside)| over(&mut player, unit, aside));
+    let mut drag_from = |aside| {
+        over(&mut player, &hero, aside);
+        player.hold(Gesture::Down);
+        let dragged = [900, 250].map(|aside| over(&mut player, &hero, aside));
+        player.hold(Gesture::Context(AllyClick::Follow));
+        player.hold(Gesture::Up);
+        player.key("KeyQ", false);
+        dragged
+    };
+    let dragged = [250, 900].map(&mut drag_from);
+    expect(
+        (aimed, dragged),
+        Expected::contract(
+            "over the ground, an enemy and out of reach; then from near to far, and from far to near",
+            ([Spell, SpellEnemy, SpellWalk], [[Spell; 2], [SpellWalk; 2]]),
+        ),
+    );
+}
+
+/// A carried item hovers no panel, but the panels still hide the world.
+#[test]
+fn a_carried_item_tells_who_it_is_over_but_not_who_is_behind_a_panel() {
+    let mut player = Player::with(&["blink"]);
+    let slot = player.ear.panel(&["inventory_slot_0"]);
+    let hero = player.hero();
+    let [x, y] = [hero.pos.x, hero.pos.y].map(|v| v.to_int());
+    // Further ahead the hero is at the edge of the screen, where the pointer moves the camera.
+    let seen = [0, 520].map(|ahead| {
+        let at = player.ear.now();
+        let looked_at = Vec2::from_ints(x, y + ahead);
+        player.ear.client.focus_point(at, looked_at);
+        player.ear.frames(30);
+        let free = over(&mut player, &hero, 0);
+        player.ear.pointer(Gesture::Move, slot);
+        player.ear.pointer(Gesture::Down, slot);
+        let carried = over(&mut player, &hero, 0);
+        player.ear.pointer(Gesture::Up, slot);
+        [free, carried]
+    });
+    expect(
+        seen,
+        Expected::contract(
+            "the hero in the open, and behind the panels at the bottom, without and with an item",
+            [[Ally; 2], [Default; 2]],
         ),
     );
 }
@@ -137,7 +197,6 @@ mod chromium {
         sounds::ear::Ear,
     };
     use super::*;
-    use dotaoss_proto::HeroId;
     use gemdota2_testkit::capture::PlayedPage;
 
     const SCREEN: [u32; 2] = [1280, 720];

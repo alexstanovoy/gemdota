@@ -87,10 +87,14 @@ impl InputRouter {
             Gesture::Up => PointerEvent::Up(point),
             Gesture::Move | Gesture::Context(_) => PointerEvent::Move(point),
         };
+        let carried = hud.is_carrying_item();
         let button = hud
             .pointer_with_modifiers(input.at, input.source, event, input.shift, false)
             .map_err(PointerError::Ui)?;
-        let hover = if let Some(panel) = hud.ui().hovered() {
+        // A carried item hovers no panel, but the panels still hide the world.
+        let hides = carried || hud.is_carrying_item();
+        let hidden = hides.then(|| hud.ui().hit_test(point)).flatten();
+        let hover = if let Some(panel) = hud.ui().hovered().or(hidden) {
             Hover::Panel(panel)
         } else if let Some(hit) = ray.hit() {
             Hover::Unit(hit.id())

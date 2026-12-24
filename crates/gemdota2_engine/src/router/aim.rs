@@ -1,6 +1,9 @@
 //! What a cast that is aimed by a drag reaches, for as long as the drag goes on. Its sizes are
 //! values of the script of the ability, by the names they go by there.
-use super::{Aim, CastSlot, DragStart, InputRouter, Picker, Vec2, WorldFrame};
+use super::{
+    Aim, Binding, CastSlot, DragStart, InputError, InputRouter, Pending, Picker, Target, Vec2,
+    WorldFrame,
+};
 use crate::ui::HeroBonusContext;
 use dotaoss_core::{AbilityData, Dec, ability_data, clamp_to_map};
 use dotaoss_proto::Fixed;
@@ -28,6 +31,28 @@ impl Drag {
         };
         let moved = (clamp_to_map(cursor) != self.press).then_some(cursor);
         Some([from, pointed_to(caster, from, moved)])
+    }
+}
+
+impl Pending {
+    /// Where the cast of `binding` begins, and its target, with the end of the drag under the cursor
+    /// of `ray`. As long as no drag goes on, it is the one that would begin there.
+    pub(super) fn vector(
+        &self,
+        binding: Binding,
+        ray: &Picker<'_, '_>,
+    ) -> Result<(Vec2, Target), InputError> {
+        let frame = ray.frame();
+        let caster = frame.unit(binding.actor).ok_or(InputError::NoHero)?;
+        let cursor = ray.ground().map_err(|_| InputError::InvalidTarget)?;
+        let drag = self.drag.map_or_else(|| binding.drag(ray), Ok)?;
+        let ends = drag.ends(frame, caster.position(), cursor);
+        let [start, end] = ends.ok_or(InputError::InvalidTarget)?;
+        let target = match drag.start {
+            DragStart::Spot(start) => Target::Vector { start, end },
+            DragStart::Unit(unit) => Target::VectorUnit { unit, end },
+        };
+        Ok((start, target))
     }
 }
 
@@ -187,7 +212,7 @@ impl InputRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dotaoss_proto::{AbilitySlot, Target};
+    use dotaoss_proto::AbilitySlot;
 
     fn sizes(key: &str, range: i32, scepter: bool) -> Sizes {
         let data = ability_data(key).expect(key);

@@ -357,6 +357,10 @@ impl MatchHud {
             || self.hud.ui.captured().is_some()
     }
 
+    pub(crate) fn is_carrying_item(&self) -> bool {
+        self.items.is_carrying()
+    }
+
     /// Synchronize active key bindings so `<DOTAHotkey>` HUD panels reflect live bindings.
     pub fn set_keys(&mut self, keys: &crate::keys::Keys) {
         if self.keys.as_ref() != Some(keys) {
