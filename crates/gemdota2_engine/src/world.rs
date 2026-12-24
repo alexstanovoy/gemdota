@@ -6,9 +6,9 @@ mod cast;
 pub use cast::{CastCommit, Windup};
 mod occurrence;
 mod orbs;
-mod toggles;
+mod switches;
 pub(crate) use orbs::Orbs;
-pub(crate) use toggles::Toggles;
+pub use switches::Switches;
 mod scene;
 use crate::api::{
     Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,
@@ -217,7 +217,7 @@ struct Record {
     radars: Vec<dotaoss_proto::RadarView>,
     bosses: BossFalls,
     orbs: Arc<Orbs>,
-    toggles: Arc<Toggles>,
+    switches: Arc<Switches>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -243,7 +243,7 @@ pub struct World {
     pregame: u32,
     bosses: BossFalls,
     orbs: Arc<Orbs>,
-    toggles: Arc<Toggles>,
+    switches: Arc<Switches>,
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
@@ -280,7 +280,7 @@ impl World {
             pregame: start.pregame,
             bosses: BossFalls::default(),
             orbs: Arc::default(),
-            toggles: Arc::default(),
+            switches: Arc::default(),
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
@@ -340,6 +340,20 @@ impl World {
         }
     }
 
+    pub(crate) fn switches(&self) -> &Switches {
+        &self.switches
+    }
+
+    /// Takes in what a recording tells before the first tick that was read here.
+    pub(crate) fn settle_switches(&mut self, before: &Switches) {
+        let kept = self.records.iter_mut().map(|record| &mut record.switches);
+        for switches in kept.chain([&mut self.switches]) {
+            if switches.is_open() {
+                Arc::make_mut(switches).settle(before);
+            }
+        }
+    }
+
     pub(crate) fn hero_entity(&self, seat: SlotId) -> Option<EntityId> {
         own_hero_entity(&self.records.back()?.view, seat)
     }
@@ -362,6 +376,8 @@ impl World {
         self.scope.epoch = self.scope.epoch.checked_add(1).ok_or(WorldError::Limit)?;
         self.records.clear();
         self.visible_since.clear();
+        // Something may have been switched meanwhile, and nobody told of it.
+        self.switches = Arc::default();
         Ok(())
     }
 
@@ -393,7 +409,6 @@ impl World {
             *finished = false;
             self.bosses = BossFalls::default();
             self.orbs = Arc::default();
-            self.toggles = Arc::default();
             self.reset()?;
             return Ok(true);
         }
@@ -487,9 +502,6 @@ impl World {
         if self.orbs.is_changed_by(view, events) {
             Arc::make_mut(&mut self.orbs).record(view, events);
         }
-        if self.toggles.is_changed_by(view, events) {
-            Arc::make_mut(&mut self.toggles).record(view, events);
-        }
     }
 
     fn commit_record(
@@ -518,6 +530,12 @@ impl World {
         }
         self.bosses.record(view.game_tick().index(), events);
         self.remember(&view, events);
+        let since = view.skipped_ticks.iter().flat_map(|tick| &tick.events);
+        let before = self.records.back().map(|record| &*record.view);
+        let switches = self.switches.read(before, &view, since.chain(events));
+        if switches != *self.switches {
+            self.switches = Arc::new(switches);
+        }
         on_tick(TickContext {
             rate: self.rate,
             preset: self.preset,
@@ -558,7 +576,7 @@ impl World {
             radars,
             bosses: self.bosses,
             orbs: Arc::clone(&self.orbs),
-            toggles: Arc::clone(&self.toggles),
+            switches: Arc::clone(&self.switches),
             playout,
             sequence,
             view,
@@ -624,7 +642,7 @@ impl World {
             objectives: self.objectives,
             bosses: earlier.bosses,
             orbs: &earlier.orbs,
-            toggles: &earlier.toggles,
+            switches: &earlier.switches,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -663,7 +681,7 @@ pub struct WorldFrame<'a> {
     objectives: dotaoss_proto::ObjectiveSet,
     bosses: BossFalls,
     orbs: &'a Orbs,
-    toggles: &'a Toggles,
+    switches: &'a Switches,
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -710,8 +728,8 @@ impl<'a> WorldFrame<'a> {
     pub(crate) fn orbs(&self) -> &Orbs {
         self.orbs
     }
-    pub(crate) fn toggles(&self) -> &Toggles {
-        self.toggles
+    pub(crate) fn switches(&self) -> &Switches {
+        self.switches
     }
     pub fn raw_game_tick(&self) -> u32 {
         self.earlier.game_tick().index()

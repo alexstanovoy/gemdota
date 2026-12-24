@@ -2325,8 +2325,7 @@ fn inventory(
     }
     if let Some(neutral) = neutral {
         slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
-        let artifact = dotaoss_core::admission::neutral_as_item(*neutral, SlotId(0));
-        slots.neutral.icon = artifact.and_then(|item| art.icon_of(&item)).cloned();
+        slots.neutral.icon = art.icon_of_neutral(neutral).cloned();
         slots.neutral.learned = true;
         slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
     }

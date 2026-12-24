@@ -2,7 +2,7 @@
 //! while the pinned library still links socket code into every native build.
 use crate::api::{
     Action, Control, Duration, GameTime, InputError, Instant, Perspective, Presented, Queue,
-    QueueError, RoutedOrder, Source, Speed, Tick, TickContext, TickRate, Timeline, World,
+    QueueError, RoutedOrder, Source, Speed, Switches, Tick, TickContext, TickRate, Timeline, World,
     WorldError, WorldFrame,
 };
 use crate::assets::{AssetError, AssetEvent, Resources};
@@ -738,6 +738,18 @@ impl<S: SessionPort> ClientApp<S> {
 
     pub fn latest_tick(&self) -> Option<Tick> {
         self.world.as_ref()?.latest_tick()
+    }
+
+    /// What is known of the items that are switched. A recording can tell more by its ticks before
+    /// those that were read.
+    pub fn switches(&self) -> Option<&Switches> {
+        self.world.as_ref().map(World::switches)
+    }
+
+    pub fn settle_switches(&mut self, before: &Switches) {
+        if let Some(world) = &mut self.world {
+            world.settle_switches(before);
+        }
     }
 
     pub fn rate(&self) -> Option<TickRate> {

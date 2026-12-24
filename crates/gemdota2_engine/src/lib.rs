@@ -63,8 +63,8 @@ pub mod api {
     pub use super::ui::{TooltipAuditEntry, all_tooltip_audit_entries};
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
-        Perspective, ScanState, SceneBatch, SceneReader, SightCircle, TickContext, UnitSample,
-        Windup, World, WorldError, WorldFrame, ability_key, collect_perspective_sight,
+        Perspective, ScanState, SceneBatch, SceneReader, SightCircle, Switches, TickContext,
+        UnitSample, Windup, World, WorldError, WorldFrame, ability_key, collect_perspective_sight,
         unit_controllable_by,
     };
     pub use dotaoss_core::ShopAccess;

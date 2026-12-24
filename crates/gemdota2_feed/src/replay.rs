@@ -6,7 +6,7 @@ use dotaoss_core::projection::SideProjector;
 use dotaoss_proto::{ReplayRecord, ServerMsg};
 use dotaoss_replay::reader::{ReplayPlayer, ReplayStatus, scan_keyframes};
 use gemdota2_engine::api::{
-    ClientApp, Instant, Perspective, Reposition, Tick, TickContext, Timeline,
+    ClientApp, Instant, Perspective, Reposition, Switches, Tick, TickContext, Timeline,
 };
 use std::{
     io::{Cursor, ErrorKind},
@@ -17,6 +17,8 @@ const MAX_POLLS_PER_ADVANCE: usize = 8192;
 const LOOKAHEAD_TICKS: u32 = 2;
 /// How far past the horizon the next snapshot is looked for. A recording may keep only some ticks.
 const MAX_STRIDE_TICKS: u32 = 64;
+/// How many keyframes a seek goes back for what only the ticks before it tell: twenty minutes.
+const MAX_RECALLED: usize = 40;
 
 struct StreamState {
     player: ReplayPlayer,
@@ -236,8 +238,47 @@ impl Recording {
                 }
             })
         })?;
+        self.recall_switches(app, target_tick, reposition.perspective)?;
         if finished {
             app.mark_recorded_finished();
+        }
+        Ok(())
+    }
+
+    /// Reads back from the keyframe of a seek, one after another, until it is settled which items are
+    /// switched on. Where nobody has one, or where their auras tell, nothing is read.
+    fn recall_switches(
+        &self,
+        app: &mut ClientApp<Session>,
+        target_tick: u32,
+        perspective: Perspective,
+    ) -> Result<(), MatchError> {
+        let before = self.keyframes.iter().rev();
+        let mut before = before.filter(|&&(tick, _)| tick <= target_tick);
+        let Some(&(mut end, _)) = before.next() else {
+            return Ok(());
+        };
+        let starts = before.map(|&(tick, offset)| (tick, Some(offset)));
+        for (tick, offset) in starts.chain([(0, None)]).take(MAX_RECALLED) {
+            if !app.switches().is_some_and(Switches::is_open) {
+                break;
+            }
+            let mut last = None;
+            let mut told = Switches::default();
+            let mut stream = StreamState::open(&self.bytes, offset, perspective)?;
+            stream.read_through(end, &mut |msg| {
+                let (view, events) = match msg {
+                    ServerMsg::Spectate(rec) => (rec.view, rec.events),
+                    ServerMsg::Tick(rec) => (rec.view, rec.events),
+                    _ => return Ok(()),
+                };
+                let since = view.skipped_ticks.iter().flat_map(|tick| &tick.events);
+                told = told.read(last.as_ref(), &view, since.chain(&events));
+                last = Some(view);
+                Ok(())
+            })?;
+            app.settle_switches(&told);
+            end = tick;
         }
         Ok(())
     }
