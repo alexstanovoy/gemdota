@@ -2975,8 +2975,7 @@ impl Client {
     /// `ClientMsg::LeaveGame` so an accidental click on `#DashboardButton` cannot forfeit a match.
     pub fn open_dashboard_over_match(&mut self, at: Instant) {
         if matches!(self.phase(), Phase::Starting | Phase::Playing) {
-            self.camera.clear_edge_pan(at);
-            self.marquee = None;
+            self.let_go_of_match(at);
             self.menu.set_dashboard_over_match(true);
             if !self.menu.has_dashboard() {
                 self.hydrate_pack(at);
@@ -3008,9 +3007,16 @@ impl Client {
         self.reset_network(at);
     }
 
+    /// Let go of what the pointer holds in the match, for a screen that opens over it and has the
+    /// pointer from now on.
+    fn let_go_of_match(&mut self, at: Instant) {
+        if self.on_pointer_lost(at, Pointer::Mouse).is_err() {
+            self.input_errors = self.input_errors.saturating_add(1);
+        }
+    }
+
     fn open_settings_over_hud(&mut self, at: Instant) {
-        self.camera.clear_edge_pan(at);
-        self.marquee = None;
+        self.let_go_of_match(at);
         self.settings_requested = true;
         if !self.menu.has_settings() || self.menu.settings_needs_remount() {
             self.hydrate_pack(at);
@@ -3768,6 +3774,10 @@ impl Client {
         };
         let place = (snap.frame.as_ref()).and_then(|frame| Some(frame.unit(unit?)?.position()));
         self.held_portrait = unit.filter(|_| held && place.is_some());
+        if !held && !self.camera.following() {
+            // It was moved by hand since, and stays there.
+            return;
+        }
         let Some(place) = place else {
             self.camera.set_follow(at, false, None);
             return;
@@ -4571,7 +4581,9 @@ impl Client {
                             }
                         }
                         Gesture::Up => {
+                            // A cast or an order that was called up since the press has it.
                             if let Some(drag) = self.marquee.take()
+                                && !router_busy
                                 && let Some(seat) = snap.authority.seat
                             {
                                 let boxed = if drag.active {

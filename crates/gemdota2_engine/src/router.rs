@@ -9,6 +9,7 @@ use crate::api::{
     WorldFrame,
 };
 use crate::input::{Binding, item_at};
+use aim::Drag;
 pub use aim::{AimShape, CastAim};
 use dotaoss_core::{ability_aimed_right, admission::TargetingContext};
 use dotaoss_proto::{
@@ -107,7 +108,7 @@ struct Pending {
     intent: Intent,
     shift: bool,
     /// Set once the drag that aims a vector has begun.
-    start: Option<DragStart>,
+    drag: Option<Drag>,
 }
 
 impl Pending {
@@ -163,7 +164,7 @@ impl InputRouter {
     /// Where the drag that aims a cast began, while it goes on.
     #[must_use]
     pub fn drag(&self) -> Option<DragStart> {
-        self.pending.as_ref()?.start
+        Some(self.pending.as_ref()?.drag?.start)
     }
 
     /// Begin the drag that aims a cast: at the unit under the cursor if the cast starts from one,
@@ -172,13 +173,13 @@ impl InputRouter {
         let Some(binding) = self.pending.as_ref().and_then(Pending::dragged) else {
             return Ok(());
         };
-        let start = binding.drag_start(ray);
-        if start.is_err() {
+        let drag = binding.drag(ray);
+        if drag.is_err() {
             self.cancel();
         }
-        let start = start?;
+        let drag = drag?;
         if let Some(pending) = &mut self.pending {
-            pending.start = Some(start);
+            pending.drag = Some(drag);
         }
         Ok(())
     }
@@ -517,15 +518,14 @@ impl InputRouter {
             }
             _ => unreachable!("local shortcuts already handled"),
         };
-        self.learn = false;
-        self.tap = None;
+        self.cancel();
         self.pending = Some(Pending {
             first: stamp,
             seat,
             actor: Some(actor.id),
             intent,
             shift,
-            start: None,
+            drag: None,
         });
         Ok(KeyRoute::Aim(Aim::Point))
     }
@@ -553,7 +553,7 @@ impl InputRouter {
             actor: None,
             intent: Intent::Scan,
             shift: false,
-            start: None,
+            drag: None,
         });
         KeyRoute::Aim(Aim::Point)
     }
@@ -622,7 +622,7 @@ impl InputRouter {
             actor: Some(binding.actor),
             intent: Intent::Spell(binding),
             shift,
-            start: None,
+            drag: None,
         });
         if press == Press::Quick {
             KeyRoute::Quick(aim)
@@ -634,6 +634,8 @@ impl InputRouter {
     /// Validate the origin against the release cut. A stale aim is consumed,
     /// including when the same ability ID is back in the slot after a swap.
     pub fn release(&mut self, ray: &Picker<'_, '_>) -> Result<Option<Input>, InputError> {
+        // The key that is still down has nothing left to end when it comes up.
+        self.held = None;
         let Some(pending) = self.pending.take() else {
             return Ok(None);
         };
@@ -655,8 +657,9 @@ impl InputRouter {
             .and_then(|id| frame.unit(id))
             .filter(|u| frame.unit_controllable_by(u.observation(), pending.seat))
             .or_else(|| frame.hero(pending.seat))
-            .ok_or(InputError::NoHero)?
-            .observation();
+            .ok_or(InputError::NoHero)?;
+        let caster = actor.position();
+        let actor = actor.observation();
         if Some(actor.id) != pending.actor {
             return Err(InputError::ChangedBinding);
         }
@@ -677,9 +680,10 @@ impl InputRouter {
                 let aim = binding.aim.ok_or(InputError::InvalidTarget)?;
                 let aim = match (aim, target) {
                     (Aim::Vector, _) => {
-                        let start = pending.start.map_or_else(|| binding.drag_start(ray), Ok)?;
-                        let end = ground()?;
-                        match start {
+                        let drag = pending.drag.map_or_else(|| binding.drag(ray), Ok)?;
+                        let ends = drag.ends(frame, caster, ground()?);
+                        let [_, end] = ends.ok_or(InputError::InvalidTarget)?;
+                        match drag.start {
                             DragStart::Spot(start) => Target::Vector { start, end },
                             DragStart::Unit(unit) => Target::VectorUnit { unit, end },
                         }
@@ -734,17 +738,20 @@ impl CastPreferences {
 }
 
 impl Binding {
-    /// Where a drag that begins under the cursor of `ray` starts this cast, by what it takes.
-    fn drag_start(&self, ray: &Picker<'_, '_>) -> Result<DragStart, InputError> {
-        let end = ray.ground().map_err(|_| InputError::InvalidTarget)?;
+    /// A drag that begins under the cursor of `ray`, from where this cast can start by what it takes.
+    fn drag(&self, ray: &Picker<'_, '_>) -> Result<Drag, InputError> {
+        let press = ray.ground().map_err(|_| InputError::InvalidTarget)?;
         let takes = |target| self.takes(ray.frame(), target);
-        if let Some(unit) = ray.hit().map(|hit| hit.id())
-            && takes(Target::VectorUnit { unit, end })
-        {
-            return Ok(DragStart::Unit(unit));
-        }
-        let spot = takes(Target::Vector { start: end, end }).then_some(DragStart::Spot(end));
-        spot.ok_or(InputError::InvalidTarget)
+        let unit = ray.hit().map(|hit| hit.id());
+        let unit = unit.filter(|&unit| takes(Target::VectorUnit { unit, end: press }));
+        let spot = Target::Vector {
+            start: press,
+            end: press,
+        };
+        let spot = || takes(spot).then_some(DragStart::Spot(press));
+        let start = unit.map(DragStart::Unit).or_else(spot);
+        let start = start.ok_or(InputError::InvalidTarget)?;
+        Ok(Drag { start, press })
     }
 
     /// Whether the ability in this slot can be given a target of this shape.

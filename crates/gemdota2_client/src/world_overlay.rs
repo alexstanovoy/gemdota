@@ -278,7 +278,7 @@ pub fn collect_marquee_units(
         };
         if frame.unit_controllable_by(obs, seat) {
             own.push(obs.id);
-        } else {
+        } else if has_living_body(obs) {
             let rank = (obs.hero.is_none(), across * across + down * down, obs.id);
             other = Some(other.map_or(rank, |best: (bool, i64, EntityId)| best.min(rank)));
         }
@@ -288,6 +288,11 @@ pub fn collect_marquee_units(
         (true, Some((.., id))) => Boxed::Other(id),
         (true, None) => Boxed::Nothing,
     }
+}
+
+/// Whether the unit is alive and there to be seen.
+fn has_living_body(unit: &UnitView) -> bool {
+    unit.hp > 0 && unit.has_world_body() && unit.statuses.bits & StatusFlags::OUT_OF_GAME == 0
 }
 
 fn ratio_from_fraction(cur: i32, max: i32) -> Ratio {
@@ -569,11 +574,10 @@ pub fn build_world_plates(
     let mut projected: Vec<(i64, [i32; 2], &UnitView)> = Vec::new();
     for unit in frame.units() {
         let obs = unit.observation();
-        if obs.hp <= 0
+        if !has_living_body(obs)
             || obs.max_hp <= 0
             || matches!(obs.kind, UnitKind::Fountain)
             || is_protected(obs)
-            || (obs.statuses.bits & (StatusFlags::HIDDEN_BODY | StatusFlags::OUT_OF_GAME)) != 0
         {
             continue;
         }

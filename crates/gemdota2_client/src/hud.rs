@@ -539,14 +539,12 @@ impl HudStage {
         self.hud = None;
     }
 
-    /// Reset transient per-match UI state (scoreboard modal, minimap fog & frustum) while
+    /// Reset transient per-match UI state (scoreboard modal, minimap fog, frustum & runes) while
     /// preserving the mounted `MatchHud` DOM across Demo/Match <-> Menu roundtrips.
     pub fn reset_match_state(&mut self) {
         let mut invalidate_failed = false;
         if let Some((hud, surface)) = &mut self.hud {
-            hud.show_scores(false);
-            hud.set_minimap_frustum(None);
-            hud.set_minimap_fog(None);
+            hud.forget_match();
             if surface.invalidate(hud.ui()).is_err() {
                 invalidate_failed = true;
             }

@@ -1,9 +1,44 @@
 //! What a cast that is aimed by a drag reaches, for as long as the drag goes on. Its sizes are
 //! values of the script of the ability, by the names they go by there.
-use super::{Aim, CastSlot, DragStart, InputRouter, Picker, Vec2};
+use super::{Aim, CastSlot, DragStart, InputRouter, Picker, Vec2, WorldFrame};
 use crate::ui::HeroBonusContext;
 use dotaoss_core::{AbilityData, Dec, ability_data};
 use dotaoss_proto::Fixed;
+
+/// A drag that aims a cast, from the press on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Drag {
+    pub start: DragStart,
+    /// The ground under the press, which for a unit is not where the unit stands.
+    pub press: Vec2,
+}
+
+impl Drag {
+    /// Where the cast of `caster` begins, and where it points to with the cursor over the ground at
+    /// `cursor`. Both what is shown and what is ordered go by this.
+    pub(super) fn ends(
+        &self,
+        frame: &WorldFrame<'_>,
+        caster: Vec2,
+        cursor: Vec2,
+    ) -> Option<[Vec2; 2]> {
+        let from = match self.start {
+            DragStart::Spot(spot) => spot,
+            DragStart::Unit(unit) => frame.unit(unit)?.position(),
+        };
+        let moved = (cursor != self.press).then_some(cursor);
+        Some([from, pointed_to(caster, from, moved)])
+    }
+}
+
+/// Where a cast from `from` points to: to where the hand `moved`, or without a move on from where
+/// the caster stands. Never to `from` itself, which is no way at all.
+fn pointed_to(caster: Vec2, from: Vec2, moved: Option<Vec2>) -> Vec2 {
+    let on = from + (from - caster);
+    let north = from + Vec2::from_ints(0, 1);
+    let ends = [moved.unwrap_or(on), on, north];
+    ends.into_iter().find(|end| *end != from).unwrap_or(north)
+}
 
 /// What the game takes where a script gives no length or width.
 const DEFAULT_LENGTH: i32 = 800;
@@ -78,10 +113,8 @@ impl Sizes {
         }
     }
 
-    fn laid_out(self, caster: Vec2, start: Vec2, cursor: Vec2) -> AimShape {
-        let way = [cursor - start, start - caster];
-        let way = way.into_iter().find(|way| way.length_squared() > 0);
-        let way = way.unwrap_or(Vec2::from_ints(0, 1));
+    fn laid_out(self, start: Vec2, towards: Vec2) -> AimShape {
+        let way = towards - start;
         let across = Vec2 {
             x: Fixed { raw: -way.y.raw },
             y: way.x,
@@ -98,9 +131,8 @@ impl Sizes {
             }
             Self::Landing { radius, reach } => {
                 let far = i64::from(reach) << Fixed::FRAC_BITS;
-                let near = (cursor - start).length_squared() <= far * far;
-                let at = if near {
-                    cursor
+                let at = if way.length_squared() <= far * far {
+                    towards
                 } else {
                     start + along(way, reach)
                 };
@@ -130,10 +162,6 @@ impl InputRouter {
         let binding = pending.dragged()?;
         let frame = ray.frame();
         let caster = frame.unit(binding.actor)?;
-        let start = match pending.start? {
-            DragStart::Spot(start) => start,
-            DragStart::Unit(unit) => frame.unit(unit)?.position(),
-        };
         let CastSlot::Ability(slot) = binding.slot else {
             return None;
         };
@@ -146,10 +174,11 @@ impl InputRouter {
         let value = |key: &str| Some(bonuses.value(data.find(key)?, level));
         let sizes = Sizes::new(ability.range.unwrap_or_default(), value);
         let caster = caster.position();
+        let [start, end] = pending.drag?.ends(frame, caster, ray.ground().ok()?)?;
         Some(CastAim {
             caster,
             start,
-            shape: sizes.laid_out(caster, start, ray.ground().ok()?),
+            shape: sizes.laid_out(start, end),
         })
     }
 }
@@ -194,35 +223,41 @@ mod tests {
 
     #[test]
     fn a_wall_stands_across_the_drag_and_a_cone_lies_along_it() {
-        let (caster, start) = (Vec2::from_ints(0, 0), Vec2::from_ints(100, 0));
-        let cursor = Vec2::from_ints(130, 40);
+        let (start, cursor) = (Vec2::from_ints(100, 0), Vec2::from_ints(130, 40));
         let radii = [10; 2];
-        let cone = Sizes::Cone { length: 50, radii }.laid_out(caster, start, cursor);
+        let cone = Sizes::Cone { length: 50, radii }.laid_out(start, cursor);
         let end = Vec2::from_ints(130, 40);
         let length = 50;
         assert_eq!(cone, AimShape::Cone { end, length, radii });
-        let wall = Sizes::Wall { half: 50, radii }.laid_out(caster, start, cursor);
+        let wall = Sizes::Wall { half: 50, radii }.laid_out(start, cursor);
         let ends = [Vec2::from_ints(60, 30), Vec2::from_ints(140, -30)];
         assert_eq!(wall, AimShape::Wall { ends, radii });
     }
 
     #[test]
-    fn a_landing_goes_no_further_than_the_jump_and_a_still_hand_aims_away_from_the_caster() {
-        let (caster, start) = (Vec2::from_ints(0, 0), Vec2::from_ints(100, 0));
+    fn a_landing_goes_no_further_than_the_jump() {
+        let start = Vec2::from_ints(100, 0);
         let jump = Sizes::Landing {
             radius: 30,
             reach: 50,
         };
-        let near = jump.laid_out(caster, start, Vec2::from_ints(100, 20));
+        let near = jump.laid_out(start, Vec2::from_ints(100, 20));
         let at = Vec2::from_ints(100, 20);
         assert_eq!(near, AimShape::Landing { at, radius: 30 });
-        let far = jump.laid_out(caster, start, Vec2::from_ints(100, 900));
+        let far = jump.laid_out(start, Vec2::from_ints(100, 900));
         let at = Vec2::from_ints(100, 50);
         assert_eq!(far, AimShape::Landing { at, radius: 30 });
-        let radii = [1; 2];
-        let still = Sizes::Cone { length: 50, radii }.laid_out(caster, start, start);
-        let end = Vec2::from_ints(150, 0);
-        let length = 50;
-        assert_eq!(still, AimShape::Cone { end, length, radii });
+    }
+
+    #[test]
+    fn a_still_hand_points_on_from_the_caster_and_never_nowhere() {
+        let [caster, west] = [Vec2::from_ints(500, 500), Vec2::from_ints(200, 500)];
+        let further = Vec2::from_ints(-100, 500);
+        assert_eq!(pointed_to(caster, west, None), further);
+        assert_eq!(pointed_to(caster, west, Some(west)), further);
+        let up = Vec2::from_ints(200, 900);
+        assert_eq!(pointed_to(caster, west, Some(up)), up);
+        let north = Vec2::from_ints(500, 501);
+        assert_eq!(pointed_to(caster, caster, None), north);
     }
 }

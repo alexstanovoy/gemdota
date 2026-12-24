@@ -30,8 +30,12 @@ const GOLD_RISE_MICROS: i64 = 550_000;
 const HEAL_SPEED: i64 = 71;
 const HEAL_WHOLE_MICROS: i64 = 800_000;
 const HEAL_MICROS: i64 = 1_300_000;
-/// How far under the health bar mana given back is.
-const UNDER_BAR: i64 = 16;
+/// Mana given back starts here from the middle of the health bar, mostly behind it, and goes this
+/// fast in pixels a second: left, and down until `MANA_PULL` takes it up behind the bar again.
+const MANA_START: [i64; 2] = [-24, 6];
+const MANA_SPEED: [i64; 2] = [-21, 29];
+const MANA_PULL: i64 = 44;
+const MANA_MICROS: i64 = 1_100_000;
 /// The most that is told ahead of the picture.
 const MAX_AHEAD: usize = 512;
 
@@ -258,13 +262,17 @@ impl Number {
         matches!(self.last.kind, FloaterKind::Heal | FloaterKind::Mana)
     }
 
+    /// How long it is shown after the last strike it counted.
+    fn stays(&self) -> i64 {
+        match self.last.kind {
+            FloaterKind::Heal => HEAL_MICROS,
+            FloaterKind::Mana => MANA_MICROS,
+            _ => STACK_MICROS + LEAVE_MICROS,
+        }
+    }
+
     fn gone(&self, now: i64) -> bool {
-        let shown = if self.is_mend() {
-            HEAL_MICROS
-        } else {
-            STACK_MICROS + LEAVE_MICROS
-        };
-        now - self.last.at >= shown
+        now - self.last.at >= self.stays()
     }
 
     fn count(&mut self, strike: Strike) {
@@ -323,7 +331,7 @@ impl Number {
     fn leaving(&self, now: i64) -> i64 {
         if self.is_mend() {
             let faded = now - self.last.at - HEAL_WHOLE_MICROS;
-            return share(faded, HEAL_MICROS - HEAL_WHOLE_MICROS);
+            return share(faded, self.stays() - HEAL_WHOLE_MICROS);
         }
         share(now - self.last.at - STACK_MICROS, LEAVE_MICROS)
     }
@@ -365,13 +373,17 @@ impl Number {
     /// Where it is drawn, around the damage over the same target that has this `reach`.
     fn pose(&self, now: i64, damage: Option<[i64; 2]>) -> Pose {
         if self.is_mend() {
-            let risen = (now - self.born) * HEAL_SPEED / 1_000_000;
-            let y = match self.last.kind {
-                FloaterKind::Mana => UNDER_BAR,
-                _ => -risen,
+            let age = now - self.born;
+            let gone = |speed: i64| speed * age / 1_000_000;
+            let offset = match self.last.kind {
+                FloaterKind::Mana => [
+                    MANA_START[0] + gone(MANA_SPEED[0]),
+                    MANA_START[1] + gone(MANA_SPEED[1]) - gone(gone(MANA_PULL)),
+                ],
+                _ => [0, -gone(HEAL_SPEED)],
             };
             return Pose {
-                offset: [0, y],
+                offset,
                 scale: ratio(65536),
                 opacity: ratio(65536 - self.leaving(now)),
             };
@@ -539,8 +551,9 @@ impl CombatFloaters {
         };
         if strike.kind == FloaterKind::Gold {
             // Gold rises to where an older blow on the same target is just leaving.
-            let leaves =
-                |number: &Number| number.last.target == strike.target && number.closed(strike.at);
+            let leaves = |number: &Number| {
+                number.last.target == strike.target && number.closed(strike.at) && !number.is_mend()
+            };
             self.numbers.retain(|number| !leaves(number));
         }
         let dear = spot.hero || strike.kind == FloaterKind::Gold;
@@ -784,6 +797,32 @@ mod tests {
         assert_eq!(bench.at(200), shown);
         assert_eq!(bench.at(1350), shown[1..]);
         assert_eq!(bench.at(1500), []);
+    }
+
+    #[test]
+    fn mana_comes_out_left_under_the_bar_and_goes_back_up_behind_it() {
+        let mut bench = Bench::new();
+        bench.land(strike(0, FloaterKind::Mana, 85));
+        let number = bench.0.numbers[0];
+        let places = [0, 250, 600, 1_000].map(|at| number.pose(at * 1000, None).offset);
+        assert_eq!(places, [[-24, 6], [-29, 11], [-36, 8], [-45, -9]]);
+        assert_eq!(bench.at(1_099), [(FloaterKind::Mana, 85, false)]);
+        assert_eq!(bench.at(1_100), []);
+    }
+
+    #[test]
+    fn gold_takes_the_place_of_a_blow_that_leaves_and_of_no_mend() {
+        let mut bench = Bench::new();
+        bench.land(strike(0, FloaterKind::Physical, 50));
+        bench.land(strike(1_000, FloaterKind::Heal, 250));
+        bench.land(strike(1_000, FloaterKind::Mana, 150));
+        bench.land(strike(1_100, FloaterKind::Gold, 41));
+        let shown = [
+            (FloaterKind::Heal, 250, false),
+            (FloaterKind::Mana, 150, false),
+            (FloaterKind::Gold, 41, false),
+        ];
+        assert_eq!(bench.at(1_100), shown);
     }
 
     #[test]

@@ -58,8 +58,6 @@ const MENU_DASHBOARD_KEY: u32 = (1 << 20) + 1;
 const MENU_SETTINGS_KEY: u32 = (1 << 20) + 2;
 const MENU_SCOREBOARD_KEY: u32 = (1 << 20) + 3;
 const CHAT_EXPIRE_NANOS: u64 = 10_000_000_000;
-/// How far from its middle the minimap marks anything, in world units.
-const MINIMAP_HALF_MAP: i64 = 8_192;
 const PING_DURATION_NANOS: u64 = 2_500_000_000;
 const MAX_MINIMAP_PINGS: usize = 8;
 
@@ -448,6 +446,14 @@ impl MatchHud {
     /// Supply the fog of the world as the minimap shows it, or nothing where all is seen.
     pub fn set_minimap_fog(&mut self, fog: Option<Arc<hud::MinimapFog>>) {
         self.minimap_fog = fog;
+    }
+
+    /// Forget what was seen of a match, before another one is shown.
+    pub fn forget_match(&mut self) {
+        self.show_scores(false);
+        self.minimap_frustum = None;
+        self.minimap_fog = None;
+        self.rune_memory = minimap::RuneMemory::default();
     }
 
     /// Add a timed ping on the minimap at `world` stamped with `at`.
@@ -1342,12 +1348,13 @@ impl MatchHud {
         {
             let span_x_i64 = i64::from(span_x);
             let span_y_i64 = i64::from(span_y);
+            let half_map = gemdota2_assets::dota_7029_constants::MINIMAP_SIZES.half_map;
             let project = |pos: Vec2| -> Option<[Ratio; 2]> {
                 let wx = i64::from(pos.x.to_int());
                 let wy = i64::from(pos.y.to_int());
                 // What stands beyond the edge of the map is marked on it.
                 let within = |at: i64, span: i64| {
-                    let half = (span / 2).min(MINIMAP_HALF_MAP);
+                    let half = (span / 2).min(half_map);
                     at.clamp(span / 2 - half, span / 2 + half) as u32
                 };
                 let nx = within(wx - i64::from(min_x), span_x_i64);

@@ -71,6 +71,11 @@
     color: #69dcff;
 }
 
+/* The bar it comes out from under covers it. */
+.FloaterMana {
+    z-index: -1;
+}
+
 .FloaterHeal .FloaterStack Label,
 .FloaterMana .FloaterStack Label {
     color: #00000099;

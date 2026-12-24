@@ -49,7 +49,7 @@ pub mod api {
     pub use super::selection::{
         HeroMeta, SelectionAction, SelectionScreen, compute_hero_inspect_stats,
     };
-    pub use super::sight::{SightEvaluator, spot_visible};
+    pub use super::sight::SightEvaluator;
     pub use super::sound::{Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage};
     pub use super::ui::{
         AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, HeroBonusContext,

@@ -10,9 +10,9 @@ use dotaoss_proto::{
 use gemdota2_assets::{
     UnitCombatMeta,
     dota_7029_constants::{
-        MINIMAP_DIRE_RGBA, MINIMAP_HERO_SCALE, MINIMAP_ICON_SPAN, MINIMAP_NEUTRAL_RGBA,
-        MINIMAP_POWER_RUNE_SCALE, MINIMAP_RADIANT_RGBA, MINIMAP_RUNE_SIZE, MINIMAP_UNIT_SIZE,
-        PLAYER_RGBA,
+        HOME_SHOPKEEPERS, MINIMAP_BOSS_RGBA, MINIMAP_DIRE_RGBA, MINIMAP_ICON_SPAN,
+        MINIMAP_NEUTRAL_RGBA, MINIMAP_POWER_RUNE_SCALE, MINIMAP_RADIANT_RGBA, MINIMAP_RUNE_REACH,
+        MINIMAP_SIZES, PLAYER_RGBA,
     },
 };
 use gemdota2_ui::{Image, Ratio, hud};
@@ -69,23 +69,24 @@ pub(super) fn place_of(players: &[PlayerView], seat: SlotId) -> Option<usize> {
     (place < PLAYER_RGBA.len()).then_some(place)
 }
 
-/// The icon and the size of what no script gives one to, by pictures of the game.
+/// The size of a rune of power, and of what is marked with one.
+const POWER_RUNE_SIZE: i32 =
+    MINIMAP_SIZES.rune * MINIMAP_POWER_RUNE_SCALE.0 / MINIMAP_POWER_RUNE_SCALE.1;
+
+/// The icon and the size of what no script gives one to.
 const fn of_kind(kind: UnitKind) -> Option<(&'static str, i32)> {
     Some(match kind {
-        UnitKind::CreepSiege => ("minimap_siege", MINIMAP_UNIT_SIZE),
+        UnitKind::CreepSiege => ("minimap_siege", MINIMAP_SIZES.unit),
         UnitKind::CreepMelee
         | UnitKind::CreepFlagbearer
         | UnitKind::CreepRanged
         | UnitKind::CreepNeutral
         | UnitKind::CreepHero
-        | UnitKind::Summon => ("minimap_creep", MINIMAP_UNIT_SIZE),
-        UnitKind::Roshan => ("minimap_roshancamp", 500),
-        UnitKind::Tormentor => ("minimap_tormentor", 400),
-        UnitKind::Watcher => ("minimap_watcher", 225),
-        UnitKind::Shrine => (
-            "minimap_rune_xp",
-            MINIMAP_RUNE_SIZE * MINIMAP_POWER_RUNE_SCALE.0 / MINIMAP_POWER_RUNE_SCALE.1,
-        ),
+        | UnitKind::Summon => ("minimap_creep", MINIMAP_SIZES.unit),
+        UnitKind::Roshan => ("minimap_roshancamp", MINIMAP_SIZES.roshan),
+        UnitKind::Tormentor => ("minimap_tormentor", MINIMAP_SIZES.tormentor),
+        UnitKind::Watcher => ("minimap_watcher", MINIMAP_SIZES.watcher),
+        UnitKind::Shrine => ("minimap_rune_xp", POWER_RUNE_SIZE),
         _ => return None,
     })
 }
@@ -137,7 +138,8 @@ impl MinimapIcons {
         (mark, size): (HeroMark, i32),
         center: [Ratio; 2],
     ) -> Vec<hud::Marker> {
-        let ring_size = size.saturating_mul(MINIMAP_HERO_SCALE.0) / MINIMAP_HERO_SCALE.1;
+        let (more, less) = MINIMAP_SIZES.hero_ring;
+        let ring_size = size.saturating_mul(more) / less;
         let arrow = |name: &str, size, tint| {
             let marker = self.marker(name, size, center, tint)?;
             let turn = hero.unit.facing.brads;
@@ -175,7 +177,7 @@ impl MinimapIcons {
             HeroMark::FaceWithArrow => {
                 // The arrow is an arc at the edge of a picture twice as wide.
                 let tint = side(hero.unit.team, viewer);
-                let arc = arrow("minimap_heroicon_arrow_large", ring_size * 4 / 3, tint);
+                let arc = arrow("minimap_heroicon_arrow_large", size.saturating_mul(2), tint);
                 [arc, face()]
             }
         };
@@ -192,9 +194,12 @@ impl MinimapIcons {
         let script = self.script(unit);
         let own = script.and_then(|script| {
             let icon = script.minimap_icon.as_deref()?;
-            let size = script
-                .minimap_icon_size
-                .map_or(MINIMAP_UNIT_SIZE, i32::from);
+            let plain = if unit.kind == UnitKind::Barracks {
+                MINIMAP_SIZES.barracks
+            } else {
+                MINIMAP_SIZES.unit
+            };
+            let size = script.minimap_icon_size.map_or(plain, i32::from);
             self.icons.contains_key(icon).then_some((icon, size))
         });
         let (icon, size) = own.or_else(|| match unit.kind {
@@ -204,9 +209,9 @@ impl MinimapIcons {
         let tint = match unit.kind {
             // Its picture has colours of its own.
             UnitKind::Courier | UnitKind::Shrine => MINIMAP_NEUTRAL_RGBA,
-            // He is nobody's friend.
-            UnitKind::Roshan => MINIMAP_DIRE_RGBA,
-            UnitKind::Watcher | UnitKind::Tormentor if is_dark(center) => dim(),
+            UnitKind::Roshan => MINIMAP_BOSS_RGBA[0],
+            UnitKind::Tormentor => MINIMAP_BOSS_RGBA[1],
+            UnitKind::Watcher if is_dark(center) => dim(),
             _ => side(unit.team, viewer),
         };
         self.marker(icon, size, center, tint)
@@ -215,12 +220,18 @@ impl MinimapIcons {
     fn courier(&self, unit: &UnitView, viewer: Option<Team>) -> (&'static str, i32) {
         let is_foe = side(unit.team, viewer) == MINIMAP_DIRE_RGBA;
         let flies = unit.level >= dotaoss_core::rules::COURIER_FLYING_LEVEL;
-        match (flies, is_foe) {
-            (true, true) => ("minimap_courier_dire_flying", 700),
-            (true, false) => ("minimap_courier_flying", 700),
-            (false, true) => ("minimap_courier_dire", 350),
-            (false, false) => ("minimap_courier", 350),
-        }
+        let (icon, of_foe, size) = if flies {
+            let size = MINIMAP_SIZES.flying_courier;
+            (
+                "minimap_courier_flying",
+                "minimap_courier_dire_flying",
+                size,
+            )
+        } else {
+            let size = MINIMAP_SIZES.courier;
+            ("minimap_courier", "minimap_courier_dire", size)
+        };
+        (if is_foe { of_foe } else { icon }, size)
     }
 
     /// All marks but those of heroes, back to front.
@@ -233,35 +244,38 @@ impl MinimapIcons {
         project: impl Fn(Vec2) -> Option<[Ratio; 2]>,
         is_dark: impl Fn([Ratio; 2]) -> bool,
     ) -> Vec<hud::Marker> {
-        let shop = |name, at| {
+        let shop = |name, size, at| {
             let center = project(at)?;
             let tint = if is_dark(center) {
                 dim()
             } else {
                 MINIMAP_NEUTRAL_RGBA
             };
-            self.marker(name, SHOP_SIZE, center, tint)
+            self.marker(name, size, center, tint)
         };
         let secret = map.secret_shops.iter();
-        let secret = secret.filter_map(|at| shop("minimap_secretshop", at.pos));
+        let secret =
+            secret.filter_map(|at| shop("minimap_secretshop", MINIMAP_SIZES.secret_shop, at.pos));
         let home = home_shops(map).into_iter().flatten();
-        let home = home.filter_map(|at| shop("minimap_shop", at));
+        let home = home.filter_map(|at| shop("minimap_shop", MINIMAP_SIZES.home_shop, at));
         let bosses = bosses.iter().filter_map(|&(kind, at)| {
             let (name, size) = of_kind(kind)?;
             let center = project(at)?;
+            let [roshan, tormentor] = MINIMAP_BOSS_RGBA;
             let tint = match kind {
-                UnitKind::Roshan => MINIMAP_DIRE_RGBA,
-                _ if is_dark(center) => dim(),
-                _ => MINIMAP_NEUTRAL_RGBA,
+                UnitKind::Roshan => roshan,
+                _ => tormentor,
             };
             self.marker(name, size, center, tint)
         });
         let shops = home.chain(secret);
-        let (more, less) = MINIMAP_POWER_RUNE_SCALE;
-        let large = MINIMAP_RUNE_SIZE * more / less;
         let known = view.runes.iter().filter_map(|rune| {
             let is_power = !matches!(rune.kind, RuneKind::Bounty | RuneKind::Water);
-            let size = if is_power { large } else { MINIMAP_RUNE_SIZE };
+            let size = if is_power {
+                POWER_RUNE_SIZE
+            } else {
+                MINIMAP_SIZES.rune
+            };
             self.marker(
                 of_rune(rune.kind),
                 size,
@@ -271,8 +285,8 @@ impl MinimapIcons {
         });
         let expected = expected.iter().filter_map(|spot| {
             let (name, size) = match spot.kind {
-                RuneSpotKind::River => ("minimap_rune_unknown", large),
-                RuneSpotKind::Jungle(_) => ("minimap_rune_bounty", MINIMAP_RUNE_SIZE),
+                RuneSpotKind::River => ("minimap_rune_unknown", POWER_RUNE_SIZE),
+                RuneSpotKind::Jungle(_) => ("minimap_rune_bounty", MINIMAP_SIZES.rune),
             };
             self.marker(name, size, project(spot.at)?, MINIMAP_NEUTRAL_RGBA)
         });
@@ -309,7 +323,8 @@ pub(super) struct RuneMemory {
 }
 
 impl RuneMemory {
-    /// Takes in what is seen at `clock`, if the fog tells it yet, in ticks since the horn, and tells the spots where a rune may be.
+    /// Takes in what is seen at `clock`, if the fog tells it yet, in ticks since the horn, and tells
+    /// the spots where a rune may be.
     pub(super) fn expected(
         &mut self,
         spots: &[RuneSpot],
@@ -319,7 +334,7 @@ impl RuneMemory {
     ) -> Vec<RuneSpot> {
         self.empty.resize(spots.len(), None);
         let known = |spot: &RuneSpot| {
-            let near = i64::from(RUNE_REACH) << Fixed::FRAC_BITS;
+            let near = i64::from(MINIMAP_RUNE_REACH) << Fixed::FRAC_BITS;
             let is_near = |rune: &RuneView| rune.pos.distance_squared(spot.at) <= near * near;
             runes.iter().any(is_near)
         };
@@ -345,14 +360,12 @@ impl RuneMemory {
     }
 }
 
-/// How far from its spot a rune may lie.
-const RUNE_REACH: i32 = 200;
-
-/// The icon of a shop is small within its picture.
-const SHOP_SIZE: i32 = 500;
-
-/// The middle of the home shop by each fountain.
+/// Where the home shop by each fountain is marked: at its keeper or, on a map whose keepers are not
+/// known, in its middle.
 fn home_shops(map: &dotaoss_core::MapDef) -> [Option<Vec2>; 2] {
+    if map.id == dotaoss_proto::MapId::DOTA {
+        return HOME_SHOPKEEPERS.map(|[x, y]| Some(Vec2::from_ints(x, y)));
+    }
     let [radiant, dire] = map.fountains;
     [(radiant, dire), (dire, radiant)].map(|(own, other)| {
         let corners = map.home_shops.iter().flat_map(|zone| zone.corners);
@@ -410,19 +423,20 @@ fn dim() -> [u8; 4] {
     [red / 2, green / 2, blue / 2, cover]
 }
 
-/// What lies over what: what moves is above what stands.
+/// What lies over what: what moves is above what stands, and a tower above the barracks behind it.
 const fn layer(kind: UnitKind) -> u8 {
     match kind {
-        UnitKind::Courier => 3,
-        UnitKind::Roshan | UnitKind::Tormentor | UnitKind::Ward | UnitKind::WardSentry => 2,
+        UnitKind::Courier => 4,
+        UnitKind::Roshan | UnitKind::Tormentor | UnitKind::Ward | UnitKind::WardSentry => 3,
         UnitKind::CreepMelee
         | UnitKind::CreepFlagbearer
         | UnitKind::CreepRanged
         | UnitKind::CreepSiege
         | UnitKind::CreepNeutral
         | UnitKind::CreepHero
-        | UnitKind::Summon => 1,
-        _ => 0,
+        | UnitKind::Summon => 2,
+        UnitKind::Barracks => 0,
+        _ => 1,
     }
 }
 

@@ -362,17 +362,59 @@ pub const MINIMAP_NEUTRAL_RGBA: [u8; 4] = [255, 255, 255, 255];
 /// How dark the fog of war is on the minimap: it leaves 0.27 of the light. [source: UNVERIFIED:measured on pictures of the same place seen and not seen]
 pub const MINIMAP_FOG_ALPHA: u8 = 186;
 
-/// How large a rune is on the minimap (`325`). [source: convar:dota_minimap_rune_size=325]
-pub const MINIMAP_RUNE_SIZE: i32 = 325;
-
-/// How much larger a power rune is, as a fraction (`1.5`). [source: derived:dota_minimap_power_rune_scale]
+/// How much larger a power rune is, as a fraction (`1.5`). [source: convar:dota_minimap_power_rune_scale=1.5]
 pub const MINIMAP_POWER_RUNE_SCALE: (i32, i32) = (3, 2);
 
-/// The size of an icon that is as wide as the minimap, whatever the map. [source: UNVERIFIED:fitted to icons of sizes 320 to 500 on a picture of the game]
-pub const MINIMAP_ICON_SPAN: i32 = 6_554;
+/// The size of an icon that is as wide as the whole map, which is 260 pixels at 1080p and reaches
+/// under the frame of the minimap: 0.0354 pixels for each one of size. [source: UNVERIFIED:fitted to fourteen icons of sizes 320 and 500 on a picture of the game]
+pub const MINIMAP_ICON_SPAN: i32 = 7_345;
 
-/// How much larger the mark of a hero is than an icon of the size `dota_minimap_hero_size`, as a fraction. [source: UNVERIFIED:fitted to a picture of the game]
-pub const MINIMAP_HERO_SCALE: (i32, i32) = (9, 7);
+/// Sizes of icons on the minimap that no script gives, as `MinimapIconSize` counts them.
+#[derive(Clone, Copy, Debug)]
+pub struct MinimapSizes {
+    /// A unit without a size of its own, such as a creep.
+    pub unit: i32,
+    pub barracks: i32,
+    pub roshan: i32,
+    pub tormentor: i32,
+    pub watcher: i32,
+    pub courier: i32,
+    pub flying_courier: i32,
+    pub secret_shop: i32,
+    pub home_shop: i32,
+    /// A bounty rune. `dota_minimap_rune_size` is 325, and it is drawn smaller than that.
+    pub rune: i32,
+    /// The ring of a hero for each one of `dota_minimap_hero_size`, as a fraction.
+    pub hero_ring: (i32, i32),
+    /// How far from the middle of the map a mark may stand, in world units. What is farther out is
+    /// marked there.
+    pub half_map: i64,
+}
+
+/// [source: UNVERIFIED:each fitted to pictures of the game by `MINIMAP_ICON_SPAN`]
+pub const MINIMAP_SIZES: MinimapSizes = MinimapSizes {
+    unit: 150,
+    barracks: 250,
+    roshan: 500,
+    tormentor: 400,
+    watcher: 190,
+    courier: 355,
+    flying_courier: 710,
+    secret_shop: 480,
+    home_shop: 700,
+    rune: 300,
+    hero_ring: (14, 11),
+    half_map: 8_090,
+};
+
+/// Roshan and the Tormentor on the minimap, by day and by night, seen or not. [source: UNVERIFIED:measured on ten pictures of the game]
+pub const MINIMAP_BOSS_RGBA: [[u8; 4]; 2] = [[185, 20, 10, 255], [100, 100, 100, 255]];
+
+/// Where the shopkeepers of Radiant and of Dire stand at home on the map of a match: the two `ent_dota_shop` in the bases, by which the minimap marks their shops. [source: vpk:maps/dota.vpk]
+pub const HOME_SHOPKEEPERS: [[i32; 2]; 2] = [[1_674, 3_045], [15_657, 16_025]];
+
+/// How far from its spot a rune still counts as the one of that spot. [source: derived:far less than the way from one rune spot to another]
+pub const MINIMAP_RUNE_REACH: i32 = 200;
 
 /// The colours of the ten players, Radiant first: `HeroSlot0Color` to `HeroSlot9Color`. [source: vpk:panorama/styles/dotastyles.vcss_c]
 pub const PLAYER_RGBA: [[u8; 4]; 10] = [
@@ -387,9 +429,6 @@ pub const PLAYER_RGBA: [[u8; 4]; 10] = [
     [0x00, 0x83, 0x21, 255],
     [0xA4, 0x69, 0x00, 255],
 ];
-
-/// How large the icon of a unit is without a `MinimapIconSize`. [source: UNVERIFIED:fitted to creeps on a picture of the game]
-pub const MINIMAP_UNIT_SIZE: i32 = 170;
 
 /// Scan radar enemy-detected minimap pulse tint RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
 pub const MINIMAP_RADAR_FOUND_RGBA: [u8; 4] = [255, 64, 64, 255];
