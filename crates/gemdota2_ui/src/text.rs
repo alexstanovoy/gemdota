@@ -722,14 +722,21 @@ impl Ui {
             };
             shaper.top = U::ZERO;
             let mut offset = 0;
+            let mut before = 0;
             for line in text.split('\n') {
                 let top = shaper.top;
+                before = out.lines.len();
                 shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
                 if let Some(height) = empty_line.filter(|_| line.trim().is_empty()) {
                     shaper.top = top + height;
                     out.size[1] = shaper.top;
                 }
                 offset += line.len() + 1;
+            }
+            // The game leaves a device pixel more below a last paragraph that takes several lines, but
+            // not where the sheet tells how high they are.
+            if given_height.is_none() && out.lines.len() > before + 1 {
+                out.size[1] += grid.shrink();
             }
             out
         };

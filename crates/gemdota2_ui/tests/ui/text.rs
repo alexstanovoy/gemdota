@@ -57,8 +57,8 @@ fn installed_font_advances_wrap_in_layout_units_and_an_idle_label_reuses_glyphs(
     let row = &ui.panels()[0];
     // RadianceM Regular OTF. head unitsPerEm 1000, hhea 849/-351, hmtx
     // advance 547. Glyphs of 20px are drawn at 19, where a digit is 10.39 pixels and takes ten.
-    // Two lines of 24, the second of which starts a pixel closer.
-    assert_eq!(row.geometry.rect, Rect::px(0, 0, 23, 47));
+    // Two lines of 24, the second of which starts a pixel closer, and the pixel below a wrapped one.
+    assert_eq!(row.geometry.rect, Rect::px(0, 0, 23, 48));
     let run = row.label.as_ref().unwrap();
     assert_eq!(run.lines.len(), 2);
     assert_eq!(run.lines[1].width, U::px(20));
@@ -88,7 +88,7 @@ fn installed_font_advances_wrap_in_layout_units_and_an_idle_label_reuses_glyphs(
         ui.viewport()
             .physical(ui.panels()[0].geometry.rect)
             .map(|n| n.raw()),
-        [0, 0, 46 * 64, 95 * 64]
+        [0, 0, 46 * 64, 96 * 64]
     );
 }
 
@@ -483,6 +483,38 @@ fn lines_of_a_paragraph_follow_each_other_as_in_the_game() {
             "at {screen:?}"
         );
     }
+}
+
+/// How high Dota (build 7029) makes labels of 14 px without a `line-height`, in lines of 16 pixels:
+/// those that tell of an upgrade in the window to choose one from, and in tooltips. Where the last
+/// paragraph takes more than one line there is one more pixel under it. An earlier one adds nothing.
+#[test]
+fn a_label_that_ends_in_a_wrapped_paragraph_has_a_pixel_more_below_it() {
+    const WRAPS: &str = "Creates a Cataclysm when Sun Strike is double tapped.";
+    let height = |text: &str, line_height: &str| {
+        let mut fonts = Fonts::default();
+        fonts.add_opentype(font("radiance-regular")).unwrap();
+        let style = "font-family: Radiance; font-size: 14px; width: 232px;";
+        let mut ui = label(text, &format!("{style} {line_height}"));
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let row = &ui.panels()[0];
+        let lines = row.label.as_ref().unwrap().lines.len();
+        (lines, row.geometry.rect.size[1].raw() / 64)
+    };
+    let two = format!("one\n{WRAPS}");
+    let wraps_first = format!("{WRAPS}\none");
+    for (text, wanted) in [
+        ("one", (1, 17)),
+        ("one\ntwo", (2, 33)),
+        (WRAPS, (2, 34)),
+        (&two, (3, 50)),
+        (&wraps_first, (3, 49)),
+    ] {
+        assert_eq!(height(text, ""), wanted, "{text:?}");
+    }
+    // Eighteen lines of a biography, whose sheet tells their height, have nothing more below them.
+    assert_eq!(height(WRAPS, "line-height: 24px;"), (2, 47));
 }
 
 /// How small a text is made depends on the height of its box as well as on its width.

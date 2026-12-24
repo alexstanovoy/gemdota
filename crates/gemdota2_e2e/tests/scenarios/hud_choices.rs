@@ -43,10 +43,8 @@ fn upgrades(screen: &Screen) -> HeroUpgrades {
     own.and_then(|own| own.upgrades).expect("the own upgrades")
 }
 
-/// Whether two places are the same but for what a stroke is rounded to.
 fn expect_place(seen: [usize; 4], filmed: [usize; 4], what: &'static str) {
-    let is_near = seen.iter().zip(&filmed).all(|(a, b)| a.abs_diff(*b) <= 2);
-    expect_that((seen, filmed), is_near, what);
+    expect_that((seen, filmed), seen == filmed, what);
 }
 
 /// Where the letters begin and end in a line of text, and the ground around them. They are at least
