@@ -2960,7 +2960,7 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         );
     }
 
-    // Live GPU Presenter resize E2E: 1280x720 (512px) -> 3840x2160 (1024px) -> 1280x720 (512px),
+    // Live GPU Presenter resize E2E: 1280x720 (1024px) -> 3840x2160 (2048px) -> 1280x720 (1024px),
     // exercising `Renderer::resize_overlay_glyph_atlas` / `Paint::replace_glyph_atlas` and reading
     // back rendered glyph pixels inside `TopBarHeroes` at every viewport!
     let make_target = |vp: [u32; 2], label: &str| {
@@ -3027,7 +3027,7 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         )
         .expect("attach Vulkan GPU for live-resize capture");
 
-    // Stage 1: 720p (512px glyph atlas).
+    // Stage 1: 720p (1024px glyph atlas).
     let target_720 = make_target([1280, 720], "live-resize-720p");
     let view_720 = target_720.create_view(&wgpu::TextureViewDescriptor::default());
     presenter
@@ -3042,13 +3042,13 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         [1280, 720],
         panel_rect(&presenter, "QueueActionLabel0"),
     );
-    if stats_720.side != 512 || ovf_720 != 0 || px_720 < 40 || luma_720 < 150 {
+    if stats_720.side != 1024 || ovf_720 != 0 || px_720 < 40 || luma_720 < 150 {
         panic!(
             "live-resize 720p baseline invalid: stats={stats_720:?} ovf={ovf_720} px={px_720} max_luma={luma_720}"
         );
     }
 
-    // Stage 2: live GPU resize -> 4K (1024px glyph atlas via Renderer::resize_overlay_glyph_atlas).
+    // Stage 2: live GPU resize -> 4K (2048px glyph atlas via Renderer::resize_overlay_glyph_atlas).
     at = at
         .after(gemdota2_engine::api::Duration::from_nanos(100_000_000))
         .expect("advance clock");
@@ -3076,7 +3076,7 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         )
         .expect("save live-resize 4K PNG");
     }
-    if stats_4k.side != 1024
+    if stats_4k.side != 2048
         || ovf_4k != 0
         || stats_4k.glyph_count == 0
         || px_4k < px_720 * 4
@@ -3128,7 +3128,7 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         }
     }
 
-    // Stage 3: live GPU resize back -> 720p (shrinks GPU glyph atlas 1024 -> 512 cleanly).
+    // Stage 3: live GPU resize back -> 720p (shrinks GPU glyph atlas 2048 -> 1024 cleanly).
     at = at
         .after(gemdota2_engine::api::Duration::from_nanos(100_000_000))
         .expect("advance clock");
@@ -3156,7 +3156,7 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         )
         .expect("save live-resize-back 720p PNG");
     }
-    if stats_back.side != 512 || ovf_back != 0 || px_back < 40 || luma_back < 150 {
+    if stats_back.side != 1024 || ovf_back != 0 || px_back < 40 || luma_back < 150 {
         panic!(
             "live-resize back to 720p GPU glyph readback invalid: stats={stats_back:?} ovf={ovf_back} px_back={px_back} max_luma={luma_back}"
         );

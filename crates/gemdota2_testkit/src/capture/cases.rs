@@ -5678,30 +5678,30 @@ fn verify_hidpi_text_and_glyph_atlas(
 pub fn menu_dashboard_1080p_case() -> TestCase {
     TestCase {
         id: "menu_dashboard_1080p",
-        description: "Main Menu at 1920x1080: Dota logo smoke/embers, 512px glyph atlas, balanced queue card lighting",
+        description: "Main Menu at 1920x1080: Dota logo smoke/embers, 1024px glyph atlas, balanced queue card lighting",
         build: |replay, pack| {
             let mut spec = build_menu_dashboard_home_play_replays(replay, pack);
             spec.id = "menu_dashboard_1080p".to_owned();
             spec.viewport = [1920, 1080];
             spec
         },
-        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [1920, 1080], 512, true),
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [1920, 1080], 1024, true),
     }
 }
 
-/// Main Menu at `3840×2160` (4K HiDPI): adaptive 1024px glyph atlas, zero eviction/overflow, Dota logo smoke/embers.
+/// Main Menu at `3840×2160` (4K HiDPI): adaptive 2048px glyph atlas, zero eviction/overflow, Dota logo smoke/embers.
 #[must_use]
 pub fn menu_dashboard_4k_case() -> TestCase {
     TestCase {
         id: "menu_dashboard_4k",
-        description: "Main Menu at 3840x2160 (4K HiDPI): 1024px glyph atlas, zero overflow/clipping, crisp 2x glyphs, Dota logo smoke/embers",
+        description: "Main Menu at 3840x2160 (4K HiDPI): 2048px glyph atlas, zero overflow/clipping, crisp 2x glyphs, Dota logo smoke/embers",
         build: |replay, pack| {
             let mut spec = build_menu_dashboard_home_play_replays(replay, pack);
             spec.id = "menu_dashboard_4k".to_owned();
             spec.viewport = [3840, 2160];
             spec
         },
-        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [3840, 2160], 1024, true),
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [3840, 2160], 2048, true),
     }
 }
 
@@ -5717,7 +5717,7 @@ pub fn hud_match_1080p_case() -> TestCase {
             spec.viewport = [1920, 1080];
             spec
         },
-        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [1920, 1080], 512, false),
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [1920, 1080], 1024, false),
     }
 }
 
@@ -5726,14 +5726,14 @@ pub fn hud_match_1080p_case() -> TestCase {
 pub fn hud_match_4k_case() -> TestCase {
     TestCase {
         id: "hud_match_4k",
-        description: "In-Match HUD + Shop Basics + Item Tooltip at 3840x2160 (4K HiDPI): 1024px glyph atlas, zero eviction/overflow, crisp 2x glyphs",
+        description: "In-Match HUD + Shop Basics + Item Tooltip at 3840x2160 (4K HiDPI): 2048px glyph atlas, zero eviction/overflow, crisp 2x glyphs",
         build: |replay, pack| {
             let mut spec = build_hud_shop_basics_green_use_tooltip(replay, pack);
             spec.id = "hud_match_4k".to_owned();
             spec.viewport = [3840, 2160];
             spec
         },
-        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [3840, 2160], 1024, false),
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [3840, 2160], 2048, false),
     }
 }
 

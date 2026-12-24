@@ -202,24 +202,24 @@ fn dense_text_ui(viewport: [i32; 2], sizes: &[u32]) -> Ui {
 
 #[test]
 fn modal_composite_overflow_grows_once_without_per_frame_thrash() {
-    // 12 distinct large font sizes overflow the 512px 720p base atlas (and require multi-step doubling).
+    // 12 distinct large font sizes overflow the 1024px 1080p base atlas (and require multi-step doubling).
     let sizes: Vec<u32> = (0..12).map(|i| 48 + i * 8).collect();
-    let ui = dense_text_ui([1280, 720], &sizes);
+    let ui = dense_text_ui([1920, 1080], &sizes);
 
     let mut surface =
         UiSurface::from_draw_list(ui.draw_list(), Vec::new(), BTreeMap::new()).expect("surface");
-    assert_eq!(surface.glyph_atlas_side(), 512);
+    assert_eq!(surface.glyph_atlas_side(), 1024);
 
-    // Frame 1 (modal composite path): overflows base 512px atlas and grows smoothly.
+    // Frame 1 (modal composite path): overflows the base atlas and grows smoothly.
     surface
         .refresh_draw_list_with_offscreen(ui.draw_list(), OffscreenAvailability::default())
         .expect("frame 1 grows atlas on overflow");
     let side_1 = surface.glyph_atlas_side();
     let overflows_1 = surface.glyph_atlas_overflows();
-    assert_eq!(side_1, 1024, "expected grown side 1024, got {side_1}");
+    assert_eq!(side_1, 2048, "expected grown side 2048, got {side_1}");
     assert_eq!(
         overflows_1, 1,
-        "expected exactly 1 overflow growth step (512 -> 1024), got {overflows_1}"
+        "expected exactly 1 overflow growth step (1024 -> 2048), got {overflows_1}"
     );
     assert!(
         surface.last_refresh_was_fresh_baseline(),
@@ -247,20 +247,20 @@ fn modal_composite_overflow_grows_once_without_per_frame_thrash() {
 }
 
 #[test]
-fn viewport_tier_resize_grows_to_1024_at_4k_and_shrinks_back_to_512_at_720p() {
+fn viewport_tier_resize_grows_to_2048_at_4k_and_shrinks_back_to_1024_at_720p() {
     let mut ui = dense_text_ui([1280, 720], &[18, 24]);
     let mut surface = UiSurface::new(&ui, Vec::new(), BTreeMap::new()).expect("surface");
     surface
         .refresh_with_offscreen(&ui, OffscreenAvailability::default())
         .expect("720p refresh");
-    assert_eq!(surface.glyph_atlas_side(), 512);
+    assert_eq!(surface.glyph_atlas_side(), 1024);
 
     ui.resize(Viewport::new(3840, 2160).expect("4k vp"));
     ui.flush();
     surface
         .refresh_with_offscreen(&ui, OffscreenAvailability::default())
         .expect("4K refresh");
-    assert_eq!(surface.glyph_atlas_side(), 1024);
+    assert_eq!(surface.glyph_atlas_side(), 2048);
     assert_eq!(surface.glyph_atlas_overflows(), 0);
 
     ui.resize(Viewport::new(1280, 720).expect("720p vp"));
@@ -268,6 +268,6 @@ fn viewport_tier_resize_grows_to_1024_at_4k_and_shrinks_back_to_512_at_720p() {
     surface
         .refresh_with_offscreen(&ui, OffscreenAvailability::default())
         .expect("return 720p refresh");
-    assert_eq!(surface.glyph_atlas_side(), 512);
+    assert_eq!(surface.glyph_atlas_side(), 1024);
     assert_eq!(surface.glyph_atlas_overflows(), 0);
 }

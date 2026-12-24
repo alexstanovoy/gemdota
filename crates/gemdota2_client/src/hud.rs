@@ -28,14 +28,15 @@ use std::{
     sync::Arc,
 };
 
-pub const GLYPH_ATLAS_SIDE: u32 = 512;
+pub const GLYPH_ATLAS_SIDE: u32 = 1024;
 pub const GLYPH_ATLAS_MAX_SIDE: u32 = 4096;
 pub const DEFAULT_OVERLAY_CAPACITY: u32 = 4096;
 
 /// Select the base shelf-packed R8 glyph atlas side length for a physical viewport.
-/// 720p/1080p stay at `512×512` (256 KiB; measured 72–80 rows at 1080p); HiDPI viewports
-/// above 1080p start at `1024×1024` (1 MiB; measured 122–137 rows at 4K) and grow
-/// dynamically up to `GLYPH_ATLAS_MAX_SIDE` on `PanoramaError::GlyphAtlasFull`.
+/// Up to 1080p it is `1024×1024` (1 MiB; measured 489 rows at 1080p). HiDPI viewports above that draw
+/// letters of four times the area and start at `2048×2048` (4 MiB; measured 1012 rows at 4K). Most of
+/// it goes to the soft shadows of texts. A full atlas doubles up to `GLYPH_ATLAS_MAX_SIDE` on
+/// `PanoramaError::GlyphAtlasFull`, and then every letter is drawn anew.
 #[must_use]
 pub const fn glyph_atlas_side_for_viewport(viewport: [u32; 2]) -> u32 {
     let max_dim = if viewport[0] > viewport[1] {
@@ -44,7 +45,7 @@ pub const fn glyph_atlas_side_for_viewport(viewport: [u32; 2]) -> u32 {
         viewport[1]
     };
     if max_dim > 1920 {
-        1024
+        2 * GLYPH_ATLAS_SIDE
     } else {
         GLYPH_ATLAS_SIDE
     }

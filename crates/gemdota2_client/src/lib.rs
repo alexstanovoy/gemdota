@@ -2614,7 +2614,7 @@ impl Client {
         self.overlay_atlas_generation
     }
 
-    /// Current R8 glyph atlas side length (`512` <= 1920 px, `1024` > 1920 px, growing up to
+    /// Current R8 glyph atlas side length (`1024` <= 1920 px, `2048` > 1920 px, growing up to
     /// `4096` on overflow) required by the active primary overlay `UiSurface`.
     #[must_use]
     pub fn overlay_glyph_atlas_side(&self) -> u32 {

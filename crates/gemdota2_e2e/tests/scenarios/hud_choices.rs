@@ -1,8 +1,8 @@
 //! What a player opens over the bar of a hero to choose from or to look up: what its Scepter and
 //! its Shard do, and which orbs make which spell. The places were measured on build 7029.
 use super::{
-    hud_demo::{press_control, wait},
-    hud_heroes::{colourfulness, demo_of, expect_that, panel, place, texts},
+    hud_demo::{item, open_shop, press_control, wait},
+    hud_heroes::{colourfulness, demo_of, demo_pack_dir, expect_that, panel, place, texts},
     screen::Screen,
 };
 use dotaoss_proto::{AbilitySlot, Cheat, HeroId, HeroUpgrades, SlotId};
@@ -419,4 +419,48 @@ fn no_other_hero_has_a_card_of_spells() {
         (buttons.count(), is_shown(&screen, &[CARD])),
         Expected::contract("Axe has neither the button nor the card", (0, false)),
     );
+}
+
+/// Letters that find no room in their atlas have all of them drawn anew into one twice as large, and
+/// the player waits for that. The menu and the match start with room for what they show.
+#[test]
+fn the_letters_of_the_menu_and_of_a_match_have_room_from_the_start() {
+    let _gpu = super::gpu_permit();
+    for size in [[1920, 1080], [3840, 2160]] {
+        let mut screen = Screen::with_menu(demo_pack_dir(), size);
+        let mut seen = Vec::new();
+        let mut look = |screen: &Screen, what: &'static str| {
+            let client = screen.presenter.client();
+            let (atlas, overflows) = client.active_glyph_atlas_stats().expect("letters");
+            seen.push((what, atlas.used_rows, atlas.side, overflows));
+        };
+        look(&screen, "home");
+        for page in ["TopBarHeroes", "TopBarCollection", "TopBarLearn"] {
+            screen.click(&[page], 30);
+            look(&screen, page);
+        }
+        screen.play_demo(HeroId::INVOKER);
+        screen.act(Action::Setup(Cheat::Levels { count: 14 }));
+        look(&screen, "match");
+        screen.click(&["abilities", "Ability5", "InvokerSpellCardButton"], 20);
+        look(&screen, "spells");
+        let slots = ["Ability0", "Ability1", "Ability2", "Ability5"];
+        for slot in slots {
+            let pixel = screen.middle_of(&["abilities", slot, "ButtonSize"]);
+            screen.hand(Gesture::Move, pixel);
+            wait(&mut screen, 40);
+        }
+        look(&screen, "tooltips");
+        screen.act(Action::Setup(Cheat::Item {
+            item: item("item_ultimate_scepter"),
+        }));
+        wait(&mut screen, MOVE_FRAMES);
+        press_key(&mut screen, "KeyZ");
+        look(&screen, "choice");
+        press_key(&mut screen, "Escape");
+        open_shop(&mut screen, "GridUpgradesTab");
+        look(&screen, "shop");
+        let is_roomy = seen.iter().all(|&(.., overflows)| overflows == 0);
+        expect_that((size, seen), is_roomy, "no letter was without room");
+    }
 }
