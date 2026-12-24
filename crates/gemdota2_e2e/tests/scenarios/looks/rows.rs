@@ -219,6 +219,66 @@ fn every_form_takes_the_place_of_the_body_in_the_world_and_on_the_portrait() {
     }
 }
 
+/// Which squares of a part of the picture an outline fills at least by half.
+fn filled(outline: &[bool], area: Area) -> Vec<bool> {
+    const SQUARE: usize = 10;
+    let columns = area[2] as usize;
+    let rows = outline.len() / columns;
+    let places = (0..rows / SQUARE).flat_map(|row| (0..columns / SQUARE).map(move |at| (row, at)));
+    let is_filled = |(row, column): (usize, usize)| {
+        let inside = (0..SQUARE * SQUARE).filter(|at| {
+            let [x, y] = [column * SQUARE + at % SQUARE, row * SQUARE + at / SQUARE];
+            outline[y * columns + x]
+        });
+        inside.count() * 2 >= SQUARE * SQUARE
+    };
+    places.map(is_filled).collect()
+}
+
+/// The same of the pictures of build 7029, by the names of the stages.
+fn filmed_outlines() -> impl Iterator<Item = (&'static str, Vec<bool>)> {
+    const COLUMNS: u32 = 36;
+    let rows = include_str!("outlines.tsv").lines();
+    rows.filter(|row| !row.starts_with('#')).map(|row| {
+        let (name, squares) = row.split_once('\t').expect("a name and its squares");
+        let squares = squares.split(' ').flat_map(|row| {
+            let row = u64::from_str_radix(row, 16).expect("a row of squares");
+            (0..COLUMNS).rev().map(move |at| row >> at & 1 == 1)
+        });
+        (name, squares.collect())
+    })
+}
+
+/// How much of what either of two outlines covers they share, of a hundred.
+fn shared(one: &[bool], other: &[bool]) -> usize {
+    let pairs = || one.iter().zip(other);
+    let both = pairs().filter(|(one, other)| **one && **other).count();
+    let either = pairs().filter(|(one, other)| **one || **other).count();
+    both * 100 / either.max(1)
+}
+
+/// It stands where the body of the game does, as large and turned the same way.
+#[test]
+fn every_form_covers_the_same_of_the_screen_as_in_the_game() {
+    const BELOW_THE_BAR: Area = [780, 460, 360, 300];
+    /// Of a hundred. Wings beat and small bodies hardly fill a square, which leaves 46 for a pig and 48
+    /// for a dragon. Turned another way they share 31 at the most.
+    const ALIKE: usize = 44;
+    let compared = filmed_outlines().map(|(id, filmed)| {
+        let row = ROW_STAGES.iter().find(|row| row.look.spell.id == id);
+        let row = row.expect("a stage that was filmed");
+        let own = outlines(row, BELOW_THE_BAR);
+        let [before, during] = own.map(|own| shared(&filled(&own, BELOW_THE_BAR), &filmed));
+        println!("{id}: {during} of 100 is shared, {before} without the form");
+        (id, during)
+    });
+    let unlike = compared.filter(|(_, shared)| *shared < ALIKE);
+    expect(
+        unlike.collect::<Vec<_>>(),
+        Expected::contract("each covers the same as on film", Vec::new()),
+    );
+}
+
 /// His body at night has none of its wings on it, unlike those of others.
 #[test]
 fn night_stalker_spreads_his_wings_at_night() {

@@ -433,6 +433,15 @@ fn the_portrait_of_who_rolls_away_shows_glowing_eyes_in_the_dark() {
     hold("both eyes glow", eyes.iter().all(|&eye| eye >= 3), eyes);
 }
 
+/// The lights of the portrait would draw a cyan edge all around her.
+#[test]
+fn nothing_shines_on_the_portrait_of_who_rolls_away() {
+    let frame = portrait_of("bex_howling_mass");
+    let cyan = count(frame, PORTRAIT, |[r, g, b]| b > 90 && g > 90 && b - r > 35);
+    // None to 4 on film of build 7029.
+    hold("no light falls on her", cyan <= 10, cyan);
+}
+
 #[test]
 fn the_eyes_and_the_mouth_of_a_demon_glow_on_its_portrait() {
     const MOUTH: Area = [585, 1000, 33, 40];
