@@ -1,3 +1,4 @@
+mod body;
 mod filter;
 mod surface;
 use super::*;
@@ -368,6 +369,11 @@ impl Reader<'_> {
         }
         let maps = self.vertex_maps()?;
         Ok(Cloth {
+            spans: self.spans()?,
+            prisms: self.prisms(&nodes)?,
+            sides: self.sides()?,
+            presses: self.presses(&maps)?,
+            ropes: self.ropes(&nodes)?,
             nodes,
             pinned,
             driven,

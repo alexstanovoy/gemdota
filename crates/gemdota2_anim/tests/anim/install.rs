@@ -1339,6 +1339,97 @@ fn cloth_surface_shapes_and_twist_chains_come_from_their_phys_tables() {
     }
 }
 
+/// How far the bones of a ball's skin reach across, along and up.
+fn reach_of_a_ball(graph: &SequenceGraph) -> glam::Vec3 {
+    let mut pose = PoseSampler::new(graph);
+    let idle = graph.activity("ACT_DOTA_IDLE").unwrap();
+    let idle = graph.select(idle, &[], KEY).unwrap();
+    pose.layer(
+        idle,
+        Cycle::fraction(0),
+        Weight::ONE,
+        &PoseInputs::new(graph),
+    )
+    .unwrap();
+    let mut bones = BoneMatrices::new(graph);
+    bones.solve(graph, pose.local()).unwrap();
+    let skin = graph.rig().bones.iter().zip(bones.model());
+    let skin = skin.filter(|(bone, _)| bone.name.starts_with("blob_ult"));
+    let places: Vec<_> = skin.map(|(_, bone)| bone.w_axis.truncate()).collect();
+    let low = places.iter().copied().reduce(glam::Vec3::min).unwrap();
+    let high = places.iter().copied().reduce(glam::Vec3::max).unwrap();
+    high - low
+}
+
+/// In the game the ball lies about as wide as this. Its model is a sphere.
+#[test]
+fn a_ball_of_flesh_sinks_and_spreads_under_its_own_weight() {
+    let bytes = install().bytes("models/heroes/bex/bex_ultimate.vmdl_c");
+    let resource = heatel::Resource::parse(&bytes).unwrap();
+    for read in [SequenceGraph::read, SequenceGraph::read_lazy] {
+        let mut graph = read(&resource).unwrap();
+        let cloth = graph.cloth().unwrap();
+        assert_eq!((cloth.prism_count(), cloth.span_count()), (266, 532));
+        let settled = graph.settled().unwrap();
+        assert_eq!(settled, graph.settled().unwrap());
+        let round = reach_of_a_ball(&read(&resource).unwrap());
+        assert!(
+            (round - glam::Vec3::splat(195.5)).abs().max_element() < 2.,
+            "{round}"
+        );
+        graph.settle(settled).unwrap();
+        let spread = reach_of_a_ball(&graph);
+        let known = glam::Vec3::new(286., 268., 195.);
+        assert!((spread - known).abs().max_element() < 6., "{spread}");
+    }
+}
+
+/// The jaws of the ball open and shut where its skin has gone, about their own joints.
+#[test]
+fn what_hangs_on_a_settled_bone_moves_about_it_as_the_clip_says() {
+    let bytes = install().bytes("models/heroes/bex/bex_ultimate.vmdl_c");
+    let resource = heatel::Resource::parse(&bytes).unwrap();
+    let mut graphs = [(); 2].map(|()| SequenceGraph::read(&resource).unwrap());
+    let settled = graphs[1].settled().unwrap();
+    graphs[1].settle(settled).unwrap();
+    let from_head = graphs.each_ref().map(|graph| {
+        let bite = graph.sequence_named("@blob_monster_idle_biting").unwrap();
+        let mut pose = PoseSampler::new(graph);
+        pose.layer(
+            bite,
+            Cycle::fraction(1 << 30),
+            Weight::ONE,
+            &PoseInputs::new(graph),
+        )
+        .unwrap();
+        let mut bones = BoneMatrices::new(graph);
+        bones.solve(graph, pose.local()).unwrap();
+        let place = |name: &str| bones.model()[graph.bone(name).unwrap().index()];
+        let head = place("head_A_0").inverse();
+        (
+            head * place("head_A_jaw_0_L"),
+            head * place("head_A_jaw_0_R"),
+        )
+    });
+    let [(left, right), (settled_left, settled_right)] = from_head;
+    assert!(
+        left.abs_diff_eq(settled_left, 0.02),
+        "{left} {settled_left}"
+    );
+    assert!(
+        right.abs_diff_eq(settled_right, 0.02),
+        "{right} {settled_right}"
+    );
+}
+
+#[test]
+fn a_body_that_is_not_soft_keeps_the_shape_of_its_model() {
+    for unit in ["dark_willow", "spectre", "gyrocopter"] {
+        let graph = load(install(), unit);
+        assert!(graph.settled().unwrap().is_empty(), "{unit}");
+    }
+}
+
 #[test]
 fn vertex_maps_restrict_collider_targets_in_model_node_space() {
     let graph = load(install(), "oracle");

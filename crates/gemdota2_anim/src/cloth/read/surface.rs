@@ -87,7 +87,7 @@ fn shape(corners: &[(usize, Vec3, f32)], slack: f32, out: &mut Vec<Rod>) -> Resu
 }
 
 impl Reader<'_> {
-    fn indices<const N: usize>(&self, row: &Value) -> Result<[usize; N]> {
+    pub(super) fn indices<const N: usize>(&self, row: &Value) -> Result<[usize; N]> {
         let raw = array(row, "nNode")?;
         if raw.len() != N {
             return Err(DecodeError::InvalidFormat("cloth bending node count"));

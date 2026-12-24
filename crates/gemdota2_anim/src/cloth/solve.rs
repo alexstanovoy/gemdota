@@ -10,6 +10,8 @@ pub struct ClothSim<'a> {
     cloth: &'a Cloth,
     last: Option<GameTime>,
     goals: Vec<Mat4>,
+    /// How far each node goes toward its goal in a step, for the sake of a press.
+    pressed: Vec<f32>,
     controls: Vec<effect::Control>,
     positions: Vec<Vec3>,
     previous: Vec<Vec3>,
@@ -31,6 +33,7 @@ impl<'a> ClothSim<'a> {
             cloth,
             last: None,
             goals: vec![Mat4::IDENTITY; n],
+            pressed: vec![0.0; n],
             controls: vec![effect::Control::default(); n],
             positions: vec![Vec3::ZERO; n],
             previous: vec![Vec3::ZERO; n],
@@ -119,6 +122,7 @@ impl<'a> ClothSim<'a> {
             return Err("invalid cloth inverse");
         }
         self.anchors(entity, bones);
+        self.cloth.press(&mut self.goals, &mut self.pressed, scale);
         let last = self.last.replace(at);
         let Some(last) = last else {
             for (position, goal) in self.positions.iter_mut().zip(&self.goals) {
@@ -194,7 +198,8 @@ impl<'a> ClothSim<'a> {
             let velocity = self.velocity[i] * damping + acceleration * dt;
             let next = self.positions[i] + velocity * dt;
             let attraction = (1.0 - libm::expf(-node.attraction.max(0.0) * dt))
-                .max(control.stiffness.clamp(0.0, 1.0));
+                .max(control.stiffness.clamp(0.0, 1.0))
+                .max(self.pressed[i]);
             self.positions[i] = next.lerp(goal, attraction);
         }
         for follow in &self.cloth.follows {
@@ -225,6 +230,7 @@ impl<'a> ClothSim<'a> {
             self.positions[rod.b] -= correction * (1.0 - wa);
         }
         cloth.bend(&mut self.positions, scale);
+        cloth.keep_shape(&mut self.positions, &self.goals, scale);
         for cap in &cloth.colliders {
             let frame = self.goals[cap.node];
             let a = frame.transform_point3(cap.a);

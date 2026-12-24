@@ -1,8 +1,10 @@
 //! PHYS is presentation history. The solver advances only on explicit anchors,
 //! outside gameplay decisions and picking.
 mod bend;
+mod body;
 mod effect;
 use bend::{Axial, Bend};
+use body::{Press, Prism, Side, Span};
 mod read;
 use crate::{BoneId, SequenceGraph};
 pub use effect::{ClothAction, ClothCue, ClothEffect, Turbulence, Vortex};
@@ -141,6 +143,11 @@ pub struct Cloth {
     bends: Vec<Bend>,
     axial: Vec<Axial>,
     twists: Vec<Twist>,
+    spans: Vec<Span>,
+    prisms: Vec<Prism>,
+    sides: Vec<Side>,
+    presses: Vec<Press>,
+    ropes: Vec<BoneId>,
     maps: Vec<VertexMap>,
     effects: Vec<ClothEffect>,
     boxes: Vec<BoxCollider>,

@@ -192,6 +192,8 @@ pub struct SequenceGraph {
     sequences: Vec<Sequence>,
     clips: Vec<ClipSlot>,
     lazy: Option<Mutex<LazyDecodeState>>,
+    /// How each clip is moved once it is decoded.
+    moves: Vec<(usize, crate::BonePose)>,
     lazy_decode_errors: AtomicU32,
     /// The particle systems each clip starts, known before its tracks are decoded.
     clip_particles: Vec<Box<[String]>>,
@@ -313,6 +315,7 @@ impl SequenceGraph {
             sequences,
             clips,
             lazy,
+            moves: Vec::new(),
             lazy_decode_errors: AtomicU32::new(0),
             clip_particles,
             masks,
@@ -341,7 +344,8 @@ impl SequenceGraph {
             .min(crate::clip::MAX_CLIP_TRACK_BYTES);
         let mut clip_budget = start_budget;
         match Clip::decode(&mut state.set.clips[index], tracks, &mut clip_budget) {
-            Ok(clip) => {
+            Ok(mut clip) => {
+                clip.carry(&self.moves);
                 let spent = start_budget.saturating_sub(clip_budget);
                 state.remaining_budget = state.remaining_budget.saturating_sub(spent);
                 Some(clip)
@@ -351,6 +355,23 @@ impl SequenceGraph {
                 None
             }
         }
+    }
+
+    /// Have a soft body rest as [`SequenceGraph::settled`] tells, in whatever it plays. To be done
+    /// once, before anything is played.
+    pub fn settle(&mut self, moves: Vec<(usize, crate::BonePose)>) -> Result<(), DecodeError> {
+        for &(bone, moved) in &moves {
+            let bind = self.skeleton.bind.get_mut(bone);
+            let bind = bind.ok_or(DecodeError::InvalidFormat("a settled bone out of range"))?;
+            *bind = moved.before(*bind);
+        }
+        for slot in &mut self.clips {
+            if let ClipSlot::Ready(clip) = slot {
+                clip.carry(&moves);
+            }
+        }
+        self.moves = moves;
+        Ok(())
     }
 
     /// Count of lazy clip decodes that failed (corrupt clip, budget overflow, or poisoned lock).

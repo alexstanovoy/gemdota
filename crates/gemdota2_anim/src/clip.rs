@@ -26,6 +26,12 @@ impl Rotation {
         self.0
     }
 
+    /// None of what does not turn, for want of any length.
+    pub fn from_bits(bits: [i32; 4]) -> Option<Self> {
+        let is_bounded = bits.iter().all(|part| (-UNIT..=UNIT).contains(part));
+        (is_bounded && bits != [0; 4]).then(|| Self::unit(bits))
+    }
+
     pub(crate) fn import(q: [f32; 4]) -> Result<Self, DecodeError> {
         let norm = q
             .iter()
@@ -107,6 +113,43 @@ pub struct BonePose {
 }
 
 impl BonePose {
+    /// A move and a turn without a change in size.
+    pub(crate) fn rigid(translation: [f32; 3], rotation: [f32; 4]) -> Result<Self, DecodeError> {
+        Ok(Self {
+            translation: position(translation)?,
+            rotation: Rotation::import(rotation)?,
+            scale: SCALE,
+        })
+    }
+
+    /// Where what is at `translation` comes to by this move and turn.
+    fn carry(self, translation: [i64; 3]) -> [i64; 3] {
+        // Sums and products of f64 are the same on all machines.
+        let [x, y, z, w] = self
+            .rotation
+            .0
+            .map(|part| f64::from(part) / f64::from(UNIT));
+        let [a, b, c] = translation.map(|part| part as f64);
+        let [d, e, f] = [y * c - z * b, z * a - x * c, x * b - y * a].map(|part| part * 2.0);
+        let turned = [
+            a + w * d + y * f - z * e,
+            b + w * e + z * d - x * f,
+            c + w * f + x * e - y * d,
+        ];
+        std::array::from_fn(|axis| {
+            self.translation[axis].saturating_add(turned[axis].round() as i64)
+        })
+    }
+
+    /// `pose` after this move and turn.
+    pub(crate) fn before(self, pose: Self) -> Self {
+        Self {
+            translation: self.carry(pose.translation),
+            rotation: self.rotation.compose(pose.rotation),
+            scale: pose.scale,
+        }
+    }
+
     pub const IDENTITY: Self = Self {
         translation: [0; 3],
         rotation: Rotation::IDENTITY,
@@ -296,6 +339,19 @@ impl Clip {
         })
     }
 
+    /// Has what it plays start from bones that have been moved. A clip that adds to another one
+    /// adds as much as before.
+    pub(crate) fn carry(&mut self, moves: &[(usize, BonePose)]) {
+        if self.flags.additive || self.flags.delta {
+            return;
+        }
+        for &(bone, moved) in moves {
+            if let Some(track) = self.bones.get_mut(bone) {
+                track.carry(moved);
+            }
+        }
+    }
+
     pub fn walk_rate(&self, observed: Speed) -> Option<Rate> {
         Some(Rate {
             clip: observed.0,
@@ -316,6 +372,15 @@ impl Cycle {
 }
 
 impl BoneTrack {
+    fn carry(&mut self, moved: BonePose) {
+        for key in &mut self.position {
+            key.value = moved.carry(key.value);
+        }
+        for key in &mut self.rotation {
+            key.value = moved.rotation.compose(key.value);
+        }
+    }
+
     pub fn sample(&self, time: Span, base: BonePose) -> BonePose {
         BonePose {
             translation: sample(&self.position, time, base.translation, |a, b, w| {
