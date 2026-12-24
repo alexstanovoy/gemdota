@@ -381,7 +381,15 @@ impl Cosmetics {
         let mut portrait = if self.portraits.is_empty() {
             None
         } else {
-            self.portrait_for(form.portrait.unwrap_or(form.model), plan)?
+            let entry = form.portrait.unwrap_or(form.model);
+            let portrait = self.portrait_for(entry, plan)?;
+            // Whatever a row says of a portrait is said of one that there is.
+            if portrait.is_none() && form.tells_of_portrait() {
+                return Err(Error::Cue {
+                    row: format!("{}: portraits.txt has no {entry}", form.name),
+                });
+            }
+            portrait
         };
         if let Some(portrait) = &mut portrait {
             portrait.pose = form.portrait_pose.map(str::to_owned);
@@ -917,6 +925,25 @@ fn portrait(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_form_that_names_a_portrait_the_game_does_not_have_is_an_error() {
+        let install = Install::open(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let install = install.expect("open install");
+        let cosmetics = Cosmetics::read(&install).expect("read portraits.txt");
+        let rows = super::super::forms::rows().expect("the table");
+        let named = rows.into_iter().find(|row| row.portrait.is_some());
+        let mut row = named.expect("a form with a portrait of its own");
+        let mut plan = Plan::new(gemdota2_assets::Tier::Bc, 0);
+        let looks = cosmetics.form(&row, None, &mut plan).expect("its looks");
+        let portrait = looks.portrait.expect("its portrait");
+        assert!(portrait.pose.is_some() && portrait.effect.is_some());
+        row.portrait = Some("nobodys_portrait");
+        let refused = cosmetics.form(&row, None, &mut plan).expect_err("no entry");
+        let refused = refused.to_string();
+        assert!(refused.contains("nobodys_portrait"), "{refused}");
+        assert!(refused.contains(row.name), "{refused}");
+    }
 
     #[test]
     fn parse_full_body_loadout_table_rejects_malformed_or_missing_root() {

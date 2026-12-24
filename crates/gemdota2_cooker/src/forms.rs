@@ -33,6 +33,13 @@ pub struct Row {
     pub portrait_effect: Option<&'static str>,
 }
 
+impl Row {
+    pub(super) fn tells_of_portrait(&self) -> bool {
+        let told = [self.portrait, self.portrait_pose, self.portrait_effect];
+        told.iter().any(Option::is_some)
+    }
+}
+
 /// Every row of the table.
 pub fn rows() -> Result<Vec<Row>> {
     read(TABLE)
