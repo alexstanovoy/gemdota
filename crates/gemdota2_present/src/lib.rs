@@ -283,6 +283,8 @@ pub(crate) struct GpuScene {
     refused_particles: Refusals<Link<Texture>>,
     live_particles: LiveParticleEngine,
     drawn_models: Vec<DrawnModel>,
+    /// The skins that particles picked of models without them, for each to be told of once.
+    missing_skins: BTreeSet<(Link<Model>, u32)>,
     had_live_particles: bool,
     /// What a dispatch there was no room for should have told its effects.
     untold: Vec<(ParticleEffectId, ParticleAction)>,
@@ -3038,6 +3040,7 @@ impl GpuScene {
             particle_models: BTreeMap::new(),
             refused_particle_models: Refusals::default(),
             drawn_models: Vec::new(),
+            missing_skins: BTreeSet::new(),
             scene_worlds: BTreeMap::new(),
             refused_scene_worlds: Refusals::default(),
             portrait_bg_pages: BTreeMap::new(),
@@ -4050,6 +4053,17 @@ impl GpuScene {
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return Ok(false);
         };
+        for drawn in &self.drawn_models {
+            let (model, skin) = (drawn.key.link, drawn.live.skin);
+            let is_missing = u32::from(drawn.key.skin) != skin;
+            if is_missing && self.missing_skins.insert((model, skin)) {
+                tracing::debug!(
+                    ?model,
+                    skin,
+                    "a particle picks a skin its model does not have"
+                );
+            }
+        }
         let wanted: BTreeSet<_> = self.drawn_models.iter().map(|drawn| drawn.key).collect();
         let mut admitted = false;
         for key in wanted {
