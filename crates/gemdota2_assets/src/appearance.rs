@@ -115,6 +115,8 @@ pub struct Appearance {
     pub equipment: Vec<Equipment>,
     pub changes: Vec<Visual>,
     pub portrait: Option<Portrait>,
+    /// How its face moves on the portrait by itself, blinking and all.
+    pub expression: Option<Expression>,
     pub anim: AnimBindings,
 }
 wire!(Appearance {
@@ -126,8 +128,43 @@ wire!(Appearance {
     equipment,
     changes,
     portrait,
+    expression,
     anim
 });
+
+/// A scene of a face alone, over and over.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Expression {
+    /// It goes back to the first of these seconds on reaching the second.
+    pub looping: Option<[f32; 2]>,
+    pub moves: Vec<ExpressionMove>,
+}
+wire!(Expression { looping, moves });
+
+/// What some controls of the face do for a while.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExpressionMove {
+    /// The seconds of the scene it begins and ends at.
+    pub span: [f32; 2],
+    /// How much of it shows: seconds into it, the share, and the slopes in and out of there.
+    pub ramp: Vec<[f32; 4]>,
+    pub controls: Vec<ExpressionControl>,
+}
+wire!(ExpressionMove {
+    span,
+    ramp,
+    controls
+});
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExpressionControl {
+    pub name: String,
+    /// What a key of 0 and one of 1 stand for.
+    pub range: [f32; 2],
+    /// Seconds into the move, and the value there.
+    pub keys: Vec<[f32; 2]>,
+}
+wire!(ExpressionControl { name, range, keys });
 
 #[derive(Clone, Debug)]
 pub struct Equipment {

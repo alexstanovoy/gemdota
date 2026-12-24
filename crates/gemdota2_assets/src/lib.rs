@@ -28,8 +28,8 @@ mod wire;
 
 pub use aligned::{AlignedBuf, AlignedBufMut, BulkBytes, BulkSlice, ByteSpan};
 pub use appearance::{
-    AnimBindings, Appearance, AttackAnimData, CastAnimData, LoadoutPortrait, ModifierTier,
-    Selection,
+    AnimBindings, Appearance, AttackAnimData, CastAnimData, Expression, ExpressionControl,
+    ExpressionMove, LoadoutPortrait, ModifierTier, Selection,
 };
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
@@ -40,11 +40,11 @@ pub use cue::{
 };
 pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{
-    Aghanim, AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon,
-    HeroDemoArgKind, HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction, HeroDemoUnitSpawner,
-    HeroScriptMeta, MapAssets, MatchDescriptor, NamedParticle, NamedPath, ObjectivePose,
-    ObjectiveState, ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter,
-    SceneWorldEntry, ScriptUpgrade, UnitCombatMeta,
+    Aghanim, AppearanceBinding, BootDescriptor, FormBinding, HERO_LOADOUT_SCENE_BUCKET,
+    HeroDemoAddon, HeroDemoArgKind, HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction,
+    HeroDemoUnitSpawner, HeroScriptMeta, MapAssets, MatchDescriptor, NamedParticle, NamedPath,
+    ObjectivePose, ObjectiveState, ParticleBinding, PingLook, PlacedUnit, SceneCamera,
+    SceneParticleEmitter, SceneWorldEntry, ScriptUpgrade, UnitCombatMeta,
 };
 pub use hud::{
     DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, MinimapIcon,

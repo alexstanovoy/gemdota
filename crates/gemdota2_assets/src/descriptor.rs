@@ -2,7 +2,7 @@
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
     Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame,
-    MinimapArt, ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel,
+    MinimapArt, ParticleSet, Result, Scale, ShopCatalog, SoundBank, SourceMap, SourceModel,
     SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
     appearance::Portrait,
     schema::Id,
@@ -280,6 +280,49 @@ pub struct AppearanceBinding {
     pub appearance: Link<Appearance>,
 }
 wire!(AppearanceBinding { name, appearance });
+
+/// What a unit looks like for as long as it has a modifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormBinding {
+    /// The modifier, by its name in the game.
+    pub modifier: String,
+    /// The least level of the ability it comes from. The form of the highest level reached counts.
+    pub level: u8,
+    /// How many times as large it is as the unit is without it.
+    pub scale: Scale,
+    pub appearance: Link<Appearance>,
+}
+wire!(FormBinding {
+    modifier,
+    level,
+    scale,
+    appearance
+});
+
+/// A mark that players set on the ground for each other, as the ping wheel of the game has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PingLook {
+    /// Its number on the wheel.
+    pub number: u8,
+    pub system: String,
+    /// None for the colour of whose mark it is.
+    pub colour: Option<[u8; 3]>,
+    pub radius: f32,
+    /// How long it stays.
+    pub seconds: f32,
+    /// How far over the ground its sign hangs, and how much farther over a unit.
+    pub lift: f32,
+    pub lift_over_unit: f32,
+}
+wire!(PingLook {
+    number,
+    system,
+    colour,
+    radius,
+    seconds,
+    lift,
+    lift_over_unit
+});
 
 /// What an objective of the map is to those who may take it, as far as it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -888,6 +931,9 @@ pub struct MatchDescriptor {
     pub ability_particles: Vec<ParticleBinding>,
     pub unit_combat_meta: Vec<UnitCombatMeta>,
     pub selection_particles: Vec<NamedParticle>,
+    /// In the order of their modifiers, and of the levels of each.
+    pub forms: Vec<FormBinding>,
+    pub pings: Vec<PingLook>,
     pub hero_demo: Option<HeroDemoAddon>,
 }
 wire!(MatchDescriptor {
@@ -900,6 +946,8 @@ wire!(MatchDescriptor {
     ability_particles,
     unit_combat_meta,
     selection_particles,
+    forms,
+    pings,
     hero_demo,
 });
 
@@ -930,6 +978,7 @@ impl MatchDescriptor {
         for p in &self.selection_particles {
             out.push(p.set.id());
         }
+        out.extend(self.forms.iter().map(|form| form.appearance.id()));
         if let Some(addon) = &self.hero_demo {
             addon.referenced_links(&mut out);
         }
@@ -943,6 +992,8 @@ impl MatchDescriptor {
             self.ability_particles.len(),
             self.unit_combat_meta.len(),
             self.selection_particles.len(),
+            self.forms.len(),
+            self.pings.len(),
         ];
         if counts.into_iter().any(|n| n > MAX_TABLE) {
             return Err(Error::Limit("match descriptor table"));
@@ -959,6 +1010,19 @@ impl MatchDescriptor {
         }
         for sel in &self.selection_particles {
             validate_path(&sel.path)?;
+        }
+        let form_order = |one: &FormBinding, other: &FormBinding| {
+            (&one.modifier, one.level) < (&other.modifier, other.level)
+        };
+        if !self.forms.is_sorted_by(form_order) {
+            return Err(Error::Invalid("form order"));
+        }
+        for ping in &self.pings {
+            validate_path(&ping.system)?;
+            let sizes = [ping.radius, ping.seconds, ping.lift, ping.lift_over_unit];
+            if !sizes.iter().all(|size| size.is_finite()) {
+                return Err(Error::Invalid("ping size"));
+            }
         }
         self.shop_catalog.validate()?;
         for binding in &self.ability_particles {

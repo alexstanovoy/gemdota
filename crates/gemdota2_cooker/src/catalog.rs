@@ -43,6 +43,8 @@ pub struct UnitTemplate {
     /// `.vpcf` systems its class starts with every windup.
     pub windup_particles: Vec<String>,
     pub objective_poses: Vec<ObjectivePose>,
+    /// The scene its face plays by itself, from Dota KV `IdleExpression`.
+    pub idle_expression: Option<String>,
     /// Auto-attack `.vpcf` projectile path from Dota KV `ProjectileModel`.
     pub projectile_model: Option<String>,
 }
@@ -166,6 +168,10 @@ impl Catalog {
                 projectile_collision_size: length("ProjectileCollisionSize")?,
                 windup_particles: class_windup_particles(entry.nonempty("BaseClass"), team),
                 objective_poses: class_objective_poses(entry.nonempty("BaseClass")),
+                idle_expression: inherit(&definitions, name, "IdleExpression")?
+                    .map(str::trim)
+                    .filter(|scene| !scene.is_empty())
+                    .map(str::to_owned),
                 projectile_model,
             });
         }
@@ -234,6 +240,7 @@ impl Catalog {
                     ring_radius: None,
                     minimap_icon: None,
                     minimap_icon_size: None,
+                    idle_expression: None,
                     level: None,
                     considered_hero: false,
                     projectile_collision_size: None,

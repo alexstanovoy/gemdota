@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Install, Plan, UnitTemplate, catalog::scale};
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Appearance, LoadoutPortrait, Selection,
+    Appearance, LoadoutPortrait, Selection, TemplateId,
     appearance::{Background, Choice, Equipment, Field, Light, Part, Portrait, StyleId, Visual},
     texture::Class,
 };
@@ -363,7 +363,40 @@ impl Cosmetics {
             equipment,
             changes,
             portrait,
+            expression: super::expression::of(install, unit)?,
             anim: unit.anim.clone(),
+        })
+    }
+
+    /// The looks of a unit that a modifier has turned into this. It wears nothing, and acts as the
+    /// unit does.
+    pub(super) fn form(
+        &self,
+        form: &super::forms::Row,
+        unit: Option<&UnitTemplate>,
+        plan: &mut Plan,
+    ) -> Result<Appearance> {
+        let portrait = if self.portraits.is_empty() {
+            None
+        } else {
+            self.portrait_for(form.model, plan)?
+        };
+        Ok(Appearance {
+            template: TemplateId::named(&format!("{}/{}", form.modifier, form.level)),
+            hero: unit.and_then(|unit| unit.hero),
+            placement: None,
+            scale: form.scale,
+            base: Part {
+                model: plan.distant_model(form.model, Class::Hero)?,
+                skin: form.skin,
+                groups: Vec::new(),
+                bone_merge: Vec::new(),
+            },
+            equipment: Vec::new(),
+            changes: Vec::new(),
+            portrait,
+            expression: None,
+            anim: unit.map(|unit| unit.anim.clone()).unwrap_or_default(),
         })
     }
 

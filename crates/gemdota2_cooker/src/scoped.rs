@@ -19,9 +19,9 @@ use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
 use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
-    Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
-    IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, MinimapIcon, NamedParticle,
-    NamedPath, Pack, ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter,
+    Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, FormBinding, HeroArt,
+    HeroScriptMeta, IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, MinimapIcon,
+    NamedParticle, NamedPath, Pack, ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter,
     SceneWorldEntry, ShopCatalog, SourcePanorama, Texture, Tier, UnitCombatMeta,
     dota_7029_constants::{
         ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY, SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
@@ -605,6 +605,36 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             unit_count += 1;
         }
     }
+    let mut form_bindings = Vec::new();
+    for form in super::forms::rows()? {
+        // What heroes turn into goes with them, and what they make of others with every match.
+        let owner = match hero_model_subdir(form.model) {
+            Some(dir) => match hero_model_dir_to_id.get(&dir) {
+                Some(owner) => Some(owner),
+                None => continue,
+            },
+            None if roots.heroes.is_empty() => continue,
+            None => None,
+        };
+        if !install.contains_resource(form.model) {
+            continue;
+        }
+        let owner = owner.and_then(|owner| roots.heroes.get_mut(owner));
+        let unit = owner.as_ref();
+        let unit = unit.and_then(|owner| catalog.named(&owner.template_name));
+        let looks = cosmetics.form(&form, unit, &mut plan)?;
+        let link = plan.appearance(looks)?;
+        match owner {
+            Some(owner) => owner.roots.insert(link.id()),
+            None => roots.match_core.insert(link.id()),
+        };
+        form_bindings.push(FormBinding {
+            modifier: form.modifier.to_owned(),
+            level: form.level,
+            scale: form.scale,
+            appearance: link,
+        });
+    }
     for map in &mut maps {
         let drawn = |unit: &PlacedUnit| cooked_appearances.contains(&unit.name);
         map.placed_units.retain(drawn);
@@ -1150,6 +1180,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     hero_meta.dedup_by(|a, b| a.key == b.key);
 
     let mut selection_particles: Vec<NamedParticle> = Vec::new();
+    let mut pings = Vec::new();
     if options.include_particles {
         let mut owners: BTreeMap<&str, u16> = BTreeMap::new();
         for (hero, kit) in &hero_abilities {
@@ -1184,8 +1215,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 }
             }
         }
+        pings = super::pings::looks(&install)?;
         let shown = SELECTION_PARTICLE_PATHS.into_iter();
-        for raw_path in shown.chain(WORLD_PARTICLE_PATHS) {
+        let shown = shown.chain(WORLD_PARTICLE_PATHS);
+        let marks: BTreeSet<&str> = pings.iter().map(|ping| &*ping.system).collect();
+        for raw_path in shown.chain(marks) {
             let norm = normalize_asset_path(raw_path);
             if install.contains_resource(&norm) {
                 let set = plan.distant_particle(&norm, Class::Hero)?;
@@ -1372,6 +1406,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         ability_particles,
         unit_combat_meta,
         selection_particles,
+        forms: form_bindings,
+        pings,
         hero_demo,
     };
     roots.boot_descriptor = Some(plan.set_boot_descriptor(boot_descriptor.clone()));

@@ -1,0 +1,17 @@
+# What a modifier makes of whoever has it, in Dota 7.42a, build 7029.
+# Measured there: the model and the scale of a unit before the modifier and once it has settled.
+#
+# modifier, the least level of its ability, model, skin, how many times as large as without it
+modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1
+modifier_dragon_knight_dragon_form	1	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	0	1.1
+modifier_dragon_knight_dragon_form	2	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	1	1.15
+modifier_dragon_knight_dragon_form	3	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	2	1.2
+modifier_dragon_knight_dragon_form	4	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	3	1.3
+modifier_lion_voodoo	1	models/props_gameplay/frog.vmdl	0	1
+modifier_lone_druid_true_form	1	models/heroes/lone_druid/true_form.vmdl	0	0.9
+modifier_lycan_shapeshift	1	models/heroes/lycan/lycan_wolf.vmdl	0	1
+modifier_muerta_pierce_the_veil_buff	1	models/heroes/muerta/muerta_ult.vmdl	0	1.3
+modifier_shadow_shaman_voodoo	1	models/props_gameplay/chicken.vmdl	0	1
+modifier_sheepstick_debuff	1	models/props_gameplay/pig.vmdl	0	1
+modifier_terrorblade_metamorphosis	1	models/heroes/terrorblade/demon.vmdl	0	0.9
+modifier_undying_flesh_golem	1	models/heroes/undying/undying_flesh_golem.vmdl	0	1.15

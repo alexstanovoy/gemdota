@@ -122,6 +122,9 @@ crate::aligned::bundle_wire_enum!(WorldChunkVertices {
 pub struct WorldChunk {
     /// Draw priority (`0` = terrain, `1` = water, `2` = static prop/overlay).
     pub priority: u8,
+    /// Which of the pieces of the world that are seen through it is drawn after: those of all
+    /// lower layers.
+    pub layer: u16,
     pub material: Link<Material>,
     /// Linear primitive tint multiplier (`[1.0; 4]` for world-baked chunks).
     pub tint: [f32; 4],
@@ -134,6 +137,7 @@ pub struct WorldChunk {
 }
 bundle_wire!(WorldChunk {
     priority,
+    layer,
     material,
     tint,
     origin_q16,

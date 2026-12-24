@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use heatel::{
     Budget,
+    kv3::Value,
     material::Source2Material,
     world::{EntityLump, GRASS_MATERIALS, GrassFile, PlacementSource, WorldDescriptors},
 };
@@ -77,6 +78,71 @@ pub(super) struct CookedChunks {
     pub water_z: Option<f32>,
 }
 
+/// What of a world that is seen through is drawn before what: first what lies on the ground, as
+/// the map orders it, then the grass kind by kind, and last what stands there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Lie {
+    /// An overlay, by the order it is authored with.
+    OnGround(i32),
+    Standing,
+}
+
+const GRASS_LAYER: u16 = 0x8000;
+const STANDING_LAYER: u16 = 0xc000;
+
+/// The order each scene object of a node is authored with, by its place in the node.
+fn overlay_orders(install: &Install, path: &str) -> Result<Vec<i32>> {
+    install.resource(path, |node| {
+        let data = node.kv3(b"DATA").transpose()?;
+        let objects = data
+            .as_ref()
+            .and_then(|data| data.root.get("m_sceneObjects")?.as_array())
+            .unwrap_or_default();
+        let order = |object: &Value| {
+            let order = object.get("m_nOverlayRenderOrder").and_then(Value::as_i64);
+            order.unwrap_or(0).clamp(i32::MIN.into(), i32::MAX.into()) as i32
+        };
+        Ok(objects.iter().map(order).collect())
+    })
+}
+
+/// Puts every bucket on the layer it is drawn in. Overlays of one order that are made of the same
+/// material are one layer, which is where the map has the first of them.
+fn lay(buckets: &mut BTreeMap<BucketKey, WorldBucket>) -> Result<()> {
+    let mut firsts: BTreeMap<(i32, Link<Material>), usize> = BTreeMap::new();
+    for (key, bucket) in &*buckets {
+        if let Lie::OnGround(order) = key.lie {
+            let first = firsts.entry((order, key.material)).or_insert(bucket.first);
+            *first = (*first).min(bucket.first);
+        }
+    }
+    let mut overlays: Vec<_> = firsts.into_iter().collect();
+    overlays.sort_by_key(|&((order, _), first)| (order, first));
+    if overlays.len() >= usize::from(GRASS_LAYER) {
+        return Err(Error::Limit("ground overlays"));
+    }
+    let layers: BTreeMap<_, _> = (1..)
+        .zip(overlays)
+        .map(|(nth, (key, _))| (key, nth))
+        .collect();
+    for (key, bucket) in buckets {
+        bucket.layer = match key.lie {
+            Lie::OnGround(order) => layers[&(order, key.material)],
+            Lie::Standing => STANDING_LAYER,
+        };
+    }
+    Ok(())
+}
+
+/// What goes into one bucket of world geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BucketKey {
+    priority: u8,
+    lie: Lie,
+    material: Link<Material>,
+    cell: [i32; 2],
+}
+
 /// Placements with the same key differ by where they are and by their colour alone.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct InstKey {
@@ -137,13 +203,17 @@ impl RawBucketVerts {
 
 struct WorldBucket {
     priority: u8,
+    /// See [`WorldChunk::layer`].
+    layer: u16,
+    /// The first placement in it, in the order of the map.
+    first: usize,
     mat_path: String,
     vertices: RawBucketVerts,
     indices: Vec<u32>,
 }
 
 impl WorldBucket {
-    fn new(priority: u8, mat_path: String) -> Self {
+    fn new(priority: u8, first: usize, mat_path: String) -> Self {
         let vertices = if priority == 0 {
             RawBucketVerts::Terrain(Vec::new())
         } else {
@@ -151,6 +221,8 @@ impl WorldBucket {
         };
         Self {
             priority,
+            layer: 0,
+            first,
             mat_path,
             vertices,
             indices: Vec::new(),
@@ -279,6 +351,7 @@ impl RigidParts {
         for part in self.parts {
             let chunk = WorldChunk {
                 priority: MaterialClass::Static.priority(),
+                layer: STANDING_LAYER,
                 material: plan.material(&part.mat_path, Class::World)?,
                 tint: part.tint,
                 origin_q16: [0, 0, 0],
@@ -374,7 +447,8 @@ pub(super) fn cook_grass(
             continue;
         };
         let link = plan.material(material, Class::World)?;
-        let bucket = card_bucket(material, &cards);
+        let mut bucket = card_bucket(material, &cards);
+        bucket.layer = GRASS_LAYER + kind as u16;
         let cooked = finalize_bucket(plan, bucket, link)?;
         chunks.extend(cooked.into_iter().map(|(_, chunk)| chunk));
     }
@@ -394,7 +468,7 @@ fn read_cut(resource: &heatel::Resource) -> Result<Cut> {
 }
 
 fn card_bucket(material: &str, cards: &[Standing]) -> WorldBucket {
-    let mut bucket = WorldBucket::new(MaterialClass::Static.priority(), material.to_owned());
+    let mut bucket = WorldBucket::new(MaterialClass::Static.priority(), 0, material.to_owned());
     let mut vertices = Vec::with_capacity(cards.len() * 4);
     for card in cards {
         let first = vertices.len() as u32;
@@ -465,14 +539,28 @@ pub(super) fn cook_world_chunks(
     let model_at = |path: &str| models.get(path).and_then(Option::as_ref);
     let mut mat_classes: BTreeMap<String, Option<MaterialClass>> = BTreeMap::new();
 
+    let orders = data
+        .geometry
+        .nodes
+        .iter()
+        .map(|node| overlay_orders(install, &node.path))
+        .collect::<Result<Vec<_>>>()?;
+    let lie_of = |source| match source {
+        PlacementSource::SceneObject {
+            node,
+            object,
+            overlay: true,
+        } => Lie::OnGround(orders[node].get(object).copied().unwrap_or(0)),
+        _ => Lie::Standing,
+    };
+
     // Lightweight transform-only pass to group repeated rigid prop placements.
     let mut rigid_groups: BTreeMap<InstKey, Vec<(usize, RigidPose)>> = BTreeMap::new();
     for (idx, raw) in raw_placements.iter().enumerate() {
-        if matches!(
-            raw.source,
-            PlacementSource::SceneObject { overlay: true, .. }
-        ) {
+        if lie_of(raw.source) != Lie::Standing {
+            // Instances of one group are drawn at once, and other overlays may lie between them.
             stats.overlay_placements = stats.overlay_placements.saturating_add(1);
+            continue;
         }
         let body = entity_body(lumps, raw.source);
         if body.is_some() {
@@ -567,7 +655,7 @@ pub(super) fn cook_world_chunks(
     }
 
     // Main pass over remaining non-instanced placements (terrain, water, static props/overlays).
-    let mut buckets: BTreeMap<(u8, Link<Material>, [i32; 2]), WorldBucket> = BTreeMap::new();
+    let mut buckets: BTreeMap<BucketKey, WorldBucket> = BTreeMap::new();
     let mut water_hist = WaterZHistogram::new();
 
     for (p_idx, raw) in raw_placements.iter().enumerate() {
@@ -666,6 +754,8 @@ pub(super) fn cook_world_chunks(
                     &mut water_hist,
                     PrimitiveEmit {
                         class,
+                        lie: lie_of(raw.source),
+                        nth: p_idx,
                         mat_path: &mat_path,
                         mat_link,
                         data: buffer,
@@ -679,6 +769,8 @@ pub(super) fn cook_world_chunks(
             }
         }
     }
+
+    lay(&mut buckets)?;
 
     // Finalize buckets into bounded `<= 12 MiB` (max `<= 16 MiB`) `WorldChunk`s with tight AABBs.
     let mut chunk_links: Vec<Link<WorldChunk>> = Vec::new();
@@ -725,7 +817,7 @@ fn finalize_bucket(
 
     if raw_bytes <= CHUNK_SOFT_BYTES && radius <= MAX_CHUNK_RADIUS {
         let chunk = build_world_chunk(
-            bucket.priority,
+            (bucket.priority, bucket.layer),
             mat_link,
             &bucket.vertices,
             &bucket.indices,
@@ -758,7 +850,7 @@ fn finalize_bucket(
         for sub in cell_indices.chunks(max_tris_per_sub * 3) {
             let (sub_center, sub_radius) = bounds_for_indices(&bucket.vertices, sub);
             let chunk = build_world_chunk(
-                bucket.priority,
+                (bucket.priority, bucket.layer),
                 mat_link,
                 &bucket.vertices,
                 sub,
@@ -799,7 +891,7 @@ fn bounds_for_indices(vertices: &RawBucketVerts, indices: &[u32]) -> ([f64; 3], 
 }
 
 fn build_world_chunk(
-    priority: u8,
+    (priority, layer): (u8, u16),
     mat_link: Link<Material>,
     vertices: &RawBucketVerts,
     src_indices: &[u32],
@@ -873,6 +965,7 @@ fn build_world_chunk(
     let radius_u16 = libm::ceil(fadd(radius, 1.0)).clamp(1.0, 32_767.0) as u16;
     Ok(WorldChunk {
         priority,
+        layer,
         material: mat_link,
         tint: [1.0; 4],
         origin_q16,
@@ -1213,6 +1306,9 @@ fn compact_local_primitive(
 
 struct PrimitiveEmit<'a> {
     class: MaterialClass,
+    lie: Lie,
+    /// Which placement of the map it is of.
+    nth: usize,
     mat_path: &'a str,
     mat_link: Link<Material>,
     data: &'a VertexBuffer,
@@ -1221,12 +1317,14 @@ struct PrimitiveEmit<'a> {
 }
 
 fn append_world_primitive(
-    buckets: &mut BTreeMap<(u8, Link<Material>, [i32; 2]), WorldBucket>,
+    buckets: &mut BTreeMap<BucketKey, WorldBucket>,
     water_hist: &mut WaterZHistogram,
     emit: PrimitiveEmit<'_>,
 ) -> bool {
     let PrimitiveEmit {
         class,
+        lie,
+        nth,
         mat_path,
         mat_link,
         data,
@@ -1297,8 +1395,13 @@ fn append_world_primitive(
         ];
 
         let bucket = buckets
-            .entry((priority, mat_link, cell))
-            .or_insert_with(|| WorldBucket::new(priority, mat_path.to_owned()));
+            .entry(BucketKey {
+                priority,
+                lie,
+                material: mat_link,
+                cell,
+            })
+            .or_insert_with(|| WorldBucket::new(priority, nth, mat_path.to_owned()));
 
         for (idx, pos) in tri.into_iter().zip(world_pos) {
             let i = idx as usize;
@@ -1367,4 +1470,76 @@ fn append_world_primitive(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIRT: [u8; 16] = [3; 16];
+    const PETALS: [u8; 16] = [2; 16];
+    const STONES: [u8; 16] = [1; 16];
+
+    /// The layers of buckets that hold something of a material and first came up at that place of
+    /// the map, each in a cell of its own.
+    fn layers<const N: usize>(buckets: [(Lie, [u8; 16], usize); N]) -> [u16; N] {
+        let key = |cell: usize| {
+            let (lie, material, _) = buckets[cell];
+            BucketKey {
+                priority: 1,
+                lie,
+                material: Link::from_digest(material),
+                cell: [cell as i32, 0],
+            }
+        };
+        let mut laid: BTreeMap<_, _> = (0..N)
+            .map(|cell| {
+                (
+                    key(cell),
+                    WorldBucket::new(1, buckets[cell].2, String::new()),
+                )
+            })
+            .collect();
+        lay(&mut laid).expect("few enough overlays");
+        std::array::from_fn(|cell| laid[&key(cell)].layer)
+    }
+
+    #[test]
+    fn overlays_lie_by_the_order_they_are_authored_with() {
+        let [stones, petals, dirt] = layers([
+            (Lie::OnGround(2), STONES, 0),
+            (Lie::OnGround(-1), PETALS, 1),
+            (Lie::OnGround(1), DIRT, 2),
+        ]);
+        assert!(petals < dirt);
+        assert!(dirt < stones);
+    }
+
+    #[test]
+    fn overlays_of_one_order_lie_as_the_map_has_them_whatever_they_are_made_of() {
+        let [stones, dirt] = layers([(Lie::OnGround(0), STONES, 8), (Lie::OnGround(0), DIRT, 3)]);
+        assert!(dirt < stones);
+    }
+
+    /// Or the seam between two cells would show.
+    #[test]
+    fn overlays_of_one_kind_are_on_one_layer_in_all_cells() {
+        let [here, stones, there] = layers([
+            (Lie::OnGround(0), DIRT, 1),
+            (Lie::OnGround(0), STONES, 4),
+            (Lie::OnGround(0), DIRT, 9),
+        ]);
+        assert_eq!(here, there);
+        assert!(here < stones);
+    }
+
+    #[test]
+    fn grass_grows_over_all_that_lies_on_the_ground_and_under_all_that_stands() {
+        let [dirt, tree] = layers([
+            (Lie::OnGround(i32::MAX), DIRT, 0),
+            (Lie::Standing, STONES, 1),
+        ]);
+        assert!(dirt < GRASS_LAYER);
+        assert!(GRASS_LAYER + (GRASS_MATERIALS as u16) < tree);
+    }
 }

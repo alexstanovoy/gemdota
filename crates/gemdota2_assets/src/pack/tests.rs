@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 27 — run gemdota2_cooker cook"
+        "pack schema 12 ≠ client 28 — run gemdota2_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,7 +63,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 27 — run gemdota2_cooker cook"
+        "pack schema 99 ≠ client 28 — run gemdota2_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -81,7 +81,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 27) — run gemdota2_cooker cook"
+        "pack format 14 ≠ client 13 (schema 28) — run gemdota2_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -93,7 +93,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 27 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 28 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota2_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
@@ -101,7 +101,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "05fcb65b4ed83d0957354ff4252f7d8597ff01801c9568581a5026548c4a71fa",
+        shape_hex, "610a005044175aa2c9a2db3e238aadbf4fb59f984c8a475c6d5325ca3b984192",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -506,6 +506,7 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
     };
     let static_chunk = crate::WorldChunk {
         priority: 2,
+        layer: 0,
         material: mat_link,
         tint: [1.0; 4],
         origin_q16: [0, 0, 0],
@@ -527,6 +528,7 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
     };
     let terrain_chunk = crate::WorldChunk {
         priority: 0,
+        layer: 0,
         material: mat_link,
         tint: [1.0; 4],
         origin_q16: [0, 0, 0],
@@ -1115,10 +1117,23 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
         equipment: Vec::new(),
         changes: Vec::new(),
         portrait: None,
+        expression: Some(crate::Expression {
+            looping: Some([0.5, 2.0]),
+            moves: vec![crate::ExpressionMove {
+                span: [0.0, 2.0],
+                ramp: vec![[0.0, 1.0, 0.0, 0.0]],
+                controls: vec![crate::ExpressionControl {
+                    name: "blink".into(),
+                    range: [0.0, 1.0],
+                    keys: vec![[0.25, 1.0]],
+                }],
+            }],
+        }),
         anim: crate::AnimBindings::default(),
     };
     let chunk = WorldChunk {
         priority: 1,
+        layer: 0,
         material: mat_link,
         tint: [1.0; 4],
         origin_q16: [0, 0, 0],
@@ -1140,6 +1155,7 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     };
     let chunk_terrain = WorldChunk {
         priority: 0,
+        layer: 0,
         material: mat_link,
         tint: [1.0; 4],
         origin_q16: [0, 0, 0],
@@ -1214,6 +1230,21 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
                 points: Vec::new(),
                 caught: Vec::new(),
             },
+        }],
+        forms: vec![crate::FormBinding {
+            modifier: "sample".into(),
+            level: 2,
+            scale: crate::Scale::ONE,
+            appearance: app_link,
+        }],
+        pings: vec![crate::PingLook {
+            number: 4,
+            system: "particles/sample.vpcf".into(),
+            colour: Some([1, 2, 3]),
+            radius: 100.0,
+            seconds: 5.0,
+            lift: 150.0,
+            lift_over_unit: 50.0,
         }],
         ..MatchDescriptor::default()
     };
@@ -1332,7 +1363,7 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     }
     let sample_digest = hasher.finalize().to_hex().to_string();
     assert_eq!(
-        sample_digest, "1316ec5a6f6c30f7c62e6d9bffa046e94486ee87ced96ecdeda7a7a284217d02",
+        sample_digest, "310d2292abef7e1c34b9980ac23ba13fff685af7d7d7c758349c95b91aa9fd4d",
         "16-Kind golden sample encoding changed!"
     );
 

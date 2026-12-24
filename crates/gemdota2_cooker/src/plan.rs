@@ -52,7 +52,8 @@ struct Job {
 /// How much of a texture is ever seen. The most that anybody asks for counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Detail {
-    /// Of a model that nothing draws but particles which never fill a screen with it.
+    /// Of a model that never fills a screen: what particles draw, and what a hero turns into, which
+    /// no page of the menu shows.
     Distant,
     /// Of what particles draw by themselves, pictures on a sheet more often than not.
     Sheet,
@@ -60,8 +61,8 @@ enum Detail {
     Full,
 }
 
-/// The longest side of a [`Detail::Distant`] texture. Seen from afar, or as a part of a hero, a model of
-/// a particle is some hundred pixels large, on the largest screens too.
+/// The longest side of a [`Detail::Distant`] texture. Seen from afar, or as a part of a hero, such a
+/// model is some hundred pixels large, on the largest screens too.
 const MAX_DISTANT_SIDE: u32 = 1024;
 /// The longest side of a [`Detail::Sheet`] texture, but for one whose pictures would be smaller than
 /// [`MIN_PICTURE_SIDE`] then. Most sprites of a spell are up to two hundred pixels large on a screen
@@ -267,6 +268,14 @@ impl Plan {
     ) -> Result<Link<ParticleSet>> {
         let detail = std::mem::replace(&mut self.detail, Detail::Distant);
         let link = self.particle(path, class);
+        self.detail = detail;
+        link
+    }
+
+    /// Schedule a model that only a match ever shows, to its camera and on the small portrait.
+    pub(super) fn distant_model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
+        let detail = std::mem::replace(&mut self.detail, Detail::Distant);
+        let link = self.model(path, class);
         self.detail = detail;
         link
     }
