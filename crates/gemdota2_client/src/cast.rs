@@ -350,6 +350,17 @@ fn await_markers(
     }
 }
 
+/// How a unit goes about when nothing else has its body.
+#[derive(Clone, Copy)]
+struct Gait {
+    entity: EntityId,
+    kind: UnitKind,
+    /// What its activity is modified by.
+    modifiers: u32,
+    moving: bool,
+    rate_bp: u32,
+}
+
 /// How far a unit is through its present swing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SwingState {
@@ -976,24 +987,23 @@ impl ActorAnim {
     fn drive_locomotion(
         &mut self,
         rig: &ActorRig,
-        unit: &UnitSample<'_>,
+        gait: Gait,
         mods: &[ModifierId],
         timing: Timing,
-        rate_bp: u32,
         pose_errors: &mut u64,
     ) {
         let Timing { at, rate, .. } = timing;
-        let obs = unit.observation();
-        let bracket = unit.bracket();
-        let moving = bracket[0].xy != bracket[1].xy;
+        let Gait {
+            entity,
+            modifiers,
+            moving,
+            rate_bp,
+            ..
+        } = gait;
         let desired = if moving {
-            BaseMode::Run {
-                mods: obs.activity.modifiers.bits,
-            }
+            BaseMode::Run { mods: modifiers }
         } else {
-            BaseMode::Idle {
-                mods: obs.activity.modifiers.bits,
-            }
+            BaseMode::Idle { mods: modifiers }
         };
         if self.base_mode != desired {
             let (activity, phase_tag) = if moving {
@@ -1003,7 +1013,7 @@ impl ActorAnim {
             };
             if let Some(act) = activity {
                 if self.start_base_activity(
-                    obs.id,
+                    entity,
                     act,
                     mods,
                     phase_tag,
@@ -1016,12 +1026,12 @@ impl ActorAnim {
                 ) {
                     self.base_mode = desired;
                     self.base_rate_bp = rate_bp;
-                    self.await_fidget(rig, obs, at, mods);
+                    self.await_fidget(rig, gait, at, mods);
                 }
             } else if self.base_mode != BaseMode::FallbackSequence
                 && let Some((first_seq, _)) = rig.graph.sequences().next()
             {
-                let key = self.next_draw_key(obs.id, 0);
+                let key = self.next_draw_key(entity, 0);
                 if self
                     .animator
                     .start(
@@ -1056,27 +1066,28 @@ impl ActorAnim {
             }
         }
         if self.base_mode == desired && !moving {
-            self.fidget(rig, obs, mods, timing, pose_errors);
+            self.fidget(rig, gait, mods, timing, pose_errors);
         }
     }
 
     /// Draw how long it stands before it next does something else, if its model has anything for
     /// that.
-    fn await_fidget(&mut self, rig: &ActorRig, unit: &UnitView, at: GameTime, mods: &[ModifierId]) {
+    fn await_fidget(&mut self, rig: &ActorRig, gait: Gait, at: GameTime, mods: &[ModifierId]) {
         self.fidgeting = false;
-        let key = draw_key(unit.id, 13, self.occurrence_seq);
+        let key = draw_key(gait.entity, 13, self.occurrence_seq);
         let has_any = rig
             .activities
             .idle_rare
             .is_some_and(|rare| rig.graph.select(rare, mods, key).is_some());
-        self.fidget = has_any.then(|| GameTime(at.0.saturating_add(fidget_interval(unit, &key))));
+        self.fidget =
+            has_any.then(|| GameTime(at.0.saturating_add(fidget_interval(gait.kind, &key))));
     }
 
     /// Break the monotony of standing around when it is time to, and go back to that after.
     fn fidget(
         &mut self,
         rig: &ActorRig,
-        unit: &UnitView,
+        gait: Gait,
         mods: &[ModifierId],
         timing: Timing,
         pose_errors: &mut u64,
@@ -1093,12 +1104,12 @@ impl ActorAnim {
         let Some(next) = next else {
             return;
         };
-        if !self.start_base_activity(unit.id, next, mods, Phase::Rest, timing, pose_errors) {
+        if !self.start_base_activity(gait.entity, next, mods, Phase::Rest, timing, pose_errors) {
             self.fidget = None;
             return;
         }
         if self.fidgeting {
-            self.await_fidget(rig, unit, at, mods);
+            self.await_fidget(rig, gait, at, mods);
             return;
         }
         let playing = self.animator.current(Slot::Base);
@@ -1276,18 +1287,20 @@ impl ActorAnim {
         };
 
         if !action_owns_base {
-            self.drive_locomotion(
-                rig,
-                unit,
-                mods,
-                Timing {
-                    at,
-                    age: Age::ZERO,
-                    rate,
-                },
+            let [from, to] = unit.bracket();
+            let gait = Gait {
+                entity: obs.id,
+                kind: obs.kind,
+                modifiers: obs.activity.modifiers.bits,
+                moving: from.xy != to.xy,
                 rate_bp,
-                pose_errors,
-            );
+            };
+            let timing = Timing {
+                at,
+                age: Age::ZERO,
+                rate,
+            };
+            self.drive_locomotion(rig, gait, mods, timing, pose_errors);
         }
     }
 }
@@ -1393,7 +1406,7 @@ fn attack_rate(rig: &ActorRig, obs: &dotaoss_proto::UnitView, otherwise: Rate) -
 }
 
 /// How long a unit stands around, in microseconds, before it does something else once.
-fn fidget_interval(unit: &UnitView, key: &AnimDrawKey) -> i64 {
+fn fidget_interval(kind: UnitKind, key: &AnimDrawKey) -> i64 {
     let [least, most] = [IDLE_RARE_LEAST_SECS, IDLE_RARE_MOST_SECS];
     let [least, most] = [least, most].map(|seconds| i64::from(seconds) * 1_000_000);
     let mut hasher = blake3::Hasher::new();
@@ -1402,7 +1415,7 @@ fn fidget_interval(unit: &UnitView, key: &AnimDrawKey) -> i64 {
     let mut drawn = [0; 4];
     hasher.finalize_xof().fill(&mut drawn);
     let interval = least + i64::from(u32::from_le_bytes(drawn)) % (most - least);
-    if dotaoss_core::kind_def(unit.kind).structure {
+    if dotaoss_core::kind_def(kind).structure {
         interval * i64::from(IDLE_RARE_TOWER_SCALE)
     } else {
         interval
@@ -3132,6 +3145,9 @@ fn model_top_height(model: &Model, lod: gemdota2_assets::model::Lod, scale: f32)
         1.0
     }
 }
+
+#[cfg(test)]
+mod fidget_tests;
 
 #[cfg(test)]
 mod bonemerge_tests {

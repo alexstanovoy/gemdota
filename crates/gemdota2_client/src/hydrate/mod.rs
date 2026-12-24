@@ -3405,6 +3405,24 @@ fn resolve_hero_demo_addon_event(
 #[path = "../../../gemdota2_testkit/src/synthetic_vmdl.rs"]
 mod synthetic_vmdl;
 
+/// The graph of a model of one bone that has these sequences: a name, an activity, the frames at 30
+/// a second, and whether it goes on for ever.
+#[cfg(test)]
+pub(crate) fn synthetic_graph(
+    sequences: &[(&'static str, &'static str, u32, bool)],
+) -> SequenceGraph {
+    let sequence = |&(name, activity, frames, looping)| synthetic_vmdl::SyntheticSequence {
+        name,
+        activity,
+        frames,
+        looping,
+    };
+    let sequences: Vec<_> = sequences.iter().map(sequence).collect();
+    let bytes = synthetic_vmdl::synthetic_sequences_vmdl(&sequences);
+    let resource = heatel::Resource::parse(&bytes).expect("the model");
+    SequenceGraph::read_lazy(&resource).expect("its sequences")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

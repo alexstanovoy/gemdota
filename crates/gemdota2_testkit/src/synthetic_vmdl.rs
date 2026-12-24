@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 enum Kv {
+    Bool(bool),
     Int(i64),
     UInt(u64),
     Float(f64),
@@ -27,6 +28,7 @@ fn encode_kv3(root: &Kv) -> Vec<u8> {
     }
     fn write_val(value: &Kv, ids: &HashMap<&str, i32>, out: &mut Vec<u8>) {
         match value {
+            Kv::Bool(b) => out.extend([2, u8::from(*b)]),
             Kv::Int(n) => out.extend([3].into_iter().chain(n.to_le_bytes())),
             Kv::UInt(n) => out.extend([4].into_iter().chain(n.to_le_bytes())),
             Kv::Float(f) => out.extend([5].into_iter().chain(f.to_le_bytes())),
@@ -219,5 +221,89 @@ pub fn synthetic_multi_clip_vmdl(clip_count: usize) -> Vec<u8> {
         (b"DATA", encode_kv3(&data)),
         (b"AGRP", encode_kv3(&group)),
         (b"ANIM", encode_kv3(&anim)),
+    ])
+}
+
+/// One sequence of [`synthetic_sequences_vmdl`], at 30 frames a second.
+#[derive(Clone, Copy, Debug)]
+pub struct SyntheticSequence {
+    pub name: &'static str,
+    pub activity: &'static str,
+    pub frames: u32,
+    pub looping: bool,
+}
+
+/// A model of one bone that stays where it is in each of these sequences.
+#[must_use]
+pub fn synthetic_sequences_vmdl(sequences: &[SyntheticSequence]) -> Vec<u8> {
+    let text = |text: &str| Kv::Str(text.to_owned());
+    let numbers = |numbers: &[f64]| Kv::Arr(numbers.iter().map(|n| Kv::Float(*n)).collect());
+    let clip = |sequence: &SyntheticSequence| {
+        let data = vec![
+            ("m_nFrames", Kv::UInt(sequence.frames.into())),
+            ("m_frameblockArray", Kv::Arr(Vec::new())),
+        ];
+        Kv::Obj(vec![
+            ("m_name", text(sequence.name)),
+            ("fps", Kv::Float(30.0)),
+            ("m_pData", Kv::Obj(data)),
+        ])
+    };
+    let describe = |(index, sequence): (i64, &SyntheticSequence)| {
+        let activity = vec![
+            ("m_name", text(sequence.activity)),
+            ("m_nActivity", Kv::Int(index)),
+            ("m_nWeight", Kv::Int(1)),
+        ];
+        let fetch = vec![
+            ("m_nGroupSize", Kv::Arr(vec![Kv::Int(1), Kv::Int(1)])),
+            ("m_localReferenceArray", Kv::Arr(vec![Kv::Int(index)])),
+        ];
+        let flags = vec![("m_bLooping", Kv::Bool(sequence.looping))];
+        Kv::Obj(vec![
+            ("m_sName", text(sequence.name)),
+            ("m_flags", Kv::Obj(flags)),
+            ("m_activityArray", Kv::Arr(vec![Kv::Obj(activity)])),
+            ("m_fetch", Kv::Obj(fetch)),
+        ])
+    };
+    let skeleton = vec![
+        ("m_boneName", Kv::Arr(vec![text("root")])),
+        ("m_nParent", Kv::Arr(vec![Kv::Int(-1)])),
+        ("m_bonePosParent", Kv::Arr(vec![numbers(&[0.0; 3])])),
+        (
+            "m_boneRotParent",
+            Kv::Arr(vec![numbers(&[0.0, 0.0, 0.0, 1.0])]),
+        ),
+    ];
+    let blocks = vec![
+        ("group_data_block", Kv::Int(2)),
+        ("anim_data_block", Kv::Int(3)),
+        ("seqgroup_data_block", Kv::Int(4)),
+    ];
+    let names = sequences.iter().map(|sequence| text(sequence.name));
+    let descriptions = (0..).zip(sequences).map(describe);
+    let root = |key: &'static str, value: Kv| encode_kv3(&Kv::Obj(vec![(key, value)]));
+    build_resource(&[
+        (b"CTRL", root("embedded_animation", Kv::Obj(blocks))),
+        (b"DATA", root("m_modelSkeleton", Kv::Obj(skeleton))),
+        (
+            b"AGRP",
+            root(
+                "m_decodeKey",
+                Kv::Obj(vec![("m_dataChannelArray", Kv::Arr(Vec::new()))]),
+            ),
+        ),
+        (
+            b"ANIM",
+            root("m_animArray", Kv::Arr(sequences.iter().map(clip).collect())),
+        ),
+        (
+            b"ASEQ",
+            encode_kv3(&Kv::Obj(vec![
+                ("m_localSequenceNameArray", Kv::Arr(names.collect())),
+                ("m_localS1SeqDescArray", Kv::Arr(descriptions.collect())),
+            ])),
+        ),
     ])
 }

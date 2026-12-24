@@ -727,6 +727,30 @@ mod tests {
     }
 
     #[test]
+    fn an_activity_selects_its_sequence_which_lasts_as_long_as_its_frames() {
+        let sequence = |name, activity, frames| crate::synthetic_vmdl::SyntheticSequence {
+            name,
+            activity,
+            frames,
+            looping: false,
+        };
+        let bytes = crate::synthetic_vmdl::synthetic_sequences_vmdl(&[
+            sequence("stand", "ACT_STAND", 31),
+            sequence("yawn", "ACT_YAWN", 91),
+        ]);
+        let resource = Resource::parse(&bytes).expect("the model");
+        let graph = SequenceGraph::read_lazy(&resource).expect("its sequences");
+        for (name, activity, seconds) in [("stand", "ACT_STAND", 1), ("yawn", "ACT_YAWN", 3)] {
+            let id = graph.sequence_named(name).expect(name);
+            let (_, sequence) = graph.sequences().nth(id.0).expect(name);
+            assert_eq!(sequence.name, name);
+            assert!(graph.activity(activity).is_some(), "{activity}");
+            let length = graph.duration(id, &crate::PoseInputs::new(&graph));
+            assert_eq!(length, Some(crate::Span(seconds * 1_000_000)), "{name}");
+        }
+    }
+
+    #[test]
     fn sequence_graph_read_lazy_enforces_256_mib_aggregate_cap_across_nine_32_mib_clips() {
         let bytes = crate::synthetic_vmdl::synthetic_multi_clip_vmdl(9);
         let resource = Resource::parse(&bytes).expect("parse synthetic VMDL");
