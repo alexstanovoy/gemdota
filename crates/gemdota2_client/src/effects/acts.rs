@@ -946,6 +946,12 @@ pub(crate) fn level_of(caster: Option<&UnitView>, inflictor: Option<Inflictor>) 
     bar.find(|held| held.id == ability)?.level
 }
 
+/// By how many levels a Scepter of its caster raises what an ability does.
+pub(crate) fn levels_by_scepter(inflictor: Option<Inflictor>) -> u8 {
+    let levels = inflictor.and_then(|of| book::value(of, "scepter_bonus_levels", None));
+    levels.map_or(0, |levels| levels as u8)
+}
+
 fn follows(source: &Source) -> bool {
     matches!(source, Source::Place(place) if place.follows)
 }

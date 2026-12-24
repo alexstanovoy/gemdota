@@ -1,8 +1,8 @@
 //! Which form a unit is in, by what it wears, what it has learned and the time of day.
 use super::*;
 use dotaoss_proto::{
-    ActivityView, Aim, Angle, Attributes, Fixed, GameSpan, Inflictor, StatusFlags, Team, Ticks,
-    UnitKind, Vec2,
+    AbilityView, ActivityView, Aim, Angle, Attributes, Fixed, GameSpan, Inflictor, StatusFlags,
+    Team, Ticks, UnitKind, Vec2,
 };
 
 const SELF: u32 = 1;
@@ -147,7 +147,9 @@ fn forms(rows: Vec<FormBinding>) -> Forms {
 
 /// The number of the appearance `unit` has by day, with nobody else in view.
 fn alone(forms: &Forms, unit: &UnitView) -> Option<Link<Appearance>> {
-    forms.of(unit, |_| None, false).map(|form| form.appearance)
+    forms
+        .of(unit, |_| None, |_| false, false)
+        .map(|form| form.appearance)
 }
 
 #[test]
@@ -177,13 +179,38 @@ fn a_form_grows_with_the_ability_of_whoever_put_it_on() {
     let of_level = |level| {
         let caster = unit(OTHER, vec![], vec![learned(5, level)]);
         let known = |id| (id == caster.id).then_some(&caster);
-        forms.of(&victim, known, false).map(|form| form.appearance)
+        forms
+            .of(&victim, known, |_| false, false)
+            .map(|form| form.appearance)
     };
     let seen = [Some(1), Some(2), Some(3), Some(4)].map(of_level);
     assert_eq!(seen, [1, 2, 3, 3].map(|n| Some(looks(n))));
     // Nobody tells the level of an enemy, nor of one who is out of sight.
     assert_eq!(of_level(None), Some(looks(1)));
     assert_eq!(alone(&forms, &victim), Some(looks(1)));
+}
+
+/// The script says of an ability how many levels a Scepter adds to it.
+#[test]
+fn a_form_counts_the_levels_that_a_scepter_of_its_caster_adds() {
+    let mut raised = dotaoss_core::ABILITIES.iter().enumerate();
+    let raised = raised.find_map(|(_, def)| {
+        let inflictor = Some(Inflictor::Ability(def.id));
+        (levels_by_scepter(inflictor) == 1).then_some(def.id)
+    });
+    let ability = raised.expect("an ability that a Scepter raises");
+    let levels = [1, 2, 3, 4].map(|n| row(FormCause::Modifier, effect(0).key, n, n));
+    let forms = forms(levels.to_vec());
+    let seen = [(3, false), (3, true), (1, true)].map(|(level, has_scepter)| {
+        let mut known = learned(0, Some(level));
+        known.id = ability;
+        let mut by_itself = worn(0, SELF, 0);
+        by_itself.inflictor = Some(Inflictor::Ability(ability));
+        let turned = unit(SELF, vec![by_itself], vec![known]);
+        let form = forms.of(&turned, |_| None, |_| has_scepter, false);
+        form.map(|form| form.appearance)
+    });
+    assert_eq!(seen, [3, 4, 2].map(|n| Some(looks(n))));
 }
 
 #[test]
@@ -201,10 +228,43 @@ fn a_form_of_the_night_is_gone_by_day() {
     let forms = forms(vec![row(FormCause::AbilityAtNight, ability(3).key, 1, 7)]);
     let hunter = unit(SELF, vec![], vec![learned(3, Some(1))]);
     let at = |is_night| {
-        let form = forms.of(&hunter, |_| None, is_night);
+        let form = forms.of(&hunter, |_| None, |_| false, is_night);
         form.map(|form| form.appearance)
     };
     assert_eq!([at(false), at(true)], [None, Some(looks(7))]);
+}
+
+/// The simulator leaves an innate out of what it tells where a bar has no room for it, and tells
+/// the level of none of an enemy.
+#[test]
+fn an_innate_ability_shows_its_form_whether_it_is_told_or_not() {
+    let mut heroes = dotaoss_core::HEROES.iter();
+    let born = heroes.find_map(|hero| Some((hero.id, innates_of(hero).next()?)));
+    let (hero, innate) = born.expect("a hero with an innate");
+    let key = innate.key().expect("its name");
+    let forms = forms(vec![row(FormCause::AbilityAtNight, key, 1, 7)]);
+    let told = |level| {
+        let mut told = learned(0, level);
+        told.id = innate;
+        told
+    };
+    let born = |hero, abilities| UnitView {
+        hero,
+        ..unit(SELF, vec![], abilities)
+    };
+    let tellings = [vec![], vec![told(None)], vec![told(Some(1))]];
+    let at = |hero, abilities: &Vec<AbilityView>, is_night| {
+        let unit = born(hero, abilities.clone());
+        let form = forms.of(&unit, |_| None, |_| false, is_night);
+        form.map(|form| form.appearance)
+    };
+    let seen = tellings.each_ref();
+    let seen = seen.map(|told| [false, true].map(|is_night| at(Some(hero), told, is_night)));
+    assert_eq!(seen, [[None, Some(looks(7))]; 3]);
+    let other = dotaoss_core::HEROES.iter().find(|other| other.id != hero);
+    let other = other.expect("another hero").id;
+    assert_eq!(at(Some(other), &vec![], true), None);
+    assert_eq!(at(None, &vec![], true), None);
 }
 
 #[test]
@@ -231,7 +291,7 @@ fn a_corpse_keeps_what_was_learned_and_only_such_forms_as_outlast_death() {
     ]);
     let corpse = |effects, abilities| {
         let dying = unit(SELF, effects, abilities);
-        let form = forms.of_corpse(&dying, |_| None, false);
+        let form = forms.of_corpse(&dying, |_| None, |_| false, false);
         form.map(|form| form.appearance)
     };
     assert_eq!(corpse(vec![worn(0, SELF, 0)], vec![]), None);

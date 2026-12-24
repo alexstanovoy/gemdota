@@ -1,8 +1,6 @@
 //! What a unit looks like while something has turned it into something else.
-use crate::effects::level_of;
-use dotaoss_proto::{
-    AbilityId, AbilityView, EffectId, EffectView, EntityId, UnitTemplateId, UnitView,
-};
+use crate::effects::{level_of, levels_by_scepter};
+use dotaoss_proto::{AbilityId, EffectId, EffectView, EntityId, HeroId, UnitTemplateId, UnitView};
 use gemdota2_assets::{Appearance, FormBinding, FormCause, Link, MatchDescriptor, Scale};
 use std::collections::BTreeMap;
 
@@ -57,6 +55,14 @@ pub struct Forms {
     by_effect: BTreeMap<EffectId, Vec<Form>>,
     /// Whether it takes a night, and the form.
     by_ability: BTreeMap<AbilityId, Vec<(bool, Form)>>,
+    /// Which of these abilities a hero is born with.
+    innate: BTreeMap<HeroId, Vec<AbilityId>>,
+}
+
+/// The abilities that every `hero` of this kind has from the start.
+fn innates_of(hero: &dotaoss_core::HeroDef) -> impl Iterator<Item = AbilityId> {
+    let dealt = hero.abilities.iter().chain(&hero.innate).copied();
+    dealt.filter(|&ability| dotaoss_core::ability_def(ability).is_some_and(|def| def.innate))
 }
 
 impl Forms {
@@ -83,6 +89,13 @@ impl Forms {
                 of_ability.push((is_nightly, form));
             }
         }
+        for hero in &dotaoss_core::HEROES {
+            let turning = innates_of(hero).filter(|ability| forms.by_ability.contains_key(ability));
+            let turning: Vec<_> = turning.collect();
+            if !turning.is_empty() {
+                forms.innate.insert(hero.id, turning);
+            }
+        }
         forms
     }
 
@@ -103,9 +116,10 @@ impl Forms {
         &self,
         unit: &UnitView,
         known: impl Fn(EntityId) -> Option<&'a UnitView>,
+        has_scepter: impl Fn(&UnitView) -> bool,
         is_night: bool,
     ) -> Option<Form> {
-        self.each_of(unit, &known, is_night).next()
+        self.each_of(unit, &known, &has_scepter, is_night).next()
     }
 
     /// The form `unit` will lie in once it is dead.
@@ -114,9 +128,10 @@ impl Forms {
         &self,
         unit: &UnitView,
         known: impl Fn(EntityId) -> Option<&'a UnitView>,
+        has_scepter: impl Fn(&UnitView) -> bool,
         is_night: bool,
     ) -> Option<Form> {
-        let mut forms = self.each_of(unit, &known, is_night);
+        let mut forms = self.each_of(unit, &known, &has_scepter, is_night);
         forms.find(|form| form.outlasts_death)
     }
 
@@ -124,12 +139,32 @@ impl Forms {
         &self,
         unit: &UnitView,
         known: &impl Fn(EntityId) -> Option<&'a UnitView>,
+        has_scepter: &impl Fn(&UnitView) -> bool,
         is_night: bool,
     ) -> impl Iterator<Item = Form> {
         let worn = unit.effects.iter().rev();
-        let given = worn.filter_map(move |worn| self.given(worn, unit, known));
-        let learned = unit.abilities.iter();
-        given.chain(learned.filter_map(move |ability| self.learned(ability, is_night)))
+        let given = worn.filter_map(move |worn| self.given(worn, unit, known, has_scepter));
+        given.chain(self.owned(unit, is_night))
+    }
+
+    /// The forms that come from the abilities of `unit` itself. The level of one that it was not
+    /// born with is not told of a unit of the other side, and such a form does not show there. The
+    /// simulator leaves innates out of a bar that has no room for them, so what a hero is tells of
+    /// these.
+    fn owned(&self, unit: &UnitView, is_night: bool) -> impl Iterator<Item = Form> {
+        let innate = unit.hero.and_then(|hero| self.innate.get(&hero));
+        let innate = innate.map_or(&[][..], Vec::as_slice);
+        let told = |ability| {
+            let told = unit.abilities.iter().find(|told| told.id == ability);
+            told?.level
+        };
+        let learned = unit.abilities.iter().map(|ability| ability.id);
+        let learned = learned.filter(|ability| !innate.contains(ability));
+        let learned = learned.map(move |ability| (ability, told(ability)));
+        let born_with = innate.iter().copied();
+        let born_with = born_with.map(move |ability| (ability, told(ability).or(Some(1))));
+        let owned = learned.chain(born_with);
+        owned.filter_map(move |(ability, level)| self.of_ability(ability, level?, is_night))
     }
 
     fn given<'a>(
@@ -137,6 +172,7 @@ impl Forms {
         worn: &EffectView,
         unit: &UnitView,
         known: &impl Fn(EntityId) -> Option<&'a UnitView>,
+        has_scepter: &impl Fn(&UnitView) -> bool,
     ) -> Option<Form> {
         let forms = self.by_effect.get(&worn.id)?;
         let caster = match worn.caster {
@@ -145,14 +181,18 @@ impl Forms {
         };
         // One whose ability is not known looks as it first does.
         let level = level_of(caster, worn.inflictor).unwrap_or(1).max(1);
+        let raised = caster.is_some_and(has_scepter);
+        let level = if raised {
+            level.saturating_add(levels_by_scepter(worn.inflictor))
+        } else {
+            level
+        };
         let reached = forms.iter().rev().find(|form| form.level <= level);
         reached.or(forms.first()).copied()
     }
 
-    /// None of a unit of the other side, whose levels are not told.
-    fn learned(&self, ability: &AbilityView, is_night: bool) -> Option<Form> {
-        let forms = self.by_ability.get(&ability.id)?;
-        let level = ability.level?;
+    fn of_ability(&self, ability: AbilityId, level: u8, is_night: bool) -> Option<Form> {
+        let forms = self.by_ability.get(&ability)?;
         let mut reached = forms.iter().rev().filter(|(_, form)| form.level <= level);
         let (_, form) = reached.find(|(is_nightly, _)| is_night || !is_nightly)?;
         Some(*form)

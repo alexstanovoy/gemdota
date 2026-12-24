@@ -50,8 +50,8 @@ mod rest;
 mod view;
 mod windup;
 
-pub(crate) use acts::level_of;
 use acts::{Aims, CUT, Causes, FADE, Reading, Tie};
+pub(crate) use acts::{level_of, levels_by_scepter};
 use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
 use book::Book;
 pub use cast_range::CastRange;

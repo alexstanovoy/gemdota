@@ -6,8 +6,8 @@ use crate::{
     hydrate::{self, Anchor, AnchorPlace, Hydrated},
 };
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, SlotId, StatusFlags,
-    Team, TickRate, UnitActionPhase, UnitKind, UnitTemplateId, UnitView, Vec2,
+    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, PlayerView, SlotId,
+    StatusFlags, Team, TickRate, UnitActionPhase, UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
@@ -1666,6 +1666,16 @@ fn rate_from_bp(rate_bp: u32) -> Rate {
     }
 }
 
+/// Whether the player of a unit has a Scepter, which is not told of one on the other side.
+fn has_scepter(players: &[PlayerView], unit: &UnitView) -> bool {
+    let mut players = players.iter();
+    let player = players.find(|player| Some(player.slot) == unit.owner);
+    player.is_some_and(|player| {
+        let blessed = player.upgrades.is_some_and(|had| had.scepter_blessing);
+        blessed || player.scepter_active == Some(true)
+    })
+}
+
 #[derive(Clone, Copy)]
 struct CorpseUnitMeta {
     template: UnitTemplateId,
@@ -1935,8 +1945,9 @@ impl Cast {
                         self.unit_meta.pop_first();
                     }
                     let known = |id| view.unit(id);
+                    let has_scepter = |unit: &UnitView| has_scepter(&view.players, unit);
                     let lies_in = |is_night| {
-                        let form = self.forms.of_corpse(unit, known, is_night);
+                        let form = self.forms.of_corpse(unit, known, has_scepter, is_night);
                         form.map(|form| form.appearance)
                     };
                     let forms = [false, true].map(lies_in);
@@ -2029,7 +2040,8 @@ impl Cast {
             return None;
         }
         let known = |id| frame.unit(id).map(|unit| unit.observation());
-        self.forms.of(unit, known, frame.night())
+        let has_scepter = |unit: &UnitView| has_scepter(frame.players(), unit);
+        self.forms.of(unit, known, has_scepter, frame.night())
     }
 
     /// What `unit` is drawn as: its form as soon as that can be drawn.
