@@ -43,6 +43,8 @@ mod scenarios {
     mod hud_match;
     #[cfg(feature = "cook")]
     mod hud_roster;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_shop;
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;

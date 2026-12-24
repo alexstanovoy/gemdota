@@ -24,6 +24,7 @@ pub(super) fn demo_pack_dir() -> &'static PathBuf {
             "faceless_void",
             "axe",
             "lina",
+            "sniper",
         ];
         let heroes = heroes.map(|hero| format!("npc_dota_hero_{hero}")).to_vec();
         let mut options = CookOptions::for_map(

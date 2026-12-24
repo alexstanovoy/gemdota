@@ -10,6 +10,8 @@ use std::path::Path;
 const VIEWPORT: [u32; 2] = [1920, 1080];
 /// A panel has opened by then, and a tooltip is there.
 const SETTLED: u64 = 500_000_000;
+/// A place in the world beside the hero, for a spell.
+const GROUND: [u32; 2] = [1100, 400];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemoStage {
@@ -23,15 +25,21 @@ pub enum DemoStage {
     Aghanim,
     /// What is told of the Madstone that is gathered.
     Madstone,
+    /// The shop with the tree of an item and the stash, beside a hero of the last level.
+    ItemTree,
+    /// The ring around the charges of Sniper, one of which is on its way back.
+    ChargeRing,
 }
 
 impl DemoStage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Picker,
         Self::Neutrals,
         Self::EmptySlot,
         Self::Aghanim,
         Self::Madstone,
+        Self::ItemTree,
+        Self::ChargeRing,
     ];
 
     #[must_use]
@@ -42,6 +50,8 @@ impl DemoStage {
             Self::EmptySlot => "demo_empty_slot",
             Self::Aghanim => "demo_aghanim",
             Self::Madstone => "demo_madstone",
+            Self::ItemTree => "demo_item_tree",
+            Self::ChargeRing => "demo_charge_ring",
         }
     }
 
@@ -63,6 +73,22 @@ impl DemoStage {
             Self::EmptySlot => (&[], &["abilities", "Ability3", "AbilityButton"]),
             Self::Aghanim => (&[], &["@first:DOTAAghsStatusDisplay"]),
             Self::Madstone => (&[], &["inventory_neutral_madstone_holder"]),
+            Self::ItemTree => (
+                &[
+                    &["HudHeroDemoRoot", "LevelMaxSelectedHeroesButton"],
+                    &["quickbuy", "ShopButton"],
+                    &["shop", "GridUpgradesTab"],
+                    &["shop", "GridUpgradeItems", "@first:DOTAShopItem"],
+                ],
+                &["shop", "SearchTextEntry"],
+            ),
+            Self::ChargeRing => (
+                &[
+                    &["HudHeroDemoRoot", "LevelMaxSelectedHeroesButton"],
+                    &["abilities", "Ability0", "AbilityButton"],
+                ],
+                &["quickbuy", "ShopButton"],
+            ),
         }
     }
 
@@ -71,6 +97,7 @@ impl DemoStage {
         let hero = match self {
             Self::EmptySlot => HeroId::INVOKER,
             Self::Aghanim => HeroId::HUSKAR,
+            Self::ChargeRing => HeroId::SNIPER,
             _ => HeroId::AXE,
         };
         let (clicks, rest) = self.hand();
@@ -82,6 +109,13 @@ impl DemoStage {
             ]
         };
         let mut pointer_steps: Vec<_> = clicks.iter().flat_map(press).collect();
+        if self == Self::ChargeRing {
+            pointer_steps.extend([
+                PointerStep::pixel_gesture(GROUND, PointerGesture::Down, 0),
+                PointerStep::pixel_gesture(GROUND, PointerGesture::Up, 0),
+            ]);
+            pointer_steps.extend([(); 60].map(|()| PointerStep::move_pixel(GROUND, SETTLED)));
+        }
         pointer_steps.push(PointerStep::hover_panel(rest, SETTLED));
         FrameSpec {
             id: self.id().to_owned(),

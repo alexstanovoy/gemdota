@@ -9,7 +9,7 @@ use dotaoss_proto::{
 };
 use gemdota2_engine::api::{Action, AllyClick, Gesture, Input, Phase};
 use gemdota2_testkit::{Expected, expect};
-use gemdota2_ui::PanelId;
+use gemdota2_ui::{PanelId, hud::Hud};
 
 const PANEL: &str = "HudHeroDemoRoot";
 
@@ -17,7 +17,7 @@ fn now(screen: &Screen) -> gemdota2_engine::api::Instant {
     super::screen::at(screen.now)
 }
 
-fn wait(screen: &mut Screen, frames: usize) {
+pub(super) fn wait(screen: &mut Screen, frames: usize) {
     for _ in 0..frames {
         screen.settle();
     }
@@ -28,7 +28,7 @@ fn pixel_of(screen: &Screen, id: PanelId) -> [u32; 2] {
     [(x + width / 2) as u32, (y + height / 2) as u32]
 }
 
-fn press(screen: &mut Screen, id: PanelId) {
+pub(super) fn press(screen: &mut Screen, id: PanelId) {
     for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
         let pixel = pixel_of(screen, id);
         screen.hand(gesture, pixel);
@@ -48,12 +48,12 @@ fn control(screen: &Screen, handler: &str) -> PanelId {
     found.expect(handler).id
 }
 
-fn press_control(screen: &mut Screen, handler: &str) {
+pub(super) fn press_control(screen: &mut Screen, handler: &str) {
     let id = control(screen, handler);
     press(screen, id);
 }
 
-fn type_in(screen: &mut Screen, letters: &str) {
+pub(super) fn type_in(screen: &mut Screen, letters: &str) {
     for letter in letters.to_ascii_uppercase().chars() {
         let code = format!("Key{letter}");
         screen.key(&code, Default::default(), true);
@@ -70,7 +70,7 @@ fn press_escape(screen: &mut Screen) {
 }
 
 /// A hero as the player sees it now.
-fn hero(screen: &Screen, hero: HeroId) -> UnitView {
+pub(super) fn hero(screen: &Screen, hero: HeroId) -> UnitView {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().expect("a match is on");
     let mut units = frame.units().map(|unit| unit.observation());
@@ -143,25 +143,28 @@ fn add(screen: &mut Screen, id: HeroId, side: &str) {
     select(screen, added);
 }
 
-fn item(key: &str) -> ItemId {
+pub(super) fn item(key: &str) -> ItemId {
     dotaoss_core::item_by_key(key).expect(key)
 }
 
-fn has(screen: &Screen, id: HeroId, item: ItemId) -> bool {
+pub(super) fn has(screen: &Screen, id: HeroId, item: ItemId) -> bool {
     let unit = hero(screen, id);
     unit.items.iter().flatten().any(|held| held.id == item)
 }
 
 /// The cell of the open shop that has an item, in a tier if it is a neutral one.
-fn cell(screen: &Screen, key: &str, tier: Option<u8>) -> PanelId {
-    find_cell(screen, key, tier).unwrap_or_else(|| panic!("the shop does not show {key}"))
+pub(super) fn cell(screen: &Screen, key: &str, tier: Option<u8>) -> PanelId {
+    let hud = screen.presenter.client().match_hud().unwrap().hud();
+    find_cell(hud, key, tier).unwrap_or_else(|| panic!("the shop does not show {key}"))
 }
 
-fn find_cell(screen: &Screen, key: &str, tier: Option<u8>) -> Option<PanelId> {
+pub(super) fn find_cell(hud: &Hud, key: &str, tier: Option<u8>) -> Option<PanelId> {
     let wanted = u32::from(item(key).0) + 1;
-    let ui = screen.ui();
-    let hud = screen.presenter.client().match_hud().unwrap().hud();
-    let rows = ui.descendants(panel(ui, &["shop"])).unwrap().iter();
+    let rows = hud
+        .ui
+        .descendants(panel(&hud.ui, &["shop"]))
+        .unwrap()
+        .iter();
     let mut cells = rows.filter(|row| row.kind == "DOTAShopItem" && row.geometry.visible);
     let found = cells.find(|row| {
         let product = hud.shop_product_at_panel(row.id);
@@ -172,14 +175,14 @@ fn find_cell(screen: &Screen, key: &str, tier: Option<u8>) -> Option<PanelId> {
     found.map(|row| row.id)
 }
 
-fn point_at(screen: &mut Screen, id: PanelId) {
+pub(super) fn point_at(screen: &mut Screen, id: PanelId) {
     let pixel = pixel_of(screen, id);
     screen.hand(Gesture::Move, pixel);
     wait(screen, 30);
 }
 
 /// Takes an item out of the shop with the right button.
-fn take(screen: &mut Screen, key: &str, tier: Option<u8>) {
+pub(super) fn take(screen: &mut Screen, key: &str, tier: Option<u8>) {
     let pixel = pixel_of(screen, cell(screen, key, tier));
     screen.hand(Gesture::Move, pixel);
     screen.settle();
@@ -187,7 +190,7 @@ fn take(screen: &mut Screen, key: &str, tier: Option<u8>) {
     wait(screen, 14);
 }
 
-fn open_shop(screen: &mut Screen, tab: &str) {
+pub(super) fn open_shop(screen: &mut Screen, tab: &str) {
     screen.click(&["quickbuy", "ShopButton"], 30);
     screen.click(&["shop", tab], 30);
 }
@@ -195,7 +198,8 @@ fn open_shop(screen: &mut Screen, tab: &str) {
 /// What the tooltip of an item of the shop says.
 pub(super) fn told_in_shop(screen: &mut Screen, key: &str) -> Vec<String> {
     open_shop(screen, "GridUpgradesTab");
-    if find_cell(screen, key, None).is_none() {
+    let hud = screen.presenter.client().match_hud().unwrap().hud();
+    if find_cell(hud, key, None).is_none() {
         screen.click(&["shop", "GridBasicsTab"], 30);
     }
     let id = cell(screen, key, None);

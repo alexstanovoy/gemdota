@@ -3,7 +3,10 @@
 //! - Proves live TopBar (hidden transport, no HP/MP bars, ally UltReady diamond), Shop Search
 //!   query filtering, RMB purchase deducting gold, live Chat typing, and local hero Death HUD +
 //!   clickable `#BuybackButton` reviving the hero.
-use super::deterministic_capture::{capture_out_dir, fixture, native_harness};
+use super::{
+    deterministic_capture::{capture_out_dir, fixture, native_harness},
+    hud_demo::find_cell,
+};
 use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemId, Role, SlotId, Target, Vec2};
 use gemdota2_engine::api::{Action, AllyClick, Clock, Gesture, Input, Phase, Presented};
 use gemdota2_feed::Match;
@@ -14,7 +17,7 @@ use gemdota2_testkit::{
     capture::{NativeHarness, cases, render_and_readback, save_png},
     expect,
 };
-use gemdota2_ui::{Pointer, Ui};
+use gemdota2_ui::{PanelId, Pointer, Ui};
 
 pub(super) fn resolve_panel_center(ui: &Ui, path: &[&str]) -> [u32; 2] {
     let mut cur = ui.root();
@@ -31,9 +34,13 @@ pub(super) fn resolve_panel_center(ui: &Ui, path: &[&str]) -> [u32; 2] {
                 .unwrap_or_else(|e| panic!("resolve {path:?} at {seg}: {e}"))
         };
     }
+    panel_center(ui, cur)
+}
+
+fn panel_center(ui: &Ui, panel: PanelId) -> [u32; 2] {
     let phys = ui
         .viewport()
-        .physical(ui.panel(cur).expect("panel").geometry.bounds());
+        .physical(ui.panel(panel).expect("panel").geometry.bounds());
     [
         ((i64::from(phys[0].raw()) + i64::from(phys[2].raw()) / 2) / 64).max(0) as u32,
         ((i64::from(phys[1].raw()) + i64::from(phys[3].raw()) / 2) / 64).max(0) as u32,
@@ -293,6 +300,57 @@ impl LiveRig {
             .expect("save live png");
         }
     }
+}
+
+/// In a match the left button spends nothing, however often it clicks, and the right one pays once.
+#[test]
+fn live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays() {
+    let server = Server::solo_cheats();
+    let mut rig = LiveRig::start(&server);
+    let (at, stamp) = (rig.clock.now().unwrap(), rig.rad_presented());
+    let rich = Input::Play(stamp, Action::Setup(Cheat::Gold { amount: 3000 }));
+    rig.presenter.input(at, rich).expect("gold");
+    rig.step(4);
+    let button = ["quickbuy", "ShopButton"];
+    let button = resolve_panel_center(rig.presenter.active_ui().unwrap(), &button);
+    rig.click(button);
+    rig.settle_render(250_000_000, None);
+    let hud = rig.presenter.client().match_hud().unwrap().hud();
+    let offered = find_cell(hud, "item_ogre_axe", None).expect("the shop sells an Ogre Axe");
+    let offered = panel_center(&hud.ui, offered);
+    let tree_is_shown = |rig: &LiveRig| {
+        let ui = rig.presenter.active_ui().unwrap();
+        let tree = ui.resolve(ui.root(), "ItemCombines").unwrap();
+        ui.panel(tree).unwrap().geometry.visible
+    };
+    let gold = |rig: &mut LiveRig| rig.rad_player().and_then(|player| player.gold).unwrap();
+    let before = gold(&mut rig);
+    for _ in 0..3 {
+        rig.click(offered);
+        rig.step(3);
+    }
+    rig.settle_render(250_000_000, Some("hud_live_shop_left_click"));
+    let clicked = (gold(&mut rig) >= before, tree_is_shown(&rig));
+    let rich = gold(&mut rig);
+    let t = rig.clock.now().unwrap();
+    rig.presenter
+        .on_pointer(
+            t,
+            Pointer::Mouse,
+            Gesture::Context(AllyClick::Follow),
+            offered,
+            false,
+        )
+        .expect("the right button");
+    rig.step(5);
+    rig.settle_render(100_000_000, None);
+    expect(
+        (clicked, gold(&mut rig) < rich, tree_is_shown(&rig)),
+        Expected::contract(
+            "three left clicks cost nothing and show the tree; a right one pays and closes it",
+            ((true, true), true, false),
+        ),
+    );
 }
 
 #[test]

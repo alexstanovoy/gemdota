@@ -1,0 +1,601 @@
+//! The shop with what is around it, the marks of what a hero has learned and of what comes back to it,
+//! and the bar at the top. Every number is measured in pictures of build 7029 of the same scene.
+use super::{
+    hud_demo::{cell, has, hero, item, open_shop, press, press_control, take, type_in, wait},
+    hud_heroes::{demo_of, demo_pack_dir, expect_that, panel, place, place_of, texts},
+    screen::Screen,
+};
+use dotaoss_proto::{
+    AbilitySlot, AbilityView, Cheat, Fixed, HeroId, ItemSlot, SlotId, Target, UnitKind, Vec2,
+};
+use gemdota2_engine::api::{Action, Gesture};
+use gemdota2_testkit::{Expected, expect};
+
+/// Where nothing of the HUD is, so that no tooltip covers what is looked at.
+const ASIDE: [u32; 2] = [960, 700];
+
+fn look_away(screen: &mut Screen) {
+    screen.hand(Gesture::Move, ASIDE);
+    wait(screen, 30);
+}
+
+/// Opens a tab of the shop and clicks an item there with the left button.
+fn show_tree(screen: &mut Screen, key: &str) {
+    let id = cell(screen, key, None);
+    press(screen, id);
+    look_away(screen);
+}
+
+fn is_shown(screen: &Screen, path: &[&str]) -> bool {
+    let ui = screen.ui();
+    ui.panel(panel(ui, path)).unwrap().geometry.visible
+}
+
+fn light([r, g, b]: [u8; 3]) -> i32 {
+    i32::from(r) + i32::from(g) + i32::from(b)
+}
+
+// ---- the stash ----
+
+const STASH: [usize; 4] = [1629, 875, 291, 67];
+
+fn stash_slots() -> [[usize; 4]; 6] {
+    core::array::from_fn(|slot| [1652 + 42 * slot, 908, 38, 28])
+}
+
+#[test]
+fn the_slots_of_the_stash_stand_in_its_frame_beside_the_open_shop() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    open_shop(&mut screen, "GridBasicsTab");
+    look_away(&mut screen);
+    screen.save("stash_empty");
+    let at = |path: &[&str]| place(screen.ui(), path);
+    expect(
+        at(&["stash", "stash_bg"]),
+        Expected::contract("the frame is where the game has it", STASH),
+    );
+    let slots: [_; 6] =
+        core::array::from_fn(|slot| at(&["stash", &format!("stash_slot_{slot}"), "ButtonSize"]));
+    expect(
+        slots,
+        Expected::contract("so are its six slots", stash_slots()),
+    );
+    // Across the middle of the slots, the wells are darker than the frame between them.
+    let [left, _, width, _] = STASH;
+    let row = screen.colours([left, 922, width, 1]);
+    let frame = light(row[8]);
+    let wells: Vec<_> = (0..row.len())
+        .filter(|&x| 10 * light(row[x]) < 8 * frame)
+        .collect();
+    let mut runs: Vec<[usize; 2]> = Vec::new();
+    for x in wells {
+        match runs.last_mut() {
+            Some([_, end]) if x - *end <= 2 => *end = x,
+            _ => runs.push([x, x]),
+        }
+    }
+    let widths: Vec<_> = runs.iter().map(|[start, end]| end - start + 1).collect();
+    expect_that(
+        &runs,
+        widths.len() == 6 && widths.iter().all(|width| (36..=40).contains(width)),
+        "six wells of 38 pixels are drawn within the frame",
+    );
+}
+
+#[test]
+fn items_in_the_stash_are_drawn_in_its_slots_alone() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let courier = {
+        let seen = screen
+            .presenter
+            .match_snapshot(super::screen::at(screen.now));
+        let frame = seen.frame.as_ref().expect("a match is on");
+        let mut units = frame.units().map(|unit| unit.observation());
+        let found =
+            units.find(|unit| unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0)));
+        found.expect("the courier is at home").pos
+    };
+    screen.act(Action::Setup(Cheat::Teleport { at: courier }));
+    let keys = [
+        "item_boots",
+        "item_gloves",
+        "item_yasha",
+        "item_holy_locket",
+    ];
+    for key in keys {
+        screen.act(Action::Setup(Cheat::Item { item: item(key) }));
+    }
+    open_shop(&mut screen, "GridBasicsTab");
+    look_away(&mut screen);
+    let slots = stash_slots();
+    let before = slots.map(|slot| screen.colours(slot));
+    for slot in 0..keys.len() as u8 {
+        screen.act(Action::MoveItem(ItemSlot(slot), ItemSlot(9 + slot)));
+    }
+    look_away(&mut screen);
+    screen.save("stash_filled");
+    let changed = |part: usize| {
+        let after = screen.colours(slots[part]);
+        let pairs = before[part].iter().zip(&after);
+        let changed = pairs.filter(|(old, new)| (light(**old) - light(**new)).abs() > 24);
+        100 * changed.count() / after.len()
+    };
+    let shares: [usize; 6] = core::array::from_fn(changed);
+    expect_that(
+        shares,
+        shares[..4].iter().all(|&share| share > 40) && shares[4..].iter().all(|&share| share == 0),
+        "four slots are full of their items and two are as they were",
+    );
+}
+
+// ---- what a click does ----
+
+#[test]
+fn a_left_click_shows_the_tree_of_an_item_and_only_the_right_button_takes_it() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let boots = item("item_boots");
+    let held = |screen: &Screen| {
+        let unit = hero(screen, HeroId::AXE);
+        unit.items
+            .iter()
+            .flatten()
+            .filter(|held| held.id == boots)
+            .count()
+    };
+    open_shop(&mut screen, "GridBasicsTab");
+    expect(
+        is_shown(&screen, &["shop", "ItemCombines"]),
+        Expected::contract("no tree before a click", false),
+    );
+    show_tree(&mut screen, "item_boots");
+    screen.save("shop_left_click");
+    let seen = |screen: &Screen| (held(screen), is_shown(screen, &["shop", "ItemCombines"]));
+    let first = seen(&screen);
+    show_tree(&mut screen, "item_boots");
+    let again = seen(&screen);
+    let tree = panel(screen.ui(), &["shop", "ItemCombines", "CombineSelected"]);
+    press(&mut screen, tree);
+    let in_tree = seen(&screen);
+    expect(
+        [first, again, in_tree],
+        Expected::contract(
+            "the left button takes nothing, wherever it clicks",
+            [(0, true); 3],
+        ),
+    );
+    take(&mut screen, "item_gloves", None);
+    expect(
+        (
+            has(&screen, HeroId::AXE, item("item_gloves")),
+            seen(&screen),
+        ),
+        Expected::contract(
+            "another item is taken and the tree stays",
+            (true, (0, true)),
+        ),
+    );
+    take(&mut screen, "item_boots", None);
+    look_away(&mut screen);
+    screen.save("shop_right_click");
+    expect(
+        seen(&screen),
+        Expected::contract("the item is taken once and its tree closes", (1, false)),
+    );
+}
+
+#[test]
+fn a_left_click_on_the_quick_buy_takes_nothing_either() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let count = |screen: &Screen| {
+        let unit = hero(screen, HeroId::AXE);
+        let scrolls = unit.town_portal.and_then(|scroll| scroll.charges);
+        (unit.items.iter().flatten().count(), scrolls)
+    };
+    let before = count(&screen);
+    let sticky = ["quickbuy", "StickySlot"];
+    screen.click(&sticky, 30);
+    expect(
+        count(&screen),
+        Expected::contract("the left button takes no scroll", before),
+    );
+    let pixel = screen.middle_of(&sticky);
+    let right = Gesture::Context(gemdota2_engine::api::AllyClick::Follow);
+    screen.hand(right, pixel);
+    wait(&mut screen, 20);
+    let after = count(&screen);
+    expect_that((before, after), after.1 > before.1, "the right button does");
+}
+
+// ---- the tree ----
+
+/// Left and top of the items that a tree shows, from the corner of the tree.
+fn tree_places(screen: &Screen) -> Vec<(String, [usize; 2])> {
+    let ui = screen.ui();
+    let tree = panel(ui, &["shop", "ItemCombines"]);
+    let [left, top, ..] = place_of(ui, tree);
+    let rows = ui.descendants(tree).unwrap().iter();
+    let items = rows.filter(|row| row.kind == "DOTAShopItem" && row.geometry.visible);
+    items
+        .map(|row| {
+            let [x, y, ..] = place_of(ui, row.id);
+            (row.name.clone().unwrap(), [x - left, y - top])
+        })
+        .collect()
+}
+
+#[test]
+fn the_tree_of_an_item_tells_no_price_and_stands_as_in_the_game() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    // The rows are where the game has them. It has 512 pixels for a row and this shop has 400, each cut
+    // into as many equal parts as there are items.
+    let row = |name: &str, count: usize, top: usize| {
+        let middle = move |index| (400 * (2 * index + 1) + count) / (2 * count);
+        let named = move |index| (format!("{name}{index}"), [middle(index) - 20, top]);
+        (0..count).map(named).collect::<Vec<_>>()
+    };
+    let chosen = |top| vec![("CombineSelected".to_owned(), [180, top])];
+    let cases = [
+        (
+            "GridUpgradesTab",
+            "item_power_treads",
+            [vec![], chosen(14), row("CombinePart", 3, 55)],
+        ),
+        (
+            "GridUpgradesTab",
+            "item_yasha",
+            [
+                row("CombineInto", 3, 4),
+                chosen(34),
+                row("CombinePart", 3, 65),
+            ],
+        ),
+        (
+            "GridBasicsTab",
+            "item_blink",
+            [row("CombineInto", 3, 14), chosen(55), vec![]],
+        ),
+    ];
+    screen.click(&["quickbuy", "ShopButton"], 30);
+    for (tab, key, rows) in cases {
+        screen.click(&["shop", tab], 30);
+        show_tree(&mut screen, key);
+        screen.save(&format!("tree_{key}"));
+        expect(
+            texts(screen.ui(), &["shop", "ItemCombines"]),
+            Expected::contract("the tree has no number in it", Vec::<String>::new()),
+        );
+        expect(
+            tree_places(&screen),
+            Expected::contract("the items stand where the game has them", rows.concat()),
+        );
+        // Beside the chosen item is nothing but the dark ground and a way to another item. The number
+        // that was once there was yellow and light.
+        let [x, y, width, height] =
+            place(screen.ui(), &["shop", "ItemCombines", "CombineSelected"]);
+        let beside = screen.colours([x + width + 6, y, 44, height]);
+        let lit = beside
+            .iter()
+            .filter(|&&[r, g, _]| r > 200 && g > 170)
+            .count();
+        expect(
+            (key, lit),
+            Expected::contract("no light pixel beside the item", (key, 0)),
+        );
+    }
+}
+
+#[test]
+fn a_part_that_the_hero_has_is_ticked_in_the_tree() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    screen.act(Action::Setup(Cheat::Item {
+        item: item("item_boots"),
+    }));
+    open_shop(&mut screen, "GridUpgradesTab");
+    show_tree(&mut screen, "item_power_treads");
+    screen.save("tree_partly_owned");
+    let whites = [0, 1, 2].map(|part| {
+        let name = format!("CombinePart{part}");
+        let [x, y, width, _] = place(screen.ui(), &["shop", "ItemCombines", &name]);
+        let corner = screen.colours([x + width - 14, y + 1, 13, 13]);
+        corner
+            .iter()
+            .filter(|colour| colour.iter().all(|&part| part > 225))
+            .count()
+    });
+    expect_that(
+        whites,
+        whites[0] >= 8 && whites[1..] == [0, 0],
+        "the boots alone have the white tick in their corner",
+    );
+}
+
+// ---- the search ----
+
+#[test]
+fn the_cross_of_the_search_empties_it_and_brings_the_whole_shop_back() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    open_shop(&mut screen, "GridBasicsTab");
+    look_away(&mut screen);
+    let [left, top, width, _] = place(screen.ui(), &["shop", "GridMainShop"]);
+    let part = [left, top, width, 480];
+    let before = screen.colours(part);
+    let written = |screen: &Screen| {
+        let ui = screen.ui();
+        let entry = ui.panel(panel(ui, &["shop", "SearchTextEntry"])).unwrap();
+        entry.text.clone().unwrap_or_default()
+    };
+    let state = |screen: &Screen| {
+        let shown = |name| is_shown(screen, &["shop", name]);
+        (
+            written(screen),
+            [
+                shown("SearchResults"),
+                shown("GridBasicItems"),
+                shown("ClearSearchButton"),
+            ],
+        )
+    };
+    screen.click(&["shop", "SearchTextEntry"], 4);
+    type_in(&mut screen, "tread");
+    look_away(&mut screen);
+    screen.save("search_typed");
+    let typed = state(&screen);
+    screen.click(&["shop", "ClearSearchButton"], 4);
+    look_away(&mut screen);
+    screen.save("search_cleared");
+    let cleared = state(&screen);
+    expect(
+        [typed, cleared.clone()],
+        Expected::contract(
+            "what is found stands in the place of the shop until the cross is clicked",
+            [
+                ("tread".to_owned(), [true, false, true]),
+                (String::new(), [false, true, false]),
+            ],
+        ),
+    );
+    let differs = before
+        .iter()
+        .zip(&screen.colours(part))
+        .filter(|(old, new)| old != new)
+        .count();
+    expect(
+        differs,
+        Expected::contract("the shop looks as it did before the search", 0),
+    );
+    type_in(&mut screen, "boo");
+    expect(
+        state(&screen),
+        Expected::contract(
+            "the search is left, so that keys do not write in it",
+            cleared,
+        ),
+    );
+}
+
+// ---- the marks of the Attribute Bonus ----
+
+/// The middles of the seven marks, from the left.
+const MARKS: [[usize; 2]; 7] = [
+    [714, 993],
+    [722, 1001],
+    [731, 1005],
+    [742, 1007],
+    [752, 1005],
+    [761, 1001],
+    [769, 993],
+];
+
+/// Which of the marks are golden, and whether the others are dark as in the game.
+fn golden(screen: &Screen) -> [bool; 7] {
+    MARKS.map(|[x, y]| {
+        let [r, g, b] = screen.colours([x, y, 1, 1])[0];
+        let is_golden = r > 170 && g > 150 && b < 170;
+        expect_that([r, g, b], is_golden || r < 60, "a mark is golden or dark");
+        is_golden
+    })
+}
+
+#[test]
+fn the_marks_of_the_attribute_bonus_turn_golden_one_by_one_from_the_left() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    look_away(&mut screen);
+    let mut seen = vec![golden(&screen)];
+    screen.act(Action::Setup(Cheat::Levels { count: 13 }));
+    for level in 1..=7 {
+        screen.act(Action::LearnAttributeBonus);
+        look_away(&mut screen);
+        screen.save(&format!("pips_{level}"));
+        seen.push(golden(&screen));
+    }
+    let wanted = (0..=7).map(|level| core::array::from_fn(|mark| mark < level));
+    expect(
+        seen,
+        Expected::contract(
+            "as many are golden as levels are learned",
+            wanted.collect::<Vec<_>>(),
+        ),
+    );
+}
+
+#[test]
+fn a_hero_that_the_demo_raises_to_its_last_level_has_all_seven_marks() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::JUGGERNAUT);
+    press_control(&mut screen, "MaxLevelUpSelectedHeroes");
+    look_away(&mut screen);
+    screen.save("pips_level_30");
+    let level = hero(&screen, HeroId::JUGGERNAUT).level;
+    expect(
+        (level, golden(&screen)),
+        Expected::contract("level 30 with every mark golden", (30, [true; 7])),
+    );
+}
+
+// ---- the bar at the top ----
+
+/// The last six pixels of an empty place of a hero, at 1080 lines, and how light the world is right
+/// under it, in hundredths of what it is a little lower.
+fn foot_of_the_bar(screen: &Screen, scale: usize) -> (Vec<i32>, i32) {
+    let foot = screen.colours([740 * scale, 34 * scale, 1, 6 * scale]);
+    let row = |y: usize| -> i32 {
+        let sides = [560, 1070].map(|x| screen.colours([x * scale, y, 280 * scale, 1]));
+        sides.concat().into_iter().map(light).sum()
+    };
+    (
+        foot.iter().map(|colour| i32::from(colour[0])).collect(),
+        100 * row(43 * scale) / row(45 * scale),
+    )
+}
+
+/// The game darkens a place down to its end, and nothing lies on the world under it: 99 hundredths at
+/// both sizes. A shade that hung out there took a third of the light.
+#[test]
+fn nothing_hangs_out_under_the_heroes_of_the_top_bar() {
+    let _gpu = super::gpu_permit();
+    let cases = [
+        (1, vec![28, 26, 24, 19, 13, 9]),
+        (2, vec![28, 27, 26, 25, 24, 23, 20, 17, 14, 12, 10, 9]),
+    ];
+    for (scale, wanted) in cases {
+        let size = [1920, 1080].map(|side| side * scale as u32);
+        let mut screen = Screen::with_menu(demo_pack_dir(), size);
+        screen.play_demo(HeroId::AXE);
+        wait(&mut screen, 20);
+        screen.save(&format!("topbar_{}p", size[1]));
+        let (foot, under) = foot_of_the_bar(&screen, scale);
+        expect_that(
+            (size, &foot),
+            foot.iter()
+                .zip(&wanted)
+                .all(|(row, game)| (row - game).abs() <= 4),
+            "a place ends as dark as in the game",
+        );
+        expect_that(
+            (size, under),
+            under >= 95,
+            "the world begins right under it",
+        );
+    }
+}
+
+// ---- charges that come back ----
+
+fn shrapnel(screen: &Screen) -> AbilityView {
+    hero(screen, HeroId::SNIPER).abilities[0]
+}
+
+/// From where to where the ring around a number is green, in degrees from its top clockwise. None if
+/// nothing of it is.
+fn ring(screen: &Screen, path: &[&str]) -> Option<[i32; 2]> {
+    let [x, y, width, height] = place(screen.ui(), path);
+    let picture = screen.colours([x, y, width, height]);
+    let is_green =
+        |[r, g, b]: [u8; 3]| i32::from(g) > i32::from(r) + 40 && i32::from(g) > i32::from(b) + 70;
+    let green = (0..picture.len()).filter(|&at| is_green(picture[at]));
+    let turns: Vec<_> = green
+        .map(|at| {
+            let across = (at % width) as f32 + 0.5 - width as f32 / 2.0;
+            let up = height as f32 / 2.0 - (at / width) as f32 - 0.5;
+            across.atan2(up).to_degrees().rem_euclid(360.0) as i32
+        })
+        .collect();
+    Some([*turns.iter().min()?, *turns.iter().max()?])
+}
+
+/// Shrapnel comes back in 35 seconds. In the game the ring is whole while no charge is away, opens with
+/// the cast, and then closes from the top clockwise.
+#[test]
+fn the_ring_of_an_ability_closes_clockwise_as_its_charge_comes_back() {
+    const RING: [&str; 3] = ["abilities", "Ability0", "AbilityChargesBorder"];
+    const PERIOD: i32 = 35 * 30;
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::SNIPER);
+    press_control(&mut screen, "MaxLevelUpSelectedHeroes");
+    look_away(&mut screen);
+    screen.save("ring_full");
+    let full = (shrapnel(&screen).charges, ring(&screen, &RING));
+    expect_that(
+        full,
+        matches!(full, (3, Some([from, to])) if from < 12 && to > 348),
+        "with all three charges the ring is whole",
+    );
+    let at = hero(&screen, HeroId::SNIPER).pos;
+    let ahead = Vec2 {
+        x: at.x + Fixed::from_int(300),
+        y: at.y,
+    };
+    screen.act(Action::Cast(AbilitySlot(0), Target::Pos(ahead)));
+    let mut seen = Vec::new();
+    for step in 1..=5 {
+        wait(&mut screen, 200);
+        screen.save(&format!("ring_{step}"));
+        let ability = shrapnel(&screen);
+        let gone = PERIOD - ability.charge_restore_left.count() as i32;
+        seen.push((ability.charges, 360 * gone / PERIOD, ring(&screen, &RING)));
+    }
+    expect_that(
+        &seen,
+        seen.iter().all(|&(charges, wanted, ring)| {
+            charges == 2 && ring.is_some_and(|[from, to]| from < 14 && (to - wanted).abs() < 14)
+        }),
+        "it is green from the top as far as the time has gone",
+    );
+    expect_that(
+        &seen,
+        seen.is_sorted_by(|before, after| before.2.unwrap()[1] < after.2.unwrap()[1]),
+        "and further with every look",
+    );
+}
+
+/// The game puts a round badge with a ring around the charges that an item gets back by itself, and
+/// writes others as a bare number. When the next charge comes is not told to this client yet, so that
+/// the ring of an item is open until all of them are there.
+#[test]
+fn an_item_that_gets_charges_back_has_a_ring_around_their_number() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let keys = ["item_hand_of_midas", "item_urn_of_shadows", "item_bottle"];
+    for key in keys {
+        screen.act(Action::Setup(Cheat::Item { item: item(key) }));
+    }
+    look_away(&mut screen);
+    screen.save("item_rings_open");
+    let border = |slot: usize| [format!("inventory_slot_{slot}"), "ItemChargesBorder".into()];
+    let is_ringed = |screen: &Screen, slot| {
+        let path = border(slot);
+        is_shown(screen, &[&path[0], &path[1]])
+    };
+    let midas = border(0);
+    let midas = [midas[0].as_str(), midas[1].as_str()];
+    let charges =
+        |screen: &Screen| hero(screen, HeroId::AXE).items[0].and_then(|item| item.charges);
+    expect(
+        (
+            [0, 1, 2].map(|slot| is_ringed(&screen, slot)),
+            charges(&screen),
+            ring(&screen, &midas),
+        ),
+        Expected::contract(
+            "Hand of Midas alone has a badge, open with one charge of two",
+            ([true, false, false], Some(1), None),
+        ),
+    );
+    screen.act(Action::Setup(Cheat::Refresh));
+    look_away(&mut screen);
+    screen.save("item_rings_full");
+    let full = (charges(&screen), ring(&screen, &midas));
+    expect_that(
+        full,
+        matches!(full, (Some(2), Some([from, to])) if from < 12 && to > 348),
+        "with both charges the ring is whole",
+    );
+}
