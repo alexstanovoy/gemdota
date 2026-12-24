@@ -125,6 +125,46 @@ fn roshan_has_a_wide_bar_and_what_nobody_can_hurt_has_none() {
     );
 }
 
+/// Nothing protects them once the towers before them are gone, and Dota's pictures have bars as
+/// large over them.
+#[test]
+fn what_can_be_hurt_in_the_base_and_the_tormentor_have_the_bars_of_the_game() {
+    let sizes = |stage, kind: &str| {
+        let found = bars(stage, &[kind]).into_iter();
+        let mut sizes: Vec<_> = found.map(|(.., size)| size).collect();
+        sizes.dedup();
+        sizes
+    };
+    expect(
+        [
+            sizes(HudStage::Barracks, "PlateBarracksAlly"),
+            sizes(HudStage::Ancient, "PlateAncientAlly"),
+            sizes(HudStage::Tormentor, "PlateBoss"),
+        ],
+        Expected::contract(
+            "the barracks, the Ancient with the glow around its frame, and the Tormentor with \
+             its shield",
+            [vec![[181, 11]], vec![[447, 22]], vec![[225, 16]]],
+        ),
+    );
+}
+
+/// The shield of a Tormentor has a dark mark at each 1000 of its 5000 points.
+#[test]
+fn the_marks_on_a_shield_are_as_dark_as_in_the_game() {
+    let mut plates = frame(HudStage::Tormentor).ui.world_plates.iter();
+    let plate = plates.find(|plate| plate.class == "PlateBoss");
+    let [left, top, width, _] = plate
+        .expect("a Tormentor")
+        .frame_q6
+        .map(|side| side as usize / 64);
+    let shield = [left + 3, top + 2, width - 6, 2];
+    expect(
+        columns(HudStage::Tormentor, shield, [80, 63, 26]).len(),
+        Expected::contract("four marks of two columns", 8),
+    );
+}
+
 /// The colour of each row of the health and of the mana under it in the bar of a kind with this
 /// name over it: the middle one of the pixels in the left part of the bar, which is full.
 fn rows(stage: HudStage, kind: &str, name: Option<&str>) -> Vec<[u8; 3]> {
@@ -254,6 +294,92 @@ fn on_minimap(stage: HudStage, [x, y]: [i32; 2], half: i32) -> Vec<[u8; 3]> {
     spots.map(pixel).collect()
 }
 
+/// How many columns and rows of the minimap around a place have a pixel that `is_it` picks.
+fn extent(stage: HudStage, at: [i32; 2], is_it: impl Fn(&[u8; 3]) -> bool) -> [usize; 2] {
+    let half = 8;
+    let side = 2 * half as usize + 1;
+    let around = on_minimap(stage, at, half);
+    let has = |column: usize, row: usize| is_it(&around[row * side + column]);
+    let columns = (0..side).filter(|&column| (0..side).any(|row| has(column, row)));
+    let rows = (0..side).filter(|&row| (0..side).any(|column| has(column, row)));
+    [columns.count(), rows.count()]
+}
+
+/// The icon of a tower is an upright square of 9 pixels with a black edge. In the pictures of build
+/// 7029 the colour within it takes 6 or 7 columns and 7 rows, by day and by night.
+#[test]
+fn a_tower_is_as_large_on_the_minimap_as_in_the_game_by_day_and_by_night() {
+    let map = dotaoss_core::map_of(dotaoss_proto::MapId::DOTA);
+    let is_green = |[r, g, b]: &[u8; 3]| *g > 120 && *g > r.saturating_add(*b);
+    let is_red = |[r, g, b]: &[u8; 3]| *r > 120 && *r > g.saturating_add(*b);
+    // Those in the middle lane stand on a corner.
+    let outer = |towers: &[(u8, u8, dotaoss_proto::Vec2)]| -> Vec<[i32; 2]> {
+        let towers = towers.iter();
+        let towers =
+            towers.filter(|(lane, tier, _)| *lane != dotaoss_core::rules::LANE_MID && *tier < 3);
+        towers
+            .map(|(.., at)| [at.x.to_int(), at.y.to_int()])
+            .collect()
+    };
+    for stage in [HudStage::Units, HudStage::Night] {
+        let own = outer(map.radiant_towers).into_iter();
+        let own = own.map(|at| extent(stage, at, is_green));
+        let foes = outer(map.dire_towers).into_iter();
+        let foes = foes.map(|at| extent(stage, at, is_red));
+        let sizes: Vec<_> = own.chain(foes).collect();
+        println!("{stage:?}: {sizes:?}");
+        let fits = |size: &&[usize; 2]| matches!(size, [6 | 7, 7]);
+        expect(
+            (stage, sizes.len(), sizes.iter().filter(fits).count()),
+            Expected::contract("every tower of the side lanes", (stage, 8, 8)),
+        );
+    }
+}
+
+/// The columns and rows that these marks take in the pictures of build 7029, counted by the same rule
+/// around the same places. Two inner towers stand before their barracks, and the gate is marked at
+/// the edge of the map, beyond which it is.
+#[test]
+fn what_stands_on_the_map_is_marked_where_and_as_large_as_in_the_game() {
+    type Rule = fn(&[u8; 3]) -> bool;
+    let is_shop: Rule = |[r, g, b]| *r > 95 && r.abs_diff(*b) < 12 && r.abs_diff(*g) < 12;
+    let is_red: Rule = |[r, g, b]| *r > 120 && *r > g.saturating_add(*b);
+    let is_boss: Rule = |[r, g, b]| *r > 85 && r.abs_diff(*b) < 4 && r.abs_diff(*g) < 4;
+    let is_light: Rule = |[r, g, b]| *r.min(g).min(b) > 130;
+    let marks: [(&str, [i32; 2], Rule, [usize; 2]); 5] = [
+        ("the home shop of Dire", [15_657, 16_025], is_shop, [8, 8]),
+        ("the top inner tower", [12_896, 15_200], is_red, [11, 12]),
+        ("the bottom inner tower", [15_680, 12_700], is_red, [12, 12]),
+        ("the Tormentor", [16_960, 3_008], is_boss, [6, 7]),
+        ("the upper gate", [6_387, 17_306], is_light, [12, 11]),
+    ];
+    for (what, at, is_it, size) in marks {
+        expect(
+            (what, extent(HudStage::Units, at, is_it)),
+            Expected::contract("columns and rows of its colour", (what, size)),
+        );
+    }
+}
+
+/// By night a side sees less far, and the minimap has more fog.
+#[test]
+fn the_minimap_is_darker_by_night() {
+    let map = dotaoss_core::map_of(dotaoss_proto::MapId::DOTA);
+    let middle = map.fountains.map(|at| [at.x.to_int(), at.y.to_int()]);
+    let middle = [0, 1].map(|axis| (middle[0][axis] + middle[1][axis]) / 2);
+    let light = |stage| {
+        let pixels = on_minimap(stage, middle, 110);
+        let light = pixels.iter().flatten().map(|part| u64::from(*part));
+        light.sum::<u64>() / pixels.len() as u64
+    };
+    let [day, night] = [HudStage::Units, HudStage::Night].map(light);
+    println!("{day} by day, {night} by night");
+    expect(
+        night < day,
+        Expected::contract("less of the map is in sight", true),
+    );
+}
+
 /// The marks of the minimap are those build 7029 has on the same map: Roshan in red, the secret
 /// shops in white or, in the fog, grey, no camp of neutrals, and a rune that nobody has seen yet.
 #[test]
@@ -266,17 +392,14 @@ fn the_minimap_marks_what_the_game_marks_and_no_camps() {
             .filter(|pixel| is_it(pixel))
             .count()
     };
-    let is_red: fn(&[u8; 3]) -> bool = |[r, g, b]| *r > 120 && *g < 40 && *b < 40;
+    // Roshan is of a darker red than the towers of Dire.
+    let is_red: fn(&[u8; 3]) -> bool = |[r, g, b]| (120..200).contains(r) && *g < 40 && *b < 40;
     let is_white: fn(&[u8; 3]) -> bool = |pixel| pixel.iter().all(|part| *part > 200);
     let is_grey: fn(&[u8; 3]) -> bool =
         |[r, g, b]| *r > 95 && r.abs_diff(*b) < 12 && r.abs_diff(*g) < 12;
     let is_orange: fn(&[u8; 3]) -> bool = |[r, g, b]| *r > 180 && *g > 90 && *b < 90;
-    let roshan = count(
-        HudStage::Roshan,
-        whole(dotaoss_core::ROSHAN_DAY_PIT),
-        8,
-        is_red,
-    );
+    let pit = whole(dotaoss_core::ROSHAN_DAY_PIT);
+    let roshan = extent(HudStage::Roshan, pit, is_red);
     let shops = map
         .secret_shops
         .iter()
@@ -293,10 +416,10 @@ fn the_minimap_marks_what_the_game_marks_and_no_camps() {
         .filter(|spot| spot.kind != dotaoss_core::RuneSpotKind::River);
     let bounties = bounties.map(|spot| count(HudStage::Units, whole(spot.at), 6, is_orange));
     let bounties: Vec<_> = bounties.collect();
-    println!("Roshan {roshan}, shops {shops:?}, camps {camps}, bounties {bounties:?}");
+    println!("Roshan {roshan:?}, shops {shops:?}, camps {camps}, bounties {bounties:?}");
     expect(
         (
-            roshan > 60,
+            matches!(roshan, [12 | 13, 11]),
             shops.iter().all(|grey| *grey > 8),
             camps < 5,
             bounties.iter().all(|orange| *orange > 10),

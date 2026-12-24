@@ -165,6 +165,79 @@ fn a_box_takes_own_units_first_and_otherwise_the_enemy_in_it() {
 }
 
 /// The first ability of the player's hero as the match tells it.
+/// Neither the dead nor a hidden body can be clicked, and a box takes the creep behind them.
+#[test]
+fn a_box_takes_neither_the_dead_nor_a_hidden_body() {
+    use dotaoss_proto::StatusFlags;
+    use gemdota2_client::world_overlay::{Boxed, collect_marquee_units};
+    use gemdota2_engine::api::TickRate;
+    use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
+
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    let own = own_place(&screen);
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::LINA,
+        enemy: true,
+        at: beside(own, 350),
+    }));
+    screen.act(Action::Setup(Cheat::CreateCreeps {
+        enemy: true,
+        at: beside(own, 500),
+    }));
+    let seen = screen.presenter.match_snapshot(now(&screen));
+    let view = seen.frame.as_ref().expect("a match is on").snapshot();
+    let lina = view.units.iter();
+    let mut lina = lina.filter(|unit| unit.hero == Some(HeroId::LINA));
+    let lina = lina.next().expect("an enemy hero").id;
+    let client = screen.presenter.client();
+    let camera = client
+        .camera()
+        .camera(now(&screen), SIZE, client.terrain(), Some(own))
+        .expect("a camera");
+    let start = pixel(&screen, beside(own, 200), 200);
+    let end = pixel(&screen, beside(own, 700), -250);
+    let boxed = |change: &dyn Fn(&mut dotaoss_proto::UnitView)| {
+        let mut view = view.clone();
+        // With cheats on the player commands every unit.
+        view.cheats = None;
+        let changed = view.units.iter_mut().find(|unit| unit.id == lina);
+        change(changed.expect("Lina"));
+        let rate = TickRate::new(30).expect("a rate");
+        let session = SyntheticSession::live_seat(rate, view.viewer.expect("a side"), 1);
+        let mut app = start_app(session, now(&screen));
+        ingest_tick(&mut app, now(&screen), view, Vec::new(), |_| {}).expect("a tick");
+        let seen = app.snapshot(now(&screen));
+        let frame = seen.frame.as_ref().expect("a match is on");
+        let sizes = std::collections::BTreeMap::new();
+        let terrain = client.terrain();
+        let taken = collect_marquee_units(frame, &camera, terrain, &sizes, SlotId(0), start, end);
+        match taken {
+            Boxed::Other(id) if id == lina => "Lina",
+            Boxed::Other(id) => {
+                let taken = frame.unit(id).expect("a unit in sight");
+                let is_creep = taken.observation().hero.is_none();
+                if is_creep { "a creep" } else { "a hero" }
+            }
+            Boxed::Own(_) => "an own unit",
+            Boxed::Nothing => "nothing",
+        }
+    };
+    let taken = [
+        boxed(&|_| {}),
+        boxed(&|lina| lina.hp = 0),
+        boxed(&|lina| lina.statuses.bits |= StatusFlags::HIDDEN_BODY),
+        boxed(&|lina| lina.statuses.bits |= StatusFlags::OUT_OF_GAME),
+    ];
+    expect(
+        taken,
+        Expected::contract(
+            "a hero before a creep, if there is one to look at",
+            ["Lina", "a creep", "a creep", "a creep"],
+        ),
+    );
+}
+
 fn first_ability(screen: &Screen) -> dotaoss_proto::AbilityView {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().expect("a match is on");
@@ -592,6 +665,62 @@ fn a_drag_shows_on_the_ground_what_the_cast_will_cover() {
     }
 }
 
+/// The circle where a leap lands runs on over a slope, a ledge and a river bed alike.
+#[test]
+fn the_landing_circle_lies_on_the_ground_all_the_way_around() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_that_knows(HeroId::MARCI);
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::LINA,
+        enemy: false,
+        at: beside(own_place(&screen), DRAG_FROM),
+    }));
+    let is_lina = |unit: &dotaoss_proto::UnitView| unit.hero == Some(HeroId::LINA);
+    let (_, spot) = find(&screen, is_lina).expect("an ally");
+    let off = |by: [f64; 2]| {
+        let [x, y] = by.map(|by| (by * 65536.0) as i32);
+        let [x, y] = [spot.x.raw + x, spot.y.raw + y];
+        Vec2 {
+            x: dotaoss_proto::Fixed { raw: x },
+            y: dotaoss_proto::Fixed { raw: y },
+        }
+    };
+    let (from, to) = (
+        pixel(&screen, spot, 60),
+        pixel(&screen, off([0.0, 300.0]), 0),
+    );
+    screen.hand(Gesture::Move, from);
+    screen.settle();
+    screen.key("KeyW", Modifiers::default(), true);
+    screen.key("KeyW", Modifiers::default(), false);
+    wait(&mut screen, 10);
+    let [width, height] = SIZE.map(|side| side as usize);
+    let before = screen.colours([0, 0, width, height]);
+    screen.hand(Gesture::Down, from);
+    screen.settle();
+    screen.hand(Gesture::Move, to);
+    wait(&mut screen, 10);
+    screen.save("vector_landing_uneven");
+    let after = screen.colours([0, 0, width, height]);
+    let (_, sizes) = preview(&screen, &[]).expect("a preview");
+    let radius = f64::from(sizes[0][0]);
+    let green = |[r, g, b]: [u8; 3]| i32::from(g) - (i32::from(r) + i32::from(b)) / 2;
+    // The ring may be a few pixels off, and a tree or a unit stands before it here and there.
+    let is_lit = |step: &u32| {
+        let angle = f64::from(*step).to_radians();
+        let at = off([radius * angle.cos(), 300.0 + radius * angle.sin()]);
+        let [x, y] = pixel(&screen, at, 0).map(|side| side as usize);
+        let lit = |index: usize| green(after[index]) - green(before[index]) > 12;
+        (y - 9..=y + 9).any(|y| (x - 9..=x + 9).any(|x| lit(y * width + x)))
+    };
+    let lit = (0..360).filter(is_lit).count();
+    println!("{lit} of 360 degrees are lit");
+    expect(
+        lit > 300,
+        Expected::contract("there is hardly a gap in it", true),
+    );
+}
+
 /// With quick casts the key that is held aims the drag, and the cast goes off as it comes up.
 #[test]
 fn a_quick_cast_aims_its_drag_while_the_key_is_held() {
@@ -628,6 +757,129 @@ fn a_quick_cast_aims_its_drag_while_the_key_is_held() {
             "the way shows while the key is down, and the cast goes that way when it is up",
             (true, true, true, true),
         ),
+    );
+}
+
+fn wait(screen: &mut Screen, frames: usize) {
+    for _ in 0..frames {
+        screen.settle();
+    }
+}
+
+fn casts_quickly(screen: &mut Screen) {
+    let quick = "DefaultAbilityQuickcastCheckBox";
+    screen.presenter.client_mut().set_setting(quick, true);
+}
+
+/// A click without a drag leaves the way of the cast open. It then goes on from where the hero
+/// stands over the spot, and the preview says so before.
+#[test]
+fn a_click_without_a_drag_casts_on_away_from_the_hero_as_its_preview_shows() {
+    let _gpu = super::gpu_permit();
+    let mut seen = Vec::new();
+    for (across, is_quick) in [(-300, false), (300, false), (-300, true)] {
+        let mut screen = demo_that_knows(HeroId::PANGOLIER);
+        let at = pixel(&screen, beside(own_place(&screen), across), 0);
+        if is_quick {
+            casts_quickly(&mut screen);
+            screen.hand(Gesture::Move, at);
+            screen.settle();
+            screen.key("KeyQ", Modifiers::default(), true);
+            screen.settle();
+        } else {
+            aim_by_drag(&mut screen, at, at);
+        }
+        let shown = preview(&screen, &[(1, [0; 2]), (2, [0; 2])])
+            .expect("a preview")
+            .1;
+        let goes_on = (shown[1][0] - shown[0][0]).signum() == across.signum();
+        if is_quick {
+            screen.key("KeyQ", Modifiers::default(), false);
+        } else {
+            screen.hand(Gesture::Up, at);
+        }
+        wait(&mut screen, 25);
+        let away = if across < 0 { 0x8000 } else { 0 };
+        let turned = facing(&screen).wrapping_sub(away) as i16;
+        let is_cast = !first_ability(&screen).cooldown_left.is_zero();
+        seen.push((across, goes_on, turned.unsigned_abs() < 0x600, is_cast));
+    }
+    expect(
+        seen,
+        Expected::contract(
+            "the preview and the hero go on to the side of the click",
+            [-300, 300, -300]
+                .map(|across| (across, true, true, true))
+                .to_vec(),
+        ),
+    );
+}
+
+/// The key of a quick cast that is still down when another order is called up means nothing any
+/// more: as it comes up nobody moves, and the new order still waits for its click.
+#[test]
+fn a_quick_key_that_comes_up_after_another_order_was_called_gives_none() {
+    let _gpu = super::gpu_permit();
+    for next in ["KeyA", "KeyM"] {
+        let mut screen = demo_that_knows(HeroId::PANGOLIER);
+        casts_quickly(&mut screen);
+        let own = own_place(&screen);
+        let there = pixel(&screen, beside(own, 500), 0);
+        screen.hand(Gesture::Move, there);
+        screen.settle();
+        screen.key("KeyQ", Modifiers::default(), true);
+        screen.settle();
+        screen.key(next, Modifiers::default(), true);
+        screen.key(next, Modifiers::default(), false);
+        screen.settle();
+        screen.key("KeyQ", Modifiers::default(), false);
+        wait(&mut screen, 60);
+        let stayed = own_place(&screen) == own;
+        let is_cast = !first_ability(&screen).cooldown_left.is_zero();
+        for gesture in [Gesture::Down, Gesture::Up] {
+            screen.hand(gesture, there);
+            screen.settle();
+        }
+        wait(&mut screen, 60);
+        let went = own_place(&screen) != own;
+        expect(
+            (next, stayed, is_cast, went),
+            Expected::contract("nobody moves before the click", (next, true, false, true)),
+        );
+    }
+}
+
+/// Fast hands press the button on an enemy, then a key, and let go: that casts at the enemy, and
+/// does not look at it.
+#[test]
+fn a_cast_called_up_between_press_and_release_on_an_enemy_goes_off() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    screen.act(Action::Learn(AbilitySlot(1)));
+    let me = selected(&screen);
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::LINA,
+        enemy: true,
+        at: beside(own_place(&screen), 350),
+    }));
+    let (_, foe) = find(&screen, |unit| unit.hero == Some(HeroId::LINA)).expect("the enemy");
+    let at = pixel(&screen, foe, 60);
+    screen.hand(Gesture::Move, at);
+    screen.settle();
+    screen.hand(Gesture::Down, at);
+    screen.key("KeyW", Modifiers::default(), true);
+    screen.key("KeyW", Modifiers::default(), false);
+    screen.hand(Gesture::Up, at);
+    wait(&mut screen, 60);
+    let is_cast = {
+        let seen = screen.presenter.match_snapshot(now(&screen));
+        let frame = seen.frame.as_ref().expect("a match is on");
+        let hero = frame.hero(SlotId(0)).expect("the hero").observation();
+        !hero.abilities[1].cooldown_left.is_zero()
+    };
+    expect(
+        (is_cast, selected(&screen)),
+        Expected::contract("it is cast, and the hero is still selected", (true, me)),
     );
 }
 
@@ -1059,6 +1311,111 @@ fn the_portrait_goes_to_the_unit_and_keeps_over_it_while_it_is_held() {
     );
 }
 
+/// The way of the camera from the hero, in whole world units.
+fn off_the_hero(screen: &Screen) -> [i32; 2] {
+    let (at, own) = (looks_at(screen), whole(own_place(screen)));
+    [at[0] - own[0], at[1] - own[1]]
+}
+
+/// Presses the middle of a panel and keeps it down.
+fn hold(screen: &mut Screen, path: &[&str]) -> [u32; 2] {
+    let at = screen.middle_of(path);
+    screen.hand(Gesture::Move, at);
+    screen.settle();
+    screen.hand(Gesture::Down, at);
+    screen.settle();
+    at
+}
+
+/// A camera that was moved by hand while the portrait is held stays where it was moved to.
+#[test]
+fn letting_go_of_the_portrait_leaves_a_camera_that_was_moved_meanwhile() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    let portrait = hold(&mut screen, &["PortraitGroup"]);
+    screen.key("ArrowRight", Modifiers::default(), true);
+    wait(&mut screen, 30);
+    screen.key("ArrowRight", Modifiers::default(), false);
+    screen.settle();
+    let panned = off_the_hero(&screen);
+    screen.hand(Gesture::Up, portrait);
+    screen.settle();
+    expect(
+        (panned[0] > 500, off_the_hero(&screen) == panned),
+        Expected::contract("it went, and it stays", (true, true)),
+    );
+}
+
+/// What opens over a match while the button is down: the settings by Escape, or the dashboard.
+fn open_over_match(screen: &mut Screen, what: &str) {
+    if what == "the settings" {
+        screen.key("Escape", Modifiers::default(), true);
+        screen.key("Escape", Modifiers::default(), false);
+    } else {
+        let moment = now(screen);
+        let client = screen.presenter.client_mut();
+        client.open_dashboard_over_match(moment);
+    }
+    wait(screen, 10);
+}
+
+fn is_open(screen: &Screen, what: &str) -> bool {
+    let client = screen.presenter.client();
+    if what == "the settings" {
+        client.settings_open()
+    } else {
+        client.is_dashboard_over_match()
+    }
+}
+
+/// The settings and the dashboard take the pointer away from the match. What was held there is let
+/// go, although the button comes up over them.
+#[test]
+fn what_opens_over_the_match_lets_go_of_the_portrait_and_of_a_carried_item() {
+    let _gpu = super::gpu_permit();
+    for what in ["the settings", "the dashboard"] {
+        let mut screen = demo_of_axe();
+        hold(&mut screen, &["PortraitGroup"]);
+        open_over_match(&mut screen, what);
+        let opened = is_open(&screen, what);
+        let follows = screen.presenter.client().camera().following();
+        expect(
+            (what, opened, follows),
+            Expected::contract("the camera is free again", (what, true, false)),
+        );
+
+        let mut screen = demo_of_axe();
+        let item = ItemId::BLADES_OF_ATTACK;
+        screen.act(Action::Setup(Cheat::Item { item }));
+        hold(&mut screen, &["inventory_slot_0"]);
+        let over = [960, 400];
+        screen.hand(Gesture::Move, over);
+        screen.settle();
+        let hung = is_shown(&screen, &["CarriedItem"]);
+        open_over_match(&mut screen, what);
+        let opened = is_open(&screen, what);
+        screen.hand(Gesture::Up, over);
+        screen.key("Escape", Modifiers::default(), true);
+        screen.key("Escape", Modifiers::default(), false);
+        wait(&mut screen, 10);
+        let closed = !is_open(&screen, what);
+        let kept = bag(&screen)[0].is_some_and(|(id, _)| id == item);
+        expect(
+            (
+                what,
+                hung,
+                (opened, closed),
+                is_shown(&screen, &["CarriedItem"]),
+                kept,
+            ),
+            Expected::contract(
+                "it hangs at the pointer no more, and is still in the bag",
+                (what, true, (true, true), false, true),
+            ),
+        );
+    }
+}
+
 /// The bars over units on the screen: which kind each is, its name, and how big it is in pixels.
 fn bars(screen: &Screen) -> Vec<(&'static str, Option<String>, [i32; 2])> {
     let overlay = screen.presenter.client().world_overlay();
@@ -1444,15 +1801,16 @@ fn health_rises_green_and_mana_stands_blue_by_the_bar() {
         let item = dotaoss_core::item_by_key(key).expect(key);
         screen.act(Action::Setup(Cheat::Item { item }));
     }
+    // How many pixels of a colour there are, and how far right of the middle of the bar on average.
     let inked = |screen: &Screen, colour: [u8; 3]| {
         let head = pixel(screen, own_place(screen), 250).map(|side| side as usize);
         let around = [head[0] - 100, head[1] - 130, 200, 240];
         let is_it = |found: &[u8; 3]| (0..3).all(|part| found[part].abs_diff(colour[part]) < 20);
-        screen
-            .colours(around)
-            .iter()
-            .filter(|found| is_it(found))
-            .count()
+        let found = screen.colours(around);
+        let columns = (0..found.len()).filter(|&index| is_it(&found[index]));
+        let columns: Vec<_> = columns.map(|index| (index % 200) as i32 - 100).collect();
+        let count = columns.len();
+        (count, columns.iter().sum::<i32>() / count.max(1) as i32)
     };
     let (green, blue) = ([70, 251, 58], [105, 220, 255]);
     let mut seen = Vec::new();
@@ -1461,26 +1819,34 @@ fn health_rises_green_and_mana_stands_blue_by_the_bar() {
             health: 30,
             mana: 85,
         }));
-        let before = inked(&screen, colour);
+        let (before, _) = inked(&screen, colour);
         let used = Action::Use(dotaoss_proto::ItemSlot(slot), dotaoss_proto::Target::None);
         screen.order(used);
         for _ in 0..14 {
             screen.settle();
         }
-        let during = inked(&screen, colour);
+        let (during, right) = inked(&screen, colour);
         screen.save(picture);
         for _ in 0..150 {
             screen.settle();
         }
-        let after = inked(&screen, colour);
-        println!("{picture}: {before}, {during}, {after}");
-        seen.push((before < 5, during > 40, after < 5));
+        let (after, _) = inked(&screen, colour);
+        println!("{picture}: {before}, {during} at {right}, {after}");
+        let place = match right {
+            -8..=8 => "in the middle",
+            -45..=-20 => "on the left",
+            _ => "elsewhere",
+        };
+        seen.push((before < 5, during > 40, after < 5, place));
     }
     expect(
         seen,
         Expected::contract(
-            "there while it rises, and gone",
-            vec![(true, true, true); 2],
+            "there while it moves, and gone",
+            vec![
+                (true, true, true, "in the middle"),
+                (true, true, true, "on the left"),
+            ],
         ),
     );
 }

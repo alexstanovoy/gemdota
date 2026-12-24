@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{Client, Server};
 use dotaoss_proto::{
-    AbilitySlot, Cheat, HeroId, ItemId, ItemSlot, Target, UnitKind, Vec2, WorldView,
+    AbilitySlot, Cheat, HeroId, ItemId, ItemSlot, Target, Team, UnitKind, Vec2, WorldView,
 };
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
@@ -18,11 +18,21 @@ const UNDYING: &str = "npc_dota_hero_undying";
 const VIEWPORT: [u32; 2] = [1920, 1080];
 /// Between the lanes of Radiant, where nothing stands.
 const OPEN_GROUND: [i32; 2] = on_map([-3900, -3500]);
+/// The seconds of a match after which the first day begins that has a Tormentor. It comes by night.
+const DAY_WITH_TORMENTOR: u32 = 20 * 60;
+/// Where a Tormentor is by day.
+const CHASM: [i32; 2] = {
+    let at = dotaoss_core::TORMENTOR_DAY_CHASM;
+    [at.x.to_int(), at.y.to_int()]
+};
 /// Ticks in which a cast is done and what it made stands.
 const CAST_TICKS: u32 = 45;
 /// Ticks played before the ones looked at, so that what happens in them is told.
 const LEAD_TICKS: u32 = 8;
 const MAX_WAIT_TICKS: u32 = 300;
+/// Ticks in which light and sight turn to those of the night, and a Tormentor goes to the place it
+/// has at this time of day.
+const TURN_TICKS: u32 = 150;
 
 struct Recording {
     replay: Vec<u8>,
@@ -30,8 +40,15 @@ struct Recording {
     calm: u32,
     /// A hero has just killed the other.
     killed: u32,
+    night: u32,
+    /// By day again, with all towers of Radiant gone.
+    open: u32,
+    /// The hero of Radiant is where a Tormentor hangs in its chasm.
+    tormentor: u32,
     roshan: [i32; 2],
     courier: [i32; 2],
+    barracks: [i32; 2],
+    ancient: [i32; 2],
 }
 
 /// A place and a moment of the match that is looked at.
@@ -44,10 +61,25 @@ pub enum HudStage {
     Base,
     /// The feed after a kill.
     Feed,
+    /// The open ground by night.
+    Night,
+    /// What stands in the base of Radiant and can be hurt.
+    Barracks,
+    Ancient,
+    Tormentor,
 }
 
 impl HudStage {
-    pub const ALL: [Self; 4] = [Self::Units, Self::Roshan, Self::Base, Self::Feed];
+    pub const ALL: [Self; 8] = [
+        Self::Units,
+        Self::Roshan,
+        Self::Base,
+        Self::Feed,
+        Self::Night,
+        Self::Barracks,
+        Self::Ancient,
+        Self::Tormentor,
+    ];
 
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -56,6 +88,10 @@ impl HudStage {
             Self::Roshan => "hud_roshan",
             Self::Base => "hud_base",
             Self::Feed => "hud_feed",
+            Self::Night => "hud_night",
+            Self::Barracks => "hud_barracks",
+            Self::Ancient => "hud_ancient",
+            Self::Tormentor => "hud_tormentor",
         }
     }
 
@@ -67,6 +103,10 @@ impl HudStage {
             Self::Roshan => (recording.calm, recording.roshan),
             Self::Base => (recording.calm, recording.courier),
             Self::Feed => (recording.killed + LEAD_TICKS, OPEN_GROUND),
+            Self::Night => (recording.night, OPEN_GROUND),
+            Self::Barracks => (recording.open, recording.barracks),
+            Self::Ancient => (recording.open, recording.ancient),
+            Self::Tormentor => (recording.tormentor, CHASM),
         };
         FrameSpec {
             id: self.id().to_owned(),
@@ -109,6 +149,10 @@ fn recording() -> &'static Recording {
     })
 }
 
+fn whole(at: Vec2) -> [i32; 2] {
+    [at.x.to_int(), at.y.to_int()]
+}
+
 fn beside([x, y]: [i32; 2], across: i32, up: i32) -> Vec2 {
     Vec2::from_ints(x + across, y + up)
 }
@@ -132,6 +176,36 @@ fn wait([radiant, dire]: &mut [Client; 2], ticks: u32) -> u32 {
         Client::step(radiant, dire);
     }
     radiant.frame().header().tick
+}
+
+/// Where the first unit of this kind of Radiant is.
+fn place(view: &WorldView, kind: UnitKind) -> [i32; 2] {
+    let mut units = view.units.iter();
+    let unit = units.find(|unit| unit.kind == kind && unit.team == Team::Radiant);
+    whole(unit.unwrap_or_else(|| panic!("no {kind:?}")).pos)
+}
+
+/// The night, then the day of a later hour at which nothing protects the base of Radiant any more,
+/// and a visit to the Tormentor. Tells the last tick of each.
+fn later_hours(players: &mut [Client; 2]) -> [u32; 3] {
+    setup(&mut players[0], Cheat::TimeOfDay { night: true });
+    let night = wait(players, TURN_TICKS);
+    let view = players[0].frame().snapshot();
+    let towers = view.units.iter();
+    let towers = towers.filter(|unit| unit.kind == UnitKind::Tower && unit.team == Team::Radiant);
+    let towers: Vec<_> = towers.map(|unit| Target::Unit(unit.id)).collect();
+    for target in towers {
+        setup(&mut players[0], Cheat::Destroy { target });
+    }
+    let seconds = DAY_WITH_TORMENTOR;
+    setup(&mut players[0], Cheat::SetGameTime { seconds });
+    // What is left of this day could be short, so another one begins.
+    for night in [true, false] {
+        setup(&mut players[0], Cheat::TimeOfDay { night });
+    }
+    let open = wait(players, TURN_TICKS);
+    setup(&mut players[0], teleport([CHASM[0] - 550, CHASM[1]]));
+    [night, open, wait(players, CAST_TICKS)]
 }
 
 /// The recording is whole once the server is gone.
@@ -170,12 +244,9 @@ fn play(path: &Path) -> Recording {
     order(&mut players[0], Action::Use(slot, spot));
     let calm = wait(&mut players, 2 * CAST_TICKS);
 
-    let place = |view: &WorldView, kind: UnitKind| {
-        let unit = view.units.iter().find(|unit| unit.kind == kind);
-        unit.map(|unit| [unit.pos.x.to_int(), unit.pos.y.to_int()])
-    };
-    let courier = place(players[0].frame().snapshot(), UnitKind::Courier).expect("a courier");
-    let pit = dotaoss_core::ROSHAN_DAY_PIT;
+    let view = players[0].frame().snapshot();
+    let [courier, barracks, ancient] =
+        [UnitKind::Courier, UnitKind::Barracks, UnitKind::Ancient].map(|kind| place(view, kind));
 
     setup(
         &mut players[1],
@@ -208,6 +279,7 @@ fn play(path: &Path) -> Recording {
         }
     }
     wait(&mut players, 4 * LEAD_TICKS);
+    let [night, open, tormentor] = later_hours(&mut players);
     let [radiant, dire] = &mut players;
     radiant.act(Input::Leave);
     dire.act(Input::EndTurn);
@@ -216,7 +288,12 @@ fn play(path: &Path) -> Recording {
         replay: Vec::new(),
         calm,
         killed: killed.expect("a kill"),
-        roshan: [pit.x.to_int(), pit.y.to_int()],
+        night,
+        open,
+        tormentor,
+        roshan: whole(dotaoss_core::ROSHAN_DAY_PIT),
         courier,
+        barracks,
+        ancient,
     }
 }

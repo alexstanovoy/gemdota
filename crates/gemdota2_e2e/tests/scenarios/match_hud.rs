@@ -1323,6 +1323,62 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
     );
 }
 
+/// A rune spot that was seen empty has no mark until the next rune. In another match nobody was
+/// there yet, so it has one.
+#[test]
+fn a_match_is_not_shown_which_runes_were_taken_in_the_one_before() {
+    use gemdota2_client::hud::HudStage;
+    use gemdota2_engine::api::TickRate;
+    use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
+    use gemdota2_ui::hud::MinimapFog;
+
+    let server = Server::solo();
+    let mut radiant = server.connect("left");
+    let mut dire = server.connect("right");
+    for (c, h) in [(&mut radiant, HeroId::AXE), (&mut dire, HeroId::PUDGE)] {
+        c.until("selecting", |a| a.phase() == Phase::Selecting);
+        c.act(Input::LockIn(h));
+    }
+    for c in [&mut radiant, &mut dire] {
+        c.until("playing", |a| a.phase() == Phase::Playing);
+    }
+    let mut view = radiant.frame().snapshot().clone();
+    drop(server);
+    view.tick = Tick::new(60);
+    let at = Clock::new(Manual::default()).now().unwrap();
+    let rate = TickRate::new(30).unwrap();
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), at);
+    ingest_tick(&mut app, at, view, Vec::new(), |_| {}).unwrap();
+
+    let rune = Image::loaded(gemdota2_ui::TextureId::new(2).unwrap(), [32, 32]).unwrap();
+    let mut hud = mount_full_hud();
+    hud.set_minimap_marks(gemdota2_engine::api::MinimapIcons {
+        icons: [("minimap_rune_bounty".to_owned(), rune.clone())].into(),
+        ..Default::default()
+    });
+    let mut stage = HudStage::default();
+    stage.mount(hud, Vec::new(), Default::default()).unwrap();
+    let marked = |stage: &mut HudStage, darkness: u8| {
+        let fog = MinimapFog::new([1, 1], vec![darkness]);
+        stage.set_minimap_fog(Some(std::sync::Arc::new(fog)));
+        let hud = stage.match_hud_mut().unwrap();
+        hud.bind(&app.snapshot(at), MatchHud::NO_QUOTES).unwrap();
+        let map = hud.ui().panel(hud.hud().minimap()).unwrap().map.as_ref();
+        let marks = map.unwrap().markers.iter();
+        marks.filter(|mark| mark.image == rune).count()
+    };
+    let [unseen, empty, left] = [200, 0, 200].map(|darkness| marked(&mut stage, darkness));
+    stage.reset_match_state();
+    let next = marked(&mut stage, 200);
+    expect(
+        (unseen > 0, empty, left, next == unseen),
+        Expected::contract(
+            "marked, then seen empty, then left as such, and marked in the next match",
+            (true, 0, 0, true),
+        ),
+    );
+}
+
 #[test]
 fn hud_tooltips_update_live_for_talents_scepter_and_shard_and_render_upgrade_sections() {
     let server = Server::solo_cheats();
