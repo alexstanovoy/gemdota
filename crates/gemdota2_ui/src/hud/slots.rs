@@ -12,6 +12,14 @@ pub struct Cooldown {
     pub duration_micros: u32,
 }
 
+impl Cooldown {
+    /// The part of it that is over.
+    fn elapsed(self) -> Ratio {
+        let left = self.remaining_micros.min(self.duration_micros);
+        Ratio::fraction(self.duration_micros - left, self.duration_micros).unwrap_or_default()
+    }
+}
+
 const MAX_LEVEL_PIPS: usize = 7;
 
 /// What a right click on an ability switches.
@@ -39,6 +47,9 @@ pub struct Slot<T> {
     pub mana_cost: u16,
     pub cooldown: Option<Cooldown>,
     pub charges: Option<u16>,
+    /// Until the next charge comes back, for what gets them back by itself. Nothing remains once it
+    /// has them all.
+    pub recharge: Option<Cooldown>,
     pub hotkey: Option<UiText>,
     pub selected: bool,
     /// What can be switched about how it is cast, and whether it is on.
@@ -62,6 +73,7 @@ impl<T> Default for Slot<T> {
             mana_cost: 0,
             cooldown: None,
             charges: None,
+            recharge: None,
             hotkey: None,
             selected: false,
             automatic: None,
@@ -146,6 +158,8 @@ struct Cell<T> {
     button: PanelId,
     icon: PanelId,
     sweep: PanelId,
+    /// The green ring around the number of charges, which closes as the next one comes back.
+    charge_ring: PanelId,
     level_up_tab: Option<PanelId>,
     level_up_light: Option<PanelId>,
     level_pips: Vec<PanelId>,
@@ -174,6 +188,14 @@ impl<T: Clone + Eq> Cell<T> {
             button: ui.resolve(host, "AbilityButton")?,
             icon: ui.resolve(host, if item { "ItemImage" } else { "AbilityImage" })?,
             sweep: ui.resolve(host, "CooldownOverlay")?,
+            charge_ring: ui.resolve(
+                host,
+                if item {
+                    "ItemChargesBorder"
+                } else {
+                    "AbilityChargesBorder"
+                },
+            )?,
             level_up_tab,
             level_up_light,
             level_pips,
@@ -255,6 +277,12 @@ impl<T: Clone + Eq> Cell<T> {
             },
             value.charges.is_some(),
         )?;
+        ui.toggle(
+            id,
+            "show_item_charges_border",
+            self.item && value.charges.is_some() && value.recharge.is_some(),
+        )?;
+        ui.set_progress(self.charge_ring, value.recharge.map(Cooldown::elapsed))?;
         ui.number(id, "mana_cost", i32::from(value.mana_cost))?;
         let seconds = cooldown.map_or(0, |c| c.remaining_micros.div_ceil(1_000_000));
         ui.number(id, "cooldown_timer", seconds as i32)?;

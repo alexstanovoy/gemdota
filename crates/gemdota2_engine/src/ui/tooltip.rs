@@ -1343,6 +1343,32 @@ pub(super) fn ability_costs(
     (mana, cooldown_tenths)
 }
 
+/// In how many ticks a charge of an ability comes back to `unit`, for one that gets them back by itself.
+pub(super) fn charge_period(
+    ability: &dotaoss_proto::AbilityView,
+    unit: &UnitView,
+    bonus_ctx: &HeroBonusContext,
+    rate: TickRate,
+) -> Option<u32> {
+    let spec = dotaoss_core::ability_charges::ability_charge_spec(ability.id)?;
+    let level = usize::from(ability.level?.checked_sub(1)?);
+    let def = dotaoss_core::ability_def(ability.id)?;
+    let cooldown = || {
+        let values = ability_data(def.key)?.values.iter();
+        let mut named = values.filter(|value| value.name.eq_ignore_ascii_case("abilitycooldown"));
+        named.next()
+    };
+    let millis = match spec.restore.map(|restore| restore.value).or_else(cooldown) {
+        Some(value) => u32::try_from(eval_ability_value_at(value, level, bonus_ctx).0).ok()?,
+        None => def.cooldown_ms.get(level).or(def.cooldown_ms.last())?.0,
+    };
+    let ticks = rate.ticks(dotaoss_proto::GameSpan::from_millis(millis));
+    let pace = unit
+        .cast_rates
+        .map_or(rules::NOMINAL_BP, |(cooldown, _)| cooldown);
+    Some(dotaoss_core::cooldown_after(ticks.count(), pace))
+}
+
 /// What a hero has in the slot of the neutral item, with its enchantment.
 fn neutral_item(
     ui: &Ui,

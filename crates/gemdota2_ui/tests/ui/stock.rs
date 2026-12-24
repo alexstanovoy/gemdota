@@ -4650,3 +4650,63 @@ fn topbar_player_colors_empty_bars_right_aligned_courier_and_buyback_header() {
         "#BuybackHeader must collapse when buyback info is withheld"
     );
 }
+
+/// The ring around the charges of an item or an ability, which the game opens when one is used and
+/// closes clockwise from the top until the next one is there.
+#[test]
+fn the_ring_around_charges_closes_by_the_part_of_the_wait_that_is_over() {
+    use gemdota2_ui::hud::ItemSlot;
+    const PERIOD: u32 = 90_000_000;
+    let mut hud = Hud::mount(mount(61), 6).unwrap();
+    let mut swept = |at: u64, charges, remaining_micros: Option<u32>| {
+        let recharge = remaining_micros.map(|remaining_micros| Cooldown {
+            remaining_micros,
+            duration_micros: PERIOD,
+        });
+        let abilities = [AbilitySlot {
+            content: AbilityId::new(10),
+            enabled: true,
+            learned: true,
+            charges,
+            recharge,
+            ..Default::default()
+        }];
+        let mut facts = HudFacts {
+            abilities: &abilities,
+            hero: Some(axe()),
+            ..Default::default()
+        };
+        facts.inventory.items[0] = ItemSlot {
+            content: ItemId::new(2),
+            enabled: true,
+            learned: true,
+            charges,
+            recharge,
+            ..Default::default()
+        };
+        hud.bind(UiTime::from_micros(at), &facts).unwrap();
+        let list = hud.ui.draw_list();
+        [
+            ("Ability0", "AbilityChargesBorder"),
+            ("inventory_slot_0", "ItemChargesBorder"),
+        ]
+        .map(|(slot, ring)| {
+            let slot = hud.ui.resolve(hud.ui.root(), slot).unwrap();
+            let ring = hud.ui.resolve(slot, ring).unwrap();
+            let mut quads = list.quads().iter().filter(|quad| quad.panel == ring);
+            let clip = quads.find_map(|quad| quad.radial_clip);
+            clip.map(|clip| (clip.start_turn, clip.sweep_turn))
+        })
+    };
+    assert_eq!(
+        swept(0, Some(1), Some(PERIOD / 4 * 3)),
+        [Some((0, 16384)); 2]
+    );
+    assert_eq!(swept(1, Some(1), Some(PERIOD / 2)), [Some((0, 32768)); 2]);
+    assert_eq!(swept(2, Some(2), Some(0)), [Some((0, 65536)); 2]);
+    assert_eq!(
+        swept(3, Some(5), None)[1],
+        None,
+        "charges that do not come back have no ring"
+    );
+}

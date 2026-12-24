@@ -1555,10 +1555,12 @@ impl MatchHud {
             (None, None) => &[],
         };
         let unit_mana = actor.map_or(0, |u| u.mana);
+        let player = frame.shop_view().player(seat);
         let hero = match actor {
             Some(unit) => unit.hero,
-            None => frame.shop_view().player(seat).map(|player| player.hero),
+            None => player.map(|player| player.hero),
         };
+        let upgrades = tooltip::HeroBonusContext::from_views(frame, player, actor);
         let mut slots = bar::buttons(hero, ability_slice);
         self.abilities.clear();
         for (index, button) in self.buttons.iter_mut().enumerate() {
@@ -1620,6 +1622,10 @@ impl MatchHud {
                     cooldown: cooldown(a.cooldown_left.count(), frame.rate())?,
                     charges: (a.charges > 0 || !a.charge_restore_left.is_zero())
                         .then_some(u16::from(a.charges)),
+                    recharge: actor
+                        .and_then(|unit| tooltip::charge_period(a, unit, &upgrades, frame.rate()))
+                        .map(|period| recharge(a.charge_restore_left.count(), period, frame.rate()))
+                        .transpose()?,
                     icon: match bar::placeholder(hero, slot) {
                         Some(key) if bar::is_empty(a) => self.placeholder_icons.get(key),
                         _ => self.ability_icons.get(&a.id),
@@ -2108,15 +2114,39 @@ pub(super) fn modifier_stem(key: &str) -> &str {
         .map_or(key, |(_, rest)| rest)
 }
 
+fn micros(ticks: u32, rate: TickRate) -> Result<u32, Error> {
+    let micros = (u64::from(ticks) * 1_000_000).div_ceil(u64::from(rate.per_second()));
+    micros.try_into().map_err(|_| Error::Limit("cooldown"))
+}
+
+/// The way to the next charge, of which `left` ticks remain out of `period`.
+fn recharge(left: u32, period: u32, rate: TickRate) -> Result<hud::Cooldown, Error> {
+    Ok(hud::Cooldown {
+        remaining_micros: micros(left, rate)?,
+        duration_micros: micros(period.max(left), rate)?,
+    })
+}
+
+/// That of an item. The simulator tells how many charges are there and not when the next one comes,
+/// so that until they are all there the ring stays open.
+fn item_recharge(value: &ItemView, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> {
+    let def = dotaoss_core::item_def(value.id).filter(|def| def.charge_restore_ticks > 0);
+    let Some((def, charges)) = def.zip(value.charges) else {
+        return Ok(None);
+    };
+    let period = def.charge_restore_ticks;
+    let left = if charges < def.max_charges { period } else { 0 };
+    recharge(left, period, rate).map(Some)
+}
+
 fn cooldown(ticks: u32, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> {
     if ticks == 0 {
         return Ok(None);
     }
-    let micros = (u64::from(ticks) * 1_000_000).div_ceil(u64::from(rate.per_second()));
     // The pin discloses remaining time alone. Zero denominator leaves the
     // radial fill unbound while retaining the independently known digits.
     Ok(Some(hud::Cooldown {
-        remaining_micros: micros.try_into().map_err(|_| Error::Limit("cooldown"))?,
+        remaining_micros: micros(ticks, rate)?,
         duration_micros: 0,
     }))
 }
@@ -2133,6 +2163,7 @@ fn item_slot(
         icon: icons.get(&value.id).cloned(),
         cooldown: cooldown(value.cooldown_left.count(), rate)?,
         charges: value.charges.map(u16::from),
+        recharge: item_recharge(value, rate)?,
         passive: value.aim.is_none(),
         mana_cost: value
             .mana_cost
