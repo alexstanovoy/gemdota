@@ -127,6 +127,33 @@ fn a_function_is_off_while_the_point_of_its_strength_is_unset() {
     }
 }
 
+/// Of the point that draws the curve the game adds its distance from the middle of the circle that
+/// rolls, so that it sets out from as far as it gets. The crescent of Black King Bar is on the right
+/// side of its hero only so.
+#[test]
+fn a_curve_that_a_rolling_circle_draws_sets_out_from_its_farthest_point() {
+    let quarter = f64::from(FRAC_PI_2);
+    let system = Authored::new(4).with(
+        "m_Initializers",
+        "C_INIT_CreateInEpitrochoid",
+        &[
+            ("m_flParticleDensity", Value::Float(quarter)),
+            ("m_flOffset", Value::Float(5.)),
+            ("m_flRadius1", Value::Float(20.)),
+            ("m_flRadius2", Value::Float(10.)),
+            ("m_bUseCount", Value::Bool(true)),
+        ],
+    );
+    let sim = system.run(&points(&[(0, Vec3::ZERO)]));
+    let places = [Vec3::X * 35., Vec3::Y * 25., Vec3::X * -35., Vec3::Y * -25.];
+    for (found, expected) in sim.root().particles().pos().iter().zip(places) {
+        assert!(
+            found.abs_diff_eq(expected, 1e-3),
+            "{found} is not {expected}"
+        );
+    }
+}
+
 /// Build 7029 turns by as many whole turns as the declared degrees are radians: the head of Pudge's
 /// hook, with 80 degrees, goes from lying flat to standing upright in less than two tenths of a
 /// second.

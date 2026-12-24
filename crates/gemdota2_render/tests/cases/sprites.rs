@@ -1,5 +1,5 @@
 //! What one particle renderer draws, pixel by pixel. The camera looks straight down on a view
-//! from -1 to 1 across, up and toward it.
+//! from -1 to 1 across, up and toward it, unless a test has it look elsewhere.
 use crate::{
     gpu,
     render::{flat_quad, quad_part},
@@ -13,6 +13,7 @@ use gemdota2_render::{
     particles::{SpriteDraw, SpriteOrientation, SpriteShape},
     *,
 };
+use glam::{Mat4, Vec2, Vec3, Vec4};
 
 const SIDE: u32 = 64;
 const WHITE: [u8; 4] = [255; 4];
@@ -168,6 +169,8 @@ struct Stage {
     walls: Vec<InstanceId>,
     sequence: u64,
     environment: Option<Environment>,
+    /// Which way goes to the right and which up on the picture.
+    look: [Vec3; 2],
 }
 
 impl Stage {
@@ -252,6 +255,7 @@ impl Stage {
             walls: walls.collect(),
             sequence: 0,
             environment: None,
+            look: [Vec3::X, Vec3::Y],
         };
         let standing = Instance {
             from: Transform::IDENTITY,
@@ -302,15 +306,21 @@ impl Stage {
     fn paint(&mut self) -> Picture {
         let size = self.renderer.size();
         let output = gpu::output(&self.device, gpu::config(size, Batching::Indirect));
-        let mut projection = glam::Mat4::IDENTITY;
-        projection.z_axis.z = -0.5;
-        projection.w_axis.z = 0.5;
+        let [right, up] = self.look;
+        let ahead = up.cross(right);
+        let rows = [
+            right.extend(0.0),
+            up.extend(0.0),
+            (ahead * 0.5).extend(0.5),
+            Vec4::W,
+        ];
+        let projection = Mat4::from_cols_array_2d(&rows.map(|row| row.to_array())).transpose();
         let view = View {
             environment: self.environment,
             sample: Sample::END,
             view_projection: projection.to_cols_array_2d(),
-            light_projection: glam::Mat4::IDENTITY.to_cols_array_2d(),
-            eye: [0, 0, 1000 << 16],
+            light_projection: Mat4::IDENTITY.to_cols_array_2d(),
+            eye: ahead.to_array().map(|along| along as i32 * -1000 * 65536),
             light_direction: [0.0, 0.0, 1.0],
             sun: [1.0; 3],
             ambient: [0.0; 3],
@@ -766,9 +776,40 @@ fn a_blend_leaves_the_shade_and_adds_the_light_that_make_it() {
 
 /// The vertex shader of the sprite card of build 7029 has the top of what lies on the ground to the
 /// east and its right side to the south, and turns it to the left from there. A ring of arrows about
-/// a hero points the right way only so.
+/// a hero points the right way only so. The other kinds of cards start from axes of their own there,
+/// and two of them have their right side where the left one is for who looks at them.
 #[test]
 fn a_card_on_the_ground_turns_its_top_from_the_east_to_the_left() {
+    use SpriteOrientation::{ParticleNormal, ScreenToNormal, ScreenZ, WorldZ};
+    let from_above = [Vec3::X, Vec3::Y];
+    let from_the_south = [Vec3::X, Vec3::Z];
+    let up = Vec3::Z;
+    for (orientation, normal, look, [right, top]) in [
+        (WorldZ, up, from_above, [Vec3::NEG_Y, Vec3::X]),
+        // One that lies along the ground by its normal has its top to the north.
+        (ParticleNormal, up, from_above, [Vec3::NEG_X, Vec3::Y]),
+        (
+            ParticleNormal,
+            Vec3::NEG_Y,
+            from_the_south,
+            [Vec3::NEG_Z, Vec3::NEG_X],
+        ),
+        (ScreenZ, up, from_the_south, [Vec3::NEG_X, up]),
+        (ScreenToNormal, Vec3::X, from_the_south, [Vec3::X, up]),
+    ] {
+        let draw = SpriteDraw {
+            orientation,
+            ..SpriteDraw::default()
+        };
+        let on_picture = |way: Vec3| Vec2::from(look.map(|axis| way.dot(axis)));
+        expect_axes(draw, normal, look, [right, top].map(on_picture));
+    }
+}
+
+/// Draws a card with a colour in each corner that has turned by several angles, and looks for the
+/// corners where its right side and its top go on the picture.
+#[track_caller]
+fn expect_axes(draw: SpriteDraw, normal: Vec3, look: [Vec3; 2], [right, top]: [Vec2; 2]) {
     let [red, green, blue, grey] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [188, 188, 188]];
     let texels = [red, green, blue, grey].map(|[r, g, b]| [r, g, b, 255]);
     let picture = Strip {
@@ -776,26 +817,27 @@ fn a_card_on_the_ground_turns_its_top_from_the_east_to_the_left() {
         texels: texels.concat(),
         ..Strip::plain(WHITE)
     };
-    let draw = SpriteDraw {
-        orientation: SpriteOrientation::WorldZ,
-        ..SpriteDraw::default()
-    };
     for degrees in [0.0_f32, 90.0, 30.0, -120.0] {
         let angle = degrees.to_radians();
         let turned = Particle {
             rotation: angle,
+            normal: normal.to_array(),
             ..particle([0.0; 2], 1.0)
         };
-        let drawn = paint(&[(&picture, &[turned], draw)]);
-        // The middle of each quarter: ahead is the top, left is the left side.
-        let at = |ahead: f32, left: f32| {
+        let mut stage = Stage::new(SIDE, &[], &[(&picture, &[turned], draw)]);
+        stage.look = look;
+        let drawn = stage.paint();
+        // The middle of each quarter.
+        let at = |across: f32, along: f32| {
             let [cos, sin] = [libm::cosf(angle), libm::sinf(angle)];
-            drawn.at([ahead * cos - left * sin, ahead * sin + left * cos])
+            let [side, ahead] = [right * cos + top * sin, top * cos - right * sin];
+            drawn.at((side * across + ahead * along).to_array())
         };
-        let quarters = [at(0.6, 0.6), at(0.6, -0.6), at(-0.6, 0.6), at(-0.6, -0.6)];
+        let quarters = [at(-0.6, 0.6), at(0.6, 0.6), at(-0.6, -0.6)];
         let whole = [red, green, blue].map(|c| c.map(|v| f32::from(v) / 255.0));
         for (quarter, [r, g, b]) in quarters.into_iter().zip(whole) {
-            assert_near(quarter, paint_plain([r, g, b, 1.0]), degrees);
+            let of = (draw.orientation, normal, degrees);
+            assert_near(quarter, paint_plain([r, g, b, 1.0]), of);
         }
     }
 }

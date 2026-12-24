@@ -1457,8 +1457,8 @@ impl Initializer {
                 let sum = fixed + rolling;
                 let turns = if rolling == 0.0 { 1.0 } else { sum / rolling };
                 let plane = [
-                    sum * libm::cosf(along) - offset * libm::cosf(turns * along),
-                    sum * libm::sinf(along) - offset * libm::sinf(turns * along),
+                    sum * libm::cosf(along) + offset * libm::cosf(turns * along),
+                    sum * libm::sinf(along) + offset * libm::sinf(turns * along),
                 ];
                 let mut curve = Vec3::ZERO;
                 for (component, value) in components.into_iter().zip(plane) {

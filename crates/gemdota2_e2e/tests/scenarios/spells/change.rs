@@ -131,7 +131,7 @@ const KNOWN: [(&str, &[(&str, Limits)]); 9] = [
         &[("juggernaut_blade_fury/05_2000ms", within(1.7, 130.0, 24.0))],
     ),
     (
-        "where the first ice falls is by chance, and there is little else",
+        "the game throws ice all around the caster, and a match tells only of what hits somebody",
         &[
             (
                 "crystal_maiden_freezing_field/01_0400ms",
@@ -148,12 +148,11 @@ const KNOWN: [(&str, &[(&str, Limits)]); 9] = [
         &[("windrunner_powershot/06_1450ms", within(2.3, 60.0, 24.0))],
     ),
     (
-        "the body has no golden coat",
+        "the body has no golden coat, which leaves the crescent and what the wind moves far from it",
         &[
-            ("sven_black_king_bar/01_0200ms", within(3.2, 145.0, 24.0)),
-            ("sven_black_king_bar/02_0600ms", within(1.7, 75.0, 24.0)),
-            ("sven_black_king_bar/03_1200ms", within(2.0, 65.0, 35.0)),
-            ("sven_black_king_bar/04_2000ms", within(2.8, 60.0, 35.0)),
+            ("sven_black_king_bar/01_0200ms", within(2.8, 140.0, 24.0)),
+            ("sven_black_king_bar/02_0600ms", within(1.7, 72.0, 26.0)),
+            ("sven_black_king_bar/04_2000ms", within(2.6, 156.0, 38.0)),
         ],
     ),
 ];
