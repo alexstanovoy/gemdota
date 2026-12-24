@@ -360,6 +360,12 @@ impl SessionPort for Session {
         if matches!(message, ServerMsg::Ping) {
             return Ok(Update::Ping);
         }
+        // What the enemy can cast is told ahead of the tick, for bots. Once a cheat has put the
+        // seat on the other side, it is told for a side that the session does not know of before
+        // that tick. Nothing here shows it.
+        if matches!(message, ServerMsg::WorkshopCastability(_)) {
+            return Ok(Update::Other);
+        }
         if self.seat.is_none() {
             self.welcome(&message)?;
         }
