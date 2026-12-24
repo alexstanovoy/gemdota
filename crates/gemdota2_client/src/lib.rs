@@ -43,8 +43,8 @@ use gemdota2_anim::{
 };
 use gemdota2_assets::{
     Appearance, AssetState, Assets, BootDescriptor, Census, Completion, CursorImage, CursorKind,
-    Epoch as AssetEpoch, Link, Model, Pack, ParticleSet, Request, SceneCamera, Texture,
-    appearance::Portrait as CookedPortrait, texture::Packing,
+    Epoch as AssetEpoch, Link, MAX_CURSOR_SIDE, Model, Pack, ParticleSet, Request, SceneCamera,
+    Texture, appearance::Portrait as CookedPortrait, texture::Packing,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
@@ -81,7 +81,7 @@ use std::{
 pub const PRODUCT_SAFE: bool = gemdota2_engine::api::PRODUCT_SAFE && gemdota2_draw::PRODUCT_SAFE;
 
 /// How wide and high a cursor is in the pixels of a usual display.
-const CURSOR_SIDE: i32 = 32;
+const CURSOR_SIDE: f64 = 32.0;
 
 /// Diagnostic summary of subsystems hydrated from the mounted pack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3237,13 +3237,19 @@ impl Client {
         }
     }
 
-    /// The picture of a cursor as large as the settings want it, or else as this display does: twice
-    /// as large on one with many pixels an inch. There is none until the pack is there.
+    /// How many pixels wide and high a cursor is: as many as the settings want, or else as the display
+    /// does, which has so many of them for each of a usual one.
     #[must_use]
-    pub fn cursor_image(&self, kind: CursorKind, is_high_dpi: bool) -> Option<CursorImage> {
-        let by_itself = if is_high_dpi { 2000 } else { 1000 };
-        let scale = self.menu.cursor_scale().unwrap_or(by_itself);
-        let side = u16::try_from(CURSOR_SIDE * scale / 1000).unwrap_or(1);
+    pub fn cursor_side(&self, density: f64) -> u16 {
+        let wanted = self.menu.cursor_scale();
+        let scale = wanted.map_or(density, |thousandths| f64::from(thousandths) / 1000.0);
+        let side = (CURSOR_SIDE * scale).round();
+        side.clamp(1.0, f64::from(MAX_CURSOR_SIDE)) as u16
+    }
+
+    /// The picture of a cursor with so many pixels a side. There is none until the pack is there.
+    #[must_use]
+    pub fn cursor_image(&self, kind: CursorKind, side: u16) -> Option<CursorImage> {
         CursorImage::sized(self.cursor_images(), kind, side)
     }
 

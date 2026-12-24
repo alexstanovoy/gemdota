@@ -519,6 +519,24 @@ fn a_field_to_type_in_has_a_cursor_of_its_own() {
     );
 }
 
+#[test]
+fn a_cursor_has_as_many_pixels_as_the_display_wants() {
+    let _gpu = super::gpu_permit();
+    let screen = menu();
+    let sides = [1.0, 1.25, 1.5, 2.0, 9.0].map(|density| {
+        let side = screen.presenter.cursor_side(density);
+        let image = screen.presenter.cursor_image(CursorKind::Default, side);
+        (side, image.expect("the pack has it").side)
+    });
+    expect(
+        sides,
+        Expected::contract(
+            "32 for each of a usual display, up to the largest there can be",
+            [32, 40, 48, 64, 128].map(|side| (side, side)),
+        ),
+    );
+}
+
 /// These start a browser. Gates find them by the name of this module.
 mod chromium {
     use super::*;
@@ -541,11 +559,31 @@ mod chromium {
             (name, style.starts_with("url(\"data:image/png;base64,"))
         });
         let wanted = ["db_default", "db_ibeam", "db_default"];
+        // Nobody moves the pointer when the page comes to another display.
+        let densities = [1.25, 2.0, 1.0].map(|density| {
+            page.set_display(SCREEN, density)
+                .expect("change the display");
+            page.wait_for(&format!("devicePixelRatio === {density}"))
+                .expect("the page sees it");
+            page.frames(3).expect("let the page answer");
+            let [_, style] = page.cursor().expect("read the style of the canvas");
+            style.rsplit_once(')').map(|(picture, _)| {
+                let set = picture
+                    .rsplit_once(' ')
+                    .filter(|_| picture.starts_with("image-set("));
+                set.map(|(_, density)| density.to_owned())
+            })
+        });
+        let dense = |density: &str| Some(Some(density.to_owned()));
         expect(
-            (shown, page.errors().expect("read the console")),
+            (shown, densities, page.errors().expect("read the console")),
             Expected::contract(
-                "pictures of the game, of a hand and of a bar",
-                (wanted.map(|name| (name.to_owned(), true)), Vec::new()),
+                "pictures of the game, of a hand and of a bar, as sharp as the display is",
+                (
+                    wanted.map(|name| (name.to_owned(), true)),
+                    [dense("1.25dppx"), dense("2dppx"), Some(None)],
+                    Vec::new(),
+                ),
             ),
         );
     }

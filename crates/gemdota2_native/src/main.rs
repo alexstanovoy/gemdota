@@ -19,7 +19,7 @@ use gemdota2_present::api::{
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -486,27 +486,23 @@ impl WindowHost {
         let Some(window) = &self.window else {
             return;
         };
-        let is_high_dpi = window.scale_factor() > 1.0;
-        let Some(image) = self.presenter.cursor_image(kind, is_high_dpi) else {
-            window.set_cursor(CursorIcon::Default);
-            return;
-        };
-        let [x, y] = image.spot;
-        let cursor = match self.cursors.entry((kind, image.side)) {
-            Entry::Occupied(known) => Some(known.get().clone()),
-            Entry::Vacant(place) => {
-                match CustomCursor::from_rgba(image.rgba, image.side, image.side, x, y) {
-                    Ok(source) => {
-                        let made = event_loop.create_custom_cursor(source);
-                        Some(place.insert(made).clone())
-                    }
-                    Err(err) => {
-                        tracing::warn!(?kind, error = %err, "cursor picture refused");
-                        None
-                    }
+        let side = self.presenter.cursor_side(window.scale_factor());
+        let known = self.cursors.get(&(kind, side)).cloned();
+        let cursor = known.or_else(|| {
+            let image = self.presenter.cursor_image(kind, side)?;
+            let [x, y] = image.spot;
+            match CustomCursor::from_rgba(image.rgba, side, side, x, y) {
+                Ok(source) => {
+                    let made = event_loop.create_custom_cursor(source);
+                    self.cursors.insert((kind, side), made.clone());
+                    Some(made)
+                }
+                Err(err) => {
+                    tracing::warn!(?kind, error = %err, "cursor picture refused");
+                    None
                 }
             }
-        };
+        });
         match cursor {
             Some(cursor) => window.set_cursor(cursor),
             None => window.set_cursor(CursorIcon::Default),

@@ -1098,11 +1098,17 @@ impl Presenter {
         self.client.drain_host_commands()
     }
 
-    /// The picture of a cursor that the host was told to show, for a display with many pixels an
-    /// inch or not.
+    /// How many pixels wide and high a cursor is on a display that has `density` of them for each of
+    /// a usual one.
     #[must_use]
-    pub fn cursor_image(&self, kind: CursorKind, is_high_dpi: bool) -> Option<CursorImage> {
-        self.client.cursor_image(kind, is_high_dpi)
+    pub fn cursor_side(&self, density: f64) -> u16 {
+        self.client.cursor_side(density)
+    }
+
+    /// The picture of a cursor that the host was told to show, with so many pixels a side.
+    #[must_use]
+    pub fn cursor_image(&self, kind: CursorKind, side: u16) -> Option<CursorImage> {
+        self.client.cursor_image(kind, side)
     }
 
     #[must_use]

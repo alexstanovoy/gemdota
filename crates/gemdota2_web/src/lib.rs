@@ -317,16 +317,20 @@ impl WebClient {
         out
     }
 
-    /// The picture of the cursor of that name: its side and the pixel that points, then the colours
-    /// of its rows from the top. Nothing until the pack has it. `is_dense` asks for one with two
-    /// pixels for each of the page.
-    pub fn cursor_picture(&self, name: &str, is_dense: bool) -> Option<Vec<u8>> {
+    /// How many pixels of the display a cursor is wide and high, where each of the page has `density`
+    /// of them.
+    pub fn cursor_side(&self, density: f64) -> u16 {
+        self.presenter.cursor_side(density)
+    }
+
+    /// The picture of the cursor of that name with so many pixels a side: the one that points, then
+    /// the colours of its rows from the top. Nothing until the pack has it.
+    pub fn cursor_picture(&self, name: &str, side: u16) -> Option<Vec<u8>> {
         let image = self
             .presenter
-            .cursor_image(CursorKind::named(name)?, is_dense)?;
-        let [x, y] = image.spot;
-        let header = [image.side, x, y].map(|n| n as u8);
-        Some([header.as_slice(), &image.rgba].concat())
+            .cursor_image(CursorKind::named(name)?, side)?;
+        let spot = image.spot.map(|n| n as u8);
+        Some([spot.as_slice(), &image.rgba].concat())
     }
 
     /// Transition the network state machine into `Connecting` for Direct Join

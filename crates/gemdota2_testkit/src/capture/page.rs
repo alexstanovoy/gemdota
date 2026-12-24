@@ -99,14 +99,29 @@ impl PlayedPage {
             browser,
             _server: server,
         };
-        played.page.call(
-            "Emulation.setDeviceMetricsOverride",
-            json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false }),
-        )?;
+        played.set_display([width, height], 1.0)?;
         played.wait_for(IS_READY)?;
         played.page.eval_async_json(WITNESS)?;
         played.wait_for("Boolean(window.__client)")?;
         Ok(played)
+    }
+
+    /// Show the page on a display of so many pixels of a page, each of which has `density` of its own.
+    pub fn set_display(
+        &mut self,
+        [width, height]: [u32; 2],
+        density: f64,
+    ) -> Result<(), CaptureError> {
+        self.page.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": density,
+                "mobile": false,
+            }),
+        )?;
+        Ok(())
     }
 
     /// What this expression is once it is something.

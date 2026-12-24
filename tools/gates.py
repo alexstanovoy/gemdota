@@ -414,6 +414,7 @@ ALLOWED_WEB_EXPORTS = {
     "is_screen_ready",
     "on_disconnect",
     "take_host_commands",
+    "cursor_side",
     "cursor_picture",
     "begin_connect",
     "disconnect",

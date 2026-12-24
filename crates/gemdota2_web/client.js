@@ -691,29 +691,43 @@ export function bindWebClient({
         }, { signal: sockSignal });
     }
 
-    // The style of every cursor that has been shown, by its name and size.
+    // The style of every cursor that has been shown on a display with so many pixels for each of the
+    // page, by its name and size.
     const cursorStyles = new Map();
+    let cursorDensity = globalThis.devicePixelRatio || 1;
     function cursorStyle(name) {
-        const density = (globalThis.devicePixelRatio ?? 1) > 1 ? 2 : 1;
-        const picture = client.cursor_picture(name, density === 2);
+        const density = cursorDensity;
+        const side = client.cursor_side(density);
+        const key = `${name}/${side}`;
+        const known = cursorStyles.get(key);
+        if (known) return known;
+        const picture = client.cursor_picture(name, side);
         if (!picture) return "";
-        const [side, x, y] = picture;
-        const key = `${name}/${side}/${density}`;
-        if (!cursorStyles.has(key)) {
-            const sheet = document.createElement("canvas");
-            sheet.width = sheet.height = side;
-            const pixels = new ImageData(new Uint8ClampedArray(picture.subarray(3)), side, side);
-            sheet.getContext("2d").putImageData(pixels, 0, 0);
-            const url = `url(${sheet.toDataURL("image/png")})`;
-            const image = density === 1 ? url : `image-set(${url} ${density}x)`;
-            cursorStyles.set(key, `${image} ${Math.floor(x / density)} ${Math.floor(y / density)}, auto`);
-        }
-        return cursorStyles.get(key);
+        const [x, y] = picture;
+        const sheet = document.createElement("canvas");
+        sheet.width = sheet.height = side;
+        const pixels = new ImageData(new Uint8ClampedArray(picture.subarray(2)), side, side);
+        sheet.getContext("2d").putImageData(pixels, 0, 0);
+        const url = `url(${sheet.toDataURL("image/png")})`;
+        const image = density === 1 ? url : `image-set(${url} ${density}x)`;
+        const style = `${image} ${Math.floor(x / density)} ${Math.floor(y / density)}, auto`;
+        cursorStyles.set(key, style);
+        return style;
     }
 
     function showCursor(name) {
         canvas.style.cursor = cursorStyle(name);
         canvas.dataset.cursor = name;
+    }
+
+    // Another display or another zoom has more or fewer pixels, and nobody has to move the pointer
+    // for it.
+    function followDensity() {
+        const density = globalThis.devicePixelRatio || 1;
+        if (density === cursorDensity) return;
+        cursorDensity = density;
+        cursorStyles.clear();
+        if (canvas.dataset.cursor) showCursor(canvas.dataset.cursor);
     }
 
     function processHostCommands(ms) {
@@ -907,6 +921,7 @@ export function bindWebClient({
             activePackLoader = loader;
         },
         present(timeStampMs) {
+            followDensity();
             processHostCommands(timeStampMs);
             flush();
             // Advance WebClient host clock first so pack_work_dirty() observes expired backoff
