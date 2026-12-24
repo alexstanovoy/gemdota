@@ -630,7 +630,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let owner = owner.and_then(|owner| roots.heroes.get_mut(owner));
         let unit = owner.as_ref();
         let unit = unit.and_then(|owner| catalog.named(&owner.template_name));
-        let looks = cosmetics.form(&form, unit, &mut plan)?;
+        let looks = cosmetics.form(&install, &form, unit, &mut plan)?;
         let link = plan.appearance(looks)?;
         match owner {
             Some(owner) => owner.roots.insert(link.id()),

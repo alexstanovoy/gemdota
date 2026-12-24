@@ -23,6 +23,9 @@ pub struct Row {
     /// How far over the ground its model is held, in units of the model.
     pub lift: u16,
     pub outlasts_death: bool,
+    /// Which of the models of its own items the unit goes on wearing: that of `model_player1`, and
+    /// so on. Most forms wear nothing.
+    pub items: Option<u8>,
     /// The folder of the models of the one hero that has it, where its own model is not in there.
     pub hero: Option<&'static str>,
     /// The entry of `portraits.txt` that shows the unit itself in the place of the model.
@@ -90,6 +93,7 @@ fn row(line: &'static str) -> Option<Row> {
         scale: catalog::scale(scale).ok()?,
         lift: 0,
         outlasts_death: false,
+        items: None,
         hero: None,
         portrait: None,
         portrait_pose: None,
@@ -99,6 +103,9 @@ fn row(line: &'static str) -> Option<Row> {
         match cell.split_once('=').unwrap_or((cell, "")) {
             ("outlasts_death", "") => row.outlasts_death = true,
             ("lift", lift) => row.lift = lift.parse().ok()?,
+            ("items", variant) => {
+                row.items = Some(variant.parse().ok().filter(|&variant| variant > 0)?);
+            }
             ("hero", folder) if !folder.is_empty() => row.hero = Some(folder),
             ("portrait", entry) if !entry.is_empty() => row.portrait = Some(entry),
             ("portrait_pose", pose) if !pose.is_empty() => row.portrait_pose = Some(pose),

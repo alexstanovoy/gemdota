@@ -70,6 +70,8 @@ struct Item {
     default: bool,
     slot: String,
     model: Option<String>,
+    /// What it looks like on the other bodies of its hero, by their numbers.
+    variants: BTreeMap<u8, String>,
     styles: BTreeMap<StyleId, Style>,
     changes: Vec<Change>,
 }
@@ -370,10 +372,11 @@ impl Cosmetics {
         })
     }
 
-    /// The looks of a unit that a modifier has turned into this. It wears nothing, and acts as the
-    /// unit does.
+    /// The looks of a unit that a modifier has turned into this. It wears nothing but what its row
+    /// says, and acts as the unit does.
     pub(super) fn form(
         &self,
+        install: &Install,
         form: &super::forms::Row,
         unit: Option<&UnitTemplate>,
         plan: &mut Plan,
@@ -397,6 +400,10 @@ impl Cosmetics {
                 portrait.effect = Some(portrait_effect(path, plan)?);
             }
         }
+        let equipment = match form.items {
+            None => Vec::new(),
+            Some(variant) => self.worn_by_form(install, form, variant, unit, plan)?,
+        };
         Ok(Appearance {
             template: TemplateId::named(&format!("{}/{}", form.name, form.level)),
             hero: unit.and_then(|unit| unit.hero),
@@ -408,12 +415,46 @@ impl Cosmetics {
                 groups: Vec::new(),
                 bone_merge: Vec::new(),
             },
-            equipment: Vec::new(),
+            equipment,
             changes: Vec::new(),
             portrait,
             expression: None,
             anim: unit.map(|unit| unit.anim.clone()).unwrap_or_default(),
         })
+    }
+
+    /// The default items of a hero as they are on one of its other bodies.
+    fn worn_by_form(
+        &self,
+        install: &Install,
+        form: &super::forms::Row,
+        variant: u8,
+        unit: Option<&UnitTemplate>,
+        plan: &mut Plan,
+    ) -> Result<Vec<Equipment>> {
+        let rig = install.resource(form.model, |resource| Ok(ModelRig::read(resource)?))?;
+        let selected = match unit {
+            Some(unit) => self.select(&unit.name, &[])?,
+            None => Vec::new(),
+        };
+        let mut equipment = Vec::new();
+        for active in &selected {
+            if let Some(path) = active.item.variants.get(&variant) {
+                let part = wearable(install, &rig, path, None, Vec::new(), plan)?;
+                equipment.push(Equipment {
+                    selection: active.selection,
+                    slot: active.item.slot.clone(),
+                    wearable: Some(part),
+                    additional: Vec::new(),
+                });
+            }
+        }
+        if equipment.is_empty() {
+            return Err(Error::Cue {
+                row: format!("{}: no item has a model_player{variant}", form.name),
+            });
+        }
+        Ok(equipment)
     }
 
     /// Cook the stock `"default"` portrait entry from `scripts/npc/portraits.txt`
@@ -668,6 +709,12 @@ fn read_item(item: &Kv, prefabs: &Kv) -> Result<Option<Item>> {
         default: prefab.split_whitespace().any(|s| s == "default_item"),
         slot: slot.to_owned(),
         model: item.nonempty("model_player").map(str::to_owned),
+        variants: (1..=9)
+            .filter_map(|number| {
+                let model = item.nonempty(&format!("model_player{number}"))?;
+                Some((number, model.to_owned()))
+            })
+            .collect(),
         styles,
         changes,
     }))
@@ -935,14 +982,47 @@ mod tests {
         let named = rows.into_iter().find(|row| row.portrait.is_some());
         let mut row = named.expect("a form with a portrait of its own");
         let mut plan = Plan::new(gemdota2_assets::Tier::Bc, 0);
-        let looks = cosmetics.form(&row, None, &mut plan).expect("its looks");
+        let looks = cosmetics
+            .form(&install, &row, None, &mut plan)
+            .expect("its looks");
         let portrait = looks.portrait.expect("its portrait");
         assert!(portrait.pose.is_some() && portrait.effect.is_some());
         row.portrait = Some("nobodys_portrait");
-        let refused = cosmetics.form(&row, None, &mut plan).expect_err("no entry");
+        let refused = cosmetics
+            .form(&install, &row, None, &mut plan)
+            .expect_err("no entry");
         let refused = refused.to_string();
         assert!(refused.contains("nobodys_portrait"), "{refused}");
         assert!(refused.contains(row.name), "{refused}");
+    }
+
+    #[test]
+    fn a_form_wears_the_variants_of_the_items_that_its_row_names_and_no_others() {
+        let install = Install::open(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let install = install.expect("open install");
+        let cosmetics = Cosmetics::read(&install).expect("read items_game.txt");
+        let units = super::super::catalog::Catalog::read(&install).expect("read the units");
+        let rows = super::super::forms::rows().expect("the table");
+        let dressed = rows.into_iter().find(|row| row.items.is_some());
+        let mut row = dressed.expect("a form that wears something");
+        let (folder, _) = row.model.rsplit_once('/').expect("a folder");
+        let own = |unit: &&UnitTemplate| {
+            let model = unit.model.as_deref().unwrap_or_default();
+            unit.hero.is_some() && model.starts_with(folder)
+        };
+        let unit = units.iter().find(own);
+        let mut plan = Plan::new(gemdota2_assets::Tier::Bc, 0);
+        let mut worn = |row: &_| {
+            let looks = cosmetics.form(&install, row, unit, &mut plan)?;
+            let slots = looks.equipment.into_iter().map(|item| item.slot);
+            Ok::<Vec<_>, Error>(slots.collect())
+        };
+        assert_eq!(worn(&row).expect("its looks"), ["back", "legs", "tail"]);
+        row.items = Some(9);
+        let refused = worn(&row).expect_err("no such variant").to_string();
+        assert!(refused.contains("model_player9"), "{refused}");
+        row.items = None;
+        assert!(worn(&row).expect("its looks").is_empty());
     }
 
     #[test]
