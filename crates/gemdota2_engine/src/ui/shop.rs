@@ -18,6 +18,7 @@ const SHOP_TAB_UPGRADES_KEY: u32 = (1 << 17) + 3;
 const SHOP_TAB_NEUTRALS_KEY: u32 = (1 << 17) + 7;
 const SHOP_SEARCH_KEY: u32 = (1 << 17) + 4;
 const SHOP_CLEAR_QB_KEY: u32 = (1 << 17) + 5;
+const SHOP_CLEAR_SEARCH_KEY: u32 = (1 << 17) + 6;
 const SHOP_VIEW_ALL_NEUTRALS_KEY: u32 = (1 << 17) + 8;
 const SHOP_VIEW_CRAFTING_KEY: u32 = (1 << 17) + 9;
 const SHOP_COMBINE_SELECTED: u32 = (1 << 17) + 32;
@@ -763,6 +764,10 @@ impl Shop {
             neutrals_tab_action: Some(ActionId::new(SHOP_TAB_NEUTRALS_KEY, self.revision)),
             search_action: Some(ActionId::new(SHOP_SEARCH_KEY, self.revision)),
             search_focused: self.search_focused,
+            clear_search_action: self
+                .query
+                .as_ref()
+                .map(|_| ActionId::new(SHOP_CLEAR_SEARCH_KEY, self.revision)),
             combines: self.combines.as_ref(),
             neutrals: hud::NeutralsView {
                 all: self.all_neutrals,
@@ -823,6 +828,7 @@ impl Shop {
                 self.all_neutrals = key == SHOP_VIEW_ALL_NEUTRALS_KEY;
             }
             SHOP_SEARCH_KEY => self.search_focused = true,
+            SHOP_CLEAR_SEARCH_KEY => self.clear_search(),
             _ => {
                 let (item, is_sold) = self.item_of(action)?;
                 self.selected = Some(item);

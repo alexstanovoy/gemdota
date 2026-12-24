@@ -153,6 +153,8 @@ pub struct ShopView<'a> {
     pub neutrals_tab_action: Option<ActionId>,
     pub search_action: Option<ActionId>,
     pub search_focused: bool,
+    /// Empties the search, while there is something in it.
+    pub clear_search_action: Option<ActionId>,
     pub combines: Option<&'a CombineTree>,
     pub neutrals: NeutralsView<'a>,
     pub quickbuy: QuickBuyView<'a>,
@@ -346,6 +348,7 @@ pub(super) struct Shop {
     upgrades_tab: PanelId,
     neutrals_tab: Option<PanelId>,
     search: PanelId,
+    clear_search: PanelId,
     results: PanelId,
     catalog: Vec<Product>,
     listings: Vec<Listing>,
@@ -369,6 +372,7 @@ impl Shop {
         let upgrades_tab = ui.resolve(grid, "GridUpgradesTab")?;
         let neutrals_tab = ui.resolve(grid, "GridNeutralsTab").ok();
         let search = ui.resolve(host, "SearchTextEntry")?;
+        let clear_search = ui.resolve(host, "ClearSearchButton")?;
         let results = ui.resolve(host, "SearchResults")?;
         let combines = ui.resolve(host, "ItemCombines").ok().and_then(|c| {
             let area = ui.resolve(c, "ItemsContainer").ok()?;
@@ -422,6 +426,7 @@ impl Shop {
             upgrades_tab,
             neutrals_tab,
             search,
+            clear_search,
             results,
             catalog: catalog.to_vec(),
             listings: Vec::new(),
@@ -600,6 +605,7 @@ impl Shop {
         }
         ui.bind_action(self.search, view.search_action)?;
         ui.set_selected(self.search, view.search_focused)?;
+        ui.bind_action(self.clear_search, view.clear_search_action)?;
         if self
             .filter
             .as_ref()
