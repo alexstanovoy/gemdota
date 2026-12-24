@@ -816,10 +816,14 @@ impl Ui {
             apply_case(&mut text, 0, parent.case, self.locale.language());
         }
         let part_count = binding.parts.len();
+        // Whether the value before has the `%` that the next part begins with.
+        let mut has_sign = false;
         for (part_idx, part) in binding.parts.iter().enumerate() {
             let start = text.len();
             match part {
-                Part::Literal(literal) => text.push_str(literal),
+                Part::Literal(literal) => {
+                    text.push_str(&literal[usize::from(std::mem::take(&mut has_sign))..]);
+                }
                 Part::Special(name) => {
                     if let Some((levels, active_level)) =
                         lookup_special(&self.rows, &self.nodes, i, name)
@@ -835,7 +839,8 @@ impl Ui {
                             text: &mut text,
                             runs: &mut runs,
                         };
-                        html.emit_special(levels, active_level)?;
+                        let is_share = is_percent_sign(binding.parts.get(part_idx + 1));
+                        has_sign = html.emit_special(levels, active_level, is_share)?;
                         continue;
                     } else {
                         text.push('%');
@@ -859,7 +864,7 @@ impl Ui {
                                 text: &mut text,
                                 runs: &mut runs,
                             };
-                            html.emit_special(levels, active_level)?;
+                            html.emit_special(levels, active_level, false)?;
                             continue;
                         }
                         return None;
@@ -1160,7 +1165,14 @@ impl HtmlWriter<'_> {
         Some(())
     }
 
-    fn emit_special(&mut self, levels: &[Arc<str>], active_level: Option<u16>) -> Option<()> {
+    /// Writes a value, and whether it has taken the `%` that comes after it: a value that is the same
+    /// at every level is as bright as its sign.
+    fn emit_special(
+        &mut self,
+        levels: &[Arc<str>],
+        active_level: Option<u16>,
+        is_share: bool,
+    ) -> Option<bool> {
         let first = levels.first()?;
         let base_style = self.stack.last().map_or(self.parent, |r| &r.style);
         let values_classes = [String::from("GameplayValues")];
@@ -1175,7 +1187,11 @@ impl HtmlWriter<'_> {
             self.css
                 .inline_text(self.rows, self.index, "span", &active_classes, base_style);
         if levels.len() == 1 || levels.iter().all(|v| v == first) {
-            return self.emit_styled(first, &active_style);
+            self.emit_styled(first, &active_style)?;
+            if is_share {
+                self.emit_styled("%", &active_style)?;
+            }
+            return Some(is_share);
         }
         let active_index = active_level
             .filter(|&lv| lv > 0)
@@ -1191,7 +1207,7 @@ impl HtmlWriter<'_> {
             };
             self.emit_styled(value, style)?;
         }
-        Some(())
+        Some(false)
     }
 
     fn open_tag(&mut self, tag: &str, is_image: bool) -> Option<()> {
@@ -1278,14 +1294,17 @@ impl HtmlWriter<'_> {
         }
         let mut parts = Vec::new();
         push_percent_parts(&mut parts, &decoded);
-        for part in parts {
+        let mut has_sign = false;
+        for (index, part) in parts.iter().enumerate() {
+            let is_signed = std::mem::take(&mut has_sign);
             match part {
-                Part::Literal(lit) => self.emit_plain(&lit)?,
+                Part::Literal(lit) => self.emit_plain(&lit[usize::from(is_signed)..])?,
                 Part::Special(name) => {
                     if let Some((levels, active_level)) =
-                        lookup_special(self.rows, self.nodes, self.index, &name)
+                        lookup_special(self.rows, self.nodes, self.index, name)
                     {
-                        self.emit_special(levels, active_level)?;
+                        let is_share = is_percent_sign(parts.get(index + 1));
+                        has_sign = self.emit_special(levels, active_level, is_share)?;
                     } else {
                         self.emit_plain(&format!("%{name}%"))?;
                     }
@@ -1367,6 +1386,10 @@ fn decode_entities(source: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&amp;", "&")
+}
+
+fn is_percent_sign(part: Option<&Part>) -> bool {
+    matches!(part, Some(Part::Literal(text)) if text.starts_with('%'))
 }
 
 fn push_percent_parts(parts: &mut Vec<Part>, text: &str) {

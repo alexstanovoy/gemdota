@@ -46,6 +46,13 @@ pub struct Details {
     pub target_type: Option<LocKey>,
     pub immunity: Option<LocKey>,
     pub dispel: Option<LocKey>,
+    /// Whether Break suspends it.
+    pub breakable: bool,
+    /// How far an item is used.
+    pub cast_range: Option<u16>,
+    /// What is told only while Alt is held, and whether it is.
+    pub notes: Vec<LocKey>,
+    pub shows_notes: bool,
     pub mana: Vec<u16>,
     /// Cooldown values per level in tenths of a second (`5` -> `"0.5"`, `150` -> `"15"`).
     pub cooldown_tenths: Vec<u32>,
@@ -441,6 +448,41 @@ pub(super) fn bind_description(ui: &mut Ui, id: PanelId, item: &Details) -> Resu
     Ok(consumable)
 }
 
+/// What the stock layout of details tells of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Ability,
+    Item,
+    Innate,
+}
+
+/// The cost at each level under an ability, of which the one of its own level is bright.
+fn bind_cost(
+    ui: &mut Ui,
+    label: PanelId,
+    level: Option<u16>,
+    levels: Vec<std::sync::Arc<str>>,
+) -> Result<(), Error> {
+    let html = match level {
+        Some(_) => format_levels_html(&levels, level, false),
+        None => levels.join(" / "),
+    };
+    ui.set_rich_html(label, Some(&html))
+}
+
+/// The box of what is told only while Alt is held, and the line that says that there is more.
+fn bind_notes(ui: &mut Ui, id: PanelId, d: &Details) -> Result<(), Error> {
+    ui.toggle(id, "AdditionalDetails", !d.notes.is_empty())?;
+    let is_shown = d.shows_notes && !d.notes.is_empty();
+    ui.toggle(id, "ShowExtraDescription", is_shown)?;
+    let notes = d.notes.iter().filter_map(|note| ui.locale.get(note));
+    let notes = notes.collect::<Vec<_>>().join("<br>");
+    if let Ok(label) = ui.resolve(id, "AbilityExtraDescription") {
+        ui.set_rich_html(label, is_shown.then_some(notes.as_str()))?;
+    }
+    Ok(())
+}
+
 pub(crate) struct Tooltips {
     manager: PanelId,
     current: Option<Tooltip>,
@@ -544,8 +586,11 @@ impl Tooltips {
             TooltipBody::Ability(info) | TooltipBody::Item(info) => {
                 ui.set_visible(ui.resolve(id, "AbilityDetailsV2")?, false)?;
                 let details = ui.resolve(id, "AbilityDetails")?;
-                let is_item = matches!(tip.body, TooltipBody::Item(_));
-                Self::details(ui, id, details, info, is_item)?;
+                let subject = match tip.body {
+                    TooltipBody::Item(_) => Subject::Item,
+                    _ => Subject::Ability,
+                };
+                Self::details(ui, id, details, info, subject)?;
             }
             TooltipBody::Buff {
                 name,
@@ -777,7 +822,7 @@ impl Tooltips {
         let icon = ability.icon.clone().filter(|_| innate.is_linked);
         ui.bind_image(ui.resolve(window, "InnateImage")?, icon)?;
         let details = ui.resolve(window, "InnateAbilityDetails")?;
-        Self::details(ui, window, details, ability, false)
+        Self::details(ui, window, details, ability, Subject::Innate)
     }
 
     fn details(
@@ -785,8 +830,9 @@ impl Tooltips {
         window: PanelId,
         id: PanelId,
         d: &Details,
-        item: bool,
+        subject: Subject,
     ) -> Result<(), Error> {
+        let item = subject == Subject::Item;
         ui.toggle(window, "IsItem", item)?;
         ui.toggle(id, "Item", item)?;
         if let Ok(class) = ui.class("IsAbility") {
@@ -796,8 +842,19 @@ impl Tooltips {
         let has_target = d.cast_type.is_some()
             || d.target_type.is_some()
             || d.immunity.is_some()
-            || d.dispel.is_some();
+            || d.dispel.is_some()
+            || d.breakable;
         ui.toggle(id, "TargetHasContent", has_target)?;
+        ui.toggle(id, "is_breakable", d.breakable)?;
+        bind_notes(ui, id, d)?;
+        let cast_range = d.cast_range.filter(|_| item);
+        ui.toggle(window, "HasCastRange", cast_range.is_some())?;
+        let cast_range = cast_range.map(|range| UiText::Levels([range].into()));
+        ui.optional(id, "current_castrange", cast_range)?;
+        // The game tells it in the head of a use alone.
+        if let Ok(range) = ui.resolve(id, "CurrentAbilityCosts2") {
+            ui.set_visible(range, false)?;
+        }
         ui.toggle(window, "ShowItemCost", item && d.cost.is_some())?;
         ui.toggle(window, "HasCooldown", item && !d.cooldown_tenths.is_empty())?;
         ui.toggle(window, "HasManaCost", item && !d.mana.is_empty())?;
@@ -845,7 +902,10 @@ impl Tooltips {
 
         // Format cooked special values into stock `#AbilityAttributes` (`+3 All Attributes`)
         // and `#AbilityExtraAttributes` (`RADIUS: 315`, `DURATION: 1.8 / 2.2 / ...`).
-        let listed = d.specials.iter().filter(|value| !value.is_cost());
+        // The cost of an innate ability is in the list as well, where the texts have a line for it.
+        let lists_costs = subject == Subject::Innate;
+        let listed = d.specials.iter();
+        let listed = listed.filter(|value| lists_costs || !value.is_cost());
         let (attrs_html, extra_html) =
             format_special_attributes(&ui.locale, name.as_str(), d.level, listed);
         if let Ok(attrs_panel) = ui.resolve(id, "AbilityAttributes") {
@@ -913,20 +973,17 @@ impl Tooltips {
         let mana_panel = ui.resolve(id, "AbilityManaCost")?;
         ui.set_visible(mana_panel, !d.mana.is_empty())?;
         if !d.mana.is_empty() {
-            ui.string(
-                mana_panel,
-                "manacost",
-                UiText::Levels(d.mana.clone().into()),
-            )?;
+            let costs = d.mana.iter().map(|cost| cost.to_string().into());
+            bind_cost(ui, mana_panel, d.level, costs.collect())?;
         }
         let cd_panel = ui.resolve(id, "AbilityCooldown")?;
         ui.set_visible(cd_panel, !d.cooldown_tenths.is_empty())?;
         if !d.cooldown_tenths.is_empty() {
-            ui.string(
-                cd_panel,
-                "cooldown",
-                UiText::TenthsLevels(d.cooldown_tenths.clone().into()),
-            )?;
+            let seconds = d.cooldown_tenths.iter().map(|&tenths| match tenths % 10 {
+                0 => (tenths / 10).to_string().into(),
+                tenth => format!("{}.{tenth}", tenths / 10).into(),
+            });
+            bind_cost(ui, cd_panel, d.level, seconds.collect())?;
         }
         ui.optional(
             id,

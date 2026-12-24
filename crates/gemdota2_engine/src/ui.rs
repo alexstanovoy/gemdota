@@ -1301,6 +1301,7 @@ impl MatchHud {
             scripts: &self.scripts,
             keys: self.keys.as_ref(),
             flipped: self.flipped,
+            alt_held: self.alt_held,
         };
         tooltip::resolve(&self.hud, frame, player, unit, &art)
     }

@@ -120,6 +120,7 @@ pub(super) struct TooltipArt<'a> {
     pub scripts: &'a BTreeMap<HeroId, HeroScriptMeta>,
     pub keys: Option<&'a crate::keys::Keys>,
     pub flipped: bool,
+    pub alt_held: bool,
 }
 
 impl TooltipArt<'_> {
@@ -200,7 +201,8 @@ pub(super) fn resolve(
                 passive: ability.passive,
             };
             let bonus_ctx = HeroBonusContext::from_views(frame, player, Some(unit));
-            let details = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
+            let mut details = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
+            details.shows_notes = art.alt_held;
             // Use the freshly computed action bound in this same frame so hovering across an
             // action revision update never triggers a 1-frame stale-rebind close/reappear flicker.
             let action = art.abilities.get(index).and_then(|s| s.action);
@@ -420,7 +422,8 @@ pub(super) fn resolve(
                 passive: def.passive,
             };
             let bonus_ctx = HeroBonusContext::from_views(frame, player, unit);
-            let ability = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
+            let mut ability = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
+            ability.shows_notes = art.alt_held;
             let is_linked = !super::bar::told_by_badge(innate_id);
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
@@ -1208,6 +1211,17 @@ pub fn all_tooltip_audit_entries(rate: TickRate) -> Vec<TooltipAuditEntry> {
     out
 }
 
+/// The lines of an item or an ability that are told only on demand: that a root bars it, and those of
+/// its own, which the texts number from zero.
+fn notes(ui: &Ui, prefix: &str, root_disables: bool) -> Vec<LocKey> {
+    /// More than anything has.
+    const MAX_NOTES: usize = 32;
+    let note = |index: usize| opt_token(ui, &format!("{prefix}_Note{index}"));
+    let rooted = root_disables.then(|| opt_token(ui, "DOTA_ToolTip_Disabled_By_Root"));
+    let own = (0..MAX_NOTES).map_while(note);
+    rooted.flatten().into_iter().chain(own).collect()
+}
+
 fn ability_details(
     ui: &Ui,
     q: AbilityQuery,
@@ -1273,6 +1287,10 @@ fn ability_details(
         target_type: None,
         immunity: immunity_key.and_then(|k| opt_token(ui, k)),
         dispel: dispel_key.and_then(|k| opt_token(ui, k)),
+        breakable: def.breakable,
+        cast_range: None,
+        notes: notes(ui, &prefix, def.root_disables()),
+        shows_notes: false,
         mana,
         cooldown_tenths,
         cost: None,
@@ -1528,6 +1546,12 @@ fn item_details(
             .and_then(|units| opt_token(ui, &format!("DOTA_ToolTip_Targeting_{units}"))),
         immunity: None,
         dispel: None,
+        breakable: false,
+        cast_range: u16::try_from(def.cast_range)
+            .ok()
+            .filter(|&range| range > 0),
+        notes: notes(ui, &prefix, def.behavior.has(Behavior::ROOT_DISABLES)),
+        shows_notes: art.alt_held,
         mana,
         cooldown_tenths,
         cost,
