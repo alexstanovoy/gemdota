@@ -305,13 +305,13 @@ static ALL_CASES: [TestCase; 47] = [
     },
     TestCase {
         id: "hud_hover_innate_tooltip",
-        description: "Hover #InnateIcon: opens DOTATooltipAbility for hero innate with zero unexpanded %var% tokens",
+        description: "Hover #InnateIcon: opens DOTATooltipInnate for hero innate with zero unexpanded %var% tokens",
         build: build_hud_hover_innate_tooltip,
         verify: verify_hud_hover_innate_tooltip,
     },
     TestCase {
         id: "hud_hover_aghs_tooltip",
-        description: "Hover #AghsStatusScepter: opens DOTATooltipAbility for Aghanim's Scepter with zero unexpanded %var% tokens",
+        description: "Hover #AghsStatusScepter: opens DOTATooltipAghsStatus for Aghanim's Scepter with zero unexpanded %var% tokens",
         build: build_hud_hover_aghs_tooltip,
         verify: verify_hud_hover_aghs_tooltip,
     },
@@ -329,7 +329,7 @@ static ALL_CASES: [TestCase; 47] = [
     },
     TestCase {
         id: "hud_hover_roshan_tooltip",
-        description: "Hover #RoshanTimer: opens TitleTextTooltip with Roshan pit location and zero unresolved tokens",
+        description: "Hover #RoshanTimer: opens DOTATooltipRoshanTimer with Roshan pit location and zero unresolved tokens",
         build: build_hud_hover_roshan_tooltip,
         verify: verify_hud_hover_roshan_tooltip,
     },
@@ -3611,7 +3611,7 @@ fn verify_hud_shop_neutrals_tab(cap: &FrameCapture) -> Vec<String> {
             errs.push(format!("expected visible neutral tier label {want:?}"));
         }
     }
-    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    verify_tooltip_common(cap, "DOTATooltipNeutralItem", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
         check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
     }
@@ -3659,7 +3659,7 @@ fn build_hud_hover_aghs_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
 
 fn verify_hud_hover_aghs_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
-    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    verify_tooltip_common(cap, "DOTATooltipAghsStatus", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
         check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
         let joined = tip.body_texts.join(" ").to_ascii_uppercase();
@@ -3779,7 +3779,7 @@ fn build_hud_hover_roshan_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
 
 fn verify_hud_hover_roshan_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
-    verify_tooltip_common(cap, "TitleTextTooltip", &mut errs);
+    verify_tooltip_common(cap, "DOTATooltipRoshanTimer", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
         let joined = tip.body_texts.join(" ");
         let lower = joined.to_ascii_lowercase();
