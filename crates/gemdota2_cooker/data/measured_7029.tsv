@@ -1,0 +1,15 @@
+# Systems that end after so many seconds as recordings show, though the simulator has a modifier of their ability.
+# The modifier tells of something else than what they show.
+#
+# what starts the system, the system, why
+bex_cosmic_horrors	bex_cosmic_horrors_projectile	it flies from what was hit, and the modifier is on who it reaches
+bex_howling_mass	bex_howling_mass_tendril	each blow has one, and the modifier lasts for many
+dawnbreaker_converge	dawnbreaker_converge_trail	it is of a leap, and the modifier burns those it passes
+grimstroke_ink_creature	grimstroke_phantom_marker	it is over whom the creature runs to, and the modifier begins when it gets there
+magnataur_skewer	magnataur_skewer	it is of a run, and the modifiers are on who is in the way
+modifier_dark_willow_shadow_realm_buff	dark_willow_shadow_attack	it is of the blow that ends the modifier
+ogre_seal_flop	ogre_seal_totem	it is of the leap, and the modifier slows those it lands on
+pangolier_gyroshell	pangolier_gyroshell_jump_trail	each blow throws its victim up for as long, and the modifier is on who rolls
+pangolier_swashbuckle	pangolier_swashbuckler	it is of each cut, and the modifier slows who is cut
+primal_beast_pulverize	primal_beast_pulverize_hit	it is of each blow against the ground, and the modifiers last for all of them
+ringmaster_whoopee_cushion	ringmaster_innate_whoopee_leap_trail	it is of the caster's leap, and the modifier is on who smells what stays behind

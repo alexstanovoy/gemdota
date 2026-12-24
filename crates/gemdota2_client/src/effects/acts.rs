@@ -6,11 +6,11 @@
 
 use super::{
     ControlPoints, CpIndex, EffectBinding, EffectStage, FxAction, FxEffectId, FxStart, FxVec3,
-    LiveEffect, Quat,
-    ambient::{MapView, RUNS_WITHIN, STARTS_WITHIN},
+    LiveEffect, Quat, Run,
     book::{self, Entries, Entry, Subject},
     facing_quat,
     missile::Figures,
+    view::MapView,
     world_pos,
 };
 use crate::{
@@ -22,7 +22,7 @@ use dotaoss_proto::{
     UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{
-    Amount, Bearers, CuePoint, Numbers, Place, Source, Spot, Trigger, Until, Who,
+    Amount, Bearers, CuePoint, Numbers, Place, Quotient, Source, Spot, Trigger, Until, Who,
     dota_7029_constants::HIT_ATTACHMENT,
 };
 use gemdota2_engine::api::{GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint};
@@ -78,10 +78,14 @@ pub(super) struct Parties {
     pub bearer: Option<EntityId>,
     /// The bearer is on the other side than the caster.
     pub foes: bool,
+    /// The bearer is on the half of the map that is Dire's.
+    pub on_dire_ground: bool,
     /// Where it is aimed at on the ground.
     pub point: Option<FxVec3>,
     /// Where the caster was before the fact moved it.
     pub left: Option<FxVec3>,
+    /// The way over the ground from the caster to what it is aimed at.
+    pub way: Option<FxVec3>,
     pub level: Option<u8>,
     /// How long the modifier lasts, in seconds.
     pub duration: Option<f32>,
@@ -97,6 +101,8 @@ impl Parties {
             Bearers::Caster => self.bearer == self.caster,
             Bearers::Others => self.bearer != self.caster,
             Bearers::Foes => self.foes,
+            Bearers::OnRadiantGround => !self.on_dire_ground,
+            Bearers::OnDireGround => self.on_dire_ground,
         }
     }
 }
@@ -114,7 +120,6 @@ pub(super) struct Tie {
     returns: Option<Return>,
     /// It has done so since the last frame.
     turns: bool,
-    ended: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,9 +131,10 @@ enum Return {
 /// What lasts on a frame, and since when.
 type Lasting = BTreeMap<Cause, (Parties, i64)>;
 
-const FADE: [FxAction; 2] = [FxAction::EndCap, FxAction::Release];
+/// For what has left something to fade.
+pub(super) const FADE: [FxAction; 2] = [FxAction::EndCap, FxAction::Release];
 /// For what is out of sight all at once.
-const CUT: [FxAction; 2] = [FxAction::Destroy, FxAction::Release];
+pub(super) const CUT: [FxAction; 2] = [FxAction::Destroy, FxAction::Release];
 
 impl EffectStage {
     /// Starts what the facts of a tick set off.
@@ -146,8 +152,12 @@ impl EffectStage {
                 if hits > MOST_HITS {
                     continue;
                 }
-            } else if let (Some(caster), Some(target)) = (parties.caster, parties.target) {
-                self.aims.insert((caster, inflictor), target);
+            } else if let Some(caster) = parties.caster {
+                let Parties {
+                    target, point, way, ..
+                } = parties;
+                self.aims
+                    .insert((caster, inflictor), Aim { target, point, way });
             }
             let Some(subject) = Subject::of(inflictor) else {
                 continue;
@@ -199,6 +209,13 @@ impl EffectStage {
         let lasts = match until {
             Until::After(amount) => seconds(amount).or(Some(0.0)),
             Until::Zone => zone_seconds(entry.of, &parties),
+            Until::Arrival(speed) => {
+                let most = entry
+                    .of
+                    .and_then(|of| book::value(of, "range", parties.level));
+                let way = parties.way.unwrap_or_default().length();
+                seconds(speed).map(|speed| way.min(most.unwrap_or(f32::MAX)) / speed.max(1.0))
+            }
             Until::Itself | Until::Effect | Until::Flight | Until::Unit => None,
         };
         let end = match until {
@@ -244,20 +261,24 @@ impl EffectStage {
                 placed: false,
                 returns: None,
                 turns: false,
-                ended: false,
             })),
             last_sync_micros: None,
-            rests: false,
-            pending_actions: Vec::new(),
+            run: Run::default(),
         });
     }
 
     /// Starts what goes on with something the frame shows and has not been going on yet, and lets
     /// go of what the frame does not show any more.
     pub(super) fn sync_lasting(&mut self, figures: Figures<'_>, look: MapView<'_>, micros: i64) {
-        if self.book.is_empty() {
+        let reading = Reading {
+            tick: figures.around.frame.header().tick,
+            part: look.part(),
+        };
+        let is_read = self.causes.is_some() && self.read == Some(reading);
+        if self.book.is_empty() || is_read && !self.book.has_arrived() {
             return;
         }
+        self.read = Some(reading);
         let arrived = self.book.take_arrived();
         let present = self.lasting(figures, look, &arrived);
         let units = figures.around.frame.units();
@@ -272,7 +293,9 @@ impl EffectStage {
             let times = [since, micros];
             let covers = matches!(cause, Cause::Ground { .. });
             if before.contains(&cause) {
-                let late = arrived.get(&(on, subject)).into_iter().flatten();
+                let on_ground = covers.then_some((Trigger::Ground, subject));
+                let late = [Some((on, subject)), on_ground].into_iter().flatten();
+                let late = late.filter_map(|fact| arrived.get(&fact)).flatten();
                 let late = late.filter(|entry| !covers || entry.cue.until == Until::Zone);
                 for entry in late {
                     self.start_cue_that_suits(Arc::clone(entry), parties, Some(cause), times);
@@ -285,7 +308,7 @@ impl EffectStage {
         }
         for &cause in before.iter().filter(|cause| !present.contains_key(cause)) {
             self.end_cause(cause, figures, micros);
-            self.wear_off(cause, figures, micros);
+            self.leave_behind(cause, figures, micros);
         }
     }
 
@@ -333,11 +356,8 @@ impl EffectStage {
     fn stands_near(&self, unit: &UnitView, look: MapView<'_>) -> bool {
         let runs = self.causes.as_ref();
         let runs = runs.is_some_and(|causes| causes.contains(&Cause::Standing(unit.id)));
-        let reach = if runs { RUNS_WITHIN } else { STARTS_WITHIN };
-        look.is_near(
-            [unit.pos.x, unit.pos.y].map(|axis| axis.raw as f32 / 65536.0),
-            reach,
-        )
+        let [x, y] = [unit.pos.x, unit.pos.y].map(|axis| axis.to_f32());
+        look.is_near(FxVec3::new(x, y, 0.0), runs)
     }
 
     /// Ground that an ability covers belongs to the act that was aimed there. Where the viewer saw
@@ -345,8 +365,9 @@ impl EffectStage {
     fn cover_ground(&mut self, cause: Cause, subject: Subject, parties: Parties, times: [i64; 2]) {
         let center = parties.point.unwrap_or_default();
         let mut is_taken = false;
-        for tie in self.active.iter_mut().filter_map(LiveEffect::tie) {
-            let is_free = tie.cause.is_none() && !tie.ended && tie.entry.cue.until == Until::Zone;
+        let runs = self.active.iter_mut().filter(|item| !item.is_let_go());
+        for tie in runs.filter_map(LiveEffect::tie) {
+            let is_free = tie.cause.is_none() && tie.entry.cue.until == Until::Zone;
             let is_same = tie.entry.of.and_then(Subject::of) == Some(subject)
                 && tie
                     .parties
@@ -359,13 +380,12 @@ impl EffectStage {
                 is_taken = true;
             }
         }
-        if is_taken {
-            return;
-        }
-        for entry in self.book.of(Trigger::Cast, subject).to_vec() {
-            if entry.cue.until == Until::Zone && entry.is_at(parties.level) {
-                self.start_cue(entry, parties, Some(cause), times);
-            }
+        let own = self.book.of(Trigger::Ground, subject);
+        let aimed = self.book.of(Trigger::Cast, subject).iter();
+        let aimed = aimed.filter(|entry| !is_taken && entry.cue.until == Until::Zone);
+        let entries: Vec<_> = own.iter().chain(aimed).cloned().collect();
+        for entry in entries {
+            self.start_cue_that_suits(entry, parties, Some(cause), times);
         }
         let started = self.active.iter_mut().filter_map(LiveEffect::tie);
         for tie in started.filter(|tie| tie.cause == Some(cause)) {
@@ -384,28 +404,34 @@ impl EffectStage {
         }
     }
 
-    /// Starts what a modifier leaves behind on a unit that is still there.
-    fn wear_off(&mut self, cause: Cause, figures: Figures<'_>, micros: i64) {
-        let Cause::Worn {
-            bearer,
-            effect,
-            caster,
-        } = cause
-        else {
+    /// Starts what a modifier or a channel leaves behind on a unit that is still there.
+    fn leave_behind(&mut self, cause: Cause, figures: Figures<'_>, micros: i64) {
+        let Some(unit) = figures.unit(cause.unit()) else {
             return;
         };
-        let Some(unit) = figures.unit(Some(bearer)) else {
-            return;
+        let (on, subject, parties) = match cause {
+            Cause::Worn {
+                bearer,
+                effect,
+                caster,
+            } => {
+                let parties = Parties {
+                    caster,
+                    target: caster.filter(|caster| *caster != bearer),
+                    bearer: Some(bearer),
+                    foes: are_foes(unit, figures.unit(caster)),
+                    on_dire_ground: is_dire_ground(figures, unit.pos),
+                    ..Parties::default()
+                };
+                (Trigger::EffectEnd, Subject::Effect(effect), parties)
+            }
+            Cause::Channelling { ability, .. } if unit.hp > 0 => {
+                let parties = acting(figures, unit, ability, &self.aims);
+                (Trigger::ChannelEnd, Subject::Ability(ability), parties)
+            }
+            _ => return,
         };
-        let parties = Parties {
-            caster,
-            target: caster.filter(|caster| *caster != bearer),
-            bearer: Some(bearer),
-            foes: are_foes(unit, figures.unit(caster)),
-            ..Parties::default()
-        };
-        let subject = Subject::Effect(effect);
-        self.start_cues(Trigger::EffectEnd, subject, parties, None, [micros; 2]);
+        self.start_cues(on, subject, parties, None, [micros; 2]);
     }
 }
 
@@ -440,6 +466,7 @@ impl Seen<'_> {
         let parties = Parties {
             caster: Some(unit.id),
             bearer: Some(unit.id),
+            on_dire_ground: is_dire_ground(self.figures, unit.pos),
             ..Parties::default()
         };
         let gone = if is_new { 0 } else { MOST_MISSED_MICROS };
@@ -453,7 +480,8 @@ impl Seen<'_> {
             caster: worn.caster,
         };
         let of = worn.inflictor;
-        let partner = || self.aims.get(&(unit.id, of?)).copied();
+        let aim = |by: Option<EntityId>| self.aims.get(&(by?, of?)).copied();
+        let partner = || aim(Some(unit.id))?.target;
         let seconds = |ticks: Ticks| (i64::from(ticks.count()) * self.tick) as f32 / 1_000_000.0;
         let caster = self.figures.unit(worn.caster);
         let parties = Parties {
@@ -461,6 +489,8 @@ impl Seen<'_> {
             target: worn.caster.filter(|id| *id != unit.id).or_else(partner),
             bearer: Some(unit.id),
             foes: are_foes(unit, caster),
+            on_dire_ground: is_dire_ground(self.figures, unit.pos),
+            point: aim(worn.caster).and_then(|aim| aim.point),
             level: level_of(caster, of),
             duration: worn.ticks_total.map(seconds),
             ..Parties::default()
@@ -475,7 +505,7 @@ impl Seen<'_> {
     fn casting(&self, unit: &UnitView) -> Option<(Cause, (Parties, i64))> {
         let cast = unit.cast?;
         let ability = cast.ability?;
-        let parties = self.acting(unit, ability);
+        let parties = acting(self.figures, unit, ability, self.aims);
         let takes = book::value(
             Inflictor::Ability(ability),
             "AbilityCastPoint",
@@ -491,20 +521,9 @@ impl Seen<'_> {
     fn channelling(&self, unit: &UnitView) -> Option<(Cause, (Parties, i64))> {
         let channel = unit.channel?;
         let (caster, ability) = (unit.id, channel.ability);
-        let parties = self.acting(unit, ability);
+        let parties = acting(self.figures, unit, ability, self.aims);
         let cause = Cause::Channelling { caster, ability };
         Some((cause, (parties, self.since(channel.elapsed.count()))))
-    }
-
-    fn acting(&self, unit: &UnitView, ability: AbilityId) -> Parties {
-        let of = Inflictor::Ability(ability);
-        Parties {
-            caster: Some(unit.id),
-            target: self.aims.get(&(unit.id, of)).copied(),
-            bearer: Some(unit.id),
-            level: level_of(Some(unit), Some(of)),
-            ..Parties::default()
-        }
     }
 
     fn ground(&self, zone: &GroundZoneView) -> (Cause, (Parties, i64)) {
@@ -521,6 +540,22 @@ impl Seen<'_> {
         };
         let since = self.some_time_ago(Trigger::Cast, Subject::Ability(zone.ability));
         (cause, (parties, since))
+    }
+}
+
+/// A unit that casts or channels an ability, or has just done so.
+fn acting(figures: Figures<'_>, unit: &UnitView, ability: AbilityId, aims: &Aims) -> Parties {
+    let of = Inflictor::Ability(ability);
+    let aim = aims.get(&(unit.id, of)).copied().unwrap_or_default();
+    Parties {
+        caster: Some(unit.id),
+        target: aim.target,
+        bearer: Some(unit.id),
+        on_dire_ground: is_dire_ground(figures, unit.pos),
+        point: aim.point,
+        way: aim.way,
+        level: level_of(Some(unit), Some(of)),
+        ..Parties::default()
     }
 }
 
@@ -551,15 +586,12 @@ impl LiveEffect {
         tie.end.is_some_and(|end| micros - end >= LONGEST_MICROS)
     }
 
-    /// Has it stop, once. A few would never be over by themselves.
+    /// Has it stop, once.
     fn let_go(&mut self, actions: [FxAction; 2], micros: i64) {
-        let Some(tie) = self.tie() else {
-            return;
-        };
-        if !std::mem::replace(&mut tie.ended, true) {
+        if let Some(tie) = self.tie() {
             tie.end = Some(tie.end.map_or(micros, |end| end.min(micros)));
-            self.pending_actions.extend(actions);
         }
+        self.run.let_go(actions);
     }
 
     /// Moves an effect of an act on to a frame at which it has started. False for one that has no
@@ -678,7 +710,7 @@ impl Tie {
     fn default_place(&self) -> Source {
         let who = match self.entry.cue.on {
             Trigger::Hit => Who::Target,
-            Trigger::Effect | Trigger::EffectEnd | Trigger::Unit => Who::Bearer,
+            Trigger::Effect | Trigger::EffectEnd | Trigger::Unit | Trigger::Channel => Who::Bearer,
             _ if self.parties.point.is_some() => Who::Point,
             _ => Who::Caster,
         };
@@ -704,7 +736,7 @@ impl Tie {
                     return false;
                 };
                 let distance = self.amount(&ahead.distance).unwrap_or(0.0);
-                let place = from + rotation * FxVec3::X * distance;
+                let place = from + rotation * FxVec3::new(distance, ahead.aside, 0.0);
                 let height = figures.ground_under(place) + ahead.lift;
                 points.set_transform(index, place.truncate().extend(height), rotation);
             }
@@ -713,6 +745,13 @@ impl Tie {
                     return false;
                 };
                 points.set_transform(index, rotation * FxVec3::X, Quat::IDENTITY);
+            }
+            Source::Velocity(speed) => {
+                let Some(way) = self.way(figures) else {
+                    return false;
+                };
+                let speed = self.amount(speed).unwrap_or(0.0);
+                points.set_transform(index, way * speed, Quat::IDENTITY);
             }
             Source::Numbers(numbers) => {
                 let pos = numbers_of(numbers, self.entry.of, &self.parties);
@@ -759,6 +798,13 @@ impl Tie {
             return false;
         }
         true
+    }
+
+    /// Which way over the ground the caster lets something go: where it aims, or else ahead.
+    fn way(&self, figures: Figures<'_>) -> Option<FxVec3> {
+        let aimed = self.parties.way.and_then(FxVec3::try_normalize);
+        let ahead = || Some(self.caster_pose(figures)?.1 * FxVec3::X);
+        aimed.or_else(ahead)
     }
 
     fn caster_pose(&self, figures: Figures<'_>) -> Option<(FxVec3, Quat)> {
@@ -809,6 +855,11 @@ fn act_of(
     terrain: &TerrainGrid,
 ) -> Option<(Trigger, Inflictor, Parties)> {
     let ground = |at: Vec2| world_pos(WorldPoint::at(at, terrain.height_at(at)));
+    let place = |unit| Some(view.unit(unit)?.pos);
+    let way = |caster, target: Option<EntityId>, point: Option<Vec2>| {
+        let way = target.and_then(place).or(point)? - place(caster)?;
+        Some(FxVec3::new(way.x.to_f32(), way.y.to_f32(), 0.0))
+    };
     match event {
         EventKind::AbilityCast {
             caster,
@@ -819,11 +870,13 @@ fn act_of(
             ..
         } => {
             let inflictor = Inflictor::Ability(*ability);
+            let target = target.as_deref().copied();
             let parties = Parties {
                 caster: Some(*caster),
-                target: target.as_deref().copied(),
+                target,
                 bearer: Some(*caster),
                 point: point.map(ground),
+                way: way(*caster, target, *point),
                 level: level.or_else(|| level_of(view.unit(*caster), Some(inflictor))),
                 ..Parties::default()
             };
@@ -840,6 +893,7 @@ fn act_of(
                 target: *target,
                 bearer: *caster,
                 point: at.map(ground),
+                way: caster.and_then(|caster| way(caster, *target, *at)),
                 ..Parties::default()
             };
             Some((Trigger::Cast, Inflictor::Item(*item), parties))
@@ -874,6 +928,13 @@ fn left_by(ctx: &TickContext<'_>, unit: EntityId) -> Option<Vec2> {
 /// Whether what a unit has comes from the other side. What does not tell whose it is does.
 fn are_foes(bearer: &UnitView, caster: Option<&UnitView>) -> bool {
     caster.is_none_or(|caster| caster.team != bearer.team)
+}
+
+/// Whether a place is nearer to where Dire starts than to where Radiant does.
+fn is_dire_ground(figures: Figures<'_>, place: Vec2) -> bool {
+    let map = dotaoss_core::map_of(figures.around.frame.map_id());
+    let [radiant, dire] = map.fountains.map(|start| place.distance_squared(start));
+    dire < radiant
 }
 
 /// The level of an ability on the bar of its caster.
@@ -914,7 +975,12 @@ pub(super) fn set_numbers(entry: &Entry, level: Option<u8>, points: &mut Control
 fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
     match amount {
         Amount::Number(number) => Some(*number),
-        Amount::Duration => parties.duration,
+        // An act has no modifier to ask, and is told for how long it will last.
+        Amount::Duration => parties.duration.or_else(|| own_duration(of?, parties)),
+        Amount::Quotient(Quotient { of: name, by }) => {
+            let value = |name| book::value(of?, name, parties.level);
+            Some(value(name)? / value(by).filter(|by| *by != 0.0)?)
+        }
         Amount::Value(name) => {
             let of = of?;
             let radius = parties.radius.filter(|_| book::is_area(of, name));
@@ -923,13 +989,17 @@ fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Optio
     }
 }
 
+/// How long what an ability does lasts, in seconds, by its own values.
+fn own_duration(of: Inflictor, parties: &Parties) -> Option<f32> {
+    let value = |name| book::value(of, name, parties.level);
+    value("duration").or_else(|| value("AbilityDuration"))
+}
+
 /// How long an ability covers ground when nothing tells of the ground itself.
 fn zone_seconds(of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
-    const NAMES: [&str; 3] = ["duration", "AbilityDuration", "AbilityChannelTime"];
     let of = of?;
-    let said = NAMES
-        .iter()
-        .find_map(|name| book::value(of, name, parties.level));
+    let channelled = || book::value(of, "AbilityChannelTime", parties.level);
+    let said = own_duration(of, parties).or_else(channelled);
     said.filter(|seconds| *seconds > 0.0)
 }
 
@@ -979,5 +1049,19 @@ fn in_micros(seconds: f32) -> i64 {
 
 /// What the last frame showed.
 pub(super) type Causes = BTreeSet<Cause>;
-/// Whom each unit last aimed an ability at.
-pub(super) type Aims = BTreeMap<(EntityId, Inflictor), EntityId>;
+/// Whom and where each unit last aimed an ability at.
+pub(super) type Aims = BTreeMap<(EntityId, Inflictor), Aim>;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Aim {
+    target: Option<EntityId>,
+    point: Option<FxVec3>,
+    way: Option<FxVec3>,
+}
+
+/// What the lasting things of a frame depend on. They only change with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Reading {
+    tick: u32,
+    part: [i32; 2],
+}

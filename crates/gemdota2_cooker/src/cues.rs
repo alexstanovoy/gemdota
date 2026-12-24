@@ -4,7 +4,8 @@
 //! recordings and the client of build 7029 show, one row for each fact and system.
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Ahead, Amount, Bearers, Cue, CuePoint, Numbers, Place, Source, Spot, Trigger, Until, Who,
+    Ahead, Amount, Bearers, Cue, CuePoint, Numbers, Place, Quotient, Source, Spot, Trigger, Until,
+    Who,
 };
 
 const TABLE: &str = include_str!("../data/effects_7029.tsv");
@@ -18,15 +19,140 @@ pub struct Row {
     pub cue: Cue,
 }
 
+/// The rows that end by the clock though the simulator has a modifier of their ability, and why.
+const MEASURED: &str = include_str!("../data/measured_7029.tsv");
+
+/// Each by what starts it and the name of its system.
+fn measured() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let lines = MEASURED.lines().filter(|line| !line.starts_with('#'));
+    lines.filter_map(|line| {
+        let (subject, rest) = line.split_once('\t')?;
+        let (system, _why) = rest.split_once('\t')?;
+        Some((subject, system))
+    })
+}
+
 /// Every row of the table.
 pub fn rows() -> Result<Vec<Row>> {
-    let lines = TABLE.lines().filter(|line| !line.starts_with('#'));
+    read(TABLE)
+}
+
+fn read(table: &str) -> Result<Vec<Row>> {
+    let lines = table.lines().filter(|line| !line.starts_with('#'));
     let read = |line: &str| {
-        row(line).ok_or_else(|| Error::Cue {
+        let row = row(line).ok_or_else(|| Error::Cue {
             row: line.to_owned(),
-        })
+        })?;
+        check_end(&row)?;
+        check_values(&row)?;
+        Ok(row)
     };
     lines.map(read).collect()
+}
+
+/// What the match tells the end of ends with that, however early it is, and not after the time it
+/// takes when nothing cuts it short.
+fn check_end(
+    Row {
+        ability,
+        system,
+        cue,
+    }: &Row,
+) -> Result<()> {
+    let subject = || cue.subject.clone();
+    let times = [cue.until.amount(), cue.delay.as_ref()];
+    let waits = |time: &Amount| matches!(time, Amount::Value(name) if name == "AbilityChannelTime");
+    if cue.on != Trigger::Channel && times.into_iter().flatten().any(waits) {
+        return Err(Error::CueChannel {
+            subject: subject(),
+            system: system.clone(),
+        });
+    }
+    let Until::After(Amount::Number(seconds)) = cue.until else {
+        return Ok(());
+    };
+    let name = system.rsplit('/').next().unwrap_or(system);
+    let name = name.strip_suffix(".vpcf").unwrap_or(name);
+    if seconds == 0.0 || measured().any(|own| own == (cue.subject.as_str(), name)) {
+        return Ok(());
+    }
+    match modifier_of(ability) {
+        Some(modifier) => Err(Error::CueTime {
+            subject: subject(),
+            system: system.clone(),
+            modifier: modifier.to_owned(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// A name that its ability has no value for would pass for zero, and a system that is told it lasts
+/// for no time at all is over as soon as it begins.
+fn check_values(
+    Row {
+        ability,
+        system,
+        cue,
+    }: &Row,
+) -> Result<()> {
+    // What a modifier is worn for is told by the match.
+    let is_worn = matches!(cue.on, Trigger::Effect | Trigger::EffectEnd);
+    let is_known = |name: &str| has_value(ability, name);
+    let points = cue.points.iter().chain(&cue.caught);
+    let said = points.flat_map(|point| match &point.source {
+        Source::Numbers(Numbers { x, y, z }) => vec![x, y, z],
+        Source::Ahead(ahead) => vec![&ahead.distance],
+        Source::Velocity(speed) => vec![speed],
+        Source::Place(_) | Source::Facing => Vec::new(),
+    });
+    let said = said.chain(cue.until.amount()).chain(&cue.delay);
+    let names = said.flat_map(|amount| match amount {
+        Amount::Number(_) => Vec::new(),
+        Amount::Duration if is_worn => Vec::new(),
+        Amount::Duration => vec![
+            ["duration", "AbilityDuration"]
+                .into_iter()
+                .find(|name| is_known(name))
+                .unwrap_or("duration"),
+        ],
+        Amount::Value(name) => vec![name.as_str()],
+        Amount::Quotient(Quotient { of, by }) => vec![of.as_str(), by.as_str()],
+    });
+    match names.into_iter().find(|name| !is_known(name)) {
+        Some(value) => Err(Error::CueValue {
+            subject: cue.subject.clone(),
+            system: system.clone(),
+            value: value.to_owned(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Whether an ability or an item has a value of this name.
+fn has_value(of: &str, name: &str) -> bool {
+    const OF_EVERY_ABILITY: [&str; 3] =
+        ["AbilityCastRange", "AbilityCastPoint", "AbilityChannelTime"];
+    if let Some(item) = dotaoss_core::item_by_key(of).and_then(dotaoss_core::item_def) {
+        return item.value(name).is_some();
+    }
+    let data = dotaoss_core::ability_data(of);
+    data.is_some_and(|data| OF_EVERY_ABILITY.contains(&name) || data.find(name).is_some())
+}
+
+/// A modifier of an ability or an item that the simulator puts on units, by its name.
+fn modifier_of(ability: &str) -> Option<&'static str> {
+    let own = |modifier: &str| {
+        // The first word only says that it is one.
+        let (_, of) = modifier.split_once('_')?;
+        let of = of.strip_prefix(ability).or_else(|| {
+            let item = ability.strip_prefix("item_")?;
+            of.strip_prefix(item)
+        })?;
+        (of.is_empty() || of.starts_with('_')).then_some(())
+    };
+    let mut known = dotaoss_core::EFFECTS.iter().filter(|known| !known.retired);
+    let found = known.find(|known| !ability.is_empty() && own(known.key).is_some());
+    found.map(|known| known.key)
 }
 
 /// What a unit of this name has about it for as long as it stands.
@@ -71,6 +197,8 @@ fn row(line: &str) -> Option<Row> {
             ("own", "") => bearers = Bearers::Caster,
             ("others", "") => bearers = Bearers::Others,
             ("foes", "") => bearers = Bearers::Foes,
+            ("radiant_ground", "") => bearers = Bearers::OnRadiantGround,
+            ("dire_ground", "") => bearers = Bearers::OnDireGround,
             _ => return None,
         }
     }
@@ -102,11 +230,16 @@ fn trigger(name: &str) -> Option<Trigger> {
         "flight" => Trigger::Flight,
         "homing" => Trigger::Homing,
         "unit" => Trigger::Unit,
+        "channel_end" => Trigger::ChannelEnd,
+        "ground" => Trigger::Ground,
         _ => return None,
     })
 }
 
 fn end(name: &str) -> Option<Until> {
+    if let Some(speed) = name.strip_prefix("there:") {
+        return Some(Until::Arrival(amount(speed)?));
+    }
     Some(match name {
         "out" => Until::Itself,
         "effect" => Until::Effect,
@@ -117,11 +250,17 @@ fn end(name: &str) -> Option<Until> {
     })
 }
 
-/// A number, `$` and the name of a value of the ability, or how long the modifier lasts.
 /// More than any place, distance or count is. A number beyond it was read from something else.
 const LARGEST: f32 = 100_000.0;
 
+/// A number, `$` and the name of a value of the ability, two of those with `/` between them, or how
+/// long the modifier lasts.
 fn amount(text: &str) -> Option<Amount> {
+    if let Some((of, by)) = text.split_once('/') {
+        let name = |text: &str| Some(text.strip_prefix('$')?.to_owned());
+        let (of, by) = (name(of)?, name(by)?);
+        return Some(Amount::Quotient(Quotient { of, by }));
+    }
     Some(match text.strip_prefix('$') {
         Some("duration") => Amount::Duration,
         Some(name) => Amount::Value(name.to_owned()),
@@ -149,6 +288,9 @@ fn source(text: &str) -> Option<Source> {
     if text == "facing" {
         return Some(Source::Facing);
     }
+    if let Some(speed) = text.strip_prefix("along:") {
+        return Some(Source::Velocity(amount(speed)?));
+    }
     let numbers: Vec<&str> = text.split(',').collect();
     if let &[x, y, z] = numbers.as_slice() {
         let (x, y, z) = (amount(x)?, amount(y)?, amount(z)?);
@@ -159,8 +301,12 @@ fn source(text: &str) -> Option<Source> {
         None => (text, 0.0),
     };
     if let Some(distance) = place.strip_prefix("ahead:") {
-        let distance = amount(distance)?;
-        return Some(Source::Ahead(Ahead { distance, lift }));
+        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
+        return Some(Source::Ahead(Ahead {
+            distance: amount(distance)?,
+            aside: aside.parse().ok()?,
+            lift,
+        }));
     }
     let (follows, place) = match place.strip_prefix("still:") {
         Some(place) => (false, place),
@@ -222,6 +368,7 @@ mod tests {
                     1,
                     Source::Ahead(Ahead {
                         distance: value("range"),
+                        aside: 0.0,
                         lift: 96.0,
                     })
                 ),
@@ -244,6 +391,25 @@ mod tests {
             ),
         ];
         assert_eq!(sources(row.cue.caught), caught);
+    }
+
+    #[test]
+    fn a_wall_across_the_way_has_its_ends_to_both_sides() {
+        let line =
+            "cast\twall\twall\tparticles/wall.vpcf\tzone\t1=ahead:$far:600 2=ahead:71:-153+8\t601";
+        let points = row(line).expect("a whole row").cue.points;
+        let end = |distance, aside, lift| {
+            Source::Ahead(Ahead {
+                distance,
+                aside,
+                lift,
+            })
+        };
+        assert_eq!(
+            points[0].source,
+            end(Amount::Value("far".to_owned()), 600.0, 0.0)
+        );
+        assert_eq!(points[1].source, end(Amount::Number(71.0), -153.0, 8.0));
     }
 
     #[test]
@@ -282,11 +448,103 @@ mod tests {
             "cast\ta\ta\tparticles/a.vpcf\tsoon\t0=caster\t1",
             "cast\ta\ta\tparticles/a.vpcf\tout\t0=nobody\t1",
             "cast\ta\ta\tparticles/a.vpcf\tout\t0=1,2\t1",
+            "cast\ta\ta\tparticles/a.vpcf\tafter:$range/2\t0=caster\t1",
             // The bits of 1.0 taken for a whole number.
             "cast\ta\ta\tparticles/a.vpcf\tout\t0=1.06535e+09,0,0\t1",
         ] {
             assert_eq!(row(line), None, "{line}");
         }
+    }
+
+    fn refusal(line: &str) -> String {
+        read(line).expect_err("a row to be refused").to_string()
+    }
+
+    #[test]
+    fn what_a_modifier_tells_the_end_of_does_not_end_by_the_clock() {
+        let timed = |subject: &str, end: &str| {
+            format!("cast\t{subject}\t{subject}\tparticles/shell.vpcf\t{end}\t0=caster\t26")
+        };
+        let refused = refusal(&timed("nyx_assassin_burrow", "after:8.5"));
+        let modifier = modifier_of("nyx_assassin_burrow").expect("one that hides who is below");
+        assert!(
+            refused.contains("shell.vpcf of nyx_assassin_burrow") && refused.contains(modifier),
+            "{refused}"
+        );
+        assert!(refusal(&timed("item_smoke_of_deceit", "after:22")).contains("smoke_of_deceit"));
+        // The ability itself says how long, it only lets go, or nothing else tells.
+        for (subject, end) in [
+            ("item_smoke_of_deceit", "after:$duration"),
+            ("nyx_assassin_burrow", "after:0"),
+            ("item_pogo_stick", "after:0.3"),
+        ] {
+            assert!(read(&timed(subject, end)).is_ok(), "{subject} {end}");
+        }
+    }
+
+    #[test]
+    fn what_a_channel_starts_does_not_wait_for_as_long_as_it_may_last() {
+        for end in ["after:$AbilityChannelTime", "out delay:$AbilityChannelTime"] {
+            let line = format!("cast\tbow\tbow\tparticles/bow.vpcf\t{end}\t0=caster\t600");
+            assert!(refusal(&line).contains("bow.vpcf of bow waits for a channel"));
+        }
+    }
+
+    #[test]
+    fn a_value_that_a_row_names_is_one_its_ability_has() {
+        let zone = |subject: &str, value: &str| {
+            let of = format!("cast\t{subject}\t{subject}\tparticles/wall.vpcf");
+            read(&format!("{of}\tzone\t2={value},0,0\t351"))
+        };
+        assert!(zone("disruptor_kinetic_field", "$duration").is_ok());
+        assert!(zone("disruptor_kinetic_field", "$formation_time").is_ok());
+        for (subject, value) in [
+            ("disruptor_kinetic_field", "$width"),
+            ("lina_light_strike_array", "$duration"),
+        ] {
+            let refused = zone(subject, value).expect_err("no such value").to_string();
+            let name = value.trim_start_matches('$');
+            assert_eq!(
+                refused,
+                format!(
+                    "particles/wall.vpcf of {subject} is told {name}, which {subject} has no value for"
+                )
+            );
+        }
+        // How long it is worn is told by the match.
+        let worn = "effect\tmodifier_lina_dragon_slave\tlina_dragon_slave\tparticles/wall.vpcf\teffect\t2=$duration,0,0\t9";
+        assert!(read(worn).is_ok());
+    }
+
+    #[test]
+    fn every_measured_time_is_of_a_row_that_needs_it() {
+        let rows = rows().expect("the table");
+        assert_eq!(measured().count(), 11);
+        for (subject, system) in measured() {
+            let needs = rows.iter().any(|row| {
+                row.cue.subject == subject
+                    && row.system.ends_with(&format!("/{system}.vpcf"))
+                    && matches!(row.cue.until, Until::After(Amount::Number(_)))
+                    && modifier_of(&row.ability).is_some()
+            });
+            assert!(needs, "{subject} {system}");
+        }
+    }
+
+    #[test]
+    fn a_missile_may_be_told_how_fast_it_flies_and_be_over_where_it_was_aimed() {
+        let line = "cast\thammer\thammer\tparticles/hammer.vpcf\tthere:$speed\t1=along:$speed\t192";
+        let cue = row(line).expect("a whole row").cue;
+        let speed = || Amount::Value("speed".to_owned());
+        assert_eq!(cue.until, Until::Arrival(speed()));
+        assert_eq!(cue.points[0].source, Source::Velocity(speed()));
+        let line = "cast\twave\twave\tparticles/wave.vpcf\tafter:$range/$speed\t0=caster\t96";
+        let quotient = Quotient {
+            of: "range".to_owned(),
+            by: "speed".to_owned(),
+        };
+        let until = row(line).expect("a whole row").cue.until;
+        assert_eq!(until, Until::After(Amount::Quotient(quotient)));
     }
 
     #[test]

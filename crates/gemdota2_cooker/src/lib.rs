@@ -82,6 +82,33 @@ pub enum Error {
     MissingPanorama { path: String, origin: String },
     #[error("unreadable row of the effects table: {row}")]
     Cue { row: String },
+    #[error(
+        "{system} of {subject} ends after a measured time, though the match tells of {modifier}. \
+         It is to end with that"
+    )]
+    CueTime {
+        subject: String,
+        system: String,
+        modifier: String,
+    },
+    #[error(
+        "{system} of {subject} waits for a channel that may be broken off. A channel starts it"
+    )]
+    CueChannel { subject: String, system: String },
+    #[error("{system} of {subject} is told {value}, which {subject} has no value for")]
+    CueValue {
+        subject: String,
+        system: String,
+        value: String,
+    },
+    #[error(
+        "{system} of {subject} flies as fast as control point {point} says, which is not given"
+    )]
+    CueVelocity {
+        subject: String,
+        system: String,
+        point: u8,
+    },
     #[error("replay stream: {0}")]
     Replay(String),
     #[error("pack cache: {0}")]

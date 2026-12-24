@@ -35,8 +35,8 @@ pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, Missin
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
 pub use cue::{
-    Ahead, Amount, Bearers, Cue, CuePoint, MAX_CONTROL_POINTS, Numbers, Place, Source, Spot,
-    Trigger, Until, Who,
+    Ahead, Amount, Bearers, Cue, CuePoint, MAX_CONTROL_POINTS, Numbers, Place, Quotient, Source,
+    Spot, Trigger, Until, Who,
 };
 pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{

@@ -1581,6 +1581,7 @@ fn cook_effect_cues(
     {
         let everybodys = AbilityId::from_key(&ability).is_none();
         if (everybodys || abilities.contains(&ability)) && install.contains_resource(&system) {
+            crate::particle::check_velocity(install, &system, &cue)?;
             bindings.push(ParticleBinding {
                 ability,
                 path: compiled(&system),

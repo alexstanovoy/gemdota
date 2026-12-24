@@ -1,7 +1,7 @@
 //! What a cast that is aimed by a drag will cover, drawn on the ground while the drag goes on.
 use super::{
     ControlPoint, ControlPoints, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
-    LiveEffect,
+    LiveEffect, Run,
 };
 use crate::hydrate::ParticleTree;
 use dotaoss_proto::Vec2;
@@ -158,8 +158,7 @@ impl EffectStage {
             points,
             binding: EffectBinding::Aim,
             last_sync_micros: Some(game_micros),
-            rests: false,
-            pending_actions: Vec::new(),
+            run: Run::default(),
         });
     }
 }

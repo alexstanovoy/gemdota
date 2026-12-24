@@ -113,6 +113,10 @@ impl Book {
         std::mem::take(&mut self.arrived)
     }
 
+    pub fn has_arrived(&self) -> bool {
+        !self.arrived.is_empty()
+    }
+
     /// How many systems of abilities it has.
     pub fn abilities(&self) -> usize {
         let entries = self.entries.values().flatten();

@@ -3,50 +3,50 @@
 use super::{
     EffectBinding, LiveEffect,
     acts::MOST_MISSED_MICROS,
-    ambient::{MapView, RUNS_WITHIN, STARTS_WITHIN},
-    flight::{BODY, LANDING},
+    flight::{BODY, LANDING, place_unguided, velocity_of},
+    missile::Path,
+    view::MapView,
 };
 use gemdota2_engine::api::GameTime;
-use gemdota2_particles::{Action as FxAction, CpIndex};
+use gemdota2_particles::CpIndex;
 
 impl LiveEffect {
-    /// Has it rest or go on. False for one that was over before anybody came to look.
+    /// Has it rest or go on. False for one that is over and that nobody looks at: started once more
+    /// it would begin again, not go on to fade.
     pub(super) fn follow_view(&mut self, view: MapView<'_>, micros: i64) -> bool {
         // What has not begun has no place yet.
         if self.last_sync_micros.is_none() {
             return true;
         }
-        let reach = if self.rests {
-            STARTS_WITHIN
-        } else {
-            RUNS_WITHIN
-        };
-        let rests = !self.is_within(view, reach);
-        let rested = std::mem::replace(&mut self.rests, rests);
-        if !rested {
+        let rests = !self.is_near(view);
+        let rested = std::mem::replace(&mut self.run.rests, rests);
+        if !rested && !rests {
             return true;
         }
         let since = micros - self.start.at.micros();
-        let is_over = self.pending_actions.contains(&FxAction::Release)
-            || !self.start.held && since >= MOST_MISSED_MICROS;
-        if !is_over && !rests {
+        if self.run.is_let_go || !self.start.held && since >= MOST_MISSED_MICROS {
+            return false;
+        }
+        if !rests {
             self.go_on(micros);
         }
-        !is_over
+        true
     }
 
-    fn is_within(&self, view: MapView<'_>, reach: f32) -> bool {
-        let is_near = |point: CpIndex| {
-            let [x, y, _] = self.points[point].pos.to_array();
-            view.is_near([x, y], reach)
-        };
+    fn is_near(&self, view: MapView<'_>) -> bool {
+        let is_near = |place| view.is_near(place, !self.run.rests);
+        let is_there = |point: CpIndex| is_near(self.points[point].pos);
         match &self.binding {
-            EffectBinding::Act(tie) => tie.places().any(is_near),
-            EffectBinding::Projectile { homing, .. } => {
-                let is_aimed_near = homing.is_some() && is_near(LANDING);
-                is_near(CpIndex::ORIGIN) || is_near(BODY) || is_aimed_near
+            EffectBinding::Act(tie) => tie.places().any(is_there),
+            // Where it was let go it has left a trail.
+            EffectBinding::Projectile { path, .. } => {
+                is_there(CpIndex::ORIGIN)
+                    || match path {
+                        Path::Homing(_) => is_there(BODY) || is_there(LANDING),
+                        Path::Straight { place, .. } => is_near(*place),
+                    }
             }
-            EffectBinding::Windup(_) | EffectBinding::Burst => is_near(CpIndex::ORIGIN),
+            EffectBinding::Windup(_) | EffectBinding::Burst => is_there(CpIndex::ORIGIN),
             // These are asked for by who looks, or have a rule of their own.
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
@@ -58,7 +58,7 @@ impl LiveEffect {
     }
 
     /// Goes on as one that is first seen late. What flies has left nothing on the way that was not
-    /// followed.
+    /// followed, and one that its system moves by itself sets out from where it is by now.
     fn go_on(&mut self, micros: i64) {
         let flies = match &self.binding {
             EffectBinding::Act(tie) => tie.flies(),
@@ -66,9 +66,18 @@ impl LiveEffect {
             _ => false,
         };
         let earliest = micros - if flies { 0 } else { MOST_MISSED_MICROS };
-        if self.start.at.micros() < earliest {
-            self.start.at = GameTime::from_micros(earliest);
-            self.launch = None;
+        if self.start.at.micros() >= earliest {
+            return;
+        }
+        self.start.at = GameTime::from_micros(earliest);
+        self.launch = None;
+        if let EffectBinding::Projectile {
+            path: Path::Straight { place, .. },
+            ..
+        } = &self.binding
+        {
+            let velocity = velocity_of(&self.points);
+            place_unguided(*place, velocity, &mut self.points);
         }
     }
 }

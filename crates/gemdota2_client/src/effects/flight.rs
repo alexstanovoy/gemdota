@@ -35,6 +35,10 @@ pub(super) fn place_unguided(from: FxVec3, velocity: Vec2, points: &mut ControlP
     tell_velocity(velocity, points);
 }
 
+pub(super) fn velocity_of(points: &ControlPoints) -> Vec2 {
+    points[VELOCITY].pos.truncate()
+}
+
 pub(super) fn tell_velocity(velocity: Vec2, points: &mut ControlPoints) {
     points.set_transform(VELOCITY, velocity.extend(0.0), Quat::IDENTITY);
 }

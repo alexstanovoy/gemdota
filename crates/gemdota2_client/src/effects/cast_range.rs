@@ -1,7 +1,7 @@
 //! The ring that shows how far a unit reaches while its cast waits for an aim.
 use super::{
     ControlPoint, ControlPoints, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
-    LiveEffect, Quat, root_of, windup::Surroundings,
+    LiveEffect, Quat, Run, root_of, windup::Surroundings,
 };
 use crate::hydrate::ParticleTree;
 use dotaoss_proto::EntityId;
@@ -124,8 +124,7 @@ impl EffectStage {
             points,
             binding: EffectBinding::CastRange(marks),
             last_sync_micros: Some(game_micros),
-            rests: false,
-            pending_actions: Vec::new(),
+            run: Run::default(),
         });
     }
 }

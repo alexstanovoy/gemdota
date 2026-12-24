@@ -2,7 +2,7 @@
 
 use super::{
     ControlPoint, ControlPoints, CpIndex, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
-    LiveEffect, SystemDefinition,
+    LiveEffect, ParticleTree, Run, SystemDefinition,
     acts::{level_of, set_numbers},
     book::{Entry, Subject},
     facing_quat,
@@ -47,69 +47,75 @@ impl EffectStage {
                 missile,
                 micros,
             };
-            let mut active = self.active.iter_mut();
-            if let Some(effect) = active.find(|effect| effect.follows(missile.id)) {
+            let own = self
+                .active
+                .iter_mut()
+                .filter(|effect| effect.follows(missile.id));
+            let mut is_known = false;
+            for effect in own {
                 seen.follow(effect);
-            } else {
+                is_known = true;
+            }
+            if !is_known {
                 self.start_missile(&seen, since);
             }
         }
         in_view
     }
 
+    /// Starts every system of a missile.
     fn start_missile(&mut self, seen: &Missile<'_>, since: Option<i64>) {
         let missile = seen.missile;
-        let ability = missile.inflictor.and_then(|by| match by {
-            Inflictor::Ability(ability) => Some(ability),
-            _ => None,
-        });
-        let level = level_of(seen.figures.unit(missile.source), missile.inflictor);
-        let template = if missile.inflictor.is_none() {
-            projectile_template_key(missile, seen.figures.around.frame)
-        } else {
-            None
-        };
-        let entry = missile
-            .inflictor
-            .and_then(|by| self.missile_entry(by, missile.homing, level));
-        let attack = || self.unit_projectiles.get(template?).cloned();
-        let Some(tree) = entry
-            .as_ref()
-            .map(|entry| entry.tree.clone())
-            .or_else(attack)
-        else {
+        let Some(by) = missile.inflictor else {
+            let template = projectile_template_key(missile, seen.figures.around.frame);
+            let tree = template.and_then(|key| self.unit_projectiles.get(key));
+            if let Some(tree) = tree.cloned() {
+                self.launch(seen, since, template, tree, None);
+            }
             return;
         };
-        let (homing, launch, points, at) = if missile.homing {
-            // Until it has moved there is no telling how fast it goes.
-            let Some(homing) = seen.thrown(since, &tree.definition) else {
-                return;
+        let level = level_of(seen.figures.unit(missile.source), missile.inflictor);
+        for entry in self.missile_entries(by, missile.homing, level) {
+            let drawn = Drawn {
+                entry: &entry,
+                level,
             };
-            let mut launch = Box::new(homing.flight.launched());
-            seen.figures.tie(&homing, &mut launch);
-            if let Some(entry) = &entry {
-                set_numbers(entry, level, &mut launch);
-            }
-            if missile.inflictor.is_none() {
-                // Stock gives an attack's missile no other points.
-                launch.complete();
-            }
-            let mut points = ControlPoints::clone(&launch);
-            homing.flight.place(&mut points);
-            (Some(homing), Some(launch), points, homing.flight.started())
+            self.launch(seen, since, None, entry.tree.clone(), Some(drawn));
+        }
+    }
+
+    fn launch(
+        &mut self,
+        seen: &Missile<'_>,
+        since: Option<i64>,
+        template: Option<&'static str>,
+        tree: ParticleTree,
+        drawn: Option<Drawn<'_>>,
+    ) {
+        let missile = seen.missile;
+        let launched = if missile.homing {
+            seen.launch_homing(since, &tree.definition, drawn)
         } else {
-            let (Some(entry), Some(velocity)) = (&entry, seen.velocity()) else {
-                return;
-            };
-            let mut points = ControlPoints::default();
-            place_unguided(seen.sets_out(entry.lift()), velocity, &mut points);
-            set_numbers(entry, level, &mut points);
-            (None, None, points, seen.micros)
+            drawn.and_then(|drawn| seen.launch_straight(drawn))
+        };
+        // Until it has moved there is no telling how fast it goes.
+        let Some(Launched {
+            path,
+            launch,
+            points,
+            at,
+        }) = launched
+        else {
+            return;
         };
         self.next_projectile_id = self.next_projectile_id.saturating_add(1);
         let Some(id) = FxEffectId::new((1_u64 << 62) | self.next_projectile_id) else {
             return;
         };
+        let ability = missile.inflictor.and_then(|by| match by {
+            Inflictor::Ability(ability) => Some(ability),
+            _ => None,
+        });
         let variation = (u64::from(missile.id.generation()) << 32) | u64::from(missile.id.index());
         self.push_live_effect(LiveEffect {
             ability,
@@ -125,26 +131,51 @@ impl EffectStage {
             points,
             binding: EffectBinding::Projectile {
                 projectile_id: missile.id,
-                homing,
-                ending_sent: false,
+                path,
             },
             last_sync_micros: Some(seen.micros),
-            rests: false,
-            pending_actions: Vec::new(),
+            run: Run::default(),
         });
     }
 
-    /// What draws a missile of an ability or an item, if there is anything that does.
-    fn missile_entry(&self, by: Inflictor, homing: bool, level: Option<u8>) -> Option<Arc<Entry>> {
-        let subject = Subject::of(by)?;
+    /// What draws a missile of an ability or an item.
+    fn missile_entries(&self, by: Inflictor, homing: bool, level: Option<u8>) -> Vec<Arc<Entry>> {
         let on = if homing {
             Trigger::Homing
         } else {
             Trigger::Flight
         };
-        let mut entries = self.book.of(on, subject).iter();
-        entries.find(|entry| entry.is_at(level)).cloned()
+        let entries = Subject::of(by).map_or(&[][..], |subject| self.book.of(on, subject));
+        let entries = entries.iter().filter(|entry| entry.is_at(level));
+        entries.cloned().collect()
     }
+}
+
+/// How a missile gets from where it is let go to where it ends.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Path {
+    Homing(Homing),
+    /// Straight on. Its system moves it by itself, and this is where it is by now, so far above the
+    /// ground.
+    Straight {
+        place: FxVec3,
+        lift: f32,
+    },
+}
+
+/// What of an ability or an item draws a missile.
+#[derive(Clone, Copy)]
+struct Drawn<'a> {
+    entry: &'a Entry,
+    level: Option<u8>,
+}
+
+/// A missile that has just come into view.
+struct Launched {
+    path: Path,
+    launch: Option<Box<ControlPoints>>,
+    points: ControlPoints,
+    at: i64,
 }
 
 /// A homing missile's flight and the units it goes between.
@@ -246,7 +277,7 @@ impl Figures<'_> {
     }
 
     fn ground(&self, pos: FixedVec2) -> f32 {
-        self.around.terrain.height_at(pos).raw as f32 / 65536.0
+        self.around.terrain.height_at(pos).to_f32()
     }
 
     pub fn ground_under(&self, place: FxVec3) -> f32 {
@@ -282,20 +313,63 @@ impl Course {
 
 impl Missile<'_> {
     fn follow(&self, effect: &mut LiveEffect) {
-        let EffectBinding::Projectile { homing, .. } = &mut effect.binding else {
+        let EffectBinding::Projectile { path, .. } = &mut effect.binding else {
             return;
         };
-        let Some(homing) = homing else {
-            if let Some(velocity) = self.velocity() {
-                tell_velocity(velocity, &mut effect.points);
+        match path {
+            Path::Homing(homing) => {
+                homing.target = self.missile.target.or(homing.target);
+                if let Some(sighting) = self.sight(Some(&homing.flight)) {
+                    homing.flight.follow(sighting);
+                    homing.flight.place(&mut effect.points);
+                }
             }
-            return;
-        };
-        homing.target = self.missile.target.or(homing.target);
-        if let Some(sighting) = self.sight(Some(&homing.flight)) {
-            homing.flight.follow(sighting);
-            homing.flight.place(&mut effect.points);
+            Path::Straight { place, lift } => {
+                *place = self.sets_out(*lift);
+                if let Some(velocity) = self.velocity() {
+                    tell_velocity(velocity, &mut effect.points);
+                }
+            }
         }
+    }
+
+    fn launch_homing(
+        &self,
+        since: Option<i64>,
+        definition: &SystemDefinition,
+        drawn: Option<Drawn<'_>>,
+    ) -> Option<Launched> {
+        let homing = self.thrown(since, definition)?;
+        let mut launch = Box::new(homing.flight.launched());
+        self.figures.tie(&homing, &mut launch);
+        match drawn {
+            Some(Drawn { entry, level }) => set_numbers(entry, level, &mut launch),
+            // Stock gives an attack's missile no other points.
+            None => launch.complete(),
+        }
+        let mut points = ControlPoints::clone(&launch);
+        homing.flight.place(&mut points);
+        Some(Launched {
+            path: Path::Homing(homing),
+            launch: Some(launch),
+            points,
+            at: homing.flight.started(),
+        })
+    }
+
+    fn launch_straight(&self, Drawn { entry, level }: Drawn<'_>) -> Option<Launched> {
+        let velocity = self.velocity()?;
+        let lift = entry.lift();
+        let place = self.sets_out(lift);
+        let mut points = ControlPoints::default();
+        place_unguided(place, velocity, &mut points);
+        set_numbers(entry, level, &mut points);
+        Some(Launched {
+            path: Path::Straight { place, lift },
+            launch: None,
+            points,
+            at: self.micros,
+        })
     }
 
     /// Its flight from the hand that threw it. One too far from its thrower to have left it
@@ -456,7 +530,7 @@ impl Missile<'_> {
 }
 
 fn ground_plane(pos: FixedVec2) -> Vec2 {
-    Vec2::new(pos.x.raw as f32, pos.y.raw as f32) / 65536.0
+    Vec2::new(pos.x.to_f32(), pos.y.to_f32())
 }
 
 fn drawn_at(unit: &UnitSample<'_>) -> Vec2 {

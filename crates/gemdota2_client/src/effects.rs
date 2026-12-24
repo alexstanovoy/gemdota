@@ -46,16 +46,17 @@ mod cast_range;
 mod flight;
 mod missile;
 mod rest;
+mod view;
 mod windup;
 
-use acts::{Aims, Causes, Tie};
+use acts::{Aims, CUT, Causes, FADE, Reading, Tie};
 pub(crate) use aim::face_the_ends;
-pub use ambient::MapView;
 use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
 use book::Book;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_reach;
-use missile::{Figures, Homing};
+use missile::{Figures, Homing, Path};
+pub use view::MapView;
 use windup::{Surroundings, Windup};
 
 const MAX_ACTIVE_ACT_EFFECTS: usize = 48;
@@ -90,14 +91,11 @@ enum EffectBinding {
     Act(Box<Tie>),
     Projectile {
         projectile_id: EntityId,
-        /// How a homing missile gets from hand to target. None for any other.
-        homing: Option<Homing>,
-        ending_sent: bool,
+        path: Path,
     },
     Windup(Windup),
     Selection {
         unit_id: EntityId,
-        ending_sent: bool,
     },
     SelectionFlash {
         unit_id: EntityId,
@@ -107,12 +105,10 @@ enum EffectBinding {
     Aim,
     Marker {
         key: (&'static str, u64),
-        ending_sent: bool,
     },
     /// Of the map, by its number there.
     Ambient {
         source: u32,
-        ending_sent: bool,
     },
     /// Of something that happened to the world itself, over by itself.
     Burst,
@@ -166,9 +162,26 @@ pub struct LiveEffect {
     pub points: ControlPoints,
     binding: EffectBinding,
     last_sync_micros: Option<i64>,
+    run: Run,
+}
+
+/// How an effect runs, and what the engine that works it out is yet to be told of it.
+#[derive(Debug, Default)]
+struct Run {
     /// It is far from the view, and nothing of it is worked out until the view comes near.
     rests: bool,
-    pending_actions: Vec<FxAction>,
+    /// It has been told to end, once and for all, and what is left of it fades.
+    is_let_go: bool,
+    actions: Vec<FxAction>,
+}
+
+impl Run {
+    /// Tells the effect to end, unless it has been told already.
+    fn let_go(&mut self, actions: [FxAction; 2]) {
+        if !std::mem::replace(&mut self.is_let_go, true) {
+            self.actions.extend(actions);
+        }
+    }
 }
 
 impl LiveEffect {
@@ -191,6 +204,12 @@ impl LiveEffect {
         [0, 1, 2, 3, 9].map(|index| {
             CpIndex::new(index).map_or([0.0; 3], |point| self.points[point].pos.to_array())
         })
+    }
+
+    /// Whether it has been told to end. It cannot be started again: it would begin anew.
+    #[must_use]
+    pub fn is_let_go(&self) -> bool {
+        self.run.is_let_go
     }
 
     #[must_use]
@@ -259,11 +278,11 @@ impl TerrainGridTrace {
     }
 
     fn ground(&self, x: f32, y: f32) -> f32 {
-        self.0.height_at(Self::fixed_xy(x, y)).raw as f32 / 65536.0
+        self.0.height_at(Self::fixed_xy(x, y)).to_f32()
     }
 
     fn surface(&self, x: f32, y: f32) -> f32 {
-        self.0.surface_at(Self::fixed_xy(x, y)).raw as f32 / 65536.0
+        self.0.surface_at(Self::fixed_xy(x, y)).to_f32()
     }
 
     fn normal(height: impl Fn(f32, f32) -> f32, x: f32, y: f32) -> FxVec3 {
@@ -351,6 +370,8 @@ pub struct EffectStage {
     book: Book,
     /// What the frame before showed. None at the beginning and after a cut.
     causes: Option<Causes>,
+    /// What that was read off.
+    read: Option<Reading>,
     /// The units of the last frame, by which one that comes into view differs from a new one.
     known_units: BTreeSet<EntityId>,
     aims: Aims,
@@ -498,7 +519,7 @@ impl EffectStage {
 
     /// The effects to evaluate and draw: all but those that rest out of view.
     pub fn live_effects(&self) -> impl Iterator<Item = &LiveEffect> {
-        self.active.iter().filter(|effect| !effect.rests)
+        self.active.iter().filter(|effect| !effect.run.rests)
     }
 
     /// Drain queued lifecycle actions (`EndCap`, `Release`, etc.) for effects whose start time
@@ -507,7 +528,7 @@ impl EffectStage {
         let mut out = Vec::new();
         for effect in &mut self.active {
             if effect.start.at.micros() <= game_micros {
-                for action in effect.pending_actions.drain(..) {
+                for action in effect.run.actions.drain(..) {
                     out.push((effect.start.id, action));
                 }
             }
@@ -615,13 +636,13 @@ impl EffectStage {
                 (MAX_FOLLOWED_LASTING_EFFECTS, LiveEffect::is_lasting)
             }
             EffectBinding::Act(_) => (MAX_ACTIVE_ACT_EFFECTS, |item| {
-                item.is_act() && !item.is_lasting() && !item.rests
+                item.is_act() && !item.is_lasting() && !item.run.rests
             }),
             EffectBinding::Projectile { .. } => (MAX_ACTIVE_PROJECTILE_EFFECTS, |item| {
-                item.is_projectile() && !item.rests
+                item.is_projectile() && !item.run.rests
             }),
             EffectBinding::Windup(_) => (MAX_ACTIVE_WINDUP_EFFECTS, |item| {
-                item.is_windup() && !item.rests
+                item.is_windup() && !item.run.rests
             }),
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
@@ -785,13 +806,11 @@ impl EffectStage {
                     }
                 };
                 if let Some(existing) = self.active.iter_mut().find(|item| {
-                    matches!(
-                        item.binding,
-                        EffectBinding::Selection {
-                            unit_id,
-                            ending_sent: false,
-                        } if unit_id == uid
-                    )
+                    !item.run.is_let_go
+                        && matches!(
+                            item.binding,
+                            EffectBinding::Selection { unit_id } if unit_id == uid
+                        )
                 }) {
                     apply_sel_cps(&mut existing.points);
                     continue;
@@ -816,13 +835,9 @@ impl EffectStage {
                             tree,
                             launch: None,
                             points,
-                            binding: EffectBinding::Selection {
-                                unit_id: uid,
-                                ending_sent: false,
-                            },
+                            binding: EffectBinding::Selection { unit_id: uid },
                             last_sync_micros: Some(game_micros),
-                            rests: false,
-                            pending_actions: Vec::new(),
+                            run: Run::default(),
                         });
                     }
                 }
@@ -893,8 +908,7 @@ impl EffectStage {
                             points,
                             binding: EffectBinding::SelectionFlash { unit_id: uid },
                             last_sync_micros: Some(game_micros),
-                            rests: false,
-                            pending_actions: Vec::new(),
+                            run: Run::default(),
                         });
                     }
                 }
@@ -932,45 +946,36 @@ impl EffectStage {
                 EffectBinding::Windup(windup) => {
                     if let Some(figures) = figures {
                         let actions = windup.follow(&mut item.points, figures.around);
-                        item.pending_actions.extend_from_slice(actions);
+                        item.run.is_let_go |= actions.contains(&FxAction::Release);
+                        item.run.actions.extend_from_slice(actions);
                     }
                 }
                 EffectBinding::Projectile {
                     projectile_id,
-                    homing,
-                    ending_sent,
+                    path,
                 } => {
-                    if let (Some(homing), Some(figures)) = (&homing, figures) {
+                    if let (Path::Homing(homing), Some(figures)) = (&path, figures) {
                         figures.tie(homing, &mut item.points);
                     }
-                    if !*ending_sent && !live_projectile_ids.contains(projectile_id) {
+                    if !item.run.is_let_go && !live_projectile_ids.contains(projectile_id) {
                         let interval = frame.map_or(0.0, missile::snapshot_interval);
-                        if let Some(Homing { flight, .. }) = homing
+                        if let Path::Homing(Homing { flight, .. }) = path
                             && flight.landed(game_micros, interval)
                         {
                             flight.land(game_micros, &mut item.points);
                         }
-                        item.pending_actions.push(FxAction::EndCap);
-                        item.pending_actions.push(FxAction::Release);
-                        *ending_sent = true;
+                        item.run.let_go(FADE);
                     }
                 }
-                EffectBinding::Selection {
-                    unit_id,
-                    ending_sent,
-                } => {
-                    if !*ending_sent && !live_selections.contains(unit_id) {
-                        item.pending_actions.push(FxAction::Destroy);
-                        item.pending_actions.push(FxAction::Release);
-                        *ending_sent = true;
+                EffectBinding::Selection { unit_id } => {
+                    if !live_selections.contains(unit_id) {
+                        item.run.let_go(CUT);
                     }
                 }
                 EffectBinding::CastRange(_) | EffectBinding::Aim => {}
-                EffectBinding::Marker { key, ending_sent } => {
-                    if !*ending_sent && !live_markers.contains(key) {
-                        item.pending_actions.push(FxAction::Destroy);
-                        item.pending_actions.push(FxAction::Release);
-                        *ending_sent = true;
+                EffectBinding::Marker { key } => {
+                    if !live_markers.contains(key) {
+                        item.run.let_go(CUT);
                     }
                 }
                 EffectBinding::Ambient { .. } | EffectBinding::Burst => {}
@@ -990,7 +995,7 @@ impl EffectStage {
             self.active
                 .retain_mut(|item| item.follow_view(view, game_micros));
             self.keep_newest(MAX_ACTIVE_LASTING_EFFECTS, |item| {
-                item.is_lasting() && !item.rests
+                item.is_lasting() && !item.run.rests
             });
         }
         let live_effects_digest = hash_live_effects(self.live_effects(), game_micros);
@@ -1010,7 +1015,8 @@ impl EffectStage {
         for marker in markers {
             let key = (marker.system, marker.key);
             let shown = self.active.iter_mut().find(|item| {
-                matches!(item.binding, EffectBinding::Marker { key: own, ending_sent: false } if own == key)
+                !item.run.is_let_go
+                    && matches!(item.binding, EffectBinding::Marker { key: own } if own == key)
             });
             if let Some(shown) = shown {
                 set_points(&mut shown.points, &marker.points);
@@ -1018,10 +1024,7 @@ impl EffectStage {
             }
             let mut points = ControlPoints::default();
             set_points(&mut points, &marker.points);
-            let binding = EffectBinding::Marker {
-                key,
-                ending_sent: false,
-            };
+            let binding = EffectBinding::Marker { key };
             self.start_named(marker.system, marked_at, marker.key, points, binding);
         }
         markers
@@ -1082,8 +1085,7 @@ impl EffectStage {
             binding,
             // It may be ahead of what is on the screen, and must not pass for shown.
             last_sync_micros: None,
-            rests: false,
-            pending_actions: Vec::new(),
+            run: Run::default(),
         });
     }
 }
@@ -1244,8 +1246,8 @@ fn hash_live_effects<'a>(
                 }
             }
         }
-        h.update(&(item.pending_actions.len() as u32).to_le_bytes());
-        for &action in &item.pending_actions {
+        h.update(&(item.run.actions.len() as u32).to_le_bytes());
+        for &action in &item.run.actions {
             let tag: u8 = match action {
                 FxAction::StopEmission => 1,
                 FxAction::Drain => 2,

@@ -189,14 +189,132 @@ fn audit_pack(opts: &CookOptions) -> (BootDescriptor, MatchDescriptor, Pack, Cac
     (boot.clone(), of_match.clone(), pack, cache)
 }
 
+/// Systems a hero of build 7029 shows out of the folder of another. The game's code for an ability,
+/// item or modifier of that hero names each of them.
+const BORROWED: [(&str, &str); 31] = [
+    (
+        "npc_dota_hero_abyssal_underlord",
+        "hero_enigma/enigma_black_hole_scepter_pull_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_abyssal_underlord",
+        "hero_omniknight/omniknight_degen_aura_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_abyssal_underlord",
+        "hero_undying/undying_tombstone.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_brewmaster",
+        "hero_batrider/batrider_flamebreak_dummy.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_brewmaster",
+        "hero_jakiro/jakiro_liquid_fire_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_brewmaster",
+        "hero_jakiro/jakiro_liquid_fire_explosion.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_centaur",
+        "hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_death_prophet",
+        "hero_viper/viper_nethertoxin_proj_dummy.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_earth_spirit",
+        "hero_morphling/morphling_replicate_overhead_timer.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_ember_spirit",
+        "hero_brewmaster/brewmaster_fire_immolation_child.vpcf_c",
+    ),
+    ("npc_dota_hero_huskar", "hero_axe/axe_beserkers_call.vpcf_c"),
+    (
+        "npc_dota_hero_invoker",
+        "hero_enigma/enigma_black_hole_scepter_pull_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_lina",
+        "hero_jakiro/jakiro_liquid_fire_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_magnataur",
+        "hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_marci",
+        "hero_keeper_of_the_light/keeper_of_the_light_recall_poof.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_mars",
+        "hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_mars",
+        "hero_jakiro/jakiro_liquid_fire_debuff.vpcf_c",
+    ),
+    ("npc_dota_hero_muerta", "hero_pugna/pugna_decrepify.vpcf_c"),
+    (
+        "npc_dota_hero_nevermore",
+        "hero_lone_druid/lone_druid_savage_roar_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_pangolier",
+        "hero_centaur/centaur_warstomp.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_primal_beast",
+        "hero_alchemist/alchemist_unstable_concoction_explosion.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_riki",
+        "hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_shredder",
+        "hero_batrider/batrider_flamebreak_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_snapfire",
+        "hero_life_stealer/life_stealer_infested_unit.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_spectre",
+        "hero_lone_druid/lone_druid_savage_roar_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_techies",
+        "hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_tiny",
+        "hero_rubick/rubick_tree_linear_proj.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_visage",
+        "hero_earth_spirit/earthspirit_petrify_debuff_stoned.vpcf_c",
+    ),
+    (
+        "npc_dota_hero_weaver",
+        "hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf_c",
+    ),
+    ("npc_dota_hero_zuus", "hero_zeus/zeus_cloud.vpcf_c"),
+    ("npc_dota_hero_zuus", "hero_zeus/zues_kill_empty.vpcf_c"),
+];
+
 /// The folder of a hero that a particle system is in.
 fn hero_folder(system: &str) -> Option<&str> {
     let inside = system.strip_prefix("particles/units/heroes/")?;
     Some(inside.split_once('/')?.0)
 }
 
-/// How many of the `(hero, system)` pairs are in another folder than most of that hero's are.
-fn systems_of_other_heroes(pairs: &[(&str, &str)]) -> usize {
+/// Those of the `(hero, system)` pairs that are in another folder than most of that hero's are, by
+/// the ends of their paths.
+fn systems_of_other_heroes<'a>(pairs: &[(&'a str, &'a str)]) -> BTreeSet<(&'a str, &'a str)> {
     let mut folders: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
     for &(hero, system) in pairs {
         if let Some(folder) = hero_folder(system) {
@@ -204,11 +322,20 @@ fn systems_of_other_heroes(pairs: &[(&str, &str)]) -> usize {
             *count += 1;
         }
     }
-    let others = |counts: &BTreeMap<&str, usize>| {
-        let most = counts.values().max().copied().unwrap_or(0);
-        counts.values().sum::<usize>() - most
+    let own = |hero| {
+        let counts = folders[hero].iter();
+        counts.max_by_key(|(_, count)| **count).map(|(own, _)| *own)
     };
-    folders.values().map(others).sum()
+    let foreign = pairs.iter().filter(|(hero, system)| {
+        let folder = hero_folder(system);
+        folder.is_some() && folder != own(hero)
+    });
+    foreign
+        .map(|&(hero, system)| {
+            let inside = system.strip_prefix("particles/units/heroes/");
+            (hero, inside.unwrap_or(system))
+        })
+        .collect()
 }
 
 #[test]
@@ -294,11 +421,10 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         ["miniboss_alleviation"],
         "abilities of no hero with a system of one"
     );
-    let foreign = systems_of_other_heroes(&of_heroes);
-    assert!(
-        foreign * 40 <= of_heroes.len(),
-        "{foreign} of {} systems are of another hero than their ability",
-        of_heroes.len()
+    assert_eq!(
+        systems_of_other_heroes(&of_heroes),
+        BTreeSet::from(BORROWED),
+        "systems of another hero than their ability"
     );
 
     let heroes_without_particles: Vec<&str> = kits

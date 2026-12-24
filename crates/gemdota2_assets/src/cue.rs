@@ -28,6 +28,10 @@ tags! {
         Homing = 7,
         // A unit of some kind stands in the world.
         Unit = 8,
+        // A unit channels an ability no more.
+        ChannelEnd = 9,
+        // An ability covers some ground, wherever it was aimed.
+        Ground = 10,
     }
 }
 
@@ -54,6 +58,9 @@ tags! {
         Others = 2,
         // Those against who it comes from.
         Foes = 3,
+        // Those on the half of the map that is Radiant's, or Dire's.
+        OnRadiantGround = 4,
+        OnDireGround = 5,
     }
 }
 
@@ -65,12 +72,23 @@ pub enum Amount {
     Value(String),
     /// How long the modifier lasts, in seconds.
     Duration,
+    /// How often one value goes into another, as how long a way takes at some speed.
+    Quotient(Quotient),
 }
 wire_enum!(Amount {
     0 => Number(value),
     1 => Value(name),
     2 => Duration,
+    3 => Quotient(quotient),
 });
+
+/// Two values of the ability by their names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quotient {
+    pub of: String,
+    pub by: String,
+}
+wire!(Quotient { of, by });
 
 /// Where on a unit something is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,9 +125,15 @@ wire!(Place {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ahead {
     pub distance: Amount,
+    /// How far to the left of that.
+    pub aside: f32,
     pub lift: f32,
 }
-wire!(Ahead { distance, lift });
+wire!(Ahead {
+    distance,
+    aside,
+    lift
+});
 
 /// What a system reads of a control point that is no place.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,12 +152,16 @@ pub enum Source {
     /// The way the caster faces, one unit long.
     Facing,
     Numbers(Numbers),
+    /// How fast and which way something flies that the caster has let go: that fast to where it is
+    /// aimed, or where the caster faces.
+    Velocity(Amount),
 }
 wire_enum!(Source {
     0 => Place(place),
     1 => Ahead(ahead),
     2 => Facing,
     3 => Numbers(numbers),
+    4 => Velocity(speed),
 });
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,7 +176,7 @@ wire!(CuePoint { index, source });
 pub enum Until {
     /// It is over by itself.
     Itself,
-    /// With the modifier that started it.
+    /// With the modifier, the cast or the channel that started it.
     Effect,
     /// With what the ability put on the ground, or its duration where nothing tells of that.
     Zone,
@@ -158,6 +186,8 @@ pub enum Until {
     After(Amount),
     /// With the unit.
     Unit,
+    /// When what flies that fast from the caster is where it is aimed.
+    Arrival(Amount),
 }
 wire_enum!(Until {
     0 => Itself,
@@ -166,6 +196,7 @@ wire_enum!(Until {
     3 => Flight,
     4 => After(seconds),
     5 => Unit,
+    6 => Arrival(speed),
 });
 
 /// How a particle system comes to be in a match.
@@ -202,7 +233,7 @@ impl Cue {
             return Err(Error::Invalid("effect cue"));
         }
         let numbers = points().flat_map(CuePoint::numbers);
-        let times = [self.delay.as_ref(), self.until.seconds()];
+        let times = [self.delay.as_ref(), self.until.amount()];
         let times = times.into_iter().flatten().filter_map(Amount::number);
         if !numbers.chain(times).all(f32::is_finite) {
             return Err(Error::Invalid("number of an effect cue"));
@@ -216,19 +247,21 @@ impl CuePoint {
         let number = Amount::number;
         let said = match &self.source {
             Source::Place(place) => [Some(place.lift), None, None],
-            Source::Ahead(ahead) => [Some(ahead.lift), number(&ahead.distance), None],
+            Source::Ahead(ahead) => [Some(ahead.lift), number(&ahead.distance), Some(ahead.aside)],
             Source::Facing => [None; 3],
             Source::Numbers(Numbers { x, y, z }) => [x, y, z].map(number),
+            Source::Velocity(speed) => [number(speed), None, None],
         };
         said.into_iter().flatten()
     }
 }
 
 impl Until {
+    /// How many seconds it is told, or what speed.
     #[must_use]
-    pub fn seconds(&self) -> Option<&Amount> {
+    pub fn amount(&self) -> Option<&Amount> {
         match self {
-            Self::After(seconds) => Some(seconds),
+            Self::After(amount) | Self::Arrival(amount) => Some(amount),
             _ => None,
         }
     }

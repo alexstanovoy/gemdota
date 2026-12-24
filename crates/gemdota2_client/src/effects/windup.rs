@@ -2,7 +2,8 @@
 
 use super::{
     ControlPoint, ControlPoints, EffectBinding, EffectStage, FxAction, FxEffectId, FxStart, FxVec3,
-    LiveEffect, Quat,
+    LiveEffect, Quat, Run,
+    acts::{CUT, FADE},
 };
 use crate::{
     cast::{ActorPoses, AttachmentPose, SwingState, WindupCue, WindupPlacement, root_of},
@@ -30,9 +31,6 @@ struct Life {
     ends_with_sequence: bool,
     at_once: bool,
 }
-
-const CUT: &[FxAction] = &[FxAction::Destroy, FxAction::Release];
-const FADE: &[FxAction] = &[FxAction::EndCap, FxAction::Release];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -84,8 +82,7 @@ impl EffectStage {
                 points,
                 binding: EffectBinding::Windup(windup),
                 last_sync_micros: None,
-                rests: false,
-                pending_actions: Vec::new(),
+                run: Run::default(),
             });
         }
     }
@@ -138,7 +135,7 @@ impl Windup {
         }
         let Some(unit) = around.frame.unit(self.unit) else {
             self.life.stage = Stage::Ended;
-            return CUT;
+            return &CUT;
         };
         for anchor in self.anchors.iter().filter(|anchor| anchor.follows) {
             points.set(anchor.point, anchor.on(&unit, around));
@@ -166,7 +163,7 @@ impl Life {
 
     fn stop(&mut self) -> &'static [FxAction] {
         self.stage = Stage::Ended;
-        if self.at_once { CUT } else { FADE }
+        if self.at_once { &CUT } else { &FADE }
     }
 }
 
@@ -225,7 +222,7 @@ mod tests {
     fn a_windup_called_off_stops_its_effect_once() {
         assert_eq!(
             asked(held(false, false), &[Some(false), None, None]),
-            [&[], FADE, &[]]
+            [&[][..], &FADE, &[]]
         );
     }
 
@@ -234,13 +231,13 @@ mod tests {
         let release: &[FxAction] = &[FxAction::Release];
         assert_eq!(
             asked(held(true, false), &[Some(true), None, None]),
-            [release, FADE, &[]]
+            [release, &FADE, &[]]
         );
     }
 
     #[test]
     fn an_effect_told_to_stop_at_once_leaves_nothing_to_fade() {
-        assert_eq!(asked(held(false, true), &[None]), [CUT]);
-        assert_eq!(asked(held(true, true), &[Some(true), None])[1], CUT);
+        assert_eq!(asked(held(false, true), &[None]), [&CUT]);
+        assert_eq!(asked(held(true, true), &[Some(true), None])[1], &CUT);
     }
 }
