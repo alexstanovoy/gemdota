@@ -22,7 +22,8 @@ use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Link, MatchDescriptor, Model, ObjectivePose,
     ObjectiveState, Pack, Scale, UnitCombatMeta,
     dota_7029_constants::{
-        ATTACK_ACTIVITY, ATTACK_ATTACHMENT, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
+        ATTACK_ACTIVITY, ATTACK_ATTACHMENT, IDLE_RARE_LEAST_SECS, IDLE_RARE_MOST_SECS,
+        IDLE_RARE_TOWER_SCALE, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
     },
 };
 #[cfg(any(test, feature = "snapshot"))]
@@ -109,6 +110,7 @@ pub struct PortraitActor {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StandardActivities {
     pub idle: Option<ActivityId>,
+    pub idle_rare: Option<ActivityId>,
     pub run: Option<ActivityId>,
     pub die: Option<ActivityId>,
     pub disabled: Option<ActivityId>,
@@ -126,6 +128,7 @@ impl StandardActivities {
     pub fn resolve(graph: &SequenceGraph) -> Self {
         Self {
             idle: graph.activity("ACT_DOTA_IDLE"),
+            idle_rare: graph.activity("ACT_DOTA_IDLE_RARE"),
             run: graph.activity("ACT_DOTA_RUN"),
             die: graph.activity("ACT_DOTA_DIE"),
             disabled: graph.activity("ACT_DOTA_DISABLED"),
@@ -349,6 +352,9 @@ pub struct ActorAnim {
     program_revision: u64,
     base_mode: BaseMode,
     base_rate_bp: u32,
+    /// When it next does something else for a while than just stand, or is done with it.
+    fidget: Option<GameTime>,
+    fidgeting: bool,
     action: Option<(ActionKind, ActiveAction)>,
     constant_started: bool,
     occurrence_seq: u64,
@@ -391,6 +397,8 @@ impl ActorAnim {
             program_revision: 1,
             base_mode: BaseMode::None,
             base_rate_bp: dotaoss_proto::ActivityView::NOMINAL_RATE_BP,
+            fidget: None,
+            fidgeting: false,
             action: None,
             constant_started: false,
             occurrence_seq: 0,
@@ -992,6 +1000,7 @@ impl ActorAnim {
                 ) {
                     self.base_mode = desired;
                     self.base_rate_bp = rate_bp;
+                    self.await_fidget(rig, obs, at, mods);
                 }
             } else if self.base_mode != BaseMode::FallbackSequence
                 && let Some((first_seq, _)) = rig.graph.sequences().next()
@@ -1030,6 +1039,59 @@ impl ActorAnim {
                 self.base_rate_bp = rate_bp;
             }
         }
+        if self.base_mode == desired && !moving {
+            self.fidget(rig, obs, mods, timing, pose_errors);
+        }
+    }
+
+    /// Draw how long it stands before it next does something else, if its model has anything for
+    /// that.
+    fn await_fidget(&mut self, rig: &ActorRig, unit: &UnitView, at: GameTime, mods: &[ModifierId]) {
+        self.fidgeting = false;
+        let key = draw_key(unit.id, 13, self.occurrence_seq);
+        let has_any = rig
+            .activities
+            .idle_rare
+            .is_some_and(|rare| rig.graph.select(rare, mods, key).is_some());
+        self.fidget = has_any.then(|| GameTime(at.0.saturating_add(fidget_interval(unit, &key))));
+    }
+
+    /// Break the monotony of standing around when it is time to, and go back to that after.
+    fn fidget(
+        &mut self,
+        rig: &ActorRig,
+        unit: &UnitView,
+        mods: &[ModifierId],
+        timing: Timing,
+        pose_errors: &mut u64,
+    ) {
+        let at = timing.at;
+        if self.fidget.is_none_or(|due| at < due) {
+            return;
+        }
+        let next = if self.fidgeting {
+            rig.activities.idle
+        } else {
+            rig.activities.idle_rare
+        };
+        let Some(next) = next else {
+            return;
+        };
+        if !self.start_base_activity(unit.id, next, mods, Phase::Rest, timing, pose_errors) {
+            self.fidget = None;
+            return;
+        }
+        if self.fidgeting {
+            self.await_fidget(rig, unit, at, mods);
+            return;
+        }
+        let playing = self.animator.current(Slot::Base);
+        let length = playing.and_then(|playing| {
+            rig.graph
+                .duration(playing.sequence, self.animator.drivers())
+        });
+        self.fidgeting = true;
+        self.fidget = length.map(|length| GameTime(at.0.saturating_add(i64::from(length.0))));
     }
 
     /// Rest as `poses` have the objective of the map that it is, in its state. Whether it is one.
@@ -1312,6 +1374,23 @@ fn attack_rate(rig: &ActorRig, obs: &dotaoss_proto::UnitView, otherwise: Rate) -
             Rate::fit(point, own)
         })
         .unwrap_or(otherwise)
+}
+
+/// How long a unit stands around, in microseconds, before it does something else once.
+fn fidget_interval(unit: &UnitView, key: &AnimDrawKey) -> i64 {
+    let [least, most] = [IDLE_RARE_LEAST_SECS, IDLE_RARE_MOST_SECS];
+    let [least, most] = [least, most].map(|seconds| i64::from(seconds) * 1_000_000);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&key.instance.0.to_le_bytes());
+    hasher.update(&key.occurrence.0.to_le_bytes());
+    let mut drawn = [0; 4];
+    hasher.finalize_xof().fill(&mut drawn);
+    let interval = least + i64::from(u32::from_le_bytes(drawn)) % (most - least);
+    if dotaoss_core::kind_def(unit.kind).structure {
+        interval * i64::from(IDLE_RARE_TOWER_SCALE)
+    } else {
+        interval
+    }
 }
 
 fn draw_key(entity: EntityId, role: u32, occurrence: u64) -> AnimDrawKey {
@@ -1901,6 +1980,13 @@ impl Cast {
         }
         let plain = Look::plain(template);
         self.rigs.contains_key(&plain).then_some(plain)
+    }
+
+    /// What the body of a unit in the world plays.
+    pub(crate) fn animator(&self, unit: EntityId) -> Option<&Animator<'static>> {
+        let fallen = || self.corpses.get(&unit)?.anim.as_ref();
+        let anim = self.anims.get(&unit).or_else(fallen)?;
+        Some(&anim.animator)
     }
 
     #[must_use]
@@ -2862,6 +2948,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         &graph,
         lod,
     );
+    hydrate::learn_face(hydrated, appearance.base.model, model);
     let scale = scale.q16() as f32 / 65536.0;
     let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
 
@@ -2880,6 +2967,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
                 if w_model.levels().next().is_none() {
                     continue;
                 }
+                hydrate::learn_face(hydrated, part.model, w_model);
                 let resolved =
                     resolve_wearable_bone_merge(&model.bones, &w_model.bones, &part.bone_merge);
                 let merge_digest = bone_merge_digest(&resolved.bone_merge, &resolved.bind_deltas);

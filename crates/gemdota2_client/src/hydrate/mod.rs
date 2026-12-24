@@ -5,9 +5,9 @@
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 mod face;
 
-use crate::{effects::lay_reach, overlay_pages::OverlayPageRegistry};
+use crate::{effects::lay_reach, face::Piece, overlay_pages::OverlayPageRegistry};
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
-pub(crate) use face::face;
+pub(crate) use face::learn_face;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor,
@@ -209,6 +209,7 @@ pub struct Hydrated {
     pub panorama_shared: Option<Arc<PanoramaShared>>,
     pub compiled_audio: Option<Arc<CompiledAudio>>,
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
+    pub(crate) faces: BTreeMap<Link<Model>, Arc<[Piece]>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
     pub hud_initial_overlay_pages: Vec<usize>,

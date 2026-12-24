@@ -216,6 +216,9 @@ pub struct PortraitAnim {
     pub wearables: Vec<PortraitWearableMerge>,
     /// What follows the entrance that is still played, and when.
     next: Option<(SequenceId, GameTime)>,
+    /// What the face does by itself, and since when.
+    scene: Option<gemdota2_anim::face::Scene>,
+    began: GameTime,
 }
 
 impl PortraitAnim {
@@ -234,6 +237,8 @@ impl PortraitAnim {
             animator: Animator::new_shared(Arc::clone(graph)),
             wearables: Vec::new(),
             next: None,
+            scene: request.appearance.expression.as_ref().and_then(face::scene),
+            began: request.anim_time,
         };
         let at = request.anim_time;
         portrait.play(request.panel_id, entrance.unwrap_or(sequence), at)?;
@@ -243,6 +248,13 @@ impl PortraitAnim {
             portrait.next = Some((sequence, end));
         }
         Some(portrait)
+    }
+
+    /// The scene the face plays by itself, and how far it is.
+    fn scene(&self, now: GameTime) -> Option<(&gemdota2_anim::face::Scene, f32)> {
+        let shown = now.0.saturating_sub(self.began.0).max(0);
+        let scene = self.scene.as_ref()?;
+        Some((scene, (shown as f64 / 1e6) as f32))
     }
 
     /// What the body does now: its entrance, or the pose of the panel.
@@ -3405,6 +3417,12 @@ impl Client {
         self.faces.mask = mask;
     }
 
+    /// Have faces do nothing by themselves from now on, neither blink nor smile.
+    #[cfg(feature = "snapshot")]
+    pub fn idle_faces(&mut self) {
+        self.faces.are_idle = true;
+    }
+
     /// Every sound the mixer started since the last call. The first call begins to listen.
     #[cfg(any(test, feature = "snapshot"))]
     pub fn take_sounded(&mut self) -> Vec<audio::Sounded> {
@@ -5893,26 +5911,46 @@ impl Client {
             }
             _ => Vec::new(),
         };
-        if let (Some(track), Some(pack), Some(assets)) =
-            (&self.audio.soundtrack, app.pack(), app.assets())
-        {
-            let mut speech = face::Speech {
-                track,
-                pack,
-                assets,
-                errors: &mut self.hydrated.errors,
+        let faces_span = tracing::trace_span!("faces").entered();
+        let track = self.audio.soundtrack.as_ref();
+        let voice = |speaker| track.map(|track| face::Voice { track, speaker });
+        let anim_time = GameTime::from_micros(game_micros);
+        let has_face = |actor: &ActorDraw| {
+            let face = self.hydrated.faces.get(&actor.model);
+            face.filter(|face| !face.is_empty()).cloned()
+        };
+        for actor in &mut actors {
+            let Some(face) = has_face(actor) else {
+                continue;
             };
-            for actor in &mut actors {
-                let InstanceKey { slot, generation } = actor.draw_key.instance_key;
-                let speaker = EntityId::new(slot, generation);
-                self.faces.speak(&mut speech, speaker, actor);
-            }
-            let panels = overlay.offscreen.scene_panels.iter_mut();
-            let portraits = panels.flat_map(|panel| &mut panel.actors);
-            if let Some(shown) = inspected_match_unit {
-                portraits.for_each(|actor| self.faces.speak(&mut speech, shown.id, actor));
+            let InstanceKey { slot, generation } = actor.draw_key.instance_key;
+            let unit = EntityId::new(slot, generation);
+            let body = self.cast.animator(unit);
+            let state = body.and_then(|body| body.state(anim_time));
+            let mover = face::Mover {
+                body: state,
+                scene: None,
+                voice: voice(unit),
+            };
+            self.faces.hold(&face, mover, actor);
+        }
+        let shown = inspected_match_unit.map(|unit| unit.id);
+        for panel in &mut overlay.offscreen.scene_panels {
+            let Some(portrait) = self.portrait_animators.get(&panel.panel_id) else {
+                continue;
+            };
+            for actor in &mut panel.actors {
+                if let Some(face) = has_face(actor) {
+                    let mover = face::Mover {
+                        body: portrait.animator.state(anim_time),
+                        scene: portrait.scene(anim_time),
+                        voice: shown.and_then(voice),
+                    };
+                    self.faces.hold(&face, mover, actor);
+                }
             }
         }
+        drop(faces_span);
         let mut cast_aim = None;
         if target_surface == ActiveSurface::Hud
             && self.pointer_in_world
@@ -6458,6 +6496,7 @@ fn stage_isolated_portrait_actors(
     let AssetState::Ready(model) = assets.get(model_key) else {
         return Vec::new();
     };
+    hydrate::learn_face(hydrated, base_link, model);
     let bone_count = u16::try_from(model.bones.len()).unwrap_or(u16::MAX);
     let graph = if let Some(cached) = graph_cache.get(&base_link) {
         cached.clone()
@@ -6481,6 +6520,7 @@ fn stage_isolated_portrait_actors(
                     AssetState::Ready(m) => Some(m),
                     _ => None,
                 }) {
+                hydrate::learn_face(hydrated, part.model, w_model);
                 cast::resolve_wearable_bone_merge(&model.bones, &w_model.bones, &part.bone_merge)
             } else {
                 let bone_merge = part.bone_merge.clone();

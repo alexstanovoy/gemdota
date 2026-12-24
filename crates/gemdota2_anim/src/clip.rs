@@ -161,6 +161,8 @@ pub struct BoneTrack {
 #[derive(Debug, PartialEq, Eq)]
 pub struct MorphTrack {
     pub name: String,
+    /// The controller of a face it moves, as faces know theirs.
+    pub(crate) control: u32,
     pub keys: Box<[Key<i32>]>,
 }
 
@@ -249,6 +251,7 @@ impl Clip {
             .map(|m| {
                 charge(budget, m.name.len(), 1)?;
                 Ok(MorphTrack {
+                    control: heatel::sound::token(&m.name),
                     name: m.name,
                     keys: keys(m.keys, fps, budget, |[x]| Ok(PoseValue::import(x)?.0))?,
                 })

@@ -1,89 +1,141 @@
-//! Moves the face of whoever speaks, in the world and on the portrait. A line is heard a little
-//! after it was mixed, so a face follows what had been mixed by the last frame.
-use crate::hydrate::{self, HydrationErrors};
+//! Moves the faces of all who are drawn, in the world and on portraits: their animations and the
+//! scenes they play by themselves have them blink and smile, and what they say moves their lips. A
+//! line is heard a little after it was mixed, so a face follows what had been mixed by the last frame.
 use dotaoss_proto::EntityId;
 use gemdota2_anim::{
-    PoseValue,
-    face::{FacePose, FaceRig},
+    AnimState, PoseValue,
+    face::{FacePose, FaceRig, Flex, Scene, SceneControl, SceneMove},
     gpu::MorphPage,
 };
-use gemdota2_assets::{AssetState, Assets, Link, Model, Pack};
-use gemdota2_audio::Subject;
+use gemdota2_assets::Expression;
 use gemdota2_draw::{ActorDraw, FACE_REACH, FaceOffset};
 use gemdota2_engine::api::Soundtrack;
-use std::collections::{BTreeMap, btree_map::Entry};
 
 /// The face of one mesh: the rules that weigh its shapes, and where each shape moves a vertex.
+/// Those of a model go in the order its vertices are numbered.
 pub(crate) struct Piece {
     pub rig: FaceRig,
     pub shapes: MorphPage,
 }
 
-/// The faces of the models that have spoken, piece by piece in the order their vertices are
-/// numbered. A model without one has no pieces.
-#[derive(Default)]
-pub(crate) struct Faces {
-    models: BTreeMap<Link<Model>, Vec<Piece>>,
-    /// What a test holds in the place of every face that speaks.
-    #[cfg(any(test, feature = "snapshot"))]
-    pub mask: Option<Vec<FaceOffset>>,
+/// Whose voice may be on a face.
+#[derive(Clone, Copy)]
+pub(crate) struct Voice<'a> {
+    pub track: &'a Soundtrack,
+    pub speaker: EntityId,
 }
 
-/// What is being said, and by whom it can be seen.
-pub(crate) struct Speech<'a> {
-    pub track: &'a Soundtrack,
-    pub pack: &'a Pack,
-    pub assets: &'a Assets,
-    pub errors: &'a mut HydrationErrors,
+/// What moves a face, each over what is before it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Mover<'a> {
+    pub body: Option<AnimState<'a>>,
+    /// The scene it plays by itself, and the seconds for which it has.
+    pub scene: Option<(&'a Scene, f32)>,
+    pub voice: Option<Voice<'a>>,
+}
+
+/// The scene of an expression as it is cooked. None if it has a number that is none.
+pub(crate) fn scene(expression: &Expression) -> Option<Scene> {
+    let moves = expression.moves.iter().map(|part| SceneMove {
+        span: part.span,
+        ramp: &part.ramp,
+        controls: part.controls.iter().map(|control| SceneControl {
+            name: &control.name,
+            range: control.range,
+            keys: &control.keys,
+        }),
+    });
+    Scene::new(expression.looping, moves)
+}
+
+#[derive(Default)]
+pub(crate) struct Faces {
+    /// Whether one could not be held as it should, which is told once.
+    has_failed: bool,
+    /// What a test holds in the place of every face that moves.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub mask: Option<Vec<FaceOffset>>,
+    /// Whether a test has all faces do nothing by themselves, to see what a voice does alone.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub are_idle: bool,
 }
 
 impl Faces {
-    /// Hold the face of `actor` as the line `speaker` is saying has it.
-    pub fn speak(&mut self, speech: &mut Speech<'_>, speaker: EntityId, actor: &mut ActorDraw) {
-        let subject = Soundtrack::emitter(speaker, 0).subject;
-        if !actor.is_hero || !speech.track.speaks(subject) {
-            return;
-        }
-        let pieces = match self.models.entry(actor.model) {
-            Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(unknown) => {
-                let key = speech.pack.key(actor.model);
-                let Some(AssetState::Ready(model)) = key.map(|key| speech.assets.get(key)) else {
-                    return;
-                };
-                unknown.insert(hydrate::face(model).unwrap_or_else(|_| {
-                    speech.errors.rig = speech.errors.rig.saturating_add(1);
-                    Vec::new()
-                }))
-            }
+    /// Hold the `face` of `actor` as `mover` has it.
+    pub fn hold(&mut self, face: &[Piece], mover: Mover<'_>, actor: &mut ActorDraw) {
+        let voice = mover.voice;
+        let mover = Mover {
+            voice: voice.filter(|voice| voice.track.speaks(voice.subject())),
+            ..mover
         };
-        let mut face = Vec::new();
-        for piece in pieces.iter() {
-            let Some(moved) = piece.follow(speech.track, subject) else {
-                speech.errors.rig = speech.errors.rig.saturating_add(1);
+        #[cfg(any(test, feature = "snapshot"))]
+        let mover = Mover {
+            scene: mover.scene.filter(|_| !self.are_idle),
+            ..mover
+        };
+        let mut poses = Vec::with_capacity(face.len());
+        for piece in face {
+            let Some(pose) = piece.pose(mover) else {
+                self.fail("the rules of its model do not hold");
                 return;
             };
-            face.extend(moved);
+            poses.push((piece, pose));
         }
+        if poses
+            .iter()
+            .all(|(piece, pose)| piece.shapes.is_still(pose.weights()))
+        {
+            return;
+        }
+        let vertices = poses.iter().flat_map(|(piece, pose)| {
+            let vertices = 0..piece.shapes.vertices();
+            vertices.map(|vertex| offset(&piece.shapes, vertex, pose.weights()))
+        });
+        let Some(moved) = vertices.collect::<Option<Vec<_>>>() else {
+            self.fail("its shapes move it out of all bounds");
+            return;
+        };
         #[cfg(any(test, feature = "snapshot"))]
-        let face = self.mask.clone().unwrap_or(face);
-        if face.iter().any(|offset| *offset != FaceOffset::default()) {
-            actor.face = face;
+        let moved = self.mask.clone().unwrap_or(moved);
+        if moved.iter().any(|offset| *offset != FaceOffset::default()) {
+            actor.face = moved;
         }
     }
 }
 
+impl Faces {
+    /// Leaves a face as it is modelled.
+    fn fail(&mut self, cause: &str) {
+        if !std::mem::replace(&mut self.has_failed, true) {
+            tracing::warn!(cause, "a face stays still");
+        }
+    }
+}
+
+impl Voice<'_> {
+    fn subject(&self) -> gemdota2_audio::Subject {
+        Soundtrack::emitter(self.speaker, 0).subject
+    }
+}
+
 impl Piece {
-    /// Where the line that is sounding holds every vertex of this piece.
-    fn follow(&self, track: &Soundtrack, subject: Subject) -> Option<Vec<FaceOffset>> {
+    fn pose(&self, mover: Mover<'_>) -> Option<FacePose<'_>> {
+        let body = mover.body.map(|state| self.rig.animated(state));
         let mut pose = FacePose::new(&self.rig);
-        track
-            .sample_face(subject, track.phonemes(), None, &mut pose)
-            .ok()?;
-        let vertices = 0..self.shapes.vertices();
-        vertices
-            .map(|vertex| offset(&self.shapes, vertex, pose.weights()))
-            .collect()
+        let play = |apply: &mut dyn FnMut(Flex)| {
+            if let Some((scene, seconds)) = mover.scene {
+                scene.play(seconds, apply);
+            }
+        };
+        pose.sample(body.as_deref(), play).ok()?;
+        if let Some(voice) = mover.voice {
+            let own = pose.controllers().to_vec();
+            let track = voice.track;
+            track
+                .sample_face(voice.subject(), track.phonemes(), Some(&own), &mut pose)
+                .ok()?;
+        }
+        Some(pose)
     }
 }
 

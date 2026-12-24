@@ -114,6 +114,11 @@ impl MorphPage {
         Ok(([self.vertices, self.flexes, count, super::VERSION], groups))
     }
 
+    /// Whether these weights leave every vertex where it is.
+    pub fn is_still(&self, weights: &[PoseValue]) -> bool {
+        weights.iter().all(|weight| weight.0 == 0)
+    }
+
     pub fn delta(&self, vertex: u32, weights: &[PoseValue]) -> Result<MorphDelta, Error> {
         if vertex >= self.vertices || weights.len() != self.flexes as usize {
             return Err(Error::Range);

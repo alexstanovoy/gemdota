@@ -1,9 +1,12 @@
 //! Route the ordered audio flex stream to a model's MRPH controllers and targets.
 //! Audio owns speech timing and the mapping from phonemes to controls.
-use crate::{DecodeError, PoseValue};
+use crate::{
+    AnimState, BoneMask, ClipId, Cycle, DecodeError, Layer, PoseInputs, PoseValue, SequenceGraph,
+    Slot, Source, Weight,
+};
 use heatel::{
     Resource,
-    face::{Flex as Rules, MorphSet, Op},
+    face::{Flex as Rules, FlexEvent, FlexTrack, MorphSet, Op, RampKey},
     sound::token,
 };
 use std::collections::BTreeMap;
@@ -25,6 +28,93 @@ pub enum Channel {
     Viseme,
     /// Additive contribution normalized to the controller's own range.
     Morph,
+}
+
+/// What a face does by itself: moves of its controls, over and over if it says so.
+#[derive(Clone, Debug)]
+pub struct Scene(heatel::face::Scene);
+
+/// What some controls do for a while of a [`Scene`].
+#[derive(Clone, Copy, Debug)]
+pub struct SceneMove<'a, C> {
+    /// Its start and end in seconds.
+    pub span: [f32; 2],
+    /// Its strength over that time: the time, the value, and the slopes before and after.
+    pub ramp: &'a [[f32; 4]],
+    pub controls: C,
+}
+
+/// How one control moves.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneControl<'a> {
+    pub name: &'a str,
+    pub range: [f32; 2],
+    /// Times and values.
+    pub keys: &'a [[f32; 2]],
+}
+
+impl Scene {
+    /// None if any number of it is none.
+    #[must_use]
+    pub fn new<'a, C: IntoIterator<Item = SceneControl<'a>>>(
+        looping: Option<[f32; 2]>,
+        moves: impl IntoIterator<Item = SceneMove<'a, C>>,
+    ) -> Option<Self> {
+        let is_whole = |numbers: &[f32]| numbers.iter().all(|number| number.is_finite());
+        let mut events = Vec::new();
+        for part in moves {
+            let mut tracks = Vec::new();
+            for control in part.controls {
+                if !is_whole(&control.range) || !is_whole(control.keys.as_flattened()) {
+                    return None;
+                }
+                tracks.push(FlexTrack {
+                    name: control.name.to_owned(),
+                    min: control.range[0],
+                    max: control.range[1],
+                    samples: control
+                        .keys
+                        .iter()
+                        .map(|&[at, value]| (at, value))
+                        .collect(),
+                });
+            }
+            if !is_whole(&part.span) || !is_whole(part.ramp.as_flattened()) {
+                return None;
+            }
+            let key = |&[x, y, slope_in, slope_out]: &[f32; 4]| RampKey {
+                x,
+                y,
+                slope_in,
+                slope_out,
+            };
+            events.push(FlexEvent {
+                start: part.span[0],
+                end: part.span[1],
+                ramp: part.ramp.iter().map(key).collect(),
+                tracks,
+            });
+        }
+        let looping = match looping {
+            Some(turn) if !is_whole(&turn) => return None,
+            Some([from, to]) => Some((from, to)),
+            None => None,
+        };
+        Some(Self(heatel::face::Scene { looping, events }))
+    }
+
+    /// What it asks of each control so many seconds after it began.
+    pub fn play(&self, seconds: f32, apply: &mut dyn FnMut(Flex)) {
+        let millionths = |number: f32| (f64::from(number) * 1e6) as i64;
+        self.0.sample_flex(seconds, |control, value, weight| {
+            apply(Flex {
+                channel: Channel::Expression,
+                controller: token(control),
+                value_millionths: millionths(value),
+                weight_millionths: millionths(weight),
+            });
+        });
+    }
 }
 
 const ONE: i32 = 1 << 16;
@@ -142,6 +232,144 @@ impl FaceRig {
 
     pub fn descriptions(&self) -> &[String] {
         &self.descriptions
+    }
+
+    /// Where the animations that play in `state` hold each controller.
+    #[must_use]
+    pub fn animated(&self, state: AnimState<'_>) -> Vec<PoseValue> {
+        let mut controls = vec![PoseValue(0); self.controllers.len()];
+        let evaluation = Expression {
+            rig: self,
+            graph: state.graph(),
+            pose: state.drivers(),
+        };
+        for slot in Slot::all() {
+            let mut arms = Vec::new();
+            let mut total = 0;
+            for layer in state.layers(slot) {
+                let mut arm = controls.clone();
+                let whole = Source::Sequence(layer.sequence);
+                evaluation.apply(whole, layer.cycle, Weight::ONE, &mut arm);
+                total += u64::from(layer.weight.bits());
+                arms.push((arm, layer.weight));
+            }
+            // As for bones: what fades into something else is blended with it over what is below.
+            let mut mixed = 0;
+            let mut above = controls.clone();
+            for (arm, weight) in arms {
+                mixed += u64::from(weight.bits());
+                mix(
+                    &mut above,
+                    &arm,
+                    Weight::ratio(u64::from(weight.bits()), mixed),
+                );
+            }
+            let whole = Weight::from_bits(total as u32).unwrap_or(Weight::ONE);
+            mix(&mut controls, &above, whole);
+        }
+        controls
+    }
+}
+
+/// Moves `under` towards `over` by a weight.
+fn mix(under: &mut [PoseValue], over: &[PoseValue], weight: Weight) {
+    let weight = weight.bits() as Value;
+    for (value, &to) in under.iter_mut().zip(over) {
+        value.0 = blend(value.0, to.0, weight);
+    }
+}
+
+/// What the tracks of animations do to the controllers of a face, layer upon layer as
+/// [`PoseSampler`](crate::PoseSampler) lays them for bones.
+struct Expression<'a> {
+    rig: &'a FaceRig,
+    graph: &'a SequenceGraph,
+    pose: &'a PoseInputs,
+}
+
+impl Expression<'_> {
+    /// The import has checked that no sequence contains itself.
+    fn apply(&self, target: Source, cycle: Cycle, weight: Weight, output: &mut [PoseValue]) {
+        if weight == Weight::ZERO {
+            return;
+        }
+        let id = match target {
+            Source::Clip(id) => return self.clip(id, cycle, weight, output),
+            Source::Sequence(id) => id,
+        };
+        let Some(sequence) = self.graph.sequence(id) else {
+            return;
+        };
+        let is_delta = sequence.flags.delta;
+        let base = if sequence.bind_pose || is_delta {
+            vec![PoseValue(0); output.len()]
+        } else {
+            output.to_vec()
+        };
+        let mut composed = base.clone();
+        let mut total = 0;
+        for sample in sequence.grid.samples(self.pose) {
+            total += u64::from(sample.weight.bits());
+            let share = Weight::ratio(u64::from(sample.weight.bits()), total);
+            let mut child = base.clone();
+            self.apply(sample.source, cycle, Weight::ONE, &mut child);
+            mix(&mut composed, &child, share);
+        }
+        for layer in sequence.layers.iter().filter(|layer| layer.local) {
+            self.layer(layer, cycle, Weight::ONE, &mut composed);
+        }
+        let mask = sequence.mask.and_then(|id| self.graph.mask(id));
+        let weights = mask.map(|mask| self.masked(mask));
+        for (index, (value, &to)) in output.iter_mut().zip(&composed).enumerate() {
+            let share = weights.as_ref().map_or(Weight::ONE, |own| own[index]);
+            let share = weight.product(share).bits() as Value;
+            value.0 = if is_delta {
+                value.0.saturating_add(mul(to.0, share))
+            } else {
+                blend(value.0, to.0, share)
+            };
+        }
+        for layer in sequence.layers.iter().filter(|layer| !layer.local) {
+            self.layer(layer, cycle, weight, output);
+        }
+    }
+
+    fn clip(&self, id: ClipId, cycle: Cycle, weight: Weight, output: &mut [PoseValue]) {
+        let Some(clip) = self.graph.clip(id) else {
+            return;
+        };
+        let adds = clip.flags.additive || clip.flags.delta;
+        let at = cycle.at(clip.duration);
+        let weight = weight.bits() as Value;
+        for track in clip.morphs.iter().filter(|track| !track.keys.is_empty()) {
+            let Some(&index) = self.rig.indices.get(&track.control) else {
+                continue;
+            };
+            let to = track.sample(at).0;
+            let value = &mut output[index].0;
+            *value = if adds {
+                value.saturating_add(mul(to, weight))
+            } else {
+                blend(*value, to, weight)
+            };
+        }
+    }
+
+    fn layer(&self, layer: &Layer, parent: Cycle, weight: Weight, output: &mut [PoseValue]) {
+        let driver = layer.parameter.and_then(|p| self.pose.get(p));
+        let (envelope, cycle) = layer.envelope.sample(parent, driver);
+        self.apply(layer.target, cycle, weight.product(envelope), output);
+    }
+
+    /// How far a mask lets through what moves each controller.
+    fn masked(&self, mask: &BoneMask) -> Vec<Weight> {
+        let mut weights = vec![mask.default_morph; self.rig.controllers.len()];
+        for (name, weight) in &mask.morphs {
+            if let Some(&index) = self.rig.indices.get(&token(name)) {
+                weights[index] = *weight;
+            }
+        }
+        weights
     }
 }
 
@@ -293,5 +521,50 @@ impl<'a> FacePose<'a> {
             rule.evaluate(&self.values, &mut self.weights, &mut self.stack)
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lids that close for a second out of three, again and again.
+    fn blinks(close: f32) -> Option<Scene> {
+        let keys = [[0.0, 0.0], [0.5, close], [1.0, 0.0]];
+        let lids = SceneControl {
+            name: "blink",
+            range: [0.0, 1.0],
+            keys: &keys,
+        };
+        let ramp = [[0.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]];
+        let blink = SceneMove {
+            span: [1.0, 2.0],
+            ramp: &ramp,
+            controls: [lids],
+        };
+        Scene::new(Some([0.0, 3.0]), [blink])
+    }
+
+    fn lids(scene: &Scene, seconds: f32) -> i64 {
+        let mut asked = 0;
+        scene.play(seconds, &mut |flex| {
+            assert_eq!(flex.controller, token("blink"));
+            assert_eq!(flex.channel, Channel::Expression);
+            asked = flex.value_millionths * flex.weight_millionths / 1_000_000;
+        });
+        asked
+    }
+
+    #[test]
+    fn a_scene_moves_its_controls_in_its_time_and_begins_again() {
+        let scene = blinks(1.0).expect("a scene of whole numbers");
+        let shut = [0.5, 1.5, 2.5, 4.5].map(|seconds| lids(&scene, seconds) > 900_000);
+        assert_eq!(shut, [false, true, false, true]);
+    }
+
+    #[test]
+    fn a_scene_with_a_number_that_is_none_is_refused() {
+        assert!(blinks(f32::NAN).is_none());
+        assert!(blinks(f32::INFINITY).is_none());
     }
 }

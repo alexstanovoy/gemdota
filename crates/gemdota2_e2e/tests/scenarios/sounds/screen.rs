@@ -75,6 +75,11 @@ impl Screen {
         self.presenter.client_mut().mask_faces(face);
     }
 
+    /// Have faces do nothing by themselves from now on.
+    pub fn idle_faces(&mut self) {
+        self.presenter.client_mut().idle_faces();
+    }
+
     /// How many faces did not fit their models so far.
     pub fn refused(&self) -> u64 {
         self.presenter.faces_refused()

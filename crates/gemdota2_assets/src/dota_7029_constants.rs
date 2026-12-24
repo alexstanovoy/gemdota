@@ -345,6 +345,18 @@ pub const UNIT_SINK_DELAY_SECS: f32 = 2.0;
 /// Corpse vertical sink speed (`50.0` world units/sec). [source: convar:dota_unit_sink_speed=50.0]
 pub const UNIT_SINK_SPEED: f32 = 50.0;
 
+// --- Idle ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
+
+/// The least time a unit stands around before it does something else once (`15` s). The server has
+/// its default, and the console of a match tells it. [source: binary:dota_idle_rare_interval_min]
+pub const IDLE_RARE_LEAST_SECS: u32 = 15;
+
+/// The most time that takes (`25` s), told likewise. [source: binary:dota_idle_rare_interval_max]
+pub const IDLE_RARE_MOST_SECS: u32 = 25;
+
+/// How many times as long it takes buildings (`2`). [source: convar:dota_idle_rare_tower_scale=2.0]
+pub const IDLE_RARE_TOWER_SCALE: u32 = 2;
+
 // --- Minimap Marker Tints (`libclient.so` defaults + explicit UNVERIFIED set) ---
 
 /// Default minimap Radiant/friendly marker RGBA (`0, 255, 0, 255`). [source: convar:dota_friendly_color=0,255,0,255]

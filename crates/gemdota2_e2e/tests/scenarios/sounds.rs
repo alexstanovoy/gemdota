@@ -667,6 +667,7 @@ fn a_hero_pressed_for_a_spell_it_has_no_mana_for_says_so_and_loses_patience() {
 #[test]
 fn a_hero_moves_its_lips_in_the_world_and_on_its_portrait_only_while_it_speaks() {
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    ear.client.idle_faces();
     ear.seconds(12);
     ear.forget();
     let home = ear.hero();
@@ -1157,6 +1158,7 @@ fn the_score_tells_a_return_from_the_dead_and_each_side_its_own_result() {
 #[test]
 fn a_speaking_face_reaches_the_screen_and_rests_after_the_line() {
     let mut screen = Screen::in_demo(HeroId::SHADOW_FIEND);
+    screen.idle_faces();
     let greeting = screen.faces(360);
     screen.order(|hero| Action::Move(beside(hero, 300, 0)));
     let answer = screen.faces(180);

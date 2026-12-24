@@ -1,4 +1,5 @@
 //! The movable face of a model, from the tables it was cooked with.
+use super::Hydrated;
 use crate::face::Piece;
 use gemdota2_anim::{
     DecodeError,
@@ -6,14 +7,28 @@ use gemdota2_anim::{
     gpu::{Contribution, MorphPage},
 };
 use gemdota2_assets::{
-    Model,
+    Link, Model,
     deform::{Face, Op as Cooked},
 };
 use heatel::face::{Controller, Flex, Op};
+use std::collections::btree_map::Entry;
+
+/// Make the face of `model` unless it is known. It outlives what it is made of.
+pub(crate) fn learn_face(hydrated: &mut Hydrated, link: Link<Model>, model: &Model) {
+    let Entry::Vacant(unknown) = hydrated.faces.entry(link) else {
+        return;
+    };
+    let errors = &mut hydrated.errors;
+    let made = face(model).unwrap_or_else(|_| {
+        errors.rig = errors.rig.saturating_add(1);
+        Vec::new()
+    });
+    unknown.insert(made.into());
+}
 
 /// The face of everything the drawn level of `model` shows, in the order its vertices are
 /// numbered.
-pub(crate) fn face(model: &Model) -> Result<Vec<Piece>, DecodeError> {
+fn face(model: &Model) -> Result<Vec<Piece>, DecodeError> {
     let Some(level) = model.levels().next() else {
         return Ok(Vec::new());
     };
