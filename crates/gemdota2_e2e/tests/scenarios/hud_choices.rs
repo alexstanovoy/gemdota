@@ -5,7 +5,7 @@ use super::{
     hud_heroes::{colourfulness, demo_of, expect_that, panel, place, texts},
     screen::Screen,
 };
-use dotaoss_proto::{Cheat, HeroId, HeroUpgrades, SlotId};
+use dotaoss_proto::{AbilitySlot, Cheat, HeroId, HeroUpgrades, SlotId};
 use gemdota2_engine::api::{Action, Gesture};
 use gemdota2_present::Modifiers;
 use gemdota2_testkit::{Expected, expect};
@@ -244,6 +244,40 @@ fn a_shard_is_chosen_by_hand_after_its_window_was_closed_twice() {
             has_class(&screen, &["inventory_slot_0"], "no_level"),
         ),
         Expected::contract("the Shard is used up for the third option", (true, 3, true)),
+    );
+}
+
+/// An option tells the highest level of an orb in white where the orb is learned. Before that it is
+/// dim, as Dota tells what an item does for any ability that is not learned.
+#[test]
+fn a_choice_tells_its_values_in_white_once_the_ability_is_learned() {
+    let _gpu = super::gpu_permit();
+    let mut screen = hero_with_levels();
+    press_control(&mut screen, "ScepterSelectedHeroes");
+    wait(&mut screen, MOVE_FRAMES);
+    let ink_of_values = |screen: &mut Screen, name: &str| {
+        press_key(screen, "KeyZ");
+        screen.save(name);
+        let ink = ["Option0", "Option1", "Option2"].map(|option| {
+            let values = [PICKER, option, "Upgrade0", "UpgradeValues"];
+            letters(screen, &values, 60).2
+        });
+        press_key(screen, "Escape");
+        ink
+    };
+    let unlearned = ink_of_values(&mut screen, "upgrade_scepter_unlearned");
+    for slot in [0, 1, 2].map(AbilitySlot) {
+        for _ in 0..4 {
+            screen.act(Action::Learn(slot));
+        }
+    }
+    let learned = ink_of_values(&mut screen, "upgrade_scepter_learned");
+    let is_dim = |ink: &[u8; 3]| ink.iter().all(|&channel| channel < 170);
+    let is_white = |ink: &[u8; 3]| ink.iter().all(|&channel| channel > 220);
+    expect_that(
+        (unlearned, learned),
+        unlearned.iter().all(is_dim) && learned.iter().all(is_white),
+        "all three are dim and then white",
     );
 }
 
