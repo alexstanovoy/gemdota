@@ -322,6 +322,7 @@ impl AudioEngine {
                 concept: None,
                 scene_offset: 0,
                 independent: true,
+                lasting: false,
             };
             if let Some(range) = layer.period {
                 let mut timer = Timer { job, range };

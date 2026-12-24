@@ -1111,6 +1111,27 @@ impl Hooks {
         request: Request,
         origins: Origins,
     ) -> Result<(), Error> {
+        self.each_layer(hook, request, origins, |cue| engine.submit(cue))
+    }
+
+    /// The same for what sounds until its key is cancelled.
+    pub fn hold_at(
+        &self,
+        engine: &mut AudioEngine,
+        hook: HookId,
+        request: Request,
+        origins: Origins,
+    ) -> Result<(), Error> {
+        self.each_layer(hook, request, origins, |cue| engine.submit_lasting(cue))
+    }
+
+    fn each_layer(
+        &self,
+        hook: HookId,
+        request: Request,
+        origins: Origins,
+        mut submit: impl FnMut(Cue) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let (trigger, events) = self.plans.get(hook.0).ok_or(Error::UnknownAsset)?;
         if trigger.private()
             && (!matches!(request.audience, Audience::Player(_) | Audience::Local)
@@ -1139,7 +1160,7 @@ impl Hooks {
                 .layer
                 .checked_add(u16::try_from(index).map_err(|_| Error::WorkLimit)?)
                 .ok_or(Error::WorkLimit)?;
-            engine.submit(Cue { request, event })?;
+            submit(Cue { request, event })?;
         }
         Ok(())
     }

@@ -6,7 +6,7 @@ use dotaoss_proto::{
     ItemId, ProjectileView, Team, Tick, Ticks, Vec2, WorldView,
 };
 use gemdota2_audio::{
-    Action, Audience, Definition, Epoch, Listener, Media, Perspective, Point, Sample, Seed,
+    Action, Audience, Definition, End, Epoch, Listener, Media, Perspective, Point, Sample, Seed,
     SoundBank, Source, Trigger, VoiceId,
 };
 use gemdota2_engine::api::{
@@ -32,6 +32,11 @@ enum Place {
 }
 use Place::{East, With};
 
+const SEED: Seed = Seed {
+    match_id: 1,
+    perspective: 0,
+};
+
 /// A match of which the scenario itself says what is in view.
 struct Stage {
     bank: SoundBank,
@@ -41,6 +46,8 @@ struct Stage {
     now: Instant,
     rate: TickRate,
     tick: u32,
+    /// The time of the match on that tick.
+    game_tick: i64,
     listener: Listener,
     /// What is in view of its own: two heroes, and the buildings of their sides.
     plain: WorldView,
@@ -67,12 +74,8 @@ impl Stage {
         let rate = hero.app().rate().expect("a rate");
         let (bank, media) = stock().bank(keys);
         let who = Perspective::Player { seat: 0, team: 0 };
-        let seed = Seed {
-            match_id: 1,
-            perspective: 0,
-        };
         let catalog = bank.catalog.clone();
-        let mut track = Soundtrack::new(catalog, Epoch::default(), who, seed, rate, 0);
+        let mut track = Soundtrack::new(catalog, Epoch::default(), who, SEED, rate, 0);
         track.bind(&bank.bindings).expect("bind the bank");
         let now = Clock::new(Manual::default()).now().expect("a clock");
         let world = start_live_seat(rate, Team::Radiant, 1, now);
@@ -84,6 +87,7 @@ impl Stage {
             now,
             rate,
             tick: 0,
+            game_tick: 0,
             listener,
             plain,
             own,
@@ -107,12 +111,14 @@ impl Stage {
             self.tick += 1;
             view.tick = Tick::new(self.tick);
             let (track, listener) = (&mut self.track, self.listener);
+            let game_tick = &mut self.game_tick;
             ingest_tick(
                 &mut self.world,
                 self.now,
                 view.clone(),
                 Vec::new(),
                 |context| {
+                    *game_tick = context.game_tick().expect("a match under way");
                     let ground = TerrainGrid::default();
                     track
                         .project_tick(&context, listener, &ground)
@@ -131,6 +137,22 @@ impl Stage {
         let mut lasting: Vec<_> = self.lasting().into_values().collect();
         lasting.sort();
         lasting
+    }
+
+    /// Go on from here as after a leap in a recording or a lost connection: all that is in view is
+    /// new, and nothing sounds yet.
+    fn leap(&mut self) {
+        let hz = u64::from(self.rate.per_second());
+        let at = Sample(u64::from(self.tick) * 48_000 / hz);
+        let who = self.track.perspective();
+        let epoch = Epoch {
+            playout: self.track.epoch().playout + 1,
+            ..self.track.epoch()
+        };
+        let reset = self
+            .track
+            .reset(epoch, who, SEED, at, self.game_tick, End::Reset);
+        reset.expect("reset the soundtrack");
     }
 
     /// Every sound that has started and is not over, without those that stock starts from within one.
@@ -296,6 +318,82 @@ fn a_shield_that_breaks_falls_silent_and_the_one_on_another_ally_is_heard_on() {
     expect(shown(&[]), Expected::contract(rule, heard([])));
 }
 
+/// Stock takes two equal sounds that start at once and close together for one, and drops the second.
+/// It never has that chance with what began at different times, but a client that has just come to a
+/// match, or was taken to another moment of a recording, sees all of it begin on one tick.
+#[test]
+fn of_two_shields_that_come_into_view_at_once_and_side_by_side_each_is_heard() {
+    let (shield, hum) = ("abaddon_aphotic_shield", "Hero_Abaddon.AphoticShield.Loop");
+    let mut stage = Stage::new(&[shield]);
+    let own = stage.own;
+    let units = stage.plain.units.iter();
+    let ally = units.filter(|unit| unit.team == Team::Radiant && unit.id != own);
+    let ally = ally.map(|unit| unit.id).next().expect("an ally in view");
+    let on = |unit: EntityId| (hum, With(unit.index()));
+    let mut both = heard([on(own), on(ally)]);
+    both.sort();
+    for after in ["they come into view", "a leap to another moment"] {
+        let mut shown = |ticks: u32, bearers: &[EntityId]| {
+            stage.show(ticks, |stage, view| {
+                let mut units = view.units.iter_mut();
+                let beside = units.find(|unit| unit.id == ally).expect("the ally");
+                beside.pos = stage.east(100);
+                for bearer in bearers {
+                    lay(view, *bearer, EffectId::APHOTIC_SHIELD, own, shield);
+                }
+            })
+        };
+        expect(
+            shown(10, &[own, ally]),
+            Expected::contract(after, both.clone()),
+        );
+        expect(
+            shown(10, &[ally]),
+            Expected::contract("each ends with its own shield", heard([on(ally)])),
+        );
+        expect(
+            shown(10, &[]),
+            Expected::contract("and no later", heard([])),
+        );
+        stage.leap();
+    }
+}
+
+#[test]
+fn of_three_wraiths_that_come_into_view_at_once_and_side_by_side_each_is_heard() {
+    let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
+    let all = [100, 200, 300];
+    let mut stage = Stage::new(&[wraith]);
+    for after in ["they come into view", "a leap to another moment"] {
+        for spent in 0..=all.len() {
+            let waiting = &all[spent..];
+            let shown: Vec<_> = waiting
+                .iter()
+                .map(|x| (wraith, Team::Radiant, *x))
+                .collect();
+            let lasting = stage.show(45, |stage, view| zones(stage, view, &shown));
+            let expected = waiting.iter().map(|x| (hum.to_owned(), East(*x)));
+            expect(lasting, Expected::contract(after, expected.collect()));
+        }
+        stage.leap();
+    }
+}
+
+#[test]
+fn a_loop_that_ends_before_its_turn_to_be_heard_is_never_heard() {
+    let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
+    let mut stage = Stage::new(&[wraith]);
+    let both = [(wraith, Team::Radiant, 100), (wraith, Team::Radiant, 200)];
+    stage.show(1, |stage, view| zones(stage, view, &both));
+    expect(
+        stage.show(45, |stage, view| zones(stage, view, &both[..1])),
+        Expected::contract(
+            "only the one that still waits hums",
+            heard([(hum, East(100))]),
+        ),
+    );
+}
+
 #[test]
 fn of_the_effects_of_one_spell_only_that_which_stock_gives_the_sound_has_it() {
     let (lasso, tazer) = ("batrider_flaming_lasso", "techies_reactive_tazer");
@@ -366,6 +464,48 @@ fn an_effect_is_heard_on_whom_it_lies_until_it_is_gone() {
             Expected::contract(key, heard([])),
         );
     }
+}
+
+/// Some effects have a sound that plays once as they are laid. Where stock drops the second of two
+/// such, it must not come as an echo of the first.
+#[test]
+fn what_an_effect_plays_once_is_heard_as_it_is_laid_on_two_at_once_and_not_after_that() {
+    let mut late = Vec::new();
+    let mut once = 0;
+    for [key, modifier, on, sound] in staged() {
+        let mut effects = dotaoss_core::EFFECTS.iter();
+        let effect = effects.find(|def| def.key == modifier).expect(modifier).id;
+        let mut stage = Stage::new(&[key]);
+        let own = stage.own;
+        let mut allies = stage.plain.units.iter().filter(|unit| unit.id != own);
+        let ally = allies.find(|unit| unit.team == Team::Radiant);
+        let ally = ally.expect("an ally in view").id;
+        stage.show(60, |stage, view| {
+            let mut units = view.units.iter_mut();
+            let beside = units.find(|unit| unit.id == ally).expect("the ally");
+            beside.pos = stage.east(50);
+            for bearer in [own, ally] {
+                let caster = if on == "own" { bearer } else { own };
+                lay(view, bearer, effect, caster, key);
+            }
+        });
+        let started = stage.track.commands().iter();
+        let started = started.filter_map(|command| match command.action {
+            Action::Start(start) if start.parent.is_none() && start.looping.is_none() => {
+                Some(command.header.at.0)
+            }
+            _ => None,
+        });
+        let started: Vec<u64> = started.collect();
+        once += usize::from(!started.is_empty());
+        if started.iter().any(|at| *at != started[0]) {
+            late.push((sound, started));
+        }
+    }
+    expect(
+        (once > 0, late),
+        Expected::contract("either is heard at once or not at all", (true, Vec::new())),
+    );
 }
 
 #[test]

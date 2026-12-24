@@ -105,6 +105,8 @@ struct Job {
     concept: Option<Text>,
     scene_offset: u64,
     independent: bool,
+    /// Lasts as long as its cause, which a repeat block does not end.
+    lasting: bool,
 }
 #[derive(Clone)]
 struct Pending {
@@ -498,9 +500,23 @@ impl AudioEngine {
     pub fn submit(&mut self, cue: Cue) -> Result<(), Error> {
         self.submit_group(cue, &[])
     }
+    /// Start what sounds until its key is cancelled. Another start of the same sound, near and just
+    /// before it, only puts one off that goes round and round: what it belongs to is not over by
+    /// then. One that plays once is left out, as ever.
+    pub fn submit_lasting(&mut self, cue: Cue) -> Result<(), Error> {
+        self.submit_job(cue, &[], true)
+    }
     /// An indexed stack is all-or-nothing. Losing any group member revokes the
     /// occurrence. It never reads undisclosed entity indices from an asset.
     pub fn submit_group(&mut self, cue: Cue, members: &[crate::Follow]) -> Result<(), Error> {
+        self.submit_job(cue, members, false)
+    }
+    fn submit_job(
+        &mut self,
+        cue: Cue,
+        members: &[crate::Follow],
+        lasting: bool,
+    ) -> Result<(), Error> {
         let Some(source) = self.authorize(cue.request)? else {
             return Ok(());
         };
@@ -530,6 +546,7 @@ impl AudioEngine {
             concept: None,
             scene_offset: 0,
             independent: false,
+            lasting,
         })
     }
     fn enqueue(&mut self, job: Job) -> Result<(), Error> {

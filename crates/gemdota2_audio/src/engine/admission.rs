@@ -265,8 +265,23 @@ impl AudioEngine {
             });
             return Ok(());
         }
-        if out.test_block && self.blocked(&job) {
-            self.report(&job, Decision::Repeat);
+        if out.test_block
+            && let Some(over) = self.blocked(&job)
+        {
+            let once = out.voice.as_ref().is_some_and(|voice| {
+                let clip = media.get(voice.clip);
+                !voice.looping && clip.is_some_and(|clip| clip.loop_range().is_none())
+            });
+            if job.lasting && !once {
+                job.request.at = over;
+                self.pending.push(Pending {
+                    job,
+                    prepared: Some(Box::new((out, state))),
+                    waiting: None,
+                });
+            } else {
+                self.report(&job, Decision::Repeat);
+            }
             return Ok(());
         }
         let id = VoiceId(self.next_id);
@@ -466,19 +481,23 @@ impl AudioEngine {
                 concept: job.concept.clone(),
                 scene_offset: job.scene_offset,
                 independent,
+                lasting: job.lasting,
             })?;
         }
         Ok(())
     }
 
-    fn blocked(&self, job: &Job) -> bool {
+    /// Until when another start of the same sound keeps `job` from starting.
+    fn blocked(&self, job: &Job) -> Option<Time> {
         let here = vector(self.view.resolve(job.source).expect("authorized").point);
-        self.repeats.iter().any(|r| {
+        let mut repeats = self.repeats.iter();
+        let block = repeats.find(|r| {
             let m = &r.block.matcher;
             m.matches(self.catalog.name(job.event), self.catalog.name(r.event))
                 && (!m.entity || same_entity(job.source, r.source))
                 && (r.block.distance < 0 || length(difference(here, r.point)) <= r.block.distance)
-        })
+        });
+        block.map(|block| block.expires)
     }
 
     fn sync_delay(&self, track: Option<&Queue>) -> u64 {

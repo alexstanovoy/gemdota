@@ -141,13 +141,17 @@ impl Tick<'_> {
         let Some(hook) = hook else {
             return Ok(());
         };
+        let request = self.request(occurrence, part, origins);
+        self.desk.hooks.fire_at(self.engine, hook, request, origins)
+    }
+
+    fn request(&self, occurrence: u64, part: Part, origins: Origins) -> Request {
         let point = origins.point.map(Source::WorldPoint);
-        let request = Request {
+        Request {
             key: key(occurrence, part),
             source: origins.caster.or(origins.target).or(point),
             ..self.base
-        };
-        self.desk.hooks.fire_at(self.engine, hook, request, origins)
+        }
     }
 
     /// A cue without a place of its own, for everyone this viewer stands for.
@@ -762,9 +766,10 @@ impl Tick<'_> {
                 continue;
             }
             self.scene.started += 1;
-            let occurrence = self.scene.started;
-            self.scene.loops.insert(cause, key(occurrence, Part::Loop));
-            self.fire(Some(hook), occurrence, Part::Loop, origins)?;
+            let request = self.request(self.scene.started, Part::Loop, origins);
+            self.scene.loops.insert(cause, request.key);
+            let hooks = &self.desk.hooks;
+            hooks.hold_at(self.engine, hook, request, origins)?;
         }
         Ok(())
     }

@@ -255,6 +255,7 @@ impl AudioEngine {
                 concept: Some(query.concept.into()),
                 scene_offset: *offset,
                 independent: true,
+                lasting: false,
             });
         }
         self.pending
