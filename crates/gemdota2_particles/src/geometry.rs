@@ -395,7 +395,16 @@ pub trait Terrain: std::fmt::Debug + Send + Sync {
 pub enum Trace {
     Unavailable,
     Miss,
-    Hit { position: Vec3, normal: Vec3 },
+    Hit {
+        position: Vec3,
+        normal: Vec3,
+    },
+    /// The way goes straight up or down, and the ground there is under its end or over its start.
+    /// The game does not search on such a way: it asks how high the ground is.
+    Beside {
+        position: Vec3,
+        normal: Vec3,
+    },
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -497,13 +506,17 @@ impl Ground {
                     .all(|(a, b)| a.distance_squared(b) < self.tolerance * self.tolerance)
         });
         let trace = if let Some(sample) = previous {
-            if let Trace::Hit { position, normal } = sample.trace {
-                Trace::Hit {
-                    position: start + direction * (position - start).dot(direction),
+            let along = |position: Vec3| start + direction * (position - start).dot(direction);
+            match sample.trace {
+                Trace::Hit { position, normal } => Trace::Hit {
+                    position: along(position),
                     normal,
-                }
-            } else {
-                sample.trace
+                },
+                Trace::Beside { position, normal } => Trace::Beside {
+                    position: along(position),
+                    normal,
+                },
+                other => other,
             }
         } else {
             let trace = if self.stops_at_water {
@@ -533,10 +546,20 @@ impl Ground {
                 TraceMiss::Nothing => return Projection::Keep,
                 TraceMiss::TraceEnd => (end, -direction),
             },
-            Trace::Hit { position, normal } if position.is_finite() && normal.is_normalized() => {
-                (position, normal)
+            Trace::Hit { position, normal } | Trace::Beside { position, normal }
+                if !position.is_finite() || !normal.is_normalized() =>
+            {
+                return Projection::Missing;
             }
-            Trace::Hit { .. } => return Projection::Missing,
+            // Only ground past the end is out of reach. Whatever starts under it comes up to it.
+            Trace::Beside { position, normal } => match self.miss {
+                TraceMiss::Kill if (position - end).dot(direction) > 0. => return Projection::Kill,
+                TraceMiss::Nothing if (position - end).dot(direction) > 0. => {
+                    return Projection::Keep;
+                }
+                _ => (position, normal),
+            },
+            Trace::Hit { position, normal } => (position, normal),
         };
         let radius = at.current.radius;
         let scale = if self.scale_by_radius { radius } else { 1. };
@@ -577,7 +600,7 @@ impl Collision {
             terrain.trace(start, pool.pos[i] + reach * direction)
         });
         let (point, normal) = match result {
-            Trace::Miss => return,
+            Trace::Miss | Trace::Beside { .. } => return,
             Trace::Hit { position, normal } if position.is_finite() && normal.is_normalized() => {
                 (position, normal)
             }

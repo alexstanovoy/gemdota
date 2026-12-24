@@ -312,13 +312,13 @@ impl TerrainGridTrace {
             let z_ground = height(start.x, start.y);
             let z_lo = start.z.min(end.z) - 1e-2;
             let z_hi = start.z.max(end.z) + 1e-2;
-            if z_ground >= z_lo && z_ground <= z_hi {
-                return FxTrace::Hit {
-                    position: FxVec3::new(start.x, start.y, z_ground),
-                    normal: Self::normal(&height, start.x, start.y),
-                };
-            }
-            return FxTrace::Miss;
+            let position = FxVec3::new(start.x, start.y, z_ground);
+            let normal = Self::normal(&height, start.x, start.y);
+            return if (z_lo..=z_hi).contains(&z_ground) {
+                FxTrace::Hit { position, normal }
+            } else {
+                FxTrace::Beside { position, normal }
+            };
         }
         let steps = (libm::ceilf(libm::sqrtf(horiz_sq) / 32.0) as usize).clamp(1, 64);
         let mut prev_t = 0.0_f32;
@@ -1408,10 +1408,19 @@ mod tests {
             }
             other => panic!("expected vertical ground hit, got {other:?}"),
         }
-        assert_eq!(
-            flat.trace(FxVec3::new(0.0, 0.0, 400.0), FxVec3::new(0.0, 0.0, 200.0)),
-            FxTrace::Miss
-        );
+        // Straight down, whoever asks is told of the ground also where the way ends over it or
+        // starts under it.
+        for [from, to] in [[400.0, 200.0], [64.0, -64.0]] {
+            assert_eq!(
+                flat.trace(FxVec3::new(0.0, 0.0, from), FxVec3::new(0.0, 0.0, to)),
+                FxTrace::Beside {
+                    position: FxVec3::Z * 128.0,
+                    normal: FxVec3::Z
+                }
+            );
+        }
+        let aslant = flat.trace(FxVec3::new(0.0, 0.0, 400.0), FxVec3::new(64.0, 0.0, 200.0));
+        assert_eq!(aslant, FxTrace::Miss);
         // Sloped terrain: z = 128 at x=0, z = 256 at x=256 (slope dz/dx = 0.5).
         let grid = TerrainGrid::from_heights(
             Vec2::from_ints(0, 0),

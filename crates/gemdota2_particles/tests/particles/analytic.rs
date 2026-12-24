@@ -1327,3 +1327,64 @@ fn coverage_ground_retraces_after_reference_travel_and_cut() {
         assert_eq!(terrain.0.load(Ordering::Relaxed), calls);
     }
 }
+
+/// Straight down the game asks how high the ground is and does not search for it: whatever lies
+/// under it comes up, and by default nothing lies too deep.
+#[test]
+fn what_looks_straight_down_lies_on_the_ground_however_high_or_deep_that_is() {
+    use gemdota2_particles::geometry::{Terrain, Trace};
+    use source::TraceMiss::{Kill, Nothing, TraceEnd};
+    use std::sync::Arc;
+    #[derive(Debug)]
+    struct Level(f32);
+    impl Terrain for Level {
+        fn trace(&self, start: Vec3, end: Vec3) -> Trace {
+            let position = start.with_z(self.0);
+            let normal = Vec3::Z;
+            if (end.z..=start.z).contains(&self.0) {
+                Trace::Hit { position, normal }
+            } else {
+                Trace::Beside { position, normal }
+            }
+        }
+    }
+    let settles = |ground: f32, miss| {
+        let mut f = fixture();
+        f.0.emitters.push(burst(1., 0.));
+        f.0.operators
+            .push(stage(source::Operator::MovementPlaceOnGround(Box::new(
+                source::GroundMovement {
+                    offset: Literal(20.),
+                    max_trace_length: 128.,
+                    tolerance: 32.,
+                    direction: source::VectorInput::Literal([0., 0., -1.]),
+                    trace_offset: 64.,
+                    lerp_rate: 0.,
+                    references: [None; 2],
+                    lerp_control_point: None,
+                    miss,
+                    set_normal: false,
+                    scale_offset: false,
+                    preserve_offset: None,
+                },
+            ))));
+        let mut points = ControlPoints::default();
+        points.set_terrain(Arc::new(Level(ground)));
+        let mut effect = f.start(&points);
+        for step in 1..=3 {
+            let at = GameTime::from_micros(step * 10_000);
+            effect.advance(at, &points).unwrap();
+        }
+        let left = effect.root().particles().pos();
+        left.first().map(|at| at.z)
+    };
+    // One and two steps of the map down and up, and the level of the unit.
+    let grounds = [-256., -128., 0., 128., 256.];
+    let on_it = grounds.map(|ground| Some(ground + 20.));
+    assert_eq!(grounds.map(|ground| settles(ground, TraceEnd)), on_it);
+    let [_, _, level, up, high] = on_it;
+    let stays = [Some(0.), Some(0.), level, up, high];
+    assert_eq!(grounds.map(|ground| settles(ground, Nothing)), stays);
+    let dies = [None, None, level, up, high];
+    assert_eq!(grounds.map(|ground| settles(ground, Kill)), dies);
+}

@@ -16,6 +16,8 @@ use gemdota2_testkit::{
     expect,
 };
 
+mod high_ground;
+
 const SIZE: [u32; 2] = [1920, 1080];
 /// Where the cursor points, from the caster, as the game was filmed. It waits aside before.
 const AIMED_AT: [[i32; 2]; 2] = [[801, 19], [757, 442]];
