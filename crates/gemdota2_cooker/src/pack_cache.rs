@@ -111,7 +111,7 @@ impl PackCache {
     pub fn pack(&self, options: &CookOptions) -> Result<PathBuf> {
         let key = cook_cache_key_hex(options)?;
         self.entry(&key, is_ready_pack, |stage| {
-            store_pack(&Cache::new(stage), &cook_pack(options)?.cooked.store)?;
+            store_pack(&Cache::new(stage), cook_pack(options)?.cooked.complete()?)?;
             Ok(())
         })
     }

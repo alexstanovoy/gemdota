@@ -9,8 +9,8 @@ fn cook(path: &str) -> (Link<Material>, Cooked) {
 
 /// A material and the textures it names, all of them loaded.
 fn load(root: Link<Material>, cooked: &Cooked) -> (Pack, Assets) {
-    assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
-    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
+    let store = cooked.complete().expect("all of it is in the install");
+    let pack = Pack::open(&store.manifest, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(7));
     let key = pack.key(root).unwrap();
     let requests = pack.closure(key, assets.epoch()).unwrap();
@@ -52,4 +52,17 @@ fn a_surface_is_there_without_the_wind_that_the_install_lacks() {
     assert!(material.texture("g_tWindNoise").is_none());
     assert!(material.texture("g_tWindMask").is_some(), "it is there");
     assert!(material.texture("g_tColor").is_some());
+}
+
+#[test]
+fn a_pack_with_a_surface_whose_colours_the_install_lacks_is_refused_by_their_name() {
+    let folder = "materials/models/items/medusa/medusa_ti10_immortal_tail";
+    let (_, cooked) = cook(&format!("{folder}/medusa_ti10_immortal_snakeheads.vmat"));
+    let lacks = format!("{folder}/medusa_ti10_immortal_tail_snakeheads_color_psd_7d442a3b.vtex_c");
+    assert_eq!(cooked.missing, std::slice::from_ref(&lacks));
+    let refused = cooked.complete().expect_err("no colours").to_string();
+    assert_eq!(
+        refused,
+        format!("assets that the pack needs and the install lacks: 1, first of them [{lacks:?}]")
+    );
 }

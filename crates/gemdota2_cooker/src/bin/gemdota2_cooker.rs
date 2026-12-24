@@ -435,32 +435,7 @@ mod cli {
             report.audit.hero_max_stored / 1024,
         );
         println!("entries by kind: {:?}", report.kind_counts);
-        if !report.cooked.missing.is_empty() {
-            let sample: Vec<&str> = report
-                .cooked
-                .missing
-                .iter()
-                .take(8)
-                .map(String::as_str)
-                .collect();
-            println!(
-                "missing ({}): {:?}{}",
-                report.cooked.missing.len(),
-                sample,
-                if report.cooked.missing.len() > 8 {
-                    " ..."
-                } else {
-                    ""
-                }
-            );
-            return Err(Error::MissingPanorama {
-                path: report.cooked.missing[0].clone(),
-                origin: format!(
-                    "{} missing entries during cook",
-                    report.cooked.missing.len()
-                ),
-            });
-        }
+        report.cooked.complete()?;
         Ok(())
     }
 

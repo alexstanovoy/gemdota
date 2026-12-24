@@ -83,6 +83,8 @@ pub enum Error {
     UnclassifiedTag { tag: String, origin: String },
     #[error("missing required Panorama asset {path:?} referenced by {origin}")]
     MissingPanorama { path: String, origin: String },
+    #[error("assets that the pack needs and the install lacks: {count}, first of them {first:?}")]
+    Incomplete { count: usize, first: Vec<String> },
     #[error("unreadable row of the effects table: {row}")]
     Cue { row: String },
     #[error(

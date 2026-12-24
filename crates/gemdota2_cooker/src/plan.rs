@@ -121,6 +121,20 @@ pub struct Cooked {
     pub missing: Vec<String>,
 }
 
+impl Cooked {
+    /// What was cooked, for whoever is going to use it: an error if the install lacks any of it.
+    pub fn complete(&self) -> Result<&EncodedStore> {
+        if self.missing.is_empty() {
+            return Ok(&self.store);
+        }
+        let first = self.missing.iter().take(8).cloned();
+        Err(Error::Incomplete {
+            count: self.missing.len(),
+            first: first.collect(),
+        })
+    }
+}
+
 impl Plan {
     pub fn new(tier: Tier, skip_top_mips: u8) -> Self {
         Self {

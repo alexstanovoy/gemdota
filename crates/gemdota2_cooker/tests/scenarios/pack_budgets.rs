@@ -505,7 +505,7 @@ fn g45_real_install_pack_budgets() {
         |directory| is_ready_pack(directory) && read_uncovered(directory).is_some(),
         |stage| {
             let report = cook_pack(&opts)?;
-            store_pack(&Cache::new(stage), &report.cooked.store)?;
+            store_pack(&Cache::new(stage), report.cooked.complete()?)?;
             let uncovered = report.audit.uncovered_lookup_roots.to_string();
             Ok(fs::write(stage.join(UNCOVERED), uncovered)?)
         },
