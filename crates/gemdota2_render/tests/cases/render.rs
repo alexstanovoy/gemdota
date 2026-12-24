@@ -1608,7 +1608,7 @@ fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
         strength: 1.0,
     };
     let mut stops = [GradientStop::default(); 8];
-    for (stop, level) in stops.iter_mut().zip([0.0, 1.0]) {
+    for (stop, level) in stops.iter_mut().zip([0.0, 1.0, 1.0]) {
         *stop = GradientStop {
             offset: level,
             srgb: [level, level, level, 1.0],
@@ -1620,6 +1620,10 @@ fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
         radii: [0.0; 2],
         stop_count: 2,
         stops,
+    };
+    let with_a_third_colour = Gradient {
+        stop_count: 3,
+        ..black_to_white
     };
     let of_picture = |filters, tint| Quad {
         page: Some(picture),
@@ -1660,10 +1664,18 @@ fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
             },
             [188; 3],
         ),
+        (
+            "with a third colour half way is half of the number",
+            Quad {
+                gradient: Some(1),
+                ..shown
+            },
+            [128; 3],
+        ),
     ];
     for (sequence, (what, quad, wanted)) in (0..).zip(cases) {
         let deltas = [
-            Delta::Gradients(&[black_to_white]),
+            Delta::Gradients(&[black_to_white, with_a_third_colour]),
             Delta::Quads {
                 first: QuadIndex::new(0),
                 items: &[quad],

@@ -32,6 +32,14 @@ fn sd_rounded_box(p: vec2f, half_size: vec2f, radii: vec4f) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - r;
 }
 
+// Two colours mix as light. As filmed in the game, more of them mix by their numbers.
+fn mix_stops(a: vec4f, b: vec4f, f: f32, count: u32) -> vec4f {
+    let light = mix(a, b, f);
+    if count <= 2u { return light; }
+    let number = mix(linear_to_srgb_rgb(a.rgb), linear_to_srgb_rgb(b.rgb), f);
+    return vec4f(srgb_to_linear_rgb(number), light.a);
+}
+
 fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
     let g = gradients[idx];
     var t: f32;
@@ -58,7 +66,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
             let o1 = offs[k + 1u];
             if t <= o1 {
                 let f = select(1.0, clamp((t - o0) / (o1 - o0), 0.0, 1.0), o1 > o0);
-                out = mix(g.stops[k], g.stops[k + 1u], f);
+                out = mix_stops(g.stops[k], g.stops[k + 1u], f, count);
                 break;
             }
         }
