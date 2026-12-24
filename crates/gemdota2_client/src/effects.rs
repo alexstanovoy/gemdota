@@ -27,7 +27,7 @@ use gemdota2_draw::{
 };
 use gemdota2_engine::api::{CastAim, GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint};
 use gemdota2_particles::{
-    Action as FxAction, Batch, ControlPoint, ControlPoints, CpIndex, CpuParticleSim,
+    Action as FxAction, Batch, ControlPoint, ControlPoints, CpIndex, CpuParticleSim, Cue as FxCue,
     EffectId as FxEffectId, Quat, Start as FxStart, Vec3 as FxVec3, Visibility,
     bridge::SystemDefinition,
     geometry::{Terrain as FxTerrain, Trace as FxTrace},
@@ -183,14 +183,24 @@ struct Run {
     rests: bool,
     /// It has been told to end, once and for all, and what is left of it fades.
     is_let_go: bool,
-    actions: Vec<FxAction>,
+    /// The microsecond of the match since which what it goes on with is gone. A frame may be drawn
+    /// long after that, as when the window was covered meanwhile.
+    over_since: Option<i64>,
+    /// Each with the microsecond of the match it came about at.
+    actions: Vec<(FxAction, i64)>,
 }
 
 impl Run {
+    /// When it ended, if that is found out only at `micros`.
+    fn ended_by(&self, micros: i64) -> i64 {
+        self.over_since.map_or(micros, |since| since.min(micros))
+    }
+
     /// Tells the effect to end, unless it has been told already.
-    fn let_go(&mut self, actions: [FxAction; 2]) {
+    fn let_go(&mut self, actions: [FxAction; 2], micros: i64) {
+        let micros = self.ended_by(micros);
         if !std::mem::replace(&mut self.is_let_go, true) {
-            self.actions.extend(actions);
+            self.actions.extend(actions.map(|action| (action, micros)));
         }
     }
 }
@@ -549,13 +559,16 @@ impl EffectStage {
 
     /// Drain queued lifecycle actions (`EndCap`, `Release`, etc.) for effects whose start time
     /// has been reached at `game_micros`.
-    pub fn take_pending_actions_at(&mut self, game_micros: i64) -> Vec<(FxEffectId, FxAction)> {
+    pub fn take_pending_actions_at(&mut self, game_micros: i64) -> Vec<FxCue> {
         let mut out = Vec::new();
         for effect in &mut self.active {
             if effect.start.at.micros() <= game_micros {
-                for action in effect.run.actions.drain(..) {
-                    out.push((effect.start.id, action));
-                }
+                let id = effect.start.id;
+                out.extend(effect.run.actions.drain(..).map(|(action, at)| FxCue {
+                    effect: id,
+                    action,
+                    at: GameTime::from_micros(at),
+                }));
             }
         }
         out
@@ -980,14 +993,15 @@ impl EffectStage {
                     if let Some(figures) = figures {
                         let actions = windup.follow(&mut item.points, figures.around);
                         item.run.is_let_go |= actions.contains(&FxAction::Release);
-                        item.run.actions.extend_from_slice(actions);
+                        let actions = actions.iter().map(|action| (*action, game_micros));
+                        item.run.actions.extend(actions);
                     }
                 }
                 EffectBinding::Worn(worn) => {
                     if let Some(figures) = figures
                         && let Some(end) = worn.follow(&mut item.points, figures)
                     {
-                        item.run.let_go(end);
+                        item.run.let_go(end, game_micros);
                     }
                 }
                 EffectBinding::Projectile {
@@ -1004,18 +1018,18 @@ impl EffectStage {
                         {
                             flight.land(game_micros, &mut item.points);
                         }
-                        item.run.let_go(FADE);
+                        item.run.let_go(FADE, game_micros);
                     }
                 }
                 EffectBinding::Selection { unit_id } => {
                     if !live_selections.contains(unit_id) {
-                        item.run.let_go(CUT);
+                        item.run.let_go(CUT, game_micros);
                     }
                 }
                 EffectBinding::CastRange(_) | EffectBinding::Aim => {}
                 EffectBinding::Marker { key } => {
                     if !live_markers.contains(key) {
-                        item.run.let_go(CUT);
+                        item.run.let_go(CUT, game_micros);
                     }
                 }
                 EffectBinding::Ambient { .. } | EffectBinding::Burst => {}
@@ -1287,7 +1301,7 @@ fn hash_live_effects<'a>(
             }
         }
         h.update(&(item.run.actions.len() as u32).to_le_bytes());
-        for &action in &item.run.actions {
+        for &(action, _) in &item.run.actions {
             let tag: u8 = match action {
                 FxAction::StopEmission => 1,
                 FxAction::Drain => 2,

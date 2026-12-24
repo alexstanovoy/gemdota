@@ -69,8 +69,8 @@ pub use offscreen::{
 };
 pub use particles::{
     LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
-    ParticleAction, ParticleControlPoints, ParticleEffectId, ParticleStart,
-    ParticleSystemDefinition, StatusLook,
+    ParticleControlPoints, ParticleCue, ParticleEffectId, ParticleStart, ParticleSystemDefinition,
+    StatusLook,
 };
 pub use projection::{Body, Projection};
 pub use renderer::{Renderer, SheetFrame, SheetSequence};

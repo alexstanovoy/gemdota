@@ -11,7 +11,7 @@ pub use gemdota2_draw::{
     TextureMix,
 };
 pub use gemdota2_particles::{
-    Action as ParticleAction, ControlPoints as ParticleControlPoints, EffectId as ParticleEffectId,
+    ControlPoints as ParticleControlPoints, Cue as ParticleCue, EffectId as ParticleEffectId,
     GameTime as ParticleGameTime, Start as ParticleStart, StatusLook,
     bridge::{AssetId as ParticleAssetId, SystemDefinition as ParticleSystemDefinition},
     gpu::Particle,
@@ -204,7 +204,7 @@ impl LiveParticleEngine {
         rd: &RenderDevice,
         time: GameTime,
         effects: &[LiveEffectInput<'_>],
-        actions: &[(ParticleEffectId, ParticleAction)],
+        cues: &[ParticleCue],
         max_bytes: u64,
     ) -> Result<LiveDispatchOutcome, Error> {
         self.clear_draws();
@@ -251,106 +251,15 @@ impl LiveParticleEngine {
             eval.retire(id);
         }
 
-        // 2. Spawn newly arrived effects; report and retire spawn failures immediately.
-        for item in effects {
-            let id = item.start.id;
-            if eval.effect_ids().any(|known| known == id) {
-                continue;
+        // 2. What ended while nothing was drawn has been fading since then.
+        let mut since = i64::MIN;
+        for moment in moments(cues, self.last_time, now) {
+            let interval = [since, moment];
+            if !advance(eval, effects, cues, interval, max_bytes, &mut outcome) {
+                self.last_time = None;
+                return Ok(outcome);
             }
-            let is_told_now = actions.iter().any(|(told, _)| *told == id);
-            if item.is_let_go && !is_told_now {
-                outcome.finished.push(id);
-                continue;
-            }
-            let launch = Launch {
-                definition: Arc::clone(&item.definition),
-                start: item.start,
-                points: item.launch.unwrap_or(item.points),
-            };
-            if eval.spawn(launch, max_bytes).is_err() {
-                outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
-                outcome.finished.push(id);
-            }
-        }
-
-        // 3. Dispatch with per-effect isolation on `Reversed(id)`, `IntervalTooLong(id)`,
-        //    and command-buffer budget `Capacity` (retire newest effect, never wipe older live FX).
-        let max_attempts = effects.len().max(1);
-        let mut dispatched = false;
-        for _ in 0..=max_attempts {
-            let mut ordered_points: Vec<ParticleControlPoints> = Vec::new();
-            let mut valid_ids: Vec<ParticleEffectId> = Vec::new();
-            for id in eval.effect_ids() {
-                if let Some(item) = effects.iter().find(|e| e.start.id == id) {
-                    ordered_points.push(item.points.clone());
-                    valid_ids.push(id);
-                }
-            }
-            if valid_ids.is_empty() {
-                dispatched = true;
-                break;
-            }
-            let filtered_actions: Vec<(ParticleEffectId, ParticleAction)> = actions
-                .iter()
-                .copied()
-                .filter(|(id, _)| valid_ids.contains(id))
-                .collect();
-            match eval.dispatch_bounded(
-                ParticleGameTime::from_micros(now),
-                &ordered_points,
-                &filtered_actions,
-                None,
-                max_bytes,
-                |_| {},
-            ) {
-                Ok(_) => {
-                    dispatched = true;
-                    break;
-                }
-                Err(
-                    gemdota2_particles::gpu::compute::Error::Reversed(bad_id)
-                    | gemdota2_particles::gpu::compute::Error::IntervalTooLong(bad_id),
-                ) => {
-                    eval.retire(bad_id);
-                    if !outcome.finished.contains(&bad_id) {
-                        outcome.finished.push(bad_id);
-                    }
-                }
-                Err(gemdota2_particles::gpu::compute::Error::Capacity) => {
-                    if let Some(&newest) = valid_ids.last() {
-                        eval.retire(newest);
-                        outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
-                        if !outcome.finished.contains(&newest) {
-                            outcome.finished.push(newest);
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    eval.clear();
-                    self.last_time = None;
-                    outcome.global_wipes = outcome.global_wipes.saturating_add(1);
-                    for id in valid_ids {
-                        if !outcome.finished.contains(&id) {
-                            outcome.finished.push(id);
-                        }
-                    }
-                    return Ok(outcome);
-                }
-            }
-        }
-        if !dispatched {
-            let leftover: Vec<ParticleEffectId> = eval.effect_ids().collect();
-            eval.clear();
-            self.last_time = None;
-            outcome.global_wipes = outcome.global_wipes.saturating_add(1);
-            for id in leftover {
-                if !outcome.finished.contains(&id) {
-                    outcome.finished.push(id);
-                }
-            }
-            return Ok(outcome);
+            since = moment + 1;
         }
         self.last_time = Some(now);
 
@@ -430,6 +339,118 @@ impl LiveParticleEngine {
             sprites: &self.sprites,
         })
     }
+}
+
+/// The moments up to `now` that an evaluator which was last at `last` has to see: the present one, and
+/// those at which an effect was told something long enough ago for it to show.
+fn moments(cues: &[ParticleCue], last: Option<i64>, now: i64) -> impl Iterator<Item = i64> {
+    /// As late as nobody sees it, in microseconds.
+    const UNSEEN: i64 = 100_000;
+    /// Most of them that are seen one by one. What was told before the first is told there.
+    const MOST: usize = 16;
+    let mut missed: Vec<_> = cues.iter().map(|cue| cue.at.micros()).collect();
+    missed.sort_unstable();
+    missed.retain(|&at| last.is_some_and(|last| last < at) && at <= now - UNSEEN);
+    missed.dedup_by(|next, kept| *next - *kept < UNSEEN);
+    let first = missed.len().saturating_sub(MOST);
+    missed.into_iter().skip(first).chain([now])
+}
+
+/// Spawns what has begun by `moment` and moves everything on to it, with what was told `since` the
+/// moment before. False if nothing of it could be moved.
+fn advance(
+    eval: &mut Evaluator,
+    effects: &[LiveEffectInput<'_>],
+    cues: &[ParticleCue],
+    [since, moment]: [i64; 2],
+    max_bytes: u64,
+    outcome: &mut LiveDispatchOutcome,
+) -> bool {
+    // Report and retire spawn failures immediately.
+    for item in effects
+        .iter()
+        .filter(|item| item.start.at.micros() <= moment)
+    {
+        let id = item.start.id;
+        if eval.effect_ids().any(|known| known == id) || outcome.finished.contains(&id) {
+            continue;
+        }
+        let is_told_now = cues.iter().any(|cue| cue.effect == id);
+        if item.is_let_go && !is_told_now {
+            outcome.finished.push(id);
+            continue;
+        }
+        let launch = Launch {
+            definition: Arc::clone(&item.definition),
+            start: item.start,
+            points: item.launch.unwrap_or(item.points),
+        };
+        if eval.spawn(launch, max_bytes).is_err() {
+            outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
+            outcome.finished.push(id);
+        }
+    }
+
+    // Dispatch with per-effect isolation on `Reversed(id)`, `IntervalTooLong(id)`,
+    // and command-buffer budget `Capacity` (retire newest effect, never wipe older live FX).
+    let told = cues
+        .iter()
+        .filter(|cue| (since..=moment).contains(&cue.at.micros()));
+    let told: Vec<_> = told.collect();
+    for _ in 0..=effects.len().max(1) {
+        let mut ordered_points: Vec<ParticleControlPoints> = Vec::new();
+        let mut valid_ids: Vec<ParticleEffectId> = Vec::new();
+        for id in eval.effect_ids() {
+            if let Some(item) = effects.iter().find(|e| e.start.id == id) {
+                ordered_points.push(item.points.clone());
+                valid_ids.push(id);
+            }
+        }
+        if valid_ids.is_empty() {
+            return true;
+        }
+        let known = told.iter().filter(|cue| valid_ids.contains(&cue.effect));
+        let actions: Vec<_> = known.map(|cue| (cue.effect, cue.action)).collect();
+        match eval.dispatch_bounded(
+            ParticleGameTime::from_micros(moment),
+            &ordered_points,
+            &actions,
+            None,
+            max_bytes,
+            |_| {},
+        ) {
+            Ok(_) => return true,
+            Err(
+                gemdota2_particles::gpu::compute::Error::Reversed(bad_id)
+                | gemdota2_particles::gpu::compute::Error::IntervalTooLong(bad_id),
+            ) => {
+                eval.retire(bad_id);
+                if !outcome.finished.contains(&bad_id) {
+                    outcome.finished.push(bad_id);
+                }
+            }
+            Err(gemdota2_particles::gpu::compute::Error::Capacity) => {
+                let Some(&newest) = valid_ids.last() else {
+                    break;
+                };
+                eval.retire(newest);
+                outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
+                if !outcome.finished.contains(&newest) {
+                    outcome.finished.push(newest);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let leftover: Vec<ParticleEffectId> = eval.effect_ids().collect();
+    eval.clear();
+    outcome.global_wipes = outcome.global_wipes.saturating_add(1);
+    for id in leftover {
+        if !outcome.finished.contains(&id) {
+            outcome.finished.push(id);
+        }
+    }
+    false
 }
 
 /// As opaque as a model gets that casts no shadow: what one can see through casts none.

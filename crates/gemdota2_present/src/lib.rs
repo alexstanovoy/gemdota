@@ -46,11 +46,11 @@ use gemdota2_render::{
     Kept, LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
     MAX_ANIM_BONES, MAX_STATUS_LOOKS, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
     OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
-    ParticleAction, ParticleEffectId, Projection, RefusedPose, RenderDevice, Renderer, Scene,
-    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, StatusDetail, StatusDraw,
-    StatusLook, StatusPicture, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec,
-    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
-    pack_texture_residency_key, status_page, texture_page, texture_page_meta,
+    ParticleCue, Projection, RefusedPose, RenderDevice, Renderer, Scene, ShaderWarmProgress,
+    SheetFrame, SheetSequence, StaticWorldHandle, StatusDetail, StatusDraw, StatusLook,
+    StatusPicture, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec, WorldUploadBudget,
+    WorldUploadCursor, WorldUploadStats, from_wgpu_format, pack_texture_residency_key, status_page,
+    texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use refusals::{MORE_ROOM, Refusals};
@@ -346,7 +346,7 @@ pub(crate) struct GpuScene {
     missing_skins: BTreeSet<(Link<Model>, u32)>,
     had_live_particles: bool,
     /// What a dispatch there was no room for should have told its effects.
-    untold: Vec<(ParticleEffectId, ParticleAction)>,
+    untold: Vec<ParticleCue>,
     /// The last frame had no room for the effects of the match.
     lacks_room_for_effects: bool,
     /// The instances whose faces are moved by what they say.
@@ -4275,7 +4275,7 @@ impl GpuScene {
                 if !std::mem::replace(&mut self.lacks_room_for_effects, true) {
                     *residency_failures = residency_failures.saturating_add(1);
                 }
-                actions.retain(|(told, _)| inputs.iter().any(|input| input.start.id == *told));
+                actions.retain(|cue| inputs.iter().any(|input| input.start.id == cue.effect));
                 self.untold = actions;
                 LiveDispatchOutcome::default()
             }

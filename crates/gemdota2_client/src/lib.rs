@@ -73,9 +73,9 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
 use gemdota2_particles::{
-    Action as FxAction, ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, Playing,
-    Quat as FxQuat, Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition,
-    gpu::State as FxGpuState,
+    Action as FxAction, ControlPoints, CpIndex, CpuParticleSim, Cue as FxCue,
+    EffectId as FxEffectId, Playing, Quat as FxQuat, Start as FxStart, Vec3 as FxVec3,
+    bridge::SystemDefinition, gpu::State as FxGpuState,
 };
 use gemdota2_ui::{Pointer, Viewport, menu::LoadingProgress};
 use glam::Mat4;
@@ -3770,7 +3770,7 @@ impl Client {
 
     /// Drain queued GPU particle lifecycle actions (`EndCap`, `Release`) for effects started
     /// at or before `game_micros`.
-    pub fn take_effect_actions_at(&mut self, game_micros: i64) -> Vec<(FxEffectId, FxAction)> {
+    pub fn take_effect_actions_at(&mut self, game_micros: i64) -> Vec<FxCue> {
         self.effects.take_pending_actions_at(game_micros)
     }
 

@@ -4822,7 +4822,7 @@ fn four_particles() -> std::sync::Arc<gemdota2_particles::bridge::SystemDefiniti
 /// ever tell it to end.
 #[test]
 fn what_was_let_go_is_over_for_an_engine_that_never_knew_it() {
-    use gemdota2_particles::{Action, ControlPoints, EffectId, GameTime as FxTime, Start};
+    use gemdota2_particles::{Action, ControlPoints, Cue, EffectId, GameTime as FxTime, Start};
 
     let (_gpu, device, queue) = device_and_queue();
     let rd = RenderDevice::new(device, queue);
@@ -4850,8 +4850,13 @@ fn what_was_let_go_is_over_for_an_engine_that_never_knew_it() {
     };
     assert_eq!(finished(10_000, &[effect(known, false)], &[]), []);
     let all = [known, strange, told].map(|id| effect(id, true));
+    let release = Cue {
+        effect: told,
+        action: Action::Release,
+        at: FxTime::from_micros(20_000),
+    };
     assert_eq!(
-        finished(20_000, &all, &[(told, Action::Release)]),
+        finished(20_000, &all, &[release]),
         [strange],
         "one it has goes on to fade, and one that is told only now begins and fades"
     );

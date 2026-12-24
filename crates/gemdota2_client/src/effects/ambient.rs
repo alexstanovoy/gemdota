@@ -122,7 +122,7 @@ impl EffectStage {
             if own.is_some_and(|(own, (view, is_night))| own.is_shown(view, is_night)) {
                 runs.insert(source);
             } else {
-                item.run.let_go(FADE);
+                item.run.let_go(FADE, now.micros());
             }
         }
         let shown = |source: &Source| {

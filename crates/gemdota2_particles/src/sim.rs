@@ -37,6 +37,14 @@ pub enum Action {
     Freeze(bool),
 }
 
+/// What happens to an effect, and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cue {
+    pub effect: EffectId,
+    pub action: Action,
+    pub at: GameTime,
+}
+
 /// The step build 7029 takes a system's first one to follow, in microseconds.
 const STEP_BEFORE_THE_FIRST: u64 = 50_000;
 

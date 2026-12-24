@@ -70,6 +70,39 @@ pub(super) enum Cause {
     },
 }
 
+impl Cause {
+    fn goes_on(self, view: &WorldView) -> bool {
+        let alive = |id| view.unit(id).filter(|unit| unit.hp > 0);
+        match self {
+            Self::Worn {
+                bearer,
+                effect,
+                caster,
+            } => alive(bearer).is_some_and(|unit| {
+                let mut worn = unit.effects.iter();
+                worn.any(|worn| worn.id == effect && worn.caster == caster)
+            }),
+            Self::Standing(id) => view.unit(id).is_some(),
+            Self::Ground {
+                ability,
+                team,
+                center,
+            } => view
+                .ground_zones
+                .iter()
+                .any(|zone| zone.ability == ability && zone.team == team && zone.center == center),
+            Self::Casting { caster, ability } => {
+                let cast = alive(caster).and_then(|unit| unit.cast);
+                cast.is_some_and(|cast| cast.ability == Some(ability))
+            }
+            Self::Channelling { caster, ability } => {
+                let channel = alive(caster).and_then(|unit| unit.channel);
+                channel.is_some_and(|channel| channel.ability == ability)
+            }
+        }
+    }
+}
+
 /// Who and what a fact is about.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Parties {
@@ -146,6 +179,7 @@ impl EffectStage {
         let (Some(view), Some(at)) = (ctx.view(), ctx.game_time()) else {
             return;
         };
+        self.note_ends(view, at.micros());
         let mut hits = 0;
         for fact in ctx.facts() {
             let Some((on, inflictor, parties)) = act_of(fact.event(), view, terrain) else {
@@ -170,6 +204,23 @@ impl EffectStage {
             let left = left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
             let parties = Parties { left, ..parties };
             self.start_cues(on, subject, parties, None, [at.micros(); 2]);
+        }
+    }
+
+    /// What an effect goes on with may end on a tick no frame is drawn of. It fades from then on, and
+    /// not from when it is looked at again.
+    fn note_ends(&mut self, view: &WorldView, micros: i64) {
+        for item in self.active.iter_mut().filter(|item| !item.is_let_go()) {
+            let goes_on = match &item.binding {
+                EffectBinding::Act(tie) => tie.cause.is_none_or(|cause| cause.goes_on(view)),
+                EffectBinding::Projectile { projectile_id, .. } => {
+                    let mut flying = view.projectiles.iter();
+                    flying.any(|missile| missile.id == *projectile_id)
+                }
+                _ => true,
+            };
+            let since = item.run.over_since.unwrap_or(micros);
+            item.run.over_since = (!goes_on).then_some(since);
         }
     }
 
@@ -623,10 +674,13 @@ impl LiveEffect {
 
     /// Has it stop, once.
     fn let_go(&mut self, actions: [FxAction; 2], micros: i64) {
+        let micros = self.run.ended_by(micros);
+        let mut end = micros;
         if let Some(tie) = self.tie() {
-            tie.end = Some(tie.end.map_or(micros, |end| end.min(micros)));
+            end = tie.end.map_or(micros, |end| end.min(micros));
+            tie.end = Some(end);
         }
-        self.run.let_go(actions);
+        self.run.let_go(actions, end);
     }
 
     /// Moves an effect of an act on to a frame at which it has started. False for one that has no
