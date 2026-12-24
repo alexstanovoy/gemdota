@@ -2,7 +2,8 @@
 //! outline callback. Convert to Q16.16 font units there. Geometry and coverage
 //! use integers, including at fractional device scales.
 use crate::{
-    Error, FontId, Fonts, Glyph, Label, LayoutUnit as U, Panel, Rect, Viewport, geometry::div_round,
+    Error, FontId, Fonts, Glyph, Label, LayoutUnit as U, Panel, Ratio, Rect, Viewport,
+    geometry::div_round,
 };
 use read_fonts::types::Fixed;
 use skrifa::{
@@ -18,7 +19,111 @@ pub struct RasterKey {
     pub glyph: u32,
     /// Physical em dimensions in 1/64 device pixels.
     pub em: [i32; 2],
+    /// Absent for the letters themselves.
+    pub shadow: Option<ShadowMask>,
 }
+
+/// How the shadow of a glyph is made of its coverage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ShadowMask {
+    /// In 1/64 device pixels.
+    blur: i32,
+    /// How many times as strong the blurred coverage is, in 1/64.
+    gain: i32,
+}
+
+/// More than any sheet asks for on a screen of 2160 lines.
+const MAX_BLUR: i32 = 64 * 64;
+const MAX_GAIN: i32 = 16 * 64;
+
+impl ShadowMask {
+    /// In steps, so that a shadow that changes does not take a new mask for each frame.
+    pub(crate) fn new(blur: U, gain: Ratio) -> Self {
+        let blur = div_round(blur.raw().into(), 16).clamp(0, MAX_BLUR / 16);
+        let gain = div_round(gain.raw().into(), 65536 / 8).clamp(8, MAX_GAIN / 8);
+        Self {
+            blur: 16 * blur,
+            gain: 8 * gain,
+        }
+    }
+
+    /// What tells one from another: its blur and its gain.
+    #[must_use]
+    pub fn parts(self) -> [i32; 2] {
+        [self.blur, self.gain]
+    }
+
+    /// How many pixels it reaches out of the glyph on every side.
+    fn reach(self) -> i32 {
+        3 * (self.blur + 127).div_euclid(128)
+    }
+
+    fn of(self, glyph: &GlyphMask) -> GlyphMask {
+        let reach = self.reach();
+        let [width, height] = glyph.size.map(|side| side as usize);
+        let margin = reach as usize;
+        let [wide, high] = [width, height].map(|side| side + 2 * margin);
+        let mut cover = vec![0_i32; wide * high];
+        for (row, letters) in glyph.alpha.chunks_exact(width.max(1)).enumerate() {
+            let start = (row + margin) * wide + margin;
+            for (to, from) in cover[start..].iter_mut().zip(letters) {
+                *to = i32::from(*from) << FRACTION;
+            }
+        }
+        // Along the rows, and then along the columns.
+        for (lines, length, across, along) in [(high, wide, wide, 1), (wide, high, 1, wide)] {
+            let mut line = vec![0; length];
+            for index in 0..lines {
+                let at = |place: usize| index * across + place * along;
+                for (place, value) in line.iter_mut().enumerate() {
+                    *value = cover[at(place)];
+                }
+                for _ in 0..3 {
+                    line = self.average(&line);
+                }
+                for (place, value) in line.iter().enumerate() {
+                    cover[at(place)] = *value;
+                }
+            }
+        }
+        let strengthened = |value: i32| {
+            let value = i64::from(value) * i64::from(self.gain);
+            div_round(value, 64 << FRACTION).min(255) as u8
+        };
+        GlyphMask {
+            bearing: glyph.bearing.map(|edge| edge - reach),
+            size: glyph.size.map(|side| side + 2 * reach as u32),
+            alpha: cover.into_iter().map(strengthened).collect(),
+        }
+    }
+
+    /// The mean around each value over a box. Three of them come close to a Gaussian. As measured on
+    /// build 7029, a box is a pixel wider than the blur is declared.
+    fn average(self, line: &[i32]) -> Vec<i32> {
+        // On either side of the middle pixel: whole pixels, and a part of the next.
+        let side = self.blur / 2;
+        let (whole, part) = ((side / 64) as usize, i64::from(side % 64));
+        let mut sums = vec![0_i64];
+        for value in line {
+            sums.push(sums[sums.len() - 1] + i64::from(*value));
+        }
+        let value = |place: Option<usize>| {
+            let value = place.and_then(|place| line.get(place));
+            value.map_or(0, |value| i64::from(*value))
+        };
+        let mean = |middle: usize| {
+            let first = middle.saturating_sub(whole);
+            let end = (middle + whole + 1).min(line.len());
+            let ends = value(middle.checked_sub(whole + 1)) + value(Some(middle + whole + 1));
+            let total = 64 * (sums[end] - sums[first]) + part * ends;
+            div_round(total, i64::from(64 + 2 * side))
+        };
+        (0..line.len()).map(mean).collect()
+    }
+}
+
+/// So many bits more than a coverage has while it is blurred.
+const FRACTION: u32 = 8;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GlyphMask {
@@ -137,10 +242,25 @@ impl Glyph {
             font: self.font,
             glyph: self.glyph,
             em,
+            shadow: None,
         })
     }
     pub fn bitmap(&self, viewport: Viewport) -> Option<(Point, [u32; 2])> {
         Some(self.bounds?.bitmap(self.raster_key(viewport)?.em))
+    }
+
+    /// The bitmap of its shadow, which is larger.
+    pub(crate) fn shadow_bitmap(
+        &self,
+        viewport: Viewport,
+        shadow: ShadowMask,
+    ) -> Option<(Point, [u32; 2])> {
+        let (bearing, size) = self.bitmap(viewport)?;
+        let reach = shadow.reach();
+        Some((
+            bearing.map(|edge| edge - reach),
+            size.map(|side| side + 2 * reach as u32),
+        ))
     }
 }
 
@@ -173,10 +293,14 @@ impl Fonts {
             .draw(Size::unscaled(), &mut pen)
             .map_err(|_| Error::Font("outline commands"))?;
         let alpha = pen.coverage(size)?;
-        Ok(GlyphMask {
+        let letter = GlyphMask {
             bearing,
             size,
             alpha,
+        };
+        Ok(match key.shadow {
+            Some(shadow) => shadow.of(&letter),
+            None => letter,
         })
     }
 }

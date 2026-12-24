@@ -1,10 +1,16 @@
-use gemdota2_ui::{DocumentId, Fonts, LayoutUnit as U, Rect, Ui, Viewport};
+use gemdota2_ui::{
+    DocumentId, Fonts, GlyphMask, LayoutUnit as U, Rect, Ui, Viewport, draw::Source,
+};
 use heatel::{
     DirSource, Vpk,
     panorama::{Attribute, Layout, Panel},
 };
 
 fn label(font: &str, text: &str) -> Ui {
+    label_with(font, text, "font-size:32px;")
+}
+
+fn label_with(font: &str, text: &str, style: &str) -> Ui {
     let dir = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
     let bytes = if font.ends_with(".ttf") {
         let core = DirSource::new(dir.join("../core"));
@@ -27,7 +33,7 @@ fn label(font: &str, text: &str) -> Ui {
                 },
                 Attribute {
                     name: "style".into(),
-                    value: "font-size:32px;".into(),
+                    value: style.into(),
                 },
             ],
             ..Panel::default()
@@ -97,6 +103,76 @@ fn cff_and_truetype_curves_keep_the_counter_and_repeat_exactly() {
         assert!(mask.alpha.contains(&255));
         assert_eq!(ui.fonts().rasterize(key).unwrap(), mask);
     }
+}
+
+/// The masks of a letter and of its shadow, and how opaque the shadow is.
+fn with_shadow(shadow: &str) -> (GlyphMask, GlyphMask, u8) {
+    let style = format!("font-size:32px; text-shadow: {shadow};");
+    let list = label_with("radiance-regular.otf", "O", &style).draw_list();
+    let mask = |index: usize| {
+        let quad = &list.quads()[index];
+        let Source::Glyph { key, .. } = quad.source else {
+            panic!("a letter");
+        };
+        (list.fonts().rasterize(key).unwrap(), quad.tint[3])
+    };
+    let [(shadow, opacity), (letter, _)] = [0, 1].map(mask);
+    (letter, shadow, opacity)
+}
+
+/// How much there is of a mask, and how far it spreads from its middle: the variance of its rows.
+fn spread(mask: &GlyphMask) -> (f64, f64) {
+    let rows = mask.alpha.chunks_exact(mask.size[0] as usize);
+    let rows: Vec<f64> = rows
+        .map(|row| row.iter().map(|&cover| f64::from(cover)).sum())
+        .collect();
+    let total: f64 = rows.iter().sum();
+    let mean = |of: &dyn Fn(f64) -> f64| {
+        let parts = rows.iter().enumerate();
+        parts
+            .map(|(row, cover)| cover * of(row as f64))
+            .sum::<f64>()
+            / total
+    };
+    let middle = mean(&|row| row);
+    (total, mean(&|row| (row - middle) * (row - middle)))
+}
+
+/// The glow of the level numbers in the talent tree of build 7029, of which a blur of 3 px has a
+/// deviation of 2 px.
+#[test]
+fn a_shadow_is_the_letter_blurred_and_nothing_is_lost_of_it() {
+    let (letter, shadow, opacity) = with_shadow("0px 0px 3px 1.0 #ff0000");
+    let [(before, narrow), (after, wide)] = [spread(&letter), spread(&shadow)];
+    assert!((after / before - 1.0).abs() < 0.02, "{before} {after}");
+    let deviation = (wide - narrow).sqrt();
+    assert!((deviation - 2.0).abs() < 0.2, "{deviation}");
+    assert_eq!(opacity, 255);
+    let middle = |mask: &GlyphMask| {
+        let sides = [0, 1].map(|axis| 2 * mask.bearing[axis] + mask.size[axis] as i32);
+        sides.map(|side| f64::from(side) / 2.0)
+    };
+    assert_eq!(middle(&letter), middle(&shadow));
+}
+
+#[test]
+fn a_shadow_is_as_strong_as_the_root_of_its_alpha_times_its_strength() {
+    let (_, plain, _) = with_shadow("0px 0px 3px 1.0 #ff0000");
+    // The root of 0x40 / 255 is a half.
+    let (_, faint, opacity) = with_shadow("0px 0px 3px 1.0 #ff000040");
+    assert_eq!((faint, opacity), (plain.clone(), 128));
+    let (_, strong, opacity) = with_shadow("0px 0px 3px 4.0 #ff000040");
+    assert_eq!(opacity, 255);
+    for (one, two) in plain.alpha.iter().zip(&strong.alpha) {
+        let wanted = (2 * u32::from(*one)).min(255);
+        assert!(u32::from(*two).abs_diff(wanted) <= 1, "{one} {two}");
+    }
+}
+
+#[test]
+fn a_shadow_that_is_not_blurred_is_the_letter_itself() {
+    let (letter, shadow, opacity) = with_shadow("1px 1px 0px 1.0 #000000");
+    assert_eq!((shadow, opacity), (letter, 255));
 }
 
 #[test]

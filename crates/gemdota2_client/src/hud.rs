@@ -20,7 +20,7 @@ use gemdota2_engine::api::{
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
 use gemdota2_ui::{
-    ImageSource, PanelId, Ui, Viewport,
+    ImageSource, PanelId, ShadowMask, Ui, Viewport,
     draw::{DrawList, OffscreenSource, Op, ScenePanelAttrs, Source},
 };
 use std::{
@@ -1225,6 +1225,9 @@ pub fn hash_draw_list(
                 h.update(&key.glyph.to_le_bytes());
                 h.update(&key.em[0].to_le_bytes());
                 h.update(&key.em[1].to_le_bytes());
+                for part in key.shadow.map(ShadowMask::parts).into_iter().flatten() {
+                    h.update(&part.to_le_bytes());
+                }
                 h.update(&cluster.to_le_bytes());
             }
             Source::Offscreen(OffscreenSource::LayerBlur { layer }) => {

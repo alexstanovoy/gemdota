@@ -21,7 +21,7 @@ mod motion;
 pub mod native;
 mod raster;
 pub use motion::UiTime;
-pub use raster::{GlyphMask, RasterKey};
+pub use raster::{GlyphMask, RasterKey, ShadowMask};
 mod sound;
 pub use sound::Cue;
 mod stock;

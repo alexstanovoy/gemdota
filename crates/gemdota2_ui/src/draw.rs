@@ -4,10 +4,11 @@
 mod retained;
 use crate::{
     Affine, BackgroundAxis, BackgroundPos, BackgroundSize, BorderStyle, Brush, Color, CssClip,
-    DocumentId, DropShadow, FontId, Fonts, Glyph, HealthPips, ImageScaling, ImageSource,
+    DocumentId, DropShadow, FontId, Fonts, Glyph, HealthPips, ImageScaling, ImageSource, Label,
     LayoutUnit as U, Overflow, Panel, PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport,
     filters::{Filters, washed},
     geometry::div_round,
+    raster::ShadowMask,
 };
 use gemdota2_gpu_types::overlay::{
     BLUR_MAX_ATLAS_SIZE, BlendMode, BlurShelves, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
@@ -1026,8 +1027,17 @@ fn emit_blur_composite(
     });
 }
 
-fn glyph_corners(vp: Viewport, map: Affine, origin: [U; 2], glyph: &Glyph) -> Option<Corners> {
-    let ([left, top], [width, height]) = glyph.bitmap(vp)?;
+/// The top left of the pixels of a glyph from its origin, and their number.
+type Bitmap = ([i32; 2], [u32; 2]);
+
+fn glyph_corners(
+    vp: Viewport,
+    map: Affine,
+    origin: [U; 2],
+    glyph: &Glyph,
+    bitmap: Bitmap,
+) -> Corners {
+    let ([left, top], [width, height]) = bitmap;
     let base = physical(
         vp,
         map.map(std::array::from_fn(|a| origin[a] + glyph.origin[a])),
@@ -1035,25 +1045,24 @@ fn glyph_corners(vp: Viewport, map: Affine, origin: [U; 2], glyph: &Glyph) -> Op
     let right = left.saturating_add_unsigned(width);
     let bottom = top.saturating_add_unsigned(height);
     let points = [[left, top], [right, top], [right, bottom], [left, bottom]];
-    Some(points.map(|[x, y]| {
+    points.map(|[x, y]| {
         std::array::from_fn(|a| {
             let [u, v] = map.linear[a];
             let dx = u.apply(U::px(x));
             let dy = v.apply(U::px(y));
             base[a].saturating_add((dx + dy).raw())
         })
-    }))
+    })
 }
 
 /// Where a glyph stands in its document, before the transform of its panel.
-fn glyph_rect(vp: Viewport, origin: [U; 2], glyph: &Glyph) -> Option<Rect> {
-    let (bearing, size) = glyph.bitmap(vp)?;
-    Some(Rect {
+fn glyph_rect(vp: Viewport, origin: [U; 2], glyph: &Glyph, (bearing, size): Bitmap) -> Rect {
+    Rect {
         origin: std::array::from_fn(|a| {
             origin[a] + glyph.origin[a] + vp.pixels(i64::from(bearing[a]))
         }),
         size: size.map(|pixels| vp.pixels(i64::from(pixels))),
-    })
+    }
 }
 
 fn div_round_i128(n: i128, d: i128) -> i32 {
@@ -2253,6 +2262,64 @@ impl Writer<'_> {
         self.emit_rect(rect, source, tint, spec);
     }
 
+    /// The shadow of a text, or its glow. As measured on build 7029, it is as strong as the root of
+    /// its alpha times its strength, and saturates once it is blurred.
+    fn text_shadow(&mut self, label: &Label, shadow: DropShadow) {
+        let [red, green, blue, alpha] = shadow.color;
+        let root = ((u64::from(alpha) << 32) / 255).isqrt();
+        let force = shadow.strength.product(Ratio::from_raw(root as i32));
+        let tint = div_round(i64::from(force.raw().min(65536)) * 255, 65536) as u8;
+        if tint == 0 {
+            return;
+        }
+        let vp = self.viewport;
+        let blur = U::from_raw(vp.scale(shadow.blur).raw());
+        let mask = ShadowMask::new(blur, force);
+        let g = self.panel.geometry;
+        let offset = shadow.offset.map(|side| U::from_raw(vp.scale(side).raw()));
+        let offset: [i32; 2] = std::array::from_fn(|a| {
+            let [u, v] = g.transform.linear[a];
+            (u.apply(offset[0]) + v.apply(offset[1])).raw()
+        });
+        let origin = g.content_box.origin;
+        for glyph in label
+            .lines
+            .iter()
+            .flat_map(|line| &label.glyphs[line.glyphs.clone()])
+        {
+            if glyph.inline_image {
+                continue;
+            }
+            let bitmap = glyph.shadow_bitmap(vp, mask);
+            let (Some(key), Some(bitmap)) = (glyph.raster_key(vp), bitmap) else {
+                continue;
+            };
+            let points = glyph_corners(vp, g.transform, origin, glyph, bitmap);
+            let points =
+                points.map(|[x, y]| [x.saturating_add(offset[0]), y.saturating_add(offset[1])]);
+            if !quad_intersects_clip(points, self.clip) {
+                continue;
+            }
+            let quad_index = self.base.quad + self.stream.quads.len() as u32;
+            self.stream.ops.push(Op::Quad(quad_index));
+            let key = RasterKey {
+                shadow: Some(mask),
+                ..key
+            };
+            let source = Source::Glyph {
+                key,
+                cluster: glyph.cluster,
+            };
+            let within = glyph_rect(vp, origin, glyph, bitmap);
+            self.quad(
+                points,
+                source,
+                [red, green, blue, tint],
+                QuadSpec::picture(within, PaintRegion::FULL_UV),
+            );
+        }
+    }
+
     fn text(&mut self) {
         let p = self.panel;
         let Some(label) = &p.label else {
@@ -2283,74 +2350,9 @@ impl Writer<'_> {
         {
             return;
         }
-        let shadow_delta = text_shadow.map(|sh| {
-            let off_y = if sh.offset == [U::ZERO; 2] && sh.blur > U::ZERO {
-                U::px(1)
-            } else {
-                sh.offset[1]
-            };
-            let dx = U::from_raw(self.viewport.scale(sh.offset[0]).raw());
-            let dy = U::from_raw(self.viewport.scale(off_y).raw());
-            let shifted: [i32; 2] = std::array::from_fn(|a| {
-                let [u, v] = g.transform.linear[a];
-                (u.apply(dx) + v.apply(dy)).raw()
-            });
-            let mut col = sh.color;
-            col[3] = div_round(i64::from(col[3]) * i64::from(sh.strength.raw()), 65536)
-                .clamp(0, 255) as u8;
-            (shifted, col)
-        });
-
-        // Emit text-shadow glyph quads first so foreground text renders crisply on top.
-        if let Some((delta, sh_color)) = shadow_delta
-            && sh_color[3] > 0
-        {
-            for line in &label.lines {
-                for glyph in &label.glyphs[line.glyphs.clone()] {
-                    if glyph.inline_image {
-                        continue;
-                    }
-                    let Some(key) = glyph.raster_key(self.viewport) else {
-                        continue;
-                    };
-                    let origin = g.content_box.origin;
-                    let Some(mask_rect) = glyph_rect(self.viewport, origin, glyph) else {
-                        continue;
-                    };
-                    let Some(mut points) = glyph_corners(self.viewport, g.transform, origin, glyph)
-                    else {
-                        continue;
-                    };
-                    for pt in &mut points {
-                        pt[0] = pt[0].saturating_add(delta[0]);
-                        pt[1] = pt[1].saturating_add(delta[1]);
-                    }
-                    if !quad_intersects_clip(points, self.clip) {
-                        continue;
-                    }
-                    self.stream
-                        .ops
-                        .push(Op::Quad(self.base.quad + self.stream.quads.len() as u32));
-                    self.quad(
-                        points,
-                        Source::Glyph {
-                            key,
-                            cluster: glyph.cluster,
-                        },
-                        sh_color,
-                        QuadSpec {
-                            uv_q16: PaintRegion::FULL_UV,
-                            radii: [0; 4],
-                            border: [0; 4],
-                            shadow_blur: 0,
-                            shadow_mode: ShadowMode::None,
-                            silhouette: false,
-                            gradient: None,
-                            mask_rect,
-                        },
-                    );
-                }
-            }
+        // The shadow is under all of the letters.
+        if let Some(shadow) = text_shadow {
+            self.text_shadow(label, shadow);
         }
 
         let mut underlines: Vec<(Rect, Color)> = Vec::new();
@@ -2412,13 +2414,12 @@ impl Writer<'_> {
                 let Some(key) = glyph.raster_key(self.viewport) else {
                     continue;
                 };
+                let Some(bitmap) = glyph.bitmap(self.viewport) else {
+                    continue;
+                };
                 let origin = g.content_box.origin;
-                let Some(mask_rect) = glyph_rect(self.viewport, origin, glyph) else {
-                    continue;
-                };
-                let Some(points) = glyph_corners(self.viewport, g.transform, origin, glyph) else {
-                    continue;
-                };
+                let mask_rect = glyph_rect(self.viewport, origin, glyph, bitmap);
+                let points = glyph_corners(self.viewport, g.transform, origin, glyph, bitmap);
                 if !quad_intersects_clip(points, self.clip) {
                     continue;
                 }

@@ -20,7 +20,7 @@
     font-size: 13px;
     font-weight: semi-bold;
     color: #e8f0e8;
-    text-shadow: 0px 1px 2px 1.5 #000000;
+    text-shadow: 0px 1px 0px #000000;
     margin-bottom: 1px;
     visibility: collapse;
 }
@@ -52,7 +52,7 @@
     font-weight: bold;
     text-transform: uppercase;
     color: #ffffff;
-    text-shadow: 0px 1px 2px 1.5 #000000;
+    text-shadow: 0px 1px 0px #000000;
     margin-bottom: 1px;
 }
 
@@ -160,7 +160,7 @@
     font-size: 13px;
     font-weight: bold;
     color: #ffffff;
-    text-shadow: 0px 1px 2px 1.2 #000000;
+    text-shadow: 0px 1px 0px #000000;
 }
 
 /* --- Own Hero: 108.5 x 18.5 (HP 10, mana 4), backing #204520 -> #408040 --- */
