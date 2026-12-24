@@ -1,4 +1,4 @@
-/* Declarative DOTAHud overlay styles (Shop tabs, Combines canvas/tiers, Tooltips, Replay controls, Courier). */
+/* Declarative DOTAHud overlay styles (Shop tabs, Tooltips, Replay controls, Courier). */
 
 /* Stock 7029 left-aligns the Basics/Upgrades/Neutrals tabs inside the shop header. */
 DOTAHUDShop #GridMainTabs {
@@ -9,41 +9,6 @@ DOTAHUDShop #GridMainTabs {
 DOTAHUDShop #GridMainShopContents {
     height: 100%;
 }
-
-/* Combine-tree canvas (`384px x 82px` must match `COMBINE_CANVAS_W` in `hud/shop.rs`, pinned by unit test). */
-#CombineConnectorsInner,
-#CombineItemsInner {
-    width: 384px;
-    height: 82px;
-    horizontal-align: center;
-    vertical-align: center;
-    overflow: noclip;
-}
-
-DOTAShopItemCombines #CombineItemsInner DOTAShopItem { width: 40px; height: 29px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades.CombineHasParts DOTAShopItem { width: 32px; height: 23px; }
-DOTAShopItemCombines #CombineItemsInner #CombineUpgradesRow,
-DOTAShopItemCombines #CombineItemsInner #CombineSelectedRow,
-DOTAShopItemCombines #CombineItemsInner #CombinePartsRow { width: 100%; height: 29px; }
-DOTAShopItemCombines #CombineItemsInner #CombineSelectedRow { margin-top: 26px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades #CombineUpgradesRow { margin-top: 4px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades #CombineSelectedRow { margin-top: 49px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasParts #CombineSelectedRow { margin-top: 4px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasParts #CombinePartsRow { margin-top: 49px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades.CombineHasParts #CombineUpgradesRow { height: 23px; margin-top: 0px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades.CombineHasParts #CombineSelectedRow { height: 23px; margin-top: 30px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades.CombineHasParts #CombinePartsRow { height: 23px; margin-top: 59px; }
-DOTAShopItemCombines #CombineItemsInner #CombineSelected { margin-left: 172px; }
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades.CombineHasParts #CombineSelected { margin-left: 176px; }
-DOTAShopItemCombines #CombineItemsInner #CombineRecipeCost {
-    margin-left: 220px;
-    vertical-align: center;
-    font-size: 14px;
-    font-weight: bold;
-    color: #f6d56b;
-    text-shadow: 0px 1px 4px #000000;
-}
-DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades.CombineHasParts #CombineRecipeCost { margin-left: 216px; }
 
 /* Keep the Fog perspective dropdown visible when `ExpandBroadcastControls` is set even in team-fog replays
    where `IsLocalPlayerSpectatingAllTeams` is intentionally cleared (hiding spectator-only broadcast controls

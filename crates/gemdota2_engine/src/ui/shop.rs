@@ -661,7 +661,6 @@ impl Shop {
                         hud::CombineNode {
                             item: handle(item_id),
                             icon: item_icons.get(&item_id).cloned(),
-                            cost: q.display_cost(),
                             owned: owned_override.unwrap_or(q.owned),
                             can_purchase: can_command && q.available(),
                             secret_shop: is_secret_item(item_id),
@@ -729,7 +728,6 @@ impl Shop {
                         selected: Some(selected_node),
                         parts,
                         builds_into,
-                        recipe_gold: sel_q.display_cost(),
                     }
                 });
             }

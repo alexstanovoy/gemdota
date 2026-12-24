@@ -3589,7 +3589,6 @@ fn stock_shop_large_category_blocks_and_centered_combines_with_connectors() {
     let node = |id, owned, can_purchase| CombineNode {
         item: ItemId::new(id).unwrap(),
         icon: icon(id),
-        cost: 200,
         owned,
         can_purchase,
         secret_shop: false,
@@ -3605,7 +3604,6 @@ fn stock_shop_large_category_blocks_and_centered_combines_with_connectors() {
             node(3, false, false),
             node(4, false, false),
         ],
-        recipe_gold: 460,
     };
     let facts = HudFacts {
         shop: ShopView {
