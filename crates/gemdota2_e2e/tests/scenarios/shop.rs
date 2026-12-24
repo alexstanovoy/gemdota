@@ -18,6 +18,7 @@ fn mount() -> MatchHud {
         &fixture.read("scripts/shops.txt").unwrap(),
         &fixture.read("scripts/npc/items.txt").unwrap(),
         &fixture.read("scripts/npc/neutral_items.txt").unwrap(),
+        &fixture.read("scripts/npc/npc_ability_ids.txt").unwrap(),
     )
     .unwrap();
     MatchHud::with_shop(stock, 8, 4, &catalog, |_| None).unwrap()

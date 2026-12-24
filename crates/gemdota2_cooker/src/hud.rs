@@ -79,8 +79,10 @@ pub fn cook_shop_catalog(
     shops_bytes: &[u8],
     items_bytes: &[u8],
     neutral_items_bytes: &[u8],
+    ability_ids_bytes: &[u8],
 ) -> Result<ShopCatalog> {
     let raw = shops::catalog(shops_bytes, items_bytes, neutral_items_bytes)?;
+    let numbers = item_numbers(ability_ids_bytes)?;
     let mut categories = Vec::with_capacity(raw.categories.len());
     for column in &raw.categories {
         let tab = match column.tab() {
@@ -96,10 +98,12 @@ pub fn cook_shop_catalog(
                 continue;
             };
             let secret_shop = raw.items.get(key).is_some_and(|entry| entry.secret_shop);
+            let game_number = numbers.get(key).copied();
             items.push(ShopItem {
                 item_id: item_id.0,
                 key: key.clone(),
                 secret_shop,
+                game_number: game_number.ok_or(Error::Invalid("a shop item without a number"))?,
             });
         }
         if !items.is_empty() {
@@ -113,6 +117,24 @@ pub fn cook_shop_catalog(
     let catalog = ShopCatalog { categories };
     catalog.validate()?;
     Ok(catalog)
+}
+
+/// The numbers of the items in `scripts/npc/npc_ability_ids.txt`, by their keys.
+fn item_numbers(ability_ids_bytes: &[u8]) -> Result<BTreeMap<String, u32>> {
+    let text = decode_text(ability_ids_bytes)?;
+    let root = parse_ordered(&text)?;
+    let mut numbers = BTreeMap::new();
+    let files = root.children().iter();
+    let groups = files.flat_map(|(_, file)| file.children());
+    let items = groups.filter(|(name, _)| name.eq_ignore_ascii_case("ItemAbilities"));
+    for (_, group) in items.flat_map(|(_, items)| items.children()) {
+        for (key, _) in group.children() {
+            let number = group.trimmed(key).and_then(|number| number.parse().ok());
+            let number = number.ok_or(Error::Invalid("the number of an item"))?;
+            numbers.insert(key.to_owned(), number);
+        }
+    }
+    Ok(numbers)
 }
 
 #[derive(Clone, Debug)]
@@ -298,4 +320,32 @@ pub(super) fn cook_locale_table<'a>(
     }
     let out = encode_cooked_locale(&merged).map_err(|_| Error::Limit("cooked locale"))?;
     Ok((out, merged.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_have_the_numbers_of_the_file_and_abilities_are_no_items() {
+        let numbers = item_numbers(
+            br#""DOTAAbilityIDs" {
+                "Version" "1"
+                "UnitAbilities" { "Locked" { "axe_culling_blade" "5010" } }
+                "ItemAbilities" { "Locked" { "item_blink" "1" "item_boots" "29" } }
+            }"#,
+        );
+        let wanted = [("item_blink", 1), ("item_boots", 29)];
+        let wanted = wanted.map(|(key, number)| (key.to_owned(), number));
+        assert_eq!(numbers.unwrap(), BTreeMap::from(wanted));
+    }
+
+    #[test]
+    fn an_item_with_words_for_a_number_is_refused() {
+        let numbers = item_numbers(
+            br#""DOTAAbilityIDs" { "ItemAbilities" { "Locked" { "item_blink" "one" } } }"#,
+        );
+        let why = numbers.unwrap_err().to_string();
+        assert!(why.contains("the number of an item"), "{why}");
+    }
 }

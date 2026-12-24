@@ -289,6 +289,57 @@ fn the_tree_of_an_item_tells_no_price_and_stands_as_in_the_game() {
     }
 }
 
+/// The orders are those of pictures of the game. It goes by its own numbers of items, and neither by
+/// their places in the shop nor by the script.
+#[test]
+fn what_an_item_goes_into_stands_in_the_order_of_the_game() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let cases = [
+        (
+            "item_boots",
+            &[
+                "travel_boots",
+                "phase_boots",
+                "power_treads",
+                "arcane_boots",
+                "tranquil_boots",
+            ][..],
+        ),
+        (
+            "item_ring_of_protection",
+            &["buckler", "urn_of_shadows", "soul_ring", "pavise"],
+        ),
+        (
+            "item_blink",
+            &["overwhelming_blink", "swift_blink", "arcane_blink"],
+        ),
+    ];
+    open_shop(&mut screen, "GridBasicsTab");
+    for (key, wanted) in cases {
+        show_tree(&mut screen, key);
+        screen.save(&format!("tree_order_{key}"));
+        let hud = screen.presenter.client().match_hud().unwrap().hud();
+        let rows = hud
+            .ui
+            .descendants(panel(&hud.ui, &["shop", "ItemCombines"]));
+        let upgrades = rows.unwrap().iter().filter(|row| {
+            let name = row.name.as_deref().unwrap_or_default();
+            name.starts_with("CombineInto") && row.geometry.visible
+        });
+        let shown: Vec<_> = upgrades
+            .map(|row| hud.shop_item_at_panel(row.id).unwrap().get() - 1)
+            .collect();
+        let wanted = wanted
+            .iter()
+            .map(|name| u32::from(item(&format!("item_{name}")).0));
+        expect(
+            (key, shown),
+            Expected::contract("from the left as in the game", (key, wanted.collect())),
+        );
+    }
+}
+
 #[test]
 fn a_part_that_the_hero_has_is_ticked_in_the_tree() {
     let _gpu = super::gpu_permit();

@@ -184,6 +184,8 @@ struct Stocked {
 
 pub(super) struct Shop {
     stock: Vec<Stocked>,
+    /// What gold buys, by the numbers that the game has for its items.
+    numbered: Vec<ItemId>,
     recipient: Option<Recipient>,
     /// Whether the Neutrals tab lists all the items.
     all_neutrals: bool,
@@ -211,6 +213,7 @@ impl Default for Shop {
     fn default() -> Self {
         Self {
             stock: Vec::new(),
+            numbered: Vec::new(),
             recipient: None,
             all_neutrals: false,
             crafters: [Vec::new(), Vec::new()],
@@ -245,6 +248,7 @@ impl MatchHud {
     ) -> Result<Self, Error> {
         let mut products = Vec::new();
         let mut stocked = Vec::new();
+        let mut numbers = BTreeMap::new();
         let locale = stock.locale();
         for column in &catalog.categories {
             let tab = match column.tab {
@@ -266,6 +270,7 @@ impl MatchHud {
                     tab,
                     icon(item),
                 )?);
+                numbers.insert(entry.game_number, item);
                 stocked.push(Stocked {
                     item,
                     secret: entry.secret_shop,
@@ -297,6 +302,7 @@ impl MatchHud {
         )?);
         result.shop.offers = Vec::with_capacity(stocked.len());
         result.shop.stock = stocked;
+        result.shop.numbered = numbers.into_values().collect();
         Ok(result)
     }
 
@@ -705,7 +711,7 @@ impl Shop {
                         }
                     }
                     let mut builds_into = Vec::new();
-                    for cand_id in self.stock.iter().map(|stocked| stocked.item) {
+                    for &cand_id in &self.numbered {
                         if builds_into.len() >= hud::MAX_COMBINE_UPGRADES {
                             break;
                         }

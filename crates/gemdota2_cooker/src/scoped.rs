@@ -913,7 +913,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             let neutral_bytes = install
                 .read("scripts/npc/neutral_items.txt")
                 .unwrap_or_default();
-            shop_catalog = cook_shop_catalog(&shops_bytes, &items_bytes, &neutral_bytes)?;
+            let ids_bytes = install.read("scripts/npc/npc_ability_ids.txt")?;
+            shop_catalog =
+                cook_shop_catalog(&shops_bytes, &items_bytes, &neutral_bytes, &ids_bytes)?;
         }
 
         // Primary minimap overview texture resolved during `cook_map` above,

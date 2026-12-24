@@ -29,11 +29,15 @@ pub struct ShopItem {
     pub key: String,
     /// Whether the item requires the Secret Shop (`SecretShop` in `items.txt`).
     pub secret_shop: bool,
+    /// The number the game itself has for the item, in `npc_ability_ids.txt`. The game lists by it
+    /// what an item goes into.
+    pub game_number: u32,
 }
 wire!(ShopItem {
     item_id,
     key,
-    secret_shop
+    secret_shop,
+    game_number
 });
 
 /// One ordered category column from `scripts/shops.txt`.
