@@ -6,6 +6,7 @@ pub(crate) mod controls;
 mod hero_demo;
 mod items;
 pub(crate) mod minimap;
+mod neutrals;
 mod shop;
 mod tooltip;
 use crate::api::{
@@ -27,7 +28,7 @@ use gemdota2_ui::{
 };
 pub use hero_demo::{DemoContext, DemoHostCommand, HeroDemoArt, ResolvedDemoEvent};
 pub use minimap::{HeroMark, HeroMarks, MinimapIcons};
-pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
+pub use shop::{Gift, Purchase, PurchaseAvailability, Quote, QuoteParts};
 pub use tooltip::{
     HeroBonusContext, ability_specials_from_core, hero_ability_tooltip, item_specials_from_core,
     talent_specials_from_core, upgrade_specials_from_core,
@@ -654,7 +655,6 @@ impl MatchHud {
         let can_command = snap.phase == Phase::Playing
             && snap.authority.seat.is_some()
             && snap.authority.seat == local_seat;
-        let gold = player.and_then(|p| p.gold).unwrap_or(0);
         let unit = selected_obs.or_else(|| {
             local_seat
                 .and_then(|slot| frame.hero(slot))
@@ -893,8 +893,25 @@ impl MatchHud {
         let (scepter, shard) = aghs::shown(&self.scripts, &upgrades);
         let map = self.build_minimap(frame, inspected_seat, snap.at);
         let shop_seat = snap.authority.seat.or(inspected_seat);
+        let own_hero = shop_seat.and_then(|seat| frame.own_hero_entity(seat));
+        let recipient = unit
+            .filter(|unit| can_command && frame.is_hero_demo() && unit.hero.is_some())
+            .map(|unit| shop::Recipient::new(unit, Some(unit.id) == own_hero));
+        let purse = match &recipient {
+            Some(_) => unit_player,
+            None => player,
+        };
+        let gold = purse.and_then(|p| p.gold).unwrap_or(0);
+        self.shop.sync(
+            frame,
+            shop_seat,
+            can_command,
+            quotes,
+            &self.item_icons,
+            recipient,
+        )?;
         self.shop
-            .sync(frame, shop_seat, can_command, quotes, &self.item_icons)?;
+            .watch_crafters(frame, &self.minimap_icons, &self.item_icons);
         let shop_toggle = self.shop.toggle_action();
         if self.hotkeys_dirty || self.last_hotkey_commandable != Some(can_command) {
             let keys = self.keys.as_ref();
@@ -1035,6 +1052,10 @@ impl MatchHud {
             scepter,
             shard,
             upgrade_options: [upgrades.scepter_option, upgrades.shard_option],
+            madstone: unit_player.and_then(|player| {
+                let seconds = neutrals::game_seconds(frame);
+                neutrals::madstone(player, frame.perspective().viewer(), seconds)
+            }),
             has_innate: Some(has_innate),
             buffs: &self.buffs,
             top,
@@ -2030,7 +2051,11 @@ impl MatchHud {
             && let Some(shop_item) = self.hud.shop_item_at_panel(hovered)
             && let Ok(raw) = u16::try_from(shop_item.get().checked_sub(1)?)
         {
-            return self.shop.buy_hovered(ItemId(raw), displayed.stamp, seat);
+            let product = self.hud.shop_product_at_panel(hovered);
+            let shelf = product.and_then(|product| product.neutral);
+            return self
+                .shop
+                .buy_hovered(ItemId(raw), shelf, displayed.stamp, seat);
         }
         self.ask_for_item_menu(point)
             .or_else(|| self.ask_for_courier_menu(point))

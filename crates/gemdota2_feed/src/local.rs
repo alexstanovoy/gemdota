@@ -144,6 +144,9 @@ impl PreparedLocalMatch {
         let seat_index = seat_index.ok_or_else(no_seat)?;
         let seat = cfg.picks[seat_index];
         let seat_count = cfg.picks.len();
+        // The game's own demo has neutral items, whatever its map.
+        let neutral_items = cfg.preset == RulePreset::HeroDemo
+            || MatchConfig::default_neutral_items(cfg.map, cfg.preset);
         let match_cfg = MatchConfig {
             match_id,
             master_key,
@@ -160,7 +163,7 @@ impl PreparedLocalMatch {
             rules: dotaoss_core::rules_for_rate(cfg.map, cfg.preset, tick_rate),
             catalogue: dotaoss_core::Catalogue::FULL,
             economy_events: Vec::new(),
-            neutral_items: MatchConfig::default_neutral_items(cfg.map, cfg.preset),
+            neutral_items,
             death_limit_override: None,
             fixed_respawn_override: None,
             skip_fountain_linger: false,

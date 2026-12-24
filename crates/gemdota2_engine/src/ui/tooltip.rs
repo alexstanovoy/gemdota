@@ -12,7 +12,7 @@ use dotaoss_core::{
 };
 use dotaoss_proto::{
     AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
-    PlayerView, Talents, UnitView,
+    NeutralEquipmentView, PlayerView, Talents, UnitView,
 };
 use gemdota2_assets::{Aghanim, HeroScriptMeta};
 use gemdota2_ui::{Image, LocKey, PanelId, PlayerText, SpecialValue, Target, Ui, hud};
@@ -216,6 +216,14 @@ pub(super) fn resolve(
         if let Some(index) = art.item_hosts.iter().position(|&id| id == cursor) {
             let anchor = *art.item_buttons.get(index)?;
             let actor = unit?;
+            if index > 9 {
+                let held = actor.neutral.as_ref()?;
+                return Some(hud::Tooltip {
+                    target: target(ui, anchor)?,
+                    side: edge(ui, cursor, anchor, hud::Edge::Right),
+                    body: hud::TooltipBody::Neutral(Box::new(neutral_item(ui, held, rate, art)?)),
+                });
+            }
             let (item_id, level, mana_cost, aim) = if index < 9 {
                 let item = actor.items.get(index)?.as_ref()?;
                 (
@@ -224,7 +232,7 @@ pub(super) fn resolve(
                     Some(item.mana_cost),
                     item.aim,
                 )
-            } else if index == 9 {
+            } else {
                 let item = actor.town_portal.as_ref()?;
                 (
                     item.id,
@@ -232,9 +240,6 @@ pub(super) fn resolve(
                     Some(item.mana_cost),
                     item.aim,
                 )
-            } else {
-                let neutral = actor.neutral.as_ref()?;
-                (neutral.artifact, None, neutral.mana_cost, None)
             };
             let details = item_details(
                 ui,
@@ -262,7 +267,16 @@ pub(super) fn resolve(
             } else {
                 hud::Edge::Left
             };
-            let player_gold = player.and_then(|p| p.gold);
+            let product = hud.shop_product_at_panel(cursor);
+            if let Some(shelf) = product.and_then(|product| product.neutral) {
+                let told = neutral_product(ui, shelf, raw_id, rate, art)?;
+                return Some(hud::Tooltip {
+                    target: target(ui, cursor)?,
+                    side: edge(ui, cursor, cursor, fallback),
+                    body: hud::TooltipBody::Neutral(Box::new(told)),
+                });
+            }
+            let player_gold = player.and_then(|p| p.gold).filter(|_| !art.shop.gives());
             let mut details = item_details(
                 ui,
                 ItemQuery {
@@ -475,6 +489,14 @@ fn resolve_xml_handler(
             target: target(ui, panel)?,
             side: edge(ui, panel, panel, hud::Edge::Above),
             body: hud::TooltipBody::UnitDamageArmor(Box::new(info)),
+        });
+    }
+    if trimmed.contains("DOTAHUDMouseOverNeutralCrafting") {
+        let tiers = super::neutrals::tier_times(super::neutrals::game_seconds(frame));
+        return Some(hud::Tooltip {
+            target: target(ui, panel)?,
+            side: edge(ui, panel, panel, hud::Edge::Right),
+            body: hud::TooltipBody::NeutralCrafting(tiers),
         });
     }
     let bosses = super::controls::compute_boss_timers(frame);
@@ -1332,6 +1354,52 @@ pub(super) fn ability_costs(
     (mana, cooldown_tenths)
 }
 
+/// What a hero has in the slot of the neutral item, with its enchantment.
+fn neutral_item(
+    ui: &Ui,
+    held: &NeutralEquipmentView,
+    rate: TickRate,
+    art: &TooltipArt<'_>,
+) -> Option<hud::NeutralItem> {
+    let tier = super::neutrals::tier_of(held)?;
+    let first = dotaoss_core::neutral_artifact_tier(held.artifact)?;
+    let told = |id, level, mana| {
+        let mut item = item_details(ui, ItemQuery::held(id, mana), rate, art)?;
+        super::neutrals::at_level(&mut item, level);
+        Some(item)
+    };
+    let enchantment = held.enchantment.as_ref();
+    let enchantment = enchantment.and_then(|it| told(it.item, it.level, None));
+    Some(hud::NeutralItem {
+        part: match enchantment {
+            Some(_) => hud::NeutralPart::Whole,
+            None => hud::NeutralPart::Artifact,
+        },
+        tier,
+        item: told(held.artifact, tier - first + 1, held.mana_cost)?,
+        enchantment,
+    })
+}
+
+/// Half of a neutral item, as the shop has it.
+fn neutral_product(
+    ui: &Ui,
+    shelf: hud::NeutralShelf,
+    item: ItemId,
+    rate: TickRate,
+    art: &TooltipArt<'_>,
+) -> Option<hud::NeutralItem> {
+    let level = dotaoss_core::neutral_enchantment_level(shelf.tier, item);
+    let mut item = item_details(ui, ItemQuery::held(item, None), rate, art)?;
+    super::neutrals::at_level(&mut item, level.unwrap_or(1));
+    Some(hud::NeutralItem {
+        part: shelf.part,
+        tier: shelf.tier,
+        item,
+        enchantment: None,
+    })
+}
+
 struct ItemQuery {
     id: ItemId,
     level: Option<u16>,
@@ -1339,6 +1407,20 @@ struct ItemQuery {
     aim: Option<Aim>,
     player_gold: Option<i32>,
     from_shop: bool,
+}
+
+impl ItemQuery {
+    /// An item that nobody would buy.
+    fn held(id: ItemId, current_mana: Option<i32>) -> Self {
+        Self {
+            id,
+            level: None,
+            current_mana,
+            aim: None,
+            player_gold: None,
+            from_shop: false,
+        }
+    }
 }
 
 fn item_details(

@@ -24,8 +24,13 @@ pub use hero_demo::{
     DEMO_PICKER_COLUMN_CAPACITY, DEMO_PICKER_COLUMNS, HeroDemoAdvanced, HeroDemoControlView,
     HeroDemoPickOption, HeroDemoSpawnerOption, HeroDemoView,
 };
+mod neutrals;
 mod notice;
 mod shop;
+pub use neutrals::{
+    Crafter, Madstone, NEUTRAL_TIERS, NeutralItem, NeutralPart, NeutralShelf, NeutralsView,
+    TierTime,
+};
 pub use notice::Notice;
 pub use scoreboard::{ScoreRow, Scoreboard};
 mod slots;
@@ -108,6 +113,8 @@ pub struct HudFacts<'a> {
     pub shard: bool,
     /// The numbers of what the hero has chosen of the Scepter and of the Shard.
     pub upgrade_options: [Option<u8>; 2],
+    /// Absent for one that has none, or does not tell.
+    pub madstone: Option<Madstone>,
     /// Whether the inspected unit has an innate ability (`None` defaults to `hero.is_some()`).
     pub has_innate: Option<bool>,
     pub buffs: &'a [BuffSlot],
@@ -134,6 +141,7 @@ pub struct Hud {
     tooltips: tooltip::Tooltips,
     status: status::Status,
     talents: talents::Talents,
+    madstone: neutrals::Counter,
     transport: transport::Transport,
     hero_demo: hero_demo::HeroDemo,
     minimap: PanelId,
@@ -200,6 +208,7 @@ impl Hud {
         let coin = ui.named("GoldLabel")?;
         let status = status::Status::new(&mut ui)?;
         let talents = talents::Talents::new(&mut ui)?;
+        let madstone = neutrals::Counter::new(&ui)?;
         let transport = transport::Transport::new(&mut ui)?;
         let hero_demo = hero_demo::HeroDemo::new(&mut ui)?;
         Ok(Self {
@@ -215,6 +224,7 @@ impl Hud {
             chat,
             status,
             talents,
+            madstone,
             transport,
             hero_demo,
             minimap,
@@ -340,6 +350,9 @@ impl Hud {
     pub fn scrubber_hit_fraction(&self, point: [LayoutUnit; 2]) -> Option<Ratio> {
         self.transport.scrubber_hit_fraction(&self.ui, point)
     }
+    pub fn shop_product_at_panel(&self, panel: PanelId) -> Option<&Product> {
+        self.shop.product_at_panel(&self.ui, panel)
+    }
     pub fn shop_item_at_panel(&self, panel: PanelId) -> Option<ItemId> {
         self.shop.item_at_panel(&self.ui, panel)
     }
@@ -381,6 +394,7 @@ impl Hud {
         self.notices.bind(&mut self.ui, at, facts.notice)?;
         self.status.bind(&mut self.ui, facts)?;
         self.talents.bind(&mut self.ui, &facts.talents)?;
+        self.madstone.bind(&mut self.ui, facts.madstone)?;
         let root_panel = self.ui.root();
         self.transport
             .bind(&mut self.ui, root_panel, &facts.transport)?;

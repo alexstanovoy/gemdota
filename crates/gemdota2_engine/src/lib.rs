@@ -52,7 +52,7 @@ pub mod api {
     pub use super::sight::SightEvaluator;
     pub use super::sound::{Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage};
     pub use super::ui::{
-        AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, HeroBonusContext,
+        AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, Gift, HeroBonusContext,
         HeroDemoArt, HeroMark, HeroMarks, HudPress, MatchHud, MinimapIcons, Purchase,
         PurchaseAvailability, Quote, QuoteParts, ResolvedDemoEvent, StatParts,
         ability_specials_from_core, hero_ability_tooltip, item_specials_from_core, placeholder,

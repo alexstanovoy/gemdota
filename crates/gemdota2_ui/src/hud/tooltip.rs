@@ -1,8 +1,8 @@
 //! Tooltip content is bound by the native widget to a displayed target.
 //! The same XML arrow, frame, cascade, layout and input tree cover every type.
 use super::{
-    AghanimStatus, HUD_CSS_INCLUDE, PrimaryAttribute, RoshanPit, RoshanStatus, TormentorSide,
-    TormentorStatus, Upgrade, aghanim,
+    AghanimStatus, HUD_CSS_INCLUDE, NEUTRAL_TIERS, NeutralItem, PrimaryAttribute, RoshanPit,
+    RoshanStatus, TierTime, TormentorSide, TormentorStatus, Upgrade, aghanim, neutrals,
 };
 use crate::{
     Document, Error, Image, LocKey, Locale, PanelId, PlayerText, Ratio, SpecialValue, Stock,
@@ -156,6 +156,8 @@ pub enum TooltipBody {
     },
     Aghanim(Box<AghanimStatus>),
     Boss(Boss),
+    Neutral(Box<NeutralItem>),
+    NeutralCrafting([TierTime; NEUTRAL_TIERS]),
     UnitDamageArmor(Box<UnitDamageArmor>),
     Text {
         title: Option<LocKey>,
@@ -191,6 +193,8 @@ impl TooltipBody {
             Self::Scan { .. } => "DOTATooltipRadar",
             Self::UnitDamageArmor(_) => "DOTATooltipUnitDamageArmor",
             Self::Aghanim(_) => aghanim::STATUS_TAG,
+            Self::Neutral(_) => neutrals::ITEM_TAG,
+            Self::NeutralCrafting(_) => neutrals::CRAFTING_TAG,
             Self::Boss(Boss::Roshan { .. }) => "DOTATooltipRoshanTimer",
             Self::Boss(Boss::Tormentor { .. }) => "DOTATooltipTormentorTimer",
             Self::Text { title: None, .. } => "TextTooltip",
@@ -243,7 +247,8 @@ pub(crate) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         ],
         true,
     )?;
-    compose_hero(stock, doc)
+    compose_hero(stock, doc)?;
+    neutrals::compose(stock, doc)
 }
 
 /// Mount stock `DOTATooltipAbility` + `DOTAAbilityDetails` + `TextTooltip` / `TitleTextTooltip`
@@ -623,6 +628,8 @@ impl Tooltips {
             }
             TooltipBody::Aghanim(status) => aghanim::bind(ui, id, status)?,
             TooltipBody::Boss(boss) => Self::boss(ui, id, boss)?,
+            TooltipBody::Neutral(item) => neutrals::bind_item(ui, id, item)?,
+            TooltipBody::NeutralCrafting(tiers) => neutrals::bind_crafting(ui, id, tiers)?,
             TooltipBody::Text {
                 title,
                 text,

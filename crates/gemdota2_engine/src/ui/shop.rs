@@ -1,10 +1,12 @@
 //! The installed columns own display order. A click names a registry product,
 //! never a search row index. Costs come from the displayed seat's inventory.
-use super::{HudPress, MatchHud};
+use super::{HudPress, MatchHud, neutrals};
 use crate::api::{Input, Presented, WorldFrame};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use dotaoss_core::ShopAccess;
-use dotaoss_proto::{ItemId, SlotId};
+use dotaoss_proto::{
+    Cheat, EntityId, HeroId, ItemId, NeutralEquipmentView, SlotId, Team, UnitView,
+};
 use gemdota2_assets::{ShopCatalog, ShopTab};
 use gemdota2_ui::{ActionId, Error, Image, PlayerText, Stock, hud};
 
@@ -17,6 +19,8 @@ const SHOP_TAB_NEUTRALS_KEY: u32 = (1 << 17) + 7;
 const SHOP_SEARCH_KEY: u32 = (1 << 17) + 4;
 const SHOP_CLEAR_QB_KEY: u32 = (1 << 17) + 5;
 const SHOP_STICKY_KEY: u32 = (1 << 17) + 6;
+const SHOP_VIEW_ALL_NEUTRALS_KEY: u32 = (1 << 17) + 8;
+const SHOP_VIEW_CRAFTING_KEY: u32 = (1 << 17) + 9;
 const SHOP_QB_BASE: u32 = (1 << 17) + 16;
 const SHOP_COMBINE_SELECTED: u32 = (1 << 17) + 32;
 const SHOP_COMBINE_PART_BASE: u32 = (1 << 17) + 40;
@@ -144,9 +148,47 @@ impl Purchase {
     }
 }
 
+/// What the demo gives to a hero, whoever plays it, for nothing.
+#[derive(Debug)]
+pub struct Gift {
+    pub(crate) shown: Presented,
+    pub(crate) to: EntityId,
+    pub(crate) cheat: Cheat,
+}
+
+/// The hero of the demo that what is taken from the shop goes to.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Recipient {
+    unit: EntityId,
+    /// Whether the player buys for it as in any match.
+    own: bool,
+    items: Vec<ItemId>,
+    neutral: Option<NeutralEquipmentView>,
+}
+
+impl Recipient {
+    pub fn new(unit: &UnitView, own: bool) -> Self {
+        Self {
+            unit: unit.id,
+            own,
+            items: unit.items.iter().flatten().map(|item| item.id).collect(),
+            neutral: unit.neutral,
+        }
+    }
+}
+
+struct Stocked {
+    item: ItemId,
+    secret: bool,
+    neutral: Option<hud::NeutralShelf>,
+}
+
 pub(super) struct Shop {
-    ids: Vec<ItemId>,
-    secret_flags: Vec<bool>,
+    stock: Vec<Stocked>,
+    recipient: Option<Recipient>,
+    /// Whether the Neutrals tab lists all the items.
+    all_neutrals: bool,
+    crafters: [Vec<hud::Crafter>; 2],
     offers: Vec<hud::Offer>,
     open: bool,
     tab: hud::ShopTab,
@@ -163,14 +205,16 @@ pub(super) struct Shop {
     sticky_cost: u32,
     in_shop_range: bool,
     revision: u64,
-    last: Option<(Presented, SlotId, bool)>,
+    last: Option<(Presented, SlotId, bool, Option<EntityId>)>,
 }
 
 impl Default for Shop {
     fn default() -> Self {
         Self {
-            ids: Vec::new(),
-            secret_flags: Vec::new(),
+            stock: Vec::new(),
+            recipient: None,
+            all_neutrals: false,
+            crafters: [Vec::new(), Vec::new()],
             offers: Vec::new(),
             open: false,
             tab: hud::ShopTab::Basics,
@@ -201,8 +245,7 @@ impl MatchHud {
         mut icon: impl FnMut(ItemId) -> Option<Image>,
     ) -> Result<Self, Error> {
         let mut products = Vec::new();
-        let mut ids = Vec::new();
-        let mut secret_flags = Vec::new();
+        let mut stocked = Vec::new();
         let locale = stock.locale();
         for column in &catalog.categories {
             let tab = match column.tab {
@@ -224,53 +267,42 @@ impl MatchHud {
                     tab,
                     icon(item),
                 )?);
-                ids.push(item);
-                secret_flags.push(entry.secret_shop);
+                stocked.push(Stocked {
+                    item,
+                    secret: entry.secret_shop,
+                    neutral: None,
+                });
             }
         }
-        // Append Dota 7.42a neutral item artifacts (Tiers 1..4) for the Neutrals shop tab.
-        for (tier_idx, tier) in dotaoss_core::NEUTRAL_CRAFTING.tiers.iter().enumerate() {
-            let tier_num = tier_idx + 1;
-            let Ok(category) = locale.token(&format!("DOTA_HUD_Shop_Neutral_Tier{tier_num}"))
-            else {
-                continue;
-            };
-            for pool in tier.artifact_pools {
-                for art in pool.artifacts {
-                    let item = art.item;
-                    if ids.contains(&item) {
-                        continue;
-                    }
-                    let Some(def) = dotaoss_core::item_def(item) else {
-                        continue;
-                    };
-                    let Ok(product) = hud::Product::from_key(
-                        locale,
-                        handle(item),
-                        def.key,
-                        category.clone(),
-                        hud::ShopTab::Neutrals,
-                        icon(item),
-                    ) else {
-                        continue;
-                    };
-                    products.push(product);
-                    ids.push(item);
-                    secret_flags.push(false);
-                }
-            }
+        for (shelf, item) in neutrals::shelves() {
+            let category = locale.token(&format!("DOTA_HUD_Shop_Neutral_Tier{}", shelf.tier))?;
+            let def = dotaoss_core::item_def(item)
+                .ok_or(Error::InvalidBinding("neutral item absent from registry"))?;
+            let product = hud::Product::from_key(
+                locale,
+                handle(item),
+                def.key,
+                category,
+                hud::ShopTab::Neutrals,
+                icon(item),
+            )?;
+            products.push(product.on_shelf(shelf));
+            stocked.push(Stocked {
+                item,
+                secret: false,
+                neutral: Some(shelf),
+            });
         }
         let mut result = Self::new(hud::Hud::with_history(
             stock, abilities, &products, history,
         )?);
-        result.shop.offers = Vec::with_capacity(ids.len());
-        result.shop.ids = ids;
-        result.shop.secret_flags = secret_flags;
+        result.shop.offers = Vec::with_capacity(stocked.len());
+        result.shop.stock = stocked;
         Ok(result)
     }
 
     pub fn open_shop(&mut self, tab: hud::ShopTab, query: Option<PlayerText>) -> Result<(), Error> {
-        if self.shop.ids.is_empty() {
+        if self.shop.stock.is_empty() {
             return Err(Error::InvalidBinding("no mounted products"));
         }
         if !self.shop.open || self.shop.tab != tab || self.shop.query != query {
@@ -291,7 +323,7 @@ impl MatchHud {
         if self.shop.open {
             self.close_shop();
             Ok(())
-        } else if !self.shop.ids.is_empty() {
+        } else if !self.shop.stock.is_empty() {
             self.open_shop(self.shop.tab, None)
         } else {
             Ok(())
@@ -348,24 +380,15 @@ impl MatchHud {
             .copied()
             .find(|&(_, _, avail)| avail)
             .or_else(|| self.shop.qb_item_costs.first().copied())?;
-        Some(Input::Buy(Purchase {
-            shown: displayed.stamp,
-            seat,
-            item,
-            cost,
-        }))
+        Some(self.shop.order(displayed.stamp, seat, item, cost))
     }
 
     pub fn buy_sticky_input(&self) -> Option<Input> {
         let displayed = self.shown?;
         let seat = displayed.command_seat?;
         let item = self.shop.sticky?;
-        Some(Input::Buy(Purchase {
-            shown: displayed.stamp,
-            seat,
-            item,
-            cost: self.shop.sticky_cost,
-        }))
+        let cost = self.shop.sticky_cost;
+        Some(self.shop.order(displayed.stamp, seat, item, cost))
     }
 
     pub fn close_shop(&mut self) {
@@ -383,7 +406,7 @@ fn handle(item: ItemId) -> hud::ItemId {
 
 impl Shop {
     pub fn toggle_action(&self) -> Option<ActionId> {
-        (!self.ids.is_empty()).then(|| ActionId::new(SHOP_TOGGLE_KEY, self.revision))
+        (!self.stock.is_empty()).then(|| ActionId::new(SHOP_TOGGLE_KEY, self.revision))
     }
 
     /// Whether the player could buy an item now, if the shop has it at all.
@@ -394,7 +417,7 @@ impl Shop {
 
     /// Whether the shop has an item at all.
     pub fn has(&self, item: ItemId) -> bool {
-        self.ids.contains(&item)
+        self.stock.iter().any(|stocked| stocked.item == item)
     }
 
     /// Open the shop at an item.
@@ -402,6 +425,38 @@ impl Shop {
         self.open = true;
         self.selected = Some(item);
         self.last = None;
+    }
+
+    /// Take an item, as a purchase of the player's own hero or as a gift to another of the demo.
+    fn order(&self, shown: Presented, seat: SlotId, item: ItemId, cost: u32) -> Input {
+        match &self.recipient {
+            Some(other) if !other.own => Input::Give(Gift {
+                shown,
+                to: other.unit,
+                cheat: Cheat::Item { item },
+            }),
+            _ => Input::Buy(Purchase {
+                shown,
+                seat,
+                item,
+                cost,
+            }),
+        }
+    }
+
+    /// Whether what is taken goes to another hero of the demo, which pays nothing.
+    pub fn gives(&self) -> bool {
+        self.recipient.as_ref().is_some_and(|other| !other.own)
+    }
+
+    /// Have the hero of the demo hold a neutral item. A match has no such thing to buy.
+    fn equip(&self, shown: Presented, shelf: hud::NeutralShelf, item: ItemId) -> Option<Input> {
+        let recipient = self.recipient.as_ref()?;
+        Some(Input::Give(Gift {
+            shown,
+            to: recipient.unit,
+            cheat: neutrals::equip(recipient.neutral.as_ref(), shelf, item)?,
+        }))
     }
 
     pub fn offer_cost(&self, item: ItemId) -> Option<u32> {
@@ -433,14 +488,19 @@ impl Shop {
         can_command: bool,
         quotes: Option<F>,
         item_icons: &BTreeMap<ItemId, Image>,
+        recipient: Option<Recipient>,
     ) -> Result<(), Error>
     where
         F: Fn(ItemId) -> Quote,
     {
+        self.recipient = recipient;
+        let gift = self.recipient.clone().filter(|recipient| !recipient.own);
+        let gift_to = gift.as_ref().map(|recipient| recipient.unit);
         let stamp = frame.presented();
         let owner_seat = seat.unwrap_or(SlotId(0));
-        let same_buyer = self.last.is_some_and(|(old, owner, prev_cmd)| {
+        let same_buyer = self.last.is_some_and(|(old, owner, prev_cmd, old_gift)| {
             owner == owner_seat
+                && old_gift == gift_to
                 && prev_cmd == can_command
                 && old.match_id == stamp.match_id
                 && old.viewer == stamp.viewer
@@ -449,7 +509,7 @@ impl Shop {
         let needs_refresh = !same_buyer
             || self
                 .last
-                .is_none_or(|(old, _, _)| old.sequence != stamp.sequence);
+                .is_none_or(|(old, ..)| old.sequence != stamp.sequence);
 
         if needs_refresh {
             let primary = seat
@@ -457,24 +517,36 @@ impl Shop {
                 .and_then(|p| dotaoss_core::hero_def(p.hero))
                 .and_then(|h| h.unit.primary);
             let eval_quote = |id: ItemId| -> Quote {
-                if let Some(q) = &quotes {
-                    q(id)
-                } else {
-                    let def = dotaoss_core::item_def(id);
-                    let cost = def.map_or(0, |d| d.cost.max(0) as u32);
-                    let parts = fallback_leaf_parts(id, primary);
-                    Quote {
-                        gold: cost,
-                        recipe_gold: cost,
-                        parts,
+                if let Some(q) = quotes.as_ref().filter(|_| gift.is_none()) {
+                    return q(id);
+                }
+                let def = dotaoss_core::item_def(id);
+                let cost = def.map_or(0, |d| d.cost.max(0) as u32);
+                let unbuyable = Quote {
+                    gold: cost,
+                    recipe_gold: cost,
+                    parts: fallback_leaf_parts(id, primary),
+                    access: ShopAccess {
+                        base: false,
+                        secret: false,
+                    },
+                    availability: PurchaseAvailability::NoBuyer,
+                    stock: None,
+                    owned: false,
+                };
+                // The demo asks a hero that it gives to for nothing, wherever the hero is.
+                match &gift {
+                    Some(recipient) => Quote {
+                        gold: 0,
                         access: ShopAccess {
-                            base: false,
-                            secret: false,
+                            base: true,
+                            secret: true,
                         },
-                        availability: PurchaseAvailability::NoBuyer,
-                        stock: None,
-                        owned: false,
-                    }
+                        availability: PurchaseAvailability::Available,
+                        owned: recipient.items.contains(&id),
+                        ..unbuyable
+                    },
+                    None => unbuyable,
                 }
             };
             let is_secret_item =
@@ -541,12 +613,14 @@ impl Shop {
                 if quotes.is_none() && can_command {
                     return Err(Error::InvalidBinding("missing buyer"));
                 }
-                for index in 0..self.ids.len() {
-                    let id = self.ids[index];
-                    let terms = eval_quote(id);
+                for index in 0..self.stock.len() {
+                    let id = self.stock[index].item;
+                    let mut terms = eval_quote(id);
+                    if self.stock[index].neutral.is_some() && self.recipient.is_some() {
+                        terms.availability = PurchaseAvailability::Available;
+                    }
                     let item = handle(id);
-                    let secret_shop = self.secret_flags.get(index).copied().unwrap_or(false)
-                        || is_secret_item(id);
+                    let secret_shop = self.stock[index].secret || is_secret_item(id);
                     let at_other_shop = terms.availability == PurchaseAvailability::NoShop;
                     let mut offer = hud::Offer {
                         item,
@@ -556,7 +630,7 @@ impl Shop {
                         can_purchase: can_command && terms.available(),
                         secret_shop,
                         at_other_shop,
-                        action: ActionId::new(FIRST_PRODUCT + u32::from(id.0), self.revision),
+                        action: ActionId::new(FIRST_PRODUCT + index as u32, self.revision),
                     };
                     if let Some(old) = self.offers.get(index) {
                         if same_buyer
@@ -627,7 +701,7 @@ impl Shop {
                         }
                     }
                     let mut builds_into = Vec::new();
-                    for &cand_id in &self.ids {
+                    for cand_id in self.stock.iter().map(|stocked| stocked.item) {
                         if builds_into.len() >= hud::MAX_COMBINE_UPGRADES {
                             break;
                         }
@@ -655,7 +729,7 @@ impl Shop {
                     }
                 });
             }
-            self.last = Some((stamp, owner_seat, can_command));
+            self.last = Some((stamp, owner_seat, can_command, gift_to));
         }
         Ok(())
     }
@@ -688,8 +762,34 @@ impl Shop {
             search_action: Some(ActionId::new(SHOP_SEARCH_KEY, self.revision)),
             search_focused: self.search_focused,
             combines: self.combines.as_ref(),
+            neutrals: hud::NeutralsView {
+                all: self.all_neutrals,
+                view_all_action: Some(ActionId::new(SHOP_VIEW_ALL_NEUTRALS_KEY, self.revision)),
+                view_team_action: Some(ActionId::new(SHOP_VIEW_CRAFTING_KEY, self.revision)),
+                opens: neutrals::tier_times(None).map(|tier| tier.opens),
+                crafters: self.crafters.each_ref().map(Vec::as_slice),
+            },
             quickbuy,
         }
+    }
+
+    /// Look at how the heroes come along with their neutral items.
+    pub fn watch_crafters(
+        &mut self,
+        frame: &WorldFrame<'_>,
+        faces: &BTreeMap<HeroId, Image>,
+        items: &BTreeMap<ItemId, Image>,
+    ) {
+        if !self.open || self.tab != hud::ShopTab::Neutrals {
+            return;
+        }
+        let viewer = frame.perspective().viewer();
+        self.crafters = [Team::Radiant, Team::Dire].map(|team| {
+            if viewer.is_some_and(|viewer| viewer != team) {
+                return Vec::new();
+            }
+            neutrals::crafters(frame.players(), team, faces, items).collect()
+        });
     }
 
     pub fn resolve(
@@ -706,7 +806,7 @@ impl Shop {
                 self.search_focused = false;
                 self.search_text.clear();
                 self.query = None;
-            } else if !self.ids.is_empty() {
+            } else if !self.stock.is_empty() {
                 self.open = true;
             }
             self.last = None;
@@ -718,26 +818,14 @@ impl Shop {
             return Some(HudPress::HudStateChanged);
         }
         if key == SHOP_STICKY_KEY {
-            let seat = seat?;
-            let item = self.sticky?;
-            return Some(HudPress::Command(Input::Buy(Purchase {
-                shown,
-                seat,
-                item,
-                cost: self.sticky_cost,
-            })));
+            let order = self.order(shown, seat?, self.sticky?, self.sticky_cost);
+            return Some(HudPress::Command(order));
         }
         if let Some(idx) = key.checked_sub(SHOP_QB_BASE)
             && (idx as usize) < hud::MAX_QUICKBUY_SLOTS
         {
-            let seat = seat?;
             let &(item, cost, _) = self.qb_item_costs.get(idx as usize)?;
-            return Some(HudPress::Command(Input::Buy(Purchase {
-                shown,
-                seat,
-                item,
-                cost,
-            })));
+            return Some(HudPress::Command(self.order(shown, seat?, item, cost)));
         }
         if !self.open {
             return None;
@@ -760,6 +848,10 @@ impl Shop {
             self.last = None;
             return Some(HudPress::HudStateChanged);
         }
+        if matches!(key, SHOP_VIEW_ALL_NEUTRALS_KEY | SHOP_VIEW_CRAFTING_KEY) {
+            self.all_neutrals = key == SHOP_VIEW_ALL_NEUTRALS_KEY;
+            return Some(HudPress::HudStateChanged);
+        }
         if key == SHOP_SEARCH_KEY {
             self.search_focused = true;
             return Some(HudPress::HudStateChanged);
@@ -773,12 +865,7 @@ impl Shop {
             }
             if let Some(seat) = seat {
                 let cost = self.combines.as_ref().map_or(0, |c| c.recipe_gold);
-                return Some(HudPress::Command(Input::Buy(Purchase {
-                    shown,
-                    seat,
-                    item,
-                    cost,
-                })));
+                return Some(HudPress::Command(self.order(shown, seat, item, cost)));
             }
             return Some(HudPress::HudStateChanged);
         }
@@ -806,36 +893,46 @@ impl Shop {
             self.last = None;
             return Some(HudPress::HudStateChanged);
         }
-        let row = self.offers.iter().find(|offer| offer.action == action)?;
-        let item = ItemId(u16::try_from(key.checked_sub(FIRST_PRODUCT)?).ok()?);
+        let index = key.checked_sub(FIRST_PRODUCT)? as usize;
+        let cost = self
+            .offers
+            .get(index)
+            .filter(|offer| offer.action == action)?
+            .cost;
+        let stocked = self.stock.get(index)?;
+        let item = stocked.item;
         self.selected = Some(item);
+        // No match has neutral items for gold, so that a press only shows what is made of one.
+        if stocked.neutral.is_some() {
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
         if shift {
             self.quick_buy = Some(item);
             self.last = None;
             return Some(HudPress::HudStateChanged);
         }
         if let Some(seat) = seat {
-            return Some(HudPress::Command(Input::Buy(Purchase {
-                shown,
-                seat,
-                item,
-                cost: row.cost,
-            })));
+            return Some(HudPress::Command(self.order(shown, seat, item, cost)));
         }
         self.last = None;
         Some(HudPress::HudStateChanged)
     }
 
-    pub fn buy_hovered(&self, item: ItemId, shown: Presented, seat: SlotId) -> Option<HudPress> {
+    pub fn buy_hovered(
+        &self,
+        item: ItemId,
+        shelf: Option<hud::NeutralShelf>,
+        shown: Presented,
+        seat: SlotId,
+    ) -> Option<HudPress> {
+        if let Some(shelf) = shelf {
+            return self.equip(shown, shelf, item).map(HudPress::Command);
+        }
         let cost = self
             .offer_cost(item)
             .or_else(|| dotaoss_core::item_def(item).map(|d| d.cost.max(0) as u32))?;
-        Some(HudPress::Command(Input::Buy(Purchase {
-            shown,
-            seat,
-            item,
-            cost,
-        })))
+        Some(HudPress::Command(self.order(shown, seat, item, cost)))
     }
 }
 

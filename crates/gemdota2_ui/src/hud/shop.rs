@@ -1,4 +1,4 @@
-use super::{HUD_CSS_INCLUDE, ItemId};
+use super::{HUD_CSS_INCLUDE, ItemId, NeutralPart, NeutralShelf, NeutralsView, neutrals};
 use crate::{
     ActionId, Document, Error, Image, LocKey, Locale, PanelId, PlayerText, Stock, Ui, UiText,
     stock::{element, root, widget},
@@ -85,6 +85,8 @@ pub struct Product {
     pub category: LocKey,
     pub tab: ShopTab,
     pub icon: Option<Image>,
+    /// Of what the Neutrals tab has. An enchantment is there once for each tier that has it.
+    pub neutral: Option<NeutralShelf>,
 }
 
 impl Product {
@@ -105,7 +107,21 @@ impl Product {
             category,
             tab,
             icon,
+            neutral: None,
         })
+    }
+
+    #[must_use]
+    pub fn on_shelf(self, shelf: NeutralShelf) -> Self {
+        Self {
+            neutral: Some(shelf),
+            ..self
+        }
+    }
+
+    fn is_enchantment(&self) -> bool {
+        let shelf = self.neutral;
+        shelf.is_some_and(|shelf| shelf.part == NeutralPart::Enchantment)
     }
 }
 
@@ -187,6 +203,7 @@ pub struct ShopView<'a> {
     pub search_action: Option<ActionId>,
     pub search_focused: bool,
     pub combines: Option<&'a CombineTree>,
+    pub neutrals: NeutralsView<'a>,
     pub quickbuy: QuickBuyView<'a>,
 }
 
@@ -210,13 +227,13 @@ pub(super) fn compose(
         .snippets
         .iter()
         .find(|s| s.name == "NeutralItemsTier")
-        .map(|s| s.panel.clone());
+        .ok_or_else(|| Error::MissingSnippet("NeutralItemsTier".into()))?
+        .panel
+        .clone();
+    neutrals::compose_crafters(&mut sheet)?;
     let shop = root(&mut sheet)?;
     shop.classes.push("ShowMainShop".into());
     shop.classes.push("ShopLarge".into());
-    if let Ok(neutrals_cat) = element(shop, "GridNeutralsCategory") {
-        neutrals_cat.classes.push("ShowAllNeutralItems".into());
-    }
     let mut search = stock.layout("DOTAHUDShopSearchResults")?;
     let template = search
         .snippets
@@ -232,7 +249,7 @@ pub(super) fn compose(
     let mut upgrade_cols: Vec<heatel::panorama::Panel> = Vec::new();
     let mut neutral_tiers: Vec<heatel::panorama::Panel> = Vec::new();
     for (index, p) in products.iter().enumerate() {
-        if !seen.insert(p.id) {
+        if !seen.insert((p.id, p.neutral.map(|shelf| shelf.tier))) {
             return Err(Error::InvalidBinding("duplicate catalog item"));
         }
         let cell = widget("DOTAShopItem", format!("Product{index}"));
@@ -259,22 +276,23 @@ pub(super) fn compose(
             ShopTab::Neutrals => {
                 if previous != Some((&p.category, p.tab)) {
                     previous = Some((&p.category, p.tab));
-                    let mut tier = neutral_tier_snippet
-                        .as_ref()
-                        .cloned()
-                        .unwrap_or_else(|| column.clone());
+                    let mut tier = neutral_tier_snippet.clone();
                     tier.id = Some(format!("ShopColumn{index}"));
                     tier.classes
                         .push(format!("NeutralTier{}", neutral_tiers.len() + 1));
                     neutral_tiers.push(tier);
                 }
                 let tier = neutral_tiers.last_mut().ok_or(Error::NoRoot)?;
-                if let Ok(list) = element(tier, "NeutralItemsList") {
-                    list.children.push(cell);
+                let list = if p.is_enchantment() {
+                    "NeutralEnhancementsList"
                 } else {
-                    element(tier, "ShopItemsContainer")?.children.push(cell);
-                }
+                    "NeutralItemsList"
+                };
+                element(tier, list)?.children.push(cell);
             }
+        }
+        if p.is_enchantment() {
+            continue;
         }
         let mut result = template.clone();
         result.id = Some(format!("Result{index}"));
@@ -366,12 +384,16 @@ pub(super) fn compose(
 }
 
 struct Listing {
-    item: ItemId,
     grid: PanelId,
-    result: PanelId,
+    found: Option<Found>,
+    last: Option<Offer>,
+}
+
+/// A row among what a search finds.
+struct Found {
+    row: PanelId,
     purchase: PanelId,
     searchable: String,
-    last: Option<Offer>,
 }
 
 struct CombinePanels {
@@ -419,6 +441,7 @@ pub(super) struct Shop {
     catalog_bound: bool,
     combines: Option<CombinePanels>,
     quickbuy: Option<QuickBuyPanels>,
+    crafting: neutrals::Crafting,
     filter: Option<(ShopTab, Option<PlayerText>)>,
     open: Option<bool>,
     last_combines: Option<Option<CombineTree>>,
@@ -486,6 +509,7 @@ impl Shop {
                 slots,
             })
         });
+        let crafting = neutrals::Crafting::new(ui, host)?;
         Ok(Self {
             host,
             grid,
@@ -499,6 +523,7 @@ impl Shop {
             catalog_bound: catalog.is_empty(),
             combines,
             quickbuy,
+            crafting,
             filter: None,
             open: None,
             last_combines: None,
@@ -508,18 +533,30 @@ impl Shop {
         })
     }
 
+    /// What the shop itself has at a panel, or around it.
+    pub fn product_at_panel(&self, ui: &Ui, panel: PanelId) -> Option<&Product> {
+        let mut cursor = Some(panel);
+        while let Some(id) = cursor {
+            let holds = |row: &Listing| {
+                let mut found = row.found.iter();
+                row.grid == id || found.any(|found| found.row == id || found.purchase == id)
+            };
+            if let Some(index) = self.listings.iter().position(holds) {
+                return self.catalog.get(index);
+            }
+            cursor = ui.panel(id).ok()?.parent;
+        }
+        None
+    }
+
     /// Resolve which `ItemId` is bound to a hovered `DOTAShopItem` (or its child) across
     /// the main shop grid, search results, recipe component tree, quick-buy, and sticky slot.
     pub fn item_at_panel(&self, ui: &Ui, panel: PanelId) -> Option<ItemId> {
+        if let Some(product) = self.product_at_panel(ui, panel) {
+            return Some(product.id);
+        }
         let mut cursor = Some(panel);
         while let Some(id) = cursor {
-            if let Some(row) = self
-                .listings
-                .iter()
-                .find(|r| r.grid == id || r.purchase == id || r.result == id)
-            {
-                return Some(row.item);
-            }
             if let Some((_, item)) = self.combine_items.iter().find(|&&(p, _)| p == id) {
                 return Some(*item);
             }
@@ -531,10 +568,12 @@ impl Shop {
         None
     }
 
-    fn ensure_catalog_bound(&mut self, ui: &mut Ui) -> Result<(), Error> {
+    fn ensure_catalog_bound(&mut self, ui: &mut Ui, view: &ShopView<'_>) -> Result<(), Error> {
         if self.catalog_bound {
             return Ok(());
         }
+        let everyone = ui.resolve(self.grid, "NeutralItemsSelectAllButton")?;
+        ui.toggle(everyone, "Active", true)?;
         let mut grid_columns: std::collections::BTreeMap<usize, PanelId> =
             std::collections::BTreeMap::new();
         let mut grid_products: std::collections::BTreeMap<usize, PanelId> =
@@ -566,7 +605,6 @@ impl Shop {
         }
         let mut listings = Vec::with_capacity(self.catalog.len());
         let mut previous = None;
-        let mut neutral_tier = 0i32;
         for (index, item) in self.catalog.iter().enumerate() {
             if previous != Some((&item.category, item.tab)) {
                 previous = Some((&item.category, item.tab));
@@ -574,10 +612,12 @@ impl Shop {
                     .get(&index)
                     .copied()
                     .ok_or_else(|| Error::MissingPanel(format!("ShopColumn{index}")))?;
-                if item.tab == ShopTab::Neutrals {
-                    neutral_tier += 1;
-                    ui.number(column, "tier_number", neutral_tier)?;
-                    ui.string(column, "tier_times", UiText::Player(PlayerText::default()))?;
+                if let Some(shelf) = item.neutral {
+                    let opens = usize::from(shelf.tier).checked_sub(1);
+                    let opens = opens.and_then(|tier| view.neutrals.opens.get(tier));
+                    let opens = opens.ok_or(Error::InvalidBinding("no such neutral tier"))?;
+                    ui.number(column, "tier_number", i32::from(shelf.tier))?;
+                    ui.string(column, "tier_times", neutrals::opening(*opens)?)?;
                 } else {
                     ui.string(
                         column,
@@ -590,26 +630,25 @@ impl Shop {
                 .get(&index)
                 .copied()
                 .ok_or_else(|| Error::MissingPanel(format!("Product{index}")))?;
-            let result = result_rows
-                .get(&index)
-                .copied()
-                .ok_or_else(|| Error::MissingPanel(format!("Result{index}")))?;
-            let purchase = ui.resolve(result, "ShopItem")?;
-            for panel in [cell, purchase] {
-                ui.bind_image(ui.resolve(panel, "ItemImage")?, item.icon.clone())?;
-            }
-            ui.string(result, "item_name", UiText::Token(item.name.clone()))?;
-            let mut searchable = ui.locale.get(&item.name).unwrap_or_default().to_lowercase();
-            if let Some(alias) = item.alias.as_ref().and_then(|key| ui.locale.get(key)) {
-                searchable.push(' ');
-                searchable.push_str(&alias.to_lowercase());
-            }
+            ui.bind_image(ui.resolve(cell, "ItemImage")?, item.icon.clone())?;
+            let found = result_rows.get(&index).map(|&row| {
+                let purchase = ui.resolve(row, "ShopItem")?;
+                ui.bind_image(ui.resolve(purchase, "ItemImage")?, item.icon.clone())?;
+                ui.string(row, "item_name", UiText::Token(item.name.clone()))?;
+                let mut searchable = ui.locale.get(&item.name).unwrap_or_default().to_lowercase();
+                if let Some(alias) = item.alias.as_ref().and_then(|key| ui.locale.get(key)) {
+                    searchable.push(' ');
+                    searchable.push_str(&alias.to_lowercase());
+                }
+                Ok::<_, Error>(Found {
+                    row,
+                    purchase,
+                    searchable,
+                })
+            });
             listings.push(Listing {
-                item: item.id,
                 grid: cell,
-                result,
-                purchase,
-                searchable,
+                found: found.transpose()?,
                 last: None,
             });
         }
@@ -648,7 +687,7 @@ impl Shop {
         if !view.open {
             return Ok(());
         }
-        self.ensure_catalog_bound(ui)?;
+        self.ensure_catalog_bound(ui, view)?;
         ui.bind_action(self.basics_tab, view.basics_tab_action)?;
         ui.bind_action(self.upgrades_tab, view.upgrades_tab_action)?;
         if let Some(neutrals_tab) = self.neutrals_tab {
@@ -664,30 +703,36 @@ impl Shop {
             self.filter(ui, view)?;
             self.filter = Some((view.tab, view.query.clone()));
         }
-        for (row, &fact) in self.listings.iter_mut().zip(view.offers) {
+        let products = self.catalog.iter().zip(view.offers);
+        for (row, (product, &fact)) in self.listings.iter_mut().zip(products) {
             if row.last == Some(fact) {
                 continue;
             }
-            for cell in [row.grid, row.purchase] {
+            // Nobody buys a neutral item, so that no frame tells whether it can be bought.
+            let sold = product.neutral.is_none();
+            let purchase = row.found.as_ref().map(|found| found.purchase);
+            for cell in [Some(row.grid), purchase].into_iter().flatten() {
                 ui.bind_action(cell, Some(fact.action))?;
                 bind_shop_item_classes(
                     ui,
                     cell,
                     ShopItemState {
-                        can_purchase: fact.can_purchase,
+                        can_purchase: fact.can_purchase && sold,
                         secret_shop: fact.secret_shop,
-                        at_other_shop: fact.at_other_shop,
+                        at_other_shop: fact.at_other_shop && sold,
                         out_of_stock: fact.stock == Some(0),
                         owned: fact.owned,
                         stock: fact.stock,
                     },
                 )?;
             }
-            ui.number(row.result, "item_cost", fact.cost as i32)?;
+            if let Some(found) = &row.found {
+                ui.number(found.row, "item_cost", fact.cost as i32)?;
+            }
             row.last = Some(fact);
         }
-        self.bind_combines(ui, view.combines)?;
-        Ok(())
+        self.crafting.bind(ui, &view.neutrals)?;
+        self.bind_combines(ui, view.combines)
     }
 
     fn bind_combines(&mut self, ui: &mut Ui, tree: Option<&CombineTree>) -> Result<(), Error> {
@@ -938,11 +983,11 @@ impl Shop {
         }
         if searching {
             let mut empty = true;
-            for item in &self.listings {
+            for item in self.listings.iter().filter_map(|row| row.found.as_ref()) {
                 let show = query
                     .split_whitespace()
                     .all(|s| item.searchable.contains(s));
-                ui.set_visible(item.result, show)?;
+                ui.set_visible(item.row, show)?;
                 empty &= !show;
             }
             ui.toggle(self.results, "Empty", empty)?;

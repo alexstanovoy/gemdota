@@ -3300,6 +3300,15 @@ impl Hydrated {
     }
 }
 
+/// Whether an item is only Madstone on its way to a player: a hero takes it up without being told
+/// to, and has nothing to use or to carry of it.
+fn is_madstone(key: &str) -> bool {
+    let item = dotaoss_core::item_by_key(key).and_then(dotaoss_core::item_def);
+    item.is_some_and(|item| {
+        item.auto_pickup_radius > 0 && matches!(item.effect, dotaoss_core::UseSpec::None)
+    })
+}
+
 fn resolve_hero_demo_addon_event(
     addon: &gemdota2_assets::HeroDemoAddon,
     ctx: gemdota2_engine::api::DemoContext,
@@ -3335,7 +3344,15 @@ fn resolve_hero_demo_addon_event(
         invulnerable: ctx.invulnerable,
         hero_at: ctx.hero_at,
     };
-    let cheats = dotaoss_client::hero_demo::hero_demo_cheats(&effect, &demo_state);
+    let mut cheats = dotaoss_client::hero_demo::hero_demo_cheats(&effect, &demo_state);
+    let gives_madstone = effect.strings.iter().any(|string| is_madstone(string));
+    if effect.calls.iter().any(|call| call == "AddItemByName") && gives_madstone {
+        // The rules count it on the player instead of giving the item.
+        let bundle = dotaoss_core::NEUTRAL_CRAFTING.bundle.normal.first();
+        cheats.extend(bundle.map(|award| dotaoss_proto::Cheat::Madstone {
+            amount: u16::from(award.primary),
+        }));
+    }
     let host_command =
         dotaoss_client::hero_demo::hero_demo_host_command(&effect).map(|cmd| match cmd {
             dotaoss_client::hero_demo::HostCommand::Pause => {
@@ -3373,6 +3390,17 @@ mod synthetic_vmdl;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_bundle_that_neutral_creeps_drop_is_madstone() {
+        let items =
+            (0..u16::MAX).filter_map(|id| dotaoss_core::item_def(dotaoss_proto::ItemId(id)));
+        let madstone: Vec<_> = items
+            .map(|item| item.key)
+            .filter(|key| is_madstone(key))
+            .collect();
+        assert_eq!(madstone, ["item_madstone_bundle"]);
+    }
 
     /// What particles that pick their parts so may show of a model with the mesh groups, of which
     /// those named `empty` have no mesh.

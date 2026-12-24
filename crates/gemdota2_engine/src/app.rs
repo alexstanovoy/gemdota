@@ -193,6 +193,7 @@ pub enum Input {
     Courier(Presented, crate::api::CourierCommand),
     EndTurn,
     Buy(crate::api::Purchase),
+    Give(crate::api::Gift),
     Transport(Control),
     Perspective(Perspective),
     Focus(Option<SlotId>),
@@ -588,6 +589,23 @@ impl<S: SessionPort> ClientApp<S> {
 
     pub fn last_dispatch(&self) -> Option<Instant> {
         self.queue.consumed().map(|(at, _)| at)
+    }
+
+    /// Queue an order that the world has routed.
+    fn send(&mut self, at: Instant, routed: RoutedOrder) -> Result<(), AppError<S::Error>> {
+        let outbox = &mut self.outbox;
+        self.session
+            .issue(routed, |outgoing| {
+                if outbox.len() >= OUTBOX {
+                    return Err(AppError::Backpressure);
+                }
+                outbox.push_back(Transmission {
+                    at,
+                    message: outgoing.message(),
+                });
+                Ok(())
+            })
+            .map_err(AppError::Session)?
     }
 
     /// Remove the oldest transmission only once a framed sink takes ownership.
@@ -1177,6 +1195,16 @@ impl<S: SessionPort> ClientApp<S> {
                 }
                 return Ok(());
             }
+            Input::Give(gift) if playing => {
+                let seat = auth.seat.ok_or(InputError::Unauthorized)?;
+                let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
+                let action = Action::UnitCheat {
+                    cheat: gift.cheat,
+                    skip_own_hero: false,
+                };
+                let routed = world.route_for(gift.shown, seat, Some(gift.to), action)?;
+                return self.send(at, routed);
+            }
             Input::Buy(purchase) if playing => {
                 let seat = auth.seat.ok_or(InputError::Unauthorized)?;
                 let routed = self
@@ -1184,20 +1212,7 @@ impl<S: SessionPort> ClientApp<S> {
                     .as_ref()
                     .ok_or(InputError::WrongPhase)?
                     .purchase(purchase, seat, &self.session)?;
-                let outbox = &mut self.outbox;
-                self.session
-                    .issue(routed, |outgoing| {
-                        if outbox.len() >= OUTBOX {
-                            return Err(AppError::Backpressure);
-                        }
-                        outbox.push_back(Transmission {
-                            at,
-                            message: outgoing.message(),
-                        });
-                        Ok(())
-                    })
-                    .map_err(AppError::Session)??;
-                return Ok(());
+                return self.send(at, routed);
             }
             Input::Courier(stamp, command) if playing => {
                 let seat = auth.seat.ok_or(InputError::Unauthorized)?;
@@ -1206,20 +1221,7 @@ impl<S: SessionPort> ClientApp<S> {
                     .as_ref()
                     .ok_or(InputError::WrongPhase)?
                     .route_courier(stamp, seat, command)?;
-                let outbox = &mut self.outbox;
-                self.session
-                    .issue(routed, |outgoing| {
-                        if outbox.len() >= OUTBOX {
-                            return Err(AppError::Backpressure);
-                        }
-                        outbox.push_back(Transmission {
-                            at,
-                            message: outgoing.message(),
-                        });
-                        Ok(())
-                    })
-                    .map_err(AppError::Session)??;
-                return Ok(());
+                return self.send(at, routed);
             }
             Input::EndTurn if playing => {
                 if auth.seat.is_none() {
