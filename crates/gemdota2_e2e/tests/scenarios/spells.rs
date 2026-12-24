@@ -7,19 +7,21 @@ use super::{
     viewer::Viewer,
 };
 mod change;
+mod over;
+use change::Picture;
 use gemdota2_testkit::{
     Expected,
     capture::{
         CaptureBackend, FrameCapture, FrameSpec, NativeHarness, ParityPolicy, WebHarness,
         compare_captures, save_comparison_artifacts, save_json, save_png,
-        spells::{LATE_STAGES, Moment, PLACES, SPELL_STAGES, STAGE, SpellStage, place_spec},
+        spells::{LATE_STAGES, PLACES, SPELL_STAGES, STAGE, SpellStage, place_spec},
     },
     expect,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::OnceLock,
 };
 
@@ -328,23 +330,30 @@ const NOT_SHOWN: [(&str, &str); 6] = [
     ("windrunner_tailwind_maintain_tail", "she stands still"),
 ];
 
-/// Each stage at each moment the game was filmed at.
-fn moments() -> impl Iterator<Item = (&'static SpellStage, &'static Moment)> {
+/// Each stage at each moment the game was filmed at, in milliseconds after the order.
+fn moments() -> impl Iterator<Item = (&'static SpellStage, u32)> {
     let stages = SPELL_STAGES.iter();
-    stages.flat_map(|stage| stage.moments.iter().map(move |moment| (stage, moment)))
+    stages.flat_map(|stage| stage.filmed.iter().map(move |after| (stage, *after)))
 }
 
-/// What the harness draws: every moment, then every place.
+/// Those the browser draws too: a moment early on and the one in the middle.
+fn compared() -> impl Iterator<Item = (&'static SpellStage, u32)> {
+    moments().filter(|(stage, after)| [stage.filmed[1], stage.listed()].contains(after))
+}
+
+/// What the harness draws: the moments that are compared, then every place.
 fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
     let pack = attack_pack_dir(native);
-    let spells = moments().map(|(stage, moment)| stage.spec(moment, pack));
+    let spells = compared().map(|(stage, after)| stage.spec_of_picture(after, pack));
     let places = PLACES.iter().map(|(id, _)| place_spec(id, pack));
     spells.chain(places).collect()
 }
 
-/// The names of what is drawn, as the game's pictures have them.
-fn pictures() -> impl Iterator<Item = PathBuf> {
-    let spells = moments().map(|(stage, moment)| stage.picture(moment));
+/// The names of some moments and of every place, as the game's pictures have them.
+fn pictures(
+    moments: impl Iterator<Item = (&'static SpellStage, u32)>,
+) -> impl Iterator<Item = PathBuf> {
+    let spells = moments.map(|(stage, after)| stage.picture(after));
     let places = PLACES
         .iter()
         .map(|(id, _)| PathBuf::from(id).join("01.png"));
@@ -372,32 +381,77 @@ fn roots_of(stage: &SpellStage) -> Vec<String> {
     rows.map(|(_, root, _)| path_of(root)).collect()
 }
 
-/// The stage of each spell just before the order.
-fn stages_before() -> &'static [FrameCapture] {
-    static FRAMES: OnceLock<Vec<FrameCapture>> = OnceLock::new();
-    FRAMES.get_or_init(|| {
+/// A stage that was watched once, from before the order to the last moment the game was filmed at.
+struct Film {
+    before: Picture,
+    /// One for each moment.
+    pictures: Vec<Picture>,
+    /// The systems that drew something on any frame in between.
+    systems: BTreeSet<String>,
+}
+
+fn films() -> &'static [Film] {
+    static FILMS: OnceLock<Vec<Film>> = OnceLock::new();
+    FILMS.get_or_init(|| {
         let native = native_harness();
-        let pack = attack_pack_dir(native);
-        let specs = SPELL_STAGES.iter().map(|stage| stage.spec_before(pack));
-        let specs: Vec<_> = specs.collect();
         let _gpu = super::gpu_permit();
-        native.capture_batch(&specs).expect("capture the stages")
+        SPELL_STAGES
+            .iter()
+            .map(|stage| film(native, stage))
+            .collect()
     })
 }
 
-/// Saves every frame, for whoever wants to look at them beside those of the game.
+/// Saves each picture of it too, for whoever wants to look at them beside those of the game.
+fn film(native: &NativeHarness, stage: &SpellStage) -> Film {
+    let pack = attack_pack_dir(native);
+    let before = stage.spec_before(pack);
+    let mut viewer = Viewer::with_screen(native, &before, STAGE, before.viewport);
+    viewer.seek(before.play_from_tick.expect("ticks before the order"));
+    let mut systems = BTreeSet::new();
+    let mut take = |spec: &FrameSpec, picture: PathBuf| {
+        viewer.film_to(spec, |presenter| {
+            let effects = presenter.effect_snapshots().into_iter();
+            let draws = effects.flat_map(|effect| effect.draws);
+            systems.extend(draws.filter(|draw| draw.count > 0).map(|draw| draw.system));
+        });
+        let pixels = viewer.pixels(native);
+        if let Some(path) = saved_at(&picture) {
+            let [width, height] = spec.viewport;
+            save_png(&path, width, height, &pixels).expect("write a picture");
+        }
+        change::of_pixels(spec.viewport, &pixels)
+    };
+    let before = take(&before, PathBuf::from(stage.id).join("00_before.png"));
+    let pictures = stage.filmed.iter();
+    let pictures = pictures
+        .map(|after| take(&stage.spec_of_picture(*after, pack), stage.picture(*after)))
+        .collect();
+    Film {
+        before,
+        pictures,
+        systems,
+    }
+}
+
+/// Where a picture is to be saved, if it is.
+fn saved_at(picture: &Path) -> Option<PathBuf> {
+    let path = capture_out_dir()?.join("spells").join(picture);
+    fs::create_dir_all(path.parent().expect("a directory")).expect("make a directory");
+    Some(path)
+}
+
 #[test]
 fn every_spell_can_be_looked_at() {
-    let Some(out) = capture_out_dir() else {
+    if capture_out_dir().is_none() {
         return;
-    };
-    let before = SPELL_STAGES
-        .iter()
-        .map(|stage| PathBuf::from(stage.id).join("00_before.png"));
-    let before = before.zip(stages_before());
-    for (picture, frame) in pictures().zip(frames()).chain(before) {
-        let path = out.join("spells").join(picture);
-        fs::create_dir_all(path.parent().expect("a directory")).expect("make a directory");
+    }
+    expect(
+        films().len(),
+        Expected::contract("each stage is filmed", SPELL_STAGES.len()),
+    );
+    for (picture, frame) in pictures(compared()).zip(frames()) {
+        let path = saved_at(&picture).expect("a place to save it at");
         let [width, height] = [frame.meta.viewport[0], frame.meta.viewport[1]];
         save_png(&path, width, height, &frame.rgba8).expect("write a frame");
         save_json(&path.with_extension("json"), frame).expect("write what is known of a frame");
@@ -413,7 +467,7 @@ fn game_pictures() -> Option<PathBuf> {
 /// same sparks.
 #[test]
 fn every_moment_of_a_spell_has_a_picture_of_the_game() {
-    let pictures: BTreeSet<_> = pictures().collect();
+    let pictures: BTreeSet<_> = pictures(moments()).collect();
     let missing: Vec<_> = game_pictures()
         .into_iter()
         .flat_map(|at| pictures.iter().map(move |picture| at.join(picture)))
@@ -428,36 +482,15 @@ fn every_moment_of_a_spell_has_a_picture_of_the_game() {
     );
 }
 
-/// Milliseconds after the order at which each spell is looked at besides, for what lives too short to
-/// be on a picture.
-const BETWEEN: [u32; 5] = [330, 480, 700, 1000, 1400];
-
 #[test]
 fn a_spell_is_shown_with_every_system_the_game_has_for_it() {
-    let native = native_harness();
-    let pack = attack_pack_dir(native);
-    let stages = SPELL_STAGES.iter();
-    let between = stages.flat_map(|stage| BETWEEN.map(|after| (stage, after)));
-    let between: Vec<_> = between.collect();
-    let specs = between
-        .iter()
-        .map(|(stage, after)| stage.spec_after(*after, pack));
-    let specs: Vec<_> = specs.collect();
-    let pictured = moments().map(|(stage, _)| stage).zip(frames());
-    let passing = {
-        let _gpu = super::gpu_permit();
-        native
-            .capture_batch(&specs)
-            .expect("capture what is between")
-    };
-    let passing = between.iter().map(|(stage, _)| *stage).zip(&passing);
-    let mut shown: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (stage, frame) in pictured.chain(passing) {
-        let drawn = frame.effects.iter().flat_map(|effect| &effect.draws);
-        let drawn = drawn.filter(|draw| draw.count > 0);
-        let names = drawn.filter_map(|draw| draw.system.rsplit('/').next()?.strip_suffix(".vpcf"));
-        shown.entry(stage.id).or_default().extend(names);
-    }
+    let films = SPELL_STAGES.iter().zip(films());
+    let shown = films.map(|(stage, film)| {
+        let systems = film.systems.iter();
+        let names = systems.filter_map(|system| system.rsplit('/').next()?.strip_suffix(".vpcf"));
+        (stage.id, names.collect())
+    });
+    let shown: BTreeMap<&str, BTreeSet<&str>> = shown.collect();
     let wanted = OF_THE_GAME.iter().flat_map(|(stage, _, systems)| {
         let shown = &shown[stage];
         systems.iter().filter(|system| !shown.contains(*system))
@@ -524,7 +557,7 @@ fn a_spell_goes_off_as_long_after_the_order_as_in_the_game() {
 /// The towers, barracks and pillars of a base burn, and a river foams, by what the map has for each.
 #[test]
 fn what_stands_on_a_map_and_what_flows_on_it_has_the_effect_the_map_gives_it() {
-    let places = PLACES.iter().zip(&frames()[moments().count()..]);
+    let places = PLACES.iter().zip(&frames()[compared().count()..]);
     let shown: BTreeMap<_, BTreeSet<_>> = places
         .map(|((place, _), frame)| {
             let drawing = frame
@@ -603,8 +636,7 @@ fn a_match_taken_back_shows_every_spell_as_it_was_the_first_time() {
     for stage in &SPELL_STAGES {
         let recording = stage.recording();
         let before = recording.ordered - 2;
-        let moment = stage.moments.last().expect("a moment");
-        let spec = stage.spec(moment, pack);
+        let spec = stage.spec_of_picture(stage.listed(), pack);
         let roots = roots_of(stage);
         let mut viewer = Viewer::of(native, &spec, STAGE);
         viewer.seek(before);
@@ -631,7 +663,7 @@ fn a_match_taken_back_shows_every_spell_as_it_was_the_first_time() {
     expect(
         seen,
         Expected::contract(
-            "something of each spell runs at its last moment, nothing once the match is taken \
+            "something of each spell runs in the middle of it, nothing once the match is taken \
              back to before the order, and the same when it is played again",
             wanted.collect::<Vec<_>>(),
         ),
@@ -733,8 +765,7 @@ fn what_goes_on_far_from_the_view_rests_until_somebody_looks() {
     let stages = ["pudge_rot", "riki_smoke_screen"].map(SpellStage::named);
     let seen = stages.map(|stage| {
         let recording = stage.recording();
-        let moment = stage.moments.last().expect("a moment");
-        let spec = stage.spec(moment, pack);
+        let spec = stage.spec_of_picture(stage.listed(), pack);
         let mut viewer = Viewer::of(native, &spec, *away);
         let mut play = |place, looked_at| {
             viewer.seek(recording.ordered - 2);
@@ -765,8 +796,7 @@ mod chromium {
     #[test]
     fn spells_look_alike_on_native_vulkan_and_chromium_webgpu() {
         let native = native_harness();
-        let specs = specs(native);
-        let frames = frames();
+        let (specs, frames) = (specs(native), frames());
         let out = capture_out_dir();
         let _gpu = super::super::gpu_permit();
         let web = WebHarness::discover().expect("Chromium WebGPU harness");
@@ -774,7 +804,7 @@ mod chromium {
             .capture_batch(&specs)
             .expect("capture the spells in the browser");
         let mut failures = Vec::new();
-        for ((picture, native), web) in pictures().zip(frames).zip(&web) {
+        for ((picture, native), web) in pictures(compared()).zip(frames).zip(&web) {
             let compared = compare_captures(native, web, &ParityPolicy::native_vs_web());
             let id = picture
                 .with_extension("")

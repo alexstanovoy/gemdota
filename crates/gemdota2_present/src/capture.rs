@@ -2261,7 +2261,8 @@ async fn execute_capture_from_prepared(
 
 impl Presenter {
     /// Every effect that has started by the last frame, and what it drew there.
-    fn effect_snapshots(&self) -> Vec<EffectSnapshot> {
+    #[must_use]
+    pub fn effect_snapshots(&self) -> Vec<EffectSnapshot> {
         let Some(scene) = &self.scene else {
             return Vec::new();
         };

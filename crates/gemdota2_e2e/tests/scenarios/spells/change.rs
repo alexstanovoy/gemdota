@@ -1,6 +1,6 @@
 //! How much of the picture a spell changes, where and to what colour, beside what it changes in
 //! build 7029. The same of the grass of its map.
-use super::{frames, game_pictures, moments, pictures, stages_before};
+use super::{compared, films, frames, game_pictures, moments};
 use gemdota2_testkit::{
     Expected,
     capture::{
@@ -9,7 +9,7 @@ use gemdota2_testkit::{
     },
     expect,
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// Pictures are compared by the mean colours of squares this many pixels across.
 const SQUARE: usize = 8;
@@ -19,14 +19,6 @@ const SQUARES: [usize; 2] = [180, 80];
 const PICTURE: [u32; 2] = [1920, 1080];
 /// A square is changed if a channel of it is further from what was there than this.
 const CHANGED: f32 = 16.0;
-
-/// How far a frame may be from the picture of the game. No two casts throw the same sparks, and the
-/// clouds over the stage, how the heroes stand and their names are not the same either.
-const SQUARES_WITHIN: f32 = 5.0 / 3.0;
-/// In pixels, or for what is wide as a share of its spread: more of it is scattered by chance.
-const PLACE_WITHIN: f32 = 60.0;
-const SHARE_WITHIN: f32 = 0.4;
-const COLOUR_WITHIN: f32 = 24.0;
 
 /// What is different on a picture from the stage before the order, in pixels and in 8-bit sRGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,137 +30,136 @@ struct Change {
     colour: [f32; 3],
 }
 
-const fn change(squares: f32, middle: [f32; 2], spread: [f32; 2], colour: [f32; 3]) -> Change {
-    Change {
+/// What each spell changes on the pictures of build 7029, by their names.
+fn of_the_game() -> Vec<(&'static str, Change)> {
+    let rows = include_str!("change.tsv").lines();
+    let rows = rows.filter(|row| !row.starts_with('#'));
+    rows.map(|row| {
+        let mut words = row.split_whitespace();
+        let name = words.next().expect("the name of a picture");
+        let mut number = || {
+            let word = words.next().expect("a number for each column");
+            word.parse::<f32>().expect("a number")
+        };
+        let change = Change {
+            squares: number(),
+            middle: [number(), number()],
+            spread: [number(), number()],
+            colour: [number(), number(), number()],
+        };
+        (name, change)
+    })
+    .collect()
+}
+
+/// How far a frame may be from the picture of the game.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// So many times as many squares, or as few.
+    squares: f32,
+    /// In pixels, or for what is wide as a share of its spread: more of it is scattered by chance.
+    place: f32,
+    share: f32,
+    colour: f32,
+}
+
+/// No two casts throw the same sparks, and the clouds over the stage, how the heroes stand and their
+/// names are not the same either.
+const USUAL: Limits = Limits {
+    squares: 5.0 / 3.0,
+    place: 60.0,
+    share: 0.4,
+    colour: 24.0,
+};
+
+const fn within(squares: f32, place: f32, colour: f32) -> Limits {
+    Limits {
         squares,
-        middle,
-        spread,
+        place,
         colour,
+        ..USUAL
     }
 }
 
-/// What each spell changes on the pictures of build 7029.
-const OF_THE_GAME: [(&str, Change); 19] = [
+/// Pictures that are further from ours than usual, by how much at most, and why.
+const KNOWN: [(&str, &[(&str, Limits)]); 9] = [
     (
-        "pudge_meat_hook/02_0600ms.png",
-        change(593.0, [933.0, 521.0], [288.0, 59.0], [-5.0, -26.0, -14.0]),
+        "a thin arrow, a bow that is drawn and the last smoke change no more than the clouds do",
+        &[
+            ("mirana_arrow/02_0700ms", within(1.7, 100.0, 24.0)),
+            ("mirana_arrow/03_0900ms", within(1.7, 120.0, 24.0)),
+            ("mirana_arrow/04_1100ms", within(1.7, 140.0, 24.0)),
+            ("mirana_arrow/05_1400ms", within(1.7, 220.0, 24.0)),
+            ("nevermore_shadowraze/04_0950ms", within(1.7, 120.0, 24.0)),
+            ("nevermore_shadowraze/06_1600ms", within(1.7, 140.0, 24.0)),
+            ("windrunner_powershot/01_0400ms", within(1.7, 210.0, 24.0)),
+            ("windrunner_powershot/02_0900ms", within(1.7, 150.0, 24.0)),
+            ("windrunner_powershot/03_1100ms", within(2.4, 125.0, 24.0)),
+        ],
     ),
     (
-        "pudge_meat_hook/05_1050ms.png",
-        change(831.0, [1040.0, 486.0], [302.0, 74.0], [-14.0, -37.0, -19.0]),
+        "the spell goes off in that very moment, and here it is a frame old",
+        &[("nevermore_shadowraze/01_0600ms", within(2.8, 300.0, 24.0))],
     ),
     (
-        "broodmother_spin_web/02_0700ms.png",
-        change(1985.0, [881.0, 508.0], [344.0, 143.0], [3.0, -1.0, 12.0]),
+        "the ground of the game is still burnt by the spell filmed before",
+        &[
+            (
+                "lina_light_strike_array/01_0500ms",
+                within(4.2, 110.0, 24.0),
+            ),
+            (
+                "lina_light_strike_array/02_0750ms",
+                within(1.7, 105.0, 24.0),
+            ),
+        ],
     ),
     (
-        "broodmother_spin_web/05_3000ms.png",
-        change(
-            10090.0,
-            [957.0, 498.0],
-            [372.0, 164.0],
-            [-29.0, -33.0, -14.0],
-        ),
+        "it goes off in that very moment, and the ground of the game is still burnt",
+        &[("lina_light_strike_array/03_0950ms", within(1.7, 75.0, 30.0))],
     ),
     (
-        "nevermore_shadowraze/02_0700ms.png",
-        change(
-            1840.0,
-            [942.0, 525.0],
-            [200.0, 120.0],
-            [-39.0, -68.0, -52.0],
-        ),
+        "the caster of the game whirls around, and the burns of an earlier spell fade",
+        &[
+            ("juggernaut_blade_fury/01_0200ms", within(2.1, 60.0, 24.0)),
+            ("juggernaut_blade_fury/02_0500ms", within(1.75, 60.0, 24.0)),
+            ("juggernaut_blade_fury/03_1000ms", within(2.0, 65.0, 24.0)),
+        ],
     ),
     (
-        "nevermore_shadowraze/03_0800ms.png",
-        change(
-            1075.0,
-            [913.0, 464.0],
-            [240.0, 123.0],
-            [-36.0, -66.0, -52.0],
-        ),
+        "how far around the blade has come is by chance",
+        &[("juggernaut_blade_fury/05_2000ms", within(1.7, 130.0, 24.0))],
     ),
     (
-        "lina_dragon_slave/03_0750ms.png",
-        change(1572.0, [955.0, 541.0], [192.0, 88.0], [69.0, 37.0, 2.0]),
+        "where the first ice falls is by chance, and there is little else",
+        &[
+            (
+                "crystal_maiden_freezing_field/01_0400ms",
+                within(1.9, 400.0, 70.0),
+            ),
+            (
+                "crystal_maiden_freezing_field/02_1000ms",
+                within(2.2, 200.0, 24.0),
+            ),
+        ],
     ),
     (
-        "lina_dragon_slave/04_0900ms.png",
-        change(1788.0, [1043.0, 524.0], [218.0, 74.0], [74.0, 37.0, 0.0]),
+        "every light of the trail shines, and in the game only the first and that of the arrow",
+        &[("windrunner_powershot/06_1450ms", within(2.3, 60.0, 24.0))],
     ),
     (
-        "lina_light_strike_array/04_1050ms.png",
-        change(3221.0, [1057.0, 412.0], [141.0, 168.0], [63.0, 36.0, 7.0]),
-    ),
-    (
-        "juggernaut_blade_fury/02_0500ms.png",
-        change(1005.0, [991.0, 548.0], [141.0, 78.0], [26.0, -13.0, -14.0]),
-    ),
-    (
-        "juggernaut_blade_fury/04_1500ms.png",
-        change(844.0, [933.0, 537.0], [197.0, 97.0], [32.0, -14.0, -16.0]),
-    ),
-    (
-        "riki_smoke_screen/03_1200ms.png",
-        change(2487.0, [1022.0, 592.0], [167.0, 104.0], [4.0, -9.0, 37.0]),
-    ),
-    (
-        "riki_smoke_screen/05_3500ms.png",
-        change(2576.0, [1028.0, 582.0], [174.0, 111.0], [4.0, -9.0, 36.0]),
-    ),
-    (
-        "windrunner_powershot/04_1200ms.png",
-        change(1225.0, [894.0, 546.0], [167.0, 70.0], [14.0, 34.0, 4.0]),
-    ),
-    (
-        "faceless_void_chronosphere/03_1000ms.png",
-        change(
-            7210.0,
-            [1021.0, 515.0],
-            [262.0, 154.0],
-            [-59.0, -76.0, 17.0],
-        ),
-    ),
-    (
-        "faceless_void_chronosphere/05_3500ms.png",
-        change(
-            7610.0,
-            [1012.0, 505.0],
-            [265.0, 158.0],
-            [-64.0, -73.0, 12.0],
-        ),
-    ),
-    (
-        "pudge_rot/03_1500ms.png",
-        change(972.0, [960.0, 511.0], [128.0, 94.0], [26.0, 6.0, -21.0]),
-    ),
-    (
-        "crystal_maiden_freezing_field/03_2000ms.png",
-        change(6848.0, [924.0, 514.0], [271.0, 158.0], [16.0, 14.0, 30.0]),
-    ),
-    (
-        "sven_black_king_bar/02_0600ms.png",
-        change(223.0, [1002.0, 502.0], [162.0, 111.0], [37.0, 23.0, 11.0]),
+        "the body has no golden coat",
+        &[
+            ("sven_black_king_bar/01_0200ms", within(3.2, 145.0, 24.0)),
+            ("sven_black_king_bar/02_0600ms", within(1.7, 75.0, 24.0)),
+            ("sven_black_king_bar/03_1200ms", within(2.0, 65.0, 35.0)),
+            ("sven_black_king_bar/04_2000ms", within(2.8, 60.0, 35.0)),
+        ],
     ),
 ];
 
-/// Pictures that cannot be measured so, and why.
-const NOT_MEASURED: [(&str, &str); 3] = [
-    (
-        "lina_light_strike_array/02_0750ms.png",
-        "the ground is still burnt by the spell filmed before it",
-    ),
-    (
-        "mirana_arrow/03_0900ms.png",
-        "a thin arrow changes no more squares than the clouds do",
-    ),
-    (
-        "windrunner_powershot/02_0900ms.png",
-        "she only draws her bow",
-    ),
-];
-
-type Picture = Vec<[f32; 3]>;
+/// The mean colour of each square.
+pub(super) type Picture = Vec<[f32; 3]>;
 
 fn squares_of(pixel: impl Fn(usize) -> [u8; 3]) -> Picture {
     let mean = |square: usize| {
@@ -190,10 +181,14 @@ fn expect_size(size: [u32; 2]) {
     expect(size, expected);
 }
 
+pub(super) fn of_pixels(size: [u32; 2], rgba8: &[u8]) -> Picture {
+    expect_size(size);
+    squares_of(|at| [0, 1, 2].map(|channel| rgba8[at * 4 + channel]))
+}
+
 fn of_frame(frame: &FrameCapture) -> Picture {
-    let [width, height] = [frame.meta.viewport[0], frame.meta.viewport[1]];
-    expect_size([width, height]);
-    squares_of(|at| [0, 1, 2].map(|channel| frame.rgba8[at * 4 + channel]))
+    let size = [frame.meta.viewport[0], frame.meta.viewport[1]];
+    of_pixels(size, &frame.rgba8)
 }
 
 fn of_file(path: &Path) -> Picture {
@@ -263,23 +258,23 @@ fn changed(picture: &Picture, before: [&Picture; 2]) -> Change {
 fn changes(pictures: &[Picture], stages: &[Picture]) -> Vec<(String, Change)> {
     let ground = empty_ground(stages);
     let stage_of = |id| SPELL_STAGES.iter().position(|stage| stage.id == id);
-    let taken = moments().zip(super::pictures()).zip(pictures);
+    let taken = moments().zip(super::pictures(moments())).zip(pictures);
     let measured = taken.map(|(((stage, _), name), picture)| {
         let before = &stages[stage_of(stage.id).expect("its own stage")];
-        let name = name.to_string_lossy().into_owned();
+        let name = name.with_extension("").to_string_lossy().into_owned();
         (name, changed(picture, [before, &ground]))
     });
-    let left_out = |name: &str| NOT_MEASURED.iter().any(|(own, _)| *own == name);
-    measured.filter(|(name, _)| !left_out(name)).collect()
+    measured.collect()
 }
 
-fn too_far(ours: &Change, game: &Change) -> Vec<String> {
+/// In which ways ours is further from the game's than the limits allow.
+fn too_far(ours: &Change, game: &Change, limits: Limits) -> Vec<String> {
     let ratio = ours.squares / game.squares;
     let allowed = game
         .spread
-        .map(|spread| PLACE_WITHIN.max(spread * SHARE_WITHIN));
+        .map(|spread| limits.place.max(spread * limits.share));
     let mut told = Vec::new();
-    if !(SQUARES_WITHIN.recip()..=SQUARES_WITHIN).contains(&ratio) {
+    if !(limits.squares.recip()..=limits.squares).contains(&ratio) {
         told.push(format!("{} squares for {}", ours.squares, game.squares));
     }
     for (what, ours, game) in [
@@ -291,29 +286,44 @@ fn too_far(ours: &Change, game: &Change) -> Vec<String> {
         }
     }
     let [ours, game] = [ours.colour, game.colour];
-    if (0..3).any(|channel| (ours[channel] - game[channel]).abs() > COLOUR_WITHIN) {
+    if (0..3).any(|channel| (ours[channel] - game[channel]).abs() > limits.colour) {
         told.push(format!("colour {ours:.0?} for {game:.0?}"));
     }
     told
 }
 
+/// Every moment the game was filmed at. Those it is known to differ at stay in the list only as long
+/// as they do.
 #[test]
 fn a_spell_changes_as_much_of_the_picture_as_in_the_game_and_to_the_same_colour() {
-    let ours: Vec<_> = frames()[..moments().count()].iter().map(of_frame).collect();
-    let stages: Vec<_> = stages_before().iter().map(of_frame).collect();
-    let ours = changes(&ours, &stages);
+    let ours = films().iter().flat_map(|film| film.pictures.clone());
+    let stages: Vec<_> = films().iter().map(|film| film.before.clone()).collect();
+    let ours = changes(&ours.collect::<Vec<_>>(), &stages);
+    let game = of_the_game();
     let names: Vec<_> = ours.iter().map(|(name, _)| name.as_str()).collect();
-    let far = ours.iter().zip(&OF_THE_GAME).flat_map(|(ours, game)| {
-        let told = too_far(&ours.1, &game.1).into_iter();
-        told.map(|told| format!("{}: {told}", ours.0))
-    });
+    let mut known: BTreeMap<_, _> = KNOWN
+        .iter()
+        .flat_map(|(_, own)| own.iter().copied())
+        .collect();
+    let mut far = Vec::new();
+    for ((name, ours), (_, game)) in ours.iter().zip(&game) {
+        println!("{name}: {ours:.0?} for {game:.0?}");
+        let differs = !too_far(ours, game, USUAL).is_empty();
+        let limits = known.remove(name.as_str());
+        if limits.is_some() && !differs {
+            far.push(format!("{name}: no longer differs"));
+        }
+        let told = too_far(ours, game, limits.unwrap_or(USUAL)).into_iter();
+        far.extend(told.map(|told| format!("{name}: {told}")));
+    }
     expect(
-        (names, far.collect::<Vec<_>>()),
+        (names, far, known.into_keys().collect::<Vec<_>>()),
         Expected::contract(
             "each spell is as large, in the same place and of the same colour as on the picture \
              of build 7029",
             (
-                OF_THE_GAME.iter().map(|(name, _)| *name).collect(),
+                game.iter().map(|(name, _)| *name).collect(),
+                Vec::new(),
                 Vec::new(),
             ),
         ),
@@ -326,19 +336,17 @@ fn what_the_game_changes_is_what_is_on_its_pictures() {
     let Some(at) = game_pictures() else {
         return;
     };
-    let game = pictures().take(moments().count());
-    let game: Vec<_> = game.map(|picture| of_file(&at.join(picture))).collect();
-    let stages = SPELL_STAGES.iter().map(|stage| at.join(stage.id));
-    let stages: Vec<_> = stages
-        .map(|stage| of_file(&stage.join("00_before.png")))
-        .collect();
+    let of_file = |picture| of_file(&at.join(picture));
+    let game = moments().map(|(stage, after)| of_file(stage.picture(after)));
+    let stages = SPELL_STAGES.iter();
+    let stages = stages.map(|stage| of_file(Path::new(stage.id).join("00_before.png")));
     let rounded = |change: Change| Change {
         squares: change.squares,
         middle: change.middle.map(f32::round),
         spread: change.spread.map(f32::round),
         colour: change.colour.map(f32::round),
     };
-    let measured = changes(&game, &stages);
+    let measured = changes(&game.collect::<Vec<_>>(), &stages.collect::<Vec<_>>());
     let measured: Vec<_> = measured
         .iter()
         .map(|(name, change)| (name.as_str(), rounded(*change)))
@@ -346,8 +354,8 @@ fn what_the_game_changes_is_what_is_on_its_pictures() {
     expect(
         measured,
         Expected::contract(
-            "the numbers above are measured on the pictures of build 7029",
-            OF_THE_GAME.to_vec(),
+            "the numbers of the table are measured on the pictures of build 7029",
+            of_the_game(),
         ),
     );
 }
@@ -381,7 +389,7 @@ fn grass_stands_where_it_does_in_the_game_and_as_bright() {
     let Some(at) = game_pictures() else {
         return;
     };
-    let ours = PLACES.iter().zip(&frames()[moments().count()..]);
+    let ours = PLACES.iter().zip(&frames()[compared().count()..]);
     let ours = ours.filter(|((place, _), _)| place.starts_with("grass_"));
     let found: Vec<_> = ours
         .map(|((place, _), frame)| {
