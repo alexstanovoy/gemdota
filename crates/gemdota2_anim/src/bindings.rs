@@ -16,6 +16,8 @@ pub struct AbilityAnimation<'a> {
     /// Default behavior only. Upgrades and actual execution belong to gameplay.
     pub behavior: Option<&'a str>,
     pub channel: Option<&'a str>,
+    /// Played instead of the cast's gesture once what it let go of comes back.
+    pub returning: Option<&'a str>,
     pub gesture: Option<GestureSlot>,
     pub playback: Rate,
     pub ignores_model_scale: bool,
@@ -126,6 +128,7 @@ impl<'a> AbilityAnimation<'a> {
             cast: field("AbilityCastAnimation"),
             behavior: field("AbilityBehavior"),
             channel: field("AbilityChannelAnimation"),
+            returning: None,
             gesture,
             points,
         }))

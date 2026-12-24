@@ -5,16 +5,18 @@ use crate::{
     forms::{Form, Forms, Look},
     hydrate::{self, Anchor, AnchorPlace, Hydrated},
 };
+use dotaoss_core::Behavior;
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, PlayerView, SlotId,
-    StatusFlags, Team, TickRate, UnitActionPhase, UnitKind, UnitTemplateId, UnitView, Vec2,
+    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, Inflictor, PlayerView,
+    SlotId, StatusFlags, Team, TetherView, TickRate, UnitActionPhase, UnitKind, UnitTemplateId,
+    UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
 use gemdota2_anim::{
-    AbilityAnimation, ActionTime, ActiveAction, ActivityId, Age, AnimIntent, Animator,
-    AttackBinding, AttackDistance, AttackSpeed, BoneMatrices, CastBindings, CastFact, CastStage,
-    CuePlacement, CuePoint, DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots,
+    AbilityAnimation, ActionTime, ActiveAction, ActivityId, ActivityLink, Age, AnimIntent,
+    Animator, AttackBinding, AttackDistance, AttackSpeed, BoneMatrices, CastBindings, CastFact,
+    CastStage, CuePlacement, CuePoint, DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots,
     InstanceId, Marker, MatchId, ModifierId, OccurrenceId, Perspective, Phase, PoseSampler, Rate,
     Selection, SequenceGraph, Slot, Span, Stop, Swing, Timing,
 };
@@ -71,10 +73,15 @@ const _: () = assert!(CONSTANT_OVERLAY_SLOT > GESTURE_SLOT_ATTACK);
 /// Q16.16 3×4 affine bind-pose compensation matrix `M_parent_bind[p] * M_wearable_inv_bind[a]`.
 pub type BoneBindDelta = [[i32; 4]; 3];
 
+/// The slot of `items_game.txt` for what a hero attacks with.
+const WEAPON_SLOT: &str = "weapon";
+
 /// One bone-merged wearable equipment specification attached to a base `ActorRig`.
 pub struct WearableSpec {
     pub model: Link<Model>,
     pub skin: u16,
+    /// What its hero attacks with and may throw.
+    pub is_weapon: bool,
     pub bone_merge: Vec<Option<u16>>,
     pub bind_deltas: Vec<Option<BoneBindDelta>>,
     pub merge_digest: ResidencyKey,
@@ -223,11 +230,20 @@ impl ActorRig {
     }
 }
 
+/// How a unit stands and runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Manner {
+    /// The bits of what modifies all it does.
+    flags: u32,
+    /// The one an ability of its own gives it.
+    posture: Option<ModifierId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BaseMode {
     None,
-    Idle { mods: u32 },
-    Run { mods: u32 },
+    Idle(Manner),
+    Run(Manner),
     Dead,
     Disabled,
     Flail,
@@ -249,6 +265,40 @@ enum ActionKind {
     Channel {
         ability: AbilityId,
     },
+    /// The cast is over, and its gesture goes on over whatever the body does.
+    Gesture {
+        ability: AbilityId,
+        line: Line,
+    },
+}
+
+/// What ties a caster to a weapon it has thrown, such as the chain of a hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    /// Not seen yet, or nothing is thrown.
+    None,
+    Out,
+    /// On its way back.
+    Back,
+    /// The weapon is in the hand again.
+    Gone,
+}
+
+impl Line {
+    fn next(self, tether: Option<&TetherView>) -> Self {
+        let returns = |tether: &TetherView| tether.head.is_some_and(|head| head.returning);
+        match (self, tether) {
+            (Self::None, None) => Self::None,
+            (_, None) => Self::Gone,
+            (Self::Back, Some(_)) => Self::Back,
+            (_, Some(tether)) if returns(tether) => Self::Back,
+            (_, Some(_)) => Self::Out,
+        }
+    }
+
+    fn is_over(self) -> bool {
+        matches!(self, Self::Back | Self::Gone)
+    }
 }
 
 /// A particle system the windup of an attack starts.
@@ -357,8 +407,7 @@ fn await_markers(
 struct Gait {
     entity: EntityId,
     kind: UnitKind,
-    /// What its activity is modified by.
-    modifiers: u32,
+    manner: Manner,
     moving: bool,
     rate_bp: u32,
 }
@@ -761,6 +810,62 @@ impl ActorAnim {
         }
     }
 
+    /// Whether the weapon of the unit is out of its hand.
+    fn has_thrown(&self) -> bool {
+        let kind = self.action.map(|(kind, _)| kind);
+        matches!(
+            kind,
+            Some(ActionKind::Gesture {
+                line: Line::Out | Line::Back,
+                ..
+            })
+        )
+    }
+
+    /// Whether the gesture of a cast that is over plays on, as all of them do up to their end. That of
+    /// a throw gives way to another when the weapon turns back.
+    fn go_on_gesturing(
+        &mut self,
+        rig: &ActorRig,
+        (caster, tethers): (EntityId, &[TetherView]),
+        mods: &[ModifierId],
+        timing: Timing,
+    ) -> bool {
+        let Some((kind, active)) = self.action else {
+            return false;
+        };
+        let (ability, before) = match kind {
+            ActionKind::Cast { ability, .. } => (ability, Line::None),
+            ActionKind::Gesture { ability, line } => (ability, line),
+            ActionKind::Attack { .. } | ActionKind::Channel { .. } => return false,
+        };
+        if active.handle.slot() == Slot::Base {
+            return false;
+        }
+        let of = Inflictor::Ability(ability);
+        let bound = rig.cast_bindings.get(ability_key(ability));
+        let throws = bound.is_some_and(|own| matches!(own.returning, ActivityLink::Model(_)));
+        let mut own = tethers.iter().filter(|_| throws);
+        let own = own.find(|tether| tether.source == Some(caster) && tether.inflictor == of);
+        let line = before.next(own);
+        let kind = ActionKind::Gesture { ability, line };
+        self.action = Some((kind, active));
+        if line.is_over() && !before.is_over() {
+            let fact = CastFact {
+                ability: Some(ability_key(ability)),
+                stage: CastStage::Return,
+                modifiers: mods,
+                key: self.next_draw_key(caster, 13),
+                time: ActionTime::Elapsed(timing),
+            };
+            if let Ok(active) = rig.cast_bindings.start(&mut self.animator, fact) {
+                self.bump_program();
+                self.action = Some((kind, active));
+            }
+        }
+        true
+    }
+
     fn drive_channel_phase(
         &mut self,
         rig: &ActorRig,
@@ -997,15 +1102,15 @@ impl ActorAnim {
         let Timing { at, rate, .. } = timing;
         let Gait {
             entity,
-            modifiers,
+            manner,
             moving,
             rate_bp,
             ..
         } = gait;
         let desired = if moving {
-            BaseMode::Run { mods: modifiers }
+            BaseMode::Run(manner)
         } else {
-            BaseMode::Idle { mods: modifiers }
+            BaseMode::Idle(manner)
         };
         if self.base_mode != desired {
             let (activity, phase_tag) = if moving {
@@ -1179,7 +1284,9 @@ impl ActorAnim {
         self.last_time = at;
         self.ensure_constant_layer(obs.id, rig, at);
 
-        let mod_buf = rig.activities.collect_modifiers(obs.activity.modifiers);
+        let mut mod_buf = rig.activities.collect_modifiers(obs.activity.modifiers);
+        let posture = posture(|name| rig.graph.modifier(name), obs);
+        mod_buf.extend(posture);
         let mods = mod_buf.as_slice();
         let rate_bp = obs.activity.rate_bp.max(1);
         let rate = rate_from_bp(rate_bp);
@@ -1283,7 +1390,14 @@ impl ActorAnim {
                     pose_errors,
                 ),
             UnitActionPhase::IdleMove => {
-                self.stop_active_action(at, pose_errors);
+                let timing = Timing {
+                    at,
+                    age: Age::ZERO,
+                    rate,
+                };
+                if !self.go_on_gesturing(rig, (obs.id, frame.tethers()), mods, timing) {
+                    self.stop_active_action(at, pose_errors);
+                }
                 false
             }
         };
@@ -1293,7 +1407,10 @@ impl ActorAnim {
             let gait = Gait {
                 entity: obs.id,
                 kind: obs.kind,
-                modifiers: obs.activity.modifiers.bits,
+                manner: Manner {
+                    flags: obs.activity.modifiers.bits,
+                    posture,
+                },
                 moving: from.xy != to.xy,
                 rate_bp,
             };
@@ -1761,7 +1878,11 @@ fn push_staged_actor_draws(
         anim_digest: base_digest,
         face: Vec::new(),
     });
+    let is_empty_handed = anim.has_thrown();
     for (idx, wearable) in rig.wearables.iter().enumerate() {
+        if is_empty_handed && wearable.is_weapon {
+            continue;
+        }
         let w_count = per_model_counts
             .entry((wearable.model, wearable.skin))
             .or_insert(0);
@@ -2942,6 +3063,45 @@ fn times(one: Scale, other: Scale) -> Scale {
     both.and_then(Result::ok).unwrap_or(one)
 }
 
+/// The one of a model's own modifiers of activities that is called as an ability of its hero, while
+/// what that ability has given them lasts: who is linked holds out an arm, and who sprints leans
+/// forward. What they always have changes nothing.
+fn posture<M>(modifier: impl Fn(&str) -> Option<M>, unit: &UnitView) -> Option<M> {
+    let (_, hero) = unit.template?.key()?.rsplit_once("_hero_")?;
+    let own = unit.effects.iter();
+    let mut own = own.filter(|worn| worn.caster == Some(unit.id));
+    own.find_map(|worn| {
+        let Inflictor::Ability(ability) = worn.inflictor? else {
+            return None;
+        };
+        let def = dotaoss_core::ability_def(ability)?;
+        if def.behavior.has(Behavior::PASSIVE) && worn.ticks_total.is_none() {
+            return None;
+        }
+        let ability = ability.key()?;
+        let name = ability.strip_prefix(hero);
+        let name = name.and_then(|name| name.strip_prefix('_'));
+        modifier(name.unwrap_or(ability))
+    })
+}
+
+/// The activity a model has instead of one that the scripts name for a cast and it lacks. The code
+/// of such an ability plays the override of the same number.
+fn override_of(graph: &SequenceGraph, cast: &str) -> Option<String> {
+    let number = cast.strip_prefix("ACT_DOTA_CAST_ABILITY_")?;
+    let over = format!("ACT_DOTA_OVERRIDE_ABILITY_{number}");
+    let is_lacking = graph.activity(cast).is_none() && graph.activity(&over).is_some();
+    is_lacking.then_some(over)
+}
+
+/// What a model plays when something comes back that an override let go of. It is named as the channel
+/// of that ability, which has none.
+fn return_of(graph: &SequenceGraph, over: &str) -> Option<String> {
+    let number = over.strip_prefix("ACT_DOTA_OVERRIDE_ABILITY_")?;
+    let returning = format!("ACT_DOTA_CHANNEL_ABILITY_{number}");
+    graph.activity(&returning).is_some().then_some(returning)
+}
+
 fn build_cooked_bindings(
     graph: &Arc<SequenceGraph>,
     anim: &gemdota2_assets::AnimBindings,
@@ -2971,12 +3131,20 @@ fn build_cooked_bindings(
             Some(2) => Some(GestureSlot::Attack),
             _ => None,
         };
+        let over = row
+            .cast
+            .as_deref()
+            .and_then(|cast| override_of(graph, cast));
+        let returning = over.as_deref().and_then(|over| return_of(graph, over));
+        // One of those is laid over whatever the body does.
+        let gesture = gesture.or(over.is_some().then_some(GestureSlot::Default));
         let playback =
             Rate::ratio(u64::from(row.playback_millionths), 1_000_000).unwrap_or(Rate::NORMAL);
         let parsed = AbilityAnimation {
-            cast: row.cast.as_deref(),
+            cast: over.as_deref().or(row.cast.as_deref()),
             behavior: row.behavior.as_deref(),
             channel: row.channel.as_deref(),
+            returning: returning.as_deref(),
             gesture,
             playback,
             ignores_model_scale: row.ignores_model_scale,
@@ -3126,6 +3294,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
                 wearables.push(WearableSpec {
                     model: part.model,
                     skin: part.skin,
+                    is_weapon: item.slot == WEAPON_SLOT,
                     bone_merge: resolved.bone_merge,
                     bind_deltas: resolved.bind_deltas,
                     merge_digest,
@@ -3216,6 +3385,9 @@ fn model_top_height(model: &Model, lod: gemdota2_assets::model::Lod, scale: f32)
 
 #[cfg(test)]
 mod fidget_tests;
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod bonemerge_tests {

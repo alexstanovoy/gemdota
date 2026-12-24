@@ -399,6 +399,8 @@ pub enum CastStage {
     /// One-based level at start.
     Windup(u32),
     Channel,
+    /// What the cast let go of comes back.
+    Return,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -476,6 +478,7 @@ impl ActivityLink {
 pub struct BoundAbility {
     pub cast: ActivityLink,
     pub channel: ActivityLink,
+    pub returning: ActivityLink,
     pub gesture: Option<crate::GestureSlot>,
     pub playback: crate::Rate,
     pub ignores_model_scale: bool,
@@ -532,6 +535,7 @@ impl<'a> CastBindings<'a> {
             BoundAbility {
                 cast: ActivityLink::cast(&self.graph, row),
                 channel: ActivityLink::read(&self.graph, row.channel),
+                returning: ActivityLink::read(&self.graph, row.returning),
                 gesture: row.gesture,
                 playback: row.playback,
                 ignores_model_scale: row.ignores_model_scale,
@@ -563,6 +567,7 @@ impl<'a> CastBindings<'a> {
             BoundAbility {
                 cast: ActivityLink::cast(&self.graph, &row),
                 channel: ActivityLink::read(&self.graph, row.channel),
+                returning: ActivityLink::read(&self.graph, row.returning),
                 gesture: row.gesture,
                 playback: row.playback,
                 ignores_model_scale: row.ignores_model_scale,
@@ -588,11 +593,12 @@ impl<'a> CastBindings<'a> {
         }
         let id = fact.ability.ok_or(ActionError::InflictorWithheld)?;
         let binding = self.get(id).ok_or(ActionError::UnboundAbility)?;
+        let own = binding.gesture.map_or(Slot::Base, |g| self.slots.slot(g));
         let (activity, slot, point, phase, playback) = match fact.stage {
             CastStage::Windup(0) => return Err(ActionError::InvalidLevel),
             CastStage::Windup(level) => (
                 binding.cast.resolve()?,
-                binding.gesture.map_or(Slot::Base, |g| self.slots.slot(g)),
+                own,
                 binding.cast_point(level),
                 Phase::Cast,
                 binding.playback,
@@ -603,6 +609,13 @@ impl<'a> CastBindings<'a> {
                 None,
                 Phase::Channel,
                 crate::Rate::NORMAL,
+            ),
+            CastStage::Return => (
+                binding.returning.resolve()?,
+                own,
+                None,
+                Phase::Gesture,
+                binding.playback,
             ),
         };
         let timing = fact

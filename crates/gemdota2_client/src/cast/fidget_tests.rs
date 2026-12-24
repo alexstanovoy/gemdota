@@ -66,7 +66,10 @@ impl Bystander {
             gait: Gait {
                 entity: EntityId::new(index, 0),
                 kind,
-                modifiers: 0,
+                manner: Manner {
+                    flags: 0,
+                    posture: None,
+                },
                 moving: false,
                 rate_bp: dotaoss_proto::ActivityView::NOMINAL_RATE_BP,
             },
