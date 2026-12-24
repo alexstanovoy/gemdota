@@ -486,8 +486,15 @@ pub const CAMP_BOX_COLOR: [f32; 3] = [1.0, 1.0, 0.0];
 /// How many texels of its picture the portrait of the HUD leaves out on the left, right, top and bottom. [source: binary:dota_hud_portrait_inset_left]
 pub const HUD_PORTRAIT_INSETS: [u8; 4] = [2, 2, 3, 0];
 
-/// What Alt lays over the world. [source: derived:TOWER_RANGE_PARTICLE and CAMP_BOX_PARTICLE]
-pub const WORLD_PARTICLE_PATHS: [&str; 2] = [TOWER_RANGE_PARTICLE, CAMP_BOX_PARTICLE];
+/// The coins that fly up from a creep for its last hit, from CP1. [source: vpk:particles/generic_gameplay/lasthit_coins.vpcf_c]
+pub const LAST_HIT_COINS_PARTICLE: &str = "particles/generic_gameplay/lasthit_coins.vpcf";
+
+/// What Alt lays over the world, and what the match itself throws up from it. [source: derived:TOWER_RANGE_PARTICLE, CAMP_BOX_PARTICLE and LAST_HIT_COINS_PARTICLE]
+pub const WORLD_PARTICLE_PATHS: [&str; 3] = [
+    TOWER_RANGE_PARTICLE,
+    CAMP_BOX_PARTICLE,
+    LAST_HIT_COINS_PARTICLE,
+];
 
 // --- Units ---
 

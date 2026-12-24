@@ -17,7 +17,7 @@ use alloc::{
 };
 use dotaoss_proto::{
     Audience, Body, ClientMsg, EntityId, EventKind, Heard, HeroId, Line, LobbySlot, OutgoingOrder,
-    PickPhase, RejectReason, Role, ServerMsg, SlotId, Team, UnitKind, WorldView,
+    PickPhase, Ping, RejectReason, Role, ServerMsg, SlotId, Team, UnitKind, WorldView,
 };
 
 const OUTBOX: usize = dotaoss_proto::limits::MAX_ORDERS_PER_TICK + 2;
@@ -179,8 +179,16 @@ pub struct Start {
 
 #[derive(Debug)]
 pub enum Input {
-    Connect { name: String, role: Role },
-    Chat { audience: Audience, text: String },
+    Connect {
+        name: String,
+        role: Role,
+    },
+    Chat {
+        audience: Audience,
+        text: String,
+    },
+    /// A mark set on the map for one's own side.
+    Ping(Ping),
     Draft(DraftAction),
     LockIn(HeroId),
     Select(Presented, EntityId),
@@ -987,6 +995,15 @@ impl<S: SessionPort> ClientApp<S> {
                 Egress::Send(ClientMsg::Say(Line {
                     to: audience,
                     body: Body::Text(text),
+                }))
+            }
+            Input::Ping(ping) if playing => {
+                if auth.seat.is_none() || auth.seek.is_some() {
+                    return Err(InputError::Unauthorized.into());
+                }
+                Egress::Send(ClientMsg::Say(Line {
+                    to: Audience::Team,
+                    body: Body::Ping(ping),
                 }))
             }
             Input::Draft(action) if self.phase == Phase::Selecting => {

@@ -603,6 +603,9 @@ impl Client {
             earner: seat.or(self.session.app().viewpoint().focus),
             damage: self.menu.shows_damage_numbers(),
         };
+        let hitters = audience
+            .earner
+            .map_or(effects::Hitters::All, effects::Hitters::One);
         let floaters = &mut self.floaters;
         let audio = &mut self.audio;
         let effects = &mut self.effects;
@@ -613,6 +616,7 @@ impl Client {
             cast.observe_tick(&ctx);
             trees.observe_tick(&ctx);
             effects.observe_tick(terrain, &ctx);
+            effects.observe_last_hits(terrain, &ctx, hitters, |unit| cast.fallen(unit));
             audio.observe_tick(terrain, &ctx);
             floaters.observe(&ctx, audience);
         };
@@ -4787,8 +4791,8 @@ impl Client {
                     return Ok(hover);
                 }
                 KeyRoute::MinimapPing(_) | KeyRoute::HudStateChanged => {
-                    if matches!(route, KeyRoute::MinimapPing(_)) {
-                        self.sound_own_ping(at);
+                    if let KeyRoute::MinimapPing(spot) = route {
+                        self.ping(at, spot);
                     }
                     if !matches!(gesture, Gesture::Move) {
                         self.flush_pending_scrub_seek(at)?;
@@ -6054,6 +6058,7 @@ impl Client {
                 bounds: fog_bounds_opt,
             },
             falls: self.trees.take_falls(),
+            pings: self.audio.take_pings(),
         });
 
         drop(effects_span);

@@ -12,7 +12,7 @@ use dotaoss_proto::{
     Team, UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::{
-    Assets, Link, MatchDescriptor, Pack, Texture, UnitCombatMeta,
+    Assets, Link, MatchDescriptor, Pack, PingLook, Texture, UnitCombatMeta,
     dota_7029_constants::{
         SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
         SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
@@ -45,6 +45,7 @@ mod book;
 mod cast_range;
 mod flight;
 mod missile;
+mod news;
 mod rest;
 mod view;
 mod windup;
@@ -56,6 +57,8 @@ use book::Book;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_reach;
 use missile::{Figures, Homing, Path};
+pub use news::HeardPing;
+pub(crate) use news::{Fallen, Hitters};
 pub use view::MapView;
 use windup::{Surroundings, Windup};
 
@@ -149,6 +152,8 @@ pub struct EffectSyncContext<'a> {
     pub view: MapView<'a>,
     /// The trees that came down since the last frame.
     pub falls: Vec<Fall>,
+    /// The marks players have set since then.
+    pub pings: Vec<HeardPing>,
 }
 
 /// One active GPU-evaluated spell/projectile effect managed by `EffectStage`.
@@ -381,6 +386,8 @@ pub struct EffectStage {
     unit_projectiles: BTreeMap<String, ParticleTree>,
     windups: BTreeMap<String, WindupEffect>,
     selection_defs: BTreeMap<String, ParticleTree>,
+    pings: Vec<PingLook>,
+    pings_set: u64,
     terrain_handle: Option<Arc<dyn FxTerrain>>,
     pending_selection_flashes: Vec<EntityId>,
     active: VecDeque<LiveEffect>,
@@ -575,6 +582,7 @@ impl EffectStage {
         }
         let defs = &mut self.selection_defs;
         let marks = &desc.selection_particles;
+        self.pings.clone_from(&desc.pings);
         let falls = scope.trees.into_iter().flat_map(Trees::effects);
         let of_map = falls.chain(self.ambient.effects());
         let named_pending =
@@ -697,6 +705,7 @@ impl EffectStage {
             markers,
             view,
             falls,
+            pings,
         } = ctx;
         let combat_meta = selection.combat_meta;
         if self.terrain_handle.is_none() {
@@ -723,6 +732,8 @@ impl EffectStage {
             self.start_windups(&cues, figures.around);
             live_projectile_ids = self.sync_missiles(figures, game_micros);
             self.sync_lasting(figures, view, game_micros);
+            let now = GameTime::from_micros(game_micros);
+            self.start_pings(&pings, figures.around.frame, terrain, now);
         }
         self.sync_cast_range(
             cast_range,

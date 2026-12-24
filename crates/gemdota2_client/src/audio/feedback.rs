@@ -2,15 +2,19 @@
 //! refusals, chat, pings and the answers of their own hero. Everything here only reads state the
 //! client already shows, so Live and Replay sound the same.
 use super::AudioStage;
-use crate::{Client, ClientError};
+use crate::{Client, ClientError, effects::HeardPing};
 use dotaoss_proto::{
-    Audience, Body, EntityId, HeroId, ItemSlot, PingKind, RejectReason, Speaker, Target, Team,
+    Audience, Body, EntityId, HeroId, ItemSlot, Ping, PingAt, PingKind, RejectReason, Speaker,
+    Target, Team, Vec2,
 };
 use gemdota2_engine::api::{
     Action, ChatLine, Input, Instant, MatchSnapshot, Outcome, Perspective, Phase, SoundStage,
     Soundtrack, VoiceOrder,
 };
 use gemdota2_ui::Cue;
+
+/// What a player marks the map with.
+const OWN_PING: PingKind = PingKind::Regular;
 
 /// A chat line older than this when it is first seen is history.
 const NEWS_NANOS: u64 = 1_000_000_000;
@@ -25,6 +29,8 @@ pub(super) struct Heard {
     aiming: bool,
     /// The hero whose page is open.
     page: Option<HeroId>,
+    /// The marks heard that the world is yet to show.
+    pings: Vec<HeardPing>,
 }
 
 /// The part of an order a player hears at once, before the server has answered.
@@ -60,8 +66,14 @@ impl AudioStage {
         self.sound(|track| track.press(action));
     }
 
-    pub(crate) fn ping(&mut self, team: Team, kind: PingKind) {
-        self.sound(|track| track.ping(team, kind));
+    pub(crate) fn ping(&mut self, team: Team, heard: HeardPing) {
+        self.sound(|track| track.ping(team, heard.ping.kind));
+        self.heard.pings.push(heard);
+    }
+
+    /// The marks heard since the last call, for the world to show.
+    pub(crate) fn take_pings(&mut self) -> Vec<HeardPing> {
+        std::mem::take(&mut self.heard.pings)
     }
 
     fn cue(&mut self, cue: &Cue) {
@@ -138,7 +150,7 @@ impl AudioStage {
                 .at
                 .since(line.at)
                 .is_ok_and(|age| age.nanos() <= NEWS_NANOS);
-            if !known && fresh {
+            if !known && fresh && !is_of_the_past(line, snap) {
                 self.hear_line(line, snap);
             }
         }
@@ -149,18 +161,38 @@ impl AudioStage {
             Speaker::Seat(slot) => Some(slot),
             Speaker::Spectator(_) => None,
         };
+        let is_own = from.is_some() && from == snap.authority.seat;
         match &line.heard.line.body {
+            // It was shown as it was set.
+            Body::Ping(ping) if ping.kind == OWN_PING && is_own => {}
             Body::Ping(ping) => {
                 let seat = |slot| snap.lobby.seats.iter().find(move |s| s.slot == slot);
                 let team = from.and_then(seat).map_or(Team::Neutral, |seat| seat.team);
-                self.ping(team, ping.kind);
+                self.ping(
+                    team,
+                    HeardPing {
+                        ping: *ping,
+                        from,
+                        tick: line.heard.tick,
+                    },
+                );
             }
             // One's own line is no news.
-            _ if from.is_some() && from == snap.authority.seat => {}
+            _ if is_own => {}
             _ if line.heard.line.to == Audience::All => self.press("chat_all"),
             _ => self.press("chat_team"),
         }
     }
+}
+
+/// Whether a line was said long before the tick on the screen, and only came along with the rest of
+/// a recording on the way to that.
+fn is_of_the_past(line: &ChatLine, snap: &MatchSnapshot<'_>) -> bool {
+    let Some((said, frame)) = line.heard.tick.zip(snap.frame.as_ref()) else {
+        return false;
+    };
+    let ago = frame.header().tick.saturating_sub(said.index());
+    u64::from(ago) * 1_000_000_000 > NEWS_NANOS * u64::from(frame.rate().per_second())
 }
 
 /// The hero of the seat this client plays from.
@@ -227,13 +259,33 @@ impl Client {
         Some(Spoken::Order(unit.id, order, action.target()))
     }
 
-    /// The player marked the minimap. No server repeats that to them.
-    pub(crate) fn sound_own_ping(&mut self, at: Instant) {
-        let team = match self.session.snapshot(at).viewpoint.perspective {
+    /// The player marks a spot on the map for their side. They see it at once, and others once the
+    /// server has told them.
+    pub(crate) fn ping(&mut self, at: Instant, spot: Vec2) {
+        let snap = self.session.snapshot(at);
+        let team = match snap.viewpoint.perspective {
             Perspective::Team(team) => team,
             Perspective::Spectator => Team::Neutral,
         };
-        self.audio.ping(team, PingKind::Regular);
+        let ping = Ping {
+            kind: OWN_PING,
+            at: PingAt::Spot(spot),
+        };
+        let from = snap.authority.seat;
+        self.audio.ping(
+            team,
+            HeardPing {
+                ping,
+                from,
+                tick: None,
+            },
+        );
+        // The mark is theirs even where it cannot be sent on.
+        if from.is_some()
+            && let Err(cause) = self.input(at, Input::Ping(ping))
+        {
+            tracing::debug!(%cause, "a mark reaches nobody else");
+        }
     }
 
     /// Sound everything up to `at`: the score, what was pressed or told, and the world on screen.

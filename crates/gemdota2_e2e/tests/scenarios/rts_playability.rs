@@ -19,7 +19,7 @@ use gemdota2_ui::{
     DocumentId, Pointer, UiTime, Viewport,
     hud::{Hud, WorldBars},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn project_unit_px(
     client: &Client,
@@ -887,15 +887,20 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         use gemdota2_assets::dota_7029_constants::{
             SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
         };
+        let marks: BTreeSet<&str> = desc.pings.iter().map(|ping| &*ping.system).collect();
+        expect(
+            marks.len(),
+            Expected::contract("the systems of the marks players set", 10),
+        );
         let named = SELECTION_PARTICLE_PATHS.iter().chain(&WORLD_PARTICLE_PATHS);
         let cooked = desc.selection_particles.iter();
         let has_named_particles = cooked
             .map(|particle| particle.path.strip_suffix("_c").unwrap_or(&particle.path))
-            .eq(named.copied());
+            .eq(named.copied().chain(marks));
         expect(
             (cooked_meta_ok, has_named_particles),
             Expected::contract(
-                "MatchDescriptor cooks projectile_set, RingRadius, model attachments/bounds, and exactly the stock .vpcf particles started by name: of selection (selected_ring + select_unit + range_ring) and of what Alt shows",
+                "MatchDescriptor cooks projectile_set, RingRadius, model attachments/bounds, and exactly the stock .vpcf particles started by name: of selection (selected_ring + select_unit + range_display), of what Alt shows, of last hits and of the marks players set",
                 (true, true),
             ),
         );

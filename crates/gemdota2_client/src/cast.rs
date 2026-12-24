@@ -1,13 +1,13 @@
 //! Resident per-`UnitTemplateId` animation rigs and independent `EntityId`-keyed GPU `Animator`s.
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph & script decoding strictly to `hydrate`).
 use crate::{
-    effects::facing_quat,
+    effects::{Fallen, facing_quat},
     forms::{Form, Forms, Look},
     hydrate::{self, Anchor, AnchorPlace, Hydrated},
 };
 use dotaoss_proto::{
     AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, SlotId, StatusFlags,
-    Team, TickRate, UnitActionPhase, UnitTemplateId, UnitView, Vec2,
+    Team, TickRate, UnitActionPhase, UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
@@ -1640,12 +1640,14 @@ fn rate_from_bp(rate_bp: u32) -> Rate {
 #[derive(Clone, Copy)]
 struct CorpseUnitMeta {
     template: UnitTemplateId,
+    kind: UnitKind,
     modifiers: ActivityFlags,
 }
 
 struct CorpseState {
     epoch: u64,
     template: UnitTemplateId,
+    kind: UnitKind,
     instance_key: InstanceKey,
     death_time: GameTime,
     pos: Vec2,
@@ -1837,6 +1839,7 @@ impl Cast {
                             .and_then(|u| {
                                 Some(CorpseUnitMeta {
                                     template: u.template?,
+                                    kind: u.kind,
                                     modifiers: u.activity.modifiers,
                                 })
                             })
@@ -1863,6 +1866,7 @@ impl Cast {
                             CorpseState {
                                 epoch,
                                 template: meta.template,
+                                kind: meta.kind,
                                 instance_key: InstanceKey {
                                     slot: dead_id.index(),
                                     generation: dead_id.generation(),
@@ -1896,6 +1900,7 @@ impl Cast {
                         unit.id,
                         CorpseUnitMeta {
                             template,
+                            kind: unit.kind,
                             modifiers: unit.activity.modifiers,
                         },
                     );
@@ -1924,6 +1929,15 @@ impl Cast {
             .values()
             .filter(|c| c.anim.is_some())
             .map(|c| c.pos)
+    }
+
+    /// What fell where a corpse is.
+    pub(crate) fn fallen(&self, id: EntityId) -> Option<Fallen> {
+        let corpse = self.corpses.get(&id)?;
+        Some(Fallen {
+            kind: corpse.kind,
+            at: corpse.pos,
+        })
     }
 
     #[must_use]
