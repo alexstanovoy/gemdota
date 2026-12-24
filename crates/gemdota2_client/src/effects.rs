@@ -50,7 +50,7 @@ mod windup;
 
 pub(crate) use aim::face_the_ends;
 pub use cast_range::CastRange;
-pub(crate) use cast_range::lay_on_ground;
+pub(crate) use cast_range::{RING_PIECES, lay_reach};
 use missile::{Figures, Homing};
 use windup::{Surroundings, Windup};
 

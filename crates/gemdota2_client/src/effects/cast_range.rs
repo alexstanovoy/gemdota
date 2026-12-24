@@ -10,9 +10,9 @@ use gemdota2_engine::api::GameTime;
 use gemdota2_particles::{CpIndex, Initializer, Operator, ScalarInput, bridge::Update, emit::Mode};
 use std::sync::Arc;
 
-/// How many straight pieces the ring is made of. Stock makes it of 23, which on a wide ring are
+/// How many straight pieces a ring on the ground is made of. Stock makes it of 23, which on a wide ring are
 /// so long that they run through the edges of the high ground.
-const PIECES: u32 = 96;
+pub(crate) const RING_PIECES: u32 = 96;
 
 /// Whose reach is marked, and how far it goes in world units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,14 +28,14 @@ fn foot(marks: CastRange, around: Surroundings<'_>) -> Option<FxVec3> {
     alive.then(|| root_of(&unit, around.terrain).position)
 }
 
-/// Have the stock ring follow the ground under it. Its points are a third of the way there on the
+/// Have the stock ring of a reach follow the ground under it. Its points are a third of the way there on the
 /// first step, and go on only while the unit moves.
-pub(crate) fn lay_on_ground(ring: &mut ParticleTree) {
+pub(crate) fn lay_reach(ring: &mut ParticleTree) {
     let Some(system) = Arc::get_mut(&mut ring.definition) else {
         return;
     };
     // The last point closes the ring where the first one is.
-    let points = PIECES + 1;
+    let points = RING_PIECES + 1;
     system.max_particles = points as usize;
     for stage in &mut system.emitters {
         if let Mode::Burst { count, .. } = &mut stage.function.mode {
@@ -44,7 +44,7 @@ pub(crate) fn lay_on_ground(ring: &mut ParticleTree) {
     }
     for stage in &mut system.initializers {
         if let Initializer::RingWave { even_per_turn, .. } = &mut stage.function {
-            *even_per_turn = Some(PIECES);
+            *even_per_turn = Some(RING_PIECES);
         }
     }
     for stage in &mut system.operators {

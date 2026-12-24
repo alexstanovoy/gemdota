@@ -4,11 +4,9 @@
 //! This module is the ONLY decoder boundary allowed to invoke `heatel::*`,
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 mod face;
+mod ground;
 
-use crate::{
-    effects::{face_the_ends, lay_on_ground},
-    overlay_pages::OverlayPageRegistry,
-};
+use crate::{effects::face_the_ends, overlay_pages::OverlayPageRegistry};
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
@@ -3292,9 +3290,7 @@ pub fn compile_named_particles<'a>(
             compile_particle_set(pack, assets, &entry.path, class, entry.set, hydrated);
         any_pending |= pending;
         compiled.extend(tree.map(|mut tree| {
-            if key == gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE {
-                lay_on_ground(&mut tree);
-            }
+            ground::lay_on_ground(&key, &mut tree);
             face_the_ends(&key, &mut tree);
             (key, tree)
         }));
