@@ -396,7 +396,7 @@ pub const MINIMAP_SIZES: MinimapSizes = MinimapSizes {
     unit: 150,
     barracks: 250,
     roshan: 500,
-    tormentor: 400,
+    tormentor: 430,
     watcher: 190,
     courier: 355,
     flying_courier: 710,
@@ -407,7 +407,7 @@ pub const MINIMAP_SIZES: MinimapSizes = MinimapSizes {
     half_map: 8_090,
 };
 
-/// Roshan and the Tormentor on the minimap, by day and by night, seen or not. [source: UNVERIFIED:measured on ten pictures of the game]
+/// On the minimap, by day and by night: Roshan and the Tormentor while they live, seen or not, and the Tormentor before it has come. [source: UNVERIFIED:measured on 194 pictures of the game]
 pub const MINIMAP_BOSS_RGBA: [[u8; 4]; 2] = [[185, 20, 10, 255], [100, 100, 100, 255]];
 
 /// Where the shopkeepers of Radiant and of Dire stand at home on the map of a match: the two `ent_dota_shop` in the bases, by which the minimap marks their shops. [source: vpk:maps/dota.vpk]

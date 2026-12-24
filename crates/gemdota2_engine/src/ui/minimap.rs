@@ -209,8 +209,7 @@ impl MinimapIcons {
         let tint = match unit.kind {
             // Its picture has colours of its own.
             UnitKind::Courier | UnitKind::Shrine => MINIMAP_NEUTRAL_RGBA,
-            UnitKind::Roshan => MINIMAP_BOSS_RGBA[0],
-            UnitKind::Tormentor => MINIMAP_BOSS_RGBA[1],
+            UnitKind::Roshan | UnitKind::Tormentor => MINIMAP_BOSS_RGBA[0],
             UnitKind::Watcher if is_dark(center) => dim(),
             _ => side(unit.team, viewer),
         };
@@ -240,7 +239,7 @@ impl MinimapIcons {
         view: &WorldView,
         viewer: Option<Team>,
         map: &dotaoss_core::MapDef,
-        (clock, expected, bosses): (i64, &[RuneSpot], &[(UnitKind, Vec2)]),
+        (clock, expected, bosses): (i64, &[RuneSpot], &[UnseenBoss]),
         project: impl Fn(Vec2) -> Option<[Ratio; 2]>,
         is_dark: impl Fn([Ratio; 2]) -> bool,
     ) -> Vec<hud::Marker> {
@@ -258,15 +257,9 @@ impl MinimapIcons {
             secret.filter_map(|at| shop("minimap_secretshop", MINIMAP_SIZES.secret_shop, at.pos));
         let home = home_shops(map).into_iter().flatten();
         let home = home.filter_map(|at| shop("minimap_shop", MINIMAP_SIZES.home_shop, at));
-        let bosses = bosses.iter().filter_map(|&(kind, at)| {
+        let bosses = bosses.iter().filter_map(|&(kind, at, tint)| {
             let (name, size) = of_kind(kind)?;
-            let center = project(at)?;
-            let [roshan, tormentor] = MINIMAP_BOSS_RGBA;
-            let tint = match kind {
-                UnitKind::Roshan => roshan,
-                _ => tormentor,
-            };
-            self.marker(name, size, center, tint)
+            self.marker(name, size, project(at)?, tint)
         });
         let shops = home.chain(secret);
         let known = view.runes.iter().filter_map(|rune| {
@@ -387,9 +380,12 @@ fn home_shops(map: &dotaoss_core::MapDef) -> [Option<Vec2>; 2] {
     })
 }
 
-/// Where Roshan and the Tormentor are while nobody sees them, unless they are known to be gone.
-/// The Tormentor is marked at its place before it has come, too.
-pub(super) fn unseen_bosses(frame: &WorldFrame<'_>) -> Vec<(UnitKind, Vec2)> {
+/// A boss that nobody sees: which it is, its place, and the colour of its mark.
+pub(crate) type UnseenBoss = (UnitKind, Vec2, [u8; 4]);
+
+/// Roshan and the Tormentor where they are while nobody sees them, unless they are known to be gone.
+/// The Tormentor is marked at its place before it has come, too, in a colour of its own.
+pub(crate) fn unseen_bosses(frame: &WorldFrame<'_>) -> Vec<UnseenBoss> {
     let map = dotaoss_core::map_of(frame.map_id());
     let known = super::controls::compute_boss_timers(frame);
     let schedule = dotaoss_core::rules::Schedule::of(frame.pregame_ticks());
@@ -409,12 +405,20 @@ pub(super) fn unseen_bosses(frame: &WorldFrame<'_>) -> Vec<(UnitKind, Vec2)> {
         .map(|lair| lair.home_at(frame.day_tick(), schedule));
     let tormentor = known.tormentor;
     let tormentor = tormentor.filter(|timer| timer.status != hud::TormentorStatus::Respawning);
+    let [there, due] = MINIMAP_BOSS_RGBA;
+    let is_due = tormentor.is_some_and(|timer| timer.status == hud::TormentorStatus::NotSpawned);
+    let tint = if is_due { due } else { there };
     let night = dotaoss_core::time_of_day(frame.day_tick(), schedule).night;
     let tormentor = tormentor.and(map.tormentor_chasms);
     let tormentor = tormentor.map(|chasms| chasms[usize::from(night)]);
-    let bosses = [(UnitKind::Roshan, roshan), (UnitKind::Tormentor, tormentor)];
-    let bosses = bosses.into_iter().filter(|&(kind, _)| is_unseen(kind));
-    bosses.filter_map(|(kind, at)| Some((kind, at?))).collect()
+    let bosses = [
+        (UnitKind::Roshan, roshan, there),
+        (UnitKind::Tormentor, tormentor, tint),
+    ];
+    let bosses = bosses.into_iter().filter(|&(kind, ..)| is_unseen(kind));
+    bosses
+        .filter_map(|(kind, at, tint)| Some((kind, at?, tint)))
+        .collect()
 }
 
 /// The white of what is out of sight, half as bright.

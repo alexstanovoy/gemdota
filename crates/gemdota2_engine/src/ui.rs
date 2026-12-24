@@ -3,7 +3,7 @@
 pub(crate) mod controls;
 mod hero_demo;
 mod items;
-mod minimap;
+pub(crate) mod minimap;
 mod shop;
 mod tooltip;
 use crate::api::{

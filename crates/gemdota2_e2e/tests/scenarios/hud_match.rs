@@ -377,20 +377,50 @@ fn a_tower_is_as_large_on_the_minimap_as_in_the_game_by_day_and_by_night() {
 #[test]
 fn what_stands_on_the_map_is_marked_where_and_as_large_as_in_the_game() {
     type Rule = fn(&[u8; 3]) -> bool;
+    type Mark = (&'static str, HudStage, [i32; 2], Rule, [usize; 2]);
     let is_shop: Rule = |[r, g, b]| *r > 95 && r.abs_diff(*b) < 12 && r.abs_diff(*g) < 12;
     let is_red: Rule = |[r, g, b]| *r > 120 && *r > g.saturating_add(*b);
-    let is_boss: Rule = |[r, g, b]| *r > 85 && r.abs_diff(*b) < 4 && r.abs_diff(*g) < 4;
+    let is_due: Rule = |[r, g, b]| *r > 85 && r.abs_diff(*b) < 4 && r.abs_diff(*g) < 4;
+    let is_boss: Rule = |[r, g, b]| (110..200).contains(r) && *g < 40 && *b < 40;
     let is_light: Rule = |[r, g, b]| *r.min(g).min(b) > 130;
-    let marks: [(&str, [i32; 2], Rule, [usize; 2]); 5] = [
-        ("the home shop of Dire", [15_657, 16_025], is_shop, [8, 8]),
-        ("the top inner tower", [12_896, 15_200], is_red, [11, 12]),
-        ("the bottom inner tower", [15_680, 12_700], is_red, [12, 12]),
-        ("the Tormentor", [16_960, 3_008], is_boss, [6, 7]),
-        ("the upper gate", [6_387, 17_306], is_light, [12, 11]),
+    // The Tormentor comes at 15:00, and nobody looks at it in the picture of the barracks.
+    let (early, late) = (HudStage::Units, HudStage::Barracks);
+    let chasm = [16_960, 3_008];
+    let marks: [Mark; 6] = [
+        (
+            "the home shop of Dire",
+            early,
+            [15_657, 16_025],
+            is_shop,
+            [8, 8],
+        ),
+        (
+            "the top inner tower",
+            early,
+            [12_896, 15_200],
+            is_red,
+            [11, 12],
+        ),
+        (
+            "the bottom inner tower",
+            early,
+            [15_680, 12_700],
+            is_red,
+            [12, 12],
+        ),
+        ("the Tormentor to come", early, chasm, is_due, [6, 7]),
+        (
+            "the Tormentor that has come",
+            late,
+            chasm,
+            is_boss,
+            [11, 11],
+        ),
+        ("the upper gate", early, [6_387, 17_306], is_light, [12, 11]),
     ];
-    for (what, at, is_it, size) in marks {
+    for (what, stage, at, is_it, size) in marks {
         expect(
-            (what, extent(HudStage::Units, at, is_it)),
+            (what, extent(stage, at, is_it)),
             Expected::contract("columns and rows of its colour", (what, size)),
         );
     }

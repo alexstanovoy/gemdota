@@ -1602,6 +1602,48 @@ mod tests {
     }
 
     #[test]
+    fn an_unseen_tormentor_is_marked_grey_until_it_comes_and_red_like_roshan_from_then_on() {
+        let start = Start {
+            match_id: 11,
+            map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate: TickRate::DOTA,
+            perspective: Perspective::Spectator,
+            pregame: 0,
+            timeline: Timeline::Arrival,
+        };
+        let mut world = World::start(&start, at_ms(0));
+        let mut marks = |seconds: u32| {
+            let ms = u64::from(seconds) * 1000;
+            let view = WorldView {
+                tick: Tick::new(seconds * u32::from(TickRate::DOTA.per_second())),
+                viewer: None,
+                ..WorldView::default()
+            };
+            let view = Arc::new(view);
+            let all = Perspectives::ALL;
+            world
+                .ingest(at_ms(ms), view, &[], None, all, |_| {})
+                .unwrap();
+            let frame = world.sample(at_ms(ms + 1_000)).unwrap();
+            let bosses = crate::ui::minimap::unseen_bosses(&frame).into_iter();
+            bosses
+                .map(|(kind, _, tint)| (kind, tint))
+                .collect::<Vec<_>>()
+        };
+        let [red, grey] = gemdota2_assets::dota_7029_constants::MINIMAP_BOSS_RGBA;
+        assert_ne!(red, grey);
+        let of = |tint| {
+            use dotaoss_proto::UnitKind;
+            [(UnitKind::Roshan, red), (UnitKind::Tormentor, tint)]
+        };
+        let comes = dotaoss_core::TORMENTOR_SPAWN.millis() / 1000;
+        assert_eq!(marks(comes - 5), of(grey));
+        assert_eq!(marks(comes + 5), of(red));
+    }
+
+    #[test]
     fn boss_timers_track_roshan_lair_and_tormentor_transitions() {
         use dotaoss_proto::ObjectiveKind;
         use gemdota2_ui::hud::{RoshanStatus, TormentorSide, TormentorStatus};
