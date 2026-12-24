@@ -894,13 +894,19 @@ impl MatchHud {
         let map = self.build_minimap(frame, inspected_seat, snap.at);
         let shop_seat = snap.authority.seat.or(inspected_seat);
         let own_hero = shop_seat.and_then(|seat| frame.own_hero_entity(seat));
-        let recipient = unit
-            .filter(|unit| can_command && frame.is_hero_demo() && unit.hero.is_some())
-            .map(|unit| shop::Recipient::new(unit, Some(unit.id) == own_hero));
-        let purse = match &recipient {
-            Some(_) => unit_player,
-            None => player,
-        };
+        // The demo gives to the heroes of its players. With an illusion or a courier selected, what is
+        // taken goes to the player's own hero.
+        let served = unit.and_then(|unit| {
+            let mut players = frame.players().iter();
+            Some((unit, players.find(|player| player.unit == Some(unit.id))?))
+        });
+        let own = own_hero.and_then(|id| Some((frame.unit(id)?.observation(), player?)));
+        let served = served
+            .or(own)
+            .filter(|_| can_command && frame.is_hero_demo());
+        let recipient =
+            served.map(|(unit, _)| shop::Recipient::new(unit, Some(unit.id) == own_hero));
+        let purse = served.map(|(_, buyer)| buyer).or(player);
         let gold = purse.and_then(|p| p.gold).unwrap_or(0);
         self.shop.sync(
             frame,

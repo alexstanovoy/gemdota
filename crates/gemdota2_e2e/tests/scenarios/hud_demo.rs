@@ -4,7 +4,9 @@ use super::{
     hud_heroes::{colourfulness, demo_of, expect_that, hover, panel, place, place_of, texts},
     screen::Screen,
 };
-use dotaoss_proto::{Attribute, EntityId, HeroId, ItemId, SlotId, Team, UnitView};
+use dotaoss_proto::{
+    Attribute, Cheat, EntityId, HeroId, ItemId, ItemSlot, SlotId, Target, Team, UnitView,
+};
 use gemdota2_engine::api::{Action, AllyClick, Gesture, Input, Phase};
 use gemdota2_testkit::{Expected, expect};
 use gemdota2_ui::PanelId;
@@ -363,6 +365,57 @@ fn the_shop_of_the_demo_serves_the_players_own_hero_once_it_is_selected_again() 
     expect(
         [HeroId::LINA, HeroId::AXE].map(|id| has(&screen, id, bar)),
         Expected::contract("only the selected hero has it", [false, true]),
+    );
+}
+
+/// An illusion can hold nothing that it is given, and the demo gives to heroes alone.
+#[test]
+fn the_shop_of_the_demo_serves_the_players_own_hero_while_its_illusion_is_selected() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let manta = item("item_manta");
+    screen.act(Action::Setup(Cheat::Item { item: manta }));
+    screen.act(Action::Use(ItemSlot(0), Target::None));
+    wait(&mut screen, 60);
+    let bodies = |screen: &Screen| {
+        let seen = screen.presenter.match_snapshot(now(screen));
+        let units = seen.frame.as_ref().expect("a match is on").units();
+        let units = units.map(|unit| unit.observation().clone());
+        let (illusions, own): (Vec<_>, Vec<_>) = units
+            .filter(|unit| unit.hero == Some(HeroId::AXE))
+            .partition(|unit| unit.is_illusion);
+        (own, illusions)
+    };
+    let (own, illusions) = bodies(&screen);
+    expect(
+        (own.len(), illusions.len()),
+        Expected::contract("Manta Style makes two illusions", (1, 2)),
+    );
+    select(&mut screen, illusions[0].id);
+    open_shop(&mut screen, "GridBasicsTab");
+    take(&mut screen, "item_branches", None);
+    for button in ["GridNeutralsTab", "ViewAllButton"] {
+        screen.click(&["shop", button], 30);
+    }
+    take(&mut screen, "item_chipped_vest", Some(1));
+    screen.save("demo_shop_illusion");
+    let (own, illusions) = bodies(&screen);
+    let holds = |unit: &UnitView| {
+        let mut items = unit.items.iter().flatten();
+        let has_branch = items.any(|held| held.id == item("item_branches"));
+        (has_branch, unit.neutral.map(|held| held.artifact))
+    };
+    expect(
+        holds(&own[0]),
+        Expected::contract(
+            "the hero has what was taken",
+            (true, Some(item("item_chipped_vest"))),
+        ),
+    );
+    expect_that(
+        illusions.iter().map(holds).collect::<Vec<_>>(),
+        illusions.iter().all(|unit| !holds(unit).0),
+        "its illusions do not",
     );
 }
 
