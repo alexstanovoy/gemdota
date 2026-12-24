@@ -6,14 +6,15 @@ use super::{
 };
 use crate::api::{TerrainGrid, TickContext, WorldPoint};
 use alloc::{collections::BTreeMap, sync::Arc};
-use dotaoss_proto::{EntityId, Fixed, SlotId, UnitView, Vec2};
+use dotaoss_proto::{EntityId, Fixed, SlotId, UnitView, Vec2, WorldView};
 use gemdota2_audio::{Emitter, Error, Listener, Point, View};
 
-/// How long a fallen unit can still be heard where it was seen to fall. Neither the blow that
-/// felled it nor its last words are cut short by its body leaving the view.
+/// How long a fallen unit can still be heard where it was seen to fall, and a missile where it was
+/// seen last. Neither the blow that felled it nor its last words are cut short by its body leaving
+/// the view, and the sound of a flight can fade.
 const BODY_SECONDS: i64 = 10;
 
-/// Where a unit was seen to fall.
+/// Where a unit was seen to fall, or a missile to fly last.
 struct Body {
     until: i64,
     /// The seat whose hero it was.
@@ -24,6 +25,8 @@ struct Body {
 #[derive(Default)]
 pub(super) struct Grants {
     emitters: BTreeMap<EntityId, Emitter>,
+    /// Missiles that are heard as they fly.
+    flights: BTreeMap<EntityId, Emitter>,
     bodies: BTreeMap<EntityId, Body>,
     classes: BTreeMap<&'static str, Arc<str>>,
     selected: Option<EntityId>,
@@ -34,6 +37,7 @@ impl Grants {
         let bodies = self.bodies.iter().map(|(id, body)| (id, &body.emitter));
         let emitters = bodies
             .chain(&self.emitters)
+            .chain(&self.flights)
             .map(|(&id, emitter)| (Soundtrack::emitter(id, 0), emitter.clone()))
             .collect();
         View { listener, emitters }
@@ -115,6 +119,7 @@ impl Soundtrack {
                 self.grants.bodies.insert(*id, body);
             }
         }
+        self.grant_flights(view, terrain, until);
         // Both sides are told that a hero stands again. From then on it is heard where it is seen.
         let returned = |slot| digest.returned.contains(&slot) || self.scene.rose(view, slot);
         self.grants.bodies.retain(|id, body| {
@@ -126,15 +131,44 @@ impl Soundtrack {
         self.project(view)
     }
 
-    /// Move granted emitters to where the frame on screen draws them. A unit the frame does not
-    /// draw yet keeps its place, and one no longer granted stays silent.
+    /// Grant the missiles that are heard as they fly. One that is gone fades where it was.
+    fn grant_flights(&mut self, view: &WorldView, terrain: &TerrainGrid, until: i64) {
+        let Some(desk) = &self.desk else {
+            return;
+        };
+        let heard = view.projectiles.iter();
+        let heard = heard.filter(|missile| desk.flight(missile).is_some());
+        let flights = heard.map(|missile| {
+            let point = thousandths(WorldPoint::at(missile.pos, terrain.height_at(missile.pos)));
+            let emitter = Emitter {
+                point,
+                ..Emitter::default()
+            };
+            (missile.id, emitter)
+        });
+        let flown = core::mem::replace(&mut self.grants.flights, flights.collect());
+        let flown = flown.into_iter().map(|(id, emitter)| {
+            let body = Body {
+                until,
+                seat: None,
+                emitter,
+            };
+            (id, body)
+        });
+        let gone = flown.filter(|(id, _)| !self.grants.flights.contains_key(id));
+        self.grants.bodies.extend(gone);
+    }
+
+    /// Move granted emitters to where the frame on screen draws them. A unit or a missile that the
+    /// frame does not draw yet keeps its place, and one no longer granted stays silent.
     pub fn project_frame(
         &mut self,
         shown: impl Iterator<Item = (EntityId, WorldPoint)>,
         listener: Listener,
     ) -> Result<(), Error> {
         for (id, at) in shown {
-            if let Some(emitter) = self.grants.emitters.get_mut(&id) {
+            let unit = self.grants.emitters.get_mut(&id);
+            if let Some(emitter) = unit.or_else(|| self.grants.flights.get_mut(&id)) {
                 emitter.point = thousandths(at);
             }
         }

@@ -13,7 +13,8 @@ use dotaoss_proto::{
     TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{
-    Audience, AudioEngine, End, Error, HookId, Key, Origins, Point, Request, Source, Trigger,
+    Audience, AudioEngine, End, Error, HookId, Key, Origin, Origins, Point, Request, Source,
+    Trigger,
 };
 
 /// How far a hero reaches for an item on the ground, with room for one tick of walking.
@@ -591,8 +592,8 @@ impl Tick<'_> {
         self.point(at)
     }
 
-    /// What is heard of a use only on a friend or only on an enemy, only of one team, or only as a
-    /// toggle goes on or off.
+    /// What is heard of a use only on a friend or only on an enemy, only on a hero or only on a
+    /// creep, only of one team, or only as a toggle goes on or off.
     fn qualify(
         &mut self,
         id: u64,
@@ -611,13 +612,13 @@ impl Tick<'_> {
             };
             self.fire(self.desk.inflictor(used, side), id, Part::Side, origins)?;
         }
-        let turned = user.and_then(|user| {
-            let mut held = self.view.unit(user)?.abilities.iter();
-            Some(held.find(|held| used == Inflictor::Ability(held.id))?.on)
-        });
+        let turned = user.and_then(|user| self.is_on(self.view.unit(user)?, used));
+        let aimed = target.and_then(|id| self.scene.seen(self.view, id));
+        let hero = aimed.map(|seen| seen.hero.is_some());
         let results = [
             own.map(|own| Trigger::TEAM_RESULTS[usize::from(own == Team::Dire)]),
             turned.map(|on| Trigger::TOGGLE_RESULTS[usize::from(on)]),
+            hero.map(|hero| Trigger::TARGET_RESULTS[usize::from(hero)]),
         ];
         for label in results.into_iter().flatten() {
             let role = self.desk.hooks.result(label);
@@ -625,6 +626,22 @@ impl Tick<'_> {
             self.fire(hook, id, Part::Notice, origins)?;
         }
         Ok(())
+    }
+
+    /// Whether a toggle of `unit` is on. The view of an item does not tell. One that is on has laid
+    /// its effect on whoever holds it.
+    fn is_on(&self, unit: &UnitView, toggle: Inflictor) -> Option<bool> {
+        match toggle {
+            Inflictor::Ability(id) => {
+                let held = unit.abilities.iter().find(|held| held.id == id);
+                held.map(|held| held.on)
+            }
+            Inflictor::Item(_) => {
+                let mut laid = unit.effects.iter();
+                Some(laid.any(|effect| effect.inflictor == Some(toggle)))
+            }
+            Inflictor::MapRule(_) => None,
+        }
     }
 
     fn teleported(&mut self, id: u64, slot: SlotId) -> Result<(), Error> {
@@ -691,38 +708,36 @@ impl Tick<'_> {
             let idle = name(unit).and_then(|n| self.desk.hooks.lookup(Trigger::Idle, n));
             wanted.extend(idle.map(|hook| (Loop::Idle(unit.id), (hook, origins))));
             let channel = unit.channel.map(|channel| channel.ability);
-            let hook = channel.and_then(|id| self.desk.ability(id, Trigger::ChannelStart));
-            wanted.extend(hook.map(|hook| (Loop::Channel(unit.id), (hook, origins))));
+            let hook =
+                channel.zip(channel.and_then(|id| self.desk.ability(id, Trigger::ChannelStart)));
+            wanted.extend(hook.map(|(id, hook)| (Loop::Channel(unit.id, id), (hook, origins))));
             for effect in &unit.effects {
-                let Some(inflictor) = effect.inflictor else {
+                let (Some(inflictor), Some(hook)) = (effect.inflictor, self.desk.effect(effect))
+                else {
                     continue;
                 };
-                let Some(hook) = self.desk.inflictor(inflictor, Trigger::EffectStart) else {
-                    continue;
-                };
-                let origins = self.between(effect.caster, Some(unit.id));
-                let owner = effect.caster.unwrap_or(unit.id);
-                let cause = match inflictor {
-                    Inflictor::Item(item) => Loop::Effect(unit.id, item),
-                    Inflictor::Ability(ability) => Loop::Curse(owner, ability),
-                    Inflictor::MapRule(_) => continue,
-                };
-                wanted.entry(cause).or_insert((hook, origins));
+                // What is heard on whoever lays it belongs to its own effect. Those that it lays on
+                // others at the same time have no sound of their own.
+                let own = effect.caster.is_none_or(|caster| caster == unit.id);
+                if own || self.desk.hooks.is_heard_at(hook, Origin::Target) {
+                    let origins = self.between(effect.caster, Some(unit.id));
+                    wanted.insert(Loop::Effect(unit.id, inflictor), (hook, origins));
+                }
             }
         }
         for zone in &view.ground_zones {
-            if let Some(hook) = self.desk.ability(zone.ability, Trigger::ZoneStart) {
-                let origins = self.spot(zone.center);
-                wanted.insert(Loop::Zone(zone.id), (hook, origins));
-            }
+            let Some(hook) = self.desk.ability(zone.ability, Trigger::ZoneStart) else {
+                continue;
+            };
+            let at = [zone.center.x.raw, zone.center.y.raw];
+            let mut twins = (0..).map(|before| Loop::Zone(zone.ability, zone.team, at, before));
+            let cause = twins.find(|cause| !wanted.contains_key(cause));
+            let origins = self.spot(zone.center);
+            wanted.extend(cause.map(|cause| (cause, (hook, origins))));
         }
-        // What an ability sends across the ground is heard from where it was first seen.
         for missile in &view.projectiles {
-            let hook = missile.inflictor;
-            let hook =
-                hook.and_then(|inflictor| self.desk.inflictor(inflictor, Trigger::ZoneStart));
-            if let Some(hook) = hook {
-                let origins = self.spot(missile.pos);
+            if let Some(hook) = self.desk.flight(missile) {
+                let origins = self.at_unit(missile.id);
                 wanted.insert(Loop::Flight(missile.id), (hook, origins));
             }
         }

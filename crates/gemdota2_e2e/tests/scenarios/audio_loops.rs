@@ -1,0 +1,593 @@
+//! What goes round and round for as long as something lasts: whether it starts with that, where it
+//! is heard, and whether it ends with that and with nothing else.
+use super::audio_casts::{Aim, Duel, stock};
+use dotaoss_proto::{
+    AbilityId, Angle, EffectId, EffectView, EntityId, Fixed, GroundZoneView, HeroId, Inflictor,
+    ItemId, ProjectileView, Team, Tick, Ticks, Vec2, WorldView,
+};
+use gemdota2_audio::{
+    Action, Audience, Definition, Epoch, Listener, Media, Perspective, Point, Sample, Seed,
+    SoundBank, Source, Trigger, VoiceId,
+};
+use gemdota2_engine::api::{ClientApp, Clock, Instant, Soundtrack, TerrainGrid, TickRate};
+use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
+use gemdota2_testkit::{Expected, Manual, Server, expect};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+/// Where a loop is heard: so many map units east of the listener, or wherever this unit or missile
+/// goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    East(i32),
+    With(u32),
+}
+use Place::{East, With};
+
+/// A match of which the scenario itself says what is in view.
+struct Stage {
+    bank: SoundBank,
+    media: Media,
+    track: Soundtrack,
+    world: ClientApp<SyntheticSession>,
+    now: Instant,
+    rate: TickRate,
+    tick: u32,
+    listener: Listener,
+    /// What is in view of its own: two heroes, and the buildings of their sides.
+    plain: WorldView,
+    own: EntityId,
+    foe: EntityId,
+}
+
+impl Stage {
+    /// `keys` are all that may be heard.
+    fn new(keys: &[&str]) -> Self {
+        let server = Server::demo();
+        let [mut hero, _foe] = server.playing([HeroId::ABADDON, HeroId::PUDGE]);
+        let plain = hero.frame().snapshot().clone();
+        let [own, foe] = [Team::Radiant, Team::Dire].map(|team| {
+            let mut units = plain.units.iter();
+            units
+                .find(|unit| unit.team == team && unit.hero.is_some())
+                .expect("a hero of each side in view")
+                .id
+        });
+        let at = plain.unit(own).expect("the own hero").pos;
+        let place = [at.x, at.y].map(|v| v.to_int() * 1000);
+        let listener = Listener::new(Point([place[0], place[1], 0]), [1, 0, 0]).expect("listener");
+        let rate = hero.app().rate().expect("a rate");
+        let (bank, media) = stock().bank(keys);
+        let who = Perspective::Player { seat: 0, team: 0 };
+        let seed = Seed {
+            match_id: 1,
+            perspective: 0,
+        };
+        let catalog = bank.catalog.clone();
+        let mut track = Soundtrack::new(catalog, Epoch::default(), who, seed, rate, 0);
+        track.bind(&bank.bindings).expect("bind the bank");
+        let now = Clock::new(Manual::default()).now().expect("a clock");
+        let world = start_live_seat(rate, Team::Radiant, 1, now);
+        Self {
+            bank,
+            media,
+            track,
+            world,
+            now,
+            rate,
+            tick: 0,
+            listener,
+            plain,
+            own,
+            foe,
+        }
+    }
+
+    fn east(&self, by: i32) -> Vec2 {
+        let at = self.plain.unit(self.own).expect("the own hero").pos;
+        Vec2 {
+            x: at.x + Fixed::from_int(by),
+            y: at.y,
+        }
+    }
+
+    /// Show the match for so many ticks as `change` leaves it, and tell what is heard at the end.
+    fn show(&mut self, ticks: u32, change: impl Fn(&Self, &mut WorldView)) -> Vec<(String, Place)> {
+        let mut view = self.plain.clone();
+        change(self, &mut view);
+        for _ in 0..ticks {
+            self.tick += 1;
+            view.tick = Tick::new(self.tick);
+            let (track, listener) = (&mut self.track, self.listener);
+            ingest_tick(
+                &mut self.world,
+                self.now,
+                view.clone(),
+                Vec::new(),
+                |context| {
+                    let ground = TerrainGrid::default();
+                    track
+                        .project_tick(&context, listener, &ground)
+                        .expect("project the tick");
+                    track
+                        .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+                        .expect("commit the facts");
+                },
+            )
+            .expect("one tick");
+            let end = Sample(u64::from(self.tick) * 48_000 / u64::from(self.rate.per_second()));
+            self.track
+                .commit_until(end, &self.media)
+                .expect("commit the samples");
+        }
+        let mut lasting: Vec<_> = self.lasting().into_values().collect();
+        lasting.sort();
+        lasting
+    }
+
+    /// Every sound that has started and is not over, without those that stock starts from within one.
+    fn lasting(&self) -> BTreeMap<VoiceId, (String, Place)> {
+        let mut going = BTreeMap::new();
+        for command in self.track.commands() {
+            match command.action {
+                Action::Start(start) if start.parent.is_none() => {
+                    let place = match start.source {
+                        Source::WorldPoint(at) => {
+                            East((at.0[0] - self.listener.position.0[0]) / 1000)
+                        }
+                        Source::Follow(follow) => With(follow.subject.name as u32),
+                        Source::Listener => East(0),
+                    };
+                    let name = self.bank.catalog.name(start.event).to_owned();
+                    going.insert(start.id, (name, place));
+                }
+                Action::Stop { id, .. } => {
+                    going.remove(&id);
+                }
+                _ => {}
+            }
+        }
+        going
+    }
+
+    /// How loud the only sound is by now, in millionths.
+    fn gain(&self) -> u32 {
+        let lasting = self.lasting();
+        expect(
+            lasting.len(),
+            Expected::self_check("only one is heard while its loudness is asked for", 1),
+        );
+        let only = lasting.keys().next();
+        let only = only.copied();
+        let mut gains = self.track.commands().iter().filter_map(|c| match c.action {
+            Action::Start(start) if Some(start.id) == only => Some(start.gain),
+            Action::Change { id, gain, .. } if Some(id) == only => Some(gain),
+            _ => None,
+        });
+        gains.next_back().expect("a gain").peak()
+    }
+}
+
+fn heard<const N: usize>(loops: [(&str, Place); N]) -> Vec<(String, Place)> {
+    loops.map(|(name, at)| (name.to_owned(), at)).into()
+}
+
+/// The zones of a snapshot, each numbered by its place among them, as a server numbers them.
+fn zones(stage: &Stage, view: &mut WorldView, shown: &[(&str, Team, i32)]) {
+    let zones = shown
+        .iter()
+        .zip(0..)
+        .map(|(&(key, team, east), id)| GroundZoneView {
+            id,
+            ability: AbilityId::from_key(key).expect("a stock ability"),
+            team,
+            center: stage.east(east),
+            radius: 300,
+            remaining_ticks: Ticks::new(300),
+            formation_ticks: Ticks::ZERO,
+        });
+    view.ground_zones = zones.collect();
+}
+
+/// Put an effect that `caster` lays with `key` on a unit.
+fn lay(view: &mut WorldView, on: EntityId, id: EffectId, caster: EntityId, key: &str) {
+    let ability = AbilityId::from_key(key).map(Inflictor::Ability);
+    let inflictor = ability.or_else(|| ItemId::from_key(key).map(Inflictor::Item));
+    let effect = EffectView {
+        id,
+        ticks_left: Some(Ticks::new(300)),
+        stacks: None,
+        caster: Some(caster),
+        inflictor,
+        ticks_total: Some(Ticks::new(300)),
+        effective_controls: 0,
+    };
+    let mut units = view.units.iter_mut();
+    let bearer = units.find(|unit| unit.id == on).expect("the bearer");
+    bearer.effects.push(effect);
+}
+
+#[test]
+fn a_spark_wraith_that_is_spent_falls_silent_and_the_others_are_heard_where_they_wait() {
+    let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
+    let all = [100, 400, 700];
+    let mut stage = Stage::new(&[wraith]);
+    for spent in 0..=all.len() {
+        let waiting = &all[spent..];
+        let shown: Vec<_> = waiting
+            .iter()
+            .map(|x| (wraith, Team::Radiant, *x))
+            .collect();
+        let lasting = stage.show(10, |stage, view| zones(stage, view, &shown));
+        let expected = waiting.iter().map(|x| (hum.to_owned(), East(*x)));
+        expect(
+            lasting,
+            Expected::contract(
+                "each wraith that waits hums, and no other",
+                expected.collect(),
+            ),
+        );
+    }
+}
+
+#[test]
+fn the_end_of_one_spell_on_the_ground_leaves_the_sound_of_another_alone() {
+    let (acid, upheaval) = ("alchemist_acid_spray", "warlock_upheaval");
+    let (own, foe) = (Team::Radiant, Team::Dire);
+    let mut stage = Stage::new(&[acid, upheaval]);
+    let both = [(acid, own, 100), (upheaval, own, 500)];
+    let rule = "each spell on the ground is heard for as long as it lies there";
+    let (hiss, rumble) = ("Hero_Alchemist.AcidSpray", "Hero_Warlock.Upheaval");
+    expect(
+        stage.show(10, |stage, view| zones(stage, view, &both)),
+        Expected::contract(rule, heard([(hiss, East(100)), (rumble, East(500))])),
+    );
+    expect(
+        stage.show(10, |stage, view| zones(stage, view, &both[1..])),
+        Expected::contract(rule, heard([(rumble, East(500))])),
+    );
+    // Two of one side and one of the other come to lie on the very same spot, and end one by one.
+    let mut stage = Stage::new(&[acid]);
+    let same = [(acid, foe, 100), (acid, own, 100), (acid, own, 100)];
+    for lying in [1, 2, 3, 2, 1, 0] {
+        let lasting = stage.show(20, |stage, view| zones(stage, view, &same[3 - lying..]));
+        expect(
+            lasting,
+            Expected::contract(rule, vec![(hiss.to_owned(), East(100)); lying]),
+        );
+    }
+}
+
+#[test]
+fn a_shield_that_breaks_falls_silent_and_the_one_on_another_ally_is_heard_on() {
+    let (shield, hum) = ("abaddon_aphotic_shield", "Hero_Abaddon.AphoticShield.Loop");
+    let mut stage = Stage::new(&[shield]);
+    let own = stage.own;
+    let units = stage.plain.units.iter();
+    let ally = units.filter(|unit| unit.team == Team::Radiant && unit.id != own);
+    let ally = ally.map(|unit| unit.id).next().expect("an ally in view");
+    let mut shown = |bearers: &[EntityId]| {
+        stage.show(10, |stage, view| {
+            // Far enough apart for stock to hear two sounds in them.
+            let mut units = view.units.iter_mut();
+            let beside = units.find(|unit| unit.id == ally).expect("the ally");
+            beside.pos = stage.east(700);
+            for bearer in bearers {
+                lay(view, *bearer, EffectId::APHOTIC_SHIELD, own, shield);
+            }
+        })
+    };
+    let rule = "each shield is heard on its bearer for as long as it holds";
+    let on = |unit: EntityId| (hum, With(unit.index()));
+    let mut both = heard([on(own), on(ally)]);
+    both.sort();
+    expect(shown(&[own, ally]), Expected::contract(rule, both));
+    expect(shown(&[own]), Expected::contract(rule, heard([on(own)])));
+    expect(shown(&[own, ally]).len(), Expected::contract(rule, 2));
+    expect(shown(&[ally]), Expected::contract(rule, heard([on(ally)])));
+    expect(shown(&[]), Expected::contract(rule, heard([])));
+}
+
+#[test]
+fn of_the_effects_of_one_spell_only_that_which_stock_gives_the_sound_has_it() {
+    let (lasso, tazer) = ("batrider_flaming_lasso", "techies_reactive_tazer");
+    let mut stage = Stage::new(&[lasso, tazer]);
+    let (own, foe) = (stage.own, stage.foe);
+    expect(
+        stage.show(10, |_, view| {
+            lay(view, own, EffectId::FLAMING_LASSO_SELF, own, lasso);
+            lay(view, foe, EffectId::FLAMING_LASSO, own, lasso);
+        }),
+        Expected::contract(
+            "the lasso is heard on whom it drags and not on who drags",
+            heard([("Hero_Batrider.FlamingLasso.Loop", With(foe.index()))]),
+        ),
+    );
+    expect(
+        stage.show(10, |_, view| {
+            lay(view, own, EffectId::REACTIVE_TAZER, own, tazer);
+        }),
+        Expected::contract(
+            "the charge is heard on its bearer",
+            heard([("Hero_Techies.ReactiveTazer.Loop", With(own.index()))]),
+        ),
+    );
+    expect(
+        stage.show(10, |_, view| {
+            lay(view, foe, EffectId::REACTIVE_TAZER_DISARMED, own, tazer);
+        }),
+        Expected::contract("the blast ends it, whomever it has disarmed", heard([])),
+    );
+}
+
+/// What the hero of a course cannot bring about, since it takes a brewling, a neutral creep, a
+/// friend, another upgrade, a blow or luck: the spell, the effect that it lays, on whom, and the sound.
+const STAGED: &str = "
+brewmaster_storm_cyclone modifier_brewmaster_storm_cyclone foe Brewmaster_Storm.Cyclone
+dark_troll_warlord_ensnare modifier_rooted foe n_creep_TrollWarlord.Ensnare
+doom_bringer_doom modifier_doom_bringer_doom_aura_self own Hero_DoomBringer.Doom.Self
+lone_druid_entangle modifier_lone_druid_spirit_bear_entangle_effect foe LoneDruid_SpiritBear.Entangle
+lone_druid_spirit_bear_entangle modifier_lone_druid_spirit_bear_entangle_effect foe LoneDruid_SpiritBear.Entangle
+lone_druid_spirit_bear_fetch modifier_lone_druid_spirit_bear_fetch foe LoneDruid_SpiritBear.Entangle
+item_radiance modifier_item_radiance_debuff foe DOTA_Item.Radiance.Target.Loop
+ringmaster_summon_unicycle modifier_ringmaster_unicycle_movement own Hero_Ringmaster.Unicycle.RidingLoop
+wisp_tether modifier_wisp_tether own Hero_Wisp.Tether
+";
+
+fn staged() -> impl Iterator<Item = [&'static str; 4]> {
+    STAGED.trim().lines().map(|line| {
+        let words: Vec<&str> = line.split(' ').collect();
+        words.try_into().expect("four words")
+    })
+}
+
+#[test]
+fn an_effect_is_heard_on_whom_it_lies_until_it_is_gone() {
+    for [key, modifier, on, sound] in staged() {
+        let mut effects = dotaoss_core::EFFECTS.iter();
+        let effect = effects.find(|def| def.key == modifier).expect(modifier).id;
+        let mut stage = Stage::new(&[key]);
+        let (own, foe) = (stage.own, stage.foe);
+        let bearer = if on == "own" { own } else { foe };
+        expect(
+            stage.show(10, |_, view| lay(view, bearer, effect, own, key)),
+            Expected::contract(key, heard([(sound, With(bearer.index()))])),
+        );
+        expect(
+            stage.show(10, |_, _| {}),
+            Expected::contract(key, heard([])),
+        );
+    }
+}
+
+#[test]
+fn a_sound_goes_on_from_one_effect_of_a_spell_to_the_next() {
+    let (charge, sound) = (
+        "chaos_knight_armageddon",
+        "Hero_ChaosKnight.Armageddon.Stampede",
+    );
+    let mut stage = Stage::new(&[charge]);
+    let own = stage.own;
+    let mut worn = |effect: EffectId| {
+        let heard_then = stage.show(10, |_, view| lay(view, own, effect, own, charge));
+        expect(
+            heard_then,
+            Expected::contract("the charge is heard", heard([(sound, With(own.index()))])),
+        );
+        stage.lasting().into_keys().next()
+    };
+    let (windup, ride) = (
+        worn(EffectId::ARMAGEDDON_WINDUP),
+        worn(EffectId::ARMAGEDDON_CHARGE),
+    );
+    expect(
+        windup,
+        Expected::contract("and does not start anew as the wind-up ends", ride),
+    );
+}
+
+#[test]
+fn a_missile_is_heard_where_it_flies_and_not_where_it_was_launched() {
+    let orb = "puck_illusory_orb";
+    let mut stage = Stage::new(&[orb]);
+    let missile = EntityId::new(4000, 0);
+    let mut flight = |east: i32| {
+        let lasting = stage.show(3, |stage, view| {
+            view.projectiles = vec![ProjectileView {
+                id: missile,
+                pos: stage.east(east),
+                facing: Angle::default(),
+                team: Team::Radiant,
+                source: Some(stage.own),
+                target: None,
+                inflictor: AbilityId::from_key(orb).map(Inflictor::Ability),
+                seen_by: None,
+                model: None,
+                disjointable: false,
+                homing: false,
+            }];
+        });
+        expect(
+            lasting,
+            Expected::contract(
+                "one missile has one loop, which goes with it",
+                heard([("Hero_Puck.Illusory_Orb", With(missile.index()))]),
+            ),
+        );
+        stage.gain()
+    };
+    let (far, near, past) = (flight(-2400), flight(0), flight(2400));
+    expect(
+        near > far && near > past,
+        Expected::contract("it is loudest as it passes the listener", true),
+    );
+    expect(
+        stage.show(1, |_, _| {}),
+        Expected::contract("and ends with its flight", heard([])),
+    );
+}
+
+/// How each hero, with what it must hold for that, is brought to start what lasts, and to end it
+/// where it does not end by itself: the orders, each with its tick and its aim, and the loops that
+/// they start.
+const COURSES: &str = "
+abaddon: 1 abaddon_aphotic_shield own: Hero_Abaddon.AphoticShield.Loop
+alchemist: 1 alchemist_acid_spray ground: Hero_Alchemist.AcidSpray
+arc_warden: 1 arc_warden_spark_wraith ground: Hero_ArcWarden.SparkWraith.Loop
+bane: 1 bane_nightmare foe: Hero_Bane.Nightmare.Loop
+bane: 1 bane_fiends_grip foe: Hero_Bane.FiendsGrip Hero_Bane.FiendsGrip.Cast
+batrider: 1 batrider_firefly nobody: Hero_Batrider.Firefly.loop
+batrider: 1 batrider_flaming_lasso foe: Hero_Batrider.FlamingLasso.Loop
+bex: 1 bex_howling_mass nobody: Hero_Bex.HowlingMass.Loop
+broodmother: 1 broodmother_insatiable_hunger nobody: Hero_Broodmother.InsatiableHunger
+doom_bringer: 1 doom_bringer_doom foe: Hero_DoomBringer.Doom
+doom_bringer: 1 doom_bringer_scorched_earth nobody: Hero_DoomBringer.ScorchedEarthAura
+earth_spirit: 1 earth_spirit_rolling_boulder ground: Hero_EarthSpirit.RollingBoulder.Loop
+ember_spirit: 1 ember_spirit_searing_chains nobody: Hero_EmberSpirit.SearingChains.Burn Hero_EmberSpirit.SearingChains.Target
+ember_spirit: 1 ember_spirit_fire_remnant ground, 60 ember_spirit_activate_fire_remnant ground: Hero_EmberSpirit.FireRemnant.Activate
+enigma: 1 enigma_black_hole ground: Hero_Enigma.BlackHole.Cast
+lich: 1 lich_chain_frost foe: Hero_Lich.ChainFrostLoop
+lich: 1 lich_sinister_gaze foe: Hero_Lich.SinisterGaze.Cast Hero_Lich.SinisterGaze.Target
+lion: 1 lion_mana_drain foe: Hero_Lion.ManaDrain
+morphling: 1 morphling_morph_agi nobody, 60 morphling_morph_agi nobody: Hero_Morphling.MorphAgility
+morphling: 1 morphling_morph_str nobody, 60 morphling_morph_str nobody: Hero_Morphling.MorphStrengh
+pangolier: 1 pangolier_gyroshell nobody: Hero_Pangolier.Gyroshell.Layer Hero_Pangolier.Gyroshell.Loop
+phoenix: 1 phoenix_fire_spirits nobody: Hero_Phoenix.FireSpirits.Loop
+phoenix: 1 phoenix_sun_ray ground: Hero_Phoenix.SunRay.Loop
+puck: 1 puck_illusory_orb ground: Hero_Puck.Illusory_Orb
+pudge: 1 pudge_rot nobody, 60 pudge_rot nobody: Hero_Pudge.Rot
+pugna: 1 pugna_life_drain foe: Hero_Pugna.LifeDrain.Loop
+rattletrap+item_aghanims_shard: 1 rattletrap_jetpack nobody: Hero_Rattletrap.JetPack.Cast
+rattletrap: 1 rattletrap_rocket_flare ground: Hero_Rattletrap.Rocket_Flare.Travel
+sand_king: 1 sandking_sand_storm nobody: Ability.SandKing_SandStorm.loop
+shadow_shaman: 1 shadow_shaman_shackles foe: Hero_ShadowShaman.Shackles.Cast
+shredder: 1 shredder_chakram ground, 90 shredder_return_chakram nobody: Hero_Shredder.Chakram
+snapfire: 1 snapfire_lil_shredder nobody: Hero_Snapfire.ExplosiveShells.Cast
+sven: 1 item_mjollnir own: DOTA_Item.Mjollnir.Loop
+sniper: 1 sniper_shrapnel ground: Hero_Sniper.ShrapnelShatter
+storm_spirit: 1 storm_spirit_ball_lightning ground: Hero_StormSpirit.BallLightning.Loop
+techies: 1 techies_reactive_tazer own: Hero_Techies.ReactiveTazer.Loop
+tusk: 40 tusk_snowball foe: Hero_Tusk.Snowball.Loop
+warlock: 1 warlock_upheaval ground: Hero_Warlock.Upheaval
+wisp: 1 wisp_overcharge nobody: Hero_Wisp.Overcharge
+wisp: 1 wisp_spirits nobody: Hero_Wisp.Spirits.Loop
+";
+
+/// Each is a server with two clients, which mostly wait for one another.
+const DUELS_AT_ONCE: usize = 8;
+/// Longer than the longest of them lasts at the highest level.
+const TO_THE_END: u64 = 1200;
+
+struct Course {
+    hero: HeroId,
+    holds: Option<&'static str>,
+    orders: Vec<(u64, &'static str, Aim)>,
+    loops: Vec<&'static str>,
+}
+
+fn courses() -> impl Iterator<Item = Course> {
+    COURSES.trim().lines().map(|line| {
+        let parts: Vec<&str> = line.split(": ").collect();
+        let [hero, orders, loops] = parts[..] else {
+            panic!("{line}")
+        };
+        let (hero, holds) = match hero.split_once('+') {
+            Some((hero, item)) => (hero, Some(item)),
+            None => (hero, None),
+        };
+        let key = format!("npc_dota_hero_{hero}");
+        let order = |order: &'static str| {
+            let words: Vec<&str> = order.split(' ').collect();
+            let [at, key, aim] = words[..] else {
+                panic!("{order}")
+            };
+            let aim = match aim {
+                "nobody" => Aim::Nobody,
+                "foe" => Aim::Foe,
+                "own" => Aim::Own,
+                "ground" => Aim::Ground,
+                _ => panic!("{order}"),
+            };
+            (at.parse().expect("a tick"), key, aim)
+        };
+        Course {
+            hero: HeroId::from_key(&key).expect("a hero"),
+            holds,
+            orders: orders.split(", ").map(order).collect(),
+            loops: loops.split(' ').collect(),
+        }
+    })
+}
+
+/// How often each loop of a course was started, and what of it went on at the end.
+fn run(course: &Course) -> (Vec<(&'static str, usize)>, Vec<String>) {
+    let keys = course.orders.iter().map(|(_, key, _)| *key);
+    let keys: Vec<&str> = keys.chain(course.holds).collect();
+    let mut duel = Duel::new(course.hero, &keys);
+    let ((started, _), endless) = duel.listen(0, TO_THE_END, &course.orders);
+    let times = |name: &str| started.iter().filter(|started| *started == name).count();
+    let loops = course.loops.iter().map(|name| (*name, times(name)));
+    println!("{keys:?} is over");
+    (loops.collect(), endless)
+}
+
+#[test]
+fn whatever_lasts_is_heard_once_and_ends_with_what_it_belongs_to() {
+    let courses: Vec<Course> = courses().collect();
+    let next = AtomicUsize::new(0);
+    let wrong = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        for _ in 0..DUELS_AT_ONCE {
+            scope.spawn(|| {
+                while let Some(course) = courses.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (times, endless) = run(course);
+                    if times.iter().any(|(_, times)| *times != 1) || !endless.is_empty() {
+                        let mut wrong = wrong.lock().expect("the list");
+                        wrong.push((times, endless));
+                    }
+                }
+            });
+        }
+    });
+    expect(
+        wrong.into_inner().expect("the list"),
+        Expected::contract(
+            "each starts once, and nothing goes on at the end",
+            Vec::new(),
+        ),
+    );
+}
+
+#[test]
+fn no_lasting_sound_of_a_hero_is_left_untried() {
+    let bindings = &stock().bindings;
+    let lasting = [
+        Trigger::EffectStart,
+        Trigger::ZoneStart,
+        Trigger::ChannelStart,
+    ];
+    let subjects = lasting.into_iter().flat_map(|role| bindings.subjects(role));
+    let heroes: BTreeSet<&str> = bindings.definitions(Definition::Ability).collect();
+    let live = |key: &&str| {
+        let def = AbilityId::from_key(key).and_then(dotaoss_core::ability_def);
+        def.is_some_and(|def| !def.retired)
+    };
+    let bound = subjects.filter(|key| heroes.contains(key)).filter(live);
+    let tried: BTreeSet<&str> = courses()
+        .flat_map(|course| course.orders)
+        .map(|(_, key, _)| key)
+        .chain(staged().map(|[key, ..]| key))
+        .chain(["chaos_knight_armageddon"])
+        .collect();
+    let untried: BTreeSet<&str> = bound.filter(|key| !tried.contains(key)).collect();
+    expect(
+        untried,
+        Expected::contract("each is tried", BTreeSet::new()),
+    );
+}

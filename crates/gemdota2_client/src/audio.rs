@@ -365,7 +365,11 @@ impl AudioStage {
             let at = WorldPoint::at(unit.position(), unit.ground(terrain));
             (unit.observation().id, at)
         });
-        track.project_frame(units, self.listener)?;
+        let missiles = frame.projectiles().iter().map(|missile| {
+            let at = WorldPoint::at(missile.pos, terrain.height_at(missile.pos));
+            (missile.id, at)
+        });
+        track.project_frame(units.chain(missiles), self.listener)?;
         let here = self.listener.position;
         self.sound(|track| track.set_place(frame.map_id(), here));
         Ok(())

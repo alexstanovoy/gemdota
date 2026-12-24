@@ -6,8 +6,8 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{
-    ActionPhaseView, EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, Inflictor, ItemId,
-    PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    AbilityId, ActionPhaseView, EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, Inflictor,
+    ItemId, PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio as audio;
 
@@ -77,10 +77,13 @@ const CLAIM_SECONDS: i64 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Loop {
     Idle(EntityId),
-    Channel(EntityId),
-    Effect(EntityId, ItemId),
-    Curse(EntityId, dotaoss_proto::AbilityId),
-    Zone(u32),
+    Channel(EntityId, AbilityId),
+    /// By its bearer and what laid it. Of the effects that one spell lays on a unit, one at a time
+    /// has the sound, and one that follows another goes on with it.
+    Effect(EntityId, Inflictor),
+    /// By its spell, its side and its center, which never moves, and by how many of the same lie
+    /// there before it. The number that a view gives a zone tells only its place in that view.
+    Zone(AbilityId, Team, [i32; 2], u32),
     Flight(EntityId),
     Depart(SlotId),
     Arrive(SlotId),

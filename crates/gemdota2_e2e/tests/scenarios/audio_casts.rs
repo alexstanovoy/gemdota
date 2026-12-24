@@ -21,17 +21,19 @@ const AUDIBLE: f32 = 1e-3;
 /// what it leaves behind to be over.
 const BRIEFLY: u64 = 45;
 const TO_THE_END: u64 = 400;
+/// A minute, by when all that stock gives an end has ended.
+const LATER: Sample = Sample(60 * 48_000);
 /// Where the two heroes meet, away from every creep and tower.
 const PLACE: [i32; 2] = [9216, 9216];
 
 /// The stock sounds of every unit, read once.
-struct Stock {
+pub(super) struct Stock {
     install: Install,
     cook: Cooker,
-    bindings: Bindings,
+    pub(super) bindings: Bindings,
 }
 
-fn stock() -> &'static Stock {
+pub(super) fn stock() -> &'static Stock {
     static STOCK: OnceLock<Stock> = OnceLock::new();
     STOCK.get_or_init(|| {
         let install = Install::open();
@@ -52,7 +54,7 @@ fn stock() -> &'static Stock {
 
 impl Stock {
     /// A bank of all that these abilities and items may start, as a pack holds it, and its clips.
-    fn bank(&self, keys: &[&str]) -> (SoundBank, Media) {
+    pub(super) fn bank(&self, keys: &[&str]) -> (SoundBank, Media) {
         let roles = || Trigger::ABILITY.into_iter().chain(Trigger::ITEM);
         let told = || Trigger::results().filter_map(|label| self.bindings.result(label));
         let roles = || roles().chain(told());
@@ -86,7 +88,7 @@ impl Stock {
 
 /// Whom a use is aimed at.
 #[derive(Clone, Copy)]
-enum Aim {
+pub(super) enum Aim {
     Nobody,
     Foe,
     Own,
@@ -100,140 +102,169 @@ type Heard = (Vec<String>, bool);
 /// `hero` stands before Pudge and uses each of these abilities and items in turn, with no mana or
 /// cooldown to wait for. The seat numbered `listens` listens. Seat 1 is Pudge's.
 fn uses(hero: HeroId, turns: &[(&str, Aim)], listens: usize) -> Vec<Heard> {
-    let heard = perform(hero, turns, listens, BRIEFLY).into_iter();
-    heard.map(|(heard, _)| heard).collect()
-}
-
-/// As [`uses`], listening for so many ticks. Tells of each use as well what still goes round and
-/// round at the end.
-fn perform(
-    hero: HeroId,
-    turns: &[(&str, Aim)],
-    listens: usize,
-    ticks: u64,
-) -> Vec<(Heard, Vec<String>)> {
     let keys: Vec<&str> = turns.iter().map(|(key, _)| *key).collect();
-    let (bank, media) = stock().bank(&keys);
-    let server = Server::solo_cheats();
-    let mut clients = server.playing([hero, HeroId::PUDGE]);
-    let give = |client: &mut Client, order| {
-        let stamp = client.frame().presented();
-        client.act(Input::Play(stamp, order));
-    };
-    let cheat = |client: &mut Client, cheat| give(client, Order::Setup(cheat));
-    let steps = |[a, b]: &mut [Client; 2], count: usize| {
-        for _ in 0..count {
-            Client::step(a, b);
-        }
-    };
-    cheat(&mut clients[0], Cheat::CreepSpawning { on: false });
-    cheat(&mut clients[0], Cheat::Wtf { on: true });
-    for (client, x) in clients.iter_mut().zip([0, 300]) {
-        cheat(client, Cheat::Levels { count: 29 });
-        cheat(client, Cheat::MaxAbilities);
-        let at = Vec2::from_ints(PLACE[0] + x, PLACE[1]);
-        cheat(client, Cheat::Teleport { at });
-    }
-    for item in keys.iter().filter_map(|key| ItemId::from_key(key)) {
-        cheat(&mut clients[0], Cheat::Item { item });
-    }
-    steps(&mut clients, 30);
-
+    let mut duel = Duel::new(hero, &keys);
     let turns = turns.iter().map(|&(key, aim)| {
-        cheat(&mut clients[0], Cheat::Refresh);
-        cheat(&mut clients[1], Cheat::Refresh);
-        steps(&mut clients, 4);
-        let order = {
-            let frame = clients[0].frame();
-            let [own, foe] = [0, 1].map(|slot| frame.hero(SlotId(slot)).expect("a hero in view"));
-            let [own, foe] = [own, foe].map(|hero| hero.observation());
-            let target = match aim {
-                Aim::Nobody => Target::None,
-                Aim::Foe => Target::Unit(foe.id),
-                Aim::Own => Target::Unit(own.id),
-                Aim::Ground => Target::Pos(Vec2::from_ints(PLACE[0] + 150, PLACE[1])),
-            };
-            if let Some(item) = ItemId::from_key(key) {
-                let mut held = own.items.iter();
-                let slot = held.position(|held| held.is_some_and(|held| held.id == item));
-                Order::Use(ItemSlot(slot.expect("the item in the bag") as u8), target)
-            } else {
-                let ability = AbilityId::from_key(key).expect("a stock ability");
-                let slot = own.abilities.iter().position(|held| held.id == ability);
-                Order::Cast(AbilitySlot(slot.expect("the ability") as u8), target)
-            }
-        };
-        give(&mut clients[0], order);
-        listen(&bank, &media, &mut clients, listens, ticks)
+        duel.refresh();
+        duel.listen(listens, BRIEFLY, &[(1, key, aim)]).0
     });
     turns.collect()
 }
 
-fn listen(
-    bank: &SoundBank,
-    media: &Media,
-    clients: &mut [Client; 2],
-    listens: usize,
-    ticks: u64,
-) -> (Heard, Vec<String>) {
-    let rate = clients[listens].app().rate().expect("a rate");
-    let seat = listens as u16;
-    let at = PLACE.map(|v| v * 1000);
-    let listener = Listener::new(Point([at[0], at[1], 0]), [1, 0, 0]).expect("a listener");
-    let mut track = None;
-    let mut end = Sample(0);
-    for tick in 1..=ticks {
-        let [caster, foe] = &mut *clients;
-        let (listening, other) = match listens {
-            0 => (caster, foe),
-            _ => (foe, caster),
-        };
-        Client::step_observing(listening, other, |context| {
-            let track = track.get_or_insert_with(|| {
-                let from = context.game_tick().expect("a match under way");
-                let who = Perspective::Player { seat, team: seat };
-                let seed = Seed {
-                    match_id: 1,
-                    perspective: u64::from(seat),
-                };
-                let catalog = bank.catalog.clone();
-                let mut track = Soundtrack::new(catalog, Epoch::default(), who, seed, rate, from);
-                track.bind(&bank.bindings).expect("bind the bank");
-                track
-            });
-            let height = |_| Some(Fixed::ZERO);
-            let ground = TerrainGrid::default();
-            track
-                .project_tick(context, listener, &ground)
-                .expect("project the tick");
-            track
-                .commits(context, Audience::Player(seat), 0, height)
-                .expect("commit the facts");
-        });
-        end = Sample(tick * 48_000 / u64::from(rate.per_second()));
-        let track: &mut Soundtrack = track.as_mut().expect("a tick was observed");
-        track.commit_until(end, media).expect("commit the samples");
-    }
-    take(bank, media, &track.expect("a tick was observed"), end)
+/// A hero before Pudge on a real server, with a bank of the sounds that its uses may start.
+pub(super) struct Duel {
+    bank: SoundBank,
+    media: Media,
+    clients: [Client; 2],
+    _server: Server,
 }
 
-/// What a soundtrack has started until `end`, and what of it goes on without one.
+impl Duel {
+    /// Both know all their spells, and the hero holds those of `keys` that are items.
+    pub(super) fn new(hero: HeroId, keys: &[&str]) -> Self {
+        let (bank, media) = stock().bank(keys);
+        let server = Server::solo_cheats();
+        let mut duel = Self {
+            bank,
+            media,
+            clients: server.playing([hero, HeroId::PUDGE]),
+            _server: server,
+        };
+        duel.cheat(0, Cheat::CreepSpawning { on: false });
+        duel.cheat(0, Cheat::Wtf { on: true });
+        for (seat, x) in [0, 300].into_iter().enumerate() {
+            duel.cheat(seat, Cheat::Levels { count: 29 });
+            duel.cheat(seat, Cheat::MaxAbilities);
+            let at = Vec2::from_ints(PLACE[0] + x, PLACE[1]);
+            duel.cheat(seat, Cheat::Teleport { at });
+        }
+        for item in keys.iter().filter_map(|key| ItemId::from_key(key)) {
+            duel.cheat(0, Cheat::Item { item });
+        }
+        duel.wait(30);
+        duel
+    }
+
+    fn give(&mut self, seat: usize, order: Order) {
+        let client = &mut self.clients[seat];
+        let stamp = client.frame().presented();
+        client.act(Input::Play(stamp, order));
+    }
+
+    fn cheat(&mut self, seat: usize, cheat: Cheat) {
+        self.give(seat, Order::Setup(cheat));
+    }
+
+    fn wait(&mut self, ticks: usize) {
+        let [a, b] = &mut self.clients;
+        for _ in 0..ticks {
+            Client::step(a, b);
+        }
+    }
+
+    pub(super) fn refresh(&mut self) {
+        self.cheat(0, Cheat::Refresh);
+        self.cheat(1, Cheat::Refresh);
+        self.wait(4);
+    }
+
+    /// Have the hero use an ability or an item.
+    fn order(&mut self, key: &str, aim: Aim) {
+        let frame = self.clients[0].frame();
+        let hero = |slot| {
+            let hero = frame.hero(SlotId(slot));
+            hero.unwrap_or_else(|| panic!("{key}: hero {slot} is out of view"))
+        };
+        let own = hero(0).observation();
+        let target = match aim {
+            Aim::Nobody => Target::None,
+            Aim::Foe => Target::Unit(hero(1).observation().id),
+            Aim::Own => Target::Unit(own.id),
+            Aim::Ground => Target::Pos(Vec2::from_ints(PLACE[0] + 150, PLACE[1])),
+        };
+        let order = if let Some(item) = ItemId::from_key(key) {
+            let mut held = own.items.iter();
+            let slot = held.position(|held| held.is_some_and(|held| held.id == item));
+            Order::Use(ItemSlot(slot.expect("the item in the bag") as u8), target)
+        } else {
+            let ability = AbilityId::from_key(key).expect("a stock ability");
+            let slot = own.abilities.iter().position(|held| held.id == ability);
+            let slot = slot.unwrap_or_else(|| panic!("the hero has no {key}"));
+            Order::Cast(AbilitySlot(slot as u8), target)
+        };
+        self.give(0, order);
+    }
+
+    /// Listen on the seat numbered `listens` for so many ticks, while each of `orders` is given on
+    /// its tick, counted from one. Tells what was started, and what goes round and round still.
+    pub(super) fn listen(
+        &mut self,
+        listens: usize,
+        ticks: u64,
+        orders: &[(u64, &str, Aim)],
+    ) -> (Heard, Vec<String>) {
+        let rate = self.clients[listens].app().rate().expect("a rate");
+        let seat = listens as u16;
+        let at = PLACE.map(|v| v * 1000);
+        let listener = Listener::new(Point([at[0], at[1], 0]), [1, 0, 0]).expect("a listener");
+        let mut track = None;
+        let mut end = Sample(0);
+        for tick in 1..=ticks {
+            for &(_, key, aim) in orders.iter().filter(|(at, ..)| *at == tick) {
+                self.order(key, aim);
+            }
+            let [caster, foe] = &mut self.clients;
+            let (listening, other) = match listens {
+                0 => (caster, foe),
+                _ => (foe, caster),
+            };
+            Client::step_observing(listening, other, |context| {
+                let track = track.get_or_insert_with(|| {
+                    let from = context.game_tick().expect("a match under way");
+                    let who = Perspective::Player { seat, team: seat };
+                    let seed = Seed {
+                        match_id: 1,
+                        perspective: u64::from(seat),
+                    };
+                    let catalog = self.bank.catalog.clone();
+                    let mut track =
+                        Soundtrack::new(catalog, Epoch::default(), who, seed, rate, from);
+                    track.bind(&self.bank.bindings).expect("bind the bank");
+                    track
+                });
+                let height = |_| Some(Fixed::ZERO);
+                let ground = TerrainGrid::default();
+                track
+                    .project_tick(context, listener, &ground)
+                    .expect("project the tick");
+                track
+                    .commits(context, Audience::Player(seat), 0, height)
+                    .expect("commit the facts");
+            });
+            end = Sample(tick * 48_000 / u64::from(rate.per_second()));
+            let track: &mut Soundtrack = track.as_mut().expect("a tick was observed");
+            track
+                .commit_until(end, &self.media)
+                .expect("commit the samples");
+        }
+        take(
+            &self.bank,
+            &self.media,
+            &track.expect("a tick was observed"),
+            end,
+        )
+    }
+}
+
+/// What a soundtrack has started until `end`, and what of it goes on without one. What a sound of
+/// the stock game starts from within itself is a part of that sound.
 fn take(bank: &SoundBank, media: &Media, track: &Soundtrack, end: Sample) -> (Heard, Vec<String>) {
     let mut started: Vec<String> = Vec::new();
-    let mut endless = BTreeMap::new();
     for command in track.commands() {
-        match command.action {
-            Action::Start(start) => {
-                let name = bank.catalog.name(start.event).to_owned();
-                if start.looping.is_some() {
-                    endless.insert(start.id, name.clone());
-                }
-                started.push(name);
-            }
-            Action::Stop { id, .. } => {
-                endless.remove(&id);
-            }
-            _ => {}
+        if let Action::Start(start) = command.action
+            && start.parent.is_none()
+        {
+            started.push(bank.catalog.name(start.event).to_owned());
         }
     }
     started.sort_unstable();
@@ -243,7 +274,24 @@ fn take(bank: &SoundBank, media: &Media, track: &Soundtrack, end: Sample) -> (He
     mix_offline(&bank.catalog, media, epoch, commands, &mut output, block)
         .expect("mix what was started");
     let loud = output.iter().flatten().any(|v| v.abs() > AUDIBLE);
-    ((started, loud), endless.into_values().collect())
+    ((started, loud), going_round(bank, track))
+}
+
+/// What goes round and round, and has not been stopped.
+fn going_round(bank: &SoundBank, track: &Soundtrack) -> Vec<String> {
+    let mut endless = BTreeMap::new();
+    for command in track.commands() {
+        match command.action {
+            Action::Start(start) if start.looping.is_some() => {
+                endless.insert(start.id, bank.catalog.name(start.event).to_owned());
+            }
+            Action::Stop { id, .. } => {
+                endless.remove(&id);
+            }
+            _ => {}
+        }
+    }
+    endless.into_values().collect()
 }
 
 fn each<const N: usize>(names: [&[&str]; N]) -> Vec<Heard> {
@@ -294,6 +342,66 @@ fn skypiercer_is_heard_on_whom_it_disarms() {
             each([&["DOTA_Item.HeavensHalberd.Activate"]]),
         ),
     );
+}
+
+#[test]
+fn an_item_that_is_switched_sounds_different_going_on_and_going_off() {
+    for (item, on, off) in [
+        (
+            "item_armlet",
+            &["DOTA_Item.Armlet.Activate"][..],
+            &["DOTA_Item.Armlet.DeActivate"][..],
+        ),
+        (
+            "item_berserkers_sabatons",
+            &["DOTA_Item.Armlet.Activate", "DOTA_Item.PhaseBoots.Activate"],
+            &["DOTA_Item.Armlet.DeActivate"],
+        ),
+    ] {
+        expect(
+            uses(HeroId::SVEN, &[(item, Aim::Nobody); 2], 0),
+            Expected::contract("stock has a sound for either", each([on, off])),
+        );
+    }
+}
+
+#[test]
+fn a_spell_with_a_sound_of_its_own_does_not_start_the_clip_of_its_trivia_question_too() {
+    let (nobody, ground) = (Aim::Nobody, Aim::Ground);
+    for (hero, spell, aim, own) in [
+        (
+            HeroId::KUNKKA,
+            "kunkka_torrent",
+            ground,
+            "Ability.pre.Torrent",
+        ),
+        (
+            HeroId::RATTLETRAP,
+            "rattletrap_overclocking",
+            nobody,
+            "Hero_Rattletrap.Overclock.Cast",
+        ),
+        (
+            HeroId::ENCHANTRESS,
+            "enchantress_bunny_hop",
+            nobody,
+            "Hero_Enchantress.Sproink",
+        ),
+        (
+            HeroId::TUSK,
+            "tusk_tag_team",
+            nobody,
+            "Hero_Tusk.TagTeam.Cast",
+        ),
+    ] {
+        let upgrades = ["item_ultimate_scepter", "item_aghanims_shard"];
+        let mut duel = Duel::new(hero, &[spell, upgrades[0], upgrades[1]]);
+        let (heard, _) = duel.listen(0, BRIEFLY, &[(1, spell, aim)]);
+        expect(
+            vec![heard],
+            Expected::contract("it starts what recorded casts start", each([&[own]])),
+        );
+    }
 }
 
 /// Spells with a key of their own for each slot, stance or part, where stock has one sound for all
@@ -385,8 +493,8 @@ fn a_spell_that_is_over_is_no_longer_heard() {
             "Hero_Lich.ChainFrostLoop",
         ),
     ] {
-        let mut turns = perform(hero, &[(spell, aim)], 0, TO_THE_END);
-        let ((started, _), endless) = turns.pop().expect("one use");
+        let mut duel = Duel::new(hero, &[spell]);
+        let ((started, _), endless) = duel.listen(0, TO_THE_END, &[(1, spell, aim)]);
         let times = started.iter().filter(|name| *name == goes_on).count();
         expect(
             (spell, times, endless),
@@ -401,7 +509,7 @@ fn a_spell_that_is_over_is_no_longer_heard() {
 /// Tell the engine of one use of each spell and item there is, as a server would, and hear what
 /// it starts.
 #[test]
-fn every_spell_and_item_of_the_roster_starts_all_its_stock_sounds_aloud() {
+fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other() {
     let server = Server::demo();
     let [mut hero, _foe] = server.playing([HeroId::SHADOW_FIEND, HeroId::PUDGE]);
     let mut view = hero.frame().snapshot().clone();
@@ -446,13 +554,23 @@ fn every_spell_and_item_of_the_roster_starts_all_its_stock_sounds_aloud() {
         };
         (def.key, use_of(def.key).unwrap_or(Trigger::ItemUsed), used)
     });
+    let result = |label| stock().bindings.result(label);
     let (mut told, mut wrong) = ([0; 2], Vec::new());
     for (key, role, fact) in abilities.chain(items) {
-        let bound: BTreeSet<&str> = stock().bindings.events(role, key).collect();
+        let item = matches!(fact, EventKind::ItemUsed { .. });
+        // It is used on the user itself, a hero of the Radiant, on whom no toggle is on.
+        let mut roles = vec![role, Trigger::ItemAlly];
+        roles.extend(result("radiant").into_iter().chain(result("hero")));
+        if item {
+            roles.push(Trigger::ItemOutcome);
+            roles.extend(result("off"));
+        }
+        let named = |role: Trigger| stock().bindings.events(role, key);
+        let bound: BTreeSet<&str> = roles.into_iter().flat_map(named).collect();
         if bound.is_empty() {
             continue;
         }
-        told[usize::from(matches!(fact, EventKind::ItemUsed { .. }))] += 1;
+        told[usize::from(item)] += 1;
         let (bank, media) = stock().bank(&[key]);
         let who = Perspective::Player { seat: 0, team: 0 };
         let seed = Seed {
@@ -477,26 +595,27 @@ fn every_spell_and_item_of_the_roster_starts_all_its_stock_sounds_aloud() {
         .expect("one tick");
         let end = Sample(48_000);
         track.commit_until(end, &media).expect("commit the samples");
-        let ((started, loud), _) = take(&bank, &media, &track, end);
+        let ((started, loud), mut endless) = take(&bank, &media, &track, end);
+        if !endless.is_empty() {
+            // Some go round for a time that stock has set.
+            track.commit_until(LATER, &media).expect("commit the rest");
+            endless = going_round(&bank, &track);
+        }
         let silent = |event: &str| {
-            bank.catalog
-                .event(event)
-                .is_none_or(|id| bank.catalog.silent(id))
+            let known = bank.catalog.event(event);
+            known.is_none_or(|id| bank.catalog.silent(id))
         };
-        let missing: Vec<&str> = bound
-            .iter()
-            .copied()
-            .filter(|event| !silent(event) && !started.iter().any(|name| name == event))
-            .collect();
-        if !missing.is_empty() || !(loud || bound.iter().all(|event| silent(event))) {
-            wrong.push((key, missing, started, loud));
+        let mut heard: Vec<&str> = bound.into_iter().filter(|event| !silent(event)).collect();
+        heard.sort_unstable();
+        if started != heard || !endless.is_empty() || loud == heard.is_empty() {
+            wrong.push((key, heard, started, endless, loud));
         }
     }
     println!("{} abilities and {} items were told", told[0], told[1]);
     expect(
         wrong,
         Expected::contract(
-            "each starts its stock sounds, loud enough to hear",
+            "each starts its stock sounds and no other, aloud, and none without an end",
             Vec::new(),
         ),
     );
