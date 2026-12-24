@@ -187,6 +187,18 @@ pub struct Label {
     pub missing: usize,
 }
 
+/// What the text of a label was shaped for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShapeKey {
+    width: U,
+    /// Whether the label is as wide as that.
+    fixed_width: bool,
+    least_width: U,
+    /// The height that a text is made smaller for, if it is.
+    shrinks_to: Option<U>,
+    viewport: Viewport,
+}
+
 /// How the text of a document keeps to device pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TextGrid {
@@ -637,9 +649,16 @@ impl Ui {
         least_width: U,
         work: &mut Work,
     ) -> [U; 2] {
-        let key = (room[0], fixed_width, least_width, self.viewport);
         let grid = self.text_grid();
         let row = &mut self.rows[i];
+        let shrinks_to = row.style.text.shrink.then_some(room[1]);
+        let key = ShapeKey {
+            width: room[0],
+            fixed_width,
+            least_width,
+            shrinks_to,
+            viewport: self.viewport,
+        };
         if self.nodes[i].shape_key == Some(key) {
             return row.label.as_ref().map_or([U::ZERO; 2], |label| label.size);
         }

@@ -235,8 +235,7 @@ struct Node {
     animation: Option<Box<motion::Animation>>,
     shown: bool,
     children_shown: bool,
-    /// The room, whether it is as wide as that, and the least width its text was shaped for.
-    shape_key: Option<(LayoutUnit, bool, LayoutUnit, Viewport)>,
+    shape_key: Option<text::ShapeKey>,
     binding: dialog::Binding,
     synth_label: Option<usize>,
     placeholder: Option<usize>,

@@ -485,6 +485,43 @@ fn lines_of_a_paragraph_follow_each_other_as_in_the_game() {
     }
 }
 
+/// How small a text is made depends on the height of its box as well as on its width.
+#[test]
+fn a_text_gets_smaller_when_its_box_gets_lower_and_larger_again_with_it() {
+    use heatel::panorama::{StyleInclude, parse_css};
+    let css = "Panel { width: 200px; height: 40px; } Panel.Low { height: 12px; }
+        Label { height: 100%; font-family: Radiance; font-size: 16px; text-overflow: shrink; }";
+    let size = |steps: &[bool]| {
+        let layout = Layout {
+            root: Some(Panel {
+                kind: "Panel".into(),
+                children: vec![label_panel("UPGRADE", "")],
+                ..Panel::default()
+            }),
+            styles: vec![StyleInclude {
+                path: "example.css".into(),
+            }],
+            ..Layout::default()
+        };
+        let viewport = Viewport::new(1920, 1080).unwrap();
+        let sheet = |_: &str| Ok(parse_css(css).unwrap());
+        let mut ui = Ui::from_styles(DocumentId::new(6).unwrap(), viewport, layout, sheet).unwrap();
+        let mut fonts = Fonts::default();
+        fonts.add_opentype(font("radiance-regular")).unwrap();
+        ui.set_fonts(Arc::new(fonts));
+        let low = ui.class("Low").unwrap();
+        for &is_low in steps {
+            ui.set_class(ui.root(), &low, is_low).unwrap();
+            ui.flush();
+        }
+        ui.panels()[1].label.as_ref().unwrap().em[1]
+    };
+    let [high, low] = [size(&[false]), size(&[true])];
+    assert!(low < high, "{low:?} {high:?}");
+    assert_eq!(size(&[false, true]), low, "it was high before");
+    assert_eq!(size(&[true, false]), high, "it was low before");
+}
+
 /// The description of an ability has `paragraph-spacing: 12px`. In the game (build 7029) the lines on
 /// both sides of a `<br>` are 18 pixels apart as any others, and an empty line adds 14 pixels.
 #[test]
