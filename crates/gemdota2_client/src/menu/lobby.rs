@@ -52,7 +52,7 @@ impl Lobbies {
         &self.maps
     }
 
-    pub fn has_form(&self) -> bool {
+    fn has_form(&self) -> bool {
         self.form.is_some()
     }
 

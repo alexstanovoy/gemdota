@@ -260,6 +260,13 @@ const BROWSER: [Spot; 13] = [
     ([1550, 998], [22, 39, 74]),
     ([1550, 1020], [20, 22, 25]),
 ];
+/// What the page is like behind the dialog, which darkens it and leaves it sharp: the ground of the
+/// drawer, the white arrow of a list, and black. That is how build 6997 shows the same page.
+const BEHIND: [Spot; 3] = [
+    ([1205, 150], [7, 7, 7]),
+    ([1813, 744], [45, 45, 45]),
+    ([1866, 400], [6, 6, 6]),
+];
 /// The ground of the dialog, what is right behind its heading, its fields, the arrow of a list, a
 /// ticked box, the mark of what is missing, and the buttons, of which one cannot be used yet.
 const DIALOG: [Spot; 12] = [
@@ -324,8 +331,9 @@ fn the_lobbies_look_as_in_the_game() {
     rest(&mut screen);
     screen.save("lobbies_create");
     off.extend(off_spots(&screen.picture(), &DIALOG));
+    off.extend(off_spots(&screen.picture(), &BEHIND));
     screen.click(&["LobbySettings", "GameNameTextEntry"], 0);
-    write(&mut screen, "oracle");
+    write(&mut screen, "practice");
     screen.click(&["LobbySettings", "PasswordTextEntry"], 0);
     write(&mut screen, "secret");
     screen.click(&["LobbySettings", "LobbyModeDropdown"], 0);
@@ -413,9 +421,10 @@ mod chromium {
         let mut off = pair.off_spots("lobbies_browser", &BROWSER);
         pair.click(&["CreateLobbyButton"]);
         pair.rest();
-        off.extend(pair.off_spots("lobbies_create", &DIALOG));
+        let dialog = [DIALOG.as_slice(), &BEHIND].concat();
+        off.extend(pair.off_spots("lobbies_create", &dialog));
         pair.click(&["LobbySettings", "GameNameTextEntry"]);
-        pair.write("oracle");
+        pair.write("practice");
         pair.click(&["LobbySettings", "PasswordTextEntry"]);
         pair.write("secret");
         pair.click(&["LobbySettings", "LobbyModeDropdown"]);

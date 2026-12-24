@@ -220,7 +220,6 @@ pub enum MenuAction {
     DemoHero,
     RefreshLobbies,
     CreateLobby,
-    JoinLobbyRow(u16),
     DirectJoin,
     JoinLocalServer,
     Seat(u8),
@@ -1815,9 +1814,8 @@ impl Dashboard {
         let (ui, controls) = (&mut self.ui, &mut self.controls);
         self.lobby.bind_room(ui, controls, state.room, revision)?;
         if state.room.is_none() {
-            let (rows, search) = (state.lobbies, state.lobby_search);
             self.lobby
-                .bind_browser(ui, controls, rows, search, revision)?;
+                .bind_browser(ui, state.lobbies, state.lobby_search)?;
         }
         self.lobby
             .bind_dialog(ui, state.lobby_form.as_ref(), state.lobby_maps)?;

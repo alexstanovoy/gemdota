@@ -209,18 +209,10 @@ pub(super) fn dialog(
     bots.children.truncate(2);
 
     styles.push(include("popups/popup_manager.css"));
-    let backdrop = Xml {
-        kind: "Panel".into(),
-        id: Some("BlurBackground".into()),
-        ..Xml::default()
-    };
     let host = Xml {
         kind: "PopupManager".into(),
         id: Some("LobbySettingsHost".into()),
-        children: vec![
-            backdrop,
-            widget("PopupLobbySettings", "LobbySettings".into()),
-        ],
+        children: vec![widget("PopupLobbySettings", "LobbySettings".into())],
         ..Xml::default()
     };
     Ok((host, layout))
@@ -249,7 +241,7 @@ impl LobbyPanels {
         let entries = (0..browser_capacity).map(|n| ui.resolve(browser, &format!("LobbyRow{n}")));
         let panels = Self {
             direct_join: ui.named("DirectJoinPane")?,
-            selector: ui.named("LobbySelectorContent")?,
+            selector: ui.named("LobbySelector")?,
             browser,
             entries: entries.collect::<Result<_, _>>()?,
             room: ui.named("Lobby")?,
@@ -382,40 +374,18 @@ impl LobbyPanels {
         ui.set_token(map, Some(ui.token(LOBBY_MAPS[summary.map])?))
     }
 
-    /// The lobbies that the filter lets through.
+    /// The lobbies that there are. No service lists any yet, so there is nothing to filter or to join.
     pub(super) fn bind_browser(
         &self,
         ui: &mut Ui,
-        controls: &mut Controls<MenuAction>,
         rows: &[LobbyRow],
         search: &str,
-        revision: u64,
     ) -> Result<(), Error> {
-        let modes = ui.resolve(self.browser, "GameModeDropdown")?;
-        let chosen = ui.dropdown_selected(modes)?;
-        let mut options = ui.dropdown_options(modes)?.iter();
-        // The first one is for all modes.
-        let mode = options
-            .position(|&option| Some(option) == chosen)
-            .unwrap_or(0);
-        let mode = match mode.checked_sub(1) {
-            Some(mode) => Some(ui.token(LOBBY_MODES[mode])?),
-            None => None,
-        };
-        let wanted = search.to_lowercase();
-        let fits = |row: &LobbyRow| {
-            let has_name = row.name.as_str().to_lowercase().contains(&wanted);
-            has_name && mode.as_ref().is_none_or(|mode| *mode == row.mode)
-        };
-        let shown = rows.iter().enumerate().filter(|(_, row)| fits(row));
-        let shown: Vec<_> = shown.take(self.entries.len()).collect();
-        ui.number(self.browser, "lobbies_available", shown.len() as i32)?;
+        ui.number(self.browser, "lobbies_available", rows.len() as i32)?;
         ui.toggle(self.browser, "NoLobbies", rows.is_empty())?;
-        let is_filtered_out = shown.is_empty() && !rows.is_empty();
-        ui.toggle(self.browser, "NoSearchMatches", is_filtered_out)?;
         for (n, &panel) in self.entries.iter().enumerate() {
-            ui.set_visible(panel, n < shown.len())?;
-            let Some(&(place, row)) = shown.get(n) else {
+            ui.set_visible(panel, n < rows.len())?;
+            let Some(row) = rows.get(n) else {
                 continue;
             };
             ui.string(panel, "game_name", UiText::Player(row.name.clone()))?;
@@ -427,7 +397,6 @@ impl LobbyPanels {
             ui.string(panel, "game_mode", UiText::Token(row.mode.clone()))?;
             ui.string(panel, "region", UiText::Token(row.region.clone()))?;
             ui.toggle(panel, "LobbyPassworded", row.locked)?;
-            controls.bind(ui, panel, MenuAction::JoinLobbyRow(place as u16), revision)?;
         }
         let entry = ui.resolve(self.browser, "LobbyPasswordEntry")?;
         type_in(ui, entry, search)
@@ -441,6 +410,11 @@ impl LobbyPanels {
         maps: &[usize],
     ) -> Result<(), Error> {
         ui.set_visible(self.dialog_host, form.is_some())?;
+        // The stock host has two backdrops. This dialog darkens the page and leaves it sharp.
+        for (backdrop, is_shown) in [("DimBackground", form.is_some()), ("BlurBackground", false)] {
+            let backdrop = ui.resolve(self.dialog_host, backdrop)?;
+            ui.toggle(backdrop, "Hidden", !is_shown)?;
+        }
         let dialog = self.dialog;
         ui.toggle(dialog, "Hidden", form.is_none())?;
         let Some(form) = form else {

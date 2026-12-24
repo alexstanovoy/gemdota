@@ -641,7 +641,7 @@ impl MenuStage {
             let now = settings.ui.time().as_micros();
             now.saturating_sub(closed_at.as_micros()) < SHARPENS_AFTER_MICROS
         });
-        self.popup_blur || self.settings_open || is_leaving || self.lobbies.has_form()
+        self.popup_blur || self.settings_open || is_leaving
     }
 
     pub fn take_pending_settings_open(&mut self) -> bool {
@@ -2348,7 +2348,6 @@ impl MenuStage {
                     | MenuAction::CreateLobby
                     | MenuAction::WatchRecording(_)
                     | MenuAction::OpenReplay
-                    | MenuAction::JoinLobbyRow(_)
             )
         {
             return Ok(DashboardOutcome::None);
@@ -2591,8 +2590,6 @@ impl MenuStage {
             MenuAction::ReconnectMatch => {
                 return Ok(self.connect_to(self.connect_address.clone()));
             }
-            // No row of the browser is ever there to be joined.
-            MenuAction::JoinLobbyRow(_) => {}
         }
         Ok(DashboardOutcome::None)
     }
