@@ -709,8 +709,8 @@ impl Ui {
                         || shown != prev_shown
                         || children_shown != prev_children_shown;
                     let old = &self.rows[i].style;
-                    if !collapsed
-                        && (old.text.case != style.text.case || self.nodes[i].binding.rich)
+                    // The case is taken in while a text is not shown: nothing tells of it later on.
+                    if old.text.case != style.text.case || !collapsed && self.nodes[i].binding.rich
                     {
                         self.dirty_text.push(i);
                     }

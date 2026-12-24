@@ -343,7 +343,7 @@ impl DrawList {
         if ui
             .changed()
             .iter()
-            .any(|id| self.in_blur[id.index()] || ui.rows[id.index()].style.blur.is_active())
+            .any(|id| self.in_blur[id.index()] || is_layer(ui, id.index()))
         {
             self.rebuild(ui);
             return;
@@ -408,10 +408,7 @@ impl DrawList {
                 self.finish(ui, done);
             }
             let panel = &ui.rows[i];
-            if panel.geometry.visible
-                && panel.style.blur.is_active()
-                && self.blur_layers.len() < MAX_BLUR_LAYERS
-            {
+            if is_layer(ui, i) && self.blur_layers.len() < MAX_BLUR_LAYERS {
                 let start_idx = idx;
                 let subtree_end = ui.nodes[i].end;
                 let sigma_q6 = panel.style.blur.on(ui.viewport);
@@ -420,6 +417,7 @@ impl DrawList {
                     root_end: subtree_end,
                     root_panel: panel.id,
                     root_opacity: panel.geometry.opacity,
+                    is_blurred: panel.style.blur.is_active(),
                 };
                 let mut layer_stream = Stream::default();
                 let mut layer_stack: Vec<(usize, bool)> = Vec::new();
@@ -538,6 +536,29 @@ impl DrawList {
         emit_over(&mut self.data, ui, panel, ui.viewport, base, None);
         self.ranges_over[i] = (start, self.data.span(start));
     }
+}
+
+/// Whether a panel is drawn as one picture with all that is in it. The game does so with one that is
+/// seen through, or else the ground of a button would shine through its own letters.
+fn is_layer(ui: &Ui, i: usize) -> bool {
+    let panel = &ui.rows[i];
+    let style = &panel.style;
+    if !panel.geometry.visible {
+        return false;
+    }
+    if style.blur.is_active() {
+        return true;
+    }
+    let is_seen_through = Ratio::ZERO < style.opacity && style.opacity < Ratio::ONE;
+    let has_ground = style.background.is_some_and(|[.., alpha]| alpha > 0)
+        || style.background_gradient.is_some();
+    is_seen_through
+        && has_ground
+        && panel.geometry.blend == BlendMode::Normal
+        && ui.nodes[i].children.iter().any(|&child| {
+            let child = &ui.rows[child];
+            child.geometry.visible && child.label.is_some()
+        })
 }
 
 struct BlurBudget {
@@ -973,9 +994,11 @@ fn emit_blur_composite(
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
         return;
     }
-    let filters = g.filters;
+    // Where nothing is blurred, each part has the filters already.
+    let is_blurred = style.blur.is_active();
+    let filters = if is_blurred { g.filters } else { Filters::NONE };
     let mut tint = filters.wash;
-    let opacity_brush = match style.opacity_brush {
+    let opacity_brush = match style.opacity_brush.filter(|_| is_blurred) {
         Some(Brush::Solid(c)) => {
             for ch in 0..4 {
                 tint[ch] = div_round(i64::from(tint[ch]) * i64::from(c[ch]), 255) as u8;
@@ -1310,6 +1333,8 @@ struct BlurCapture {
     root_end: usize,
     root_panel: PanelId,
     root_opacity: Ratio,
+    /// Whether the effects of the root are laid on the whole picture, and not on each part of it.
+    is_blurred: bool,
 }
 
 struct Writer<'a> {
@@ -1407,7 +1432,7 @@ fn writer<'a>(
             clip[3].min(css_clip[3]),
         ];
     }
-    let suppress_root_effects = capture.is_some_and(|c| c.root_panel == panel.id);
+    let suppress_root_effects = capture.is_some_and(|c| c.is_blurred && c.root_panel == panel.id);
     let effective_opacity = match capture {
         None => g.opacity,
         Some(c) if c.root_panel == panel.id => Ratio::ONE,

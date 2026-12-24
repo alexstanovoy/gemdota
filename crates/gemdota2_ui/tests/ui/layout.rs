@@ -407,3 +407,23 @@ fn a_percentage_only_wrapper_takes_the_available_axis_but_still_fits_intrinsic_s
     assert_eq!(rect(&ui, "Card"), Rect::px(0, 0, 50, 40));
     assert_eq!(rect(&ui, "Overlay"), Rect::px(0, 0, 50, 40));
 }
+
+/// The options in the window of an upgrade: each fits its text and has a ground over all of it. In
+/// the game all of them are as high as the highest.
+#[test]
+fn options_with_a_ground_are_all_as_high_as_the_highest_in_their_row() {
+    let option = |name: &str| {
+        let ground = node(&format!("{name}Ground"), vec![]);
+        node(name, vec![ground, node(&format!("{name}Text"), vec![])])
+    };
+    let plain = node("Plain", vec![node("PlainText", vec![])]);
+    let ui = scene(
+        node("Row", vec![option("Low"), option("High"), plain]),
+        "#Row { flow-children: right; }
+         #LowGround, #HighGround { width: 100%; height: 100%; }
+         #LowText, #PlainText { width: 60px; height: 30px; }
+         #HighText { width: 60px; height: 90px; }",
+    );
+    let heights = ["Low", "LowGround", "High", "Plain"].map(|name| rect(&ui, name).size[1]);
+    assert_eq!(heights, [90, 90, 90, 30].map(U::px));
+}

@@ -541,8 +541,14 @@ impl Shaper<'_> {
 impl Label {
     /// `least` is how wide the label is at least, by its `min-width`.
     fn fit(&mut self, style: &TextStyle, room: [U; 2], fixed_width: bool, least: U, grid: Grid) {
-        if style.shrink && self.size[0] > room[0] && room[0] > U::ZERO {
-            let shrink = |v: U| v.scaled(room[0].raw(), self.size[0].raw());
+        let over = |a: usize| self.size[a] > room[a] && room[a] > U::ZERO;
+        let ratio = |a: usize| (i64::from(room[a].raw()), i64::from(self.size[a].raw()));
+        let tightest = (0..2).filter(|&a| over(a)).map(ratio);
+        let tightest = tightest.min_by(|(a, b), (c, d)| (a * d).cmp(&(c * b)));
+        // A label that is only too low for its text stays as wide as that would have been.
+        let wide = self.size[0].min(room[0]);
+        if let Some((part, whole)) = tightest.filter(|_| style.shrink) {
+            let shrink = |v: U| v.scaled(part as i32, whole as i32);
             self.em = self.em.map(shrink);
             for glyph in &mut self.glyphs {
                 glyph.origin = glyph.origin.map(shrink);
@@ -553,7 +559,7 @@ impl Label {
                 line.width = shrink(line.width);
                 line.baseline = shrink(line.baseline);
             }
-            self.size = self.size.map(shrink);
+            self.size = [wide, shrink(self.size[1])];
         }
         let width = if fixed_width {
             room[0]

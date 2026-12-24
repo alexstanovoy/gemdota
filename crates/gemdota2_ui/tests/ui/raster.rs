@@ -105,6 +105,20 @@ fn cff_and_truetype_curves_keep_the_counter_and_repeat_exactly() {
     }
 }
 
+/// The tag of an upgrade is 12 px high, and its word would need 18: the game writes it smaller.
+#[test]
+fn a_text_that_is_too_high_for_its_label_gets_smaller_too() {
+    let em = |style: &str| {
+        let ui = label_with("radiance-regular.otf", "UPGRADE", style);
+        ui.panels()[0].label.as_ref().unwrap().em[1].raw()
+    };
+    let whole = em("font-size:16px; text-overflow:shrink;");
+    let low = em("font-size:16px; height:12px; text-overflow:shrink;");
+    let clipped = em("font-size:16px; height:12px; text-overflow:clip;");
+    assert_eq!(whole, clipped);
+    assert!(low < whole && 2 * low > whole, "{low:?} {whole:?}");
+}
+
 /// The masks of a letter and of its shadow, and how opaque the shadow is.
 fn with_shadow(shadow: &str) -> (GlyphMask, GlyphMask, u8) {
     let style = format!("font-size:32px; text-shadow: {shadow};");

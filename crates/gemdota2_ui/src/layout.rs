@@ -677,6 +677,7 @@ impl Ui {
         // larger than what the others leave, which can be nothing.
         self.nodes[i].cache.bounded = [true; 2];
         self.measure_children(i, room, work);
+        self.stretch_children(i, room);
         let content = self.content_size(i, room, [false; 2]);
         let mut clip = placement.clip;
         let mut clip_parent = placement.clip_parent;
@@ -730,6 +731,36 @@ impl Ui {
             hit: hit && self.nodes[i].hit_children,
         };
         self.position_children(i, room, next, work);
+    }
+
+    /// Across a row or a column whose size is settled, a child that fits what is in it, with a ground
+    /// that takes all of it, is as large as the row or the column. So the options of a choice are all
+    /// as high as the highest.
+    fn stretch_children(&mut self, i: usize, room: Pair) {
+        let l = self.rows[i].style.layout;
+        let across = 1 - l.flow.axis();
+        if l.flow == Flow::None || l.flow.wraps() || l.size[across] != Length::Fit {
+            return;
+        }
+        for n in 0..self.nodes[i].children.len() {
+            let child = self.nodes[i].children[n];
+            let style = self.rows[child].style.layout;
+            let is_ground = |&inner: &usize| {
+                let inner = self.rows[inner].style.layout;
+                inner.size == [Length::Percent(Ratio::ONE); 2]
+                    && inner.visibility == Visibility::Visible
+            };
+            let fits_a_ground = style.size[across] == Length::Fit
+                && style.flow == Flow::None
+                && !style.ignore_flow
+                && self.nodes[child].children.iter().any(is_ground);
+            let cache = &mut self.nodes[child].cache;
+            let size = room[across] - cache.margin.total(across);
+            if fits_a_ground && cache.size[across] < size {
+                cache.size[across] = size;
+                cache.arranged = None;
+            }
+        }
     }
 
     fn publish_geometry(&mut self, i: usize, geometry: Geometry) {

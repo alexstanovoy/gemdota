@@ -666,3 +666,36 @@ fn a_picture_placed_from_the_right_starts_so_far_from_there() {
         [[262, 54], [294, 86]].map(|p| p.map(|v| v * 64))
     );
 }
+
+/// `CONFIRM` before anything is selected: a fifth of the whole button is seen, letters and all. Drawn
+/// one after the other, the ground would shine through the letters.
+#[test]
+fn a_button_that_is_seen_through_is_drawn_as_one_picture() {
+    let layers = |css: &str| {
+        let word = Panel {
+            kind: "Label".into(),
+            attributes: vec![Attribute {
+                name: "text".into(),
+                value: "CONFIRM".into(),
+            }],
+            ..Panel::default()
+        };
+        let mut button = styled("Button", "", Vec::new());
+        button.children.push(word);
+        let mut ui = mount_at(1080, css, vec![button]);
+        let mut fonts = Fonts::default();
+        let game = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+        let font = std::fs::read(game.join("panorama/fonts/radiancem-regular.otf")).unwrap();
+        fonts.add_opentype(font.into()).unwrap();
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        ui.draw_list().blur_layers().len()
+    };
+    let ground = "width:200px;height:40px;background-color:white;";
+    let seen = [
+        format!("#Button{{{ground}opacity:0.2;}}"),
+        format!("#Button{{{ground}}}"),
+        "#Button{width:200px;height:40px;opacity:0.2;}".to_owned(),
+    ];
+    assert_eq!(seen.map(|css| layers(&css)), [1, 0, 0]);
+}

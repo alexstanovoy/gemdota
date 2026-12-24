@@ -196,3 +196,55 @@ fn stale_handles_and_invalid_pack_paths_are_rejected_before_mutation() {
     });
     assert!(matches!(result,Err(Error::InvalidPath(path)) if path=="../outside.css"));
 }
+
+/// `Hide Names` on the card of spells is such a label: the card is closed at first, and once it is
+/// open another label stands in its place.
+#[test]
+fn a_text_that_comes_to_be_seen_later_has_its_capitals() {
+    let label = Panel {
+        kind: "Label".into(),
+        id: Some("Late".into()),
+        attributes: vec![Attribute {
+            name: "text".into(),
+            value: "Hide Names".into(),
+        }],
+        ..Panel::default()
+    };
+    let xml = Layout {
+        root: Some(Panel {
+            kind: "Panel".into(),
+            children: vec![Panel {
+                kind: "Panel".into(),
+                id: Some("Card".into()),
+                classes: vec!["Closed".into(), "Short".into()],
+                children: vec![label],
+                ..Panel::default()
+            }],
+            ..Panel::default()
+        }),
+        styles: vec![StyleInclude {
+            path: "example.vcss".into(),
+        }],
+        ..Layout::default()
+    };
+    let css = "
+        Label { text-transform: uppercase; }
+        .Closed, .Short Label { visibility: collapse; }
+    ";
+    let mut ui = Ui::from_styles(
+        DocumentId::new(9).unwrap(),
+        gemdota2_ui::Viewport::new(1920, 1080).unwrap(),
+        xml,
+        |_| Ok(heatel::panorama::parse_css(css).unwrap()),
+    )
+    .unwrap();
+    ui.flush();
+    let card = ui.resolve(ui.root(), "Card").unwrap();
+    for class in ["Closed", "Short"] {
+        let class = ui.class(class).unwrap();
+        ui.set_class(card, &class, false).unwrap();
+        ui.flush();
+    }
+    let late = ui.resolve(ui.root(), "Late").unwrap();
+    assert_eq!(ui.panel(late).unwrap().text.as_deref(), Some("HIDE NAMES"));
+}
