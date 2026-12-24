@@ -672,6 +672,9 @@ impl Ui {
         } else {
             placement.mask_panel
         };
+        // The size is settled now, also where it came from what is within. What takes a share of it
+        // has to keep its margins inside.
+        self.nodes[i].cache.bounded = [true; 2];
         self.measure_children(i, room, work);
         let content = self.content_size(i, room, [false; 2]);
         let mut clip = placement.clip;
@@ -1221,6 +1224,27 @@ mod tests {
         };
         assert_eq!(place("Glow"), Rect::px(-25, -44, 150, 168));
         assert_eq!(place("Child"), Rect::px(0, 0, 100, 80));
+    }
+
+    /// The styles of a hero in the bar at the top: the shade over the picture ends with it, at 40 pixels.
+    #[test]
+    fn a_share_of_a_parent_that_fits_its_children_keeps_its_margin_within() {
+        let css = r#"
+            #Root { width: 66px; height: 165px; overflow: noclip; }
+            #Picture { width: 66px; height: 36px; margin-top: 4px; }
+            #Shade { width: 100%; height: 100%; margin-top: 4px; }
+        "#;
+        let place = box_panel(
+            "Place",
+            vec![box_panel("Picture", vec![]), box_panel("Shade", vec![])],
+        );
+        let ui = mount_css(css, box_panel("Root", vec![place]));
+        let rect = |name| {
+            let id = ui.resolve(ui.root(), name).unwrap();
+            ui.panel(id).unwrap().geometry.rect
+        };
+        assert_eq!(rect("Place"), Rect::px(0, 0, 66, 40));
+        assert_eq!(rect("Shade"), Rect::px(0, 4, 66, 36));
     }
 
     /// The styles of the badge of Aghanim and of that of an innate. In the game (build 7029) the first has
