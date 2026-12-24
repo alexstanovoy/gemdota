@@ -35,7 +35,7 @@ pub struct SpellRecipe {
 pub struct SpellCard {
     pub open: bool,
     pub shows_names: bool,
-    /// The spells by the orb that prevails, from the top.
+    /// The spells by the orb that prevails, from the top. Only an open card needs them.
     pub columns: [Vec<SpellRecipe>; ORB_KINDS],
     pub keys: [OrbKey; ORB_KINDS],
     pub toggle: ActionId,
@@ -130,7 +130,8 @@ impl Card {
             ui.toggle(self.card, "HideNames", !card.shows_names)?;
             ui.bind_action(self.close, is_open.then_some(card.toggle))?;
             ui.bind_action(self.names, is_open.then_some(card.toggle_names))?;
-            for (rows, spells) in self.columns.iter().zip(&card.columns) {
+            // A card that closes keeps its spells until it has faded.
+            for (rows, spells) in self.columns.iter().zip(&card.columns).filter(|_| is_open) {
                 for (index, row) in rows.iter().enumerate() {
                     tell(ui, row, spells.get(index), &card.keys)?;
                 }

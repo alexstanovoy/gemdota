@@ -2,7 +2,8 @@
 use super::{HudPress, MatchHud, tooltip::opt_token};
 use crate::api::AbilityKeybind;
 use alloc::{format, vec::Vec};
-use dotaoss_core::heroes::invoker::{INVOKE, INVOKED_SPELLS, ORBS, recipe};
+use dotaoss_core::draft_bundle;
+use dotaoss_core::heroes::invoker::{ORBS, recipe};
 use dotaoss_proto::{AbilityId, UnitView};
 use gemdota2_ui::{ActionId, PlayerText, UiText, hud};
 
@@ -17,9 +18,15 @@ pub(super) struct SpellCard {
     shows_names: bool,
 }
 
+/// The spells that an ability makes of orbs, with how many of each kind they take.
+fn recipes_of(ability: AbilityId) -> impl Iterator<Item = (AbilityId, [u8; hud::ORB_KINDS])> {
+    let made = draft_bundle(ability).iter();
+    made.filter_map(|&spell| Some((spell, recipe(spell)?)))
+}
+
 /// Whether the button of the card stands over this ability.
-pub(super) fn is_mixer(ability: AbilityId) -> bool {
-    ability == INVOKE.id
+pub(super) fn has_recipes(ability: AbilityId) -> bool {
+    recipes_of(ability).next().is_some()
 }
 
 pub(super) fn toggle_action() -> ActionId {
@@ -54,11 +61,11 @@ impl MatchHud {
     /// The card of a unit that has one.
     pub(super) fn build_spell_card(&self, unit: Option<&UnitView>) -> Option<hud::SpellCard> {
         let kit = &unit?.abilities;
-        kit.iter().find(|ability| is_mixer(ability.id))?;
+        let mixer = kit.iter().find(|ability| has_recipes(ability.id))?;
         let mut columns: [Vec<_>; hud::ORB_KINDS] = Default::default();
-        for spell in INVOKED_SPELLS {
+        for (spell, counts) in recipes_of(mixer.id).filter(|_| self.spell_card.open) {
             let key = dotaoss_core::ability_def(spell)?.key;
-            let orbs = orbs_of(recipe(spell)?);
+            let orbs = orbs_of(counts);
             let (column, order) = place_of(orbs);
             let recipe = hud::SpellRecipe {
                 name: opt_token(&self.hud.ui, &format!("DOTA_Tooltip_ability_{key}"))?,
@@ -125,8 +132,9 @@ mod tests {
     #[test]
     fn every_spell_has_a_place_of_its_own_under_the_orb_that_prevails_in_it() {
         let mut columns = [const { Vec::new() }; hud::ORB_KINDS];
-        for spell in INVOKED_SPELLS {
-            let orbs = orbs_of(recipe(spell).expect("a recipe"));
+        let mixer = AbilityId::from_key("invoker_invoke").expect("a known ability");
+        for (_, counts) in recipes_of(mixer) {
+            let orbs = orbs_of(counts);
             let (column, order) = place_of(orbs);
             columns[column].push((order, orbs));
         }

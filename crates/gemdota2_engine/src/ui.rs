@@ -1760,7 +1760,7 @@ impl MatchHud {
                     selected: a.on && automatic.is_none(),
                     automatic: automatic.map(|kind| (kind, a.on)),
                     waits_for_use: false,
-                    spell_card: spell_card::is_mixer(a.id).then(spell_card::toggle_action),
+                    spell_card: spell_card::has_recipes(a.id).then(spell_card::toggle_action),
                 });
             }
         }
