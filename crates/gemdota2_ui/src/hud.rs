@@ -16,9 +16,9 @@ mod hero_demo;
 mod items;
 mod scoreboard;
 pub use hero_demo::{
-    DEMO_HERO_PICKER_CAPACITY, DEMO_LANE_CREEP_CAPACITY, DEMO_NEUTRAL_CAMP_CAPACITY,
-    DEMO_NEUTRAL_CAMP_COUNT, HeroDemoAdvanced, HeroDemoControlView, HeroDemoPickOption,
-    HeroDemoSpawnerOption, HeroDemoView,
+    DEMO_LANE_CREEP_CAPACITY, DEMO_NEUTRAL_CAMP_CAPACITY, DEMO_NEUTRAL_CAMP_COUNT,
+    DEMO_PICKER_COLUMN_CAPACITY, DEMO_PICKER_COLUMNS, HeroDemoAdvanced, HeroDemoControlView,
+    HeroDemoPickOption, HeroDemoSpawnerOption, HeroDemoView,
 };
 mod notice;
 mod shop;
@@ -339,6 +339,9 @@ impl Hud {
     }
     pub fn shop_item_at_panel(&self, panel: PanelId) -> Option<ItemId> {
         self.shop.item_at_panel(&self.ui, panel)
+    }
+    pub fn hero_demo_pick_at_panel(&self, panel: PanelId) -> Option<&HeroDemoPickOption> {
+        self.hero_demo.hero_at_panel(panel)
     }
     pub fn hero_demo_controls(&self) -> &[String] {
         self.hero_demo.control_onactivates()

@@ -4,12 +4,10 @@
 //! button constants, rune tables, or per-button match arms.
 use super::{DisplayedHud, HudPress, MatchHud};
 use crate::api::{Action, Control, Input, MatchSnapshot, PauseRight, WorldFrame};
-use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec::Vec};
-use dotaoss_proto::{Cheat, CheatSwitches, HeroId, Vec2};
+use alloc::{borrow::ToOwned, collections::BTreeMap, format, string::String, vec::Vec};
+use dotaoss_proto::{Attribute, Cheat, CheatSwitches, HeroId, Vec2};
 use gemdota2_assets::{HeroDemoAddon, HeroDemoArgKind};
 use gemdota2_ui::{ActionId, Error, Image, PlayerText, Ui, UiText, hud};
-
-const _: () = assert!(hud::DEMO_HERO_PICKER_CAPACITY >= dotaoss_core::HEROES.len());
 
 const HERO_DEMO_CONTROL_BASE: u32 = (1 << 21) + 1;
 const HERO_DEMO_CONTROL_MAX: u32 = 192;
@@ -95,7 +93,6 @@ pub(super) struct HeroDemoState {
     search_query: Option<PlayerText>,
     creep_tier: usize,
     spawn_hero: Option<HeroId>,
-    picker_heroes: Vec<HeroId>,
     active_lane_units: Vec<String>,
     active_neutral_units: [Vec<String>; hud::DEMO_NEUTRAL_CAMP_COUNT],
     demo_ctx: Option<DemoContext>,
@@ -109,6 +106,8 @@ pub(super) struct HeroDemoFrame<'a> {
     pub(super) frame: &'a WorldFrame<'a>,
     pub(super) player: Option<&'a dotaoss_proto::PlayerView>,
     pub(super) unit: Option<&'a dotaoss_proto::UnitView>,
+    /// The upright pictures of the heroes, that the picker cuts its squares from.
+    pub(super) faces: &'a BTreeMap<HeroId, Image>,
 }
 
 impl HeroDemoState {
@@ -133,11 +132,22 @@ impl HeroDemoState {
         self.visible && self.picker_open && self.search_focused
     }
 
+    /// The buttons stay the same ones, so that a press on a hero goes on while this changes.
     pub(super) fn set_search_focused(&mut self, focused: bool) {
-        if self.search_focused != focused {
-            self.search_focused = focused;
-            self.bump_revision();
+        self.search_focused = focused;
+    }
+
+    /// What Escape does to the picker: first it leaves the search, then it closes.
+    pub(super) fn escape_picker(&mut self) -> bool {
+        if !self.visible || !self.picker_open {
+            return false;
         }
+        if self.search_focused {
+            self.search_focused = false;
+        } else {
+            self.close_picker();
+        }
+        true
     }
 
     pub(super) fn close_picker(&mut self) {
@@ -157,7 +167,6 @@ impl HeroDemoState {
         }
         self.search_text.push(ch);
         self.search_query = Some(PlayerText::new(&self.search_text)?);
-        self.bump_revision();
         Ok(())
     }
 
@@ -171,7 +180,6 @@ impl HeroDemoState {
             } else {
                 Some(PlayerText::new(&self.search_text)?)
             };
-            self.bump_revision();
         }
         Ok(())
     }
@@ -188,6 +196,7 @@ impl HeroDemoState {
             frame,
             player,
             unit,
+            faces,
         } = input;
         let Some(cheats) = frame.cheats() else {
             self.visible = false;
@@ -303,10 +312,10 @@ impl HeroDemoState {
         }
 
         let (lane_creeps, neutral_camps) = self.build_spawner_views(rev);
-        let picker_options = if self.picker_open {
-            self.build_picker_options(ui, hero_portraits, spawn_hero, rev)
+        let picker = if self.picker_open {
+            self.build_picker(ui, faces)
         } else {
-            Vec::new()
+            Default::default()
         };
 
         let spawn_hero_name = spawn_hero
@@ -327,7 +336,8 @@ impl HeroDemoState {
             picker_open: self.picker_open,
             spawn_hero_name,
             spawn_hero_portrait,
-            picker_options,
+            picker,
+            picker_filtering: !self.search_text.trim().is_empty(),
             search_action: Some(act(HERO_DEMO_SEARCH_KEY)),
             search_focused: self.search_focused,
             search_query: self.search_query.clone(),
@@ -360,22 +370,11 @@ impl HeroDemoState {
             Some(DemoHostCommand::Disconnect) => true,
             None => !resolved.cheats.is_empty(),
         };
-        let selected = resolved
-            .switch_state
-            .unwrap_or_else(|| match resolved.host_command {
-                Some(DemoHostCommand::Pause) => self.paused,
-                _ => {
-                    demo_ctx.invulnerable
-                        && resolved
-                            .cheats
-                            .iter()
-                            .any(|c| matches!(c, Cheat::Invulnerable { .. }))
-                }
-            });
         hud::HeroDemoControlView {
             visible: true,
             action: enabled.then(|| ActionId::new(key, self.revision)),
-            selected,
+            // The stock panel marks only what has a switch. Pause and invulnerability do not.
+            selected: resolved.switch_state.unwrap_or(false),
         }
     }
 
@@ -447,46 +446,47 @@ impl HeroDemoState {
         (lane_out, camps_out)
     }
 
-    fn build_picker_options(
-        &mut self,
+    /// The heroes of each attribute by their names. A search finds them by what players call them
+    /// as well.
+    fn build_picker(
+        &self,
         ui: &Ui,
-        hero_portraits: &BTreeMap<HeroId, Image>,
-        spawn_hero: Option<HeroId>,
-        rev: u64,
-    ) -> Vec<hud::HeroDemoPickOption> {
-        let locale = ui.locale();
+        faces: &BTreeMap<HeroId, Image>,
+    ) -> [Vec<hud::HeroDemoPickOption>; hud::DEMO_PICKER_COLUMNS] {
         let query = self.search_text.trim().to_lowercase();
-        let mut entries: Vec<(String, HeroId)> = dotaoss_core::HEROES
-            .iter()
-            .filter(|def| hero_portraits.is_empty() || hero_portraits.contains_key(&def.id))
-            .filter_map(|def| {
-                let display = ui
-                    .token(def.key)
-                    .ok()
-                    .and_then(|tok| locale.get(&tok))
-                    .unwrap_or(def.key)
-                    .to_lowercase();
-                if !query.is_empty() && !display.contains(&query) {
-                    return None;
-                }
-                Some((display, def.id))
-            })
-            .collect();
-        entries
-            .sort_by(|(a_name, a_id), (b_name, b_id)| a_name.cmp(b_name).then(a_id.0.cmp(&b_id.0)));
-        self.picker_heroes.clear();
-        entries
-            .into_iter()
-            .enumerate()
-            .map(|(i, (_, hero_id))| {
-                self.picker_heroes.push(hero_id);
-                hud::HeroDemoPickOption {
-                    portrait: hero_portraits.get(&hero_id).cloned(),
-                    action: Some(ActionId::new(HERO_DEMO_PICK_HERO_BASE + i as u32, rev)),
-                    selected: Some(hero_id) == spawn_hero,
-                }
-            })
-            .collect()
+        let text = |key: &str| {
+            let token = ui.token(key).ok()?;
+            Some(ui.locale().get(&token)?.to_lowercase())
+        };
+        let attributes = [
+            Some(Attribute::Strength),
+            Some(Attribute::Agility),
+            Some(Attribute::Intelligence),
+            None,
+        ];
+        attributes.map(|attribute| {
+            let has_face = |id| faces.is_empty() || faces.contains_key(id);
+            let mut heroes: Vec<_> = dotaoss_core::HEROES
+                .iter()
+                .filter(|def| def.unit.primary == attribute && has_face(&def.id))
+                .filter_map(|def| Some((text(def.key)?, def)))
+                .collect();
+            heroes.sort_by(|(one, _), (other, _)| one.cmp(other));
+            let options = heroes.into_iter().filter_map(|(name, def)| {
+                let aliases = text(&format!("{}__name_alias", def.key));
+                let found = name.contains(&query)
+                    || aliases.is_some_and(|aliases| {
+                        aliases.split(';').any(|alias| alias.contains(&query))
+                    });
+                let key = HERO_DEMO_PICK_HERO_BASE + u32::from(def.id.0);
+                Some(hud::HeroDemoPickOption {
+                    name: ui.token(def.key).ok()?,
+                    portrait: faces.get(&def.id).cloned(),
+                    action: found.then(|| ActionId::new(key, self.revision)),
+                })
+            });
+            options.take(hud::DEMO_PICKER_COLUMN_CAPACITY).collect()
+        })
     }
 
     pub(super) fn resolve_action(
@@ -500,14 +500,14 @@ impl HeroDemoState {
         let key = action.key();
         if key == HERO_DEMO_SEARCH_KEY {
             self.search_focused = true;
-            self.bump_revision();
             return Some(HudPress::HudStateChanged);
         }
-        if let Some(idx) = key.checked_sub(HERO_DEMO_PICK_HERO_BASE)
-            && (idx as usize) < hud::DEMO_HERO_PICKER_CAPACITY
-            && let Some(&hero_id) = self.picker_heroes.get(idx as usize)
+        if let Some(id) = key.checked_sub(HERO_DEMO_PICK_HERO_BASE)
+            && let Some(hero) = dotaoss_core::HEROES
+                .iter()
+                .find(|h| u32::from(h.id.0) == id)
         {
-            self.spawn_hero = Some(hero_id);
+            self.spawn_hero = Some(hero.id);
             self.close_picker();
             return Some(HudPress::HudStateChanged);
         }
@@ -634,7 +634,7 @@ impl HeroDemoState {
                 };
                 return Some(HudPress::Command(Input::Transport(ctrl)));
             }
-            Some(DemoHostCommand::Disconnect) => return Some(HudPress::LeaveMatch),
+            Some(DemoHostCommand::Disconnect) => return Some(HudPress::Disconnect),
             None => {}
         }
         let displayed = shown?;
@@ -731,8 +731,9 @@ impl MatchHud {
         self.hero_demo.set_search_focused(focused);
     }
 
-    pub fn close_hero_demo_picker(&mut self) {
-        self.hero_demo.close_picker();
+    /// Whether Escape was for the hero picker, which leaves its search and then closes by it.
+    pub fn escape_hero_demo_picker(&mut self) -> bool {
+        self.hero_demo.escape_picker()
     }
 
     pub fn hero_demo_search_push_char(&mut self, ch: char) -> Result<(), Error> {

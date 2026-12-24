@@ -4006,7 +4006,8 @@ impl Client {
         if let Some(hud) = self.hud.match_hud_mut() {
             hud.set_alt_held(alt_now);
             hud.set_learn_held(learn_now);
-            if down && code == "Escape" && hud.close_menus() {
+            let escapes = down && code == "Escape";
+            if escapes && (hud.close_menus() || hud.escape_hero_demo_picker()) {
                 let snap = self.session.snapshot(at);
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
                 return Ok(true);
@@ -4047,9 +4048,6 @@ impl Client {
                     return Ok(true);
                 }
                 match code {
-                    "Escape" => {
-                        hud.close_hero_demo_picker();
-                    }
                     "Enter" | "NumpadEnter" => {
                         hud.set_hero_demo_search_focused(false);
                     }
@@ -4210,6 +4208,7 @@ impl Client {
                 }
             }
             KeyRoute::LeaveMatch => self.open_dashboard_over_match(at),
+            KeyRoute::Disconnect => self.leave_to_dashboard(at),
             KeyRoute::OpenSettings => self.open_settings_over_hud(at),
             KeyRoute::ToggleScoreboard => {
                 let open = !self.hud.scores_open();
@@ -4742,6 +4741,10 @@ impl Client {
                         self.flush_pending_scrub_seek(at)?;
                     }
                     self.open_dashboard_over_match(at);
+                    return Ok(hover);
+                }
+                KeyRoute::Disconnect => {
+                    self.leave_to_dashboard(at);
                     return Ok(hover);
                 }
                 KeyRoute::OpenSettings => {

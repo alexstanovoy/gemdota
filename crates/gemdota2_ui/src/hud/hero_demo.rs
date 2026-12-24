@@ -4,7 +4,7 @@
 //! with all button actions discovered generically from `onactivate` attributes and driven by
 //! `dotaoss_client::hero_demo`.
 use crate::{
-    ActionId, DialogVar, Document, Error, Image, PanelId, PlayerText, Stock, Ui, UiText,
+    ActionId, DialogVar, Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
 
@@ -12,8 +12,10 @@ const HERO_DEMO_LAYOUT_PATH: &str = "panorama/layout/custom_game/hud_hero_demo.v
 const HERO_DEMO_WIDGET_TAG: &str = "HeroDemoHud";
 const HERO_DEMO_HOST_ID: &str = "HudHeroDemoRoot";
 
-/// Bounded hero picker card pool cloned from stock `DOTAUIHeroPicker` `"HeroPickerCard"` snippet.
-pub const DEMO_HERO_PICKER_CAPACITY: usize = 160;
+/// The picker has a column for the heroes of each attribute, and one for the universal ones.
+pub const DEMO_PICKER_COLUMNS: usize = 4;
+/// How many heroes a column of the picker can have.
+pub const DEMO_PICKER_COLUMN_CAPACITY: usize = 40;
 /// Bounded lane creep spawner slot pool cloned from stock `"NeutralSpawner"` snippet.
 pub const DEMO_LANE_CREEP_CAPACITY: usize = 8;
 /// Bounded neutral camp spawner slot pool per camp container.
@@ -37,12 +39,13 @@ pub enum HeroDemoAdvanced {
     Global,
 }
 
-/// One selectable hero card inside `#SelectHeroContainer -> DOTAUIHeroPicker #HeroList`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A hero to pick.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeroDemoPickOption {
+    pub name: LocKey,
     pub portrait: Option<Image>,
+    /// Absent for a hero that a search does not find.
     pub action: Option<ActionId>,
-    pub selected: bool,
 }
 
 /// One lane-creep or neutral-camp unit spawner button instantiated from `"NeutralSpawner"`.
@@ -69,7 +72,9 @@ pub struct HeroDemoView {
     pub picker_open: bool,
     pub spawn_hero_name: Option<UiText>,
     pub spawn_hero_portrait: Option<Image>,
-    pub picker_options: Vec<HeroDemoPickOption>,
+    pub picker: [Vec<HeroDemoPickOption>; DEMO_PICKER_COLUMNS],
+    /// Whether a search is on, which dims the heroes that it does not find.
+    pub picker_filtering: bool,
     pub search_action: Option<ActionId>,
     pub search_focused: bool,
     pub search_query: Option<PlayerText>,
@@ -152,10 +157,15 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         set_xml_attr(badge, "visible", "false");
     }
     let list = element(root(&mut picker)?, "HeroList")?;
-    for i in 0..DEMO_HERO_PICKER_CAPACITY {
-        let mut card = hero_card.clone();
-        card.id = Some(format!("DemoHeroPick{i}"));
-        list.children.push(card);
+    for column in 0..DEMO_PICKER_COLUMNS {
+        let mut category = widget("Panel", format!("DemoHeroes{column}"));
+        category.classes.push("HeroCategory".into());
+        for i in 0..DEMO_PICKER_COLUMN_CAPACITY {
+            let mut card = hero_card.clone();
+            card.id = Some(format!("DemoHeroPick{i}"));
+            category.children.push(card);
+        }
+        list.children.push(category);
     }
     doc.register(picker)?;
     let host_parent = element(root(&mut doc.layout)?, "CustomUIRoot")?;
@@ -182,8 +192,9 @@ struct Panels {
     adv_spawn: Option<PanelId>,
     adv_global: Option<PanelId>,
     select_hero_container: Option<PanelId>,
+    picker: Option<PanelId>,
     search_entry: Option<PanelId>,
-    picker_slots: Vec<PickerSlot>,
+    picker_slots: [Vec<PickerSlot>; DEMO_PICKER_COLUMNS],
     lane_creep_slots: Vec<SpawnerSlot>,
     neutral_camp_slots: [Vec<SpawnerSlot>; DEMO_NEUTRAL_CAMP_COUNT],
     hero_picker_image: Option<PanelId>,
@@ -240,20 +251,21 @@ impl HeroDemo {
         let search_entry =
             select_hero_container.and_then(|c| ui.resolve(c, "HeroSearchTextEntry").ok());
 
-        let mut picker_slots = Vec::new();
+        let picker = select_hero_container.and_then(|c| ui.resolve(c, "HeroPicker").ok());
+        let mut picker_slots = [const { Vec::new() }; DEMO_PICKER_COLUMNS];
         let mut hero_list_range = None;
-        if let Some(picker_root) = select_hero_container
-            && let Ok(list) = ui.resolve(picker_root, "HeroList")
-        {
+        if let Some(picker) = picker {
+            let title = UiText::Token(ui.token("DOTA_Compendium_ChooseHero")?);
+            ui.string(picker, "choose", title)?;
+            let list = ui.resolve(picker, "HeroList")?;
             hero_list_range = Some(subtree_range(ui, list)?);
-            for i in 0..DEMO_HERO_PICKER_CAPACITY {
-                if let Ok(card) = ui.resolve(list, &format!("DemoHeroPick{i}"))
-                    && let Ok(image) = ui.resolve(card, "HeroImage")
-                {
-                    if let Ok(badge) = ui.resolve(card, "HeroBadgeStatus") {
-                        ui.set_visible(badge, false)?;
-                    }
-                    picker_slots.push(PickerSlot { card, image });
+            for (column, slots) in picker_slots.iter_mut().enumerate() {
+                let column = ui.resolve(list, &format!("DemoHeroes{column}"))?;
+                for i in 0..DEMO_PICKER_COLUMN_CAPACITY {
+                    let card = ui.resolve(column, &format!("DemoHeroPick{i}"))?;
+                    ui.set_visible(ui.resolve(card, "HeroBadgeStatus")?, false)?;
+                    let image = ui.resolve(card, "HeroImage")?;
+                    slots.push(PickerSlot { card, image });
                 }
             }
         }
@@ -381,6 +393,7 @@ impl HeroDemo {
                 adv_spawn,
                 adv_global,
                 select_hero_container,
+                picker,
                 search_entry,
                 picker_slots,
                 lane_creep_slots,
@@ -393,6 +406,16 @@ impl HeroDemo {
             }),
             control_onactivates,
             last: None,
+        })
+    }
+
+    /// The hero of the picker at a panel of its card.
+    pub(super) fn hero_at_panel(&self, panel: PanelId) -> Option<&HeroDemoPickOption> {
+        let slots = self.panels.as_ref()?.picker_slots.iter();
+        let view = self.last.as_ref().filter(|view| view.picker_open)?;
+        slots.zip(&view.picker).find_map(|(slots, heroes)| {
+            let at = |slot: &PickerSlot| slot.card == panel || slot.image == panel;
+            heroes.get(slots.iter().position(at)?)
         })
     }
 
@@ -456,16 +479,17 @@ impl HeroDemo {
             ui.native_text(search, view.search_query.clone().map(UiText::Player))?;
             ui.toggle(search, "HasInput", has_input)?;
         }
-        if picker_open {
-            for (idx, slot) in p.picker_slots.iter().enumerate() {
-                if let Some(opt) = view.picker_options.get(idx) {
-                    ui.set_visible(slot.card, true)?;
-                    ui.bind_action(slot.card, opt.action)?;
-                    ui.set_selected(slot.card, opt.selected)?;
-                    ui.bind_image(slot.image, opt.portrait.clone())?;
-                } else {
-                    ui.set_visible(slot.card, false)?;
-                    ui.bind_action(slot.card, None)?;
+        if picker_open && let Some(picker) = p.picker {
+            ui.toggle(picker, "Filtering", view.picker_filtering)?;
+            for (slots, heroes) in p.picker_slots.iter().zip(&view.picker) {
+                for (index, slot) in slots.iter().enumerate() {
+                    let hero = heroes.get(index);
+                    let action = hero.and_then(|hero| hero.action);
+                    ui.set_visible(slot.card, hero.is_some())?;
+                    ui.bind_action(slot.card, action)?;
+                    ui.set_enabled(slot.image, action.is_some())?;
+                    let portrait = hero.and_then(|hero| hero.portrait.clone());
+                    ui.bind_image(slot.image, portrait)?;
                 }
             }
         }

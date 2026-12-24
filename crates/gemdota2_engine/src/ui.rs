@@ -113,7 +113,10 @@ pub enum HudPress {
         holder: EntityId,
         slot: ItemSlot,
     },
+    /// The menu was asked for, while the match goes on.
     LeaveMatch,
+    /// The match is over for this player.
+    Disconnect,
     OpenSettings,
     ToggleScoreboard,
     HudStateChanged,
@@ -896,6 +899,7 @@ impl MatchHud {
                 frame,
                 player,
                 unit,
+                faces: &self.hud_portraits,
             },
         );
         let mut items = if let Some(actor) = unit {

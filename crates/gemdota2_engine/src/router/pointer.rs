@@ -167,6 +167,7 @@ impl InputRouter {
                             })
                         }
                         crate::api::HudPress::LeaveMatch => KeyRoute::LeaveMatch,
+                        crate::api::HudPress::Disconnect => KeyRoute::Disconnect,
                         crate::api::HudPress::OpenSettings => KeyRoute::OpenSettings,
                         crate::api::HudPress::ToggleScoreboard => KeyRoute::ToggleScoreboard,
                         crate::api::HudPress::HudStateChanged => KeyRoute::HudStateChanged,

@@ -37,6 +37,7 @@ pub enum KeyRoute {
         held: bool,
     },
     LeaveMatch,
+    Disconnect,
     OpenSettings,
     ToggleScoreboard,
     HudStateChanged,
