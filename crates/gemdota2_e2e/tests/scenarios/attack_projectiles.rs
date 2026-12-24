@@ -54,7 +54,7 @@ pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     })
 }
 
-fn summary(name: &str, replay: &[u8]) -> ReplaySummary {
+pub(super) fn summary(name: &str, replay: &[u8]) -> ReplaySummary {
     let scratch = Scratch::new(name);
     let path = scratch.join("match.drp");
     fs::write(&path, replay).expect("write the stage replay");
@@ -746,7 +746,7 @@ fn a_hit_bursts_as_the_end_cap_of_its_missile_says() {
 }
 
 /// The pixel a point of the world is drawn at.
-fn pixel_of([x, y, z]: [f32; 3], frame: &FrameCapture) -> [i32; 2] {
+pub(super) fn pixel_of([x, y, z]: [f32; 3], frame: &FrameCapture) -> [i32; 2] {
     let columns = &frame.camera.view_projection;
     let clip = |row: usize| {
         columns[0][row] * x + columns[1][row] * y + columns[2][row] * z + columns[3][row]

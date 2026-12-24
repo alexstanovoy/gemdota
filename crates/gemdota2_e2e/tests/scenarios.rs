@@ -1,6 +1,8 @@
 mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod ability_and_fx;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod aims;
     mod animation;
     #[cfg(feature = "cook")]
     mod appearance;
@@ -57,6 +59,10 @@ mod scenarios {
     mod lobbies;
     mod local_demo;
     mod local_lobby;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod looks;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod marks;
     mod match_hud;
     mod menu;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
@@ -74,6 +80,8 @@ mod scenarios {
     mod pointer;
     mod presentation_streams;
     mod queue;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod recorded_match;
     mod replay;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod residency;

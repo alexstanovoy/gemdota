@@ -12,6 +12,7 @@ mod chromium;
 pub mod compare;
 pub mod hud_demo;
 pub mod hud_match;
+pub mod looks;
 pub mod menus;
 pub mod native;
 mod page;

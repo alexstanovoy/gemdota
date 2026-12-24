@@ -36,7 +36,7 @@ pub(super) struct Screen {
     pub presenter: Presenter,
     pub now: u64,
     pub frame: usize,
-    size: [u32; 2],
+    pub size: [u32; 2],
     target: wgpu::Texture,
     cache: Cache,
     pack: Arc<Pack>,
@@ -47,10 +47,15 @@ pub(super) struct Screen {
 
 impl Screen {
     pub fn new(pack_dir: &Path, size: [u32; 2]) -> Self {
+        Self::of(Match::network(), pack_dir, size)
+    }
+
+    /// With something that is already on, such as a recording that the client was started with.
+    pub fn of(session: Match, pack_dir: &Path, size: [u32; 2]) -> Self {
         let native = native_harness();
         let cache = Cache::new(pack_dir);
         let pack = Arc::new(cache.open_current().expect("open the pack"));
-        let mut presenter = Presenter::new(Match::network(), at(0), size);
+        let mut presenter = Presenter::new(session, at(0), size);
         presenter
             .attach_render_device(native.render_device(), FORMAT, size, Batching::Indirect)
             .expect("attach a headless GPU");

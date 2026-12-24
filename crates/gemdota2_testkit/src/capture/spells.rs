@@ -37,22 +37,24 @@ const SHOWN_AFTER: u32 = 1;
 const FRAMES_PER_TICK: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Aim {
+pub(super) enum Aim {
     /// At nothing, or turned on.
     Nothing,
+    /// At the enemy.
+    Victim,
     /// At a place of the stage.
     At([i32; 2]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Deed {
+pub(super) enum Deed {
     Ability(&'static str),
     Item(&'static str),
 }
 
 /// What the caster does later on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Then {
+pub(super) enum Then {
     /// The same once more, which switches off what it had switched on.
     Again,
     /// Lets go of what it channels.
@@ -64,23 +66,25 @@ enum Then {
 pub struct SpellStage {
     /// Also what the folder of the game's pictures is called.
     pub id: &'static str,
-    caster: &'static str,
-    deed: Deed,
-    stands: [i32; 2],
-    aim: Aim,
-    victim: Option<[i32; 2]>,
+    pub(super) caster: &'static str,
+    pub(super) deed: Deed,
+    pub(super) stands: [i32; 2],
+    pub(super) aim: Aim,
+    pub(super) victim: Option<[i32; 2]>,
     /// So many ticks after the order.
-    then: Option<(u32, Then)>,
+    pub(super) then: Option<(u32, Then)>,
+    /// How much of the match is recorded after the order.
+    pub(super) recorded: u32,
     /// The caster only stands there, ready to do it.
-    is_idle: bool,
-    slow_wave: Option<SlowWave>,
+    pub(super) is_idle: bool,
+    pub(super) slow_wave: Option<SlowWave>,
     /// When the game was filmed, in milliseconds after the order.
     pub filmed: &'static [u32],
 }
 
 /// A wave that is slower here than in build 7029, so that the same distance takes it longer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SlowWave {
+pub(super) struct SlowWave {
     /// Milliseconds after the order.
     leaves: u32,
     speed: u32,
@@ -88,7 +92,7 @@ struct SlowWave {
     in_the_game: u32,
 }
 
-const fn spell(
+pub(super) const fn spell(
     id: &'static str,
     caster: &'static str,
     stands: i32,
@@ -103,13 +107,14 @@ const fn spell(
         aim,
         victim: None,
         then: None,
+        recorded: SpellStage::RECORDED_TICKS,
         is_idle: false,
         slow_wave: None,
         filmed,
     }
 }
 
-const fn against(stage: SpellStage, victim: [i32; 2]) -> SpellStage {
+pub(super) const fn against(stage: SpellStage, victim: [i32; 2]) -> SpellStage {
     SpellStage {
         victim: Some(victim),
         ..stage
@@ -356,6 +361,7 @@ pub fn place_spec(id: &str, pack: &Path) -> FrameSpec {
 impl SpellStage {
     /// How much of a match is recorded after the order: a little more than is looked at.
     pub const RECORDED_TICKS: u32 = 170;
+    pub(super) const VICTIM: &str = VICTIM;
 
     #[must_use]
     pub fn named(id: &str) -> &'static Self {
@@ -494,6 +500,7 @@ impl SpellStage {
         settle(caster, victim);
         let aim = match self.aim {
             Aim::Nothing => Target::None,
+            Aim::Victim => Target::Unit(own_hero(caster, VICTIM).id),
             Aim::At(place) => {
                 let [x, y] = from(place);
                 Target::Pos(Vec2::from_ints(x, y))
@@ -517,7 +524,7 @@ impl SpellStage {
         order(caster, deed);
         let ordered = caster.frame().header().tick + 1;
         let walks_up = self.victim.is_some() && matches!(self.aim, Aim::At(_));
-        for tick in 0..Self::RECORDED_TICKS {
+        for tick in 0..self.recorded {
             if walks_up && tick == STAY_TICKS {
                 order(caster, Action::Hold);
             }

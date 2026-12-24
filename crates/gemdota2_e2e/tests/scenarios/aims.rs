@@ -1,0 +1,256 @@
+//! What a spell will reach, drawn on the ground while it waits for its aim, on the screen of a player.
+//! Where and how the lines run was measured on the client of build 7029, which draws them at these
+//! very places.
+use super::{
+    deterministic_capture::native_harness,
+    gpu_permit,
+    looks::looks_pack_dir,
+    screen::{Screen, at},
+};
+use dotaoss_proto::{Cheat, HeroId, Vec2};
+use gemdota2_engine::api::{Action, Gesture};
+use gemdota2_present::Modifiers;
+use gemdota2_testkit::{
+    Expected,
+    capture::looks::{AIM_STAGES, aim_places},
+    expect,
+};
+
+const SIZE: [u32; 2] = [1920, 1080];
+/// Where the cursor points, from the caster, as the game was filmed. It waits aside before.
+const AIMED_AT: [[i32; 2]; 2] = [[801, 19], [757, 442]];
+const ASIDE: [u32; 2] = [40, 360];
+/// How far over the ground stock holds the lines.
+const LINE_HEIGHT: i64 = 20;
+
+/// How the ground looks: what is on it before the key is pressed, with the cursor at each of
+/// [`AIMED_AT`] after, and once the cast is called off.
+struct Film {
+    screen: Screen,
+    before: Vec<u8>,
+    aimed: [Vec<u8>; 2],
+    called_off: Vec<u8>,
+}
+
+/// A place on the ground by how far it is from the caster and how many degrees to the left of
+/// where the cursor points.
+type Polar = (f32, f32);
+
+impl Film {
+    fn of(ability: &str) -> Self {
+        let mut stages = AIM_STAGES.iter();
+        let stage = stages.find(|stage| stage.ability == ability);
+        let stage = stage.expect("a stage of this ability");
+        let _gpu = gpu_permit();
+        let mut screen = demo_of(stage.hero);
+        let [_, caster] = aim_places();
+        let look = |screen: &mut Screen, name: &str| {
+            for _ in 0..30 {
+                screen.settle();
+            }
+            screen.save(&format!("aim_{ability}_{name}"));
+            screen.picture()
+        };
+        screen.hand(Gesture::Move, ASIDE);
+        let before = look(&mut screen, "before");
+        press(&mut screen, stage.key);
+        let aimed = [0, 1].map(|index| {
+            let [x, y] = AIMED_AT[index];
+            let cursor = pixel(&screen, caster + Vec2::from_ints(x, y), 0);
+            screen.hand(Gesture::Move, cursor);
+            look(&mut screen, &index.to_string())
+        });
+        press(&mut screen, "Escape");
+        let called_off = look(&mut screen, "called_off");
+        Self {
+            screen,
+            before,
+            aimed,
+            called_off,
+        }
+    }
+
+    /// What red, green and blue gain within a few pixels of a place, by the pixel that turns
+    /// greenest.
+    fn greenest(&self, picture: &[u8], place: [u32; 2]) -> [i32; 3] {
+        let gains = self.gains(picture, place, 5);
+        gains
+            .max_by_key(|[red, green, blue]| 2 * green - red - blue)
+            .expect("a pixel")
+    }
+
+    fn mean(&self, picture: &[u8], place: [u32; 2]) -> [i32; 3] {
+        let gains: Vec<_> = self.gains(picture, place, 3).collect();
+        [0, 1, 2].map(|channel| {
+            let sum: i32 = gains.iter().map(|gain| gain[channel]).sum();
+            sum / gains.len() as i32
+        })
+    }
+
+    fn gains(
+        &self,
+        picture: &[u8],
+        [x, y]: [u32; 2],
+        reach: u32,
+    ) -> impl Iterator<Item = [i32; 3]> {
+        let rows = y.saturating_sub(reach)..(y + reach + 1).min(SIZE[1]);
+        rows.flat_map(move |row| {
+            let columns = x.saturating_sub(reach)..(x + reach + 1).min(SIZE[0]);
+            columns.map(move |column| {
+                let first = ((row * SIZE[0] + column) * 4) as usize;
+                [0, 1, 2].map(|channel| {
+                    let at = first + channel;
+                    i32::from(picture[at]) - i32::from(self.before[at])
+                })
+            })
+        })
+    }
+
+    /// The pixel of a place around the caster with the cursor at the one of [`AIMED_AT`].
+    fn place(&self, cursor: usize, (distance, left): Polar, above: i64) -> [u32; 2] {
+        let [x, y] = AIMED_AT[cursor].map(|side| side as f32);
+        let angle = y.atan2(x) + left.to_radians();
+        let [x, y] = [angle.cos(), angle.sin()].map(|side| (side * distance).round() as i32);
+        let [_, caster] = aim_places();
+        pixel(&self.screen, caster + Vec2::from_ints(x, y), above)
+    }
+
+    /// Whether a green line runs through a place.
+    fn has_line(&self, cursor: usize, place: Polar) -> bool {
+        let place = self.place(cursor, place, LINE_HEIGHT);
+        let [red, green, blue] = self.greenest(&self.aimed[cursor], place);
+        green > 30 && red.max(blue) < green / 2
+    }
+
+    /// Whether the ground is lit green there, with no line over it.
+    fn is_lit(&self, cursor: usize, place: Polar) -> bool {
+        let place = self.place(cursor, place, 0);
+        let [red, green, blue] = self.mean(&self.aimed[cursor], place);
+        green > 10 && green > 2 * red.abs().max(blue.abs())
+    }
+
+    fn is_plain(&self, picture: &[u8], place: [u32; 2]) -> bool {
+        self.mean(picture, place).iter().all(|gain| gain.abs() < 5)
+    }
+}
+
+/// A player who has all of a hero's abilities and stands where one of [`aim_places`] is.
+pub(super) fn demo_of(hero: &str) -> Screen {
+    let pack = looks_pack_dir(native_harness());
+    let mut screen = Screen::new(pack, SIZE);
+    let mut heroes = dotaoss_core::HEROES.iter();
+    let hero: HeroId = heroes.find(|own| own.key == hero).expect("a hero").id;
+    screen.play_demo(hero);
+    let [middle, stands] = aim_places();
+    screen.act(Action::Setup(Cheat::Levels { count: 24 }));
+    screen.act(Action::Setup(Cheat::MaxAbilities));
+    screen.act(Action::Setup(Cheat::Teleport { at: stands }));
+    screen.presenter.focus_point(at(screen.now), middle);
+    screen
+}
+
+pub(super) fn press(screen: &mut Screen, key: &str) {
+    for down in [true, false] {
+        screen.key(key, Modifiers::default(), down);
+        screen.settle();
+    }
+}
+
+/// The pixel of what is so far `above` the ground at a point of the map.
+pub(super) fn pixel(screen: &Screen, spot: Vec2, above: i64) -> [u32; 2] {
+    let pixel = screen
+        .presenter
+        .client()
+        .pixel_of(at(screen.now), spot, above);
+    pixel.expect("a place on the screen")
+}
+
+/// `aside` to the left of the way to the cursor, this far along it.
+fn beside(along: f32, aside: f32) -> Polar {
+    (along.hypot(aside), aside.atan2(along).to_degrees())
+}
+
+/// The hook takes who is within a hundred of its way.
+#[test]
+fn a_hook_is_aimed_along_a_lit_corridor_that_turns_with_the_cursor() {
+    let film = Film::of("pudge_meat_hook");
+    for cursor in [0, 1] {
+        for along in [500.0, 750.0] {
+            let lines = [100.0, -100.0].map(|side| film.has_line(cursor, beside(along, side)));
+            let inside = [50.0, 0.0, -50.0].map(|side| film.is_lit(cursor, beside(along, side)));
+            let outside = [180.0, -180.0].map(|side| {
+                film.is_plain(
+                    &film.aimed[cursor],
+                    film.place(cursor, beside(along, side), 0),
+                )
+            });
+            expect(
+                (lines, inside, outside),
+                Expected::contract(
+                    "a green line on both sides of the way, the ground lit between them and no other",
+                    ([true; 2], [true; 3], [true; 2]),
+                ),
+            );
+        }
+    }
+}
+
+/// It strikes 140 degrees of a circle.
+#[test]
+fn a_blow_is_aimed_by_the_wedge_it_strikes_within_the_ring_of_its_reach() {
+    let film = Film::of("mars_gods_rebuke");
+    for cursor in [0, 1] {
+        let edges = [70.0, -70.0].map(|side| film.has_line(cursor, (400.0, side)));
+        let inside = [45.0, 0.0, -45.0].map(|side| film.is_lit(cursor, (350.0, side)));
+        let outside = [100.0, -100.0]
+            .map(|side| film.is_plain(&film.aimed[cursor], film.place(cursor, (400.0, side), 0)));
+        // The panel at the bottom covers the ring on the right.
+        let ring = [90.0, 45.0, 0.0].map(|side| film.has_line(cursor, (575.0, side)));
+        expect(
+            (edges, inside, outside, ring),
+            Expected::contract(
+                "lines along its two edges, the ground lit between them, and the ring of its reach",
+                ([true; 2], [true; 3], [true; 2], [true; 3]),
+            ),
+        );
+    }
+}
+
+/// It covers a circle around the cursor, which build 7029 draws blue.
+#[test]
+fn an_eclipse_is_aimed_by_the_circle_it_covers_around_the_cursor() {
+    let film = Film::of("obsidian_destroyer_sanity_eclipse");
+    let [_, caster] = aim_places();
+    let around = |cursor: usize, distance: f32, angle: f32| {
+        let [x, y] = AIMED_AT[cursor];
+        let [aside, up] = [angle.to_radians().cos(), angle.to_radians().sin()];
+        let [aside, up] = [aside, up].map(|side| (side * distance).round() as i32);
+        pixel(&film.screen, caster + Vec2::from_ints(x + aside, y + up), 0)
+    };
+    for cursor in [0, 1] {
+        let ring = [150.0, 180.0, 210.0].map(|angle| {
+            let gains = film.gains(&film.aimed[cursor], around(cursor, 550.0, angle), 8);
+            gains
+                .map(|[_, _, blue]| blue)
+                .max()
+                .is_some_and(|blue| blue > 25)
+        });
+        let outside = [225.0, 240.0]
+            .map(|angle| film.is_plain(&film.aimed[cursor], around(cursor, 700.0, angle)));
+        expect(
+            (ring, outside),
+            Expected::contract("a blue ring and nothing beyond", ([true; 3], [true; 2])),
+        );
+    }
+}
+
+#[test]
+fn an_aim_that_is_called_off_leaves_nothing_on_the_ground() {
+    let film = Film::of("mars_gods_rebuke");
+    let places = [(400.0, 70.0), (350.0, 0.0), (575.0, 90.0)];
+    let plain = places.map(|place| film.is_plain(&film.called_off, film.place(1, place, 0)));
+    expect(
+        plain,
+        Expected::owner("the ground as it was before the key", [true; 3]),
+    );
+}
