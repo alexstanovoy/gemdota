@@ -8,7 +8,7 @@ use dotaoss_proto::{
 const SELF: u32 = 1;
 const OTHER: u32 = 2;
 
-fn unit(index: u32, effects: Vec<EffectView>, abilities: Vec<AbilityView>) -> UnitView {
+pub(crate) fn unit(index: u32, effects: Vec<EffectView>, abilities: Vec<AbilityView>) -> UnitView {
     UnitView {
         id: EntityId::new(index, 0),
         kind: UnitKind::Hero,
@@ -265,6 +265,28 @@ fn an_innate_ability_shows_its_form_whether_it_is_told_or_not() {
     let other = other.expect("another hero").id;
     assert_eq!(at(Some(other), &vec![], true), None);
     assert_eq!(at(None, &vec![], true), None);
+}
+
+/// Of some abilities only the hero tells that it is born with them. Invoker's kit does not list
+/// the one he has, which is Invoke.
+#[test]
+fn every_hero_shows_the_form_its_innate_gives() {
+    let shows = |hero: &dotaoss_core::HeroDef, innate: &AbilityId| {
+        let key = innate.key().expect("its name");
+        let forms = forms(vec![row(FormCause::AbilityAtNight, key, 1, 7)]);
+        let born = UnitView {
+            hero: Some(hero.id),
+            ..unit(SELF, vec![], vec![])
+        };
+        forms.of(&born, |_| None, |_| false, true).is_some()
+    };
+    let heroes = dotaoss_core::HEROES.iter();
+    let without = heroes.filter(|hero| {
+        let mut dealt = hero.abilities.iter().chain(&hero.innate);
+        !dealt.any(|innate| shows(hero, innate))
+    });
+    let names = without.filter_map(|hero| Some(hero.key.rsplit_once("_hero_")?.1));
+    assert_eq!(names.collect::<Vec<_>>(), ["invoker"]);
 }
 
 #[test]

@@ -62,7 +62,7 @@ pub struct Forms {
 /// The abilities that every `hero` of this kind has from the start.
 fn innates_of(hero: &dotaoss_core::HeroDef) -> impl Iterator<Item = AbilityId> {
     let dealt = hero.abilities.iter().chain(&hero.innate).copied();
-    dealt.filter(|&ability| dotaoss_core::ability_def(ability).is_some_and(|def| def.innate))
+    dealt.filter(|&ability| dotaoss_core::is_hero_innate(ability))
 }
 
 impl Forms {
@@ -200,4 +200,4 @@ impl Forms {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
