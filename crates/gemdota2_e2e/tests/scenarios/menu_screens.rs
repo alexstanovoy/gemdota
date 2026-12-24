@@ -118,6 +118,88 @@ fn a_filter_that_is_on_stands_out_as_in_the_game() {
     );
 }
 
+/// What shines of the gear of the settings: its first and last column, its first row, and the brightest
+/// colour of each of its rows. The wood behind it is brown and dark, and the gear a bluish grey.
+fn gear(stage: &str) -> ([usize; 2], usize, Vec<[u8; 3]>) {
+    let frame = frame(stage);
+    let [left, top, width, height] = rect(frame, "DOTASettingsRebornButton").map(|v| v as usize);
+    let across = frame.meta.viewport[0] as usize;
+    let mut lit = Vec::new();
+    for y in top..top + height {
+        for x in left..left + width {
+            let at = 4 * (y * across + x);
+            let [r, g, b] = [0, 1, 2].map(|channel| frame.rgba8[at + channel]);
+            if b >= 0x30 && b >= r {
+                lit.push((y, x, [r, g, b]));
+            }
+        }
+    }
+    let columns = lit.iter().map(|(_, x, _)| *x);
+    let (first, last) = (columns.clone().min(), columns.max());
+    let rows = lit.chunk_by(|a, b| a.0 == b.0);
+    let colours = rows.clone().map(|row| {
+        let colours = row.iter().map(|(.., colour)| *colour);
+        let brightest = colours.max_by_key(|colour| colour.map(u32::from).iter().sum::<u32>());
+        brightest.expect("a row with a pixel")
+    });
+    let columns = [first, last].map(|column| column.expect("a gear"));
+    (columns, lit[0].0, colours.collect())
+}
+
+/// Build 7029 was filmed with the gear at rest, under the pointer and held down. The game spreads its
+/// brush over the whole button and we over the picture alone. So the two agree in the middle row, and
+/// above and below it only in which end is the brighter one. In the game the row of buttons is a little
+/// taller, for one that is hidden, and the gear stands up to two pixels lower.
+#[test]
+fn the_gear_of_the_settings_has_the_size_and_the_middle_colour_of_the_game() {
+    // The columns it takes, its first row below the top of the bar, the number of its rows, the colour of
+    // the middle one, and whether it is brighter above than below.
+    let filmed = [
+        ("settings_gear", [66, 89], 18, 25, [0x56, 0x5b, 0x62], true),
+        (
+            "settings_gear_pointed",
+            [65, 90],
+            18,
+            25,
+            [0x8a, 0x92, 0x9c],
+            true,
+        ),
+        (
+            "settings_gear_pressed",
+            [66, 89],
+            18,
+            24,
+            [0x5c, 0x62, 0x69],
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (stage, columns, first, rows, colour, from_above) in filmed {
+        let (across, top, shown) = gear(stage);
+        println!(
+            "{stage}: {across:?}, {} rows from {top} on, {shown:x?}",
+            shown.len()
+        );
+        let middle = shown.len() / 2;
+        let light = |row: usize| shown[row].map(u32::from).iter().sum::<u32>();
+        let (above, below) = (light(middle - 10), light(middle + 10));
+        let apart = shown[middle].iter().zip(colour).map(|(a, b)| a.abs_diff(b));
+        let is_as_filmed = across == columns
+            && top.abs_diff(first) <= 2
+            && shown.len().abs_diff(rows) <= 1
+            && apart.max() <= Some(8)
+            && above != below
+            && (above > below) == from_above;
+        if !is_as_filmed {
+            wrong.push(stage);
+        }
+    }
+    expect(
+        wrong,
+        Expected::contract("each is as it was filmed", Vec::<&str>::new()),
+    );
+}
+
 /// A filter turns the heroes that it leaves out dark and grey: in the game the brightest red on the
 /// cards of Shadow Fiend and Queen of Pain goes from 201 to about 50. By the cards alone, half clear, it
 /// would be 150.

@@ -23,6 +23,10 @@ const MILLISECOND: u64 = 1_000_000;
 pub enum Step {
     /// Points at the card of a hero and waits so many milliseconds.
     PointAtCard(HeroId, u64),
+    /// Points at a panel and waits so many milliseconds.
+    PointAt(&'static [&'static str], u64),
+    /// Holds the button down on a panel for so many milliseconds.
+    Hold(&'static [&'static str], u64),
     Click(&'static [&'static str]),
     /// Clicks and waits so many milliseconds.
     ClickAndWait(&'static [&'static str], u64),
@@ -44,15 +48,16 @@ pub struct MenuStage {
     pub steps: &'static [Step],
 }
 
-use Step::{Click, ClickAndWait, ClickCard, Leave, PointAtCard};
+use Step::{Click, ClickAndWait, ClickCard, Hold, Leave, PointAt, PointAtCard};
 
 const HEROES: Step = Click(&["TopBarHeroes"]);
-const OPEN_SETTINGS: Step = Click(&["DOTASettingsRebornButton"]);
+const SETTINGS_GEAR: [&str; 1] = ["DOTASettingsRebornButton"];
+const OPEN_SETTINGS: Step = Click(&SETTINGS_GEAR);
 /// Two of its panels are named `CloseButton`. The one that closes it comes first.
 const CLOSE_SETTINGS: [&str; 2] = ["@first:PopupSettingsReborn", "@first:Button"];
 const ABOUT: Step = Click(&["HeroesSecondaryNav", "HeroesAbout"]);
 
-pub const MENU_STAGES: [MenuStage; 14] = [
+pub const MENU_STAGES: [MenuStage; 17] = [
     MenuStage {
         id: "lobbies",
         start: Start::Dashboard,
@@ -137,6 +142,21 @@ pub const MENU_STAGES: [MenuStage; 14] = [
             ClickAndWait(&CLOSE_SETTINGS, 150),
         ],
     },
+    MenuStage {
+        id: "settings_gear",
+        start: Start::Dashboard,
+        steps: &[Leave(400)],
+    },
+    MenuStage {
+        id: "settings_gear_pointed",
+        start: Start::Dashboard,
+        steps: &[PointAt(&SETTINGS_GEAR, 600)],
+    },
+    MenuStage {
+        id: "settings_gear_pressed",
+        start: Start::Dashboard,
+        steps: &[Hold(&SETTINGS_GEAR, 600)],
+    },
 ];
 
 impl MenuStage {
@@ -187,6 +207,12 @@ impl Step {
                 let path = ["HeroGrid", &hero_card(hero)];
                 vec![PointerStep::hover_panel(&path, wait * MILLISECOND)]
             }
+            Self::PointAt(path, wait) => vec![PointerStep::hover_panel(path, wait * MILLISECOND)],
+            Self::Hold(path, wait) => [(PointerGesture::Move, 100), (PointerGesture::Down, wait)]
+                .map(|(gesture, wait)| {
+                    PointerStep::panel_gesture(path, gesture, wait * MILLISECOND)
+                })
+                .to_vec(),
             Self::Click(path) => click(path, 300),
             Self::ClickAndWait(path, wait) => click(path, wait),
             Self::ClickCard(hero) => click(&["HeroGrid", &hero_card(hero)], 300),
