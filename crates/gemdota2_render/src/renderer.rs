@@ -2424,7 +2424,25 @@ impl Renderer {
             // Run 3D scene-panel & UI particle passes BEFORE per-panel blur so blurred
             // portrait layers (e.g. `.UnitSilenced #portraitHUD`, `.UnitDead #portraitHUDOverlay`)
             // sample the current frame's portrait deterministically.
-            if !self.offscreen_plan.scene_panels.is_empty() {
+            let panels = &self.offscreen_plan.scene_panels;
+            let scenes = &self.offscreen_plan.particle_scenes;
+            let has_effects = panels.iter().any(|panel| !panel.effect.draws.is_empty());
+            let pipelines = (has_effects || !scenes.is_empty())
+                .then(|| self.render_device.particle_pipelines());
+            let mut room = self.config.max_bytes.saturating_sub(self.resident_bytes);
+            let effects = |max_additional_bytes| {
+                Some(offscreen::ParticleSceneContext {
+                    device: &self.device,
+                    queue: &self.queue,
+                    pipelines: pipelines.as_ref()?,
+                    fog_view: &self.render_device.unfogged_sight,
+                    resident: &self.resident,
+                    time_secs: offscreen_time_secs,
+                    max_additional_bytes,
+                })
+            };
+            let mut spent = Vec::with_capacity(2);
+            if !panels.is_empty() {
                 let ctx = offscreen::ScenePanelContext {
                     device: &self.device,
                     state: &self.state,
@@ -2433,41 +2451,36 @@ impl Renderer {
                     offscreen_lighting: &self.render_device.offscreen_lighting,
                     offscreen_terrain_lighting: &self.render_device.offscreen_terrain_lighting,
                     time_secs: offscreen_time_secs,
+                    effects: effects(room),
                 };
-                let (d, b) = offscreen.execute_scene_panels(
+                let (draws, cost) = offscreen.execute_scene_panels(
                     &self.queue,
                     &mut encoder,
-                    &self.offscreen_plan.scene_panels,
+                    panels,
                     &self.offscreen_backgrounds,
                     &ctx,
                 )?;
-                offscreen_draws += d;
-                uploaded_bytes += b;
+                room = room.saturating_sub(cost.added_bytes);
+                spent.push((draws, cost));
             }
-            if !self.offscreen_plan.particle_scenes.is_empty() {
-                let pipelines = self.render_device.particle_pipelines();
-                let pctx = offscreen::ParticleSceneContext {
-                    device: &self.device,
-                    queue: &self.queue,
-                    pipelines: &pipelines,
-                    fog_view: &self.render_device.unfogged_sight,
-                    resident: &self.resident,
-                    time_secs: offscreen_time_secs,
-                    max_additional_bytes: self.config.max_bytes.saturating_sub(self.resident_bytes),
-                };
-                let (d, b, disp, added_pool_bytes, dropped_panels) = offscreen
-                    .execute_particle_scenes(
-                        &mut encoder,
-                        &self.offscreen_plan.particle_scenes,
-                        &self.offscreen_particles,
-                        &pctx,
-                    )?;
-                self.resident_bytes = self.resident_bytes.saturating_add(added_pool_bytes);
+            if !scenes.is_empty()
+                && let Some(ctx) = effects(room)
+            {
+                let batches = &self.offscreen_particles;
+                spent.push(offscreen.execute_particle_scenes(
+                    &mut encoder,
+                    scenes,
+                    batches,
+                    &ctx,
+                )?);
+            }
+            for (draws, cost) in spent {
+                self.resident_bytes = self.resident_bytes.saturating_add(cost.added_bytes);
                 self.particle_budget_drops =
-                    self.particle_budget_drops.saturating_add(dropped_panels);
-                offscreen_draws += d;
-                uploaded_bytes += b;
-                offscreen_dispatches += disp;
+                    self.particle_budget_drops.saturating_add(cost.dropped);
+                offscreen_draws += draws;
+                uploaded_bytes += cost.uploaded;
+                offscreen_dispatches += cost.dispatches;
             }
             if let (Some(blur), Some(paint)) = (&self.offscreen_plan.blur, &mut self.state.paint) {
                 let (d, b) =

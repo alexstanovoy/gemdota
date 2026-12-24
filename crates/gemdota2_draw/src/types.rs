@@ -610,6 +610,8 @@ pub struct Material {
     pub fresnel: Option<Image>,
     pub diffuse_warp: Option<Image>,
     pub ambient_scale: f32,
+    /// How much of all the light that falls on a hero shows.
+    pub illumination: f32,
     pub specular_scale: f32,
     /// `global_lit_simple` / `multiblend` `g_flSpecularBloom` multiplier on `g_tSpecular.b` (default `0.0`).
     pub specular_bloom: f32,
@@ -694,6 +696,7 @@ impl Material {
             fresnel: None,
             diffuse_warp: None,
             ambient_scale: 1.,
+            illumination: 1.,
             specular_scale: 1.,
             specular_bloom: 0.,
             rim_floor: 0.,

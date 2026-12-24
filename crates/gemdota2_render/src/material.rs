@@ -753,6 +753,7 @@ impl<'a> Surfaces<'a> {
                 m.fresnel = texture("g_tFresnelWarp")?.map(|v| v.0);
                 m.diffuse_warp = texture("g_tDiffuseWarp")?.map(|v| v.0);
                 m.ambient_scale = p.scalar("g_flAmbientScale", 1.);
+                m.illumination = p.scalar("g_flIlluminationScale", 1.);
                 m.floors = [
                     "g_flDiffuseWarpBlendToFull",
                     "g_flMetalnessBlendToFull",

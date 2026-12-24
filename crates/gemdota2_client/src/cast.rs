@@ -2790,7 +2790,7 @@ impl<'a> ActorPoses<'a> {
         let mut posed = self.posed.borrow_mut();
         let bones = posed.entry((id, throwing)).or_insert_with(|| {
             let body = throwing.then(|| anim.throwing(self.at)).flatten();
-            pose_bones(rig, body.as_ref().unwrap_or(&anim.animator), self.at)
+            pose_bones(&rig.graph, body.as_ref().unwrap_or(&anim.animator), self.at)
         });
         look(rig, bones.as_ref()?)
     }
@@ -2823,11 +2823,16 @@ fn attachment_of(
     Some(AttachmentPose { position, rotation })
 }
 
-fn pose_bones(rig: &ActorRig, body: &Animator<'_>, at: GameTime) -> Option<BoneMatrices> {
-    let mut sampler = PoseSampler::new(&rig.graph);
+/// The bones of a body as it is at a time, in the space of its model.
+pub(crate) fn pose_bones(
+    graph: &SequenceGraph,
+    body: &Animator<'_>,
+    at: GameTime,
+) -> Option<BoneMatrices> {
+    let mut sampler = PoseSampler::new(graph);
     sampler.sample(body.state(at)?).ok()?;
-    let mut bones = BoneMatrices::new(&rig.graph);
-    bones.solve(&rig.graph, sampler.local()).ok()?;
+    let mut bones = BoneMatrices::new(graph);
+    bones.solve(graph, sampler.local()).ok()?;
     Some(bones)
 }
 

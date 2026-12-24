@@ -553,6 +553,7 @@ pub fn projected_renderer_sprite(
                         rim,
                     })
                 },
+                color_scale: settled_tint(&projected.look.color_scale).to_array(),
                 gamma_colors: true,
                 projected: true,
                 ..SpriteLook::default()
@@ -3210,22 +3211,22 @@ impl Anchor {
     }
 }
 
-/// A compiled particle system a windup may start.
+/// A compiled particle system that holds on to a body, such as one a windup starts.
 #[derive(Clone, Debug)]
-pub struct WindupEffect {
+pub struct AttachedEffect {
     pub tree: ParticleTree,
     /// Its control point configurations, which an animation picks from by name.
     pub configs: BTreeMap<String, Arc<[Anchor]>>,
 }
 
-/// Compile a particle system some unit's windup starts. The flag tells that it still waits for
-/// its assets.
-pub fn compile_windup_effect(
+/// Compile a particle system that holds on to a body. The flag tells that it still waits for its
+/// assets.
+pub fn compile_attached_effect(
     pack: &Pack,
     assets: &Assets,
     system: &str,
     hydrated: &mut Hydrated,
-) -> (Option<WindupEffect>, bool) {
+) -> (Option<AttachedEffect>, bool) {
     let (Ok(set), Ok(root)) = (
         Link::<gemdota2_assets::ParticleSet>::particle(system, Class::Hero),
         Link::<SourceParticle>::source_particle(system),
@@ -3240,7 +3241,7 @@ pub fn compile_windup_effect(
         Some(AssetState::Ready(source)) => anchor_configs(&source.bytes),
         _ => BTreeMap::new(),
     };
-    (Some(WindupEffect { tree, configs }), false)
+    (Some(AttachedEffect { tree, configs }), false)
 }
 
 fn anchor_configs(resource: &[u8]) -> BTreeMap<String, Arc<[Anchor]>> {

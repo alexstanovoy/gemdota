@@ -21,6 +21,7 @@ pub mod input;
 pub mod menu;
 pub mod overlay_pages;
 pub(crate) mod plan;
+mod portrait_effects;
 mod refusal;
 mod stats;
 pub mod transition;
@@ -74,6 +75,7 @@ use gemdota2_particles::{
 };
 use gemdota2_ui::{Pointer, Viewport};
 use glam::Mat4;
+use portrait_effects::PortraitEffects;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -389,6 +391,7 @@ pub struct Client {
     faces: face::Faces,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
     ui_particle_sims: BTreeMap<UiEmitterKey, UiEmitter>,
+    portrait_effects: PortraitEffects,
     viewport: [u32; 2],
     cursor: [u32; 2],
     pointer_in_world: bool,
@@ -483,6 +486,7 @@ impl Client {
             faces: face::Faces::default(),
             ui_particle_defs: BTreeMap::new(),
             ui_particle_sims: BTreeMap::new(),
+            portrait_effects: PortraitEffects::default(),
             viewport: clamped,
             cursor: [clamped[0] / 2, clamped[1] / 2],
             pointer_in_world: false,
@@ -711,6 +715,7 @@ impl Client {
             self.faces = face::Faces::default();
             self.ui_particle_defs.clear();
             self.ui_particle_sims.clear();
+            self.portrait_effects = PortraitEffects::default();
             self.cast.reset();
             self.effects.reset_compiled();
             self.hud.clear();
@@ -5078,6 +5083,7 @@ impl Client {
         self.fog.invalidate();
         self.reset_ui_surfaces()?;
         self.ui_particle_sims.clear();
+        self.portrait_effects.keep(|_| false);
         Ok(())
     }
 
@@ -5154,13 +5160,12 @@ impl Client {
                 .or_else(|| inspected_seat.and_then(|seat| frame.hero(seat)))?;
             Some(unit.observation())
         });
-        // What a modifier has made of it, as soon as that is here.
+        // What it has been turned into, as soon as that is here.
         let inspected_form = snap
             .frame
             .as_ref()
             .zip(inspected_match_unit)
-            .and_then(|(frame, unit)| self.cast.form_of(unit, frame))
-            .map(|form| form.appearance);
+            .and_then(|(frame, unit)| self.cast.form_of(unit, frame));
         let inspected_match_unit_name: Option<String> = inspected_match_unit.and_then(|obs| {
             obs.template
                 .and_then(|t| t.key())
@@ -5671,6 +5676,7 @@ impl Client {
                         smooth_edges: true,
                         background: None,
                         actors: Vec::new(),
+                        effect: ParticleFrame::default(),
                         world_link,
                         world_key,
                     });
@@ -5696,9 +5702,14 @@ impl Client {
                 let form = inspected_form.filter(|_| is_inspected);
                 if let Some(target_name) = unit_target
                     && let (Some(pack), Some(assets)) = (pack_opt, assets_opt)
-                    && let Some(appearance) = form
-                        .and_then(|form| drawable_form(pack, assets, form))
-                        .or_else(|| resolve_appearance(pack, assets, desc_opt, target_name))
+                    && let own = resolve_appearance(pack, assets, desc_opt, target_name)
+                    && let form = form.and_then(|form| {
+                        Some((form, drawable_form(pack, assets, form.appearance)?))
+                    })
+                    && let Some(appearance) = match form {
+                        Some((form, looks)) if !form.shows_own_face => Some(looks),
+                        _ => own,
+                    }
                 {
                     let has_pedestal = panel.kind == "DOTALargeModelLoadout";
                     let loadout = (has_pedestal || panel.attrs.full_body)
@@ -5714,8 +5725,10 @@ impl Client {
                                 .and_then(|idx| desc_opt?.hero_art[idx].loadout.as_ref())
                         })
                         .flatten();
+                    let of_form = form.and_then(|(_, looks)| looks.portrait.as_ref());
                     let portrait = loadout
                         .map(|l| &l.portrait)
+                        .or(of_form)
                         .or(appearance.portrait.as_ref())
                         .or(default_portrait);
                     let isolated_key = InstanceKey {
@@ -5740,6 +5753,7 @@ impl Client {
                             instance_key: isolated_key,
                             preferred_activity: activity,
                             fallback_activity,
+                            pose: portrait.and_then(|portrait| portrait.pose.as_deref()),
                             hero_rotation,
                             hero_scale,
                             anim_time,
@@ -5788,6 +5802,25 @@ impl Client {
                     if !isolated_actors.is_empty() {
                         active_portrait_panels.insert(panel.panel_id);
                     }
+                    let mut effect = ParticleFrame::default();
+                    if let Some(plays) = portrait.and_then(|portrait| portrait.effect.as_ref())
+                        && let Some(anim) = self.portrait_animators.get(&panel.panel_id)
+                    {
+                        let body = portrait_effects::Body {
+                            panel: panel.panel_id,
+                            anim,
+                            place: Mat4::from_scale_rotation_translation(
+                                glam::Vec3::splat(hero_scale),
+                                glam::Quat::from_array(hero_rotation),
+                                glam::Vec3::ZERO,
+                            ),
+                            at: anim_time,
+                        };
+                        let known = (pack, assets);
+                        let hydrated = &mut self.hydrated;
+                        let effects = &mut self.portrait_effects;
+                        effect = effects.play(known, hydrated, plays, &body, ui_fx_micros);
+                    }
                     overlay.offscreen.scene_panels.push(ScenePanelPass {
                         panel_id: panel.panel_id,
                         target_page: OverlayPageId::SCENE_PORTRAIT,
@@ -5801,6 +5834,7 @@ impl Client {
                         smooth_edges: !is_on_hud,
                         background,
                         actors: isolated_actors,
+                        effect,
                         world_link: None,
                         world_key: None,
                     });
@@ -5825,6 +5859,7 @@ impl Client {
                         smooth_edges: true,
                         background: None,
                         actors: Vec::new(),
+                        effect: ParticleFrame::default(),
                         world_link: None,
                         world_key: None,
                     });
@@ -5884,6 +5919,10 @@ impl Client {
         }
         self.portrait_animators
             .retain(|id, _| active_portrait_panels.contains(id));
+        let effects = &mut self.portrait_effects;
+        effects.keep(|panel| active_portrait_panels.contains(&panel));
+        let dropped = std::mem::take(&mut effects.draws_dropped);
+        self.effects.record_draws_dropped(dropped);
 
         let app = self.session.app();
         let sim_offset_q16 = map_frame.map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
@@ -6384,11 +6423,28 @@ fn resolve_portrait_background(
         layer: layer(material.texture("g_tColor")?, window)?,
         second,
         tints: bg.tints,
+        intensity: material.scalar("g_flIntensity").unwrap_or(1.0).max(0.0),
     })
 }
 
 /// Bounding-sphere radius (world units) for isolated offscreen portrait and pedestal actors.
 const PORTRAIT_ACTOR_BOUNDS_RADIUS: u16 = 256;
+
+/// What a portrait does with this activity modifier on, if its body has a sequence for just that.
+fn pick_posed(
+    graph: &SequenceGraph,
+    activities: [&str; 2],
+    pose: &str,
+) -> Option<gemdota2_anim::SequenceId> {
+    let pose = graph.modifier(pose)?;
+    let mut variants = activities.into_iter().flat_map(|name| {
+        let activity = graph.activity(name);
+        let variants = activity.and_then(|activity| graph.variants(activity));
+        variants.unwrap_or_default()
+    });
+    let posed = variants.find(|variant| *variant.required == [pose])?;
+    Some(posed.sequence)
+}
 
 /// Select the best full-body animation sequence for an isolated portrait or hero showcase rig,
 /// preferring unconditional default-skin variants across `[preferred, fallback]` before gated ones,
@@ -6465,6 +6521,7 @@ struct PortraitRigRequest<'a> {
     instance_key: InstanceKey,
     preferred_activity: &'a str,
     fallback_activity: &'a str,
+    pose: Option<&'a str>,
     hero_rotation: [f32; 4],
     hero_scale: f32,
     anim_time: GameTime,
@@ -6489,6 +6546,7 @@ fn stage_isolated_portrait_actors(
         instance_key,
         preferred_activity,
         fallback_activity,
+        pose,
         hero_rotation,
         hero_scale,
         anim_time,
@@ -6547,7 +6605,9 @@ fn stage_isolated_portrait_actors(
     }
 
     if let Some(graph) = &graph
-        && let Some(seq) = pick_portrait_activity(graph, preferred_activity, fallback_activity)
+        && let Some(seq) = pose
+            .and_then(|pose| pick_posed(graph, [preferred_activity, fallback_activity], pose))
+            .or_else(|| pick_portrait_activity(graph, preferred_activity, fallback_activity))
     {
         let needs_init = animators.get(&panel_id).is_none_or(|existing| {
             existing.model != base_link

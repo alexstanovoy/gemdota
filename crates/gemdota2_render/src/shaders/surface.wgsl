@@ -379,7 +379,7 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
             + spec_light * spec * s.specular
             + env_add
             + s.rim;
-        color = mix(lit, s.emission, s.self_illum);
+        color = mix(lit * m.factors.z, s.emission, s.self_illum);
     } else if m.flags.x != 0u {
         var extra_light = local_light;
         if m.flags.x == 5u {

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     cast::{ActorPoses, AttachmentPose, SwingState, WindupCue, WindupPlacement, root_of},
-    hydrate::{Anchor, AnchorPlace, WindupEffect},
+    hydrate::{Anchor, AnchorPlace, AttachedEffect},
 };
 use dotaoss_proto::EntityId;
 use gemdota2_engine::api::{TerrainGrid, UnitSample, WorldFrame};
@@ -97,7 +97,7 @@ fn effect_id(cue: &WindupCue) -> Option<FxEffectId> {
 }
 
 impl Windup {
-    pub fn new(cue: &WindupCue, effect: &WindupEffect) -> Self {
+    pub fn new(cue: &WindupCue, effect: &AttachedEffect) -> Self {
         let anchors = match &cue.effect.placement {
             WindupPlacement::Config(name) => effect.configs.get(name).cloned(),
             WindupPlacement::Anchors(anchors) => Some(Arc::clone(anchors)),

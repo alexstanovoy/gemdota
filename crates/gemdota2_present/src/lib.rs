@@ -4243,8 +4243,13 @@ impl GpuScene {
             }
         }
 
-        for ps in &offscreen.particle_scenes {
-            for draw in &ps.particles.draws {
+        let on_bodies = offscreen.scene_panels.iter().map(|panel| &panel.effect);
+        let alone = offscreen
+            .particle_scenes
+            .iter()
+            .map(|scene| &scene.particles);
+        for particles in on_bodies.chain(alone) {
+            for draw in &particles.draws {
                 if self.admit_particle_texture(
                     pack,
                     assets,
@@ -4338,6 +4343,28 @@ fn next_shader_batch(batch: usize, frame: Duration) -> usize {
     }
 }
 
+/// What of a frame's effects can be drawn from the pages that are here.
+fn offscreen_batch(
+    particles: &gemdota2_draw::ParticleFrame,
+    scene: &GpuScene,
+) -> OffscreenParticleBatch {
+    let mut rows = Vec::with_capacity(particles.rows.len());
+    let mut draws = Vec::with_capacity(particles.draws.len().min(MAX_PARTICLE_DRAWS));
+    let mut cursor = 0usize;
+    for draw in &particles.draws {
+        let end = cursor.saturating_add(draw.draw.count as usize);
+        if draws.len() < MAX_PARTICLE_DRAWS
+            && let Some(sprite) = scene.on_pages(draw.texture, draw.layer, draw.draw)
+            && let Some(drawn) = particles.rows.get(cursor..end)
+        {
+            rows.extend_from_slice(drawn);
+            draws.push(sprite);
+        }
+        cursor = end;
+    }
+    OffscreenParticleBatch { rows, draws }
+}
+
 fn build_offscreen_plan(
     boot_occluded: bool,
     offscreen: &gemdota2_draw::OffscreenPasses,
@@ -4387,6 +4414,7 @@ fn build_offscreen_plan(
                         layer: layer(&bg.layer)?,
                         second,
                         tints: bg.tints,
+                        intensity: bg.intensity,
                     })
                 });
                 offscreen_backgrounds.push(bg);
@@ -4397,6 +4425,7 @@ fn build_offscreen_plan(
                     static_slot_ranges,
                     clear_color: sp.clear_color,
                     smooth_edges: sp.smooth_edges,
+                    effect: offscreen_batch(&sp.effect, scene),
                 }
             })
             .collect(),
@@ -4410,26 +4439,9 @@ fn build_offscreen_plan(
             })
             .collect(),
     };
-    let offscreen_particles = offscreen
-        .particle_scenes
-        .iter()
-        .map(|ps| {
-            let mut rows = Vec::with_capacity(ps.particles.rows.len());
-            let mut draws = Vec::with_capacity(ps.particles.draws.len().min(MAX_PARTICLE_DRAWS));
-            let mut cursor = 0usize;
-            for draw in &ps.particles.draws {
-                let end = cursor.saturating_add(draw.draw.count as usize);
-                if draws.len() < MAX_PARTICLE_DRAWS
-                    && let Some(sprite) = scene.on_pages(draw.texture, draw.layer, draw.draw)
-                    && end <= ps.particles.rows.len()
-                {
-                    rows.extend_from_slice(&ps.particles.rows[cursor..end]);
-                    draws.push(sprite);
-                }
-                cursor = end;
-            }
-            OffscreenParticleBatch { rows, draws }
-        })
+    let scenes = offscreen.particle_scenes.iter();
+    let offscreen_particles = scenes
+        .map(|ps| offscreen_batch(&ps.particles, scene))
         .collect();
     (plan, offscreen_backgrounds, offscreen_particles)
 }

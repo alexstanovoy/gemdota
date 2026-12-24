@@ -2229,6 +2229,7 @@ fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
             static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 1.0],
             smooth_edges: true,
+            effect: OffscreenParticleBatch::default(),
         });
         renderer.set_offscreen(plan);
         let portrait_quad = Quad {
@@ -4284,6 +4285,7 @@ fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
             static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 0.0],
             smooth_edges: true,
+            effect: OffscreenParticleBatch::default(),
         }],
         particle_scenes: Vec::new(),
     });
@@ -4967,6 +4969,7 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
             static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 0.0],
             smooth_edges: true,
+            effect: OffscreenParticleBatch::default(),
         }],
         particle_scenes: Vec::new(),
     });
@@ -5045,6 +5048,7 @@ fn draw_backdrop(pages: &[Page<'_>], background: OffscreenPortraitBg) -> Vec<u8>
             static_slot_ranges: Vec::new(),
             clear_color: [0.0; 4],
             smooth_edges: true,
+            effect: OffscreenParticleBatch::default(),
         }],
         ..OffscreenPlan::default()
     });
@@ -5070,6 +5074,7 @@ fn a_backdrop_blends_its_tints_over_two_triangles_from_the_bottom_left_corner_on
         layer: backdrop_layer(0),
         second: None,
         tints: [[1.0, 0.5, 0.0], [0.0, 1.0, 0.5], [0.5, 0.0, 1.0], [1.0; 3]],
+        intensity: 1.0,
     };
     let picture = draw_backdrop(&[white()], background);
 
@@ -5120,6 +5125,7 @@ fn the_second_texture_of_a_backdrop_darkens_the_first_where_its_scale_and_offset
                     ..backdrop_layer(1)
                 }),
                 tints: [[1.0; 3]; 4],
+                intensity: 1.0,
             },
         );
         [4, 12, 20, 28].map(|x| {
@@ -5205,6 +5211,7 @@ fn draw_slanted_body(smooth_edges: bool) -> Vec<u8> {
             static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 1.0],
             smooth_edges,
+            effect: OffscreenParticleBatch::default(),
         }],
         ..OffscreenPlan::default()
     });
@@ -5365,6 +5372,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
                 static_slot_ranges: Vec::new(),
                 clear_color: [0.0, 0.0, 0.0, 0.0],
                 smooth_edges: true,
+                effect: OffscreenParticleBatch::default(),
             }],
             particle_scenes: Vec::new(),
         });

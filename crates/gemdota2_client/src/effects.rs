@@ -3,7 +3,7 @@
 //! projectile control points for `gemdota2_particles::gpu::compute::Evaluator`).
 use crate::{
     cast::{ActorPoses, AttachmentPose, WindupCue, root_of},
-    hydrate::{self, Hydrated, ParticleTree, WindupEffect},
+    hydrate::{self, AttachedEffect, Hydrated, ParticleTree},
     trees::{Fall, Trees},
     world_overlay,
 };
@@ -384,7 +384,7 @@ pub struct EffectStage {
     epoch: Option<u64>,
     ambient: Ambient,
     unit_projectiles: BTreeMap<String, ParticleTree>,
-    windups: BTreeMap<String, WindupEffect>,
+    windups: BTreeMap<String, AttachedEffect>,
     selection_defs: BTreeMap<String, ParticleTree>,
     pings: Vec<PingLook>,
     pings_set: u64,
@@ -575,7 +575,8 @@ impl EffectStage {
             if self.windups.contains_key(system) {
                 continue;
             }
-            let (effect, pending) = hydrate::compile_windup_effect(pack, assets, system, hydrated);
+            let (effect, pending) =
+                hydrate::compile_attached_effect(pack, assets, system, hydrated);
             windup_pending |= pending;
             self.windups
                 .extend(effect.map(|effect| (system.to_owned(), effect)));

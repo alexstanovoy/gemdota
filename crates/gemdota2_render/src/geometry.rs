@@ -385,11 +385,17 @@ pub(crate) fn pack_material_meta(
     } else {
         material.scroll_uv
     };
+    let of_family = if material.surface == Surface::Hero {
+        [material.illumination, 0.0]
+    } else {
+        water_override_range
+    };
     if terrain_scroll
         .iter()
         .flatten()
         .chain(terrain_secondary.iter().flatten())
         .chain(&hero)
+        .chain(&of_family)
         .chain(&material.detail_params)
         .chain(&material.detail_offset_rot_mode)
         .chain(&material.detail_tint)
@@ -429,12 +435,7 @@ pub(crate) fn pack_material_meta(
         rim: with_w(material.rim, water_force_override),
         emission: with_w(material.emission, material.specular_bloom),
         floors: [metal, glow, specular, exponent],
-        factors: [
-            warp,
-            material.ambient_scale,
-            water_override_range[0],
-            water_override_range[1],
-        ],
+        factors: [warp, material.ambient_scale, of_family[0], of_family[1]],
         uv_main: pair(0),
         uv_masks: pair(2),
         uv_warps: pair(4),

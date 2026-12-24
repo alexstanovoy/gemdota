@@ -1829,8 +1829,8 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
     use gemdota2_draw::{GameTime, OwnedPage, PageFormat, Sample};
     use gemdota2_engine::api::FrameHeader;
     use gemdota2_render::{
-        Batching, Config, Epoch, OffscreenPlan, OffscreenScenePanel, Overlay, Page, Projection,
-        Renderer, Scene, View, from_wgpu_format,
+        Batching, Config, Epoch, OffscreenParticleBatch, OffscreenPlan, OffscreenScenePanel,
+        Overlay, Page, Projection, Renderer, Scene, View, from_wgpu_format,
     };
     use gemdota2_ui::{DocumentId, Ui, Viewport};
     use heatel::panorama::{Attribute, Layout, Panel as XmlPanel, StyleInclude, parse_css};
@@ -1999,6 +1999,7 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
                     .copied()
                     .unwrap_or([0.15, 0.55, 0.95, 1.0]),
                 smooth_edges: true,
+                effect: OffscreenParticleBatch::default(),
             })
             .collect();
         let plan = OffscreenPlan {

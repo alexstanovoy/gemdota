@@ -159,6 +159,8 @@ pub struct PortraitBackground {
     /// What the first is multiplied by.
     pub second: Option<BackdropLayer>,
     pub tints: [[f32; 3]; 4],
+    /// How many times as bright as its texture and its tints it is.
+    pub intensity: f32,
 }
 
 impl PortraitBackground {
@@ -185,6 +187,8 @@ pub struct ScenePanelPass {
     pub background: Option<PortraitBackground>,
     /// Isolated offscreen 3D actors staged at origin for this panel (never drawn into the main world).
     pub actors: Vec<ActorDraw>,
+    /// What plays on them.
+    pub effect: ParticleFrame,
     /// Optional cooked standalone map world for `<DOTAScenePanel map=...>`.
     pub world_link: Option<Link<World>>,
     pub world_key: Option<ResidencyKey>,
@@ -965,6 +969,7 @@ impl CanonicalHasher {
                     for tint in &bg.tints {
                         self.f32_slice("offscreen.scene_panel.bg.tint", tint)?;
                     }
+                    self.f32_slice("offscreen.scene_panel.bg.intensity", &[bg.intensity])?;
                 }
                 None => self.u8(0),
             }
@@ -972,12 +977,13 @@ impl CanonicalHasher {
             for actor in &panel.actors {
                 self.actor(actor)?;
             }
-            match panel.world_key {
-                Some(key) => {
-                    self.u8(1);
-                    self.residency_key(key);
-                }
-                None => self.u8(0),
+            let has_effect = !panel.effect.draws.is_empty();
+            self.u8(u8::from(panel.world_key.is_some()) | u8::from(has_effect) << 1);
+            if let Some(key) = panel.world_key {
+                self.residency_key(key);
+            }
+            if has_effect {
+                self.particle_frame(&panel.effect)?;
             }
         }
         self.u64(offscreen.particle_scenes.len() as u64);
@@ -1292,6 +1298,7 @@ mod tests {
             view: frame.view,
             clear_color: [0.1, 0.2, 0.3, 1.0],
             smooth_edges: true,
+            effect: ParticleFrame::default(),
             background: None,
             actors: Vec::new(),
             world_link: None,
@@ -1307,6 +1314,7 @@ mod tests {
             view: frame.view,
             clear_color: [0.2, 0.1, 0.4, 1.0],
             smooth_edges: true,
+            effect: ParticleFrame::default(),
             background: None,
             actors: Vec::new(),
             world_link: None,

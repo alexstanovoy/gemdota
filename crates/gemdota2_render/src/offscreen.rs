@@ -51,6 +51,8 @@ pub struct OffscreenPortraitBg {
     /// What the first is multiplied by.
     pub second: Option<OffscreenBackdropLayer>,
     pub tints: [[f32; 3]; 4],
+    /// How many times as bright as its texture and its tints it is.
+    pub intensity: f32,
 }
 
 impl OffscreenPortraitBg {
@@ -80,7 +82,7 @@ impl OffscreenPortraitBg {
                 f32::from(u8::from(self.layer.ycocg)),
                 uv_max[0][0],
                 uv_max[0][1],
-                exposure,
+                exposure / self.intensity.max(1e-6),
             ],
             second: [
                 f32::from(u8::from(self.second.is_some_and(|layer| layer.ycocg))),
@@ -110,6 +112,8 @@ pub struct OffscreenScenePanel {
     pub clear_color: [f32; 4],
     /// Whether the hard steps along the edges of its bodies are smoothed.
     pub smooth_edges: bool,
+    /// What plays on its bodies.
+    pub effect: OffscreenParticleBatch,
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +300,8 @@ pub(crate) struct Offscreen {
     targets: SceneTargets,
     particle_frames: Vec<Buffer>,
     particle_pools: Vec<SpritePool>,
+    /// Of what plays on the bodies of the scene panels.
+    effect_pools: Vec<SpritePool>,
     particle_out_2d: TextureView,
     visible_scratch: Vec<[u32; 2]>,
     draws_scratch: Vec<(usize, u32, u32)>,
@@ -316,6 +322,63 @@ pub(crate) struct ScenePanelContext<'a> {
     pub offscreen_lighting: &'a BindGroup,
     pub offscreen_terrain_lighting: &'a BindGroup,
     pub time_secs: f32,
+    /// None where nothing plays on any body.
+    pub effects: Option<ParticleSceneContext<'a>>,
+}
+
+/// What the effects of a pass took.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EffectCost {
+    pub dispatches: u32,
+    pub uploaded: u64,
+    /// By how much their pools have grown.
+    pub added_bytes: u64,
+    /// How many of them found no room.
+    pub dropped: u64,
+}
+
+impl EffectCost {
+    /// Fills `pool` with an effect seen as `frame` says, or leaves it empty if there is no room.
+    fn stage(
+        &mut self,
+        pool: &mut SpritePool,
+        frame: &Buffer,
+        batch: Option<&OffscreenParticleBatch>,
+        encoder: &mut CommandEncoder,
+        ctx: &ParticleSceneContext<'_>,
+    ) -> Result<(), Error> {
+        if let Some(batch) = batch {
+            let scene = SpriteScene {
+                device: ctx.device,
+                queue: ctx.queue,
+                frame,
+                fog: ctx.fog_view,
+                depth: None,
+                scene: None,
+                resident: ctx.resident,
+            };
+            let room = ctx.max_additional_bytes.saturating_sub(self.added_bytes);
+            let staged =
+                ctx.pipelines
+                    .prepare_offscreen(pool, &scene, &batch.rows, &batch.draws, room);
+            match staged {
+                Ok((uploaded, added)) => {
+                    self.uploaded += uploaded;
+                    self.added_bytes = self.added_bytes.saturating_add(added);
+                }
+                Err(Error::Limit(_)) => {
+                    pool.rest();
+                    self.dropped = self.dropped.saturating_add(1);
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            pool.rest();
+        }
+        let moved = pool.dispatch(ctx.pipelines, ctx.queue, encoder, WHOLE, None);
+        self.dispatches += u32::from(moved) + u32::from(pool.gauge(ctx.pipelines, encoder));
+        Ok(())
+    }
 }
 
 pub(crate) struct ParticleSceneContext<'a> {
@@ -532,6 +595,9 @@ impl Offscreen {
             particle_pools: (0..MAX_PARTICLE_SCENES)
                 .map(|_| SpritePool::default())
                 .collect(),
+            effect_pools: (0..MAX_SCENE_PANELS)
+                .map(|_| SpritePool::default())
+                .collect(),
             particle_out_2d,
             visible_scratch: Vec::with_capacity(MAX_PORTRAIT_VISIBLE_PER_PANEL),
             draws_scratch: Vec::with_capacity(64),
@@ -593,7 +659,7 @@ impl Offscreen {
         Self::clear_target(encoder, "offscreen-blur-reset", &self.blur.out);
         Self::clear_target(encoder, "offscreen-portrait-reset", &self.targets.atlas);
         Self::clear_target(encoder, "offscreen-particle-reset", &self.particle_out_2d);
-        for pool in &mut self.particle_pools {
+        for pool in self.particle_pools.iter_mut().chain(&mut self.effect_pools) {
             pool.rest();
         }
     }
@@ -601,7 +667,7 @@ impl Offscreen {
     /// How many sets of pages the pools of its particle scenes hold on to.
     #[cfg(feature = "snapshot")]
     pub(crate) fn held_sheets(&self) -> usize {
-        let pools = self.particle_pools.iter();
+        let pools = self.particle_pools.iter().chain(&self.effect_pools);
         pools.map(crate::particles::SpritePool::held_sheets).sum()
     }
 
@@ -752,7 +818,7 @@ impl Offscreen {
         panels: &[OffscreenScenePanel],
         backgrounds: &[Option<OffscreenPortraitBg>],
         ctx: &ScenePanelContext<'_>,
-    ) -> Result<(u32, u64), Error> {
+    ) -> Result<(u32, EffectCost), Error> {
         let [atlas_w, atlas_h] = self.targets.atlas_size;
         let [scratch_w, scratch_h] = self.targets.scratch_size;
         self.visible_scratch.clear();
@@ -761,7 +827,7 @@ impl Offscreen {
             Vec::with_capacity(panels.len().min(MAX_SCENE_PANELS));
         let mut blit_params: Vec<GpuBlurParams> =
             Vec::with_capacity(panels.len().min(MAX_SCENE_PANELS));
-        let mut uploaded = 0u64;
+        let mut cost = EffectCost::default();
 
         for (idx, panel) in panels.iter().take(MAX_SCENE_PANELS).enumerate() {
             let [rx, ry, rw, rh] = panel.atlas_rect;
@@ -777,7 +843,7 @@ impl Offscreen {
             let mut frame = cull::view_uniform(panel.view, [rw, rh])?;
             frame.time[0] = ctx.time_secs;
             queue.write_buffer(&self.portrait_frames[idx], 0, bytemuck::bytes_of(&frame));
-            uploaded += size_of::<GpuFrame>() as u64;
+            cost.uploaded += size_of::<GpuFrame>() as u64;
 
             let draw_start = self.draws_scratch.len();
             let mut slot_indices = Vec::with_capacity(panel.instances.len());
@@ -857,13 +923,13 @@ impl Offscreen {
 
         if scheduled.is_empty() {
             Self::clear_target(encoder, "offscreen-portrait-clear", &self.targets.atlas);
-            return Ok((0, uploaded));
+            return Ok((0, cost));
         }
 
         if !self.visible_scratch.is_empty() {
             let bytes = bytemuck::cast_slice(&self.visible_scratch);
             queue.write_buffer(&self.portrait_visible, 0, bytes);
-            uploaded += bytes.len() as u64;
+            cost.uploaded += bytes.len() as u64;
         }
         let blit_bytes = bytemuck::cast_slice(&blit_params);
         queue.write_buffer(
@@ -871,7 +937,7 @@ impl Offscreen {
             (SCENE_BLIT_BASE * size_of::<GpuBlurParams>()) as u64,
             blit_bytes,
         );
-        uploaded += blit_bytes.len() as u64;
+        cost.uploaded += blit_bytes.len() as u64;
 
         let mut calls = 0u32;
         for (slot_i, &(panel_idx, atlas_rect, ref draw_range)) in scheduled.iter().enumerate() {
@@ -897,7 +963,7 @@ impl Offscreen {
                     let uniform = bg.uniform(uv_max, panel.view.exposure);
                     let bytes = bytemuck::bytes_of(&uniform);
                     queue.write_buffer(&self.portrait_bg_uniforms[panel_idx], 0, bytes);
-                    uploaded += bytes.len() as u64;
+                    cost.uploaded += bytes.len() as u64;
                     let cached_matches = self.portrait_bg_binds[panel_idx]
                         .as_ref()
                         .is_some_and(|(bound, _)| *bound == pages);
@@ -918,6 +984,15 @@ impl Offscreen {
             } else {
                 false
             };
+            let has_effect = !panel.effect.draws.is_empty();
+            let effects = ctx.effects.as_ref().filter(|_| has_effect);
+            let effect_pool = &mut self.effect_pools[panel_idx];
+            if let Some(effects) = effects {
+                let frame = &self.portrait_frames[panel_idx];
+                cost.stage(effect_pool, frame, Some(&panel.effect), encoder, effects)?;
+            } else {
+                effect_pool.rest();
+            }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-scene-panel"),
@@ -990,6 +1065,9 @@ impl Offscreen {
                         },
                     ),
                 );
+                if let Some(effects) = effects {
+                    calls += effect_pool.draw(effects.pipelines, &mut pass);
+                }
             }
             calls += self.blit_region_slot(
                 encoder,
@@ -1003,7 +1081,7 @@ impl Offscreen {
                 },
             );
         }
-        Ok((calls, uploaded))
+        Ok((calls, cost))
     }
 
     pub fn execute_particle_scenes(
@@ -1012,14 +1090,14 @@ impl Offscreen {
         scenes: &[OffscreenParticleScene],
         batches: &[OffscreenParticleBatch],
         ctx: &ParticleSceneContext<'_>,
-    ) -> Result<(u32, u64, u32, u64, u64), Error> {
+    ) -> Result<(u32, EffectCost), Error> {
         let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
         let [scratch_w, scratch_h] = self.targets.scratch_size;
         let mut scheduled: Vec<(usize, [u32; 4])> =
             Vec::with_capacity(scenes.len().min(MAX_PARTICLE_SCENES));
         let mut blit_params: Vec<GpuBlurParams> =
             Vec::with_capacity(scenes.len().min(MAX_PARTICLE_SCENES));
-        let mut uploaded = 0u64;
+        let mut cost = EffectCost::default();
 
         for (idx, scene) in scenes.iter().take(MAX_PARTICLE_SCENES).enumerate() {
             let [rx, ry, rw, rh] = scene.atlas_rect;
@@ -1036,7 +1114,7 @@ impl Offscreen {
             frame.time[0] = ctx.time_secs;
             ctx.queue
                 .write_buffer(&self.particle_frames[idx], 0, bytemuck::bytes_of(&frame));
-            uploaded += size_of::<GpuFrame>() as u64;
+            cost.uploaded += size_of::<GpuFrame>() as u64;
             blit_params.push(GpuBlurParams {
                 direction_radius: [0.0; 4],
                 uv_bounds: [
@@ -1052,7 +1130,7 @@ impl Offscreen {
 
         if scheduled.is_empty() {
             Self::clear_target(encoder, "offscreen-particle-clear", &self.particle_out_2d);
-            return Ok((0, uploaded, 0, 0, 0));
+            return Ok((0, cost));
         }
 
         let blit_bytes = bytemuck::cast_slice(&blit_params);
@@ -1061,12 +1139,9 @@ impl Offscreen {
             (PARTICLE_BLIT_BASE * size_of::<GpuBlurParams>()) as u64,
             blit_bytes,
         );
-        uploaded += blit_bytes.len() as u64;
+        cost.uploaded += blit_bytes.len() as u64;
 
         let mut calls = 0u32;
-        let mut dispatches = 0u32;
-        let mut added_pool_bytes = 0u64;
-        let mut dropped_panels = 0u64;
         for (slot_i, &(scene_idx, atlas_rect)) in scheduled.iter().enumerate() {
             let scene = &scenes[scene_idx];
             let [_, _, rw, rh] = atlas_rect;
@@ -1077,38 +1152,8 @@ impl Offscreen {
                 a: f64::from(scene.clear_color[3]),
             };
             let pool = &mut self.particle_pools[scene_idx];
-            if let Some(batch) = batches.get(scene_idx) {
-                let remaining = ctx.max_additional_bytes.saturating_sub(added_pool_bytes);
-                match ctx.pipelines.prepare_offscreen(
-                    pool,
-                    &SpriteScene {
-                        device: ctx.device,
-                        queue: ctx.queue,
-                        frame: &self.particle_frames[scene_idx],
-                        fog: ctx.fog_view,
-                        depth: None,
-                        scene: None,
-                        resident: ctx.resident,
-                    },
-                    &batch.rows,
-                    &batch.draws,
-                    remaining,
-                ) {
-                    Ok((up, added)) => {
-                        uploaded += up;
-                        added_pool_bytes = added_pool_bytes.saturating_add(added);
-                    }
-                    Err(Error::Limit(_)) => {
-                        pool.rest();
-                        dropped_panels = dropped_panels.saturating_add(1);
-                    }
-                    Err(err) => return Err(err),
-                }
-            } else {
-                pool.rest();
-            }
-            let moved = pool.dispatch(ctx.pipelines, ctx.queue, encoder, WHOLE, None);
-            dispatches += u32::from(moved) + u32::from(pool.gauge(ctx.pipelines, encoder));
+            let frame = &self.particle_frames[scene_idx];
+            cost.stage(pool, frame, batches.get(scene_idx), encoder, ctx)?;
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-particle-scene"),
@@ -1167,13 +1212,7 @@ impl Offscreen {
                 },
             );
         }
-        Ok((
-            calls,
-            uploaded,
-            dispatches,
-            added_pool_bytes,
-            dropped_panels,
-        ))
+        Ok((calls, cost))
     }
 
     pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
@@ -1206,6 +1245,7 @@ mod tests {
             },
             second: None,
             tints: [[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0], [1.0; 3]],
+            intensity: 1.0,
         };
         let uniform = background.uniform([[0.5, 1.0]; 2], 2.0);
         assert_eq!(uniform.tint_bl, [1.0, 0.0, 0.0, 1.0]);

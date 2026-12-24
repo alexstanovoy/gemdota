@@ -911,8 +911,14 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
     let shade = light
         .shadow
         .map(|c| srgb_255_to_linear(c, light.shadow_scale));
-    let specular = light.specular.map(|c| srgb_255_to_linear(c, 1.0));
-    let ambient_unscaled = light.ambient.map(|c| srgb_255_to_linear(c, 1.0));
+    // One that nothing falls on is a black shape, without so much as a gleam on its edges. Black
+    // itself would say that no colour was given, and the edges would then shine at full strength.
+    let (specular, ambient_unscaled) = if light.scale > 0.0 || light.ambient_scale > 0.0 {
+        let full = |colour: [f32; 3]| colour.map(|c| srgb_255_to_linear(c, 1.0));
+        (full(light.specular), full(light.ambient))
+    } else {
+        ([0.0; 3], [f32::MIN_POSITIVE; 3])
+    };
     let ambient_direction = Vec3::from_array(light.ambient_direction)
         .normalize_or(Vec3::Z)
         .to_array();
