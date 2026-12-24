@@ -522,6 +522,22 @@ impl SystemInstance {
     }
 
     fn step(&mut self, step: u64, parent: Option<&ParticlePool>) {
+        if self.phase == Phase::Pending && self.definition.head_start_us > 0 {
+            self.bounded_step(0, parent);
+            for ahead in self.definition.head_steps() {
+                if !self.active() {
+                    return;
+                }
+                self.bounded_step(ahead, parent);
+            }
+            if step == 0 {
+                return;
+            }
+        }
+        self.bounded_step(step, parent);
+    }
+
+    fn bounded_step(&mut self, step: u64, parent: Option<&ParticlePool>) {
         if step > 0
             && let Some(boundary) = self.stop_boundary(step)
         {

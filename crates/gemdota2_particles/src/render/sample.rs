@@ -372,12 +372,13 @@ impl Batch<'_> {
                 R::Trails(trail),
             ) => {
                 let travel = position - pool.prev_pos[i];
-                let velocity = if trail.ignore_dt {
-                    travel
-                } else if travel != Vec3::ZERO && pool.step_time[i] > 0. {
-                    travel / pool.step_time[i]
-                } else {
-                    pool.vel[i]
+                let step = pool.step_time[i];
+                // One that nothing moves points the way it was thrown.
+                let velocity = match (travel != Vec3::ZERO, trail.ignore_dt) {
+                    (true, true) => travel,
+                    (true, false) if step > 0. => travel / step,
+                    (false, true) => pool.vel[i] * step,
+                    _ => pool.vel[i],
                 };
                 let direction = velocity.try_normalize()?;
                 let fade = if trail.length_fade_in > 0. {
@@ -385,9 +386,8 @@ impl Batch<'_> {
                 } else {
                     1.
                 };
-                let length = (velocity.length() * pool.trail_length[i] * trail.length_scale)
-                    .clamp(trail.min_length, trail.max_length.max(trail.min_length))
-                    * fade;
+                let length = (velocity.length() * pool.trail_length[i] * trail.length_scale * fade)
+                    .clamp(trail.min_length, trail.max_length.max(trail.min_length));
                 if !length.is_finite() || length <= 0. {
                     return None;
                 }

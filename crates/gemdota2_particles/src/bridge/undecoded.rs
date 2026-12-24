@@ -308,11 +308,14 @@ pub(super) fn operator(name: &str, item: &Value) -> Option<Operator> {
             })
         }
         "C_OP_EndCapDecay" => Operator::EndCapDecay,
-        "C_OP_ColorAdjustHSL" => Operator::ShiftColor(Box::new([
-            scalar_input(item, "m_flHueAdjust", 0.0)?,
-            scalar_input(item, "m_flSaturationAdjust", 0.0)?,
-            scalar_input(item, "m_flLightnessAdjust", 0.0)?,
-        ])),
+        "C_OP_ColorAdjustHSL" => Operator::ShiftColor {
+            by: Box::new([
+                scalar_input(item, "m_flHueAdjust", 0.0)?,
+                scalar_input(item, "m_flSaturationAdjust", 0.0)?,
+                scalar_input(item, "m_flLightnessAdjust", 0.0)?,
+            ]),
+            is_given: false,
+        },
         "C_OP_PinParticleToCP" => pin(item)?,
         _ => return None,
     })

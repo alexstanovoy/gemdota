@@ -3120,9 +3120,13 @@ pub enum Operator {
     },
     Relation(crate::Relation),
     Flock(crate::Flock),
-    /// Shifts the hue in degrees, the saturation and the lightness of the colour a particle has,
-    /// each step anew (`C_OP_ColorAdjustHSL`).
-    ShiftColor(Box<[ScalarInput; 3]>),
+    /// Shifts the hue in degrees, the saturation and the lightness of the colour a particle has
+    /// (`C_OP_ColorAdjustHSL`): the one it was born with, or that of this step where another
+    /// function gives it one in each.
+    ShiftColor {
+        by: Box<[ScalarInput; 3]>,
+        is_given: bool,
+    },
     /// Kills every particle this long into the end cap.
     EndCapTimedDecay {
         decay: ScalarInput,
@@ -3625,11 +3629,29 @@ impl Operator {
                 | Self::NormalLock { .. }
                 | Self::InterpolateRadius { .. }
                 | Self::PinToPoint { .. }
-                | Self::ShiftColor(_)
+                | Self::ShiftColor { .. }
                 | Self::LockPath { .. }
                 | Self::Relation(_)
                 | Self::Flock(_)
         )
+    }
+
+    /// Whether it gives its particles a colour in every step.
+    pub(crate) fn gives_color(&self) -> bool {
+        match *self {
+            Self::ShiftColor { .. } => true,
+            Self::OscillateVector(ref oscillation) => oscillation.field == VectorField::Color,
+            Self::ColorFade { field, .. }
+            | Self::SetVector { field, .. }
+            | Self::ClampVector { field, .. }
+            | Self::LerpToVectorInEndCap { field, .. }
+            | Self::RemapPointToVector { field, .. }
+            | Self::Direction { field, .. }
+            | Self::VectorNoise { field, .. }
+            | Self::RemapVelocityToVector { field, .. }
+            | Self::RotateVector { field, .. } => field == VectorField::Color,
+            _ => false,
+        }
     }
 
     /// Whether it gives its particles a number of their own to pick by.
@@ -3701,7 +3723,7 @@ impl Operator {
             Self::ControlDistance { start, end, .. } => CpMask::of(*start).with(*end),
             Self::Relation(relation) => relation.reads(),
             Self::Flock(_) => CpMask::EMPTY,
-            Self::ShiftColor(shift) => reads_of(shift.as_ref()),
+            Self::ShiftColor { by, .. } => reads_of(by.as_ref()),
             Self::ScalePreviousDistance { .. }
             | Self::EndCapDecay
             | Self::SwitchSequence { .. }
@@ -4363,11 +4385,16 @@ impl Operator {
             }
             Self::Relation(relation) => relation.apply(particle, context),
             Self::Flock(_) => unreachable!("a flock moves as one"),
-            Self::ShiftColor(ref shift) => {
+            Self::ShiftColor { ref by, is_given } => {
                 let at = particle.scalar_context(context);
                 let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
-                let shift = shift.each_ref().map(|input| input.eval(&at, &mut rng));
-                let color = crate::math::shift_color(at.vectors.color, shift);
+                let shift = by.each_ref().map(|input| input.eval(&at, &mut rng));
+                let known = if is_given {
+                    &at.vectors
+                } else {
+                    &at.initial_vectors
+                };
+                let color = crate::math::shift_color(known.color, shift);
                 particle.set_vector(VectorField::Color, color);
             }
             Self::EndCapDecay => {
@@ -4864,7 +4891,7 @@ impl Operator {
             | Self::PreviousDistance { .. }
             | Self::PinToPoint { .. }
             | Self::Relation(_)
-            | Self::ShiftColor(_)
+            | Self::ShiftColor { .. }
             | Self::EndCapDecay
             | Self::MaintainOffset { .. }
             | Self::DistanceCull { .. }

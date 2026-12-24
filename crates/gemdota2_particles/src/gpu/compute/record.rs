@@ -491,6 +491,10 @@ impl Deferred {
             base = base.saturating_add(a);
             paired = paired.saturating_add(b);
         }
+        // It may start in any step, and takes those of its head start with it.
+        let steps = 1 + def.head_steps().count();
+        base = base.saturating_mul(steps);
+        paired = paired.saturating_mul(steps.saturating_mul(steps));
         if def
             .pre_emission
             .iter()

@@ -2026,8 +2026,8 @@ fn the_glow_of_a_mark_is_of_the_colour_of_who_set_it() {
     others.for_each(|scales| assert_eq!(scales.tint, Vec3::ONE));
 }
 
-/// The names of the textures that a mark on the ground draws with, so long after it was set.
-fn drawn_by_mark(system: &str, micros: i64) -> BTreeSet<String> {
+/// What a mark on the ground draws with each texture, so long after it was set.
+fn drawn_by_mark(system: &str, micros: i64) -> BTreeMap<String, Vec<gemdota2_particles::Sample>> {
     let points = mark_points();
     let effect = bridge::compile(system, install()).unwrap();
     let start = Start {
@@ -2041,7 +2041,7 @@ fn drawn_by_mark(system: &str, micros: i64) -> BTreeSet<String> {
         sim.advance(GameTime::from_micros(frame * 33_333), &points)
             .unwrap();
     }
-    let mut drawn = BTreeSet::new();
+    let mut drawn = BTreeMap::<_, Vec<_>>::new();
     sim.root().render(|batch| {
         use heatel::particle::Renderer as R;
         let look = match &batch.renderer.class {
@@ -2049,12 +2049,11 @@ fn drawn_by_mark(system: &str, micros: i64) -> BTreeSet<String> {
             R::Trails(trails) => &trails.look,
             _ => return,
         };
-        if batch.samples().next().is_some() {
-            let name = look
-                .texture
-                .as_deref()
-                .and_then(|path| path.rsplit('/').next());
-            drawn.extend(name.map(str::to_owned));
+        let texture = look.texture.as_deref();
+        let samples: Vec<_> = batch.samples().collect();
+        if let (Some(texture), false) = (texture, samples.is_empty()) {
+            let name = texture.rsplit('/').next().unwrap_or(texture);
+            drawn.entry(name.to_owned()).or_default().extend(samples);
         }
     });
     drawn
@@ -2066,15 +2065,38 @@ fn drawn_by_mark(system: &str, micros: i64) -> BTreeSet<String> {
 fn a_mark_shows_the_sign_of_its_kind_and_no_other() {
     let drawn = drawn_by_mark("particles/ui_mouseactions/ping_world.vpcf", 300_000);
     let signs = |name: &&String| name.starts_with("ping_") && !name.ends_with("_highlight.vtex");
-    let signs: Vec<_> = drawn.iter().filter(signs).collect();
+    let signs: Vec<_> = drawn.keys().filter(signs).collect();
     assert_eq!(signs, ["ping_world.vtex"], "{drawn:?}");
-    assert!(drawn.contains("beam_generic_2.vtex"), "{drawn:?}");
+}
+
+/// In the game the beam stands from the ground to the sign three tenths of a second in.
+#[test]
+fn the_beam_of_a_mark_stands_from_the_ground_up_to_its_sign() {
+    use gemdota2_particles::Primitive;
+    let drawn = drawn_by_mark("particles/ui_mouseactions/ping_world.vpcf", 300_000);
+    let sign = drawn["ping_world.vtex"][0].position;
+    let mut beams = 0;
+    for beam in &drawn["beam_generic_2.vtex"] {
+        let Primitive::Trail { tail, .. } = beam.primitive else {
+            panic!("{beam:?}");
+        };
+        let [low, high] = [beam.position.min(tail), beam.position.max(tail)];
+        assert!(low.z < 20., "{low} is off the ground");
+        assert!((high - low).truncate().length() < 2., "{low} to {high}");
+        assert!(
+            beam.color.z > beam.color.x * 2.,
+            "{} is not blue",
+            beam.color
+        );
+        beams += usize::from(beam.alpha > 0.2 && high.z > sign.z);
+    }
+    assert!(beams > 0, "none that shows is as high as {sign}: {drawn:?}");
 }
 
 #[test]
 fn a_mark_is_gone_once_its_time_is_over() {
     let system = "particles/ui_mouseactions/ping_world.vpcf";
-    assert_eq!(drawn_by_mark(system, 6_000_000), BTreeSet::new());
+    assert_eq!(drawn_by_mark(system, 6_000_000), BTreeMap::new());
 }
 
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]

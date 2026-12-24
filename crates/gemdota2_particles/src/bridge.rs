@@ -145,6 +145,8 @@ pub struct SystemDefinition {
     /// As many as it can have at once, by what it does. No more than it may.
     pub room: usize,
     pub max_step_us: u64,
+    /// How long it has already run for when it starts.
+    pub head_start_us: u64,
     pub initial_particles: usize,
     pub group: i32,
     pub defaults: ParticleDefaults,
@@ -163,7 +165,18 @@ pub struct SystemDefinition {
     pub(crate) runnable: bool,
 }
 
+/// The most steps a system takes for its head start. Some of a scene's have half a minute of it.
+const MOST_HEAD_STEPS: u64 = 64;
+
 impl SystemDefinition {
+    /// The steps it takes at once when it starts, for the time it has already run for.
+    pub(crate) fn head_steps(&self) -> impl Iterator<Item = u64> + use<> {
+        let whole = self.head_start_us;
+        let step = self.max_step_us.max(whole.div_ceil(MOST_HEAD_STEPS));
+        let steps = whole.div_ceil(step);
+        (0..steps).map(move |index| step.min(whole - index * step))
+    }
+
     /// Its particles move on by themselves (`C_OP_BasicMovement`).
     pub(crate) fn moves(&self) -> bool {
         self.operators.iter().any(|stage| {
@@ -438,7 +451,7 @@ impl<R: Resources> Compiler<'_, R> {
             };
             initializers.push(stage);
         }
-        let operators = lower_list(&system.operators, &mut missing, |ordinal, class, _| {
+        let mut operators = lower_list(&system.operators, &mut missing, |ordinal, class, _| {
             if let Some(op) = decoded.operators.get(&ordinal) {
                 return Some((
                     op.reads(),
@@ -466,6 +479,7 @@ impl<R: Resources> Compiler<'_, R> {
             }
             update(class, status_only)
         });
+        settle_color_shifts(&mut operators);
         let forces = lower_list(&system.forces, &mut missing, |ordinal, class, _| {
             let force = decoded
                 .forces
@@ -537,6 +551,7 @@ impl<R: Resources> Compiler<'_, R> {
             room: system.max_particles as usize,
             initial_particles: system.initial_particles as usize,
             max_step_us,
+            head_start_us: (f64::from(decoded.head_start) * 1_000_000.).round() as u64,
             group: system.group,
             defaults,
             pre_emission,
@@ -900,6 +915,20 @@ fn record(unsupported: &mut BTreeMap<String, usize>, class: &impl Class) {
 
 trait Class: std::fmt::Debug {
     fn unsupported_name(&self) -> Option<&str>;
+}
+
+/// Has each shift of a colour start from what the functions before it give, where any does.
+fn settle_color_shifts(operators: &mut [Stage<Update>]) {
+    let mut has_color = false;
+    for stage in operators {
+        let Update::Particle(operator) = &mut stage.function else {
+            continue;
+        };
+        if let Operator::ShiftColor { is_given, .. } = &mut **operator {
+            *is_given = has_color;
+        }
+        has_color |= operator.gives_color();
+    }
 }
 
 /// Whether it fades particles in and stops short of the end. Stock writes the alpha only while the

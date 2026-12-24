@@ -35,7 +35,12 @@ pub struct Decoded {
     pub(super) sequence_switches: BTreeMap<usize, SequenceSwitch>,
     /// The second sequence number of a particle no function gives one.
     pub(super) second_sequence: u32,
+    /// How many seconds the system has already run for when it starts.
+    pub(super) head_start: f32,
 }
+
+/// In seconds. The scenes of build 7029 have up to 24.
+const MOST_HEAD_START: f32 = 60.0;
 
 /// The sequences of the model a system draws that become others some seconds after a particle is
 /// born, by their names.
@@ -63,6 +68,7 @@ impl From<source::System> for Decoded {
             renderer_extras: BTreeMap::new(),
             sequence_switches: BTreeMap::new(),
             second_sequence: 0,
+            head_start: 0.0,
         }
     }
 }
@@ -87,6 +93,8 @@ impl Decoded {
         let mut decoded = Self::from(source::System::from_document(&document)?);
         let second_sequence = number(&document.root, "m_nConstantSequenceNumber1");
         decoded.second_sequence = second_sequence.map_or(0, |number| number.max(0.) as u32);
+        let head_start = number(&document.root, "m_flPreSimulationTime");
+        decoded.head_start = head_start.unwrap_or_default().clamp(0.0, MOST_HEAD_START);
         let version = decoded.system.behavior_version;
         let raw = |key: &str| {
             document

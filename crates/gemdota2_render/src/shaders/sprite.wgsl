@@ -238,15 +238,17 @@ fn trail(i: u32, corner: vec2f, crop: vec4f) -> Corner {
     let row = rows[i];
     let place = place_of(i);
     let travel = place.xyz - row.previous_length.xyz;
-    var velocity = travel;
+    let has_moved = any(travel != vec3f(0.0));
+    // One that nothing moves points the way it was thrown.
+    var velocity = select(row.velocity_age.xyz * style.clock.y, travel, has_moved);
     if !has(SPRITE_PER_STEP) {
         // A particle born within the step has moved for its age alone.
         let step = min(style.clock.y, row.velocity_age.w);
-        velocity = select(row.velocity_age.xyz, travel / max(step, 1e-6), step > 0.0 && any(travel != vec3f(0.0)));
+        velocity = select(row.velocity_age.xyz, travel / max(step, 1e-6), step > 0.0 && has_moved);
     }
     let speed = length(velocity);
     let grown = select(1.0, saturate(row.velocity_age.w / max(style.line.w, 1e-6)), style.line.w > 0.0);
-    let reach = clamp(speed * row.previous_length.w * style.line.z, style.line.x, max(style.line.y, style.line.x)) * grown;
+    let reach = clamp(speed * row.previous_length.w * style.line.z * grown, style.line.x, max(style.line.y, style.line.x));
     if speed <= 0.0 || reach <= 0.0 {
         return Corner(place.xyz, place.xyz, vec2f(0.0), vec4f(0.0));
     }

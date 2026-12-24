@@ -796,6 +796,61 @@ fn a_streak_that_never_moves_is_as_long_as_its_speed_made_it() {
     assert!((tail - Vec3::NEG_X * 20.).length() < 1e-3, "{tail}");
 }
 
+/// The beam of a ping is one particle that is thrown and then held to the ground.
+#[test]
+fn a_streak_that_is_held_in_place_points_the_way_it_was_thrown() {
+    let streak: Keys<'_> = &[("m_bIgnoreDT", true.into())];
+    let system = flying_at(200.)
+        .with("m_Operators", "C_OP_PositionLock", &[])
+        .with("m_Renderers", "C_OP_RenderTrails", streak);
+    let samples = drawn(&system.run(&points(&[])));
+    assert_eq!(samples.len(), 1);
+    let Primitive::Trail { tail, .. } = samples[0].primitive else {
+        panic!("{samples:?}");
+    };
+    let way = (samples[0].position - tail).normalize();
+    assert!((way - Vec3::X).length() < 1e-3, "{way}");
+}
+
+/// The beam of a ping reaches its sign long before the time its length takes to grow is over.
+#[test]
+fn a_streak_longer_than_its_bound_is_whole_before_it_has_grown() {
+    let reach = |length: f64| {
+        let system = flying_at(200.).with(
+            "m_Renderers",
+            "C_OP_RenderTrails",
+            &[
+                ("m_bIgnoreDT", true.into()),
+                ("m_flLengthFadeInTime", Value::Float(1.)),
+                ("m_flLengthScale", Value::Float(length)),
+                ("m_flMaxLength", Value::Float(8.)),
+            ],
+        );
+        let samples = drawn(&system.run(&points(&[])));
+        let Primitive::Trail { tail, .. } = samples[0].primitive else {
+            panic!("{samples:?}");
+        };
+        (samples[0].position - tail).length()
+    };
+    // Twenty units and ten at full length, and half a second is half of the growth.
+    assert_close(reach(20.), 8.);
+    assert_close(reach(10.), 5.);
+}
+
+/// A ping shows whole from its first frame.
+#[test]
+fn an_effect_with_a_head_start_begins_as_old_as_that() {
+    let mut system = flying_at(200.).with("m_Operators", "C_OP_BasicMovement", &[]);
+    let begun = |system: &Authored| {
+        let mut sim = system.start(&points(&[]));
+        sim.advance(GameTime::from_micros(0), &points(&[])).unwrap();
+        sim.root().particles().pos()[0].x
+    };
+    assert_close(begun(&system), 0.);
+    system.0.insert("m_flPreSimulationTime", Value::Float(0.5));
+    assert_close(begun(&system), 100.);
+}
+
 /// Troll Warlord's axe bursts into spokes, from the point it hit to a ring around it.
 #[test]
 fn a_streak_starts_where_a_point_tells_it_the_particle_was() {
@@ -1444,6 +1499,32 @@ fn a_colour_moves_by_its_hue_saturation_and_lightness() {
             found.abs_diff_eq(expected, 1e-5),
             "{key}: {found} is not {expected}"
         );
+    }
+}
+
+/// The beam of a ping would run through all colours otherwise.
+#[test]
+fn a_hue_shifted_in_every_step_moves_from_the_colour_of_birth_once() {
+    let system = Authored::new(1)
+        .with(
+            "m_Initializers",
+            "C_INIT_InitVec",
+            &[
+                ("m_nOutputField", Value::Int(6)),
+                ("m_InputValue", vector([1., 0., 0.])),
+            ],
+        )
+        .with(
+            "m_Operators",
+            "C_OP_ColorAdjustHSL",
+            &[("m_flHueAdjust", Value::Float(120.))],
+        );
+    let mut sim = system.start(&ControlPoints::default());
+    for step in 1..=5 {
+        let now = GameTime::from_micros(step * 100_000);
+        sim.advance(now, &ControlPoints::default()).unwrap();
+        let color = sim.root().particles().color_rgb()[0];
+        assert!(color.abs_diff_eq(Vec3::Y, 1e-5), "{color} at step {step}");
     }
 }
 
