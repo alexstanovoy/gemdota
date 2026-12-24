@@ -13,6 +13,8 @@ use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
 use std::{fs, path::Path, sync::OnceLock};
 
+pub mod rows;
+
 const VIEWPORT: [u32; 2] = [1920, 1080];
 /// Ticks played before the one looked at. As many each time, for what stands around to have come as
 /// far.
@@ -159,9 +161,14 @@ impl LookStage {
             None => self.spell.spec_before(pack),
             Some(after) => self.spell.spec_after(after, pack),
         };
-        // What a spell begins as it is cast shows only to who has seen that.
-        let from = match moment {
-            LookMoment::During if self.during <= LONGEST_WATCHED => spec.play_from_tick,
+        // What a spell begins as it is cast shows only to who has seen that, and a body on the ground
+        // only to who saw it fall.
+        let from = match (moment, self.spell.falls_after()) {
+            (LookMoment::During, _) if self.during <= LONGEST_WATCHED => spec.play_from_tick,
+            (LookMoment::After, Some(falls)) => {
+                let ordered = spec.tick - self.after * 30 / 1000;
+                Some(ordered + falls - LEAD_TICKS)
+            }
             _ => Some(spec.tick - LEAD_TICKS),
         };
         let camera = if self.stays {
@@ -354,7 +361,8 @@ pub fn last_hit_tick() -> u32 {
 #[must_use]
 pub fn staged_heroes() -> Vec<String> {
     let spells = FORM_STAGES.iter().chain(&BODY_STAGES);
-    let casters = spells.map(|look| look.spell.caster);
+    let rows = rows::ROW_STAGES.iter().map(|row| &row.look);
+    let casters = spells.chain(rows).map(|look| look.spell.caster);
     let faces = FACES.iter().map(|&(hero, _)| hero);
     let aiming = AIM_STAGES.iter().map(|stage| stage.hero);
     let heroes = casters.chain(faces).chain(aiming);

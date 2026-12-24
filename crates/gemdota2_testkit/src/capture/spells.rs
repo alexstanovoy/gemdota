@@ -6,7 +6,9 @@ use super::{
     world_actors::on_map,
 };
 use crate::{Client, Server};
-use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemSlot, Target, UnitView, Vec2};
+use dotaoss_proto::{
+    AbilitySlot, Cheat, ControlKind, HeroId, ItemSlot, Target, Ticks, UnitView, Vec2,
+};
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
 use std::{
@@ -29,6 +31,8 @@ const LEAD_TICKS: u32 = 10;
 const TICKS_A_SECOND: u32 = 30;
 /// When a caster that aimed at the ground by a victim is told to stay: once it has cast.
 const STAY_TICKS: u32 = 13;
+/// How long an order to learn takes to come about.
+const LEARN_TICKS: u32 = 3;
 /// How many ticks later than its own a moment of the game's pictures is looked at. A screen is two
 /// ticks behind the latest one of a match. The game was filmed with a server of its own, and by its
 /// own list an effect began there 10 to 74 ms later than here, a tick on average over all stages.
@@ -42,6 +46,8 @@ pub(super) enum Aim {
     Nothing,
     /// At the enemy.
     Victim,
+    /// At the caster itself.
+    Caster,
     /// At a place of the stage.
     At([i32; 2]),
 }
@@ -50,6 +56,30 @@ pub(super) enum Aim {
 pub(super) enum Deed {
     Ability(&'static str),
     Item(&'static str),
+    /// The caster learns an ability that nobody casts.
+    Learn(&'static str),
+    /// Night falls.
+    Nightfall,
+    /// The enemy is hexed, by no spell in particular.
+    Hex,
+}
+
+/// What else it takes to look at who is on a stage, and not at what they cast. They face the camera
+/// then, as the game was filmed for that.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Showing {
+    /// How many levels of its ability the caster has.
+    pub levels: u8,
+    /// What it has taken in before.
+    pub boons: &'static [&'static str],
+    /// Which of the two falls so many ticks after the order.
+    pub falls: Option<(Faller, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Faller {
+    Caster,
+    Victim,
 }
 
 /// What the caster does later on.
@@ -59,6 +89,8 @@ pub(super) enum Then {
     Again,
     /// Lets go of what it channels.
     Stop,
+    /// Nothing itself, but day breaks.
+    Dawn,
 }
 
 /// Someone casts something, perhaps with an enemy about. Places are from the middle of the stage.
@@ -77,6 +109,7 @@ pub struct SpellStage {
     pub(super) recorded: u32,
     /// The caster only stands there, ready to do it.
     pub(super) is_idle: bool,
+    pub(super) showing: Option<Showing>,
     pub(super) slow_wave: Option<SlowWave>,
     /// When the game was filmed, in milliseconds after the order.
     pub filmed: &'static [u32],
@@ -109,6 +142,7 @@ pub(super) const fn spell(
         then: None,
         recorded: SpellStage::RECORDED_TICKS,
         is_idle: false,
+        showing: None,
         slow_wave: None,
         filmed,
     }
@@ -380,6 +414,13 @@ impl SpellStage {
         }
     }
 
+    /// How many ticks after the order somebody falls.
+    #[must_use]
+    pub fn falls_after(&self) -> Option<u32> {
+        let (_, at) = self.showing?.falls?;
+        Some(at)
+    }
+
     /// The game's picture of a moment it was filmed at, below the directory of the reference set.
     #[must_use]
     pub fn picture(&self, after: u32) -> PathBuf {
@@ -501,6 +542,7 @@ impl SpellStage {
         let aim = match self.aim {
             Aim::Nothing => Target::None,
             Aim::Victim => Target::Unit(own_hero(caster, VICTIM).id),
+            Aim::Caster => Target::Unit(own_hero(caster, self.caster).id),
             Aim::At(place) => {
                 let [x, y] = from(place);
                 Target::Pos(Vec2::from_ints(x, y))
@@ -509,6 +551,13 @@ impl SpellStage {
         let deed = match self.deed {
             Deed::Ability(key) => Action::Cast(slot_of(own_hero(caster, self.caster), key), aim),
             Deed::Item(key) => Action::Use(pocket_of(own_hero(caster, self.caster), key), aim),
+            Deed::Learn(key) => Action::Learn(slot_of(own_hero(caster, self.caster), key)),
+            Deed::Nightfall => Action::Setup(Cheat::TimeOfDay { night: true }),
+            Deed::Hex => Action::Setup(Cheat::Control {
+                target: Target::Unit(own_hero(caster, VICTIM).id),
+                control: ControlKind::Hex,
+                ticks: Ticks::new(self.recorded),
+            }),
         };
         let deed = if self.is_idle { Action::Stop } else { deed };
         let turned = [
@@ -521,6 +570,15 @@ impl SpellStage {
             [0, 1 << 15],
             "the caster faces due east and the victim due west"
         );
+        if self.showing.is_some() {
+            for player in [&mut *caster, &mut *victim] {
+                let [x, y] = on_map([STAGE[0], STAGE[1] - 5000]);
+                let toward = Vec2::from_ints(x, y);
+                let target = Target::None;
+                setup(player, Cheat::SetFacing { target, toward });
+            }
+            settle(caster, victim);
+        }
         order(caster, deed);
         let ordered = caster.frame().header().tick + 1;
         let walks_up = self.victim.is_some() && matches!(self.aim, Aim::At(_));
@@ -531,8 +589,13 @@ impl SpellStage {
             match self.then {
                 Some((at, Then::Again)) if at == tick => order(caster, deed),
                 Some((at, Then::Stop)) if at == tick => order(caster, Action::Stop),
+                Some((at, Then::Dawn)) if at == tick => {
+                    // A player whose hero has died has nobody to give an order to.
+                    setup(victim, Cheat::TimeOfDay { night: false });
+                }
                 _ => {}
             }
+            self.go_on_showing(caster, tick);
             Client::step(caster, victim);
         }
         caster.act(Input::Leave);
@@ -541,14 +604,50 @@ impl SpellStage {
         ordered
     }
 
+    /// Learns what is left to learn of an ability that nobody casts, and has whoever is to fall do so.
+    fn go_on_showing(&self, caster: &mut Client, tick: u32) {
+        let Some(showing) = self.showing else {
+            return;
+        };
+        if let Deed::Learn(key) = self.deed
+            && !self.is_idle
+            && tick > 0
+            && tick.is_multiple_of(LEARN_TICKS)
+            && tick / LEARN_TICKS < u32::from(showing.levels)
+        {
+            let slot = slot_of(own_hero(caster, self.caster), key);
+            order(caster, Action::Learn(slot));
+        }
+        if let Some((faller, at)) = showing.falls
+            && at == tick
+        {
+            let own = match faller {
+                Faller::Caster => own_hero(caster, self.caster).id,
+                Faller::Victim => own_hero(caster, VICTIM).id,
+            };
+            let target = Target::Unit(own);
+            setup(caster, Cheat::Destroy { target });
+        }
+    }
+
     /// Gives the caster what it casts.
     fn prepare(&self, caster: &mut Client, victim: &mut Client) {
+        let boons = self.showing.map_or(&[][..], |showing| showing.boons);
+        for key in boons {
+            let item = dotaoss_core::item_by_key(key).expect("a stock item");
+            setup(caster, Cheat::Item { item });
+            settle(caster, victim);
+        }
         match self.deed {
+            Deed::Learn(_) | Deed::Nightfall | Deed::Hex => {}
             Deed::Ability(key) => {
                 let slot = slot_of(own_hero(caster, self.caster), key);
-                while own_hero(caster, self.caster).abilities[slot.0 as usize].learnable
-                    == Some(true)
-                {
+                let levels = self.showing.map_or(u8::MAX, |showing| showing.levels);
+                let is_left = |hero: &UnitView| {
+                    let ability = &hero.abilities[slot.0 as usize];
+                    ability.learnable == Some(true) && ability.level < Some(levels)
+                };
+                while is_left(own_hero(caster, self.caster)) {
                     order(caster, Action::Learn(slot));
                     settle(caster, victim);
                 }
@@ -576,7 +675,7 @@ fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
     let mut abilities = hero.abilities.iter();
     let slot = abilities
         .position(|own| dotaoss_core::ability_def(own.id).is_some_and(|def| def.key == key))
-        .expect("an ability of the hero");
+        .unwrap_or_else(|| panic!("the hero has no {key}"));
     AbilitySlot(u8::try_from(slot).expect("a slot"))
 }
 

@@ -15,6 +15,7 @@ use gemdota2_testkit::{
         looks::{
             self, BODY_STAGES, FACE_STAGES, FORM_STAGES, GROUND_STAGES, LookMoment, LookStage,
             NEWS_STAGES, face_spec, ground_spec, news_spec,
+            rows::{CORPSE_STAGES, ROW_STAGES},
         },
         save_comparison_artifacts, save_json, save_png,
     },
@@ -22,10 +23,14 @@ use gemdota2_testkit::{
 };
 use std::{collections::BTreeMap, fmt::Debug, path::PathBuf, sync::OnceLock};
 
+mod rows;
+
 /// Stages that are drawn together, once for every test that looks at them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
     Forms,
+    Rows,
+    Corpses,
     Bodies,
     Faces,
     News,
@@ -33,8 +38,10 @@ enum Group {
 }
 
 impl Group {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Forms,
+        Self::Rows,
+        Self::Corpses,
         Self::Bodies,
         Self::Faces,
         Self::News,
@@ -50,6 +57,24 @@ impl Group {
         };
         match self {
             Self::Forms => changes(&FORM_STAGES),
+            Self::Rows => {
+                let moments = [LookMoment::Before, LookMoment::During];
+                let stages = ROW_STAGES.iter().map(|row| row.look);
+                stages
+                    .flat_map(|look| moments.map(|moment| look.spec(moment, pack)))
+                    .collect()
+            }
+            Self::Corpses => CORPSE_STAGES
+                .iter()
+                .flat_map(|stage| {
+                    let [id, plain] = stage.names();
+                    let of = |look: LookStage, id| FrameSpec {
+                        id,
+                        ..look.spec(LookMoment::After, pack)
+                    };
+                    [of(stage.look, id), of(stage.plain(), plain)]
+                })
+                .collect(),
             Self::Bodies => changes(&BODY_STAGES),
             Self::Faces => {
                 let stages = FACE_STAGES.into_iter();
