@@ -16,7 +16,7 @@ use crate::{Error, Result};
 pub const SUB_BUNDLE_RAW_TARGET: u64 = 36 << 20;
 
 /// Maximum raw size of a sub-closure shared by 2–5 heroes that is duplicated via `extra`
-/// into each hero bucket instead of put into a `hero_shared` one.
+/// into each hero bucket instead of put into a `hero_shared` one. The same goes for scenes.
 pub const HERO_DUP_MAX_BYTES: u64 = 1 << 16;
 
 /// How many heroes share what every match loads. With ten heroes of all in a match, more likely than
@@ -962,14 +962,49 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         ),
     );
 
-    // 10. Per-scene buckets (`scene_<name>`), self-contained against `boot`/`menu` via `extra`
+    // 10. The large things that some scenes share, a bucket for each such set of them. What a
+    // match has as well is not among them, for a scene must not pull a bucket of one.
+    let mut scene_closures: BTreeMap<&str, BTreeSet<Id>> = BTreeMap::new();
+    let mut scenes_of: BTreeMap<Id, Vec<&str>> = BTreeMap::new();
+    for (name, scene) in &roots.scenes {
+        let closure = graph.closure_excluding(scene.roots.iter().copied(), &menu_safe_set);
+        for &id in &closure {
+            scenes_of.entry(id).or_default().push(name);
+        }
+        scene_closures.insert(name, closure);
+    }
+    let mut shared_by: BTreeMap<&[&str], BTreeSet<Id>> = BTreeMap::new();
+    for (&id, _) in scenes_of.iter().filter(|(_, scenes)| scenes.len() > 1) {
+        let sub = graph.closure_excluding([id], &menu_safe_set);
+        if sub.is_disjoint(&claimed) && graph.sum_raw(&sub) >= HERO_DUP_MAX_BYTES {
+            for id in sub {
+                shared_by.entry(&scenes_of[&id]).or_default().insert(id);
+            }
+        }
+    }
+    let mut scene_shared: BTreeSet<Id> = BTreeSet::new();
+    for (number, shared) in shared_by.into_values().enumerate() {
+        scene_shared.extend(&shared);
+        emit_group(
+            BucketRole::Scene,
+            &format!("scene_shared_{number:03}"),
+            shared,
+            BTreeSet::new(),
+            Some(SUB_BUNDLE_RAW_TARGET),
+        );
+    }
+
+    // 10a. Per-scene buckets (`scene_<name>`), self-contained against `boot`/`menu` via `extra`
     // so Menu scenes NEVER pull `match_core`, `map_*`, `units_*`, or `hero_*`!
     let mut scene_buckets_by_name: BTreeMap<String, Vec<BucketId>> = BTreeMap::new();
-    for (name, scene) in &roots.scenes {
-        let full_c = graph.closure_excluding(scene.roots.iter().copied(), &menu_safe_set);
+    for name in roots.scenes.keys() {
+        let full_c = scene_closures.remove(name.as_str()).unwrap_or_default();
         let mut primary = BTreeSet::new();
         let mut extra = BTreeSet::new();
         for id in full_c {
+            if scene_shared.contains(&id) {
+                continue;
+            }
             if claimed.contains(&id) {
                 extra.insert(id);
             } else {
@@ -987,6 +1022,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         );
         scene_buckets_by_name.insert(name.clone(), bids);
     }
+    claimed.extend(scene_shared);
 
     // 10b. On-demand audio by theme. No screen plan or lookup row names these buckets.
     for (theme, sounds) in &roots.audio {

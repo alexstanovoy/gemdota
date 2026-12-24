@@ -321,6 +321,63 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     );
 }
 
+/// A menu must not load what belongs to a match, so what a scene has in common with one is copied.
+#[test]
+fn what_scenes_share_is_stored_once_and_what_a_match_has_too_is_copied() {
+    let id = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
+    let mut writer = Writer::new(id, 8 << 20).unwrap();
+    let textures = [(1, 512), (2, 64), (3, 512), (4, 64), (5, 64)];
+    let [shared, shared_small, of_match, own_first, own_second] = textures.map(|(seed, side)| {
+        let link = Link::<Texture>::from_digest([seed; 16]);
+        writer.insert(link, &solid_bc3_tex(seed, side)).unwrap();
+        link.id()
+    });
+    let (boot, played) = (Link::boot_descriptor(), Link::match_descriptor());
+    writer.insert(boot, &BootDescriptor::default()).unwrap();
+    writer.insert(played, &MatchDescriptor::default()).unwrap();
+    let mut roots = PartitionRoots {
+        boot_descriptor: Some(boot),
+        match_descriptor: Some(played),
+        ..PartitionRoots::default()
+    };
+    roots.match_core.insert(of_match);
+    for (name, own) in [("first", own_first), ("second", own_second)] {
+        let scene = ScenePartitionInput {
+            name: name.into(),
+            dashboard_reachable: true,
+            roots: BTreeSet::from([shared, shared_small, of_match, own]),
+        };
+        roots.scenes.insert(name.into(), scene);
+    }
+    let layout = build_partition_layout(&writer, &roots).expect("partition layout");
+    let copies = [shared, shared_small, of_match].map(|id| {
+        let holds = |bucket: &&gemdota2_assets::BucketSpec| {
+            bucket.primary.contains(&id) || bucket.extra.contains(&id)
+        };
+        layout.buckets.iter().filter(holds).count()
+    });
+    assert_eq!(copies, [1, 2, 3], "large and shared, small, and of a match");
+
+    let store = writer
+        .finish_partitioned(layout, |raw| encode_frame(Codec::Zstd, raw))
+        .expect("encode the store");
+    let pack = Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(id)).unwrap();
+    let audit = audit_partition(&pack, &store, Some(&roots));
+    assert_eq!(
+        audit.uncovered_lookup_roots, 0,
+        "a scene finds what it shares"
+    );
+    assert_eq!(audit.menu_match_bleed_edges, 0);
+    for scene in ["first", "second"] {
+        let loaded = pack.expand_bucket_requests(pack.scene_buckets(scene), Epoch::new(1));
+        let roles = loaded
+            .iter()
+            .map(|asked| pack.buckets()[asked.ordinal()].role);
+        assert!(roles.clone().all(|role| role == BucketRole::Scene));
+        assert_eq!(roles.count(), 2, "its own bundle and the shared one");
+    }
+}
+
 /// A screen waits for the bundles of its plan, for those of what it looks up, and for all that
 /// these need.
 fn no_screen_waits_for_a_sound(pack: &Pack) {
