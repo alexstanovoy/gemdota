@@ -157,6 +157,8 @@ pub(super) struct Status {
     /// The badges of Aghanim: the common one, and that of a hero that chooses its upgrades.
     aghs: Vec<PanelId>,
     innate: Option<PanelId>,
+    /// What tells of the innate. The panel around it is as high as the whole bar.
+    innate_icon: Option<PanelId>,
     buff_panels: Vec<PanelId>,
     debuff_panels: Vec<PanelId>,
     players: Vec<PanelId>,
@@ -227,6 +229,8 @@ impl Status {
             .descendants(center_block)?
             .iter()
             .find_map(|p| (p.kind == "DOTAInnateDisplay").then_some(p.id));
+        let innate_icon = innate.map(|innate| ui.resolve(innate, "InnateIcon"));
+        let innate_icon = innate_icon.transpose()?;
         let mut collect_buffs = |list_name: &str| -> Result<Vec<PanelId>, Error> {
             let Ok(list_id) = ui.named(list_name) else {
                 return Ok(Vec::new());
@@ -258,6 +262,7 @@ impl Status {
             aghs,
             aghs_orbs,
             innate,
+            innate_icon,
             buff_panels,
             debuff_panels,
             players,
@@ -309,6 +314,9 @@ impl Status {
     }
     pub fn innate_panel(&self) -> Option<PanelId> {
         self.innate
+    }
+    pub fn innate_icon(&self) -> Option<PanelId> {
+        self.innate_icon
     }
     pub fn portrait_panel(&self) -> Option<PanelId> {
         self.portrait

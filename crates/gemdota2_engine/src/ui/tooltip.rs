@@ -408,7 +408,7 @@ pub(super) fn resolve(
                 },
             });
         }
-        if hud.innate_panel() == Some(cursor) {
+        if hud.innate_icon() == Some(cursor) {
             let hero = inspected_hero(player, unit)?;
             let innate_id = super::bar::innate_of(hero)?;
             let def = dotaoss_core::ability_def(innate_id)?;
@@ -420,11 +420,12 @@ pub(super) fn resolve(
                 passive: def.passive,
             };
             let bonus_ctx = HeroBonusContext::from_views(frame, player, unit);
-            let details = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
+            let ability = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
+            let is_linked = !super::bar::told_by_badge(innate_id);
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
-                body: hud::TooltipBody::Ability(details),
+                body: hud::TooltipBody::Innate(Box::new(hud::Innate { ability, is_linked })),
             });
         }
         if hud.aghs_panels().contains(&cursor) {

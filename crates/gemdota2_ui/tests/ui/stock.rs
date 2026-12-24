@@ -3402,7 +3402,7 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
     .unwrap();
 
     // Verify #InnateIcon has child .HeroBackgroundImage and .InnateIcon with stock texture.
-    let innate_icon = hud.ui.resolve(hud.ui.root(), "InnateIcon").unwrap();
+    let innate_icon = hud.innate_icon().unwrap();
     let innate_desc = hud.ui.descendants(innate_icon).unwrap();
     assert!(
         innate_desc

@@ -153,6 +153,18 @@ fn a_hero_has_a_button_for_all_but_the_innate_that_works_by_itself() {
     }
 }
 
+const INNATE_BADGE: [&str; 2] = ["@first:DOTAInnateDisplay", "InnateIcon"];
+const INNATE_WINDOW: [&str; 3] = ["Tooltips", "@first:DOTATooltipInnate", "Contents"];
+
+/// Holds the place of a tooltip to the one that was filmed.
+fn expect_window(seen: [usize; 4], filmed: [usize; 4]) {
+    let is_near = seen
+        .iter()
+        .zip(&filmed)
+        .all(|(one, other)| one.abs_diff(*other) <= 1);
+    expect_that((seen, filmed), is_near, "the tooltip is where Dota has it");
+}
+
 /// An ability of an enemy shows the name that the player reads, so that the badge must tell of the
 /// innate that the bar leaves out.
 #[test]
@@ -164,13 +176,59 @@ fn the_innate_badge_tells_of_the_ability_that_has_no_button() {
         (HeroId::KUNKKA, "ADMIRAL'S RUM"),
     ] {
         let mut screen = demo_of(hero);
-        hover(&mut screen, &["@first:DOTAInnateDisplay"]);
+        hover(&mut screen, &INNATE_BADGE);
         screen.save(&format!("hero_innate_{wanted}"));
         let told = texts(screen.ui(), &["Tooltips"]);
         expect(
             told.first().map(String::as_str),
             Expected::contract("the tooltip names the innate", Some(wanted)),
         );
+        expect(
+            told.get(1).map(String::as_str),
+            Expected::contract("its tag is below the name", Some("INNATE ABILITY")),
+        );
+        let is_extra = |text: &&String| text.starts_with("Level") || text.starts_with("ABILITY:");
+        expect(
+            told.iter().find(is_extra),
+            Expected::contract("it has neither a level nor a kind", None),
+        );
+        let ui = screen.ui();
+        let badge = place(ui, &INNATE_BADGE);
+        let window = place(ui, &INNATE_WINDOW);
+        let gap = badge[1] as i32 - (window[1] + window[3]) as i32;
+        expect_that(
+            (hero, badge, window),
+            (0..=24).contains(&gap),
+            "only the arrow is between the window and the badge",
+        );
+        let arrow = place(ui, &["Tooltips", "@first:DOTATooltipInnate", "BottomArrow"]);
+        let [arrow_middle, badge_middle] = [arrow, badge].map(|[x, _, width, _]| x + width / 2);
+        expect_that(
+            (hero, arrow, badge),
+            arrow_middle.abs_diff(badge_middle) <= 1,
+            "the arrow points at the badge",
+        );
+    }
+}
+
+#[test]
+fn the_window_of_an_innate_is_drawn_where_dota_has_it_with_its_sign_and_its_tag() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::HUSKAR);
+    hover(&mut screen, &INNATE_BADGE);
+    let ui = screen.ui();
+    let [x, y, width, height] = place(ui, &INNATE_WINDOW);
+    // Dota has it three pixels to the right of the middle of the badge.
+    expect_window([x + 3, y, width, height], [620, 730, 360, 209]);
+    // The gold drop of the sign, and the frame of the tag that is as gold as its letters.
+    for (name, [left, top, width, height]) in
+        [("sign", [16, 12, 24, 32]), ("tag", [66, 32, 104, 16])]
+    {
+        let colours = screen.colours([x + left, y + top, width, height]);
+        let is_gold =
+            |[red, green, blue]: &&[u8; 3]| *red > 120 && *red > *blue + 30 && *green > *blue + 15;
+        let gold = colours.iter().filter(is_gold).count();
+        expect_that((name, gold), gold > 30, "the header has gold there");
     }
 }
 

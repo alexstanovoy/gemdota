@@ -58,6 +58,14 @@ pub struct Details {
     pub upgrades: Vec<Upgrade>,
 }
 
+/// The ability that a hero is born with, as its badge tells of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Innate {
+    pub ability: Details,
+    /// Whether it is one of the abilities on the bar too, and has their kind of icon.
+    pub is_linked: bool,
+}
+
 /// A boss of the map, as the tooltip of its timer tells of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Boss {
@@ -155,6 +163,7 @@ pub enum TooltipBody {
         hotkey: Option<PlayerText>,
     },
     Aghanim(Box<AghanimStatus>),
+    Innate(Box<Innate>),
     Boss(Boss),
     Neutral(Box<NeutralItem>),
     NeutralCrafting([TierTime; NEUTRAL_TIERS]),
@@ -193,6 +202,7 @@ impl TooltipBody {
             Self::Scan { .. } => "DOTATooltipRadar",
             Self::UnitDamageArmor(_) => "DOTATooltipUnitDamageArmor",
             Self::Aghanim(_) => aghanim::STATUS_TAG,
+            Self::Innate(_) => INNATE_TAG,
             Self::Neutral(_) => neutrals::ITEM_TAG,
             Self::NeutralCrafting(_) => neutrals::CRAFTING_TAG,
             Self::Boss(Boss::Roshan { .. }) => "DOTATooltipRoshanTimer",
@@ -226,6 +236,7 @@ fn window_of(tag: &str) -> String {
     }
 }
 
+const INNATE_TAG: &str = "DOTATooltipInnate";
 const HERO_TAG: &str = "DOTATooltipHero";
 const HERO_CARD_TAG: &str = "DOTATooltipHeroCard";
 const HERO_CARD_WINDOW: &str = "HeroCardTooltip";
@@ -242,6 +253,7 @@ pub(crate) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
             "DOTATooltipRadar",
             "DOTATooltipUnitDamageArmor",
             aghanim::STATUS_TAG,
+            INNATE_TAG,
             "DOTATooltipRoshanTimer",
             "DOTATooltipTormentorTimer",
         ],
@@ -530,7 +542,10 @@ impl Tooltips {
         point_arrow(ui, id, tip.side)?;
         match &tip.body {
             TooltipBody::Ability(info) | TooltipBody::Item(info) => {
-                Self::details(ui, id, info, matches!(tip.body, TooltipBody::Item(_)))?
+                ui.set_visible(ui.resolve(id, "AbilityDetailsV2")?, false)?;
+                let details = ui.resolve(id, "AbilityDetails")?;
+                let is_item = matches!(tip.body, TooltipBody::Item(_));
+                Self::details(ui, id, details, info, is_item)?;
             }
             TooltipBody::Buff {
                 name,
@@ -627,6 +642,7 @@ impl Tooltips {
                 Self::unit_damage_armor(ui, id, info)?;
             }
             TooltipBody::Aghanim(status) => aghanim::bind(ui, id, status)?,
+            TooltipBody::Innate(innate) => Self::innate(ui, id, innate)?,
             TooltipBody::Boss(boss) => Self::boss(ui, id, boss)?,
             TooltipBody::Neutral(item) => neutrals::bind_item(ui, id, item)?,
             TooltipBody::NeutralCrafting(tiers) => neutrals::bind_crafting(ui, id, tiers)?,
@@ -752,9 +768,26 @@ impl Tooltips {
         ui.set_token(ui.resolve(window, label)?, Some(token))
     }
 
-    fn details(ui: &mut Ui, window: PanelId, d: &Details, item: bool) -> Result<(), Error> {
-        let id = ui.resolve(window, "AbilityDetails")?;
-        ui.set_visible(ui.resolve(window, "AbilityDetailsV2")?, false)?;
+    fn innate(ui: &mut Ui, window: PanelId, innate: &Innate) -> Result<(), Error> {
+        let ability = &innate.ability;
+        let name = ability.name.clone();
+        let name = name.ok_or(Error::InvalidBinding("an innate without a name"))?;
+        ui.string(window, "innate_ability_name", UiText::Token(name))?;
+        ui.toggle(window, "TrueInnateAbility", !innate.is_linked)?;
+        ui.toggle(window, "NoFacet", true)?;
+        let icon = ability.icon.clone().filter(|_| innate.is_linked);
+        ui.bind_image(ui.resolve(window, "InnateImage")?, icon)?;
+        let details = ui.resolve(window, "InnateAbilityDetails")?;
+        Self::details(ui, window, details, ability, false)
+    }
+
+    fn details(
+        ui: &mut Ui,
+        window: PanelId,
+        id: PanelId,
+        d: &Details,
+        item: bool,
+    ) -> Result<(), Error> {
         ui.toggle(window, "IsItem", item)?;
         ui.toggle(id, "Item", item)?;
         if let Ok(class) = ui.class("IsAbility") {

@@ -3621,14 +3621,16 @@ fn verify_hud_shop_neutrals_tab(cap: &FrameCapture) -> Vec<String> {
 fn build_hud_hover_innate_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
     let mut spec = build_hero_mid_day_spectator(replay, pack);
     spec.id = "hud_hover_innate_tooltip".to_owned();
-    spec.pointer_steps
-        .push(PointerStep::hover_panel(&["InnateIcon"], TOOLTIP_SETTLE_NS));
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["center_block", "InnateIcon"],
+        TOOLTIP_SETTLE_NS,
+    ));
     spec
 }
 
 fn verify_hud_hover_innate_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
-    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    verify_tooltip_common(cap, "DOTATooltipInnate", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
         check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
         if tip.opacity_q16 != 65536 {

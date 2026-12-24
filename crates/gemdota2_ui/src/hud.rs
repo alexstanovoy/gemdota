@@ -65,7 +65,7 @@ pub use status::{
 };
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{
-    Boss, Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody, UnitDamageArmor,
+    Boss, Details, Edge, Innate, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody, UnitDamageArmor,
 };
 pub use transport::{TRANSPORT_SPEED_QUARTERS, TransportPerspective, TransportView};
 
@@ -325,6 +325,9 @@ impl Hud {
     }
     pub fn innate_panel(&self) -> Option<PanelId> {
         self.status.innate_panel()
+    }
+    pub fn innate_icon(&self) -> Option<PanelId> {
+        self.status.innate_icon()
     }
     pub fn portrait_panel(&self) -> Option<PanelId> {
         self.status.portrait_panel()
