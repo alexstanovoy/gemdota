@@ -275,6 +275,8 @@ fn a_mouse_that_rests_takes_the_same_item_each_time() {
 }
 
 /// Gold buys no neutral item, so none waits in the quick buy for it, wherever the shop shows it.
+/// The game (build 7029) does put a neutral item there from the tree, though gold never buys it;
+/// that is a client quirk we intentionally do not repeat.
 #[test]
 fn shift_with_a_left_click_puts_no_neutral_item_into_the_quick_buy() {
     let _gpu = super::gpu_permit();
