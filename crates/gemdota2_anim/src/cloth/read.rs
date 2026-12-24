@@ -439,7 +439,8 @@ impl Reader<'_> {
                 1 => ClothAction::Wind {
                     strength: vector(array(p, "Strength")?)?,
                     transfer: scalar(p, "AirToCloth")?,
-                    local: scalar(p, "LocalSpace")? != 0.0,
+                    // Older ones do not say it. The game takes that for the space of the world.
+                    local: p.get("LocalSpace").map(number).transpose()?.unwrap_or(0.0) != 0.0,
                 },
                 3 => ClothAction::Stiffen {
                     strength: scalar(p, "Stiffness")?,

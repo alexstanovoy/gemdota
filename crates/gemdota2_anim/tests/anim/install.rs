@@ -1544,6 +1544,15 @@ fn installed_cloth_bends_and_axial_edges_reconstruct_the_authored_rest_shape() {
     assert!(bones.palette().iter().all(|row| row.is_finite()));
 }
 
+/// The winds in there were authored before a wind said whose space it blows in.
+#[test]
+fn a_model_with_older_winds_in_its_cloth_can_be_animated() {
+    let bytes = install().bytes("models/heroes/muerta/muerta_ult.vmdl_c");
+    let graph = SequenceGraph::read(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
+    assert!(graph.cloth().is_some());
+    replay_cloth(&graph);
+}
+
 fn replay_cloth(graph: &SequenceGraph) {
     let mut pose = PoseSampler::new(graph);
     let inputs = PoseInputs::new(graph);
