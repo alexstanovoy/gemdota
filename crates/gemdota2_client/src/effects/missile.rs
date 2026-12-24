@@ -540,6 +540,6 @@ fn drawn_at(unit: &UnitSample<'_>) -> Vec2 {
 
 /// A cooked height, or half the model's.
 fn height(meta: Option<&UnitCombatMeta>, of: impl Fn(&UnitCombatMeta) -> Option<i16>) -> f32 {
-    meta.and_then(|meta| of(meta).or_else(|| Some(meta.bounds_height? / 2)))
+    meta.and_then(|meta| of(meta).or(meta.bounds_height.map(|height| height / 2)))
         .map_or(0.0, f32::from)
 }
