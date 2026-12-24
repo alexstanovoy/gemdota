@@ -644,10 +644,10 @@ impl Ui {
             return row.label.as_ref().map_or([U::ZERO; 2], |label| label.size);
         }
         self.nodes[i].shape_key = Some(key);
-        let Some(text) = row
-            .text
-            .as_deref()
-            .filter(|s| !s.is_empty() && !self.fonts.0.is_empty())
+        // A field to type in has a line for its caret before there is a letter in it.
+        let is_field = crate::document::is_text_entry_kind(&row.kind);
+        let text = row.text.as_deref().or(is_field.then_some(""));
+        let Some(text) = text.filter(|s| (is_field || !s.is_empty()) && !self.fonts.0.is_empty())
         else {
             row.label = None;
             return [U::ZERO; 2];

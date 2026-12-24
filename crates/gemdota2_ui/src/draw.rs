@@ -2506,6 +2506,33 @@ impl Writer<'_> {
                 self.fill(rect, Source::Solid, col, [0; 4], None);
             }
         }
+        // A search gives the focus to what it has found, and its field stays selected.
+        let is_typed_in = p.state.focused || p.state.selected;
+        if is_typed_in && crate::document::is_text_entry_kind(&p.kind) {
+            self.caret(label);
+        }
+    }
+
+    /// The line behind the last letter of a field that takes what is typed. As measured on build
+    /// 7029, it is a pixel wide and a pixel lower than the letters have room. It does not blink.
+    fn caret(&mut self, label: &Label) {
+        let Some(line) = label.lines.last() else {
+            return;
+        };
+        let last = label.glyphs[line.glyphs.clone()].last();
+        let end = last.map_or(U::ZERO, |glyph| glyph.origin[0] + glyph.advance);
+        let [left, top] = self.panel.geometry.content_box.origin;
+        let rect = Rect {
+            origin: [left + end, top],
+            size: [U::px(1), label.size[1] - U::px(1)],
+        };
+        self.fill(
+            rect,
+            Source::Solid,
+            self.panel.style.text.color,
+            [0; 4],
+            None,
+        );
     }
 }
 

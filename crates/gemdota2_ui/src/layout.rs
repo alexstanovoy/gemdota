@@ -401,7 +401,10 @@ impl Ui {
         let mut text_width = None;
         let resolved = if l.visibility == Visibility::Collapse {
             ZERO
-        } else if self.rows[i].text.is_some() || self.rows[i].label.is_some() {
+        } else if self.rows[i].text.is_some()
+            || self.rows[i].label.is_some()
+            || crate::document::is_text_entry_kind(&self.rows[i].kind)
+        {
             let least = l.min[0].resolve(query.room[0]) - inset.total(0);
             let least = least.max(U::ZERO);
             let text_fit = self.measure_label(i, room, size[0].is_some(), least, work);
