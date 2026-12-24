@@ -11,7 +11,7 @@ use crate::{
         ResidentLookup, Surfaces, cube_texture_page, pack_cube_residency_key,
         pack_texture_residency_key, texture_page,
     },
-    resident::{GeometryArena, WorldPartInput},
+    resident::{GeometryArena, Identity, WorldPartInput},
 };
 use gemdota2_assets::{
     self as asset, AssetState, Assets, Link, Pack, StaticVertex, TerrainVertex, WorldChunkVertices,
@@ -179,7 +179,7 @@ struct SliceChunk<'b> {
     chunk: &'b asset::WorldChunk,
     local_mat: MaterialId,
     casts_shadow: bool,
-    group_key: ResidencyKey,
+    group_identity: Identity,
 }
 
 /// What an instanced group of a world is.
@@ -245,7 +245,7 @@ fn instanced_groups(world: &asset::World, offscreen: bool) -> Vec<InstancedGroup
 struct SliceGroup<'b> {
     parts: Vec<(&'b asset::WorldChunk, MaterialId, bool)>,
     group: InstancedGroup<'b>,
-    group_key: ResidencyKey,
+    group_identity: Identity,
 }
 
 /// A host-owned staging plan. Release after device admission.
@@ -341,8 +341,8 @@ impl<'a> Upload<'a> {
             .surfaces
             .pending_page_bytes(renderer)?
             .saturating_add(self.surfaces.pending_cube_bytes(renderer)?);
-        for key in self.surfaces.material_keys() {
-            if !renderer.has_material(key) {
+        for known in self.surfaces.material_identities() {
+            if !renderer.has_material(known.key) {
                 step_total_bytes = step_total_bytes.saturating_add(size_of::<GpuMaterial>() as u64);
             }
         }
@@ -365,12 +365,12 @@ impl<'a> Upload<'a> {
 
         let page_map = self.surfaces.admit_pages(renderer)?;
         let cube_map = self.surfaces.admit_cubes(renderer)?;
-        let mat_keys = self.surfaces.material_keys();
-        let mut mat_map = Vec::with_capacity(mat_keys.len());
-        for (idx, &key) in mat_keys.iter().enumerate() {
+        let known = self.surfaces.material_identities();
+        let mut mat_map = Vec::with_capacity(known.len());
+        for (idx, &known) in known.iter().enumerate() {
             let mat = *self.surfaces.material_at(MaterialId::new(idx as u32));
             let remapped = crate::resident::remap_material_pages(mat, &page_map, &cube_map);
-            mat_map.push(renderer.admit_material(key, remapped)?);
+            mat_map.push(renderer.admit_material(known, remapped)?);
         }
 
         commit_world_slice(renderer, spec, cursor, &mat_map, slice_chunks, slice_groups)?;
@@ -448,7 +448,7 @@ impl<'a> Upload<'a> {
                 continue;
             };
             let casts_shadow = self.surfaces.material_at(local_mat).casts_shadow;
-            let group_key = world_chunk_residency_key(
+            let group_identity = world_chunk_identity(
                 spec.world_tag,
                 graph,
                 spec.world_link,
@@ -468,7 +468,7 @@ impl<'a> Upload<'a> {
                 chunk,
                 local_mat,
                 casts_shadow,
-                group_key,
+                group_identity,
             });
         }
 
@@ -514,7 +514,7 @@ impl<'a> Upload<'a> {
                 cursor.stats.dropped_bind_error += 1;
                 continue;
             }
-            let group_key = world_chunk_residency_key(
+            let group_identity = world_chunk_identity(
                 spec.world_tag,
                 graph,
                 spec.world_link,
@@ -534,7 +534,7 @@ impl<'a> Upload<'a> {
             slice_groups.push(SliceGroup {
                 parts,
                 group,
-                group_key,
+                group_identity,
             });
         }
 
@@ -717,25 +717,25 @@ impl<'a> Upload<'a> {
         renderer: &mut crate::Renderer,
         projection: &mut crate::Projection,
         limits: &wgpu::Limits,
-        model_keys: &[ResidencyKey],
+        known: &[Identity],
     ) -> Result<Vec<ModelId>, Error> {
-        if model_keys.len() != self.pools.len() {
+        if known.len() != self.pools.len() {
             return Err(Error::Invalid("model residency key count"));
         }
         let avail = renderer.available_budget();
-        let mat_keys = self.surfaces.material_keys();
+        let materials = self.surfaces.material_identities();
         let mut needed_payload = self
             .surfaces
             .pending_page_bytes(renderer)?
             .saturating_add(self.surfaces.pending_cube_bytes(renderer)?);
         let mut needed_buckets = 0_usize;
-        for &key in &mat_keys {
-            if !renderer.has_material(key) {
+        for known in &materials {
+            if !renderer.has_material(known.key) {
                 needed_payload = needed_payload.saturating_add(size_of::<GpuMaterial>() as u64);
             }
         }
         for (idx, pool) in self.pools.iter().enumerate() {
-            if !renderer.has_model(model_keys[idx]) {
+            if !renderer.has_model(known[idx].key) {
                 let mut v_bytes = 0_u64;
                 let mut i_bytes = 0_u64;
                 for part in &pool.parts {
@@ -769,10 +769,10 @@ impl<'a> Upload<'a> {
 
         let page_map = self.surfaces.admit_pages(renderer)?;
         let cube_map = self.surfaces.admit_cubes(renderer)?;
-        let mut mat_map = Vec::with_capacity(mat_keys.len());
+        let mut mat_map = Vec::with_capacity(materials.len());
         for (idx, material) in self.surfaces.materials().enumerate() {
             let remapped = crate::resident::remap_material_pages(material, &page_map, &cube_map);
-            let id = renderer.admit_material(mat_keys[idx], remapped)?;
+            let id = renderer.admit_material(materials[idx], remapped)?;
             mat_map.push(id);
         }
         let mut model_map = Vec::with_capacity(self.pools.len());
@@ -794,7 +794,7 @@ impl<'a> Upload<'a> {
                 faces: pool.faces,
                 parts: &parts,
             };
-            let (id, added) = renderer.admit_model(model_keys[idx], &model)?;
+            let (id, added) = renderer.admit_model(known[idx], &model)?;
             if added {
                 let proj_id = projection.append_pool(pool.capacity, limits)?;
                 if proj_id != id {
@@ -863,14 +863,15 @@ fn precheck_remaining_world_budget(
             continue;
         };
         needed_payload = needed_payload.saturating_add(account_material(chunk.material));
-        let group_key = world_chunk_residency_key(
+        let group_key = world_chunk_identity(
             spec.world_tag,
             graph,
             spec.world_link,
             chunk_link.digest(),
             0,
             spec.offscreen,
-        );
+        )
+        .key;
         if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
             match &chunk.vertices {
                 WorldChunkVertices::Static(v) => {
@@ -905,14 +906,15 @@ fn precheck_remaining_world_budget(
         if group.parts.is_empty() {
             continue;
         }
-        let group_key = world_chunk_residency_key(
+        let group_key = world_chunk_identity(
             spec.world_tag,
             graph,
             spec.world_link,
             group.parts[0].digest(),
             (group_idx + 1) as u32,
             spec.offscreen,
-        );
+        )
+        .key;
         if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
             let inst_count = group.slots() as u64;
             let mut group_buckets = 0usize;
@@ -1039,13 +1041,14 @@ fn commit_world_slice(
             terrain_verts,
             indices: &item.chunk.indices,
             material: mat_id,
+            layer: item.chunk.layer,
             part_idx: 0,
         };
         let (range, added) =
-            renderer.admit_world_group(item.group_key, &[part], &[slot], !spec.offscreen)?;
+            renderer.admit_world_group(item.group_identity, &[part], &[slot], !spec.offscreen)?;
         cursor.slot_ranges.push(range);
         if added {
-            cursor.admitted_groups.push(item.group_key);
+            cursor.admitted_groups.push(item.group_identity.key);
         }
         cursor.stats.uploaded_chunks += 1;
         cursor.stats.uploaded_buckets += bucket_cost;
@@ -1080,6 +1083,7 @@ fn commit_world_slice(
                     terrain_verts: &[],
                     indices: &chunk.indices,
                     material: mat_map[local_mat.get() as usize],
+                    layer: chunk.layer,
                     part_idx: pi as u32,
                 }
             })
@@ -1110,8 +1114,12 @@ fn commit_world_slice(
         });
         let mut slots: Vec<GpuSlot> = placed.collect();
         slots.resize(item.group.slots(), planted_slot(None));
-        let (range, added) =
-            renderer.admit_world_group(item.group_key, &part_inputs, &slots, !spec.offscreen)?;
+        let (range, added) = renderer.admit_world_group(
+            item.group_identity,
+            &part_inputs,
+            &slots,
+            !spec.offscreen,
+        )?;
         match role {
             Role::Prop => {}
             Role::Standing(group) => cursor.forest.standing[group] = range.clone(),
@@ -1120,7 +1128,7 @@ fn commit_world_slice(
         }
         cursor.slot_ranges.push(range);
         if added {
-            cursor.admitted_groups.push(item.group_key);
+            cursor.admitted_groups.push(item.group_identity.key);
         }
         cursor.stats.instanced_models += 1;
         if matches!(role, Role::Prop | Role::Standing(_)) {
@@ -1221,23 +1229,22 @@ pub(crate) fn static_slot(
     }
 }
 
-fn world_chunk_residency_key(
+fn world_chunk_identity(
     tag: &[u8],
     graph: [u8; 32],
     world_link: Option<Link<asset::World>>,
     chunk_digest: [u8; 16],
     ordinal: u32,
     offscreen: bool,
-) -> ResidencyKey {
-    let mut payload = Vec::with_capacity(32 + 16 + 16 + 5);
-    payload.extend_from_slice(&graph);
+) -> Identity {
+    let mut payload = Vec::with_capacity(16 + 16 + 5);
     if let Some(link) = world_link {
         payload.extend_from_slice(&link.digest());
     }
     payload.extend_from_slice(&chunk_digest);
     payload.extend_from_slice(&ordinal.to_le_bytes());
     payload.push(u8::from(offscreen));
-    ResidencyKey::from_tagged(tag, &payload)
+    Identity::in_pack(tag, graph, &payload)
 }
 
 /// How often a texture that is laid by place repeats in a unit.

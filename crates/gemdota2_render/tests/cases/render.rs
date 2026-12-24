@@ -702,6 +702,71 @@ fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
     assert_eq!(image.color, [0, 255, 0, 255].repeat(9));
 }
 
+/// The same two panes of glass come in every pack, in packs that differ by whatever else is in them.
+#[test]
+fn panes_of_glass_lie_in_the_same_order_whichever_pack_they_come_from() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([3, 3], Batching::Indirect);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let glass = Material {
+        blend: Blend::Alpha,
+        ..unlit(0)
+    };
+    let seen_with = |pack: u8| {
+        let empty = Scene {
+            first_sequence: 0,
+            epoch: Epoch::new(10),
+            pages: &[white()],
+            materials: &[],
+            models: &[],
+            fog_size: [1, 1],
+            overlay: None,
+        };
+        let mut renderer = Renderer::new(&device, &queue, config, &empty).unwrap();
+        let panes = [("green", [0., 1., 0., 0.5]), ("blue", [0., 0., 1., 0.5])];
+        let mut spawns = vec![fog(&[255])];
+        for (name, tint) in panes {
+            let identity = |tag: &[u8]| Identity::in_pack(tag, [pack; 32], name.as_bytes());
+            let material = renderer
+                .admit_material(identity(b"material"), glass)
+                .unwrap();
+            let part = Part {
+                vertices: &vertices,
+                indices: &[0, 1, 2, 0, 2, 3],
+                material,
+                near: 0,
+                far: None,
+            };
+            let model = Model {
+                capacity: 1,
+                bones: 1,
+                faces: 0,
+                parts: &[part],
+            };
+            let (model, _) = renderer.admit_model(identity(b"model"), &model).unwrap();
+            let pane = Instance {
+                tint,
+                ..instance(0)
+            };
+            let slot = InstanceId { model, ..id(0, 1) };
+            spawns.push(Delta::Spawn(slot, pane, &[Bone::IDENTITY]));
+        }
+        renderer.prepare().unwrap();
+        apply(&mut renderer, 0, &spawns).unwrap();
+        renderer.draw(camera(), &target).unwrap();
+        pollster::block_on(renderer.snapshot(&output))
+            .unwrap()
+            .color
+    };
+    let first = seen_with(0);
+    assert_ne!(first[1], first[2], "one pane lies over the other");
+    for pack in 1..12 {
+        assert_eq!(seen_with(pack), first, "pack {pack}");
+    }
+}
+
 #[test]
 fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
     use wgpu::Features as F;

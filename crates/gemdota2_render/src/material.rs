@@ -522,27 +522,26 @@ impl<'a> Surfaces<'a> {
             .collect()
     }
 
-    /// Content-addressed GPU residency keys matching `Self::materials()` order 1:1.
+    /// What each of [`Self::materials`] is known by on the GPU.
     #[must_use]
-    pub fn material_keys(&self) -> Vec<crate::ResidencyKey> {
+    pub fn material_identities(&self) -> Vec<crate::Identity> {
         let graph = self.pack.graph();
         self.table
             .iter()
             .map(|(link, tint, mat)| {
-                let mut buf = [0u8; 81];
-                buf[..32].copy_from_slice(&graph);
-                buf[32..48].copy_from_slice(&link.digest());
+                let mut buf = [0u8; 49];
+                buf[..16].copy_from_slice(&link.digest());
                 for (slot, bits) in tint.iter().enumerate() {
-                    let off = 48 + slot * 4;
+                    let off = 16 + slot * 4;
                     buf[off..off + 4].copy_from_slice(&bits.to_le_bytes());
                 }
                 if mat.surface == Surface::Water
                     && let Some(flow) = self.flow
                 {
-                    buf[64] = 1;
-                    buf[65..81].copy_from_slice(&flow.digest());
+                    buf[32] = 1;
+                    buf[33..49].copy_from_slice(&flow.digest());
                 }
-                crate::ResidencyKey::from_tagged(b"render.material.", &buf)
+                crate::Identity::in_pack(b"render.material.", graph, &buf)
             })
             .collect()
     }

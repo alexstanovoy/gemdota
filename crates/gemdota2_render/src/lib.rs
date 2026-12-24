@@ -70,7 +70,7 @@ pub use particles::{
 };
 pub use projection::{Body, Projection};
 pub use renderer::{Renderer, SheetFrame, SheetSequence};
-pub use resident::{ResidencyBudget, StaticWorldHandle};
+pub use resident::{Identity, ResidencyBudget, StaticWorldHandle};
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
 pub use upload::{

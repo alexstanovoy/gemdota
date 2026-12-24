@@ -9,7 +9,7 @@ use crate::{
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
     pipeline::{self, Bindings, SurfacePass},
-    resident::{ResidencyBudget, Resident, ViewState, WorldPartInput},
+    resident::{Identity, ResidencyBudget, Resident, ViewState, WorldPartInput},
     state::State,
     texture,
     timer::Timer,
@@ -525,12 +525,12 @@ impl Renderer {
         }
         for (i, material) in scene.materials.iter().enumerate() {
             let key = Resident::ordinal_key(2, i);
-            let _ = resident.admit_material(rd, key, *material, &limits)?;
+            let _ = resident.admit_material(rd, key.into(), *material, &limits)?;
         }
         let mut init_pools = Vec::with_capacity(scene.models.len());
         for (i, model) in scene.models.iter().enumerate() {
             let key = Resident::ordinal_key(3, i);
-            let (_, pool) = resident.admit_model(device, key, model, &limits)?;
+            let (_, pool) = resident.admit_model(device, key.into(), model, &limits)?;
             if let Some(pool) = pool {
                 init_pools.push(pool);
             }
@@ -873,19 +873,20 @@ impl Renderer {
     /// Incrementally admit a 3D material into the append-only `MaterialTable`.
     pub fn admit_material(
         &mut self,
-        key: ResidencyKey,
+        identity: impl Into<Identity>,
         material: Material,
     ) -> Result<MaterialId, Error> {
+        let identity = identity.into();
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let mat_bytes = size_of::<GpuMaterial>() as u64;
-        if !self.resident.materials.contains(key)
+        if !self.resident.materials.contains(identity.key)
             && self.resident_bytes.saturating_add(mat_bytes) > self.config.max_bytes
         {
             return Err(Error::Limit("GPU payload"));
         }
         let (id, added) =
             self.resident
-                .admit_material(&self.render_device, key, material, &limits)?;
+                .admit_material(&self.render_device, identity, material, &limits)?;
         if added {
             self.resident_bytes = self.resident_bytes.saturating_add(mat_bytes);
         }
@@ -896,10 +897,11 @@ impl Renderer {
     /// Returns `(ModelId, true)` when newly admitted, or `(ModelId, false)` if already resident.
     pub fn admit_model(
         &mut self,
-        key: ResidencyKey,
+        identity: impl Into<Identity>,
         model: &Model<'_>,
     ) -> Result<(ModelId, bool), Error> {
-        if let Some(existing) = self.resident.model_id(key) {
+        let identity = identity.into();
+        if let Some(existing) = self.resident.model_id(identity.key) {
             return Ok((existing, false));
         }
         let geom_bytes = model.parts.iter().fold(0_u64, |acc, p| {
@@ -922,7 +924,7 @@ impl Renderer {
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let (id, pool) = self
             .resident
-            .admit_model(&self.device, key, model, &limits)?;
+            .admit_model(&self.device, identity, model, &limits)?;
         if let Some(pool) = pool {
             self.state.append_pool(pool);
             self.resident_bytes = self.resident_bytes.saturating_add(added_bytes);
@@ -939,7 +941,7 @@ impl Renderer {
 
     pub(crate) fn admit_world_group(
         &mut self,
-        group_key: ResidencyKey,
+        identity: Identity,
         parts: &[WorldPartInput<'_>],
         static_slots: &[GpuSlot],
         main_world: bool,
@@ -968,7 +970,7 @@ impl Renderer {
         let before_bytes = self.resident.geometry_and_slot_bytes();
         let (slot_range, added) = self.resident.admit_world_group(
             &self.device,
-            group_key,
+            identity,
             parts,
             static_slots.len() as u32,
             main_world,

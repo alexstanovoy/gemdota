@@ -51,13 +51,43 @@ impl StaticWorldHandle {
     }
 }
 
-/// Canonical total-order draw sort key completely independent of GPU slot, chunk, or arrival order.
+/// What a material, a model or a piece of the world is known by once it is resident.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// Its content, which differs between packs that have it differently.
+    pub key: ResidencyKey,
+    /// Its place among whatever else is drawn. No pack may change that, or what is seen through
+    /// what would change with it.
+    pub order: ResidencyKey,
+}
+
+impl Identity {
+    /// Of `what` in the pack with this root.
+    #[must_use]
+    pub fn in_pack(tag: &[u8], graph: [u8; 32], what: &[u8]) -> Self {
+        Self {
+            key: ResidencyKey::from_tagged(tag, &[&graph, what].concat()),
+            order: ResidencyKey::from_tagged(tag, what),
+        }
+    }
+}
+
+impl From<ResidencyKey> for Identity {
+    fn from(key: ResidencyKey) -> Self {
+        Self { key, order: key }
+    }
+}
+
+/// Canonical total-order draw sort key completely independent of GPU slot, chunk, arrival order
+/// or pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ResidentDrawKey {
     pub stage: u8,
+    /// What lies over what, for all that is seen through.
+    pub layer: u16,
     pub pipeline: (bool, u8, bool, u8),
-    pub material_key: ResidencyKey,
-    pub model_key: ResidencyKey,
+    pub material: ResidencyKey,
+    pub model: ResidencyKey,
     pub part: u32,
     pub near: u16,
     pub far: u16,
@@ -66,6 +96,8 @@ pub(crate) struct ResidentDrawKey {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DrawEntry {
     pub key: ResidentDrawKey,
+    /// The content of the model or piece of the world that it draws.
+    pub owner: ResidencyKey,
     pub vertex_family: VertexFamily,
     pub main_world: bool,
     /// Whether the image the water mirrors shows it.
@@ -308,7 +340,8 @@ impl<V: bytemuck::Pod> GeometryArena<V> {
 pub(crate) struct MaterialTable {
     index: BTreeMap<ResidencyKey, MaterialId>,
     pub(crate) materials: Vec<Material>,
-    pub(crate) keys: Vec<ResidencyKey>,
+    /// Where each is among the others drawn.
+    pub(crate) orders: Vec<ResidencyKey>,
     pub(crate) gpu: Vec<GpuMaterial>,
     pub(crate) bind_groups: Vec<wgpu::BindGroup>,
     pub(crate) buffer: Buffer,
@@ -335,7 +368,7 @@ impl MaterialTable {
         Self {
             index: BTreeMap::new(),
             materials: Vec::new(),
-            keys: Vec::new(),
+            orders: Vec::new(),
             gpu: Vec::new(),
             bind_groups: Vec::new(),
             buffer,
@@ -358,11 +391,12 @@ impl MaterialTable {
     pub(crate) fn admit(
         &mut self,
         rd: &RenderDevice,
-        key: ResidencyKey,
+        identity: Identity,
         material: Material,
         pages: MaterialPages<'_>,
         limits: &Limits,
     ) -> Result<(MaterialId, bool), Error> {
+        let key = identity.key;
         if let Some(&id) = self.index.get(&key) {
             return Ok((id, false));
         }
@@ -386,7 +420,7 @@ impl MaterialTable {
         }
         self.index.insert(key, id);
         self.materials.push(material);
-        self.keys.push(key);
+        self.orders.push(identity.order);
         self.gpu.push(gpu_mat);
         self.bind_groups.push(bind_group);
         Ok((id, true))
@@ -568,6 +602,8 @@ pub(crate) struct WorldPartInput<'a> {
     pub terrain_verts: &'a [TerrainVertex],
     pub indices: &'a [u32],
     pub material: MaterialId,
+    /// What it lies over, as [`WorldChunk::layer`](gemdota2_assets::WorldChunk) has it.
+    pub layer: u16,
     pub part_idx: u32,
 }
 
@@ -947,13 +983,13 @@ impl Resident {
     pub(crate) fn admit_material(
         &mut self,
         rd: &RenderDevice,
-        key: ResidencyKey,
+        identity: Identity,
         material: Material,
         limits: &Limits,
     ) -> Result<(MaterialId, bool), Error> {
         self.materials.admit(
             rd,
-            key,
+            identity,
             material,
             MaterialPages {
                 metas: &self.page_metas,
@@ -969,10 +1005,11 @@ impl Resident {
     pub(crate) fn admit_model(
         &mut self,
         device: &Device,
-        key: ResidencyKey,
+        identity: Identity,
         model: &Model<'_>,
         limits: &Limits,
     ) -> Result<(ModelId, Option<Pool>), Error> {
+        let key = identity.key;
         if let Some(&id) = self.model_index.get(&key) {
             return Ok((id, None));
         }
@@ -1154,7 +1191,8 @@ impl Resident {
                 pool.vertices = [start_vertices as u32, skinned_verts as u32];
             }
             added_entries.extend(self.expand_entries(
-                key,
+                identity,
+                0,
                 VertexFamily::Skinned,
                 false,
                 chunk_idx,
@@ -1176,7 +1214,8 @@ impl Resident {
                 ..Default::default()
             };
             added_entries.extend(self.expand_entries(
-                key,
+                identity,
+                0,
                 VertexFamily::Static,
                 false,
                 chunk_idx,
@@ -1207,7 +1246,8 @@ impl Resident {
                 ..Default::default()
             };
             added_entries.extend(self.expand_entries(
-                key,
+                identity,
+                0,
                 VertexFamily::Terrain,
                 false,
                 chunk_idx,
@@ -1237,7 +1277,7 @@ impl Resident {
 
     pub(crate) fn hide_from_mirror(&mut self, key: ResidencyKey) {
         for entry in &mut self.entries {
-            if entry.key.model_key == key {
+            if entry.owner == key {
                 entry.mirrored = false;
             }
         }
@@ -1252,12 +1292,13 @@ impl Resident {
     pub(crate) fn admit_world_group(
         &mut self,
         device: &Device,
-        group_key: ResidencyKey,
+        identity: Identity,
         parts: &[WorldPartInput<'_>],
         instance_count: u32,
         main_world: bool,
         limits: &Limits,
     ) -> Result<(Range<u32>, bool), Error> {
+        let group_key = identity.key;
         if let Some(existing) = self.world_group_index.get(&group_key) {
             return Ok((existing.clone(), false));
         }
@@ -1354,7 +1395,8 @@ impl Resident {
                 ..Default::default()
             };
             added_entries.extend(self.expand_entries(
-                group_key,
+                identity,
+                part.layer,
                 part.family,
                 main_world,
                 chunk_idx,
@@ -1388,7 +1430,7 @@ impl Resident {
             return (Vec::new(), self.slots_count);
         }
         self.entries
-            .retain(|entry| !removed_keys.contains(&entry.key.model_key));
+            .retain(|entry| !removed_keys.contains(&entry.owner));
         self.draws_dirty = true;
         if !self
             .entries
@@ -1444,7 +1486,8 @@ impl Resident {
 
     fn expand_entries(
         &self,
-        model_key: ResidencyKey,
+        owner: Identity,
+        layer: u16,
         family: VertexFamily,
         main_world: bool,
         chunk_index: u16,
@@ -1453,18 +1496,20 @@ impl Resident {
         let mut added = Vec::new();
         for (bucket, draw, part_idx, near, far) in buckets {
             let mat = self.materials.materials[bucket.material as usize];
-            let mat_key = self.materials.keys[bucket.material as usize];
+            let material = self.materials.orders[bucket.material as usize];
             if mat.casts_shadow {
                 added.push(DrawEntry {
                     key: ResidentDrawKey {
                         stage: Stage::Shadow as u8,
+                        layer: 0,
                         pipeline: (true, mat.blend as u8, mat.double_sided, family as u8),
-                        material_key: mat_key,
-                        model_key,
+                        material,
+                        model: owner.order,
                         part: part_idx,
                         near,
                         far,
                     },
+                    owner: owner.key,
                     vertex_family: family,
                     main_world,
                     mirrored: false,
@@ -1486,13 +1531,19 @@ impl Resident {
             added.push(DrawEntry {
                 key: ResidentDrawKey {
                     stage: stage as u8,
+                    layer: if stage == Stage::Transparent {
+                        layer
+                    } else {
+                        0
+                    },
                     pipeline: (false, mat.blend as u8, mat.double_sided, family as u8),
-                    material_key: mat_key,
-                    model_key,
+                    material,
+                    model: owner.order,
                     part: part_idx,
                     near,
                     far,
                 },
+                owner: owner.key,
                 vertex_family: family,
                 main_world,
                 mirrored: stage == Stage::Opaque,

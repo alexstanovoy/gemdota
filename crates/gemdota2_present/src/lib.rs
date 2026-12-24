@@ -41,7 +41,7 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_render::{
-    Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, InstanceId,
+    Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, Identity, InstanceId,
     LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
     MAX_ANIM_BONES, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
     OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
@@ -101,13 +101,12 @@ struct ParticleModelKey {
 }
 
 impl ParticleModelKey {
-    fn residency_key(self, graph: [u8; 32]) -> ResidencyKey {
-        let mut buf = [0u8; 58];
-        buf[..32].copy_from_slice(&graph);
-        buf[32..48].copy_from_slice(&self.link.digest());
-        buf[48..50].copy_from_slice(&self.skin.to_le_bytes());
-        buf[50..].copy_from_slice(&self.mask.to_le_bytes());
-        ResidencyKey::from_tagged(b"particle.model.", &buf)
+    fn identity(self, graph: [u8; 32]) -> Identity {
+        let mut buf = [0u8; 26];
+        buf[..16].copy_from_slice(&self.link.digest());
+        buf[16..18].copy_from_slice(&self.skin.to_le_bytes());
+        buf[18..].copy_from_slice(&self.mask.to_le_bytes());
+        Identity::in_pack(b"particle.model.", graph, &buf)
     }
 }
 
@@ -130,7 +129,7 @@ struct DrawnModel {
 /// A model to upload as a pool of `capacity` instances.
 #[derive(Clone, Copy)]
 struct ModelPoolSpec {
-    key: ResidencyKey,
+    identity: Identity,
     link: Link<Model>,
     skin: u16,
     /// The mesh groups shown. None shows the model's usual ones.
@@ -2830,12 +2829,11 @@ fn model_reach(model: &Model, mask: u64) -> f32 {
     farthest.sqrt()
 }
 
-fn actor_model_key(graph: [u8; 32], link: Link<Model>, skin: u16) -> ResidencyKey {
-    let mut buf = [0u8; 50];
-    buf[..32].copy_from_slice(&graph);
-    buf[32..48].copy_from_slice(&link.digest());
-    buf[48..50].copy_from_slice(&skin.to_le_bytes());
-    ResidencyKey::from_tagged(b"actor.model.", &buf)
+fn actor_model_identity(graph: [u8; 32], link: Link<Model>, skin: u16) -> Identity {
+    let mut buf = [0u8; 18];
+    buf[..16].copy_from_slice(&link.digest());
+    buf[16..].copy_from_slice(&skin.to_le_bytes());
+    Identity::in_pack(b"actor.model.", graph, &buf)
 }
 
 fn placeholder_overlay_page() -> Page<'static> {
@@ -3038,7 +3036,7 @@ impl GpuScene {
         }
         let capacity = actor_pool_capacity(is_hero);
         let spec = ModelPoolSpec {
-            key: actor_model_key(pack.graph(), link, skin),
+            identity: actor_model_identity(pack.graph(), link, skin),
             link,
             skin,
             mask: None,
@@ -3100,7 +3098,7 @@ impl GpuScene {
             &mut self.renderer,
             &mut self.projection,
             &gpu::limits(),
-            &[spec.key],
+            &[spec.identity],
         ) {
             Ok(mapped) => Ok(mapped
                 .first()
@@ -3979,7 +3977,7 @@ impl GpuScene {
             return Ok(false);
         };
         let spec = ModelPoolSpec {
-            key: key.residency_key(pack.graph()),
+            identity: key.identity(pack.graph()),
             link: key.link,
             skin: key.skin,
             mask: Some(key.mask),
@@ -3993,7 +3991,7 @@ impl GpuScene {
             }
             ModelAdmission::Resident(resident) => {
                 // Build 7029's water mirrors nothing that particles draw.
-                self.renderer.hide_from_mirror(spec.key);
+                self.renderer.hide_from_mirror(spec.identity.key);
                 let pool = ParticleModelPool {
                     model: resident,
                     bones: model.bones.len(),
