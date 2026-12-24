@@ -164,6 +164,9 @@ pub(super) fn compose(
 
 struct Cell<T> {
     host: PanelId,
+    /// The button and the tab over it, which have the tooltip. The tabs beside them, as that of the
+    /// card of spells, have none in the stock layout.
+    told: PanelId,
     button: PanelId,
     icon: PanelId,
     sweep: PanelId,
@@ -195,6 +198,7 @@ impl<T: Clone + Eq> Cell<T> {
         };
         Ok(Self {
             host,
+            told: ui.resolve(host, "ButtonAndLevel")?,
             button: ui.resolve(host, "AbilityButton")?,
             icon: ui.resolve(host, if item { "ItemImage" } else { "AbilityImage" })?,
             sweep: ui.resolve(host, "CooldownOverlay")?,
@@ -451,8 +455,9 @@ impl Slots {
         self.abilities.iter().map(|c| c.button)
     }
 
-    pub fn hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
-        self.abilities.iter().map(|c| c.host)
+    /// The part of each slot that has the tooltip of its ability.
+    pub fn told_parts(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.abilities.iter().map(|c| c.told)
     }
 
     pub fn level_up_tabs(&self) -> impl Iterator<Item = Option<PanelId>> + '_ {

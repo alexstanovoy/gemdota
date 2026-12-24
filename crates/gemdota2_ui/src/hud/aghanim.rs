@@ -153,9 +153,13 @@ pub(super) fn bind_option(
     upgrades: &[Upgrade],
 ) -> Result<(), Error> {
     bind_rows(ui, parent, upgrades, true)?;
-    ui.toggle(parent, "MultipleOptions", true)?;
-    ui.toggle(parent, &format!("Option{}", option + 1), true)?;
+    mark_option(ui, parent, option, true)?;
     ui.number(parent, "option_index", option as i32 + 1)
+}
+
+fn mark_option(ui: &mut Ui, parent: PanelId, option: usize, is_one: bool) -> Result<(), Error> {
+    ui.toggle(parent, "MultipleOptions", is_one)?;
+    ui.toggle(parent, &format!("Option{}", option + 1), is_one)
 }
 
 fn costs(ui: &mut Ui, row: PanelId, upgrade: &Upgrade) -> Result<(), Error> {
@@ -189,9 +193,8 @@ pub(super) fn bind(ui: &mut Ui, window: PanelId, status: &AghanimStatus) -> Resu
                 bind_option(ui, panel, option, upgrades)?;
             } else {
                 bind_rows(ui, panel, upgrades, false)?;
+                mark_option(ui, panel, option, false)?;
             }
-            ui.toggle(panel, "MultipleOptions", choice.is_some())?;
-            ui.toggle(panel, &format!("Option{}", option + 1), choice.is_some())?;
             ui.toggle(panel, "Choosen", choice == Some(Choice::Chosen))?;
             ui.toggle(panel, "Inactive", choice == Some(Choice::Declined))?;
         }

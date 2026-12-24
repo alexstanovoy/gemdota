@@ -20,6 +20,8 @@ pub struct Unready {
 pub(super) struct CursorCooldown {
     panel: PanelId,
     sweep: PanelId,
+    /// How far beside the cursor the stock sheet has it.
+    aside: LayoutUnit,
     shown: Option<Unready>,
 }
 
@@ -29,6 +31,7 @@ impl CursorCooldown {
         ui.set_visible(panel, false)?;
         Ok(Self {
             panel,
+            aside: ui.panel(panel)?.style.layout.margin[3].resolve(LayoutUnit::ZERO),
             sweep: ui.resolve(panel, "CursorCooldownRadialSweep")?,
             shown: None,
         })
@@ -61,7 +64,7 @@ impl CursorCooldown {
         ui.set_panel_placement(
             self.panel,
             PanelPlacement {
-                margin_left: Some(place(0, unready.cursor[0])),
+                margin_left: Some(place(0, unready.cursor[0] + self.aside)),
                 margin_top: Some(place(1, unready.cursor[1])),
                 ..PanelPlacement::default()
             },

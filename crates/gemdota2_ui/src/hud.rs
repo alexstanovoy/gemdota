@@ -314,8 +314,9 @@ impl Hud {
     pub fn ability_buttons(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.slots.buttons()
     }
+    /// The part of each slot that has the tooltip of its ability.
     pub fn ability_hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
-        self.slots.hosts()
+        self.slots.told_parts()
     }
     pub fn ability_level_up_tabs(&self) -> impl Iterator<Item = Option<PanelId>> + '_ {
         self.slots.level_up_tabs()
