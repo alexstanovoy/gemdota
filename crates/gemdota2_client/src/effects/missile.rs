@@ -66,7 +66,21 @@ impl EffectStage {
     /// Starts every system of a missile.
     fn start_missile(&mut self, seen: &Missile<'_>, since: Option<i64>) {
         let missile = seen.missile;
-        let Some(by) = missile.inflictor else {
+        // An attack that carries an orb looks like the orb.
+        let orb = missile
+            .inflictor
+            .is_none()
+            .then(|| self.arms.orb_of(missile.id));
+        let orb = orb.flatten().map(|orb| (orb, Trigger::Orb));
+        let own = missile.inflictor.map(|by| {
+            let on = if missile.homing {
+                Trigger::Homing
+            } else {
+                Trigger::Flight
+            };
+            (by, on)
+        });
+        let Some((by, on)) = own.or(orb) else {
             let template = projectile_template_key(missile, seen.figures.around.frame);
             let tree = template.and_then(|key| self.unit_projectiles.get(key));
             if let Some(tree) = tree.cloned() {
@@ -74,8 +88,8 @@ impl EffectStage {
             }
             return;
         };
-        let level = level_of(seen.figures.unit(missile.source), missile.inflictor);
-        for entry in self.missile_entries(by, missile.homing, level) {
+        let level = level_of(seen.figures.unit(missile.source), Some(by));
+        for entry in self.missile_entries(by, on, level) {
             let drawn = Drawn {
                 entry: &entry,
                 level,
@@ -139,12 +153,7 @@ impl EffectStage {
     }
 
     /// What draws a missile of an ability or an item.
-    fn missile_entries(&self, by: Inflictor, homing: bool, level: Option<u8>) -> Vec<Arc<Entry>> {
-        let on = if homing {
-            Trigger::Homing
-        } else {
-            Trigger::Flight
-        };
+    fn missile_entries(&self, by: Inflictor, on: Trigger, level: Option<u8>) -> Vec<Arc<Entry>> {
         let entries = Subject::of(by).map_or(&[][..], |subject| self.book.of(on, subject));
         let entries = entries.iter().filter(|entry| entry.is_at(level));
         entries.cloned().collect()
@@ -189,6 +198,13 @@ pub(super) struct Homing {
     covers_target: bool,
 }
 
+/// Where a unit was on the last frame that had it: its feet, and where it is hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Stance {
+    pub ground: FxVec3,
+    pub hit: FxVec3,
+}
+
 /// The units of a frame as they are drawn, for what leaves and meets their bodies.
 #[derive(Clone, Copy)]
 pub(super) struct Figures<'a> {
@@ -199,6 +215,13 @@ pub(super) struct Figures<'a> {
 impl<'a> Figures<'a> {
     pub fn unit(&self, id: Option<EntityId>) -> Option<&'a UnitView> {
         self.around.frame.unit(id?).map(|unit| unit.observation())
+    }
+
+    /// How large the model of a unit is, from one corner of the box around it to the opposite one.
+    pub fn size(&self, id: Option<EntityId>) -> Option<f32> {
+        let template = self.unit(id)?.template?;
+        let meta = self.combat_meta.get(template.key()?)?;
+        meta.model_diagonal.map(f32::from)
     }
 }
 
@@ -243,6 +266,14 @@ impl Figures<'_> {
         let Surroundings { terrain, poses, .. } = self.around;
         let posed = poses.throwing_attachment(unit, terrain, attachment);
         posed.unwrap_or_else(|| self.above(unit, |meta| meta.attack_attach_z))
+    }
+
+    /// Where a unit stands, for when it is gone.
+    pub fn stance(&self, unit: &UnitSample<'_>) -> Stance {
+        Stance {
+            ground: root_of(unit, self.around.terrain).position,
+            hit: self.above(unit, |meta| meta.hitloc_z).position,
+        }
     }
 
     /// Where a unit is hit.
@@ -336,7 +367,12 @@ impl Missile<'_> {
         let mut launch = Box::new(homing.flight.launched());
         self.figures.tie(&homing, &mut launch);
         match drawn {
-            Some(Drawn { entry, level }) => set_numbers(entry, level, &mut launch),
+            Some(Drawn { entry, level }) => {
+                set_numbers(entry, level, &mut launch);
+                if entry.cue.on == Trigger::Orb {
+                    launch.complete();
+                }
+            }
             // Stock gives an attack's missile no other points.
             None => launch.complete(),
         }

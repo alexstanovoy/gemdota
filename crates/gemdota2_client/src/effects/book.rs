@@ -4,7 +4,7 @@ use crate::hydrate::{self, Hydrated, ParticleTree};
 use dotaoss_core::Dec;
 use dotaoss_proto::{AbilityId, EffectId, Inflictor, ItemId, UnitTemplateId};
 use gemdota2_assets::{
-    Assets, Cue, MatchDescriptor, Pack, ParticleBinding, Source, Trigger, texture::Class,
+    Assets, Cue, MatchDescriptor, Pack, ParticleBinding, Source, Trigger, Who, texture::Class,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -71,6 +71,12 @@ impl Entry {
     pub fn is_at(&self, level: Option<u8>) -> bool {
         let level = level.unwrap_or(1).max(1);
         self.cue.level.is_none_or(|own| own == level)
+    }
+
+    /// Whether any of its points is on them.
+    pub fn names(&self, who: Who) -> bool {
+        let mut points = self.cue.points.iter();
+        points.any(|point| matches!(&point.source, Source::Place(place) if place.who == who))
     }
 
     /// How far above the ground a missile of it sets out.

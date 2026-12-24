@@ -32,6 +32,14 @@ tags! {
         ChannelEnd = 9,
         // An ability covers some ground, wherever it was aimed.
         Ground = 10,
+        // A unit that has it lands a blow of its own.
+        Blow = 11,
+        // An attack that carries an ability flies at its target.
+        Orb = 12,
+        // What an ability has laid blows up.
+        Blast = 13,
+        // The next blow of a unit has an ability to go with it.
+        Ready = 14,
     }
 }
 
@@ -45,6 +53,12 @@ tags! {
         Bearer = 2,
         // Where it is aimed at on the ground.
         Point = 3,
+        // Whom the same caster has bound to the bearer.
+        Partner = 4,
+        // What it struck before it leapt on to the target, or the caster.
+        Previous = 5,
+        // Each of those a blow struck besides its target, one to a point.
+        Struck = 6,
     }
 }
 
@@ -61,6 +75,15 @@ tags! {
         // Those on the half of the map that is Radiant's, or Dire's.
         OnRadiantGround = 4,
         OnDireGround = 5,
+        // Those on the side of who it comes from.
+        Friends = 6,
+        // Only what a hero itself does, or only what a copy of one does.
+        Originals = 7,
+        Copies = 8,
+        // Only what it leaps to from another one.
+        Leaps = 9,
+        // Only whom it was aimed at, and not whom it went on to from there.
+        Aimed = 10,
     }
 }
 
@@ -74,12 +97,24 @@ pub enum Amount {
     Duration,
     /// How often one value goes into another, as how long a way takes at some speed.
     Quotient(Quotient),
+    /// How many a blow struck besides its target.
+    Struck,
+    /// One while the caster lacks no health, and otherwise zero.
+    Unhurt,
+    /// How many of the modifier the bearer has.
+    Stacks,
+    /// From one corner of the box around the bearer's model to the opposite one.
+    Size,
 }
 wire_enum!(Amount {
     0 => Number(value),
     1 => Value(name),
     2 => Duration,
     3 => Quotient(quotient),
+    4 => Struck,
+    5 => Unhurt,
+    6 => Stacks,
+    7 => Size,
 });
 
 /// Two values of the ability by their names.
@@ -211,6 +246,8 @@ pub struct Cue {
     /// How many seconds after the fact.
     pub delay: Option<Amount>,
     pub until: Until,
+    /// Nothing of it is left once it has ended, where others fade.
+    pub is_cut: bool,
     pub points: Vec<CuePoint>,
     /// What changes once a missile has caught something and turns back.
     pub caught: Vec<CuePoint>,
@@ -222,6 +259,7 @@ wire!(Cue {
     bearers,
     delay,
     until,
+    is_cut,
     points,
     caught
 });

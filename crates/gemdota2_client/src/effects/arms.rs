@@ -1,0 +1,393 @@
+//! What the blows of a unit do besides their damage: the orb a missile carries, the sweep of a
+//! blow, the way lightning leaps, and what blows up. A match tells of each blow, and not of these.
+
+use super::{
+    acts::{LEAP_MICROS, Parties, level_of},
+    book::{Book, Subject},
+    missile::Stance,
+};
+use dotaoss_core::Behavior;
+use dotaoss_proto::{
+    AbilityId, AbilityView, DamageKind, EntityId, EventKind, Inflictor, ItemView, StatusFlags,
+    UnitKind, UnitView, Vec2, WorldView,
+};
+use gemdota2_assets::Trigger;
+use gemdota2_engine::api::TickContext;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// More missiles of attacks than are in the air at once.
+const MOST_ORBS: usize = 64;
+
+#[derive(Debug, Default)]
+pub(super) struct Arms {
+    /// The orb each unit had ready on the tick before.
+    loaded: BTreeMap<EntityId, Inflictor>,
+    /// The abilities with systems for blows that had no cooldown left then.
+    ready: BTreeSet<(EntityId, AbilityId)>,
+    /// The attacks in the air that carry one, the newest last.
+    orbs: VecDeque<Shot>,
+    /// The orb a unit has just used by hand, and when.
+    by_hand: BTreeMap<EntityId, (AbilityId, i64)>,
+    /// What each ability or item of a unit struck last.
+    leaps: BTreeMap<(EntityId, Inflictor), Victim>,
+    /// What stood there on the tick before and can blow up.
+    laid: Vec<Laid>,
+}
+
+/// Whom an act struck, where that one stood then, and when.
+#[derive(Clone, Copy, Debug)]
+struct Victim {
+    unit: EntityId,
+    stood: Option<Stance>,
+    micros: i64,
+}
+
+/// An attack in the air: its missile, who let it go and the orb it carries.
+#[derive(Clone, Copy, Debug)]
+struct Shot {
+    missile: EntityId,
+    source: EntityId,
+    orb: Inflictor,
+}
+
+/// A unit that is there to blow up, and whose it is.
+#[derive(Clone, Copy, Debug)]
+struct Laid {
+    unit: EntityId,
+    owner: EntityId,
+    by: Inflictor,
+    at: Vec2,
+}
+
+impl Arms {
+    /// The orb that an attack carries.
+    pub fn orb_of(&self, missile: EntityId) -> Option<Inflictor> {
+        self.shot(missile).map(|shot| shot.orb)
+    }
+
+    fn shot(&self, missile: EntityId) -> Option<Shot> {
+        let mut shots = self.orbs.iter().rev();
+        shots.find(|shot| shot.missile == missile).copied()
+    }
+
+    pub fn observe(&mut self, event: &EventKind, book: &Book, micros: i64) {
+        let begun = match event {
+            EventKind::AbilityCast {
+                caster, ability, ..
+            } => {
+                if is_orb(*ability, book) {
+                    self.by_hand.insert(*caster, (*ability, micros));
+                }
+                Some((*caster, Inflictor::Ability(*ability)))
+            }
+            EventKind::ItemProc { item, carrier, .. } => {
+                carrier.map(|carrier| (carrier, Inflictor::Item(*item)))
+            }
+            EventKind::ProjectileLaunched {
+                missile,
+                source: Some(source),
+                inflictor: None,
+                ..
+            } => {
+                self.launch(*missile, **source, micros);
+                None
+            }
+            _ => None,
+        };
+        // It begins anew, at the caster.
+        if let Some(begun) = begun {
+            self.leaps.remove(&begun);
+        }
+    }
+
+    fn launch(&mut self, missile: EntityId, source: EntityId, micros: i64) {
+        let by_hand = self.by_hand.get(&source);
+        let by_hand = by_hand.filter(|(_, at)| *at == micros);
+        let by_hand = by_hand.map(|(orb, _)| Inflictor::Ability(*orb));
+        let Some(orb) = by_hand.or_else(|| self.loaded.get(&source).copied()) else {
+            return;
+        };
+        if self.orbs.len() == MOST_ORBS {
+            self.orbs.pop_front();
+        }
+        self.orbs.push_back(Shot {
+            missile,
+            source,
+            orb,
+        });
+    }
+
+    /// Has the parties know whom the same act of the same unit struck before this one.
+    pub fn leap(&mut self, parties: &mut Parties, by: Inflictor, micros: i64) {
+        let (Some(caster), Some(unit)) = (parties.caster, parties.target) else {
+            return;
+        };
+        let victim = Victim {
+            unit,
+            stood: parties.target_stood,
+            micros,
+        };
+        let before = self.leaps.insert((caster, by), victim);
+        let before =
+            before.filter(|before| micros - before.micros <= LEAP_MICROS && before.unit != unit);
+        parties.previous = before.map(|before| before.unit);
+        parties.previous_stood = before.and_then(|before| before.stood);
+    }
+
+    /// Every blow of a tick that does something of its own, with whom it struck.
+    pub fn blows(
+        &self,
+        ctx: &TickContext<'_>,
+        view: &WorldView,
+        book: &Book,
+    ) -> Vec<(Subject, Parties)> {
+        let mut blows = self.bursts(ctx, view);
+        blows.extend(self.sweeps(ctx, view, book));
+        blows
+    }
+
+    /// The orbs that have reached whom they were let go at.
+    fn bursts(&self, ctx: &TickContext<'_>, view: &WorldView) -> Vec<(Subject, Parties)> {
+        let landed = ctx.facts().filter_map(|fact| {
+            let EventKind::ProjectileEnded {
+                missile,
+                target: Some(target),
+                ..
+            } = fact.event()
+            else {
+                return None;
+            };
+            let shot = self.shot(*missile)?;
+            // It is told of the damage of those that do not miss.
+            let is_hit = ctx.facts().any(|fact| {
+                matches!(fact.event(), EventKind::Damaged { source: Some(source), target: struck, inflictor: None, .. }
+                    if *source == shot.source && struck == target)
+            });
+            let parties = Parties {
+                caster: Some(shot.source),
+                target: Some(*target),
+                bearer: Some(*target),
+                foes: true,
+                level: level_of(view.unit(shot.source), Some(shot.orb)),
+                ..Parties::default()
+            };
+            is_hit.then_some((Subject::of(shot.orb)?, parties))
+        });
+        landed.collect()
+    }
+
+    /// The blows that sweep.
+    fn sweeps(
+        &self,
+        ctx: &TickContext<'_>,
+        view: &WorldView,
+        book: &Book,
+    ) -> Vec<(Subject, Parties)> {
+        let is_shot = |unit: EntityId| {
+            ctx.facts().any(|fact| {
+                matches!(fact.event(), EventKind::ProjectileEnded { target, .. } if *target == Some(unit))
+            })
+        };
+        let mut blows = Vec::new();
+        for fact in ctx.facts() {
+            let EventKind::Damaged {
+                source: Some(source),
+                target,
+                kind: DamageKind::Physical,
+                inflictor: None,
+                ..
+            } = fact.event()
+            else {
+                continue;
+            };
+            let (Some(unit), Some(victim)) = (view.unit(*source), view.unit(*target)) else {
+                continue;
+            };
+            if unit.team == victim.team || !is_swept(victim.kind) || is_shot(*target) {
+                continue;
+            }
+            for by in sweeps_of(unit, book) {
+                let mut parties = Parties {
+                    caster: Some(*source),
+                    target: Some(*target),
+                    bearer: Some(*target),
+                    foes: true,
+                    level: level_of(Some(unit), Some(by)),
+                    ..Parties::default()
+                };
+                for other in ctx.facts() {
+                    if let EventKind::Damaged {
+                        source: Some(own),
+                        target: struck,
+                        inflictor: Some(with),
+                        ..
+                    } = other.event()
+                        && own == source
+                        && *with == by
+                    {
+                        parties.struck.add(*struck);
+                    }
+                }
+                let Some(subject) = Subject::of(by) else {
+                    continue;
+                };
+                if self.goes_off(unit, by) {
+                    blows.push((subject, parties));
+                }
+            }
+        }
+        blows
+    }
+
+    /// What went off on a tick, and where: it is gone without a death, and its ability struck.
+    pub fn blasts(&self, ctx: &TickContext<'_>, view: &WorldView) -> Vec<(Subject, Vec2, Parties)> {
+        let is_dead = |unit: EntityId| {
+            ctx.facts().any(
+                |fact| matches!(fact.event(), EventKind::Died { unit: dead, .. } if *dead == unit),
+            )
+        };
+        let struck = |laid: &Laid| {
+            ctx.facts().any(|fact| {
+                matches!(fact.event(), EventKind::Damaged { source: Some(source), inflictor: Some(with), .. }
+                    if *source == laid.owner && *with == laid.by)
+            })
+        };
+        let gone = self
+            .laid
+            .iter()
+            .filter(|laid| view.unit(laid.unit).is_none());
+        let blown = gone.filter(|laid| struck(laid) && !is_dead(laid.unit));
+        let told = blown.filter_map(|laid| {
+            let parties = Parties {
+                caster: Some(laid.owner),
+                level: level_of(view.unit(laid.owner), Some(laid.by)),
+                ..Parties::default()
+            };
+            Some((Subject::of(laid.by)?, laid.at, parties))
+        });
+        told.collect()
+    }
+
+    /// Whether an attack that has to cool down after it went off with this blow.
+    fn goes_off(&self, unit: &UnitView, by: Inflictor) -> bool {
+        let Inflictor::Ability(ability) = by else {
+            return true;
+        };
+        let mut held = unit.abilities.iter();
+        let held = held.find(|held| held.id == ability);
+        // Who has it from somebody else has no such ability.
+        held.is_none_or(|held| {
+            let went_off =
+                || held.cooldown_left.count() > 0 && self.ready.contains(&(unit.id, ability));
+            !cools_down(ability) || went_off()
+        })
+    }
+
+    /// Keeps what the units of a tick have ready for the next one, and forgets what is over.
+    pub fn ready(&mut self, view: &WorldView, book: &Book, micros: i64) {
+        self.by_hand.retain(|_, (_, at)| *at == micros);
+        self.leaps
+            .retain(|_, struck| micros - struck.micros <= LEAP_MICROS);
+        self.loaded.clear();
+        self.ready.clear();
+        self.laid.clear();
+        for unit in &view.units {
+            self.laid.extend(laid_by(unit, book));
+            let is_silenced = unit.statuses.bits & StatusFlags::SILENCED != 0;
+            let held = unit.abilities.iter();
+            for held in held.filter(|held| is_ready(held)) {
+                if !book.of(Trigger::Blow, Subject::Ability(held.id)).is_empty() {
+                    self.ready.insert((unit.id, held.id));
+                }
+                if held.on
+                    && !is_silenced
+                    && !unit.is_illusion
+                    && can_pay(unit, held)
+                    && is_orb(held.id, book)
+                {
+                    let orb = Inflictor::Ability(held.id);
+                    self.loaded.entry(unit.id).or_insert(orb);
+                }
+            }
+            // What is only carried shows on the attacks that carry nothing else.
+            let pockets = in_pockets(unit).filter(|held| held.cooldown_left.count() == 0);
+            let mut pockets = pockets.map(|held| Inflictor::Item(held.id));
+            let orb = pockets.find(|by| has_missile(*by, book));
+            if let Some(orb) = orb {
+                self.loaded.entry(unit.id).or_insert(orb);
+            }
+        }
+    }
+}
+
+/// Whether a unit has learned an ability and does not have to wait for it.
+pub(super) fn is_ready(held: &AbilityView) -> bool {
+    held.level != Some(0) && held.cooldown_left.count() == 0
+}
+
+/// An ability that rides on attacks.
+fn is_attack(ability: AbilityId) -> bool {
+    let def = dotaoss_core::ability_def(ability);
+    def.is_some_and(|def| {
+        def.behavior.has(Behavior::ATTACK) && def.behavior.has(Behavior::AUTOCAST)
+    })
+}
+
+/// One of those that has a missile of its own.
+fn is_orb(ability: AbilityId, book: &Book) -> bool {
+    is_attack(ability) && has_missile(Inflictor::Ability(ability), book)
+}
+
+fn has_missile(by: Inflictor, book: &Book) -> bool {
+    Subject::of(by).is_some_and(|subject| !book.of(Trigger::Orb, subject).is_empty())
+}
+
+fn laid_by(unit: &UnitView, book: &Book) -> Option<Laid> {
+    unit.effects.iter().find_map(|worn| {
+        let (owner, by) = (worn.caster?, worn.inflictor?);
+        let is_own = unit.summoned_by == Some(by);
+        let blows_up = !book.of(Trigger::Blast, Subject::of(by)?).is_empty();
+        (is_own && blows_up).then_some(Laid {
+            unit: unit.id,
+            owner,
+            by,
+            at: unit.pos,
+        })
+    })
+}
+
+fn can_pay(unit: &UnitView, held: &AbilityView) -> bool {
+    held.mana_cost.is_none_or(|cost| cost <= unit.mana)
+}
+
+fn cools_down(ability: AbilityId) -> bool {
+    let data = ability.key().and_then(dotaoss_core::ability_data);
+    let takes_time = |data: &dotaoss_core::AbilityData| data.cooldown.iter().any(|ms| ms.0 > 0);
+    is_attack(ability) && data.is_some_and(takes_time)
+}
+
+/// Whether a blow at it reaches those around it as well.
+fn is_swept(kind: UnitKind) -> bool {
+    !dotaoss_core::kind_def(kind).structure && !matches!(kind, UnitKind::Ward | UnitKind::Courier)
+}
+
+/// The items that a unit has at hand.
+fn in_pockets(unit: &UnitView) -> impl Iterator<Item = &ItemView> {
+    let pockets = dotaoss_proto::limits::INVENTORY_SLOTS;
+    unit.items.iter().take(pockets).flatten()
+}
+
+/// Everything a unit has that does something with each of its blows: what it has learned, what it
+/// carries, and what others have put on it.
+fn sweeps_of(unit: &UnitView, book: &Book) -> BTreeSet<Inflictor> {
+    let learned = unit.abilities.iter().filter(|held| held.level != Some(0));
+    let learned = learned.map(|held| Inflictor::Ability(held.id));
+    let worn = unit.effects.iter().filter_map(|worn| worn.inflictor);
+    let carried = in_pockets(unit).map(|held| Inflictor::Item(held.id));
+    let all = learned.chain(carried).chain(worn);
+    all.filter(|by| {
+        let subject = Subject::of(*by);
+        subject.is_some_and(|subject| !book.of(Trigger::Blow, subject).is_empty())
+    })
+    .collect()
+}

@@ -107,7 +107,9 @@ fn check_values(
     });
     let said = said.chain(cue.until.amount()).chain(&cue.delay);
     let names = said.flat_map(|amount| match amount {
-        Amount::Number(_) => Vec::new(),
+        Amount::Number(_) | Amount::Struck | Amount::Unhurt | Amount::Stacks | Amount::Size => {
+            Vec::new()
+        }
         Amount::Duration if is_worn => Vec::new(),
         Amount::Duration => vec![
             ["duration", "AbilityDuration"]
@@ -173,6 +175,7 @@ pub fn worn_by_unit(name: &str, system: &str) -> Row {
             bearers: Bearers::All,
             delay: None,
             until: Until::Unit,
+            is_cut: false,
             points: vec![CuePoint {
                 index: 0,
                 source: Source::Place(bearer),
@@ -190,13 +193,20 @@ fn row(line: &str) -> Option<Row> {
     let mut words = until.split(' ');
     let until = end(words.next()?)?;
     let (mut level, mut delay, mut bearers) = (None, None, Bearers::All);
+    let mut is_cut = false;
     for word in words {
         match word.split_once(':').unwrap_or((word, "")) {
             ("level", number) => level = Some(number.parse().ok()?),
             ("delay", seconds) => delay = Some(amount(seconds)?),
+            ("cut", "") => is_cut = true,
             ("own", "") => bearers = Bearers::Caster,
             ("others", "") => bearers = Bearers::Others,
             ("foes", "") => bearers = Bearers::Foes,
+            ("friends", "") => bearers = Bearers::Friends,
+            ("originals", "") => bearers = Bearers::Originals,
+            ("copies", "") => bearers = Bearers::Copies,
+            ("leaps", "") => bearers = Bearers::Leaps,
+            ("aimed", "") => bearers = Bearers::Aimed,
             ("radiant_ground", "") => bearers = Bearers::OnRadiantGround,
             ("dire_ground", "") => bearers = Bearers::OnDireGround,
             _ => return None,
@@ -213,6 +223,7 @@ fn row(line: &str) -> Option<Row> {
             bearers,
             delay,
             until,
+            is_cut,
             points: points(said)?,
             caught: points(caught)?,
         },
@@ -232,6 +243,10 @@ fn trigger(name: &str) -> Option<Trigger> {
         "unit" => Trigger::Unit,
         "channel_end" => Trigger::ChannelEnd,
         "ground" => Trigger::Ground,
+        "blow" => Trigger::Blow,
+        "orb" => Trigger::Orb,
+        "blast" => Trigger::Blast,
+        "ready" => Trigger::Ready,
         _ => return None,
     })
 }
@@ -263,6 +278,10 @@ fn amount(text: &str) -> Option<Amount> {
     }
     Some(match text.strip_prefix('$') {
         Some("duration") => Amount::Duration,
+        Some("struck") => Amount::Struck,
+        Some("unhurt") => Amount::Unhurt,
+        Some("stacks") => Amount::Stacks,
+        Some("size") => Amount::Size,
         Some(name) => Amount::Value(name.to_owned()),
         None => {
             let number: f32 = text.parse().ok()?;
@@ -271,17 +290,23 @@ fn amount(text: &str) -> Option<Amount> {
     })
 }
 
-/// `-`, or `index=source` for each control point.
+/// `-`, or `index=source` for each control point, or `first..last=source` for several.
 fn points(text: &str) -> Option<Vec<CuePoint>> {
     let words = text.split(' ').filter(|word| *word != "-");
-    let point = |word: &str| {
+    let mut points = Vec::new();
+    for word in words {
         let (index, said) = word.split_once('=')?;
-        Some(CuePoint {
-            index: index.trim_end_matches('?').parse().ok()?,
-            source: source(said)?,
-        })
-    };
-    words.map(point).collect()
+        let index = index.trim_end_matches('?');
+        let (first, last) = index.split_once("..").unwrap_or((index, index));
+        let source = source(said)?;
+        points.extend(
+            (first.parse::<u8>().ok()?..=last.parse().ok()?).map(|index| CuePoint {
+                index,
+                source: source.clone(),
+            }),
+        );
+    }
+    Some(points)
 }
 
 fn source(text: &str) -> Option<Source> {
@@ -318,6 +343,9 @@ fn source(text: &str) -> Option<Source> {
         "target" => Who::Target,
         "bearer" => Who::Bearer,
         "point" => Who::Point,
+        "partner" => Who::Partner,
+        "previous" => Who::Previous,
+        "struck" => Who::Struck,
         _ => return None,
     };
     let spot = match spot {
@@ -421,6 +449,15 @@ mod tests {
     }
 
     #[test]
+    fn what_the_game_takes_away_at_once_is_told_from_what_fades() {
+        let is_cut = |end: &str| {
+            let line = format!("windup\tspin\tspin\tparticles/spin.vpcf\t{end}\t0=caster\t72");
+            row(&line).expect("a whole row").cue.is_cut
+        };
+        assert_eq!(["effect", "effect cut"].map(is_cut), [false, true]);
+    }
+
+    #[test]
     fn a_missile_that_grows_with_its_ability_has_a_system_for_each_level() {
         let line = "flight\trock\trock\tparticles/rock_lvl3.vpcf\tflight level:3\t-\t409";
         let cue = row(line).expect("a whole row").cue;
@@ -437,6 +474,57 @@ mod tests {
         assert_eq!(bearers("effect own"), Bearers::Caster);
         assert_eq!(bearers("effect others"), Bearers::Others);
         assert_eq!(bearers("effect foes level:2"), Bearers::Foes);
+    }
+
+    #[test]
+    fn a_blow_has_a_point_for_each_it_struck_besides_its_target() {
+        let line = "blow\tcleave\tcleave\tparticles/cleave.vpcf\tout\t\
+                    0=target 1=$struck,$unhurt,0 2..4=struck@attach_hitloc\tcode";
+        let cue = row(line).expect("a whole row").cue;
+        assert_eq!(cue.on, Trigger::Blow);
+        let numbers = Numbers {
+            x: Amount::Struck,
+            y: Amount::Unhurt,
+            z: Amount::Number(0.0),
+        };
+        assert_eq!(cue.points[1].source, Source::Numbers(numbers));
+        let hit = Spot::Attachment("attach_hitloc".to_owned());
+        let struck = at(Who::Struck, hit, true, 0.0);
+        let others = cue.points[2..].iter();
+        let others: Vec<_> = others.map(|point| (point.index, &point.source)).collect();
+        assert_eq!(others, [(2, &struck), (3, &struck), (4, &struck)]);
+    }
+
+    #[test]
+    fn a_modifier_may_read_how_many_of_it_there_are_and_how_large_its_bearer_is() {
+        let line = "effect\tmark\tmark\tparticles/mark.vpcf\teffect\t1=$stacks,1,$size\tcode";
+        let cue = row(line).expect("a whole row").cue;
+        let numbers = Numbers {
+            x: Amount::Stacks,
+            y: Amount::Number(1.0),
+            z: Amount::Size,
+        };
+        assert_eq!(cue.points[0].source, Source::Numbers(numbers));
+    }
+
+    #[test]
+    fn a_link_runs_between_the_bound_and_a_leap_from_whom_it_struck_before() {
+        let places = |line: &str| {
+            let cue = row(line).expect("a whole row").cue;
+            let who = cue.points.into_iter().map(|point| match point.source {
+                Source::Place(place) => place.who,
+                other => panic!("{other:?} is no place"),
+            });
+            (cue.bearers, who.collect::<Vec<_>>())
+        };
+        assert_eq!(
+            places("effect\tbond\tbond\tparticles/bond.vpcf\teffect\t0=bearer 1=partner\t1"),
+            (Bearers::All, vec![Who::Bearer, Who::Partner])
+        );
+        assert_eq!(
+            places("hit\tarc\tarc\tparticles/arc.vpcf\tout leaps\t0=previous 1=target\t1"),
+            (Bearers::Leaps, vec![Who::Previous, Who::Target])
+        );
     }
 
     #[test]

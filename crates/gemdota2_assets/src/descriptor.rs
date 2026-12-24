@@ -418,6 +418,9 @@ pub struct UnitCombatMeta {
     pub bounds_height: Option<i16>,
     /// Scaled `.vmdl_c` hitbox horizontal radius in world units.
     pub bounds_radius: Option<i16>,
+    /// From one corner of the box around the meshes of its model to the opposite one, which
+    /// `ModelScale` has no part in.
+    pub model_diagonal: Option<i16>,
     /// How near its hit point, over the ground, a missile homing on it is done
     /// (`ProjectileCollisionSize` KV; `None` if absent, when its hull says).
     pub projectile_collision_size: Option<i16>,
@@ -445,6 +448,7 @@ wire!(UnitCombatMeta {
     hitloc_z,
     bounds_height,
     bounds_radius,
+    model_diagonal,
     projectile_collision_size,
     windup_particles,
     objective_poses,

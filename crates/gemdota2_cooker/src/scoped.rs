@@ -1349,6 +1349,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let hitloc_z = scaled_i16(geom.hitloc_z);
         let bounds_height = scaled_i16(geom.bounds_height);
         let bounds_radius = scaled_i16(geom.bounds_radius);
+        let model_diagonal = geom.diagonal.map(|diagonal| diagonal.round() as i16);
         if template.health_bar_offset.is_some()
             || template.ring_radius.is_some()
             || template.minimap_icon.is_some()
@@ -1380,6 +1381,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 hitloc_z,
                 bounds_height,
                 bounds_radius,
+                model_diagonal,
                 projectile_collision_size: template.projectile_collision_size,
                 windup_particles: template.windup_particles.clone(),
                 objective_poses: template.objective_poses.clone(),
@@ -2093,6 +2095,7 @@ struct ModelCombatGeom {
     hitloc_z: Option<f32>,
     bounds_height: Option<f32>,
     bounds_radius: Option<f32>,
+    diagonal: Option<f32>,
 }
 
 fn rig_attachment_z(rig: &heatel::model::ModelRig, name: &str) -> Option<f32> {
@@ -2156,7 +2159,36 @@ fn extract_model_combat_geom(install: &Install, raw_model_path: &str) -> ModelCo
             out.bounds_radius = Some(rad);
         }
     }
+    out.diagonal = model_diagonal(&resource);
     out
+}
+
+/// How far apart the corners of the box around all the meshes of a model are.
+fn model_diagonal(resource: &Resource<'_>) -> Option<f32> {
+    use super::math::{fadd, fmul, fsub};
+    /// No stock model holds a tenth of it beside its vertices.
+    const MOST_BYTES: usize = 64 << 20;
+    let mut budget = heatel::Budget::with_limit("the boxes of meshes", MOST_BYTES);
+    let blocks = resource.kv3_blocks_in(b"MDAT", &mut budget);
+    let mut corners: Option<[[f32; 3]; 2]> = None;
+    for mesh in blocks.into_iter().flatten() {
+        let objects = mesh.root.get("m_sceneObjects").and_then(Value::as_array);
+        for object in objects.unwrap_or_default() {
+            let corner = |key| object.get(key).and_then(Value::f32_array::<3>);
+            let (least, most) = (corner("m_vMinBounds")?, corner("m_vMaxBounds")?);
+            let [low, high] = corners.unwrap_or([least, most]);
+            corners = Some([
+                std::array::from_fn(|axis| low[axis].min(least[axis])),
+                std::array::from_fn(|axis| high[axis].max(most[axis])),
+            ]);
+        }
+    }
+    let [low, high] = corners?;
+    let sides = low.iter().zip(high);
+    let squares = sides.map(|(low, high)| fsub(f64::from(high), f64::from(*low)));
+    let squares = squares.map(|side| fmul(side, side));
+    let diagonal = libm::sqrt(squares.fold(0.0, fadd)) as f32;
+    (diagonal.is_finite() && diagonal >= 1.0).then_some(diagonal)
 }
 
 #[cfg(test)]

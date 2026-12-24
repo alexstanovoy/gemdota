@@ -42,6 +42,7 @@ use std::{
 mod acts;
 mod aim;
 mod ambient;
+mod arms;
 mod book;
 mod cast_range;
 mod flight;
@@ -55,10 +56,11 @@ mod worn;
 use acts::{Aims, CUT, Causes, FADE, Reading, Tie};
 pub(crate) use acts::{level_of, levels_by_scepter};
 use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
+use arms::Arms;
 use book::Book;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_reach;
-use missile::{Figures, Homing, Path};
+use missile::{Figures, Homing, Path, Stance};
 pub use news::HeardPing;
 pub(crate) use news::{Fallen, Hitters};
 pub use view::MapView;
@@ -393,9 +395,11 @@ pub struct EffectStage {
     causes: Option<Causes>,
     /// What that was read off.
     read: Option<Reading>,
-    /// The units of the last frame, by which one that comes into view differs from a new one.
-    known_units: BTreeSet<EntityId>,
+    /// The units of the last frame, by which one that comes into view differs from a new one, and
+    /// where each stood. A unit that is struck dead is gone by the time its bolt is drawn.
+    known_units: BTreeMap<EntityId, Stance>,
     aims: Aims,
+    arms: Arms,
     /// The timeline all of it belongs to.
     epoch: Option<u64>,
     ambient: Ambient,
@@ -497,6 +501,7 @@ impl EffectStage {
         self.known_units.clear();
         self.worn_units.clear();
         self.aims.clear();
+        self.arms = Arms::default();
         self.last_sync = None;
     }
 
