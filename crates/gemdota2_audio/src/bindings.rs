@@ -764,29 +764,24 @@ impl Bindings {
             } else {
                 Evidence::Observed
             };
-            // What only one side is told does not start with every windup as well.
-            if edge == Trigger::ALLIES_WINDUP
-                && let Some(bound) = self.rows.get_mut(&Trigger::CastStart)
-                && let Some(bound) = bound.get_mut(key)
-            {
-                bound.retain(|bound| !bound.event.eq_ignore_ascii_case(event));
-            }
             // What has a moment, a condition or a lifetime of its own does not start with every
-            // cast or use as well.
-            if matches!(
-                trigger,
+            // cast or use as well, and what only one side is told not with every windup.
+            let general: &[Trigger] = match trigger {
+                Trigger::Result(_) if edge == Trigger::ALLIES_WINDUP => {
+                    &[Trigger::CastStart, Trigger::AbilityCast, Trigger::ItemUsed]
+                }
                 Trigger::Contact
-                    | Trigger::CastStart
-                    | Trigger::EffectStart
-                    | Trigger::ZoneStart
-                    | Trigger::ChannelStart
-                    | Trigger::Result(_)
-            ) {
-                for generic in [Trigger::AbilityCast, Trigger::ItemUsed] {
-                    let bound = self.rows.get_mut(&generic);
-                    if let Some(bound) = bound.and_then(|subjects| subjects.get_mut(key)) {
-                        bound.retain(|bound| !bound.event.eq_ignore_ascii_case(event));
-                    }
+                | Trigger::CastStart
+                | Trigger::EffectStart
+                | Trigger::ZoneStart
+                | Trigger::ChannelStart
+                | Trigger::Result(_) => &[Trigger::AbilityCast, Trigger::ItemUsed],
+                _ => &[],
+            };
+            for general in general {
+                let bound = self.rows.get_mut(general);
+                if let Some(bound) = bound.and_then(|subjects| subjects.get_mut(key)) {
+                    bound.retain(|bound| !bound.event.eq_ignore_ascii_case(event));
                 }
             }
             let labelled = label.map(|label| self.outcome(label)).transpose()?;
