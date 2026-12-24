@@ -42,10 +42,10 @@ fn full_archive_census_preserves_authored_markers_and_panorama_bindings() {
     let mut resolved = BTreeSet::new();
     let mut unresolved = BTreeSet::new();
     for key in table.definitions(Definition::Ability) {
-        for name in table.events(Trigger::AbilityCast, key) {
-            if !names.contains(&name.to_ascii_lowercase()) {
-                unresolved.insert(name.to_owned());
-            }
+        if let Some(name) = table.quiz(key)
+            && !names.contains(&name.to_ascii_lowercase())
+        {
+            unresolved.insert(name.to_owned());
         }
     }
     assert_eq!(unresolved.len(), 20);

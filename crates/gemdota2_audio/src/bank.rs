@@ -156,6 +156,8 @@ impl SoundBank {
             inventory,
             outcomes,
             behavior: BTreeMap::new(),
+            quizzes: BTreeMap::new(),
+            quiet: BTreeSet::new(),
             definitions: BTreeMap::new(),
             files: BTreeSet::new(),
             voices: BTreeMap::new(),

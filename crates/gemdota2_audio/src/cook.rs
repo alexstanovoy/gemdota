@@ -11,6 +11,8 @@ use std::{
 pub struct Cooker {
     pub graph: SoundEventGraph,
     loaded: BTreeSet<String>,
+    /// The soundevents of each unit by its file, in lower case.
+    units: BTreeMap<String, BTreeSet<String>>,
     /// Manifest references missing from the selected mounts. Explicit roots are mandatory.
     pub unavailable: Vec<(String, String)>,
 }
@@ -118,6 +120,40 @@ impl Cooker {
         Ok(())
     }
 
+    /// Load the soundevents of one unit and remember that they are its own.
+    pub fn load_unit<E: fmt::Display>(
+        &mut self,
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
+        path: &str,
+    ) -> Result<(), AudioError> {
+        self.load(read, path)?;
+        let path = asset(path)?;
+        if self.units.contains_key(&path) {
+            return Ok(());
+        }
+        let scoped = |detail: String| AudioError::Scoped {
+            path: path.clone(),
+            detail,
+        };
+        let bytes = read(&path).map_err(|e| scoped(e.to_string()))?;
+        let resource = Resource::parse(&bytes).map_err(|e| scoped(e.to_string()))?;
+        let mut own = SoundEventGraph::default();
+        own.read_events(&resource, &mut Budget::new(512 << 20))
+            .map_err(|e| scoped(e.to_string()))?;
+        let names = own.event_names().map(str::to_ascii_lowercase).collect();
+        self.units.insert(path, names);
+        Ok(())
+    }
+
+    /// Whether `event`, in lower case, is a sound of some loaded unit and not of the one with the
+    /// file `owner`.
+    pub(crate) fn is_foreign(&self, owner: Option<&str>, event: &str) -> bool {
+        let owner = owner.and_then(|path| asset(path).ok());
+        let own = owner.and_then(|path| self.units.get(&path));
+        !own.is_some_and(|names| names.contains(event))
+            && self.units.values().any(|names| names.contains(event))
+    }
+
     /// Read authored bindings without deciding which gameplay occurrence owns a cue.
     pub fn npc<E: fmt::Display>(
         &mut self,
@@ -139,10 +175,12 @@ impl Cooker {
                 path: path.to_owned(),
                 detail: format!("missing NPC {name}"),
             })?;
-        for key in ["GameSoundsFile", "VoiceFile"] {
-            if let Some(path) = unit.nonempty(key).filter(|p| *p != "0") {
-                self.load(read, path)?;
-            }
+        let file = |key: &str| unit.nonempty(key).filter(|path| *path != "0");
+        if let Some(path) = file("GameSoundsFile") {
+            self.load_unit(read, path)?;
+        }
+        if let Some(path) = file("VoiceFile") {
+            self.load(read, path)?;
         }
         Ok(Npc {
             set: unit.nonempty("SoundSet").map(str::to_owned),

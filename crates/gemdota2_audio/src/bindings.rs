@@ -92,6 +92,10 @@ impl Trigger {
     /// How a blow that set off an item reached its target, by hand or by a shot. Some items sound
     /// different for each.
     pub const BLOW_RESULTS: [&'static str; 2] = ["melee", "ranged"];
+    /// What the use of a toggle left it at.
+    pub const TOGGLE_RESULTS: [&'static str; 2] = ["off", "on"];
+    /// On which side the user of something stands.
+    pub const TEAM_RESULTS: [&'static str; 2] = ["radiant", "dire"];
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,
@@ -102,7 +106,7 @@ impl Trigger {
         Self::Animated,
     ];
     /// Roles raised from a fact that names an ability.
-    pub const ABILITY: [Self; 14] = [
+    pub const ABILITY: [Self; 18] = [
         Self::AbilityCast,
         Self::CastStart,
         Self::ChannelStart,
@@ -117,9 +121,22 @@ impl Trigger {
         Self::AbilityNoKill,
         Self::AbilityProc,
         Self::AbilityCrit,
+        Self::Release,
+        Self::ChainStart,
+        Self::ItemAlly,
+        Self::ItemEnemy,
+    ];
+    /// Roles that the cast of an ability raises, the first that it has. A passive one that goes off
+    /// by itself, as a bash does, is told like a cast. So is the letting go of a spell, which is
+    /// an ability of its own, and the first strike of a chain.
+    pub const ACTIVATION: [Self; 4] = [
+        Self::AbilityCast,
+        Self::AbilityProc,
+        Self::Release,
+        Self::ChainStart,
     ];
     /// Roles raised from a fact that names an item.
-    pub const ITEM: [Self; 12] = [
+    pub const ITEM: [Self; 13] = [
         Self::ItemUsed,
         Self::ItemConsumed,
         Self::ItemOutcome,
@@ -130,9 +147,12 @@ impl Trigger {
         Self::Healed,
         Self::PointStrike,
         Self::EffectStart,
+        Self::ChannelStart,
         Self::ChannelOrigin,
         Self::ChannelDestination,
     ];
+    /// Roles that the use of an item raises, the first that it has. A channel begins with the use.
+    pub const USE: [Self; 3] = [Self::ItemUsed, Self::ItemConsumed, Self::ChannelStart];
     /// Roles of the match itself and of the player's own purse, bag and hero.
     pub const MATCH: [Self; 17] = [
         Self::HeardPing,
@@ -153,6 +173,12 @@ impl Trigger {
         Self::Night,
         Self::World,
     ];
+
+    /// Every public result that a fact tells of an ability or an item.
+    pub fn results() -> impl Iterator<Item = &'static str> {
+        let told = [Self::BLOW_RESULTS, Self::TOGGLE_RESULTS, Self::TEAM_RESULTS];
+        told.into_iter().flatten()
+    }
 
     fn private(self) -> bool {
         matches!(
@@ -226,13 +252,22 @@ pub enum Definition {
     SharedAbility,
     Item,
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     pub trigger: Trigger,
     pub subject: String,
     pub event: String,
 }
-#[derive(Default, Debug, PartialEq, Eq)]
+/// The `AbilitySound` of a script. It is the clip that a trivia question of the client plays, and
+/// the game starts no cast by it: a script copied from another hero still names that hero's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Quiz {
+    activation: Trigger,
+    event: String,
+    /// The sounds of the hero whose ability it is. A creep's and an item's belong to nobody.
+    owner: Option<String>,
+}
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Bindings {
     pub(crate) inventory: Inventory,
     pub(crate) outcomes: BTreeMap<String, OutcomeId>,
@@ -240,6 +275,9 @@ pub struct Bindings {
     pub(crate) definitions: BTreeMap<Definition, BTreeSet<String>>,
     pub(crate) files: BTreeSet<String>,
     pub(crate) voices: BTreeMap<String, String>,
+    pub(crate) quizzes: BTreeMap<String, Quiz>,
+    /// What was used many times in recorded matches and started nothing.
+    pub(crate) quiet: BTreeSet<String>,
     pub(crate) rows: BTreeMap<Trigger, BTreeMap<String, Vec<Binding>>>,
     pub missing: Vec<Missing>,
     pub ambiguous: Vec<Missing>,
@@ -379,7 +417,12 @@ impl Bindings {
                     );
                     if let Some(sound) = data.nonempty("AbilitySound") {
                         result.inventory.authored_abilities += 1;
-                        result.add(Trigger::AbilityCast, ability, sound, Evidence::Script);
+                        let quiz = Quiz {
+                            activation: Trigger::AbilityCast,
+                            event: sound.into(),
+                            owner: field("GameSoundsFile").map(str::to_owned),
+                        };
+                        result.quizzes.insert(ability.clone(), quiz);
                     }
                 }
             }
@@ -399,16 +442,21 @@ impl Bindings {
                 } else {
                     Trigger::AbilityCast
                 };
+                if let Some(event) = data.nonempty("AbilitySound") {
+                    result.inventory.authored_items += usize::from(kind == Definition::Item);
+                    let quiz = Quiz {
+                        activation,
+                        event: event.into(),
+                        owner: None,
+                    };
+                    result.quizzes.entry(key.clone()).or_insert(quiz);
+                }
                 for (role, field) in [
-                    (activation, "AbilitySound"),
                     (Trigger::ItemPickup, "UIPickupSound"),
                     (Trigger::ItemDrop, "UIDropSound"),
                     (Trigger::WorldDrop, "WorldDropSound"),
                 ] {
                     if let Some(event) = data.nonempty(field) {
-                        if role == Trigger::ItemUsed {
-                            result.inventory.authored_items += 1;
-                        }
                         result.add(role, &key, event, Evidence::Script);
                     }
                 }
@@ -524,15 +572,6 @@ impl Bindings {
             {
                 cast.retain(|r| !r.event.eq_ignore_ascii_case(event));
             }
-            if trigger == ItemUsed
-                && self
-                    .rows
-                    .get(&trigger)
-                    .and_then(|m| m.get(key))
-                    .is_some_and(|rows| rows.iter().any(|r| r.evidence == Evidence::Script))
-            {
-                continue;
-            }
             self.add(
                 trigger,
                 key,
@@ -580,20 +619,27 @@ impl Bindings {
 
     fn edges(&mut self) -> Result<(), crate::AudioError> {
         use crate::AudioError;
-        for row in include_str!("../data/edges_6997.tsv")
-            .lines()
-            .filter(|s| !s.starts_with('#'))
-        {
+        let tables = [
+            include_str!("../data/edges_6997.tsv"),
+            include_str!("../data/edges_742a.tsv"),
+        ];
+        let rows = tables.into_iter().flat_map(str::lines);
+        for row in rows.filter(|s| !s.starts_with('#')) {
             let [edge, key, event, source, witness]: [&str; 5] = row
                 .split('\t')
                 .collect::<Vec<_>>()
                 .try_into()
                 .map_err(|_| AudioError::InvalidFormat("invalid disclosed edge row"))?;
+            if edge == "quiet" {
+                self.quiet.insert(key.to_owned());
+                continue;
+            }
             let trigger = match edge {
                 "cut" => Trigger::TreeCut,
                 "plant" => Trigger::TreePlanted,
                 "cast" => Trigger::AbilityCast,
                 "phase" => Trigger::CastStart,
+                "contact" => Trigger::Contact,
                 "point" => Trigger::PointStrike,
                 "from" => Trigger::ChannelOrigin,
                 "to" => Trigger::ChannelDestination,
@@ -646,10 +692,39 @@ impl Bindings {
             } else {
                 Evidence::Observed
             };
+            // What has a moment or a lifetime of its own does not start with the cast as well.
+            if matches!(
+                trigger,
+                Trigger::Contact
+                    | Trigger::CastStart
+                    | Trigger::EffectStart
+                    | Trigger::ZoneStart
+                    | Trigger::ChannelStart
+            ) && let Some(cast) = self
+                .rows
+                .get_mut(&Trigger::AbilityCast)
+                .and_then(|subjects| subjects.get_mut(key))
+            {
+                cast.retain(|bound| !bound.event.eq_ignore_ascii_case(event));
+            }
             self.add(trigger, key, event, evidence);
             self.source(trigger, key, event, origin, evidence);
         }
         Ok(())
+    }
+    /// Let the clip of a trivia question stand in for a cast of which nothing better is known.
+    /// Never one that belongs to another hero, nor one that is known to start at another moment
+    /// or by something else.
+    fn stand_in(&mut self, cook: &Cooker) {
+        let known = self.roots().map(str::to_ascii_lowercase);
+        let known: BTreeSet<String> = known.collect();
+        for (subject, quiz) in std::mem::take(&mut self.quizzes) {
+            let event = quiz.event.to_ascii_lowercase();
+            if known.contains(&event) || cook.is_foreign(quiz.owner.as_deref(), &event) {
+                continue;
+            }
+            self.add(quiz.activation, &subject, &quiz.event, Evidence::Script);
+        }
     }
     /// Human-readable role for the cook ledger. Qualified roles stay typed
     /// when joined with the simulator's ID spaces.
@@ -712,7 +787,8 @@ impl Bindings {
         cook: &mut Cooker,
         read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
     ) -> Result<(), crate::AudioError> {
-        for path in self.files.iter().chain(self.voices.values()) {
+        self.load_units(cook, read);
+        for path in self.voices.values() {
             if let Err(error) = cook.load(read, path) {
                 cook.unavailable.push((path.clone(), error.to_string()));
             }
@@ -729,7 +805,7 @@ impl Bindings {
         read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
     ) {
         for path in &self.files {
-            if let Err(error) = cook.load(read, path) {
+            if let Err(error) = cook.load_unit(read, path) {
                 cook.unavailable.push((path.clone(), error.to_string()));
             }
         }
@@ -777,6 +853,7 @@ impl Bindings {
         }
     }
     pub fn resolve(&mut self, cook: &Cooker) {
+        self.stand_in(cook);
         let names: BTreeMap<_, _> = cook
             .graph
             .event_names()
@@ -810,6 +887,10 @@ impl Bindings {
     pub fn behavior(&self, key: &str) -> Option<&str> {
         self.behavior.get(key).map(String::as_str)
     }
+    /// Whether the subject was used many times in recorded matches and started nothing.
+    pub fn is_quiet(&self, subject: &str) -> bool {
+        self.quiet.contains(subject)
+    }
     pub fn inventory(&self) -> Inventory {
         self.inventory
     }
@@ -819,6 +900,10 @@ impl Bindings {
             .into_iter()
             .flatten()
             .map(String::as_str)
+    }
+    /// The clip that the script names for a trivia question, until [`Self::resolve`] takes it.
+    pub fn quiz(&self, subject: &str) -> Option<&str> {
+        self.quizzes.get(subject).map(|quiz| quiz.event.as_str())
     }
     pub fn events(&self, trigger: Trigger, key: &str) -> impl Iterator<Item = &str> {
         self.rows

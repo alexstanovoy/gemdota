@@ -27,6 +27,18 @@ the same ticks, and Native and Web pull the same samples from it.
   fact has a number of its own. A role that a unit's animation starts itself is left out of the
   bank, and a marker does not repeat what a fact has just started. The cry of a neutral creep is
   only in its death animation. The fact starts it, for the body may be gone before that plays.
+- **What a cast starts.** Recorded matches and the installed game tell it, in `data/*.tsv`. The
+  `AbilitySound` of a script does not: only the trivia game of the stock client reads it. Of the
+  557 there are, fewer than half name what the cast starts. The others name an impact, a loop, or
+  the sound of the hero the script was copied from. It stands in for a cast only where no evidence
+  names the event, and never across heroes. Stock itself borrows a few sounds, and only those
+  rows cross.
+- **What has no end of its own.** A loop is bound to the effect, the channel, the zone or the
+  missile it belongs to and never to a cast, for nothing would stop it. One of a zone or a
+  missile stays where that was first seen.
+- **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
+  withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
+  where the aimed unit stands, or else the caster.
 - **Who hears it.** `project_tick` grants an emitter to every unit in the viewer's own view, and
   nothing else can sound. What was seen to fall can be heard there for ten more seconds, so the
   last blow and the last words are whole. A frame only moves those emitters. Purse, bag and
@@ -47,7 +59,11 @@ the same ticks, and Native and Web pull the same samples from it.
 - **Faces.** The line that sounds moves the vertices of its speaker through the flex rules of the
   model, in the world and on the portrait.
 
-Known gaps: `calc_distant_dsp` has no filter, so a few far sounds play without their muffling.
+Known gaps: some authored sounds that stock starts after a delay, such as the burst of Torrent, are
+heard at the cast, for no fact tells the moment. The sound that Armlet makes as it is switched off is
+that of switching it on, for a view does not tell which it is. The stance that Kez takes and whether
+Morphling replicates or returns are not told, and are silent. Most sounds of an ability's impact are
+not bound yet. `calc_distant_dsp` has no filter, so a few far sounds play without their muffling.
 `ui_startup` music and gank music are not played. The client has no order to sell an item
 yet, so the sound of a sale is bound and never heard. Nobody tells a client that a
 purchase was an expensive one or that a death ends in a reincarnation, and the lines for those stay
@@ -134,6 +150,11 @@ still require the appropriate disclosed attack variant.
   match, tick, multiplicity and emitter class/role or world origin. This is
   observational evidence. Only projected audiences grant playback. The audit rejected an
   aggregate-only Centaur movement match.
+- `data/edges_742a.tsv` holds what 324 public matches of patch 7.42a and the installed game say of
+  casts, wind-ups, impacts and lifetimes. The method that made it finds 404 of the 408 casts and
+  uses of `replay_6997.tsv` by itself, 403 of them at the same emitter. A `quiet` row names an
+  active ability or item that was used often and started nothing: Power Treads in 121,574 uses.
+  `sound_audit.rs` of the cooker holds the whole roster against the install.
 - 1,908 layouts and 1,944 styles reference 173 resolved UI events. The 128
   models carry 6,633 PlaySound, 30 position, 74 stop, 189 attack, 5 backstab
   and 449 speech markers. Both soundscape scripts yield 100 definitions and
