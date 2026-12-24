@@ -25,7 +25,7 @@ use std::{
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(super) const FRAME_NANOS: u64 = 16_666_667;
 /// How many frames a file takes to load.
-const LOADING: usize = 9;
+pub(super) const LOADING: usize = 9;
 
 pub(super) fn at(nanos: u64) -> Instant {
     Clock::new(Manual { nanos }).now().expect("manual clock")

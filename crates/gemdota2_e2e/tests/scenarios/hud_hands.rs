@@ -1,5 +1,9 @@
 //! What the HUD of a match shows a player who points at things and holds keys down.
-use super::{deterministic_capture::native_harness, menu_screens::menu_pack_dir, screen::Screen};
+use super::{
+    deterministic_capture::native_harness,
+    menu_screens::menu_pack_dir,
+    screen::{LOADING, Screen},
+};
 use dotaoss_proto::{Cheat, HeroId, ItemId};
 use gemdota2_engine::api::Action;
 use gemdota2_present::Modifiers;
@@ -222,6 +226,21 @@ fn an_item_whose_picture_is_late_leaves_its_slot_empty_until_it_comes() {
     let [_, waits @ .., _] = &late.1[..] else {
         panic!("the slot has not changed");
     };
+    let lightness = waits.iter().map(|shown| -> u32 {
+        let parts = shown.as_flattened().iter();
+        parts.map(|&part| u32::from(part)).sum()
+    });
+    let lightness: Vec<_> = lightness.collect();
+    expect(
+        (
+            lightness.len() <= LOADING,
+            lightness.is_sorted_by(|before, after| before > after),
+        ),
+        Expected::contract(
+            "its shadow falls once while the file loads, and nothing flickers",
+            (true, true),
+        ),
+    );
     let apart = waits.iter().flat_map(|shown| {
         let pairs = shown.as_flattened().iter().zip(empty);
         pairs.map(|(a, b)| a.abs_diff(*b))
