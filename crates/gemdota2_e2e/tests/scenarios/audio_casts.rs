@@ -588,7 +588,7 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         let item = matches!(fact, EventKind::ItemUsed { .. });
         // It is used on the user itself, a hero of the Radiant, on whom no toggle is on.
         let mut roles = vec![role, Trigger::ItemAlly];
-        let results = ["radiant", "hero", "allies"];
+        let results = ["radiant", "hero", "allies", "own"];
         roles.extend(results.into_iter().filter_map(result));
         roles.extend(soon(key));
         if item {

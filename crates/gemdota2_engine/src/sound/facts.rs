@@ -676,8 +676,8 @@ impl Tick<'_> {
     }
 
     /// What is heard of a use only on a friend or only on an enemy, only on a hero or only on a
-    /// creep, only of one team, only by the side of the user or by the other one, or only as a toggle
-    /// goes on or off.
+    /// creep, only of one team, only by the side of the user, by the other one or by the user, or only
+    /// as a toggle goes on or off.
     fn qualify(
         &mut self,
         id: u64,
@@ -710,6 +710,8 @@ impl Tick<'_> {
                     Trigger::ENEMIES_RESULT
                 }
             }),
+            user.filter(|user| Some(*user) == self.hero())
+                .map(|_| Trigger::OWN_RESULT),
         ];
         for label in results.into_iter().flatten() {
             let role = self.desk.hooks.result(label);

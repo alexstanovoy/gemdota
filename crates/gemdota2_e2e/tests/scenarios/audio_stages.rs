@@ -2,7 +2,7 @@
 //! each is heard, where, and by which side.
 use super::audio_casts::{Aim, Duel, STOP, stock};
 use dotaoss_proto::{
-    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, Team, Tick,
+    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId, Team, Tick,
 };
 use gemdota2_audio::{
     Action, Audience, Epoch, Follow, Listener, Perspective, Point, Sample, Seed, Source, VoiceId,
@@ -578,6 +578,38 @@ fn what_comes_later_is_timed_by_values_that_the_ability_has() {
         (named.is_empty(), unknown),
         Expected::contract("each value is there", (false, Vec::new())),
     );
+}
+
+/// Three items that no recorded match has used often enough to tell how they sound.
+#[test]
+fn the_shard_of_roshan_is_heard_by_whom_it_changes_and_his_scepter_and_the_rapier_by_nobody() {
+    for (item, own) in [
+        ("item_rapier", None),
+        ("item_ultimate_scepter_roshan", None),
+        ("item_aghanims_shard_roshan", Some("hud.equip.agh_shard")),
+    ] {
+        for (listens, expected) in [(CASTER, own), (ENEMY, None)] {
+            let mut duel = Duel::new(HeroId::SVEN, &[item]);
+            let id = ItemId::from_key(item).expect("a stock item");
+            let mut used = false;
+            let orders = [(1, item, Aim::Nobody)];
+            let (track, _) = duel.follow(listens, 45, &orders, |_, _, client| {
+                let mut told = client.events().iter();
+                used |= told
+                    .any(|event| matches!(event, EventKind::ItemUsed { item, .. } if *item == id));
+            });
+            let started = track.commands().iter().filter_map(|c| match c.action {
+                Action::Start(start) if start.parent.is_none() => {
+                    Some(track.catalog().name(start.event))
+                }
+                _ => None,
+            });
+            expect(
+                (used, started.collect::<Vec<_>>()),
+                Expected::contract(item, (true, expected.into_iter().collect())),
+            );
+        }
+    }
 }
 
 /// Who a listener is to whoever casts.

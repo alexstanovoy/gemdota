@@ -12,7 +12,7 @@
 # rolls:WAIT:DISTANCE:SPEED begins with the cast where that is aimed, waits there, and rolls on. No view shows an Ice Vortex or a
 #   Chaos Meteor. Each part is a value of the ability or a whole number.
 # result:allies and phase:allies only for the side of whoever casts, as the spell is cast and as it is wound up. result:enemies only
-#   for the other side. result:launched as what was thrown leaves.
+#   for the other side, and result:own only for the player whose hero uses the item. result:launched as what was thrown leaves.
 # quiet: so many activations of an active ability or item started nothing.
 phase	axe_berserkers_call	Hero_Axe.BerserkersCall.Start	caster	fact:server
 phase	berserker_troll_break	n_creep_OgreBruiser.Smash.Charge	caster	fact:server
@@ -397,6 +397,7 @@ result:allies	slark_dark_pact	Hero_Slark.DarkPact.PreCast	caster	heard
 result:allies	windrunner_powershot	Ability.PowershotPull	caster	6552/6552
 result:launched	windrunner_powershot	Ability.Powershot	caster	heard
 result:enemies	silencer_global_silence	Hero_Silencer.GlobalSilence.Effect	caster	heard
+result:own	item_aghanims_shard_roshan	hud.equip.agh_shard	caster	heard
 after:delay	invoker_emp	Hero_Invoker.EMP.Discharge	world	fact:server
 after:delay	invoker_sun_strike	Hero_Invoker.SunStrike.Ignite	world	heard
 after:delay	kunkka_torrent	Ability.Torrent	world	heard
@@ -483,3 +484,5 @@ quiet	visage_silent_as_the_grave	-	supplied	0/213
 quiet	visage_stone_form_self_cast	-	supplied	0/341
 quiet	wisp_spirits_in	-	supplied	0/3244
 quiet	wisp_spirits_out	-	supplied	0/3281
+quiet	item_rapier	-	supplied	0/5 heard
+quiet	item_ultimate_scepter_roshan	-	supplied	0/2 heard

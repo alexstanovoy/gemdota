@@ -109,6 +109,8 @@ impl Trigger {
     pub const ENEMIES_RESULT: &'static str = "enemies";
     /// What a spell or an item threw has left the hand.
     pub const LAUNCHED_RESULT: &'static str = "launched";
+    /// Told to the player whose own hero is the user.
+    pub const OWN_RESULT: &'static str = "own";
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,
@@ -226,6 +228,7 @@ impl Trigger {
             Self::ALLIES_WINDUP,
             Self::ENEMIES_RESULT,
             Self::LAUNCHED_RESULT,
+            Self::OWN_RESULT,
         ];
         let mut told = told.into_iter().flatten().chain(own);
         let is_after = matches!(Sequel::parse(label), Some(Sequel::After { .. }));

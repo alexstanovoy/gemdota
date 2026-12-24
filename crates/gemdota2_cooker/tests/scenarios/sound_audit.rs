@@ -229,18 +229,9 @@ fn every_item_in_use_is_heard_or_was_heard_to_be_silent() {
     }
     let (active, heard, open) = unexplained(items(), &Trigger::ITEM);
     println!("{heard} of {active} items in use are heard");
-    // The tree that is cut is heard, and the ward that is planted. Nobody used the others in any
-    // recorded match, and the game names no sound for them.
-    assert_eq!(
-        open,
-        [
-            "item_quelling_blade",
-            "item_ward_dispenser",
-            "item_aghanims_shard_roshan",
-            "item_ultimate_scepter_roshan",
-            "item_rapier",
-        ]
-    );
+    // The tree that is cut is heard, and the ward that is planted.
+    assert_eq!(open, ["item_quelling_blade", "item_ward_dispenser"]);
+    assert_eq!(heard, 118);
 }
 
 #[test]
