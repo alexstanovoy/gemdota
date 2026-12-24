@@ -164,7 +164,6 @@ fn a_box_takes_own_units_first_and_otherwise_the_enemy_in_it() {
     }
 }
 
-/// The first ability of the player's hero as the match tells it.
 /// Neither the dead nor a hidden body can be clicked, and a box takes the creep behind them.
 #[test]
 fn a_box_takes_neither_the_dead_nor_a_hidden_body() {
@@ -238,6 +237,7 @@ fn a_box_takes_neither_the_dead_nor_a_hidden_body() {
     );
 }
 
+/// The first ability of the player's hero as the match tells it.
 fn first_ability(screen: &Screen) -> dotaoss_proto::AbilityView {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().expect("a match is on");
