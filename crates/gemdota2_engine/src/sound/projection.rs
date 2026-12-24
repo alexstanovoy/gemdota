@@ -2,7 +2,7 @@
 //! the viewer sees now. The frame on screen, which is older, only moves them.
 use super::{
     Soundtrack,
-    desk::rank,
+    desk::Rank,
     scene::{Course, Digest, name},
 };
 use crate::api::{TerrainGrid, TickContext, WorldFrame, WorldPoint};
@@ -194,9 +194,9 @@ impl Soundtrack {
             let (Some(from), caster) = (cast.point(), view.unit(cast.caster())) else {
                 continue;
             };
-            let rank = |by| rank(caster, cast.level(), by);
+            let rank = Rank::of(view, cast.caster(), cast.level());
             for later in desk.sequels(cast.ability()) {
-                let Some([wait, distance, speed]) = later.way(rank) else {
+                let Some([wait, distance, speed]) = later.way(&rank) else {
                     continue;
                 };
                 let stands = caster.map_or(from, |caster| caster.pos);

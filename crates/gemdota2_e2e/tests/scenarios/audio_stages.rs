@@ -2,7 +2,8 @@
 //! each is heard, where, and by which side.
 use super::audio_casts::{Aim, Duel, STOP, stock};
 use dotaoss_proto::{
-    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId, Team, Tick,
+    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId, TalentSlot, Team,
+    Tick,
 };
 use gemdota2_audio::{
     Action, Audience, Epoch, Follow, Listener, Perspective, Point, Sample, Seed, Source, VoiceId,
@@ -58,13 +59,27 @@ impl Account {
     }
 }
 
-/// `spell` is the last of `orders`.
-fn account(hero: HeroId, listens: usize, ticks: u64, orders: &[(u64, &str, Aim)]) -> Account {
-    let keys: Vec<&str> = orders.iter().map(|(_, key, _)| *key).collect();
-    let keys: Vec<&str> = keys.into_iter().filter(|key| *key != STOP).collect();
-    let spell = *keys.last().expect("a spell");
-    let spell = AbilityId::from_key(spell).expect("a stock ability");
-    let mut duel = Duel::new(hero, &keys);
+/// What a hero is ordered to use, each with its tick and its aim.
+type Orders<'a> = &'a [(u64, &'a str, Aim)];
+
+/// All that `orders` use.
+fn keys<'a>(orders: Orders<'a>) -> Vec<&'a str> {
+    let keys = orders.iter().map(|(_, key, _)| *key);
+    keys.filter(|key| *key != STOP).collect()
+}
+
+/// The spell that `orders` are about, which is the last of them.
+fn spell_of(orders: Orders<'_>) -> AbilityId {
+    let spell = *keys(orders).last().expect("a spell");
+    AbilityId::from_key(spell).expect("a stock ability")
+}
+
+fn account(hero: HeroId, listens: usize, ticks: u64, orders: Orders<'_>) -> Account {
+    account_of(&mut Duel::new(hero, &keys(orders)), listens, ticks, orders)
+}
+
+fn account_of(duel: &mut Duel, listens: usize, ticks: u64, orders: Orders<'_>) -> Account {
+    let spell = spell_of(orders);
     duel.refresh();
     let mut account = Account::default();
     let mut told = 0;
@@ -511,6 +526,44 @@ fn a_spell_that_strikes_several_times_is_heard_each_time() {
     }
 }
 
+/// Twice as many stomps, in half the time each.
+const MORE_STOMPS: TalentSlot = TalentSlot(6);
+
+/// How often a frog stomps at its highest level, without that talent and with it.
+fn stomps() -> [(Option<TalentSlot>, usize); 2] {
+    let data = dotaoss_core::ability_data("largo_frogstomp").expect("the stock numbers");
+    let number = data.find("total_ticks").expect("a stock value").at(3).int() as usize;
+    [(None, number), (Some(MORE_STOMPS), 2 * number)]
+}
+
+/// The other side is told neither how often a frog will stomp nor how fast.
+#[test]
+fn each_stomp_is_heard_as_it_strikes_by_either_side_and_with_the_talent_for_more() {
+    for (talent, number) in stomps() {
+        for listens in [CASTER, ENEMY] {
+            let orders = [(1, "largo_frogstomp", Aim::Ground)];
+            let mut duel = Duel::new(HeroId::LARGO, &keys(&orders));
+            talent.into_iter().for_each(|talent| duel.learn(talent));
+            let told = account_of(&mut duel, listens, 330, &orders);
+            let struck: Vec<u64> = told.blows.iter().map(|blow| blow - told.casts[0]).collect();
+            expect(
+                struck.len(),
+                Expected::self_check("the frog strikes as often as its values say", number),
+            );
+            for sound in ["Hero_Largo.Frogstomp.Stomp", "Hero_Largo.Frogstomp.Splash"] {
+                let heard = told.after_cast(sound);
+                println!("{talent:?}, seat {listens}, {sound}: {heard:?}, struck {struck:?}");
+                let pairs = heard.iter().zip(&struck);
+                let on_time = pairs.filter(|(heard, struck)| near(**heard, **struck));
+                expect(
+                    (heard.len(), on_time.count()),
+                    Expected::contract("each stomp is heard, and as it strikes", (number, number)),
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_stomp_that_is_called_off_is_not_heard() {
     let stomp = "centaur_hoof_stomp";
@@ -577,6 +630,26 @@ fn what_comes_later_is_timed_by_values_that_the_ability_has() {
     expect(
         (named.is_empty(), unknown),
         Expected::contract("each value is there", (false, Vec::new())),
+    );
+    let bonuses = named.iter().flat_map(|(key, value)| {
+        let value = dotaoss_core::ability_data(key).and_then(|data| data.find(value));
+        let bonuses = value.into_iter().flat_map(|value| value.bonuses);
+        bonuses.map(move |(bonus, _)| (*key, *bonus))
+    });
+    let is_talent = |bonus: &str| {
+        let trees = dotaoss_core::HEROES.iter().map(|hero| hero.id);
+        let mut trees = trees.filter_map(dotaoss_core::hero_talent_keys);
+        trees.any(|keys| keys.contains(&bonus))
+    };
+    let (talents, others): (BTreeSet<_>, BTreeSet<_>) =
+        bonuses.partition(|(_, bonus)| is_talent(bonus));
+    println!("changed by talents: {talents:?}");
+    expect(
+        (talents.is_empty(), others),
+        Expected::contract(
+            "beyond its level only talents change one, which are taken into account",
+            (false, BTreeSet::new()),
+        ),
     );
 }
 

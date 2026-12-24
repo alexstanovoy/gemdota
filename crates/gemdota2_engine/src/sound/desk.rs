@@ -1,8 +1,11 @@
 //! The cooked bindings joined to the simulator's registries. Joined once at load, so a fact is
 //! looked up by number and never by the spelling of a name.
 use alloc::{collections::BTreeMap, vec::Vec};
-use dotaoss_core::{AbilityData, AbilityValue, LevelKey};
-use dotaoss_proto::{AbilityId, EffectId, EffectView, Inflictor, ItemId, ProjectileView, UnitView};
+use dotaoss_core::{AbilityData, AbilityValue, Dec};
+use dotaoss_proto::{
+    AbilityId, EffectId, EffectView, EntityId, Inflictor, ItemId, ProjectileView, Talents,
+    UnitView, WorldView,
+};
 use gemdota2_audio::{
     Bindings, Catalog, Error, HookId, Hooks, Origin, RegistryHooks, Sequel, Trigger,
 };
@@ -32,17 +35,17 @@ impl Amount {
         whole.or_else(|| Some(Self::Value(ability.find(part)?)))
     }
 
-    fn int(self, rank: &impl Fn(LevelKey) -> usize) -> i64 {
+    fn int(self, rank: &Rank<'_>) -> i64 {
         match self {
             Self::Whole(number) => i64::from(number),
-            Self::Value(value) => i64::from(value.at(rank(value.level_key)).int()),
+            Self::Value(value) => i64::from(rank.value(value).int()),
         }
     }
 
-    fn milliseconds(self, rank: &impl Fn(LevelKey) -> usize) -> i64 {
+    fn milliseconds(self, rank: &Rank<'_>) -> i64 {
         match self {
             Self::Whole(seconds) => i64::from(seconds) * 1000,
-            Self::Value(value) => i64::from(value.at(rank(value.level_key)).secs().0),
+            Self::Value(value) => i64::from(rank.value(value).secs().0),
         }
     }
 }
@@ -85,29 +88,66 @@ impl Later {
         })
     }
 
+    /// Whether it comes again and again.
+    pub fn repeats(&self) -> bool {
+        self.again.is_some()
+    }
+
     /// In how many milliseconds it comes, each time it does.
-    pub fn waits(&self, rank: impl Fn(LevelKey) -> usize) -> impl Iterator<Item = i64> {
-        let first = self.wait.milliseconds(&rank);
+    pub fn waits(&self, rank: &Rank<'_>) -> impl Iterator<Item = i64> + use<> {
+        let first = self.wait.milliseconds(rank);
         let [every, count] = self.again.map_or([0, 1], |[every, count]| {
-            [every.milliseconds(&rank), count.int(&rank)]
+            [every.milliseconds(rank), count.int(rank)]
         });
         (0..count.min(MAX_BEATS)).map(move |beat| first + beat * every)
     }
 
     /// For how many milliseconds it stays where it was aimed, how far it goes on from there, and
     /// how far in a second, in map units. None for what does not go on.
-    pub fn way(&self, rank: impl Fn(LevelKey) -> usize) -> Option<[i64; 3]> {
-        let [distance, speed] = self.way?.map(|amount| amount.int(&rank));
-        Some([self.wait.milliseconds(&rank), distance, speed])
+    pub fn way(&self, rank: &Rank<'_>) -> Option<[i64; 3]> {
+        let [distance, speed] = self.way?.map(|amount| amount.int(rank));
+        Some([self.wait.milliseconds(rank), distance, speed])
+    }
+
+    /// Whether it stays on its caster or where it was aimed.
+    pub fn stays(&self) -> bool {
+        self.way.is_none()
     }
 }
 
-/// How often what a value of a spell grows with has grown: the spell itself, cast at `level`, or an
-/// orb of its caster. The other side is told of neither, and is given the first.
-pub(super) fn rank(caster: Option<&UnitView>, level: Option<u8>, by: LevelKey) -> usize {
-    let held = |orb| caster?.abilities.iter().find(|held| held.id == orb)?.level;
-    let level = dotaoss_core::heroes::invoker::orb_of(by).map_or(level, held);
-    usize::from(level.unwrap_or(1).max(1) - 1)
+/// What the values of one cast grow with: its level, the orbs of its caster and the talents that has
+/// learned. The other side is told of none, and is given the first level.
+pub(super) struct Rank<'a> {
+    caster: Option<&'a UnitView>,
+    level: Option<u8>,
+    talents: Talents,
+}
+
+impl<'a> Rank<'a> {
+    pub fn of(view: &'a WorldView, caster: EntityId, level: Option<u8>) -> Self {
+        let caster = view.unit(caster);
+        let seat = caster.and_then(|unit| unit.owner);
+        let told = view.talents.iter().find(|told| Some(told.slot) == seat);
+        Self {
+            caster,
+            level,
+            talents: told.map(|told| told.learned).unwrap_or_default(),
+        }
+    }
+
+    fn value(&self, value: &AbilityValue) -> Dec {
+        let held = |orb| {
+            let mut abilities = self.caster?.abilities.iter();
+            abilities.find(|held| held.id == orb)?.level
+        };
+        let level = dotaoss_core::heroes::invoker::orb_of(value.level_key);
+        let level = level.map_or(self.level, held);
+        let level = usize::from(level.unwrap_or(1).max(1) - 1);
+        let hero = self.caster.and_then(|unit| unit.hero);
+        value.talented(level, |talent| {
+            hero.is_some_and(|hero| dotaoss_core::has_talent_key_of(hero, self.talents, talent))
+        })
+    }
 }
 
 impl Desk {
@@ -155,10 +195,9 @@ impl Desk {
     }
 
     /// What is heard on the ground where a spell strikes some time after its cast.
-    pub fn blast(&self, id: AbilityId) -> Option<HookId> {
-        let sequels = self.sequels(id).iter();
-        let mut blasts = sequels.filter(|later| later.way.is_none()).map(|l| l.hook);
-        blasts.find(|&hook| self.hooks.is_heard_at(hook, Origin::Point))
+    pub fn blast(&self, id: AbilityId) -> Option<&Later> {
+        let mut blasts = self.sequels(id).iter().filter(|later| later.stays());
+        blasts.find(|later| self.hooks.is_heard_at(later.hook, Origin::Point))
     }
 
     pub fn item(&self, id: ItemId, role: Trigger) -> Option<HookId> {

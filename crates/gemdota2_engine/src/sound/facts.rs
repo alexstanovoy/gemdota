@@ -2,9 +2,9 @@
 //! names a hero, an ability or an item: the cooked tables do.
 use super::{
     Part, Soundtrack, change,
-    desk::{Desk, rank},
+    desk::{Desk, Rank},
     projection::{on_course, point},
-    scene::{Digest, Loop, Missile, Scene, Windup, name},
+    scene::{CAST_SECONDS, Digest, Loop, Missile, Scene, Windup, name},
 };
 use crate::api::{Fact, TickContext, gold_earned};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -448,15 +448,16 @@ impl Tick<'_> {
         origins: Origins,
     ) -> Result<(), Error> {
         let desk = self.desk;
-        let unit = self.view.unit(caster);
-        let rank = |by| rank(unit, level, by);
-        let sequels = desk.sequels(ability).iter();
-        let sequels = sequels.filter(|later| later.way(rank).is_none());
-        let sequels = sequels.flat_map(|later| later.waits(rank).map(|wait| (later.hook, wait)));
-        for ((hook, wait), marker) in sequels.zip(0..) {
+        let rank = Rank::of(self.view, caster, level);
+        let stays = desk.sequels(ability).iter().filter(|later| later.stays());
+        let each = stays.flat_map(|later| later.waits(&rank).map(move |wait| (later, wait)));
+        for ((later, wait), marker) in each.zip(0..) {
+            let hook = later.hook;
             let due = self.game_tick + wait * self.second / 1000;
-            if desk.hooks.is_heard_at(hook, Origin::Point) {
-                self.scene.expect(ability, due, origins.point.is_some());
+            let is_told_where = origins.point.is_some();
+            // Whoever is not told where a spell strikes again and again hears each of its blows.
+            if desk.hooks.is_heard_at(hook, Origin::Point) && (is_told_where || !later.repeats()) {
+                self.scene.expect(ability, due, is_told_where);
             }
             let mut request = self.request(id, Part::Sequel, origins);
             request.key.marker = marker;
@@ -575,14 +576,21 @@ impl Tick<'_> {
         if let Inflictor::Ability(ability) = inflictor
             && let Some(blast) = self.desk.blast(ability)
         {
-            let surprise = !source.is_some_and(|source| self.is_friend(source));
-            let (now, second) = (self.game_tick, self.second);
-            if self.scene.strikes(ability, now, second, surprise) {
+            let is_ours = source.is_some_and(|source| self.is_friend(source));
+            // Each blow of one that strikes again and again is a strike of its own. How often it will
+            // and how fast is not told.
+            let rest = if blast.repeats() {
+                0
+            } else {
+                CAST_SECONDS * self.second
+            };
+            let rest = (!is_ours).then_some(rest);
+            if self.scene.strikes(ability, self.game_tick, rest) {
                 let origins = Origins {
                     point: self.ground_of(None, [Some(target), None]),
                     ..Origins::default()
                 };
-                self.fire(Some(blast), id, Part::Sequel, origins)?;
+                self.fire(Some(blast.hook), id, Part::Sequel, origins)?;
             }
         }
         let origins = self.between(source, Some(target));

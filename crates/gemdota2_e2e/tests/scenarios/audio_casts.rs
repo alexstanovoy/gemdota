@@ -1,7 +1,7 @@
 //! What a spell or an item is heard to start, from an order on a real server to the samples.
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Cheat, EventKind, Fixed, HeroId, ItemId, ItemSlot, SlotId, Target,
-    Team, Vec2,
+    AbilityId, AbilitySlot, Cheat, EventKind, Fixed, HeroId, ItemId, ItemSlot, SlotId, TalentSlot,
+    Target, Team, Vec2,
 };
 use gemdota2_audio::{
     Action, Audience, Bindings, Catalog, Clip, Cooker, Epoch, Listener, Media, Perspective,
@@ -155,6 +155,12 @@ impl Duel {
 
     fn cheat(&mut self, seat: usize, cheat: Cheat) {
         self.give(seat, Order::Setup(cheat));
+    }
+
+    /// Have the hero learn a talent.
+    pub(super) fn learn(&mut self, talent: TalentSlot) {
+        self.give(0, Order::LearnTalent(talent));
+        self.wait(4);
     }
 
     fn wait(&mut self, ticks: usize) {

@@ -151,7 +151,7 @@ const MAX_SEQUELS: usize = 64;
 /// How many ticks a blast may come early or late, as the simulator rounds its delay.
 const SLACK_TICKS: i64 = 2;
 /// Blows of one spell closer than this belong to the same cast.
-const CAST_SECONDS: i64 = 5;
+pub(super) const CAST_SECONDS: i64 = 5;
 
 /// Put one more under way. The oldest gives way when there are too many.
 fn push<T>(under_way: &mut Vec<T>, one: T) {
@@ -243,24 +243,20 @@ impl Scene {
         self.struck_on(ability, due);
     }
 
-    /// Whether a blow on this game tick is the first of a blast of `ability`. One that is no
-    /// `surprise` must be due. This side may see nothing of an enemy's before it strikes.
-    pub fn strikes(
-        &mut self,
-        ability: AbilityId,
-        game_tick: i64,
-        second: i64,
-        surprise: bool,
-    ) -> bool {
+    /// Whether a blow on this game tick is the first of a blast of `ability`. This side may see nothing
+    /// of an enemy's before it strikes, so one that is not due is the first if the last lies more than
+    /// `rest` ticks back. One of its own is always due, and has none.
+    pub fn strikes(&mut self, ability: AbilityId, game_tick: i64, rest: Option<i64>) -> bool {
         self.blasts
             .retain(|(_, due)| due + SLACK_TICKS >= game_tick);
         let mut blasts = self.blasts.iter();
         let is_due = |due: i64| due - SLACK_TICKS <= game_tick;
         let due = blasts.position(|&(of, due)| of == ability && is_due(due));
         let last = self.struck.get(&ability);
-        let rested = last.is_none_or(|last| game_tick - last > CAST_SECONDS * second);
+        let rested = |rest| last.is_none_or(|last| game_tick - last > rest);
+        let surprises = rest.is_some_and(rested);
         self.struck_on(ability, game_tick);
-        due.map(|index| self.blasts.remove(index)).is_some() || surprise && rested
+        due.map(|index| self.blasts.remove(index)).is_some() || surprises
     }
 
     fn struck_on(&mut self, ability: AbilityId, game_tick: i64) {

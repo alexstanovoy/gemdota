@@ -43,9 +43,10 @@ the same ticks, and Native and Web pull the same samples from it.
   while. What lasts is not over by then, so it waits its turn and is heard after that. That while
   counts from when the first is heard, which is later than it was due if its clip came late.
 - **What comes after the cast.** No fact tells that a spell strikes some time after its cast or
-  rolls on from there. The values of the ability do, and the rows `after:` and `rolls:` name them.
-  Whoever is told where the cast was aimed hears each of these on its moment. Whoever is not hears
-  the blast where and when it deals its damage. A spell that winds up on its caster is no longer
+  rolls on from there. The values of the ability do, by its level and by the orbs and the talents of
+  its caster, and the rows `after:` and `rolls:` name them. Whoever is told where the cast was aimed
+  hears each of these on its moment. Whoever is not hears the blast where and when it deals its
+  damage, and of a spell that strikes again and again each strike, however many there are. A spell that winds up on its caster is no longer
   heard once its effect there is gone, for then the caster has fallen or has called it off.
 - **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
   withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
