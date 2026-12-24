@@ -1608,19 +1608,16 @@ impl Dashboard {
 
     /// Hides the pages that have faded.
     fn put_away_pages(&mut self) -> Result<(), Error> {
-        let mut leaving = std::mem::take(&mut self.leaving_pages);
-        for &page in &leaving {
-            if self.ui.is_moving(page)? {
-                continue;
-            }
+        let ui = &self.ui;
+        let has_faded = |page: &mut PanelId| !ui.panel_moving(*page);
+        let faded: Vec<_> = self.leaving_pages.extract_if(.., has_faded).collect();
+        for page in faded {
             self.ui.set_visible(page, false)?;
             if page == self.hero_showcase_page {
                 self.ui.set_scene_unit(self.hero_showcase_scene, None)?;
                 self.ui.set_scene_unit(self.about_hero_scene, None)?;
             }
         }
-        leaving.retain(|&page| self.ui.panel_moving(page));
-        self.leaving_pages = leaving;
         Ok(())
     }
 

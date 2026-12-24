@@ -144,13 +144,6 @@ fn register_browser(
     let rows =
         (0..browser_capacity).map(|i| widget("DOTACustomLobbyListRow", format!("LobbyRow{i}")));
     element(tree, "LobbyListPanel")?.children.extend(rows);
-    let nothing = text_panel(
-        "Label",
-        Some("NoLobbies"),
-        &[],
-        Some("#dota_lobby_browser_no_lobbies"),
-    );
-    tree.children.push(nothing);
     doc.register(list)?;
 
     let mut row = stock.layout("DOTACustomLobbyListRow")?;
@@ -291,7 +284,6 @@ pub(super) fn dialog(
 pub(super) struct LobbyPanels {
     direct_join: PanelId,
     browser: PanelId,
-    nothing: PanelId,
     entries: Vec<PanelId>,
     room: PanelId,
     play_button: PanelId,
@@ -311,7 +303,6 @@ impl LobbyPanels {
         let panels = Self {
             direct_join: ui.named("DirectJoinPane")?,
             browser,
-            nothing: ui.resolve(browser, "NoLobbies")?,
             entries: entries.collect::<Result<_, _>>()?,
             room: ui.named("Lobby")?,
             play_button: ui.named("LobbyPlayButton")?,
@@ -457,7 +448,6 @@ impl LobbyPanels {
         rows: &[LobbyRow],
         search: &str,
     ) -> Result<(), Error> {
-        ui.set_visible(self.nothing, rows.is_empty())?;
         for (n, &panel) in self.entries.iter().enumerate() {
             ui.set_visible(panel, n < rows.len())?;
             let Some(row) = rows.get(n) else {

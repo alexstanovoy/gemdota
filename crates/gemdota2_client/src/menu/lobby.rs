@@ -5,7 +5,7 @@ use gemdota2_engine::api::LobbyView;
 use gemdota2_feed::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 use gemdota2_ui::{
     PlayerText,
-    menu::{Lobby, LobbyChoice, LobbyForm, LobbySummary, MenuAction},
+    menu::{Lobby, LobbyChoice, LobbyForm, LobbyRow, LobbySummary, MenuAction},
 };
 
 /// The maps in the order of [`gemdota2_ui::menu::LOBBY_MAPS`].
@@ -28,6 +28,8 @@ pub(super) struct Lobbies {
     hosted: Option<LobbySettings>,
     /// The maps that the pack has, as places in [`MAPS`].
     maps: Vec<usize>,
+    /// Those of others. There is no service that knows of any.
+    listed: Vec<LobbyRow>,
 }
 
 fn choice(settings: &LobbySettings) -> LobbyChoice {
@@ -50,6 +52,10 @@ impl Lobbies {
 
     pub fn maps(&self) -> &[usize] {
         &self.maps
+    }
+
+    pub fn listed(&self) -> &[LobbyRow] {
+        &self.listed
     }
 
     fn has_form(&self) -> bool {
@@ -159,6 +165,13 @@ impl MenuStage {
             lobbies.maps = maps.collect();
             self.bump_dashboard_revision();
         }
+    }
+
+    /// Shows lobbies as if a service had told of them.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn list_lobbies(&mut self, rows: Vec<LobbyRow>) {
+        self.lobbies.listed = rows;
+        self.bump_dashboard_revision();
     }
 
     /// What a click on a control of the lobbies does.

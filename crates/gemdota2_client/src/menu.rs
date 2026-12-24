@@ -1752,8 +1752,7 @@ impl MenuStage {
             status_message,
             status_is_error: self.status_is_error,
             active_match,
-            // There is no service that knows of any.
-            lobbies: &[],
+            lobbies: self.lobbies.listed(),
             lobby_search: self.lobbies.search(),
             lobby_form: self.lobbies.form(),
             lobby_maps: self.lobbies.maps(),

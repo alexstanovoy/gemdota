@@ -2574,6 +2574,12 @@ impl Client {
         (pixel[0] < self.viewport[0] && pixel[1] < self.viewport[1]).then_some(pixel)
     }
 
+    /// List lobbies as if a service had told of them.
+    #[cfg(feature = "snapshot")]
+    pub fn list_lobbies(&mut self, rows: Vec<gemdota2_ui::menu::LobbyRow>) {
+        self.menu.list_lobbies(rows);
+    }
+
     /// Set a setting by its stock name, as its checkbox does.
     #[cfg(feature = "snapshot")]
     pub fn set_setting(&mut self, name: &str, on: bool) {

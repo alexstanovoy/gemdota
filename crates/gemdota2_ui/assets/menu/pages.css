@@ -301,10 +301,6 @@
     horizontal-align: left;
     vertical-align: center;
 }
-#NoLobbies {
-    margin-top: 25px;
-    horizontal-align: center;
-}
 /* The mark of a game of the arcade, which tells more about it, is the lock of a lobby here. */
 #InfoIcon {
     opacity: 0;
@@ -331,9 +327,6 @@
 #DirectJoinStatus {
     width: fill-parent-flow(1);
     margin-left: 14px;
-}
-#JoinServer {
-    margin-right: 0px;
 }
 
 /* The drawer of the stock play tab, with the numbers of play.vcss. */
