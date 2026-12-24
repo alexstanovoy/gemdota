@@ -315,6 +315,9 @@ pub struct Dashboard {
     pub ui: Ui,
     controls: Controls<MenuAction>,
     pages: [PanelId; 5],
+    open_page: Option<PanelId>,
+    /// Pages that were left and have not faded yet.
+    leaving_pages: Vec<PanelId>,
     nav_buttons: [PanelId; 4],
     top_bar_bg: PanelId,
     top_exit_bg: Option<PanelId>,
@@ -792,14 +795,17 @@ fn build_shell(
     // Build custom pages + stock Dota 7029 DOTAHeroesPage & DOTAHeroPageNewV2 directly inside
     // `#DashboardPages`, stock hero secondary nav inside `#TopBarSecondaryTabs`, and stock
     // `DOTAProfileBattleStatsPage` `#Header` for `#FriendlistBottom`.
-    let (queue_styles, queue_root) = build_queue_page()?;
+    let (queue_styles, mut queue_root) = build_queue_page()?;
     let (hero_tabs_styles, hero_tabs_root) = build_hero_tabs(stock)?;
     let mut lobbies_layout = parse_layout_xml(LOBBIES_XML)?;
-    let lobbies_root = lobbies_layout.root.take().ok_or(Error::NoRoot)?;
-    let (profile_styles, profile_root) = build_profile_page()?;
-    let (ladder_styles, ladder_root) = build_ladder_page()?;
+    let mut lobbies_root = lobbies_layout.root.take().ok_or(Error::NoRoot)?;
+    let (profile_styles, mut profile_root) = build_profile_page()?;
+    let (ladder_styles, mut ladder_root) = build_ladder_page()?;
     let (stock_profile_styles, stock_profile_header) = build_stock_profile_header(stock)?;
 
+    layout.styles.push(StyleInclude {
+        path: "s2r://panorama/styles/dashboard_page_shared.vcss".into(),
+    });
     for styles in [
         stock_profile_styles,
         queue_styles,
@@ -831,6 +837,16 @@ fn build_shell(
     );
     let pages_host = element(foreground, "DashboardPages")?;
     pages_host.children.clear();
+    // The stock pages have this class in layouts of their own.
+    let own_pages = [
+        &mut queue_root,
+        &mut lobbies_root,
+        &mut profile_root,
+        &mut ladder_root,
+    ];
+    for page in own_pages {
+        page.classes.push("DashboardPage".into());
+    }
     pages_host.children.push(queue_root);
     pages_host
         .children
@@ -1278,10 +1294,15 @@ impl Dashboard {
             )?;
         }
         let hero_nav_order = build_hero_nav_order(&heroes);
+        for page in pages.into_iter().chain([hero_showcase_page]) {
+            ui.set_visible(page, false)?;
+        }
         let mut dash = Self {
             ui,
             controls,
             pages,
+            open_page: None,
+            leaving_pages: Vec::new(),
             nav_buttons,
             top_bar_bg,
             top_exit_bg,
@@ -1561,7 +1582,46 @@ impl Dashboard {
                 Some(UiText::Clock(elapsed_seconds)),
             )?;
         }
-        self.ui.present(at)
+        let work = self.ui.present(at)?;
+        self.put_away_pages()?;
+        Ok(work)
+    }
+
+    /// Opens a page as the stock sheet has it: the new one fades in while the last one fades away.
+    /// The first page of all is there at once.
+    fn turn_to(&mut self, page: PanelId) -> Result<(), Error> {
+        if self.open_page == Some(page) {
+            return Ok(());
+        }
+        self.leaving_pages.retain(|&leaving| leaving != page);
+        self.ui.set_visible(page, true)?;
+        self.ui.toggle(page, "PageVisible", true)?;
+        self.ui.pointer_active(page, true)?;
+        let Some(last) = self.open_page.replace(page) else {
+            return self.ui.cancel_motion(page);
+        };
+        self.ui.toggle(last, "PageVisible", false)?;
+        self.ui.pointer_active(last, false)?;
+        self.leaving_pages.push(last);
+        Ok(())
+    }
+
+    /// Hides the pages that have faded.
+    fn put_away_pages(&mut self) -> Result<(), Error> {
+        let mut leaving = std::mem::take(&mut self.leaving_pages);
+        for &page in &leaving {
+            if self.ui.is_moving(page)? {
+                continue;
+            }
+            self.ui.set_visible(page, false)?;
+            if page == self.hero_showcase_page {
+                self.ui.set_scene_unit(self.hero_showcase_scene, None)?;
+                self.ui.set_scene_unit(self.about_hero_scene, None)?;
+            }
+        }
+        leaving.retain(|&page| self.ui.panel_moving(page));
+        self.leaving_pages = leaving;
+        Ok(())
     }
 
     fn update(&mut self, state: &DashboardState<'_>, revision: u64) -> Result<(), Error> {
@@ -1577,22 +1637,14 @@ impl Dashboard {
             MenuPage::Profile => 3,
             MenuPage::Ladder => 4,
         };
-        for (i, &page) in self.pages.iter().enumerate() {
-            let visible = i == active_idx && !(i == 1 && show_showcase);
-            self.ui.set_visible(page, visible)?;
-        }
-        self.ui.toggle(
-            self.pages[1],
-            "PageVisible",
-            active_idx == 1 && !show_showcase,
-        )?;
+        self.turn_to(if show_showcase {
+            self.hero_showcase_page
+        } else {
+            self.pages[active_idx]
+        })?;
         // The page of a hero has a backdrop of its own, and `hidebackground` for that.
         self.ui
             .toggle(self.background, "HideDashboardBackground", show_showcase)?;
-        self.ui
-            .set_visible(self.hero_showcase_page, show_showcase)?;
-        self.ui
-            .toggle(self.hero_showcase_page, "PageVisible", show_showcase)?;
         self.ui
             .set_visible(self.hero_secondary_bar, show_showcase)?;
         self.ui
@@ -1778,8 +1830,6 @@ impl Dashboard {
             self.bind_hero_showcase(idx, state.hero_search)?;
         } else {
             self.active_showcase_hero = None;
-            self.ui.set_scene_unit(self.hero_showcase_scene, None)?;
-            self.ui.set_scene_unit(self.about_hero_scene, None)?;
         }
 
         // 5. Lobbies page.

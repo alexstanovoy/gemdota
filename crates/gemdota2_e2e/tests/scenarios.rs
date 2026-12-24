@@ -73,6 +73,8 @@ mod scenarios {
     mod menu_hands;
     mod menu_lifecycle;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod menu_pages;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod menu_screens;
     mod network;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]

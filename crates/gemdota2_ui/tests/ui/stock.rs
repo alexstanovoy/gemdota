@@ -989,6 +989,8 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     let mut s_prof = base_state(MenuPage::Profile);
     s_prof.recordings = &recs;
     screen.bind(at(2_100_000), &s_prof, 5).unwrap();
+    // A page is there once it has begun to fade in.
+    screen.ui.present(at(2_190_000)).unwrap();
     assert!(
         !screen
             .ui
