@@ -1994,12 +1994,10 @@ impl MatchHud {
             };
             let Some(button) = button else {
                 return Ok(self.shown.and_then(|displayed| {
-                    self.shop
-                        .resolve(action, displayed.stamp, displayed.command_seat, shift)
-                        .or_else(|| {
-                            displayed.command_seat?;
-                            self.controls.resolve(action, displayed.stamp)
-                        })
+                    self.shop.resolve(action, shift).or_else(|| {
+                        displayed.command_seat?;
+                        self.controls.resolve(action, displayed.stamp)
+                    })
                 }));
             };
             if button.panel != target.panel || action.revision() != button.revision {

@@ -3370,7 +3370,6 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
         secret_shop: false,
         at_other_shop: false,
         out_of_stock: false,
-        action: None,
     };
 
     // 1. Bind hero with innate, boss timers active, and <= 8 quickbuy slots (OverflowIndicator hidden).

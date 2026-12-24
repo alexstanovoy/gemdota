@@ -57,12 +57,9 @@ fn quote(hud: &mut MatchHud, player: &mut Client, cost: &str) -> Input {
     let rect = cell("ShopItem").geometry.bounds();
     let point =
         std::array::from_fn(|i| rect.origin[i] + LayoutUnit::from_raw(rect.size[i].raw() / 2));
-    hud.pointer(at, Pointer::Mouse, PointerEvent::Down(point))
+    hud.pointer(at, Pointer::Mouse, PointerEvent::Move(point))
         .unwrap();
-    let Some(HudPress::Command(input)) = hud
-        .pointer(at, Pointer::Mouse, PointerEvent::Up(point))
-        .unwrap()
-    else {
+    let Some(HudPress::Command(input)) = hud.context_click(point, false) else {
         panic!("active purchase cell should dispatch the exact product")
     };
     input

@@ -168,7 +168,6 @@ pub struct QuickBuySlot {
     pub secret_shop: bool,
     pub at_other_shop: bool,
     pub out_of_stock: bool,
-    pub action: Option<ActionId>,
 }
 
 /// Buyback surplus/deficit/cooldown summary displayed in `DOTAQuickBuy` (`#BuybackHeader`).
@@ -892,7 +891,6 @@ impl Shop {
             ui.set_visible(slot_panel, entry.is_some())?;
             if let Some(s) = entry {
                 ui.bind_image(ui.resolve(slot_panel, "ItemImage")?, s.icon.clone())?;
-                ui.bind_action(slot_panel, s.action)?;
                 bind_shop_item_classes(
                     ui,
                     slot_panel,
@@ -906,15 +904,12 @@ impl Shop {
                     },
                 )?;
                 self.quickbuy_items.push((slot_panel, s.item));
-            } else {
-                ui.bind_action(slot_panel, None)?;
             }
         }
 
         ui.set_visible(panels.sticky, qb.sticky.is_some())?;
         if let Some(s) = &qb.sticky {
             ui.bind_image(ui.resolve(panels.sticky, "ItemImage")?, s.icon.clone())?;
-            ui.bind_action(panels.sticky, s.action)?;
             bind_shop_item_classes(
                 ui,
                 panels.sticky,
@@ -928,8 +923,6 @@ impl Shop {
                 },
             )?;
             self.quickbuy_items.push((panels.sticky, s.item));
-        } else {
-            ui.bind_action(panels.sticky, None)?;
         }
         self.last_quickbuy = Some(key);
         Ok(())

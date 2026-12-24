@@ -18,10 +18,8 @@ const SHOP_TAB_UPGRADES_KEY: u32 = (1 << 17) + 3;
 const SHOP_TAB_NEUTRALS_KEY: u32 = (1 << 17) + 7;
 const SHOP_SEARCH_KEY: u32 = (1 << 17) + 4;
 const SHOP_CLEAR_QB_KEY: u32 = (1 << 17) + 5;
-const SHOP_STICKY_KEY: u32 = (1 << 17) + 6;
 const SHOP_VIEW_ALL_NEUTRALS_KEY: u32 = (1 << 17) + 8;
 const SHOP_VIEW_CRAFTING_KEY: u32 = (1 << 17) + 9;
-const SHOP_QB_BASE: u32 = (1 << 17) + 16;
 const SHOP_COMBINE_SELECTED: u32 = (1 << 17) + 32;
 const SHOP_COMBINE_PART_BASE: u32 = (1 << 17) + 40;
 const SHOP_COMBINE_INTO_BASE: u32 = (1 << 17) + 48;
@@ -392,11 +390,7 @@ impl MatchHud {
     }
 
     pub fn close_shop(&mut self) {
-        self.shop.open = false;
-        self.shop.search_focused = false;
-        self.shop.search_text.clear();
-        self.shop.query = None;
-        self.shop.last = None;
+        self.shop.close();
     }
 }
 
@@ -405,6 +399,19 @@ fn handle(item: ItemId) -> hud::ItemId {
 }
 
 impl Shop {
+    fn close(&mut self) {
+        self.open = false;
+        self.last = None;
+        self.clear_search();
+    }
+
+    /// Empties the search and leaves it, so that keys go to the match again.
+    fn clear_search(&mut self) {
+        self.search_focused = false;
+        self.search_text.clear();
+        self.query = None;
+    }
+
     pub fn toggle_action(&self) -> Option<ActionId> {
         (!self.stock.is_empty()).then(|| ActionId::new(SHOP_TOGGLE_KEY, self.revision))
     }
@@ -576,7 +583,7 @@ impl Shop {
                     } else {
                         parts
                     };
-                    for (idx, &part_id) in slice.iter().take(hud::MAX_QUICKBUY_SLOTS).enumerate() {
+                    for &part_id in slice.iter().take(hud::MAX_QUICKBUY_SLOTS) {
                         let pq = eval_quote(part_id);
                         let secret = is_secret_item(part_id);
                         let at_other = pq.availability == PurchaseAvailability::NoShop;
@@ -589,8 +596,6 @@ impl Shop {
                             secret_shop: secret,
                             at_other_shop: at_other,
                             out_of_stock: pq.stock == Some(0),
-                            action: can_command
-                                .then(|| ActionId::new(SHOP_QB_BASE + idx as u32, self.revision)),
                         });
                     }
                 }
@@ -605,7 +610,6 @@ impl Shop {
                     secret_shop: is_secret_item(id),
                     at_other_shop: sq.availability == PurchaseAvailability::NoShop,
                     out_of_stock: sq.stock == Some(0),
-                    action: can_command.then(|| ActionId::new(SHOP_STICKY_KEY, self.revision)),
                 }
             });
 
@@ -792,20 +796,13 @@ impl Shop {
         });
     }
 
-    pub fn resolve(
-        &mut self,
-        action: ActionId,
-        shown: Presented,
-        seat: Option<SlotId>,
-        shift: bool,
-    ) -> Option<HudPress> {
+    /// What a left click does. As in the game it buys nothing: on an item it shows what the item is
+    /// made of and goes into, and with Shift it puts the item into the quick buy.
+    pub fn resolve(&mut self, action: ActionId, shift: bool) -> Option<HudPress> {
         let key = action.key();
         if key == SHOP_TOGGLE_KEY {
             if self.open {
-                self.open = false;
-                self.search_focused = false;
-                self.search_text.clear();
-                self.query = None;
+                self.close();
             } else if !self.stock.is_empty() {
                 self.open = true;
             }
@@ -817,110 +814,68 @@ impl Shop {
             self.last = None;
             return Some(HudPress::HudStateChanged);
         }
-        if key == SHOP_STICKY_KEY {
-            let order = self.order(shown, seat?, self.sticky?, self.sticky_cost);
-            return Some(HudPress::Command(order));
-        }
-        if let Some(idx) = key.checked_sub(SHOP_QB_BASE)
-            && (idx as usize) < hud::MAX_QUICKBUY_SLOTS
-        {
-            let &(item, cost, _) = self.qb_item_costs.get(idx as usize)?;
-            return Some(HudPress::Command(self.order(shown, seat?, item, cost)));
-        }
         if !self.open {
             return None;
         }
-        if key == SHOP_TAB_BASICS_KEY {
-            self.tab = hud::ShopTab::Basics;
-            self.search_focused = false;
-            self.last = None;
-            return Some(HudPress::HudStateChanged);
-        }
-        if key == SHOP_TAB_UPGRADES_KEY {
-            self.tab = hud::ShopTab::Upgrades;
-            self.search_focused = false;
-            self.last = None;
-            return Some(HudPress::HudStateChanged);
-        }
-        if key == SHOP_TAB_NEUTRALS_KEY {
-            self.tab = hud::ShopTab::Neutrals;
-            self.search_focused = false;
-            self.last = None;
-            return Some(HudPress::HudStateChanged);
-        }
-        if matches!(key, SHOP_VIEW_ALL_NEUTRALS_KEY | SHOP_VIEW_CRAFTING_KEY) {
-            self.all_neutrals = key == SHOP_VIEW_ALL_NEUTRALS_KEY;
-            return Some(HudPress::HudStateChanged);
-        }
-        if key == SHOP_SEARCH_KEY {
-            self.search_focused = true;
-            return Some(HudPress::HudStateChanged);
-        }
-        if key == SHOP_COMBINE_SELECTED {
-            let item = self.selected?;
-            if shift {
-                self.quick_buy = Some(item);
+        match key {
+            SHOP_TAB_BASICS_KEY => self.turn_to(hud::ShopTab::Basics),
+            SHOP_TAB_UPGRADES_KEY => self.turn_to(hud::ShopTab::Upgrades),
+            SHOP_TAB_NEUTRALS_KEY => self.turn_to(hud::ShopTab::Neutrals),
+            SHOP_VIEW_ALL_NEUTRALS_KEY | SHOP_VIEW_CRAFTING_KEY => {
+                self.all_neutrals = key == SHOP_VIEW_ALL_NEUTRALS_KEY;
+            }
+            SHOP_SEARCH_KEY => self.search_focused = true,
+            _ => {
+                let (item, is_sold) = self.item_of(action)?;
+                self.selected = Some(item);
+                if shift && is_sold {
+                    self.quick_buy = Some(item);
+                }
                 self.last = None;
-                return Some(HudPress::HudStateChanged);
             }
-            if let Some(seat) = seat {
-                let cost = self.combines.as_ref().map_or(0, |c| c.recipe_gold);
-                return Some(HudPress::Command(self.order(shown, seat, item, cost)));
-            }
-            return Some(HudPress::HudStateChanged);
         }
-        if let Some(idx) = key.checked_sub(SHOP_COMBINE_PART_BASE)
-            && (idx as usize) < hud::MAX_COMBINE_PARTS
-        {
-            let node = self.combines.as_ref()?.parts.get(idx as usize)?;
-            let item = ItemId(u16::try_from(node.item.get().checked_sub(1)?).ok()?);
-            self.selected = Some(item);
-            if shift {
-                self.quick_buy = Some(item);
-            }
-            self.last = None;
-            return Some(HudPress::HudStateChanged);
-        }
-        if let Some(idx) = key.checked_sub(SHOP_COMBINE_INTO_BASE)
-            && (idx as usize) < hud::MAX_COMBINE_UPGRADES
-        {
-            let node = self.combines.as_ref()?.builds_into.get(idx as usize)?;
-            let item = ItemId(u16::try_from(node.item.get().checked_sub(1)?).ok()?);
-            self.selected = Some(item);
-            if shift {
-                self.quick_buy = Some(item);
-            }
-            self.last = None;
-            return Some(HudPress::HudStateChanged);
-        }
-        let index = key.checked_sub(FIRST_PRODUCT)? as usize;
-        let cost = self
-            .offers
-            .get(index)
-            .filter(|offer| offer.action == action)?
-            .cost;
-        let stocked = self.stock.get(index)?;
-        let item = stocked.item;
-        self.selected = Some(item);
-        // No match has neutral items for gold, so that a press only shows what is made of one.
-        if stocked.neutral.is_some() {
-            self.last = None;
-            return Some(HudPress::HudStateChanged);
-        }
-        if shift {
-            self.quick_buy = Some(item);
-            self.last = None;
-            return Some(HudPress::HudStateChanged);
-        }
-        if let Some(seat) = seat {
-            return Some(HudPress::Command(self.order(shown, seat, item, cost)));
-        }
-        self.last = None;
         Some(HudPress::HudStateChanged)
     }
 
+    fn turn_to(&mut self, tab: hud::ShopTab) {
+        self.tab = tab;
+        self.search_focused = false;
+        self.last = None;
+    }
+
+    /// The item that an action of the open shop stands for, and whether gold buys it. No match has
+    /// neutral items for gold.
+    fn item_of(&self, action: ActionId) -> Option<(ItemId, bool)> {
+        let key = action.key();
+        if key == SHOP_COMBINE_SELECTED {
+            return Some((self.selected?, true));
+        }
+        let within = |base: u32, count: usize| {
+            let index = key.checked_sub(base)? as usize;
+            (index < count).then_some(index)
+        };
+        let tree = self.combines.as_ref();
+        let node = if let Some(index) = within(SHOP_COMBINE_PART_BASE, hud::MAX_COMBINE_PARTS) {
+            Some(tree?.parts.get(index)?)
+        } else if let Some(index) = within(SHOP_COMBINE_INTO_BASE, hud::MAX_COMBINE_UPGRADES) {
+            Some(tree?.builds_into.get(index)?)
+        } else {
+            None
+        };
+        if let Some(node) = node {
+            return Some((ItemId(u16::try_from(node.item.get() - 1).ok()?), true));
+        }
+        let index = key.checked_sub(FIRST_PRODUCT)? as usize;
+        self.offers
+            .get(index)
+            .filter(|offer| offer.action == action)?;
+        let stocked = self.stock.get(index)?;
+        Some((stocked.item, stocked.neutral.is_none()))
+    }
+
+    /// Takes the item under the pointer, wherever the shop or the quick buy shows it.
     pub fn buy_hovered(
-        &self,
+        &mut self,
         item: ItemId,
         shelf: Option<hud::NeutralShelf>,
         shown: Presented,
@@ -932,6 +887,11 @@ impl Shop {
         let cost = self
             .offer_cost(item)
             .or_else(|| dotaoss_core::item_def(item).map(|d| d.cost.max(0) as u32))?;
+        // The tree of an item closes once the item is bought.
+        if self.selected == Some(item) && self.sells(handle(item)) != Some(false) {
+            self.selected = None;
+            self.last = None;
+        }
         Some(HudPress::Command(self.order(shown, seat, item, cost)))
     }
 }
