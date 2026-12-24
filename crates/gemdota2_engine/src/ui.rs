@@ -268,10 +268,10 @@ pub struct MatchHud {
     talent_open: bool,
     talent_revision: u64,
     /// What each key of the open tree learns, by the number of its [`TalentPick`].
-    colorblind: bool,
     talent_picks: [Option<Action>; 3],
     /// Whether the open tree had something to learn.
     talent_offers: bool,
+    colorblind: bool,
     upgrade_choice: upgrade_choice::UpgradeChoice,
     spell_card: spell_card::SpellCard,
     chat_active: bool,
@@ -481,12 +481,12 @@ impl MatchHud {
         self.minimap = minimap;
     }
 
-    /// The icons of items that change with what is done with them.
     /// Whether what is told apart by colour alone has the colours for those who do not see all of them.
     pub fn set_colorblind(&mut self, colorblind: bool) {
         self.colorblind = colorblind;
     }
 
+    /// The icons of items that change with what is done with them.
     pub fn set_item_faces(&mut self, faces: ItemFaces) {
         self.item_faces = faces;
     }
