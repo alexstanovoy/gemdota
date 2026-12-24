@@ -20,7 +20,10 @@ impl<K> Default for Refusals<K> {
     }
 }
 
-impl<K: Ord> Refusals<K> {
+/// What there was room for as a round of tries began, with the room at the last try of each.
+pub(crate) struct Due<K>(Vec<(K, u64)>);
+
+impl<K: Copy + Ord> Refusals<K> {
     /// Whether `key` was refused, and would be again with this much room.
     pub(crate) fn stands(&self, key: &K, room: u64) -> bool {
         match self.room_then.get(key) {
@@ -33,6 +36,24 @@ impl<K: Ord> Refusals<K> {
     /// Whether there is room by now for a try of any of them.
     pub(crate) fn any_is_due(&self, room: u64) -> bool {
         self.room_then.keys().any(|key| !self.stands(key, room))
+    }
+
+    pub(crate) fn due(&self, room: u64) -> Due<K> {
+        let refused = self.room_then.iter();
+        let due = refused.filter(|(key, _)| !self.stands(key, room));
+        Due(due
+            .filter_map(|(key, then)| Some((*key, (*then)?)))
+            .collect())
+    }
+
+    /// A whole round of tries is over. Those of `due` that it has not touched are what nobody asks
+    /// for any more, and would call for another round for good.
+    pub(crate) fn forget_unasked(&mut self, due: Due<K>) {
+        for (key, then) in due.0 {
+            if self.room_then.get(&key) == Some(&Some(then)) {
+                self.room_then.remove(&key);
+            }
+        }
     }
 
     /// `key` has been taken in after all.
@@ -71,6 +92,29 @@ mod tests {
         }
         assert!(!refusals.stands(&"hero", ROOM + MORE_ROOM));
         assert!(!refusals.stands(&"creep", ROOM), "each has its own");
+    }
+
+    #[test]
+    fn what_nobody_asks_for_any_more_calls_for_no_further_round_of_tries() {
+        let mut refusals = Refusals::default();
+        for key in ["gone", "asked for", "broken", "too large still"] {
+            refusals.refuse(key, ROOM);
+        }
+        refusals.refuse("too large still", ROOM + MORE_ROOM);
+        let more = ROOM + MORE_ROOM;
+        assert!(refusals.any_is_due(more));
+        let due = refusals.due(more);
+        refusals.refuse("asked for", more);
+        refusals.give_up("broken");
+        refusals.forget_unasked(due);
+        assert!(!refusals.any_is_due(more), "the round is over");
+        let stand = ["gone", "asked for", "broken", "too large still"];
+        let stand = stand.map(|key| refusals.stands(&key, more));
+        assert_eq!(stand, [false, true, true, true]);
+        assert!(
+            refusals.any_is_due(more + MORE_ROOM),
+            "for what is asked for"
+        );
     }
 
     #[test]

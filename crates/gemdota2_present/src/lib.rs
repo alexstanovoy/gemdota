@@ -3521,6 +3521,11 @@ impl GpuScene {
             return Ok(outcome);
         }
 
+        let room = self.room();
+        let due_actors = self.refused_actors.due(room);
+        let due_particle_models = self.refused_particle_models.due(room);
+        let due_particles = self.refused_particles.due(room);
+
         // 3. Admit newly-ready actor & wearable models whose closures are resolved.
         for (_tpl, rig) in client.cast().every_rig() {
             if budget.exhausted() {
@@ -3607,6 +3612,12 @@ impl GpuScene {
                 let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
                 budget.charge(delta.max(1), 1);
             }
+        }
+        if !budget.exhausted() {
+            self.refused_actors.forget_unasked(due_actors);
+            self.refused_particle_models
+                .forget_unasked(due_particle_models);
+            self.refused_particles.forget_unasked(due_particles);
         }
 
         self.renderer.prepare()?;
