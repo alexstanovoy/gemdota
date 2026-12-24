@@ -730,6 +730,15 @@ fn what_a_spell_has_yet_to_do_is_heard_on_its_moment_after_a_new_connection() {
             "Hero_Largo.Frogstomp.Stomp",
             stomps.filter(|&stomp| stomp >= 60).collect::<Vec<_>>(),
         ),
+        // On the very tick of the strike, when nothing shows any more that he wound up.
+        (
+            HeroId::CENTAUR,
+            "centaur_hoof_stomp",
+            Aim::Nobody,
+            15,
+            "Hero_Centaur.HoofStomp",
+            vec![15],
+        ),
         // What has struck before is not heard once more.
         (
             HeroId::LINA,
@@ -742,6 +751,20 @@ fn what_a_spell_has_yet_to_do_is_heard_on_its_moment_after_a_new_connection() {
     ] {
         let after = account_after(later, hero, CASTER, &[(1, spell, aim)]);
         expect(after.after_cast(sound), Expected::contract(sound, due));
+    }
+}
+
+#[test]
+fn a_stomp_that_was_called_off_is_not_heard_after_a_new_connection_either() {
+    let stomp = "centaur_hoof_stomp";
+    for (stopped, later) in [(3, 4), (6, 4), (10, 15)] {
+        let orders = [(1 + stopped, STOP, Aim::Nobody), (1, stomp, Aim::Nobody)];
+        let after = account_after(later, HeroId::CENTAUR, CASTER, &orders);
+        println!("stopped {stopped} ticks after the cast, connected after {later}");
+        expect(
+            (after.casts.len(), after.times("Hero_Centaur.HoofStomp")),
+            Expected::contract("he wound up, stopped, and nothing comes of it", (1, 0)),
+        );
     }
 }
 

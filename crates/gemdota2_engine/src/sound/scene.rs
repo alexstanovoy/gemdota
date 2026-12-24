@@ -291,13 +291,16 @@ impl Scene {
     }
 
     /// What was to be heard of the spells that no longer wind up, because their casters fell or
-    /// called them off.
+    /// called them off. Nothing will come of these any more, whenever the match is joined anew.
     pub fn called_off(&mut self, view: &WorldView, game_tick: i64) -> Vec<audio::Key> {
         self.windups.retain(|windup| windup.due > game_tick);
         let shows = |windup: &Windup| Windup::shows(view, windup.caster, windup.ability);
         let gone = self.windups.iter().filter(|windup| !shows(windup));
-        let gone = gone.map(|windup| windup.key).collect();
+        let gone: Vec<_> = gone.map(|windup| windup.key).collect();
         self.windups.retain(shows);
+        for key in &gone {
+            self.aftermath.sequels.remove(key);
+        }
         gone
     }
 

@@ -488,7 +488,7 @@ impl Tick<'_> {
         Ok(())
     }
 
-    /// Have what a spell does later be heard on its moment, unless that is past or it was called off.
+    /// Have what a spell does later be heard on its moment, unless that is past.
     fn follow_up(&mut self, sequel: &Sequel) -> Result<(), Error> {
         let &Sequel {
             hook,
@@ -504,8 +504,7 @@ impl Tick<'_> {
         if self.desk.hooks.is_heard_at(hook, Origin::Point) && (is_told_where || !sequel.repeats) {
             self.scene.expect(ability, due, is_told_where);
         }
-        let is_called_off = sequel.winds_up && !Windup::shows(self.view, caster, ability);
-        if due < self.game_tick || is_called_off {
+        if due < self.game_tick {
             return Ok(());
         }
         if sequel.winds_up {
