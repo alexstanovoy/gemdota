@@ -262,14 +262,10 @@ impl Ear {
         answer.map(drop)
     }
 
-    /// The middle of a panel, by the names of the panels it is in.
+    /// The middle of a panel, by the names of the panels it is in, or by the first of a kind.
     pub fn panel(&self, path: &[&str]) -> [u32; 2] {
         let ui = self.client.active_ui().expect("an interface on screen");
-        let into = |id, name: &&str| {
-            let found = ui.resolve(id, name);
-            found.unwrap_or_else(|e| panic!("{name} of {path:?}: {e}"))
-        };
-        let id = path.iter().fold(ui.root(), into);
+        let id = super::super::hud_heroes::panel(ui, path);
         let bounds = ui.panel(id).expect("panel").geometry.bounds();
         let [x, y, width, height] = ui.viewport().physical(bounds).map(|v| i64::from(v.raw()));
         [(x + width / 2) / 64, (y + height / 2) / 64].map(|v| v.max(0) as u32)

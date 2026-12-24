@@ -161,9 +161,6 @@ ui	no_mana	General.CastFail_NoMana	game_sounds_ui_imported
 ui	no_gold	General.NoGold	game_sounds_ui_imported
 day		General.Morning	game_sounds
 night		General.Night	game_sounds
-ui	click	General.ButtonClick	game_sounds_ui_imported
-ui	release	General.ButtonClickRelease	game_sounds_ui_imported
-ui	hover	General.Buttonrollover	game_sounds_ui_imported
 ui	cancel	General.Cancel	game_sounds_ui_imported
 ui	select_unit	General.SelectUnit	game_sounds_ui_imported
 ui	select_ui	General.SelectUI	game_sounds_ui_imported

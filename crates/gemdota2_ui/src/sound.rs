@@ -1,19 +1,14 @@
-//! What a document asks its host to sound. Stock rules name their own soundevents. A control
-//! whose rules name none is still heard, by what the pointer did to it.
-use crate::{Error, PanelId, Pointer, PointerEvent, Style, Target, Ui};
+//! What a document asks its host to sound. Its stylesheets alone say so: stock is silent when a
+//! pointer comes to a control, presses it, lets it go or leaves it, but for what a rule names.
+use crate::{Error, PanelId, Style, Ui};
 use std::sync::Arc;
 
 /// Cues one document may queue before its host drains them.
 const MAX_CUES: usize = 32;
 
+/// A soundevent that a stylesheet names, as authored.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Cue {
-    /// A soundevent the stylesheet names, as authored.
-    Style(Arc<str>),
-    Hover,
-    Press,
-    Release,
-}
+pub struct Cue(pub Arc<str>);
 
 /// What a panel kept for reuse has just been given to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,17 +19,9 @@ pub(crate) enum Reuse {
     Moved,
 }
 
-/// What the pointer has already been heard to do.
-#[derive(Default)]
-pub(crate) struct Touched {
-    over: Option<PanelId>,
-    /// The stylesheet sounded the press, so the release belongs to it as well.
-    styled: bool,
-}
-
 impl Ui {
-    /// The cues raised since the last call, in order. A rule's `sound` is raised when the rule
-    /// starts to apply to a panel, and its `sound-out` when it stops.
+    /// The cues raised since the last call, in order. The `sound` of a panel is raised when its
+    /// rules come to name another one, and its `sound-out` when they name none any more.
     pub fn drain_cues(&mut self) -> impl Iterator<Item = Cue> + '_ {
         self.cues.drain(..)
     }
@@ -59,56 +46,12 @@ impl Ui {
         if !mounted || reuse == Some(Reuse::Moved) {
             return;
         }
-        let old = |name| self.rows[i].style.sound(name).filter(|_| !fresh);
-        let changed = |name| old(name) != new.sound(name);
-        let left = old("sound-out").filter(|_| changed("sound-out"));
-        let entered = new.sound("sound").filter(|_| changed("sound"));
+        let old = |property| self.rows[i].style.sound(property).filter(|_| !fresh);
+        // Even a rule for silence keeps the parting sound back.
+        let left = old("sound-out").filter(|_| new.property("sound-out").is_none());
+        let entered = new.sound("sound").filter(|name| old("sound") != Some(name));
         for name in [left.cloned(), entered.cloned()].into_iter().flatten() {
-            self.cue(Cue::Style(name));
-        }
-    }
-
-    /// The control under `hit`, if pressing there does anything.
-    fn control(&self, hit: PanelId) -> Option<PanelId> {
-        let target = self.target(hit)?;
-        let panel = &self.rows[target.panel.index()];
-        let option = |d: &crate::document::DropDownState| {
-            d.button == target.panel || d.options.contains(&target.panel)
-        };
-        let acts = target.action.is_some()
-            || panel.attr("onactivate").is_some()
-            || self.dropdowns.iter().any(option);
-        acts.then_some(target.panel)
-    }
-
-    /// Called once the pointer's effect on every style is known. `from` is the first cue of
-    /// this event.
-    pub(crate) fn hear_pointer(
-        &mut self,
-        (pointer, event): (Pointer, PointerEvent),
-        activated: Option<Target>,
-        from: usize,
-    ) {
-        let styled = self.cues.len() > from;
-        let over = self.hovered().and_then(|hit| self.control(hit));
-        let entered = over != std::mem::replace(&mut self.touched.over, over) && over.is_some();
-        let cue = match event {
-            PointerEvent::Move(_) if entered && matches!(pointer, Pointer::Mouse) => Cue::Hover,
-            PointerEvent::Down(_) if over.is_some() => {
-                self.touched.styled = styled;
-                Cue::Press
-            }
-            PointerEvent::Up(_) if !self.touched.styled => {
-                let control = activated.and_then(|target| self.control(target.panel));
-                if control.is_none() {
-                    return;
-                }
-                Cue::Release
-            }
-            _ => return,
-        };
-        if !styled {
-            self.cue(cue);
+            self.cue(Cue(name));
         }
     }
 }

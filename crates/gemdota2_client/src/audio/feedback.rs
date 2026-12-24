@@ -11,7 +11,6 @@ use gemdota2_engine::api::{
     Action, ChatLine, Input, Instant, MatchSnapshot, Outcome, Perspective, Phase, SoundStage,
     Soundtrack, VoiceOrder,
 };
-use gemdota2_ui::Cue;
 
 /// What a player marks the map with.
 const OWN_PING: PingKind = PingKind::Regular;
@@ -45,8 +44,6 @@ pub(crate) enum Spoken {
 struct Busy {
     typing: bool,
     aiming: bool,
-    /// A button was just heard, so what it started needs no sound of its own.
-    pressed: bool,
 }
 
 impl AudioStage {
@@ -76,15 +73,6 @@ impl AudioStage {
         std::mem::take(&mut self.heard.pings)
     }
 
-    fn cue(&mut self, cue: &Cue) {
-        match cue {
-            Cue::Hover => self.press("hover"),
-            Cue::Press => self.press("click"),
-            Cue::Release => self.press("release"),
-            Cue::Style(name) => self.sound(|track| track.panel(name)),
-        }
-    }
-
     fn follow_page(&mut self, page: Option<HeroId>) {
         let previous = core::mem::replace(&mut self.heard.page, page);
         if let Some(hero) = page.filter(|_| page != previous) {
@@ -110,9 +98,8 @@ impl AudioStage {
                 "chat_close"
             });
         }
-        let aimed = busy.aiming && !self.heard.aiming;
-        self.heard.aiming = busy.aiming;
-        if aimed && !busy.pressed {
+        let aimed = std::mem::replace(&mut self.heard.aiming, busy.aiming);
+        if busy.aiming && !aimed {
             self.press("aim");
         }
     }
@@ -301,23 +288,15 @@ impl Client {
                 .menu
                 .selection()
                 .is_some_and(|draft| draft.chat_focused());
-        let mut busy = Busy {
+        let busy = Busy {
             typing,
             aiming: self.router.has_pending_or_learn(),
-            pressed: false,
         };
         let inspected = self.menu.selection().and_then(|draft| draft.inspected());
         let app = self.session.app();
         let audio = &mut self.audio;
-        for cue in self.menu.drain_cues() {
-            audio.cue(&cue);
-        }
-        // The interface of the match answers a pointer with a tooltip, not a sound.
-        for cue in self.hud.drain_cues() {
-            if cue != Cue::Hover {
-                busy.pressed = true;
-                audio.cue(&cue);
-            }
+        for cue in self.menu.drain_cues().iter().chain(&self.hud.drain_cues()) {
+            audio.sound(|track| track.panel(&cue.0));
         }
         audio.follow_input(busy);
         audio.follow_chat(&snap);

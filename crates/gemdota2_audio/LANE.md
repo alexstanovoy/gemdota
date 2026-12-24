@@ -47,6 +47,12 @@ the same ticks, and Native and Web pull the same samples from it.
   for ten more seconds, so the last blow and the last words are whole. A frame only moves those
   emitters. Purse, bag and refusals go to the player alone. The far end of an enemy's teleport is
   heard only where the viewer has eyes on it.
+- **What a pointer is answered with.** Nothing, unless the style of the control names a sound or the
+  control does something that has one. In build 7029 a hero card sounds as the pointer comes, a
+  small button as it is pressed, a page of the menu and the shop as they open. No control sounds
+  as it is let go of, or for being a button. A style that names one sound for a pointer above a
+  control and another for a press is heard again as the button is let go, but no stock control has
+  two.
 - **Voices.** The stock rules pick each line. They are told what the client knows of the moment:
   the time, the health of the speaker, whom the line is about, on whose side the target of a cast
   is and what dealt the blow. A hero answers one order at a time: a line, one second, then the
@@ -146,7 +152,7 @@ still require the appropriate disclosed attack variant.
   two items declare AbilitySound. 20 referenced names are absent
   from all 955 resources (111,202 distinct names). Three nested manifest
   references are unavailable (Dark Carnival act 2, test, staging). The cook
-  covers 26 named local actions, 6 ping kinds and 9 rune activations. The
+  covers 23 named local actions, 6 ping kinds and 9 rune activations. The
   independent marker scan linked 334 distinct names. Counts by definition
   include non-live rows and differ from the simulator registry above.
 - `data/bindings.tsv` distinguishes observed activations, conditional outcomes,

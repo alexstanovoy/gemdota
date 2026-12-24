@@ -44,7 +44,7 @@ fn shop(rules: &str) -> Ui {
 }
 
 fn style(name: &str) -> Cue {
-    Cue::Style(format!("\"{name}\"").into())
+    Cue(format!("\"{name}\"").into())
 }
 
 fn send(ui: &mut Ui, pointer: Pointer, event: PointerEvent) -> Vec<Cue> {
@@ -82,48 +82,102 @@ fn a_document_opens_silently_whatever_its_rules_name() {
     assert_eq!(ui.drain_cues().count(), 0);
 }
 
+/// What a control is heard to do as the pointer comes to it, presses it, lets it go and leaves.
+fn visit(ui: &mut Ui, pointer: Pointer, x: i32) -> [Vec<Cue>; 4] {
+    let there = at(x);
+    [
+        PointerEvent::Move(there),
+        PointerEvent::Down(there),
+        PointerEvent::Up(there),
+        PointerEvent::Move(at(ART)),
+    ]
+    .map(|event| send(ui, pointer, event))
+}
+
+const SILENT: [Vec<Cue>; 4] = [vec![], vec![], vec![], vec![]];
+
 #[test]
-fn a_control_with_a_sound_of_its_own_is_not_given_the_plain_one_as_well() {
+fn a_control_whose_rules_name_no_sound_is_silent_whatever_the_pointer_does() {
+    let mut ui = shop("#Buy:hover { width: 101px; } #Buy:active { height: 99px; }");
+    for x in [BUY, SELL, ART] {
+        assert_eq!(visit(&mut ui, Pointer::Mouse, x), SILENT, "{x}");
+        assert_eq!(visit(&mut ui, Pointer::Touch(1), x), SILENT, "{x}");
+    }
+}
+
+#[test]
+fn a_button_is_heard_once_when_it_is_pressed_and_never_when_it_is_let_go() {
+    let mut ui = shop(r#"#Buy:active { sound: "ui_generic_button_click"; }"#);
+    let heard = [
+        vec![],
+        vec![style("ui_generic_button_click")],
+        vec![],
+        vec![],
+    ];
+    assert_eq!(visit(&mut ui, Pointer::Mouse, BUY), heard);
+    assert_eq!(visit(&mut ui, Pointer::Mouse, BUY), heard, "each time");
+}
+
+#[test]
+fn a_card_is_heard_once_when_the_pointer_comes_to_it_and_not_again_when_it_is_let_go() {
+    let mut ui = shop(r#"#Buy:hover { sound: "UI.HeroCard.Hover"; }"#);
+    let heard = [vec![style("UI.HeroCard.Hover")], vec![], vec![], vec![]];
+    assert_eq!(visit(&mut ui, Pointer::Mouse, BUY), heard);
+    // Pressed or not, it is under the pointer all the same.
+    let mut ui = shop(r#"#Buy:hover, #Buy:active { sound: "UI.HeroCard.Hover"; }"#);
+    assert_eq!(visit(&mut ui, Pointer::Mouse, BUY), heard);
+}
+
+#[test]
+fn a_rule_that_takes_over_sounds_and_so_does_the_one_it_gives_way_to() {
     let mut ui = shop(
         r#"
-        #Shop { sound: ""; }
-        #Buy:active { sound: "ui_generic_button_click"; }
+        #Buy:hover { sound: "ui_select_arrow"; }
+        #Buy:active { sound: "ui_select_blue"; }
+        #Sell:hover { sound: "ui_select_arrow"; }
+        #Sell:active { sound: ""; }
         "#,
     );
-    let mut buy = |event| send(&mut ui, Pointer::Mouse, event);
-    buy(PointerEvent::Move(at(BUY)));
-    let down = buy(PointerEvent::Down(at(BUY)));
+    let [arrow, blue] = ["ui_select_arrow", "ui_select_blue"].map(style);
+    let heard = [vec![arrow.clone()], vec![blue], vec![arrow.clone()], vec![]];
+    assert_eq!(visit(&mut ui, Pointer::Mouse, BUY), heard);
+    let heard = [vec![arrow.clone()], vec![], vec![arrow], vec![]];
+    assert_eq!(visit(&mut ui, Pointer::Mouse, SELL), heard, "by silence");
+}
+
+#[test]
+fn a_parting_sound_waits_until_no_rule_names_one() {
+    let mut ui = shop(
+        r#"
+        #Buy:hover, #Sell:hover { sound-out: "ui.click_forward"; }
+        #Buy:active { sound-out: "ui_select_md"; }
+        #Sell:active { sound-out: ""; }
+        "#,
+    );
+    let heard = [vec![], vec![], vec![], vec![style("ui.click_forward")]];
+    for (x, by) in [(BUY, "another"), (SELL, "an empty one")] {
+        assert_eq!(visit(&mut ui, Pointer::Mouse, x), heard, "replaced by {by}");
+    }
+}
+
+#[test]
+fn a_button_held_while_the_pointer_wanders_off_and_back_sounds_its_press_once() {
+    let mut ui = shop(r#"#Buy:active { sound: "ui_generic_button_click"; }"#);
+    let mut mouse = |event| send(&mut ui, Pointer::Mouse, event);
+    assert_eq!(mouse(PointerEvent::Move(at(BUY))), []);
+    let down = mouse(PointerEvent::Down(at(BUY)));
     assert_eq!(down, [style("ui_generic_button_click")]);
-    assert_eq!(buy(PointerEvent::Up(at(BUY))), []);
+    assert_eq!(mouse(PointerEvent::Move(at(ART))), [], "off");
+    assert_eq!(mouse(PointerEvent::Move(at(BUY))), [], "and back");
+    assert_eq!(mouse(PointerEvent::Move(at(ART))), [], "and off again");
+    assert_eq!(mouse(PointerEvent::Up(at(ART))), [], "let go outside");
 }
 
 #[test]
-fn a_control_without_a_sound_is_heard_when_pointed_at_pressed_and_released() {
-    let mut ui = shop("");
-    let mut mouse = |event| send(&mut ui, Pointer::Mouse, event);
-    assert_eq!(mouse(PointerEvent::Move(at(BUY))), [Cue::Hover]);
-    assert_eq!(mouse(PointerEvent::Move(at(BUY + 1))), [], "the same one");
-    assert_eq!(mouse(PointerEvent::Move(at(SELL))), [Cue::Hover]);
-    assert_eq!(mouse(PointerEvent::Down(at(SELL))), [Cue::Press]);
-    assert_eq!(mouse(PointerEvent::Up(at(SELL))), [Cue::Release]);
-}
-
-#[test]
-fn a_picture_is_silent_and_a_press_dragged_away_never_releases() {
-    let mut ui = shop("");
-    let mut mouse = |event| send(&mut ui, Pointer::Mouse, event);
-    assert_eq!(mouse(PointerEvent::Move(at(ART))), []);
-    assert_eq!(mouse(PointerEvent::Down(at(ART))), []);
-    assert_eq!(mouse(PointerEvent::Up(at(ART))), []);
-    assert_eq!(mouse(PointerEvent::Down(at(BUY))), [Cue::Press]);
-    assert_eq!(mouse(PointerEvent::Up(at(ART))), []);
-}
-
-#[test]
-fn a_finger_presses_without_hovering_first() {
-    let mut ui = shop("");
+fn a_finger_is_heard_to_press_as_a_mouse_is() {
+    let mut ui = shop(r#"#Buy:active { sound: "ui_generic_button_click"; }"#);
     let mut finger = |event| send(&mut ui, Pointer::Touch(1), event);
-    assert_eq!(finger(PointerEvent::Move(at(BUY))), []);
-    assert_eq!(finger(PointerEvent::Down(at(BUY))), [Cue::Press]);
-    assert_eq!(finger(PointerEvent::Up(at(BUY))), [Cue::Release]);
+    let down = finger(PointerEvent::Down(at(BUY)));
+    assert_eq!(down, [style("ui_generic_button_click")]);
+    assert_eq!(finger(PointerEvent::Up(at(BUY))), []);
 }

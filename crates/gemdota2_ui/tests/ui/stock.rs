@@ -423,10 +423,8 @@ fn each_kill_is_heard_once_as_it_arrives_whatever_row_shows_it() {
             ..HudFacts::default()
         };
         hud.bind(second(now), &facts).unwrap();
-        heard.extend(hud.ui.drain_cues().filter_map(|cue| match cue {
-            Cue::Style(name) => Some((now, name.trim_matches('"').to_owned())),
-            _ => None,
-        }));
+        let cues = hud.ui.drain_cues();
+        heard.extend(cues.map(|Cue(name)| (now, name.trim_matches('"').to_owned())));
     }
     let (kill, death) = ("notification.teammate.kill", "notification.teammate.death");
     let expected = [(1, death), (3, kill), (5, kill), (40, death)];
@@ -484,11 +482,9 @@ fn the_shop_is_heard_opening_and_closing_but_not_when_it_was_never_open() {
         let at = UiTime::from_micros(tenth * 100_000);
         hud.bind(at, &facts).unwrap();
         hud.ui.present(at).unwrap();
-        let cues = hud.ui.drain_cues().filter_map(|cue| match cue {
-            Cue::Style(name) => Some(name.trim_matches('"').to_owned()),
-            _ => None,
-        });
-        cues.collect::<Vec<_>>()
+        let cues = hud.ui.drain_cues();
+        cues.map(|Cue(name)| name.trim_matches('"').to_owned())
+            .collect::<Vec<_>>()
     };
     assert_eq!(step(0, false), [""; 0], "mounted closed");
     assert_eq!(step(1, false), [""; 0]);

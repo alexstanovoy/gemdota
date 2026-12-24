@@ -7,6 +7,7 @@ pub(super) mod ear;
 mod fog;
 mod pace;
 pub(super) mod places;
+mod pointer;
 mod screen;
 
 use super::{
@@ -205,17 +206,12 @@ fn the_menu_plays_its_theme_and_answers_the_pointer() {
     expect(
         [pointed, clicked],
         Expected::contract(
-            "a tab answers the pointer, the click, and turns to its page",
+            "a tab says nothing to a pointer above it, and turns to its page when it is clicked",
             [
-                vec!["General.Buttonrollover".to_owned()],
-                [
-                    "General.ButtonClick",
-                    "General.ButtonClickRelease",
-                    "ui_topmenu_select",
-                    "ui_topmenu_swt",
-                ]
-                .map(str::to_owned)
-                .into(),
+                Vec::new(),
+                ["ui_topmenu_select", "ui_topmenu_swt"]
+                    .map(str::to_owned)
+                    .into(),
             ],
         ),
     );
@@ -438,17 +434,13 @@ fn every_press_in_a_match_is_answered_by_its_stock_cue() {
         .iter()
         .map(|(press, cues)| (*press, cues.iter().map(String::as_str).collect()))
         .collect();
-    let button = ["General.ButtonClick", "General.ButtonClickRelease"];
     expect(
         heard,
         Expected::contract(
             "one stock cue for each press, and none for a cast that is under way",
             vec![
-                ("open the shop", [&button[..], &["Shop.PanelUp"]].concat()),
-                (
-                    "close the shop",
-                    [&button[..], &["Shop.PanelDown"]].concat(),
-                ),
+                ("open the shop", vec!["Shop.PanelUp"]),
+                ("close the shop", vec!["Shop.PanelDown"]),
                 ("begin to type", vec!["ui.chat_open"]),
                 ("stop typing", vec!["ui.chat_close"]),
                 (
