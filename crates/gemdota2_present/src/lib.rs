@@ -19,7 +19,7 @@ pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
 use gemdota2_assets::{
     AssetState, Assets, BootDescriptor, BucketId, Census, Completion, CursorImage, CursorKind,
-    Epoch as AssetEpoch, Kind, Link, Model, Pack, Request, Texture, World,
+    Epoch as AssetEpoch, Kind, Link, Material, Model, Pack, Request, Texture, World,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
@@ -42,15 +42,15 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::{HeldSeat, Match, MatchError};
 use gemdota2_render::{
-    Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, Identity, InstanceId,
-    Kept, LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
-    MAX_ANIM_BONES, MAX_STATUS_LOOKS, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
-    OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
-    ParticleCue, Projection, RefusedPose, RenderDevice, Renderer, Scene, ShaderWarmProgress,
-    SheetFrame, SheetSequence, StaticWorldHandle, StatusDetail, StatusDraw, StatusLook,
-    StatusPicture, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec, WorldUploadBudget,
-    WorldUploadCursor, WorldUploadStats, from_wgpu_format, pack_texture_residency_key, status_page,
-    texture_page, texture_page_meta,
+    Animator, Batching, Body, Config, Delta, Dress, Epoch, ForestSlots, FrameStats, Identity,
+    InstanceId, Kept, LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine,
+    LiveSystemSprite, MAX_ANIM_BONES, MAX_STATUS_LOOKS, ModelId, OffscreenBackdropLayer,
+    OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
+    OffscreenScenePanel, Page, PageId, ParticleCue, Projection, RefusedPose, RenderDevice,
+    Renderer, Scene, ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle,
+    StatusDetail, StatusDraw, StatusLook, StatusPicture, TexturePageMeta, Upload, WearableMerge,
+    WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
+    pack_texture_residency_key, status_page, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use refusals::{MORE_ROOM, Refusals};
@@ -101,17 +101,26 @@ const PARTICLE_INSTANCE_GENERATION: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ParticleModelKey {
     link: Link<Model>,
+    /// What all of it is drawn with instead of its own materials.
+    material: Option<Link<Material>>,
     skin: u16,
     /// The mesh groups shown.
     mask: u64,
+    /// It is under what effects lay on the ground.
+    is_laid: bool,
 }
 
 impl ParticleModelKey {
     fn identity(self, graph: [u8; 32]) -> Identity {
-        let mut buf = [0u8; 26];
+        let mut buf = [0u8; 43];
         buf[..16].copy_from_slice(&self.link.digest());
         buf[16..18].copy_from_slice(&self.skin.to_le_bytes());
-        buf[18..].copy_from_slice(&self.mask.to_le_bytes());
+        buf[18..26].copy_from_slice(&self.mask.to_le_bytes());
+        buf[26] = u8::from(self.is_laid);
+        let Some(material) = self.material else {
+            return Identity::in_pack(b"particle.model.", graph, &buf[..27]);
+        };
+        buf[27..].copy_from_slice(&material.digest());
         Identity::in_pack(b"particle.model.", graph, &buf)
     }
 }
@@ -122,6 +131,8 @@ struct ParticleModelPool {
     bones: usize,
     /// How far the shown meshes extend from the model's origin.
     reach: f32,
+    /// It is as bright however faint the particle is that draws it.
+    is_unfading: bool,
 }
 
 /// A model a particle of the last dispatch draws, on the GPU or not yet.
@@ -137,6 +148,8 @@ struct DrawnModel {
 struct ModelPoolSpec {
     identity: Identity,
     link: Link<Model>,
+    /// What all of it is drawn with instead of its own materials.
+    material: Option<Link<Material>>,
     skin: u16,
     /// The mesh groups shown. None shows the model's usual ones.
     mask: Option<u64>,
@@ -3014,11 +3027,36 @@ fn particle_body<'a>(
             from: at,
             to: at,
             radius: (pool.reach * drawn.scale).ceil() as u16,
-            tint: drawn.tint,
+            tint: match drawn.tint {
+                [r, g, b, _] if pool.is_unfading => [r, g, b, 1.0],
+                tint => tint,
+            },
         },
         palette,
         look: None,
     }
+}
+
+/// Whether all that a pool shows only adds light to the picture. In the pass that build 7029 draws
+/// the models of the scene in, `hero.vfx` takes no opacity for that.
+fn is_all_light(pack: &Pack, assets: &Assets, model: &Model, key: &ParticleModelKey) -> bool {
+    let adds_light = |link: Link<Material>| {
+        let material = pack.key(link).map(|key| assets.get(key));
+        let Some(AssetState::Ready(material)) = material else {
+            return false;
+        };
+        material.shader == "hero.vfx" && material.int("F_ADDITIVE_BLEND") == Some(1)
+    };
+    if let Some(cover) = key.material {
+        return adds_light(cover);
+    }
+    let shown = model.levels().next().into_iter();
+    let shown = shown.flat_map(|lod| model.visible(lod, key.mask));
+    let mut parts = shown.flat_map(|mesh| &mesh.primitives);
+    parts.all(|part| {
+        let own = model.material(part, usize::from(key.skin));
+        own.is_some_and(adds_light)
+    })
 }
 
 /// The distance from a model's origin to the farthest vertex of the meshes `mask` shows.
@@ -3288,6 +3326,7 @@ impl GpuScene {
         let spec = ModelPoolSpec {
             identity: actor_model_identity(pack.graph(), link, skin),
             link,
+            material: None,
             skin,
             mask: None,
             capacity,
@@ -3337,7 +3376,11 @@ impl GpuScene {
         let AssetState::Ready(model) = assets.get(asset_key) else {
             return Ok(ModelAdmission::Pending);
         };
-        if !assets.is_closure_resolved(pack, asset_key) {
+        let is_dressed = spec.material.is_none_or(|link| {
+            let key = pack.key(link);
+            key.is_some_and(|key| assets.is_closure_resolved(pack, key))
+        });
+        if !is_dressed || !assets.is_closure_resolved(pack, asset_key) {
             return Ok(ModelAdmission::Pending);
         }
         let Some(lod) = model.levels().next() else {
@@ -3362,7 +3405,10 @@ impl GpuScene {
             model,
             lod,
             mask,
-            usize::from(spec.skin),
+            Dress {
+                skin: usize::from(spec.skin),
+                material: spec.material,
+            },
             spec.capacity as u32,
         );
         if let Err(err) = staged {
@@ -4346,14 +4392,17 @@ impl GpuScene {
             let mut effects = client.live_effects();
             let effect = effects.find(|effect| effect.start.id == live.key.effect)?;
             let mut models = effect.tree.models.iter();
-            let (_, listed) = models.find(|(asset, _)| *asset == live.asset)?;
+            let slots = (live.asset, live.material);
+            let (_, listed) = models.find(|(own, _)| *own == slots)?;
             let model = client.model(listed.link)?;
             Some(DrawnModel {
                 live: *live,
                 key: ParticleModelKey {
                     link: listed.link,
+                    material: listed.material,
                     skin: model.picked_skin(live.skin),
                     mask: mesh_groups(model, live.parts)?,
+                    is_laid: live.is_laid,
                 },
                 pose: client.particle_pose(model, live.playing),
             })
@@ -4491,8 +4540,10 @@ impl GpuScene {
             for mask in wanted.masks(model) {
                 let key = ParticleModelKey {
                     link,
+                    material: wanted.material,
                     skin: 0,
                     mask,
+                    is_laid: wanted.is_laid,
                 };
                 if self.is_particle_model_settled(&key) {
                     continue;
@@ -4529,6 +4580,7 @@ impl GpuScene {
         let spec = ModelPoolSpec {
             identity: key.identity(pack.graph()),
             link: key.link,
+            material: key.material,
             skin: key.skin,
             mask: Some(key.mask),
             capacity: PARTICLE_MODEL_POOL_CAPACITY,
@@ -4554,10 +4606,14 @@ impl GpuScene {
             ModelAdmission::Resident(resident) => {
                 // Build 7029's water mirrors nothing that particles draw.
                 self.renderer.hide_from_mirror(spec.identity.key);
+                if key.is_laid {
+                    self.renderer.lay_under_decals(spec.identity.key);
+                }
                 let pool = ParticleModelPool {
                     model: resident,
                     bones: model.bones.len(),
                     reach: model_reach(model, key.mask),
+                    is_unfading: !key.is_laid && is_all_light(pack, assets, model, &key),
                 };
                 self.refused_particle_models.forget(&key);
                 self.particle_models.insert(key, pool);

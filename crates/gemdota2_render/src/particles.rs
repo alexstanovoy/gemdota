@@ -104,6 +104,8 @@ pub struct LiveModel {
     pub key: ParticleKey,
     /// The model's slot in its tree's asset table.
     pub asset: ParticleAssetId,
+    /// The slot of the material that covers all of it.
+    pub material: Option<ParticleAssetId>,
     pub skin: u32,
     pub parts: ModelParts<u32>,
     pub position: [f32; 3],
@@ -111,6 +113,8 @@ pub struct LiveModel {
     pub scale: f32,
     /// Linear colour and opacity.
     pub tint: [f32; 4],
+    /// It is under what effects lay on the ground.
+    pub is_laid: bool,
     /// None for a model that stands still.
     pub playing: Option<Playing>,
 }
@@ -490,6 +494,7 @@ fn light_of(sample: &Sample, start_falloff: f32, index: usize) -> Option<PointLi
 fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
     let Primitive::Model {
         asset,
+        material,
         skin,
         parts,
         offset,
@@ -497,6 +502,7 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
         rotation,
         playing,
         casts_shadow,
+        among_siblings,
         ..
     } = sample.primitive
     else {
@@ -519,12 +525,14 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
     shown.then(|| LiveModel {
         key,
         asset,
+        material,
         skin,
         parts,
         position: position.to_array(),
         rotation: rotation.to_array(),
         scale,
         tint: [r, g, b, alpha],
+        is_laid: among_siblings,
         playing,
     })
 }
@@ -1002,11 +1010,25 @@ impl SpritePool {
         pipelines: &ParticlePipelines,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> u32 {
-        self.draw_with(pass, |draw| match draw.blend {
-            _ if draw.look.bloom_only => None,
-            Blend::Mod2x => Some(&pipelines.mod2x),
-            _ => Some(&pipelines.premultiplied),
-        })
+        self.draw_on_ground(pipelines, pass) + self.draw_in_air(pipelines, pass)
+    }
+
+    /// Draws what is laid on the ground, which lies under every model one can see through.
+    pub(crate) fn draw_on_ground(
+        &self,
+        pipelines: &ParticlePipelines,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> u32 {
+        self.draw_with(pass, |draw| pipelines.of(draw).filter(|_| is_decal(draw)))
+    }
+
+    /// Draws all that is not laid on the ground.
+    pub(crate) fn draw_in_air(
+        &self,
+        pipelines: &ParticlePipelines,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> u32 {
+        self.draw_with(pass, |draw| pipelines.of(draw).filter(|_| !is_decal(draw)))
     }
 
     /// Draws what only feeds the bloom. One that scales what is behind it finds nothing there.
@@ -1191,6 +1213,15 @@ pub(crate) struct ParticlePipelines {
 }
 
 impl ParticlePipelines {
+    /// What draws a span into the picture. None for what only feeds the bloom.
+    fn of(&self, draw: &SpriteDraw) -> Option<&wgpu::RenderPipeline> {
+        match draw.blend {
+            _ if draw.look.bloom_only => None,
+            Blend::Mod2x => Some(&self.mod2x),
+            _ => Some(&self.premultiplied),
+        }
+    }
+
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let compute = |label, layouts: &[Option<&wgpu::BindGroupLayout>], source, entry_point| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1669,8 +1700,20 @@ impl Particles {
         self.pool.gauge(pipelines, encoder)
     }
 
-    pub fn draw(&self, pipelines: &ParticlePipelines, pass: &mut wgpu::RenderPass<'_>) -> u32 {
-        self.pool.draw(pipelines, pass)
+    pub fn draw_on_ground(
+        &self,
+        pipelines: &ParticlePipelines,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> u32 {
+        self.pool.draw_on_ground(pipelines, pass)
+    }
+
+    pub fn draw_in_air(
+        &self,
+        pipelines: &ParticlePipelines,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> u32 {
+        self.pool.draw_in_air(pipelines, pass)
     }
 
     pub fn feeds_bloom(&self) -> bool {

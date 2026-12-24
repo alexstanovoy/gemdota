@@ -636,7 +636,13 @@ impl EffectStage {
         hydrated.particle_textures.extend(textures);
         let models = trees.iter().flat_map(|tree| tree.models.iter());
         let models = models.map(|&(_, model)| model);
-        let models = models.filter(|model| hydrate::is_loaded(pack, assets, model.link));
+        let models = models.filter(|model| {
+            let covers = model.material.iter();
+            hydrate::is_loaded(pack, assets, model.link)
+                && covers
+                    .copied()
+                    .all(|link| hydrate::is_loaded(pack, assets, link))
+        });
         hydrated.particle_models = models.collect();
         saw_pending || proj_pending || attached_pending || named_pending
     }

@@ -940,6 +940,12 @@ impl Renderer {
         self.resident.hide_from_mirror(key);
     }
 
+    /// Put a model one sees through under what effects lay on the ground, from the next
+    /// [`Self::prepare`] on.
+    pub fn lay_under_decals(&mut self, key: ResidencyKey) {
+        self.resident.lay_under_decals(key);
+    }
+
     pub(crate) fn admit_world_group(
         &mut self,
         identity: Identity,
@@ -2609,6 +2615,10 @@ impl Renderer {
         range: std::ops::Range<usize>,
     ) -> u32 {
         let shadow = stage == GeometryPass::Shadow;
+        let particles = self.particles.as_ref();
+        let particles = particles
+            .filter(|_| stage == GeometryPass::Transparent)
+            .map(|particles| (particles, self.render_device.particle_pipelines()));
         let resume = matches!(stage, GeometryPass::Water | GeometryPass::Transparent);
         let color_view = if stage == GeometryPass::Transparent {
             &self.view_state.targets.hdr_atmo
@@ -2681,32 +2691,37 @@ impl Renderer {
                 terrain_lighting: (!shadow).then_some(&self.surface.terrain_lighting),
             })
         };
-        let mut calls = draw_bucket_list(
-            &mut pass,
-            &self.resident,
-            &self.surface.variants,
-            bindings,
-            &self.buffers.visible,
-            range.filter_map(|i| {
-                Some(BucketCall {
-                    bucket_idx: i,
-                    variant: self.surface.per_draw[i],
-                    visible_offset: self.resident.buckets[i].output,
-                    mode: match &self.visibility {
-                        Visibility::Indirect { .. } => self.occupied[i]
-                            .then_some(BucketDrawMode::Indirect(&self.buffers.draws))?,
-                        Visibility::Direct { .. } => {
-                            BucketDrawMode::Direct(self.resident.draws[i].instance_count)
-                        }
-                    },
-                })
-            }),
-        );
-        if stage == GeometryPass::Transparent
-            && let Some(particles) = &self.particles
-        {
-            let pipelines = self.render_device.particle_pipelines();
-            calls += particles.draw(&pipelines, &mut pass);
+        let draw_buckets = |pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>| {
+            draw_bucket_list(
+                pass,
+                &self.resident,
+                &self.surface.variants,
+                bindings,
+                &self.buffers.visible,
+                range.filter_map(|i| {
+                    Some(BucketCall {
+                        bucket_idx: i,
+                        variant: self.surface.per_draw[i],
+                        visible_offset: self.resident.buckets[i].output,
+                        mode: match &self.visibility {
+                            Visibility::Indirect { .. } => self.occupied[i]
+                                .then_some(BucketDrawMode::Indirect(&self.buffers.draws))?,
+                            Visibility::Direct { .. } => {
+                                BucketDrawMode::Direct(self.resident.draws[i].instance_count)
+                            }
+                        },
+                    })
+                }),
+            )
+        };
+        let over_decals = self.resident.over_decals.clamp(range.start, range.end);
+        let mut calls = draw_buckets(&mut pass, range.start..over_decals);
+        if let Some((particles, pipelines)) = &particles {
+            calls += particles.draw_on_ground(pipelines, &mut pass);
+        }
+        calls += draw_buckets(&mut pass, over_decals..range.end);
+        if let Some((particles, pipelines)) = &particles {
+            calls += particles.draw_in_air(pipelines, &mut pass);
         }
         calls
     }

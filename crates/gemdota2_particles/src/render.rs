@@ -52,6 +52,9 @@ pub struct RendererExtras {
     pub animation: Option<ModelAnimation>,
     /// Its models cast no shadow.
     pub shadeless: bool,
+    /// Its models are drawn when its turn among the systems of its effect comes, and not with those
+    /// of the scene.
+    pub among_siblings: bool,
     pub visibility: Option<VisibilityInputs>,
     /// World units it is drawn nearer to the camera than it is, so that the body it glows on does not
     /// cut into it. Below nothing it is drawn behind that.
@@ -174,6 +177,7 @@ impl Default for RendererExtras {
             },
             animation: None,
             shadeless: false,
+            among_siblings: false,
             visibility: None,
             camera_bias: 0.0,
         }
@@ -236,6 +240,15 @@ impl Renderer {
                 .map(|(_, id)| *id);
         }
         point.model
+    }
+
+    /// What its models are drawn with instead of their own materials.
+    #[must_use]
+    pub fn override_material(&self) -> Option<AssetId> {
+        let mut assets = self.assets.iter();
+        let is_of_models = matches!(self.class, source::Renderer::Models(_));
+        let (_, id) = assets.find(|(kind, _)| is_of_models && *kind == AssetKind::Material)?;
+        Some(*id)
     }
 
     pub(crate) fn compile(

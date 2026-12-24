@@ -212,6 +212,8 @@ pub enum Primitive {
     },
     Model {
         asset: AssetId,
+        /// What all of the model is drawn with instead of its own materials.
+        material: Option<AssetId>,
         skin: u32,
         parts: ModelParts<u32>,
         offset: Vec3,
@@ -223,6 +225,7 @@ pub enum Primitive {
         /// None for a model that stands still.
         playing: Option<Playing>,
         casts_shadow: bool,
+        among_siblings: bool,
     },
     /// Shines as far as the sample's radius, as strongly as its alpha.
     Light {
@@ -451,6 +454,7 @@ impl Batch<'_> {
                 let number = |pick: Pick| pick.number(at.current);
                 Primitive::Model {
                     asset,
+                    material: self.renderer.override_material(),
                     scale,
                     skin: model.skin.eval(&at, &mut rng) as u32,
                     parts: extras.parts.map(number),
@@ -458,6 +462,7 @@ impl Batch<'_> {
                     rotation_degrees,
                     rotation: rotation.normalize(),
                     casts_shadow: !extras.shadeless,
+                    among_siblings: extras.among_siblings,
                     playing: extras.animation.map(|animation| {
                         let scale = |field| at.current.get(field).max(0.);
                         Playing {

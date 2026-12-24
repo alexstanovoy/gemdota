@@ -85,7 +85,7 @@ fn instance(x: i32) -> Instance {
     }
 }
 
-fn fog(value: &'static [u8]) -> Delta<'static> {
+pub(crate) fn fog(value: &'static [u8]) -> Delta<'static> {
     Delta::Fog {
         origin: [0, 0],
         size: [1, 1],

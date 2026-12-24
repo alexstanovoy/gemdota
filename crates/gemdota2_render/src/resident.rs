@@ -108,6 +108,15 @@ pub(crate) struct DrawEntry {
     pub draw: GpuDraw,
 }
 
+impl DrawEntry {
+    /// Puts it under what effects lay on the ground, if one sees through it.
+    fn lay(&mut self) {
+        if self.key.stage == Stage::Transparent as u8 {
+            self.key.stage = Stage::Laid as u8;
+        }
+    }
+}
+
 /// Rows of a table on the CPU, their copy on the GPU, and which of them are still to go there.
 struct Column<T: bytemuck::Pod> {
     rows: Vec<T>,
@@ -737,7 +746,10 @@ pub(crate) struct Resident {
     pub(crate) visible_count: u32,
     pub(crate) shadows: usize,
     pub(crate) opaque_end: usize,
+    /// Where all that is seen through begins.
     pub(crate) transparent_start: usize,
+    /// Where of that what lies over the decals begins.
+    pub(crate) over_decals: usize,
     pub(crate) water: Option<usize>,
     pub(crate) draws_dirty: bool,
 }
@@ -809,6 +821,7 @@ impl Resident {
             shadows: 0,
             opaque_end: 0,
             transparent_start: 0,
+            over_decals: 0,
             water: None,
             draws_dirty: false,
         }
@@ -1374,6 +1387,12 @@ impl Resident {
         self.draws_dirty = true;
     }
 
+    pub(crate) fn lay_under_decals(&mut self, key: ResidencyKey) {
+        let own = self.entries.iter_mut().filter(|entry| entry.owner == key);
+        own.for_each(DrawEntry::lay);
+        self.draws_dirty = true;
+    }
+
     /// Admit one static world chunk or hardware-instanced `StaticPropGroup` directly into
     /// `Static` (32 B) or `Terrain` (40 B) `<= 64 MiB` arenas without touching `Projection`.
     /// Main-world geometry (`main_world == true`) uses dedicated arenas so releasing the main
@@ -1483,6 +1502,7 @@ impl Resident {
             ));
             geometry.push((part.family, main_world, span));
         }
+        added_entries.iter_mut().for_each(DrawEntry::lay);
 
         let holding = Holding {
             slots: slot_range.clone(),
@@ -1719,11 +1739,15 @@ impl Resident {
         self.shadows = 0;
         self.opaque_end = 0;
         self.transparent_start = 0;
+        self.over_decals = 0;
         self.water = None;
         let mut visible = 0u32;
         let storage = limits.storage_cap();
         for entry in &self.entries {
             let idx = self.buckets.len();
+            if entry.key.stage != Stage::Transparent as u8 {
+                self.over_decals = idx + 1;
+            }
             if entry.key.stage == Stage::Shadow as u8 {
                 self.shadows = idx + 1;
                 self.opaque_end = idx + 1;

@@ -1,14 +1,12 @@
 //! What the systems of a compiled particle tree draw, and with what.
 
 use super::{
-    ParticleModel, particle_texture, projected_renderer_sprite, renderer_models, renderer_sprite,
+    ModelSlots, ParticleModel, particle_texture, projected_renderer_sprite, renderer_models,
+    renderer_sprite,
 };
 use gemdota2_assets::{Assets, Link, Pack, Texture, texture::Class};
 use gemdota2_draw::SpriteDraw;
-use gemdota2_particles::{
-    Renderer,
-    bridge::{AssetId, SystemDefinition},
-};
+use gemdota2_particles::{Renderer, bridge::SystemDefinition};
 use heatel::particle as source;
 use std::{iter, sync::Arc};
 
@@ -18,8 +16,8 @@ pub struct ParticleTree {
     pub definition: Arc<SystemDefinition>,
     /// In order of system, then renderer.
     pub sprites: Arc<[SystemSprite]>,
-    /// The models its particles draw, by their slot in the tree's asset table.
-    pub models: Arc<[(AssetId, ParticleModel)]>,
+    /// The models its particles draw.
+    pub models: Arc<[(ModelSlots, ParticleModel)]>,
     /// What its status effects paint their bearer with.
     pub paints: Arc<[SystemPaint]>,
 }
@@ -95,7 +93,7 @@ struct Parts<'a> {
     /// Systems visited so far, which numbers the tree in preorder.
     systems: u32,
     sprites: Vec<SystemSprite>,
-    models: Vec<(AssetId, ParticleModel)>,
+    models: Vec<(ModelSlots, ParticleModel)>,
     paints: Vec<SystemPaint>,
 }
 
@@ -171,7 +169,7 @@ mod tests {
     use crate::effects::{ParticleRenderSink, render_sim_into};
     use gemdota2_particles::{
         ControlPoints, CpuParticleSim, EffectId, GameTime, Start,
-        bridge::{self, AssetKind, Decoded, Resources},
+        bridge::{self, AssetId, AssetKind, Decoded, Resources},
     };
     use heatel::kv3::{Document, Object, Value};
     use std::collections::BTreeSet;

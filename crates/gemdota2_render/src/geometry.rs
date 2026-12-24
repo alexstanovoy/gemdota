@@ -5,6 +5,8 @@ pub(crate) enum Stage {
     Shadow,
     Opaque,
     Water,
+    /// Seen through, and under what effects lay on the ground.
+    Laid,
     Transparent,
 }
 

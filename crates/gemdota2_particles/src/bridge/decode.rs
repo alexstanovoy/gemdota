@@ -336,6 +336,7 @@ fn extras(item: &Value, version: i32) -> RendererExtras {
         visibility: visibility(item).filter(|_| version >= 11 || !is_long(item)),
         camera_bias: camera_bias.unwrap_or(0.0),
         shadeless: flag("m_bDisableShadows"),
+        among_siblings: flag("m_bForceDrawInterlevedWithSiblings"),
     }
 }
 

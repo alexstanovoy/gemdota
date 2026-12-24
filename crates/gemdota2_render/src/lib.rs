@@ -79,7 +79,7 @@ pub use status::{MAX_STATUS_LOOKS, StatusPicture};
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
 pub use upload::{
-    Upload, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
+    Dress, Upload, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
 };
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]

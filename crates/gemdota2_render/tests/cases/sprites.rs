@@ -2,7 +2,7 @@
 //! from -1 to 1 across, up and toward it, unless a test has it look elsewhere.
 use crate::{
     gpu,
-    render::{flat_quad, quad_part},
+    render::{flat_quad, fog, quad_part},
 };
 use gemdota2_draw::{
     DecalShape, RopeShape, SheetPlayback, SheetRate, TextureLayer, TextureMix, TrailShape,
@@ -182,12 +182,24 @@ impl Stage {
 
     /// The first `ground` of the walls are of the map, the others of units.
     fn on_ground(side: u32, ground: usize, walls: &[Wall], layers: &[Layer<'_>]) -> Self {
+        let made_of = |wall| u32::from(wall < ground);
+        Self::made_of(side, made_of, walls, layers)
+    }
+
+    /// Each wall is of a unit, of the map or of light, which are 0, 1 and 2.
+    fn made_of(
+        side: u32,
+        made_of: impl Fn(usize) -> u32,
+        walls: &[Wall],
+        layers: &[Layer<'_>],
+    ) -> Self {
         let (gpu, device, queue) = crate::shared_device();
         let dark = Strip::plain([0, 0, 0, 255]);
+        let bright = Strip::plain(WHITE);
         let pages: Vec<_> = layers
             .iter()
             .map(|(strip, ..)| *strip)
-            .chain([&dark])
+            .chain([&dark, &bright])
             .map(Strip::page)
             .collect();
         let vertices: Vec<_> = walls
@@ -201,7 +213,7 @@ impl Stage {
             .collect();
         let parts = vertices.iter().enumerate();
         let parts: Vec<_> = parts
-            .map(|(wall, vertices)| quad_part(u32::from(wall < ground), vertices))
+            .map(|(wall, vertices)| quad_part(made_of(wall), vertices))
             .collect();
         let black = Image {
             page: PageId::new(layers.len() as u32),
@@ -224,6 +236,13 @@ impl Stage {
             terrain: Some([soil; 4]),
             ..Material::unlit(black)
         };
+        let of_light = Material {
+            blend: Blend::Additive,
+            ..Material::unlit(Image {
+                page: PageId::new(layers.len() as u32 + 1),
+                layer: 0,
+            })
+        };
         let models: Vec<_> = parts
             .iter()
             .map(|parts| Model {
@@ -237,7 +256,7 @@ impl Stage {
             epoch: Self::EPOCH,
             first_sequence: 0,
             pages: &pages,
-            materials: &[Material::unlit(black), of_the_map],
+            materials: &[Material::unlit(black), of_the_map, of_light],
             models: &models,
             overlay: None,
             fog_size: [1, 1],
@@ -268,18 +287,21 @@ impl Stage {
         stage
     }
 
-    fn change_walls(&mut self, change: impl Fn(InstanceId) -> Delta<'static>) {
-        let changes: Vec<_> = self.walls.iter().copied().map(change).collect();
-        if changes.is_empty() {
-            return;
-        }
+    fn apply(&mut self, changes: &[Delta<'_>]) {
         let batch = Batch {
             epoch: Self::EPOCH,
             sequence: self.sequence,
-            changes: &changes,
+            changes,
         };
         self.renderer.apply(batch).unwrap();
         self.sequence += 1;
+    }
+
+    fn change_walls(&mut self, change: impl Fn(InstanceId) -> Delta<'static>) {
+        let changes: Vec<_> = self.walls.iter().copied().map(change).collect();
+        if !changes.is_empty() {
+            self.apply(&changes);
+        }
     }
 
     fn put(&mut self, layers: &[Layer<'_>]) {
@@ -1177,6 +1199,23 @@ fn a_decal_lies_on_the_ground_as_far_as_it_reaches_and_on_no_unit() {
         painted(|shape| shape.reach = Some([0.6, 0.0])),
         [lit, dark, dark]
     );
+}
+
+/// The black that a Chronosphere of build 7029 lays on the ground is under its spheres of light.
+#[test]
+fn a_decal_lies_under_a_model_one_can_see_through() {
+    let black = Strip::plain([0, 0, 0, 255]);
+    let mark = [particle([0.0; 2], 0.75)];
+    let shown = |layers: &[Layer<'_>]| {
+        let walls = [(EVERYWHERE, -0.5), (LEFT_HALF, 0.0)];
+        let made_of = |wall| wall as u32 + 1;
+        let mut stage = Stage::made_of(SIDE, made_of, &walls, layers);
+        stage.apply(&[fog(&[255])]);
+        let picture = stage.paint();
+        [[-0.5, 0.0], [0.5, 0.0]].map(|place| picture.at(place))
+    };
+    let draw = decal(|_| {});
+    assert_eq!(shown(&[(&black, &mark, draw)]), [[255; 3], [0; 3]]);
 }
 
 /// Some fade where the ground is steep. This one is level, which is a height of 1.

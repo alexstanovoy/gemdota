@@ -416,8 +416,12 @@ pub fn particle_texture(path: &str, class: Class) -> Option<Link<Texture>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ParticleModel {
     pub link: Link<Model>,
+    /// What all of it is drawn with instead of its own materials.
+    pub material: Option<Link<gemdota2_assets::Material>>,
     /// None stands for a number each particle has its own of.
     pub parts: ModelParts<Option<u32>>,
+    /// It is under what effects lay on the ground.
+    pub is_laid: bool,
 }
 
 impl ParticleModel {
@@ -456,15 +460,23 @@ pub fn mesh_groups(model: &Model, parts: ModelParts<u32>) -> Option<u64> {
     model.shows(mask).then_some(mask)
 }
 
-/// The models a renderer may draw, by their slot in the tree's asset table.
+/// A model and the material that covers it, by their slots in the tree's asset table.
+pub type ModelSlots = (AssetId, Option<AssetId>);
+
+/// The models a renderer may draw.
 pub fn renderer_models(
     renderer: &gemdota2_particles::Renderer,
     class: Class,
-) -> impl Iterator<Item = (AssetId, ParticleModel)> {
-    let paths = match &renderer.class {
-        source::Renderer::Models(models) => models.models.as_slice(),
-        _ => &[],
+) -> impl Iterator<Item = (ModelSlots, ParticleModel)> {
+    let (paths, cover) = match &renderer.class {
+        source::Renderer::Models(models) => (
+            models.models.as_slice(),
+            models.override_material.as_deref(),
+        ),
+        _ => (&[][..], None),
     };
+    let cover_slot = renderer.override_material();
+    let material = cover.and_then(|path| Link::material(path, class).ok());
     let slots = renderer
         .assets
         .iter()
@@ -475,7 +487,13 @@ pub fn renderer_models(
         .zip(slots)
         .filter_map(move |((path, _), &(_, id))| {
             let link = Link::<Model>::model(path, class).ok()?;
-            Some((id, ParticleModel { link, parts }))
+            let model = ParticleModel {
+                link,
+                material,
+                parts,
+                is_laid: renderer.extras.among_siblings,
+            };
+            Some(((id, cover_slot), model))
         })
 }
 
@@ -3499,7 +3517,13 @@ mod tests {
             cloth: None,
         };
         let link = Link::model("models/debris.vmdl", Class::Hero).unwrap();
-        let masks = ParticleModel { link, parts }.masks(&model);
+        let drawn = ParticleModel {
+            link,
+            material: None,
+            parts,
+            is_laid: false,
+        };
+        let masks = drawn.masks(&model);
         masks.into_iter().collect()
     }
 

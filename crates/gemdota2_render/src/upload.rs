@@ -14,8 +14,8 @@ use crate::{
     resident::{GeometryArena, Identity, WorldPartInput},
 };
 use gemdota2_assets::{
-    self as asset, AssetState, Assets, Link, Pack, StaticVertex, TerrainVertex, WorldChunkVertices,
-    model::Lod,
+    self as asset, AssetState, Assets, Link, Material, Pack, StaticVertex, TerrainVertex,
+    WorldChunkVertices, model::Lod,
 };
 use gemdota2_gpu_types::FrameHeader;
 use std::{borrow::Cow, collections::BTreeSet};
@@ -30,6 +30,24 @@ struct Pool<'a> {
     bones: u32,
     faces: u32,
     parts: Vec<Indexed<'a>>,
+}
+
+/// The materials a model is drawn with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Dress {
+    /// Which set of its own.
+    pub skin: usize,
+    /// One that covers all of it instead.
+    pub material: Option<Link<Material>>,
+}
+
+impl Dress {
+    const fn of(skin: usize) -> Self {
+        Self {
+            skin,
+            material: None,
+        }
+    }
 }
 
 /// Upload accounting for [`Upload::admit_world`] / [`Upload::admit_world_step`].
@@ -549,7 +567,7 @@ impl<'a> Upload<'a> {
         skin: usize,
         capacity: u32,
     ) -> Result<ModelId, Error> {
-        self.model_with_resident(model, lod, mask, skin, capacity, None)
+        self.model_with_resident(model, lod, mask, Dress::of(skin), capacity, None)
     }
 
     pub fn model_for_renderer(
@@ -558,14 +576,14 @@ impl<'a> Upload<'a> {
         model: &'a asset::Model,
         lod: Lod,
         mask: u64,
-        skin: usize,
+        dress: Dress,
         capacity: u32,
     ) -> Result<ModelId, Error> {
         self.model_with_resident(
             model,
             lod,
             mask,
-            skin,
+            dress,
             capacity,
             Some(ResidentLookup {
                 pages: renderer.resident_pages(),
@@ -579,12 +597,12 @@ impl<'a> Upload<'a> {
         model: &'a asset::Model,
         lod: Lod,
         mask: u64,
-        skin: usize,
+        dress: Dress,
         capacity: u32,
         resident: Option<ResidentLookup<'_>>,
     ) -> Result<ModelId, Error> {
         let before = self.surfaces.checkpoint();
-        match self.pool(model, lod, mask, skin, capacity, resident) {
+        match self.pool(model, lod, mask, dress, capacity, resident) {
             Ok(pool) => {
                 let id = ModelId::new(self.pools.len() as u32);
                 self.pools.push(pool);
@@ -602,7 +620,7 @@ impl<'a> Upload<'a> {
         model: &'a asset::Model,
         lod: Lod,
         mask: u64,
-        skin: usize,
+        dress: Dress,
         capacity: u32,
         resident: Option<ResidentLookup<'_>>,
     ) -> Result<Pool<'a>, Error> {
@@ -610,8 +628,10 @@ impl<'a> Upload<'a> {
         let mut faces = 0;
         for (mesh, moved, before) in model.visible_faces(lod, mask) {
             for primitive in &mesh.primitives {
-                let link = model
-                    .material(primitive, skin)
+                let own = || model.material(primitive, dress.skin);
+                let link = dress
+                    .material
+                    .or_else(own)
                     .ok_or(Error::Invalid("model skin"))?;
                 let material =
                     self.surfaces
