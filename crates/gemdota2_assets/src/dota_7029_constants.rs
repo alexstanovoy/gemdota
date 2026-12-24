@@ -410,7 +410,7 @@ pub const MINIMAP_SIZES: MinimapSizes = MinimapSizes {
 /// On the minimap, by day and by night: Roshan and the Tormentor while they live, seen or not, and the Tormentor before it has come. [source: UNVERIFIED:measured on 194 pictures of the game]
 pub const MINIMAP_BOSS_RGBA: [[u8; 4]; 2] = [[185, 20, 10, 255], [100, 100, 100, 255]];
 
-/// Where the shopkeepers of Radiant and of Dire stand at home on the map of a match: the two `ent_dota_shop` in the bases, by which the minimap marks their shops. [source: vpk:maps/dota.vpk]
+/// Where the shopkeepers of Radiant and of Dire stand at home on the map of a match: the two `ent_dota_shop` in `maps/dota.vpk`, by which the minimap marks their shops. [source: binary:ent_dota_shop]
 pub const HOME_SHOPKEEPERS: [[i32; 2]; 2] = [[1_674, 3_045], [15_657, 16_025]];
 
 /// How far from its spot a rune still counts as the one of that spot. [source: derived:far less than the way from one rune spot to another]
