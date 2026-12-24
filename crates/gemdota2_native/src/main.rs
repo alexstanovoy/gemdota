@@ -4,7 +4,8 @@ mod launch;
 
 use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
 use gemdota2_native::{
-    NativeDevice, file_dialog,
+    NativeDevice,
+    file_dialog::FileDialog,
     loader::{
         NativePackLoader, preflight_pack_dir, read_recording_sync, spawn_pack_open,
         spawn_recording_load, spawn_recordings_scan,
@@ -108,7 +109,7 @@ struct WindowHost {
     pending_pack_open: Option<PackOpenReceiver>,
     pending_recording: Option<mpsc::Receiver<Result<Match, String>>>,
     pending_recordings_scan: Option<mpsc::Receiver<Vec<LocalRecording>>>,
-    pending_choice: Option<mpsc::Receiver<file_dialog::Choice>>,
+    file_dialog: Option<FileDialog>,
     has_presented_ready: bool,
     boot_clear_presented: bool,
     initial_hydrated: bool,
@@ -378,26 +379,37 @@ impl WindowHost {
         self.presenter.set_local_recordings(list);
     }
 
+    /// Ask the player for a recording, in one dialog at a time.
+    fn choose_recording(&mut self) {
+        if self.file_dialog.is_some() {
+            return;
+        }
+        match FileDialog::choose_recording() {
+            Ok(dialog) => self.file_dialog = Some(dialog),
+            Err(reason) => self.refuse_choice(&reason),
+        }
+    }
+
     /// Open what the player has chosen in the file dialog, once they have.
-    fn poll_pending_choice(&mut self) {
-        let Some(rx) = &self.pending_choice else {
+    fn poll_file_dialog(&mut self) {
+        let answer = self.file_dialog.as_mut().and_then(FileDialog::answer);
+        let Some(choice) = answer else {
             return;
         };
-        let choice = match rx.try_recv() {
-            Ok(choice) => choice,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Ok(None),
-        };
-        self.pending_choice = None;
+        self.file_dialog = None;
         match choice {
-            Ok(Some(path)) => self.open_local_recording(&path),
-            Ok(None) => {}
-            Err(reason) => {
-                tracing::warn!(reason, "no file dialog");
-                self.presenter
-                    .report_host_error(format!("Cannot open recording: {reason}"));
+            Ok(Some(path)) => {
+                self.open_local_recording(&path);
             }
+            Ok(None) => {}
+            Err(reason) => self.refuse_choice(&reason),
         }
+    }
+
+    fn refuse_choice(&mut self, reason: &str) {
+        tracing::warn!(reason, "no file dialog");
+        self.presenter
+            .report_host_error(format!("Cannot open recording: {reason}"));
     }
 
     fn surface_host_errors(&mut self) {
@@ -546,11 +558,7 @@ impl WindowHost {
                 HostCommand::OpenRecording { path, perspective } => {
                     self.open_recording_file(path.into(), perspective);
                 }
-                // One dialog at a time.
-                HostCommand::ChooseRecording => {
-                    self.pending_choice
-                        .get_or_insert_with(file_dialog::choose_recording);
-                }
+                HostCommand::ChooseRecording => self.choose_recording(),
             }
         }
     }
@@ -779,7 +787,7 @@ impl ApplicationHandler for WindowHost {
                 self.sync_net();
                 self.poll_pending_recording();
                 self.poll_pending_recordings_scan();
-                self.poll_pending_choice();
+                self.poll_file_dialog();
                 self.process_host_commands(event_loop);
                 self.pump_pack_loader();
                 self.sync_cursor_grab();
@@ -927,7 +935,7 @@ fn run() -> io::Result<()> {
         pending_pack_open: None,
         pending_recording: None,
         pending_recordings_scan: None,
-        pending_choice: None,
+        file_dialog: None,
         has_presented_ready: false,
         boot_clear_presented: false,
         initial_hydrated: false,

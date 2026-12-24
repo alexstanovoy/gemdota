@@ -1,20 +1,17 @@
 //! The dialog of the desktop in which a player chooses a file. It is a program of the desktop's own
 //! that prints the path, so the client needs no toolkit and no D-Bus.
 use std::{
-    ffi::OsString,
-    io,
-    os::unix::ffi::OsStringExt,
+    io::{self, Read},
     path::PathBuf,
-    process::{Command, Stdio},
-    sync::mpsc,
-    thread,
+    process::{Child, Command, ExitStatus, Stdio},
 };
 
 /// A path, nothing for a dialog that was closed, or why there was no dialog.
 pub type Choice = Result<Option<PathBuf>, String>;
 
 /// Dialogs of GNOME and of KDE, of which the first that is there is shown.
-const DIALOGS: [(&str, &[&str]); 2] = [
+#[cfg(unix)]
+const DIALOGS: &[(&str, &[&str])] = &[
     (
         "zenity",
         &[
@@ -34,64 +31,115 @@ const DIALOGS: [(&str, &[&str]); 2] = [
         ],
     ),
 ];
+/// No other desktop has such a program.
+#[cfg(not(unix))]
+const DIALOGS: &[(&str, &[&str])] = &[];
 
-/// Asks for a recording. The answer comes whenever the player gives it.
-#[must_use]
-pub fn choose_recording() -> mpsc::Receiver<Choice> {
-    let (tell, choice) = mpsc::channel();
-    let asking = tell.clone();
-    let spawned = thread::Builder::new()
-        .name("gemdota-file-dialog".to_owned())
-        .spawn(move || {
-            if asking.send(ask(&DIALOGS)).is_err() {
-                tracing::debug!("the client closed before its file dialog");
+/// Far more than the longest path. It fits into a pipe, so a dialog never waits for it to be read.
+const MAX_PRINTED_BYTES: u64 = 16 << 10;
+
+/// A dialog that is on the screen. It goes away with this.
+pub struct FileDialog {
+    program: String,
+    process: Child,
+}
+
+impl FileDialog {
+    /// Asks for a recording.
+    pub fn choose_recording() -> Result<Self, String> {
+        Self::show(DIALOGS)
+    }
+
+    fn show(dialogs: &[(&str, &[&str])]) -> Result<Self, String> {
+        for &(program, arguments) in dialogs {
+            let mut dialog = Command::new(program);
+            dialog.args(arguments).stdin(Stdio::null());
+            dialog.stdout(Stdio::piped()).stderr(Stdio::null());
+            match dialog.spawn() {
+                Ok(process) => {
+                    let program = program.to_owned();
+                    return Ok(Self { program, process });
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("cannot run {program}: {error}")),
             }
-        });
-    if let Err(error) = spawned {
-        let reason = format!("cannot show a file dialog: {error}");
-        tell.send(Err(reason)).expect("the receiver is right here");
-    }
-    choice
-}
-
-fn ask(dialogs: &[(&str, &[&str])]) -> Choice {
-    for &(program, arguments) in dialogs {
-        let mut dialog = Command::new(program);
-        dialog.args(arguments).stdin(Stdio::null());
-        let output = match dialog.stderr(Stdio::null()).output() {
-            Ok(output) => output,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("cannot run {program}: {error}")),
+        }
+        let names: Vec<_> = dialogs.iter().map(|(program, _)| *program).collect();
+        let names = match names.join(" or ") {
+            names if names.is_empty() => names,
+            names => format!(" ({names})"),
         };
-        return match output.status.code() {
-            Some(0) => Ok(chosen(output.stdout)),
-            Some(1) => Ok(None),
-            _ => Err(format!("{program} failed: {}", output.status)),
-        };
+        Err(format!(
+            "no file dialog is installed{names}. Drop the replay on the window instead"
+        ))
     }
-    let names = dialogs.iter().map(|(program, _)| *program);
-    let names = names.collect::<Vec<_>>().join(" or ");
-    Err(format!(
-        "no file dialog is installed ({names}). Drop the replay on the window instead"
-    ))
+
+    /// What the player chose, once they have. It does not wait for them.
+    pub fn answer(&mut self) -> Option<Choice> {
+        let ended = self.process.try_wait().transpose()?;
+        Some(match ended {
+            Ok(status) => self.read_answer(status),
+            Err(error) => Err(format!("cannot wait for {}: {error}", self.program)),
+        })
+    }
+
+    fn read_answer(&mut self, status: ExitStatus) -> Choice {
+        match status.code() {
+            Some(0) => {}
+            Some(1) => return Ok(None),
+            _ => return Err(format!("{} failed: {status}", self.program)),
+        }
+        let mut printed = Vec::new();
+        if let Some(output) = self.process.stdout.take() {
+            let read = output.take(MAX_PRINTED_BYTES).read_to_end(&mut printed);
+            read.map_err(|error| format!("cannot read from {}: {error}", self.program))?;
+        }
+        // The path goes up to the end of its line.
+        if printed.last() == Some(&b'\n') {
+            printed.pop();
+        }
+        Ok((!printed.is_empty()).then(|| path(printed)).flatten())
+    }
 }
 
-/// The path that a dialog printed, up to the end of its line.
-fn chosen(mut printed: Vec<u8>) -> Option<PathBuf> {
-    if printed.last() == Some(&b'\n') {
-        printed.pop();
+impl Drop for FileDialog {
+    /// Closes the dialog if it is still open, and leaves no process behind.
+    fn drop(&mut self) {
+        let closed = self.process.kill().and_then(|()| self.process.wait());
+        if let Err(error) = closed {
+            tracing::warn!(program = self.program, %error, "cannot close the file dialog");
+        }
     }
-    (!printed.is_empty()).then(|| OsString::from_vec(printed).into())
 }
 
-#[cfg(test)]
+/// Any bytes can be the name of a file.
+#[cfg(unix)]
+fn path(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    Some(OsString::from_vec(bytes).into())
+}
+#[cfg(not(unix))]
+fn path(bytes: Vec<u8>) -> Option<PathBuf> {
+    String::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-    /// What is chosen with a dialog that runs this script, after one that is not installed.
-    fn choose(script: &str) -> Choice {
+    /// A dialog that runs this script, after one that is not installed.
+    fn dialog(script: &str) -> FileDialog {
         let shell = ["-c", script, "dialog", "a b"];
-        ask(&[("/nonexistent/dialog", &[]), ("/bin/sh", &shell)])
+        let dialogs: [(&str, &[&str]); 2] = [("/nonexistent/dialog", &[]), ("/bin/sh", &shell)];
+        FileDialog::show(&dialogs).expect("there is a shell")
+    }
+
+    /// What is chosen in it.
+    fn choose(script: &str) -> Choice {
+        let mut dialog = dialog(script);
+        dialog.process.wait().expect("the script ends");
+        dialog.answer().expect("it has ended")
     }
 
     #[test]
@@ -111,11 +159,31 @@ mod tests {
     fn a_dialog_that_breaks_or_is_not_there_says_so() {
         let broken = choose("exit 3").expect_err("it broke");
         assert!(broken.ends_with("failed: exit status: 3"), "{broken}");
-        let missing = ask(&[("/nonexistent/a", &[]), ("/nonexistent/b", &[])]);
+        let refused = |dialogs: &[(&str, &[&str])]| match FileDialog::show(dialogs) {
+            Ok(_) => panic!("there is no such dialog"),
+            Err(reason) => reason,
+        };
         assert_eq!(
-            missing.expect_err("there is none"),
+            refused(&[("/nonexistent/a", &[]), ("/nonexistent/b", &[])]),
             "no file dialog is installed (/nonexistent/a or /nonexistent/b). \
              Drop the replay on the window instead"
         );
+        assert_eq!(
+            refused(&[]),
+            "no file dialog is installed. Drop the replay on the window instead"
+        );
+    }
+
+    #[test]
+    fn a_dialog_that_is_open_goes_away_with_the_client() {
+        let mut open = dialog("kill -STOP $$");
+        assert_eq!(open.answer(), None, "nobody has answered");
+        let process = open.process.id();
+        drop(open);
+        // One that has ended but was not waited for could still be asked.
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &format!("kill -0 {process}")]);
+        let asked = shell.stderr(Stdio::null()).status().expect("ask for it");
+        assert!(!asked.success(), "the process is still there");
     }
 }
