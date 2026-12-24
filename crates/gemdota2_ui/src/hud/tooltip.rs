@@ -750,21 +750,20 @@ impl Tooltips {
             }
         };
         let token = ui.token(token)?;
-        // Some of the texts leave no space before the time.
         let text = ui.locale.get(&token).unwrap_or_default();
-        let glued = text.contains("in{s:");
+        let gap = if BOSS_TIMES.iter().any(|time| is_glued(text, time)) {
+            " "
+        } else {
+            ""
+        };
         let time = seconds.map(|seconds| {
-            let time = format!(
-                "{}{}:{:02}",
-                if glued { " " } else { "" },
-                seconds / 60,
-                seconds % 60
-            );
+            let time = format!("{gap}{}:{:02}", seconds / 60, seconds % 60);
             PlayerText::new(&time).map(UiText::Player)
         });
         let time = time.transpose()?;
-        ui.set_tooltip_var(window, "roshan_respawn_time", time.clone())?;
-        ui.set_tooltip_var(window, "tormentor_spawn_time", time)?;
+        for name in BOSS_TIMES {
+            ui.set_tooltip_var(window, name, time.clone())?;
+        }
         ui.set_token(ui.resolve(window, label)?, Some(token))
     }
 
@@ -1185,6 +1184,15 @@ fn roomy_side(ui: &mut Ui, window: PanelId, tip: &Tooltip) -> Result<Edge, Error
     })
 }
 
+/// The names under which the texts of the bosses have the time that is left.
+const BOSS_TIMES: [&str; 2] = ["roshan_respawn_time", "tormentor_spawn_time"];
+
+/// Whether a text has a value right behind a word. Some of them lack the space there.
+fn is_glued(text: &str, value: &str) -> bool {
+    let before = text.split_once(&format!("{{s:{value}}}"));
+    before.is_some_and(|(before, _)| before.ends_with(|last: char| !last.is_whitespace()))
+}
+
 /// The key of an order as the titles of the game have it behind its name.
 fn in_brackets(hotkey: Option<&PlayerText>) -> Result<UiText, Error> {
     let text = hotkey.map(|key| format!("({})", key.as_str()));
@@ -1371,6 +1379,17 @@ mod tests {
             }],
             ..Panel::default()
         }
+    }
+
+    #[test]
+    fn a_time_is_glued_to_the_word_before_it_in_any_language() {
+        let glued = |text| super::is_glued(text, "time");
+        assert!(glued("Respawns in{s:time}"));
+        assert!(glued("Возродится через{s:time}"));
+        assert!(!glued("Respawns in {s:time}"));
+        assert!(!glued("Respawns\u{a0}in\u{a0}{s:time}"));
+        assert!(!glued("{s:time} until it respawns"));
+        assert!(!glued("Respawns in{s:other}"));
     }
 
     #[test]
