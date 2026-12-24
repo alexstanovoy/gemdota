@@ -438,6 +438,64 @@ fn the_badge_of_aghanim_lists_the_options_that_invoker_has() {
     );
 }
 
+/// The lines of a tooltip that tell how a thing is used, and whom it affects.
+fn uses(told: &[String]) -> (Option<&str>, Option<&str>) {
+    let line = |title: &str| told.iter().find(|text| text.starts_with(title));
+    let [kind, affects] = ["ABILITY:", "AFFECTS:"].map(line);
+    (kind.map(String::as_str), affects.map(String::as_str))
+}
+
+#[test]
+fn an_item_that_is_held_tells_beside_its_slot_how_it_is_used() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::JUGGERNAUT);
+    let items = ["item_black_king_bar", "item_blink", "item_tango"];
+    for key in items {
+        let item = dotaoss_core::item_by_key(key).unwrap();
+        screen.act(Action::Setup(Cheat::Item { item }));
+    }
+    for (name, slot, left, wanted) in [
+        (
+            items[0],
+            "inventory_slot_0",
+            1220,
+            (Some("ABILITY: No Target"), None),
+        ),
+        (
+            items[1],
+            "inventory_slot_1",
+            1286,
+            (Some("ABILITY: Point Target"), None),
+        ),
+        (
+            items[2],
+            "inventory_slot_2",
+            1352,
+            (Some("ABILITY: Unit Target"), Some("AFFECTS: Trees")),
+        ),
+        (
+            "item_tpscroll",
+            "inventory_tpscroll_slot",
+            1400,
+            (Some("ABILITY: Channeled"), Some("AFFECTS: Allies")),
+        ),
+    ] {
+        hover(&mut screen, &[slot]);
+        screen.save(&format!("held_{name}"));
+        let ui = screen.ui();
+        expect(
+            (name, uses(&texts(ui, &["Tooltips"]))),
+            Expected::contract("how it is used is told as in Dota", (name, wanted)),
+        );
+        let window = place(ui, &["Tooltips", "@first:DOTATooltipAbility", "Contents"]);
+        expect_that(
+            (name, window[0], left),
+            window[0].abs_diff(left) <= 3,
+            "the tooltip is to the right of the slot, where Dota has it",
+        );
+    }
+}
+
 #[test]
 fn the_shop_tells_what_the_scepter_does_for_the_buyer() {
     let _gpu = super::gpu_permit();
@@ -464,6 +522,14 @@ fn the_shop_tells_what_the_scepter_does_for_the_buyer() {
         expect(
             (hero, item, named),
             Expected::contract("the upgrade of the hero is told", (hero, item, wanted)),
+        );
+        let affects = (item == "item_ultimate_scepter").then_some("AFFECTS: Allied Heroes");
+        expect(
+            (hero, item, uses(&told)),
+            Expected::contract(
+                "how it is used is told as in Dota",
+                (hero, item, (Some("ABILITY: Passive"), affects)),
+            ),
         );
         let ui = screen.ui();
         let mut rows = ui.descendants(panel(ui, &["Tooltips"])).unwrap().iter();

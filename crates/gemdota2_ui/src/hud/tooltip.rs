@@ -794,11 +794,10 @@ impl Tooltips {
             ui.set_class(id, &class, !item)?;
         }
         ui.toggle(id, "HideLore", d.lore.is_none())?;
-        let has_target = !item
-            && (d.cast_type.is_some()
-                || d.target_type.is_some()
-                || d.immunity.is_some()
-                || d.dispel.is_some());
+        let has_target = d.cast_type.is_some()
+            || d.target_type.is_some()
+            || d.immunity.is_some()
+            || d.dispel.is_some();
         ui.toggle(id, "TargetHasContent", has_target)?;
         ui.toggle(window, "ShowItemCost", item && d.cost.is_some())?;
         ui.toggle(window, "HasCooldown", item && !d.cooldown_tenths.is_empty())?;

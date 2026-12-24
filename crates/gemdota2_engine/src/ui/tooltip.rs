@@ -7,8 +7,8 @@ use alloc::{
 };
 use dotaoss_core::{
     AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectSource, EffectStat,
-    HERO_LEVELUP, Laying, Pierces, SCEPTER_BONUS, SHARD_BONUS, ability_data, effect_source,
-    effect_stat, hero_data, rules, upgrade_option,
+    HERO_LEVELUP, Laying, Pierces, SCEPTER_BONUS, SHARD_BONUS, TargetTeam, UnitTargets,
+    ability_data, effect_source, effect_stat, hero_data, rules, upgrade_option,
 };
 use dotaoss_proto::{
     AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
@@ -1227,19 +1227,7 @@ fn ability_details(
         .filter(|d| ability_has_upgrade(d, false))
         .and_then(|_| opt_token(ui, &format!("{prefix}_shard_description")));
     let lore = opt_token(ui, &format!("{prefix}_Lore"));
-    let cast_key = if q.passive {
-        "DOTA_ToolTip_Ability_Passive"
-    } else if def.behavior.has(Behavior::CHANNELLED) {
-        "DOTA_ToolTip_Ability_Channeled"
-    } else if def.behavior.has(Behavior::TOGGLE) {
-        "DOTA_ToolTip_Ability_Toggle"
-    } else {
-        match q.aim {
-            Aim::Own => "DOTA_ToolTip_Ability_NoTarget",
-            Aim::Unit | Aim::Tree | Aim::Building => "DOTA_ToolTip_Ability_Target",
-            Aim::Point | Aim::Vector => "DOTA_ToolTip_Ability_Point",
-        }
-    };
+    let aim = (!q.passive).then_some(q.aim);
     let immunity_key = match def.pierces {
         Pierces::Yes | Pierces::NotCouriers => Some("DOTA_ToolTip_PiercesSpellImmunity_Yes"),
         Pierces::No if !q.passive => Some("DOTA_ToolTip_PiercesSpellImmunity_No"),
@@ -1281,7 +1269,7 @@ fn ability_details(
         shard_description,
         shard_specials,
         lore,
-        cast_type: opt_token(ui, cast_key),
+        cast_type: opt_token(ui, cast_kind(def.behavior, aim)),
         target_type: None,
         immunity: immunity_key.and_then(|k| opt_token(ui, k)),
         dispel: dispel_key.and_then(|k| opt_token(ui, k)),
@@ -1424,6 +1412,50 @@ impl ItemQuery {
     }
 }
 
+/// How an ability or an item is used. What is never cast has no aim.
+fn cast_kind(behavior: Behavior, aim: Option<Aim>) -> &'static str {
+    let Some(aim) = aim else {
+        return "DOTA_ToolTip_Ability_Passive";
+    };
+    if behavior.has(Behavior::CHANNELLED) {
+        return "DOTA_ToolTip_Ability_Channeled";
+    }
+    if behavior.has(Behavior::TOGGLE) {
+        return "DOTA_ToolTip_Ability_Toggle";
+    }
+    match aim {
+        Aim::Own => "DOTA_ToolTip_Ability_NoTarget",
+        Aim::Unit | Aim::Tree | Aim::Building => "DOTA_ToolTip_Ability_Target",
+        Aim::Point | Aim::Vector => "DOTA_ToolTip_Ability_Point",
+    }
+}
+
+/// How the texts of the game name the units that a script lets a thing affect.
+fn affected_units(team: Option<TargetTeam>, types: UnitTargets) -> Option<&'static str> {
+    let has_trees = types.has(UnitTargets::TREE);
+    let kinds = [UnitTargets::HERO, UnitTargets::CREEP, UnitTargets::BUILDING];
+    let units = match (team?, kinds.map(|kind| types.has(kind))) {
+        (TargetTeam::Enemy, [true, true, _]) if has_trees => "TreesAndEnemyUnits",
+        (TargetTeam::Enemy, [true, true, true]) => "EnemyUnitsAndBuildings",
+        (TargetTeam::Enemy, [true, true, false]) => "EnemyUnits",
+        (TargetTeam::Enemy, [true, false, true]) => "EnemyHeroesAndBuildings",
+        (TargetTeam::Enemy, [true, false, false]) => "EnemyHero",
+        (TargetTeam::Enemy, [false, true, _]) => "EnemyCreeps",
+        (TargetTeam::Enemy, [false, false, _]) => "Enemy",
+        (TargetTeam::Friendly, [true, true, true]) => "AlliedUnitsAndBuildings",
+        (TargetTeam::Friendly, [true, true, false]) => "AlliedUnits",
+        (TargetTeam::Friendly, [true, false, true]) => "AlliedHeroesAndBuildings",
+        (TargetTeam::Friendly, [true, false, false]) => "AlliedHeroes",
+        (TargetTeam::Friendly, [false, true, _]) => "AlliedCreeps",
+        (TargetTeam::Friendly, [false, false, _]) => "Allies",
+        (TargetTeam::Both, [true, true, _]) => "Units",
+        (TargetTeam::Both, [true, false, _]) => "All_Heroes",
+        (TargetTeam::Custom, _) if has_trees => "Trees",
+        (TargetTeam::Both | TargetTeam::Custom, _) => return None,
+    };
+    Some(units)
+}
+
 fn item_details(
     ui: &Ui,
     q: ItemQuery,
@@ -1435,13 +1467,7 @@ fn item_details(
     let name = opt_token(ui, &prefix)?;
     let description = opt_token(ui, &format!("{prefix}_Description"));
     let lore = opt_token(ui, &format!("{prefix}_Lore"));
-    let active_aim = q.aim.or(def.aim);
-    let cast_key = match active_aim {
-        None => "DOTA_ToolTip_Ability_Passive",
-        Some(Aim::Own) => "DOTA_ToolTip_Ability_NoTarget",
-        Some(Aim::Unit | Aim::Tree | Aim::Building) => "DOTA_ToolTip_Ability_Target",
-        Some(Aim::Point | Aim::Vector) => "DOTA_ToolTip_Ability_Point",
-    };
+    let affected = affected_units(def.target_team, def.target_types);
     let mut mana = Vec::new();
     let cost_mana = q.current_mana.unwrap_or(def.mana_cost);
     if cost_mana > 0 {
@@ -1471,8 +1497,9 @@ fn item_details(
         shard_description: None,
         shard_specials: Vec::new(),
         lore,
-        cast_type: opt_token(ui, cast_key),
-        target_type: None,
+        cast_type: opt_token(ui, cast_kind(def.behavior, q.aim.or(def.aim))),
+        target_type: affected
+            .and_then(|units| opt_token(ui, &format!("DOTA_ToolTip_Targeting_{units}"))),
         immunity: None,
         dispel: None,
         mana,
