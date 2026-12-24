@@ -2083,6 +2083,7 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
                 cooldown_seconds: 80,
                 use_cooldown_seconds: 7,
                 base_cooldown_seconds: 360,
+                hotkey: None,
             },
             "Charges Available: 2",
         ),
@@ -2092,6 +2093,7 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
                 charges: 1,
                 cooldown_seconds: 8,
                 base_cooldown_seconds: 210,
+                hotkey: None,
             },
             "Cooldown: 0:08",
         ),
@@ -3376,11 +3378,13 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
                         aegis_holder: None,
                         exact_seconds: None,
                         progress: None,
+                        seconds: None,
                     }),
                     tormentor: Some(TormentorTimer {
                         status: TormentorStatus::NotSpawned,
                         side: Some(TormentorSide::Top),
                         progress: None,
+                        seconds: None,
                     }),
                 },
                 ..Default::default()
@@ -3495,11 +3499,13 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
                         aegis_holder: None,
                         exact_seconds: Some(300),
                         progress: None,
+                        seconds: None,
                     }),
                     tormentor: Some(TormentorTimer {
                         status: TormentorStatus::Respawning,
                         side: Some(TormentorSide::Bottom),
                         progress: None,
+                        seconds: None,
                     }),
                 },
                 ..Default::default()

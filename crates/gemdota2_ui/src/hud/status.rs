@@ -140,6 +140,9 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     Ok(())
 }
 
+/// What the stock layout names the three options after.
+const OPTION_ORBS: [&str; 3] = ["Quas", "Wex", "Exort"];
+
 pub(super) struct Status {
     center_block: PanelId,
     xp: PanelId,
@@ -151,8 +154,8 @@ pub(super) struct Status {
     portrait: Option<PanelId>,
     unit_name: Option<PanelId>,
     quick_stats: Option<PanelId>,
-    aghs: Option<PanelId>,
-    aghs_shard: Option<PanelId>,
+    /// The badges of Aghanim: the common one, and that of a hero that chooses its upgrades.
+    aghs: Vec<PanelId>,
     innate: Option<PanelId>,
     buff_panels: Vec<PanelId>,
     debuff_panels: Vec<PanelId>,
@@ -163,7 +166,9 @@ pub(super) struct Status {
     last_unit_name: Option<Option<UiText>>,
     last_quick_stats: Option<(Option<QuickStats>, bool)>,
     last_hero_class: Option<String>,
-    last_aghs: Option<(bool, bool)>,
+    /// The orbs that tell the options of a hero that chooses, in the order of the options.
+    aghs_orbs: Vec<PanelId>,
+    last_aghs: Option<(bool, bool, [Option<u8>; 2])>,
     last_has_innate: Option<bool>,
     last_buffs: Vec<BuffSlot>,
 }
@@ -209,12 +214,15 @@ impl Status {
             }
             ui.set_visible(stack, quick_stats.is_some())?;
         }
-        let invoker_aghs = ui.resolve(center_block, "InvokerAghsStatusContainer").ok();
-        let aghs = ui.descendants(center_block)?.iter().find_map(|p| {
-            (p.name.as_deref() == Some("AghsStatusContainer") && p.parent != invoker_aghs)
-                .then_some(p.id)
-        });
-        let aghs_shard = aghs.and_then(|id| ui.resolve(id, "AghsStatusShard").ok());
+        let named = ui.descendants(center_block)?.iter();
+        let aghs = named
+            .filter(|p| p.name.as_deref() == Some("AghsStatusContainer"))
+            .map(|p| p.id)
+            .collect();
+        let aghs_orbs = OPTION_ORBS
+            .iter()
+            .filter_map(|orb| ui.resolve(center_block, &format!("InvokerAghs{orb}")).ok())
+            .collect();
         let innate = ui
             .descendants(center_block)?
             .iter()
@@ -248,7 +256,7 @@ impl Status {
             unit_name,
             quick_stats,
             aghs,
-            aghs_shard,
+            aghs_orbs,
             innate,
             buff_panels,
             debuff_panels,
@@ -265,14 +273,39 @@ impl Status {
         })
     }
 
+    fn bind_aghs(
+        &mut self,
+        ui: &mut Ui,
+        state: (bool, bool, [Option<u8>; 2]),
+    ) -> Result<(), Error> {
+        if self.last_aghs == Some(state) {
+            return Ok(());
+        }
+        let (scepter, shard, [scepter_option, shard_option]) = state;
+        let chosen = |choice: Option<u8>, option: usize| choice.map(usize::from) == Some(option);
+        for &badge in &self.aghs {
+            ui.toggle(badge, "HasScepter", scepter)?;
+            ui.toggle(badge, "HasShard", shard)?;
+            for (orb, option) in OPTION_ORBS.iter().zip(1..) {
+                let scepter = scepter && chosen(scepter_option, option);
+                ui.toggle(badge, &format!("Scepter{orb}"), scepter)?;
+                let shard = shard && chosen(shard_option, option);
+                ui.toggle(badge, &format!("Shard{orb}"), shard)?;
+            }
+        }
+        for (&orb, option) in self.aghs_orbs.iter().zip(1..) {
+            ui.toggle(orb, "HasScepter", scepter && chosen(scepter_option, option))?;
+            ui.toggle(orb, "HasShard", shard && chosen(shard_option, option))?;
+        }
+        self.last_aghs = Some(state);
+        Ok(())
+    }
+
     pub fn top_players(&self) -> &[PanelId] {
         &self.players
     }
-    pub fn aghs_panel(&self) -> Option<PanelId> {
-        self.aghs
-    }
-    pub fn aghs_shard_panel(&self) -> Option<PanelId> {
-        self.aghs_shard
+    pub fn aghs_panels(&self) -> &[PanelId] {
+        &self.aghs
     }
     pub fn innate_panel(&self) -> Option<PanelId> {
         self.innate
@@ -504,25 +537,18 @@ impl Status {
             facts.hero.is_some() && facts.is_no_hero,
         )?;
         if self.last_hero_class.as_deref() != hero_class {
-            if let Some(old) = self.last_hero_class.take()
-                && let Ok(cls) = ui.class(&old)
-            {
-                ui.set_class(self.center_block, &cls, false)?;
-            }
-            if let Some(new) = hero_class {
-                if let Ok(cls) = ui.class(new) {
-                    ui.set_class(self.center_block, &cls, true)?;
+            let old = self.last_hero_class.take();
+            for (name, on) in [(old.as_deref(), false), (hero_class, true)] {
+                let Some(class) = name.and_then(|name| ui.class(name).ok()) else {
+                    continue;
+                };
+                for &panel in [self.center_block].iter().chain(&self.aghs) {
+                    ui.set_class(panel, &class, on)?;
                 }
-                self.last_hero_class = Some(new.to_owned());
             }
+            self.last_hero_class = hero_class.map(str::to_owned);
         }
-        if let Some(aghs_id) = self.aghs
-            && self.last_aghs != Some((scepter, shard))
-        {
-            ui.toggle(aghs_id, "HasScepter", scepter)?;
-            ui.toggle(aghs_id, "HasShard", shard)?;
-            self.last_aghs = Some((scepter, shard));
-        }
+        self.bind_aghs(ui, (scepter, shard, facts.upgrade_options))?;
         let has_innate = facts.has_innate.unwrap_or(facts.hero.is_some());
         if let Some(innate_id) = self.innate
             && self.last_has_innate != Some(has_innate)

@@ -1,6 +1,9 @@
 //! Tooltip content is bound by the native widget to a displayed target.
 //! The same XML arrow, frame, cascade, layout and input tree cover every type.
-use super::{HUD_CSS_INCLUDE, PrimaryAttribute};
+use super::{
+    AghanimStatus, HUD_CSS_INCLUDE, PrimaryAttribute, RoshanPit, RoshanStatus, TormentorSide,
+    TormentorStatus, Upgrade, aghanim,
+};
 use crate::{
     Document, Error, Image, LocKey, Locale, PanelId, PlayerText, Ratio, SpecialValue, Stock,
     Target, Ui, UiText, UiTime,
@@ -51,6 +54,25 @@ pub struct Details {
     pub available_secret_shop: bool,
     pub gold_deficit: Option<i32>,
     pub specials: Vec<SpecialValue>,
+    /// What an item of Aghanim does for the hero that would buy it.
+    pub upgrades: Vec<Upgrade>,
+}
+
+/// A boss of the map, as the tooltip of its timer tells of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Boss {
+    Roshan {
+        status: RoshanStatus,
+        pit: RoshanPit,
+        /// Who holds the Aegis, with its portrait.
+        holder: Option<(LocKey, Option<Image>)>,
+        seconds: Option<u16>,
+    },
+    Tormentor {
+        status: TormentorStatus,
+        side: Option<TormentorSide>,
+        seconds: Option<u16>,
+    },
 }
 
 /// Detailed attack, defense, and attribute breakdown displayed in stock
@@ -124,12 +146,16 @@ pub enum TooltipBody {
         cooldown_seconds: u16,
         use_cooldown_seconds: u16,
         base_cooldown_seconds: u16,
+        hotkey: Option<PlayerText>,
     },
     Scan {
         charges: u16,
         cooldown_seconds: u16,
         base_cooldown_seconds: u16,
+        hotkey: Option<PlayerText>,
     },
+    Aghanim(Box<AghanimStatus>),
+    Boss(Boss),
     UnitDamageArmor(Box<UnitDamageArmor>),
     Text {
         title: Option<LocKey>,
@@ -138,6 +164,11 @@ pub enum TooltipBody {
     },
     /// A hero whose card is under the pointer: its film, over `portrait` until that is loaded.
     HeroCard {
+        name: LocKey,
+        portrait: Option<Image>,
+    },
+    /// The same of a hero that is one of many small pictures.
+    Hero {
         name: LocKey,
         portrait: Option<Image>,
     },
@@ -159,18 +190,19 @@ impl TooltipBody {
             Self::Glyph { .. } => "DOTATooltipGlyph",
             Self::Scan { .. } => "DOTATooltipRadar",
             Self::UnitDamageArmor(_) => "DOTATooltipUnitDamageArmor",
+            Self::Aghanim(_) => aghanim::STATUS_TAG,
+            Self::Boss(Boss::Roshan { .. }) => "DOTATooltipRoshanTimer",
+            Self::Boss(Boss::Tormentor { .. }) => "DOTATooltipTormentorTimer",
             Self::Text { title: None, .. } => "TextTooltip",
             Self::Text { title: Some(_), .. } => "TitleTextTooltip",
             Self::HeroCard { .. } => HERO_CARD_TAG,
+            Self::Hero { .. } => HERO_TAG,
         }
     }
 
-    /// The name of its window. The stock style knows the one of a hero card by its own.
+    /// The name of its window. The stock style knows some by names of their own.
     fn window(&self) -> String {
-        match self {
-            Self::HeroCard { .. } => HERO_CARD_WINDOW.into(),
-            _ => format!("{}Window", self.tag()),
-        }
+        window_of(self.tag())
     }
 
     /// How long the pointer must rest before it appears.
@@ -182,6 +214,15 @@ impl TooltipBody {
     }
 }
 
+fn window_of(tag: &str) -> String {
+    match tag {
+        HERO_CARD_TAG => HERO_CARD_WINDOW.into(),
+        aghanim::STATUS_TAG => aghanim::STATUS_WINDOW.into(),
+        _ => format!("{tag}Window"),
+    }
+}
+
+const HERO_TAG: &str = "DOTATooltipHero";
 const HERO_CARD_TAG: &str = "DOTATooltipHeroCard";
 const HERO_CARD_WINDOW: &str = "HeroCardTooltip";
 
@@ -196,9 +237,13 @@ pub(crate) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
             "DOTATooltipGlyph",
             "DOTATooltipRadar",
             "DOTATooltipUnitDamageArmor",
+            aghanim::STATUS_TAG,
+            "DOTATooltipRoshanTimer",
+            "DOTATooltipTormentorTimer",
         ],
         true,
-    )
+    )?;
+    compose_hero(stock, doc)
 }
 
 /// Mount stock `DOTATooltipAbility` + `DOTAAbilityDetails` + `TextTooltip` / `TitleTextTooltip`
@@ -219,8 +264,18 @@ pub(crate) fn compose_hero_card(stock: &mut Stock<'_>, doc: &mut Document) -> Re
     frame_tooltip(&base, doc, HERO_CARD_TAG, window, inner)
 }
 
+fn compose_hero(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
+    let base = stock.load_path("panorama/layout/tooltips/tooltip_base.vxml_c")?;
+    let mut inner = stock.load_path("panorama/layout/tooltips/tooltip_hero_stats.vxml_c")?;
+    let film = widget("DOTAHeroMovie", "HeroMovie".into());
+    element(root(&mut inner)?, "HeroMovieContainer")?
+        .children
+        .push(film);
+    frame_tooltip(&base, doc, HERO_TAG, window_of(HERO_TAG), inner)
+}
+
 /// Puts the contents of a tooltip in the frame that all of them share.
-fn frame_tooltip(
+pub(super) fn frame_tooltip(
     base: &heatel::panorama::Layout,
     doc: &mut Document,
     kind: &str,
@@ -250,7 +305,7 @@ fn compose_kinds(
     let base = stock.load_path("panorama/layout/tooltips/tooltip_base.vxml_c")?;
     for &kind in kinds {
         let inner = stock.layout(kind)?;
-        frame_tooltip(&base, doc, kind, format!("{kind}Window"), inner)?;
+        frame_tooltip(&base, doc, kind, window_of(kind), inner)?;
     }
     for (kind, path) in [
         (
@@ -271,27 +326,16 @@ fn compose_kinds(
             path: HUD_CSS_INCLUDE.into(),
         });
     }
-    let aghs = stock.layout("DOTAAghsDescription")?;
+    let mut aghs = stock.layout("DOTAAghsDescription")?;
+    aghanim::add_rows(&mut aghs)?;
     let details_root = root(&mut details)?;
     let html_attr = || Attribute {
         name: "html".into(),
         value: "true".into(),
     };
-    {
-        let desc_box = element(details_root, "AbilityDescriptionContainer")?;
-        let mut plain = widget("Label", "DescriptionText".into());
-        plain.attributes.push(html_attr());
-        desc_box.children.push(plain);
-        for idx in 0..MAX_DESC_BLOCKS {
-            let mut hdr = widget("Label", format!("DescHeader{idx}"));
-            hdr.classes.push("Header".into());
-            hdr.attributes.push(html_attr());
-            let mut body = widget("Label", format!("DescBody{idx}"));
-            body.attributes.push(html_attr());
-            desc_box.children.push(hdr);
-            desc_box.children.push(body);
-        }
-    }
+    element(details_root, "AbilityDescriptionContainer")?
+        .children
+        .extend(description_rows());
     let scepter_hdr = aghs
         .snippets
         .iter()
@@ -323,6 +367,61 @@ fn compose_kinds(
     }
     doc.register(aghs)?;
     doc.register(details)
+}
+
+/// The labels that the text of an item or an ability is told in: one for all of it, or a header and
+/// a body for each part.
+pub(super) fn description_rows() -> Vec<heatel::panorama::Panel> {
+    let label = |name: String| {
+        let mut label = widget("Label", name);
+        label.attributes.push(Attribute {
+            name: "html".into(),
+            value: "true".into(),
+        });
+        label
+    };
+    let mut rows = vec![label("DescriptionText".into())];
+    for index in 0..MAX_DESC_BLOCKS {
+        let mut header = label(format!("DescHeader{index}"));
+        header.classes.push("Header".into());
+        rows.push(header);
+        rows.push(label(format!("DescBody{index}")));
+    }
+    rows
+}
+
+/// Tells an item in the parts of its text. Whether it is used up is what one of them says.
+pub(super) fn bind_description(ui: &mut Ui, id: PanelId, item: &Details) -> Result<bool, Error> {
+    let text = item.description.as_ref().and_then(|key| ui.locale.get(key));
+    let (preamble, blocks) = text.map(split_description_blocks).unwrap_or_default();
+    let consumable = blocks.iter().any(|block| block.kind == DescBlockKind::Use);
+    let plain = ui.resolve(id, "DescriptionText")?;
+    if blocks.is_empty() {
+        ui.set_token(plain, item.description.clone())?;
+        ui.set_visible(plain, item.description.is_some())?;
+    } else {
+        let shown = preamble.as_deref().is_some_and(|text| !text.is_empty());
+        ui.set_rich_html(plain, preamble.as_deref())?;
+        ui.set_visible(plain, shown)?;
+    }
+    for index in 0..MAX_DESC_BLOCKS {
+        let header = ui.resolve(id, &format!("DescHeader{index}"));
+        let body = ui.resolve(id, &format!("DescBody{index}"));
+        let (Ok(header), Ok(body)) = (header, body) else {
+            continue;
+        };
+        let block = blocks.get(index);
+        ui.set_visible(header, block.is_some())?;
+        ui.set_visible(body, block.is_some_and(|block| !block.body.is_empty()))?;
+        let Some(block) = block else { continue };
+        let active = block.kind != DescBlockKind::Passive;
+        ui.toggle(header, "Active", active)?;
+        ui.set_rich_html(header, Some(&format!("<h1>{}</h1>", block.header)))?;
+        ui.toggle(body, "Active", active)?;
+        let text = (!block.body.is_empty()).then_some(block.body.as_str());
+        ui.set_rich_html(body, text)?;
+    }
+    Ok(consumable)
 }
 
 pub(crate) struct Tooltips {
@@ -423,14 +522,7 @@ impl Tooltips {
             };
             ui.set_transition_origin(id, hover_start, delay)?;
         }
-        for (name, edge) in [
-            ("LeftArrowVisible", Edge::Right),
-            ("RightArrowVisible", Edge::Left),
-            ("BottomArrowVisible", Edge::Above),
-            ("TopArrowVisible", Edge::Below),
-        ] {
-            ui.toggle(id, name, tip.side == edge)?;
-        }
+        point_arrow(ui, id, tip.side)?;
         match &tip.body {
             TooltipBody::Ability(info) | TooltipBody::Item(info) => {
                 Self::details(ui, id, info, matches!(tip.body, TooltipBody::Item(_)))?
@@ -485,6 +577,7 @@ impl Tooltips {
                 cooldown_seconds,
                 use_cooldown_seconds,
                 base_cooldown_seconds,
+                hotkey,
             } => {
                 ui.number(id, "charges_available", i32::from(*charges))?;
                 ui.string(
@@ -492,11 +585,7 @@ impl Tooltips {
                     "cooldown_time",
                     UiText::Clock(i32::from(*cooldown_seconds)),
                 )?;
-                ui.string(
-                    id,
-                    "glyph_hotkey",
-                    UiText::Player(crate::PlayerText::default()),
-                )?;
+                ui.string(id, "glyph_hotkey", in_brackets(hotkey.as_ref())?)?;
                 ui.number(id, "glyph_use_cooldown", i32::from(*use_cooldown_seconds))?;
                 let glyph_base = if base_cooldown_seconds.is_multiple_of(60) {
                     UiText::Number(i32::from(*base_cooldown_seconds / 60))
@@ -513,6 +602,7 @@ impl Tooltips {
                 charges,
                 cooldown_seconds,
                 base_cooldown_seconds,
+                hotkey,
             } => {
                 ui.number(id, "charges_available", i32::from(*charges))?;
                 ui.string(
@@ -520,11 +610,8 @@ impl Tooltips {
                     "cooldown_time",
                     UiText::Clock(i32::from(*cooldown_seconds)),
                 )?;
-                ui.string(
-                    id,
-                    "scan_hotkey",
-                    UiText::Player(crate::PlayerText::default()),
-                )?;
+                ui.string(id, "scan_hotkey", in_brackets(hotkey.as_ref())?)?;
+                ui.toggle(id, "CooldownReady", *cooldown_seconds == 0)?;
                 ui.string(
                     id,
                     "scan_base_cooldown",
@@ -534,6 +621,8 @@ impl Tooltips {
             TooltipBody::UnitDamageArmor(info) => {
                 Self::unit_damage_armor(ui, id, info)?;
             }
+            TooltipBody::Aghanim(status) => aghanim::bind(ui, id, status)?,
+            TooltipBody::Boss(boss) => Self::boss(ui, id, boss)?,
             TooltipBody::Text {
                 title,
                 text,
@@ -554,6 +643,14 @@ impl Tooltips {
                     ui.toggle(id, known, style_class.as_deref() == Some(known))?;
                 }
             }
+            TooltipBody::Hero { name, portrait } => {
+                let film = ui.resolve(id, "HeroMovie")?;
+                ui.bind_image(film, portrait.clone())?;
+                ui.set_film_hero(film, Some(name.as_str()))?;
+                ui.set_token(ui.resolve(id, "HeroName")?, Some(name.clone()))?;
+                // Nobody has a record with a hero here.
+                ui.toggle(id, "NoRecord", true)?;
+            }
             TooltipBody::HeroCard { name, portrait } => {
                 let image = ui.resolve(id, "HeroImage")?;
                 ui.bind_hero_image(image, Some(name.as_str()), portrait.clone())?;
@@ -563,19 +660,89 @@ impl Tooltips {
                 ui.toggle(ui.resolve(id, "HeroBadge")?, "NoTier", true)?;
             }
         }
+        let side = roomy_side(ui, id, tip)?;
+        point_arrow(ui, id, side)?;
         let arrow = ui.resolve(
             id,
-            match tip.side {
+            match side {
                 Edge::Right => "LeftArrow",
                 Edge::Left => "RightArrow",
                 Edge::Below | Edge::Over => "TopArrow",
                 Edge::Above => "BottomArrow",
             },
         )?;
-        ui.tooltip_anchor = Some((id, tip.target.panel, arrow, tip.side));
+        ui.tooltip_anchor = Some((id, tip.target.panel, arrow, side));
         ui.invalidate(id.index(), false);
         self.current = Some(tip.clone());
         Ok(())
+    }
+
+    fn boss(ui: &mut Ui, window: PanelId, boss: &Boss) -> Result<(), Error> {
+        let (label, token, seconds) = match boss {
+            Boss::Roshan {
+                status,
+                pit,
+                holder,
+                seconds,
+            } => {
+                ui.toggle(window, "AegisHeld", *status == RoshanStatus::AegisHeld)?;
+                let place = ui.token(match pit {
+                    RoshanPit::Top => "DOTA_Location_Name_TopLane",
+                    RoshanPit::Bottom => "DOTA_Location_Name_BotLane",
+                })?;
+                ui.set_tooltip_var(window, "roshan_cave_location", Some(UiText::Token(place)))?;
+                let name = holder.as_ref().map(|(name, _)| UiText::Token(name.clone()));
+                ui.set_tooltip_var(window, "aegis_holder", name)?;
+                let face = ui.resolve(window, "AegisHolderHeroImage")?;
+                ui.bind_image(face, holder.as_ref().and_then(|(_, face)| face.clone()))?;
+                let token = match status {
+                    RoshanStatus::Alive => "DOTA_Tooltip_RoshanTimerMessage_RoshanIsAlive",
+                    RoshanStatus::BaseTimer => "DOTA_Tooltip_RoshanTimerMessage_BaseTime",
+                    RoshanStatus::VariableTimer => "DOTA_Tooltip_RoshanTimerMessage_VariableTime",
+                    RoshanStatus::AegisHeld => "DOTA_Tooltip_RoshanTimerMessage_AegisHeld",
+                };
+                ("RoshanStatusText", token, *seconds)
+            }
+            Boss::Tormentor {
+                status,
+                side,
+                seconds,
+            } => {
+                ui.toggle(window, "TormentorTop", *side == Some(TormentorSide::Top))?;
+                let bottom = *side == Some(TormentorSide::Bottom);
+                ui.toggle(window, "TormentorBottom", bottom)?;
+                let place = ui.token(if bottom {
+                    "DOTA_Location_Name_BotLane"
+                } else {
+                    "DOTA_Location_Name_TopLane"
+                })?;
+                ui.set_tooltip_var(window, "tormentor_location", Some(UiText::Token(place)))?;
+                let token = match status {
+                    TormentorStatus::Alive => "DOTA_Tooltip_TormentorTimerMessage_Alive",
+                    TormentorStatus::NotSpawned | TormentorStatus::Respawning => {
+                        "DOTA_Tooltip_TormentorTimerMessage_Respawning"
+                    }
+                };
+                ("TormentorStatusText", token, *seconds)
+            }
+        };
+        let token = ui.token(token)?;
+        // Some of the texts leave no space before the time.
+        let text = ui.locale.get(&token).unwrap_or_default();
+        let glued = text.contains("in{s:");
+        let time = seconds.map(|seconds| {
+            let time = format!(
+                "{}{}:{:02}",
+                if glued { " " } else { "" },
+                seconds / 60,
+                seconds % 60
+            );
+            PlayerText::new(&time).map(UiText::Player)
+        });
+        let time = time.transpose()?;
+        ui.set_tooltip_var(window, "roshan_respawn_time", time.clone())?;
+        ui.set_tooltip_var(window, "tormentor_spawn_time", time)?;
+        ui.set_token(ui.resolve(window, label)?, Some(token))
     }
 
     fn details(ui: &mut Ui, window: PanelId, d: &Details, item: bool) -> Result<(), Error> {
@@ -622,59 +789,32 @@ impl Tooltips {
         ui.set_specials(id, d.level, d.specials.clone())?;
         ui.bind_image(ui.resolve(id, "ItemImage")?, d.icon.clone())?;
 
-        // Split stock `<h1>Active:/Use:/Passive:</h1>` blocks into Dota's `Label.Header` + body pairs
-        // so cooked `item_tooltip_{passive,active,use}_psd.vtex` banners and green Use/Active styling apply.
-        let raw_desc = d
-            .description
-            .as_ref()
-            .and_then(|key| ui.locale.get(key))
-            .map(str::to_owned);
-        let (preamble, blocks) = if item {
-            raw_desc
-                .as_deref()
-                .map(split_description_blocks)
-                .unwrap_or_default()
+        // Dota tells the parts of an item, its uses and what it does by itself, under headers.
+        let consumable = if item {
+            bind_description(ui, id, d)?
         } else {
-            (None, Vec::new())
-        };
-        let is_consumable = item && blocks.iter().any(|b| b.kind == DescBlockKind::Use);
-        ui.toggle(window, "Consumable", is_consumable)?;
-
-        let plain = ui.resolve(id, "DescriptionText")?;
-        if blocks.is_empty() {
+            let whole = Details {
+                description: None,
+                ..Details::default()
+            };
+            bind_description(ui, id, &whole)?;
+            let plain = ui.resolve(id, "DescriptionText")?;
             ui.set_token(plain, d.description.clone())?;
             ui.set_visible(plain, d.description.is_some())?;
-        } else {
-            let show_pre = preamble.as_deref().is_some_and(|s| !s.is_empty());
-            ui.set_rich_html(plain, preamble.as_deref())?;
-            ui.set_visible(plain, show_pre)?;
-        }
-        for idx in 0..MAX_DESC_BLOCKS {
-            let Ok(hdr) = ui.resolve(id, &format!("DescHeader{idx}")) else {
-                continue;
-            };
-            let Ok(body) = ui.resolve(id, &format!("DescBody{idx}")) else {
-                continue;
-            };
-            if let Some(block) = blocks.get(idx) {
-                let active_style = block.kind != DescBlockKind::Passive;
-                ui.toggle(hdr, "Active", active_style)?;
-                ui.set_rich_html(hdr, Some(&format!("<h1>{}</h1>", block.header)))?;
-                ui.set_visible(hdr, true)?;
-                let has_body = !block.body.is_empty();
-                ui.toggle(body, "Active", active_style)?;
-                ui.set_rich_html(body, has_body.then_some(block.body.as_str()))?;
-                ui.set_visible(body, has_body)?;
-            } else {
-                ui.set_visible(hdr, false)?;
-                ui.set_visible(body, false)?;
-            }
-        }
+            false
+        };
+        ui.toggle(window, "Consumable", consumable)?;
 
         // Format cooked special values into stock `#AbilityAttributes` (`+3 All Attributes`)
         // and `#AbilityExtraAttributes` (`RADIUS: 315`, `DURATION: 1.8 / 2.2 / ...`).
+        // What it costs is told by icons.
+        let costs = ["abilitymanacost", "abilitycooldown"];
+        let listed = d
+            .specials
+            .iter()
+            .filter(|value| !costs.contains(&&*value.name));
         let (attrs_html, extra_html) =
-            format_special_attributes(&ui.locale, name.as_str(), d.level, &d.specials);
+            format_special_attributes(&ui.locale, name.as_str(), d.level, listed);
         if let Ok(attrs_panel) = ui.resolve(id, "AbilityAttributes") {
             let show = !attrs_html.is_empty();
             ui.set_visible(attrs_panel, show)?;
@@ -708,7 +848,13 @@ impl Tooltips {
         ] {
             if let Ok(box_panel) = ui.resolve(id, box_id) {
                 let show = !item && desc_tok.is_some();
-                ui.set_visible(box_panel, show)?;
+                let rows: &[Upgrade] = if box_id == "ScepterUpgradeDescription" {
+                    &d.upgrades
+                } else {
+                    &[]
+                };
+                ui.set_visible(box_panel, show || !rows.is_empty())?;
+                aghanim::bind_rows(ui, box_panel, rows, false)?;
                 ui.toggle(box_panel, inline_cls, show)?;
                 ui.toggle(box_panel, owned_cls, show && owned)?;
                 if show {
@@ -963,6 +1109,49 @@ impl Tooltips {
     }
 }
 
+/// Shows the arrow of a tooltip that is on `side` of its target.
+fn point_arrow(ui: &mut Ui, window: PanelId, side: Edge) -> Result<(), Error> {
+    for (name, edge) in [
+        ("LeftArrowVisible", Edge::Right),
+        ("RightArrowVisible", Edge::Left),
+        ("BottomArrowVisible", Edge::Above),
+        ("TopArrowVisible", Edge::Below),
+    ] {
+        ui.toggle(window, name, side == edge)?;
+    }
+    Ok(())
+}
+
+/// The side that a tooltip asks for, or the opposite one if only that has the room for it.
+fn roomy_side(ui: &mut Ui, window: PanelId, tip: &Tooltip) -> Result<Edge, Error> {
+    let (opposite, axis) = match tip.side {
+        Edge::Left => (Edge::Right, 0),
+        Edge::Right => (Edge::Left, 0),
+        Edge::Above => (Edge::Below, 1),
+        Edge::Below => (Edge::Above, 1),
+        Edge::Over => return Ok(tip.side),
+    };
+    let size = ui.settled_size(window)?[axis];
+    let target = ui.panel(tip.target.panel)?.geometry.bounds();
+    let before = target.origin[axis];
+    let after = ui.viewport().bounds().end(axis) - target.end(axis);
+    let (wanted, other) = match tip.side {
+        Edge::Left | Edge::Above => (before, after),
+        _ => (after, before),
+    };
+    Ok(if size > wanted && size <= other {
+        opposite
+    } else {
+        tip.side
+    })
+}
+
+/// The key of an order as the titles of the game have it behind its name.
+fn in_brackets(hotkey: Option<&PlayerText>) -> Result<UiText, Error> {
+    let text = hotkey.map(|key| format!("({})", key.as_str()));
+    PlayerText::new(&text.unwrap_or_default()).map(UiText::Player)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DescBlockKind {
     Passive,
@@ -1050,11 +1239,13 @@ fn split_description_blocks(raw: &str) -> (Option<String>, Vec<DescBlock>) {
 
 fn format_levels_html(levels: &[std::sync::Arc<str>], active: Option<u16>, pct: bool) -> String {
     let suffix = if pct { "%" } else { "" };
-    if levels.len() == 1 {
-        return format!(
-            "<span class=\"GameplayVariable\">{}{suffix}</span>",
-            levels[0]
-        );
+    if let [level] = levels {
+        // It is dim while the ability is not learned.
+        let class = match active {
+            Some(0) => "GameplayValues",
+            _ => "GameplayValues GameplayVariable",
+        };
+        return format!("<span class=\"{class}\">{level}{suffix}</span>");
     }
     let active_idx = active.and_then(|l| usize::from(l).checked_sub(1));
     let mut out = String::new();
@@ -1072,19 +1263,18 @@ fn format_levels_html(levels: &[std::sync::Arc<str>], active: Option<u16>, pct: 
     out
 }
 
-fn format_special_attributes(
+pub(super) fn format_special_attributes<'a>(
     locale: &Locale,
     name_key: &str,
     level: Option<u16>,
-    specials: &[SpecialValue],
+    specials: impl IntoIterator<Item = &'a SpecialValue>,
 ) -> (String, String) {
     let prefix = crate::dialog::strip_noun_suffix(name_key);
     let mut attrs = Vec::new();
     let mut extras = Vec::new();
     for spec in specials {
-        if spec.levels.is_empty()
-            || matches!(spec.name.as_ref(), "abilitymanacost" | "abilitycooldown")
-        {
+        // What only an upgrade or a talent brings is not told of without it.
+        if spec.levels.iter().all(|level| &**level == "0") {
             continue;
         }
         let tok_name = format!("{prefix}_{}", spec.name);
@@ -1094,29 +1284,21 @@ fn format_special_attributes(
         let Some(raw_label) = locale.get(&tok).map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
-        if let Some(after_plus) = raw_label.strip_prefix('+') {
-            let (pct, rest) = match after_plus.strip_prefix('%') {
-                Some(r) => (true, r),
-                None => (false, after_plus),
+        // Marks tell how a value is written: `+` for a bonus, `%` for a share, in any order.
+        let label = raw_label.trim_start_matches(['+', '%']);
+        let marks = &raw_label[..raw_label.len() - label.len()];
+        let vals = format_levels_html(&spec.levels, level, marks.contains('%'));
+        if marks.contains('+') {
+            let label = match label.strip_prefix('$') {
+                Some(var_name) => {
+                    let var_key = format!("dota_ability_variable_{}", var_name.trim());
+                    let known = locale.token(&var_key).ok();
+                    known.and_then(|key| locale.get(&key)).unwrap_or(var_name)
+                }
+                None => label,
             };
-            let label = if let Some(var_name) = rest.strip_prefix('$') {
-                let var_key = format!("dota_ability_variable_{}", var_name.trim());
-                locale
-                    .token(&var_key)
-                    .ok()
-                    .and_then(|k| locale.get(&k))
-                    .unwrap_or(var_name)
-            } else {
-                rest
-            };
-            let vals = format_levels_html(&spec.levels, level, pct);
-            attrs.push(format!("+{vals} {label}"));
+            attrs.push(format!("+ {vals} {label}"));
         } else {
-            let (pct, label) = match raw_label.strip_prefix('%') {
-                Some(r) => (true, r),
-                None => (false, raw_label),
-            };
-            let vals = format_levels_html(&spec.levels, level, pct);
             extras.push(format!("{label} {vals}"));
         }
     }
@@ -1414,7 +1596,9 @@ mod tests {
                     "DOTA_Tooltip_ability_item_test_bonus_str" "+$str"
                     "DOTA_Tooltip_ability_item_test_bonus_evasion" "+%Evasion"
                     "DOTA_Tooltip_ability_item_test_duration" "DURATION:"
+                    "DOTA_Tooltip_ability_item_test_drain" "%+$lifesteal"
                     "dota_ability_variable_str" "Strength"
+                    "dota_ability_variable_lifesteal" "Lifesteal"
                 } }"#,
             )
             .unwrap();
@@ -1426,6 +1610,10 @@ mod tests {
             SpecialValue {
                 name: "bonus_evasion".into(),
                 levels: vec!["25".into()],
+            },
+            SpecialValue {
+                name: "drain".into(),
+                levels: vec!["16".into()],
             },
             SpecialValue {
                 name: "duration".into(),
@@ -1442,8 +1630,16 @@ mod tests {
             Some(2),
             &specials,
         );
-        assert!(attrs.contains("+<span class=\"GameplayVariable\">10</span> Strength"));
-        assert!(attrs.contains("+<span class=\"GameplayVariable\">25%</span> Evasion"));
+        assert!(
+            attrs.contains("+ <span class=\"GameplayValues GameplayVariable\">10</span> Strength")
+        );
+        assert!(
+            attrs.contains("+ <span class=\"GameplayValues GameplayVariable\">25%</span> Evasion")
+        );
+        assert!(
+            attrs
+                .contains("+ <span class=\"GameplayValues GameplayVariable\">16%</span> Lifesteal")
+        );
         assert!(extras.contains("DURATION: "));
         assert!(extras.contains("<span class=\"GameplayValues GameplayVariable\">4</span>"));
         assert!(!attrs.contains("50") && !extras.contains("50"));

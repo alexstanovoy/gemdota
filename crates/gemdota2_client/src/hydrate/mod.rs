@@ -1477,6 +1477,19 @@ pub fn build_hud_with_shared(
         record_ui_image(opt);
     }
     match_hud.set_buff_icons(buff_icons);
+    let mut placeholders = BTreeMap::new();
+    for hero in dotaoss_core::HEROES.iter().map(|hero| hero.id) {
+        let slots = dotaoss_core::hero_data(hero).map_or(0, |hero| hero.abilities.len());
+        let empty =
+            (0..slots).filter_map(|slot| gemdota2_engine::api::placeholder(Some(hero), slot));
+        for key in empty {
+            if let Some(icon) = reg_path(&gemdota2_assets::ability_icon_path(key))? {
+                placeholders.insert(key, icon);
+            }
+        }
+    }
+    match_hud.set_placeholder_icons(placeholders);
+    match_hud.set_hero_scripts(&boot.hero_meta);
 
     let stock_paths = match_hud.stock_image_paths();
     for raw in &stock_paths {

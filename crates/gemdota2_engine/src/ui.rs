@@ -1,5 +1,7 @@
 //! One binding for the stock HUD. Data comes from the displayed cut.
 //! The latest observation participates in command admission only.
+mod aghs;
+mod bar;
 pub(crate) mod controls;
 mod hero_demo;
 mod items;
@@ -12,12 +14,13 @@ use crate::api::{
 };
 use crate::input::Binding;
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
+pub use bar::{placeholder, told_by_badge};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, AlternateAction, Audience, Body, DamageKind, EffectView, EntityId,
     Fixed, Heard, HeroId, Inflictor, ItemId, ItemSlot, ItemView, MapRuleSource, PlayerView, SlotId,
     Speaker, TalentSlot, Target, Team, UnitView, Vec2,
 };
-use gemdota2_assets::CursorKind;
+use gemdota2_assets::{CursorKind, HeroScriptMeta};
 use gemdota2_ui::{
     ActionId, Error, Image, LayoutUnit, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio,
     Ui, UiText, UiTime, Viewport, Work, hud,
@@ -235,6 +238,8 @@ pub struct MatchHud {
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
     buff_icons: BuffIcons,
+    placeholder_icons: BTreeMap<&'static str, Image>,
+    scripts: BTreeMap<HeroId, HeroScriptMeta>,
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
     minimap_frustum: Option<[[Ratio; 2]; 4]>,
@@ -305,6 +310,8 @@ impl MatchHud {
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
             buff_icons: BuffIcons::default(),
+            placeholder_icons: BTreeMap::new(),
+            scripts: BTreeMap::new(),
             minimap: None,
             map_bounds: None,
             minimap_frustum: None,
@@ -442,6 +449,20 @@ impl MatchHud {
     /// Supply stock map-rule buff spellicons and innate fallback icon.
     pub fn set_buff_icons(&mut self, icons: BuffIcons) {
         self.buff_icons = icons;
+    }
+
+    /// Supply what the scripts of the heroes say beside the rules.
+    pub fn set_hero_scripts(&mut self, scripts: &[HeroScriptMeta]) {
+        let scripts = scripts.iter().filter_map(|script| {
+            let hero = dotaoss_core::hero_by_key(&script.key)?;
+            Some((hero, script.clone()))
+        });
+        self.scripts = scripts.collect();
+    }
+
+    /// Supply the icons of the abilities that stand in empty slots, by their keys.
+    pub fn set_placeholder_icons(&mut self, icons: BTreeMap<&'static str, Image>) {
+        self.placeholder_icons = icons;
     }
 
     /// Supply the 4 ground-plane camera frustum corners projected into normalized `[0..1, 0..1]`
@@ -867,11 +888,9 @@ impl MatchHud {
         });
         let hero_def = displayed_hero.and_then(dotaoss_core::hero_def);
         let hero_class = hero_def.map(|d| d.key);
-        let has_innate = hero_def.is_some_and(|d| d.innate.is_some());
-        let scepter = unit_player.is_some_and(|p| {
-            p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
-        });
-        let shard = unit_player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
+        let has_innate = displayed_hero.is_some_and(|hero| bar::innate_of(hero).is_some());
+        let upgrades = tooltip::HeroBonusContext::from_views(frame, unit_player, unit);
+        let (scepter, shard) = aghs::shown(&self.scripts, &upgrades);
         let map = self.build_minimap(frame, inspected_seat, snap.at);
         let shop_seat = snap.authority.seat.or(inspected_seat);
         self.shop
@@ -1015,6 +1034,7 @@ impl MatchHud {
             is_no_hero: hero_class.is_none(),
             scepter,
             shard,
+            upgrade_options: [upgrades.scepter_option, upgrades.shard_option],
             has_innate: Some(has_innate),
             buffs: &self.buffs,
             top,
@@ -1147,12 +1167,15 @@ impl MatchHud {
         let art = tooltip::TooltipArt {
             ability_icons: &self.ability_icons,
             item_icons: &self.item_icons,
+            hero_faces: &self.hero_portraits,
             ability_hosts: &self.ability_hosts,
             ability_buttons: &self.ability_buttons,
             abilities: &self.abilities,
             item_hosts: &self.item_hosts,
             item_buttons: &self.item_buttons,
             shop: &self.shop,
+            scripts: &self.scripts,
+            keys: self.keys.as_ref(),
             flipped: self.flipped,
         };
         tooltip::resolve(&self.hud, frame, player, unit, &art)
@@ -1508,10 +1531,11 @@ impl MatchHud {
             (None, None) => &[],
         };
         let unit_mana = actor.map_or(0, |u| u.mana);
-        let mut slots = ability_slice
-            .iter()
-            .enumerate()
-            .filter(|(_, ability)| ability.visible);
+        let hero = match actor {
+            Some(unit) => unit.hero,
+            None => frame.shop_view().player(seat).map(|player| player.hero),
+        };
+        let mut slots = bar::buttons(hero, ability_slice);
         self.abilities.clear();
         for (index, button) in self.buttons.iter_mut().enumerate() {
             let visible = slots.next();
@@ -1572,7 +1596,11 @@ impl MatchHud {
                     cooldown: cooldown(a.cooldown_left.count(), frame.rate())?,
                     charges: (a.charges > 0 || !a.charge_restore_left.is_zero())
                         .then_some(u16::from(a.charges)),
-                    icon: self.ability_icons.get(&a.id).cloned(),
+                    icon: match bar::placeholder(hero, slot) {
+                        Some(key) if bar::is_empty(a) => self.placeholder_icons.get(key),
+                        _ => self.ability_icons.get(&a.id),
+                    }
+                    .cloned(),
                     action: (can_command && actor.is_some())
                         .then(|| ActionId::new(index as u32, button.revision)),
                     hotkey,

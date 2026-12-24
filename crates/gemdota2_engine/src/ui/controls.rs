@@ -359,7 +359,7 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
             .units
             .iter()
             .any(|u| u.kind == UnitKind::Roshan && u.hp > 0);
-        let (status, exact_seconds, progress) = match falls.roshan {
+        let (status, seconds, progress) = match falls.roshan {
             Some((fell, count)) if !seen_alive || now <= fell => {
                 let [base_secs, late_secs] = lair.respawn_bounds(count);
                 let base = fell.saturating_add(base_secs.saturating_mul(hz));
@@ -368,21 +368,21 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
                     let rem = base.saturating_sub(now).div_ceil(hz);
                     (
                         hud::RoshanStatus::AegisHeld,
-                        spectator.then(|| rem.min(u32::from(u16::MAX)) as u16),
+                        Some(rem.min(u32::from(u16::MAX)) as u16),
                         Ratio::fraction(now.saturating_sub(fell), base.saturating_sub(fell)),
                     )
                 } else if now < base {
                     let rem = base.saturating_sub(now).div_ceil(hz);
                     (
                         hud::RoshanStatus::BaseTimer,
-                        spectator.then(|| rem.min(u32::from(u16::MAX)) as u16),
+                        Some(rem.min(u32::from(u16::MAX)) as u16),
                         Ratio::fraction(now.saturating_sub(fell), base.saturating_sub(fell)),
                     )
                 } else if now < late {
                     let rem = late.saturating_sub(now).div_ceil(hz);
                     (
                         hud::RoshanStatus::VariableTimer,
-                        spectator.then(|| rem.min(u32::from(u16::MAX)) as u16),
+                        Some(rem.min(u32::from(u16::MAX)) as u16),
                         Ratio::fraction(now.saturating_sub(base), late.saturating_sub(base)),
                     )
                 } else {
@@ -397,7 +397,8 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
             spectator,
             pit,
             aegis_holder,
-            exact_seconds,
+            exact_seconds: seconds.filter(|_| spectator),
+            seconds,
             progress,
         })
     } else {
@@ -431,20 +432,27 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         let respawn_ticks =
             ((u64::from(dotaoss_core::TORMENTOR_RESPAWN.millis()) * u64::from(hz)) / 1000) as u32;
         let horn = now.saturating_sub(pregame);
-        let (status, progress) = match falls.tormentor {
+        let seconds_to = |tick: u32| {
+            let left = tick.saturating_sub(now).div_ceil(hz);
+            Some(left.min(u32::from(u16::MAX)) as u16)
+        };
+        let (status, seconds, progress) = match falls.tormentor {
             Some(fell) if now < fell.saturating_add(respawn_ticks) => (
                 hud::TormentorStatus::Respawning,
+                seconds_to(fell.saturating_add(respawn_ticks)),
                 Ratio::fraction(now.saturating_sub(fell), respawn_ticks),
             ),
             _ if horn < spawn_ticks => (
                 hud::TormentorStatus::NotSpawned,
+                seconds_to(pregame.saturating_add(spawn_ticks)),
                 Ratio::fraction(horn, spawn_ticks),
             ),
-            _ => (hud::TormentorStatus::Alive, None),
+            _ => (hud::TormentorStatus::Alive, None, None),
         };
         Some(hud::TormentorTimer {
             status,
             side,
+            seconds,
             progress,
         })
     } else {

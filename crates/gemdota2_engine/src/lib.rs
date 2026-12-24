@@ -55,8 +55,8 @@ pub mod api {
         AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, HeroBonusContext,
         HeroDemoArt, HeroMark, HeroMarks, HudPress, MatchHud, MinimapIcons, Purchase,
         PurchaseAvailability, Quote, QuoteParts, ResolvedDemoEvent, StatParts,
-        ability_specials_from_core, hero_ability_tooltip, item_specials_from_core,
-        talent_specials_from_core, upgrade_specials_from_core,
+        ability_specials_from_core, hero_ability_tooltip, item_specials_from_core, placeholder,
+        talent_specials_from_core, told_by_badge, upgrade_specials_from_core,
     };
     #[cfg(any(test, feature = "snapshot"))]
     pub use super::ui::{TooltipAuditEntry, all_tooltip_audit_entries};

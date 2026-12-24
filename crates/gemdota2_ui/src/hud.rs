@@ -1,7 +1,11 @@
 //! Stock HUD view models. Values describe one displayed observation, including
 //! visibility and action bindings. No gameplay event is inferred from a delta.
+mod aghanim;
 mod chat;
 mod minimap;
+pub use aghanim::{
+    AghanimItem, AghanimStatus, Choice, MAX_OPTIONS, MAX_UPGRADES, Upgrade, UpgradeSet,
+};
 pub use chat::{Channel, ChatView, Message};
 pub use minimap::{FogBlock, Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
@@ -56,7 +60,7 @@ pub use status::{
 };
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{
-    Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody, UnitDamageArmor,
+    Boss, Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody, UnitDamageArmor,
 };
 pub use transport::{TRANSPORT_SPEED_QUARTERS, TransportPerspective, TransportView};
 
@@ -102,6 +106,8 @@ pub struct HudFacts<'a> {
     pub is_no_hero: bool,
     pub scepter: bool,
     pub shard: bool,
+    /// The numbers of what the hero has chosen of the Scepter and of the Shard.
+    pub upgrade_options: [Option<u8>; 2],
     /// Whether the inspected unit has an innate ability (`None` defaults to `hero.is_some()`).
     pub has_innate: Option<bool>,
     pub buffs: &'a [BuffSlot],
@@ -304,11 +310,8 @@ impl Hud {
     pub fn stats_tooltip_panel(&self) -> PanelId {
         self.status.stats_tooltip_panel()
     }
-    pub fn aghs_panel(&self) -> Option<PanelId> {
-        self.status.aghs_panel()
-    }
-    pub fn aghs_shard_panel(&self) -> Option<PanelId> {
-        self.status.aghs_shard_panel()
+    pub fn aghs_panels(&self) -> &[PanelId] {
+        self.status.aghs_panels()
     }
     pub fn innate_panel(&self) -> Option<PanelId> {
         self.status.innate_panel()

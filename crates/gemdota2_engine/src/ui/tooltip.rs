@@ -14,7 +14,8 @@ use dotaoss_proto::{
     AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
     PlayerView, Talents, UnitView,
 };
-use gemdota2_ui::{Image, LocKey, PanelId, SpecialValue, Target, Ui, hud};
+use gemdota2_assets::{Aghanim, HeroScriptMeta};
+use gemdota2_ui::{Image, LocKey, PanelId, PlayerText, SpecialValue, Target, Ui, hud};
 
 /// Live hero progression state driving dynamic talent, Scepter, Shard, and hero-level
 /// tooltip value resolution directly from `dotaoss_core`.
@@ -30,7 +31,7 @@ pub struct HeroBonusContext {
 }
 
 impl HeroBonusContext {
-    fn from_views(
+    pub(super) fn from_views(
         frame: &WorldFrame<'_>,
         player: Option<&PlayerView>,
         unit: Option<&UnitView>,
@@ -70,6 +71,15 @@ impl HeroBonusContext {
         }
     }
 
+    /// A hero that has learned nothing and holds nothing.
+    pub(super) fn of_hero(hero: HeroId) -> Self {
+        Self {
+            hero: Some(hero),
+            hero_level: 1,
+            ..Self::default()
+        }
+    }
+
     /// What `unit` and its player have learned and hold.
     pub(crate) fn of_unit(frame: &WorldFrame<'_>, unit: &UnitView) -> Self {
         Self::from_views(frame, None, Some(unit))
@@ -100,13 +110,33 @@ impl HeroBonusContext {
 pub(super) struct TooltipArt<'a> {
     pub ability_icons: &'a BTreeMap<AbilityId, Image>,
     pub item_icons: &'a BTreeMap<ItemId, Image>,
+    pub hero_faces: &'a BTreeMap<HeroId, Image>,
     pub ability_hosts: &'a [PanelId],
     pub ability_buttons: &'a [PanelId],
     pub abilities: &'a [hud::AbilitySlot],
     pub item_hosts: &'a [PanelId],
     pub item_buttons: &'a [PanelId],
     pub shop: &'a super::shop::Shop,
+    pub scripts: &'a BTreeMap<HeroId, HeroScriptMeta>,
+    pub keys: Option<&'a crate::keys::Keys>,
     pub flipped: bool,
+}
+
+impl TooltipArt<'_> {
+    fn upgrades<'a>(&'a self, ui: &'a Ui, rate: TickRate) -> super::aghs::Upgrades<'a> {
+        super::aghs::Upgrades {
+            ui,
+            scripts: self.scripts,
+            icons: self.ability_icons,
+            rate,
+        }
+    }
+
+    /// The key of an order, as it is written on the keyboard.
+    fn hotkey(&self, action: &str) -> Option<PlayerText> {
+        let chord = self.keys?.chord_for_action(action)?;
+        PlayerText::new(&chord.display()).ok()
+    }
 }
 
 /// Build a stock `DOTATooltipAbility` directly from `dotaoss_core` for an out-of-match
@@ -126,11 +156,7 @@ pub fn hero_ability_tooltip(
         aim: def.aim,
         passive: def.passive,
     };
-    let bonus_ctx = HeroBonusContext {
-        hero: Some(hero),
-        hero_level: 1,
-        ..HeroBonusContext::default()
-    };
+    let bonus_ctx = HeroBonusContext::of_hero(hero);
     let details = ability_details(ui, query, TickRate::DOTA, ability_icons, &bonus_ctx)?;
     let action = ui.panel(anchor).ok().and_then(|p| p.action);
     Some(hud::Tooltip {
@@ -155,8 +181,17 @@ pub(super) fn resolve(
     let rate = frame.rate();
     loop {
         if let Some(index) = art.ability_hosts.iter().position(|&id| id == cursor) {
-            let ability = unit?.abilities.iter().filter(|a| a.visible).nth(index)?;
+            let unit = unit?;
+            let (slot, ability) = super::bar::buttons(unit.hero, &unit.abilities).nth(index)?;
             let anchor = *art.ability_buttons.get(index)?;
+            if super::bar::is_empty(ability) {
+                let key = super::bar::placeholder(unit.hero, slot)?;
+                return Some(hud::Tooltip {
+                    target: target(ui, anchor)?,
+                    side: edge(ui, cursor, anchor, hud::Edge::Above),
+                    body: hud::TooltipBody::Ability(placeholder_details(ui, key)?),
+                });
+            }
             let query = AbilityQuery {
                 id: ability.id,
                 level: ability.level.map(u16::from),
@@ -164,7 +199,7 @@ pub(super) fn resolve(
                 aim: ability.aim,
                 passive: ability.passive,
             };
-            let bonus_ctx = HeroBonusContext::from_views(frame, player, unit);
+            let bonus_ctx = HeroBonusContext::from_views(frame, player, Some(unit));
             let details = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
             // Use the freshly computed action bound in this same frame so hovering across an
             // action revision update never triggers a 1-frame stale-rebind close/reappear flicker.
@@ -222,6 +257,11 @@ pub(super) fn resolve(
         }
         if let Some(shop_item) = hud.shop_item_at_panel(cursor) {
             let raw_id = ItemId(u16::try_from(shop_item.get().checked_sub(1)?).ok()?);
+            let fallback = if art.flipped {
+                hud::Edge::Right
+            } else {
+                hud::Edge::Left
+            };
             let player_gold = player.and_then(|p| p.gold);
             let mut details = item_details(
                 ui,
@@ -236,20 +276,30 @@ pub(super) fn resolve(
                 rate,
                 art,
             )?;
+            if let Some(aghanim) = aghanim_of(raw_id)
+                && let Some(buyer) = player
+            {
+                details.upgrades = art.upgrades(ui, rate).for_buyer(buyer.hero, aghanim);
+            }
             if let Some(cost) = art.shop.offer_cost(raw_id) {
                 details.cost = Some(cost as i32);
                 details.gold_deficit =
                     player_gold.and_then(|g| (cost as i32 > g).then_some(cost as i32 - g));
             }
-            let fallback = if art.flipped {
-                hud::Edge::Right
-            } else {
-                hud::Edge::Left
-            };
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, fallback),
                 body: hud::TooltipBody::Item(details),
+            });
+        }
+        if let Some(hero) = hud.hero_demo_pick_at_panel(cursor) {
+            return Some(hud::Tooltip {
+                target: target(ui, cursor)?,
+                side: edge(ui, cursor, cursor, hud::Edge::Right),
+                body: hud::TooltipBody::Hero {
+                    name: hero.name.clone(),
+                    portrait: hero.portrait.clone(),
+                },
             });
         }
         if let Some(index) = hud.buff_panels().iter().position(|&id| id == cursor) {
@@ -317,11 +367,15 @@ pub(super) fn resolve(
                         .map_or(0, |t| ticks_to_secs(t.count(), rate)),
                     use_cooldown_seconds: span_to_secs(rules::GLYPH_USE_COOLDOWN),
                     base_cooldown_seconds: span_to_secs(rules::GLYPH_RECHARGE),
+                    hotkey: art.hotkey("ActivateGlyph"),
                 },
             });
         }
         if cursor == hud.scan_panel() {
             let scan = frame.scan()?;
+            let mut sides = frame.shop_view().scans.iter();
+            let side = sides.find(|side| Some(side.team) == frame.perspective().viewer());
+            let next_charge = side.and_then(|side| side.next_charge_in);
             let fallback = if art.flipped {
                 hud::Edge::Left
             } else {
@@ -332,14 +386,17 @@ pub(super) fn resolve(
                 side: edge(ui, cursor, cursor, fallback),
                 body: hud::TooltipBody::Scan {
                     charges: u16::from(scan.charges),
-                    cooldown_seconds: 0,
+                    cooldown_seconds: next_charge
+                        .filter(|_| scan.charges == 0)
+                        .map_or(0, |t| ticks_to_secs(t.count(), rate)),
                     base_cooldown_seconds: span_to_secs(rules::SCAN_RECHARGE),
+                    hotkey: art.hotkey("ActivateRadar"),
                 },
             });
         }
         if hud.innate_panel() == Some(cursor) {
-            let hero = player.and_then(|p| dotaoss_core::hero_def(p.hero))?;
-            let innate_id = hero.innate?;
+            let hero = inspected_hero(player, unit)?;
+            let innate_id = super::bar::innate_of(hero)?;
             let def = dotaoss_core::ability_def(innate_id)?;
             let query = AbilityQuery {
                 id: innate_id,
@@ -356,22 +413,14 @@ pub(super) fn resolve(
                 body: hud::TooltipBody::Ability(details),
             });
         }
-        if hud.aghs_shard_panel() == Some(cursor) {
-            let anchor = hud.aghs_panel().unwrap_or(cursor);
-            let details = item_details(ui, ItemQuery::plain(dotaoss_core::SHARD_ITEM), rate, art)?;
-            return Some(hud::Tooltip {
-                target: target(ui, anchor)?,
-                side: edge(ui, anchor, anchor, hud::Edge::Above),
-                body: hud::TooltipBody::Item(details),
-            });
-        }
-        if hud.aghs_panel() == Some(cursor) {
-            let details =
-                item_details(ui, ItemQuery::plain(dotaoss_core::SCEPTER_ITEM), rate, art)?;
+        if hud.aghs_panels().contains(&cursor) {
+            let hero = inspected_hero(player, unit)?;
+            let owner = HeroBonusContext::from_views(frame, player, unit);
+            let status = art.upgrades(ui, rate).status(hero, unit, &owner);
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
-                body: hud::TooltipBody::Item(details),
+                body: hud::TooltipBody::Aghanim(Box::new(status)),
             });
         }
         let courier_select = hud.courier_select_panel();
@@ -401,7 +450,7 @@ pub(super) fn resolve(
             return Some(tip);
         }
         if let Some(handler) = ui.panel(cursor).ok().and_then(|p| p.attr("onmouseover"))
-            && let Some(tip) = resolve_xml_handler(ui, cursor, handler, frame, unit, rate)
+            && let Some(tip) = resolve_xml_handler(ui, cursor, handler, frame, unit, art)
         {
             return Some(tip);
         }
@@ -416,8 +465,9 @@ fn resolve_xml_handler(
     handler: &str,
     frame: &WorldFrame<'_>,
     unit: Option<&UnitView>,
-    rate: TickRate,
+    art: &TooltipArt<'_>,
 ) -> Option<hud::Tooltip> {
+    let rate = frame.rate();
     let trimmed = handler.trim();
     if trimmed.contains("DOTAHUDShowDamageArmorTooltip") {
         let info = unit_damage_armor(unit?, rate);
@@ -427,24 +477,34 @@ fn resolve_xml_handler(
             body: hud::TooltipBody::UnitDamageArmor(Box::new(info)),
         });
     }
-    if trimmed.contains("DOTAHUDShowRoshanTimerTooltip") {
-        let roshan = super::controls::compute_boss_timers(frame).roshan?;
-        let text_key = match roshan.status {
-            hud::RoshanStatus::Alive => "DOTA_Tooltip_RoshanTimerMessage_RoshanIsAlive",
-            hud::RoshanStatus::BaseTimer => "DOTA_Tooltip_RoshanTimerMessage_BaseTime",
-            hud::RoshanStatus::VariableTimer => "DOTA_Tooltip_RoshanTimerMessage_VariableTime",
-            hud::RoshanStatus::AegisHeld => "DOTA_Tooltip_RoshanTimerMessage_AegisHeld",
-        };
-        let text = opt_token(ui, text_key)?;
-        let title = opt_token(ui, "dota_page_match_details_kill_info_roshan");
+    let bosses = super::controls::compute_boss_timers(frame);
+    let boss = if trimmed.contains("DOTAHUDShowRoshanTimerTooltip") {
+        let roshan = bosses.roshan?;
+        let holder = roshan.aegis_holder.and_then(|key| {
+            let face = dotaoss_core::hero_by_key(key).and_then(|hero| art.hero_faces.get(&hero));
+            Some((opt_token(ui, key)?, face.cloned()))
+        });
+        Some(hud::Boss::Roshan {
+            status: roshan.status,
+            pit: roshan.pit,
+            holder,
+            seconds: roshan.seconds,
+        })
+    } else if trimmed.contains("DOTAHUDShowTormentorTimerTooltip") {
+        let tormentor = bosses.tormentor?;
+        Some(hud::Boss::Tormentor {
+            status: tormentor.status,
+            side: tormentor.side,
+            seconds: tormentor.seconds,
+        })
+    } else {
+        None
+    };
+    if let Some(boss) = boss {
         return Some(hud::Tooltip {
             target: target(ui, panel)?,
             side: edge(ui, panel, panel, hud::Edge::Right),
-            body: hud::TooltipBody::Text {
-                title,
-                text,
-                style_class: None,
-            },
+            body: hud::TooltipBody::Boss(boss),
         });
     }
     if let Some((title_raw, text_raw, style_class)) = parse_text_tooltip_call(trimmed) {
@@ -640,8 +700,43 @@ fn format_tenths(tenths: u32) -> String {
     }
 }
 
-fn opt_token(ui: &Ui, key: &str) -> Option<LocKey> {
+pub(super) fn opt_token(ui: &Ui, key: &str) -> Option<LocKey> {
     ui.token(key).ok()
+}
+
+/// The hero that the middle of the HUD tells of.
+fn inspected_hero(player: Option<&PlayerView>, unit: Option<&UnitView>) -> Option<HeroId> {
+    match unit {
+        Some(unit) => unit.hero,
+        None => player.map(|player| player.hero),
+    }
+}
+
+/// Which upgrade an item of the shop brings. What is made of the Scepter brings what it does.
+fn aghanim_of(item: ItemId) -> Option<Aghanim> {
+    let is_or_has = |upgrade: ItemId| {
+        let parts = dotaoss_core::item_def(item).map_or(&[][..], |def| def.components);
+        item == upgrade || parts.contains(&upgrade)
+    };
+    if is_or_has(dotaoss_core::SCEPTER_ITEM) {
+        Some(Aghanim::Scepter)
+    } else if is_or_has(dotaoss_core::SHARD_ITEM) {
+        Some(Aghanim::Shard)
+    } else {
+        None
+    }
+}
+
+/// What is told of an ability that does nothing but keep a slot.
+fn placeholder_details(ui: &Ui, key: &str) -> Option<hud::Details> {
+    let prefix = format!("DOTA_Tooltip_ability_{key}");
+    Some(hud::Details {
+        name: Some(opt_token(ui, &prefix)?),
+        level: Some(0),
+        description: opt_token(ui, &format!("{prefix}_Description")),
+        cast_type: opt_token(ui, "DOTA_ToolTip_Ability_Passive"),
+        ..hud::Details::default()
+    })
 }
 
 struct AbilityQuery {
@@ -1133,60 +1228,12 @@ fn ability_details(
         Dispel::No => Some("DOTA_ToolTip_Dispellable_No"),
         Dispel::Unstated => None,
     };
-    let mut mana: Vec<u16> = if let Some(val) = core_data.and_then(|d| {
-        d.values
-            .iter()
-            .find(|v| v.name.eq_ignore_ascii_case("abilitymanacost"))
-    }) {
-        eval_ability_value_decs(val, bonus_ctx)
-            .into_iter()
-            .map(|d| d.int())
-            .filter(|&v| v > 0)
-            .map(|v| v.min(i32::from(u16::MAX)) as u16)
-            .collect()
-    } else {
-        def.mana
-            .iter()
-            .copied()
-            .filter(|&v| v > 0)
-            .map(|v| v.min(i32::from(u16::MAX)) as u16)
-            .collect()
-    };
-    if mana.len() > 1 && mana.iter().all(|&v| v == mana[0]) {
-        mana.truncate(1);
-    }
+    let (mut mana, cooldown_tenths) = ability_costs(def, bonus_ctx, rate);
     if mana.is_empty()
         && let Some(cost) = q.current_mana
         && cost > 0
     {
         mana.push(cost.min(i32::from(u16::MAX)) as u16);
-    }
-    let mut cooldown_tenths: Vec<u32> = if let Some(val) = core_data.and_then(|d| {
-        d.values
-            .iter()
-            .find(|v| v.name.eq_ignore_ascii_case("abilitycooldown"))
-    }) {
-        eval_ability_value_decs(val, bonus_ctx)
-            .into_iter()
-            .filter(|d| d.0 > 0)
-            .map(|d| ms_to_tenths(d.0 as u32))
-            .collect()
-    } else if !def.cooldown_ms.is_empty() {
-        def.cooldown_ms
-            .iter()
-            .filter(|ms| ms.0 > 0)
-            .map(|ms| ms_to_tenths(ms.0))
-            .collect()
-    } else {
-        def.cooldown
-            .iter()
-            .copied()
-            .filter(|&t| t > 0)
-            .map(|t| ticks_to_tenths(t, rate))
-            .collect()
-    };
-    if cooldown_tenths.len() > 1 && cooldown_tenths.iter().all(|&v| v == cooldown_tenths[0]) {
-        cooldown_tenths.truncate(1);
     }
     let specials = ability_specials_from_core(def.key, bonus_ctx, &mana, &cooldown_tenths);
     let scepter_specials = if scepter_description.is_some() {
@@ -1222,7 +1269,67 @@ fn ability_details(
         available_secret_shop: false,
         gold_deficit: None,
         specials,
+        upgrades: Vec::new(),
     })
+}
+
+/// The mana that an ability costs at each level, and the tenths of a second it rests after a cast.
+pub(super) fn ability_costs(
+    def: &dotaoss_core::AbilityDef,
+    bonus_ctx: &HeroBonusContext,
+    rate: TickRate,
+) -> (Vec<u16>, Vec<u32>) {
+    let core_data = ability_data(def.key);
+    let mut mana: Vec<u16> = if let Some(val) = core_data.and_then(|d| {
+        d.values
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case("abilitymanacost"))
+    }) {
+        eval_ability_value_decs(val, bonus_ctx)
+            .into_iter()
+            .map(|d| d.int())
+            .filter(|&v| v > 0)
+            .map(|v| v.min(i32::from(u16::MAX)) as u16)
+            .collect()
+    } else {
+        def.mana
+            .iter()
+            .copied()
+            .filter(|&v| v > 0)
+            .map(|v| v.min(i32::from(u16::MAX)) as u16)
+            .collect()
+    };
+    if mana.len() > 1 && mana.iter().all(|&v| v == mana[0]) {
+        mana.truncate(1);
+    }
+    let mut cooldown_tenths: Vec<u32> = if let Some(val) = core_data.and_then(|d| {
+        d.values
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case("abilitycooldown"))
+    }) {
+        eval_ability_value_decs(val, bonus_ctx)
+            .into_iter()
+            .filter(|d| d.0 > 0)
+            .map(|d| ms_to_tenths(d.0 as u32))
+            .collect()
+    } else if !def.cooldown_ms.is_empty() {
+        def.cooldown_ms
+            .iter()
+            .filter(|ms| ms.0 > 0)
+            .map(|ms| ms_to_tenths(ms.0))
+            .collect()
+    } else {
+        def.cooldown
+            .iter()
+            .copied()
+            .filter(|&t| t > 0)
+            .map(|t| ticks_to_tenths(t, rate))
+            .collect()
+    };
+    if cooldown_tenths.len() > 1 && cooldown_tenths.iter().all(|&v| v == cooldown_tenths[0]) {
+        cooldown_tenths.truncate(1);
+    }
+    (mana, cooldown_tenths)
 }
 
 struct ItemQuery {
@@ -1232,19 +1339,6 @@ struct ItemQuery {
     aim: Option<Aim>,
     player_gold: Option<i32>,
     from_shop: bool,
-}
-
-impl ItemQuery {
-    fn plain(id: ItemId) -> Self {
-        Self {
-            id,
-            level: None,
-            current_mana: None,
-            aim: None,
-            player_gold: None,
-            from_shop: false,
-        }
-    }
 }
 
 fn item_details(
@@ -1305,6 +1399,7 @@ fn item_details(
         available_secret_shop: q.from_shop && cost.is_some() && def.secret_shop,
         gold_deficit,
         specials,
+        upgrades: Vec::new(),
     })
 }
 

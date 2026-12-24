@@ -596,6 +596,14 @@ impl Ui {
         self.update(self.time, None).work
     }
 
+    /// How large a panel is with all that is bound so far, ahead of the next frame.
+    pub(crate) fn settled_size(&mut self, id: PanelId) -> Result<[LayoutUnit; 2], Error> {
+        self.resolve_dirty(&mut Work::default());
+        // What changed is still to be told by the next update.
+        self.pending.append(&mut self.changed);
+        Ok(self.panel(id)?.geometry.bounds().size)
+    }
+
     fn update(&mut self, at: UiTime, event: Option<(Pointer, PointerEvent)>) -> PointerResult {
         self.changed.clear();
         self.changed.append(&mut self.pending);
