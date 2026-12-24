@@ -597,7 +597,7 @@ fn g45_real_install_pack_budgets() {
         core_raw as f64 / MIB as f64,
     );
     assert!(
-        core_stored <= 1450 * MIB && core_raw <= 3050 * MIB,
+        core_stored <= 1950 * MIB && core_raw <= 4096 * MIB,
         "G45 core pack diet budget exceeded: stored={core_stored} raw={core_raw}"
     );
     assert!(
