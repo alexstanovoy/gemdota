@@ -40,15 +40,15 @@ pub use cue::{
 };
 pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{
-    AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon, HeroDemoArgKind,
-    HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction, HeroDemoUnitSpawner, HeroScriptMeta,
-    MapAssets, MatchDescriptor, NamedParticle, NamedPath, ObjectivePose, ObjectiveState,
-    ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
-    UnitCombatMeta,
+    Aghanim, AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon,
+    HeroDemoArgKind, HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction, HeroDemoUnitSpawner,
+    HeroScriptMeta, MapAssets, MatchDescriptor, NamedParticle, NamedPath, ObjectivePose,
+    ObjectiveState, ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter,
+    SceneWorldEntry, ScriptUpgrade, UnitCombatMeta,
 };
 pub use hud::{
     DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, MinimapIcon,
-    ShopCatalog, ShopCategory, ShopItem, ShopTab,
+    ShopCatalog, ShopCategory, ShopItem, ShopTab, ability_icon_path,
 };
 pub use index::{CurrentIndex, format_hex32, parse_hex32};
 pub use loader::{

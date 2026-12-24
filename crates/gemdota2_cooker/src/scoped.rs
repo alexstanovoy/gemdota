@@ -1047,6 +1047,13 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 ability_art_map.insert(id.0, link);
             }
         }
+        for key in selected_heroes.iter().flat_map(|hero| empty_slots(hero)) {
+            let icon = gemdota2_assets::ability_icon_path(key);
+            if install.contains(&icon) {
+                let link = plan.texture(&icon, Class::Interface, Role::Colour)?;
+                roots.hud_icons.insert(link.id());
+            }
+        }
         ability_icons = ability_art_map
             .into_iter()
             .map(|(id, texture)| IconArt { id, texture })
@@ -1681,6 +1688,13 @@ fn collect_hero_abilities(hero_name: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The abilities that a hero has in its slots only until a match puts others there.
+fn empty_slots(hero: &str) -> impl Iterator<Item = &'static str> {
+    let hero = dotaoss_core::hero_by_key(hero).and_then(dotaoss_core::hero_data);
+    let abilities = hero.map_or(&[][..], |hero| hero.abilities).iter().copied();
+    abilities.filter(|key| dotaoss_proto::AbilityId::from_key(key).is_none())
+}
+
 fn normalize_asset_path(raw: &str) -> String {
     raw.replace('\\', "/").to_ascii_lowercase()
 }
@@ -1715,12 +1729,12 @@ fn resolve_ability_icon_path(
 ) -> Option<String> {
     const INNATE_ICON: &str = "panorama/images/hud/facets/innate_icon_png.vtex_c";
     if let Some(tex) = texture_override {
-        let candidate = format!("panorama/images/spellicons/{tex}_png.vtex_c");
+        let candidate = gemdota2_assets::ability_icon_path(tex);
         if install.contains(&candidate) {
             return Some(candidate);
         }
     }
-    let direct = format!("panorama/images/spellicons/{ab_key}_png.vtex_c");
+    let direct = gemdota2_assets::ability_icon_path(ab_key);
     if install.contains(&direct) {
         return Some(direct);
     }

@@ -5,8 +5,8 @@ use super::{
 };
 use crate::{Error, Result};
 use gemdota2_assets::{
-    AnimBindings, AttackAnimData, CastAnimData, HeroId, HeroScriptMeta, ModifierTier,
-    ObjectivePose, Placement, Scale, TemplateId,
+    Aghanim, AnimBindings, AttackAnimData, CastAnimData, HeroId, HeroScriptMeta, ModifierTier,
+    ObjectivePose, Placement, Scale, ScriptUpgrade, TemplateId,
     dota_7029_constants::{CLASS_OBJECTIVE_POSES, CLASS_WINDUP_PARTICLES, HERO_CLASSES},
 };
 use heatel::{
@@ -125,7 +125,8 @@ impl Catalog {
                 model_scale
             };
             let anim = extract_anim_bindings(&definitions, name, entry, global_abilities)?;
-            let hero_meta = hero.map(|id| extract_hero_meta(name, id.value(), entry));
+            let hero_meta =
+                hero.map(|id| extract_hero_meta(name, id.value(), entry, global_abilities));
             let base_key = if is_hero {
                 hero_base_key
             } else {
@@ -540,7 +541,53 @@ fn extract_anim_bindings(
     })
 }
 
-fn extract_hero_meta(key: &str, dota_id: u16, entry: &Kv) -> HeroScriptMeta {
+/// The abilities in the slots of a hero in their order, with the definitions of its own script
+/// before those that all heroes share.
+fn slotted_abilities<'a>(entry: &'a Kv, shared: Option<&'a Kv>) -> Vec<(&'a str, &'a Kv)> {
+    let own = entry.get("AbilityDefinitions");
+    let mut slots: Vec<(u8, &str)> = entry
+        .children()
+        .iter()
+        .filter_map(|(key, value)| {
+            let slot = key.strip_prefix("Ability")?.parse().ok()?;
+            Some((slot, value.as_str()?.trim()))
+        })
+        .collect();
+    slots.sort_unstable();
+    slots
+        .into_iter()
+        .filter_map(|(_, ability)| {
+            let definition = own.and_then(|own| own.get(ability));
+            let definition = definition.or_else(|| shared?.get(ability))?;
+            Some((ability, definition))
+        })
+        .collect()
+}
+
+/// What Aghanim's items do to `ability` by the flags of its definition.
+fn script_upgrades(ability: &str, definition: &Kv) -> Vec<ScriptUpgrade> {
+    [
+        (Aghanim::Scepter, "HasScepterUpgrade", "IsGrantedByScepter"),
+        (Aghanim::Shard, "HasShardUpgrade", "IsGrantedByShard"),
+    ]
+    .into_iter()
+    .filter_map(|(aghanim, upgraded, granted)| {
+        let granted = definition.flag(granted);
+        (granted || definition.flag(upgraded)).then(|| ScriptUpgrade {
+            aghanim,
+            ability: ability.to_owned(),
+            granted,
+        })
+    })
+    .collect()
+}
+
+fn extract_hero_meta(
+    key: &str,
+    dota_id: u16,
+    entry: &Kv,
+    shared_abilities: Option<&Kv>,
+) -> HeroScriptMeta {
     let mut complexity = 0u8;
     let mut role_names = String::new();
     let mut role_levels = String::new();
@@ -563,6 +610,7 @@ fn extract_hero_meta(key: &str, dota_id: u16, entry: &Kv) -> HeroScriptMeta {
                 .collect();
         }
     }
+    let abilities = slotted_abilities(entry, shared_abilities);
     HeroScriptMeta {
         key: key.to_owned(),
         dota_id,
@@ -570,6 +618,10 @@ fn extract_hero_meta(key: &str, dota_id: u16, entry: &Kv) -> HeroScriptMeta {
         role_names,
         role_levels,
         similar_dota_ids,
+        upgrades: abilities
+            .iter()
+            .flat_map(|&(ability, definition)| script_upgrades(ability, definition))
+            .collect(),
     }
 }
 

@@ -7,7 +7,7 @@ use crate::{
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
-    wire::{wire, wire_enum},
+    wire::{tags, wire, wire_enum},
 };
 
 const MAX_TABLE: usize = 32_768;
@@ -213,8 +213,29 @@ pub struct NamedPath {
 }
 wire!(NamedPath { name, path });
 
-/// Cooked hero selection metadata (`HeroID`, `Complexity`, `Role`, `Rolelevels`, `SimilarHeroes`)
-/// extracted from Valve hero scripts at cook time so runtime never parses raw NPC scripts.
+// The two items of Aghanim that upgrade a hero.
+tags! {
+    pub enum Aghanim {
+        Scepter = 1,
+        Shard = 2,
+    }
+}
+
+/// An ability that an item of Aghanim changes, or gives to its hero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptUpgrade {
+    pub aghanim: Aghanim,
+    pub ability: String,
+    pub granted: bool,
+}
+wire!(ScriptUpgrade {
+    aghanim,
+    ability,
+    granted
+});
+
+/// What the script of a hero says of it beside the rules, so that a match never reads a script:
+/// `HeroID`, `Complexity`, `Role`, `Rolelevels`, `SimilarHeroes` and what its texts need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeroScriptMeta {
     pub key: String,
@@ -223,6 +244,8 @@ pub struct HeroScriptMeta {
     pub role_names: String,
     pub role_levels: String,
     pub similar_dota_ids: Vec<u16>,
+    /// In the order of the slots of its abilities.
+    pub upgrades: Vec<ScriptUpgrade>,
 }
 wire!(HeroScriptMeta {
     key,
@@ -230,7 +253,8 @@ wire!(HeroScriptMeta {
     complexity,
     role_names,
     role_levels,
-    similar_dota_ids
+    similar_dota_ids,
+    upgrades
 });
 
 /// A particle system of an ability or an item and what starts it.

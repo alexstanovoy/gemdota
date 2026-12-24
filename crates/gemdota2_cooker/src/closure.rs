@@ -46,6 +46,14 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
         "tooltip that C++ shows over a card of DOTAHeroGridNew",
     ),
     (
+        "panorama/layout/tooltips/tooltip_hero_stats.vxml_c",
+        "tooltip that C++ shows over a picture of DOTAUIHeroPicker",
+    ),
+    (
+        "panorama/layout/tooltips/tooltip_neutral_crafting.vxml_c",
+        "tooltip that C++ shows over the Madstone counter",
+    ),
+    (
         "panorama/layout/popups/popup_manager.vxml_c",
         "core PopupManager",
     ),

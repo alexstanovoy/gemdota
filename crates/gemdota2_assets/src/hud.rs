@@ -96,6 +96,12 @@ wire!(HeroArt {
     loadout
 });
 
+/// Where the icon of an ability is by its name.
+#[must_use]
+pub fn ability_icon_path(ability: &str) -> String {
+    format!("panorama/images/spellicons/{ability}_png.vtex_c")
+}
+
 /// Cooked HUD texture link keyed by raw `u16` registry ID (`AbilityId.0` or `ItemId.0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IconArt {
