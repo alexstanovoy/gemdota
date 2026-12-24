@@ -113,7 +113,6 @@ ability	huskar_inner_fire	Hero_Huskar.Inner_Fire.Cast	caster	31	3	9106851343:260
 ability	huskar_life_break	Hero_Huskar.Life_Break	caster	18	3	9106851343:24744
 ability	invoker_alacrity	Hero_Invoker.Alacrity	caster	24	4	9106851343:21678
 ability	invoker_chaos_meteor	Hero_Invoker.ChaosMeteor.Cast	caster	20	4	9106851343:21152
-ability	invoker_chaos_meteor	Hero_Invoker.ChaosMeteor.Loop	caster	20	4	9106851343:21152
 ability	invoker_cold_snap	Hero_Invoker.ColdSnap.Cast	caster	39	4	9106851343:8422
 ability	invoker_deafening_blast	Hero_Invoker.DeafeningBlast	caster	4	2	9106061642:21002
 ability	invoker_forge_spirit	Hero_Invoker.ForgeSpirit	caster	59	4	9106851343:30776

@@ -1,15 +1,21 @@
 //! What every hero, ability and item of the roster sounds like, held against the install itself.
-use dotaoss_core::{ABILITIES, ITEMS};
-use gemdota2_audio::{Binding, Bindings, Catalog, Cooker, Definition, Evidence, Routing, Trigger};
+use dotaoss_core::{ABILITIES, EFFECTS, ITEMS};
+use gemdota2_audio::{
+    Action, Audience, AudioEngine, AudioTime, Binding, Bindings, Catalog, Clip, Cooker, Cue,
+    Definition, Epoch, EventId, Evidence, Key, Listener, Media, Perspective, Point, Request,
+    Routing, Sample, Seed, Source, Time, Trigger, View,
+};
 use gemdota2_cooker::Install;
 use heatel::keyvalues;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 struct Stock {
+    install: Install,
+    cook: Cooker,
     bindings: Bindings,
     catalog: Catalog,
     /// The hero whose script defines each ability.
@@ -62,6 +68,8 @@ fn stock() -> &'static Stock {
             sounds.insert(hero.to_owned(), names.collect::<BTreeSet<_>>());
         }
         Stock {
+            install,
+            cook,
             bindings,
             catalog,
             owners,
@@ -247,9 +255,157 @@ fn every_ability_in_use_is_heard_or_was_heard_to_be_silent() {
             "kez_switch_weapons",
             "morphling_morph_replicate",
         ],
-        38,
+        37,
     );
     assert!(told_apart.iter().all(|key| open.contains(key)), "{open:?}");
-    // Couriers, the ends of other spells, and what was cast fewer than twenty times.
+    // Couriers, the ends of other spells, and what was cast fewer than twenty times. Among them are
+    // Saltwater Shiv and Hammer of Purity, which used to have the clip of another spell: nobody cast
+    // them in any recorded match, and the game names no sound in their code.
     assert_eq!(open.len() - told_apart.len(), unseen, "{open:?}");
+}
+
+/// By the clip of its trivia question an ability or an item may sound only while nothing better is
+/// known of it. Beside a sound that recorded uses start, it would be heard on top of that.
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn no_clip_of_a_trivia_question_is_heard_beside_a_sound_known_to_start() {
+    let bindings = &stock().bindings;
+    let is_clip = |bound: &Binding| bound.evidence == Evidence::Script;
+    let (mut alone, mut beside) = (0, Vec::new());
+    let results = Trigger::results().filter_map(|label| bindings.result(label));
+    let telling: Vec<Trigger> = Trigger::TELLING.into_iter().chain(results).collect();
+    for subject in abilities().chain(items()) {
+        let told = telling.iter().copied();
+        let told = told.flat_map(|role| bindings.bindings(role, subject));
+        let (clips, known): (Vec<&Binding>, Vec<&Binding>) = told.partition(|bound| is_clip(bound));
+        alone += usize::from(!clips.is_empty());
+        if !clips.is_empty() && !known.is_empty() {
+            beside.push((subject, clips, known));
+        }
+    }
+    println!("{alone} abilities and items have only the clip of a trivia question");
+    assert!(beside.is_empty(), "{beside:?}");
+}
+
+/// A minute, by when all that stock gives an end has ended.
+const LATER: Sample = Sample(60 * 48_000);
+
+/// Whether `event`, started once and never stopped, goes on for good.
+fn is_endless(catalog: &Arc<Catalog>, media: &Media, event: EventId, seed: u64) -> bool {
+    let (epoch, who) = (Epoch::default(), Perspective::Spectator);
+    let seed = Seed {
+        match_id: seed,
+        perspective: 0,
+    };
+    let from = AudioTime::default();
+    let mut engine = AudioEngine::new(catalog.clone(), epoch, who, seed, Sample(0), from);
+    let view = View {
+        listener: Listener::default(),
+        ..View::default()
+    };
+    engine.project(epoch, view).expect("a view");
+    let request = Request {
+        epoch,
+        key: Key::default(),
+        at: Time::Game(from),
+        source: Some(Source::WorldPoint(Point([100_000, 0, 0]))),
+        audience: Audience::Public,
+    };
+    engine.submit(Cue { request, event }).expect("a cue");
+    engine.advance(LATER, media).expect("a minute");
+    let mut going = BTreeSet::new();
+    for command in engine.commands() {
+        match command.action {
+            Action::Start(start) if start.looping.is_some() => {
+                going.insert(start.id);
+            }
+            Action::Stop { id, .. } => {
+                going.remove(&id);
+            }
+            _ => {}
+        }
+    }
+    !going.is_empty()
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn nothing_that_happens_once_starts_a_sound_without_an_end() {
+    let stock = stock();
+    let bindings = &stock.bindings;
+    let results = Trigger::results().filter_map(|label| bindings.result(label));
+    let roles = Trigger::ABILITY.into_iter().chain(Trigger::ITEM);
+    // An animation ends what it has started.
+    let units = Trigger::UNIT.into_iter();
+    let units = units.filter(|role| *role != Trigger::Animated);
+    let roles = roles.chain(units).chain(Trigger::MATCH).chain(results);
+    let once: BTreeSet<Trigger> = roles
+        .filter(|role| !Trigger::LASTING.contains(role))
+        .collect();
+    let bound = || {
+        let subjects = once.iter().flat_map(|&role| {
+            let subjects = bindings.subjects(role);
+            subjects.map(move |subject| (role, subject))
+        });
+        // The channel of an item is told by its use alone, and by nothing as it ends.
+        let channels = items().map(|item| (Trigger::ChannelStart, item));
+        subjects.chain(channels).flat_map(|(role, subject)| {
+            let events = bindings.events(role, subject);
+            events.map(move |event| (role, subject, event))
+        })
+    };
+    let events: BTreeSet<&str> = bound().map(|(_, _, event)| event).collect();
+    let catalog = Catalog::compile(
+        &stock.cook.graph,
+        Routing::default(),
+        events.iter().copied(),
+    );
+    let catalog = Arc::new(catalog.expect("a catalog"));
+    let endless: BTreeSet<&str> = events
+        .iter()
+        .copied()
+        .filter(|name| {
+            let event = catalog.event(name).expect("the event");
+            let mut clips = BTreeSet::new();
+            catalog.reachable_clips(event, &mut clips);
+            let mut media = Media::new(256 << 20);
+            for clip in clips {
+                let path = catalog.path(clip);
+                let compiled = format!("{path}_c");
+                let paths = [path, compiled.as_str()];
+                let bytes = paths.iter().find_map(|path| stock.install.read(path).ok());
+                // The install names some clips that it does not have.
+                if let Some(bytes) = bytes {
+                    let heard = Clip::decode(&bytes).expect("a clip");
+                    media.insert(clip, heard).expect("room for the clip");
+                }
+            }
+            // Some choose among several clips.
+            (0..4).any(|seed| is_endless(&catalog, &media, event, seed))
+        })
+        .collect();
+    println!("{} bindings of {} events", bound().count(), events.len());
+    let wrong: Vec<_> = bound()
+        .filter(|(_, _, event)| endless.contains(event))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A sound that is bound to an effect nobody is shown would never be heard.
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn every_effect_with_a_sound_is_one_that_a_client_is_shown() {
+    let bindings = &stock().bindings;
+    let roles = bindings.coverage().into_keys();
+    let labels = roles.map(|role| bindings.describe(role));
+    let labels: Vec<String> = labels
+        .filter(|label| label.starts_with("Result(modifier_"))
+        .collect();
+    let shown = |label: &String| {
+        let mut effects = EFFECTS.iter().filter(|def| !def.retired && !def.hidden);
+        effects.any(|def| *label == format!("Result({})", def.key))
+    };
+    println!("{} effects have a sound", labels.len());
+    let unseen: Vec<&String> = labels.iter().filter(|label| !shown(label)).collect();
+    assert!(unseen.is_empty(), "{unseen:?}");
 }

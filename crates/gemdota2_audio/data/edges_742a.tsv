@@ -1,6 +1,11 @@
 # Patch 7.42a, builds 6996 to 7032. Edge, subject, soundevent, role, witness.
 # N/M: of M activations in 324 public matches, N started the event, or a cosmetic one in its place, on the same tick.
-# fact: the installed game of build 7029 starts the event at this edge. A number tells how often it was used.
+# fact: the installed game of build 7029 starts the event at this edge, by its own code. No match shows it, or none how long it lasts.
+#   fact:server and fact:client name the library that has the event in the code of this very spell or item.
+#   fact:N is either of them, for a subject that was used N times in those matches.
+# effect:<modifier> lasts as long as this stock modifier does on whom the role tells. No other effect of the subject starts it.
+# zone lasts as long as a view shows the subject on the ground or flying. The role "world" is only of what lies there, and "supplied"
+#   also of what flies, with which it moves. No view shows an Ice Vortex or a Chaos Meteor, so the loops of those have no row.
 # quiet: so many activations of an active ability or item started nothing.
 phase	axe_berserkers_call	Hero_Axe.BerserkersCall.Start	caster	fact:server
 phase	berserker_troll_break	n_creep_OgreBruiser.Smash.Charge	caster	fact:server
@@ -101,6 +106,7 @@ cast	disruptor_thunder_strike	Hero_Disruptor.ThunderStrike.Target	target	1028/10
 cast	disruptor_thunder_strike	Hero_Disruptor.ThunderStrike.Thunderator	target	1028/1037
 cast	doom_bringer_devour	Hero_DoomBringer.Devour	target	655/655
 cast	dragon_knight_dragon_tail	Hero_DragonKnight.DragonTail.Cast	caster	311/799
+cast	dragon_knight_dragon_tail	Hero_DragonKnight.DragonTail.Target	target	311/799
 cast	dragon_knight_fireball	Hero_DragonKnight.Fireball.Cast	caster	491/491
 cast	dragon_knight_fireball	Hero_DragonKnight.Fireball.Target	world	491/491
 cast	earth_spirit_boulder_smash	Hero_EarthSpirit.BoulderSmash.Target	target	784/784
@@ -339,7 +345,6 @@ use	item_gem	Item.SeerStone	world	508/508
 use	item_heavy_blade	Brewmaster_Storm.DispelMagic	world	43/43
 use	item_helm_of_the_overlord	DOTA_Item.HotD.Activate	target	fact:server
 use	item_holy_locket	DOTA_Item.MagicWand.Activate	target	327/327
-use	item_mjollnir	DOTA_Item.Mjollnir.Loop	target	421/421
 use	item_refresher_shard	DOTA_Item.Refresher.Activate	caster	33/33
 use	item_royale_with_cheese	DOTA_Item.Cheese.Activate	caster	2/2
 use	item_sheepstick	General.Pig	target	233/247
@@ -363,44 +368,57 @@ ally	largo_catchy_lick	Hero_Largo.CatchyLick.Target.Ally	target	212/1115
 ally	warlock_shadow_word	Hero_Warlock.ShadowWordCastGood	target	1449/1900
 enemy	largo_catchy_lick	Hero_Largo.CatchyLick.Target	target	900/1115
 enemy	warlock_shadow_word	Hero_Warlock.ShadowWordCastBad	target	452/1900
+result:hero	enchantress_enchant	Hero_Enchantress.EnchantHero	target	311/758
+result:creep	enchantress_enchant	Hero_Enchantress.EnchantCreep	target	445/758
+result:on	item_armlet	DOTA_Item.Armlet.Activate	caster	3592/3607
 result:on	witch_doctor_voodoo_restoration	Hero_WitchDoctor.Voodoo_Restoration	caster	1409/1410
+result:off	item_armlet	DOTA_Item.Armlet.DeActivate	caster	3124/3132
 result:off	witch_doctor_voodoo_restoration	Hero_WitchDoctor.Voodoo_Restoration.Off	caster	1098/1098
-channel	bane_fiends_grip	Hero_Bane.FiendsGrip	target	fact:46
 channel	bane_fiends_grip	Hero_Bane.FiendsGrip.Cast	caster	fact:46
 channel	pugna_life_drain	Hero_Pugna.LifeDrain.Loop	caster	fact:server
-effect	abaddon_aphotic_shield	Hero_Abaddon.AphoticShield.Loop	target	fact:3765
-effect	bane_nightmare	Hero_Bane.Nightmare.Loop	target	fact:112
-effect	batrider_firefly	Hero_Batrider.Firefly.loop	caster	fact:server
-effect	batrider_flaming_lasso	Hero_Batrider.FlamingLasso.Loop	target	fact:337
-effect	bex_howling_mass	Hero_Bex.HowlingMass.Loop	caster	fact:979
-effect	brewmaster_storm_cyclone	Brewmaster_Storm.Cyclone	target	fact:server
-effect	chaos_knight_armageddon	Hero_ChaosKnight.Armageddon.Stampede	caster	fact:server
-effect	doom_bringer_scorched_earth	Hero_DoomBringer.ScorchedEarthAura	caster	fact:server
-effect	earth_spirit_rolling_boulder	Hero_EarthSpirit.RollingBoulder.Loop	caster	fact:server
-effect	ember_spirit_activate_fire_remnant	Hero_EmberSpirit.FireRemnant.Activate	caster	fact:server
-effect	morphling_morph_agi	Hero_Morphling.MorphAgility	caster	fact:client
-effect	morphling_morph_str	Hero_Morphling.MorphStrengh	caster	fact:client
-effect	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Layer	caster	fact:149
-effect	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Loop	caster	fact:149
-effect	phoenix_fire_spirits	Hero_Phoenix.FireSpirits.Loop	caster	fact:server
-effect	phoenix_sun_ray	Hero_Phoenix.SunRay.Loop	caster	fact:server
-effect	rattletrap_jetpack	Hero_Rattletrap.JetPack.Cast	caster	fact:7
-effect	ringmaster_summon_unicycle	Hero_Ringmaster.Unicycle.RidingLoop	caster	fact:server
-effect	sandking_sand_storm	Ability.SandKing_SandStorm.loop	caster	fact:server
-effect	snapfire_lil_shredder	Hero_Snapfire.ExplosiveShells.Cast	caster	fact:244
-effect	storm_spirit_ball_lightning	Hero_StormSpirit.BallLightning.Loop	caster	fact:2984
-effect	techies_reactive_tazer	Hero_Techies.ReactiveTazer.Loop	target	fact:1553
-effect	tusk_snowball	Hero_Tusk.Snowball.Loop	caster	fact:server
-effect	wisp_overcharge	Hero_Wisp.Overcharge	caster	fact:server
-effect	wisp_spirits	Hero_Wisp.Spirits.Loop	caster	fact:446
-effect	wisp_tether	Hero_Wisp.Tether	caster	fact:server
-zone	ancient_apparition_ice_vortex	Hero_Ancient_Apparition.IceVortex.lp	world	fact:2177
+effect:modifier_abaddon_aphotic_shield	abaddon_aphotic_shield	Hero_Abaddon.AphoticShield.Loop	target	fact:3765
+effect:modifier_bane_fiends_grip	bane_fiends_grip	Hero_Bane.FiendsGrip	target	fact:46
+effect:modifier_bane_nightmare	bane_nightmare	Hero_Bane.Nightmare.Loop	target	fact:112
+effect:modifier_batrider_firefly	batrider_firefly	Hero_Batrider.Firefly.loop	caster	fact:server
+effect:modifier_batrider_flaming_lasso	batrider_flaming_lasso	Hero_Batrider.FlamingLasso.Loop	target	fact:337
+effect:modifier_bex_howling_mass	bex_howling_mass	Hero_Bex.HowlingMass.Loop	caster	fact:979
+effect:modifier_brewmaster_storm_cyclone	brewmaster_storm_cyclone	Brewmaster_Storm.Cyclone	target	fact:server
+effect:modifier_broodmother_insatiable_hunger	broodmother_insatiable_hunger	Hero_Broodmother.InsatiableHunger	caster	fact:269
+effect:modifier_chaos_knight_armageddon_charge	chaos_knight_armageddon	Hero_ChaosKnight.Armageddon.Stampede	caster	fact:server
+effect:modifier_chaos_knight_armageddon_windup	chaos_knight_armageddon	Hero_ChaosKnight.Armageddon.Stampede	caster	fact:server
+effect:modifier_doom_bringer_doom	doom_bringer_doom	Hero_DoomBringer.Doom	target	fact:197
+effect:modifier_doom_bringer_doom_aura_self	doom_bringer_doom	Hero_DoomBringer.Doom.Self	target	fact:17
+effect:modifier_doom_bringer_scorched_earth_effect	doom_bringer_scorched_earth	Hero_DoomBringer.ScorchedEarthAura	caster	fact:server
+effect:modifier_earth_spirit_rolling_boulder_caster	earth_spirit_rolling_boulder	Hero_EarthSpirit.RollingBoulder.Loop	caster	fact:server
+effect:modifier_ember_spirit_fire_remnant	ember_spirit_activate_fire_remnant	Hero_EmberSpirit.FireRemnant.Activate	caster	fact:server
+effect:modifier_ember_spirit_searing_chains	ember_spirit_searing_chains	Hero_EmberSpirit.SearingChains.Burn	target	fact:474
+effect:modifier_ember_spirit_searing_chains	ember_spirit_searing_chains	Hero_EmberSpirit.SearingChains.Target	target	fact:474
+effect:modifier_item_mjollnir_static	item_mjollnir	DOTA_Item.Mjollnir.Loop	target	fact:421
+effect:modifier_lich_sinister_gaze	lich_sinister_gaze	Hero_Lich.SinisterGaze.Target	target	fact:693
+effect:modifier_lone_druid_spirit_bear_entangle_effect	lone_druid_entangle	LoneDruid_SpiritBear.Entangle	target	fact:481
+effect:modifier_lone_druid_spirit_bear_entangle_effect	lone_druid_spirit_bear_entangle	LoneDruid_SpiritBear.Entangle	target	fact:server
+effect:modifier_lone_druid_spirit_bear_fetch	lone_druid_spirit_bear_fetch	LoneDruid_SpiritBear.Entangle	target	fact:server
+effect:modifier_morphling_morph_agi	morphling_morph_agi	Hero_Morphling.MorphAgility	caster	fact:client
+effect:modifier_morphling_morph_str	morphling_morph_str	Hero_Morphling.MorphStrengh	caster	fact:client
+effect:modifier_pangolier_gyroshell	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Layer	caster	fact:149
+effect:modifier_pangolier_gyroshell	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Loop	caster	fact:149
+effect:modifier_phoenix_fire_spirit_count	phoenix_fire_spirits	Hero_Phoenix.FireSpirits.Loop	caster	fact:server
+effect:modifier_phoenix_sun_ray	phoenix_sun_ray	Hero_Phoenix.SunRay.Loop	caster	fact:server
+effect:modifier_rattletrap_jetpack	rattletrap_jetpack	Hero_Rattletrap.JetPack.Cast	caster	fact:7
+effect:modifier_ringmaster_unicycle_movement	ringmaster_summon_unicycle	Hero_Ringmaster.Unicycle.RidingLoop	caster	fact:server
+effect:modifier_sandking_sand_storm	sandking_sand_storm	Ability.SandKing_SandStorm.loop	caster	fact:server
+effect:modifier_shredder_chakram_disarm	shredder_chakram	Hero_Shredder.Chakram	caster	fact:server
+effect:modifier_snapfire_lil_shredder_buff	snapfire_lil_shredder	Hero_Snapfire.ExplosiveShells.Cast	caster	fact:244
+effect:modifier_storm_spirit_ball_lightning	storm_spirit_ball_lightning	Hero_StormSpirit.BallLightning.Loop	caster	fact:2984
+effect:modifier_techies_reactive_tazer	techies_reactive_tazer	Hero_Techies.ReactiveTazer.Loop	target	fact:1553
+effect:modifier_tusk_snowball_movement	tusk_snowball	Hero_Tusk.Snowball.Loop	caster	fact:server
+effect:modifier_wisp_overcharge	wisp_overcharge	Hero_Wisp.Overcharge	caster	fact:server
+effect:modifier_wisp_spirits	wisp_spirits	Hero_Wisp.Spirits.Loop	caster	fact:446
+effect:modifier_wisp_tether	wisp_tether	Hero_Wisp.Tether	caster	fact:server
 zone	arc_warden_spark_wraith	Hero_ArcWarden.SparkWraith.Loop	world	fact:1147
-zone	invoker_chaos_meteor	Hero_Invoker.ChaosMeteor.Loop	world	fact:server
-zone	lich_chain_frost	Hero_Lich.ChainFrostLoop	world	fact:server
-zone	puck_illusory_orb	Hero_Puck.Illusory_Orb	world	fact:server
-zone	rattletrap_rocket_flare	Hero_Rattletrap.Rocket_Flare.Travel	world	fact:server
-zone	shredder_chakram	Hero_Shredder.Chakram	world	fact:server
+zone	lich_chain_frost	Hero_Lich.ChainFrostLoop	supplied	fact:server
+zone	puck_illusory_orb	Hero_Puck.Illusory_Orb	supplied	fact:server
+zone	rattletrap_rocket_flare	Hero_Rattletrap.Rocket_Flare.Travel	supplied	fact:server
 zone	sniper_shrapnel	Hero_Sniper.ShrapnelShatter	world	fact:server
 zone	warlock_upheaval	Hero_Warlock.Upheaval	world	fact:server
 quiet	courier_take_stash_and_transfer_items	-	supplied	0/74499

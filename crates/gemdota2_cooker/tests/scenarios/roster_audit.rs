@@ -597,8 +597,8 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     let cast = bank.bindings.subjects(Trigger::AbilityCast);
     let cast_abilities = cast.filter_map(AbilityId::from_key).count();
     assert_eq!(
-        cast_abilities, 594,
-        "expected exact 594 bound ability cast sounds in Dota 7029 SoundBank"
+        cast_abilities, 589,
+        "expected exact 589 bound ability cast sounds in Dota 7029 SoundBank"
     );
     assert_eq!(
         missing_attack,

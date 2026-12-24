@@ -776,7 +776,7 @@ fn every_chapter_of_the_duel_is_audible_and_no_sound_is_lost() {
 fn what_the_enemy_does_in_the_fog_is_heard_by_the_enemy_and_the_spectator_alone() {
     let casts = |listening: &Listening| {
         let fog = listening.during("fog");
-        let cast = ["Hero_Lina.DragonSlave", "Ability.LightStrikeArray"];
+        let cast = ["Hero_Lina.DragonSlave", "Ability.PreLightStrikeArray"];
         cast.map(|event| times(&fog, event))
     };
     expect(

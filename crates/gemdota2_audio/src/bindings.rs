@@ -17,8 +17,10 @@ pub enum Trigger {
     TreePlanted,
     Spawned,
     ZoneStart,
-    /// One active effect instance, keyed by its inflictor. Cancel the same
-    /// occurrence at removal, suspension or disclosure loss.
+    /// What the effects of a subject sound like for as long as they last. No fact raises it, for
+    /// most subjects lay several effects and one of them has the sound. Each effect raises the
+    /// result that its stock modifier names. Cancel the same occurrence at removal, suspension or
+    /// disclosure loss.
     EffectStart,
     Detonated,
     AbilityCast,
@@ -96,6 +98,8 @@ impl Trigger {
     pub const TOGGLE_RESULTS: [&'static str; 2] = ["off", "on"];
     /// On which side the user of something stands.
     pub const TEAM_RESULTS: [&'static str; 2] = ["radiant", "dire"];
+    /// On what something is used.
+    pub const TARGET_RESULTS: [&'static str; 2] = ["creep", "hero"];
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,
@@ -153,6 +157,31 @@ impl Trigger {
     ];
     /// Roles that the use of an item raises, the first that it has. A channel begins with the use.
     pub const USE: [Self; 3] = [Self::ItemUsed, Self::ItemConsumed, Self::ChannelStart];
+    /// Roles that end with what has raised them. Only these may start a sound that has no end of
+    /// its own.
+    pub const LASTING: [Self; 6] = [
+        Self::Idle,
+        Self::ChannelStart,
+        Self::ChannelOrigin,
+        Self::ChannelDestination,
+        Self::EffectStart,
+        Self::ZoneStart,
+    ];
+    /// What tells the sound of a use, when that starts or while what it leaves behind lasts. The
+    /// results of a use, as [`Self::results`] names them, tell it as well.
+    pub const TELLING: [Self; 11] = [
+        Self::AbilityCast,
+        Self::AbilityProc,
+        Self::Release,
+        Self::ChainStart,
+        Self::ItemUsed,
+        Self::ItemConsumed,
+        Self::ItemAlly,
+        Self::ItemEnemy,
+        Self::ChannelStart,
+        Self::EffectStart,
+        Self::ZoneStart,
+    ];
     /// Roles of the match itself and of the player's own purse, bag and hero.
     pub const MATCH: [Self; 17] = [
         Self::HeardPing,
@@ -176,7 +205,12 @@ impl Trigger {
 
     /// Every public result that a fact tells of an ability or an item.
     pub fn results() -> impl Iterator<Item = &'static str> {
-        let told = [Self::BLOW_RESULTS, Self::TOGGLE_RESULTS, Self::TEAM_RESULTS];
+        let told = [
+            Self::BLOW_RESULTS,
+            Self::TOGGLE_RESULTS,
+            Self::TEAM_RESULTS,
+            Self::TARGET_RESULTS,
+        ];
         told.into_iter().flatten()
     }
 
@@ -634,6 +668,14 @@ impl Bindings {
                 self.quiet.insert(key.to_owned());
                 continue;
             }
+            let (edge, modifier) = match edge.split_once(':') {
+                Some(("effect", modifier)) => ("effect", Some(modifier)),
+                _ => (edge, None),
+            };
+            if edge == "effect" && modifier.is_none_or(str::is_empty) {
+                let detail = format!("the effect of {key} names no modifier");
+                return Err(AudioError::InvalidValue(detail));
+            }
             let trigger = match edge {
                 "cut" => Trigger::TreeCut,
                 "plant" => Trigger::TreePlanted,
@@ -666,14 +708,7 @@ impl Bindings {
                         .strip_prefix("result:")
                         .filter(|name| !name.is_empty())
                         .ok_or_else(|| AudioError::InvalidValue(format!("unknown edge {edge}")))?;
-                    let next = u16::try_from(self.outcomes.len())
-                        .map_err(|_| AudioError::LimitExceeded("too many outcome labels"))?;
-                    Trigger::Result(
-                        *self
-                            .outcomes
-                            .entry(outcome.to_owned())
-                            .or_insert(OutcomeId(next)),
-                    )
+                    self.outcome(outcome)?
                 }
             };
             let origin = match source {
@@ -692,7 +727,8 @@ impl Bindings {
             } else {
                 Evidence::Observed
             };
-            // What has a moment or a lifetime of its own does not start with the cast as well.
+            // What has a moment, a condition or a lifetime of its own does not start with every
+            // cast or use as well.
             if matches!(
                 trigger,
                 Trigger::Contact
@@ -700,27 +736,47 @@ impl Bindings {
                     | Trigger::EffectStart
                     | Trigger::ZoneStart
                     | Trigger::ChannelStart
-            ) && let Some(cast) = self
-                .rows
-                .get_mut(&Trigger::AbilityCast)
-                .and_then(|subjects| subjects.get_mut(key))
-            {
-                cast.retain(|bound| !bound.event.eq_ignore_ascii_case(event));
+                    | Trigger::Result(_)
+            ) {
+                for generic in [Trigger::AbilityCast, Trigger::ItemUsed] {
+                    let bound = self.rows.get_mut(&generic);
+                    if let Some(bound) = bound.and_then(|subjects| subjects.get_mut(key)) {
+                        bound.retain(|bound| !bound.event.eq_ignore_ascii_case(event));
+                    }
+                }
             }
-            self.add(trigger, key, event, evidence);
-            self.source(trigger, key, event, origin, evidence);
+            let modifier = modifier.map(|name| self.outcome(name)).transpose()?;
+            for role in [Some(trigger), modifier].into_iter().flatten() {
+                self.add(role, key, event, evidence);
+                self.source(role, key, event, origin, evidence);
+            }
         }
         Ok(())
     }
-    /// Let the clip of a trivia question stand in for a cast of which nothing better is known.
-    /// Never one that belongs to another hero, nor one that is known to start at another moment
-    /// or by something else.
+
+    /// The role that one public result raises, by its label.
+    fn outcome(&mut self, label: &str) -> Result<Trigger, crate::AudioError> {
+        let next = u16::try_from(self.outcomes.len())
+            .map_err(|_| crate::AudioError::LimitExceeded("too many outcome labels"))?;
+        let known = self.outcomes.entry(label.to_owned());
+        Ok(Trigger::Result(*known.or_insert(OutcomeId(next))))
+    }
+
+    /// Let the clip of a trivia question stand in for a cast or a use of which nothing better is
+    /// known. Never one that belongs to another hero, nor one that is known to start at another
+    /// moment or by something else.
     fn stand_in(&mut self, cook: &Cooker) {
         let known = self.roots().map(str::to_ascii_lowercase);
         let known: BTreeSet<String> = known.collect();
+        let results = Trigger::results().filter_map(|label| self.result(label));
+        let telling: Vec<Trigger> = Trigger::TELLING.into_iter().chain(results).collect();
         for (subject, quiz) in std::mem::take(&mut self.quizzes) {
             let event = quiz.event.to_ascii_lowercase();
-            if known.contains(&event) || cook.is_foreign(quiz.owner.as_deref(), &event) {
+            let told = |role: &Trigger| !self.bindings(*role, &subject).is_empty();
+            if telling.iter().any(told)
+                || known.contains(&event)
+                || cook.is_foreign(quiz.owner.as_deref(), &event)
+            {
                 continue;
             }
             self.add(quiz.activation, &subject, &quiz.event, Evidence::Script);
@@ -901,7 +957,9 @@ impl Bindings {
             .flatten()
             .map(String::as_str)
     }
-    /// The clip that the script names for a trivia question, until [`Self::resolve`] takes it.
+    /// The clip that the script names for a trivia question, until [`Self::resolve`] takes it. For
+    /// audits: no fact starts it.
+    #[doc(hidden)]
     pub fn quiz(&self, subject: &str) -> Option<&str> {
         self.quizzes.get(subject).map(|quiz| quiz.event.as_str())
     }
@@ -1009,6 +1067,12 @@ impl Hooks {
             .into_iter()
             .flatten()
             .map(|(_, id)| *id)
+    }
+
+    /// Whether any layer of a hook is heard at `origin`.
+    pub fn is_heard_at(&self, hook: HookId, origin: Origin) -> bool {
+        let plan = self.plans.get(hook.0);
+        plan.is_some_and(|(_, layers)| layers.iter().any(|layer| layer.1 == origin))
     }
 
     /// The soundevents one hook starts, in layer order.

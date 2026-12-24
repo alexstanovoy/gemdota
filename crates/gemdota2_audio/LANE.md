@@ -30,20 +30,23 @@ the same ticks, and Native and Web pull the same samples from it.
 - **What a cast starts.** Recorded matches and the installed game tell it, in `data/*.tsv`. The
   `AbilitySound` of a script does not: only the trivia game of the stock client reads it. Of the
   557 there are, fewer than half name what the cast starts. The others name an impact, a loop, or
-  the sound of the hero the script was copied from. It stands in for a cast only where no evidence
-  names the event, and never across heroes. Stock itself borrows a few sounds, and only those
-  rows cross.
+  the sound of the hero the script was copied from. It stands in only for an ability or an item of
+  whose use nothing else is known to sound, and never across heroes. Beside a known sound it would
+  be heard on top of that. Stock itself borrows a few sounds, and only those rows cross.
 - **What has no end of its own.** A loop is bound to the effect, the channel, the zone or the
-  missile it belongs to and never to a cast, for nothing would stop it. One of a zone or a
-  missile stays where that was first seen.
+  missile it belongs to and never to what happens once, for nothing would stop it. An audit plays
+  every sound of such a role for a minute and refuses one that goes on. A row for an effect names
+  the stock modifier, since most spells lay several and one of them has the sound. Each bearer has
+  a loop of its own. A zone is known by its spell, side and center, for the number that a view
+  gives it changes as another ends. The loop of a missile moves with it.
 - **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
   withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
   where the aimed unit stands, or else the caster.
-- **Who hears it.** `project_tick` grants an emitter to every unit in the viewer's own view, and
-  nothing else can sound. What was seen to fall can be heard there for ten more seconds, so the
-  last blow and the last words are whole. A frame only moves those emitters. Purse, bag and
-  refusals go to the player alone. The far end of an enemy's teleport is heard only where the
-  viewer has eyes on it.
+- **Who hears it.** `project_tick` grants an emitter to every unit in the viewer's own view, and to
+  every missile that has a sound. Nothing else can sound. What was seen to fall can be heard there
+  for ten more seconds, so the last blow and the last words are whole. A frame only moves those
+  emitters. Purse, bag and refusals go to the player alone. The far end of an enemy's teleport is
+  heard only where the viewer has eyes on it.
 - **Voices.** The stock rules pick each line. They are told what the client knows of the moment:
   the time, the health of the speaker, whom the line is about, on whose side the target of a cast
   is and what dealt the blow. A hero answers one order at a time: a line, one second, then the
@@ -59,16 +62,19 @@ the same ticks, and Native and Web pull the same samples from it.
 - **Faces.** The line that sounds moves the vertices of its speaker through the flex rules of the
   model, in the world and on the portrait.
 
-Known gaps: some authored sounds that stock starts after a delay, such as the burst of Torrent, are
-heard at the cast, for no fact tells the moment. The sound that Armlet makes as it is switched off is
-that of switching it on, for a view does not tell which it is. The stance that Kez takes and whether
-Morphling replicates or returns are not told, and are silent. Most sounds of an ability's impact are
-not bound yet. `calc_distant_dsp` has no filter, so a few far sounds play without their muffling.
-`ui_startup` music and gank music are not played. The client has no order to sell an item
-yet, so the sound of a sale is bound and never heard. Nobody tells a client that a
-purchase was an expensive one or that a death ends in a reincarnation, and the lines for those stay
-unsaid. The interface raises the sounds that stylesheets name, and not those in an action of a
-layout. No layout of a pack has such an action.
+Known gaps: no fact tells the moment of what a spell does after a delay. Where the cast has a sound
+of its own, such as Torrent's, the later one is silent. Where it has none, such as Split Earth's,
+the later one is heard at the cast. The stance that Kez takes and whether Morphling replicates or
+returns are not told, and are silent. So are the loops of an Ice Vortex and a Chaos Meteor, which no
+view shows, and the music of Largo's songs, for none tells which he plays. A Chakram is heard at its
+thrower and a Black Hole at Enigma. A few spells have a sound for each form that they take, and only
+one of those is bound, such as that of Dragon Tail out of dragon form. Most sounds of an ability's
+impact are not bound yet. `calc_distant_dsp` has no filter, so a few far sounds play without their
+muffling. `ui_startup` music and gank music are not played. The client has no order to sell an item
+yet, so the sound of a sale is bound and never heard. Nobody tells a client that a purchase was an
+expensive one or that a death ends in a reincarnation, and the lines for those stay unsaid. The
+interface raises the sounds that stylesheets name, and not those in an action of a layout. No layout
+of a pack has such an action.
 
 ## Integration
 

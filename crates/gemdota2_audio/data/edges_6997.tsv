@@ -80,7 +80,6 @@ result:creep	primal_beast_pulverize	Hero_PrimalBeast.Pulverize.Cast.Creep	caster
 cast	black_dragon_fireball	n_black_dragon.Fireball.Cast	caster	9105888027:23524
 cast	satyr_hellcaller_shockwave	n_creep_SatyrHellcaller.Shockwave	caster	9105888027:29284
 channel	lich_sinister_gaze	Hero_Lich.SinisterGaze.Cast	caster	9106073603:9888
-channel	lich_sinister_gaze	Hero_Lich.SinisterGaze.Target	target	9106073603:9888
 cast	omniknight_martyr	Hero_Omniknight.Repel	target	9107626403:32590
 spawn	techies_sticky_bomb	Hero_Techies.StickyBomb.Cast	supplied	9106061642:9998
 detonate	techies_sticky_bomb	Hero_Techies.StickyBomb.Detonate	supplied	9106061642:10082
@@ -89,7 +88,7 @@ cast	spectre_reality	Hero_Spectre.Reality	caster	9106302756:22336
 detonate	techies_reactive_tazer_stop	Hero_Techies.ReactiveTazer.Detonate	caster	9106061642:15012
 cast	enraged_wildkin_tornado	n_creep_Wildkin.SummonTornado	caster	9106073603:33036
 spawn	enraged_wildkin_tornado	n_creep_Wildkin.Tornado	supplied	9106073603:33036
-zone	enigma_black_hole	Hero_Enigma.BlackHole.Cast	world	9106635325:27242
+channel	enigma_black_hole	Hero_Enigma.BlackHole.Cast	caster	9106635325:27242
 cast	chen_zealot	Hero_Chen.HolyPersuasionCast	supplied	9106457968:6412
 result:on	item_berserkers_sabatons	DOTA_Item.PhaseBoots.Activate	caster	9106635325:96562
 result:on	item_berserkers_sabatons	DOTA_Item.Armlet.Activate	caster	9106635325:96562
@@ -125,12 +124,12 @@ cast	pangolier_rollup	Hero_Pangolier.Gyroshell.Layer	caster	9108172231:46910
 cast	pangolier_rollup_stop	Hero_Pangolier.Gyroshell.Layer	caster	9108172231:46926
 heal	huskar_berserkers_blood	Hero_Huskar.Cauterize.Heal	caster	9106529759:51572
 # Installed loops. fact: records an observed gameplay lifetime only, never an s_start witness.
-effect	pudge_rot	Hero_Pudge.Rot	caster	fact:9106673868:7834
-effect	item_radiance	DOTA_Item.Radiance.Target.Loop	target	fact:9106673868:36304
+effect:modifier_pudge_rot	pudge_rot	Hero_Pudge.Rot	caster	fact:9106673868:7834
+effect:modifier_item_radiance_debuff	item_radiance	DOTA_Item.Radiance.Target.Loop	target	fact:9106673868:36304
 channel	lion_mana_drain	Hero_Lion.ManaDrain	supplied	fact:9106066264:42146
 # Neutral emissions. Each successful summon has a key. Ensnare waits for application.
 spawn	dark_troll_warlord_raise_dead	n_creep_TrollWarlord.RaiseDead	caster	9105888027:11732
-effect	dark_troll_warlord_ensnare	n_creep_TrollWarlord.Ensnare	target	9107079036:27282
+effect:modifier_rooted	dark_troll_warlord_ensnare	n_creep_TrollWarlord.Ensnare	target	9107079036:27282
 chain	harpy_storm_chain_lightning	n_creep_HarpyStorm.ChainLighting	target	9106172645:28640
 pulse	big_thunder_lizard_slam	n_creep_Thunderlizard_Big.Stomp	caster	9107079036:45122
 # Explicit outcome or manual release. Use the same occurrence as the equivalent modifier edge.
