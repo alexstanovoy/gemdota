@@ -1,6 +1,7 @@
 //! A live history for one point of view. The session admits records and the
 //! engine keeps their presentation horizon, including the older discrete state.
 mod courier;
+mod latch;
 pub use courier::CourierCommand;
 mod cast;
 pub use cast::{CastCommit, Windup};
@@ -911,14 +912,18 @@ impl<'a> WorldFrame<'a> {
         if *self.visible_since.get(&unit.id)? > self.header.tick {
             return None;
         }
-        let end = self
-            .next
-            .filter(|r| !r.jumps.contains(&unit.id))
-            .and_then(|r| r.view.unit(unit.id))
-            .unwrap_or(unit);
+        let next = self.next.filter(|r| !r.jumps.contains(&unit.id));
+        let next = next.and_then(|r| Some((&*r.view, r.view.unit(unit.id)?)));
+        let (after, end) = next.unwrap_or((self.earlier, unit));
         let placed = placed_as(self.placed, unit);
-        let transform = |unit| {
+        let transform = |view: &WorldView, unit: &UnitView| {
             let own = scene::transform(unit);
+            if let Some((place, facing)) = latch::held(view, unit) {
+                return Transform {
+                    xy: [place.x.raw, place.y.raw],
+                    facing: facing.brads,
+                };
+            }
             Transform {
                 facing: placed.map_or(own.facing, |placed| placed.facing),
                 ..own
@@ -926,8 +931,8 @@ impl<'a> WorldFrame<'a> {
         };
         Some(UnitSample {
             unit,
-            start: transform(unit),
-            finish: transform(end),
+            start: transform(self.earlier, unit),
+            finish: transform(after, end),
             fraction: self.header.fraction,
             placed,
         })
@@ -1407,7 +1412,7 @@ mod tests {
     use alloc::{string::String, vec};
     use dotaoss_proto::SkippedTick;
 
-    fn at_ms(ms: u64) -> Instant {
+    pub(super) fn at_ms(ms: u64) -> Instant {
         Clock::new(Manual {
             nanos: ms * 1_000_000,
         })
@@ -1599,7 +1604,7 @@ mod tests {
 
     /// A match at 30 ticks a second that went from a snapshot of tick 10, where a unit stands at 0, to
     /// one of tick 14, where it stands at 400.
-    fn four_ticks_apart(change: impl FnOnce(&mut WorldView, &mut WorldView)) -> World {
+    pub(super) fn four_ticks_apart(change: impl FnOnce(&mut WorldView, &mut WorldView)) -> World {
         let start = Start {
             match_id: 1,
             map: dotaoss_core::DOTA_ID,
@@ -2160,7 +2165,7 @@ mod tests {
         }
     }
 
-    fn test_unit(
+    pub(super) fn test_unit(
         id: EntityId,
         kind: dotaoss_proto::UnitKind,
         team: Team,

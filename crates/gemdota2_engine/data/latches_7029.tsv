@@ -1,0 +1,7 @@
+# How far in front of its host a unit is held that has latched on to one, in Dota 7.42a, build 7029.
+# The match has such a unit where its host is. The game holds it on the way the host faces, looking back at it.
+# Measured in the client: where both stand and which way they face, before and after the host turns.
+#
+# the ability that lets the unit go, and how far: $name is a value of that ability
+grimstroke_ink_creature	$latched_unit_offset
+weaver_the_swarm	64

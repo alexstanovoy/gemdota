@@ -1,0 +1,142 @@
+//! Where the bodies of those that hang on another one are drawn.
+use super::{
+    super::tests::{at_ms, four_ticks_apart, test_unit},
+    *,
+};
+use alloc::{vec, vec::Vec};
+use dotaoss_proto::{AbilityId, EffectId, EffectView, EntityId, SlotId, Team, UnitKind};
+
+const HOST: EntityId = EntityId::new(1, 1);
+const CASTER: EntityId = EntityId::new(2, 1);
+const STRANGER: EntityId = EntityId::new(3, 1);
+const LATCHED: EntityId = EntityId::new(4, 1);
+const RETURNING: EntityId = EntityId::new(5, 1);
+/// An eighth of a turn and a bit, so that neither axis is spared.
+const ASIDE: Angle = Angle { brads: 9_000 };
+/// Those that latch on in build 7029, and how far in front of whom they hang on its client has them.
+const HELD: [(&str, i32); 2] = [("weaver_the_swarm", 64), ("grimstroke_ink_creature", 130)];
+
+fn ability(key: &str) -> Inflictor {
+    Inflictor::Ability(AbilityId::from_key(key).expect("an ability of the match"))
+}
+
+fn hero(id: EntityId, team: Team, seat: u8) -> UnitView {
+    test_unit(id, UnitKind::Hero, team, None, SlotId(seat), vec![], vec![])
+}
+
+/// What an enemy's ability let go, at a place of its own. It wears what times how long it lives.
+fn let_go(id: EntityId, with: Inflictor, at: [i32; 2]) -> UnitView {
+    UnitView {
+        summoned_by: Some(with),
+        effects: vec![worn(with, Some(CASTER))],
+        pos: Vec2::from_ints(at[0], at[1]),
+        ..hero(id, Team::Dire, 5)
+    }
+}
+
+fn worn(from: Inflictor, caster: Option<EntityId>) -> EffectView {
+    EffectView {
+        id: EffectId(1),
+        ticks_left: None,
+        stacks: None,
+        caster,
+        inflictor: Some(from),
+        ticks_total: None,
+        effective_controls: 0,
+    }
+}
+
+/// A whole number of units, and of a hundredth of a turn.
+fn seen(unit: &crate::world::UnitSample<'_>) -> ([i32; 2], u32) {
+    let place = unit.position();
+    let whole = |along: Fixed| (along.raw + (1 << 15)) >> 16;
+    let turn = u32::from(unit.transform().facing) * 100;
+    ([whole(place.x), whole(place.y)], (turn + (1 << 15)) >> 16)
+}
+
+/// The match steps the unit to its host in every tick and pushes the two a few units apart after that,
+/// so they are never in the same place.
+#[test]
+fn who_hangs_on_another_one_is_drawn_in_front_of_it_looking_back_while_it_stands_and_walks() {
+    let shown = HELD.map(|(key, _)| {
+        [0, 400].map(|goes| {
+            let world = four_ticks_apart(|earlier, later| {
+                for (view, x) in [(earlier, 0), (later, goes)] {
+                    let host = &mut view.units[0];
+                    host.pos = Vec2::from_ints(x, 0);
+                    host.facing = ASIDE;
+                    host.effects = vec![worn(ability(key), Some(CASTER))];
+                    let caster = hero(CASTER, Team::Dire, 5);
+                    let latched = let_go(LATCHED, ability(key), [x - 5, 6]);
+                    view.units.extend([caster, latched]);
+                }
+            });
+            [0, 50, 100].map(|ms| {
+                let frame = world.sample(at_ms(ms)).expect("a moment of the match");
+                let [host, latched] =
+                    [HOST, LATCHED].map(|id| frame.unit(id).expect("it is there"));
+                let (at, _) = seen(&host);
+                let (place, looks) = seen(&latched);
+                ([place[0] - at[0], place[1] - at[1]], looks)
+            })
+        })
+    });
+    // The host looks 49.4 degrees from the first axis: 0.65 along it and 0.76 across.
+    let held = HELD.map(|(_, far)| {
+        let ahead = dotaoss_core::point_ahead(Vec2::ZERO, ASIDE, Fixed::from_int(far));
+        let whole = [ahead.x, ahead.y].map(|along| (along.raw + (1 << 15)) >> 16);
+        [[(whole, 64); 3]; 2]
+    });
+    assert_eq!(shown, held);
+    assert_eq!(held.map(|held| held[0][0].0), [[42, 49], [85, 99]]);
+}
+
+/// Which of them is drawn where the match does not have it, by the names they are given.
+fn held_of(units: Vec<UnitView>, names: &[(EntityId, &'static str)]) -> Vec<&'static str> {
+    let view = WorldView {
+        units,
+        ..WorldView::default()
+    };
+    let is_held = |id| held(&view, view.unit(id).expect("a unit of the match")).is_some();
+    let held = names.iter().filter(|(id, _)| is_held(*id));
+    held.map(|(_, name)| *name).collect()
+}
+
+/// One phantom hangs on its host while another one of the same caster flies past them.
+#[test]
+fn who_is_on_the_way_is_drawn_where_it_is_and_not_at_the_host_of_another_one() {
+    let with = ability("grimstroke_ink_creature");
+    let host = UnitView {
+        effects: vec![worn(with, Some(CASTER))],
+        ..hero(HOST, Team::Radiant, 0)
+    };
+    let units = vec![
+        host,
+        hero(CASTER, Team::Dire, 5),
+        let_go(LATCHED, with, [4, 0]),
+        let_go(RETURNING, with, [40, 0]),
+    ];
+    let names = [(LATCHED, "latched"), (RETURNING, "returning")];
+    assert_eq!(held_of(units, &names), ["latched"]);
+}
+
+/// Two heroes may have the same ability, and the caster of an effect is not told while nobody sees it.
+#[test]
+fn whom_a_unit_hangs_on_is_known_by_who_cast_the_effect_if_that_is_told() {
+    let with = ability("weaver_the_swarm");
+    let held_by = |caster: Option<EntityId>| {
+        let host = UnitView {
+            effects: vec![worn(with, caster)],
+            ..hero(HOST, Team::Radiant, 0)
+        };
+        let units = vec![
+            host,
+            hero(CASTER, Team::Dire, 5),
+            hero(STRANGER, Team::Dire, 6),
+            let_go(LATCHED, with, [4, 0]),
+        ];
+        held_of(units, &[(LATCHED, "latched")])
+    };
+    let told = [Some(CASTER), None, Some(STRANGER)].map(held_by);
+    assert_eq!(told, [vec!["latched"], vec!["latched"], Vec::new()]);
+}
