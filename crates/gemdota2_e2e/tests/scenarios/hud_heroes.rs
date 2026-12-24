@@ -273,6 +273,8 @@ fn invoker_has_two_dark_frames_for_the_spells_he_has_not_invoked() {
                 .to_owned(),
         ),
     );
+    let window = ["Tooltips", "@first:DOTATooltipAbility", "Contents"];
+    expect_window(place(screen.ui(), &window), [1012, 872, 360, 188]);
 }
 
 #[test]

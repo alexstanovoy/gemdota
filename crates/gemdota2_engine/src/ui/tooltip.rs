@@ -188,7 +188,7 @@ pub(super) fn resolve(
                 let key = super::bar::placeholder(unit.hero, slot)?;
                 return Some(hud::Tooltip {
                     target: target(ui, anchor)?,
-                    side: edge(ui, cursor, anchor, hud::Edge::Above),
+                    side: edge(ui, cursor, anchor, hud::Edge::Right),
                     body: hud::TooltipBody::Ability(placeholder_details(ui, key)?),
                 });
             }
@@ -209,7 +209,7 @@ pub(super) fn resolve(
                     panel: anchor,
                     action,
                 },
-                side: edge(ui, cursor, anchor, hud::Edge::Above),
+                side: edge(ui, cursor, anchor, hud::Edge::Right),
                 body: hud::TooltipBody::Ability(details),
             });
         }
@@ -256,7 +256,7 @@ pub(super) fn resolve(
             )?;
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
-                side: edge(ui, cursor, anchor, hud::Edge::Above),
+                side: edge(ui, cursor, anchor, hud::Edge::Right),
                 body: hud::TooltipBody::Item(details),
             });
         }
@@ -1546,7 +1546,7 @@ fn buff_tooltip(ui: &Ui, q: BuffQuery<'_>, rate: TickRate) -> Option<hud::Toolti
     let seconds = effect.ticks_left.map(|t| ticks_to_secs(t.count(), rate));
     Some(hud::Tooltip {
         target: target(ui, q.panel)?,
-        side: edge(ui, q.panel, q.panel, hud::Edge::Above),
+        side: edge(ui, q.panel, q.panel, hud::Edge::Right),
         body: hud::TooltipBody::Buff {
             name,
             description,
