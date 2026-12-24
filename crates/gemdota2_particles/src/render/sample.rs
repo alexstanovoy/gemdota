@@ -176,7 +176,8 @@ pub struct Sample {
     pub roll: f32,
     pub normal: Vec3,
     pub sequence: u32,
-    pub second_sequence: u32,
+    /// Of the second texture, or how opaque what a decal shows of its texture is.
+    pub second_sequence: f32,
     pub paint: Option<Paint>,
     pub primitive: Primitive,
 }
@@ -482,7 +483,7 @@ impl Batch<'_> {
             roll,
             normal: pool.normal[i],
             sequence: pool.sequence[i],
-            second_sequence: pool.second_sequence[i],
+            second_sequence: pool.second_number[i],
             paint,
             primitive,
         })

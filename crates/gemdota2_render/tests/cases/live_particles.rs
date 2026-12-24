@@ -250,7 +250,7 @@ fn sprite_shader_resolves_per_particle_sheet_sequences_in_one_draw() {
         yaw: 0.0,
         pitch: 0.0,
         sequence: seq,
-        second_sequence: 0,
+        second_sequence: 0.0,
         lifetime: 1.0,
         unused: 0.0,
     };

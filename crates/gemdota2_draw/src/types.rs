@@ -1204,9 +1204,12 @@ pub struct DecalShape {
     /// How upright the ground stands where nothing of it is left and where it is whole, by the
     /// height of a normal one long. None for one that lies on any.
     pub slope: Option<[f32; 2]>,
-    /// Only the rim of its texture shows: up to this opacity, by which the share of it that is
-    /// left has gone from all to the second. None for all of the texture.
+    /// Only what is about as opaque as the particle's second sequence number tells shows of its
+    /// texture: up to the first of these off, by which the share of it that is left has gone from
+    /// all to the second. None for all of the texture.
     pub rim: Option<[f32; 2]>,
+    /// All shows that is more opaque than that.
+    pub keeps_opaque: bool,
 }
 
 /// Trail geometry, in world units and seconds.
@@ -1325,6 +1328,7 @@ pub struct ParticleRow {
     pub yaw: f32,
     pub pitch: f32,
     pub sequence: u32,
-    pub second_sequence: u32,
+    /// Of the layer's sheet, or how opaque what a decal with a rim shows of its texture is.
+    pub second_sequence: f32,
     pub lifetime: f32,
 }

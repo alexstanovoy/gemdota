@@ -569,7 +569,7 @@ impl CanonicalHasher {
         self.f32("particle.yaw", row.yaw)?;
         self.f32("particle.pitch", row.pitch)?;
         self.u32(row.sequence);
-        self.u32(row.second_sequence);
+        self.f32("particle.second_sequence", row.second_sequence)?;
         self.f32("particle.lifetime", row.lifetime)?;
         Ok(())
     }
@@ -796,7 +796,7 @@ impl CanonicalHasher {
                 let figure = ends
                     .into_iter()
                     .flat_map(|ends| ends.unwrap_or([f32::MAX; 2]));
-                (3, 0, false, figure.collect())
+                (3, 0, decal.keeps_opaque, figure.collect())
             }
             SpriteShape::Trail(trail) => {
                 let [r, g, b] = trail.tail_color;

@@ -529,10 +529,10 @@ pub fn projected_renderer_sprite(
         _ => None,
     };
     let slope = both(["g_flAlphaRange", "g_flSolidRange"]).filter(|_| flag("F_SLOPED"));
-    // The stock shader shows a band of opacity about a middle that is 0 for all but the client's
-    // own drawings. Its other kind of falloff has nothing to take away from there.
-    let has_rim = material.int("F_FALLOFF") == Some(1);
-    let rim = both(["g_flFalloffRange", "g_flFalloffFinal"]).filter(|_| has_rim);
+    // The stock shader shows a band of opacity about a middle that each particle tells. Its other
+    // kind of falloff takes away only what is less opaque.
+    let falloff = material.int("F_FALLOFF").unwrap_or(0);
+    let rim = both(["g_flFalloffRange", "g_flFalloffFinal"]).filter(|_| falloff != 0);
     let overbright = material.scalar("g_flOverbrightFactor").unwrap_or(1.0);
     Some((
         texture,
@@ -546,6 +546,7 @@ pub fn projected_renderer_sprite(
                         reach: projected.projection_depth,
                         slope,
                         rim,
+                        keeps_opaque: falloff == 2,
                     })
                 },
                 color_scale: settled_tint(&projected.look.color_scale).to_array(),

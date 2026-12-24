@@ -4130,7 +4130,7 @@ fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alp
         yaw: 0.0,
         pitch: 0.0,
         sequence: 0,
-        second_sequence: 0,
+        second_sequence: 0.0,
         lifetime: 1.0,
     };
     renderer.set_offscreen(plan.clone());
@@ -5035,7 +5035,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         yaw: 0.0,
         pitch: 0.0,
         sequence: 0,
-        second_sequence: 0,
+        second_sequence: 0.0,
         lifetime: 1.0,
     };
     renderer.set_offscreen(plan.clone());

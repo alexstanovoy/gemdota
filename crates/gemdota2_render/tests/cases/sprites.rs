@@ -139,7 +139,7 @@ fn particle([x, y]: [f32; 2], radius: f32) -> Particle {
         yaw: 0.0,
         pitch: 0.0,
         sequence: 0,
-        second_sequence: 0,
+        second_sequence: 0.0,
         lifetime: 1.0,
         unused: 0.0,
     }
@@ -461,7 +461,11 @@ fn a_second_texture_shows_the_second_sequence_number_of_its_own_sheet() {
         second_sequence,
         ..particle([x, 0.0], 0.2)
     };
-    let picture = paint_layered(&base, &over, &[numbered(-0.5, 0, 2), numbered(0.5, 1, 3)]);
+    let picture = paint_layered(
+        &base,
+        &over,
+        &[numbered(-0.5, 0, 2.0), numbered(0.5, 1, 3.0)],
+    );
     assert_color(picture.at([-0.5, 0.0]), [0, 0, 255]);
     // A number past the sheet's last is its first.
     assert_color(picture.at([0.5, 0.0]), [255, 0, 0]);
@@ -1216,6 +1220,45 @@ fn a_decal_may_show_only_the_rim_of_its_texture() {
     assert_color(shown(51, Some([0.4, 0.5])), faint(opacity * 0.75));
     assert_color(shown(51, Some([0.4, 0.0])), faint(opacity * 0.5));
     assert_color(shown(153, Some([0.4, 0.5])), [0; 3]);
+}
+
+/// What a decal with a rim, half of it left at its end, shows of a texture this opaque where its
+/// particle's second sequence number is 0.6 and the rim reaches 0.4 from there.
+fn rimmed(opacity: u8, keeps_opaque: bool) -> [u8; 3] {
+    let mark = [Particle {
+        second_sequence: 0.6,
+        ..particle([0.0; 2], 0.75)
+    }];
+    let draw = decal(|shape| {
+        shape.rim = Some([0.4, 0.5]);
+        shape.keeps_opaque = keeps_opaque;
+    });
+    let walls = [(EVERYWHERE, -0.5)];
+    let texture = Strip::plain([255, 255, 255, opacity]);
+    let mut stage = Stage::on_ground(SIDE, 1, &walls, &[(&texture, &mark, draw)]);
+    stage.paint().at([0.0; 2])
+}
+
+fn faint(alpha: f32) -> [u8; 3] {
+    let card = [shaded([1.0; 3], alpha)];
+    paint(&[(&Strip::plain(WHITE), &card, SpriteDraw::default())]).at([0.0; 2])
+}
+
+/// Build 7029 hands a decal the second sequence number of its particle as the opacity that shows
+/// most. What burns a crater moves it over the texture.
+#[test]
+fn a_rim_is_where_the_texture_is_as_opaque_as_its_particle_tells() {
+    assert_color(rimmed(153, false), faint(0.6));
+    assert_color(rimmed(102, false), faint(0.4 * 0.75));
+    assert_color(rimmed(204, false), faint(0.8 * 0.75));
+    assert_color(rimmed(26, false), [0; 3]);
+}
+
+#[test]
+fn a_rim_that_keeps_what_is_opaque_takes_away_only_what_is_less_so() {
+    assert_color(rimmed(102, true), faint(0.4 * 0.75));
+    assert_color(rimmed(204, true), faint(0.8));
+    assert_color(rimmed(26, true), [0; 3]);
 }
 
 /// A projected material that scales what is behind it does so by light: twice the light of its

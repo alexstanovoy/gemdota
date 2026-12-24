@@ -38,6 +38,8 @@ struct SpriteOut {
     @location(9) @interpolate(flat) layer_frame_blend: f32,
     // The centre of a decal and its radius. Its `uv` is the cosine and the sine of its turn.
     @location(10) @interpolate(flat) decal: vec4f,
+    // How opaque what a decal shows of its texture is.
+    @location(11) @interpolate(flat) middle: f32,
 }
 
 // Where a texture shows two frames of its sheet.
@@ -117,6 +119,10 @@ fn sheet_row(of_layer: bool, row: u32) -> vec4f {
     return sheet[row];
 }
 
+fn second_number(i: u32) -> f32 {
+    return bitcast<f32>(rows[i].sequence_lifetime.y);
+}
+
 // A particle has a sequence number for each texture. A sequence plays once every 1 / rate seconds
 // unless the rate counts its frames.
 fn cells_of(i: u32, of_layer: bool) -> Cells {
@@ -124,7 +130,7 @@ fn cells_of(i: u32, of_layer: bool) -> Cells {
     if sequences == 0u {
         return Cells(style.rect, style.rect, vec4f(0.0, 0.0, 1.0, 1.0), 0.0);
     }
-    let wanted = select(rows[i].sequence_lifetime.x, rows[i].sequence_lifetime.y, of_layer);
+    let wanted = select(rows[i].sequence_lifetime.x, u32(max(second_number(i), 0.0)), of_layer);
     let sequence = sheet_row(of_layer, select(0u, wanted, wanted < sequences));
     let frames = sequence.y;
     let clamped = sequence.z != 0.0;
@@ -395,6 +401,7 @@ fn span(place: vec4f, corner: vec2f) -> vec4f {
         layer_cells.next,
         layer_cells.blend,
         decal,
+        second_number(i),
     );
 }
 
@@ -513,13 +520,29 @@ struct Laid {
     share: f32,
 }
 
+// What `pixel` of the scene shows.
+fn scene_place(pixel: vec2u) -> vec3f {
+    let st = (vec2f(pixel) + 0.5) / vec2f(textureDimensions(scene_depth));
+    let clip = vec4f(st.x * 2.0 - 1.0, 1.0 - st.y * 2.0, textureLoad(scene_depth, pixel, 0), 1.0);
+    let hit = frame.inv_camera * clip;
+    return hit.xyz / hit.w;
+}
+
+// The way along the scene from `pixel`, which shows `world`, one pixel on by `step`. Where one thing
+// ends and another begins it is taken on the side of the same thing.
+fn scene_way(pixel: vec2u, world: vec3f, step: vec2u) -> vec3f {
+    let last = textureDimensions(scene_depth) - 1u;
+    let on = scene_place(min(pixel + step, last)) - world;
+    let back = world - scene_place(pixel - min(pixel, step));
+    let is_last = any(pixel + step > last);
+    let is_first = any(pixel < step);
+    return select(on, back, is_last || (!is_first && length(back) < length(on)));
+}
+
 // `pixel` of the scene, which a decal lies on.
 fn lay(i: SpriteOut, pixel: vec2u) -> Laid {
     let size = vec2f(textureDimensions(scene_depth));
-    let st = (vec2f(pixel) + 0.5) / size;
-    let clip = vec4f(st.x * 2.0 - 1.0, 1.0 - st.y * 2.0, textureLoad(scene_depth, pixel, 0), 1.0);
-    let hit = frame.inv_camera * clip;
-    let world = hit.xyz / hit.w;
+    let world = scene_place(pixel);
     let offset = world - i.decal.xyz;
     let away = vec2f(i.uv.x * offset.x + i.uv.y * offset.y, i.uv.x * offset.y - i.uv.y * offset.x);
     // What a pixel spans square to the view, wherever on it the pixel is.
@@ -529,7 +552,10 @@ fn lay(i: SpriteOut, pixel: vec2u) -> Laid {
         frame.camera[2].y,
     )));
     let radius = max(i.decal.w, 1e-6);
-    let facing = cross(dpdx(world), dpdy(world));
+    let facing = cross(
+        scene_way(pixel, world, vec2u(1u, 0u)),
+        scene_way(pixel, world, vec2u(0u, 1u)),
+    );
     let upright = abs(facing.z) / max(length(facing), 1e-12);
     let slope = style.line.zw;
     let share = saturate((upright - slope.x) / (slope.y - slope.x));
@@ -541,9 +567,10 @@ fn lay(i: SpriteOut, pixel: vec2u) -> Laid {
     );
 }
 
-// How much is left of a decal that shows only the rim of its texture.
-fn rim_share(opacity: f32) -> f32 {
-    let along = opacity / max(style.ends.x, 1e-6);
+// How much is left of a decal that shows only what is about as opaque as `middle` of its texture.
+fn rim_share(opacity: f32, middle: f32) -> f32 {
+    let off = middle - opacity;
+    let along = select(abs(off), max(off, 0.0), style.ends.z != 0.0) / max(style.ends.x, 1e-6);
     let share = select(0.0, mix(1.0, style.ends.y, along), along <= 1.0);
     return select(share, 1.0, style.ends.x == 0.0);
 }
@@ -569,7 +596,7 @@ fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
     let mix_code = style.sheet.z;
     var under = texel(image, style.base_uv, i.uv, footprint, i.cell, i.next_cell, i.frame_blend);
     if is_decal {
-        share *= rim_share(under.a);
+        share *= rim_share(under.a, i.middle);
     }
     let is_projected = has(SPRITE_PROJECTED);
     if has(SPRITE_MOD2X) && !is_projected {

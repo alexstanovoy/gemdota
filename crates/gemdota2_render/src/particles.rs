@@ -606,6 +606,7 @@ fn sprite_style(
             let [none, whole] = decal.slope.unwrap_or_default();
             line = [below, above, none, whole];
             [ends[0], ends[1]] = decal.rim.unwrap_or_default();
+            ends[2] = f32::from(decal.keeps_opaque);
             SHAPE_DECAL << 8
         }
         SpriteShape::Trail(trail) => {

@@ -263,7 +263,7 @@ pub struct Particle {
     pub yaw: f32,
     pub pitch: f32,
     pub sequence: u32,
-    pub second_sequence: u32,
+    pub second_sequence: f32,
     pub lifetime: f32,
     pub unused: f32,
 }
@@ -436,7 +436,7 @@ impl Particle {
             yaw: p.yaw[i],
             pitch: p.pitch[i],
             sequence: p.sequence[i],
-            second_sequence: p.second_sequence[i],
+            second_sequence: p.second_number[i],
             lifetime: p.lifetime[i],
             unused: 0.0,
         }
