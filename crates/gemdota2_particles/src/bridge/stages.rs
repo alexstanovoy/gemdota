@@ -81,6 +81,7 @@ pub(crate) fn scalar_input(input: &source::FloatInput) -> Option<ScalarInput> {
             },
             Some(mapping),
         ),
+        I::ParticleNoise(noise) => (super::decode::side_of_vector(noise)?, Some(&noise.mapping)),
         _ => return None,
     };
     Some(ScalarInput {

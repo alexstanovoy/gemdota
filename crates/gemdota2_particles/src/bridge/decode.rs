@@ -5,7 +5,7 @@ use super::{Operator, PreEmission, attributes, undecoded};
 use crate::{
     CpIndex, Force, Initializer, ModelAnimation, ModelParts, Pick, RendererExtras, ScalarInput,
     ScalarMapping, ScalarSource, SequenceOrder, SetMethod, TimeRange, Vec3, VectorInput,
-    VisibilityInputs, geometry::Path,
+    VectorMeasure, VisibilityInputs, geometry::Path,
 };
 use heatel::{
     Error, Resource, Result,
@@ -533,8 +533,9 @@ fn drawn_once(item: &Value) -> Value {
 const TOP_SPEED: f64 = 100_000.;
 
 /// Names the inputs the reader has no kind for by ones it has. The speed of a point is what a
-/// function of its own puts at a point nothing else reads, and what is beside a point carries the
-/// point in the name of its kind.
+/// function of its own puts at a point nothing else reads, what is beside a point carries the
+/// point in the name of its kind, and one side of a vector is noise over it that has no scale and
+/// no range, by the number of the side.
 fn normalize_inputs(document: &mut Document) {
     let mut speeds = BTreeMap::new();
     for list in ["m_Emitters", "m_Initializers", "m_Operators"] {
@@ -591,6 +592,21 @@ fn named(item: &Value, speeds: &mut BTreeMap<i64, i64>, depth: usize) -> Value {
             function.insert("m_nControlPoint", Value::Int(spare));
             function.insert("m_nVectorComponent", Value::Int(0));
         }
+        Some("PF_TYPE_PARTICLE_VECTOR_COMPONENT") => {
+            let color = || Value::Int(i64::from(source::Field::COLOR.id()));
+            let field = item.get("m_nVectorAttribute").cloned();
+            let side = own("m_nVectorComponent") as f64;
+            function.insert("m_nType", "PF_TYPE_PARTICLE_NOISE");
+            function.insert("m_nNoiseType", "PF_NOISE_TYPE_PERLIN");
+            function.insert("m_nNoiseTurbulence", "PF_NOISE_TURB_NONE");
+            function.insert("m_nNoiseModifier", "PF_NOISE_MODIFIER_NONE");
+            function.insert("m_nNoiseInputVectorAttribute", field.unwrap_or_else(color));
+            function.insert("m_nNoiseOctaves", Value::Int(1));
+            for none in ["m_flNoiseScale", "m_flNoiseOutputMin", "m_flNoiseOutputMax"] {
+                function.insert(none, Value::Float(0.));
+            }
+            function.insert("m_flNoiseOffset", Value::Float(side));
+        }
         Some(kind @ "PVEC_TYPE_CP_RELATIVE_DIR") => {
             let direction = item.get("m_vCPRelativeDir");
             let ahead = || Value::Array([1., 0., 0.].map(Value::Float).to_vec());
@@ -606,6 +622,29 @@ fn named(item: &Value, speeds: &mut BTreeMap<i64, i64>, depth: usize) -> Value {
         _ => {}
     }
     function.into()
+}
+
+/// The side of a vector that [`normalize_inputs`] named so.
+pub(super) fn side_of_vector(noise: &source::ParticleNoise) -> Option<ScalarSource> {
+    if noise.scale != 0. || noise.output != [0.; 2] {
+        return None;
+    }
+    let axis = match noise.offset {
+        0. => Vec3::X,
+        1. => Vec3::Y,
+        2. => Vec3::Z,
+        _ => return None,
+    };
+    let vector = VectorInput::Attribute {
+        field: super::attributes::vector_field(noise.field)?,
+        initial: false,
+        scale: Vec3::ONE,
+    };
+    let sides = [vector, VectorInput::Literal(axis)];
+    Some(ScalarSource::Measured(Box::new((
+        VectorMeasure::Dot,
+        sides,
+    ))))
 }
 
 /// The input whose kind [`normalize_inputs`] gave a point to.

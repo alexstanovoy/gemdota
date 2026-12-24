@@ -1116,6 +1116,26 @@ fn a_rope_faces_the_camera_or_the_way_its_particles_do() {
     assert_color(drawn(SpriteOrientation::ParticleNormal), [0; 3]);
 }
 
+/// The green ring of a range is lit on its inside, on the left of the way it goes around, by the
+/// far half of its texture. So are both lines of a preview, one of them with the texture mirrored.
+#[test]
+fn a_rope_that_lies_on_the_ground_has_the_far_edge_of_its_texture_on_its_left() {
+    let halves = Strip::painted([8, 1], |x, _| if x < 4 { RED } else { BLUE });
+    let flat = line().map(|knot| Particle {
+        normal: [0.0, 0.0, 1.0],
+        ..knot
+    });
+    for orientation in [SpriteOrientation::ParticleNormal, SpriteOrientation::WorldZ] {
+        let draw = SpriteDraw {
+            orientation,
+            ..rope(|_| {})
+        };
+        let drawn = paint(&[(&halves, &flat, draw)]);
+        assert_color(drawn.at([0.0, 0.1]), [0, 0, 255]);
+        assert_color(drawn.at([0.0, -0.1]), [255, 0, 0]);
+    }
+}
+
 const LEFT_HALF: [f32; 4] = [-1.0, -1.0, 0.0, 1.0];
 
 /// A decal about the middle of the view.

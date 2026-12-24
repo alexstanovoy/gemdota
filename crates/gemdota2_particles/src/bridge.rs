@@ -421,10 +421,11 @@ impl<R: Resources> Compiler<'_, R> {
                 ordinal,
                 &init.timing,
                 op.reads(),
-                // The first reads no strength in the game, the others act by it.
+                // The first two run whole at any strength but none, the others act by it.
                 matches!(
                     op,
                     Initializer::Sphere(_)
+                        | Initializer::RingWave { .. }
                         | Initializer::RandomColor { .. }
                         | Initializer::RemapPointToVector { .. }
                         | Initializer::Set { .. }
@@ -760,8 +761,9 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
             component,
             mapping,
         } => {
-            let notched = matches!(mapping, Mapping::Notched { .. });
+            let notched = matches!(mapping, Mapping::Notched { .. } | Mapping::Curve(_));
             let (input, output) = match mapping {
+                Mapping::Curve(curve) => (span_of(curve)?, [0.0, 1.0]),
                 Mapping::Direct => ([0.0, 1.0], [0.0, 1.0]),
                 Mapping::Mult(factor) if factor.is_finite() => ([0.0, 1.0], [0.0, *factor]),
                 Mapping::Remap {
@@ -800,6 +802,26 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
         period: timing.oscillate,
         needs: CpMask::EMPTY,
     })
+}
+
+/// Where a curve lets a function act at all, for one that switches it on and off again once: it is
+/// up beyond half of its way from nothing to full.
+fn span_of(curve: &source::Curve) -> Option<[f32; 2]> {
+    let is_up = |key: &[f32; 4]| key[1] >= 1.0;
+    let is_level = |key: &[f32; 4]| is_up(key) || key[1] <= 0.0;
+    let keys = &curve.keys;
+    if curve.looped || !keys.iter().all(is_level) {
+        return None;
+    }
+    let first = keys.iter().position(is_up)?;
+    let last = keys.iter().rposition(is_up)?;
+    if !keys[first..=last].iter().all(is_up) {
+        return None;
+    }
+    let halfway = |one: usize, other: usize| f32::midpoint(keys[one][0], keys[other][0]);
+    let from = first.checked_sub(1).map(|below| halfway(below, first));
+    let to = keys.get(last + 1).map(|_| halfway(last, last + 1));
+    Some([from.unwrap_or(f32::MIN), to.unwrap_or(f32::MAX)])
 }
 
 fn timing_gap(timing: &source::Timing) -> &'static str {

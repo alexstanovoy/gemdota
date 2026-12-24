@@ -301,7 +301,10 @@ fn rope(i: u32, piece: u32, corner: vec2f) -> Corner {
         facing = vec3f(0.0, 0.0, 1.0);
     }
     let slope = spline_slope(a.xyz, b.xyz, c.xyz, d.xyz, t);
-    let side = unit(cross(slope, facing), vec3f(0.0));
+    // The texture runs from right to left across a rope that lies flat, and from left to right
+    // across one that turns to the eye.
+    let turned = select(-1.0, 1.0, orientation == PARTICLE_NORMAL || orientation == WORLD_Z);
+    let side = turned * unit(cross(facing, slope), vec3f(0.0));
     return Corner(
         place.xyz + side * max(place.w, 0.0) * corner.x,
         place.xyz,

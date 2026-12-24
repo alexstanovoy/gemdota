@@ -2093,3 +2093,83 @@ fn marks_on_the_ground_play_alike_on_the_cpu_and_the_gpu() {
         |_, _| {},
     );
 }
+
+/// Where the lines of a preview are drawn at both of its ends, for these widths there.
+fn sides_of_a_line(widths: [f32; 2]) -> [Vec<f32>; 2] {
+    let system = "particles/ui_mouseactions/range_finder_linear.vpcf";
+    let effect = bridge::compile(system, install()).unwrap();
+    assert!(
+        effect.coverage.unsupported.is_empty(),
+        "{:?}",
+        effect.coverage.unsupported
+    );
+    let mut points = ControlPoints::default();
+    points.set_terrain(Arc::new(Ground));
+    points.complete();
+    let [near, far] = widths;
+    let given = [
+        (0, Vec3::ZERO),
+        (1, Vec3::X * 1300.),
+        (2, Vec3::new(0., near, far)),
+        (15, Vec3::Y),
+    ];
+    for (index, value) in given {
+        points.set_transform(CpIndex::new(index).unwrap(), value, Quat::IDENTITY);
+    }
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 0,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    for frame in 1..=30 {
+        sim.advance(GameTime::from_micros(frame * 33_333), &points)
+            .unwrap();
+    }
+    let mut ends = [Vec::new(), Vec::new()];
+    sim.root().render(|batch| {
+        let look = batch
+            .renderer
+            .class
+            .look()
+            .and_then(|look| look.texture.as_deref());
+        if look.is_none_or(|texture| !texture.contains("particle_beam_generic")) {
+            return;
+        }
+        let places: Vec<_> = batch.samples().map(|sample| sample.position).collect();
+        let along = |a: &&Vec3, b: &&Vec3| a.x.total_cmp(&b.x);
+        for (side, place) in ends
+            .iter_mut()
+            .zip([places.iter().min_by(along), places.iter().max_by(along)])
+        {
+            side.push(place.unwrap().y.round());
+        }
+        assert!(
+            batch.samples().all(|sample| sample.color == Vec3::Y),
+            "the lines are green"
+        );
+        assert!(
+            batch.samples().any(|sample| sample.alpha > 0.5),
+            "the lines are seen"
+        );
+    });
+    for side in &mut ends {
+        side.sort_by(f32::total_cmp);
+        side.dedup();
+    }
+    ends
+}
+
+#[test]
+fn a_preview_of_a_line_runs_along_both_sides_of_what_it_reaches() {
+    assert_eq!(
+        sides_of_a_line([100., 100.]),
+        [vec![-100., 100.], vec![-100., 100.]]
+    );
+}
+
+#[test]
+fn a_preview_of_a_wedge_opens_from_the_hand_to_its_far_width() {
+    assert_eq!(sides_of_a_line([0., 540.]), [vec![0.], vec![-540., 540.]]);
+}
