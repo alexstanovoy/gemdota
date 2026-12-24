@@ -292,7 +292,7 @@ pub fn collect_marquee_units(
 
 /// Whether the unit is alive and there to be seen.
 fn has_living_body(unit: &UnitView) -> bool {
-    unit.hp > 0 && unit.has_world_body() && unit.statuses.bits & StatusFlags::OUT_OF_GAME == 0
+    unit.hp > 0 && crate::cast::has_body(unit)
 }
 
 fn ratio_from_fraction(cur: i32, max: i32) -> Ratio {

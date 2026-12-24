@@ -378,7 +378,7 @@ cast	nyx_assassin_jolt	nyx_assassin_jolt	particles/units/heroes/hero_nyx_assassi
 cast	nyx_assassin_jolt	nyx_assassin_jolt	particles/units/heroes/hero_nyx_assassin/nyx_assassin_mana_burn_start.vpcf	out	0=caster@attach_mouth	358
 cast	nyx_assassin_unburrow	nyx_assassin_unburrow	particles/units/heroes/hero_nyx_assassin/nyx_assassin_burrow_exit.vpcf	out	0=still:caster	16
 cast	nyx_assassin_vendetta	nyx_assassin_vendetta	particles/units/heroes/hero_nyx_assassin/nyx_assassin_vendetta_start.vpcf	out	-	351
-cast	obsidian_destroyer_astral_imprisonment	obsidian_destroyer_astral_imprisonment	particles/units/heroes/hero_obsidian_destroyer/obsidian_destroyer_prison.vpcf	after:$prison_duration	1=$prison_duration,0,0	84
+cast	obsidian_destroyer_astral_imprisonment	obsidian_destroyer_astral_imprisonment	particles/units/heroes/hero_obsidian_destroyer/obsidian_destroyer_prison.vpcf	after:$prison_duration	0=still:target 1=$prison_duration,0,0	84
 cast	obsidian_destroyer_astral_imprisonment	obsidian_destroyer_astral_imprisonment	particles/units/heroes/hero_obsidian_destroyer/obsidian_destroyer_prison_ring.vpcf	after:$prison_duration	0=still:target	84
 cast	obsidian_destroyer_astral_imprisonment	obsidian_destroyer_astral_imprisonment	particles/units/heroes/hero_obsidian_destroyer/obsidian_destroyer_prison_start.vpcf	out	0=target@attach_hitloc 1=target	84
 cast	obsidian_destroyer_sanity_eclipse	obsidian_destroyer_sanity_eclipse	particles/units/heroes/hero_obsidian_destroyer/obsidian_destroyer_sanity_eclipse_area.vpcf	out	0=point 1=$radius,$radius,1 2=$radius,$radius,$radius	39

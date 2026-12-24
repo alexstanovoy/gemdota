@@ -49,6 +49,7 @@ mod rest;
 mod view;
 mod windup;
 
+pub(crate) use acts::level_of;
 use acts::{Aims, CUT, Causes, FADE, Reading, Tie};
 use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
 use book::Book;
@@ -753,7 +754,7 @@ impl EffectStage {
                     continue;
                 };
                 let obs = unit.observation();
-                if obs.hp <= 0 {
+                if obs.hp <= 0 || !crate::cast::has_body(obs) {
                     continue;
                 }
                 live_selections.insert(uid);
@@ -851,7 +852,7 @@ impl EffectStage {
                         continue;
                     };
                     let obs = unit.observation();
-                    if obs.hp <= 0 {
+                    if obs.hp <= 0 || !crate::cast::has_body(obs) {
                         continue;
                     }
                     let ring_radius = world_overlay::unit_ring_radius(obs, combat_meta);

@@ -1850,7 +1850,7 @@ impl Presenter {
             let world_ready =
                 scene.world_admitted || scene.failed_world || target_match_world.is_none();
             let mut actors_ready = true;
-            for (_tpl, rig) in self.client.cast().ordered_rigs() {
+            for (_tpl, rig) in self.client.cast().every_rig() {
                 if !scene.actor_models.contains_key(&(rig.model, rig.skin))
                     && !scene.has_failed(rig.model, rig.skin)
                 {
@@ -2552,6 +2552,14 @@ impl Presenter {
                 }
             }
         }
+        // A form may be of a model that others have, and be asked for by any unit at any time.
+        let forms = client.cast().forms().all().filter_map(|form| {
+            let AssetState::Ready(form) = app.assets()?.get(pack.key(form.appearance)?) else {
+                return None;
+            };
+            pack.lookup(form.base.model.id())
+        });
+        unbuilt_model_slots.extend(forms);
         // A particle may ask for a skin of its model at any time.
         let particle_models = client.particle_models().iter();
         unbuilt_model_slots.extend(particle_models.filter_map(|m| pack.lookup(m.link.id())));
@@ -3429,7 +3437,7 @@ impl GpuScene {
         }
 
         // 3. Admit newly-ready actor & wearable models whose closures are resolved.
-        for (_tpl, rig) in client.cast().ordered_rigs() {
+        for (_tpl, rig) in client.cast().every_rig() {
             if budget.exhausted() {
                 break;
             }
@@ -3665,7 +3673,7 @@ impl GpuScene {
         let mut actors_done = true;
         let actor_cap = budget.remaining_bytes.min(32 << 20);
         let mut actor_used_bytes = 0_u64;
-        for (tpl, rig) in client.cast().ordered_rigs() {
+        for (tpl, rig) in client.cast().every_rig() {
             if !client.is_template_planned_for_pending(tpl) {
                 continue;
             }

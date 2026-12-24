@@ -14,6 +14,7 @@ mod expression;
 mod face;
 mod films;
 pub mod fog;
+pub mod forms;
 pub mod hud;
 pub mod hydrate;
 pub mod input;
@@ -1557,6 +1558,9 @@ impl Client {
                 .iter()
                 .map(|m| (m.name.clone(), m.clone()))
                 .collect();
+        }
+        if let Some(desc) = match_desc {
+            self.cast.learn_forms(desc);
         }
 
         // 0. DefaultKeymap from cooked Descriptor (unless the host installed custom Keys).
@@ -5128,6 +5132,13 @@ impl Client {
                 .or_else(|| inspected_seat.and_then(|seat| frame.hero(seat)))?;
             Some(unit.observation())
         });
+        // What a modifier has made of it, as soon as that is here.
+        let inspected_form = snap
+            .frame
+            .as_ref()
+            .zip(inspected_match_unit)
+            .and_then(|(frame, unit)| self.cast.form_of(unit, frame))
+            .map(|form| form.appearance);
         let inspected_match_unit_name: Option<String> = inspected_match_unit.and_then(|obs| {
             obs.template
                 .and_then(|t| t.key())
@@ -5657,10 +5668,15 @@ impl Client {
                             None
                         }
                     });
+                let is_inspected = unit_target.is_some()
+                    && unit_target == inspected_match_unit_name.as_deref()
+                    && panel.kind == "DOTAPortrait";
+                let form = inspected_form.filter(|_| is_inspected);
                 if let Some(target_name) = unit_target
                     && let (Some(pack), Some(assets)) = (pack_opt, assets_opt)
-                    && let Some(appearance) =
-                        resolve_appearance(pack, assets, desc_opt, target_name)
+                    && let Some(appearance) = form
+                        .and_then(|form| drawable_form(pack, assets, form))
+                        .or_else(|| resolve_appearance(pack, assets, desc_opt, target_name))
                 {
                     let has_pedestal = panel.kind == "DOTALargeModelLoadout";
                     let loadout = (has_pedestal || panel.attrs.full_body)
@@ -6242,6 +6258,21 @@ fn scene_panel_residency_key(
     };
     h.update(&[sq, u8::from(attrs.particle_only), u8::from(attrs.full_body)]);
     ResidencyKey(*h.finalize().as_bytes())
+}
+
+/// The looks of a form, once its model can be drawn.
+fn drawable_form<'a>(
+    pack: &'a Pack,
+    assets: &'a Assets,
+    form: Link<Appearance>,
+) -> Option<&'a Appearance> {
+    let AssetState::Ready(form) = assets.get(pack.key(form)?) else {
+        return None;
+    };
+    let AssetState::Ready(_) = assets.get(pack.key(form.base.model)?) else {
+        return None;
+    };
+    Some(form)
 }
 
 fn resolve_appearance<'a>(

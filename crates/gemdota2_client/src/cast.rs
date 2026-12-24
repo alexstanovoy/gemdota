@@ -2,6 +2,7 @@
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph & script decoding strictly to `hydrate`).
 use crate::{
     effects::facing_quat,
+    forms::{Form, Forms, Look},
     hydrate::{self, Anchor, AnchorPlace, Hydrated},
 };
 use dotaoss_proto::{
@@ -18,8 +19,8 @@ use gemdota2_anim::{
     Selection, SequenceGraph, Slot, Span, Stop, Swing, Timing,
 };
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, Link, Model, ObjectivePose, ObjectiveState, Pack,
-    UnitCombatMeta,
+    Appearance, AssetKey, AssetState, Assets, Link, MatchDescriptor, Model, ObjectivePose,
+    ObjectiveState, Pack, Scale, UnitCombatMeta,
     dota_7029_constants::{
         ATTACK_ACTIVITY, ATTACK_ATTACHMENT, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
     },
@@ -178,7 +179,7 @@ impl StandardActivities {
     }
 }
 
-/// Shared, immutable-topology CPU animation rig + pick hitboxes per `UnitTemplateId`.
+/// Shared, immutable-topology CPU animation rig + pick hitboxes per [`Look`].
 pub struct ActorRig {
     pub appearance_key: Option<AssetKey<Appearance>>,
     pub model: Link<Model>,
@@ -342,7 +343,7 @@ pub struct SwingState {
 /// Per-entity persistent GPU `Animator` driver over a shared `ActorRig`.
 /// Keyed by `EntityId` so creeps, illusions, and same-hero units never clobber each other.
 pub struct ActorAnim {
-    pub template: UnitTemplateId,
+    pub look: Look,
     pub instance_key: InstanceKey,
     pub animator: Animator<'static>,
     program_revision: u64,
@@ -382,9 +383,9 @@ pub struct ReachedMarker<'a> {
 
 impl ActorAnim {
     #[must_use]
-    fn new(template: UnitTemplateId, instance_key: InstanceKey, rig: &ActorRig) -> Self {
+    fn new(look: Look, instance_key: InstanceKey, rig: &ActorRig) -> Self {
         Self {
-            template,
+            look,
             instance_key,
             animator: Animator::new_shared(Arc::clone(&rig.graph)),
             program_revision: 1,
@@ -1671,13 +1672,14 @@ fn push_staged_actor_draws(
 /// CPU actor stage owning shared per-template `ActorRig`s and `EntityId`-keyed GPU `Animator`s.
 #[derive(Default)]
 pub struct Cast {
-    rigs: BTreeMap<UnitTemplateId, ActorRig>,
+    rigs: BTreeMap<Look, ActorRig>,
+    forms: Forms,
     anims: BTreeMap<EntityId, ActorAnim>,
     unit_meta: BTreeMap<EntityId, CorpseUnitMeta>,
     corpses: BTreeMap<EntityId, CorpseState>,
     last_observed_epoch: Option<u64>,
     last_observed_time: Option<GameTime>,
-    attempted_templates: BTreeSet<UnitTemplateId>,
+    attempted: BTreeSet<Look>,
     last_residency_version: u64,
     rigs_built: u64,
     actors_capped: u64,
@@ -1699,7 +1701,7 @@ impl Cast {
         self.corpses.clear();
         self.last_observed_epoch = None;
         self.last_observed_time = None;
-        self.attempted_templates.clear();
+        self.attempted.clear();
         self.last_residency_version = 0;
         self.actors_capped = 0;
         self.pose_errors = 0;
@@ -1867,7 +1869,38 @@ impl Cast {
 
     #[must_use]
     pub fn rig_count(&self) -> usize {
-        self.rigs.len()
+        self.ordered_rigs().count()
+    }
+
+    /// Learn what modifiers turn units into.
+    pub(crate) fn learn_forms(&mut self, desc: &MatchDescriptor) {
+        if self.forms.is_empty() {
+            self.forms = Forms::read(desc);
+        }
+    }
+
+    #[must_use]
+    pub fn forms(&self) -> &Forms {
+        &self.forms
+    }
+
+    /// The form a modifier has given `unit`.
+    #[must_use]
+    pub fn form_of(&self, unit: &UnitView, frame: &WorldFrame<'_>) -> Option<Form> {
+        let known = |id| frame.unit(id).map(|unit| unit.observation());
+        self.forms.of(unit, known)
+    }
+
+    /// What `unit` is drawn as: its form as soon as that can be drawn.
+    fn look_of(&self, unit: &UnitView, frame: &WorldFrame<'_>) -> Option<Look> {
+        let template = unit.template?;
+        let form = self.form_of(unit, frame).map(|form| form.appearance);
+        let look = Look { template, form };
+        if self.rigs.contains_key(&look) {
+            return Some(look);
+        }
+        let plain = Look::plain(template);
+        self.rigs.contains_key(&plain).then_some(plain)
     }
 
     #[must_use]
@@ -1884,7 +1917,7 @@ impl Cast {
             .anims
             .get(&id)
             .or_else(|| self.corpses.get(&id).and_then(|c| c.anim.as_ref()))?;
-        let rig = self.rigs.get(&anim.template)?;
+        let rig = self.rigs.get(&anim.look)?;
         let state = anim.animator.state(anim.last_time)?;
         let mut sampler = PoseSampler::new(&rig.graph);
         sampler.sample(state).ok()?;
@@ -1912,7 +1945,7 @@ impl Cast {
     pub fn sequence(&self, unit: EntityId) -> Option<&str> {
         let anim = self.anims.get(&unit)?;
         let playing = anim.animator.current(Slot::Base)?.sequence;
-        let rig = self.rigs.get(&anim.template)?;
+        let rig = self.rigs.get(&anim.look)?;
         Some(&rig.graph.sequence(playing)?.name)
     }
 
@@ -1920,7 +1953,7 @@ impl Cast {
     #[must_use]
     pub fn drawn_scale(&self, unit: EntityId) -> Option<f32> {
         let anim = self.anims.get(&unit)?;
-        Some(self.rigs.get(&anim.template)?.scale)
+        Some(self.rigs.get(&anim.look)?.scale)
     }
 
     /// The attachment a unit's last swing throws from.
@@ -1936,8 +1969,8 @@ impl Cast {
         &'a self,
         combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
     ) -> impl Iterator<Item = &'a str> {
-        self.rigs.iter().flat_map(|(&template, rig)| {
-            let meta = combat_meta_of(template, combat_meta);
+        self.rigs.iter().flat_map(|(look, rig)| {
+            let meta = combat_meta_of(look.template, combat_meta);
             let classed = meta.map_or(&[][..], |meta| &meta.windup_particles);
             rig.attack_particles
                 .iter()
@@ -1953,7 +1986,7 @@ impl Cast {
             .values()
             .chain(self.corpses.values().filter_map(|c| c.anim.as_ref()))
             .filter_map(|anim| {
-                let rig = self.rigs.get(&anim.template)?;
+                let rig = self.rigs.get(&anim.look)?;
                 Some(LiveAnimatedActor {
                     instance_key: anim.instance_key,
                     program_revision: anim.program_revision,
@@ -1974,9 +2007,8 @@ impl Cast {
     ) -> Option<PortraitActor> {
         let seat = inspected_seat.or_else(|| frame.players().first().map(|p| p.slot))?;
         let hero = frame.hero(seat)?;
-        let obs = hero.observation();
-        let template = obs.template?;
-        let rig = self.rigs.get(&template)?;
+        let look = self.look_of(hero.observation(), frame)?;
+        let rig = self.rigs.get(&look)?;
         Some(PortraitActor {
             actor_key: hero.key(),
             model_key: ResidencyKey::from_link(rig.model),
@@ -1990,11 +2022,18 @@ impl Cast {
     /// Iterate resident rigs in canonical, history-independent heroes-first order
     /// for deterministic GPU model staging.
     pub fn ordered_rigs(&self) -> impl Iterator<Item = (UnitTemplateId, &ActorRig)> {
-        self.rigs
-            .iter()
+        let plain = || self.rigs.iter().filter(|(look, _)| look.form.is_none());
+        plain()
             .filter(|(_, rig)| rig.is_hero)
-            .chain(self.rigs.iter().filter(|(_, rig)| !rig.is_hero))
-            .map(|(&tpl, rig)| (tpl, rig))
+            .chain(plain().filter(|(_, rig)| !rig.is_hero))
+            .map(|(look, rig)| (look.template, rig))
+    }
+
+    /// The same, and after them those of what units turn into for a while.
+    pub fn every_rig(&self) -> impl Iterator<Item = (UnitTemplateId, &ActorRig)> {
+        let forms = self.rigs.iter().filter(|(look, _)| look.form.is_some());
+        let forms = forms.map(|(look, rig)| (look.template, rig));
+        self.ordered_rigs().chain(forms)
     }
 
     fn try_build_and_insert_rig(
@@ -2002,28 +2041,26 @@ impl Cast {
         hydrated: &mut Hydrated,
         pack: &Pack,
         assets: &Assets,
-        template: UnitTemplateId,
-        appearance: &Appearance,
-        appearance_key: Option<AssetKey<Appearance>>,
+        look: Look,
+        art: Art<'_>,
     ) -> bool {
-        self.attempted_templates.insert(template);
+        self.attempted.insert(look);
         let Some(rig) = build_single_rig(
             hydrated,
             RigBuildContext {
                 pack,
                 assets,
-                template,
-                appearance,
-                appearance_key,
+                template: look.template,
+                art,
             },
         ) else {
             return false;
         };
         self.rigs_built += 1;
-        if self.rigs.insert(template, rig).is_some() {
-            self.anims.retain(|_, anim| anim.template != template);
+        if self.rigs.insert(look, rig).is_some() {
+            self.anims.retain(|_, anim| anim.look != look);
             for corpse in self.corpses.values_mut() {
-                if corpse.template == template {
+                if Look::plain(corpse.template) == look {
                     corpse.anim = None;
                 }
             }
@@ -2031,16 +2068,90 @@ impl Cast {
         true
     }
 
-    fn rig_needs_build(
-        &self,
-        template: UnitTemplateId,
-        chosen_key: Option<AssetKey<Appearance>>,
-    ) -> bool {
-        !self.attempted_templates.contains(&template)
+    fn rig_needs_build(&self, look: Look, chosen_key: Option<AssetKey<Appearance>>) -> bool {
+        !self.attempted.contains(&look)
             && self
                 .rigs
-                .get(&template)
+                .get(&look)
                 .is_none_or(|existing| existing.appearance_key != chosen_key)
+    }
+
+    /// Build the rig of `form` for a unit that otherwise has the looks of `template`, if there is
+    /// none yet and everything for it is here.
+    fn build_form(
+        &mut self,
+        hydrated: &mut Hydrated,
+        app: &ClientApp<Session>,
+        template: UnitTemplateId,
+        form: Form,
+    ) -> bool {
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return false;
+        };
+        let look = Look {
+            template,
+            form: Some(form.appearance),
+        };
+        let key = pack.key(form.appearance);
+        if key.is_none() || !self.rig_needs_build(look, key) {
+            return false;
+        }
+        let own = template
+            .key()
+            .and_then(|name| app.appearance_by_name(name))
+            .map_or(Scale::ONE, |own| own.scale);
+        let Some(AssetState::Ready(appearance)) = key.map(|key| assets.get(key)) else {
+            return false;
+        };
+        let art = Art {
+            appearance,
+            key,
+            scale: times(own, form.scale),
+        };
+        self.try_build_and_insert_rig(hydrated, pack, assets, look, art)
+    }
+
+    /// Build the rigs of the forms that units are in, and of those they may yet take, for them to be
+    /// there at once when they do.
+    fn sync_forms(
+        &mut self,
+        hydrated: &mut Hydrated,
+        app: &ClientApp<Session>,
+        frame: &WorldFrame<'_>,
+    ) -> bool {
+        let mut added = false;
+        for unit in frame.units() {
+            let unit = unit.observation();
+            if let (Some(template), Some(form)) = (unit.template, self.form_of(unit, frame)) {
+                added |= self.build_form(hydrated, app, template, form);
+            }
+        }
+        let mut heroes = frame.units().map(|unit| unit.observation());
+        let hero = heroes.find(|unit| unit.hero.is_some() && unit.template.is_some());
+        let Some(template) = hero.and_then(|hero| hero.template) else {
+            return added;
+        };
+        self.build_forms(hydrated, app, template, usize::MAX) > 0 || added
+    }
+
+    /// Build the rigs of up to `most` of the forms that no unit is in yet and whose looks are here,
+    /// as a hero with the looks of `template` would take them. Returns how many.
+    fn build_forms(
+        &mut self,
+        hydrated: &mut Hydrated,
+        app: &ClientApp<Session>,
+        template: UnitTemplateId,
+        most: usize,
+    ) -> usize {
+        let known: BTreeSet<_> = self.rigs.keys().filter_map(|look| look.form).collect();
+        let forms = self.forms.all();
+        let unknown: Vec<_> = forms
+            .filter(|form| !known.contains(&form.appearance))
+            .collect();
+        let built = unknown
+            .into_iter()
+            .filter(|form| self.build_form(hydrated, app, template, *form));
+        built.take(most).count()
     }
 
     /// Ensure CPU `ActorRig`s exist for all currently visible unit templates and active corpses
@@ -2056,7 +2167,7 @@ impl Cast {
         };
         let version = app.residency_version();
         if version != self.last_residency_version {
-            self.attempted_templates.clear();
+            self.attempted.clear();
             self.last_residency_version = version;
         }
         let mut added = false;
@@ -2072,7 +2183,8 @@ impl Cast {
                 let chosen_key = template
                     .key()
                     .and_then(|key| app.appearance_key_by_name(key));
-                if !self.rig_needs_build(template, chosen_key) {
+                let look = Look::plain(template);
+                if !self.rig_needs_build(look, chosen_key) {
                     continue;
                 }
                 let Some(appearance) = template
@@ -2082,9 +2194,8 @@ impl Cast {
                 else {
                     continue;
                 };
-                added |= self.try_build_and_insert_rig(
-                    hydrated, pack, assets, template, appearance, chosen_key,
-                );
+                let art = Art::plain(appearance, chosen_key);
+                added |= self.try_build_and_insert_rig(hydrated, pack, assets, look, art);
             }
         }
         // Also ensure rigs exist for recently deceased corpses (e.g. after replay seek past death).
@@ -2094,17 +2205,18 @@ impl Cast {
             let chosen_key = template
                 .key()
                 .and_then(|key| app.appearance_key_by_name(key));
-            if !self.rig_needs_build(template, chosen_key) {
+            let look = Look::plain(template);
+            if !self.rig_needs_build(look, chosen_key) {
                 continue;
             }
             let Some(appearance) = template.key().and_then(|key| app.appearance_by_name(key))
             else {
                 continue;
             };
-            added |= self
-                .try_build_and_insert_rig(hydrated, pack, assets, template, appearance, chosen_key);
+            let art = Art::plain(appearance, chosen_key);
+            added |= self.try_build_and_insert_rig(hydrated, pack, assets, look, art);
         }
-        added
+        self.sync_forms(hydrated, app, frame) | added
     }
 
     /// Incrementally pre-warm CPU `ActorRig`s for `planned_templates` during a transition
@@ -2121,7 +2233,7 @@ impl Cast {
         };
         let version = app.residency_version();
         if version != self.last_residency_version {
-            self.attempted_templates.clear();
+            self.attempted.clear();
             self.last_residency_version = version;
         }
         let mut added = false;
@@ -2132,7 +2244,8 @@ impl Cast {
                 continue;
             };
             let chosen_key = app.appearance_key_by_name(name);
-            if !self.rig_needs_build(template, chosen_key) {
+            let look = Look::plain(template);
+            if !self.rig_needs_build(look, chosen_key) {
                 continue;
             }
             let Some(appearance) = app.appearance_by_name(name) else {
@@ -2147,8 +2260,19 @@ impl Cast {
                 break;
             }
             built += 1;
-            added |= self
-                .try_build_and_insert_rig(hydrated, pack, assets, template, appearance, chosen_key);
+            let art = Art::plain(appearance, chosen_key);
+            added |= self.try_build_and_insert_rig(hydrated, pack, assets, look, art);
+        }
+        let mut heroes = planned_templates.iter().filter(|name| {
+            let looks = app.appearance_by_name(name);
+            looks.is_some_and(|looks| looks.hero.is_some())
+        });
+        let hero = heroes.find_map(|name| UnitTemplateId::of_key(name));
+        if let Some(hero) = hero.filter(|_| all_done) {
+            let left = max_builds.saturating_sub(built);
+            let forms = self.build_forms(hydrated, app, hero, left);
+            added |= forms > 0;
+            all_done = forms < left;
         }
         (added, all_done)
     }
@@ -2183,10 +2307,10 @@ impl Cast {
             {
                 self.corpses.remove(&obs.id);
             }
-            let Some(template) = obs.template else {
+            let Some(look) = self.look_of(obs, frame) else {
                 continue;
             };
-            let Some(rig) = self.rigs.get(&template) else {
+            let Some(rig) = self.rigs.get(&look) else {
                 continue;
             };
             active_entities.insert(obs.id);
@@ -2194,12 +2318,15 @@ impl Cast {
             let anim = self
                 .anims
                 .entry(obs.id)
-                .or_insert_with(|| ActorAnim::new(template, key, rig));
-            if anim.template != template {
-                *anim = ActorAnim::new(template, key, rig);
+                .or_insert_with(|| ActorAnim::new(look, key, rig));
+            if anim.look != look {
+                *anim = ActorAnim::new(look, key, rig);
             }
-            let meta = combat_meta_of(template, combat_meta);
+            let meta = combat_meta_of(look.template, combat_meta);
             anim.drive(rig, meta, &unit, frame, &mut self.pose_errors, reached);
+            if !has_body(obs) {
+                continue;
+            }
 
             let z = unit.ground(terrain);
             let mut transform = DrawTransform::IDENTITY;
@@ -2249,7 +2376,8 @@ impl Cast {
                 corpse.anim = None;
                 continue;
             }
-            let Some(rig) = rigs.get(&corpse.template) else {
+            let look = Look::plain(corpse.template);
+            let Some(rig) = rigs.get(&look) else {
                 continue;
             };
             let Some(die_act) = rig.activities.die else {
@@ -2257,7 +2385,7 @@ impl Cast {
                 continue;
             };
             if corpse.anim.is_none() {
-                let mut anim = ActorAnim::new(corpse.template, corpse.instance_key, rig);
+                let mut anim = ActorAnim::new(look, corpse.instance_key, rig);
                 let mods = rig.activities.collect_modifiers(corpse.modifiers);
                 anim.force_base(
                     entity_id,
@@ -2342,25 +2470,30 @@ impl Cast {
         terrain: &TerrainGrid,
         combat_meta: &BTreeMap<String, UnitCombatMeta>,
     ) {
+        let units: Vec<_> = frame.units().collect();
+        let looks = units
+            .iter()
+            .map(|unit| self.look_of(unit.observation(), frame));
+        let looks: Vec<_> = looks.collect();
         let rigs = &mut self.rigs;
         let anims = &self.anims;
         let pose_errors = &mut self.pose_errors;
         let pick_errors = &mut self.pick_errors;
         let at = frame.game_time();
-        for unit in frame.units() {
+        for (unit, look) in units.iter().zip(looks) {
             let obs = unit.observation();
-            if obs.hp <= 0 {
+            if obs.hp <= 0 || !has_body(obs) {
                 continue;
             }
             let z = unit.ground(terrain);
             let mut picked_with_mesh = false;
-            if let Some(template) = obs.template
-                && let Some(rig) = rigs.get_mut(&template)
+            if let Some(look) = look
+                && let Some(rig) = rigs.get_mut(&look)
                 && let Some(mesh) = &mut rig.pick_mesh
             {
                 let mut sampler = PoseSampler::new(&rig.graph);
                 if let Some(anim) = anims.get(&obs.id)
-                    && anim.template == template
+                    && anim.look == look
                     && let Some(state) = anim.animator.state(at)
                     && sampler.sample(state).is_err()
                 {
@@ -2472,7 +2605,7 @@ impl<'a> ActorPoses<'a> {
     #[must_use]
     pub fn scale(&self, unit: &UnitSample<'_>) -> Option<f32> {
         let anim = self.cast.anims.get(&unit.observation().id)?;
-        Some(self.cast.rigs.get(&anim.template)?.scale)
+        Some(self.cast.rigs.get(&anim.look)?.scale)
     }
 
     /// The body of `unit` as it is drawn. None when it has no rig or its model no hitboxes.
@@ -2502,7 +2635,7 @@ impl<'a> ActorPoses<'a> {
     ) -> Option<T> {
         let id = unit.observation().id;
         let anim = self.cast.anims.get(&id)?;
-        let rig = self.cast.rigs.get(&anim.template)?;
+        let rig = self.cast.rigs.get(&anim.look)?;
         let throwing = throwing && anim.throw.is_some();
         let mut posed = self.posed.borrow_mut();
         let bones = posed.entry((id, throwing)).or_insert_with(|| {
@@ -2552,8 +2685,31 @@ struct RigBuildContext<'a> {
     pack: &'a Pack,
     assets: &'a Assets,
     template: UnitTemplateId,
+    art: Art<'a>,
+}
+
+/// What a rig is to look like, and how large.
+#[derive(Clone, Copy)]
+struct Art<'a> {
     appearance: &'a Appearance,
-    appearance_key: Option<AssetKey<Appearance>>,
+    key: Option<AssetKey<Appearance>>,
+    scale: Scale,
+}
+
+impl<'a> Art<'a> {
+    const fn plain(appearance: &'a Appearance, key: Option<AssetKey<Appearance>>) -> Self {
+        Self {
+            appearance,
+            key,
+            scale: appearance.scale,
+        }
+    }
+}
+
+fn times(one: Scale, other: Scale) -> Scale {
+    let both = (i64::from(one.q16()) * i64::from(other.q16())) >> 16;
+    let both = i32::try_from(both).ok().map(Scale::from_q16);
+    both.and_then(Result::ok).unwrap_or(one)
 }
 
 fn build_cooked_bindings(
@@ -2627,6 +2783,13 @@ fn build_cooked_bindings(
     (cast_bindings, attack_binding)
 }
 
+/// Whether anything of a unit stands in the world. One that is banished or hidden for a while has
+/// neither a model nor a shadow nor a ring there.
+#[must_use]
+pub(crate) const fn has_body(unit: &UnitView) -> bool {
+    unit.has_world_body() && unit.statuses.bits & StatusFlags::OUT_OF_GAME == 0
+}
+
 fn combat_meta_of(
     template: UnitTemplateId,
     combat_meta: &BTreeMap<String, UnitCombatMeta>,
@@ -2675,9 +2838,13 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         pack,
         assets,
         template,
-        appearance,
-        appearance_key,
+        art,
     } = ctx;
+    let Art {
+        appearance,
+        key: appearance_key,
+        scale,
+    } = art;
     let model_key = pack.key(appearance.base.model)?;
     let AssetState::Ready(model) = assets.get(model_key) else {
         return None;
@@ -2687,8 +2854,15 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     let (cast_bindings, attack_binding) = build_cooked_bindings(&graph, &appearance.anim);
     let attack_particles = attack_particles(&graph);
     let lod = model.levels().next()?;
-    let pick_mesh = hydrate::pick_mesh(hydrated, pack, template, appearance, model, &graph, lod);
-    let scale = appearance.scale.q16() as f32 / 65536.0;
+    let pick_mesh = hydrate::pick_mesh(
+        hydrated,
+        pack,
+        (template, appearance.base.model, scale),
+        model,
+        &graph,
+        lod,
+    );
+    let scale = scale.q16() as f32 / 65536.0;
     let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
 
     let mut wearables = Vec::new();

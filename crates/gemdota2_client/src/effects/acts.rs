@@ -938,7 +938,7 @@ fn is_dire_ground(figures: Figures<'_>, place: Vec2) -> bool {
 }
 
 /// The level of an ability on the bar of its caster.
-pub(super) fn level_of(caster: Option<&UnitView>, inflictor: Option<Inflictor>) -> Option<u8> {
+pub(crate) fn level_of(caster: Option<&UnitView>, inflictor: Option<Inflictor>) -> Option<u8> {
     let Some(Inflictor::Ability(ability)) = inflictor else {
         return None;
     };

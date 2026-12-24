@@ -11,7 +11,7 @@ pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor,
-    MinimapIcon, Model, NamedParticle, Pack, SourceModel, SourcePanorama, SourceParticle,
+    MinimapIcon, Model, NamedParticle, Pack, Scale, SourceModel, SourcePanorama, SourceParticle,
     SourceSound, Texture, World,
     model::Lod,
     texture::{Class, Role},
@@ -339,14 +339,13 @@ pub fn hitboxes(
 pub fn pick_mesh(
     hydrated: &Hydrated,
     pack: &Pack,
-    template: UnitTemplateId,
-    appearance: &gemdota2_assets::Appearance,
+    (template, link, scale): (UnitTemplateId, Link<Model>, Scale),
     model: &Model,
     graph: &SequenceGraph,
     lod: Lod,
 ) -> Option<PickMesh> {
-    let scale_q16 = appearance.scale.q16();
-    let cache_key = (template, appearance.base.model, scale_q16);
+    let scale_q16 = scale.q16();
+    let cache_key = (template, link, scale_q16);
     if let Some(cache) = hydrated.cache_for(pack)
         && let Ok(state) = cache.state.lock()
         && let Some(cached) = state.pick_meshes.get(&cache_key)

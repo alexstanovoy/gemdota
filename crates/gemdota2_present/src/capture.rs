@@ -1054,7 +1054,7 @@ impl SceneSignature {
         let base_overlay_keys_hash = *h.finalize().as_bytes();
         let actor_rigs = client
             .cast()
-            .ordered_rigs()
+            .every_rig()
             .map(|(_, rig)| {
                 let wearables = rig
                     .wearables
