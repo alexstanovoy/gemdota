@@ -84,7 +84,7 @@ impl Soundtrack {
         if !self.forecast.subjects.insert(subject) {
             return;
         }
-        let results = Trigger::results().filter_map(|label| desk.hooks.result(label));
+        let results = desk.hooks.results();
         let hooks: Vec<HookId> = match subject {
             Subject::Interface => [Trigger::Interface, Trigger::Panorama]
                 .into_iter()

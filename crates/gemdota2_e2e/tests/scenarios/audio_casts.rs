@@ -5,7 +5,7 @@ use dotaoss_proto::{
 };
 use gemdota2_audio::{
     Action, Audience, Bindings, Catalog, Clip, Cooker, Epoch, Listener, Media, Perspective,
-    Phonemes, Point, Routing, Sample, Seed, SoundBank, Trigger,
+    Phonemes, Point, Routing, Sample, Seed, Sequel, SoundBank, Trigger,
 };
 use gemdota2_engine::api::{Action as Order, Clock, Input, Soundtrack, TerrainGrid};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
@@ -56,8 +56,7 @@ impl Stock {
     /// A bank of all that these abilities and items may start, as a pack holds it, and its clips.
     pub(super) fn bank(&self, keys: &[&str]) -> (SoundBank, Media) {
         let roles = || Trigger::ABILITY.into_iter().chain(Trigger::ITEM);
-        let told = || Trigger::results().filter_map(|label| self.bindings.result(label));
-        let roles = || roles().chain(told());
+        let roles = || roles().chain(self.bindings.results());
         let events = keys.iter().flat_map(|key| {
             let named = roles().map(|role| self.bindings.events(role, key));
             named.flatten()
@@ -85,6 +84,9 @@ impl Stock {
         (bank, media)
     }
 }
+
+/// Given as an order in place of an ability, it calls off what the hero does.
+pub(super) const STOP: &str = "stop";
 
 /// Whom a use is aimed at.
 #[derive(Clone, Copy)]
@@ -168,8 +170,11 @@ impl Duel {
         self.wait(4);
     }
 
-    /// Have the hero use an ability or an item.
+    /// Have the hero use an ability or an item, or stop.
     fn order(&mut self, key: &str, aim: Aim) {
+        if key == STOP {
+            return self.give(0, Order::Stop);
+        }
         let frame = self.clients[0].frame();
         let hero = |slot| {
             let hero = frame.hero(SlotId(slot));
@@ -563,12 +568,29 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         (def.key, use_of(def.key).unwrap_or(Trigger::ItemUsed), used)
     });
     let result = |label| stock().bindings.result(label);
+    // What a spell does later is heard as well, where that is within the second it is listened to,
+    // and what rolls on is heard from the cast on.
+    let soon = |key: &str| -> Vec<Trigger> {
+        let sequels = stock().bindings.sequels();
+        let soon = sequels.filter_map(|(sequel, role)| {
+            let Sequel::After { wait, .. } = sequel else {
+                return Some(role);
+            };
+            let value = |data: &dotaoss_core::AbilityData| data.find(wait);
+            let value = dotaoss_core::ability_data(key).and_then(value);
+            let seconds = value.map_or(0, |value| value.at(0).secs().0);
+            (seconds < 1000).then_some(role)
+        });
+        soon.collect()
+    };
     let (mut told, mut wrong) = ([0; 2], Vec::new());
     for (key, role, fact) in abilities.chain(items) {
         let item = matches!(fact, EventKind::ItemUsed { .. });
         // It is used on the user itself, a hero of the Radiant, on whom no toggle is on.
         let mut roles = vec![role, Trigger::ItemAlly];
-        roles.extend(result("radiant").into_iter().chain(result("hero")));
+        let results = ["radiant", "hero", "allies"];
+        roles.extend(results.into_iter().filter_map(result));
+        roles.extend(soon(key));
         if item {
             roles.push(Trigger::ItemOutcome);
             roles.extend(result("off"));
@@ -604,17 +626,25 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         let end = Sample(48_000);
         track.commit_until(end, &media).expect("commit the samples");
         let ((started, loud), mut endless) = take(&bank, &media, &track, end);
-        if !endless.is_empty() {
+        // What rolls on ends with a later tick, and only one is told here.
+        let rolls = stock().bindings.sequels();
+        let rolls = rolls.filter(|(sequel, _)| matches!(sequel, Sequel::Rolls { .. }));
+        let rolls: Vec<&str> = rolls.flat_map(|(_, role)| named(role)).collect();
+        if endless.iter().any(|name| !rolls.contains(&name.as_str())) {
             // Some go round for a time that stock has set.
             track.commit_until(LATER, &media).expect("commit the rest");
             endless = going_round(&bank, &track);
         }
+        endless.retain(|name| !rolls.contains(&name.as_str()));
         let silent = |event: &str| {
             let known = bank.catalog.event(event);
             known.is_none_or(|id| bank.catalog.silent(id))
         };
         let mut heard: Vec<&str> = bound.into_iter().filter(|event| !silent(event)).collect();
         heard.sort_unstable();
+        // One that comes several times may come again before the second is over.
+        let mut started = started;
+        started.dedup();
         if started != heard || !endless.is_empty() || loud == heard.is_empty() {
             wrong.push((key, heard, started, endless, loud));
         }

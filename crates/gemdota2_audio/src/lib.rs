@@ -48,6 +48,9 @@ pub use voice::{ANNOUNCER, VOICE_BANK_SHAPE, VOICE_BANK_VERSION, VoiceBank};
 mod face;
 pub use face::{Channel, Flex, Phonemes};
 
+mod sequel;
+pub use sequel::Sequel;
+
 mod bindings;
 pub use bindings::{
     Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Origin, Origins,

@@ -242,7 +242,7 @@ impl<'a> Studio<'a> {
 
     /// What the facts of an ability or an item start, whatever result they tell.
     fn told<'s>(&'s self, roles: &'s [Trigger], subject: &str) -> Vec<&'s str> {
-        let results = Trigger::results().filter_map(|label| self.bindings.result(label));
+        let results = self.bindings.results();
         let named = results.flat_map(|role| self.bindings.bindings(role, subject));
         let named = named.map(|binding| binding.event.as_str());
         self.events(roles, subject)

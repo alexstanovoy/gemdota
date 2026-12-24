@@ -594,11 +594,16 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         "a creep casts these with no hero around, so no hero may hold their sounds"
     );
     // Stock still names some abilities that are gone from the game.
-    let cast = bank.bindings.subjects(Trigger::AbilityCast);
-    let cast_abilities = cast.filter_map(AbilityId::from_key).count();
+    let abilities = |role| bank.bindings.subjects(role).filter_map(AbilityId::from_key);
+    let cast: BTreeSet<AbilityId> = abilities(Trigger::AbilityCast).collect();
+    let results = bank.bindings.results().flat_map(abilities);
+    let used: BTreeSet<AbilityId> = results.chain(cast.iter().copied()).collect();
+    let cast_abilities = cast.len();
     assert_eq!(
-        cast_abilities, 589,
-        "expected exact 589 bound ability cast sounds in Dota 7029 SoundBank"
+        (cast_abilities, used.len()),
+        (577, 593),
+        "expected the exact abilities of Dota 7029 that sound as they are cast, and with those that \
+         sound by what comes of it"
     );
     assert_eq!(
         missing_attack,

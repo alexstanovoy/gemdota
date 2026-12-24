@@ -2,19 +2,19 @@
 //! names a hero, an ability or an item: the cooked tables do.
 use super::{
     Part, Soundtrack, change,
-    desk::Desk,
-    projection::point,
-    scene::{Digest, Loop, Missile, Scene, name},
+    desk::{Desk, rank},
+    projection::{on_course, point},
+    scene::{Digest, Loop, Missile, Scene, Windup, name},
 };
 use crate::api::{Fact, TickContext, gold_earned};
 use alloc::{collections::BTreeMap, vec::Vec};
 use dotaoss_proto::{
-    EntityId, EventKind, Fixed, FlightEnd, Inflictor, ItemId, ObjectiveKind, SlotId, Team,
-    TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    AbilityId, EntityId, EventKind, Fixed, FlightEnd, Inflictor, ItemId, ObjectiveKind, SlotId,
+    Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{
-    Audience, AudioEngine, End, Error, HookId, Key, Origin, Origins, Point, Request, Source,
-    Trigger,
+    Audience, AudioEngine, End, Error, HookId, Key, Origin, Origins, Perspective, Point, Request,
+    SAMPLE_RATE, Source, Trigger,
 };
 
 /// How far a hero reaches for an item on the ground, with room for one tick of walking.
@@ -49,6 +49,8 @@ pub(super) struct Tick<'a> {
     pub base: Request,
     pub attachment: u16,
     pub seat: Option<SlotId>,
+    /// The side this viewer is on. Whoever watches both is on neither.
+    pub side: Option<Team>,
     pub elevation: Elevation<'a>,
 }
 
@@ -74,6 +76,11 @@ impl Soundtrack {
         };
         let digest = Digest::read(context, view, &self.scene);
         let seat = self.seat();
+        let side = match self.engine.perspective() {
+            Perspective::Player { team: 0, .. } => Some(Team::Radiant),
+            Perspective::Player { .. } => Some(Team::Dire),
+            Perspective::Spectator => None,
+        };
         if let Some(desk) = &self.desk {
             let mut tick = Tick {
                 engine: &mut self.engine,
@@ -87,6 +94,7 @@ impl Soundtrack {
                 base,
                 attachment,
                 seat,
+                side,
                 elevation: &mut elevation,
             };
             for fact in context.facts() {
@@ -218,7 +226,11 @@ impl Tick<'_> {
                     inflictor: *inflictor,
                 };
                 self.scene.missiles.insert(*missile, missile_of);
-                Ok(())
+                let origins = self.between(attacker, None);
+                let launched = self.desk.hooks.result(Trigger::LAUNCHED_RESULT);
+                let thrown = launched.zip(*inflictor);
+                let hook = thrown.and_then(|(role, by)| self.desk.inflictor(by, role));
+                self.fire(hook, id, Part::Launch, origins)
             }
             EventKind::ProjectileEnded {
                 missile,
@@ -395,6 +407,7 @@ impl Tick<'_> {
             ability,
             target,
             point,
+            level,
             ..
         } = event
         else {
@@ -407,6 +420,13 @@ impl Tick<'_> {
         let cast = roles.find_map(|role| self.desk.ability(*ability, role));
         self.fire(cast, id, Part::Cast, origins)?;
         self.qualify(id, Inflictor::Ability(*ability), user, target, origins)?;
+        // One cast on its own caster strikes elsewhere, and the aim of an enemy is not told.
+        let aimed = point.is_some() || target.is_some_and(|target| target != *caster);
+        let later = Origins {
+            point: origins.point.filter(|_| aimed),
+            ..origins
+        };
+        self.go_on(id, (*caster, *ability, *level), later)?;
         let Some(target) = target else {
             return Ok(());
         };
@@ -417,6 +437,52 @@ impl Tick<'_> {
         };
         let outcome = self.desk.ability(*ability, outcome);
         self.fire(outcome, id, Part::Outcome, origins)
+    }
+
+    /// What a spell does later, on its caster or where it was aimed. Whoever is not told where that
+    /// is hears it where it strikes. What moves on from there is a course of its own.
+    fn go_on(
+        &mut self,
+        id: u64,
+        (caster, ability, level): (EntityId, AbilityId, Option<u8>),
+        origins: Origins,
+    ) -> Result<(), Error> {
+        let desk = self.desk;
+        let unit = self.view.unit(caster);
+        let rank = |by| rank(unit, level, by);
+        let sequels = desk.sequels(ability).iter();
+        let sequels = sequels.filter(|later| later.way(rank).is_none());
+        let sequels = sequels.flat_map(|later| later.waits(rank).map(|wait| (later.hook, wait)));
+        for ((hook, wait), marker) in sequels.zip(0..) {
+            let due = self.game_tick + wait * self.second / 1000;
+            if desk.hooks.is_heard_at(hook, Origin::Point) {
+                self.scene.expect(ability, due, origins.point.is_some());
+            }
+            let mut request = self.request(id, Part::Sequel, origins);
+            request.key.marker = marker;
+            let frames = u64::try_from(wait).unwrap_or(0) * u64::from(SAMPLE_RATE) / 1000;
+            request.at = request.at.offset(frames);
+            if desk.hooks.is_heard_at(hook, Origin::Caster)
+                && Windup::shows(self.view, caster, ability)
+            {
+                self.scene.wind_up(Windup {
+                    caster,
+                    ability,
+                    key: request.key,
+                    due,
+                });
+            }
+            desk.hooks.fire_at(self.engine, hook, request, origins)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a unit is on the side of this viewer. Whoever watches both sides is on that of each.
+    fn is_friend(&self, unit: EntityId) -> bool {
+        self.side.is_none_or(|side| {
+            let seen = self.scene.seen(self.view, unit);
+            seen.is_some_and(|seen| seen.team == side)
+        })
     }
 
     /// A strike or a launch. A melee swing that was evaded lands no blow to hear.
@@ -506,6 +572,19 @@ impl Tick<'_> {
             };
             return self.own(struck, "", id, Part::Harm);
         };
+        if let Inflictor::Ability(ability) = inflictor
+            && let Some(blast) = self.desk.blast(ability)
+        {
+            let surprise = !source.is_some_and(|source| self.is_friend(source));
+            let (now, second) = (self.game_tick, self.second);
+            if self.scene.strikes(ability, now, second, surprise) {
+                let origins = Origins {
+                    point: self.ground_of(None, [Some(target), None]),
+                    ..Origins::default()
+                };
+                self.fire(Some(blast), id, Part::Sequel, origins)?;
+            }
+        }
         let origins = self.between(source, Some(target));
         let hook = self.desk.inflictor(inflictor, Trigger::Damaged);
         self.fire(hook, id, Part::Harm, origins)
@@ -597,7 +676,8 @@ impl Tick<'_> {
     }
 
     /// What is heard of a use only on a friend or only on an enemy, only on a hero or only on a
-    /// creep, only of one team, or only as a toggle goes on or off.
+    /// creep, only of one team, only by the side of the user or by the other one, or only as a toggle
+    /// goes on or off.
     fn qualify(
         &mut self,
         id: u64,
@@ -623,6 +703,13 @@ impl Tick<'_> {
             own.map(|own| Trigger::TEAM_RESULTS[usize::from(own == Team::Dire)]),
             turned.map(|on| Trigger::TOGGLE_RESULTS[usize::from(on)]),
             hero.map(|hero| Trigger::TARGET_RESULTS[usize::from(hero)]),
+            user.map(|user| {
+                if self.is_friend(user) {
+                    Trigger::ALLIES_RESULT
+                } else {
+                    Trigger::ENEMIES_RESULT
+                }
+            }),
         ];
         for label in results.into_iter().flatten() {
             let role = self.desk.hooks.result(label);
@@ -672,6 +759,9 @@ impl Tick<'_> {
                 self.world("WatcherLit", self.moment_of(unit.id), origins)?;
             }
         }
+        for key in self.scene.called_off(view, self.game_tick) {
+            self.engine.cancel(key, End::Cancelled)?;
+        }
         self.loops()?;
         self.clock()?;
         self.radars()?;
@@ -697,8 +787,19 @@ impl Tick<'_> {
         if self.scene.entered(unit, UnitActionPhase::CastPoint)
             && let Some(ability) = unit.cast.and_then(|cast| cast.ability)
         {
+            // Where it is aimed is not told before it is cast.
+            let origins = Origins {
+                point: self.ground_of(None, [Some(unit.id), None]),
+                ..origins
+            };
+            let moment = self.moment_of(unit.id);
             let hook = self.desk.ability(ability, Trigger::CastStart);
-            self.fire(hook, self.moment_of(unit.id), Part::Windup, origins)?;
+            self.fire(hook, moment, Part::Windup, origins)?;
+            if self.is_friend(unit.id) {
+                let warned = self.desk.hooks.result(Trigger::ALLIES_WINDUP);
+                let hook = warned.and_then(|role| self.desk.ability(ability, role));
+                self.fire(hook, moment, Part::Notice, origins)?;
+            }
         }
         Ok(())
     }
@@ -744,6 +845,16 @@ impl Tick<'_> {
                 let origins = self.at_unit(missile.id);
                 wanted.insert(Loop::Flight(missile.id), (hook, origins));
             }
+        }
+        let under_way = self.scene.courses().iter();
+        for course in under_way.filter(|course| self.game_tick < course.ends) {
+            let emitter = Some(Source::Follow(on_course(course.number)));
+            let origins = Origins {
+                caster: emitter,
+                target: emitter,
+                point: None,
+            };
+            wanted.insert(Loop::Course(course.number), (course.hook, origins));
         }
         self.portals(&mut wanted);
         self.settle(&wanted)

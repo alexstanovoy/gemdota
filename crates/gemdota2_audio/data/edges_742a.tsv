@@ -3,9 +3,16 @@
 # fact: the installed game of build 7029 starts the event at this edge, by its own code. No match shows it, or none how long it lasts.
 #   fact:server and fact:client name the library that has the event in the code of this very spell or item.
 #   fact:N is either of them, for a subject that was used N times in those matches.
+# heard: a client of build 7029 played it at this edge, or played nothing, as the spell was cast or the item was used there.
 # effect:<modifier> lasts as long as this stock modifier does on whom the role tells. No other effect of the subject starts it.
 # zone lasts as long as a view shows the subject on the ground or flying. The role "world" is only of what lies there, and "supplied"
-#   also of what flies, with which it moves. No view shows an Ice Vortex or a Chaos Meteor, so the loops of those have no row.
+#   also of what flies, with which it moves.
+# after:WAIT comes so many seconds after the cast, and after:WAIT:EVERY:COUNT so often. Whoever is not told where a spell is aimed
+#   hears it where it strikes. One that winds up on its caster comes to nothing if its effect there goes away before that.
+# rolls:WAIT:DISTANCE:SPEED begins with the cast where that is aimed, waits there, and rolls on. No view shows an Ice Vortex or a
+#   Chaos Meteor. Each part is a value of the ability or a whole number.
+# result:allies and phase:allies only for the side of whoever casts, as the spell is cast and as it is wound up. result:enemies only
+#   for the other side. result:launched as what was thrown leaves.
 # quiet: so many activations of an active ability or item started nothing.
 phase	axe_berserkers_call	Hero_Axe.BerserkersCall.Start	caster	fact:server
 phase	berserker_troll_break	n_creep_OgreBruiser.Smash.Charge	caster	fact:server
@@ -140,7 +147,6 @@ cast	ice_shaman_incendiary_bomb	n_creep_ice_shaman.IceBomb.Cast	caster	605/605
 cast	invoker_cold_snap	Hero_Invoker.ColdSnap	target	1613/1638
 cast	invoker_emp	Hero_Invoker.EMP.Cast	caster	499/499
 cast	invoker_emp	Hero_Invoker.EMP.Charge	world	499/499
-cast	invoker_sun_strike	Hero_Invoker.SunStrike.Charge	world	1171/1212
 cast	item_gem	Item.SeerStone	world	508/508
 cast	jakiro_dual_breath	Hero_Jakiro.DualBreath.Cast	caster	533/533
 cast	juggernaut_healing_ward	Hero_Juggernaut.HealingWard.Cast	world	177/177
@@ -234,7 +240,6 @@ cast	puck_dream_coil	Hero_Puck.Dream_Coil	world	247/247
 cast	puck_ethereal_jaunt	Hero_Puck.Illusory_Orb.End	world	1439/1439
 cast	pudge_meat_hook	Hero_Pudge.AttackHookExtend	world	2659/2659
 cast	pugna_life_drain	Hero_Pugna.LifeDrain.Target	target	312/312
-cast	pugna_nether_blast	Hero_Pugna.NetherBlastPreCast	world	927/927
 cast	pugna_nether_ward	Hero_Pugna.NetherWard	world	204/204
 cast	queenofpain_scream_of_pain	Hero_QueenOfPain.ScreamOfPain	caster	3226/3226
 cast	rattletrap_battery_assault	Hero_Rattletrap.Battery_Assault_Launch	caster	308/308
@@ -316,7 +321,6 @@ cast	void_spirit_dissimilate	Hero_VoidSpirit.Dissimilate.Portals	world	2015/2015
 cast	weaver_shukuchi	Hero_Weaver.Shukuchi	caster	3216/3216
 cast	weaver_time_lapse_ally	Hero_Weaver.TimeLapse	target	9/9
 cast	windrunner_focusfire	Ability.Focusfire	caster	1162/1172
-cast	windrunner_powershot	Ability.PowershotPull	caster	6552/6552
 cast	winter_wyvern_cold_embrace	Hero_Winter_Wyvern.ColdEmbrace	target	660/660
 cast	wisp_relocate	Hero_Wisp.Relocate	world	83/83
 cast	wisp_spirits	Hero_Wisp.Spirits.Cast	caster	446/446
@@ -361,6 +365,11 @@ contact	morphling_adaptive_strike_agi	Hero_Morphling.AdaptiveStrike	caster	fact:
 contact	oracle_fortunes_end	Hero_Oracle.FortunesEnd.Target	target	fact:server
 contact	sven_storm_bolt	Hero_Sven.StormBoltImpact	target	fact:server
 contact	tusk_ice_shards	Hero_Tusk.IceShards	world	fact:server
+damage	bloodseeker_blood_bath	hero_bloodseeker.bloodRite.silence	target	heard
+damage	invoker_chaos_meteor	Hero_Invoker.ChaosMeteor.Damage	target	heard
+damage	mirana_arrow	Hero_Mirana.ArrowImpact	target	fact:server
+damage	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Stun	target	heard
+damage	tusk_snowball	Hero_Tusk.Snowball.ProjectileHit	target	fact:server
 ability_proc	monkey_king_jingu_mastery	Hero_MonkeyKing.IronCudgel	caster	fact:server
 ability_proc	spirit_breaker_greater_bash	Hero_Spirit_Breaker.GreaterBash	target	fact:server
 ability_proc	zuus_static_field	Hero_Zuus.StaticField	target	fact:server
@@ -374,6 +383,33 @@ result:on	item_armlet	DOTA_Item.Armlet.Activate	caster	3592/3607
 result:on	witch_doctor_voodoo_restoration	Hero_WitchDoctor.Voodoo_Restoration	caster	1409/1410
 result:off	item_armlet	DOTA_Item.Armlet.DeActivate	caster	3124/3132
 result:off	witch_doctor_voodoo_restoration	Hero_WitchDoctor.Voodoo_Restoration.Off	caster	1098/1098
+phase:allies	abyssal_underlord_firestorm	Hero_AbyssalUnderlord.Firestorm.Start	world	heard
+phase:allies	abyssal_underlord_pit_of_malice	Hero_AbyssalUnderlord.PitOfMalice.Start	world	heard
+phase:allies	sandking_epicenter	Ability.SandKing_Epicenter.spell	caster	heard
+result:allies	abyssal_underlord_firestorm	Hero_AbyssalUnderlord.Firestorm.Cast	caster	heard
+result:allies	invoker_sun_strike	Hero_Invoker.SunStrike.Charge	world	1171/1212
+result:allies	kunkka_ghostship	Ability.Ghostship.bell	caster	heard
+result:allies	kunkka_torrent	Ability.pre.Torrent	world	heard
+result:allies	lina_light_strike_array	Ability.PreLightStrikeArray	world	heard
+result:allies	pugna_nether_blast	Hero_Pugna.NetherBlastPreCast	world	927/927
+result:allies	silencer_global_silence	Hero_Silencer.GlobalSilence.Cast	caster	heard
+result:allies	slark_dark_pact	Hero_Slark.DarkPact.PreCast	caster	heard
+result:allies	windrunner_powershot	Ability.PowershotPull	caster	6552/6552
+result:launched	windrunner_powershot	Ability.Powershot	caster	heard
+result:enemies	silencer_global_silence	Hero_Silencer.GlobalSilence.Effect	caster	heard
+after:delay	invoker_emp	Hero_Invoker.EMP.Discharge	world	fact:server
+after:delay	invoker_sun_strike	Hero_Invoker.SunStrike.Ignite	world	heard
+after:delay	kunkka_torrent	Ability.Torrent	world	heard
+after:delay	leshrac_split_earth	Hero_Leshrac.Split_Earth	world	heard
+after:delay	pugna_nether_blast	Hero_Pugna.NetherBlast	world	heard
+after:delay	slark_dark_pact	Hero_Slark.DarkPact.Cast	caster	heard
+after:delay:stomp_interval:total_ticks	largo_frogstomp	Hero_Largo.Frogstomp.Splash	world	heard
+after:delay:stomp_interval:total_ticks	largo_frogstomp	Hero_Largo.Frogstomp.Stomp	world	heard
+after:land_time	invoker_chaos_meteor	Hero_Invoker.ChaosMeteor.Impact	world	heard
+after:light_strike_array_delay_time	lina_light_strike_array	Ability.LightStrikeArray	world	heard
+after:tooltip_delay	kunkka_ghostship	Ability.Ghostship.crash	world	heard
+after:windup_time	centaur_hoof_stomp	Hero_Centaur.HoofStomp	caster	heard
+after:0:strike_delay:total_strikes	gyrocopter_call_down	Hero_Gyrocopter.CallDown.Fire	caster	heard
 channel	bane_fiends_grip	Hero_Bane.FiendsGrip.Cast	caster	fact:46
 channel	pugna_life_drain	Hero_Pugna.LifeDrain.Loop	caster	fact:server
 effect:modifier_abaddon_aphotic_shield	abaddon_aphotic_shield	Hero_Abaddon.AphoticShield.Loop	target	fact:3765
@@ -421,6 +457,8 @@ zone	puck_illusory_orb	Hero_Puck.Illusory_Orb	supplied	fact:server
 zone	rattletrap_rocket_flare	Hero_Rattletrap.Rocket_Flare.Travel	supplied	fact:server
 zone	sniper_shrapnel	Hero_Sniper.ShrapnelShatter	world	fact:server
 zone	warlock_upheaval	Hero_Warlock.Upheaval	world	fact:server
+rolls:land_time:travel_distance:travel_speed	invoker_chaos_meteor	Hero_Invoker.ChaosMeteor.Loop	supplied	heard
+rolls:vortex_duration:0:0	ancient_apparition_ice_vortex	Hero_Ancient_Apparition.IceVortex.lp	supplied	heard
 quiet	courier_take_stash_and_transfer_items	-	supplied	0/74499
 quiet	elder_titan_move_spirit	-	supplied	0/217
 quiet	invoker_exort	-	supplied	0/63557

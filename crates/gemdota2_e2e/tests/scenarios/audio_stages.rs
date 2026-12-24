@@ -1,0 +1,706 @@
+//! Spells that are heard more than once: the warning, the blast, and what rolls on from there. When
+//! each is heard, where, and by which side.
+use super::audio_casts::{Aim, Duel, STOP, stock};
+use dotaoss_proto::{
+    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, Team, Tick,
+};
+use gemdota2_audio::{
+    Action, Audience, Epoch, Follow, Listener, Perspective, Point, Sample, Seed, Source, VoiceId,
+};
+use gemdota2_engine::api::{Clock, Soundtrack, TerrainGrid};
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
+use gemdota2_testkit::{Expected, Manual, Server, expect};
+use std::collections::{BTreeMap, BTreeSet};
+
+const TICKS_PER_SECOND: u64 = 30;
+/// By how many ticks a blast may be heard before or after the match deals its damage.
+const SLACK: u64 = 1;
+const CASTER: usize = 0;
+const ENEMY: usize = 1;
+
+/// One sound that was started, the tick it was started on and the one it was stopped on.
+#[derive(Debug)]
+struct Heard {
+    name: String,
+    began: u64,
+    ended: Option<u64>,
+    source: Source,
+}
+
+/// What one seat was told and heard of a duel, by the tick of each.
+#[derive(Default)]
+struct Account {
+    heard: Vec<Heard>,
+    /// When the spell was cast, and when it hurt someone.
+    casts: Vec<u64>,
+    blows: Vec<u64>,
+    /// Where each source that moves was heard, on every tick.
+    places: BTreeMap<Follow, Vec<(u64, Point)>>,
+}
+
+impl Account {
+    /// How many ticks after the first cast each sound of this name was started.
+    fn after_cast(&self, name: &str) -> Vec<u64> {
+        let named = self.heard.iter().filter(|heard| heard.name == name);
+        let cast = self.casts.first().copied().expect("the spell was cast");
+        named
+            .map(|heard| heard.began.saturating_sub(cast))
+            .collect()
+    }
+
+    fn times(&self, name: &str) -> usize {
+        self.after_cast(name).len()
+    }
+
+    /// How many ticks after the first cast the match first dealt its damage.
+    fn blow(&self) -> Option<u64> {
+        Some(self.blows.first()? - self.casts.first()?)
+    }
+}
+
+/// `spell` is the last of `orders`.
+fn account(hero: HeroId, listens: usize, ticks: u64, orders: &[(u64, &str, Aim)]) -> Account {
+    let keys: Vec<&str> = orders.iter().map(|(_, key, _)| *key).collect();
+    let keys: Vec<&str> = keys.into_iter().filter(|key| *key != STOP).collect();
+    let spell = *keys.last().expect("a spell");
+    let spell = AbilityId::from_key(spell).expect("a stock ability");
+    let mut duel = Duel::new(hero, &keys);
+    duel.refresh();
+    let mut account = Account::default();
+    let mut told = 0;
+    let (track, _) = duel.follow(listens, ticks, orders, |tick, track, client| {
+        for event in &client.events()[told..] {
+            match event {
+                EventKind::AbilityCast { ability, .. } if *ability == spell => {
+                    account.casts.push(tick);
+                }
+                EventKind::Damaged { inflictor, .. }
+                    if *inflictor == Some(Inflictor::Ability(spell)) =>
+                {
+                    account.blows.push(tick);
+                }
+                _ => {}
+            }
+        }
+        told = client.events().len();
+        let sources = track.commands().iter().filter_map(|c| match c.action {
+            Action::Start(start) if start.parent.is_none() => match start.source {
+                Source::Follow(follow) => Some(follow),
+                _ => None,
+            },
+            _ => None,
+        });
+        for follow in sources.collect::<BTreeSet<_>>() {
+            if let Some(at) = track.place(Source::Follow(follow)) {
+                account.places.entry(follow).or_default().push((tick, at));
+            }
+        }
+    });
+    let on_tick = |at: u64| at.div_euclid(48_000 / TICKS_PER_SECOND) + 1;
+    let mut going: BTreeMap<VoiceId, usize> = BTreeMap::new();
+    for command in track.commands() {
+        match command.action {
+            Action::Start(start) if start.parent.is_none() => {
+                going.insert(start.id, account.heard.len());
+                account.heard.push(Heard {
+                    name: track.catalog().name(start.event).to_owned(),
+                    began: on_tick(command.header.at.0),
+                    ended: None,
+                    source: start.source,
+                });
+            }
+            Action::Stop { id, .. } => {
+                if let Some(index) = going.remove(&id) {
+                    account.heard[index].ended = Some(on_tick(command.header.at.0));
+                }
+            }
+            _ => {}
+        }
+    }
+    account
+}
+
+/// Stock holds the impact of a meteor back by up to 0.15 s, by chance.
+const HELD_BACK: u64 = 5;
+
+/// By this tick the two see each other.
+const IN_SIGHT: u64 = 45;
+
+/// How an Invoker brings a spell out, before he casts it on this tick.
+const INVOKED: u64 = 40;
+
+fn invoke(orbs: [&'static str; 3], spell: &'static str) -> Vec<(u64, &'static str, Aim)> {
+    let orbs = orbs.into_iter().chain(["invoker_invoke"]).zip(1..);
+    let orders = orbs.map(|(key, turn)| (turn * 6, key, Aim::Nobody));
+    orders.chain([(INVOKED, spell, Aim::Ground)]).collect()
+}
+
+fn near(a: u64, b: u64) -> bool {
+    a.abs_diff(b) <= SLACK
+}
+
+#[test]
+fn a_chaos_meteor_is_cast_lands_and_rolls_on_until_it_is_spent() {
+    let orders = invoke(
+        ["invoker_exort", "invoker_exort", "invoker_wex"],
+        "invoker_chaos_meteor",
+    );
+    let ours = account(HeroId::INVOKER, CASTER, 330, &orders);
+    let name = |stage: &str| format!("Hero_Invoker.ChaosMeteor.{stage}");
+    let landing = 13 * TICKS_PER_SECOND / 10;
+    expect(
+        [name("Cast"), name("Loop")].map(|name| ours.after_cast(&name)),
+        Expected::contract("it is heard from the cast on", [vec![0], vec![0]]),
+    );
+    let impact = ours.after_cast(&name("Impact"));
+    let [impact] = impact[..] else {
+        panic!("it landed {impact:?}");
+    };
+    expect(
+        (landing..=landing + HELD_BACK).contains(&impact),
+        Expected::contract("it is heard once more as it lands, 1.3 s later", true),
+    );
+    let rolling = ours.heard.iter().find(|heard| heard.name == name("Loop"));
+    let rolling = rolling.expect("the loop was heard");
+    let Source::Follow(meteor) = rolling.source else {
+        panic!("the loop stays where it began");
+    };
+    let cast = ours.casts[0];
+    let places = &ours.places[&meteor];
+    let east = |tick: u64| {
+        let at = places.iter().find(|(then, _)| *then == cast + tick);
+        at.expect("a place while it rolls").1.0[0]
+    };
+    let data = dotaoss_core::ability_data("invoker_chaos_meteor").expect("the stock numbers");
+    let value = |name| data.find(name).expect("a stock value");
+    // The hero has the eighth level of every orb.
+    let distance = value("travel_distance").at(7).int() as u64;
+    let speed = value("travel_speed").at(0).int() as u64;
+    let rolls = distance * TICKS_PER_SECOND / speed;
+    expect(
+        east(landing) - east(0),
+        Expected::contract("until it lands it is heard where it was aimed", 0),
+    );
+    let second = east(landing + TICKS_PER_SECOND) - east(landing);
+    expect(
+        second.abs_diff(speed as i32 * 1000) < 100,
+        Expected::contract("then it moves on as fast as the meteor rolls", true),
+    );
+    let ended = rolling.ended.expect("the loop comes to an end") - cast;
+    expect(
+        ended.abs_diff(landing + rolls) <= 2 * SLACK,
+        Expected::contract("and it ends when the meteor is spent", true),
+    );
+    expect(
+        ours.times(&name("Damage")) >= 2,
+        Expected::contract("whom it burns is heard again and again", true),
+    );
+}
+
+#[test]
+fn an_enemy_hears_a_chaos_meteor_being_cast_and_strike_but_not_where_it_will_come_down() {
+    let orders = invoke(
+        ["invoker_exort", "invoker_exort", "invoker_wex"],
+        "invoker_chaos_meteor",
+    );
+    let theirs = account(HeroId::INVOKER, ENEMY, 200, &orders);
+    let times = ["Cast", "Loop", "Impact"];
+    let times = times.map(|stage| theirs.times(&format!("Hero_Invoker.ChaosMeteor.{stage}")));
+    expect(
+        times,
+        Expected::contract(
+            "the point of the cast is not told to the other side",
+            [1, 0, 1],
+        ),
+    );
+}
+
+/// A spell that warns its own side: whose it is, how it is cast, the warning and the blast.
+type Warned = (
+    HeroId,
+    Vec<(u64, &'static str, Aim)>,
+    &'static str,
+    &'static str,
+);
+
+fn warned() -> Vec<Warned> {
+    let ground = |spell| vec![(1, spell, Aim::Ground)];
+    vec![
+        (
+            HeroId::LINA,
+            ground("lina_light_strike_array"),
+            "Ability.PreLightStrikeArray",
+            "Ability.LightStrikeArray",
+        ),
+        (
+            HeroId::KUNKKA,
+            ground("kunkka_torrent"),
+            "Ability.pre.Torrent",
+            "Ability.Torrent",
+        ),
+        (
+            HeroId::KUNKKA,
+            ground("kunkka_ghostship"),
+            "Ability.Ghostship.bell",
+            "Ability.Ghostship.crash",
+        ),
+        (
+            HeroId::PUGNA,
+            ground("pugna_nether_blast"),
+            "Hero_Pugna.NetherBlastPreCast",
+            "Hero_Pugna.NetherBlast",
+        ),
+        (
+            HeroId::INVOKER,
+            invoke(["invoker_exort"; 3], "invoker_sun_strike"),
+            "Hero_Invoker.SunStrike.Charge",
+            "Hero_Invoker.SunStrike.Ignite",
+        ),
+        (
+            HeroId::SLARK,
+            vec![(2, "slark_dark_pact", Aim::Nobody)],
+            "Hero_Slark.DarkPact.PreCast",
+            "Hero_Slark.DarkPact.Cast",
+        ),
+    ]
+}
+
+#[test]
+fn the_side_of_the_caster_hears_the_warning_and_the_blast() {
+    for (hero, orders, warning, blast) in warned() {
+        let ours = account(hero, CASTER, INVOKED + 130, &orders);
+        expect(
+            (ours.after_cast(warning), ours.times(blast)),
+            Expected::contract(warning, (vec![0], 1)),
+        );
+    }
+}
+
+#[test]
+fn an_enemy_hears_no_warning_and_only_the_blast_that_strikes_it() {
+    for (hero, orders, warning, blast) in warned() {
+        let theirs = account(hero, ENEMY, INVOKED + 130, &orders);
+        expect(
+            (theirs.times(warning), theirs.times(blast)),
+            Expected::contract(warning, (0, 1)),
+        );
+        let struck = theirs.blows[0] - theirs.casts[0];
+        expect(
+            theirs.after_cast(blast),
+            Expected::contract("it is heard on the tick on which it strikes", vec![struck]),
+        );
+    }
+}
+
+/// What each side hears of a spell as it is wound up and cast: only that of the caster, both, and
+/// only the other one.
+#[test]
+fn what_stock_plays_to_one_side_is_kept_from_the_other() {
+    let (ground, nobody) = (Aim::Ground, Aim::Nobody);
+    let nothing: &[&str] = &[];
+    for (hero, spell, aim, allies, both, enemies) in [
+        (
+            HeroId::ABYSSAL_UNDERLORD,
+            "abyssal_underlord_firestorm",
+            ground,
+            &[
+                "Hero_AbyssalUnderlord.Firestorm.Start",
+                "Hero_AbyssalUnderlord.Firestorm.Cast",
+            ][..],
+            nothing,
+            nothing,
+        ),
+        (
+            HeroId::ABYSSAL_UNDERLORD,
+            "abyssal_underlord_pit_of_malice",
+            ground,
+            &["Hero_AbyssalUnderlord.PitOfMalice.Start"],
+            &["Hero_AbyssalUnderlord.PitOfMalice"],
+            nothing,
+        ),
+        (
+            HeroId::SAND_KING,
+            "sandking_epicenter",
+            nobody,
+            &["Ability.SandKing_Epicenter.spell"],
+            nothing,
+            nothing,
+        ),
+        (
+            HeroId::WINDRUNNER,
+            "windrunner_powershot",
+            ground,
+            &["Ability.PowershotPull"],
+            &["Ability.Powershot"],
+            nothing,
+        ),
+        (
+            HeroId::SILENCER,
+            "silencer_global_silence",
+            nobody,
+            &["Hero_Silencer.GlobalSilence.Cast"],
+            nothing,
+            &["Hero_Silencer.GlobalSilence.Effect"],
+        ),
+    ] {
+        let heard = [CASTER, ENEMY].map(|listens| {
+            let account = account(hero, listens, 160, &[(IN_SIGHT, spell, aim)]);
+            let once = |cues: &[&str]| cues.iter().map(|cue| account.times(cue)).collect();
+            (account.casts.len(), [allies, both, enemies].map(once))
+        });
+        let all = |cues: &[&str], times: usize| vec![times; cues.len()];
+        expect(
+            heard,
+            Expected::contract(
+                spell,
+                [
+                    (1, [all(allies, 1), all(both, 1), all(enemies, 0)]),
+                    (1, [all(allies, 0), all(both, 1), all(enemies, 1)]),
+                ],
+            ),
+        );
+    }
+}
+
+/// Where a spell is aimed is told only once it is cast. Until then it is heard at its caster.
+#[test]
+fn a_cue_on_the_ground_is_heard_while_the_spell_is_wound_up() {
+    let spell = [(2, "dark_willow_terrorize", Aim::Ground)];
+    let ours = account(HeroId::DARK_WILLOW, CASTER, 60, &spell);
+    let cues = ["Hero_DarkWillow.Fear.Cast", "Hero_DarkWillow.Fear.Location"];
+    expect(
+        cues.map(|cue| ours.times(cue)),
+        Expected::contract("both cues of the wind-up are heard", [1, 1]),
+    );
+}
+
+#[test]
+fn whom_a_spell_strikes_is_heard_to_be_struck() {
+    for (hero, orders, impact) in [
+        (
+            HeroId::MIRANA,
+            vec![(2, "mirana_arrow", Aim::Ground)],
+            "Hero_Mirana.ArrowImpact",
+        ),
+        (
+            HeroId::TUSK,
+            vec![
+                (45, "tusk_launch_snowball", Aim::Nobody),
+                (2, "tusk_snowball", Aim::Foe),
+            ],
+            "Hero_Tusk.Snowball.ProjectileHit",
+        ),
+        (
+            HeroId::PANGOLIER,
+            vec![(2, "pangolier_gyroshell", Aim::Nobody)],
+            "Hero_Pangolier.Gyroshell.Stun",
+        ),
+        (
+            HeroId::BLOODSEEKER,
+            vec![(2, "bloodseeker_blood_bath", Aim::Ground)],
+            "hero_bloodseeker.bloodRite.silence",
+        ),
+    ] {
+        for listens in [CASTER, ENEMY] {
+            let account = account(hero, listens, 200, &orders);
+            let mut struck = account.heard.iter().filter(|heard| heard.name == impact);
+            let first = struck.next().map(|heard| heard.began);
+            let blow = account.blows.first().copied();
+            expect(
+                (first.is_some(), first),
+                Expected::contract(impact, (true, blow)),
+            );
+        }
+    }
+}
+
+/// What each spell is heard to do some time after its cast, by its values.
+#[test]
+fn a_blast_is_heard_as_the_match_deals_its_damage() {
+    let once = |spell, aim| vec![(2, spell, aim)];
+    let (ground, nobody) = (Aim::Ground, Aim::Nobody);
+    for (hero, orders, blast) in [
+        (
+            HeroId::LINA,
+            once("lina_light_strike_array", ground),
+            "Ability.LightStrikeArray",
+        ),
+        (
+            HeroId::KUNKKA,
+            once("kunkka_torrent", ground),
+            "Ability.Torrent",
+        ),
+        (
+            HeroId::KUNKKA,
+            once("kunkka_ghostship", ground),
+            "Ability.Ghostship.crash",
+        ),
+        (
+            HeroId::PUGNA,
+            once("pugna_nether_blast", ground),
+            "Hero_Pugna.NetherBlast",
+        ),
+        (
+            HeroId::LESHRAC,
+            once("leshrac_split_earth", ground),
+            "Hero_Leshrac.Split_Earth",
+        ),
+        (
+            HeroId::CENTAUR,
+            once("centaur_hoof_stomp", nobody),
+            "Hero_Centaur.HoofStomp",
+        ),
+        (
+            HeroId::SLARK,
+            once("slark_dark_pact", nobody),
+            "Hero_Slark.DarkPact.Cast",
+        ),
+        (
+            HeroId::INVOKER,
+            invoke(["invoker_exort"; 3], "invoker_sun_strike"),
+            "Hero_Invoker.SunStrike.Ignite",
+        ),
+        (
+            HeroId::INVOKER,
+            invoke(["invoker_wex"; 3], "invoker_emp"),
+            "Hero_Invoker.EMP.Discharge",
+        ),
+    ] {
+        let ours = account(hero, CASTER, INVOKED + 130, &orders);
+        let heard = ours.after_cast(blast);
+        let struck = ours
+            .blow()
+            .unwrap_or_else(|| panic!("{blast}: nobody was struck"));
+        println!("{blast}: heard {heard:?}, struck {struck}");
+        expect(
+            (heard.len(), heard.iter().all(|&at| near(at, struck))),
+            Expected::contract(blast, (1, true)),
+        );
+    }
+}
+
+#[test]
+fn a_spell_that_strikes_several_times_is_heard_each_time() {
+    let seconds = |number: u64, first: u64| {
+        let ticks = (0..number).map(|beat| first + beat * TICKS_PER_SECOND);
+        ticks.collect::<Vec<_>>()
+    };
+    let rockets = account(
+        HeroId::GYROCOPTER,
+        CASTER,
+        130,
+        &[(1, "gyrocopter_call_down", Aim::Ground)],
+    );
+    expect(
+        rockets.after_cast("Hero_Gyrocopter.CallDown.Fire"),
+        Expected::contract("three rockets leave a second apart", seconds(3, 0)),
+    );
+    let stomps = account(
+        HeroId::LARGO,
+        CASTER,
+        300,
+        &[(1, "largo_frogstomp", Aim::Ground)],
+    );
+    let data = dotaoss_core::ability_data("largo_frogstomp").expect("the stock numbers");
+    let number = data.find("total_ticks").expect("a stock value").at(3).int() as u64;
+    for sound in ["Hero_Largo.Frogstomp.Stomp", "Hero_Largo.Frogstomp.Splash"] {
+        expect(
+            stomps.after_cast(sound),
+            Expected::contract("each stomp of the frog is heard", seconds(number, 15)),
+        );
+    }
+}
+
+#[test]
+fn a_stomp_that_is_called_off_is_not_heard() {
+    let stomp = "centaur_hoof_stomp";
+    let orders = [(6, STOP, Aim::Nobody), (1, stomp, Aim::Nobody)];
+    let ours = account(HeroId::CENTAUR, CASTER, 60, &orders);
+    expect(
+        (
+            ours.casts.len(),
+            ours.blow(),
+            ours.times("Hero_Centaur.HoofStomp"),
+        ),
+        Expected::contract("he winds up, stops, and nothing comes of it", (1, None, 0)),
+    );
+}
+
+#[test]
+fn an_ice_vortex_is_heard_where_it_lies_until_it_is_gone() {
+    let vortex = "ancient_apparition_ice_vortex";
+    let ours = account(
+        HeroId::ANCIENT_APPARITION,
+        CASTER,
+        420,
+        &[(1, vortex, Aim::Ground)],
+    );
+    let data = dotaoss_core::ability_data(vortex).expect("the stock numbers");
+    let lies = data
+        .find("vortex_duration")
+        .expect("a stock value")
+        .at(3)
+        .int() as u64;
+    let lasting = ours
+        .heard
+        .iter()
+        .filter(|heard| heard.name == "Hero_Ancient_Apparition.IceVortex.lp");
+    let lasting: Vec<(u64, Option<u64>)> = lasting
+        .map(|heard| {
+            let since = |tick: u64| tick - ours.casts[0];
+            (since(heard.began), heard.ended.map(since))
+        })
+        .collect();
+    expect(
+        lasting,
+        Expected::contract(
+            "it goes round for as long as the vortex drags",
+            vec![(0, Some(lies * TICKS_PER_SECOND))],
+        ),
+    );
+}
+
+/// Every value that a row names is one of its ability, or the row would never be heard.
+#[test]
+fn what_comes_later_is_timed_by_values_that_the_ability_has() {
+    let bindings = &stock().bindings;
+    let named = bindings.sequels().flat_map(|(sequel, role)| {
+        let abilities = bindings.subjects(role);
+        abilities.flat_map(move |key| sequel.values().map(move |value| (key, value)))
+    });
+    let named: Vec<(&str, &str)> = named.collect();
+    let unknown = named.iter().filter(|(key, value)| {
+        let data = dotaoss_core::ability_data(key);
+        data.and_then(|data| data.find(value)).is_none()
+    });
+    let unknown: Vec<_> = unknown.collect();
+    expect(
+        (named.is_empty(), unknown),
+        Expected::contract("each value is there", (false, Vec::new())),
+    );
+}
+
+/// Who a listener is to whoever casts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listens {
+    Caster,
+    Ally,
+    Enemy,
+    Spectator,
+}
+
+/// What a listener hears within three seconds. The server tells it of a cast on the ground, unless
+/// that was out of its sight, and of the blow on a hero of the other side so many ticks later.
+fn told(spell: &str, listens: Listens, in_sight: bool, blow: Option<u32>) -> Vec<String> {
+    let server = Server::demo();
+    let [mut hero, _foe] = server.playing([HeroId::LINA, HeroId::PUDGE]);
+    let rate = hero.app().rate().expect("a rate");
+    let mut view = hero.frame().snapshot().clone();
+    let of = |team| {
+        let mut heroes = view.units.iter().filter(|unit| unit.hero.is_some());
+        heroes
+            .find(|unit| unit.team == team)
+            .expect("a hero in view")
+    };
+    let (own, foe) = (of(Team::Radiant).clone(), of(Team::Dire).id);
+    let mut ally = own.clone();
+    (ally.id, ally.owner) = (EntityId::new(4000, 0), None);
+    let (caster, victim) = match listens {
+        Listens::Caster | Listens::Spectator => (own.id, foe),
+        Listens::Ally => (ally.id, foe),
+        Listens::Enemy => (foe, own.id),
+    };
+    view.units.push(ally);
+    let ability = AbilityId::from_key(spell).expect("a stock ability");
+    // The other side is told neither where a spell is aimed nor how far it has been learned.
+    let aim = (listens != Listens::Enemy).then_some(own.pos);
+    let cast = EventKind::AbilityCast {
+        caster,
+        ability,
+        target: None,
+        point: aim,
+        level: aim.map(|_| 1),
+        facing: None,
+        audience: None,
+    };
+    let struck = EventKind::Damaged {
+        source: in_sight.then_some(caster),
+        target: victim,
+        amount: 100,
+        kind: DamageKind::Pure,
+        inflictor: Some(Inflictor::Ability(ability)),
+        removal: false,
+        critical: false,
+    };
+    let (bank, media) = stock().bank(&[spell]);
+    let (who, audience) = match listens {
+        Listens::Spectator => (Perspective::Spectator, Audience::Spectators),
+        _ => (
+            Perspective::Player { seat: 0, team: 0 },
+            Audience::Player(0),
+        ),
+    };
+    let seed = Seed {
+        match_id: 1,
+        perspective: 0,
+    };
+    let catalog = bank.catalog.clone();
+    let mut track = Soundtrack::new(catalog, Epoch::default(), who, seed, rate, 0);
+    track.bind(&bank.bindings).expect("bind the bank");
+    let [x, y] = [own.pos.x, own.pos.y].map(|v| v.to_int() * 1000);
+    let listener = Listener::new(Point([x, y, 0]), [1, 0, 0]).expect("a listener");
+    let now = Clock::new(Manual::default()).now().expect("a clock");
+    let mut world = start_live_seat(rate, Team::Radiant, 1, now);
+    for tick in 1..=90 {
+        view.tick = Tick::new(tick);
+        let mut facts = Vec::new();
+        facts.extend((tick == 1 && in_sight).then(|| cast.clone()));
+        facts.extend((blow == Some(tick - 1)).then(|| struck.clone()));
+        ingest_tick(&mut world, now, view.clone(), facts, |context| {
+            let ground = TerrainGrid::default();
+            let projected = track.project_tick(&context, listener, &ground);
+            projected.expect("project the tick");
+            let told = track.commits(&context, audience, 0, |_| Some(Fixed::ZERO));
+            told.expect("commit the facts");
+        })
+        .expect("one tick");
+        let end = Sample(u64::from(tick) * 48_000 / TICKS_PER_SECOND);
+        track.commit_until(end, &media).expect("commit the samples");
+    }
+    let started = track.commands().iter().filter_map(|c| match c.action {
+        Action::Start(start) if start.parent.is_none() => Some(start.event),
+        _ => None,
+    });
+    started
+        .map(|event| bank.catalog.name(event).to_owned())
+        .collect()
+}
+
+#[test]
+fn an_ally_and_a_spectator_hear_the_warning_that_an_enemy_does_not() {
+    for (_, orders, warning, _) in warned() {
+        let (_, spell, _) = orders.last().expect("a spell");
+        let heard = [
+            Listens::Caster,
+            Listens::Ally,
+            Listens::Spectator,
+            Listens::Enemy,
+        ];
+        let heard = heard.map(|listens| {
+            let sounds = told(spell, listens, true, None);
+            sounds.iter().filter(|name| *name == warning).count()
+        });
+        expect(heard, Expected::contract(warning, [1, 1, 1, 0]));
+    }
+}
+
+#[test]
+fn a_blast_out_of_the_fog_is_heard_by_whom_it_strikes() {
+    expect(
+        told("invoker_sun_strike", Listens::Enemy, false, Some(51)),
+        Expected::contract(
+            "nobody saw the cast, and the strike is heard as it hits",
+            vec!["Hero_Invoker.SunStrike.Ignite".to_owned()],
+        ),
+    );
+}

@@ -2,12 +2,13 @@
 //! the viewer sees now. The frame on screen, which is older, only moves them.
 use super::{
     Soundtrack,
-    scene::{Digest, name},
+    desk::rank,
+    scene::{Course, Digest, name},
 };
 use crate::api::{TerrainGrid, TickContext, WorldFrame, WorldPoint};
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::{EntityId, Fixed, SlotId, UnitView, Vec2, WorldView};
-use gemdota2_audio::{Emitter, Error, Listener, Point, View};
+use gemdota2_audio::{Emitter, Error, Follow, Listener, Point, Subject, View};
 
 /// How long a fallen unit can still be heard where it was seen to fall, and a missile where it was
 /// seen last. Neither the blow that felled it nor its last words are cut short by its body leaving
@@ -27,6 +28,8 @@ pub(super) struct Grants {
     emitters: BTreeMap<EntityId, Emitter>,
     /// Missiles that are heard as they fly.
     flights: BTreeMap<EntityId, Emitter>,
+    /// What no view shows on its way, by the number of its course.
+    courses: BTreeMap<u32, Emitter>,
     bodies: BTreeMap<EntityId, Body>,
     classes: BTreeMap<&'static str, Arc<str>>,
     selected: Option<EntityId>,
@@ -38,8 +41,10 @@ impl Grants {
         let emitters = bodies
             .chain(&self.emitters)
             .chain(&self.flights)
-            .map(|(&id, emitter)| (Soundtrack::emitter(id, 0), emitter.clone()))
-            .collect();
+            .map(|(&id, emitter)| (Soundtrack::emitter(id, 0), emitter.clone()));
+        let courses = self.courses.iter();
+        let courses = courses.map(|(&number, emitter)| (on_course(number), emitter.clone()));
+        let emitters = emitters.chain(courses).collect();
         View { listener, emitters }
     }
 
@@ -66,6 +71,17 @@ impl Grants {
             class,
             ..Emitter::default()
         }
+    }
+}
+
+/// What follows a course. No entity has its name, for that of one has 32 bits.
+pub(super) fn on_course(number: u32) -> Follow {
+    Follow {
+        subject: Subject {
+            name: 1 << 32 | u64::from(number),
+            generation: 0,
+        },
+        attachment: 0,
     }
 }
 
@@ -136,6 +152,7 @@ impl Soundtrack {
             }
         }
         self.grant_flights(view, terrain, until);
+        self.grant_courses(context, view, terrain, game_tick);
         // Both sides are told that a hero stands again. From then on it is heard where it is seen.
         let returned = |slot| digest.returned.contains(&slot) || self.scene.rose(view, slot);
         self.grants.bodies.retain(|id, body| {
@@ -175,6 +192,55 @@ impl Soundtrack {
         self.grants.bodies.extend(gone);
     }
 
+    /// Grant what the casts of this tick send on its way, and all that is still under way. The other
+    /// side is not told where a cast is aimed. One that is over fades where it came to.
+    fn grant_courses(
+        &mut self,
+        context: &TickContext<'_>,
+        view: &WorldView,
+        terrain: &TerrainGrid,
+        game_tick: i64,
+    ) {
+        let Some(desk) = &self.desk else {
+            return;
+        };
+        let second = i64::from(self.hz.get());
+        self.scene.arrive(game_tick - BODY_SECONDS * second);
+        for cast in context.casts() {
+            let (Some(from), caster) = (cast.point(), view.unit(cast.caster())) else {
+                continue;
+            };
+            let rank = |by| rank(caster, cast.level(), by);
+            for later in desk.sequels(cast.ability()) {
+                let Some([wait, distance, speed]) = later.way(rank) else {
+                    continue;
+                };
+                let stands = caster.map_or(from, |caster| caster.pos);
+                let begins = game_tick + wait * second / 1000;
+                let speed = speed.max(1);
+                self.scene.send(Course {
+                    number: 0,
+                    hook: later.hook,
+                    from,
+                    heading: [(from.x, stands.x), (from.y, stands.y)]
+                        .map(|(to, from)| i64::from(to.raw) - i64::from(from.raw)),
+                    begins,
+                    ends: begins + (distance * second + speed - 1) / speed,
+                    speed,
+                });
+            }
+        }
+        let courses = self.scene.courses().iter().map(|course| {
+            let at = course.at(game_tick << 16, second);
+            let emitter = Emitter {
+                point: thousandths(WorldPoint::at(at, terrain.height_at(at))),
+                ..Emitter::default()
+            };
+            (course.number, emitter)
+        });
+        self.grants.courses = courses.collect();
+    }
+
     /// Move granted emitters to where the frame on screen draws them, which is between two ticks. A
     /// unit or a missile that the frame does not draw yet keeps its place, and one no longer
     /// granted stays silent.
@@ -199,6 +265,12 @@ impl Soundtrack {
                     part_way([missile.pos, next], elapsed, i64::from(ticks) << 16)
                 });
                 emitter.point = on_ground(at);
+            }
+        }
+        let now = (frame.game_tick() << 16) + elapsed;
+        for course in self.scene.courses() {
+            if let Some(emitter) = self.grants.courses.get_mut(&course.number) {
+                emitter.point = on_ground(course.at(now, i64::from(self.hz.get())));
             }
         }
         let view = self.grants.view(listener);

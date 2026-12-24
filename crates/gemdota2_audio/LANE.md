@@ -41,6 +41,11 @@ the same ticks, and Native and Web pull the same samples from it.
   gives it changes as another ends. The loop of a missile moves with it, and between two ticks it is
   where the frame draws the missile. Stock keeps a second start of some sounds from the ears for a
   while. What lasts is not over by then, so it waits its turn and is heard after that.
+- **What comes after the cast.** No fact tells that a spell strikes some time after its cast or
+  rolls on from there. The values of the ability do, and the rows `after:` and `rolls:` name them.
+  Whoever is told where the cast was aimed hears each of these on its moment. Whoever is not hears
+  the blast where and when it deals its damage. A spell that winds up on its caster is no longer
+  heard once its effect there is gone, for then the caster has fallen or has called it off.
 - **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
   withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
   where the aimed unit stands, or else the caster.
@@ -48,7 +53,12 @@ the same ticks, and Native and Web pull the same samples from it.
   every missile that has a sound. Nothing else can sound. What was seen to fall can be heard there
   for ten more seconds, so the last blow and the last words are whole. A frame only moves those
   emitters. Purse, bag and refusals go to the player alone. The far end of an enemy's teleport is
-  heard only where the viewer has eyes on it.
+  heard only where the viewer has eyes on it. Stock keeps some
+  cues of a spell to the side of its caster: the warning of a Light Strike Array, a Torrent, a
+  Ghostship, a Nether Blast, a Sun Strike, a Firestorm and a Pit of Malice, and the first sound of
+  a Dark Pact, an Epicenter, a Powershot and a Global Silence, of which the other side has one of
+  its own. The rows `result:allies`, `phase:allies` and `result:enemies` do the same. What follows
+  is for everyone. Whoever watches both sides hears what the caster's side does.
 - **What a pointer is answered with.** Nothing, unless the style of the control names a sound or the
   control does something that has one. In build 7029 a hero card sounds as the pointer comes, a
   small button as it is pressed, a page of the menu and the shop as they open. No control sounds
@@ -70,14 +80,15 @@ the same ticks, and Native and Web pull the same samples from it.
 - **Faces.** The line that sounds moves the vertices of its speaker through the flex rules of the
   model, in the world and on the portrait.
 
-Known gaps: no fact tells the moment of what a spell does after a delay. Where the cast has a sound
-of its own, such as Torrent's, the later one is silent. Where it has none, such as Split Earth's,
-the later one is heard at the cast. The stance that Kez takes and whether Morphling replicates or
-returns are not told, and are silent. So are the loops of an Ice Vortex and a Chaos Meteor, which no
-view shows, and the music of Largo's songs, for none tells which he plays. A Chakram is heard at its
-thrower and a Black Hole at Enigma. A few spells have a sound for each form that they take, and only
-one of those is bound, such as that of Dragon Tail out of dragon form. Most sounds of an ability's
-impact are not bound yet. `calc_distant_dsp` has no filter, so a few far sounds play without their
+Known gaps: an enemy is told that a spell is wound up and not which, and hears no wind-up. Nor is it
+told where a Chaos Meteor rolls or an Ice Vortex lies, and it does not hear them go on. A blast that
+strikes nobody is silent for the other side. Of the meteors that a talent adds, and of the strikes
+of Cataclysm, one is heard. The end of a Kinetic Field and of an Earth Splitter is not bound. The
+stance that Kez takes and whether Morphling replicates or returns are not told, and are silent. So
+is the music of Largo's songs, for none tells which he plays. A Chakram is heard at its thrower and
+a Black Hole at Enigma. A few spells have a sound for each form that they take, and only one of
+those is bound, such as that of Dragon Tail out of dragon form. Most sounds of an ability's impact
+are not bound yet. `calc_distant_dsp` has no filter, so a few far sounds play without their
 muffling. `ui_startup` music and gank music are not played. The client has no order to sell an item
 yet, so the sound of a sale is bound and never heard. Nobody tells a client that a purchase was an
 expensive one or that a death ends in a reincarnation, and the lines for those stay unsaid. The

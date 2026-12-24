@@ -63,6 +63,8 @@ enum Part {
     Ambience,
     Interface,
     Animation,
+    /// What a spell does some time after its cast.
+    Sequel,
 }
 
 /// A cue that may start with more clips than this, as the score does, is waited for until it names

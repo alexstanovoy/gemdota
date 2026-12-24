@@ -42,7 +42,7 @@ fn stock() -> &'static Stock {
         let mut bindings = Bindings::read(&mut read).expect("the stock bindings");
         bindings.load_units(&mut cook, &mut read);
         bindings.resolve(&cook);
-        let results = Trigger::results().filter_map(|label| bindings.result(label));
+        let results = bindings.results();
         let roles = Trigger::ABILITY.into_iter().chain(Trigger::ITEM);
         let roles: BTreeSet<Trigger> = roles.chain(results).collect();
         let subjects = || abilities().chain(items());
@@ -81,7 +81,7 @@ fn stock() -> &'static Stock {
 impl Stock {
     /// All that facts about `subject` may start.
     fn told(&self, roles: &[Trigger], subject: &str) -> Vec<&Binding> {
-        let results = Trigger::results().filter_map(|label| self.bindings.result(label));
+        let results = self.bindings.results();
         let roles = roles.iter().copied().chain(results);
         roles
             .flat_map(|role| self.bindings.bindings(role, subject))
@@ -272,7 +272,7 @@ fn no_clip_of_a_trivia_question_is_heard_beside_a_sound_known_to_start() {
     let bindings = &stock().bindings;
     let is_clip = |bound: &Binding| bound.evidence == Evidence::Script;
     let (mut alone, mut beside) = (0, Vec::new());
-    let results = Trigger::results().filter_map(|label| bindings.result(label));
+    let results = bindings.results();
     let telling: Vec<Trigger> = Trigger::TELLING.into_iter().chain(results).collect();
     for subject in abilities().chain(items()) {
         let told = telling.iter().copied();
@@ -333,7 +333,7 @@ fn is_endless(catalog: &Arc<Catalog>, media: &Media, event: EventId, seed: u64) 
 fn nothing_that_happens_once_starts_a_sound_without_an_end() {
     let stock = stock();
     let bindings = &stock.bindings;
-    let results = Trigger::results().filter_map(|label| bindings.result(label));
+    let results = bindings.results();
     let roles = Trigger::ABILITY.into_iter().chain(Trigger::ITEM);
     // An animation ends what it has started.
     let units = Trigger::UNIT.into_iter();

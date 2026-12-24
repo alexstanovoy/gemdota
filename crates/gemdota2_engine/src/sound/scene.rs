@@ -6,10 +6,11 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{
-    AbilityId, ActionPhaseView, EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, Inflictor,
-    ItemId, PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    AbilityId, ActionPhaseView, EntityId, EventKind, Fixed, GoldAward, GoldAwardKind, HeroId,
+    Inflictor, ItemId, PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2,
+    WorldView,
 };
-use gemdota2_audio as audio;
+use gemdota2_audio::{self as audio, HookId};
 
 /// One unit as the viewer last saw it.
 #[derive(Clone, Copy)]
@@ -85,8 +86,79 @@ pub(super) enum Loop {
     /// there before it. The number that a view gives a zone tells only its place in that view.
     Zone(AbilityId, Team, [i32; 2], u32),
     Flight(EntityId),
+    /// By the number of the course.
+    Course(u32),
     Depart(SlotId),
     Arrive(SlotId),
+}
+
+/// What a spell has sent on its way, where no view shows it: from where it was aimed, for a while,
+/// and then on along a straight line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Course {
+    pub number: u32,
+    pub hook: HookId,
+    pub from: Vec2,
+    /// Which way it goes, of any length.
+    pub heading: [i64; 2],
+    /// The game ticks on which it sets out and is over.
+    pub begins: i64,
+    pub ends: i64,
+    /// How far it goes in a second, in map units.
+    pub speed: i64,
+}
+
+impl Course {
+    /// Where it is on a game tick, in Q16. Once it is over it stays where it came to.
+    pub fn at(&self, game_tick: i64, second: i64) -> Vec2 {
+        let ticks = (game_tick.min(self.ends << 16) - (self.begins << 16)).max(0);
+        let [x, y] = self.heading.map(i128::from);
+        let length = (x * x + y * y).unsigned_abs().isqrt().max(1) as i128;
+        // In the units of [`Fixed`], which has as many bits of fraction as the tick.
+        let gone = i128::from(ticks) * i128::from(self.speed);
+        let along = |way: i128| (gone * way / (length * i128::from(second))) as i32;
+        let raw = |from: Fixed, way| Fixed {
+            raw: from.raw.saturating_add(along(way)),
+        };
+        Vec2 {
+            x: raw(self.from.x, x),
+            y: raw(self.from.y, y),
+        }
+    }
+}
+
+/// What a spell will sound like once it has wound up, for as long as its effect on the caster shows
+/// that it still does.
+#[derive(Clone, Copy)]
+pub(super) struct Windup {
+    pub caster: EntityId,
+    pub ability: AbilityId,
+    pub key: audio::Key,
+    pub due: i64,
+}
+
+impl Windup {
+    /// Whether the effect of a spell on its caster shows it winding up.
+    pub fn shows(view: &WorldView, caster: EntityId, ability: AbilityId) -> bool {
+        let laid = Some(Inflictor::Ability(ability));
+        let caster = view.unit(caster);
+        caster.is_some_and(|unit| unit.effects.iter().any(|effect| effect.inflictor == laid))
+    }
+}
+
+/// Blasts, courses or windups one match may have under way.
+const MAX_SEQUELS: usize = 64;
+/// How many ticks a blast may come early or late, as the simulator rounds its delay.
+const SLACK_TICKS: i64 = 2;
+/// Blows of one spell closer than this belong to the same cast.
+const CAST_SECONDS: i64 = 5;
+
+/// Put one more under way. The oldest gives way when there are too many.
+fn push<T>(under_way: &mut Vec<T>, one: T) {
+    if under_way.len() >= MAX_SEQUELS {
+        under_way.remove(0);
+    }
+    under_way.push(one);
 }
 
 /// What the public board says of a seat.
@@ -106,6 +178,14 @@ pub(super) struct Scene {
     board: BTreeMap<SlotId, Standing>,
     pub missiles: BTreeMap<EntityId, Missile>,
     pub loops: BTreeMap<Loop, audio::Key>,
+    courses: Vec<Course>,
+    /// Courses begun in this epoch.
+    launched: u32,
+    windups: Vec<Windup>,
+    /// Blasts yet to come at a place that this side was not told, and when they are due.
+    blasts: Vec<(AbilityId, i64)>,
+    /// When each spell with a blast struck last, or will.
+    struck: BTreeMap<AbilityId, i64>,
     /// Lasting sounds started in this epoch. Each needs an occurrence of its own.
     pub started: u64,
     pub night: Option<bool>,
@@ -123,6 +203,71 @@ pub(super) struct Scene {
 }
 
 impl Scene {
+    pub fn courses(&self) -> &[Course] {
+        &self.courses
+    }
+
+    /// Follow a course that has just begun.
+    pub fn send(&mut self, course: Course) {
+        self.launched += 1;
+        let number = self.launched;
+        push(&mut self.courses, Course { number, ..course });
+    }
+
+    /// Forget the courses that were over before this game tick.
+    pub fn arrive(&mut self, before: i64) {
+        self.courses.retain(|course| course.ends >= before);
+    }
+
+    pub fn wind_up(&mut self, windup: Windup) {
+        push(&mut self.windups, windup);
+    }
+
+    /// What was to be heard of the spells that no longer wind up, because their casters fell or
+    /// called them off.
+    pub fn called_off(&mut self, view: &WorldView, game_tick: i64) -> Vec<audio::Key> {
+        self.windups.retain(|windup| windup.due > game_tick);
+        let shows = |windup: &Windup| Windup::shows(view, windup.caster, windup.ability);
+        let gone = self.windups.iter().filter(|windup| !shows(windup));
+        let gone = gone.map(|windup| windup.key).collect();
+        self.windups.retain(shows);
+        gone
+    }
+
+    /// A blast that comes on game tick `due`. Unless this side was told where, it is heard where it
+    /// strikes.
+    pub fn expect(&mut self, ability: AbilityId, due: i64, told_where: bool) {
+        if !told_where {
+            push(&mut self.blasts, (ability, due));
+        }
+        self.struck_on(ability, due);
+    }
+
+    /// Whether a blow on this game tick is the first of a blast of `ability`. One that is no
+    /// `surprise` must be due. This side may see nothing of an enemy's before it strikes.
+    pub fn strikes(
+        &mut self,
+        ability: AbilityId,
+        game_tick: i64,
+        second: i64,
+        surprise: bool,
+    ) -> bool {
+        self.blasts
+            .retain(|(_, due)| due + SLACK_TICKS >= game_tick);
+        let mut blasts = self.blasts.iter();
+        let is_due = |due: i64| due - SLACK_TICKS <= game_tick;
+        let due = blasts.position(|&(of, due)| of == ability && is_due(due));
+        let last = self.struck.get(&ability);
+        let rested = last.is_none_or(|last| game_tick - last > CAST_SECONDS * second);
+        self.struck_on(ability, game_tick);
+        due.map(|index| self.blasts.remove(index)).is_some() || surprise && rested
+    }
+
+    fn struck_on(&mut self, ability: AbilityId, game_tick: i64) {
+        let last = self.struck.entry(ability).or_insert(game_tick);
+        *last = game_tick.max(*last);
+    }
+
     pub fn seen(&self, view: &WorldView, id: EntityId) -> Option<Seen> {
         view.unit(id)
             .map(Seen::of)

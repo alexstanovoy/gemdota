@@ -2,7 +2,7 @@
 //! Trigger identity always comes from an event, authored marker or local action.
 #[cfg(feature = "cook")]
 use crate::Cooker;
-use crate::{Audience, AudioEngine, Catalog, Cue, Error, EventId, Request, Source};
+use crate::{Audience, AudioEngine, Catalog, Cue, Error, EventId, Request, Sequel, Source};
 #[cfg(feature = "cook")]
 use heatel::keyvalues::{self, Kv};
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,6 +100,15 @@ impl Trigger {
     pub const TEAM_RESULTS: [&'static str; 2] = ["radiant", "dire"];
     /// On what something is used.
     pub const TARGET_RESULTS: [&'static str; 2] = ["creep", "hero"];
+    /// Told to those on the side of the user, and to whoever watches both. Stock warns them alone
+    /// of what a spell is about to do.
+    pub const ALLIES_RESULT: &'static str = "allies";
+    /// The same as a spell is being wound up.
+    pub const ALLIES_WINDUP: &'static str = "phase:allies";
+    /// Told to those on the other side.
+    pub const ENEMIES_RESULT: &'static str = "enemies";
+    /// What a spell or an item threw has left the hand.
+    pub const LAUNCHED_RESULT: &'static str = "launched";
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,
@@ -168,7 +177,7 @@ impl Trigger {
         Self::ZoneStart,
     ];
     /// What tells the sound of a use, when that starts or while what it leaves behind lasts. The
-    /// results of a use, as [`Self::results`] names them, tell it as well.
+    /// results of a use, as [`Bindings::results`] lists them, tell it as well.
     pub const TELLING: [Self; 11] = [
         Self::AbilityCast,
         Self::AbilityProc,
@@ -203,15 +212,29 @@ impl Trigger {
         Self::World,
     ];
 
-    /// Every public result that a fact tells of an ability or an item.
-    pub fn results() -> impl Iterator<Item = &'static str> {
+    /// Whether a label is that of something which happens once with a use of an ability or an item,
+    /// or after it: a result that a fact tells, or what the ability goes on to do.
+    fn is_result(label: &str) -> bool {
         let told = [
             Self::BLOW_RESULTS,
             Self::TOGGLE_RESULTS,
             Self::TEAM_RESULTS,
             Self::TARGET_RESULTS,
         ];
-        told.into_iter().flatten()
+        let own = [
+            Self::ALLIES_RESULT,
+            Self::ALLIES_WINDUP,
+            Self::ENEMIES_RESULT,
+            Self::LAUNCHED_RESULT,
+        ];
+        let mut told = told.into_iter().flatten().chain(own);
+        let is_after = matches!(Sequel::parse(label), Some(Sequel::After { .. }));
+        is_after || told.any(|told| told == label)
+    }
+
+    fn results(outcomes: &BTreeMap<String, OutcomeId>) -> impl Iterator<Item = Self> {
+        let told = outcomes.iter().filter(|(label, _)| Self::is_result(label));
+        told.map(|(_, id)| Self::Result(*id))
     }
 
     fn private(self) -> bool {
@@ -652,13 +675,13 @@ impl Bindings {
     }
 
     fn edges(&mut self) -> Result<(), crate::AudioError> {
+        self.edge_table(include_str!("../data/edges_6997.tsv"))?;
+        self.edge_table(include_str!("../data/edges_742a.tsv"))
+    }
+
+    fn edge_table(&mut self, table: &str) -> Result<(), crate::AudioError> {
         use crate::AudioError;
-        let tables = [
-            include_str!("../data/edges_6997.tsv"),
-            include_str!("../data/edges_742a.tsv"),
-        ];
-        let rows = tables.into_iter().flat_map(str::lines);
-        for row in rows.filter(|s| !s.starts_with('#')) {
+        for row in table.lines().filter(|row| !row.starts_with('#')) {
             let [edge, key, event, source, witness]: [&str; 5] = row
                 .split('\t')
                 .collect::<Vec<_>>()
@@ -668,11 +691,20 @@ impl Bindings {
                 self.quiet.insert(key.to_owned());
                 continue;
             }
-            let (edge, modifier) = match edge.split_once(':') {
+            // What the engine finds a row by, where its role alone does not tell: the modifier of an
+            // effect, or the values that time a sequel.
+            let (edge, label) = match edge.split_once(':') {
                 Some(("effect", modifier)) => ("effect", Some(modifier)),
+                Some((kind @ ("after" | "rolls"), _)) => {
+                    if Sequel::parse(edge).is_none() {
+                        let detail = format!("{edge} of {key} lacks a value of the ability");
+                        return Err(AudioError::InvalidValue(detail));
+                    }
+                    (kind, Some(edge))
+                }
                 _ => (edge, None),
             };
-            if edge == "effect" && modifier.is_none_or(str::is_empty) {
+            if edge == "effect" && label.is_none_or(str::is_empty) {
                 let detail = format!("the effect of {key} names no modifier");
                 return Err(AudioError::InvalidValue(detail));
             }
@@ -681,6 +713,7 @@ impl Bindings {
                 "plant" => Trigger::TreePlanted,
                 "cast" => Trigger::AbilityCast,
                 "phase" => Trigger::CastStart,
+                Trigger::ALLIES_WINDUP => self.outcome(edge)?,
                 "contact" => Trigger::Contact,
                 "point" => Trigger::PointStrike,
                 "from" => Trigger::ChannelOrigin,
@@ -688,7 +721,8 @@ impl Bindings {
                 "spawn" => Trigger::Spawned,
                 "return" => Trigger::Return,
                 "release" => Trigger::Release,
-                "zone" => Trigger::ZoneStart,
+                "zone" | "rolls" => Trigger::ZoneStart,
+                "after" => self.outcome(label.unwrap_or_default())?,
                 "effect" => Trigger::EffectStart,
                 "detonate" => Trigger::Detonated,
                 "ally" => Trigger::ItemAlly,
@@ -727,6 +761,13 @@ impl Bindings {
             } else {
                 Evidence::Observed
             };
+            // What only one side is told does not start with every windup as well.
+            if edge == Trigger::ALLIES_WINDUP
+                && let Some(bound) = self.rows.get_mut(&Trigger::CastStart)
+                && let Some(bound) = bound.get_mut(key)
+            {
+                bound.retain(|bound| !bound.event.eq_ignore_ascii_case(event));
+            }
             // What has a moment, a condition or a lifetime of its own does not start with every
             // cast or use as well.
             if matches!(
@@ -745,8 +786,8 @@ impl Bindings {
                     }
                 }
             }
-            let modifier = modifier.map(|name| self.outcome(name)).transpose()?;
-            for role in [Some(trigger), modifier].into_iter().flatten() {
+            let labelled = label.map(|label| self.outcome(label)).transpose()?;
+            for role in BTreeSet::from_iter([Some(trigger), labelled].into_iter().flatten()) {
                 self.add(role, key, event, evidence);
                 self.source(role, key, event, origin, evidence);
             }
@@ -768,8 +809,7 @@ impl Bindings {
     fn stand_in(&mut self, cook: &Cooker) {
         let known = self.roots().map(str::to_ascii_lowercase);
         let known: BTreeSet<String> = known.collect();
-        let results = Trigger::results().filter_map(|label| self.result(label));
-        let telling: Vec<Trigger> = Trigger::TELLING.into_iter().chain(results).collect();
+        let telling: Vec<Trigger> = Trigger::TELLING.into_iter().chain(self.results()).collect();
         for (subject, quiz) in std::mem::take(&mut self.quizzes) {
             let event = quiz.event.to_ascii_lowercase();
             let told = |role: &Trigger| !self.bindings(*role, &subject).is_empty();
@@ -991,6 +1031,14 @@ impl Bindings {
     pub fn result(&self, label: &str) -> Option<Trigger> {
         self.outcomes.get(label).copied().map(Trigger::Result)
     }
+    /// Every role that a use of an ability or an item raises by its result, or later.
+    pub fn results(&self) -> impl Iterator<Item = Trigger> {
+        Trigger::results(&self.outcomes)
+    }
+    /// Every sequel of a spell that has a sound, and the role that it raises.
+    pub fn sequels(&self) -> impl Iterator<Item = (Sequel<'_>, Trigger)> {
+        sequels(&self.outcomes)
+    }
     /// Distinguish unbound definitions from missing simulation edges. Never
     /// manufacture an event from the spelling of a skill or item.
     pub fn unbound(&self, kind: Definition, trigger: Trigger) -> impl Iterator<Item = &str> {
@@ -1042,6 +1090,11 @@ impl Bindings {
     }
 }
 
+fn sequels(outcomes: &BTreeMap<String, OutcomeId>) -> impl Iterator<Item = (Sequel<'_>, Trigger)> {
+    let labels = outcomes.iter();
+    labels.filter_map(|(label, id)| Some((Sequel::parse(label)?, Trigger::Result(*id))))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HookId(usize);
 #[derive(Default)]
@@ -1055,6 +1108,14 @@ impl Hooks {
     /// results and withheld values have no generic fallback.
     pub fn result(&self, label: &str) -> Option<Trigger> {
         self.outcomes.get(label).copied().map(Trigger::Result)
+    }
+    /// Every role that a use of an ability or an item raises by its result, or later.
+    pub fn results(&self) -> impl Iterator<Item = Trigger> {
+        Trigger::results(&self.outcomes)
+    }
+    /// Every sequel of a spell that has a sound, and the role that it raises.
+    pub fn sequels(&self) -> impl Iterator<Item = (Sequel<'_>, Trigger)> {
+        sequels(&self.outcomes)
     }
     pub fn lookup(&self, trigger: Trigger, subject: &str) -> Option<HookId> {
         self.keys.get(&trigger)?.get(subject).copied()
@@ -1258,5 +1319,51 @@ impl Hooks {
             }
         }
         Ok(RegistryHooks(output))
+    }
+}
+
+#[cfg(all(test, feature = "cook"))]
+mod tests {
+    use super::*;
+
+    fn refused(row: &str) -> String {
+        let read = Bindings::default().edge_table(row);
+        read.expect_err("a row that lacks something").to_string()
+    }
+
+    #[test]
+    fn an_effect_that_names_no_modifier_is_refused() {
+        for edge in ["effect", "effect:"] {
+            let row = format!("{edge}\tsome_spell\tA.Sound\ttarget\tfact:server");
+            let error = refused(&row);
+            let reason = "the effect of some_spell names no modifier";
+            assert!(error.contains(reason), "{edge}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_sequel_that_names_too_few_values_is_refused() {
+        for edge in ["after:", "after:delay:interval", "rolls:land_time"] {
+            let row = format!("{edge}\tsome_spell\tA.Sound\tworld\theard");
+            let error = refused(&row);
+            let reason = format!("{edge} of some_spell lacks a value of the ability");
+            assert!(error.contains(&reason), "{edge}: {error}");
+        }
+    }
+
+    #[test]
+    fn what_is_told_apart_no_longer_starts_with_every_cast() {
+        let mut bindings = Bindings::default();
+        let table = "cast\tsome_spell\tA.Sound\tworld\t1/1\n\
+                     result:allies\tsome_spell\ta.sound\tworld\theard\n\
+                     after:duration\tsome_spell\tA.Later\tworld\theard";
+        bindings.edge_table(table).expect("the rows");
+        let cast = bindings.events(Trigger::AbilityCast, "some_spell");
+        assert_eq!(cast.count(), 0);
+        let told: Vec<&str> = bindings
+            .results()
+            .flat_map(|role| bindings.events(role, "some_spell"))
+            .collect();
+        assert_eq!(told, ["A.Later", "a.sound"]);
     }
 }

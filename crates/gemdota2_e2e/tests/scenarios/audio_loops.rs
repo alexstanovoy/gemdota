@@ -627,6 +627,7 @@ fn between_two_ticks_a_missile_is_heard_where_the_frame_draws_it() {
 const COURSES: &str = "
 abaddon: 1 abaddon_aphotic_shield own: Hero_Abaddon.AphoticShield.Loop
 alchemist: 1 alchemist_acid_spray ground: Hero_Alchemist.AcidSpray
+ancient_apparition: 1 ancient_apparition_ice_vortex ground: Hero_Ancient_Apparition.IceVortex.lp
 arc_warden: 1 arc_warden_spark_wraith ground: Hero_ArcWarden.SparkWraith.Loop
 bane: 1 bane_nightmare foe: Hero_Bane.Nightmare.Loop
 bane: 1 bane_fiends_grip foe: Hero_Bane.FiendsGrip Hero_Bane.FiendsGrip.Cast
@@ -640,6 +641,8 @@ earth_spirit: 1 earth_spirit_rolling_boulder ground: Hero_EarthSpirit.RollingBou
 ember_spirit: 1 ember_spirit_searing_chains nobody: Hero_EmberSpirit.SearingChains.Burn Hero_EmberSpirit.SearingChains.Target
 ember_spirit: 1 ember_spirit_fire_remnant ground, 60 ember_spirit_activate_fire_remnant ground: Hero_EmberSpirit.FireRemnant.Activate
 enigma: 1 enigma_black_hole ground: Hero_Enigma.BlackHole.Cast
+invoker: 6 invoker_exort nobody, 12 invoker_exort nobody, 18 invoker_wex nobody, \
+    24 invoker_invoke nobody, 40 invoker_chaos_meteor ground: Hero_Invoker.ChaosMeteor.Loop
 lich: 1 lich_chain_frost foe: Hero_Lich.ChainFrostLoop
 lich: 1 lich_sinister_gaze foe: Hero_Lich.SinisterGaze.Cast Hero_Lich.SinisterGaze.Target
 lion: 1 lion_mana_drain foe: Hero_Lion.ManaDrain
