@@ -2,19 +2,24 @@
 //! who fight in them are there and move.
 use super::{
     attack_projectiles::attack_pack_dir,
+    combat_feel::coins::coins_in_the_air,
     deterministic_capture::native_harness,
     gpu_permit,
     looks::{hold, looks_pack_dir},
     pack_cache::ensure_dual_pack,
     screen::{Screen, at},
 };
-use dotaoss_proto::{StatusFlags, UnitKind, Vec2};
+use dotaoss_proto::{Fixed, StatusFlags, UnitKind, UnitView, Vec2};
 use gemdota2_cooker::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{Control, Input, Perspective, Tick};
 use gemdota2_feed::Match;
-use gemdota2_testkit::capture::{
-    looks,
-    world_actors::{self, WORLD_STAGES},
+use gemdota2_testkit::{
+    Expected,
+    capture::{
+        looks,
+        world_actors::{self, WORLD_STAGES},
+    },
+    expect,
 };
 use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
@@ -105,7 +110,70 @@ fn whoever_there_is_memory_to_draw_also_moves() {
         hold("some are drawn", is_drawn, (missing, heroes, all));
         let moves = heroes.moving == heroes.drawn;
         hold("whoever is drawn moves", moves, (missing, heroes));
+        let refused = screen.presenter.residency_failures();
+        hold("something had no room", refused > 0, (missing, refused));
+        for _ in 0..FRAMES / 3 {
+            screen.settle();
+        }
+        let again = screen.presenter.residency_failures() - refused;
+        hold(
+            "what had no room is not tried again in every frame",
+            again == 0,
+            (missing, refused, again),
+        );
+        // The match goes on as if there had always been room.
+        screen.presenter.set_gpu_max_bytes(2 * whole);
+        for _ in 0..FRAMES {
+            screen.settle();
+        }
+        let heroes = Bodies::of(&screen, is_hero);
+        let all_move = heroes.are_all_moving();
+        hold("with more room all come", all_move, (missing, heroes));
+        let refused_since = screen.presenter.residency_failures() - refused;
+        hold("and nothing is refused", refused_since == 0, refused_since);
     }
+}
+
+/// Coins fly up from a creep as the recording plays over its fall. Whoever jumps over that sees a
+/// creep that has been gone for some time.
+#[test]
+fn coins_fly_from_a_last_hit_that_is_played_and_from_none_that_is_jumped_over() {
+    const SIZE: [u32; 2] = [640, 360];
+    const BEFORE: u32 = 20;
+    const AFTER: u32 = 6;
+    let native = native_harness();
+    let pack = looks_pack_dir(native);
+    let _gpu = gpu_permit();
+    let fell = looks::last_hit_tick();
+    let mut screen = play(looks::replay().to_vec(), pack, SIZE);
+    let jump = |screen: &mut Screen, tick: u32| {
+        let seek = Input::Transport(Control::Seek(Tick::new(tick)));
+        let now = at(screen.now);
+        screen.presenter.input(now, seek).expect("jump there");
+        for _ in 0..4 {
+            screen.settle();
+        }
+    };
+    let coins = |screen: &Screen| coins_in_the_air(screen.presenter.client());
+    let tick = |screen: &Screen| {
+        let shown = screen.presenter.match_snapshot(at(screen.now));
+        shown.frame.expect("the recording is on").header().tick
+    };
+    jump(&mut screen, fell - BEFORE);
+    let before = coins(&screen);
+    // The coins are in the air for over a second.
+    while tick(&screen) < fell + AFTER {
+        screen.settle();
+    }
+    let played = coins(&screen);
+    jump(&mut screen, fell - BEFORE);
+    let back = coins(&screen);
+    jump(&mut screen, fell + AFTER);
+    let jumped = coins(&screen);
+    expect(
+        [before, played, back, jumped],
+        Expected::contract("coins only where the fall itself is seen", [0, 1, 0, 0]),
+    );
 }
 
 /// How many pixels in the middle of the screen change while whoever the camera is on walks or
@@ -172,6 +240,29 @@ impl Watched {
     }
 }
 
+/// The middle between the two living heroes that are the nearest to each other.
+fn where_heroes_meet(screen: &Screen) -> Option<Vec2> {
+    let shown = screen.presenter.match_snapshot(at(screen.now));
+    let units = shown.frame.as_ref()?.units().map(|unit| unit.observation());
+    let is_there = |unit: &&UnitView| {
+        let is_away = unit.statuses.bits & StatusFlags::OUT_OF_GAME != 0;
+        is_hero(unit.kind) && !unit.is_illusion && unit.hp > 0 && !is_away
+    };
+    let heroes: Vec<Vec2> = units.filter(is_there).map(|unit| unit.pos).collect();
+    let pairs = heroes.iter().enumerate().flat_map(|(at, one)| {
+        let others = heroes[at + 1..].iter();
+        others.map(|other| [*one, *other])
+    });
+    let [one, other] = pairs.min_by_key(|[one, other]| (*one - *other).length_squared())?;
+    let middle = |a: Fixed, b: Fixed| Fixed {
+        raw: a.raw / 2 + b.raw / 2,
+    };
+    Some(Vec2 {
+        x: middle(one.x, other.x),
+        y: middle(one.y, other.y),
+    })
+}
+
 #[test]
 fn heroes_and_lane_creeps_move_wherever_a_recording_is_sought_to() {
     let watched = Watched::new();
@@ -193,6 +284,13 @@ fn heroes_and_lane_creeps_move_wherever_a_recording_is_sought_to() {
         for _ in 0..60 {
             screen.settle();
         }
+        if let Some(place) = where_heroes_meet(&screen) {
+            screen.presenter.focus_point(at(screen.now), place);
+            for _ in 0..4 {
+                screen.settle();
+            }
+            screen.save(&format!("recorded_match_{tick}"));
+        }
         let heroes = Bodies::of(&screen, is_hero);
         hold("all heroes move", heroes.are_all_moving(), (tick, heroes));
         let creeps = Bodies::of(&screen, is_lane_creep);
@@ -210,7 +308,6 @@ fn heroes_and_lane_creeps_move_wherever_a_recording_is_sought_to() {
             hold("a creep stirs", stirred > 200, (tick, stirred));
             creeps_seen += 1;
         }
-        screen.save(&format!("recorded_match_{tick}"));
         println!("tick {tick}: heroes {heroes:?}, creeps {creeps:?}");
     }
     hold("there are lane creeps", creeps_seen > 0, creeps_seen);

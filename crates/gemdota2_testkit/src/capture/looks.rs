@@ -93,7 +93,7 @@ pub const FORM_STAGES: [LookStage; 5] = [
         4000,
         52_000,
     ),
-    change("bex_howling_mass", "npc_dota_hero_bex", 4000, 17_500),
+    ROLLS_AWAY,
     change(
         "lone_druid_true_form",
         "npc_dota_hero_lone_druid",
@@ -105,6 +105,8 @@ pub const FORM_STAGES: [LookStage; 5] = [
         [250, 0],
     ),
 ];
+
+const ROLLS_AWAY: LookStage = change("bex_howling_mass", "npc_dota_hero_bex", 4000, 17_500);
 
 /// What takes a body out of the world for a while, and last what leaves it where all can see it,
 /// though nothing can touch it.
@@ -174,6 +176,17 @@ impl LookStage {
             fraction_q16: 0,
             camera,
             ..spec
+        }
+    }
+
+    /// The bare ground at a place of the stage, long after the one of `FORM_STAGES` that rolls away
+    /// has left it.
+    #[must_use]
+    pub fn ground(id: &str, at: [i32; 2], pack: &Path) -> FrameSpec {
+        FrameSpec {
+            id: format!("look_ground_{id}"),
+            camera: CameraTarget::FocusPoint(at),
+            ..ROLLS_AWAY.spec(LookMoment::After, pack)
         }
     }
 
@@ -329,6 +342,12 @@ fn recording() -> &'static Recording {
 #[must_use]
 pub fn replay() -> &'static [u8] {
     &recording().replay
+}
+
+/// The tick on which a creep falls to a last hit in it.
+#[must_use]
+pub fn last_hit_tick() -> u32 {
+    recording().fell
 }
 
 /// Every hero the stages need, by the keys their packs are asked for.

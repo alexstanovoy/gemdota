@@ -214,6 +214,127 @@ fn a_form_takes_the_place_of_the_body_in_the_world_and_on_the_portrait_until_it_
     }
 }
 
+/// The bare ground behind each form, by its spell.
+fn grounds() -> &'static BTreeMap<String, FrameCapture> {
+    static GROUNDS: OnceLock<BTreeMap<String, FrameCapture>> = OnceLock::new();
+    GROUNDS.get_or_init(|| {
+        let native = native_harness();
+        let ground = |stage: &LookStage| {
+            let [_, during, _] = moments(Group::Forms, stage);
+            let at = subject(stage, during)
+                .pos_q16
+                .map(|part| (part + (1 << 15)) >> 16);
+            LookStage::ground(stage.spell.id, at, looks_pack_dir(native))
+        };
+        let specs = FORM_STAGES.each_ref().map(ground);
+        let _gpu = super::gpu_permit();
+        let frames = native.capture_batch(&specs).expect("capture the ground");
+        let grounds = specs.into_iter().map(|spec| spec.id).zip(frames).collect();
+        save(&grounds);
+        grounds
+    })
+}
+
+/// The longest run of what is there, over gaps of up to four pixels.
+fn longest_run(is_there: impl Iterator<Item = bool>) -> usize {
+    let (mut longest, mut began, mut last) = (0, None, 0);
+    for (at, _) in is_there.enumerate().filter(|(_, is_there)| *is_there) {
+        if at > last + 5 {
+            began = None;
+        }
+        last = at;
+        longest = longest.max(at + 1 - *began.get_or_insert(at));
+    }
+    longest
+}
+
+/// How wide a body is on the screen below its health bar, and how high to the right of that.
+fn size_on_screen(frame: &FrameCapture, ground: &FrameCapture, left: u32) -> [usize; 2] {
+    const BAR: [u32; 2] = [1030, 500];
+    let changed = |area: Area| -> Vec<bool> {
+        let pairs = pixels(frame, area).zip(pixels(ground, area));
+        pairs
+            .map(|(with, without)| (0..3).any(|part| (with[part] - without[part]).abs() > 48))
+            .collect()
+    };
+    let below = changed([left, BAR[1], 1220 - left, 260]);
+    let rows = below.chunks((1220 - left) as usize);
+    let beside = changed([BAR[0], 300, 190, 460]);
+    let columns = (0..190).map(|column| longest_run(beside.chunks(190).map(|row| row[column])));
+    [
+        rows.map(|row| longest_run(row.iter().copied()))
+            .max()
+            .unwrap_or(0),
+        columns.max().unwrap_or(0),
+    ]
+}
+
+/// The ball that lies on its flesh is far larger than its model at rest, which is 145 pixels wide.
+#[test]
+fn a_form_takes_as_much_of_the_screen_as_in_the_game() {
+    // Measured the same way on film of build 7029. What another hero covers there is left out.
+    let known = [
+        ("dragon_knight_elder_dragon_form", 915, 166..203),
+        ("terrorblade_metamorphosis", 915, 140..141),
+        ("bex_howling_mass", 700, 258..259),
+        ("lone_druid_true_form", 915, 134..137),
+        ("lion_voodoo", 915, 67..113),
+    ];
+    for (stage, (id, left, width)) in FORM_STAGES.iter().zip(known) {
+        let [_, during, _] = moments(Group::Forms, stage);
+        let ground = &grounds()[&format!("look_ground_{id}")];
+        let eyes = during.camera.eye.iter().zip(ground.camera.eye);
+        let moved = eyes
+            .map(|(one, other)| (one - other).abs())
+            .fold(0., f32::max);
+        let is_same_place = moved < 1.;
+        hold("seen from the same place", is_same_place, (id, moved));
+        let seen = size_on_screen(during, ground, left);
+        // Limbs, wings and what flies about are not where they are on the film.
+        let widths = width.start * 3 / 4..width.end * 5 / 4;
+        hold("as wide", widths.contains(&seen[0]), (id, seen, widths));
+        if stage.subject() == BALL {
+            // 226 to 238 on film.
+            hold("as high", (190..=260).contains(&seen[1]), (id, seen));
+        }
+    }
+}
+
+/// Who rolls away as a ball.
+const BALL: &str = "npc_dota_hero_bex";
+
+fn portrait_of(id: &str) -> &'static FrameCapture {
+    let mut stages = FORM_STAGES.iter();
+    let stage = stages.find(|stage| stage.spell.id == id).expect("a stage");
+    moments(Group::Forms, stage)[1]
+}
+
+/// The game shows the hero and not the ball: a black shape on yellow, whose eyes glow green.
+#[test]
+fn the_portrait_of_who_rolls_away_shows_glowing_eyes_in_the_dark() {
+    const EYES: [Area; 2] = [[583, 968, 12, 18], [595, 968, 14, 18]];
+    let frame = portrait_of("bex_howling_mass");
+    let dark = count(frame, PORTRAIT, |pixel| pixel.into_iter().max() < Some(45));
+    let yellow = count(frame, PORTRAIT, |[r, g, b]| r > 100 && g > 100 && b < 50);
+    let green = |[r, g, b]: [i32; 3]| g > 90 && g - r > 35 && g - b > 15;
+    let eyes = EYES.map(|eye| count(frame, eye, green));
+    // Film of build 7029 has 5526 and 5907, 1486 and 1121, and 16 to 26 in both eyes.
+    hold("a dark shape", dark > 4500, dark);
+    hold("on a yellow ground", yellow > 800, yellow);
+    hold("both eyes glow", eyes.iter().all(|&eye| eye >= 3), eyes);
+}
+
+#[test]
+fn the_eyes_and_the_mouth_of_a_demon_glow_on_its_portrait() {
+    const MOUTH: Area = [585, 1000, 33, 40];
+    let frame = portrait_of("terrorblade_metamorphosis");
+    let cyan = |[r, g, b]: [i32; 3]| b > 170 && g > 150 && b - r > 40;
+    let [all, mouth] = [PORTRAIT, MOUTH].map(|area| count(frame, area, cyan));
+    // 407 on film of build 7029, and 37 without the glow.
+    hold("the glow", (250..1300).contains(&all), all);
+    hold("of the mouth", mouth > 100, mouth);
+}
+
 /// Petals lie strewn over the edge of a path. The dirt over most of them has a later place in the
 /// order of the map.
 #[test]
@@ -276,6 +397,13 @@ fn is_white([r, g, b]: [i32; 3]) -> bool {
     r.min(g).min(b) > 150
 }
 
+/// Her portrait is lit for a bright backdrop, and darker than those of others.
+fn is_dim_white([r, g, b]: [i32; 3]) -> bool {
+    r.min(g).min(b) > 100
+}
+
+const BEX_EYE: Area = [595, 966, 10, 6];
+
 fn face(name: &str) -> &'static FrameCapture {
     &Group::Faces.frames()[&format!("face_{name}")]
 }
@@ -291,7 +419,7 @@ fn eyes_under_a_shade_show_their_iris_and_their_white() {
     }
     let amber = count(face("marci"), marci[0], is_amber);
     hold("the eye has its iris", amber > 30, amber);
-    let white = count(face("bex"), [595, 966, 10, 6], is_white);
+    let white = count(face("bex"), BEX_EYE, is_dim_white);
     hold("the eye has its white", white > 5, white);
 }
 
@@ -325,9 +453,52 @@ fn portraits_blink_and_open_their_eyes_again() {
     let [before, shut, after] = seen;
     let blinks = before >= 3 && shut == 0 && after >= 3;
     hold("the eye shuts and opens again", blinks, seen);
-    let white = |name| count(face(name), [595, 966, 10, 6], is_white);
+    let white = |name| count(face(name), BEX_EYE, is_dim_white);
     let seen = ["bex", "bex_blinks"].map(white);
     hold("the eye shuts", seen[0] > 5 && seen[1] == 0, seen);
+}
+
+/// Build 7029 has her smile on her portrait, also while her eyes are shut: her upper teeth show,
+/// and hang lower in the middle than at both ends, and the corner of her mouth is drawn up over
+/// them. A mouth at rest is shut, and shows none.
+#[test]
+fn a_portrait_smiles_with_raised_corners_and_its_upper_teeth() {
+    const MOUTH: Area = [600, 985, 20, 8];
+    for name in ["bex", "bex_blinks"] {
+        let light = pixels(face(name), MOUTH).map(|[r, g, b]| r.min(g).min(b));
+        let across = MOUTH[2] as usize;
+        let light = light.enumerate();
+        let light: Vec<_> = light
+            .map(|(at, light)| ([at % across, at / across], light))
+            .collect();
+        let teeth: Vec<_> = light.iter().filter(|(_, light)| *light > 130).collect();
+        hold(
+            "the upper teeth show",
+            teeth.len() > 10,
+            (name, teeth.len()),
+        );
+        let columns = || teeth.iter().map(|([column, _], _)| *column);
+        let ends = [columns().min(), columns().max()].map(Option::unwrap_or_default);
+        // In hundredths of a row, down from the top.
+        let height = |from: usize, to: usize| {
+            let there = teeth.iter().filter(|([x, _], _)| (from..=to).contains(x));
+            let rows: Vec<_> = there.map(|([_, y], _)| y * 100).collect();
+            rows.iter().sum::<usize>() / rows.len().max(1)
+        };
+        let middle = (ends[0] + ends[1]) / 2;
+        let bow = [
+            height(ends[0], ends[0] + 1),
+            height(middle - 1, middle + 2),
+            height(ends[1] - 1, ends[1]),
+        ];
+        let hangs = bow[0] + 25 <= bow[1] && bow[2] + 25 <= bow[1];
+        hold("they hang lower in the middle", hangs, (name, bow));
+        let beside = light.iter().filter(|([column, _], _)| *column < ends[0]);
+        let corner = beside.min_by_key(|(_, light)| *light);
+        let corner = corner.map(|([_, row], _)| row * 100);
+        let is_drawn_up = corner.is_some_and(|row| row < bow[0]);
+        hold("the corner is drawn up", is_drawn_up, (name, corner, bow));
+    }
 }
 
 fn news(name: &str) -> &'static FrameCapture {
@@ -381,14 +552,14 @@ fn a_mark_on_the_map_stands_where_it_was_set_with_the_sign_of_its_kind() {
         marks.count(),
         Expected::contract("no mark whose time is over", 0),
     );
-    let is_blue = |[r, _, b]: [i32; 3]| b - r > 90;
+    let is_blue = |[r, _, b]: [i32; 3]| b - r > 70;
     let is_bright = |[r, g, b]: [i32; 3]| r.min(g).min(b) > 200;
     let is_red = |[r, g, _]: [i32; 3]| r - g > 120;
     // At least so many pixels on the ground, white ones in the sign over it, and red ones there.
     let kinds = [
-        ("ping", "ping_world", [2500, 150, 0]),
+        ("ping", "ping_world", [600, 150, 0]),
         ("ping_danger", "ping_danger_x", [1200, 0, 0]),
-        ("ping_on_my_way", "ping_waypoint", [0, 0, 250]),
+        ("ping_on_my_way", "ping_waypoint", [150, 0, 250]),
     ];
     for (name, system, least) in kinds {
         let frame = news(name);
@@ -412,6 +583,50 @@ fn a_mark_on_the_map_stands_where_it_was_set_with_the_sign_of_its_kind() {
         let before = count(gone, ground, is_blue) + count(gone, over, is_red);
         hold("nothing is left of the mark", before == 0, (name, before));
     }
+}
+
+/// What a mark adds to the red, the green and the blue of an area's pixels.
+fn added(mark: &FrameCapture, area: Area) -> Vec<[i32; 3]> {
+    let pairs = pixels(mark, area).zip(pixels(news("ping_gone"), area));
+    pairs
+        .map(|(with, without)| [0, 1, 2].map(|channel| with[channel] - without[channel]))
+        .collect()
+}
+
+/// In build 7029 the beam adds 48 to 136 of green and 91 to 206 of blue all the way up.
+#[test]
+fn a_cyan_beam_stands_between_the_ground_and_the_sign_of_a_mark() {
+    let is_cyan = |[red, green, blue]: [i32; 3]| red < 40 && green > 45 && blue > 90;
+    for (name, system) in [("ping", "ping_world"), ("ping_on_my_way", "ping_waypoint")] {
+        let frame = news(name);
+        let mark = effect(frame, &format!("particles/ui_mouseactions/{system}.vpcf"));
+        let ends = [mark.points[0], mark.points[1]].map(|point| pixel_of(point, frame));
+        let width = |tenth| {
+            let [x, y] = [0, 1].map(|axis| {
+                let [ground, sign] = ends.map(|end| end[axis]);
+                ground + (sign - ground) * tenth / 10
+            });
+            let across = added(frame, [(x - 10) as u32, y as u32, 20, 1]);
+            across.into_iter().filter(|&pixel| is_cyan(pixel)).count()
+        };
+        let widths: Vec<_> = (1..=7).map(width).collect();
+        let is_a_beam = widths.iter().all(|width| (1..=16).contains(width));
+        hold("the beam is whole and slender", is_a_beam, (name, widths));
+    }
+}
+
+/// In build 7029 the glow adds 39 to 62 of blue to the ground at its middle, and no more than 111.
+#[test]
+fn the_glow_of_a_mark_tints_the_ground_and_does_not_hide_it() {
+    let frame = news("ping");
+    let mark = effect(frame, "particles/ui_mouseactions/ping_world.vpcf");
+    let [x, y] = pixel_of(mark.points[0], frame);
+    let below = [(x - 40) as u32, (y + 8) as u32, 80, 28];
+    let mut blue: Vec<_> = added(frame, below).iter().map(|added| added[2]).collect();
+    blue.sort_unstable();
+    let [middle, most] = [blue[blue.len() / 2], blue[blue.len() * 99 / 100]];
+    hold("a tint", (30..=70).contains(&middle), middle);
+    hold("the ground shows through", most < 120, most);
 }
 
 /// These start a browser. Gates find them by the name of this module.

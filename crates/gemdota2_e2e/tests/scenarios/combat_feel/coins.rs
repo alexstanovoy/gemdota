@@ -3,6 +3,8 @@ use super::super::sounds::places::Stage;
 use dotaoss_proto::{
     EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, RuneKind, SlotId, Team, UnitKind,
 };
+use gemdota2_assets::dota_7029_constants::LAST_HIT_COINS_PARTICLE;
+use gemdota2_client::Client;
 use gemdota2_testkit::{Expected, expect};
 
 const COINS: &str = "General.Coins";
@@ -51,6 +53,83 @@ fn heard(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> Vec<S
 fn rings(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usize {
     let heard = heard(kind, event);
     heard.iter().filter(|name| *name == COINS).count()
+}
+
+/// How many times coins fly up as the last unit on a quiet stage falls.
+fn throws(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usize {
+    let mut stage = Stage::open();
+    let body = stage.stand(0, stage.enemy.clone(), kind);
+    stage.raised([], 3);
+    let event = event(&stage, body);
+    let fallen = stage.view().units.pop().expect("who falls");
+    let lies = EventKind::UnitDeathPose {
+        unit: body,
+        at: fallen.pos,
+        facing: fallen.facing,
+        audience: None,
+    };
+    stage.tell([lies, event]);
+    coins_in_the_air(&stage.ear.client)
+}
+
+/// The last hits whose coins fly now.
+pub fn coins_in_the_air(client: &Client) -> usize {
+    let effects = client.live_effects();
+    let coins = effects.filter(|effect| *effect.tree.definition.path == *LAST_HIT_COINS_PARTICLE);
+    coins.count()
+}
+
+const CREEPS: [UnitKind; 5] = [
+    UnitKind::CreepMelee,
+    UnitKind::CreepFlagbearer,
+    UnitKind::CreepRanged,
+    UnitKind::CreepSiege,
+    UnitKind::CreepNeutral,
+];
+
+/// Build 7029 throws them for these alone, on a fall that the player themself brought about.
+#[test]
+fn coins_fly_up_once_from_every_kind_of_creep_the_player_hits_last() {
+    let last_hit = |stage: &Stage, body| fall(body, Some(stage.hero.id), Some(41), vec![]);
+    let thrown = CREEPS.map(|kind| throws(kind, last_hit));
+    expect(
+        thrown,
+        Expected::contract("coins once for each creep", [1; CREEPS.len()]),
+    );
+}
+
+#[test]
+fn no_coins_fly_up_from_a_deny_a_hero_a_building_or_what_others_kill() {
+    let last_hit = |stage: &Stage, body| fall(body, Some(stage.hero.id), Some(41), vec![]);
+    let deny = |stage: &Stage, body| {
+        let mut denied = last_hit(stage, body);
+        if let EventKind::Died { denied, .. } = &mut denied {
+            *denied = true;
+        }
+        denied
+    };
+    let hero_kill = |stage: &Stage, body| {
+        let own = award(GoldAwardKind::KillBounty, 240, 240);
+        fall(body, Some(stage.hero.id), Some(240), vec![own])
+    };
+    let by_a_tower = |stage: &Stage, body| fall(body, Some(stage.tower), Some(41), vec![]);
+    let by_itself = |_: &Stage, body| fall(body, None, Some(41), vec![]);
+    let falls = [
+        ("a deny", throws(UnitKind::CreepMelee, deny)),
+        (
+            "a deny of a ranged creep",
+            throws(UnitKind::CreepRanged, deny),
+        ),
+        ("a hero", throws(UnitKind::Hero, hero_kill)),
+        ("a tower", throws(UnitKind::Tower, last_hit)),
+        ("a courier", throws(UnitKind::Courier, last_hit)),
+        ("hit by a tower", throws(UnitKind::CreepMelee, by_a_tower)),
+        ("hit by nobody", throws(UnitKind::CreepMelee, by_itself)),
+    ];
+    expect(
+        falls,
+        Expected::contract("no coins", falls.map(|(fall, _)| (fall, 0))),
+    );
 }
 
 #[test]

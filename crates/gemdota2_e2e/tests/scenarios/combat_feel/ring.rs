@@ -36,6 +36,14 @@ fn a_ring_goes_with_its_aim_at_once_also_while_the_game_stands_still() {
     );
 }
 
+/// The height that all of these are within a unit of. None if they are not at one height, or none.
+fn height_of_all(mut heights: impl Iterator<Item = f32>) -> Option<i32> {
+    let first = heights.next()?.round();
+    heights
+        .all(|height| (height - first).abs() < 1.0)
+        .then_some(first as i32)
+}
+
 #[test]
 fn a_ring_lies_on_the_ground_all_the_way_around() {
     let mut player = Player::with(&["blink"]);
@@ -47,32 +55,33 @@ fn a_ring_lies_on_the_ground_all_the_way_around() {
     let raw = |v: f32| dotaoss_proto::Fixed {
         raw: (v * 65536.0) as i32,
     };
-    let mut worst = Vec::new();
+    let mut seen = Vec::new();
     for tick in 1..=3 {
         let at = ring.start.at.micros() + tick * 33_333;
         let at = gemdota2_particles::GameTime::from_micros(at);
         sim.advance(at, &ring.points).expect("a step of the ring");
-        let mut off = 0_f32;
-        let mut lines = 0;
+        let mut lines = Vec::new();
         sim.root().render(|batch| {
-            lines += 1;
-            for sample in batch.samples() {
+            let heights = batch.samples().map(|sample| {
                 let [x, y, z] = sample.position.to_array();
                 let ground = dotaoss_proto::Vec2 {
                     x: raw(x),
                     y: raw(y),
                 };
                 let ground = terrain.height_at(ground).raw as f32 / 65536.0;
-                // Stock holds the shadow of the ring 2 units over the ground, and its edge and what
-                // is lit inside it 20.
-                let held = [2.0, 20.0].map(|height| (z - ground - height).abs());
-                off = off.max(held[0].min(held[1]));
-            }
+                z - ground
+            });
+            lines.push(height_of_all(heights));
         });
-        worst.push(off < 1.0 && lines == 3);
+        lines.sort_unstable();
+        seen.push(lines);
     }
     expect(
-        worst,
-        Expected::owner("on the ground from its first picture on", vec![true; 3]),
+        seen,
+        Expected::owner(
+            "its shadow 2 units over the ground, its edge and what is lit inside it 20, from its \
+             first picture on",
+            vec![vec![Some(2), Some(20), Some(20)]; 3],
+        ),
     );
 }
