@@ -10,7 +10,7 @@ use dotaoss_proto::{
     Inflictor, ItemId, PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2,
     WorldView,
 };
-use gemdota2_audio::{self as audio, HookId};
+use gemdota2_audio::{self as audio, Follow, HookId, Origins, Time};
 
 /// One unit as the viewer last saw it.
 #[derive(Clone, Copy)]
@@ -86,8 +86,8 @@ pub(super) enum Loop {
     /// there before it. The number that a view gives a zone tells only its place in that view.
     Zone(AbilityId, Team, [i32; 2], u32),
     Flight(EntityId),
-    /// By the number of the course.
-    Course(u32),
+    /// By what follows the course.
+    Course(Follow),
     Depart(SlotId),
     Arrive(SlotId),
 }
@@ -96,7 +96,8 @@ pub(super) enum Loop {
 /// and then on along a straight line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Course {
-    pub number: u32,
+    /// The game tick of the cast that sent it.
+    pub sent: i64,
     pub hook: HookId,
     pub from: Vec2,
     /// Which way it goes, of any length.
@@ -127,6 +128,82 @@ impl Course {
     }
 }
 
+/// One thing that a spell does some time after its cast.
+#[derive(Clone, Copy)]
+pub(super) struct Sequel {
+    pub hook: HookId,
+    pub key: audio::Key,
+    pub caster: EntityId,
+    pub ability: AbilityId,
+    pub origins: Origins,
+    /// The game tick of the cast.
+    pub sent: i64,
+    /// When it comes: the game tick, and the very moment.
+    pub due: i64,
+    pub at: Time,
+    /// Whether it is one of several, each of which strikes by itself.
+    pub repeats: bool,
+    /// Whether it comes to nothing once its effect on the caster is gone.
+    pub winds_up: bool,
+}
+
+/// What the spells of a match bring about later, as this side was told of each cast. No view shows
+/// it, so it is kept for whenever the match is joined anew or a recording taken back.
+#[derive(Default)]
+pub(super) struct Aftermath {
+    /// By what follows each. That has the number of the cast, and so the oldest comes first.
+    courses: BTreeMap<Follow, Course>,
+    sequels: BTreeMap<audio::Key, Sequel>,
+}
+
+/// How much of that is kept, of each kind.
+const MAX_REMEMBERED: usize = 1024;
+
+impl Aftermath {
+    pub fn send(&mut self, emitter: Follow, course: Course) {
+        remember(&mut self.courses, emitter, course);
+    }
+
+    pub fn expect(&mut self, sequel: Sequel) {
+        remember(&mut self.sequels, sequel.key, sequel);
+    }
+
+    pub fn course(&self, emitter: Follow) -> Option<&Course> {
+        self.courses.get(&emitter)
+    }
+
+    /// The courses that had begun by a game tick and were not over so many ticks before it.
+    pub fn courses(&self, game_tick: i64, ago: i64) -> impl Iterator<Item = (Follow, &Course)> {
+        let courses = self
+            .courses
+            .iter()
+            .map(|(emitter, course)| (*emitter, course));
+        courses.filter(move |(_, course)| course.sent <= game_tick && game_tick - ago < course.ends)
+    }
+
+    /// What the casts before a game tick had yet to do, or did within so many ticks before it.
+    pub fn sequels(&self, game_tick: i64, ago: i64) -> Vec<Sequel> {
+        let sequels = self.sequels.values().copied();
+        let sequels =
+            sequels.filter(|sequel| sequel.sent < game_tick && game_tick - ago <= sequel.due);
+        sequels.collect()
+    }
+}
+
+/// Keep one more. For one too many the oldest is forgotten, unless a recording was taken back: what
+/// came later than this will be told again.
+fn remember<K: Copy + Ord, V>(kept: &mut BTreeMap<K, V>, key: K, one: V) {
+    kept.insert(key, one);
+    if kept.len() > MAX_REMEMBERED {
+        let is_latest = kept.last_key_value().is_some_and(|(last, _)| *last == key);
+        if is_latest {
+            kept.pop_first();
+        } else {
+            kept.pop_last();
+        }
+    }
+}
+
 /// What a spell will sound like once it has wound up, for as long as its effect on the caster shows
 /// that it still does.
 #[derive(Clone, Copy)]
@@ -146,7 +223,7 @@ impl Windup {
     }
 }
 
-/// Blasts, courses or windups one match may have under way.
+/// Blasts or windups one match may have under way.
 const MAX_SEQUELS: usize = 64;
 /// How many ticks a blast may come early or late, as the simulator rounds its delay.
 const SLACK_TICKS: i64 = 2;
@@ -178,9 +255,7 @@ pub(super) struct Scene {
     board: BTreeMap<SlotId, Standing>,
     pub missiles: BTreeMap<EntityId, Missile>,
     pub loops: BTreeMap<Loop, audio::Key>,
-    courses: Vec<Course>,
-    /// Courses begun in this epoch.
-    launched: u32,
+    pub aftermath: Aftermath,
     windups: Vec<Windup>,
     /// Blasts yet to come at a place that this side was not told, and when they are due.
     blasts: Vec<(AbilityId, i64)>,
@@ -203,20 +278,12 @@ pub(super) struct Scene {
 }
 
 impl Scene {
-    pub fn courses(&self) -> &[Course] {
-        &self.courses
-    }
-
-    /// Follow a course that has just begun.
-    pub fn send(&mut self, course: Course) {
-        self.launched += 1;
-        let number = self.launched;
-        push(&mut self.courses, Course { number, ..course });
-    }
-
-    /// Forget the courses that were over before this game tick.
-    pub fn arrive(&mut self, before: i64) {
-        self.courses.retain(|course| course.ends >= before);
+    /// Begin anew with nothing but what this side was told of the spells.
+    pub fn renewed(&mut self) -> Self {
+        Self {
+            aftermath: core::mem::take(&mut self.aftermath),
+            ..Self::default()
+        }
     }
 
     pub fn wind_up(&mut self, windup: Windup) {
@@ -516,4 +583,25 @@ fn critical(item: ItemId) -> bool {
     let strikes = dotaoss_core::item_def(item).map(|def| def.carried.strikes);
     let crit = |strike: &dotaoss_core::Strike| matches!(strike, dotaoss_core::Strike::Crit { .. });
     strikes.is_some_and(|strikes| strikes.iter().any(crit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_just_told_is_kept_whichever_way_the_recording_was_taken() {
+        let full = MAX_REMEMBERED as u64;
+        let told = |ticks: &mut dyn Iterator<Item = u64>| {
+            let mut kept = BTreeMap::new();
+            for tick in ticks {
+                remember(&mut kept, tick, ());
+                assert!(kept.contains_key(&tick), "{tick}");
+            }
+            (kept.len() as u64, *kept.first_key_value().expect("one").0)
+        };
+        assert_eq!(told(&mut (0..full + 10)), (full, 10));
+        // Taken back to before all that is known.
+        assert_eq!(told(&mut (100..full + 100).chain(0..10)), (full, 0));
+    }
 }

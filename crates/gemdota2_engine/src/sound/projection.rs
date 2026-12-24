@@ -7,7 +7,7 @@ use super::{
 };
 use crate::api::{TerrainGrid, TickContext, WorldFrame, WorldPoint};
 use alloc::{collections::BTreeMap, sync::Arc};
-use dotaoss_proto::{EntityId, Fixed, SlotId, UnitView, Vec2, WorldView};
+use dotaoss_proto::{EntityId, EventKind, Fixed, SlotId, UnitView, Vec2, WorldView};
 use gemdota2_audio::{Emitter, Error, Follow, Listener, Point, Subject, View};
 
 /// How long a fallen unit can still be heard where it was seen to fall, and a missile where it was
@@ -28,8 +28,8 @@ pub(super) struct Grants {
     emitters: BTreeMap<EntityId, Emitter>,
     /// Missiles that are heard as they fly.
     flights: BTreeMap<EntityId, Emitter>,
-    /// What no view shows on its way, by the number of its course.
-    courses: BTreeMap<u32, Emitter>,
+    /// What no view shows on its way.
+    courses: BTreeMap<Follow, Emitter>,
     bodies: BTreeMap<EntityId, Body>,
     classes: BTreeMap<&'static str, Arc<str>>,
     selected: Option<EntityId>,
@@ -43,7 +43,7 @@ impl Grants {
             .chain(&self.flights)
             .map(|(&id, emitter)| (Soundtrack::emitter(id, 0), emitter.clone()));
         let courses = self.courses.iter();
-        let courses = courses.map(|(&number, emitter)| (on_course(number), emitter.clone()));
+        let courses = courses.map(|(&follow, emitter)| (follow, emitter.clone()));
         let emitters = emitters.chain(courses).collect();
         View { listener, emitters }
     }
@@ -74,14 +74,15 @@ impl Grants {
     }
 }
 
-/// What follows a course. No entity has its name, for that of one has 32 bits.
-pub(super) fn on_course(number: u32) -> Follow {
+/// What follows the course that one row of a cast sends. No entity has the name of a cast, whose
+/// upper half is its tick, for that of an entity has 32 bits.
+fn on_course(cast: u64, row: u16) -> Follow {
     Follow {
         subject: Subject {
-            name: 1 << 32 | u64::from(number),
+            name: cast,
             generation: 0,
         },
-        attachment: 0,
+        attachment: row,
     }
 }
 
@@ -189,38 +190,51 @@ impl Soundtrack {
             return;
         };
         let second = i64::from(self.hz.get());
-        self.scene.arrive(game_tick - BODY_SECONDS * second);
+        let aftermath = &mut self.scene.aftermath;
         for cast in context.casts() {
-            let (Some(from), caster) = (cast.point(), view.unit(cast.caster())) else {
+            let EventKind::AbilityCast { facing, .. } = cast.fact().event() else {
                 continue;
             };
+            let Some(from) = cast.point() else {
+                continue;
+            };
+            let stands = view.unit(cast.caster()).map_or(from, |caster| caster.pos);
+            // The way he looks, for one that is aimed at his own feet.
+            let heading = if from == stands {
+                facing.map_or(Vec2::ZERO, dotaoss_core::heading_of)
+            } else {
+                Vec2 {
+                    x: from.x - stands.x,
+                    y: from.y - stands.y,
+                }
+            };
             let rank = Rank::of(view, cast.caster(), cast.level());
-            for later in desk.sequels(cast.ability()) {
+            for (later, row) in desk.sequels(cast.ability()).iter().zip(0..) {
                 let Some([wait, distance, speed]) = later.way(&rank) else {
                     continue;
                 };
-                let stands = caster.map_or(from, |caster| caster.pos);
                 let begins = game_tick + wait * second / 1000;
                 let speed = speed.max(1);
-                self.scene.send(Course {
-                    number: 0,
+                let course = Course {
+                    sent: game_tick,
                     hook: later.hook,
                     from,
-                    heading: [(from.x, stands.x), (from.y, stands.y)]
-                        .map(|(to, from)| i64::from(to.raw) - i64::from(from.raw)),
+                    heading: [heading.x, heading.y].map(|along| i64::from(along.raw)),
                     begins,
                     ends: begins + (distance * second + speed - 1) / speed,
                     speed,
-                });
+                };
+                aftermath.send(on_course(cast.fact().occurrence().id(), row), course);
             }
         }
-        let courses = self.scene.courses().iter().map(|course| {
+        let courses = aftermath.courses(game_tick, BODY_SECONDS * second);
+        let courses = courses.map(|(follow, course)| {
             let at = course.at(game_tick << 16, second);
             let emitter = Emitter {
                 point: thousandths(WorldPoint::at(at, terrain.height_at(at))),
                 ..Emitter::default()
             };
-            (course.number, emitter)
+            (follow, emitter)
         });
         self.grants.courses = courses.collect();
     }
@@ -248,8 +262,8 @@ impl Soundtrack {
             }
         }
         let now = (frame.game_tick() << 16) + i64::from(frame.since_snapshot_q16());
-        for course in self.scene.courses() {
-            if let Some(emitter) = self.grants.courses.get_mut(&course.number) {
+        for (follow, emitter) in &mut self.grants.courses {
+            if let Some(course) = self.scene.aftermath.course(*follow) {
                 emitter.point = on_ground(course.at(now, i64::from(self.hz.get())));
             }
         }

@@ -221,6 +221,9 @@ impl AudioEngine {
     pub fn perspective(&self) -> Perspective {
         self.perspective
     }
+    pub fn seed(&self) -> Seed {
+        self.seed
+    }
     pub fn clock(&self) -> Clock {
         self.clock
     }

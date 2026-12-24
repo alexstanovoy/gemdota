@@ -46,8 +46,11 @@ the same ticks, and Native and Web pull the same samples from it.
   rolls on from there. The values of the ability do, by its level and by the orbs and the talents of
   its caster, and the rows `after:` and `rolls:` name them. Whoever is told where the cast was aimed
   hears each of these on its moment. Whoever is not hears the blast where and when it deals its
-  damage, and of a spell that strikes again and again each strike, however many there are. A spell that winds up on its caster is no longer
-  heard once its effect there is gone, for then the caster has fallen or has called it off.
+  damage, and of a spell that strikes again and again each strike, however many there are. A spell
+  that winds up on its caster is no longer heard once its effect there is gone, for then the caster
+  has fallen or has called it off. No view tells of what is under way. So what this side was told of
+  a cast is kept: once a connection is there again, or a recording was taken back, a meteor is heard
+  to roll on from where it is, and a blast on its moment.
 - **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
   withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
   where the aimed unit stands, or else the caster.
@@ -84,18 +87,22 @@ the same ticks, and Native and Web pull the same samples from it.
 
 Known gaps: an enemy is told that a spell is wound up and not which, and hears no wind-up. Nor is it
 told where a Chaos Meteor rolls or an Ice Vortex lies, and it does not hear them go on. A blast that
-strikes nobody is silent for the other side. Of the meteors that a talent adds, and of the strikes
-of Cataclysm, one is heard. The end of a Kinetic Field and of an Earth Splitter is not bound. The
-stance that Kez takes and whether Morphling replicates or returns are not told, and are silent. So
-is the music of Largo's songs, for none tells which he plays. A Chakram is heard at its thrower and
-a Black Hole at Enigma. A few spells have a sound for each form that they take, and only one of
-those is bound, such as that of Dragon Tail out of dragon form. Most sounds of an ability's impact
-are not bound yet. `calc_distant_dsp` has no filter, so a few far sounds play without their
-muffling. `ui_startup` music and gank music are not played. The client has no order to sell an item
-yet, so the sound of a sale is bound and never heard. Nobody tells a client that a purchase was an
-expensive one or that a death ends in a reincarnation, and the lines for those stay unsaid. The
-interface raises the sounds that stylesheets name, and not those in an action of a layout. No layout
-of a pack has such an action.
+strikes nobody is silent for the other side. Nobody tells of a cast again. A client that joins a
+match in the middle, or a recording that is taken to a moment whose casts it has not played for this
+side, therefore does not hear a meteor roll, a vortex pull or a blast come that were cast before,
+and an enemy that burns already hears the meteor land once more. Of a recording, the feed reads the
+ticks from the last keyframe on, but hands on none before that moment. Of the meteors that a talent
+adds, and of the strikes of Cataclysm, one is heard. The end of a Kinetic Field and of an Earth
+Splitter is not bound. The stance that Kez takes and whether Morphling replicates or returns are not
+told, and are silent. So is the music of Largo's songs, for none tells which he plays. A Chakram is
+heard at its thrower and a Black Hole at Enigma. A few spells have a sound for each form that they
+take, and only one of those is bound, such as that of Dragon Tail out of dragon form. Most sounds of
+an ability's impact are not bound yet. `calc_distant_dsp` has no filter, so a few far sounds play
+without their muffling. `ui_startup` music and gank music are not played. The client has no order to
+sell an item yet, so the sound of a sale is bound and never heard. Nobody tells a client that a
+purchase was an expensive one or that a death ends in a reincarnation, and the lines for those stay
+unsaid. The interface raises the sounds that stylesheets name, and not those in an action of a
+layout. No layout of a pack has such an action.
 
 ## Integration
 

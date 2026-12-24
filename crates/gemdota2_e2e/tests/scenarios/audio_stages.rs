@@ -1,15 +1,21 @@
 //! Spells that are heard more than once: the warning, the blast, and what rolls on from there. When
 //! each is heard, where, and by which side.
-use super::audio_casts::{Aim, Duel, STOP, stock};
+use super::{
+    audio_casts::{Aim, Duel, STOP, stock},
+    sounds::ear::{Ear, times},
+};
 use dotaoss_proto::{
-    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId, TalentSlot, Team,
-    Tick,
+    AbilityId, Angle, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId, SlotId,
+    TalentSlot, Team, Tick,
 };
 use gemdota2_audio::{
     Action, Audience, Epoch, Follow, Listener, Perspective, Point, Sample, Seed, Source, VoiceId,
 };
-use gemdota2_engine::api::{Clock, Soundtrack, TerrainGrid};
+use gemdota2_engine::api::{
+    Clock, Control, Input, Perspective as Side, Soundtrack, TerrainGrid, TickRate,
+};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Expected, Manual, Server, expect};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +41,8 @@ struct Account {
     /// When the spell was cast, and when it hurt someone.
     casts: Vec<u64>,
     blows: Vec<u64>,
+    /// Which way the caster looked.
+    facing: Option<Angle>,
     /// Where each source that moves was heard, on every tick.
     places: BTreeMap<Follow, Vec<(u64, Point)>>,
 }
@@ -78,6 +86,13 @@ fn account(hero: HeroId, listens: usize, ticks: u64, orders: Orders<'_>) -> Acco
     account_of(&mut Duel::new(hero, &keys(orders)), listens, ticks, orders)
 }
 
+/// The same from so many ticks after the cast on, when the connection was lost and is there again.
+fn account_after(later: u64, hero: HeroId, listens: usize, orders: Orders<'_>) -> Account {
+    let mut duel = Duel::new(hero, &keys(orders));
+    duel.lost = Some((spell_of(orders), later));
+    account_of(&mut duel, listens, 420, orders)
+}
+
 fn account_of(duel: &mut Duel, listens: usize, ticks: u64, orders: Orders<'_>) -> Account {
     let spell = spell_of(orders);
     duel.refresh();
@@ -86,8 +101,11 @@ fn account_of(duel: &mut Duel, listens: usize, ticks: u64, orders: Orders<'_>) -
     let (track, _) = duel.follow(listens, ticks, orders, |tick, track, client| {
         for event in &client.events()[told..] {
             match event {
-                EventKind::AbilityCast { ability, .. } if *ability == spell => {
+                EventKind::AbilityCast {
+                    ability, facing, ..
+                } if *ability == spell => {
                     account.casts.push(tick);
+                    account.facing = *facing;
                 }
                 EventKind::Damaged { inflictor, .. }
                     if *inflictor == Some(Inflictor::Ability(spell)) =>
@@ -154,15 +172,47 @@ fn near(a: u64, b: u64) -> bool {
     a.abs_diff(b) <= SLACK
 }
 
-#[test]
-fn a_chaos_meteor_is_cast_lands_and_rolls_on_until_it_is_spent() {
-    let orders = invoke(
+/// When a meteor lands after its cast, in ticks.
+const LANDING: u64 = 13 * TICKS_PER_SECOND / 10;
+const METEOR_LOOP: &str = "Hero_Invoker.ChaosMeteor.Loop";
+const VORTEX_LOOP: &str = "Hero_Ancient_Apparition.IceVortex.lp";
+
+fn meteor() -> Vec<(u64, &'static str, Aim)> {
+    invoke(
         ["invoker_exort", "invoker_exort", "invoker_wex"],
         "invoker_chaos_meteor",
-    );
-    let ours = account(HeroId::INVOKER, CASTER, 330, &orders);
+    )
+}
+
+/// A whole number of the stock script, at a level counted from zero.
+fn value(ability: &str, name: &str, level: usize) -> i32 {
+    let data = dotaoss_core::ability_data(ability).expect("the stock numbers");
+    data.find(name).expect("a stock value").at(level).int()
+}
+
+/// What moves with a meteor.
+fn rolling(account: &Account) -> Follow {
+    let mut heard = account.heard.iter();
+    let rolling = heard.find(|heard| heard.name == METEOR_LOOP);
+    match rolling.expect("the loop was heard").source {
+        Source::Follow(meteor) => meteor,
+        stays => panic!("the loop stays at {stays:?}"),
+    }
+}
+
+/// How many ticks after the cast each sound of this name began and ended.
+fn spans(account: &Account, name: &str) -> Vec<(u64, Option<u64>)> {
+    let named = account.heard.iter().filter(|heard| heard.name == name);
+    let since = |tick: u64| tick - account.casts[0];
+    named
+        .map(|heard| (since(heard.began), heard.ended.map(since)))
+        .collect()
+}
+
+#[test]
+fn a_chaos_meteor_is_cast_lands_and_rolls_on_until_it_is_spent() {
+    let ours = account(HeroId::INVOKER, CASTER, 330, &meteor());
     let name = |stage: &str| format!("Hero_Invoker.ChaosMeteor.{stage}");
-    let landing = 13 * TICKS_PER_SECOND / 10;
     expect(
         [name("Cast"), name("Loop")].map(|name| ours.after_cast(&name)),
         Expected::contract("it is heard from the cast on", [vec![0], vec![0]]),
@@ -172,38 +222,33 @@ fn a_chaos_meteor_is_cast_lands_and_rolls_on_until_it_is_spent() {
         panic!("it landed {impact:?}");
     };
     expect(
-        (landing..=landing + HELD_BACK).contains(&impact),
+        (LANDING..=LANDING + HELD_BACK).contains(&impact),
         Expected::contract("it is heard once more as it lands, 1.3 s later", true),
     );
-    let rolling = ours.heard.iter().find(|heard| heard.name == name("Loop"));
-    let rolling = rolling.expect("the loop was heard");
-    let Source::Follow(meteor) = rolling.source else {
-        panic!("the loop stays where it began");
-    };
     let cast = ours.casts[0];
-    let places = &ours.places[&meteor];
+    let places = &ours.places[&rolling(&ours)];
     let east = |tick: u64| {
         let at = places.iter().find(|(then, _)| *then == cast + tick);
         at.expect("a place while it rolls").1.0[0]
     };
-    let data = dotaoss_core::ability_data("invoker_chaos_meteor").expect("the stock numbers");
-    let value = |name| data.find(name).expect("a stock value");
     // The hero has the eighth level of every orb.
-    let distance = value("travel_distance").at(7).int() as u64;
-    let speed = value("travel_speed").at(0).int() as u64;
+    let distance = value("invoker_chaos_meteor", "travel_distance", 7) as u64;
+    let speed = value("invoker_chaos_meteor", "travel_speed", 0) as u64;
     let rolls = distance * TICKS_PER_SECOND / speed;
     expect(
-        east(landing) - east(0),
+        east(LANDING) - east(0),
         Expected::contract("until it lands it is heard where it was aimed", 0),
     );
-    let second = east(landing + TICKS_PER_SECOND) - east(landing);
+    let second = east(LANDING + TICKS_PER_SECOND) - east(LANDING);
     expect(
         second.abs_diff(speed as i32 * 1000) < 100,
         Expected::contract("then it moves on as fast as the meteor rolls", true),
     );
-    let ended = rolling.ended.expect("the loop comes to an end") - cast;
+    let [(_, Some(ended))] = spans(&ours, METEOR_LOOP)[..] else {
+        panic!("the loop does not come to an end");
+    };
     expect(
-        ended.abs_diff(landing + rolls) <= 2 * SLACK,
+        ended.abs_diff(LANDING + rolls) <= 2 * SLACK,
         Expected::contract("and it ends when the meteor is spent", true),
     );
     expect(
@@ -214,11 +259,7 @@ fn a_chaos_meteor_is_cast_lands_and_rolls_on_until_it_is_spent() {
 
 #[test]
 fn an_enemy_hears_a_chaos_meteor_being_cast_and_strike_but_not_where_it_will_come_down() {
-    let orders = invoke(
-        ["invoker_exort", "invoker_exort", "invoker_wex"],
-        "invoker_chaos_meteor",
-    );
-    let theirs = account(HeroId::INVOKER, ENEMY, 200, &orders);
+    let theirs = account(HeroId::INVOKER, ENEMY, 200, &meteor());
     let times = ["Cast", "Loop", "Impact"];
     let times = times.map(|stage| theirs.times(&format!("Hero_Invoker.ChaosMeteor.{stage}")));
     expect(
@@ -588,28 +629,199 @@ fn an_ice_vortex_is_heard_where_it_lies_until_it_is_gone() {
         420,
         &[(1, vortex, Aim::Ground)],
     );
-    let data = dotaoss_core::ability_data(vortex).expect("the stock numbers");
-    let lies = data
-        .find("vortex_duration")
-        .expect("a stock value")
-        .at(3)
-        .int() as u64;
-    let lasting = ours
-        .heard
-        .iter()
-        .filter(|heard| heard.name == "Hero_Ancient_Apparition.IceVortex.lp");
-    let lasting: Vec<(u64, Option<u64>)> = lasting
-        .map(|heard| {
-            let since = |tick: u64| tick - ours.casts[0];
-            (since(heard.began), heard.ended.map(since))
-        })
-        .collect();
+    let lies = value(vortex, "vortex_duration", 3) as u64;
     expect(
-        lasting,
+        spans(&ours, VORTEX_LOOP),
         Expected::contract(
             "it goes round for as long as the vortex drags",
             vec![(0, Some(lies * TICKS_PER_SECOND))],
         ),
+    );
+}
+
+/// A meteor rolls the way from its caster to where it was aimed. Aimed at his own feet, it rolls the
+/// way he looks.
+#[test]
+fn a_meteor_that_is_aimed_at_its_caster_rolls_the_way_he_looks() {
+    let mut orders = meteor();
+    orders.last_mut().expect("the cast").2 = Aim::Feet;
+    let ours = account(HeroId::INVOKER, CASTER, 200, &orders);
+    let places = &ours.places[&rolling(&ours)];
+    let place = |tick: u64| {
+        let at = places
+            .iter()
+            .find(|(then, _)| *then == ours.casts[0] + tick);
+        at.expect("a place while it rolls").1.0
+    };
+    let [from, to] = [LANDING, LANDING + TICKS_PER_SECOND].map(place);
+    let way = [0, 1].map(|axis| f64::from(to[axis] - from[axis]) / 1000.0);
+    let heading = dotaoss_core::heading_of(ours.facing.expect("which way he looked"));
+    let heading = [heading.x, heading.y].map(|v| f64::from(v.raw));
+    let length = f64::hypot(heading[0], heading[1]);
+    let speed = f64::from(value("invoker_chaos_meteor", "travel_speed", 0));
+    let off = [0, 1].map(|axis| (way[axis] - heading[axis] / length * speed).abs());
+    println!("{way:?} within a second, looking {heading:?}");
+    expect(
+        off.map(|off| off < 1.0),
+        Expected::contract("it goes his way, as fast as any other", [true; 2]),
+    );
+}
+
+/// No view shows a meteor or a vortex, so what is known of them has to outlast the connection.
+#[test]
+fn what_a_spell_has_sent_is_heard_on_from_where_it_is_once_the_connection_is_there_again() {
+    const LOST: u64 = 70;
+    let whole = account(HeroId::INVOKER, CASTER, 330, &meteor());
+    let after = account_after(LOST, HeroId::INVOKER, CASTER, &meteor());
+    let ended = spans(&whole, METEOR_LOOP)[0].1;
+    expect(
+        spans(&after, METEOR_LOOP),
+        Expected::contract(
+            "it rolls on, and ends when it would have",
+            vec![(LOST, ended)],
+        ),
+    );
+    let place = |account: &Account| {
+        let mut places = account.places[&rolling(account)].iter();
+        let then = account.casts[0] + LOST + 5;
+        places.find(|(tick, _)| *tick == then).expect("a place").1
+    };
+    expect(
+        place(&after),
+        Expected::contract("it is where it would have been", place(&whole)),
+    );
+    let vortex = [(1, "ancient_apparition_ice_vortex", Aim::Ground)];
+    let after = account_after(LOST, HeroId::ANCIENT_APPARITION, CASTER, &vortex);
+    let lies = value("ancient_apparition_ice_vortex", "vortex_duration", 3) as u64;
+    expect(
+        spans(&after, VORTEX_LOOP),
+        Expected::contract(
+            "the vortex goes on for the rest of its time",
+            vec![(LOST, Some(lies * TICKS_PER_SECOND))],
+        ),
+    );
+}
+
+#[test]
+fn what_a_spell_has_yet_to_do_is_heard_on_its_moment_after_a_new_connection() {
+    let stomps = (0..7).map(|beat| 15 + beat * TICKS_PER_SECOND);
+    for (hero, spell, aim, later, sound, due) in [
+        (
+            HeroId::LINA,
+            "lina_light_strike_array",
+            Aim::Ground,
+            8,
+            "Ability.LightStrikeArray",
+            vec![15],
+        ),
+        (
+            HeroId::CENTAUR,
+            "centaur_hoof_stomp",
+            Aim::Nobody,
+            8,
+            "Hero_Centaur.HoofStomp",
+            vec![15],
+        ),
+        (
+            HeroId::LARGO,
+            "largo_frogstomp",
+            Aim::Ground,
+            60,
+            "Hero_Largo.Frogstomp.Stomp",
+            stomps.filter(|&stomp| stomp >= 60).collect::<Vec<_>>(),
+        ),
+        // What has struck before is not heard once more.
+        (
+            HeroId::LINA,
+            "lina_light_strike_array",
+            Aim::Ground,
+            30,
+            "Ability.LightStrikeArray",
+            Vec::new(),
+        ),
+    ] {
+        let after = account_after(later, hero, CASTER, &[(1, spell, aim)]);
+        expect(after.after_cast(sound), Expected::contract(sound, due));
+    }
+}
+
+/// The other side was told of a meteor and not where it is, before as after. Whom it burns by then
+/// it has landed on already.
+#[test]
+fn an_enemy_is_told_no_more_of_a_meteor_by_a_new_connection() {
+    let theirs = account_after(70, HeroId::INVOKER, ENEMY, &meteor());
+    let times = ["Loop", "Impact"].map(|stage| {
+        let name = format!("Hero_Invoker.ChaosMeteor.{stage}");
+        theirs.times(&name)
+    });
+    expect(
+        (times, theirs.times("Hero_Invoker.ChaosMeteor.Damage") > 0),
+        Expected::contract("it hears itself burn, and nothing else", ([0, 0], true)),
+    );
+}
+
+/// The client itself, with a recording that is played, taken back to a moment within the roll, and
+/// then to one before the cast.
+#[test]
+fn a_recording_taken_back_into_the_roll_of_a_meteor_lets_it_be_heard_on() {
+    let scratch = Scratch::new("audio_meteor_recorded");
+    let path = scratch.join("match.drp");
+    let orders = meteor();
+    let server = Server::solo_cheats_recording(path.clone());
+    let mut duel = Duel::on(server, HeroId::INVOKER, &keys(&orders));
+    duel.refresh();
+    let mut cast = None;
+    duel.follow(CASTER, 330, &orders, |_, _, client| {
+        let spell = spell_of(&orders);
+        let is_cast = |event: &EventKind| matches!(event, EventKind::AbilityCast { ability, .. } if *ability == spell);
+        if cast.is_none() && client.events().iter().any(is_cast) {
+            cast = Some(client.frame().header().tick);
+        }
+    });
+    duel.finish();
+    let cast = cast.expect("the spell was cast");
+    let mut ear = Ear::at_menu();
+    let recording = std::fs::read(&path).expect("the recording");
+    ear.open(recording, Side::Team(Team::Radiant));
+    let (bank, media) = stock().bank(&keys(&orders));
+    let mut track = Soundtrack::new(
+        bank.catalog.clone(),
+        Epoch::default(),
+        Perspective::Spectator,
+        Seed {
+            match_id: 0,
+            perspective: 0,
+        },
+        TickRate::new(30).expect("a rate"),
+        0,
+    );
+    track.bind(&bank.bindings).expect("bind the bank");
+    let routing = track.routing().clone();
+    ear.client.mount_audio(routing, media, track);
+    let mut heard = |from: u32, ticks: usize| {
+        let at = ear.now();
+        let seek = Input::Transport(Control::Seek(Tick::new(from)));
+        ear.client.input(at, seek).expect("go to that moment");
+        ear.watch(Some(SlotId(0)));
+        ear.forget();
+        ear.frames(ticks);
+        times(&ear.heard, METEOR_LOOP)
+    };
+    expect(
+        heard(cast - 30, 240),
+        Expected::contract("it is heard to roll as it is cast", 1),
+    );
+    expect(
+        heard(cast + 70, 20),
+        Expected::contract("and again after a leap into its roll", 1),
+    );
+    expect(
+        heard(cast - 30, 20),
+        Expected::contract("but not before it is cast", 0),
+    );
+    expect(
+        heard(cast - 30, 100),
+        Expected::contract("and only once as it is cast again", 1),
     );
 }
 

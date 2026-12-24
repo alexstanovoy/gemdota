@@ -3,8 +3,8 @@
 use super::{
     Part, Soundtrack, change,
     desk::{Desk, Rank},
-    projection::{on_course, point},
-    scene::{CAST_SECONDS, Digest, Loop, Missile, Scene, Windup, name},
+    projection::point,
+    scene::{CAST_SECONDS, Digest, Loop, Missile, Scene, Sequel, Windup, name},
 };
 use crate::api::{Fact, TickContext, gold_earned};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -97,6 +97,9 @@ impl Soundtrack {
                 side,
                 elevation: &mut elevation,
             };
+            if tick.scene.game_tick.is_none() {
+                tick.resume()?;
+            }
             for fact in context.facts() {
                 tick.fact(&fact)?;
             }
@@ -452,30 +455,74 @@ impl Tick<'_> {
         let stays = desk.sequels(ability).iter().filter(|later| later.stays());
         let each = stays.flat_map(|later| later.waits(&rank).map(move |wait| (later, wait)));
         for ((later, wait), marker) in each.zip(0..) {
-            let hook = later.hook;
-            let due = self.game_tick + wait * self.second / 1000;
-            let is_told_where = origins.point.is_some();
-            // Whoever is not told where a spell strikes again and again hears each of its blows.
-            if desk.hooks.is_heard_at(hook, Origin::Point) && (is_told_where || !later.repeats()) {
-                self.scene.expect(ability, due, is_told_where);
-            }
-            let mut request = self.request(id, Part::Sequel, origins);
-            request.key.marker = marker;
             let frames = u64::try_from(wait).unwrap_or(0) * u64::from(SAMPLE_RATE) / 1000;
-            request.at = request.at.offset(frames);
-            if desk.hooks.is_heard_at(hook, Origin::Caster)
-                && Windup::shows(self.view, caster, ability)
-            {
-                self.scene.wind_up(Windup {
-                    caster,
-                    ability,
-                    key: request.key,
-                    due,
-                });
-            }
-            desk.hooks.fire_at(self.engine, hook, request, origins)?;
+            let sequel = Sequel {
+                hook: later.hook,
+                key: Key {
+                    marker,
+                    ..key(id, Part::Sequel)
+                },
+                caster,
+                ability,
+                origins,
+                sent: self.game_tick,
+                due: self.game_tick + wait * self.second / 1000,
+                at: self.base.at.offset(frames),
+                repeats: later.repeats(),
+                winds_up: desk.hooks.is_heard_at(later.hook, Origin::Caster)
+                    && Windup::shows(self.view, caster, ability),
+            };
+            self.scene.aftermath.expect(sequel);
+            self.follow_up(&sequel)?;
         }
         Ok(())
+    }
+
+    /// Take up what the casts of before have yet to do. The match was joined anew or a recording
+    /// taken to another moment, and nobody tells of them again.
+    fn resume(&mut self) -> Result<(), Error> {
+        let lately = CAST_SECONDS * self.second;
+        for sequel in self.scene.aftermath.sequels(self.game_tick, lately) {
+            self.follow_up(&sequel)?;
+        }
+        Ok(())
+    }
+
+    /// Have what a spell does later be heard on its moment, unless that is past or it was called off.
+    fn follow_up(&mut self, sequel: &Sequel) -> Result<(), Error> {
+        let &Sequel {
+            hook,
+            key,
+            caster,
+            ability,
+            origins,
+            due,
+            ..
+        } = sequel;
+        let is_told_where = origins.point.is_some();
+        // Whoever is not told where a spell strikes again and again hears each of its blows.
+        if self.desk.hooks.is_heard_at(hook, Origin::Point) && (is_told_where || !sequel.repeats) {
+            self.scene.expect(ability, due, is_told_where);
+        }
+        let is_called_off = sequel.winds_up && !Windup::shows(self.view, caster, ability);
+        if due < self.game_tick || is_called_off {
+            return Ok(());
+        }
+        if sequel.winds_up {
+            self.scene.wind_up(Windup {
+                caster,
+                ability,
+                key,
+                due,
+            });
+        }
+        let request = Request {
+            key,
+            at: sequel.at,
+            ..self.request(key.occurrence, Part::Sequel, origins)
+        };
+        let hooks = &self.desk.hooks;
+        hooks.fire_at(self.engine, hook, request, origins)
     }
 
     /// Whether a unit is on the side of this viewer. Whoever watches both sides is on that of each.
@@ -856,15 +903,14 @@ impl Tick<'_> {
                 wanted.insert(Loop::Flight(missile.id), (hook, origins));
             }
         }
-        let under_way = self.scene.courses().iter();
-        for course in under_way.filter(|course| self.game_tick < course.ends) {
-            let emitter = Some(Source::Follow(on_course(course.number)));
+        for (follow, course) in self.scene.aftermath.courses(self.game_tick, 0) {
+            let emitter = Some(Source::Follow(follow));
             let origins = Origins {
                 caster: emitter,
                 target: emitter,
                 point: None,
             };
-            wanted.insert(Loop::Course(course.number), (course.hook, origins));
+            wanted.insert(Loop::Course(follow), (course.hook, origins));
         }
         self.portals(&mut wanted);
         self.settle(&wanted)

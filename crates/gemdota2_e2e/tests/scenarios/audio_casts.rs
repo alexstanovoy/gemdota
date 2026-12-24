@@ -4,10 +4,10 @@ use dotaoss_proto::{
     Target, Team, Vec2,
 };
 use gemdota2_audio::{
-    Action, Audience, Bindings, Catalog, Clip, Cooker, Epoch, Listener, Media, Perspective,
+    Action, Audience, Bindings, Catalog, Clip, Cooker, End, Epoch, Listener, Media, Perspective,
     Phonemes, Point, Routing, Sample, Seed, Sequel, SoundBank, Trigger,
 };
-use gemdota2_engine::api::{Action as Order, Clock, Input, Soundtrack, TerrainGrid};
+use gemdota2_engine::api::{Action as Order, Clock, Input, Phase, Soundtrack, TerrainGrid};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Client, Expected, Install, Manual, Server, expect, mix_offline};
 use std::{
@@ -96,6 +96,8 @@ pub(super) enum Aim {
     Own,
     /// The ground between the two.
     Ground,
+    /// The very spot where the hero stands.
+    Feet,
 }
 
 /// The names of the sounds that one use started, sorted, and whether they are loud enough to hear.
@@ -119,18 +121,25 @@ pub(super) struct Duel {
     media: Media,
     clients: [Client; 2],
     _server: Server,
+    /// So many ticks after the cast of this ability the seat that listens is connected anew, and
+    /// what sounded until then is gone.
+    pub(super) lost: Option<(AbilityId, u64)>,
 }
 
 impl Duel {
     /// Both know all their spells, and the hero holds those of `keys` that are items.
     pub(super) fn new(hero: HeroId, keys: &[&str]) -> Self {
+        Self::on(Server::solo_cheats(), hero, keys)
+    }
+
+    pub(super) fn on(server: Server, hero: HeroId, keys: &[&str]) -> Self {
         let (bank, media) = stock().bank(keys);
-        let server = Server::solo_cheats();
         let mut duel = Self {
             bank,
             media,
             clients: server.playing([hero, HeroId::PUDGE]),
             _server: server,
+            lost: None,
         };
         duel.cheat(0, Cheat::CreepSpawning { on: false });
         duel.cheat(0, Cheat::Wtf { on: true });
@@ -163,6 +172,16 @@ impl Duel {
         self.wait(4);
     }
 
+    /// Leave, so that the match ends and its recording is whole.
+    pub(super) fn finish(mut self) {
+        let [left, right] = &mut self.clients;
+        left.act(Input::Leave);
+        right.act(Input::EndTurn);
+        left.until("the end of the match", |app| {
+            matches!(app.phase(), Phase::Ended(_))
+        });
+    }
+
     fn wait(&mut self, ticks: usize) {
         let [a, b] = &mut self.clients;
         for _ in 0..ticks {
@@ -192,6 +211,7 @@ impl Duel {
             Aim::Foe => Target::Unit(hero(1).observation().id),
             Aim::Own => Target::Unit(own.id),
             Aim::Ground => Target::Pos(Vec2::from_ints(PLACE[0] + 150, PLACE[1])),
+            Aim::Feet => Target::Pos(own.pos),
         };
         let order = if let Some(item) = ItemId::from_key(key) {
             let mut held = own.items.iter();
@@ -232,6 +252,7 @@ impl Duel {
         let listener = Listener::new(Point([at[0], at[1], 0]), [1, 0, 0]).expect("a listener");
         let mut track = None;
         let mut end = Sample(0);
+        let mut connects = None;
         for tick in 1..=ticks {
             for &(_, key, aim) in orders.iter().filter(|(at, ..)| *at == tick) {
                 self.order(key, aim);
@@ -255,6 +276,14 @@ impl Duel {
                     track.bind(&self.bank.bindings).expect("bind the bank");
                     track
                 });
+                if connects == Some(tick) {
+                    connect_anew(track, end, context.game_tick().expect("a match under way"));
+                }
+                if let Some((spell, later)) = self.lost
+                    && context.casts().any(|cast| cast.ability() == spell)
+                {
+                    connects = Some(tick + later);
+                }
                 let height = |_| Some(Fixed::ZERO);
                 let ground = TerrainGrid::default();
                 track
@@ -273,6 +302,24 @@ impl Duel {
         }
         (track.expect("a tick was observed"), end)
     }
+}
+
+/// Begin at `end` as after a lost connection, when all that is in view is new.
+fn connect_anew(track: &mut Soundtrack, end: Sample, game_tick: i64) {
+    let epoch = Epoch {
+        playout: track.epoch().playout + 1,
+        ..track.epoch()
+    };
+    let who = track.perspective();
+    let Perspective::Player { seat, .. } = who else {
+        panic!("a seat of the duel listens");
+    };
+    let seed = Seed {
+        match_id: 1,
+        perspective: u64::from(seat),
+    };
+    let reset = track.reset(epoch, who, seed, end, game_tick, End::Reset);
+    reset.expect("reset the soundtrack");
 }
 
 /// What a soundtrack has started until `end`, and what of it goes on without one. What a sound of

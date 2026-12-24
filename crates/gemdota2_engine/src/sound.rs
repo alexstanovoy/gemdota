@@ -360,7 +360,8 @@ impl Soundtrack {
     }
 
     /// Re-project the soundtrack onto a fresh epoch and listener perspective
-    /// (e.g., perspective switch, seek, or reconnect), preserving bound casts and voices.
+    /// (e.g., perspective switch, seek, or reconnect), preserving bound casts and voices. The same
+    /// listener of the same match also keeps what it was told of spells that go on.
     pub fn reset(
         &mut self,
         epoch: Epoch,
@@ -370,6 +371,7 @@ impl Soundtrack {
         game_tick: i64,
         reason: audio::End,
     ) -> Result<(), Error> {
+        let is_same = (self.engine.perspective(), self.engine.seed()) == (perspective, seed);
         self.engine.reset(
             epoch,
             perspective,
@@ -379,7 +381,11 @@ impl Soundtrack {
             reason,
         )?;
         self.epoch = epoch;
-        self.scene = Scene::default();
+        self.scene = if is_same {
+            self.scene.renewed()
+        } else {
+            Scene::default()
+        };
         self.grants = projection::Grants::default();
         self.announcer = announcer::Queue::default();
         self.score = score::Score::default();
@@ -401,6 +407,7 @@ impl Soundtrack {
         at: Sample,
     ) -> Result<(), Error> {
         self.voices = speech::Voices::default();
+        self.scene = Scene::default();
         self.catalog = Arc::clone(&self.bank);
         let (bank, start) = (Arc::clone(&self.bank), AudioTime::default());
         self.engine = AudioEngine::new(bank, self.epoch, perspective, seed, at, start);
