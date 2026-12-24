@@ -594,8 +594,15 @@ impl Offscreen {
         Self::clear_target(encoder, "offscreen-portrait-reset", &self.targets.atlas);
         Self::clear_target(encoder, "offscreen-particle-reset", &self.particle_out_2d);
         for pool in &mut self.particle_pools {
-            pool.clear_active();
+            pool.rest();
         }
+    }
+
+    /// How many sets of pages the pools of its particle scenes hold on to.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn held_sheets(&self) -> usize {
+        let pools = self.particle_pools.iter();
+        pools.map(crate::particles::SpritePool::held_sheets).sum()
     }
 
     fn blit_region_slot(
@@ -1092,13 +1099,13 @@ impl Offscreen {
                         added_pool_bytes = added_pool_bytes.saturating_add(added);
                     }
                     Err(Error::Limit(_)) => {
-                        pool.clear_active();
+                        pool.rest();
                         dropped_panels = dropped_panels.saturating_add(1);
                     }
                     Err(err) => return Err(err),
                 }
             } else {
-                pool.clear_active();
+                pool.rest();
             }
             let moved = pool.dispatch(ctx.pipelines, ctx.queue, encoder, WHOLE, None);
             dispatches += u32::from(moved) + u32::from(pool.gauge(ctx.pipelines, encoder));

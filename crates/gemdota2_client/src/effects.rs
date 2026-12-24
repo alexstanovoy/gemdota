@@ -50,7 +50,6 @@ mod view;
 mod windup;
 
 use acts::{Aims, CUT, Causes, FADE, Reading, Tie};
-pub(crate) use aim::face_the_ends;
 use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
 use book::Book;
 pub use cast_range::CastRange;

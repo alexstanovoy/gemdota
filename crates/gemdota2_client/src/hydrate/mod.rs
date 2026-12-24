@@ -5,10 +5,7 @@
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 mod face;
 
-use crate::{
-    effects::{face_the_ends, lay_reach},
-    overlay_pages::OverlayPageRegistry,
-};
+use crate::{effects::lay_reach, overlay_pages::OverlayPageRegistry};
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
@@ -3268,7 +3265,6 @@ pub fn compile_named_particles<'a>(
             if key == gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE {
                 lay_reach(&mut tree);
             }
-            face_the_ends(&key, &mut tree);
             (key, tree)
         }));
     }

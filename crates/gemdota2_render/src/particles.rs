@@ -84,6 +84,9 @@ pub struct LiveEffectInput<'a> {
     pub points: &'a ParticleControlPoints,
     /// In order of system, then renderer.
     pub sprites: &'a [LiveSystemSprite],
+    /// It was told to end. One the evaluator knows nothing of, as after the device was lost, is then
+    /// over: it would begin again and never be told.
+    pub is_let_go: bool,
 }
 
 /// Identifies one particle of one effect over its life.
@@ -235,22 +238,23 @@ impl LiveParticleEngine {
 
         // 2. Spawn newly arrived effects; report and retire spawn failures immediately.
         for item in effects {
-            if !eval.effect_ids().any(|id| id == item.start.id)
-                && eval
-                    .spawn(
-                        Launch {
-                            definition: Arc::clone(&item.definition),
-                            start: item.start,
-                            points: item.launch.unwrap_or(item.points),
-                        },
-                        max_bytes,
-                    )
-                    .is_err()
-            {
+            let id = item.start.id;
+            if eval.effect_ids().any(|known| known == id) {
+                continue;
+            }
+            let is_told_now = actions.iter().any(|(told, _)| *told == id);
+            if item.is_let_go && !is_told_now {
+                outcome.finished.push(id);
+                continue;
+            }
+            let launch = Launch {
+                definition: Arc::clone(&item.definition),
+                start: item.start,
+                points: item.launch.unwrap_or(item.points),
+            };
+            if eval.spawn(launch, max_bytes).is_err() {
                 outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
-                if !outcome.finished.contains(&item.start.id) {
-                    outcome.finished.push(item.start.id);
-                }
+                outcome.finished.push(id);
             }
         }
 
@@ -412,6 +416,9 @@ impl LiveParticleEngine {
     }
 }
 
+/// As opaque as a model gets that casts no shadow: what one can see through casts none.
+const SEE_THROUGH: f32 = 254.0 / 255.0;
+
 /// First identity of the lights particles cast, above any a map places.
 const PARTICLE_LIGHT_BASE: u32 = 1 << 31;
 
@@ -452,6 +459,7 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
         scale,
         rotation,
         playing,
+        casts_shadow,
         ..
     } = sample.primitive
     else {
@@ -461,6 +469,11 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
     let scale = (scale.x + scale.y + scale.z) / 3.0;
     let position = sample.position + rotation * (offset * scale);
     let [r, g, b] = linear(sample.color);
+    let alpha = if casts_shadow {
+        sample.alpha.clamp(0.0, 1.0)
+    } else {
+        sample.alpha.clamp(0.0, SEE_THROUGH)
+    };
     let shown = scale > 0.0
         && scale.is_finite()
         && position.is_finite()
@@ -474,7 +487,7 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
         position: position.to_array(),
         rotation: rotation.to_array(),
         scale,
-        tint: [r, g, b, sample.alpha.clamp(0.0, 1.0)],
+        tint: [r, g, b, alpha],
         playing,
     })
 }
@@ -530,7 +543,8 @@ fn sprite_style(
     let mut set = |on: bool, bit: u32| switches |= if on { bit } else { 0 };
     set(draw.ignore_fow, SPRITE_IGNORE_FOW);
     set(draw.blend == Blend::Mod2x, SPRITE_MOD2X);
-    set(look.saturate, SPRITE_SATURATE);
+    // What scales the scene is never held to white: stock has no such card.
+    set(look.saturate && draw.blend != Blend::Mod2x, SPRITE_SATURATE);
     set(look.gamma_colors, SPRITE_GAMMA);
     set(look.ignore_depth, SPRITE_IGNORE_DEPTH);
     set(look.playback.blend_frames, SPRITE_BLEND_FRAMES);
@@ -649,6 +663,8 @@ struct Styles {
     gauge: wgpu::BindGroup,
     /// What the buffer was last given.
     written: Vec<u8>,
+    /// What it was given before that, to write the next in.
+    spare: Vec<u8>,
 }
 
 /// The two pages of a draw, and the sequences of their sheets.
@@ -725,9 +741,21 @@ impl SpritePool {
         u64::from(self.capacity()) * size_of::<Particle>().max(size_of::<GpuSprite>()) as u64
     }
 
-    pub(crate) fn clear_active(&mut self) {
+    fn clear_active(&mut self) {
         self.draws.clear();
         self.count = 0;
+    }
+
+    /// Draws nothing until it is staged again, and lets go of the pages it drew.
+    pub(crate) fn rest(&mut self) {
+        self.clear_active();
+        self.sheets.clear();
+    }
+
+    /// How many sets of pages it holds on to.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn held_sheets(&self) -> usize {
+        self.sheets.len()
     }
 
     /// The drawn rows and their sampled positions.
@@ -785,7 +813,7 @@ impl SpritePool {
             self.sheets.clear();
         }
         self.stages += 1;
-        let mut wanted = Vec::with_capacity(draws.len() * Self::STYLE_STRIDE);
+        let mut wanted = self.styles.as_mut().map_or_else(Vec::new, Styles::blank);
         let mut first = 0;
         for draw in draws {
             let sheets = self.bind_sheets(pipelines, scene, draw);
@@ -796,7 +824,10 @@ impl SpritePool {
             first += draw.count;
         }
         let oldest = self.stages.saturating_sub(Self::SHEETS_KEPT);
-        self.sheets.retain(|_, sheet| sheet.used >= oldest);
+        self.sheets.retain(|(pages, _), sheet| {
+            let resident = pages.map(|page| scene.resident.page_views.get(page.get() as usize));
+            sheet.used >= oldest && resident == sheet.pages.each_ref().map(Some)
+        });
         self.count = count;
         let styles = self.styles.as_mut();
         let uploaded = styles.map_or(0, |styles| styles.write(scene.queue, wanted));
@@ -1055,7 +1086,15 @@ impl Styles {
             gauge: Gauge1 { style }.bind(device, &pipelines.gauge_layouts[1]),
             buffer,
             written: Vec::new(),
+            spare: Vec::new(),
         }
+    }
+
+    /// An empty list to write the styles in, which [`write`](Self::write) takes back.
+    fn blank(&mut self) -> Vec<u8> {
+        let mut spare = std::mem::take(&mut self.spare);
+        spare.clear();
+        spare
     }
 
     fn binding(&self) -> wgpu::BufferBinding<'_> {
@@ -1064,11 +1103,13 @@ impl Styles {
 
     /// Returns the bytes uploaded.
     fn write(&mut self, queue: &wgpu::Queue, wanted: Vec<u8>) -> u64 {
-        if self.written == wanted {
+        let is_new = self.written != wanted;
+        self.spare = wanted;
+        if !is_new {
             return 0;
         }
-        queue.write_buffer(&self.buffer, 0, &wanted);
-        self.written = wanted;
+        std::mem::swap(&mut self.written, &mut self.spare);
+        queue.write_buffer(&self.buffer, 0, &self.written);
         self.written.len() as u64
     }
 }
@@ -1258,10 +1299,11 @@ impl ParticlePipelines {
         draws: &[SpriteDraw],
         max_additional_bytes: u64,
     ) -> Result<(u64, u64), Error> {
-        pool.clear_active();
         if rows.is_empty() || draws.is_empty() {
+            pool.rest();
             return Ok((0, 0));
         }
+        pool.clear_active();
         let pages = scene.resident.page_views.len();
         let count = validate_sprite_groups(draws, pages, Some(rows.len()))?;
         let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();

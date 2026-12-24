@@ -3,47 +3,13 @@ use super::{
     ControlPoint, ControlPoints, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
     LiveEffect, Run,
 };
-use crate::hydrate::ParticleTree;
 use dotaoss_proto::Vec2;
 use gemdota2_assets::dota_7029_constants::{
     AIM_CONE_CP4, AIM_CONE_LONG_FROM, AIM_CONE_LONG_PARTICLE, AIM_CONE_PARTICLE,
     AIM_LANDING_PARTICLE, AIM_WALL_PARTICLE,
 };
 use gemdota2_engine::api::{AimShape, CastAim, GameTime, TerrainGrid};
-use gemdota2_particles::{
-    CpIndex, Operator, ScalarField,
-    bridge::{SystemDefinition, Update},
-};
-use std::sync::Arc;
-
-/// The systems that lie on the ground and are turned toward one end of the drag.
-const TURNED: [&str; 3] = [AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE];
-
-/// Have the top of each picture of the preview `system` face the end that it is turned toward, as
-/// build 7029 draws it. Here a card without a roll has its top a quarter turn on from there.
-pub(crate) fn face_the_ends(system: &str, tree: &mut ParticleTree) {
-    if !TURNED.contains(&system) {
-        return;
-    }
-    let mut open: Vec<_> = Arc::get_mut(&mut tree.definition).into_iter().collect();
-    while let Some(SystemDefinition {
-        operators,
-        children,
-        ..
-    }) = open.pop()
-    {
-        for stage in operators {
-            if let Update::Particle(operator) = &mut stage.function
-                && let Operator::Orient2dRelToCp { field, offset, .. } = &mut **operator
-                && *field == ScalarField::Rotation
-            {
-                *offset -= std::f32::consts::FRAC_PI_2;
-            }
-        }
-        let children = children.iter_mut();
-        open.extend(children.filter_map(|child| Arc::get_mut(&mut child.definition)));
-    }
-}
+use gemdota2_particles::CpIndex;
 
 /// The stock system that shows an aim, with its control points by number.
 fn preview(aim: CastAim, terrain: &TerrainGrid) -> (&'static str, Vec<(u8, FxVec3)>) {

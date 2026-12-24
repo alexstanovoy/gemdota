@@ -6,6 +6,8 @@
 
 fn passes(slot: GpuSlot, bucket: GpuBucket) -> bool {
     if slot.live != 1u { return false; }
+    // The planes past the first six are those of the sun. What one can see through casts no shadow.
+    if bucket.plane_base != 0u && slot.tint.a < 1.0 { return false; }
     let center = origin(slot, frame.fraction) >> vec3u(16u);
     let delta = min(vec3u(abs(center - (frame.eye.xyz >> vec3u(16u)))), vec3u(32768u));
     let distance = dot(delta, delta);

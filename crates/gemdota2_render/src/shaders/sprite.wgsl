@@ -176,33 +176,54 @@ fn limited(place: vec4f) -> vec2f {
     return vec2f(clamp(place.w, style.limits.x * view, max(style.limits.w, style.limits.x) * view), fade);
 }
 
+// Which way the right side and the top of a card go that has not turned, as the stock sprite card
+// has them.
+fn axes_of(row: GpuParticle) -> mat2x3f {
+    let normal = unit(row.normal_alpha2.xyz, vec3f(0.0, 0.0, 1.0));
+    let camera = transpose(frame.camera);
+    let screen = mat2x3f(
+        unit(camera[0].xyz, vec3f(1.0, 0.0, 0.0)),
+        unit(camera[1].xyz, vec3f(0.0, 1.0, 0.0)),
+    );
+    let ahead = cross(screen[1], screen[0]);
+    switch style.flags.x & 255u {
+        case WORLD_Z {
+            // The top of what lies on the ground is to the east, where angles count from.
+            return mat2x3f(vec3f(0.0, -1.0, 0.0), vec3f(1.0, 0.0, 0.0));
+        }
+        case PARTICLE_NORMAL {
+            let lies = abs(normal.z) > 0.9;
+            let across = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), lies);
+            let top = normalize(cross(normal, across));
+            return mat2x3f(cross(normal, top), top);
+        }
+        case SCREEN_Z {
+            // It stands upright, and is the narrower the steeper one looks down on it.
+            let upright = vec3f(0.0, 0.0, 1.0);
+            return mat2x3f(cross(upright, ahead), upright);
+        }
+        case SCREEN_TO_NORMAL {
+            // It lies along its normal and turns about that to face the camera.
+            return mat2x3f(normal, unit(cross(normal, ahead), screen[1]));
+        }
+        default {
+            return screen;
+        }
+    }
+}
+
 fn card(i: u32, corner: vec2f, crop: vec4f) -> Corner {
     let row = rows[i];
     let place = place_of(i);
     let sized = limited(place);
-    let s = sin(row.angles.x);
-    let c = cos(row.angles.x);
     let uv = trimmed(corner * vec2f(0.5, -0.5) + 0.5, crop);
-    let offset = mat2x2f(c, s, -s, c) * ((uv - 0.5) * vec2f(2.0, -2.0)) * sized.x;
-    let orientation = style.flags.x & 255u;
-    let normal = unit(row.normal_alpha2.xyz, vec3f(0.0, 0.0, 1.0));
-    let camera = transpose(frame.camera);
-    var right = vec3f(1.0, 0.0, 0.0);
-    var up = vec3f(0.0, 1.0, 0.0);
-    if orientation == PARTICLE_NORMAL {
-        let reference = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(normal.z) > 0.99);
-        right = normalize(cross(reference, normal));
-        up = cross(normal, right);
-    } else if orientation == SCREEN_Z || orientation == SCREEN_TO_NORMAL {
-        // The card keeps to the axis and turns about it to face the camera.
-        up = select(vec3f(0.0, 0.0, 1.0), normal, orientation == SCREEN_TO_NORMAL);
-        let reference = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(up.z) > 0.99);
-        let toward_eye = cross(camera[0].xyz, camera[1].xyz);
-        right = unit(cross(up, toward_eye), normalize(cross(reference, up)));
-    } else if orientation != WORLD_Z {
-        right = unit(camera[0].xyz, right);
-        up = unit(camera[1].xyz, up);
-    }
+    let offset = (uv - 0.5) * vec2f(2.0, -2.0) * sized.x;
+    let axes = axes_of(row);
+    let roll = vec2f(cos(row.angles.x), sin(row.angles.x));
+    let up = axes[1] * roll.x - axes[0] * roll.y;
+    // A yaw turns it about its own top.
+    let rolled = axes[0] * roll.x + axes[1] * roll.y;
+    let right = rolled * cos(row.angles.z) + cross(up, rolled) * sin(row.angles.z);
     return Corner(
         place.xyz + right * offset.x + up * offset.y,
         place.xyz,
@@ -588,7 +609,9 @@ fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
 }
 
 @fragment fn paint(i: SpriteOut) -> @location(0) vec4f {
-    return painted(i, vec2u(i.clip.xy));
+    // The stock build draws into eight bits a channel, which hold what is drawn to white. One card
+    // can double what is behind it and no more.
+    return saturate(painted(i, vec2u(i.clip.xy)));
 }
 
 // What a particle gives the bloom, which has no depth of its own: a quarter of the scene across,

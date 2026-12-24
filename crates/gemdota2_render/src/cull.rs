@@ -315,7 +315,8 @@ pub(crate) fn origin(slot: &GpuSlot, fraction: u32) -> [i32; 3] {
 }
 
 fn visible(frame: &GpuFrame, slot: &GpuSlot, bucket: &GpuBucket) -> bool {
-    if slot.live != 1 {
+    // The planes past the first six are those of the sun. What one can see through casts no shadow.
+    if slot.live != 1 || bucket.plane_base != 0 && slot.tint[3] < 1.0 {
         return false;
     }
     let center = origin(slot, frame.fraction).map(|x| x >> 16);

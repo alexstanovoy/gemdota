@@ -120,6 +120,7 @@ pub struct Instance {
     /// Conservative world radius around the interpolated origin for the entire
     /// bracket, including scale, animation and attachments. In whole units.
     pub radius: u16,
+    /// Linear. One that is not wholly opaque casts no shadow.
     pub tint: [f32; 4],
 }
 

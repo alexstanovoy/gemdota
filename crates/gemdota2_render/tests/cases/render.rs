@@ -3546,6 +3546,122 @@ fn global_lit_additive_and_forward_translucent_honor_allow_lighting_and_opacity_
     }
 }
 
+/// Build 7029 draws a dragon of fire as one sees through it, and no shadow of it.
+#[test]
+fn what_one_can_see_through_casts_no_shadow() {
+    let (_gpu, device, queue) = device_and_queue();
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let caster = Material {
+        casts_shadow: true,
+        ..unlit(0)
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[caster],
+        models: &[Model {
+            capacity: 2,
+            bones: 1,
+            faces: 0,
+            parts: &parts,
+        }],
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let faint = Instance {
+        tint: [1.0, 1.0, 1.0, 0.99],
+        ..instance(0)
+    };
+    for batching in [Batching::Direct, Batching::Indirect] {
+        let config = gpu::config([4, 4], batching);
+        let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+        let output = gpu::output(&device, config);
+        let spawned = [
+            fog(&[255]),
+            Delta::Spawn(id(0, 1), faint, &[Bone::IDENTITY]),
+            Delta::Spawn(id(1, 1), instance(0), &[Bone::IDENTITY]),
+        ];
+        apply(&mut renderer, 0, &spawned).unwrap();
+        let target = output.create_view(&Default::default());
+        renderer.draw(camera(), &target).unwrap();
+        let drawn = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let shown: Vec<_> = drawn
+            .draws
+            .iter()
+            .map(|draw| {
+                let slots = draw.visible.iter().map(|[slot, _]| *slot);
+                (draw.shadow, slots.collect::<Vec<_>>())
+            })
+            .collect();
+        assert_eq!(shown, [(true, vec![1]), (false, vec![0, 1])]);
+    }
+}
+
+/// A closed panel would otherwise keep the memory of textures that count as given back.
+#[test]
+fn a_particle_panel_lets_go_of_its_pages_once_it_shows_nothing() {
+    use gemdota2_draw::{ParticleRow, SpriteDraw};
+    use gemdota2_render::{OffscreenParticleBatch, OffscreenParticleScene};
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &vec![white(); gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize],
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let spark = OffscreenParticleBatch {
+        rows: vec![ParticleRow {
+            radius: 1.0,
+            color: [1.0; 3],
+            alpha: 1.0,
+            alpha2: 1.0,
+            normal: [0.0, 0.0, 1.0],
+            lifetime: 1.0,
+            ..Default::default()
+        }],
+        draws: vec![SpriteDraw {
+            count: 1,
+            ..Default::default()
+        }],
+    };
+    let mut plan = OffscreenPlan::default();
+    plan.particle_scenes.push(OffscreenParticleScene {
+        atlas_rect: [0, 0, 16, 16],
+        view: camera(),
+        clear_color: [0.0; 4],
+    });
+    let mut held_after = |batch: OffscreenParticleBatch| {
+        renderer.set_offscreen(plan.clone());
+        renderer.set_offscreen_particles(vec![batch]);
+        renderer.draw(camera(), &target).unwrap();
+        renderer.sheets_held_by_panels()
+    };
+    let held = [
+        held_after(spark.clone()),
+        held_after(spark),
+        held_after(OffscreenParticleBatch::default()),
+    ];
+    assert_eq!(held, [1, 1, 0]);
+}
+
 #[test]
 fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alpha_cleanly() {
     use gemdota2_draw::{ParticleRow, SCENE_PANEL_ATLAS_SIZE, SpriteDraw};
@@ -4323,12 +4439,16 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
         screen_z_upper > 100 && screen_z_lower < world_z_lower / 2,
         "ScreenZ upright billboard should stand vertically above floor and clip below z=0: upper={screen_z_upper} lower={screen_z_lower} world_z_lower={world_z_lower}"
     );
-    // `ScreenToNormal` with normal=(0,0,1) matches `ScreenZ`, while with normal=(1,0,0) it rotates
-    // around +X to face the camera (broad visible area) instead of turning edge-on like ParticleNormal.
-    assert_eq!(
-        screen_to_normal_z_img, screen_z_img,
-        "ScreenToNormal with normal=(0,0,1) must match ScreenZ bit-for-bit"
+    // `ScreenToNormal` with normal=(0,0,1) stands in the plane of `ScreenZ` and keeps its width. The
+    // stock `ScreenZ` narrows as one looks down on it: at 45 degrees to 0.71 of its width.
+    let wide = red_pixels(&screen_to_normal_z_img, 4..30) as f32;
+    let narrow = red_pixels(&screen_z_img, 4..30) as f32;
+    assert!(
+        (narrow / wide - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.05,
+        "ScreenZ is as much narrower as one looks down on it: {narrow} of {wide}"
     );
+    // With normal=(1,0,0) it rotates around +X to face the camera (broad visible area) instead of
+    // turning edge-on like ParticleNormal.
     let stn_x_total = red_pixels(&screen_to_normal_x_img, 4..60);
     let pn_x_total = red_pixels(&normal_x_img, 4..60);
     assert!(
@@ -4337,15 +4457,9 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
     );
 }
 
-#[test]
-fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_max_bytes() {
-    use gemdota2_draw::{ParticleRow, SpriteDraw};
-    use gemdota2_particles::{
-        ControlPoints, EffectId, GameTime as FxTime, Start,
-        bridge::{self, AssetId, AssetKind, Decoded, Resources},
-    };
-    use std::sync::Arc;
-
+/// The definition of an effect of four particles that nothing draws.
+fn four_particles() -> std::sync::Arc<gemdota2_particles::bridge::SystemDefinition> {
+    use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources};
     struct SyntheticFx(heatel::particle::System);
     impl Resources for SyntheticFx {
         fn system(&self, _path: &str) -> Result<Decoded, String> {
@@ -4356,10 +4470,6 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         }
     }
 
-    let (_gpu, device, queue) = device_and_queue();
-    let rd = RenderDevice::new(device.clone(), queue.clone());
-    assert_eq!(rd.particle_eval_pipeline_compiles(), 0);
-
     let sys = heatel::particle::System::from_document(&heatel::kv3::Document {
         format: [0; 16],
         root: heatel::kv3::Object::from([
@@ -4369,9 +4479,61 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         .into(),
     })
     .expect("synthetic particle system");
-    let def = bridge::compile("synthetic.vpcf", &SyntheticFx(sys))
-        .expect("compile synthetic system")
-        .definition;
+    let effect =
+        bridge::compile("synthetic.vpcf", &SyntheticFx(sys)).expect("compile synthetic system");
+    effect.definition
+}
+
+/// An engine that is new, as after a device was lost, would have it begin once more, and nobody would
+/// ever tell it to end.
+#[test]
+fn what_was_let_go_is_over_for_an_engine_that_never_knew_it() {
+    use gemdota2_particles::{Action, ControlPoints, EffectId, GameTime as FxTime, Start};
+
+    let (_gpu, device, queue) = device_and_queue();
+    let rd = RenderDevice::new(device, queue);
+    let definition = four_particles();
+    let points = ControlPoints::default();
+    let [known, strange, told] = [1, 2, 3].map(|id| EffectId::new(id).unwrap());
+    let effect = |id, is_let_go| LiveEffectInput {
+        start: Start {
+            at: FxTime::from_micros(0),
+            id,
+            variation: 0,
+            held: true,
+        },
+        definition: std::sync::Arc::clone(&definition),
+        launch: None,
+        points: &points,
+        sprites: &[],
+        is_let_go,
+    };
+    let mut engine = LiveParticleEngine::default();
+    let mut finished = |micros, effects: &[LiveEffectInput<'_>], actions: &[_]| {
+        let at = GameTime::from_micros(micros);
+        let outcome = engine.dispatch(&rd, at, effects, actions, u64::MAX);
+        outcome.expect("dispatch").finished
+    };
+    assert_eq!(finished(10_000, &[effect(known, false)], &[]), []);
+    let all = [known, strange, told].map(|id| effect(id, true));
+    assert_eq!(
+        finished(20_000, &all, &[(told, Action::Release)]),
+        [strange],
+        "one it has goes on to fade, and one that is told only now begins and fades"
+    );
+}
+
+#[test]
+fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_max_bytes() {
+    use gemdota2_draw::{ParticleRow, SpriteDraw};
+    use gemdota2_particles::{ControlPoints, EffectId, GameTime as FxTime, Start};
+    use std::sync::Arc;
+
+    let (_gpu, device, queue) = device_and_queue();
+    let rd = RenderDevice::new(device.clone(), queue.clone());
+    assert_eq!(rd.particle_eval_pipeline_compiles(), 0);
+
+    let def = four_particles();
     let points = ControlPoints::default();
     let input = LiveEffectInput {
         start: Start {
@@ -4384,6 +4546,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         launch: None,
         points: &points,
         sprites: &[],
+        is_let_go: false,
     };
 
     // Two distinct LiveParticleEngines sharing one RenderDevice compile evaluate.wgsl ONCE.
@@ -4405,6 +4568,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         launch: None,
         points: &points,
         sprites: &[],
+        is_let_go: false,
     };
     let mut engine_b = LiveParticleEngine::default();
     engine_b
@@ -4435,6 +4599,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         launch: None,
         points: &points,
         sprites: &[],
+        is_let_go: false,
     };
     assert_eq!(
         tight_engine

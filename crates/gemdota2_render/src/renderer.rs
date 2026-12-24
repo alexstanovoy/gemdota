@@ -2054,6 +2054,13 @@ impl Renderer {
         self.state.instance_slot(id)
     }
 
+    /// How many sets of pages the particles of its panels hold on to.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn sheets_held_by_panels(&self) -> usize {
+        self.offscreen.as_ref().map_or(0, Offscreen::held_sheets)
+    }
+
     /// Charge external GPU particle evaluator buffer bytes against `config.max_bytes`.
     pub fn set_external_particle_bytes(&mut self, bytes: u64) -> Result<(), Error> {
         let base = self

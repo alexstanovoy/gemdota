@@ -45,10 +45,10 @@ use gemdota2_render::{
     LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
     MAX_ANIM_BONES, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
     OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
-    Projection, RefusedPose, RenderDevice, Renderer, Scene, ShaderWarmProgress, SheetFrame,
-    SheetSequence, StaticWorldHandle, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec,
-    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
-    pack_texture_residency_key, texture_page, texture_page_meta,
+    ParticleAction, ParticleEffectId, Projection, RefusedPose, RenderDevice, Renderer, Scene,
+    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, TexturePageMeta, Upload,
+    WearableMerge, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
+    from_wgpu_format, pack_texture_residency_key, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -265,6 +265,8 @@ pub(crate) struct GpuScene {
     live_particles: LiveParticleEngine,
     drawn_models: Vec<DrawnModel>,
     had_live_particles: bool,
+    /// What a dispatch there was no room for should have told its effects.
+    untold: Vec<(ParticleEffectId, ParticleAction)>,
     /// The last frame had no room for the effects of the match.
     lacks_room_for_effects: bool,
     /// The instances whose faces are moved by what they say.
@@ -1443,6 +1445,13 @@ impl Presenter {
             .map_or(0, |s| s.renderer.world_page_count())
     }
 
+    /// How many of them hold a picture that effects draw.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn effect_page_count(&self) -> usize {
+        self.scene.as_ref().map_or(0, |s| s.particle_pages.len())
+    }
+
     /// Read back GPU pixels, depth, draws, palettes, and particles for the last rendered frame.
     #[cfg(feature = "snapshot")]
     pub async fn snapshot(
@@ -1551,6 +1560,7 @@ impl Presenter {
                 cached.last_sequence = None;
                 cached.size = gpu.size;
                 cached.live_particles.reset();
+                cached.untold.clear();
                 cached.had_live_particles = false;
                 cached.last_anim_program_key = None;
                 cached.last_failed_anim_key = None;
@@ -1702,6 +1712,7 @@ impl Presenter {
                 scene.epoch = cut.epoch;
                 scene.last_sequence = None;
                 scene.live_particles.reset();
+                scene.untold.clear();
                 scene.had_live_particles = false;
                 scene.last_anim_program_key = None;
                 scene.last_failed_anim_key = None;
@@ -2984,6 +2995,7 @@ impl GpuScene {
             failed_particles: BTreeSet::new(),
             live_particles: LiveParticleEngine::default(),
             had_live_particles: false,
+            untold: Vec::new(),
             lacks_room_for_effects: false,
             speaking: Vec::new(),
             last_anim_program_key: None,
@@ -3755,7 +3767,8 @@ impl GpuScene {
         time: GameTime,
         residency_failures: &mut u64,
     ) -> Result<LiveDispatchOutcome, PresentError> {
-        let actions = client.take_effect_actions_at(time.micros());
+        let mut actions = std::mem::take(&mut self.untold);
+        actions.extend(client.take_effect_actions_at(time.micros()));
         let effects = client.live_effects();
         let started: Vec<_> = effects
             .filter(|effect| effect.start.at.micros() <= time.micros())
@@ -3769,6 +3782,7 @@ impl GpuScene {
                 launch: effect.launch.as_deref(),
                 points: &effect.points,
                 sprites,
+                is_let_go: effect.is_let_go(),
             })
             .collect();
         let eval_bytes = self.live_particles.storage_bytes();
@@ -3801,6 +3815,8 @@ impl GpuScene {
                 if !std::mem::replace(&mut self.lacks_room_for_effects, true) {
                     *residency_failures = residency_failures.saturating_add(1);
                 }
+                actions.retain(|(told, _)| inputs.iter().any(|input| input.start.id == *told));
+                self.untold = actions;
                 LiveDispatchOutcome::default()
             }
             Err(err) => return Err(err.into()),

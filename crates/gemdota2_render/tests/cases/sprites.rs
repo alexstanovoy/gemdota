@@ -764,6 +764,42 @@ fn a_blend_leaves_the_shade_and_adds_the_light_that_make_it() {
     }
 }
 
+/// The vertex shader of the sprite card of build 7029 has the top of what lies on the ground to the
+/// east and its right side to the south, and turns it to the left from there. A ring of arrows about
+/// a hero points the right way only so.
+#[test]
+fn a_card_on_the_ground_turns_its_top_from_the_east_to_the_left() {
+    let [red, green, blue, grey] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [188, 188, 188]];
+    let texels = [red, green, blue, grey].map(|[r, g, b]| [r, g, b, 255]);
+    let picture = Strip {
+        size: [2, 2],
+        texels: texels.concat(),
+        ..Strip::plain(WHITE)
+    };
+    let draw = SpriteDraw {
+        orientation: SpriteOrientation::WorldZ,
+        ..SpriteDraw::default()
+    };
+    for degrees in [0.0_f32, 90.0, 30.0, -120.0] {
+        let angle = degrees.to_radians();
+        let turned = Particle {
+            rotation: angle,
+            ..particle([0.0; 2], 1.0)
+        };
+        let drawn = paint(&[(&picture, &[turned], draw)]);
+        // The middle of each quarter: ahead is the top, left is the left side.
+        let at = |ahead: f32, left: f32| {
+            let [cos, sin] = [libm::cosf(angle), libm::sinf(angle)];
+            drawn.at([ahead * cos - left * sin, ahead * sin + left * cos])
+        };
+        let quarters = [at(0.6, 0.6), at(0.6, -0.6), at(-0.6, 0.6), at(-0.6, -0.6)];
+        let whole = [red, green, blue].map(|c| c.map(|v| f32::from(v) / 255.0));
+        for (quarter, [r, g, b]) in quarters.into_iter().zip(whole) {
+            assert_near(quarter, paint_plain([r, g, b, 1.0]), degrees);
+        }
+    }
+}
+
 /// Middle grey leaves what is behind as it is, white doubles it and black puts it out.
 #[test]
 fn a_modulating_particle_scales_what_is_behind_by_twice_its_texture() {
@@ -798,6 +834,35 @@ fn a_modulating_particle_scales_what_is_behind_by_twice_its_texture() {
     assert_color(over(255, 1.0), twice);
     assert_color(over(0, 1.0), [0; 3]);
     assert_color(over(255, 0.0), once);
+}
+
+/// The stock sprite card holds a colour to white before it blends it, but never one that scales what
+/// is behind: a faint card of a bright fire lights up the ground. What it draws into holds no more
+/// than white, so that one card at most doubles what was there.
+#[test]
+fn a_bright_modulating_particle_doubles_what_is_behind_however_faint_it_is() {
+    let (white, ground) = (Strip::plain(WHITE), [0.05, 0.1, 0.02]);
+    let mut light = SpriteDraw {
+        blend: Blend::Mod2x,
+        overbright: 10.0,
+        ..SpriteDraw::default()
+    };
+    light.look.saturate = true;
+    // A particle goes from the grey that changes nothing to its colour as far as it is opaque, and
+    // in each channel as far as the colour is bright.
+    let colour = [10.0, 0.5 + (5.0 - 0.5) * 0.5, 0.5];
+    for alpha in [0.05, 0.25] {
+        let layers: [Layer<'_>; 2] = [
+            (&white, &[shaded(ground, 1.0)], SpriteDraw::default()),
+            (&white, &[shaded([1.0, 0.5, 0.0], alpha)], light),
+        ];
+        let [r, g, b] = std::array::from_fn(|channel| {
+            let drawn: f32 = 0.5 + (colour[channel] - 0.5) * alpha;
+            ground[channel] * drawn.min(1.0) * 2.0
+        });
+        let lit = paint_plain([r, g, b, 1.0]);
+        assert_near(paint(&layers).at([0.0; 2]), lit, alpha);
+    }
 }
 
 /// Compression lifts middle grey a little. However many such cards lie over each other, what is
