@@ -278,6 +278,9 @@ impl Catalog {
                 );
             }
             bank.program(graph, stack, &mut Vec::new())?;
+            // The files of a track are held as clips. Their paths are kept for a program that asks.
+            let asked = bank.asked_of_event(stack);
+            params.retain(|key, _| !tracks.contains_key(key) || asked.contains(key));
             for child in bank.targets(stack, &params)? {
                 if let Some(name) = names.get(&child.to_ascii_lowercase()) {
                     pending.insert(*name);
@@ -502,6 +505,34 @@ impl Catalog {
         chain.pop();
         self.stacks.insert(stack.into(), Arc::new(program));
         Ok(())
+    }
+
+    /// The fields of an event that a program with this name, or one it imports, links to.
+    #[cfg(feature = "cook")]
+    fn asked_of_event(&self, stack: &str) -> BTreeSet<Text> {
+        let mut asked = BTreeSet::new();
+        let mut programs = vec![Text::from(stack)];
+        let mut visited = BTreeSet::new();
+        while let Some(name) = programs.pop() {
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            for op in self.stacks[&name].iter() {
+                let import = op.fields.get("import_stack").and_then(Port::text);
+                programs.extend(import.map(Text::from));
+                let mut ports: Vec<&Port> = op.fields.values().chain(op.args.values()).collect();
+                while let Some(port) = ports.pop() {
+                    match port {
+                        Port::Link(owner, key, _) if &**owner == "public" => {
+                            asked.insert(key.clone());
+                        }
+                        Port::List(items) => ports.extend(items.iter()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        asked
     }
 
     fn targets<'a>(
