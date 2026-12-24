@@ -49,7 +49,7 @@ fn installed_glyphs_share_a_guttered_atlas_and_publish_tight_rows_before_quads()
         first.corners,
         Expected::contract(
             "physical bounds with arial.ttf bearing",
-            [[128, 320], [384, 320], [384, 1792], [128, 1792]],
+            [[128, 384], [384, 384], [384, 1856], [128, 1856]],
         ),
     );
     expect(

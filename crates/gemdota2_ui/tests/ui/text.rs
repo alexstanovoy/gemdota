@@ -365,33 +365,73 @@ fn a_heading_takes_as_many_pixels_as_in_the_game() {
     }
 }
 
-/// A tab of the top bar: a line of 23 pixels in the middle of 60 leaves 37, and starts on the 19th of
-/// them as in the game (build 7029). On half a pixel its letters would be soft.
+/// Letters of the lobbies in the game (build 7029), whose sheets tell no `line-height`: in a line of
+/// 20 pixels they stand 17 deep, though the font reaches up only 16.98.
 #[test]
-fn a_label_in_the_middle_starts_on_a_whole_device_pixel_when_an_odd_number_is_left() {
-    for (screen, start) in [([1920, 1080], 19), ([3840, 2160], 38)] {
+fn a_line_without_a_height_is_as_high_and_as_deep_as_its_glyphs_reach() {
+    for (face, size, height, baseline) in [
+        ("radiance-semibold", 16, 19, 13),
+        ("radiance-regular", 18, 21, 15),
+        ("radiance-regular", 20, 24, 17),
+        ("radiance-regular", 22, 26, 18),
+        ("radiance-regular", 28, 33, 23),
+        ("reaver-semibold", 18, 25, 19),
+    ] {
         let mut fonts = Fonts::default();
-        fonts
-            .add("Face", 400, false, font("radiance-semibold"))
-            .unwrap();
-        let mut ui = document(Panel {
-            kind: "Panel".into(),
-            attributes: vec![attribute("style", "width: 201px; height: 60px;")],
-            children: vec![label_panel(
-                "HEROES",
-                "font-family: Face; font-size: 19px; align: center center;",
-            )],
-            ..Panel::default()
-        });
+        fonts.add("Face", 400, false, font(face)).unwrap();
+        let mut ui = label("LOBBY", &format!("font-family: Face; font-size: {size}px;"));
         ui.set_fonts(Arc::new(fonts));
-        ui.resize(Viewport::new(screen[0], screen[1]).unwrap());
         ui.flush();
-        let pixels = |length: U| f64::from(length.raw() * screen[1]) / (64.0 * 1080.0);
-        let [tab, label] = [0, 1].map(|panel| ui.panels()[panel].geometry.rect);
-        let left = pixels(tab.size[1]) - pixels(label.size[1]);
-        assert_eq!(left % 2.0, 1.0, "{screen:?}: as many are above as below");
-        assert_eq!(pixels(label.origin[1]), f64::from(start), "{screen:?}");
-        assert_eq!(pixels(label.origin[0]) % 1.0, 0.0, "{screen:?}");
+        let row = &ui.panels()[0];
+        let line = &row.label.as_ref().unwrap().lines[0];
+        assert_eq!(
+            [row.geometry.rect.size[1], line.baseline],
+            [height, baseline].map(U::px),
+            "{face} at {size}"
+        );
+    }
+}
+
+/// Where the game (build 7029) starts letters in the middle of something with an odd number of pixels
+/// left: the half of one is dropped above them, and is one more on their left. Between two pixels the
+/// letters would be soft.
+#[test]
+fn a_label_in_the_middle_starts_on_a_whole_device_pixel_up_and_to_the_right_of_the_half() {
+    let cases = [
+        ("CANCEL", "radiance-semibold", 16, 26, 0, 3),
+        ("SUBMIT", "radiance-regular", 18, 32, 2, 6),
+        ("JOIN", "radiance-regular", 20, 41, 4, 10),
+        ("HEROES", "reaver-semibold", 18, 60, 1, 18),
+    ];
+    for (text, face, size, room, margin, start) in cases {
+        for screen in [[1920, 1080], [3840, 2160]] {
+            let mut fonts = Fonts::default();
+            fonts.add("Face", 400, false, font(face)).unwrap();
+            let style = format!(
+                "font-family: Face; font-size: {size}px; align: center center; margin-top: {margin}px;"
+            );
+            let mut ui = document(Panel {
+                kind: "Panel".into(),
+                attributes: vec![attribute(
+                    "style",
+                    &format!("width: 201px; height: {room}px;"),
+                )],
+                children: vec![label_panel(text, &style)],
+                ..Panel::default()
+            });
+            ui.set_fonts(Arc::new(fonts));
+            ui.resize(Viewport::new(screen[0], screen[1]).unwrap());
+            ui.flush();
+            let top = ui.panels()[1].geometry.rect.origin[1];
+            let device = ui.viewport().scale(top).raw();
+            assert_eq!(device % 64, 0, "{text} at {screen:?}");
+            if screen[1] == 1080 {
+                assert_eq!(device / 64, start, "{text}");
+                let label = ui.panels()[1].geometry.rect;
+                let [left, room] = [label.origin[0], U::px(201) - label.size[0]].map(U::raw);
+                assert_eq!(left, (room / 64 + 1) / 2 * 64, "{text} in {room}");
+            }
+        }
     }
 }
 

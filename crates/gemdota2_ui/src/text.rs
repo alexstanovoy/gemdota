@@ -214,7 +214,8 @@ impl Grid {
             .map_or(length, |viewport| viewport.nearest_pixels(length))
     }
 
-    fn whole(self, length: U) -> U {
+    /// Without the part of a pixel at its end.
+    pub(crate) fn whole(self, length: U) -> U {
         self.0
             .map_or(length, |viewport| viewport.whole_pixels(length))
     }
@@ -249,10 +250,17 @@ struct ShapingRun<'a> {
 
 impl Face {
     /// The height of a line whose sheet tells none: that of its glyphs in whole device pixels, and
-    /// what they are smaller than declared.
+    /// what they are smaller than declared. In the game 0.51 of a pixel is dropped and 0.59 makes one
+    /// more, so it is taken to round up from 0.55.
     fn natural_height(&self, em: U, grid: Grid) -> U {
         let shrink = grid.shrink();
-        grid.nearest((em - shrink).scaled(self.height, self.em)) + shrink
+        let glyphs = (em - shrink).scaled(self.height, self.em);
+        grid.whole(glyphs + shrink.scaled(9, 20)) + shrink
+    }
+
+    /// How deep the baseline of such a line is: every device pixel that its glyphs reach into.
+    fn ascent(&self, em: U, grid: Grid) -> U {
+        grid.touched((em - grid.shrink()).scaled(self.ascent, self.em))
     }
 }
 
@@ -652,10 +660,10 @@ impl Ui {
         }
         .map(|height| height.max(U::ZERO));
         let line_height = given_height.unwrap_or(natural_height);
-        let ascent = given_height.map_or_else(
-            || em[1].scaled(face.ascent, face.em),
-            |height| height.scaled(4, 5),
-        );
+        let ascent = match given_height {
+            Some(height) => grid.whole(height.scaled(4, 5)),
+            None => face.ascent(em[1], grid),
+        };
         let mut shaper = Shaper {
             fonts: &self.fonts,
             runs: row
@@ -673,7 +681,7 @@ impl Ui {
             em,
             spacing: x.apply(style.spacing),
             line_height,
-            ascent: grid.whole(ascent),
+            ascent,
             top: U::ZERO,
             grid,
             buffer: UnicodeBuffer::new(),

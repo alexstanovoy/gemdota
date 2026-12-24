@@ -52,7 +52,7 @@ fn truetype_stem_has_exact_font_bounds_and_fractional_edge_coverage() {
     // drawn at 31, one font unit equals 31/32 of a layout subpixel. cmap I=44, hmtx=569 is 8.61
     // pixels and takes nine,
     // glyf is a single rectangle [191,0,385,1466] in y-up font space.
-    // The baseline is at floor(1854 / 64) = 28 pixels.
+    // The baseline is below every pixel that they reach into, ceil(31 * 1854 / 2048) = 29.
     let ui = label("arial.ttf", "I ");
     let row = &ui.panels()[0];
     let run = row.label.as_ref().unwrap();
@@ -62,7 +62,7 @@ fn truetype_stem_has_exact_font_bounds_and_fractional_edge_coverage() {
     assert_eq!(
         row.text_box(),
         Some(Rect {
-            origin: [185, 28 * 64 - 1420].map(U::from_raw),
+            origin: [185, 29 * 64 - 1420].map(U::from_raw),
             size: [188, 1420].map(U::from_raw)
         })
     );

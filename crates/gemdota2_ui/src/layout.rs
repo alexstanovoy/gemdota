@@ -724,7 +724,13 @@ impl Ui {
             let remaining = room[a] - cache.size[a] - cache.margin.total(a);
             let mut start = aligned(l.align[a], remaining);
             if l.align[a] == Align::Center && self.rows[i].text.is_some() {
-                start = self.text_grid().nearest(start);
+                // The game drops half a pixel above letters, and adds it on their left.
+                let grid = self.text_grid();
+                start = if a == 0 {
+                    grid.nearest(start)
+                } else {
+                    grid.whole(start)
+                };
             }
             cache.margin.before[a] + start + l.offset[a].resolve(room[a])
         })
