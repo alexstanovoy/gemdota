@@ -17,6 +17,30 @@ const HERO_DEMO_LANE_CREEP_BASE: u32 = (1 << 21) + 512;
 const HERO_DEMO_NEUTRAL_BASE: u32 = (1 << 21) + 640;
 const HERO_DEMO_SEARCH_MAX_CHARS: usize = 32;
 
+/// The column of the picker that has the heroes of an attribute. The universal ones have none.
+const fn picker_column(primary: Option<Attribute>) -> usize {
+    match primary {
+        Some(Attribute::Strength) => 0,
+        Some(Attribute::Agility) => 1,
+        Some(Attribute::Intelligence) => 2,
+        None => 3,
+    }
+}
+
+// Every hero of the game has a card in its column, and a key of its own.
+const _: () = {
+    let mut cards = [0; hud::DEMO_PICKER_COLUMNS];
+    let mut index = 0;
+    while index < dotaoss_core::HEROES.len() {
+        let hero = &dotaoss_core::HEROES[index];
+        let column = picker_column(hero.unit.primary);
+        cards[column] += 1;
+        assert!(cards[column] <= hud::DEMO_PICKER_COLUMN_CAPACITY);
+        assert!(HERO_DEMO_PICK_HERO_BASE + (hero.id.0 as u32) < HERO_DEMO_LANE_CREEP_BASE);
+        index += 1;
+    }
+};
+
 /// Host-side action produced by a Hero Demo button (non-cheat transport/leave commands).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemoHostCommand {
@@ -458,17 +482,11 @@ impl HeroDemoState {
             let token = ui.token(key).ok()?;
             Some(ui.locale().get(&token)?.to_lowercase())
         };
-        let attributes = [
-            Some(Attribute::Strength),
-            Some(Attribute::Agility),
-            Some(Attribute::Intelligence),
-            None,
-        ];
-        attributes.map(|attribute| {
+        core::array::from_fn(|column| {
             let has_face = |id| faces.is_empty() || faces.contains_key(id);
             let mut heroes: Vec<_> = dotaoss_core::HEROES
                 .iter()
-                .filter(|def| def.unit.primary == attribute && has_face(&def.id))
+                .filter(|def| picker_column(def.unit.primary) == column && has_face(&def.id))
                 .filter_map(|def| Some((text(def.key)?, def)))
                 .collect();
             heroes.sort_by(|(one, _), (other, _)| one.cmp(other));
@@ -485,7 +503,7 @@ impl HeroDemoState {
                     action: found.then(|| ActionId::new(key, self.revision)),
                 })
             });
-            options.take(hud::DEMO_PICKER_COLUMN_CAPACITY).collect()
+            options.collect()
         })
     }
 
