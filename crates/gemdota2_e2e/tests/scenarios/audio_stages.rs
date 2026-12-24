@@ -2,27 +2,25 @@
 //! each is heard, where, and by which side.
 use super::{
     audio_casts::{Aim, Duel, STOP, stock},
-    sounds::ear::{Ear, times},
+    audio_sessions::{Taped, leap, mount, tape},
+    sounds::ear::Ear,
 };
 use dotaoss_proto::{
-    AbilityId, Angle, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId, SlotId,
+    AbilityId, Angle, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId,
     TalentSlot, Team, Tick,
 };
 use gemdota2_audio::{
     Action, Audience, Epoch, Follow, Listener, Perspective, Point, Sample, Seed, Source, VoiceId,
 };
-use gemdota2_engine::api::{
-    Clock, Control, Input, Perspective as Side, Soundtrack, TerrainGrid, TickRate,
-};
+use gemdota2_engine::api::{Clock, Perspective as Side, Soundtrack, TerrainGrid};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
-use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Expected, Manual, Server, expect};
 use std::collections::{BTreeMap, BTreeSet};
 
 const TICKS_PER_SECOND: u64 = 30;
 /// By how many ticks a blast may be heard before or after the match deals its damage.
 const SLACK: u64 = 1;
-const CASTER: usize = 0;
+pub(super) const CASTER: usize = 0;
 const ENEMY: usize = 1;
 
 /// One sound that was started, the tick it was started on and the one it was stopped on.
@@ -68,16 +66,16 @@ impl Account {
 }
 
 /// What a hero is ordered to use, each with its tick and its aim.
-type Orders<'a> = &'a [(u64, &'a str, Aim)];
+pub(super) type Orders<'a> = &'a [(u64, &'a str, Aim)];
 
 /// All that `orders` use.
-fn keys<'a>(orders: Orders<'a>) -> Vec<&'a str> {
+pub(super) fn keys<'a>(orders: Orders<'a>) -> Vec<&'a str> {
     let keys = orders.iter().map(|(_, key, _)| *key);
     keys.filter(|key| *key != STOP).collect()
 }
 
 /// The spell that `orders` are about, which is the last of them.
-fn spell_of(orders: Orders<'_>) -> AbilityId {
+pub(super) fn spell_of(orders: Orders<'_>) -> AbilityId {
     let spell = *keys(orders).last().expect("a spell");
     AbilityId::from_key(spell).expect("a stock ability")
 }
@@ -174,10 +172,10 @@ fn near(a: u64, b: u64) -> bool {
 
 /// When a meteor lands after its cast, in ticks.
 const LANDING: u64 = 13 * TICKS_PER_SECOND / 10;
-const METEOR_LOOP: &str = "Hero_Invoker.ChaosMeteor.Loop";
+pub(super) const METEOR_LOOP: &str = "Hero_Invoker.ChaosMeteor.Loop";
 const VORTEX_LOOP: &str = "Hero_Ancient_Apparition.IceVortex.lp";
 
-fn meteor() -> Vec<(u64, &'static str, Aim)> {
+pub(super) fn meteor() -> Vec<(u64, &'static str, Aim)> {
     invoke(
         ["invoker_exort", "invoker_exort", "invoker_wex"],
         "invoker_chaos_meteor",
@@ -787,63 +785,26 @@ fn an_enemy_is_told_no_more_of_a_meteor_by_a_new_connection() {
 /// then to one before the cast.
 #[test]
 fn a_recording_taken_back_into_the_roll_of_a_meteor_lets_it_be_heard_on() {
-    let scratch = Scratch::new("audio_meteor_recorded");
-    let path = scratch.join("match.drp");
-    let orders = meteor();
-    let server = Server::solo_cheats_recording(path.clone());
-    let mut duel = Duel::on(server, HeroId::INVOKER, &keys(&orders));
-    duel.refresh();
-    let mut cast = None;
-    duel.follow(CASTER, 330, &orders, |_, _, client| {
-        let spell = spell_of(&orders);
-        let is_cast = |event: &EventKind| matches!(event, EventKind::AbilityCast { ability, .. } if *ability == spell);
-        if cast.is_none() && client.events().iter().any(is_cast) {
-            cast = Some(client.frame().header().tick);
-        }
-    });
-    duel.finish();
-    let cast = cast.expect("the spell was cast");
+    let Taped {
+        recording, cast, ..
+    } = tape(HeroId::INVOKER, &meteor());
     let mut ear = Ear::at_menu();
-    let recording = std::fs::read(&path).expect("the recording");
-    ear.open(recording, Side::Team(Team::Radiant));
-    let (bank, media) = stock().bank(&keys(&orders));
-    let mut track = Soundtrack::new(
-        bank.catalog.clone(),
-        Epoch::default(),
-        Perspective::Spectator,
-        Seed {
-            match_id: 0,
-            perspective: 0,
-        },
-        TickRate::new(30).expect("a rate"),
-        0,
-    );
-    track.bind(&bank.bindings).expect("bind the bank");
-    let routing = track.routing().clone();
-    ear.client.mount_audio(routing, media, track);
-    let mut heard = |from: u32, ticks: usize| {
-        let at = ear.now();
-        let seek = Input::Transport(Control::Seek(Tick::new(from)));
-        ear.client.input(at, seek).expect("go to that moment");
-        ear.watch(Some(SlotId(0)));
-        ear.forget();
-        ear.frames(ticks);
-        times(&ear.heard, METEOR_LOOP)
-    };
+    ear.open(recording.clone(), Side::Team(Team::Radiant));
+    mount(&mut ear, &meteor());
     expect(
-        heard(cast - 30, 240),
+        leap(&mut ear, cast - 30, 240),
         Expected::contract("it is heard to roll as it is cast", 1),
     );
     expect(
-        heard(cast + 70, 20),
+        leap(&mut ear, cast + 70, 20),
         Expected::contract("and again after a leap into its roll", 1),
     );
     expect(
-        heard(cast - 30, 20),
+        leap(&mut ear, cast - 30, 20),
         Expected::contract("but not before it is cast", 0),
     );
     expect(
-        heard(cast - 30, 100),
+        leap(&mut ear, cast - 30, 100),
         Expected::contract("and only once as it is cast again", 1),
     );
 }

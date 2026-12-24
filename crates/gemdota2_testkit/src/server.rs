@@ -179,6 +179,15 @@ impl Server {
     }
 
     pub fn playing<const N: usize>(&self, heroes: [dotaoss_proto::HeroId; N]) -> [Client; N] {
+        self.playing_with(heroes, |_| {})
+    }
+
+    /// The same, where `connected` is told of each client before the server says a word to it.
+    pub fn playing_with<const N: usize>(
+        &self,
+        heroes: [dotaoss_proto::HeroId; N],
+        mut connected: impl FnMut(&mut Client),
+    ) -> [Client; N] {
         use gemdota2_engine::api::Phase;
         let mut clients = Vec::with_capacity(N);
         for slot in 0..N {
@@ -188,6 +197,7 @@ impl Server {
                 _ => format!("player{slot}"),
             };
             let mut client = self.connect(&name);
+            connected(&mut client);
             client.until("player seated", |app| {
                 app.lobby().slot == Some(dotaoss_proto::SlotId(slot as u8))
             });

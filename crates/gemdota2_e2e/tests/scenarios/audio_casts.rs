@@ -133,11 +133,17 @@ impl Duel {
     }
 
     pub(super) fn on(server: Server, hero: HeroId, keys: &[&str]) -> Self {
+        let clients = server.playing([hero, HeroId::PUDGE]);
+        Self::between(clients, server, keys)
+    }
+
+    /// The same between two who have just begun to play.
+    pub(super) fn between(clients: [Client; 2], server: Server, keys: &[&str]) -> Self {
         let (bank, media) = stock().bank(keys);
         let mut duel = Self {
             bank,
             media,
-            clients: server.playing([hero, HeroId::PUDGE]),
+            clients,
             _server: server,
             lost: None,
         };

@@ -190,6 +190,34 @@ impl Aftermath {
     }
 }
 
+/// Who listens, and to which match.
+pub(super) type Listener = (audio::Perspective, audio::Seed);
+
+/// What those who listened before were told, for when one of them listens again. Nobody is given
+/// what another was told, or what was told of another match.
+pub(super) struct Listeners<Told>(Vec<(Listener, Told)>);
+
+/// How many of them are remembered. A recording is watched from either side or from both.
+const MAX_LISTENERS: usize = 3;
+
+impl<Told: Default> Listeners<Told> {
+    pub fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Let `next` listen after `last`, who was `told` this much. Returns what `next` was told
+    /// before.
+    pub fn turn(&mut self, last: Listener, told: Told, next: Listener) -> Told {
+        self.0.push((last, told));
+        let known = self.0.iter().position(|(listener, _)| *listener == next);
+        let known = known.map(|index| self.0.remove(index).1);
+        if self.0.len() > MAX_LISTENERS {
+            self.0.remove(0);
+        }
+        known.unwrap_or_default()
+    }
+}
+
 /// Keep one more. For one too many the oldest is forgotten, unless a recording was taken back: what
 /// came later than this will be told again.
 fn remember<K: Copy + Ord, V>(kept: &mut BTreeMap<K, V>, key: K, one: V) {
@@ -279,9 +307,9 @@ pub(super) struct Scene {
 
 impl Scene {
     /// Begin anew with nothing but what this side was told of the spells.
-    pub fn renewed(&mut self) -> Self {
+    pub fn after(aftermath: Aftermath) -> Self {
         Self {
-            aftermath: core::mem::take(&mut self.aftermath),
+            aftermath,
             ..Self::default()
         }
     }
@@ -591,6 +619,7 @@ fn critical(item: ItemId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn what_was_just_told_is_kept_whichever_way_the_recording_was_taken() {
@@ -606,5 +635,40 @@ mod tests {
         assert_eq!(told(&mut (0..full + 10)), (full, 10));
         // Taken back to before all that is known.
         assert_eq!(told(&mut (100..full + 100).chain(0..10)), (full, 0));
+    }
+
+    #[test]
+    fn each_listener_gets_back_what_they_were_told_and_nothing_else() {
+        let listener = |team, match_id| {
+            let seed = audio::Seed {
+                match_id,
+                perspective: u64::from(team),
+            };
+            (audio::Perspective::Player { seat: team, team }, seed)
+        };
+        let (radiant, dire) = (listener(0, 1), listener(1, 1));
+        let mut listeners = Listeners::none();
+        let mut turn = |last, told, next| listeners.turn(last, vec![told], next);
+        assert_eq!(turn(radiant, 'r', radiant), ['r'], "the same one goes on");
+        assert_eq!(turn(radiant, 'r', dire), [], "the other side");
+        assert_eq!(turn(dire, 'd', radiant), ['r'], "the first again");
+        assert_eq!(turn(radiant, 'r', dire), ['d'], "the other side again");
+        assert_eq!(turn(dire, 'd', listener(0, 2)), [], "another match");
+    }
+
+    #[test]
+    fn more_listeners_than_a_match_has_do_not_pile_up() {
+        let mut listeners = Listeners::none();
+        let listener = |seat| {
+            let seed = audio::Seed {
+                match_id: 1,
+                perspective: u64::from(seat),
+            };
+            (audio::Perspective::Player { seat, team: 0 }, seed)
+        };
+        for seat in 0..20 {
+            listeners.turn(listener(seat), seat, listener(seat + 1));
+            assert!(listeners.0.len() <= MAX_LISTENERS, "{seat}");
+        }
     }
 }

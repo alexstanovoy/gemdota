@@ -27,7 +27,7 @@ use gemdota2_audio::{
     self as audio, AudioEngine, AudioTime, Catalog, Command, Cue, Epoch, Error, MapAmbience, Media,
     Perspective, Rate, Request, Sample, Seed, Time,
 };
-use scene::Scene;
+use scene::{Aftermath, Listeners, Scene};
 pub use score::Stage;
 pub use speech::Order;
 
@@ -90,6 +90,8 @@ pub struct Soundtrack {
     voices: speech::Voices,
     ambience: Arc<BTreeMap<u16, MapAmbience>>,
     phonemes: Arc<audio::Phonemes>,
+    /// Goes on until the match is left.
+    listeners: Listeners<Aftermath>,
     /// Everything below forgets with the epoch. A new viewer inherits nothing.
     scene: Scene,
     grants: projection::Grants,
@@ -130,6 +132,7 @@ impl Soundtrack {
             voices: speech::Voices::default(),
             ambience: Arc::default(),
             phonemes: Arc::default(),
+            listeners: Listeners::none(),
             scene: Scene::default(),
             grants: projection::Grants::default(),
             announcer: announcer::Queue::default(),
@@ -359,9 +362,9 @@ impl Soundtrack {
         self.engine.drain_receipts().for_each(drop);
     }
 
-    /// Re-project the soundtrack onto a fresh epoch and listener perspective
-    /// (e.g., perspective switch, seek, or reconnect), preserving bound casts and voices. The same
-    /// listener of the same match also keeps what it was told of spells that go on.
+    /// Re-project the soundtrack onto a fresh epoch and listener perspective (e.g., perspective
+    /// switch, seek, or a match that was fallen behind), preserving bound casts and voices. Whoever
+    /// listened to this match before also keeps what they were told of spells that go on.
     pub fn reset(
         &mut self,
         epoch: Epoch,
@@ -371,7 +374,7 @@ impl Soundtrack {
         game_tick: i64,
         reason: audio::End,
     ) -> Result<(), Error> {
-        let is_same = (self.engine.perspective(), self.engine.seed()) == (perspective, seed);
+        let last = (self.engine.perspective(), self.engine.seed());
         self.engine.reset(
             epoch,
             perspective,
@@ -381,11 +384,8 @@ impl Soundtrack {
             reason,
         )?;
         self.epoch = epoch;
-        self.scene = if is_same {
-            self.scene.renewed()
-        } else {
-            Scene::default()
-        };
+        let told = core::mem::take(&mut self.scene.aftermath);
+        self.scene = Scene::after(self.listeners.turn(last, told, (perspective, seed)));
         self.grants = projection::Grants::default();
         self.announcer = announcer::Queue::default();
         self.score = score::Score::default();
@@ -407,6 +407,7 @@ impl Soundtrack {
         at: Sample,
     ) -> Result<(), Error> {
         self.voices = speech::Voices::default();
+        self.listeners = Listeners::none();
         self.scene = Scene::default();
         self.catalog = Arc::clone(&self.bank);
         let (bank, start) = (Arc::clone(&self.bank), AudioTime::default());

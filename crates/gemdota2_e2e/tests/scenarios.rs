@@ -12,6 +12,7 @@ mod scenarios {
     mod audio;
     mod audio_casts;
     mod audio_loops;
+    mod audio_sessions;
     mod audio_stages;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod buildings;

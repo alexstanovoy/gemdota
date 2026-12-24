@@ -463,28 +463,40 @@ impl Ear {
     /// Take the Radiant seat of the duel until `end`, on the very packets its player was sent. The
     /// lobby and the draft were over at once, so each word of them is given a `pause` to be heard.
     pub fn in_seat(end: u32, pause: Duration) -> Self {
-        let duel = duel();
         let mut ear = Self::at_menu();
-        let at = ear.now();
+        ear.greet();
+        ear.deliver(&duel().seat, 0..end, pause);
+        ear
+    }
+
+    /// Say hello to a server.
+    pub fn greet(&mut self) {
+        let at = self.now();
         let hello = Input::Connect {
             name: "left".into(),
             role: Role::Player,
         };
-        ear.client.input(at, hello).expect("say hello");
-        let mut packets = duel.seat.deliveries(|_| Duration::from_nanos(0)).peekable();
-        let first = packets.peek().expect("a match").0.nanos();
-        let (mut held, mut playing) = (at.nanos(), false);
+        self.client.input(at, hello).expect("say hello");
+    }
+
+    /// Let the packets that a seat was sent arrive from now on, and of the match only `ticks`. No
+    /// time is lost on those before.
+    pub fn deliver(&mut self, seat: &ScriptedNetwork, ticks: Range<u32>, pause: Duration) {
+        let mut packets = seat.deliveries(|_| Duration::from_nanos(0)).peekable();
+        let mut last = packets.peek().expect("a match").0.nanos();
+        let (mut due, mut playing) = (self.now().nanos(), false);
         for (stamp, packet) in packets {
-            held += if playing { 0 } else { pause.nanos() };
+            due += if playing { 0 } else { pause.nanos() };
+            let since = stamp.nanos() - std::mem::replace(&mut last, stamp.nanos());
             match message(packet) {
                 Some(ServerMsg::MatchStart { .. }) => playing = true,
-                Some(ServerMsg::Tick(record)) if record.tick.index() >= end => break,
+                Some(ServerMsg::Tick(record)) if record.tick.index() >= ticks.end => break,
+                Some(ServerMsg::Tick(record)) if record.tick.index() < ticks.start => continue,
                 _ => {}
             }
-            let due = held + stamp.nanos() - first;
-            ear.wire.push_back((due, packet.to_vec()));
+            due += since;
+            self.wire.push_back((due, packet.to_vec()));
         }
-        ear
     }
 
     /// The Radiant seat while nothing goes on around it, and the last tick the server told it.
