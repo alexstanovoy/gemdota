@@ -531,6 +531,13 @@ fn the_madstone_counter_fills_until_an_item_can_be_crafted() {
     const RING: [&str; 1] = ["inventory_neutral_madstone_progress"];
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
+    // How much more red than blue the ground right over the hammer is.
+    let redness = |screen: &Screen| {
+        let colours = screen.colours([1350, 894, 26, 8]);
+        let difference = |[red, _, blue]: &[u8; 3]| i32::from(*red) - i32::from(*blue);
+        colours.iter().map(difference).sum::<i32>() / colours.len() as i32
+    };
+    let ground = redness(&screen);
     press_control(&mut screen, "ToggleAdvancedSettings(2)");
     for (gathered, share) in [("0", 0), ("2", 33), ("4", 67)] {
         screen.save(&format!("demo_madstone_{gathered}"));
@@ -551,6 +558,13 @@ fn the_madstone_counter_fills_until_an_item_can_be_crafted() {
     }
     wait(&mut screen, 60);
     screen.save("demo_madstone_6");
+    // The stock styles have an orange glow stand out over the hammer, on the ground of the map.
+    let [plain, glowing] = [ground, redness(&screen)];
+    expect_that(
+        (plain, glowing),
+        glowing > plain + 6,
+        "the ground over the hammer is lit orange",
+    );
     let ui = screen.ui();
     let counter = ui.panel(panel(ui, &COUNTER)).unwrap().geometry.visible;
     expect(

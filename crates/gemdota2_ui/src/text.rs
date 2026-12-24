@@ -686,7 +686,10 @@ impl Ui {
             grid,
             buffer: UnicodeBuffer::new(),
         };
-        let paragraph_spacing = style.paragraph_spacing.max(U::ZERO);
+        // The spacing of paragraphs is the size of the text that an empty line between them would have.
+        let empty_line = Some(style.paragraph_spacing)
+            .filter(|spacing| *spacing > U::ZERO)
+            .map(|spacing| face.natural_height(spacing, grid));
         let mut set = |width: Option<U>| {
             let mut out = Label {
                 em,
@@ -694,11 +697,13 @@ impl Ui {
             };
             shaper.top = U::ZERO;
             let mut offset = 0;
-            for (idx, line) in text.split('\n').enumerate() {
-                if idx > 0 && paragraph_spacing > U::ZERO {
-                    shaper.top += paragraph_spacing;
-                }
+            for line in text.split('\n') {
+                let top = shaper.top;
                 shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
+                if let Some(height) = empty_line.filter(|_| line.trim().is_empty()) {
+                    shaper.top = top + height;
+                    out.size[1] = shaper.top;
+                }
                 offset += line.len() + 1;
             }
             out

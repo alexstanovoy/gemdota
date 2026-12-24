@@ -492,6 +492,13 @@ impl Ui {
             if sequential_squish && !child_style.ignore_flow && !child_style.fixed_position {
                 squish[axis] = Some((room[axis] - occupied).max(U::ZERO));
             }
+            // What lies outside the flow and is larger than its parent, as a glow is, stays so.
+            if child_style.ignore_flow {
+                for (budget, size) in squish.iter_mut().zip(child_style.size) {
+                    *budget = budget
+                        .filter(|_| !matches!(size, Length::Percent(share) if share > Ratio::ONE));
+                }
+            }
             let mut child_room = room;
             if i == 0
                 && child_style.size[0] == Length::Fit
@@ -976,7 +983,13 @@ impl Ui {
                     let padding = self.rows[j].style.layout.padding;
                     let padding = Edges::resolve(padding, room, [U::ZERO; 4]);
                     let view = self.viewport.bounds();
-                    child.origin = tooltip_origin(view, anchor.bounds(), child_size, padding, side);
+                    let position = self.rows[target.index()].style.tooltip_body_position;
+                    // A share aligns the tooltip with its anchor, and only a length moves it.
+                    let shift = position.map_or([U::ZERO; 2], |position| {
+                        position.map(|part| part.resolve(U::ZERO))
+                    });
+                    child.origin =
+                        tooltip_origin(view, anchor.bounds(), shift, child_size, padding, side);
                 } else if j == arrow.index() {
                     let axis = usize::from(matches!(
                         side,
@@ -1095,9 +1108,12 @@ impl Line {
     }
 }
 
+/// Where a tooltip stands: beside its anchor, and `shift` to the right of that or below it. With that
+/// the styles have a tooltip stand over a part of its anchor.
 fn tooltip_origin(
     view: Rect,
     anchor: Rect,
+    shift: Pair,
     size: Pair,
     padding: Edges,
     side: crate::hud::Edge,
@@ -1109,10 +1125,10 @@ fn tooltip_origin(
         anchor.origin[a] + (anchor.size[a] - size[a] + frame).scaled(1, 2)
     });
     match side {
-        Edge::Right => point[0] = anchor.end(0),
-        Edge::Left => point[0] = anchor.origin[0] - size[0],
-        Edge::Above => point[1] = anchor.origin[1] - size[1],
-        Edge::Below => point[1] = anchor.end(1),
+        Edge::Right => point[0] = anchor.end(0) + shift[0],
+        Edge::Left => point[0] = anchor.origin[0] - size[0] + shift[0],
+        Edge::Above => point[1] = anchor.origin[1] - size[1] + shift[1],
+        Edge::Below => point[1] = anchor.end(1) + shift[1],
         Edge::Over => {}
     }
     std::array::from_fn(|a| point[a].clamp(U::ZERO, (view.size[a] - size[a]).max(U::ZERO)))
@@ -1181,6 +1197,57 @@ mod tests {
         let body = ui.panel(ui.resolve(ui.root(), "Body").unwrap()).unwrap();
         assert_eq!(nav.geometry.rect, Rect::px(0, 0, 330, 800));
         assert_eq!(body.geometry.rect, Rect::px(330, 0, 990, 800));
+    }
+
+    /// The glow around the hammer of the neutral items, of which the game (build 7029) shows 172 pixels
+    /// of height over a parent of 82.
+    #[test]
+    fn what_ignores_the_flow_and_is_larger_than_its_parent_is_not_squished() {
+        let css = r#"
+            #Root { width: 1000px; height: 1000px; }
+            #Holder { width: 100px; height: 80px; }
+            #Glow { ignore-parent-flow: true; width: 150%; height: 210%;
+                horizontal-align: center; vertical-align: center; }
+            #Child { width: 150%; height: 210%; }
+        "#;
+        let holder = box_panel(
+            "Holder",
+            vec![box_panel("Glow", vec![]), box_panel("Child", vec![])],
+        );
+        let ui = mount_css(css, box_panel("Root", vec![holder]));
+        let place = |name| {
+            let id = ui.resolve(ui.root(), name).unwrap();
+            ui.panel(id).unwrap().geometry.rect
+        };
+        assert_eq!(place("Glow"), Rect::px(-25, -44, 150, 168));
+        assert_eq!(place("Child"), Rect::px(0, 0, 100, 80));
+    }
+
+    /// The styles of the badge of Aghanim and of that of an innate. In the game (build 7029) the first has
+    /// its tooltip above it, and that of the second is 25 pixels lower.
+    #[test]
+    fn a_length_in_the_body_position_has_a_tooltip_stand_over_its_anchor() {
+        for (position, top) in [("50% 50%", 40), ("50% 25px", 65)] {
+            let css = format!(
+                "#Root {{ width: 1920px; height: 1080px; }}
+                #Badge {{ x: 800px; y: 200px; width: 40px; height: 40px;
+                    tooltip-body-position: {position}; }}
+                #Window {{ width: 100px; height: 160px; }}
+                #Arrow {{ width: 20px; height: 20px; }}"
+            );
+            let window = box_panel("Window", vec![box_panel("Arrow", vec![])]);
+            let mut ui = mount_css(
+                &css,
+                box_panel("Root", vec![box_panel("Badge", vec![]), window]),
+            );
+            let [badge, window, arrow] =
+                ["Badge", "Window", "Arrow"].map(|name| ui.resolve(ui.root(), name).unwrap());
+            ui.tooltip_anchor = Some((window, badge, arrow, crate::hud::Edge::Above));
+            ui.invalidate(window.index(), false);
+            ui.flush();
+            let seen = ui.panel(window).unwrap().geometry.rect;
+            assert_eq!(seen, Rect::px(770, top, 100, 160), "{position}");
+        }
     }
 
     #[test]

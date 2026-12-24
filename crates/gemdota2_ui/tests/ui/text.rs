@@ -485,6 +485,25 @@ fn lines_of_a_paragraph_follow_each_other_as_in_the_game() {
     }
 }
 
+/// The description of an ability has `paragraph-spacing: 12px`. In the game (build 7029) the lines on
+/// both sides of a `<br>` are 18 pixels apart as any others, and an empty line adds 14 pixels.
+#[test]
+fn the_spacing_of_paragraphs_is_how_large_an_empty_line_between_them_is() {
+    for (text, step) in [("one\ntwo", 18), ("one\n\ntwo", 32), ("one\n\n\ntwo", 46)] {
+        let mut fonts = Fonts::default();
+        fonts.add_opentype(font("radiance-regular")).unwrap();
+        let mut ui = label(
+            text,
+            "font-family: Radiance; font-size: 16px; paragraph-spacing: 12px;",
+        );
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let lines = &ui.panels()[0].label.as_ref().unwrap().lines;
+        let [first, last] = [lines.first(), lines.last()].map(|line| line.unwrap().baseline);
+        assert_eq!(last - first, U::px(step), "{text:?}");
+    }
+}
+
 /// A bold word reaches a pixel higher than the text around it in 1080p, and pushes its line down by
 /// that pixel. In 4K both round to the same height. Baselines of the summary of a hero in the game.
 #[test]

@@ -1097,6 +1097,9 @@ impl Style {
             if let Some(size) = &mut self.background_texture_size {
                 size[axis] = inner.apply(size[axis]);
             }
+            if let Some(position) = &mut self.tooltip_body_position {
+                position[axis] = position[axis].scaled(outer);
+            }
         }
         let sx = self.scale[0];
         let sy = self.scale[1];
