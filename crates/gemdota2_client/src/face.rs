@@ -1,6 +1,7 @@
 //! Moves the faces of all who are drawn, in the world and on portraits: their animations move them,
 //! and what they say moves their lips. A portrait plays a scene of its own over that, and blinks and
-//! smiles by it. A line is heard a little after it was mixed, so a face follows what had been mixed by the last frame.
+//! smiles by it. A line is heard a little after it was mixed, so a face follows what had been mixed
+//! by the last frame.
 use dotaoss_proto::EntityId;
 use gemdota2_anim::{
     AnimState, PoseValue,
