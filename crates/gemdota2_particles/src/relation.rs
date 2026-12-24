@@ -251,8 +251,15 @@ pub enum BirthRelation {
         output: VectorField,
         local: bool,
     },
-    /// Particles start at one point after another (`C_INIT_CreateFromCPs`).
-    InTurn { first: CpIndex, step: u8, turns: u8 },
+    /// Particles start at one point after another (`C_INIT_CreateFromCPs`), and at the first of them
+    /// again past the last of `room`, or of as many as `count` tells of that. All count when it is
+    /// negative.
+    InTurn {
+        first: CpIndex,
+        step: u8,
+        room: u8,
+        count: ScalarInput,
+    },
 }
 
 impl BirthRelation {
@@ -262,9 +269,16 @@ impl BirthRelation {
             Self::Away { cp, speed, .. } => CpMask::of(*cp)
                 .union(speed[0].reads())
                 .union(speed[1].reads()),
-            Self::InTurn { first, step, turns } => (0..*turns)
-                .filter_map(|turn| CpIndex::new(first.get() + usize::from(turn * step)))
-                .fold(CpMask::EMPTY, CpMask::with),
+            Self::InTurn {
+                first, room, count, ..
+            } => {
+                let told = count.reads();
+                // Past the first, only the count tells which of them hold a place.
+                let certain = if told.is_empty() { *room } else { 1 };
+                (0..certain)
+                    .filter_map(|turn| CpIndex::new(first.get() + usize::from(turn)))
+                    .fold(told, CpMask::with)
+            }
         }
     }
 
@@ -321,9 +335,22 @@ impl BirthRelation {
                 };
                 particle.write_vector(output, offset);
             }
-            Self::InTurn { first, step, turns } => {
-                let turn = (particle.id % u64::from(turns)) as usize * usize::from(step);
-                let point = CpIndex::new(first.get() + turn).expect("the bridge bounds the turns");
+            Self::InTurn {
+                first,
+                step,
+                room,
+                ref count,
+            } => {
+                let count = count.eval(at, rng);
+                let room = if count < 0.0 {
+                    room
+                } else {
+                    room.min(count as u8)
+                };
+                let step = u64::from(step.max(1));
+                let turns = u64::from(room.max(1)).div_ceil(step);
+                let turn = (particle.id % turns * step) as usize;
+                let point = CpIndex::new(first.get() + turn).expect("the bridge bounds the room");
                 particle.pos = points[point].pos;
             }
         }

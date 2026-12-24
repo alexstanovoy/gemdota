@@ -142,8 +142,6 @@ pub struct ControlPoint {
     /// Named equipment from the authorized model view. Missing slots never use the body.
     pub equipment: Option<Equipment>,
     pub hitboxes: Option<Arc<Hitboxes>>,
-    /// Interior samples in model space, supplied by the host for volume spawns.
-    pub volume: Option<Arc<CpSnapshot>>,
 }
 
 impl Default for ControlPoint {
@@ -161,7 +159,6 @@ impl Default for ControlPoint {
             object_scale: None,
             equipment: None,
             hitboxes: None,
-            volume: None,
         }
     }
 }
@@ -434,6 +431,8 @@ pub struct ControlPoints {
     turned: CpMask,
     cuts: CpMask,
     terrain: Option<Arc<dyn crate::geometry::Terrain>>,
+    /// Where the origin of the game's map is. Its noise goes by how far from there a place is.
+    map_origin: Vec3,
     pub(crate) visibility: Option<Arc<dyn Visibility>>,
 }
 
@@ -456,6 +455,7 @@ impl Default for ControlPoints {
             turned: CpMask::EMPTY,
             cuts: CpMask::EMPTY,
             terrain: None,
+            map_origin: Vec3::ZERO,
             visibility: None,
         }
     }
@@ -582,6 +582,16 @@ impl ControlPoints {
         self.terrain.as_deref()
     }
 
+    /// For a caller whose own origin is elsewhere than that of the game's map.
+    pub fn set_map_origin(&mut self, origin: Vec3) {
+        self.map_origin = origin;
+    }
+
+    /// A place as the game's map counts it.
+    pub(crate) fn on_map(&self, place: Vec3) -> Vec3 {
+        place - self.map_origin
+    }
+
     pub(crate) fn pose(&self, cp: CpIndex) -> Pose {
         let i = cp.get();
         Pose {
@@ -621,6 +631,7 @@ impl ControlPoints {
         self.cuts = frame.cuts;
         self.complete = frame.complete;
         self.terrain.clone_from(&frame.terrain);
+        self.map_origin = frame.map_origin;
         self.visibility.clone_from(&frame.visibility);
         let old = self.written;
         let own = self.own.union(self.turned);
@@ -659,6 +670,7 @@ impl ControlPoints {
         self.cuts = CpMask(parent.cuts.0 & !self.own.0);
         self.complete = parent.complete;
         self.terrain.clone_from(&parent.terrain);
+        self.map_origin = parent.map_origin;
         self.visibility.clone_from(&parent.visibility);
         let inherited = CpMask((self.written.0 | parent.written.0) & !self.own.0);
         for cp in inherited.indices() {

@@ -3,9 +3,13 @@ use gemdota2_particles::{
     Action, ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, ModelParts,
     Playing, Primitive, Quat, Sample, Start, Vec3,
     bridge::{self, AssetId, AssetKind, Decoded},
+    geometry::{Terrain, Trace},
 };
 use heatel::kv3::{Document, Object, Value};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    f32::consts::{FRAC_PI_2, PI, TAU},
+    sync::Arc,
+};
 
 type Keys<'a> = &'a [(&'static str, Value)];
 
@@ -55,22 +59,62 @@ impl Authored {
     }
 
     fn start(&self, points: &ControlPoints) -> CpuParticleSim {
-        let effect = bridge::compile("authored.vpcf", self).unwrap();
-        assert!(effect.coverage.program_complete(), "{:?}", effect.coverage);
-        let start = Start {
-            at: GameTime::from_micros(0),
-            id: EffectId::new(1).unwrap(),
-            variation: 0,
-            held: true,
-        };
-        CpuParticleSim::new(effect.definition, start, points)
+        started(self, points)
     }
 
     /// The system half a second in.
     fn run(&self, points: &ControlPoints) -> CpuParticleSim {
-        let mut sim = self.start(points);
-        sim.advance(GameTime::from_micros(500_000), points).unwrap();
-        sim
+        half_a_second_of(self, points)
+    }
+}
+
+fn started(resources: &impl bridge::Resources, points: &ControlPoints) -> CpuParticleSim {
+    let effect = bridge::compile("authored.vpcf", resources).unwrap();
+    assert!(effect.coverage.program_complete(), "{:?}", effect.coverage);
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(1).unwrap(),
+        variation: 0,
+        held: true,
+    };
+    CpuParticleSim::new(effect.definition, start, points)
+}
+
+fn half_a_second_of(resources: &impl bridge::Resources, points: &ControlPoints) -> CpuParticleSim {
+    let mut sim = started(resources, points);
+    sim.advance(GameTime::from_micros(500_000), points).unwrap();
+    sim
+}
+
+/// A system and one that runs below it.
+struct Family {
+    parent: Authored,
+    child: Authored,
+}
+
+impl Family {
+    const CHILD: &str = "child.vpcf";
+
+    fn new(mut parent: Authored, child: Authored) -> Self {
+        let below = Object::from([("m_ChildRef", Value::from(Self::CHILD))]);
+        parent
+            .0
+            .insert("m_Children", Value::Array(vec![below.into()]));
+        Self { parent, child }
+    }
+}
+
+impl bridge::Resources for Family {
+    fn system(&self, path: &str) -> Result<Decoded, String> {
+        let own = if path == Self::CHILD {
+            &self.child
+        } else {
+            &self.parent
+        };
+        own.system(path)
+    }
+    fn resolve(&self, kind: AssetKind, path: &str) -> Option<AssetId> {
+        self.parent.resolve(kind, path)
     }
 }
 
@@ -767,6 +811,28 @@ fn a_light_takes_its_reach_and_its_strength_from_its_particle() {
     assert_eq!(light(&scaled), [35., 7.5, 0.]);
 }
 
+/// Build 7029 keeps a light for each number a particle has, and gives them numbers only where
+/// something asks for them, as what is random does. A trail of alike particles has one light, which
+/// stays with the eldest and fades with it.
+#[test]
+fn particles_that_nothing_tells_apart_share_the_light_of_the_eldest() {
+    let lights = |lifetime: Value| {
+        let lifetime = [("m_InputValue", lifetime), ("m_nOutputField", 1.into())];
+        let system = Authored::new(4)
+            .with("m_Initializers", "C_INIT_InitFloat", &lifetime)
+            .with("m_Renderers", "C_OP_RenderDeferredLight", &[]);
+        let samples = drawn(&system.run(&ControlPoints::default()));
+        samples.iter().map(|light| light.birth).collect::<Vec<_>>()
+    };
+    let between = Object::from([
+        ("m_nType", Value::from("PF_TYPE_RANDOM_UNIFORM")),
+        ("m_flRandomMin", Value::Float(1.)),
+        ("m_flRandomMax", Value::Float(2.)),
+    ]);
+    assert_eq!(lights(Value::Float(1.)), [0]);
+    assert_eq!(lights(between.into()), [0, 1, 2, 3]);
+}
+
 /// The game keeps the speed of a particle as the way it came in the step before, which it takes
 /// to be a twentieth of a second at first. A blade or a spike that never moves shows that way.
 #[test]
@@ -1424,6 +1490,185 @@ fn particles_start_at_one_point_after_another() {
     let sim = system.run(&points(&three));
     let along = sim.root().particles().pos().iter().map(|place| place.x);
     assert_eq!(along.collect::<Vec<_>>(), [2., 3., 4., 2., 3.]);
+}
+
+/// A sweep that struck two has a splash on each of them, of the sixteen it has points for.
+#[test]
+fn particles_start_only_at_as_many_points_as_a_point_counts() {
+    let count = Object::from([
+        ("m_nType", Value::from("PF_TYPE_CONTROL_POINT_COMPONENT")),
+        ("m_nControlPoint", 1.into()),
+        ("m_nVectorComponent", 2.into()),
+    ]);
+    let system = Authored::new(5).with(
+        "m_Initializers",
+        "C_INIT_CreateFromCPs",
+        &[
+            ("m_nMinCP", Value::Int(2)),
+            ("m_nMaxCP", Value::Int(17)),
+            ("m_nDynamicCPCount", count.into()),
+        ],
+    );
+    let struck = [(1, Vec3::splat(2.)), (2, Vec3::X * 2.), (3, Vec3::X * 3.)];
+    let sim = system.run(&points(&struck));
+    let along = sim.root().particles().pos().iter().map(|place| place.x);
+    assert_eq!(along.collect::<Vec<_>>(), [2., 3., 2., 3., 2.]);
+}
+
+/// What a function of one kind does that only the editor of Valve runs, beside one that only the game
+/// runs.
+#[test]
+fn what_only_the_editor_runs_does_nothing() {
+    let only_in = |place: &str| {
+        (
+            "m_nToolsState",
+            Value::from(format!("PARTICLE_TOOLS_STATE_{place}")),
+        )
+    };
+    let radius = |to: f64, place: &str| {
+        let keys = [
+            ("m_nOutputField", Value::Int(RADIUS)),
+            ("m_InputValue", Value::Float(to)),
+            only_in(place),
+        ];
+        keys.to_vec()
+    };
+    let many = [("m_nParticlesToEmit", Value::Int(7)), only_in("TOOLS_ONLY")];
+    let preview = [
+        ("m_nCP1", Value::Int(0)),
+        ("m_vecCP1Pos", vector([9., 9., 9.])),
+        only_in("TOOLS_ONLY"),
+    ];
+    let system = Authored::new(2)
+        .with("m_Emitters", "C_OP_InstantaneousEmitter", &many)
+        .with(
+            "m_PreEmissionOperators",
+            "C_OP_SetSingleControlPointPosition",
+            &preview,
+        )
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &radius(3., "GAME_ONLY"),
+        )
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &radius(50., "TOOLS_ONLY"),
+        )
+        .with("m_Operators", "C_OP_SetFloat", &radius(80., "TOOLS_ONLY"))
+        .with("m_Renderers", "C_OP_RenderDeferredLight", &[])
+        .with(
+            "m_Renderers",
+            "C_OP_RenderDeferredLight",
+            &[only_in("TOOLS_ONLY")],
+        );
+    let sim = system.run(&points(&[(0, Vec3::X)]));
+    assert_eq!(sim.root().particles().radius(), &[3., 3.]);
+    assert_eq!(sim.root().particles().pos(), &[Vec3::X, Vec3::X]);
+    // They share one light, and only one of the renderers draws it.
+    assert_eq!(drawn(&sim).len(), 1);
+}
+
+/// Ground that rises to the east by one for each two.
+#[derive(Debug)]
+struct Slope;
+
+impl Slope {
+    const UP: Vec3 = Vec3::new(-1., 0., 2.);
+
+    fn under(place: Vec3) -> f32 {
+        place.x / 2.
+    }
+}
+
+impl Terrain for Slope {
+    fn trace(&self, start: Vec3, end: Vec3) -> Trace {
+        let [above, below] = [start, end].map(|place| place.z - Self::under(place));
+        if above < 0. || below > 0. {
+            return Trace::Miss;
+        }
+        Trace::Hit {
+            position: start.lerp(end, above / (above - below)),
+            normal: Self::UP.normalize(),
+        }
+    }
+}
+
+/// The trail of an arrow is born 120 above the ground. Where that slopes its particles look along
+/// the normal, and still are straight above: the game takes the offset back along its trace.
+#[test]
+fn a_particle_is_born_straight_above_ground_that_slopes() {
+    let system = Authored::new(1).with(
+        "m_Initializers",
+        "C_INIT_PositionPlaceOnGround",
+        &[
+            ("m_flOffset", Value::Float(120.)),
+            ("m_bSetNormal", Value::Bool(true)),
+        ],
+    );
+    let mut points = points(&[(0, Vec3::new(40., 0., 60.))]);
+    points.set_terrain(Arc::new(Slope));
+    let sim = system.run(&points);
+    let [place] = sim.root().particles().pos() else {
+        panic!("one particle");
+    };
+    assert!(place.distance(Vec3::new(40., 0., 140.)) < 1e-2, "{place}");
+    let [normal] = sim.root().particles().normal() else {
+        panic!("one particle");
+    };
+    assert!(normal.distance(Slope::UP.normalize()) < 1e-4, "{normal}");
+}
+
+/// Rain falls all over a circle, and splashes where it comes down. The splashes ask their parent
+/// for those places: without them they would all be in the middle.
+#[test]
+fn what_splashes_is_born_where_the_drops_of_its_parent_come_down() {
+    let drops = Authored::new(24)
+        .with(
+            "m_Initializers",
+            "C_INIT_CreateWithinSphere",
+            &[("m_fRadiusMax", Value::Float(200.))],
+        )
+        .with(
+            "m_Initializers",
+            "C_INIT_InitialVelocityNoise",
+            &[
+                ("m_vecOutputMin", vector([0., 0., -500.])),
+                ("m_vecOutputMax", vector([0., 0., -500.])),
+            ],
+        )
+        .with(
+            "m_Initializers",
+            "C_INIT_LifespanFromVelocity",
+            &[("m_flMaxTraceLength", Value::Float(1024.))],
+        );
+    let splashes = Authored::new(24).with("m_Initializers", "C_INIT_CreateFromPlaneCache", &[]);
+    let mut points = points(&[(0, Vec3::Z * 400.)]);
+    points.set_terrain(Arc::new(Slope));
+    let sim = half_a_second_of(&Family::new(drops, splashes), &points);
+    let drops = sim.root().particles().pos();
+    let landings: Vec<_> = drops
+        .iter()
+        .map(|at| at.with_z(Slope::under(*at)))
+        .collect();
+    let [child] = sim.root().children() else {
+        panic!("one system below it");
+    };
+    let splashes = child.particles().pos();
+    assert_eq!(splashes.len(), 24);
+    let is_one_of = |place: &Vec3| landings.iter().any(|at| at.distance(*place) < 0.1);
+    assert!(
+        splashes.iter().all(is_one_of),
+        "{splashes:?} for {landings:?}"
+    );
+    let mut places: Vec<Vec3> = Vec::new();
+    for splash in splashes {
+        if places.iter().all(|other| other.distance(*splash) > 1.) {
+            places.push(*splash);
+        }
+    }
+    assert!(places.len() >= 8, "only {} places", places.len());
 }
 
 /// A particle that was put anywhere takes the box of the model nearest to it, and goes with it.

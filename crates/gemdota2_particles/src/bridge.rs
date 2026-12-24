@@ -163,6 +163,8 @@ pub struct SystemDefinition {
     pub unsupported: usize,
     pub unbound_renderers: usize,
     pub(crate) runnable: bool,
+    /// Its particles have a number each, by which the game tells them apart.
+    pub(crate) is_numbered: bool,
 }
 
 /// The most steps a system takes for its head start. Some of a scene's have half a minute of it.
@@ -568,6 +570,7 @@ impl<R: Resources> Compiler<'_, R> {
             runnable,
             unsupported,
             unbound_renderers,
+            is_numbered: decoded.is_numbered,
         })
     }
 

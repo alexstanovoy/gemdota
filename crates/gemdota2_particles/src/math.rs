@@ -314,9 +314,22 @@ pub(crate) fn value_noise(seed: u64, point: [f32; 4]) -> f32 {
     values[0] as f32
 }
 
-/// What a noise emitter of build 7029 follows, in -1..1: values hashed onto an integer lattice and
-/// blended evenly between its points. Nothing seeds it.
-pub(crate) fn emission_noise(point: Vec3) -> f32 {
+/// Noise as build 7029 has it, whose values are hashed onto an integer lattice and blended evenly
+/// between its points: how far it stands between its two ends, from 0 to 1. `absolute` folds it
+/// about its middle, and `inverted` turns it over. Nothing seeds it.
+pub(crate) fn lattice_noise(point: Vec3, absolute: bool, inverted: bool) -> f32 {
+    let mut noise = signed_lattice_noise(point);
+    if absolute {
+        noise = noise.abs();
+    }
+    if inverted {
+        noise = 1.0 - noise;
+    }
+    if absolute { noise } else { (noise + 1.0) / 2.0 }
+}
+
+/// The same from -1 to 1, before it is folded or turned over.
+fn signed_lattice_noise(point: Vec3) -> f32 {
     let floor = point.floor();
     let share = point - floor;
     let [x, y, z] = floor.to_array().map(|component| component as i32);

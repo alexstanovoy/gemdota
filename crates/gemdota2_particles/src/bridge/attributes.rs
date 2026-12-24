@@ -164,14 +164,19 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
             scale,
             field,
             increment,
-            random: false,
+            random,
             ..
         } => {
             let field = particle_field(*field)?;
             Some(Initializer::InheritFromParent {
                 scale: inherited_scale(field, *scale)?,
                 field,
-                lineage: lineage(*increment as f32)?,
+                // By the same seed the game draws the parent that it was born from.
+                lineage: if *random {
+                    Lineage::Bound
+                } else {
+                    lineage(*increment as f32)?
+                },
             })
         }
         S::RingWave(value) => ring_wave(value),
@@ -318,12 +323,10 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
                 rigid: value.rigid,
             })
         }
-        S::CreateOnModel(value)
-            if value.bone_velocity == 0. && matches!(value.force_in_model, 0 | 1) =>
-        {
-            let surface = if value.force_in_model == 1 {
-                crate::ModelSurface::Volume
-            } else if value.use_mesh {
+        // `m_nForceInModel` is how often the game tries for a point within the model, and it takes
+        // one of a hitbox however that goes.
+        S::CreateOnModel(value) if value.bone_velocity == 0. => {
+            let surface = if value.use_mesh {
                 crate::ModelSurface::Mesh
             } else if value.use_bones {
                 crate::ModelSurface::Bones
@@ -507,6 +510,7 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
                 trace_offset: 0.,
                 miss: p.miss,
                 set_normal: p.set_normal,
+                leans: false,
                 radius_offset: p.offset_by_radius,
                 scale_by_radius: false,
                 previous_only: p.previous_only,
@@ -1139,6 +1143,7 @@ fn operator_motion(input: &source::Operator) -> Option<Operator> {
             trace_offset: p.trace_offset,
             miss: p.miss,
             set_normal: p.set_normal,
+            leans: p.set_normal,
             radius_offset: 0.,
             scale_by_radius: p.scale_offset,
             previous_only: false,

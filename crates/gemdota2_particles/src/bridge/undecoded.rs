@@ -2,11 +2,12 @@
 //! authors leave out has the value the engine's own classes start with.
 
 use super::{Operator, PreEmission, attributes, decode, source, stages};
+use crate::geometry::Fall;
 use crate::{
-    BirthRelation, CpIndex, Curve, Flock, Force, Initializer, Lineage, ModelPlacement,
-    ModelSurface, PointVector, Relation, ScalarInput, ScalarMapping, ScalarSource, SetMethod,
-    SpiralSphere, Vec3, VectorCombination, VectorExpression, VectorField, VectorInput,
-    VectorMeasure,
+    BirthRelation, CpIndex, Curve, Falloff, Flock, Force, Initializer, Lineage, ModelPlacement,
+    ModelSurface, PointLight, PointLights, PointVector, Relation, ScalarInput, ScalarMapping,
+    ScalarSource, SetMethod, SpiralSphere, Vec3, VectorCombination, VectorExpression, VectorField,
+    VectorInput, VectorMeasure,
 };
 use decode::{ends, field, literal, literal_input, method, point, vector};
 use heatel::kv3::{Document, Object, Value};
@@ -308,6 +309,7 @@ pub(super) fn operator(name: &str, item: &Value) -> Option<Operator> {
             })
         }
         "C_OP_EndCapDecay" => Operator::EndCapDecay,
+        "C_OP_ControlpointLight" => Operator::Lights(Box::new(point_lights(item)?)),
         "C_OP_ColorAdjustHSL" => Operator::ShiftColor {
             by: Box::new([
                 scalar_input(item, "m_flHueAdjust", 0.0)?,
@@ -318,6 +320,39 @@ pub(super) fn operator(name: &str, item: &Value) -> Option<Operator> {
         },
         "C_OP_PinParticleToCP" => pin(item)?,
         _ => return None,
+    })
+}
+
+/// Lights take what surrounds them for their colour only in systems the game does not have.
+fn point_lights(item: &Value) -> Option<PointLights> {
+    let is_sided = flag(item, "m_bUseNormal", false);
+    let is_plain = |number: usize| {
+        let keys = [
+            format!("m_bLightType{number}"),
+            format!("m_bLightDynamic{number}"),
+        ];
+        !keys.iter().any(|key| flag(item, key, false))
+    };
+    if !(1..=4).all(is_plain) || is_sided && flag(item, "m_bUseHLambert", true) {
+        return None;
+    }
+    let numbers = (1..=4).filter(|number| item.get(&format!("m_LightColor{number}")).is_some());
+    let light = |number: usize| {
+        let distance = |key: &str, absent| literal(item, &format!("{key}{number}"), absent);
+        let half = distance("m_LightFiftyDist", 100.0)?;
+        Some(PointLight {
+            cp: point(item, &format!("m_nControlPoint{number}"), 0)?,
+            offset: vector(item, &format!("m_vecCPOffset{number}"), Vec3::ZERO)?,
+            color: decode::color(item, &format!("m_LightColor{number}"))?,
+            falloff: Falloff::between(half, distance("m_LightZeroDist", 200.0)?)?,
+        })
+    };
+    Some(PointLights {
+        lights: numbers.map(light).collect::<Option<_>>()?,
+        kept: literal(item, "m_flScale", 0.0)?,
+        no_darker: flag(item, "m_bClampLowerRange", false),
+        no_brighter: flag(item, "m_bClampUpperRange", false),
+        is_sided,
     })
 }
 
@@ -520,6 +555,19 @@ pub(super) fn initializer(name: &str, item: &Value, version: i32) -> Option<Init
             local: flag(item, "m_bLocalSpace", true),
         }),
         "C_INIT_CreateFromCPs" => in_turn(item)?,
+        "C_INIT_LifespanFromVelocity" => Initializer::LiveUntilLanded(Fall {
+            scale: vector(item, "m_vecComponentScale", Vec3::ONE)?,
+            offset: literal(item, "m_flTraceOffset", 0.0)?,
+            reach: literal(item, "m_flMaxTraceLength", 1024.0)?,
+            remembered: item.get("m_nMaxPlanes").map_or(Some(64), Value::as_usize)?,
+        }),
+        "C_INIT_CreateFromPlaneCache" => Initializer::CreateWhereLanded {
+            bounds: [
+                vector(item, "m_vecOffsetMin", Vec3::ZERO)?,
+                vector(item, "m_vecOffsetMax", Vec3::ZERO)?,
+            ],
+            on_normal: flag(item, "m_bUseNormal", false),
+        },
         "C_INIT_InitFromParentKilled" if item.get("m_nEventType").is_none() => {
             Initializer::InheritFromParent {
                 field: attributes::particle_field(source::Field::from_id(
@@ -556,21 +604,19 @@ fn point_angles(item: &Value, cp: CpIndex) -> Option<Initializer> {
 }
 
 fn in_turn(item: &Value) -> Option<Initializer> {
-    if literal_input(item, "m_nDynamicCPCount", -1.0)? >= 0.0 {
-        return None;
-    }
     let first = point(item, "m_nMinCP", 0)?;
     let last = point(item, "m_nMaxCP", 0)?;
     let step = item.get("m_nIncrement").map_or(Some(1), Value::as_usize)?;
     // One past the last starts over, and so does every one when the last is before the first.
-    let turns = match last.get().checked_sub(first.get()) {
-        Some(span) if step > 0 => span / step + 1,
+    let room = match last.get().checked_sub(first.get()) {
+        Some(span) if step > 0 => span + 1,
         _ => 1,
     };
     Some(Initializer::Relation(BirthRelation::InTurn {
         first,
         step: u8::try_from(step).ok()?,
-        turns: u8::try_from(turns).ok()?,
+        room: u8::try_from(room).ok()?,
+        count: scalar_input(item, "m_nDynamicCPCount", -1.0)?,
     }))
 }
 

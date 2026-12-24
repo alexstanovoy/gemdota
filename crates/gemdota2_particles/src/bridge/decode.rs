@@ -37,6 +37,51 @@ pub struct Decoded {
     pub(super) second_sequence: u32,
     /// How many seconds the system has already run for when it starts.
     pub(super) head_start: f32,
+    /// Its particles have a number each, by which they are told apart.
+    pub(super) is_numbered: bool,
+}
+
+/// The functions that ask for the number of a particle (attribute 11 among what the library of build
+/// 7029 has each of them say it reads).
+const READERS_OF_THE_NUMBER: [&str; 13] = [
+    "C_OP_ClientPhysics",
+    "C_OP_ColorInterpolateRandom",
+    "C_OP_DampenToCP",
+    "C_OP_FadeIn",
+    "C_OP_FadeOut",
+    "C_OP_OscillateScalar",
+    "C_OP_OscillateVector",
+    "C_OP_PinParticleToCP",
+    "C_OP_PinRopeSegmentParticleToParent",
+    "C_OP_PositionLock",
+    "C_OP_RampScalarLinear",
+    "C_OP_RampScalarSpline",
+    "C_OP_SetControlPointsToModelParticles",
+];
+
+/// Whether something of a system asks for the number of a particle, as each input does that is
+/// random. The game gives them none otherwise.
+fn is_numbered(system: &Value) -> bool {
+    let stages = ["m_Initializers", "m_Operators", "m_ForceGenerators"];
+    let functions = stages
+        .iter()
+        .filter_map(|stage| system.get(stage)?.as_array())
+        .flatten();
+    let is_on = |function: &&Value| {
+        let disabled = function.get("m_bDisableOperator").and_then(Value::as_bool);
+        disabled != Some(true)
+    };
+    functions.filter(is_on).any(|function| {
+        let class = function.get("_class").and_then(Value::as_str);
+        let mut inputs = function.as_object().into_iter().flat_map(Object::iter);
+        class.is_some_and(|class| READERS_OF_THE_NUMBER.contains(&class))
+            || inputs.any(|(_, input)| is_random(input))
+    })
+}
+
+fn is_random(input: &Value) -> bool {
+    let kind = input.get("m_nType").and_then(Value::as_str);
+    kind.is_some_and(|kind| kind.contains("_RANDOM_"))
 }
 
 /// In seconds. The scenes of build 7029 have up to 24.
@@ -69,6 +114,7 @@ impl From<source::System> for Decoded {
             sequence_switches: BTreeMap::new(),
             second_sequence: 0,
             head_start: 0.0,
+            is_numbered: true,
         }
     }
 }
@@ -82,6 +128,8 @@ impl Decoded {
     }
 
     pub fn from_document(mut document: Document) -> Result<Self> {
+        drop_previews(&mut document);
+        let is_numbered = is_numbered(&document.root);
         for key in ["m_PreEmissionOperators", "m_Operators"] {
             normalize_groups(&mut document, key)?;
         }
@@ -95,6 +143,7 @@ impl Decoded {
         decoded.second_sequence = second_sequence.map_or(0, |number| number.max(0.) as u32);
         let head_start = number(&document.root, "m_flPreSimulationTime");
         decoded.head_start = head_start.unwrap_or_default().clamp(0.0, MOST_HEAD_START);
+        decoded.is_numbered = is_numbered;
         let version = decoded.system.behavior_version;
         let raw = |key: &str| {
             document
@@ -471,6 +520,30 @@ fn normalize_operators(document: &mut Document) {
         }
     }
     root.insert("m_Operators", Value::Array(operators));
+}
+
+/// Some functions run only in the editor that Valve makes effects with, such as the outline of an
+/// area.
+fn drop_previews(document: &mut Document) {
+    const LISTS: [&str; 7] = [
+        "m_PreEmissionOperators",
+        "m_Emitters",
+        "m_Initializers",
+        "m_Operators",
+        "m_ForceGenerators",
+        "m_Constraints",
+        "m_Renderers",
+    ];
+    for list in LISTS {
+        rewrite(document, list, |item| {
+            (!is_tools_only(item)).then(|| item.clone())
+        });
+    }
+}
+
+fn is_tools_only(item: &Value) -> bool {
+    let state = item.get("m_nToolsState").and_then(Value::as_str);
+    state == Some("PARTICLE_TOOLS_STATE_TOOLS_ONLY")
 }
 
 /// Replaces the functions of a list, or takes away those `edit` returns nothing for.

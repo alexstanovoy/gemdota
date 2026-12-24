@@ -7,7 +7,7 @@ use crate::{
         Stage,
         stages::{cp, scalar_input},
     },
-    math::{emission_noise, particle_random},
+    math::{lattice_noise, particle_random},
     scalar::ScalarContext,
 };
 use heatel::particle as source;
@@ -301,20 +301,13 @@ impl EmitterState {
             }
             Mode::Noise(n) => {
                 let place = n.world.map_or(Vec3::ZERO, |cp| {
-                    (at.points[cp].pos + n.position_offset) * n.position_scale
+                    (at.points.on_map(at.points[cp].pos) + n.position_offset) * n.position_scale
                 });
                 // The game counts from when it was started, which no two viewers did at once.
                 let milliseconds = (at.system_age * 1_000.).floor();
                 let time =
                     (at.system_age + n.offset) * eval(&n.scale) + milliseconds * n.per_millisecond;
-                let mut noise = emission_noise(place + Vec3::splat(time));
-                if n.absolute {
-                    noise = noise.abs();
-                }
-                if n.inverted {
-                    noise = 1. - noise;
-                }
-                let share = if n.absolute { noise } else { (noise + 1.) / 2. };
+                let share = lattice_noise(place + Vec3::splat(time), n.absolute, n.inverted);
                 let [low, high] = n.rate.each_ref().map(&mut eval);
                 let factor = n
                     .multiplier

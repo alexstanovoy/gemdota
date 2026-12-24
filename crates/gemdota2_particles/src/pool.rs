@@ -1,9 +1,11 @@
 //! Bounded particle storage. All public slices share a dense, stable birth order.
 
 use glam::Vec3;
+use std::collections::VecDeque;
 
 use crate::{
     cp::CpIndex,
+    geometry::Landing,
     ops::{SCRATCH_FIELDS, ScalarField, VectorField},
     scalar::{Attributes, Place, VectorAttributes},
 };
@@ -79,6 +81,8 @@ macro_rules! columns {
         pub(crate) struct Particle {
             $(pub(crate) $public: $public_type,)+
             $(pub(crate) $internal: $internal_type,)+
+            /// Where it comes down, and how many such places its pool remembers.
+            pub(crate) landing: Option<(Landing, usize)>,
         }
 
         #[derive(Debug)]
@@ -87,6 +91,7 @@ macro_rules! columns {
             next_id: ParticleId,
             pub(crate) departed: Vec<Departure>,
             ground:Vec<(usize,Vec<Option<crate::geometry::GroundSample>>)>,
+            landings: VecDeque<Landing>,
             pub(crate) exhausted: bool,
             $(pub(crate) $public: Vec<$public_type>,)+
             $(pub(crate) $internal: Vec<$internal_type>,)+
@@ -96,6 +101,7 @@ macro_rules! columns {
             fn clone(&self)->Self {
                 let mut copy=Self::new(self.limit);
                 copy.ground.clone_from(&self.ground);
+                copy.landings.clone_from(&self.landings);
                 copy.next_id=self.next_id;
                 copy.exhausted=self.exhausted;
                 copy.departed=Vec::with_capacity(self.departed.capacity());
@@ -112,7 +118,7 @@ macro_rules! columns {
                 let limit = capacity;
                 Self {
                     limit,
-                    next_id: 0,ground:Vec::new(),departed:Vec::new(),exhausted:false,
+                    next_id: 0,ground:Vec::new(),landings:VecDeque::new(),departed:Vec::new(),exhausted:false,
                     $($public: Vec::with_capacity(limit),)+
                     $($internal: Vec::with_capacity(limit),)+
                 }
@@ -124,6 +130,7 @@ macro_rules! columns {
             pub fn storage_bytes(&self) -> usize {
                 self.ground.capacity()*size_of::<(usize,Vec<Option<crate::geometry::GroundSample>>)>()+
                 self.ground.iter().map(|(_,v)|v.capacity()*size_of::<Option<crate::geometry::GroundSample>>()).sum::<usize>()+
+                self.landings.capacity()*size_of::<Landing>()+
                 self.departed.capacity()*size_of::<Departure>() $(+ self.$public.capacity() * size_of::<$public_type>())+
                   $(+ self.$internal.capacity() * size_of::<$internal_type>())+
             }
@@ -138,6 +145,9 @@ macro_rules! columns {
             pub(crate) fn push(&mut self, particle: Particle) {
                 assert!(self.len() < self.limit, "particle pool reservation is full");
                 for (_,v) in &mut self.ground {v.push(None);}
+                if let Some((landing, remembered)) = particle.landing {
+                    self.remember(landing, remembered);
+                }
                 $(self.$public.push(particle.$public);)+
                 $(self.$internal.push(particle.$internal);)+
             }
@@ -308,6 +318,20 @@ impl Particle {
 }
 
 impl ParticlePool {
+    fn remember(&mut self, landing: Landing, most: usize) {
+        while self.landings.len() >= most.max(1) {
+            self.landings.pop_front();
+        }
+        self.landings.push_back(landing);
+    }
+
+    /// One of the places where its particles come down, by a random number.
+    pub(crate) fn landing(&self, draw: u64) -> Option<Landing> {
+        let count = self.landings.len() as u64;
+        let slot = ((draw >> 32) * count) >> 32;
+        self.landings.get(slot as usize).copied()
+    }
+
     pub(crate) fn ground_sample(
         &mut self,
         ordinal: usize,

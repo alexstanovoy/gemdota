@@ -161,6 +161,58 @@ fn the_noise_of_an_emitter_may_run_on_milliseconds() {
     assert_ne!(born(0., 1.), born(0., 0.));
 }
 
+/// The radii of the beam between two linked heroes breathe by such noise. Nothing seeds it, so in
+/// build 7029 they are the same at the same moment of every cast.
+#[test]
+fn noise_at_birth_is_the_one_of_the_game_every_time() {
+    let keys = [
+        ("m_flOutputMax", Value::Float(100.)),
+        ("m_flNoiseScaleLoc", Value::Float(0.)),
+    ];
+    for variation in 0..8 {
+        let mut f = fixture();
+        f.0.initializers = from_keys("m_Initializers", "C_INIT_CreationNoise", &keys).initializers;
+        f.0.emitters = [0., 1.5, 3., 10.].map(|time| burst(1., time)).to_vec();
+        let points = ControlPoints::default();
+        let mut sim = f.start_varied(&points, variation);
+        sim.advance(GameTime::from_micros(10_000_000), &points)
+            .unwrap();
+        let radii = sim.root().particles().radius();
+        let expected = [5.92, 23.93, 34.62, 52.44];
+        assert_eq!(radii.len(), expected.len());
+        for (radius, expected) in radii.iter().zip(expected) {
+            assert!((radius - expected).abs() < 0.01, "{radii:?}");
+        }
+    }
+}
+
+/// The same place of the map has the same noise wherever a host begins to count.
+#[test]
+fn noise_at_birth_goes_by_the_place_on_the_map_of_the_game() {
+    let keys = [
+        ("m_flOutputMax", Value::Float(100.)),
+        ("m_flNoiseScaleLoc", Value::Float(0.01)),
+    ];
+    let radius_at = |place: [f32; 3], origin: [f32; 3]| {
+        let mut f = fixture();
+        let within = from_keys("m_Initializers", "C_INIT_CreateWithinSphereTransform", &[]);
+        let noise = from_keys("m_Initializers", "C_INIT_CreationNoise", &keys);
+        f.0.initializers = [within.initializers, noise.initializers].concat();
+        f.0.emitters = vec![burst(1., 0.)];
+        let mut points = ControlPoints::default();
+        points.set_map_origin(origin.into());
+        let place = Vec3::from(place) + Vec3::from(origin);
+        points.set_transform(CpIndex::ORIGIN, place, Quat::IDENTITY);
+        let sim = f.start(&points);
+        sim.root().particles().radius()[0]
+    };
+    let own = radius_at([-3400., -3500., 128.], [0.; 3]);
+    let moved = radius_at([-3400., -3500., 128.], [9216., 9216., 0.]);
+    let elsewhere = radius_at([-3368., -3500., 128.], [0.; 3]);
+    assert!((own - moved).abs() < 0.1, "{own} and {moved}");
+    assert!((own - elsewhere).abs() > 1., "{own} and {elsewhere}");
+}
+
 fn vector(components: [f64; 3]) -> Value {
     Value::Array(components.map(Value::Float).to_vec())
 }
@@ -807,6 +859,46 @@ fn saved_piecewise_path_follows_its_original_control_point_pair() {
     sim.advance(GameTime::from_micros(10_000), &points).unwrap();
     assert_eq!(sim.root().particles().pos()[1], Vec3::Y * 4.);
     assert_eq!(sim.root().particles().pos()[3], Vec3::new(4., 8., 0.));
+}
+
+/// A hero that looks at whom it is linked to holds the link straight, and one that looks past it
+/// bends the link to where it looks.
+#[test]
+fn a_path_bends_the_more_the_less_its_end_faces_along_it() {
+    let control = |i| source::ControlPoint::new(i).unwrap();
+    let middle_when_facing = |facing: Quat| {
+        let mut f = fixture();
+        f.0.emitters.push(burst(3., 0.));
+        f.0.initializers
+            .push(stage(source::Initializer::CreateSequentialPath(Box::new(
+                source::SequentialPath {
+                    max_distance: Literal(0.),
+                    count: Literal(3.),
+                    looped: true,
+                    pairs: false,
+                    save_offset: false,
+                    path: source::Path {
+                        start: control(0),
+                        mid: None,
+                        end: control(1),
+                        bulge_control: 1,
+                        bulge: 0.5,
+                        mid_point: 0.5,
+                        start_offset: [0.; 3],
+                        mid_offset: [0.; 3],
+                        end_offset: [0.; 3],
+                    },
+                },
+            ))));
+        let mut points = ControlPoints::default();
+        points.set_transform(CpIndex::ORIGIN, Vec3::ZERO, facing);
+        points.set_transform(CpIndex::new(1).unwrap(), Vec3::X * 8., Quat::IDENTITY);
+        f.start(&points).root().particles().pos()[1]
+    };
+    let up = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    assert_eq!(middle_when_facing(Quat::IDENTITY), Vec3::X * 4.);
+    let bent = middle_when_facing(up);
+    assert!(bent.distance(Vec3::new(4., 0., 2.)) < 0.001, "{bent}");
 }
 
 #[test]

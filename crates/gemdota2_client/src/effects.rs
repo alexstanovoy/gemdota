@@ -406,6 +406,8 @@ pub struct EffectStage {
     pings: Vec<PingLook>,
     pings_set: u64,
     terrain_handle: Option<Arc<dyn FxTerrain>>,
+    /// Where the origin of the game's map is in a match.
+    map_origin: FxVec3,
     pending_selection_flashes: Vec<EntityId>,
     active: VecDeque<LiveEffect>,
     next_act_id: u64,
@@ -662,8 +664,10 @@ impl EffectStage {
 
     fn push_live_effect(&mut self, mut effect: LiveEffect) {
         effect.points.set_visibility(Arc::new(InTheOpen));
+        effect.points.set_map_origin(self.map_origin);
         if let Some(launch) = &mut effect.launch {
             launch.set_visibility(Arc::new(InTheOpen));
+            launch.set_map_origin(self.map_origin);
         }
         if let Some(handle) = &self.terrain_handle {
             effect.points.set_terrain(Arc::clone(handle));

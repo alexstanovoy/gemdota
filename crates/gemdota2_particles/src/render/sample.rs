@@ -290,7 +290,12 @@ impl Batch<'_> {
 
     pub fn samples(&self) -> impl Iterator<Item = Sample> + '_ {
         let mut distance = 0.;
-        (0..self.particles.len()).filter_map(move |index| {
+        // The game keeps a light for each number there is. Particles without one share the light of
+        // the eldest.
+        let is_shared = matches!(self.renderer.class, R::DeferredLight(_))
+            && !self.system.definition().is_numbered;
+        let most = if is_shared { 1 } else { usize::MAX };
+        (0..self.particles.len().min(most)).filter_map(move |index| {
             if index != 0 && matches!(self.renderer.class, R::Ropes(_)) {
                 distance += self.particles.pos[index].distance(self.particles.pos[index - 1]);
             }

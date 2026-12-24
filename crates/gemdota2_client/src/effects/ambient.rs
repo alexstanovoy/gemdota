@@ -97,6 +97,8 @@ impl EffectStage {
     pub fn set_ambient(&mut self, world: &World) {
         self.active.retain(|item| !item.is_ambient());
         self.ambient = Ambient::of(world);
+        let origin = world.map_frame.map(|frame| frame.sim_offset_f32());
+        self.map_origin = origin.map_or(FxVec3::ZERO, |[x, y]| FxVec3::new(x, y, 0.0));
     }
 
     #[must_use]

@@ -7,11 +7,11 @@ use heatel::particle as source;
 
 use crate::{
     cp::{ControlPoints, CpIndex, CpMask, Skin},
-    geometry::{Ground, Projection},
+    geometry::{Fall, Ground, Projection},
     math::{
-        SplitMix64, atan2, fraction, length_squared, lerp, lerp_vec, nonnegative, normalize,
-        particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about, turn_by,
-        value_noise,
+        SplitMix64, atan2, fraction, lattice_noise, length_squared, lerp, lerp_vec, nonnegative,
+        normalize, particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about,
+        turn_by, value_noise,
     },
     pool::{Particle, ParticlePool},
     render::Pick,
@@ -805,6 +805,15 @@ pub enum Initializer {
         increment: f32,
         random: bool,
     },
+    /// A lifetime that lasts until it comes down.
+    LiveUntilLanded(Fall),
+    /// One of the places where particles of the parent come down, and a random step from there
+    /// between two corners, by the ground's normal if `on_normal`. While there is no such place
+    /// yet, nothing is born (`C_INIT_CreateFromPlaneCache`).
+    CreateWhereLanded {
+        bounds: [Vec3; 2],
+        on_normal: bool,
+    },
     /// A field of the parent particle this one is bound to, copied as it is born.
     InheritFromParent {
         field: ParticleField,
@@ -1253,6 +1262,8 @@ impl Initializer {
                 .chain(output)
                 .fold(CpMask::of(*cp), |mask, value| mask.union(value.reads())),
             Self::CreateFromParent { .. }
+            | Self::LiveUntilLanded(_)
+            | Self::CreateWhereLanded { .. }
             | Self::InheritFromParent { .. }
             | Self::ParticleNumberToScalar { .. }
             | Self::AgeNoise { .. }
@@ -1370,6 +1381,31 @@ impl Initializer {
                         }
                     }
                 }
+            }
+            Self::LiveUntilLanded(ref fall) => {
+                let terrain = points.terrain();
+                let landed =
+                    terrain.and_then(|terrain| fall.land(terrain, particle.pos, particle.vel));
+                let Some((seconds, landing)) = landed else {
+                    particle.missing_input = true;
+                    return;
+                };
+                particle.lifetime = seconds;
+                particle.landing = landing.map(|landing| (landing, fall.remembered));
+            }
+            Self::CreateWhereLanded { bounds, on_normal } => {
+                let step = sample_box(rng, bounds[0], bounds[1]);
+                let draw = rng.next();
+                let Some(landing) = parent.and_then(|parent| parent.landing(draw)) else {
+                    particle.dead = true;
+                    return;
+                };
+                let mut turn = Quat::IDENTITY;
+                if on_normal {
+                    turn = Quat::from_rotation_arc(Vec3::Z, landing.normal);
+                    particle.normal = landing.normal;
+                }
+                particle.pos = landing.position + turn * step;
             }
             Self::CreateFromParent {
                 velocity_scale,
@@ -1866,8 +1902,10 @@ impl Initializer {
                 absolute,
                 invert,
             } => {
-                let t = noise.sample(particle.pos, creation_time, 0, absolute, invert);
-                particle.write_scalar(field, lerp(output, t));
+                let at = noise.place(points.on_map(particle.pos));
+                let at = at + Vec3::splat(noise.moment(creation_time));
+                let share = lattice_noise(at, absolute, invert);
+                particle.write_scalar(field, lerp(output, share));
             }
             Self::VelocityNoise {
                 ref bounds,
@@ -1951,9 +1989,17 @@ pub struct NoiseDomain {
 }
 
 impl NoiseDomain {
+    fn place(self, pos: Vec3) -> Vec3 {
+        (pos + self.position_offset) * self.position_scale
+    }
+
+    fn moment(self, time: f32) -> f32 {
+        (time + self.offset) * self.scale
+    }
+
     fn sample(self, pos: Vec3, time: f32, axis: u64, absolute: bool, invert: bool) -> f32 {
-        let p = (pos + self.position_offset) * self.position_scale;
-        let raw = value_noise(axis, [p.x, p.y, p.z, (time + self.offset) * self.scale]);
+        let p = self.place(pos);
+        let raw = value_noise(axis, [p.x, p.y, p.z, self.moment(time)]);
         let v = if absolute || invert {
             (raw * 2. - 1.).abs()
         } else {
@@ -2166,7 +2212,6 @@ pub enum ModelSurface {
     Hitboxes(Arc<str>),
     /// The box of the set that is nearest to where the particle already is.
     NearestHitbox(Arc<str>),
-    Volume,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -2220,15 +2265,6 @@ impl ModelPlacement {
         };
         let surface = &points[cp];
         let (position, normal) = match &self.surface {
-            ModelSurface::Volume => {
-                let volume = surface.volume.as_ref()?;
-                let sample = &volume.points()[pick(volume.points().len())?];
-                let (origin, orientation) = points.model_frame(cp);
-                (
-                    origin + rotate(orientation, sample.position * scale) + bias,
-                    rotate(orientation, sample.normal),
-                )
-            }
             ModelSurface::Mesh => {
                 let index = pick(surface.snapshot.as_ref()?.points().len())?;
                 let (mut p, n) = points.sample(cp, index, Skin::Weighted)?;
@@ -2262,9 +2298,7 @@ impl ModelPlacement {
                                 * 0.5,
                         )
                     }
-                    ModelSurface::Mesh | ModelSurface::Volume | ModelSurface::NearestHitbox(_) => {
-                        unreachable!()
-                    }
+                    ModelSurface::Mesh | ModelSurface::NearestHitbox(_) => unreachable!(),
                 };
                 let (p, n, turn) = points.sample_bone(cp, bone, local, Vec3::Z)?;
                 particle.bone_index = Some(bone);
@@ -3113,6 +3147,7 @@ pub enum Operator {
         place: Option<u32>,
     },
     Relation(crate::Relation),
+    Lights(Box<crate::PointLights>),
     Flock(crate::Flock),
     /// Shifts the hue in degrees, the saturation and the lightness of the colour a particle has
     /// (`C_OP_ColorAdjustHSL`): the one it was born with, or that of this step where another
@@ -3625,6 +3660,7 @@ impl Operator {
                 | Self::ShiftColor { .. }
                 | Self::LockPath { .. }
                 | Self::Relation(_)
+                | Self::Lights(_)
                 | Self::Flock(_)
         )
     }
@@ -3632,7 +3668,7 @@ impl Operator {
     /// Whether it gives its particles a colour in every step.
     pub(crate) fn gives_color(&self) -> bool {
         match *self {
-            Self::ShiftColor { .. } => true,
+            Self::ShiftColor { .. } | Self::Lights(_) => true,
             Self::OscillateVector(ref oscillation) => oscillation.field == VectorField::Color,
             Self::ColorFade { field, .. }
             | Self::SetVector { field, .. }
@@ -3716,7 +3752,8 @@ impl Operator {
             } => CpMask::of(*start).with(*end).union(reads_of(output)),
             Self::ControlDistance { start, end, .. } => CpMask::of(*start).with(*end),
             Self::Relation(relation) => relation.reads(),
-            Self::Flock(_) => CpMask::EMPTY,
+            // A point that nobody set is in the middle of the world, and reaches nobody from there.
+            Self::Lights(_) | Self::Flock(_) => CpMask::EMPTY,
             Self::ShiftColor { by, .. } => reads_of(by.as_ref()),
             Self::ScalePreviousDistance { .. }
             | Self::EndCapDecay
@@ -4047,8 +4084,8 @@ impl Operator {
             }
             Self::LockPath { path, pairs } => {
                 let pool = &mut particle.pool;
+                // One that no path was saved for goes its own way.
                 let Some(share) = pool.path_fraction[index] else {
-                    pool.missing_input[index] = true;
                     return;
                 };
                 let anchor = path.position(context.points, share, context.seed, pairs);
@@ -4379,6 +4416,7 @@ impl Operator {
                 }
             }
             Self::Relation(relation) => relation.apply(particle, context),
+            Self::Lights(ref lights) => lights.apply(particle, context),
             Self::Flock(_) => unreachable!("a flock moves as one"),
             Self::ShiftColor { ref by, is_given } => {
                 let at = particle.scalar_context(context);
@@ -4897,6 +4935,7 @@ impl Operator {
             | Self::PreviousDistance { .. }
             | Self::PinToPoint { .. }
             | Self::Relation(_)
+            | Self::Lights(_)
             | Self::ShiftColor { .. }
             | Self::EndCapDecay
             | Self::MaintainOffset { .. }

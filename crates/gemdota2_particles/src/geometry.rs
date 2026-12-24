@@ -79,6 +79,13 @@ impl Path {
         path.evaluate(points, t - span as f32, seed)
     }
 
+    /// How far aside the middle is held by a point that faces `forward`: the less, the more that is
+    /// along the way.
+    fn bulge_along(&self, forward: Vec3, way: Vec3) -> Vec3 {
+        let across = 1. - forward.dot(way.normalize_or_zero()).abs();
+        forward * (self.bulge * way.length() * across)
+    }
+
     pub(crate) fn evaluate(&self, points: &ControlPoints, t: f32, seed: u64) -> Vec3 {
         let [a, b, c] = self.offsets;
         let start = points[self.start].pos + a;
@@ -97,8 +104,8 @@ impl Path {
             if self.bulge != 0. {
                 let offset = Vec3::splat(self.bulge);
                 control += match self.bulge_control {
-                    1 => points[self.start].forward * (self.bulge * start.distance(end)),
-                    2 => points[self.end].forward * (self.bulge * start.distance(end)),
+                    1 => self.bulge_along(points[self.start].forward, end - start),
+                    2 => self.bulge_along(points[self.end].forward, end - start),
                     _ => sample_box(&mut SplitMix64::new(seed), -offset, offset),
                 };
             }
@@ -415,6 +422,9 @@ pub struct Ground {
     pub trace_offset: f32,
     pub miss: source::TraceMiss,
     pub set_normal: bool,
+    /// The offset goes along the normal, as that of the operator does if it sets one. That of the
+    /// initializer always goes back along the trace.
+    pub leans: bool,
     pub radius_offset: f32,
     pub scale_by_radius: bool,
     pub previous_only: bool,
@@ -424,6 +434,53 @@ pub struct Ground {
     pub lerp_cp: Option<CpIndex>,
     pub preserve_offset: Option<CpIndex>,
     pub stops_at_water: bool,
+}
+
+/// Where a particle comes down at the velocity it is born with (`C_INIT_LifespanFromVelocity`).
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub struct Fall {
+    pub scale: Vec3,
+    pub offset: f32,
+    pub reach: f32,
+    /// How many of these places its system remembers.
+    pub remembered: usize,
+}
+
+/// A place where a particle comes down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Landing {
+    pub position: Vec3,
+    pub normal: Vec3,
+}
+
+impl Fall {
+    /// How long the way takes, and what it ends at unless that is out of reach. Nothing when there
+    /// is no ground to ask about.
+    pub(crate) fn land(
+        &self,
+        terrain: &dyn Terrain,
+        from: Vec3,
+        velocity: Vec3,
+    ) -> Option<(f32, Option<Landing>)> {
+        let velocity = velocity * self.scale;
+        let Some(direction) = velocity.try_normalize() else {
+            return Some((0., None));
+        };
+        let start = from + direction * self.offset;
+        let seconds = |distance: f32| distance.max(0.) / velocity.length();
+        let far = Some((seconds(self.reach), None));
+        match terrain.trace(start, start + direction * self.reach) {
+            Trace::Unavailable => None,
+            Trace::Miss => far,
+            Trace::Hit { position, normal } | Trace::Beside { position, normal } => {
+                let distance = (position - start).dot(direction);
+                if distance > self.reach {
+                    return far;
+                }
+                Some((seconds(distance), Some(Landing { position, normal })))
+            }
+        }
+    }
 }
 
 /// Per ground operator and birth. Preserve only the disclosed trace, never
@@ -564,7 +621,7 @@ impl Ground {
         let radius = at.current.radius;
         let scale = if self.scale_by_radius { radius } else { 1. };
         let offset = self.offset.eval(at, rng) * scale + self.radius_offset * radius + height;
-        let axis = if self.set_normal { normal } else { -direction };
+        let axis = if self.leans { normal } else { -direction };
         Projection::Place(point + axis * offset, self.set_normal.then_some(normal))
     }
 }
