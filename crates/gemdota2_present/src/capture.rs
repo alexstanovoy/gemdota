@@ -697,6 +697,9 @@ pub struct UnitSnapshot {
     /// The sequence its body plays, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<String>,
+    /// The modifier or the ability whose form its body is drawn in, with the level of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<String>,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -2128,6 +2131,7 @@ async fn execute_capture_from_prepared(
                         .drawn_scale(unit.id)
                         .unwrap_or(0.0),
                     sequence: presenter.client().cast().sequence(unit.id),
+                    form: drawn_form(presenter, unit),
                 })
             },
             auto_attack_projectile_sources,
@@ -2405,12 +2409,21 @@ fn hash_depth(depth: &[u32]) -> String {
 }
 
 /// How a unit is drawn on the captured frame.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Standing<'a> {
     drawn: bool,
     ground: Fixed,
     scale: f32,
     sequence: Option<&'a str>,
+    form: Option<String>,
+}
+
+fn drawn_form(presenter: &Presenter, unit: &UnitView) -> Option<String> {
+    let drawn = presenter.client().cast().drawn_form(unit.id)?;
+    let app = presenter.client().session().app();
+    let known = app.assets()?.match_descriptor(app.pack()?)?;
+    let form = known.forms.iter().find(|form| form.appearance == drawn)?;
+    Some(format!("{}/{}", form.name, form.level))
 }
 
 /// What a frame has of the world besides its units.
@@ -2507,6 +2520,7 @@ fn snapshot_world<'a>(
                 ground,
                 scale,
                 sequence,
+                form,
             } = standing(u).unwrap_or_default();
             UnitSnapshot {
                 id: u.id.index(),
@@ -2528,6 +2542,7 @@ fn snapshot_world<'a>(
                 ground_q16: ground.raw,
                 scale_q16: (scale * 65536.0).round() as i32,
                 sequence: sequence.map(str::to_owned),
+                form,
             }
         })
         .collect();

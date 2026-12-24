@@ -2119,6 +2119,12 @@ impl Cast {
         Some(self.rigs.get(&anim.look)?.scale)
     }
 
+    /// The form the body of a unit is drawn in.
+    #[must_use]
+    pub fn drawn_form(&self, unit: EntityId) -> Option<Link<Appearance>> {
+        self.anims.get(&unit)?.look.form
+    }
+
     /// The attachment a unit's last swing throws from.
     #[must_use]
     pub fn attack_attachment(&self, unit: EntityId) -> &'static str {

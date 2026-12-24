@@ -28,9 +28,8 @@ fn distance(one: Quarters, other: Quarters) -> i32 {
 }
 
 /// The portraits of build 7029, by the names of the stages. Its HUD lays a mask over those of who is
-/// hexed or in a box, which the client does not have. She who pierces the veil turns about in hers, and
-/// a dragon of the fourth level was not filmed.
-const FILMED: [(&str, Quarters); 16] = [
+/// hexed or in a box, which the client does not have. A dragon of the fourth level was not filmed.
+const FILMED: [(&str, Quarters); 17] = [
     (
         "form_bex",
         [[57, 58, 7], [13, 17, 13], [60, 58, 6], [6, 8, 13]],
@@ -62,6 +61,15 @@ const FILMED: [(&str, Quarters); 16] = [
             [109, 122, 117],
             [134, 140, 74],
             [72, 73, 51],
+        ],
+    ),
+    (
+        "form_muerta",
+        [
+            [141, 148, 114],
+            [105, 125, 77],
+            [86, 151, 118],
+            [76, 165, 126],
         ],
     ),
     (
@@ -132,19 +140,86 @@ fn changed(frame: &FrameCapture, other: &FrameCapture, area: Area) -> usize {
     changed.filter(|&is_changed| is_changed).count()
 }
 
+/// The outlines of a body before and in its form, against the ground behind each.
+fn outlines(row: &RowStage, area: Area) -> [Vec<bool>; 2] {
+    static GROUNDS: OnceLock<BTreeMap<String, FrameCapture>> = OnceLock::new();
+    let grounds = GROUNDS.get_or_init(|| {
+        let native = native_harness();
+        let pack = looks_pack_dir(native);
+        let place = |frame: &FrameCapture, row: &RowStage| {
+            subject(&row.look, frame)
+                .pos_q16
+                .map(|part| (part + (1 << 15)) >> 16)
+        };
+        let specs: Vec<_> = ROW_STAGES
+            .iter()
+            .flat_map(|row| {
+                let [before, during] = frames_of(row).map(|frame| place(frame, row));
+                let day = LookStage::ground(row.look.spell.id, before, pack);
+                let day = FrameSpec {
+                    id: format!("{}_before", day.id),
+                    ..day
+                };
+                [day, row.ground(during, pack)]
+            })
+            .collect();
+        let _gpu = super::super::gpu_permit();
+        let frames = native.capture_batch(&specs).expect("capture the ground");
+        let grounds = specs.into_iter().map(|spec| spec.id).zip(frames).collect();
+        save(&grounds);
+        grounds
+    });
+    let [before, during] = frames_of(row);
+    let id = format!("look_ground_{}", row.look.spell.id);
+    let columns = area[2] as usize;
+    let outline = |frame, ground: &str| solid(&covered(frame, &grounds[ground], area), columns);
+    [
+        outline(before, &format!("{id}_before")),
+        outline(during, &id),
+    ]
+}
+
+/// How many pixels an outline has in it.
+fn size_of(outline: &[bool]) -> usize {
+    outline.iter().filter(|&&is_in| is_in).count()
+}
+
+/// A tint, a glow or a mark over the head would change the colours of a body and not its outline.
 #[test]
 fn every_form_takes_the_place_of_the_body_in_the_world_and_on_the_portrait() {
-    /// Around the feet and up to the head of who the camera is on.
-    const BODY: Area = [860, 400, 200, 240];
+    /// Around who the camera is on, and clear of what is over their head.
+    const BODY: Area = [780, 430, 360, 330];
     for row in &ROW_STAGES {
         let [before, during] = frames_of(row);
         let id = row.look.spell.id;
-        // The smallest of the changes are 3330 and 4730.
+        // The least of them is 3330.
         let portrait = changed(during, before, PORTRAIT);
         hold("the portrait changes", portrait > 2500, (id, portrait));
-        let body = changed(during, before, BODY);
-        hold("the body changes", body > 3500, (id, body));
+        let drawn = [before, during].map(|frame| subject(&row.look, frame).form.clone());
+        let form = Some(format!("{}/{}", row.cause, row.level));
+        expect(
+            (id, drawn),
+            Expected::contract("the body is drawn in its form", (id, [None, form])),
+        );
+        let [before, during] = outlines(row, BODY);
+        let both = before.iter().zip(&during);
+        let both = both.filter(|(before, during)| **before && **during).count();
+        let either = size_of(&before) + size_of(&during) - both;
+        // The most is 58, for Tiny after his first level of many.
+        let shared = both * 100 / either.max(1);
+        hold("the body changes its outline", shared < 70, (id, shared));
     }
+}
+
+/// His body at night has none of its wings on it, unlike those of others.
+#[test]
+fn night_stalker_spreads_his_wings_at_night() {
+    let mut rows = ROW_STAGES.iter();
+    let night = rows.find(|row| row.look.spell.id == "form_night");
+    let [_, night] = outlines(night.expect("his stage"), [700, 330, 520, 430]);
+    // 14835 on film, seen from his side.
+    let size = size_of(&night);
+    hold("as large", (11_200..18_500).contains(&size), size);
 }
 
 #[test]

@@ -2,6 +2,8 @@
 //! of some who die in one.
 use super::super::spells::{Aim, Deed, Faller, Showing, SpellStage, Then};
 use super::{LookMoment, LookStage, change};
+use crate::capture::{CameraTarget, FrameSpec};
+use std::path::Path;
 
 /// What gives a form and from which of its levels on, as its row says, and where that is seen.
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +116,33 @@ const BOXED: LookStage = {
 const NIGHTFALL: LookStage = turned("form_night", NIGHT_STALKER, Deed::Nightfall, 2400);
 const HEXED: LookStage = suffered("form_hexed", HOLDER, Deed::Hex);
 const GROWN: LookStage = grows("form_tiny_3", 3);
+
+/// The same night with him elsewhere.
+const NIGHT_WITHOUT: LookStage = LookStage {
+    spell: SpellStage {
+        id: "form_night_elsewhere",
+        stands: [-2000, 0],
+        ..NIGHTFALL.spell
+    },
+    ..NIGHTFALL
+};
+
+impl RowStage {
+    /// The bare ground at a place of the stage, in the light that the form is seen in.
+    #[must_use]
+    pub fn ground(&self, at: [i32; 2], pack: &Path) -> FrameSpec {
+        let ground = LookStage::ground(self.look.spell.id, at, pack);
+        if matches!(self.look.spell.deed, Deed::Nightfall) {
+            FrameSpec {
+                id: ground.id,
+                camera: CameraTarget::FocusPoint(at),
+                ..NIGHT_WITHOUT.spec(LookMoment::During, pack)
+            }
+        } else {
+            ground
+        }
+    }
+}
 
 const fn row(cause: &'static str, level: u8, look: LookStage) -> RowStage {
     RowStage { cause, level, look }
