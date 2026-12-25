@@ -53,7 +53,7 @@ mod view;
 mod windup;
 mod worn;
 
-use acts::{Aims, CUT, Causes, FADE, Reading, Tie};
+use acts::{Aims, CUT, Cause, Causes, FADE, PendingRepeat, PendingSpread, Reading, Tie};
 pub(crate) use acts::{level_of, levels_by_scepter};
 use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
 use arms::Arms;
@@ -393,6 +393,13 @@ pub struct EffectStage {
     book: Book,
     /// What the frame before showed. None at the beginning and after a cut.
     causes: Option<Causes>,
+    /// Multiplicity of each `Cause::Ground` on the last frame, so overlapping zone landings
+    /// (such as repeated artillery pools at the same center) fire one-shot `ground` bursts.
+    ground_counts: BTreeMap<Cause, usize>,
+    /// Periodic re-emissions scheduled by `Cue.repeat`.
+    repeats: Vec<PendingRepeat>,
+    /// Wall-spread emissions deferred until newly cast walls have been placed this frame.
+    pending_spreads: Vec<PendingSpread>,
     /// What that was read off.
     read: Option<Reading>,
     /// The units of the last frame, by which one that comes into view differs from a new one, and
@@ -498,6 +505,9 @@ impl EffectStage {
         self.pending_selection_flashes.clear();
         self.active.clear();
         self.causes = None;
+        self.ground_counts.clear();
+        self.repeats.clear();
+        self.pending_spreads.clear();
         self.known_units.clear();
         self.worn_units.clear();
         self.aims.clear();
@@ -780,6 +790,7 @@ impl EffectStage {
             self.start_windups(&cues, figures.around);
             live_projectile_ids = self.sync_missiles(figures, game_micros);
             self.sync_lasting(figures, view, game_micros);
+            self.sync_repeats(game_micros);
             self.sync_worn(figures, view, game_micros);
             let now = GameTime::from_micros(game_micros);
             self.start_pings(&pings, figures.around.frame, terrain, now);
@@ -1060,6 +1071,9 @@ impl EffectStage {
             }
             true
         });
+        if let Some(figures) = figures {
+            self.drain_spreads(figures, game_micros);
+        }
         if frame.is_some() {
             self.active
                 .retain_mut(|item| item.follow_view(view, game_micros));

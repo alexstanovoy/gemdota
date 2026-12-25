@@ -219,11 +219,20 @@ impl Book {
 }
 
 /// The value `name` of an ability or item at a level, which counts from one.
-pub(super) fn value(of: Inflictor, name: &str, level: Option<u8>) -> Option<f32> {
-    let at = |last: usize| usize::from(level.unwrap_or(1).max(1) - 1).min(last);
-    let pick = |levels: &[Dec]| levels.get(at(levels.len().checked_sub(1)?)).copied();
+/// Ability values keyed to an orb (`LevelKey`) read the caster's level of that orb instead.
+pub(super) fn value(
+    of: Inflictor,
+    name: &str,
+    level: Option<u8>,
+    orbs: [Option<u8>; 3],
+) -> Option<f32> {
+    let pick_at = |lv: Option<u8>, len: usize| {
+        let last = len.checked_sub(1)?;
+        Some(usize::from(lv.unwrap_or(1).max(1) - 1).min(last))
+    };
+    let pick = |levels: &[Dec], lv: Option<u8>| levels.get(pick_at(lv, levels.len())?).copied();
     let time = |levels: &[dotaoss_core::Ms]| {
-        let time = levels.get(at(levels.len().checked_sub(1)?))?;
+        let time = levels.get(pick_at(level, levels.len())?)?;
         Some(time.0 as f32 / 1000.0)
     };
     let number = |dec: Dec| dec.0 as f32 / 1000.0;
@@ -233,17 +242,27 @@ pub(super) fn value(of: Inflictor, name: &str, level: Option<u8>) -> Option<f32>
             match name {
                 "AbilityCastRange" => {
                     let range = data.cast_range;
-                    let range = range.get(at(range.len().checked_sub(1)?))?;
+                    let range = range.get(pick_at(level, range.len())?)?;
                     Some(*range as f32)
                 }
                 "AbilityCastPoint" => time(data.cast_point),
                 "AbilityChannelTime" => time(data.channel),
-                _ => pick(data.find(name)?.levels).map(number),
+                _ => {
+                    let val = data.find(name)?;
+                    let orb_level = dotaoss_core::heroes::invoker::orb_of(val.level_key)
+                        .and_then(|orb| {
+                            dotaoss_core::heroes::invoker::ORBS
+                                .iter()
+                                .position(|&id| id == orb)
+                        })
+                        .and_then(|idx| orbs[idx]);
+                    pick(val.levels, orb_level.or(level)).map(number)
+                }
             }
         }
         Inflictor::Item(item) => {
             let item = dotaoss_core::item_def(item)?;
-            pick(item.value(name)?).map(number)
+            pick(item.value(name)?, level).map(number)
         }
         Inflictor::MapRule(_) => None,
     }
@@ -320,8 +339,44 @@ mod tests {
                 is_cut: false,
                 points: Vec::new(),
                 caught: Vec::new(),
+                repeat: None,
+                spread: None,
             },
         }
+    }
+
+    #[test]
+    fn orb_keyed_ability_values_read_matching_orb_rank() {
+        let meteor = Inflictor::Ability(AbilityId::CHAOS_METEOR);
+        let ice_wall = Inflictor::Ability(AbilityId::ICE_WALL);
+        // Wex rank 1 -> 465, rank 7 -> 1410.
+        assert_eq!(
+            value(
+                meteor,
+                "travel_distance",
+                Some(1),
+                [Some(1), Some(1), Some(1)]
+            ),
+            Some(465.0)
+        );
+        assert_eq!(
+            value(
+                meteor,
+                "travel_distance",
+                Some(1),
+                [Some(1), Some(7), Some(1)]
+            ),
+            Some(1410.0)
+        );
+        // Quas rank 1 -> 3s, rank 7 -> 9s.
+        assert_eq!(
+            value(ice_wall, "duration", Some(1), [Some(1), Some(1), Some(1)]),
+            Some(3.0)
+        );
+        assert_eq!(
+            value(ice_wall, "duration", Some(1), [Some(7), Some(1), Some(1)]),
+            Some(9.0)
+        );
     }
 
     #[test]

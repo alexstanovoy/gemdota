@@ -32,7 +32,8 @@ cast	abyssal_underlord_dark_portal	abyssal_underlord_dark_portal	particles/units
 cast	abyssal_underlord_dark_portal	abyssal_underlord_dark_portal	particles/units/heroes/heroes_underlord/abbysal_underlord_portal_ambient.vpcf	zone	0=point 4=1,0,0	142
 cast	abyssal_underlord_dark_portal	abyssal_underlord_dark_portal	particles/units/heroes/heroes_underlord/abbysal_underlord_portal_buildup.vpcf	after:$warp_channel_duration	0=target	108
 cast	abyssal_underlord_dark_portal	abyssal_underlord_dark_portal	particles/units/heroes/heroes_underlord/abyssal_underlord_portal_timer.vpcf	zone	0=caster 1=2,0,0	142
-cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/abyssal_underlord_firestorm_wave.vpcf	zone	0=point 1=caster 2=caster@attach_hitloc 4=$radius,$radius,$radius	24
+cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/abyssal_underlord_firestorm_wave.vpcf	out every:$wave_interval*$wave_count	0=point 1=caster 2=caster@attach_hitloc 4=$radius,$radius,$radius	24
+cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/underlord_firestorm_pre.vpcf	out	0=point 1=$radius,$burn_interval,$burn_interval	168
 cast	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pit_cast.vpcf	out	0=caster@attach_attack1	151
 cast	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pitofmalice.vpcf	out	0=point 1=410,10,0 2=$pit_duration,$pit_duration,$pit_duration	155
 cast	alchemist_acid_spray	alchemist_acid_spray	particles/units/heroes/hero_alchemist/alchemist_acid_spray.vpcf	zone	0=point 1=$radius,$tick_rate,$tick_rate	168
@@ -195,8 +196,8 @@ cast	huskar_inner_fire	huskar_inner_fire	particles/units/heroes/hero_huskar/husk
 cast	huskar_life_break	huskar_life_break	particles/units/heroes/hero_huskar/huskar_life_break_spellstart.vpcf	out	0=caster@attach_hitloc	113
 cast	invoker_alacrity	invoker_alacrity	particles/units/heroes/hero_invoker/invoker_alacrity_cast.vpcf	out	0=caster@attach_attack1 2=still:caster	605
 cast	invoker_chaos_meteor	invoker_chaos_meteor	particles/units/heroes/hero_invoker/invoker_chaos_meteor_fly.vpcf	out	0=still:caster+1100 1=point+90 2=$land_time,0,0 4=0,0,0	522
-cast	invoker_emp	invoker_emp	particles/units/heroes/hero_enigma/enigma_black_hole_scepter_pull_debuff.vpcf	after:$delay	0=target@attach_hitloc 1=point	121
-cast	invoker_emp	invoker_emp	particles/units/heroes/hero_invoker/invoker_emp.vpcf	zone	0=point+64 1=$area_of_effect,$area_of_effect,$area_of_effect	337
+cast	invoker_emp	invoker_emp	particles/units/heroes/hero_invoker/invoker_emp.vpcf	after:$delay	0=point+64 1=$area_of_effect,$area_of_effect,$area_of_effect	337
+cast	invoker_emp	invoker_emp	particles/units/heroes/hero_invoker/invoker_emp_explode.vpcf	out delay:$delay	0=point+64 1=$area_of_effect,$area_of_effect,$area_of_effect	code
 cast	invoker_ice_wall	invoker_ice_wall	particles/units/heroes/hero_invoker/invoker_ice_wall.vpcf	zone	0=ahead:$wall_place_distance:-600 1=ahead:$wall_place_distance:600 2=ahead:$wall_place_distance:-600	601
 cast	invoker_ice_wall	invoker_ice_wall	particles/units/heroes/hero_invoker/invoker_ice_wall_b.vpcf	zone	0=ahead:$wall_place_distance:-600 1=ahead:$wall_place_distance:600 2=ahead:$wall_place_distance:-600	601
 cast	invoker_invoke	invoker_invoke	particles/units/heroes/hero_invoker/invoker_invoke.vpcf	out	0=caster	600
@@ -370,8 +371,8 @@ cast	monkey_king_wukongs_command	monkey_king_wukongs_command	particles/units/her
 cast	morphling_replicate	morphling_replicate	particles/units/heroes/hero_morphling/morphling_replicate_finish.vpcf	out	-	35
 cast	mud_golem_hurl_big_boulder	mud_golem_hurl_big_boulder	particles/neutral_fx/troll_rock_throw_arc.vpcf	after:0.87	0=still:target 7=still:target	539
 cast	mud_golem_hurl_big_boulder	mud_golem_hurl_big_boulder	particles/neutral_fx/troll_rock_throw_preview.vpcf	after:0.87	2=0.9,0,0	592
-cast	muerta_the_calling	muerta_the_calling	particles/units/heroes/hero_muerta/muerta_calling.vpcf	zone	1=$hit_radius,$hit_radius,$hit_radius 2=$duration,$duration,$duration 3=2,0,0 4=point	72
-cast	muerta_the_calling	muerta_the_calling	particles/units/heroes/hero_muerta/muerta_calling_aoe.vpcf	zone	0=point 1=580,10,0 2=$duration,$duration,$duration	55
+cast	muerta_the_calling	muerta_the_calling	particles/units/heroes/hero_muerta/muerta_calling.vpcf	after:$duration	0=orbit:$dead_zone_distance:$speed_max:$num_revenants 1=$hit_radius,$hit_radius,$hit_radius 2=$duration,$duration,$duration 3=2,0,0 4=point	72
+cast	muerta_the_calling	muerta_the_calling	particles/units/heroes/hero_muerta/muerta_calling_aoe.vpcf	after:$duration	0=point 1=580,10,0 2=$duration,$duration,$duration	55
 cast	naga_siren_song_of_the_siren	naga_siren_song_of_the_siren	particles/units/heroes/hero_siren/naga_siren_siren_song_cast.vpcf	out	0=caster	6
 cast	necrolyte_reapers_scythe	necrolyte_reapers_scythe	particles/units/heroes/hero_necrolyte/necrolyte_scythe.vpcf	out	0=target@attach_hitloc 1=still:caster 6=caster@attach_attack1	97
 cast	necrolyte_reapers_scythe	necrolyte_reapers_scythe	particles/units/heroes/hero_necrolyte/necrolyte_scythe_start.vpcf	out	0=caster 1=target	97
@@ -1639,8 +1640,8 @@ flight	frogmen_congregation_of_the_deep	frogmen_congregation_of_the_deep	particl
 flight	frogmen_tendrils_of_the_deep	frogmen_tendrils_of_the_deep	particles/neutral_fx/frogmen_arm_of_the_deep_projectile.vpcf	flight	-	205
 flight	hoodwink_acorn_shot	hoodwink_acorn_shot	particles/units/heroes/hero_hoodwink/hoodwink_acorn_shot_initial.vpcf	flight	-	299
 flight	hoodwink_sharpshooter_release	hoodwink_sharpshooter_release	particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_projectile.vpcf	flight	-	162
-flight	invoker_deafening_blast	invoker_deafening_blast	particles/units/heroes/hero_invoker/invoker_deafening_blast.vpcf	flight	-	474
-flight	invoker_tornado	invoker_tornado	particles/units/heroes/hero_invoker/invoker_tornado.vpcf	flight	-	612
+cast	invoker_deafening_blast	invoker_deafening_blast	particles/units/heroes/hero_invoker/invoker_deafening_blast.vpcf	after:$travel_distance/$travel_speed	0=still:caster 1=along:$travel_speed	474
+cast	invoker_tornado	invoker_tornado	particles/units/heroes/hero_invoker/invoker_tornado.vpcf	after:$travel_distance/$travel_speed	0=still:caster 1=along:$travel_speed	612
 flight	kunkka_ghostship	kunkka_ghostship	particles/units/heroes/hero_kunkka/kunkka_ghost_ship.vpcf	flight	-	110
 flight	kunkka_tidal_wave	kunkka_tidal_wave	particles/units/heroes/hero_kunkka/kunkka_shard_tidal_wave.vpcf	flight	-	101
 flight	lina_dragon_slave	lina_dragon_slave	particles/units/heroes/hero_lina/lina_spell_dragon_slave.vpcf	flight	-	168
@@ -1824,8 +1825,9 @@ hit	silencer_last_word	silencer_last_word	particles/units/heroes/hero_silencer/s
 hit	skeleton_king_mortal_strike	skeleton_king_mortal_strike	particles/units/heroes/hero_skeletonking/wraith_king_vampiric_aura_lifesteal.vpcf	out	0=caster 1=caster	50
 hit	skeleton_king_vampiric_spirit	skeleton_king_vampiric_spirit	particles/units/heroes/hero_skeletonking/wraith_king_death.vpcf	out	0=still:caster 1=caster@attach_hitloc	81
 hit	snapfire_firesnap_cookie	snapfire_firesnap_cookie	particles/units/heroes/hero_snapfire/hero_snapfire_cookie_landing.vpcf	out	1=$impact_radius,$impact_radius,$impact_radius 2=270,270,270	47
-hit	snapfire_mortimer_kisses	snapfire_mortimer_kisses	particles/units/heroes/hero_snapfire/hero_snapfire_ultimate_impact.vpcf	out	-	36
-hit	snapfire_mortimer_kisses	snapfire_mortimer_kisses	particles/units/heroes/hero_snapfire/hero_snapfire_ultimate_linger.vpcf	zone	2=$burn_ground_duration,0,0	33
+effect	modifier_snapfire_mortimer_kisses	snapfire_mortimer_kisses	particles/units/heroes/hero_snapfire/snapfire_lizard_blobs_arced.vpcf	out every:$duration_tooltip/$projectile_count	0=still:bearer@attach_attack1 1=point 2=$projectile_speed,0,0	code
+ground	snapfire_mortimer_kisses	snapfire_mortimer_kisses	particles/units/heroes/hero_snapfire/hero_snapfire_ultimate_impact.vpcf	out	0=point 3=point	36
+ground	snapfire_mortimer_kisses	snapfire_mortimer_kisses	particles/units/heroes/hero_snapfire/hero_snapfire_ultimate_linger.vpcf	zone	0=point 1=point 2=$burn_ground_duration,0,0	33
 hit	spawnlord_master_stomp	spawnlord_master_stomp	particles/neutral_fx/neutral_prowler_shaman_stomp.vpcf	out	0=still:caster 1=300,300,300	23
 hit	spectre_desolate	spectre_desolate	particles/units/heroes/hero_spectre/spectre_desolate.vpcf	out	-	71
 hit	spectre_dispersion	spectre_dispersion	particles/units/heroes/hero_spectre/spectre_dispersion.vpcf	out	0=target@attach_hitloc 1=caster@attach_hitloc	70
@@ -1930,7 +1932,9 @@ cast	gyrocopter_homing_missile	gyrocopter_homing_missile	particles/units/heroes/
 cast	invoker_sun_strike	invoker_sun_strike	particles/units/heroes/hero_invoker/invoker_sun_strike_team.vpcf	after:$delay	0=point 1=$area_of_effect,1,1	code
 ground	invoker_sun_strike	invoker_sun_strike	particles/units/heroes/hero_invoker/invoker_sun_strike.vpcf	out	0=point 1=$area_of_effect,1,1	code
 cast	item_demonicon	item_demonicon	particles/items_fx/necronomicon_warrior_last_will.vpcf	out delay:16	0=target 1=caster@attach_hitloc 2=target 3=caster	72
-cast	leshrac_split_earth	leshrac_split_earth	particles/units/heroes/hero_leshrac/leshrac_split_earth.vpcf	out delay:$delay	0=point	32
+cast	leshrac_split_earth	leshrac_split_earth	particles/units/heroes/hero_leshrac/leshrac_split_earth.vpcf	out delay:$delay	0=point 1=$radius,$radius,$radius	32
+ground	leshrac_split_earth	leshrac_split_earth	particles/units/heroes/hero_leshrac/leshrac_split_earth_aoe.vpcf	zone	0=point 1=$radius,$radius,$radius	code
+ground_end	leshrac_split_earth	leshrac_split_earth	particles/units/heroes/hero_leshrac/leshrac_split_earth.vpcf	out	0=point 1=$radius,$radius,$radius	code
 cast	lina_light_strike_array	lina_light_strike_array	particles/units/heroes/hero_lina/lina_spell_light_strike_array.vpcf	out delay:$AbilityCastPoint	0=point 1=$light_strike_array_aoe,1,1	72
 cast	phoenix_supernova	phoenix_supernova	particles/units/heroes/hero_phoenix/phoenix_supernova_reborn.vpcf	out delay:$AbilityDuration	0=still:caster 1=$aura_radius,1,1	28
 cast	pugna_nether_blast	pugna_nether_blast	particles/units/heroes/hero_pugna/pugna_netherblast.vpcf	out delay:$delay	0=point 1=$radius,$radius,$radius	89
@@ -1955,7 +1959,6 @@ unit	npc_dota_elder_titan_ancestral_spirit	elder_titan_ancestral_spirit	particle
 unit	npc_dota_enraged_wildkin_tornado	enraged_wildkin_tornado	particles/neutral_fx/tornado_ambient.vpcf	unit	0=bearer	142
 unit	npc_dota_grimstroke_ink_creature	grimstroke_ink_creature	particles/units/heroes/hero_grimstroke/grimstroke_phantom_ambient.vpcf	unit	0=bearer@attach_hitloc 1=bearer	276
 unit	npc_dota_weaver_swarm	weaver_the_swarm	particles/units/heroes/hero_weaver/weaver_swarm_debuff.vpcf	unit	0=bearer 1=bearer@attach_hitloc	42
-windup	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/underlord_firestorm_pre.vpcf	out	0=point 1=435,$burn_interval,$burn_interval	168
 windup	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pitofmalice_pre.vpcf	out	0=point 1=410,1,1	167
 windup	antimage_blink	antimage_blink	particles/units/heroes/hero_antimage/antimage_blink_pre.vpcf	after:$AbilityCastPoint	0=still:caster 1=still:caster	323
 windup	axe_battle_hunger	axe_battle_hunger	particles/units/heroes/hero_axe/axe_battle_hunger_cast.vpcf	out	0=caster@attach_attack1	207

@@ -4,8 +4,8 @@
 //! recordings and the client of build 7029 show, one row for each fact and system.
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Ahead, Amount, Bearers, Cue, CuePoint, Numbers, Place, Quotient, Source, Spot, Trigger, Until,
-    Who,
+    Ahead, Amount, Bearers, Cue, CuePoint, Numbers, Orbit, Place, Quotient, Repeat, Scaled, Source,
+    Spot, Spread, Trigger, Until, Who,
 };
 
 const TABLE: &str = include_str!("../data/effects_7029.tsv");
@@ -101,11 +101,20 @@ fn check_values(
     let points = cue.points.iter().chain(&cue.caught);
     let said = points.flat_map(|point| match &point.source {
         Source::Numbers(Numbers { x, y, z }) => vec![x, y, z],
-        Source::Ahead(ahead) => vec![&ahead.distance],
+        Source::Ahead(ahead) => vec![&ahead.distance, &ahead.aside],
+        Source::Orbit(orbit) => vec![&orbit.radius, &orbit.speed, &orbit.count],
         Source::Velocity(speed) => vec![speed],
         Source::Place(_) | Source::Facing => Vec::new(),
     });
-    let said = said.chain(cue.until.amount()).chain(&cue.delay);
+    let repeat = cue
+        .repeat
+        .as_ref()
+        .into_iter()
+        .flat_map(|r| [Some(&r.every), r.count.as_ref()].into_iter().flatten());
+    let said = said
+        .chain(cue.until.amount())
+        .chain(&cue.delay)
+        .chain(repeat);
     let names = said.flat_map(|amount| match amount {
         Amount::Number(_) | Amount::Struck | Amount::Unhurt | Amount::Stacks | Amount::Size => {
             Vec::new()
@@ -119,6 +128,7 @@ fn check_values(
         ],
         Amount::Value(name) => vec![name.as_str()],
         Amount::Quotient(Quotient { of, by }) => vec![of.as_str(), by.as_str()],
+        Amount::Scaled(Scaled { name, .. }) => vec![name.as_str()],
     });
     match names.into_iter().find(|name| !is_known(name)) {
         Some(value) => Err(Error::CueValue {
@@ -181,6 +191,8 @@ pub fn worn_by_unit(name: &str, system: &str) -> Row {
                 source: Source::Place(bearer),
             }],
             caught: Vec::new(),
+            repeat: None,
+            spread: None,
         },
     }
 }
@@ -194,10 +206,33 @@ fn row(line: &str) -> Option<Row> {
     let until = end(words.next()?)?;
     let (mut level, mut delay, mut bearers) = (None, None, Bearers::All);
     let mut is_cut = false;
+    let mut repeat = None;
+    let mut spread: Option<Spread> = None;
+    let mut spread_shard = false;
     for word in words {
         match word.split_once(':').unwrap_or((word, "")) {
             ("level", number) => level = Some(number.parse().ok()?),
             ("delay", seconds) => delay = Some(amount(seconds)?),
+            ("every", spec) => {
+                let (every, count) = match spec.split_once('*') {
+                    Some((every, count)) => (amount(every)?, Some(amount(count)?)),
+                    None => (amount(spec)?, None),
+                };
+                repeat = Some(Repeat { every, count });
+            }
+            ("along", spec) => {
+                let (of, step) = spec.split_once(':')?;
+                let step: f32 = step.parse().ok()?;
+                if of.is_empty() || !step.is_finite() || step <= 0.0 {
+                    return None;
+                }
+                spread = Some(Spread {
+                    of: of.to_owned(),
+                    step,
+                    shard: false,
+                });
+            }
+            ("shard", "") => spread_shard = true,
             ("cut", "") => is_cut = true,
             ("own", "") => bearers = Bearers::Caster,
             ("others", "") => bearers = Bearers::Others,
@@ -211,6 +246,12 @@ fn row(line: &str) -> Option<Row> {
             ("dire_ground", "") => bearers = Bearers::OnDireGround,
             _ => return None,
         }
+    }
+    if spread_shard {
+        let Some(ref mut sp) = spread else {
+            return None;
+        };
+        sp.shard = true;
     }
     let (said, caught) = said.split_once(" | ").unwrap_or((said, "-"));
     Some(Row {
@@ -226,6 +267,8 @@ fn row(line: &str) -> Option<Row> {
             is_cut,
             points: points(said)?,
             caught: points(caught)?,
+            repeat,
+            spread,
         },
     })
 }
@@ -243,10 +286,12 @@ fn trigger(name: &str) -> Option<Trigger> {
         "unit" => Trigger::Unit,
         "channel_end" => Trigger::ChannelEnd,
         "ground" => Trigger::Ground,
+        "ground_end" => Trigger::GroundEnd,
         "blow" => Trigger::Blow,
         "orb" => Trigger::Orb,
         "blast" => Trigger::Blast,
         "ready" => Trigger::Ready,
+        "bought" => Trigger::Bought,
         _ => return None,
     })
 }
@@ -268,13 +313,41 @@ fn end(name: &str) -> Option<Until> {
 /// More than any place, distance or count is. A number beyond it was read from something else.
 const LARGEST: f32 = 100_000.0;
 
-/// A number, `$` and the name of a value of the ability, two of those with `/` between them, or how
-/// long the modifier lasts.
+/// A number, `$` and the name of a value of the ability, two of those with `/` between them,
+/// a scaled/negated `$name/N` or `-$name/N`, or how long the modifier lasts.
 fn amount(text: &str) -> Option<Amount> {
     if let Some((of, by)) = text.split_once('/') {
-        let name = |text: &str| Some(text.strip_prefix('$')?.to_owned());
-        let (of, by) = (name(of)?, name(by)?);
-        return Some(Amount::Quotient(Quotient { of, by }));
+        let (sign, of) = match of.strip_prefix('-') {
+            Some(rest) => (-1.0_f32, rest),
+            None => (1.0_f32, of),
+        };
+        let of_name = of.strip_prefix('$')?.to_owned();
+        if let Some(by_name) = by.strip_prefix('$') {
+            if sign < 0.0 {
+                return None;
+            }
+            return Some(Amount::Quotient(Quotient {
+                of: of_name,
+                by: by_name.to_owned(),
+            }));
+        }
+        let divisor: f32 = by.parse().ok()?;
+        if !divisor.is_finite() || divisor == 0.0 || divisor.abs() > LARGEST {
+            return None;
+        }
+        return Some(Amount::Scaled(Scaled {
+            name: of_name,
+            factor: sign / divisor,
+        }));
+    }
+    if let Some(name) = text.strip_prefix("-$") {
+        if name.is_empty() {
+            return None;
+        }
+        return Some(Amount::Scaled(Scaled {
+            name: name.to_owned(),
+            factor: -1.0,
+        }));
     }
     Some(match text.strip_prefix('$') {
         Some("duration") => Amount::Duration,
@@ -328,8 +401,29 @@ fn source(text: &str) -> Option<Source> {
     if let Some(distance) = place.strip_prefix("ahead:") {
         let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
         return Some(Source::Ahead(Ahead {
+            from_point: false,
             distance: amount(distance)?,
-            aside: aside.parse().ok()?,
+            aside: amount(aside)?,
+            lift,
+        }));
+    }
+    if let Some(aside) = place.strip_prefix("across:") {
+        return Some(Source::Ahead(Ahead {
+            from_point: true,
+            distance: Amount::Number(0.0),
+            aside: amount(aside)?,
+            lift,
+        }));
+    }
+    if let Some(spec) = place.strip_prefix("orbit:") {
+        let parts: Vec<&str> = spec.split(':').collect();
+        let &[radius, speed, count] = parts.as_slice() else {
+            return None;
+        };
+        return Some(Source::Orbit(Orbit {
+            radius: amount(radius)?,
+            speed: amount(speed)?,
+            count: amount(count)?,
             lift,
         }));
     }
@@ -346,6 +440,7 @@ fn source(text: &str) -> Option<Source> {
         "partner" => Who::Partner,
         "previous" => Who::Previous,
         "struck" => Who::Struck,
+        "summon" => Who::Summon,
         _ => return None,
     };
     let spot = match spot {
@@ -395,8 +490,9 @@ mod tests {
                 (
                     1,
                     Source::Ahead(Ahead {
+                        from_point: false,
                         distance: value("range"),
-                        aside: 0.0,
+                        aside: Amount::Number(0.0),
                         lift: 96.0,
                     })
                 ),
@@ -428,8 +524,9 @@ mod tests {
         let points = row(line).expect("a whole row").cue.points;
         let end = |distance, aside, lift| {
             Source::Ahead(Ahead {
+                from_point: false,
                 distance,
-                aside,
+                aside: Amount::Number(aside),
                 lift,
             })
         };
@@ -536,7 +633,7 @@ mod tests {
             "cast\ta\ta\tparticles/a.vpcf\tsoon\t0=caster\t1",
             "cast\ta\ta\tparticles/a.vpcf\tout\t0=nobody\t1",
             "cast\ta\ta\tparticles/a.vpcf\tout\t0=1,2\t1",
-            "cast\ta\ta\tparticles/a.vpcf\tafter:$range/2\t0=caster\t1",
+            "cast\ta\ta\tparticles/a.vpcf\tafter:$range/0\t0=caster\t1",
             // The bits of 1.0 taken for a whole number.
             "cast\ta\ta\tparticles/a.vpcf\tout\t0=1.06535e+09,0,0\t1",
         ] {

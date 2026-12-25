@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 34 — run gemdota2_cooker cook"
+        "pack schema 12 ≠ client 35 — run gemdota2_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,25 +63,25 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 34 — run gemdota2_cooker cook"
+        "pack schema 99 ≠ client 35 — run gemdota2_cooker cook"
     );
 
-    // 2b. Previous schema 33 manifest fails immediately so stale packs never open silently.
+    // 2b. Previous schema 34 manifest fails immediately so stale packs never open silently.
     let mut prior_schema = encoded.manifest.clone();
-    prior_schema[10..14].copy_from_slice(&33_u32.to_le_bytes());
+    prior_schema[10..14].copy_from_slice(&34_u32.to_le_bytes());
     let err = Pack::open_manifest(&prior_schema, None, None)
         .err()
-        .expect("schema 33 must fail");
+        .expect("schema 34 must fail");
     assert!(matches!(
         err,
         Error::Incompatible {
-            found: Abi { schema: 33, .. },
+            found: Abi { schema: 34, .. },
             expected: CLIENT_ABI
         }
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 33 ≠ client 34 — run gemdota2_cooker cook"
+        "pack schema 34 ≠ client 35 — run gemdota2_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -99,7 +99,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 34) — run gemdota2_cooker cook"
+        "pack format 14 ≠ client 13 (schema 35) — run gemdota2_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -111,7 +111,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 34 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 35 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota2_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
@@ -119,7 +119,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "1b50840ad965fc6b4256bac44d54d2b7b599742a27c8dd292112eff442cc1d73",
+        shape_hex, "1f27a99e4c79bf9a2dc27435b8afe30e957825f2930dc5f5d143dea9d9aeed6b",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -1263,6 +1263,8 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
                 is_cut: true,
                 points: Vec::new(),
                 caught: Vec::new(),
+                repeat: None,
+                spread: None,
             },
         }],
         forms: vec![crate::FormBinding {
@@ -1401,7 +1403,7 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     }
     let sample_digest = hasher.finalize().to_hex().to_string();
     assert_eq!(
-        sample_digest, "9e76492443b255ed2b705244104c3f448762e2c60ff0c9e1af107631cc501210",
+        sample_digest, "c901468948f8d895de348b9563aac07994cc18cf550b5938ae3faee454a8b5eb",
         "16-Kind golden sample encoding changed!"
     );
 

@@ -40,6 +40,10 @@ tags! {
         Blast = 13,
         // The next blow of a unit has an ability to go with it.
         Ready = 14,
+        // An ability stops covering some ground.
+        GroundEnd = 15,
+        // A player bought or received an item.
+        Bought = 16,
     }
 }
 
@@ -59,6 +63,8 @@ tags! {
         Previous = 5,
         // Each of those a blow struck besides its target, one to a point.
         Struck = 6,
+        // A live unit summoned by the caster for this ability.
+        Summon = 7,
     }
 }
 
@@ -105,6 +111,8 @@ pub enum Amount {
     Stacks,
     /// From one corner of the box around the bearer's model to the opposite one.
     Size,
+    /// A value of the ability multiplied by a constant factor (e.g. half-width or negated).
+    Scaled(Scaled),
 }
 wire_enum!(Amount {
     0 => Number(value),
@@ -115,7 +123,16 @@ wire_enum!(Amount {
     5 => Unhurt,
     6 => Stacks,
     7 => Size,
+    8 => Scaled(scaled),
 });
+
+/// A value of the ability scaled by a constant factor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scaled {
+    pub name: String,
+    pub factor: f32,
+}
+wire!(Scaled { name, factor });
 
 /// Two values of the ability by their names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,17 +173,37 @@ wire!(Place {
     lift
 });
 
-/// A place in front of the caster.
+/// A place in front of the caster, or offset from the aimed point across the cast axis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ahead {
+    /// Anchor at the aimed ground point rather than the caster.
+    pub from_point: bool,
     pub distance: Amount,
-    /// How far to the left of that.
-    pub aside: f32,
+    /// How far to the left of the cast direction.
+    pub aside: Amount,
     pub lift: f32,
 }
 wire!(Ahead {
+    from_point,
     distance,
     aside,
+    lift
+});
+
+/// A point orbiting around the aimed ground point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Orbit {
+    pub radius: Amount,
+    /// Angular speed in radians per second.
+    pub speed: Amount,
+    /// How many evenly spaced orbiting instances to spawn.
+    pub count: Amount,
+    pub lift: f32,
+}
+wire!(Orbit {
+    radius,
+    speed,
+    count,
     lift
 });
 
@@ -190,6 +227,8 @@ pub enum Source {
     /// How fast and which way something flies that the caster has let go: that fast to where it is
     /// aimed, or where the caster faces.
     Velocity(Amount),
+    /// A point orbiting around the aimed ground point.
+    Orbit(Orbit),
 }
 wire_enum!(Source {
     0 => Place(place),
@@ -197,6 +236,7 @@ wire_enum!(Source {
     2 => Facing,
     3 => Numbers(numbers),
     4 => Velocity(speed),
+    5 => Orbit(orbit),
 });
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,6 +274,28 @@ wire_enum!(Until {
     6 => Arrival(speed),
 });
 
+/// Periodic re-emission schedule for multi-wave or multi-projectile effects.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Repeat {
+    /// Seconds between consecutive emissions.
+    pub every: Amount,
+    /// Total number of emissions when bounded, or `None` while the owning cause lasts.
+    pub count: Option<Amount>,
+}
+wire!(Repeat { every, count });
+
+/// Re-emits a cue along any active wall effect owned by the caster for `of`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spread {
+    /// Ability key whose active wall effect provides the segment (`CP0`..`CP1`).
+    pub of: String,
+    /// Spacing in world units between sampled points along the wall.
+    pub step: f32,
+    /// Only fires when the caster owns Aghanim's Shard.
+    pub shard: bool,
+}
+wire!(Spread { of, step, shard });
+
 /// How a particle system comes to be in a match.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cue {
@@ -251,6 +313,10 @@ pub struct Cue {
     pub points: Vec<CuePoint>,
     /// What changes once a missile has caught something and turns back.
     pub caught: Vec<CuePoint>,
+    /// Optional periodic re-emission schedule.
+    pub repeat: Option<Repeat>,
+    /// Optional spread along an active wall effect of the caster.
+    pub spread: Option<Spread>,
 }
 wire!(Cue {
     on,
@@ -261,7 +327,9 @@ wire!(Cue {
     until,
     is_cut,
     points,
-    caught
+    caught,
+    repeat,
+    spread
 });
 
 impl Cue {
@@ -270,9 +338,22 @@ impl Cue {
         if self.subject.is_empty() || points().any(|point| point.index >= MAX_CONTROL_POINTS) {
             return Err(Error::Invalid("effect cue"));
         }
+        if let Some(spread) = &self.spread
+            && (spread.of.is_empty() || !spread.step.is_finite() || spread.step <= 0.0)
+        {
+            return Err(Error::Invalid("spread of an effect cue"));
+        }
         let numbers = points().flat_map(CuePoint::numbers);
-        let times = [self.delay.as_ref(), self.until.amount()];
-        let times = times.into_iter().flatten().filter_map(Amount::number);
+        let repeat = self
+            .repeat
+            .as_ref()
+            .into_iter()
+            .flat_map(|r| [Some(&r.every), r.count.as_ref()].into_iter().flatten());
+        let times = [self.delay.as_ref(), self.until.amount()]
+            .into_iter()
+            .flatten()
+            .chain(repeat)
+            .filter_map(Amount::number);
         if !numbers.chain(times).all(f32::is_finite) {
             return Err(Error::Invalid("number of an effect cue"));
         }
@@ -284,11 +365,22 @@ impl CuePoint {
     fn numbers(&self) -> impl Iterator<Item = f32> {
         let number = Amount::number;
         let said = match &self.source {
-            Source::Place(place) => [Some(place.lift), None, None],
-            Source::Ahead(ahead) => [Some(ahead.lift), number(&ahead.distance), Some(ahead.aside)],
-            Source::Facing => [None; 3],
-            Source::Numbers(Numbers { x, y, z }) => [x, y, z].map(number),
-            Source::Velocity(speed) => [number(speed), None, None],
+            Source::Place(place) => [Some(place.lift), None, None, None],
+            Source::Ahead(ahead) => [
+                Some(ahead.lift),
+                number(&ahead.distance),
+                number(&ahead.aside),
+                None,
+            ],
+            Source::Orbit(orbit) => [
+                Some(orbit.lift),
+                number(&orbit.radius),
+                number(&orbit.speed),
+                number(&orbit.count),
+            ],
+            Source::Facing => [None; 4],
+            Source::Numbers(Numbers { x, y, z }) => [number(x), number(y), number(z), None],
+            Source::Velocity(speed) => [number(speed), None, None, None],
         };
         said.into_iter().flatten()
     }
@@ -311,6 +403,7 @@ impl Amount {
     pub fn number(&self) -> Option<f32> {
         match self {
             Self::Number(value) => Some(*value),
+            Self::Scaled(scaled) => Some(scaled.factor),
             _ => None,
         }
     }

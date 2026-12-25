@@ -290,7 +290,7 @@ fn audit_pack(opts: &CookOptions) -> (BootDescriptor, MatchDescriptor, Pack, Cac
 
 /// Systems a hero of build 7029 shows out of the folder of another. The game's code for an ability,
 /// item or modifier of that hero names each of them.
-const BORROWED: [(&str, &str); 31] = [
+const BORROWED: [(&str, &str); 30] = [
     (
         "npc_dota_hero_abyssal_underlord",
         "hero_enigma/enigma_black_hole_scepter_pull_debuff.vpcf_c",
@@ -332,10 +332,6 @@ const BORROWED: [(&str, &str); 31] = [
         "hero_brewmaster/brewmaster_fire_immolation_child.vpcf_c",
     ),
     ("npc_dota_hero_huskar", "hero_axe/axe_beserkers_call.vpcf_c"),
-    (
-        "npc_dota_hero_invoker",
-        "hero_enigma/enigma_black_hole_scepter_pull_debuff.vpcf_c",
-    ),
     (
         "npc_dota_hero_lina",
         "hero_jakiro/jakiro_liquid_fire_debuff.vpcf_c",

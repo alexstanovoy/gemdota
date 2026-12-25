@@ -19,11 +19,11 @@ use crate::{
 };
 use dotaoss_proto::{
     AbilityId, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor, Team, Ticks,
-    UnitView, Vec2, WorldView,
+    UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{
-    Amount, Bearers, Cue, CuePoint, Numbers, Place, Quotient, Source, Spot, Trigger, Until, Who,
-    dota_7029_constants::HIT_ATTACHMENT,
+    Amount, Bearers, Cue, CuePoint, Numbers, Orbit, Place, Quotient, Scaled, Source, Spot, Trigger,
+    Until, Who, dota_7029_constants::HIT_ATTACHMENT,
 };
 use gemdota2_engine::api::{GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint};
 use std::{
@@ -43,6 +43,12 @@ const SAME_GROUND: f32 = 96.0;
 const MOST_HITS: usize = 16;
 /// Most units one blow has points for.
 const MOST_STRUCK: usize = 16;
+/// Most concurrent periodic repeat schedules kept on `EffectStage`.
+const MAX_PENDING_REPEATS: usize = 64;
+/// Floor on repeat intervals so zero/degenerate values never spin.
+const MIN_REPEAT_STEP_MICROS: i64 = 50_000;
+/// Most sampled points emitted along a single wall by `Cue.spread`.
+const MAX_SPREAD_POINTS: usize = 32;
 /// How long what leaps from one unit to the next may take on its way.
 pub(super) const LEAP_MICROS: i64 = 1_000_000;
 
@@ -62,11 +68,13 @@ pub(super) enum Cause {
     },
     /// A unit is there.
     Standing(EntityId),
-    /// An ability covers some ground.
+    /// An ability covers some ground. Including `radius` distinguishes expanding
+    /// repeat pulses at the same center so each radius step fires `GroundEnd` / `Ground`.
     Ground {
         ability: AbilityId,
         team: Team,
         center: Vec2,
+        radius: i32,
     },
     /// A unit is about to cast an ability.
     Casting {
@@ -101,10 +109,13 @@ impl Cause {
                 ability,
                 team,
                 center,
-            } => view
-                .ground_zones
-                .iter()
-                .any(|zone| zone.ability == ability && zone.team == team && zone.center == center),
+                radius,
+            } => view.ground_zones.iter().any(|zone| {
+                zone.ability == ability
+                    && zone.team == team
+                    && zone.center == center
+                    && zone.radius == radius
+            }),
             Self::Casting { caster, ability } => {
                 let cast = alive(caster).and_then(|unit| unit.cast);
                 cast.is_some_and(|cast| cast.ability == Some(ability))
@@ -166,6 +177,14 @@ pub(super) struct Parties {
     pub duration: Option<f32>,
     /// How far the ground that is covered reaches.
     pub radius: Option<f32>,
+    /// Levels of orb abilities (`Quas`, `Wex`, `Exort`) carried by the caster.
+    pub orbs: [Option<u8>; 3],
+    /// Whether the caster's seat owns Aghanim's Shard.
+    pub has_shard: bool,
+    /// Initial angular phase (radians) for an orbiting instance spawned by `Source::Orbit`.
+    pub orbit_phase: Option<f32>,
+    /// Start timestamp in match microseconds (for deterministic orbit evaluation).
+    pub started_at: i64,
 }
 
 impl Parties {
@@ -224,6 +243,27 @@ enum Return {
     Caught,
 }
 
+/// Periodic re-emission schedule queued by `Cue.repeat`.
+#[derive(Clone, Debug)]
+pub(super) struct PendingRepeat {
+    entry: Arc<Entry>,
+    parties: Parties,
+    cause: Option<Cause>,
+    next_at: i64,
+    step_micros: i64,
+    remaining: Option<u32>,
+    emitted: u32,
+}
+
+/// Wall-spread emission queued by `Cue.spread` until newly cast walls are placed this frame.
+#[derive(Clone, Debug)]
+pub(super) struct PendingSpread {
+    entry: Arc<Entry>,
+    parties: Parties,
+    began: i64,
+    now: i64,
+}
+
 /// What lasts on a frame, and since when.
 type Lasting = BTreeMap<Cause, (Parties, i64)>;
 
@@ -255,7 +295,9 @@ impl EffectStage {
                     continue;
                 }
                 self.arms.leap(&mut parties, inflictor, at.micros());
-            } else if let Some(caster) = parties.caster {
+            } else if on != Trigger::Bought
+                && let Some(caster) = parties.caster
+            {
                 let Parties {
                     target, point, way, ..
                 } = parties;
@@ -366,8 +408,78 @@ impl EffectStage {
         cause: Option<Cause>,
         [began, now]: [i64; 2],
     ) {
+        if let Some(spread) = &entry.cue.spread {
+            if !spread.shard || parties.has_shard {
+                self.pending_spreads.push(PendingSpread {
+                    entry,
+                    parties,
+                    began,
+                    now,
+                });
+            }
+            return;
+        }
+        if let Some(repeat) = &entry.cue.repeat {
+            if lacks_withheld_point(&entry.cue, entry.of, &parties) {
+                return;
+            }
+            let seconds = |amount: &Amount| amount_of(amount, entry.of, &parties);
+            let delay = entry.cue.delay.as_ref().and_then(seconds).unwrap_or(0.0);
+            let first_at = began + in_micros(delay);
+            let every = seconds(&repeat.every).unwrap_or(0.0);
+            let step_micros = in_micros(every).max(MIN_REPEAT_STEP_MICROS);
+            let total = repeat
+                .count
+                .as_ref()
+                .and_then(seconds)
+                .map(|count| (libm::roundf(count) as i32).clamp(1, 64) as u32);
+            self.spawn_cue_instance(Arc::clone(&entry), parties, cause, [began, now], 0);
+            if total.is_none_or(|n| n > 1) {
+                let mut next_at = first_at + step_micros;
+                let mut remaining = total.map(|n| n.saturating_sub(1));
+                let mut emitted = 1_u32;
+                let cutoff = now - MOST_MISSED_MICROS;
+                while next_at < cutoff && remaining.is_none_or(|r| r > 0) {
+                    next_at += step_micros;
+                    emitted = emitted.saturating_add(1);
+                    if let Some(r) = &mut remaining {
+                        *r = r.saturating_sub(1);
+                    }
+                }
+                if remaining.is_none_or(|r| r > 0) {
+                    if self.repeats.len() >= MAX_PENDING_REPEATS {
+                        self.repeats.remove(0);
+                    }
+                    self.repeats.push(PendingRepeat {
+                        entry,
+                        parties,
+                        cause,
+                        next_at,
+                        step_micros,
+                        remaining,
+                        emitted,
+                    });
+                }
+            }
+            return;
+        }
+        self.spawn_cue_instance(entry, parties, cause, [began, now], 0);
+    }
+
+    fn spawn_cue_instance(
+        &mut self,
+        entry: Arc<Entry>,
+        parties: Parties,
+        cause: Option<Cause>,
+        [began, now]: [i64; 2],
+        seq: u32,
+    ) {
         let seconds = |amount: &Amount| amount_of(amount, entry.of, &parties);
-        let delay = entry.cue.delay.as_ref().and_then(seconds).unwrap_or(0.0);
+        let delay = if seq == 0 {
+            entry.cue.delay.as_ref().and_then(seconds).unwrap_or(0.0)
+        } else {
+            0.0
+        };
         let start = began + in_micros(delay);
         let until = &entry.cue.until;
         let lasts = match until {
@@ -376,7 +488,7 @@ impl EffectStage {
             Until::Arrival(speed) => {
                 let most = entry
                     .of
-                    .and_then(|of| book::value(of, "range", parties.level));
+                    .and_then(|of| book::value(of, "range", parties.level, parties.orbs));
                 let way = parties.way.unwrap_or_default().length();
                 seconds(speed).map(|speed| way.min(most.unwrap_or(f32::MAX)) / speed.max(1.0))
             }
@@ -397,38 +509,195 @@ impl EffectStage {
             Until::Zone => matches!(cause, Cause::Ground { .. }),
             _ => true,
         });
-        self.next_act_id = self.next_act_id.saturating_add(1);
-        let Some(id) = FxEffectId::new((3_u64 << 60) | self.next_act_id) else {
-            return;
-        };
+        let orbit_count = entry
+            .cue
+            .points
+            .iter()
+            .find_map(|p| match &p.source {
+                Source::Orbit(orbit) => Some(orbit),
+                _ => None,
+            })
+            .map(|orbit| {
+                let raw = seconds(&orbit.count).unwrap_or(1.0);
+                (libm::roundf(raw) as i32).clamp(1, 16) as usize
+            });
+        let instances = orbit_count.unwrap_or(1);
+        let base_var = variation(entry.seed_key, &parties, began);
         let ability = match entry.of {
             Some(Inflictor::Ability(ability)) => Some(ability),
             _ => None,
         };
-        self.push_live_effect(LiveEffect {
-            ability,
-            template: None,
-            start: FxStart {
-                at: GameTime::from_micros(start.max(now - MOST_MISSED_MICROS)),
-                id,
-                variation: variation(entry.seed_key, &parties, began),
-                held: *until != Until::Itself,
-            },
-            tree: entry.tree.clone(),
-            launch: None,
-            points: ControlPoints::default(),
-            binding: EffectBinding::Act(Box::new(Tie {
-                entry,
-                parties,
-                cause,
-                end,
-                placed: false,
-                returns: None,
-                turns: false,
-            })),
-            last_sync_micros: None,
-            run: Run::default(),
+        for idx in 0..instances {
+            self.next_act_id = self.next_act_id.saturating_add(1);
+            let Some(id) = FxEffectId::new((3_u64 << 60) | self.next_act_id) else {
+                return;
+            };
+            let salt = u64::from(seq)
+                .wrapping_add((idx as u64).wrapping_mul(257))
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let instance_parties = Parties {
+                orbit_phase: orbit_count
+                    .map(|count| (idx as f32) * core::f32::consts::TAU / (count as f32)),
+                started_at: start,
+                ..parties
+            };
+            self.push_live_effect(LiveEffect {
+                ability,
+                template: None,
+                start: FxStart {
+                    at: GameTime::from_micros(start.max(now - MOST_MISSED_MICROS)),
+                    id,
+                    variation: if seq == 0 && idx == 0 {
+                        base_var
+                    } else {
+                        base_var ^ salt
+                    },
+                    held: *until != Until::Itself,
+                },
+                tree: entry.tree.clone(),
+                launch: None,
+                points: ControlPoints::default(),
+                binding: EffectBinding::Act(Box::new(Tie {
+                    entry: Arc::clone(&entry),
+                    parties: instance_parties,
+                    cause,
+                    end,
+                    placed: false,
+                    returns: None,
+                    turns: false,
+                })),
+                last_sync_micros: None,
+                run: Run::default(),
+            });
+        }
+    }
+
+    /// Emits due periodic re-emissions scheduled by `Cue.repeat`, cancelling any whose owning cause ended.
+    pub(super) fn sync_repeats(&mut self, game_micros: i64) {
+        if self.repeats.is_empty() {
+            return;
+        }
+        let causes = self.causes.as_ref();
+        let mut due: Vec<(Arc<Entry>, Parties, Option<Cause>, i64, u32)> = Vec::new();
+        self.repeats.retain_mut(|rep| {
+            if let Some(cause) = rep.cause
+                && causes.is_some_and(|known| !known.contains(&cause))
+            {
+                return false;
+            }
+            while rep.next_at <= game_micros && rep.remaining.is_none_or(|r| r > 0) {
+                let mut parties = rep.parties;
+                if let (Some(caster), Some(of)) = (parties.caster, rep.entry.of)
+                    && let Some(aim) = self.aims.get(&(caster, of))
+                {
+                    if aim.point.is_some() {
+                        parties.point = aim.point;
+                    }
+                    if aim.way.is_some() {
+                        parties.way = aim.way;
+                    }
+                }
+                due.push((
+                    Arc::clone(&rep.entry),
+                    parties,
+                    rep.cause,
+                    rep.next_at,
+                    rep.emitted,
+                ));
+                rep.emitted = rep.emitted.saturating_add(1);
+                rep.next_at += rep.step_micros;
+                if let Some(r) = &mut rep.remaining {
+                    *r = r.saturating_sub(1);
+                }
+            }
+            rep.remaining.is_none_or(|r| r > 0)
         });
+        for (entry, parties, cause, at, seq) in due {
+            self.spawn_cue_instance(entry, parties, cause, [at, game_micros], seq);
+        }
+    }
+
+    /// Resolves queued `Cue.spread` emissions along any active placed wall effects of the same caster.
+    pub(super) fn drain_spreads(&mut self, figures: Figures<'_>, micros: i64) {
+        if self.pending_spreads.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_spreads);
+        let cp1 = CpIndex::new(1);
+        for PendingSpread {
+            entry,
+            parties,
+            began,
+            now,
+        } in pending
+        {
+            let Some(spread) = &entry.cue.spread else {
+                continue;
+            };
+            let Some(wall_ability) = AbilityId::from_key(&spread.of) else {
+                continue;
+            };
+            let wall_of = Some(Inflictor::Ability(wall_ability));
+            let Some(cp1) = cp1 else {
+                continue;
+            };
+            let segments: Vec<(FxVec3, FxVec3)> = self
+                .active
+                .iter()
+                .filter(|item| !item.is_let_go())
+                .filter_map(|item| {
+                    let EffectBinding::Act(tie) = &item.binding else {
+                        return None;
+                    };
+                    if tie.entry.of != wall_of
+                        || tie.parties.caster != parties.caster
+                        || !tie.placed
+                    {
+                        return None;
+                    }
+                    let p0 = item.points[CpIndex::ORIGIN].pos;
+                    let p1 = item.points[cp1].pos;
+                    ((p1 - p0).truncate().length() > 1.0).then_some((p0, p1))
+                })
+                .collect();
+            let mut seq = 1_u32;
+            for (p0, p1) in segments {
+                let delta = p1 - p0;
+                let len = delta.truncate().length();
+                let steps = (libm::floorf(len / spread.step) as usize).min(MAX_SPREAD_POINTS - 1);
+                for s in 0..=steps {
+                    let t = if steps == 0 {
+                        0.0
+                    } else {
+                        (s as f32 * spread.step).min(len) / len
+                    };
+                    let xy = p0 + delta * t;
+                    let z = figures.ground_under(xy);
+                    let pt = xy.truncate().extend(z);
+                    let before_len = self.active.len();
+                    self.spawn_cue_instance(
+                        Arc::clone(&entry),
+                        Parties {
+                            point: Some(pt),
+                            ..parties
+                        },
+                        None,
+                        [began, now],
+                        seq,
+                    );
+                    seq = seq.saturating_add(1);
+                    if self.active.len() > before_len
+                        && let Some(spawned) = self.active.back_mut()
+                        && spawned.start.at.micros() <= micros
+                    {
+                        spawned.last_sync_micros = Some(micros);
+                        if !spawned.follow_act(Some(figures), micros) {
+                            self.active.pop_back();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Starts what goes on with something the frame shows and has not been going on yet, and lets
@@ -445,6 +714,17 @@ impl EffectStage {
         self.read = Some(reading);
         let arrived = self.book.take_arrived();
         let present = self.lasting(figures, look, &arrived);
+        let mut current_ground_counts: BTreeMap<Cause, usize> = BTreeMap::new();
+        for zone in figures.around.frame.ground_zones() {
+            let cause = Cause::Ground {
+                ability: zone.ability,
+                team: zone.team,
+                center: zone.center,
+                radius: zone.radius,
+            };
+            *current_ground_counts.entry(cause).or_insert(0) += 1;
+        }
+        let prev_ground_counts = std::mem::replace(&mut self.ground_counts, current_ground_counts);
         let units = figures.around.frame.units();
         let units = units.map(|unit| (unit.observation().id, figures.stance(&unit)));
         self.known_units = units.collect();
@@ -458,6 +738,32 @@ impl EffectStage {
             let times = [since, micros];
             let covers = matches!(cause, Cause::Ground { .. });
             if before.contains(&cause) {
+                if covers {
+                    let prev_n = prev_ground_counts.get(&cause).copied().unwrap_or(0);
+                    let cur_n = self.ground_counts.get(&cause).copied().unwrap_or(0);
+                    if cur_n > prev_n {
+                        let bursts: Vec<_> = self
+                            .book
+                            .of(Trigger::Ground, subject)
+                            .iter()
+                            .filter(|entry| entry.cue.until == Until::Itself)
+                            .cloned()
+                            .collect();
+                        for seq in prev_n..cur_n {
+                            for entry in &bursts {
+                                if entry.is_at(parties.level) && parties.suit(entry.cue.bearers) {
+                                    self.spawn_cue_instance(
+                                        Arc::clone(entry),
+                                        parties,
+                                        None,
+                                        [micros; 2],
+                                        seq as u32,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 let on_ground = covers.then_some((Trigger::Ground, subject));
                 let late = [Some((on, subject)), on_ground].into_iter().flatten();
                 let late = late.filter_map(|fact| arrived.get(&fact)).flatten();
@@ -561,6 +867,7 @@ impl EffectStage {
     }
 
     fn end_cause(&mut self, cause: Cause, figures: Figures<'_>, micros: i64) {
+        self.repeats.retain(|rep| rep.cause != Some(cause));
         let there = |unit| figures.around.frame.unit(unit).is_some();
         // What a unit always has ends when the unit is gone or out of view.
         let is_seen = !matches!(cause, Cause::Standing(_)) && cause.unit().is_none_or(there);
@@ -572,8 +879,31 @@ impl EffectStage {
         }
     }
 
-    /// Starts what a modifier or a channel leaves behind on a unit that is still there.
+    /// Starts what a modifier, channel, or ground zone leaves behind.
     fn leave_behind(&mut self, cause: Cause, figures: Figures<'_>, micros: i64) {
+        if let Cause::Ground {
+            ability,
+            center,
+            radius,
+            ..
+        } = cause
+        {
+            let height = figures.around.terrain.height_at(center);
+            let parties = Parties {
+                point: Some(world_pos(WorldPoint::at(center, height))),
+                radius: (radius > 0).then_some(radius as f32),
+                on_dire_ground: is_dire_ground(figures, center),
+                ..Parties::default()
+            };
+            self.start_cues(
+                Trigger::GroundEnd,
+                Subject::Ability(ability),
+                parties,
+                None,
+                [micros; 2],
+            );
+            return;
+        }
         let Some(unit) = figures.unit(cause.unit()) else {
             return;
         };
@@ -672,6 +1002,8 @@ impl Seen<'_> {
             of,
             marks_illusion: dotaoss_core::disclosure::shown_illusion(std::slice::from_ref(worn)),
             duration: worn.ticks_total.map(seconds),
+            orbs: orbs_of(caster),
+            has_shard: has_shard_in_frame(self.figures, worn.caster),
             ..Parties::default()
         };
         let gone = worn.ticks_total.zip(worn.ticks_left);
@@ -703,6 +1035,7 @@ impl Seen<'_> {
             Inflictor::Ability(ability),
             "AbilityCastPoint",
             parties.level,
+            parties.orbs,
         );
         let left = i64::from(cast.goes_off_in.count()) * self.tick;
         let gone = takes.map_or(0, |takes| (in_micros(takes) - left).max(0));
@@ -742,6 +1075,7 @@ impl Seen<'_> {
             ability: zone.ability,
             team: zone.team,
             center: zone.center,
+            radius: zone.radius,
         };
         let parties = Parties {
             point: Some(world_pos(WorldPoint::at(zone.center, height))),
@@ -767,6 +1101,8 @@ fn acting(figures: Figures<'_>, unit: &UnitView, ability: AbilityId, aims: &Aims
         point: aim.point,
         way: aim.way,
         level: level_of(Some(unit), Some(of)),
+        orbs: orbs_of(Some(unit)),
+        has_shard: has_shard_in_frame(figures, Some(unit.id)),
         ..Parties::default()
     }
 }
@@ -848,7 +1184,7 @@ impl LiveEffect {
             if tie.entry.cue.until == Until::Flight {
                 is_over |= !tie.follow_missile(figures) && !is_new;
             }
-            if !tie.place(points, figures) {
+            if !tie.place(points, figures, micros) {
                 return false;
             }
         }
@@ -864,8 +1200,12 @@ impl Tie {
     pub(super) fn places(&self) -> impl Iterator<Item = CpIndex> {
         let cue = &self.entry.cue;
         let own = cue.points.iter().chain(&cue.caught);
-        let places =
-            own.filter(|point| matches!(point.source, Source::Place(_) | Source::Ahead(_)));
+        let places = own.filter(|point| {
+            matches!(
+                point.source,
+                Source::Place(_) | Source::Ahead(_) | Source::Orbit(_)
+            )
+        });
         let places = places.filter_map(|point| CpIndex::new(point.index.into()));
         core::iter::once(CpIndex::ORIGIN).chain(places)
     }
@@ -898,7 +1238,7 @@ impl Tie {
 
     /// Puts every point in its place the first time, and those that follow a unit ever after.
     /// False if there is nowhere to begin.
-    fn place(&mut self, points: &mut ControlPoints, figures: Figures<'_>) -> bool {
+    fn place(&mut self, points: &mut ControlPoints, figures: Figures<'_>, micros: i64) -> bool {
         let is_first = !std::mem::replace(&mut self.placed, true);
         let is_turning = std::mem::take(&mut self.turns);
         if is_first && lacks_withheld_point(&self.entry.cue, self.entry.of, &self.parties) {
@@ -915,7 +1255,7 @@ impl Tie {
         let cue = &self.entry.cue;
         let usual = self.default_place();
         if is_first
-            && !self.put(CpIndex::ORIGIN, &usual, points, figures)
+            && !self.put(CpIndex::ORIGIN, &usual, points, figures, micros)
             && !self.put_where_it_stood(CpIndex::ORIGIN, &usual, points)
         {
             return false;
@@ -936,13 +1276,13 @@ impl Tie {
             let source = self.source(point);
             let is_due = is_new || follows(source);
             if is_due
-                && !self.put(index, source, points, figures)
+                && !self.put(index, source, points, figures, micros)
                 && is_first
                 && !self.put_where_it_stood(index, source, points)
-                && !matches!(source, Source::Place(place) if place.who == Who::Point)
+                && !needs_point(source)
             {
                 // Whom it names is out of sight: together with the rest, not across the map.
-                self.put(index, &usual, points, figures);
+                self.put(index, &usual, points, figures, micros);
             }
         }
         if is_first {
@@ -968,7 +1308,12 @@ impl Tie {
     fn default_place(&self) -> Source {
         let who = match self.entry.cue.on {
             Trigger::Hit | Trigger::Blow => Who::Target,
-            Trigger::Effect | Trigger::EffectEnd | Trigger::Unit | Trigger::Channel => Who::Bearer,
+            Trigger::Effect
+            | Trigger::EffectEnd
+            | Trigger::Unit
+            | Trigger::Channel
+            | Trigger::Bought => Who::Bearer,
+            Trigger::Ground | Trigger::GroundEnd => Who::Point,
             _ if self.parties.point.is_some() => Who::Point,
             Trigger::Cast if is_point_only_act(self.entry.of) => Who::Point,
             _ => Who::Caster,
@@ -987,17 +1332,56 @@ impl Tie {
         source: &Source,
         points: &mut ControlPoints,
         figures: Figures<'_>,
+        micros: i64,
     ) -> bool {
         match source {
             Source::Place(place) => return self.put_at(index, place, points, figures),
             Source::Ahead(ahead) => {
-                let Some((from, rotation)) = self.caster_pose(figures) else {
-                    return false;
+                let (origin, basis) = if ahead.from_point {
+                    let Some(point) = self.parties.point else {
+                        return false;
+                    };
+                    let dir = self.way(figures).unwrap_or(FxVec3::X);
+                    let yaw = libm::atan2f(dir.y, dir.x);
+                    (point, super::turn_about(FxVec3::Z, yaw))
+                } else {
+                    let Some((caster_pos, rotation)) = self.caster_pose(figures) else {
+                        return false;
+                    };
+                    let basis = self
+                        .parties
+                        .way
+                        .and_then(FxVec3::try_normalize)
+                        .map_or(rotation, |dir| {
+                            super::turn_about(FxVec3::Z, libm::atan2f(dir.y, dir.x))
+                        });
+                    (caster_pos, basis)
                 };
                 let distance = self.amount(&ahead.distance).unwrap_or(0.0);
-                let place = from + rotation * FxVec3::new(distance, ahead.aside, 0.0);
+                let aside = self.amount(&ahead.aside).unwrap_or(0.0);
+                let place = origin + basis * FxVec3::new(distance, aside, 0.0);
                 let height = figures.ground_under(place) + ahead.lift;
-                points.set_transform(index, place.truncate().extend(height), rotation);
+                points.set_transform(index, place.truncate().extend(height), basis);
+            }
+            Source::Orbit(Orbit {
+                radius,
+                speed,
+                lift,
+                ..
+            }) => {
+                let Some(center) = self.parties.point else {
+                    return false;
+                };
+                let radius = self.amount(radius).unwrap_or(0.0);
+                let speed = self.amount(speed).unwrap_or(0.0);
+                let elapsed = ((micros - self.parties.started_at).max(0) as f32) / 1_000_000.0;
+                let phase = self.parties.orbit_phase.unwrap_or(0.0) - speed * elapsed;
+                let (sin, cos) = (libm::sinf(phase), libm::cosf(phase));
+                let pos = center + FxVec3::new(radius * cos, radius * sin, 0.0);
+                let height = figures.ground_under(pos) + *lift;
+                let tangent_yaw = phase - core::f32::consts::FRAC_PI_2;
+                let rotation = super::turn_about(FxVec3::Z, tangent_yaw);
+                points.set_transform(index, pos.truncate().extend(height), rotation);
             }
             Source::Facing => {
                 let Some((_, rotation)) = self.caster_pose(figures) else {
@@ -1041,6 +1425,7 @@ impl Tie {
             Who::Caster => self.parties.caster,
             Who::Target => self.parties.target,
             Who::Bearer => self.parties.bearer,
+            Who::Summon => self.summon_of(figures),
         };
         let unit = id.and_then(|id| figures.around.frame.unit(id));
         let left = self
@@ -1091,6 +1476,63 @@ impl Tie {
         let lift = FxVec3::Z * place.lift;
         points.set_transform(index, stood + lift, Quat::IDENTITY);
         true
+    }
+
+    /// Finds the live non-hero summoned unit created by this ability for the caster (preferring
+    /// the summon closest to the target/point when multiple exist).
+    fn summon_of(&self, figures: Figures<'_>) -> Option<EntityId> {
+        let of = self.entry.of?;
+        let caster_unit = figures.unit(self.parties.caster);
+        if let Some(unit) = caster_unit
+            && unit.hero.is_none()
+            && unit.summoned_by == Some(of)
+        {
+            return self.parties.caster;
+        }
+        let caster_team = caster_unit.map(|u| u.team);
+        let caster_owner = caster_unit.and_then(|u| u.owner);
+        let target_team = figures.unit(self.parties.target).map(|u| u.team);
+        let anchor = figures
+            .unit(self.parties.target)
+            .map(|u| FxVec3::new(u.pos.x.to_f32(), u.pos.y.to_f32(), 0.0))
+            .or(self.parties.point);
+        let mut best: Option<(bool, f32, EntityId)> = None;
+        for sample in figures.around.frame.units() {
+            let u = sample.observation();
+            if u.hp <= 0 || u.hero.is_some() || u.summoned_by != Some(of) {
+                continue;
+            }
+            if let Some(team) = caster_team {
+                if u.team != team {
+                    continue;
+                }
+            } else if let Some(foe_team) = target_team
+                && u.team == foe_team
+            {
+                continue;
+            }
+            if let Some(owner) = caster_owner
+                && u.owner.is_some_and(|uo| uo != owner)
+            {
+                continue;
+            }
+            let is_ward = u.kind == UnitKind::Ward;
+            let dist_sq = anchor.map_or(0.0, |a| {
+                let dx = u.pos.x.to_f32() - a.x;
+                let dy = u.pos.y.to_f32() - a.y;
+                dx * dx + dy * dy
+            });
+            let replace = match best {
+                None => true,
+                Some((best_ward, best_d, _)) => {
+                    (is_ward && !best_ward) || (is_ward == best_ward && dist_sq < best_d)
+                }
+            };
+            if replace {
+                best = Some((is_ward, dist_sq, u.id));
+            }
+        }
+        best.map(|(_, _, id)| id)
     }
 
     /// Whom a blow struck that has as many before it as the point has that are for them.
@@ -1174,14 +1616,17 @@ fn act_of(
         } => {
             let inflictor = Inflictor::Ability(*ability);
             let target = target.as_deref().copied();
+            let caster_unit = view.unit(*caster);
             let parties = Parties {
                 caster: Some(*caster),
                 target,
                 bearer: Some(*caster),
                 point: point.map(ground),
                 way: way(*caster, target, *point),
-                is_copy: view.unit(*caster).is_some_and(is_copy),
-                level: level.or_else(|| level_of(view.unit(*caster), Some(inflictor))),
+                is_copy: caster_unit.is_some_and(is_copy),
+                level: level.or_else(|| level_of(caster_unit, Some(inflictor))),
+                orbs: orbs_of(caster_unit),
+                has_shard: has_shard_in_view(view, Some(*caster)),
                 ..Parties::default()
             };
             Some((Trigger::Cast, inflictor, parties))
@@ -1192,15 +1637,38 @@ fn act_of(
             at,
             target,
         } => {
+            let caster_unit = caster.and_then(|id| view.unit(id));
+            let target_unit = target.and_then(|id| view.unit(id));
+            let foes = target_unit.is_some_and(|t| are_foes(t, caster_unit));
             let parties = Parties {
                 caster: *caster,
                 target: *target,
                 bearer: *caster,
+                foes,
                 point: at.map(ground),
                 way: caster.and_then(|caster| way(caster, *target, *at)),
+                orbs: orbs_of(caster_unit),
+                has_shard: has_shard_in_view(view, *caster),
                 ..Parties::default()
             };
             Some((Trigger::Cast, Inflictor::Item(*item), parties))
+        }
+        EventKind::ItemBought { slot, item } => {
+            let buyer = view
+                .players
+                .iter()
+                .find(|p| p.slot == *slot)
+                .and_then(|p| p.unit);
+            let unit = buyer.and_then(|id| view.unit(id));
+            let parties = Parties {
+                caster: buyer,
+                bearer: buyer,
+                is_copy: unit.is_some_and(is_copy),
+                orbs: orbs_of(unit),
+                has_shard: has_shard_in_view(view, buyer),
+                ..Parties::default()
+            };
+            Some((Trigger::Bought, Inflictor::Item(*item), parties))
         }
         EventKind::Damaged {
             source,
@@ -1208,11 +1676,14 @@ fn act_of(
             inflictor: Some(inflictor),
             ..
         } => {
+            let source_unit = source.and_then(|unit| view.unit(unit));
             let parties = Parties {
                 caster: *source,
                 target: Some(*target),
                 bearer: Some(*target),
-                level: level_of(source.and_then(|unit| view.unit(unit)), Some(*inflictor)),
+                level: level_of(source_unit, Some(*inflictor)),
+                orbs: orbs_of(source_unit),
+                has_shard: has_shard_in_view(view, *source),
                 ..Parties::default()
             };
             Some((Trigger::Hit, *inflictor, parties))
@@ -1255,9 +1726,47 @@ pub(crate) fn level_of(caster: Option<&UnitView>, inflictor: Option<Inflictor>) 
     bar.find(|held| held.id == ability)?.level
 }
 
+/// Levels of orb abilities (`Quas`, `Wex`, `Exort`) carried by `caster`.
+fn orbs_of(caster: Option<&UnitView>) -> [Option<u8>; 3] {
+    let Some(unit) = caster else {
+        return [None; 3];
+    };
+    dotaoss_core::heroes::invoker::ORBS.map(|orb| {
+        unit.abilities
+            .iter()
+            .find(|held| held.id == orb)
+            .and_then(|held| held.level)
+    })
+}
+
+fn has_shard_in_view(view: &WorldView, caster: Option<EntityId>) -> bool {
+    let Some(owner) = caster.and_then(|id| view.unit(id)).and_then(|u| u.owner) else {
+        return false;
+    };
+    view.players
+        .iter()
+        .find(|p| p.slot == owner)
+        .and_then(|p| p.upgrades)
+        .is_some_and(|u| u.shard)
+}
+
+fn has_shard_in_frame(figures: Figures<'_>, caster: Option<EntityId>) -> bool {
+    let Some(owner) = figures.unit(caster).and_then(|u| u.owner) else {
+        return false;
+    };
+    figures
+        .around
+        .frame
+        .players()
+        .iter()
+        .find(|p| p.slot == owner)
+        .and_then(|p| p.upgrades)
+        .is_some_and(|u| u.shard)
+}
+
 /// By how many levels a Scepter of its caster raises what an ability does.
 pub(crate) fn levels_by_scepter(inflictor: Option<Inflictor>) -> u8 {
-    let levels = inflictor.and_then(|of| book::value(of, "scepter_bonus_levels", None));
+    let levels = inflictor.and_then(|of| book::value(of, "scepter_bonus_levels", None, [None; 3]));
     levels.map_or(0, |levels| levels as u8)
 }
 
@@ -1265,10 +1774,21 @@ pub(crate) fn levels_by_scepter(inflictor: Option<Inflictor>) -> u8 {
 fn follows(source: &Source) -> bool {
     match source {
         Source::Place(place) => place.follows,
+        Source::Orbit(_) => true,
         Source::Numbers(Numbers { x, y, z }) => [x, y, z]
             .into_iter()
             .any(|amount| matches!(amount, Amount::Unhurt | Amount::Stacks)),
         Source::Ahead(_) | Source::Facing | Source::Velocity(_) => false,
+    }
+}
+
+/// Whether `source` requires a disclosed ground `point`.
+fn needs_point(source: &Source) -> bool {
+    match source {
+        Source::Place(place) => place.who == Who::Point,
+        Source::Ahead(ahead) => ahead.from_point,
+        Source::Orbit(_) => true,
+        _ => false,
     }
 }
 
@@ -1304,13 +1824,21 @@ fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Optio
         // An act has no modifier to ask, and is told for how long it will last.
         Amount::Duration => parties.duration.or_else(|| own_duration(of?, parties)),
         Amount::Quotient(Quotient { of: name, by }) => {
-            let value = |name| book::value(of?, name, parties.level);
+            let value = |name| book::value(of?, name, parties.level, parties.orbs);
             Some(value(name)? / value(by).filter(|by| *by != 0.0)?)
         }
         Amount::Value(name) => {
             let of = of?;
             let radius = parties.radius.filter(|_| book::is_area(of, name));
-            radius.or_else(|| book::value(of, name, parties.level))
+            radius.or_else(|| book::value(of, name, parties.level, parties.orbs))
+        }
+        Amount::Scaled(Scaled { name, factor }) => {
+            let of = of?;
+            let base = parties
+                .radius
+                .filter(|_| book::is_area(of, name))
+                .or_else(|| book::value(of, name, parties.level, parties.orbs))?;
+            Some(base * factor)
         }
     }
 }
@@ -1324,14 +1852,14 @@ fn stacks_of(bearer: &UnitView, effect: EffectId) -> u32 {
 
 /// How long what an ability does lasts, in seconds, by its own values.
 fn own_duration(of: Inflictor, parties: &Parties) -> Option<f32> {
-    let value = |name| book::value(of, name, parties.level);
+    let value = |name| book::value(of, name, parties.level, parties.orbs);
     value("duration").or_else(|| value("AbilityDuration"))
 }
 
 /// How long an ability covers ground when nothing tells of the ground itself.
 fn zone_seconds(of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
     let of = of?;
-    let channelled = || book::value(of, "AbilityChannelTime", parties.level);
+    let channelled = || book::value(of, "AbilityChannelTime", parties.level, parties.orbs);
     let said = own_duration(of, parties).or_else(channelled);
     said.filter(|seconds| *seconds > 0.0)
 }
@@ -1410,8 +1938,7 @@ fn lacks_withheld_point(cue: &Cue, of: Option<Inflictor>, parties: &Parties) -> 
     if parties.point.is_some() {
         return false;
     }
-    let asks_point =
-        |point: &CuePoint| matches!(&point.source, Source::Place(place) if place.who == Who::Point);
+    let asks_point = |point: &CuePoint| needs_point(&point.source);
     let origin_asks_point = cue
         .points
         .iter()
@@ -1463,7 +1990,77 @@ mod tests {
             is_cut: false,
             points,
             caught: Vec::new(),
+            repeat: None,
+            spread: None,
         }
+    }
+
+    #[test]
+    fn scaled_amount_scales_ability_and_ground_radius_values() {
+        let dark_seer = Some(Inflictor::Ability(AbilityId::WALL_OF_REPLICA));
+        let half = Amount::Scaled(Scaled {
+            name: "width".to_owned(),
+            factor: 0.5,
+        });
+        let neg_half = Amount::Scaled(Scaled {
+            name: "width".to_owned(),
+            factor: -0.5,
+        });
+        let base = Parties::default();
+        assert_eq!(amount_of(&half, dark_seer, &base), Some(650.0));
+        assert_eq!(amount_of(&neg_half, dark_seer, &base), Some(-650.0));
+        let widened = Parties {
+            radius: Some(2600.0),
+            ..base
+        };
+        assert_eq!(amount_of(&half, dark_seer, &widened), Some(1300.0));
+    }
+
+    #[test]
+    fn orbit_and_point_anchored_ahead_abort_when_point_is_withheld() {
+        let orbit_cue = cue_with(
+            Trigger::Cast,
+            "muerta_the_calling",
+            vec![CuePoint {
+                index: 0,
+                source: Source::Orbit(Orbit {
+                    radius: Amount::Value("dead_zone_distance".to_owned()),
+                    speed: Amount::Value("speed_max".to_owned()),
+                    count: Amount::Value("num_revenants".to_owned()),
+                    lift: 0.0,
+                }),
+            }],
+        );
+        let wall_cue = cue_with(
+            Trigger::Cast,
+            "dark_seer_wall_of_replica",
+            vec![CuePoint {
+                index: 0,
+                source: Source::Ahead(gemdota2_assets::Ahead {
+                    from_point: true,
+                    distance: Amount::Number(0.0),
+                    aside: Amount::Scaled(Scaled {
+                        name: "width".to_owned(),
+                        factor: 0.5,
+                    }),
+                    lift: 0.0,
+                }),
+            }],
+        );
+        let withheld = Parties {
+            caster: Some(EntityId::new(1, 0)),
+            ..Parties::default()
+        };
+        assert!(lacks_withheld_point(
+            &orbit_cue,
+            Some(Inflictor::Ability(AbilityId::THE_CALLING)),
+            &withheld,
+        ));
+        assert!(lacks_withheld_point(
+            &wall_cue,
+            Some(Inflictor::Ability(AbilityId::WALL_OF_REPLICA)),
+            &withheld,
+        ));
     }
 
     fn point_cp(index: u8, who: Who) -> CuePoint {
