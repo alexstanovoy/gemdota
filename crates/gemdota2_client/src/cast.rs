@@ -2872,20 +2872,28 @@ impl Cast {
             let mut picked_with_mesh = false;
             if let Some(look) = look
                 && let Some(rig) = rigs.get_mut(&look)
-                && let Some(mesh) = &mut rig.pick_mesh
             {
-                let mut sampler = PoseSampler::new(&rig.graph);
-                if let Some(anim) = anims.get(&obs.id)
-                    && anim.look == look
-                    && let Some(state) = anim.animator.state(at)
-                    && sampler.sample(state).is_err()
-                {
-                    *pose_errors = pose_errors.saturating_add(1);
-                }
-                if picker.consider(obs.id, mesh, sampler.local(), z).is_err() {
-                    *pick_errors = pick_errors.saturating_add(1);
-                } else {
-                    picked_with_mesh = true;
+                let lift_q16 = rig.lift_q16();
+                if let Some(mesh) = &mut rig.pick_mesh {
+                    let mut sampler = PoseSampler::new(&rig.graph);
+                    if let Some(anim) = anims.get(&obs.id)
+                        && anim.look == look
+                        && let Some(state) = anim.animator.state(at)
+                        && sampler.sample(state).is_err()
+                    {
+                        *pose_errors = pose_errors.saturating_add(1);
+                    }
+                    let mesh_z = Fixed {
+                        raw: z.raw.saturating_add(lift_q16),
+                    };
+                    if picker
+                        .consider(obs.id, mesh, sampler.local(), mesh_z)
+                        .is_err()
+                    {
+                        *pick_errors = pick_errors.saturating_add(1);
+                    } else {
+                        picked_with_mesh = true;
+                    }
                 }
             }
             if !picked_with_mesh {

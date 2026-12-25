@@ -96,8 +96,8 @@ impl InputRouter {
         let hidden = hides.then(|| hud.ui().hit_test(point)).flatten();
         let hover = if let Some(panel) = hud.ui().hovered().or(hidden) {
             Hover::Panel(panel)
-        } else if let Some(hit) = ray.hit() {
-            Hover::Unit(hit.id())
+        } else if let Some(id) = self.hovered_unit(ray) {
+            Hover::Unit(id)
         } else {
             Hover::Ground
         };
@@ -174,7 +174,14 @@ impl InputRouter {
                     })
                 }
                 Some((_, origin)) if self.drag().is_some() || !matches!(hover, Hover::Panel(_)) => {
-                    match self.release(ray).map_err(PointerError::Order)? {
+                    let down_unit = match origin {
+                        Hover::Unit(id) => Some(id),
+                        _ => None,
+                    };
+                    match self
+                        .release_with_down(ray, down_unit)
+                        .map_err(PointerError::Order)?
+                    {
                         Some(command) => KeyRoute::Issue(shift(command)),
                         None if origin == hover => ray.hit().map_or(KeyRoute::Ignored, |hit| {
                             if input.shift {

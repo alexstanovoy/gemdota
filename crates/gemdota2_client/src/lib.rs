@@ -6512,7 +6512,7 @@ impl Client {
                 &self.terrain,
                 &self.unit_combat_meta,
             );
-            self.hovered_unit = picker.hit().map(|h| h.id());
+            self.hovered_unit = self.router.hovered_unit(&picker);
             self.world_cursor = self.router.cursor(&picker);
             cast_aims = self.router.cast_aims(&picker);
         } else if target_surface != ActiveSurface::Hud {

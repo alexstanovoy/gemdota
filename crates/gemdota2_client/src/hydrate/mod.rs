@@ -379,9 +379,13 @@ pub fn pick_mesh(
         return cached.clone();
     }
     let mask = model.default_mask;
-    let built = SELECTION_HITBOX_SETS.iter().find_map(|set| {
-        PickMesh::from_model(template, scale_q16, model, graph, lod, mask, set).ok()
-    });
+    let built = SELECTION_HITBOX_SETS
+        .iter()
+        .copied()
+        .chain(std::iter::once("select_high"))
+        .find_map(|set| {
+            PickMesh::from_model(template, scale_q16, model, graph, lod, mask, set).ok()
+        });
     if let Some(cache) = hydrated.cache_for(pack)
         && let Ok(mut state) = cache.state.lock()
     {

@@ -268,9 +268,9 @@ impl InputRouter {
             caster,
             facing: unit.observation().facing,
             cursor,
-            unit: ray
-                .hit()
-                .and_then(|hit| Some(frame.unit(hit.id())?.position())),
+            unit: self
+                .hovered_unit(ray)
+                .and_then(|id| Some(frame.unit(id)?.position())),
         };
         let shapes = figures.shapes(aimed.key, hand).into_iter();
         let start = caster;

@@ -194,3 +194,229 @@ fn of_two_units_the_one_whose_box_is_nearer_is_picked() {
         Expected::contract("the same as in the game", LIT.map(str::to_owned).to_vec()),
     );
 }
+
+/// Live Dota 7029 proof: when an enemy hero stands directly behind an allied tower/hero along
+/// the camera ray, normal hover selects the foreground ally while aiming an enemy-targeted spell
+/// pierces through the invalid foreground unit to highlight and cast on the valid enemy behind it.
+#[test]
+fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_reliability() {
+    use dotaoss_proto::{AbilitySlot, Cheat, SlotId, Target};
+    use gemdota2_engine::api::{Action, Input, InputRouter, KeyRoute};
+    use gemdota2_testkit::Client;
+
+    let server = Server::demo();
+    let [mut lion, mut enemy] = server.playing([HeroId::LION, HeroId::SVEN]);
+    for cheat in [
+        Cheat::AllVision { on: true },
+        Cheat::StartGame,
+        Cheat::CreepSpawning { on: false },
+        Cheat::Levels { count: 10 },
+        Cheat::MaxAbilities,
+    ] {
+        let at = lion.frame().presented();
+        lion.act(Input::Play(at, Action::Setup(cheat)));
+    }
+    for _ in 0..8 {
+        Client::step(&mut lion, &mut enemy);
+    }
+
+    let mut view = lion.frame().snapshot().clone();
+    let now = lion.now();
+    let rate = lion.app().rate().expect("match rate");
+    let lion_unit = view
+        .units
+        .iter()
+        .find(|u| u.hero == Some(HeroId::LION))
+        .expect("lion")
+        .clone();
+    let mut sven_unit = view
+        .units
+        .iter()
+        .find(|u| u.hero == Some(HeroId::SVEN))
+        .expect("sven")
+        .clone();
+    // Place an allied melee creep directly in front of enemy Sven along the south-looking ray,
+    // plus small hero Puck to the left for near-edge spell-aim reliability testing.
+    let mut ally_blocker = lion_unit.clone();
+    ally_blocker.id = EntityId::new(950, 1);
+    ally_blocker.hero = None;
+    ally_blocker.owner = None;
+    ally_blocker.kind = dotaoss_proto::UnitKind::CreepMelee;
+    ally_blocker.team = Team::Radiant;
+    ally_blocker.template = UnitTemplateId::of_key("npc_dota_creep_goodguys_melee");
+    ally_blocker.pos = Vec2::from_ints(-3840, -3520);
+    ally_blocker.facing = Angle { brads: 0 };
+
+    sven_unit.pos = Vec2::from_ints(-3900, -3460);
+    sven_unit.facing = Angle { brads: 0 };
+
+    let mut puck_unit = sven_unit.clone();
+    puck_unit.id = EntityId::new(951, 1);
+    puck_unit.hero = Some(HeroId::PUCK);
+    puck_unit.template = UnitTemplateId::of_key("npc_dota_hero_puck");
+    puck_unit.pos = Vec2::from_ints(-4180, -3460);
+    puck_unit.facing = Angle { brads: 0 };
+
+    let mut lion_caster = lion_unit;
+    lion_caster.pos = Vec2::from_ints(-4050, -3650);
+    view.units = vec![
+        lion_caster.clone(),
+        ally_blocker.clone(),
+        sven_unit.clone(),
+        puck_unit.clone(),
+    ];
+    view.units.sort_by_key(|u| u.id);
+    view.tick = view.tick.next().expect("next tick");
+
+    let mut app = start_live_seat(rate, Team::Radiant, 1, now);
+    ingest_tick(&mut app, now, view, vec![], |_| {}).expect("ingest tick");
+    let frame = app.sample(now).expect("frame");
+
+    let mut bodies = vec![
+        (
+            ally_blocker.id,
+            Fixed::from_int(128),
+            body(&app, now, "npc_dota_creep_goodguys_melee"),
+        ),
+        (
+            sven_unit.id,
+            Fixed::from_int(136),
+            body(&app, now, "npc_dota_hero_sven"),
+        ),
+        (
+            puck_unit.id,
+            Fixed::from_int(128),
+            body(&app, now, "npc_dota_hero_puck"),
+        ),
+    ];
+
+    let ([ex, ey], eh) = EYE;
+    let camera = Camera::new(
+        WorldPoint::at(
+            Vec2::from_ints(ex, ey),
+            Fixed {
+                raw: (eh * 65536.0) as i32,
+            },
+        ),
+        Angle { brads: 16384 },
+        Angle { brads: 54613 },
+        SCREEN,
+        FOCAL,
+    )
+    .expect("camera");
+
+    let mut overlap_pixel = None;
+    let (mut n_ally, mut n_sven, mut n_both, mut n_sven_first) = (0usize, 0usize, 0usize, 0usize);
+    for y in (412..620).step_by(4) {
+        for x in (850..1100).step_by(4) {
+            let mut ray = frame
+                .picker(&camera, [x, y], Fixed::from_int(4096))
+                .unwrap();
+            for (id, h, b) in &mut bodies {
+                ray.consider(*id, &mut b.boxes, &b.rest, *h).unwrap();
+            }
+            let ha = ray.hit_matching(|id| id == ally_blocker.id).is_some();
+            let hs = ray.hit_matching(|id| id == sven_unit.id).is_some();
+            if ha {
+                n_ally += 1;
+            }
+            if hs {
+                n_sven += 1;
+            }
+            if ha && hs {
+                n_both += 1;
+                if ray.hit().map(|h| h.id()) == Some(ally_blocker.id) {
+                    overlap_pixel.get_or_insert([x, y]);
+                } else {
+                    n_sven_first += 1;
+                }
+            }
+        }
+    }
+    let overlap_pixel = overlap_pixel.unwrap_or_else(|| {
+        panic!("no overlap: n_ally={n_ally} n_sven={n_sven} n_both={n_both} n_sven_first={n_sven_first} ally_pos={:?} sven_pos={:?}", ally_blocker.pos, sven_unit.pos)
+    });
+
+    let mut router = InputRouter::new(super::load_keys("ARROW"));
+    let mut make_ray = |px: [u32; 2]| {
+        let mut ray = frame.picker(&camera, px, Fixed::from_int(4096)).unwrap();
+        for (id, h, b) in &mut bodies {
+            ray.consider(*id, &mut b.boxes, &b.rest, *h).unwrap();
+        }
+        ray
+    };
+
+    // 1. Without spell aim, hovered_unit picks the foreground ally blocker.
+    let ray_normal = make_ray(overlap_pixel);
+    assert_eq!(router.hovered_unit(&ray_normal), Some(ally_blocker.id));
+
+    // 2. Arm Lion W (Hex — enemy unit target): hovered_unit AND release pierce through the allied
+    //    blocker to target enemy Sven directly behind it!
+    let aim = router
+        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .expect("arm Lion W");
+    assert!(matches!(aim, KeyRoute::Aim(_)));
+    let ray_aim = make_ray(overlap_pixel);
+    assert_eq!(
+        router.hovered_unit(&ray_aim),
+        Some(sven_unit.id),
+        "enemy-targeted spell aim must highlight valid enemy behind foreground ally"
+    );
+    let issued = router
+        .release(&ray_aim)
+        .expect("release spell on overlap pixel")
+        .expect("spell command");
+    assert!(
+        matches!(
+            issued,
+            Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))) if id == sven_unit.id
+        ),
+        "expected cast on Sven behind foreground ally"
+    );
+
+    // 3. Find a near-edge pixel just 4px outside small hero Puck's exact select_low silhouette:
+    //    normal hover stays None, while armed unit-targeted spell still lands on Puck,
+    //    and clearly empty ground 150px away still returns InvalidTarget.
+    let puck_center = camera
+        .project_screen_q6([
+            i64::from(puck_unit.pos.x.raw),
+            i64::from(puck_unit.pos.y.raw),
+            i64::from(Fixed::from_int(128 + 50).raw),
+        ])
+        .unwrap()
+        .0
+        .map(|v| (v >> 6) as u32);
+    let mut edge_px = None;
+    for dx in 1..120u32 {
+        let px = [puck_center[0] + dx, puck_center[1]];
+        let ray = make_ray(px);
+        if ray.hit().is_none() && ray.hit_aim_matching(|id| id == puck_unit.id).is_some() {
+            edge_px = Some(px);
+            break;
+        }
+    }
+    let edge_px = edge_px.expect("near-edge spell-aim pixel just outside Puck's exact box");
+    let _ = router
+        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .expect("re-arm Lion W");
+    let ray_edge = make_ray(edge_px);
+    assert_eq!(ray_edge.hit(), None);
+    let issued_edge = router
+        .release(&ray_edge)
+        .expect("near-edge spell cast must land")
+        .expect("cast on Puck");
+    assert!(
+        matches!(
+            issued_edge,
+            Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))) if id == puck_unit.id
+        ),
+        "expected near-edge cast on Puck"
+    );
+
+    // Clearly empty ground must still be rejected as InvalidTarget.
+    let _ = router
+        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .expect("re-arm Lion W for bare ground");
+    let ray_empty = make_ray([200, 200]);
+    assert!(router.release(&ray_empty).is_err());
+}
