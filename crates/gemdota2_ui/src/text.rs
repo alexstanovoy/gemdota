@@ -2,7 +2,7 @@
 //! font enumeration enters layout.
 //!
 //! Text stands where the game puts it. Lines are as high as the declared size makes them, or
-//! `line-height` where it is given, and their baseline is four fifths down such a line. The glyphs are
+//! `line-height` where that is more, and their baseline is four fifths down such a line. The glyphs are
 //! drawn one device pixel smaller than declared, and each takes a whole number of device pixels, so
 //! that all copies of a letter look alike. Boxes end on whole device pixels.
 use std::{
@@ -677,6 +677,7 @@ impl Ui {
         let order = self.fonts.priority(style);
         let face = &self.fonts.0[usize::from(order[0].0)];
         let natural_height = face.natural_height(em[1], grid);
+        let natural_ascent = face.ascent(em[1], grid);
         let given_height = match style.line_height {
             crate::Length::Percent(ratio) => {
                 Some(ratio.apply(em[1])).filter(|height| *height > natural_height)
@@ -685,10 +686,10 @@ impl Ui {
         }
         .map(|height| height.max(U::ZERO));
         let line_height = given_height.unwrap_or(natural_height);
-        let ascent = match given_height {
-            Some(height) => grid.whole(height.scaled(4, 5)),
-            None => face.ascent(em[1], grid),
-        };
+        // Letters stand no higher in a line that is too low for them than in one of their own.
+        let ascent = given_height.map_or(natural_ascent, |height| {
+            grid.whole(height.scaled(4, 5)).max(natural_ascent)
+        });
         let mut shaper = Shaper {
             fonts: &self.fonts,
             runs: row
@@ -723,6 +724,8 @@ impl Ui {
             shaper.top = U::ZERO;
             let mut offset = 0;
             let mut before = 0;
+            // How far down the text would end if the sheet told nothing of its lines.
+            let mut natural_end = U::ZERO;
             for line in text.split('\n') {
                 let top = shaper.top;
                 before = out.lines.len();
@@ -730,14 +733,23 @@ impl Ui {
                 if let Some(height) = empty_line.filter(|_| line.trim().is_empty()) {
                     shaper.top = top + height;
                     out.size[1] = shaper.top;
+                    natural_end += height;
+                } else {
+                    let lines = (out.lines.len() - before) as i32;
+                    natural_end += (natural_height - grid.shrink()).scaled(lines, 1);
                 }
                 offset += line.len() + 1;
             }
-            // The game leaves a device pixel more below a last paragraph that takes several lines, but
-            // not where the sheet tells how high they are.
-            if given_height.is_none() && out.lines.len() > before + 1 {
-                out.size[1] += grid.shrink();
-            }
+            // The game leaves a device pixel more below a last paragraph that takes several lines.
+            // Where the sheet tells how high they are, lines that are too low for their letters follow
+            // each other closer, and the box is still as high as without that.
+            let is_wrapped = out.lines.len() > before + 1;
+            let below = if is_wrapped { grid.shrink() } else { U::ZERO };
+            out.size[1] = if given_height.is_none() {
+                out.size[1] + below
+            } else {
+                out.size[1].max(natural_end + grid.shrink() + below)
+            };
             out
         };
         let wraps = style.wrap && !style.ellipsis;

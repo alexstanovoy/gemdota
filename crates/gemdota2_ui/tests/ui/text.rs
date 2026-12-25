@@ -283,7 +283,7 @@ fn a_line_is_as_high_and_its_baseline_as_deep_as_in_the_game() {
             "radiance-regular",
             "font-size: 22px; line-height: 26px;",
             [26, 20],
-            [52, 41],
+            [53, 41],
         ),
         ("radiance-regular", "font-size: 16px;", [19, 13], [38, 27]),
         ("radiance-regular", "font-size: 13px;", [15, 11], [31, 22]),
@@ -388,6 +388,94 @@ fn a_line_without_a_height_is_as_high_and_as_deep_as_its_glyphs_reach() {
             [row.geometry.rect.size[1], line.baseline],
             [height, baseline].map(U::px),
             "{face} at {size}"
+        );
+    }
+}
+
+/// Labels of build 7029 laid out by the game itself, one for each size and `line-height`: a sheet can
+/// give letters more room than they need and never less. Larger letters that take over the lines of
+/// smaller ones stay where they stand without them, and do not climb out of the middle of a button.
+#[test]
+fn a_line_height_lower_than_the_letters_does_not_lift_them() {
+    // (face, size, line-height, height, baseline)
+    let measured = [
+        ("radiance-regular", 18, 16, 21, 15),
+        ("radiance-regular", 24, 16, 29, 20),
+        ("radiance-regular", 24, 20, 29, 20),
+        ("radiance-regular", 28, 20, 33, 23),
+        ("radiance-regular", 36, 24, 43, 30),
+        ("radiance-regular", 36, 30, 43, 30),
+        ("reaver-regular", 24, 20, 34, 26),
+        ("reaver-regular", 30, 24, 43, 32),
+        // The letters go down as far as such a line takes them, and the box does not follow.
+        ("radiance-regular", 18, 20, 21, 16),
+        ("radiance-regular", 22, 24, 26, 19),
+        ("radiance-regular", 28, 30, 33, 24),
+        ("radiance-regular", 36, 40, 43, 32),
+        ("reaver-regular", 30, 40, 43, 32),
+        // There is more room than the letters need.
+        ("radiance-regular", 16, 24, 24, 19),
+        ("radiance-regular", 20, 30, 30, 24),
+        ("radiance-regular", 24, 30, 30, 24),
+        ("radiance-regular", 28, 40, 40, 32),
+    ];
+    for (face, size, line_height, height, baseline) in measured {
+        let mut fonts = Fonts::default();
+        fonts.add("Face", 400, false, font(face)).unwrap();
+        let style =
+            format!("font-family: Face; font-size: {size}px; line-height: {line_height}px;");
+        let mut ui = label("HHH", &style);
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let row = &ui.panels()[0];
+        let line = &row.label.as_ref().unwrap().lines[0];
+        assert_eq!(
+            [row.geometry.rect.size[1], line.baseline],
+            [height, baseline].map(U::px),
+            "{face} at {size} in lines of {line_height}"
+        );
+    }
+}
+
+/// The same in 4K with lines that wrap, as the game lays them out: where the letters of the first three
+/// stand and how high the label is. Its box never gets lower than without a `line-height`, while the
+/// lines in it do follow each other closer.
+#[test]
+fn lines_too_low_for_their_letters_close_up_in_a_box_that_stays_as_high() {
+    // (size, line-height, height, baselines)
+    let measured: [(i32, Option<i32>, i32, &[i32]); 9] = [
+        (22, None, 106, &[37, 89]),
+        (22, Some(23), 106, &[37, 82]),
+        (22, Some(25), 106, &[40, 89]),
+        (22, Some(26), 106, &[41, 92]),
+        (22, Some(28), 111, &[44, 99]),
+        (24, Some(26), 114, &[41, 92]),
+        (28, None, 200, &[47, 113, 179]),
+        (28, Some(31), 200, &[49, 110, 171]),
+        (28, Some(34), 202, &[54, 121, 188]),
+    ];
+    for (size, line_height, height, baselines) in measured {
+        let mut fonts = Fonts::default();
+        fonts
+            .add("Face", 400, false, font("radiance-regular"))
+            .unwrap();
+        let line_height = line_height.map(|height| format!("line-height: {height}px;"));
+        let line_height = line_height.unwrap_or_default();
+        let text = "HHH HHH HHH";
+        let style = format!("font-family: Face; font-size: {size}px; width: 124px; {line_height}");
+        let mut ui = label(text, &style);
+        ui.set_fonts(Arc::new(fonts));
+        ui.resize(Viewport::new(3840, 2160).unwrap());
+        ui.flush();
+        let row = &ui.panels()[0];
+        let device = |v| ui.viewport().scale(v).raw() / 64;
+        let lines = &row.label.as_ref().unwrap().lines;
+        let found: Vec<i32> = lines.iter().map(|line| device(line.baseline)).collect();
+        assert_eq!(found, baselines, "letters of {size} {line_height}");
+        assert_eq!(
+            device(row.geometry.rect.size[1]),
+            height,
+            "a label of {size} {line_height}"
         );
     }
 }
