@@ -107,6 +107,7 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod settings_frames;
     mod shop;
+    mod sight;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod sounds;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]

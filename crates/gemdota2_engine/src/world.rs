@@ -7,6 +7,8 @@ pub use cast::{CastCommit, Windup};
 mod occurrence;
 mod orbs;
 pub(crate) use orbs::Orbs;
+mod sights;
+use sights::Sights;
 mod scene;
 use crate::api::{
     Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,
@@ -236,6 +238,7 @@ struct Record {
     radars: Vec<dotaoss_proto::RadarView>,
     bosses: BossFalls,
     orbs: Arc<Orbs>,
+    sights: Arc<Sights>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -261,6 +264,7 @@ pub struct World {
     pregame: u32,
     bosses: BossFalls,
     orbs: Arc<Orbs>,
+    sights: Arc<Sights>,
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
@@ -299,6 +303,7 @@ impl World {
             pregame: start.pregame,
             bosses: BossFalls::default(),
             orbs: Arc::default(),
+            sights: Arc::default(),
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
@@ -405,6 +410,7 @@ impl World {
     fn resume(&mut self) -> Result<(), WorldError> {
         self.is_resuming = false;
         self.orbs = Arc::default();
+        self.sights = Arc::default();
         self.reset()?;
         if let Playout::Arrival(live) = &mut self.playout {
             live.reconnect();
@@ -425,6 +431,7 @@ impl World {
             *finished = false;
             self.bosses = BossFalls::default();
             self.orbs = Arc::default();
+            self.sights = Arc::default();
             self.reset()?;
             return Ok(true);
         }
@@ -516,9 +523,12 @@ impl World {
         Ok(())
     }
 
-    fn record_orbs(&mut self, view: &WorldView, events: &[EventKind]) {
+    fn record_knowledge(&mut self, view: &WorldView, events: &[EventKind]) {
         if self.orbs.is_changed_by(view, events) {
             Arc::make_mut(&mut self.orbs).record(view, events);
+        }
+        if self.sights.is_changed_by(view, events) {
+            Arc::make_mut(&mut self.sights).record(view, events, self.rate);
         }
     }
 
@@ -534,7 +544,7 @@ impl World {
         for skipped in &view.skipped_ticks {
             let skipped_game_tick = skipped.tick.index().min(view.game_tick().index());
             self.bosses.record(skipped_game_tick, &skipped.events);
-            self.record_orbs(&view, &skipped.events);
+            self.record_knowledge(&view, &skipped.events);
             on_tick(TickContext {
                 rate: self.rate,
                 preset: self.preset,
@@ -548,7 +558,7 @@ impl World {
         }
         self.bosses.record(view.game_tick().index(), events);
         self.bosses.read(self.map, &view);
-        self.record_orbs(&view, events);
+        self.record_knowledge(&view, events);
         on_tick(TickContext {
             rate: self.rate,
             preset: self.preset,
@@ -589,6 +599,7 @@ impl World {
             radars,
             bosses: self.bosses,
             orbs: Arc::clone(&self.orbs),
+            sights: Arc::clone(&self.sights),
             playout,
             sequence,
             view,
@@ -654,6 +665,7 @@ impl World {
             objectives: self.objectives,
             bosses: earlier.bosses,
             orbs: &earlier.orbs,
+            sights: &earlier.sights,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -692,6 +704,7 @@ pub struct WorldFrame<'a> {
     objectives: dotaoss_proto::ObjectiveSet,
     bosses: BossFalls,
     orbs: &'a Orbs,
+    sights: &'a Sights,
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -1267,7 +1280,7 @@ pub struct SightCircle {
 
 /// Collect sight circles authorized for `perspective` from `frame` directly from each
 /// living unit's `vision_radius` (with `pit_vision` and personal `SightCone`) and
-/// `vision_grant` (unrestricted).
+/// `vision_grant` (unrestricted), from the marks a side has on others and from its spells.
 /// `Perspective::Team(team)` collects only that team's sight; `Perspective::Spectator` (`Fog: Both Teams`)
 /// collects the union `Radiant ∪ Dire` so areas seen by neither team remain fogged.
 /// Shared by both 3D world Fog-of-War rasterization and the Minimap FoW overlay.
@@ -1322,7 +1335,20 @@ pub fn collect_perspective_sight(
                 cone: None,
             });
         }
+        let marks = obs.effects.iter().filter_map(|mark| {
+            let side = frame.unit(mark.caster?)?.observation().team;
+            let radius = dotaoss_core::effect_def(mark.id)?.caster_vision;
+            let shows = radius > 0 && side != obs.team && include_team(side);
+            shows.then(|| dotaoss_proto::Fixed::from_int(i32::from(radius)))
+        });
+        out.extend(marks.map(|radius| SightCircle {
+            pos: obs.pos,
+            radius,
+            flying: true,
+            cone: None,
+        }));
     }
+    out.extend(frame.sights.circles(frame.earlier, include_team));
     out
 }
 
