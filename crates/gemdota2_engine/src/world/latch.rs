@@ -1,21 +1,38 @@
 //! Units that hold on to another one, as a phantom or a beetle does. A match has such a unit where
 //! its host is, and the game in front of the host, looking back at it. `data/latches_7029.tsv` says
-//! how far in front.
+//! how far in front, and how its model runs there.
 use dotaoss_proto::{Angle, Fixed, Inflictor, UnitView, Vec2, WorldView};
 
 const TABLE: &str = include_str!("../../data/latches_7029.tsv");
 /// Half a turn.
 const ABOUT: u16 = 1 << 15;
 
-/// Where a unit is held and which way it looks, if it has latched on to another one.
-pub(super) fn held(view: &WorldView, unit: &UnitView) -> Option<(Vec2, Angle)> {
-    let distance = distance_of(unit.summoned_by?)?;
+/// How a unit is held that has latched on to another one.
+pub(super) struct Hold {
+    pub(super) place: Vec2,
+    pub(super) facing: Angle,
+    pub(super) run: Option<LatchedRun>,
+}
+
+/// How the model of a unit runs on the spot while it holds on to another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LatchedRun {
+    /// The modifier of activities that the model has for this.
+    pub modifier: &'static str,
+    /// Ten thousandths of the pace of its sequence.
+    pub rate_bp: u32,
+}
+
+pub(super) fn held(view: &WorldView, unit: &UnitView) -> Option<Hold> {
+    let (distance, run) = row_of(unit.summoned_by?)?;
     let host = host_of(view, unit)?;
-    let facing = Angle {
-        brads: host.facing.brads.wrapping_add(ABOUT),
-    };
-    let place = dotaoss_core::point_ahead(host.pos, host.facing, distance);
-    Some((place, facing))
+    Some(Hold {
+        place: dotaoss_core::point_ahead(host.pos, host.facing, distance),
+        facing: Angle {
+            brads: host.facing.brads.wrapping_add(ABOUT),
+        },
+        run,
+    })
 }
 
 /// Whom the unit hangs on: the nearest of those that wear the effect of its ability, put on by its
@@ -45,7 +62,8 @@ fn is_worn(view: &WorldView, unit: &UnitView, host: &UnitView) -> bool {
         })
 }
 
-fn distance_of(with: Inflictor) -> Option<Fixed> {
+/// How far in front of its host a unit is held that this has let go, and how it runs there.
+fn row_of(with: Inflictor) -> Option<(Fixed, Option<LatchedRun>)> {
     let Inflictor::Ability(ability) = with else {
         return None;
     };
@@ -55,14 +73,21 @@ fn distance_of(with: Inflictor) -> Option<Fixed> {
         let (own, said) = row.split_once('\t')?;
         (own == key).then_some(said)
     })?;
-    match said.strip_prefix('$') {
-        None => said.parse().ok().map(Fixed::from_int),
+    let mut said = said.split('\t');
+    let [distance, modifier, percent] = [said.next()?, said.next()?, said.next()?];
+    let distance = match distance.strip_prefix('$') {
+        None => Fixed::from_int(distance.parse().ok()?),
         Some(name) => {
             let value = dotaoss_core::ability_data(key)?.find(name)?;
             let thousandths = value.levels.first()?.0;
-            Some(Fixed::from_ratio(thousandths, 1_000))
+            Fixed::from_ratio(thousandths, 1_000)
         }
-    }
+    };
+    let run = percent.parse::<u32>().ok().map(|percent| LatchedRun {
+        modifier,
+        rate_bp: percent * 100,
+    });
+    Some((distance, run))
 }
 
 #[cfg(test)]

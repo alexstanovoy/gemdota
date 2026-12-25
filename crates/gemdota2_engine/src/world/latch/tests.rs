@@ -120,6 +120,38 @@ fn who_is_on_the_way_is_drawn_where_it_is_and_not_at_the_host_of_another_one() {
     assert_eq!(held_of(units, &names), ["latched"]);
 }
 
+/// The model of a phantom has a sequence for one that holds on, and that of a beetle has none. The game
+/// plays it to a phantom that still flies no more than it does to a beetle.
+#[test]
+fn a_phantom_runs_on_the_spot_while_it_holds_on_and_a_beetle_hangs_still() {
+    let runs = HELD.map(|(key, _)| {
+        let with = ability(key);
+        let host = UnitView {
+            effects: vec![worn(with, Some(CASTER))],
+            ..hero(HOST, Team::Radiant, 0)
+        };
+        let units = vec![
+            host,
+            hero(CASTER, Team::Dire, 5),
+            let_go(LATCHED, with, [4, 0]),
+            let_go(RETURNING, with, [40, 0]),
+        ];
+        let view = WorldView {
+            units,
+            ..WorldView::default()
+        };
+        [LATCHED, RETURNING].map(|id| {
+            let unit = view.unit(id).expect("a unit of the match");
+            held(&view, unit).and_then(|hold| hold.run)
+        })
+    });
+    let phantom = LatchedRun {
+        modifier: "ink_creature_latched",
+        rate_bp: 8_700,
+    };
+    assert_eq!(runs, [[None, None], [Some(phantom), None]]);
+}
+
 /// Two heroes may have the same ability, and the caster of an effect is not told while nobody sees it.
 #[test]
 fn whom_a_unit_hangs_on_is_known_by_who_cast_the_effect_if_that_is_told() {

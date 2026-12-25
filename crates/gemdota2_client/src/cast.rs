@@ -1285,10 +1285,15 @@ impl ActorAnim {
         self.ensure_constant_layer(obs.id, rig, at);
 
         let mut mod_buf = rig.activities.collect_modifiers(obs.activity.modifiers);
-        let posture = posture(|name| rig.graph.modifier(name), obs);
+        let latched = unit.latched_run();
+        let posture = match latched {
+            Some(run) => rig.graph.modifier(run.modifier),
+            None => posture(|name| rig.graph.modifier(name), obs),
+        };
         mod_buf.extend(posture);
         let mods = mod_buf.as_slice();
-        let rate_bp = obs.activity.rate_bp.max(1);
+        let rate_bp = latched.map_or(obs.activity.rate_bp, |run| run.rate_bp);
+        let rate_bp = rate_bp.max(1);
         let rate = rate_from_bp(rate_bp);
 
         if obs.hp <= 0 {
@@ -1411,7 +1416,7 @@ impl ActorAnim {
                     flags: obs.activity.modifiers.bits,
                     posture,
                 },
-                moving: from.xy != to.xy,
+                moving: latched.is_some() || from.xy != to.xy,
                 rate_bp,
             };
             let timing = Timing {
@@ -2242,6 +2247,13 @@ impl Cast {
         let playing = anim.animator.current(Slot::Base)?.sequence;
         let rig = self.rigs.get(&anim.look)?;
         Some(&rig.graph.sequence(playing)?.name)
+    }
+
+    /// How fast that sequence goes.
+    #[must_use]
+    pub fn sequence_rate(&self, unit: EntityId) -> Option<Rate> {
+        let anim = self.anims.get(&unit)?;
+        Some(anim.animator.current(Slot::Base)?.timing.rate)
     }
 
     /// How many times the size of its model the body of a unit is drawn.

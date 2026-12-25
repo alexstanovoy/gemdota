@@ -3,6 +3,7 @@
 mod courier;
 mod latch;
 pub use courier::CourierCommand;
+pub use latch::LatchedRun;
 mod cast;
 pub use cast::{CastCommit, Windup};
 mod occurrence;
@@ -918,10 +919,10 @@ impl<'a> WorldFrame<'a> {
         let placed = placed_as(self.placed, unit);
         let transform = |view: &WorldView, unit: &UnitView| {
             let own = scene::transform(unit);
-            if let Some((place, facing)) = latch::held(view, unit) {
+            if let Some(hold) = latch::held(view, unit) {
                 return Transform {
-                    xy: [place.x.raw, place.y.raw],
-                    facing: facing.brads,
+                    xy: [hold.place.x.raw, hold.place.y.raw],
+                    facing: hold.facing.brads,
                 };
             }
             Transform {
@@ -935,6 +936,7 @@ impl<'a> WorldFrame<'a> {
             finish: transform(after, end),
             fraction: self.header.fraction,
             placed,
+            latched_run: latch::held(self.earlier, unit).and_then(|hold| hold.run),
         })
     }
 }
@@ -956,12 +958,18 @@ pub struct UnitSample<'a> {
     finish: Transform,
     fraction: u16,
     placed: Option<&'a PlacedUnit>,
+    latched_run: Option<LatchedRun>,
 }
 
 impl<'a> UnitSample<'a> {
     /// What its map says of it, if the map has placed it.
     pub fn placed(&self) -> Option<&'a PlacedUnit> {
         self.placed
+    }
+    /// How it runs on the spot, while it holds on to another unit and its model has a sequence for
+    /// that.
+    pub fn latched_run(&self) -> Option<LatchedRun> {
+        self.latched_run
     }
     pub fn key(&self) -> InstanceKey {
         scene::key(self.unit.id)
@@ -1596,6 +1604,7 @@ mod tests {
             },
             fraction: 1 << 15,
             placed,
+            latched_run: None,
         };
         assert_eq!(half_way(None).position(), Vec2::from_ints(15, 0));
         assert_eq!(half_way(None).ground(&slope), Fixed::from_int(15));
