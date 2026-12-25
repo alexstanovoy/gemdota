@@ -145,8 +145,8 @@ pub enum TooltipBody {
     Buff {
         name: LocKey,
         description: Option<LocKey>,
-        /// Until it wears off, in tenths of a second.
-        left_tenths: Option<u32>,
+        /// All that it was laid for, in tenths of a second. The ring of its icon has what is left.
+        duration_tenths: Option<u32>,
         level: Option<u16>,
         is_undispellable: bool,
         specials: Vec<SpecialValue>,
@@ -597,7 +597,7 @@ impl Tooltips {
             TooltipBody::Buff {
                 name,
                 description,
-                left_tenths,
+                duration_tenths,
                 level,
                 is_undispellable,
                 specials,
@@ -609,10 +609,10 @@ impl Tooltips {
                 let text = text.map(|text| text.replace('\n', " "));
                 ui.set_rich_html(ui.resolve(id, "BuffDescription")?, text.as_deref())?;
                 ui.toggle(id, "is_undispellable", *is_undispellable)?;
-                let left = left_tenths.map(|left| format!("{}.{}", left / 10, left % 10));
+                let duration = duration_tenths.map(|time| format!("{}.{}", time / 10, time % 10));
                 let level = level.map(|level| level.to_string());
                 for (label, pattern, number) in [
-                    ("BuffDuration", "DOTA_Hero_Tooltip_Duration", left),
+                    ("BuffDuration", "DOTA_Hero_Tooltip_Duration", duration),
                     ("BuffLevel", "DOTA_Hero_Tooltip_Level", level),
                 ] {
                     let label = ui.resolve(id, label)?;

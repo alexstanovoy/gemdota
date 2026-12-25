@@ -6,12 +6,12 @@ use super::{
     screen::Screen,
 };
 use dotaoss_core::{Buff, ITEMS, Stat};
-use dotaoss_proto::{Cheat, EffectId, EntityId, HeroId, SlotId};
+use dotaoss_proto::{Cheat, EffectId, EntityId, HeroId, ItemSlot, SlotId, Target};
 use gemdota2_engine::api::{
     Action, EffectAuditEntry, Gesture, Input, TickRate, all_effect_audit_entries,
 };
 use gemdota2_testkit::{Client, Expected, Server, expect, panorama as real};
-use gemdota2_ui::{DocumentId, PanelId, SpecialValue, Ui, Viewport};
+use gemdota2_ui::{DocumentId, PanelId, Ratio, SpecialValue, Ui, Viewport};
 use heatel::panorama::{Attribute, Layout, Panel, Stylesheet};
 use std::collections::BTreeMap;
 
@@ -360,8 +360,14 @@ fn select(screen: &mut Screen, id: EntityId) {
     wait(screen, 12);
 }
 
-/// Points at the icon of an effect of the selected hero and returns the tooltip.
-fn point_at_effect(screen: &mut Screen, key: &str, id: HeroId, harmful: bool) -> PanelId {
+/// Points at the icon of an effect of the selected hero, whose tooltip has the title `name`, and returns
+/// the icon and the tooltip.
+fn point_at_effect(
+    screen: &mut Screen,
+    [key, name]: [&str; 2],
+    id: HeroId,
+    harmful: bool,
+) -> [PanelId; 2] {
     let unit = hero(screen, id);
     let def = |id| dotaoss_core::effect_def(id).unwrap();
     let hud = screen.presenter.client().match_hud().unwrap().hud();
@@ -380,7 +386,6 @@ fn point_at_effect(screen: &mut Screen, key: &str, id: HeroId, harmful: bool) ->
         .into_iter()
         .filter(|&id| screen.ui().panel(id).unwrap().geometry.visible);
     let shown: Vec<_> = shown.collect();
-    let name = "Assault Cuirass";
     for icon in shown {
         let [x, y, width, height] = place_of(screen.ui(), icon);
         let middle = [(x + width / 2) as u32, (y + height / 2) as u32];
@@ -393,10 +398,63 @@ fn point_at_effect(screen: &mut Screen, key: &str, id: HeroId, harmful: bool) ->
                 .iter()
                 .any(|text| text == name)
         {
-            return tip;
+            return [icon, tip];
         }
     }
     panic!("no icon tells of {name}");
+}
+
+/// Filmed at a real cast: a second and a half later the ring had run on, and the time was `4.0s` as before.
+#[test]
+fn the_time_of_an_effect_is_all_that_it_was_laid_for_while_its_ring_runs_down() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let item = item("item_disperser");
+    screen.act(Action::Setup(Cheat::Item { item }));
+    let own = hero(&screen, HeroId::AXE).id;
+    screen.act(Action::Use(ItemSlot(0), Target::Unit(own)));
+    let effect = ["modifier_item_disperser_movespeed_buff", "Dispersed"];
+    let [icon, _] = point_at_effect(&mut screen, effect, HeroId::AXE, false);
+    let time = |screen: &Screen| {
+        let mut lines = texts(screen.ui(), &["DOTATooltipBuffWindow"]).into_iter();
+        lines.find(|line| line.starts_with("Duration"))
+    };
+    // What is left by the ring, in percent, and how many green pixels it has.
+    let ring = |screen: &Screen| {
+        let ui = screen.ui();
+        let ring = ui.resolve(icon, "CircularDuration").unwrap();
+        let left = ui.panel(ring).unwrap().value.expect("a ring that runs");
+        let colours = screen.colours(place_of(ui, icon));
+        let is_green = |[red, green, blue]: &&[u8; 3]| *green > red.max(blue).saturating_add(30);
+        (
+            left.raw() * 100 / Ratio::ONE.raw(),
+            colours.iter().filter(is_green).count(),
+        )
+    };
+    screen.save("effect_time_first");
+    let first = (time(&screen), ring(&screen));
+    wait(&mut screen, 90);
+    screen.save("effect_time_later");
+    let later = (time(&screen), ring(&screen));
+    let whole = Some("Duration 4.0s".to_owned());
+    expect(
+        (first.0, later.0),
+        Expected::contract(
+            "the tooltip has the whole time at both looks",
+            (whole.clone(), whole),
+        ),
+    );
+    let ((left, green), (later_left, later_green)) = (first.1, later.1);
+    expect_that(
+        (left, later_left),
+        (left - later_left).abs_diff(37) <= 3,
+        "a second and a half of four are gone from the ring",
+    );
+    expect_that(
+        (green, later_green),
+        later_green > 0 && later_green * 4 < green * 3,
+        "and it is seen to be shorter",
+    );
 }
 
 /// The hero of the player holds one, and an enemy stands by: the two sides of the aura, each on the
@@ -436,7 +494,7 @@ fn the_aura_of_an_assault_cuirass_is_told_as_in_the_game() {
             HeroId::AXE
         };
         wait(&mut screen, 60);
-        let tip = point_at_effect(&mut screen, key, wearer, harmful);
+        let [_, tip] = point_at_effect(&mut screen, [key, said[0]], wearer, harmful);
         screen.save(if harmful {
             "assault_debuff"
         } else {
@@ -454,7 +512,7 @@ fn the_aura_of_an_assault_cuirass_is_told_as_in_the_game() {
             lines
                 .iter()
                 .any(|line| line.starts_with("Duration 0.") && line.ends_with('s')),
-            "and tells how long an aura still lasts, as the game does",
+            "and tells for how long an aura lays it each time, as the game does",
         );
         let [_, _, width, _] = place_of(screen.ui(), tip);
         expect_that(

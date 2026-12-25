@@ -2076,7 +2076,7 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
                 description: loc
                     .token("DOTA_Tooltip_ability_axe_berserkers_call_Description")
                     .ok(),
-                left_tenths: Some(620),
+                duration_tenths: Some(620),
                 level: None,
                 is_undispellable: false,
                 specials: Vec::new(),

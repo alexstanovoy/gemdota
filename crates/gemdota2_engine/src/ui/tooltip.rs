@@ -1586,14 +1586,15 @@ fn buff_tooltip(ui: &Ui, q: BuffQuery<'_>, rate: TickRate) -> Option<hud::Toolti
     let holder = effect.caster.map_or(Some(q.unit), |_| caster);
     let held = HeroBonusContext::from_views(q.frame, None, holder);
     let words = effect_words(ui.locale(), def, effect, q.unit, caster, &held, rate)?;
-    let left_tenths = effect.ticks_left.map(|t| ticks_to_tenths(t.count(), rate));
+    // As in the game the text tells the whole time, and the ring of the icon what is left of it.
+    let duration_tenths = effect.ticks_total.map(|t| ticks_to_tenths(t.count(), rate));
     Some(hud::Tooltip {
         target: target(ui, q.panel)?,
         side: edge(ui, q.panel, q.panel, hud::Edge::Right),
         body: hud::TooltipBody::Buff {
             name: words.name,
             description: words.description,
-            left_tenths,
+            duration_tenths,
             level: words.level,
             is_undispellable: words.is_undispellable,
             specials: words.specials,
