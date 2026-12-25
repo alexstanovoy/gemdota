@@ -194,7 +194,7 @@ impl InputRouter {
             }
             Gesture::Context(allies) if self.captured.is_none() => {
                 if matches!(hover, Hover::Panel(_)) {
-                    match hud.context_click(point, input.shift) {
+                    match hud.context_click(point, input.shift, input.at) {
                         Some(crate::api::HudPress::Command(cmd)) => {
                             self.cancel();
                             KeyRoute::Issue(cmd)

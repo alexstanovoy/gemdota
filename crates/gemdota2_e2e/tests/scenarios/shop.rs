@@ -60,7 +60,7 @@ fn quote(hud: &mut MatchHud, player: &mut Client, cost: &str) -> Input {
         std::array::from_fn(|i| rect.origin[i] + LayoutUnit::from_raw(rect.size[i].raw() / 2));
     hud.pointer(at, Pointer::Mouse, PointerEvent::Move(point))
         .unwrap();
-    let Some(HudPress::Command(input)) = hud.context_click(point, false) else {
+    let Some(HudPress::Command(input)) = hud.context_click(point, false, at) else {
         panic!("active purchase cell should dispatch the exact product")
     };
     input

@@ -56,12 +56,7 @@ fn a_mark_set_on_the_minimap_with_alt_stands_on_the_ground_at_once() {
     };
     let minimap = screen.middle_of(&["minimap"]);
     screen.key("AltLeft", alt, true);
-    screen.hand(Gesture::Move, minimap);
-    // For the first fifth of a second the minimap takes no press.
-    for _ in 0..15 {
-        screen.settle();
-    }
-    for gesture in [Gesture::Down, Gesture::Up] {
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
         screen.hand(gesture, minimap);
     }
     screen.key("AltLeft", Modifiers::default(), false);

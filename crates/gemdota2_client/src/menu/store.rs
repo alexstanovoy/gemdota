@@ -90,7 +90,7 @@ pub(crate) struct MinimapLooks {
     pub has_picture: bool,
     /// Whether the picture is the one that looks like the ground.
     pub is_realistic: bool,
-    /// After the pointer came to it, for so long a press on it does nothing.
+    /// After the pointer came to it, for so long it takes no order to move.
     pub deaf_for: Duration,
 }
 

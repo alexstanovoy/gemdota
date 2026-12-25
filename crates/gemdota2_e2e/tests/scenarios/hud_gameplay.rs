@@ -1228,10 +1228,7 @@ fn a_drag_over_the_minimap_takes_the_camera_along_and_holds_it_at_the_edge() {
     let mut screen = demo_of_axe();
     let [x, y] = screen.middle_of(&["minimap"]);
     screen.hand(Gesture::Move, [x, y]);
-    // For the first fifth of a second the minimap takes no press.
-    for _ in 0..15 {
-        screen.settle();
-    }
+    screen.settle();
     screen.hand(Gesture::Down, [x, y]);
     screen.settle();
     let mut seen = vec![looks_at(&screen)];

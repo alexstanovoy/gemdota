@@ -736,8 +736,8 @@ impl MatchHud {
         self.flipped = right;
     }
 
-    /// How large the minimap is, whether it has a picture of the ground, and for how long a press on
-    /// it does nothing after the pointer came to it.
+    /// How large the minimap is, whether it has a picture of the ground, and for how long it takes no
+    /// order to move after the pointer came to it.
     pub fn set_minimap_looks(&mut self, is_large: bool, has_picture: bool, deaf_for: Duration) {
         self.minimap_is_large = is_large;
         self.minimap_is_bare = !has_picture;
@@ -1994,16 +1994,6 @@ impl MatchHud {
             let is_on_it = self.hud.minimap_uv(pt).is_some();
             self.minimap_entered = is_on_it.then(|| self.minimap_entered.unwrap_or(at));
         }
-        let is_deaf = self.minimap_entered.is_some_and(|since| {
-            at.nanos().saturating_sub(since.nanos()) < self.minimap_deaf_for.nanos()
-        });
-        if let PointerEvent::Down(pt) = event
-            && is_deaf
-            && self.hud.minimap_uv(pt).is_some()
-        {
-            let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
-            return Ok(None);
-        }
         if let PointerEvent::Down(pt) | PointerEvent::Up(pt) = event
             && let Some(uv) = self.hud.minimap_uv(pt)
             && let Some(world) = self.minimap_uv_to_world(uv)
@@ -2245,12 +2235,25 @@ impl MatchHud {
 
     /// Context (right) click on HUD surfaces: buy hovered shop/quick-buy/sticky item,
     /// or issue Move/Attack order onto a minimap world location when authorized.
-    pub fn context_click(&mut self, point: [LayoutUnit; 2], shift: bool) -> Option<HudPress> {
+    pub fn context_click(
+        &mut self,
+        point: [LayoutUnit; 2],
+        shift: bool,
+        at: Instant,
+    ) -> Option<HudPress> {
         let displayed = self.shown?;
         let seat = displayed.command_seat?;
         if let Some(uv) = self.hud.minimap_uv(point)
             && let Some(world) = self.minimap_uv_to_world(uv)
         {
+            // Who runs with the right button held and slips over the edge of the minimap does not
+            // mean to walk across the map. The camera and a ping follow at once, as in the game.
+            let is_slip = self.minimap_entered.is_some_and(|since| {
+                at.nanos().saturating_sub(since.nanos()) < self.minimap_deaf_for.nanos()
+            });
+            if is_slip {
+                return None;
+            }
             let cmd = Input::Play(displayed.stamp, Action::Move(world));
             return Some(HudPress::Command(if shift {
                 cmd.with_shift()

@@ -2903,10 +2903,9 @@ pub fn run_end_user_web_edge_pan_check(
         // The camera moves with time, not with frames, so on a slow host one pan can run off the
         // map. Start the next one from mid-lane again, with a click on the minimap.
         let recenter = |cdp: &mut CdpClient| -> Result<(), CaptureError> {
-            // The minimap is on the right, and takes no press for the first fifth of a second.
+            // The minimap is on the right.
             let [x, y] = [rw * 0.95, rh * 0.89];
             cdp.dispatch_mouse("mouseMoved", x, y, "none", 0, 0)?;
-            cdp_wait_pump_ticks(cdp, "__gemdotaCanvasSpy", 18)?;
             cdp.dispatch_mouse("mousePressed", x, y, "left", 1, 1)?;
             cdp.dispatch_mouse("mouseReleased", x, y, "left", 0, 1)?;
             cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
@@ -2926,7 +2925,6 @@ pub fn run_end_user_web_edge_pan_check(
         let mm_x = rw * 0.91;
         let mm_y = rh * 0.82;
         cdp.dispatch_mouse("mouseMoved", mm_x, mm_y, "none", 0, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18)?;
         cdp.dispatch_mouse("mousePressed", mm_x, mm_y, "left", 1, 1)?;
         cdp.dispatch_mouse("mouseMoved", rw - 2.0, cy, "left", 1, 0)?;
         let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 10)?;
