@@ -108,6 +108,8 @@ struct ParticleModelKey {
     mask: u64,
     /// It is under what effects lay on the ground.
     is_laid: bool,
+    /// One can see through it.
+    is_faint: bool,
 }
 
 impl ParticleModelKey {
@@ -116,7 +118,7 @@ impl ParticleModelKey {
         buf[..16].copy_from_slice(&self.link.digest());
         buf[16..18].copy_from_slice(&self.skin.to_le_bytes());
         buf[18..26].copy_from_slice(&self.mask.to_le_bytes());
-        buf[26] = u8::from(self.is_laid);
+        buf[26] = u8::from(self.is_laid) | u8::from(self.is_faint) << 1;
         let Some(material) = self.material else {
             return Identity::in_pack(b"particle.model.", graph, &buf[..27]);
         };
@@ -133,6 +135,9 @@ struct ParticleModelPool {
     reach: f32,
     /// It is as bright however faint the particle is that draws it.
     is_unfading: bool,
+    /// The token of the variable that tells how opaque a part of it has to be to be there. Particles
+    /// wear their models away by that.
+    cut: Option<u32>,
 }
 
 /// A model a particle of the last dispatch draws, on the GPU or not yet.
@@ -150,6 +155,8 @@ struct ModelPoolSpec {
     link: Link<Model>,
     /// What all of it is drawn with instead of its own materials.
     material: Option<Link<Material>>,
+    /// One can see through it.
+    is_faint: bool,
     skin: u16,
     /// The mesh groups shown. None shows the model's usual ones.
     mask: Option<u64>,
@@ -3031,32 +3038,46 @@ fn particle_body<'a>(
                 [r, g, b, _] if pool.is_unfading => [r, g, b, 1.0],
                 tint => tint,
             },
+            cut: pool.cut.and_then(|cut| drawn.variables.get(cut)),
         },
         palette,
         look: None,
     }
 }
 
-/// Whether all that a pool shows only adds light to the picture. In the pass that build 7029 draws
-/// the models of the scene in, `hero.vfx` takes no opacity for that.
-fn is_all_light(pack: &Pack, assets: &Assets, model: &Model, key: &ParticleModelKey) -> bool {
-    let adds_light = |link: Link<Material>| {
-        let material = pack.key(link).map(|key| assets.get(key));
-        let Some(AssetState::Ready(material)) = material else {
-            return false;
-        };
-        material.shader == "hero.vfx" && material.int("F_ADDITIVE_BLEND") == Some(1)
+/// The materials of all that a pool shows. None for one that is not there.
+fn materials_shown<'a>(
+    pack: &'a Pack,
+    assets: &'a Assets,
+    model: &'a Model,
+    key: &ParticleModelKey,
+) -> Vec<Option<&'a Material>> {
+    let ready = |link: Link<Material>| match pack.key(link).map(|key| assets.get(key)) {
+        Some(AssetState::Ready(material)) => Some(material),
+        _ => None,
     };
     if let Some(cover) = key.material {
-        return adds_light(cover);
+        return vec![ready(cover)];
     }
     let shown = model.levels().next().into_iter();
     let shown = shown.flat_map(|lod| model.visible(lod, key.mask));
-    let mut parts = shown.flat_map(|mesh| &mesh.primitives);
-    parts.all(|part| {
-        let own = model.material(part, usize::from(key.skin));
-        own.is_some_and(adds_light)
-    })
+    let parts = shown.flat_map(|mesh| &mesh.primitives);
+    let own = parts.map(|part| model.material(part, usize::from(key.skin)));
+    own.map(|link| link.and_then(ready)).collect()
+}
+
+/// The token of the variable a material cuts what it covers by.
+fn cut_by(material: &Material) -> Option<u32> {
+    let is_cut = material.flag("F_ALPHA_TEST") == Some(true);
+    material
+        .variable("g_flAlphaTestReference")
+        .filter(|_| is_cut)
+}
+
+/// Whether a material only adds light to the picture. In the pass that build 7029 draws the models of
+/// the scene in, `hero.vfx` takes no opacity for that.
+fn only_adds_light(material: &Material) -> bool {
+    material.shader == "hero.vfx" && material.int("F_ADDITIVE_BLEND") == Some(1)
 }
 
 /// The distance from a model's origin to the farthest vertex of the meshes `mask` shows.
@@ -3327,6 +3348,7 @@ impl GpuScene {
             identity: actor_model_identity(pack.graph(), link, skin),
             link,
             material: None,
+            is_faint: false,
             skin,
             mask: None,
             capacity,
@@ -3408,6 +3430,7 @@ impl GpuScene {
             Dress {
                 skin: usize::from(spec.skin),
                 material: spec.material,
+                is_faint: spec.is_faint,
             },
             spec.capacity as u32,
         );
@@ -4403,6 +4426,7 @@ impl GpuScene {
                     skin: model.picked_skin(live.skin),
                     mask: mesh_groups(model, live.parts)?,
                     is_laid: live.is_laid,
+                    is_faint: live.is_faint,
                 },
                 pose: client.particle_pose(model, live.playing),
             })
@@ -4544,6 +4568,7 @@ impl GpuScene {
                     skin: 0,
                     mask,
                     is_laid: wanted.is_laid,
+                    is_faint: false,
                 };
                 if self.is_particle_model_settled(&key) {
                     continue;
@@ -4581,6 +4606,7 @@ impl GpuScene {
             identity: key.identity(pack.graph()),
             link: key.link,
             material: key.material,
+            is_faint: key.is_faint,
             skin: key.skin,
             mask: Some(key.mask),
             capacity: PARTICLE_MODEL_POOL_CAPACITY,
@@ -4609,11 +4635,15 @@ impl GpuScene {
                 if key.is_laid {
                     self.renderer.lay_under_decals(spec.identity.key);
                 }
+                let materials = materials_shown(pack, assets, model, &key);
+                let mut each = materials.iter();
+                let is_all_light = each.all(|own| own.is_some_and(only_adds_light));
                 let pool = ParticleModelPool {
                     model: resident,
                     bones: model.bones.len(),
                     reach: model_reach(model, key.mask),
-                    is_unfading: !key.is_laid && is_all_light(pack, assets, model, &key),
+                    is_unfading: !key.is_laid && is_all_light,
+                    cut: materials.into_iter().flatten().find_map(cut_by),
                 };
                 self.refused_particle_models.forget(&key);
                 self.particle_models.insert(key, pool);

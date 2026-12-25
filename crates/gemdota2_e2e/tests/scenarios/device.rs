@@ -120,6 +120,7 @@ pub(super) fn verify_actor(
             to: transform,
             radius: 256,
             tint: [1.; 4],
+            cut: None,
         },
         look: None,
     };

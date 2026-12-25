@@ -122,6 +122,9 @@ pub struct Instance {
     pub radius: u16,
     /// Linear. One that is not wholly opaque casts no shadow.
     pub tint: [f32; 4],
+    /// What of it is less opaque than this is not there. None is as its materials ask.
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub cut: Option<f32>,
 }
 
 /// Vertex buffer packing family for 3D geometry chunks.

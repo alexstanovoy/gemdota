@@ -16,7 +16,7 @@ deterministic-render = ["compute"]
 
 [dependencies]
 gemdota2_gpu_types.workspace = true
-heatel = { workspace = true, features = ["particle", "serde"] }
+heatel = { workspace = true, features = ["particle", "serde", "sound"] }
 glam = { workspace = true, features = ["std", "serde"] }
 libm.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }

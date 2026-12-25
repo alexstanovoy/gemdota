@@ -41,3 +41,33 @@ fn missing_texture_removes_the_surface_and_counts_once() {
     ));
     assert_eq!(assets.census().missing_textures, 1);
 }
+
+/// What build 7029 stores for `$ALPHA`, and for the same plus another.
+#[test]
+fn a_parameter_that_only_reads_a_variable_names_it() {
+    let parameter = |name: &str, value| Parameter {
+        name: name.into(),
+        value,
+    };
+    let sum = [25, 28, 201, 39, 21, 25, 36, 127, 91, 10, 6, 26, 0, 0];
+    let material = Material {
+        shader: "hero.vfx".into(),
+        parameters: vec![
+            parameter("g_flAlphaTestReference", Value::Float(0.01)),
+            parameter(
+                "g_flAlphaTestReference",
+                Value::Dynamic(vec![25, 28, 201, 39, 21, 0]),
+            ),
+            parameter("g_vTexCoordOffset", Value::Dynamic(sum.to_vec())),
+        ],
+        attributes: vec![],
+        render_attributes: vec![],
+    };
+    assert_eq!(
+        material.variable("g_flAlphaTestReference"),
+        Some(0x1527_C91C)
+    );
+    assert_eq!(material.scalar("g_flAlphaTestReference"), Some(0.01));
+    assert_eq!(material.variable("g_vTexCoordOffset"), None);
+    assert_eq!(material.variable("g_flBloomScale"), None);
+}

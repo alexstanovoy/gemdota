@@ -2,7 +2,7 @@
 //! and tessellation remain with the renderer. A rope emits one vertex per live
 //! particle in birth order. A trail emits its own two endpoints.
 
-use super::{AssetId, Batch, CpMask, ModelParts, Pick, cp, source};
+use super::{AssetId, Batch, CpMask, ModelParts, ModelVariable, Pick, Variables, cp, source};
 use crate::{
     Quat, ScalarInput, Vec3, VectorInput,
     bridge::stages::{scalar_input, vector_input},
@@ -226,6 +226,7 @@ pub enum Primitive {
         playing: Option<Playing>,
         casts_shadow: bool,
         among_siblings: bool,
+        variables: Variables,
     },
     /// Shines as far as the sample's radius, as strongly as its alpha.
     Light {
@@ -463,6 +464,13 @@ impl Batch<'_> {
                     rotation: rotation.normalize(),
                     casts_shadow: !extras.shadeless,
                     among_siblings: extras.among_siblings,
+                    variables: Variables(extras.variables.map(|variable| {
+                        let told = |variable: ModelVariable| {
+                            let value = at.current.get(variable.value) * variable.scale;
+                            (variable.name, value)
+                        };
+                        variable.map(told)
+                    })),
                     playing: extras.animation.map(|animation| {
                         let scale = |field| at.current.get(field).max(0.);
                         Playing {

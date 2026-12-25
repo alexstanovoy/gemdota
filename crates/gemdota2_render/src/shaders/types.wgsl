@@ -53,6 +53,11 @@ struct GpuSlot {
     tint: vec4f,
 }
 
+// `GpuSlot::response.x`, past those of `Finish`: a status effect paints the body and `y` is the number
+// of its look, or an effect draws it and what is less opaque than `y` is not there.
+const RESPONSE_PAINTED = 5u;
+const RESPONSE_CUT = 6u;
+
 // The side of a table of colours by which a status effect changes those of a body.
 const WARP_SIDE: u32 = 16u;
 

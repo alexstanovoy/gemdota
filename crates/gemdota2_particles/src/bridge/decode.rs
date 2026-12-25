@@ -3,9 +3,9 @@
 
 use super::{Operator, PreEmission, attributes, overridden, undecoded, unread};
 use crate::{
-    CpIndex, Force, Initializer, ModelAnimation, ModelParts, Pick, RendererExtras, ScalarInput,
-    ScalarMapping, ScalarSource, SequenceOrder, SetMethod, TimeRange, Vec3, VectorInput,
-    VisibilityInputs, geometry::Path,
+    CpIndex, Force, Initializer, ModelAnimation, ModelParts, ModelVariable, Pick, RendererExtras,
+    ScalarInput, ScalarMapping, ScalarSource, SequenceOrder, SetMethod, TimeRange, Vec3,
+    VectorInput, VisibilityInputs, geometry::Path,
 };
 use heatel::{
     Error, Resource, Result,
@@ -342,7 +342,28 @@ fn extras(item: &Value, version: i32) -> RendererExtras {
         camera_bias: camera_bias.unwrap_or(0.0),
         shadeless: flag("m_bDisableShadows"),
         among_siblings: flag("m_bForceDrawInterlevedWithSiblings"),
+        variables: variables(item),
     }
+}
+
+/// What the particles of a renderer tell the materials of their models.
+fn variables<const MOST: usize>(item: &Value) -> [Option<ModelVariable>; MOST] {
+    let listed = item.get("m_MaterialVars").and_then(Value::as_array);
+    let read = |variable: &Value| {
+        let name = variable.get("m_strVariable").and_then(Value::as_str)?;
+        let field = variable.get("m_nVariableField").and_then(Value::as_i64);
+        let field = field.map_or(Some(source::Field::SCRATCH_FLOAT), source::Field::from_id)?;
+        let Pick::Scalar(value) = pick_of(field) else {
+            return None;
+        };
+        Some(ModelVariable {
+            name: heatel::sound::token(name),
+            value,
+            scale: literal(variable, "m_flScale", 1.0)?,
+        })
+    };
+    let mut read = listed.into_iter().flatten().filter_map(read);
+    std::array::from_fn(|_| read.next())
 }
 
 /// The picks as the author names them, see [`ModelParts::settled`].

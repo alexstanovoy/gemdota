@@ -252,6 +252,7 @@ impl Fixture {
             from: Transform::IDENTITY,
             to: Transform::IDENTITY,
             tint: [1.; 4],
+            cut: None,
             radius: u16::MAX,
         };
         let mut changes = vec![

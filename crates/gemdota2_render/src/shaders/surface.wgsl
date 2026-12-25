@@ -161,6 +161,12 @@ fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
     return vec4f(first.rgb, first.a * scroll_alpha);
 }
 
+// What of a surface is less opaque than this is not there: as its material asks, or as the effect
+// that draws it does.
+fn cut_of(slot: GpuSlot, m: GpuMaterial) -> f32 {
+    return select(m.secondary_cutoff.w, slot.response.y, u32(slot.response.x) == RESPONSE_CUT);
+}
+
 fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
     let color = albedo(i, m);
     let alpha = color.a * i.tint.a * m.tint.a;
@@ -173,9 +179,10 @@ fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
     let place = texcoord(i, m);
     let du = dpdx(place) * m.uv_main.xy;
     let dv = dpdy(place) * m.uv_main.xy;
-    if m.secondary_cutoff.w > 0.0 {
+    let cut = cut_of(slot, m);
+    if cut > 0.0 {
         let raw = textureSampleGrad(colors, repeat_sampler, fract(place) * m.uv_main.xy, m.layers.x, du, dv);
-        if decode_color(raw, m.lookups.z != 0u).a * i.tint.a * m.tint.a < m.secondary_cutoff.w { discard; }
+        if decode_color(raw, m.lookups.z != 0u).a * i.tint.a * m.tint.a < cut { discard; }
     }
     if slot.response.x == 1.0 && slot.status.a == 1.0 { discard; }
 }
@@ -184,13 +191,11 @@ fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
 const DETAIL_ADD_SELF_ILLUM = 2u;
 const DETAIL_MOD2X = 3u;
 
-// The finish of a body that a status effect paints, whose look is numbered beside it.
-const FINISH_PAINTED = 5.0;
 const NO_LOOK = 0xffffffffu;
 
 fn look_of(owner: u32) -> u32 {
     let response = slots[owner].response;
-    return select(NO_LOOK, u32(response.y), response.x == FINISH_PAINTED);
+    return select(NO_LOOK, u32(response.y), u32(response.x) == RESPONSE_PAINTED);
 }
 
 // What a table of colours makes of one. Its slices lie side by side, by blue.
@@ -557,14 +562,14 @@ fn shade_surface(i: Interpolants, front: bool, is_ground: bool) -> Pixel {
         }
     }
     if frame.time.z > 0.5 && i.world.z < frame.time.y { discard; }
-    if base.a < m.secondary_cutoff.w { discard; }
+    let owner = slots[i.owner];
+    if base.a < cut_of(owner, m) { discard; }
     let is_opaque = m.lookups.w == 1u;
     let is_additive = m.lookups.w == 2u;
     var alpha = select(base.a, 1.0, is_opaque);
     if (m.flags.x == 0u || m.flags.x == 2u) && !is_opaque && m.hero.w > 0.0 {
         alpha *= pow(max(abs(dot(s.normal, eye)), 1e-6), m.hero.w);
     }
-    let owner = slots[i.owner];
     let pixel = finish(owner, vec4f(color, alpha), s.normal, eye, frame.light.xyz);
     if pixel.a <= 0.0 { discard; }
     if is_opaque {

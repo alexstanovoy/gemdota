@@ -57,10 +57,35 @@ pub struct RendererExtras {
     /// Its models are drawn when its turn among the systems of its effect comes, and not with those
     /// of the scene.
     pub among_siblings: bool,
+    pub variables: [Option<ModelVariable>; MOST_VARIABLES],
     pub visibility: Option<VisibilityInputs>,
     /// World units it is drawn nearer to the camera than it is, so that the body it glows on does not
     /// cut into it. Below nothing it is drawn behind that.
     pub camera_bias: f32,
+}
+
+/// No stock renderer tells the material of its models more than five numbers.
+const MOST_VARIABLES: usize = 8;
+
+/// A number that a particle tells the material of its model.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct ModelVariable {
+    /// What the material knows it by: the token of its name.
+    pub name: u32,
+    pub value: ScalarField,
+    pub scale: f32,
+}
+
+/// What a particle tells the material of its model, by the tokens of the names.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Variables([Option<(u32, f32)>; MOST_VARIABLES]);
+
+impl Variables {
+    #[must_use]
+    pub fn get(&self, name: u32) -> Option<f32> {
+        let mut told = self.0.iter().flatten();
+        told.find(|(own, _)| *own == name).map(|&(_, value)| value)
+    }
 }
 
 /// Which mesh groups of its model a particle shows. A number the model has nothing for leaves it
@@ -181,6 +206,7 @@ impl Default for RendererExtras {
             animation: None,
             shadeless: false,
             among_siblings: false,
+            variables: [None; MOST_VARIABLES],
             visibility: None,
             camera_bias: 0.0,
         }

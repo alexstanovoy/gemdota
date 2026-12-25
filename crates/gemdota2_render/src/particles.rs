@@ -17,7 +17,7 @@ pub use gemdota2_particles::{
     gpu::Particle,
 };
 use gemdota2_particles::{
-    EffectId, ModelParts, Playing, Primitive, Sample, Vec3,
+    EffectId, ModelParts, Playing, Primitive, Sample, Variables, Vec3,
     gpu::compute::{Evaluator, Launch},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -115,8 +115,12 @@ pub struct LiveModel {
     pub tint: [f32; 4],
     /// It is under what effects lay on the ground.
     pub is_laid: bool,
+    /// The particle that draws it is not wholly there.
+    pub is_faint: bool,
     /// None for a model that stands still.
     pub playing: Option<Playing>,
+    /// What it tells its material.
+    pub variables: Variables,
 }
 
 /// What the particle of a status effect paints its bearer with at the dispatched instant.
@@ -503,6 +507,7 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
         playing,
         casts_shadow,
         among_siblings,
+        variables,
         ..
     } = sample.primitive
     else {
@@ -533,7 +538,9 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
         scale,
         tint: [r, g, b, alpha],
         is_laid: among_siblings,
+        is_faint: sample.alpha < SEE_THROUGH,
         playing,
+        variables,
     })
 }
 

@@ -82,6 +82,7 @@ fn instance(x: i32) -> Instance {
         to: pose,
         radius: 2,
         tint: [1.; 4],
+        cut: None,
     }
 }
 
@@ -1134,6 +1135,61 @@ fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
             "outline cleared"
         );
     }
+}
+
+/// The number of a look has the place where what effects draw has the opacity under which it is cut
+/// away, and all bodies but the first that was painted were cut away by theirs.
+#[test]
+fn a_painted_body_is_whole_whatever_the_number_of_its_look() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Indirect);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let models = [Model {
+        capacity: 1,
+        bones: 1,
+        faces: 0,
+        parts: &parts,
+    }];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[unlit(0)],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    renderer.set_status_looks(&vec![gemdota2_draw::StatusDraw::default(); 200]);
+    let spawn = Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]);
+    apply(&mut renderer, 0, &[spawn, fog(&[255])]).unwrap();
+    let mut picture = |sequence, change| {
+        apply(&mut renderer, sequence, &[change]).unwrap();
+        renderer.draw(camera(), &target).unwrap();
+        let snapshot = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        snapshot.color
+    };
+    let plain = picture(1, Delta::Paint(id(0, 1), None));
+    assert_eq!(&plain[4 * (8 * 16 + 8)..][..4], &[255; 4]);
+    for (sequence, look) in (2..).zip([0, 1, 2, 199]) {
+        let painted = picture(sequence, Delta::Paint(id(0, 1), Some(look)));
+        assert_eq!(painted, plain, "look {look}");
+    }
+    let cut = Instance {
+        cut: Some(1.5),
+        ..instance(0)
+    };
+    let worn = picture(6, Delta::Keyframe(id(0, 1), cut));
+    assert_eq!(worn, [0; 1024], "less opaque than its effect asks");
 }
 
 #[test]
@@ -7092,6 +7148,7 @@ fn water_fresnel_force_fog_unshadowed_glint_and_distortion_signs_match_7029() {
                 },
                 radius: 600,
                 tint: [1.0; 4],
+                cut: None,
             },
             &[Bone::IDENTITY],
         )],
@@ -7215,6 +7272,7 @@ fn water_fresnel_force_fog_unshadowed_glint_and_distortion_signs_match_7029() {
                     },
                     radius: 600,
                     tint: [1.0; 4],
+                    cut: None,
                 },
                 &[Bone::IDENTITY],
             ),
@@ -8242,6 +8300,7 @@ fn map_without_water_runs_zero_water_or_reflection_passes() {
         },
         radius: 60,
         tint: [1.0; 4],
+        cut: None,
     };
     apply(
         &mut with_water,

@@ -2650,6 +2650,7 @@ impl Cast {
                 to: transform,
                 radius: 256,
                 tint: [red, green, blue, 1.0],
+                cut: None,
             };
             let _ = push_staged_actor_draws(
                 &mut actors,
@@ -2760,6 +2761,7 @@ impl Cast {
                 to: transform,
                 radius: 256,
                 tint: [1.0; 4],
+                cut: None,
             };
             let _ = push_staged_actor_draws(
                 &mut actors,

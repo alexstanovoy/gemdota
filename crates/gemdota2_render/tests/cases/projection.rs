@@ -49,6 +49,7 @@ fn an_authorized_cut_maps_to_one_slot_and_a_failed_upload_is_retryable() {
             },
             radius: 13,
             tint: [1.; 4],
+            cut: None,
         },
         palette: &[],
         look: None,

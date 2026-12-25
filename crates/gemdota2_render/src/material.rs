@@ -260,6 +260,15 @@ pub fn cube_texture_page<'a>(
     })
 }
 
+/// What a surface is made of, and the ways it differs from what its asset says.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SurfaceKey {
+    link: Link<assets::Material>,
+    /// The bits of the tint, linear.
+    tint: [u32; 4],
+    is_faint: bool,
+}
+
 /// One material table and deduplicated mip chains per loaded asset graph.
 /// IDs are local to this table. Upload one page per compatible input.
 pub struct Surfaces<'a> {
@@ -268,8 +277,8 @@ pub struct Surfaces<'a> {
     pages: Vec<Input<'a>>,
     page_index: BTreeMap<Link<Texture>, usize>,
     cubes: Vec<CubeInput<'a>>,
-    table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
-    table_index: BTreeMap<(Link<assets::Material>, [u32; 4]), usize>,
+    table: Vec<(SurfaceKey, Material)>,
+    table_index: BTreeMap<SurfaceKey, usize>,
     pub(crate) remaining: usize,
     flow: Option<Link<Texture>>,
 }
@@ -306,7 +315,7 @@ impl<'a> Surfaces<'a> {
     }
 
     pub(crate) fn material_at(&self, id: crate::MaterialId) -> &Material {
-        &self.table[id.get() as usize].2
+        &self.table[id.get() as usize].1
     }
 
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), Error> {
@@ -566,10 +575,10 @@ impl<'a> Surfaces<'a> {
         let graph = self.pack.graph();
         self.table
             .iter()
-            .map(|(link, tint, mat)| {
+            .map(|(key, mat)| {
                 let mut buf = [0u8; 49];
-                buf[..16].copy_from_slice(&link.digest());
-                for (slot, bits) in tint.iter().enumerate() {
+                buf[..16].copy_from_slice(&key.link.digest());
+                for (slot, bits) in key.tint.iter().enumerate() {
                     let off = 16 + slot * 4;
                     buf[off..off + 4].copy_from_slice(&bits.to_le_bytes());
                 }
@@ -579,13 +588,14 @@ impl<'a> Surfaces<'a> {
                     buf[32] = 1;
                     buf[33..49].copy_from_slice(&flow.digest());
                 }
+                buf[32] |= u8::from(key.is_faint) << 1;
                 crate::Identity::in_pack(b"render.material.", graph, &buf)
             })
             .collect()
     }
 
     pub fn materials(&self) -> impl Iterator<Item = Material> + '_ {
-        self.table.iter().map(|(_, _, material)| *material)
+        self.table.iter().map(|(_, material)| *material)
     }
 
     pub fn image(&mut self, link: Link<Texture>) -> Result<(Image, Packing), Error> {
@@ -634,18 +644,23 @@ impl<'a> Surfaces<'a> {
     }
 
     pub fn bind(&mut self, link: Link<assets::Material>) -> Result<crate::MaterialId, Error> {
-        self.tinted_with_resident(link, [1.; 4], None)
+        self.tinted_with_resident(link, [1.; 4], false, None)
     }
 
     pub(crate) fn tinted_with_resident(
         &mut self,
         link: Link<assets::Material>,
         tint: [f32; 4],
+        is_faint: bool,
         resident: Option<ResidentLookup<'_>>,
     ) -> Result<crate::MaterialId, Error> {
-        let bits = tint.map(f32::to_bits);
+        let own = SurfaceKey {
+            link,
+            tint: tint.map(f32::to_bits),
+            is_faint,
+        };
         let id = |i: usize| crate::MaterialId::new(i as u32);
-        if let Some(&i) = self.table_index.get(&(link, bits)) {
+        if let Some(&i) = self.table_index.get(&own) {
             return Ok(id(i));
         }
         let key = self
@@ -662,9 +677,13 @@ impl<'a> Surfaces<'a> {
         for (value, factor) in surface.tint.iter_mut().zip(tint) {
             *value *= factor;
         }
+        if is_faint && surface.blend == Blend::Opaque {
+            surface.blend = Blend::Alpha;
+            surface.casts_shadow = false;
+        }
         let idx = self.table.len();
-        self.table.push((link, bits, surface));
-        self.table_index.insert((link, bits), idx);
+        self.table.push((own, surface));
+        self.table_index.insert(own, idx);
         Ok(id(idx))
     }
 

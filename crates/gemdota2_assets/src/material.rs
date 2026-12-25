@@ -76,6 +76,21 @@ impl Material {
         })
     }
 
+    /// The token of the variable that whoever draws with it tells this parameter by. None for one
+    /// that is reckoned from what it is told.
+    #[must_use]
+    pub fn variable(&self, name: &str) -> Option<u32> {
+        const READ: u8 = 25;
+        const END: u8 = 0;
+        self.parameters.iter().rev().find_map(|p| match p.value {
+            Value::Dynamic(ref code) if p.name == name => match code[..] {
+                [READ, a, b, c, d, END] => Some(u32::from_le_bytes([a, b, c, d])),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
         if self.shader.is_empty()
             || self.shader.len() > 256

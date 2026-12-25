@@ -3,8 +3,13 @@ use crate::{
     geometry::Pool, gpu::*, texture::Patch,
 };
 
-/// The finish of a body that a status effect paints, as `surface.wgsl` has it.
-const FINISH_PAINTED: f32 = 5.0;
+/// What else than a finish the first number of a response may be. None is another one's.
+const PAINTED: f32 = RESPONSE_PAINTED as f32;
+const OWN_CUT: f32 = RESPONSE_CUT as f32;
+const _: () = {
+    assert!(RESPONSE_PAINTED > gemdota2_draw::Finish::Frozen as u32);
+    assert!(RESPONSE_CUT > RESPONSE_PAINTED);
+};
 
 #[derive(Default, Clone, Copy)]
 struct Life {
@@ -536,7 +541,7 @@ impl State {
             }
             Delta::Paint(id, look) => {
                 let index = (self.pools[id.model.get() as usize].first + id.slot) as usize;
-                let painted = look.map(|look| [FINISH_PAINTED, f32::from(look), 0.0, 0.0]);
+                let painted = look.map(|look| [PAINTED, f32::from(look), 0.0, 0.0]);
                 self.slots[index].response = painted.unwrap_or_default();
                 self.dirty_slots[index] = true;
                 self.dirty = true;
@@ -825,6 +830,9 @@ fn validate_instance(instance: Instance) -> Result<(), Error> {
     if instance.tint.iter().any(|n| !n.is_finite()) {
         return Err(Error::Invalid("instance tint"));
     }
+    if instance.cut.is_some_and(|cut| !cut.is_finite()) {
+        return Err(Error::Invalid("instance cut"));
+    }
     Ok(())
 }
 
@@ -841,6 +849,13 @@ fn record_instance(instance: Instance, palette: u32, previous: GpuSlot) -> GpuSl
         rotation_to = rotation_to.map(|x| -x);
     }
     let live = if previous.live == 2 { 2 } else { 1 };
+    // A finish and a cut are never of the same instance: one is of units, the other of what effects
+    // draw.
+    let response = match instance.cut {
+        Some(cut) => [OWN_CUT, cut, 0.0, 0.0],
+        None if previous.response[0] == OWN_CUT => [0.0; 4],
+        None => previous.response,
+    };
     GpuSlot {
         start_pos: with_w(instance.from.origin, i32::from(instance.radius)),
         end_pos: with_w(
@@ -853,6 +868,7 @@ fn record_instance(instance: Instance, palette: u32, previous: GpuSlot) -> GpuSl
         palette,
         live,
         tint: instance.tint,
+        response,
         ..previous
     }
 }

@@ -39,6 +39,8 @@ pub struct Dress {
     pub skin: usize,
     /// One that covers all of it instead.
     pub material: Option<Link<Material>>,
+    /// One can see through all of it, as far as its instances are not opaque.
+    pub is_faint: bool,
 }
 
 impl Dress {
@@ -46,6 +48,7 @@ impl Dress {
         Self {
             skin,
             material: None,
+            is_faint: false,
         }
     }
 }
@@ -459,7 +462,7 @@ impl<'a> Upload<'a> {
             let before_cubes = self.surfaces.cube_count();
             let Ok(local_mat) =
                 self.surfaces
-                    .tinted_with_resident(chunk.material, chunk.tint, resident)
+                    .tinted_with_resident(chunk.material, chunk.tint, false, resident)
             else {
                 self.surfaces.restore(before);
                 cursor.stats.dropped_bind_error += 1;
@@ -519,7 +522,7 @@ impl<'a> Upload<'a> {
                 }
                 let Ok(local_mat) =
                     self.surfaces
-                        .tinted_with_resident(chunk.material, chunk.tint, resident)
+                        .tinted_with_resident(chunk.material, chunk.tint, false, resident)
                 else {
                     ok = false;
                     break;
@@ -633,9 +636,12 @@ impl<'a> Upload<'a> {
                     .material
                     .or_else(own)
                     .ok_or(Error::Invalid("model skin"))?;
-                let material =
-                    self.surfaces
-                        .tinted_with_resident(link, primitive.tint, resident)?;
+                let material = self.surfaces.tinted_with_resident(
+                    link,
+                    primitive.tint,
+                    dress.is_faint,
+                    resident,
+                )?;
                 let data = mesh
                     .buffers
                     .get(usize::from(primitive.vertices))

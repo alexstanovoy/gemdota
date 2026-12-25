@@ -7169,6 +7169,7 @@ fn stage_isolated_portrait_actors(
         to: xform,
         radius: PORTRAIT_ACTOR_BOUNDS_RADIUS,
         tint: [1.0; 4],
+        cut: None,
     };
     let is_hero = appearance.hero.is_some();
     let mut actors = Vec::new();
@@ -7262,6 +7263,7 @@ fn append_portrait_background_model(
             to: DrawTransform::IDENTITY,
             radius: PORTRAIT_ACTOR_BOUNDS_RADIUS,
             tint: [1.0; 4],
+            cut: None,
         },
         bone_count,
         anim_digest: ResidencyKey::from_link(model_link),

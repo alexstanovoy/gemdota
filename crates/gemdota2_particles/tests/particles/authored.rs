@@ -584,6 +584,33 @@ fn a_model_casts_a_shadow_unless_told_not_to_or_still_faded_in() {
     assert!(casts(&[], Some(&[("m_nOpEndCapState", at_the_end)])));
 }
 
+/// The shell of a mine's blast wears away as its particle tells its material, and once hid the whole
+/// fight for as long as it lived.
+#[test]
+fn a_particle_tells_the_material_of_its_model_the_numbers_it_holds() {
+    const ALPHA: u32 = 0x1527_C91C;
+    const OPACITY: u32 = 0x0000_0001;
+    let radius = [("m_flConstantRadius", Value::Float(3.0))];
+    let variable = |keys: &[(&'static str, Value)]| {
+        let name = [("m_strVariable", Value::from("$ALPHA"))];
+        let keys = name.iter().chain(keys).cloned();
+        let listed = keys.collect::<Object>();
+        let told = [("m_MaterialVars", Value::Array(vec![listed.into()]))];
+        let samples = drawn(&modelled(&radius, &told).run(&ControlPoints::default()));
+        let Primitive::Model { variables, .. } = samples[0].primitive else {
+            panic!("{samples:?}");
+        };
+        assert_eq!(variables.get(OPACITY), None);
+        variables.get(ALPHA)
+    };
+    let of_radius = ("m_nVariableField", Value::Int(RADIUS));
+    assert_eq!(variable(std::slice::from_ref(&of_radius)), Some(3.0));
+    let scaled = [of_radius, ("m_flScale", Value::Float(1.5))];
+    assert_eq!(variable(&scaled), Some(4.5));
+    // One that names no attribute reads the first of those an author may use as they like.
+    assert_eq!(variable(&[]), Some(0.0));
+}
+
 /// A model points its X axis along its particle's normal, or its Z when told to. How build 7029
 /// rolls it about that hangs on where the normal points: Huskar's spear flies along X with its blade
 /// upright, which lies flat in the model.

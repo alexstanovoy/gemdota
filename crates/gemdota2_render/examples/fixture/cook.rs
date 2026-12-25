@@ -508,6 +508,7 @@ fn actor_slot(x: i32, y: i32, side: i32) -> Instance {
         from: pose(0),
         to: pose(-side * 64),
         radius: 256,
+        cut: None,
         tint: [1.; 4],
     }
 }

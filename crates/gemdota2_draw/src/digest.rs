@@ -530,6 +530,9 @@ impl CanonicalHasher {
         self.transform("actor.instance.to", &actor.instance.to)?;
         self.u16(actor.instance.radius);
         self.f32_slice("actor.instance.tint", &actor.instance.tint)?;
+        if let Some(cut) = actor.instance.cut {
+            self.f32_slice("actor.instance.cut", &[cut])?;
+        }
         self.u16(actor.bone_count);
         self.residency_key(actor.anim_digest);
         self.face(&actor.face);
@@ -1186,6 +1189,7 @@ mod tests {
                     to: Transform::IDENTITY,
                     radius: 256,
                     tint: [1.0, 1.0, 1.0, 1.0],
+                    cut: None,
                 },
                 bone_count: 1,
                 anim_digest: ResidencyKey::from_bytes(b"axe.idle"),

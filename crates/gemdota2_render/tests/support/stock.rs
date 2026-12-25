@@ -320,6 +320,7 @@ impl Stock {
                         to: transform(16),
                         radius: STEP as u16,
                         tint: [1.; 4],
+                        cut: None,
                     },
                     pose,
                 ));

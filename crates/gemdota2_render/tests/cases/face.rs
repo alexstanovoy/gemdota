@@ -134,6 +134,7 @@ impl Stage {
             to: pose,
             radius: 2,
             tint: [1.; 4],
+            cut: None,
         };
         self.apply(&[Delta::Spawn(id, instance, &[Bone::IDENTITY])]);
     }

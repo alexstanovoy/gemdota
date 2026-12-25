@@ -284,6 +284,7 @@ impl Stage {
             to: Transform::IDENTITY,
             radius: 2,
             tint: [1.0; 4],
+            cut: None,
         };
         stage.change_walls(|wall| Delta::Spawn(wall, standing, &[]));
         stage.put(layers);
@@ -1267,6 +1268,28 @@ fn a_card_that_bends_the_view_shows_the_cards_drawn_before_it() {
     let (light, ripple) = ((&white, &mark[..], light), (&normal, &mark[..], ripple));
     assert_eq!(seen(&[ripple]), [0; 3]);
     assert_eq!(seen(&[light, ripple]), [255; 3]);
+}
+
+/// The shell of a mine's blast wears away until nothing is as opaque as its particle asks for.
+#[test]
+fn what_is_less_opaque_than_an_effect_asks_for_is_not_there() {
+    let shown = |cut| {
+        let mut stage = Stage::made_of(SIDE, |_| 2, Vec3::Z, &[(EVERYWHERE, -0.5)], &[]);
+        let half_there = Instance {
+            from: Transform::IDENTITY,
+            to: Transform::IDENTITY,
+            radius: 2,
+            tint: [1.0, 1.0, 1.0, 0.5],
+            cut,
+        };
+        stage.apply(&[fog(&[255])]);
+        stage.change_walls(|wall| Delta::Keyframe(wall, half_there));
+        stage.paint().at([0.0, 0.0])
+    };
+    let [there, gone] = [Some(0.4), Some(0.6)].map(shown);
+    assert_eq!(there, shown(None));
+    assert_ne!(there, gone);
+    assert_eq!(gone, [0; 3]);
 }
 
 /// Some fade where the ground is steep. Build 7029 reads that off the normals it lights the ground
