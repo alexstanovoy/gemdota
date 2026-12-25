@@ -236,6 +236,16 @@ impl InputRouter {
         self.pending.is_some() || self.learn
     }
 
+    /// The actor and cast slot currently armed for targeting, if any.
+    #[must_use]
+    pub fn pending_slot(&self) -> Option<(Option<EntityId>, CastSlot)> {
+        let pending = self.pending.as_ref()?;
+        let Intent::Spell(binding) = pending.intent else {
+            return None;
+        };
+        Some((pending.actor, binding.slot))
+    }
+
     /// Stop aiming for a unit that fell or is no longer the player's to command.
     pub fn keep_up(&mut self, frame: &WorldFrame<'_>) {
         let Some(Pending {

@@ -276,6 +276,8 @@ pub struct MatchHud {
     talent_picks: [Option<Action>; 3],
     /// Whether the open tree had something to learn.
     talent_offers: bool,
+    /// The actor and cast slot currently awaiting a target from the input router.
+    pending_slot: Option<(Option<EntityId>, CastSlot)>,
     colorblind: bool,
     upgrade_choice: upgrade_choice::UpgradeChoice,
     spell_card: spell_card::SpellCard,
@@ -359,6 +361,7 @@ impl MatchHud {
             top_revision: 0,
             talent_open: false,
             talent_revision: 1,
+            pending_slot: None,
             colorblind: false,
             talent_picks: [None; 3],
             talent_offers: false,
@@ -603,6 +606,11 @@ impl MatchHud {
         self.items = items::ItemHands::default();
         self.minimap_dragging = false;
         self.portrait_held = false;
+        self.pending_slot = None;
+    }
+
+    pub fn set_pending_slot(&mut self, slot: Option<(Option<EntityId>, CastSlot)>) {
+        self.pending_slot = slot;
     }
 
     /// Add a timed ping on the minimap at `world` stamped with `at`.
@@ -1783,6 +1791,10 @@ impl MatchHud {
                         hud::Automatic::Alternate
                     })
                 });
+                let aiming = actor.is_some_and(|unit| {
+                    self.pending_slot
+                        == Some((Some(unit.id), CastSlot::Ability(AbilitySlot(slot as u8))))
+                });
                 self.abilities.push(hud::AbilitySlot {
                     content: hud::AbilityId::new(u32::from(a.id.0) + 1),
                     enabled: actor.is_some() && !a.passive && a.enabled != Some(false),
@@ -1813,7 +1825,7 @@ impl MatchHud {
                     action: (can_command && actor.is_some())
                         .then(|| ActionId::new(index as u32, button.revision)),
                     hotkey,
-                    selected: a.on && automatic.is_none(),
+                    selected: (a.on && automatic.is_none()) || aiming,
                     automatic: automatic.map(|kind| (kind, a.on)),
                     waits_for_use: false,
                     spell_card: spell_card::has_recipes(a.id).then(spell_card::toggle_action),
@@ -1853,6 +1865,9 @@ impl MatchHud {
             shown.waits_for_use = waits;
             shown.passive &= !waits;
             shown.enabled = usable;
+            shown.selected |= actor.zip(place).is_some_and(|((unit, _), place)| {
+                self.pending_slot == Some((Some(unit.id), CastSlot::Item(place)))
+            });
             shown.action =
                 binding.map(|_| ActionId::new(USE_ITEM_BASE + index as u32, button.revision));
             shown.hotkey = place
@@ -2427,10 +2442,17 @@ fn inventory(
         slots.teleport = item(scroll)?;
     }
     if let Some(neutral) = neutral {
-        slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
-        slots.neutral.icon = art.icons.get(&neutral.artifact).cloned();
-        slots.neutral.learned = true;
-        slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
+        if let Some(as_item) = dotaoss_core::admission::neutral_as_item(*neutral, SlotId(0)) {
+            slots.neutral = item(&as_item)?;
+            slots.neutral.selected = neutral.active
+                && dotaoss_core::item_def(neutral.artifact)
+                    .is_some_and(|def| def.behavior.has(dotaoss_core::Behavior::TOGGLE));
+        } else {
+            slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
+            slots.neutral.icon = art.icons.get(&neutral.artifact).cloned();
+            slots.neutral.learned = true;
+            slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
+        }
     }
     Ok(slots)
 }

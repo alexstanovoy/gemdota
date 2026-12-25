@@ -5756,6 +5756,7 @@ impl Client {
             self.hud.set_minimap_frustum(frustum);
             if let Some(hud) = self.hud.match_hud_mut() {
                 hud.set_keys(self.router.keys());
+                hud.set_pending_slot(self.router.pending_slot());
                 let settings = self.menu.settings();
                 hud.set_hero_marks(settings.hero_marks());
                 hud.set_colorblind(settings.on("dota_hud_colorblind"));

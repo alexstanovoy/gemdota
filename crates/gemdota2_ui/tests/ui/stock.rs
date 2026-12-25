@@ -5010,3 +5010,80 @@ fn hud_health_bar_renders_all_physical_and_magical_barriers_proportionally() {
         assert_eq!(hud.ui.panel(id).unwrap().text.as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn neutral_slot_toggles_passive_and_active_classes_and_hotkey_container() {
+    use gemdota2_ui::{PlayerText, Ui, UiText, hud::ItemSlot};
+    let mut hud = Hud::mount(mount(29), 6).unwrap();
+    let active_neutral = || {
+        let mut facts = HudFacts::default();
+        facts.inventory.neutral = ItemSlot {
+            content: ItemId::new(100),
+            enabled: true,
+            learned: true,
+            passive: false,
+            hotkey: Some(UiText::Player(PlayerText::new("G").unwrap())),
+            selected: false,
+            ..ItemSlot::default()
+        };
+        facts
+    };
+
+    // Active neutral item with bound hotkey G: container is not passive, hotkey badge shows "G".
+    hud.bind(UiTime::ZERO, &active_neutral()).unwrap();
+    hud.ui.flush();
+    let container = hud
+        .ui
+        .resolve(hud.ui.root(), "inventory_neutral_slot_container")
+        .unwrap();
+    let slot = hud.ui.resolve(container, "inventory_neutral_slot").unwrap();
+    let hotkey_box = hud
+        .ui
+        .resolve(container, "inventory_neutral_slot_HotkeyContainer")
+        .unwrap();
+    let hotkey_text = hud.ui.resolve(hotkey_box, "HotkeyText").unwrap();
+    let has_class = |ui: &Ui, id, class: &str| {
+        ui.panel(id)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c.as_str() == class)
+    };
+    assert!(!has_class(&hud.ui, container, "is_passive"));
+    assert!(!has_class(&hud.ui, slot, "is_active"));
+    assert!(hud.ui.panel(hotkey_box).unwrap().geometry.visible);
+    assert_eq!(hud.ui.panel(hotkey_text).unwrap().text.as_deref(), Some("G"));
+
+    // Aiming / active state: `.is_active` is toggled on the neutral slot and scales `#ItemImage`.
+    let mut aiming = active_neutral();
+    aiming.inventory.neutral.selected = true;
+    hud.bind(UiTime::from_micros(16_000), &aiming).unwrap();
+    hud.ui.flush();
+    assert!(
+        has_class(&hud.ui, slot, "is_active"),
+        "aiming neutral slot must carry stock `.is_active` class"
+    );
+    assert!(
+        has_class(&hud.ui, container, "is_active"),
+        "neutral slot container should carry `.is_active` when aiming"
+    );
+    let item_img = hud.ui.resolve(slot, "ItemImage").unwrap();
+    assert!(
+        hud.ui.panel(item_img).unwrap().style.pre_scale > Ratio::ONE,
+        "stock `.Reborn .is_active #ItemImage` must scale the icon up when active"
+    );
+
+    // Passive neutral item: `.is_passive` is toggled on the external container so stock CSS hides
+    // `#inventory_neutral_slot_HotkeyContainer`.
+    let mut passive = active_neutral();
+    passive.inventory.neutral.passive = true;
+    passive.inventory.neutral.selected = false;
+    passive.inventory.neutral.hotkey = None;
+    hud.bind(UiTime::from_micros(32_000), &passive).unwrap();
+    hud.ui.flush();
+    assert!(
+        has_class(&hud.ui, container, "is_passive"),
+        "passive neutral item must toggle `.is_passive` on `#inventory_neutral_slot_container`"
+    );
+    assert!(!hud.ui.panel(hotkey_box).unwrap().geometry.visible);
+}

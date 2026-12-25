@@ -232,6 +232,7 @@ impl<T: Clone + Eq> Cell<T> {
         ui.set_enabled(self.button, present && value.enabled)?;
         ui.set_selected(self.host, present && value.selected)?;
         ui.set_selected(self.button, present && value.selected)?;
+        ui.toggle(id, "is_active", present && value.selected)?;
         ui.bind_image(self.icon, value.icon.clone())?;
         ui.set_visible(self.icon, present)?;
         // The styles know an empty slot for items by the same class as an ability not learned yet.
@@ -322,6 +323,8 @@ impl<T: Clone + Eq> Cell<T> {
             i32::from(value.charges.unwrap_or(0)),
         )?;
         let key_host = if let Some(parent) = self.external {
+            ui.toggle(parent, "is_passive", !present || value.passive)?;
+            ui.toggle(parent, "is_active", present && value.selected)?;
             ui.toggle(parent, "no_charges", value.charges.is_none())?;
             ui.number(
                 parent,

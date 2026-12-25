@@ -2081,3 +2081,141 @@ fn health_rises_green_and_mana_stands_blue_by_the_bar() {
         ),
     );
 }
+
+/// Verified against Dota 7029 (`neutral_slot_unbound_active_item.png`, `neutral_slot_aiming.png`,
+/// `neutral_slot_passive_bound_G.png`): when `InventoryNeutral` is bound, an active neutral item
+/// shows its hotkey badge and highlights with `.is_active` when aiming, while a passive neutral
+/// item carries `.is_passive` and hides the hotkey badge.
+#[test]
+fn neutral_slot_shows_bound_hotkey_hides_when_passive_and_highlights_when_aiming() {
+    use super::hud_heroes::{panel, place_of};
+    use super::settings::{bring, field, press_at};
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+
+    // Bind InventoryNeutral to KeyG through the Settings UI, preserving fresh 7029 defaults.
+    let neutral_field = field(&screen, "InventoryNeutral");
+    screen.presenter.open_settings(true);
+    screen.settle();
+    screen.settle();
+    bring(&mut screen, neutral_field.panel);
+    let ui = screen.ui();
+    let button = ui
+        .resolve(neutral_field.panel, "value")
+        .unwrap_or(neutral_field.panel);
+    let [bx, by, bw, bh] = place_of(ui, button);
+    press_at(&mut screen, [(bx + bw / 2) as u32, (by + bh / 2) as u32]);
+    screen.key("KeyG", Modifiers::default(), true);
+    screen.key("KeyG", Modifiers::default(), false);
+    screen.presenter.open_settings(false);
+    for _ in 0..10 {
+        screen.settle();
+    }
+
+    // Equip an active targeted neutral item (Psychic Headband).
+    let headband = dotaoss_core::item_by_key("item_psychic_headband").expect("psychic headband");
+    screen.act(Action::Setup(Cheat::EquipNeutral {
+        tier: dotaoss_core::neutral_artifact_tier(headband).expect("tier"),
+        artifact: headband,
+        enchantment: None,
+        curio_boost: false,
+    }));
+    for _ in 0..8 {
+        screen.settle();
+    }
+
+    let has_class = |screen: &Screen, path: &[&str], cls: &str| {
+        let ui = screen.ui();
+        ui.panel(panel(ui, path))
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c.as_str() == cls)
+    };
+    let hotkey_visible = |screen: &Screen| {
+        let ui = screen.ui();
+        ui.panel(panel(ui, &["inventory_neutral_slot_HotkeyContainer"]))
+            .unwrap()
+            .geometry
+            .visible
+    };
+    let hotkey_text = |screen: &Screen| {
+        let ui = screen.ui();
+        ui.panel(panel(
+            ui,
+            &["inventory_neutral_slot_HotkeyContainer", "HotkeyText"],
+        ))
+        .unwrap()
+        .text
+        .clone()
+    };
+
+    let active_idle_hotkey = (hotkey_visible(&screen), hotkey_text(&screen));
+    let active_idle_passive = has_class(&screen, &["inventory_neutral_slot_container"], "is_passive");
+    let active_idle_selected = has_class(&screen, &["inventory_neutral_slot"], "is_active");
+    let slot_rect = place_of(screen.ui(), panel(screen.ui(), &["inventory_neutral_slot"]));
+    let idle_pixels = screen.colours(slot_rect);
+
+    // Press G to begin aiming Psychic Headband.
+    screen.key("KeyG", Modifiers::default(), true);
+    screen.key("KeyG", Modifiers::default(), false);
+    for _ in 0..8 {
+        screen.settle();
+    }
+    screen.save("neutral_slot_hotkey");
+    let aiming_active_class = has_class(&screen, &["inventory_neutral_slot"], "is_active");
+    let aiming_pixels = screen.colours(slot_rect);
+    let aiming_diff = idle_pixels
+        .iter()
+        .zip(&aiming_pixels)
+        .filter(|(a, b)| {
+            a[0].abs_diff(b[0]) > 8 || a[1].abs_diff(b[1]) > 8 || a[2].abs_diff(b[2]) > 8
+        })
+        .count();
+
+    // Cancel aiming and swap to a passive neutral item (Safety Bubble).
+    screen.key("Escape", Modifiers::default(), true);
+    screen.key("Escape", Modifiers::default(), false);
+    for _ in 0..4 {
+        screen.settle();
+    }
+    let bubble = dotaoss_core::item_by_key("item_safety_bubble").expect("safety bubble");
+    screen.act(Action::Setup(Cheat::EquipNeutral {
+        tier: dotaoss_core::neutral_artifact_tier(bubble).expect("tier"),
+        artifact: bubble,
+        enchantment: None,
+        curio_boost: false,
+    }));
+    for _ in 0..8 {
+        screen.settle();
+    }
+    let passive_container = has_class(&screen, &["inventory_neutral_slot_container"], "is_passive");
+    let passive_slot = has_class(&screen, &["inventory_neutral_slot"], "is_passive");
+    let passive_hotkey_shown = hotkey_visible(&screen);
+
+    expect(
+        (
+            active_idle_hotkey,
+            active_idle_passive,
+            active_idle_selected,
+            aiming_active_class,
+            aiming_diff > 20,
+            passive_container,
+            passive_slot,
+            passive_hotkey_shown,
+        ),
+        Expected::contract(
+            "bound neutral slot shows G badge on active item, highlights with .is_active when aiming, and hides badge with .is_passive on passive item",
+            (
+                (true, Some("G".to_owned())),
+                false,
+                false,
+                true,
+                true,
+                true,
+                true,
+                false,
+            ),
+        ),
+    );
+}
