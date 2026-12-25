@@ -350,6 +350,7 @@ fn inherit<'a>(
         }
         let Some(parent) = node
             .nonempty("BaseClass")
+            .filter(|p| definitions.contains_key(p))
             .or_else(|| node.nonempty("include_keys_from"))
         else {
             return Ok(None);
@@ -377,6 +378,7 @@ fn inherit_block<'a>(
         }
         let Some(parent) = node
             .nonempty("BaseClass")
+            .filter(|p| definitions.contains_key(p))
             .or_else(|| node.nonempty("include_keys_from"))
         else {
             return Ok(None);

@@ -141,6 +141,8 @@ mod scenarios {
     mod spells;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod squads;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod summons;
     mod team;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod transitions;

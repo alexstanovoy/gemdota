@@ -522,6 +522,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut hero_base_models: BTreeMap<String, String> = BTreeMap::new();
     let mut hero_name_to_id: BTreeMap<String, u16> = BTreeMap::new();
     let mut hero_model_dir_to_id: BTreeMap<String, u16> = BTreeMap::new();
+    let mut hero_slug_to_id: BTreeMap<String, u16> = BTreeMap::new();
     let mut fallback_hero_id = 60_000_u16;
     for hero_name in &selected_heroes {
         let Some(template) = catalog.named(hero_name) else {
@@ -553,6 +554,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .unwrap_or(&template.name)
             .to_ascii_lowercase();
         hero_name_to_id.insert(template.name.clone(), hero_id);
+        hero_slug_to_id.entry(slug.clone()).or_insert(hero_id);
         if let Some(dir) = hero_model_subdir(model_path) {
             hero_model_dir_to_id.entry(dir).or_insert(hero_id);
         }
@@ -581,13 +583,32 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     // 3. Non-hero unit templates (creeps, towers, barracks, ancient, couriers, neutrals, summons).
     let mut unit_count = 0usize;
     for template in catalog.iter().filter(|t| t.hero.is_none()) {
-        let wanted = options.include_all_units || options.extra_templates.contains(&template.name);
-        if !wanted {
-            continue;
-        }
         let Some(model_path) = template.model.as_deref() else {
             continue;
         };
+        // Data-driven summon attribution BEFORE filtering: any non-core unit owned by a selected
+        // hero (by template hero prefix or `models/heroes/<dir>/` / `particles/models/heroes/<dir>/`)
+        // is automatically included whenever its hero is selected (for registered match templates)
+        // and placed into that hero's bucket so scoped/demo/replay packs never miss hero summons.
+        let pre_owner_id = (!roots.unit_groups.contains_key(&template.name))
+            .then(|| {
+                summon_owner_hero(
+                    &template.name,
+                    model_path,
+                    &hero_model_dir_to_id,
+                    &hero_slug_to_id,
+                )
+            })
+            .flatten();
+        let is_selected_hero_summon = pre_owner_id
+            .is_some_and(|owner_id| roots.heroes.contains_key(&owner_id))
+            && dotaoss_proto::UnitTemplateId::from_key(&template.name).is_some();
+        let wanted = options.include_all_units
+            || options.extra_templates.contains(&template.name)
+            || is_selected_hero_summon;
+        if !wanted {
+            continue;
+        }
         if !install.contains_resource(model_path)
             || !cooked_appearances.insert(template.name.clone())
         {
@@ -596,10 +617,15 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         if let Ok(appearance) = cosmetics.assemble(&install, template, &[], &mut plan) {
             let portrait = appearance.portrait.as_ref();
             let effect = portrait.and_then(|portrait| portrait.effect.as_ref());
-            let folders = [
-                hero_model_subdir(model_path),
-                effect.and_then(|effect| hero_particle_subdir(&effect.path)),
-            ];
+            let owner_id = pre_owner_id.or_else(|| {
+                (!roots.unit_groups.contains_key(&template.name))
+                    .then(|| {
+                        effect
+                            .and_then(|e| hero_particle_subdir(&e.path))
+                            .and_then(|dir| hero_model_dir_to_id.get(&dir).copied())
+                    })
+                    .flatten()
+            });
             let link = plan.appearance(appearance)?;
             appearance_links.insert(template.name.clone(), link);
             roots
@@ -607,12 +633,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 .entry(template.name.clone())
                 .or_default()
                 .insert(link.id());
-            // Data-driven summon attribution: non-core unit whose model lives under a hero's
-            // own `models/heroes/<dir>/` directory belongs to that hero's bucket. So does one whose
-            // portrait plays what lives in the folder of that hero's particles.
-            let mut folders = folders.into_iter().flatten();
-            if !roots.unit_groups.contains_key(&template.name)
-                && let Some(&owner_id) = folders.find_map(|dir| hero_model_dir_to_id.get(&dir))
+            if let Some(owner_id) = owner_id
                 && let Some(hero_entry) = roots.heroes.get_mut(&owner_id)
             {
                 hero_entry.summon_templates.insert(template.name.clone());
@@ -1549,9 +1570,42 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
 fn hero_model_subdir(model_path: &str) -> Option<String> {
     let norm = normalize_asset_path(model_path);
-    let rest = norm.strip_prefix("models/heroes/")?;
+    let rest = norm
+        .strip_prefix("models/heroes/")
+        .or_else(|| norm.strip_prefix("particles/models/heroes/"))?;
     let (dir, _) = rest.split_once('/')?;
     (!dir.is_empty()).then(|| dir.to_owned())
+}
+
+/// Attribute a non-hero unit template to its owning hero by:
+/// 1. Explicit hero prefix in the template name (`npc_dota_<hero>_*` or `npc_dota_unit_<hero>_*`),
+///    choosing the longest match on an exact or `'_'` boundary across hero slugs and model dirs,
+/// 2. The hero directory of its model path (`models/heroes/<dir>/` or `particles/models/heroes/<dir>/`).
+fn summon_owner_hero(
+    template_name: &str,
+    model_path: &str,
+    hero_model_dir_to_id: &BTreeMap<String, u16>,
+    hero_slug_to_id: &BTreeMap<String, u16>,
+) -> Option<u16> {
+    let lower = template_name.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("npc_dota_unit_")
+        .or_else(|| lower.strip_prefix("npc_dota_"))
+        .unwrap_or(&lower);
+    let mut best: Option<(usize, u16)> = None;
+    for (key, &hero_id) in hero_slug_to_id.iter().chain(hero_model_dir_to_id.iter()) {
+        let matches_prefix = rest == key.as_str()
+            || rest
+                .strip_prefix(key.as_str())
+                .is_some_and(|tail| tail.starts_with('_'));
+        if matches_prefix && best.is_none_or(|(len, _)| key.len() > len) {
+            best = Some((key.len(), hero_id));
+        }
+    }
+    if let Some((_, hero_id)) = best {
+        return Some(hero_id);
+    }
+    hero_model_subdir(model_path).and_then(|dir| hero_model_dir_to_id.get(&dir).copied())
 }
 
 /// The hero whose folder a particle system is in: `hero_<dir>` among those of the heroes.
@@ -2386,5 +2440,85 @@ mod tests {
                 .any(|p| p.path == "particles/ui/hud/autocasting_square.vpcf" && p.active),
             "expected active autocasting_square emitter"
         );
+    }
+
+    #[test]
+    fn scoped_pack_automatically_cooks_and_attributes_hero_summons_without_extra_templates() {
+        let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let mut opts = CookOptions::for_map(
+            dir,
+            MapChoice::Demo,
+            HeroSelection::List(vec![
+                "npc_dota_hero_furion".into(),
+                "npc_dota_hero_lone_druid".into(),
+                "npc_dota_hero_enigma".into(),
+                "npc_dota_hero_shadow_shaman".into(),
+                "npc_dota_hero_skeleton_king".into(),
+                "npc_dota_hero_tidehunter".into(),
+                "npc_dota_hero_beastmaster".into(),
+            ]),
+        );
+        opts.include_all_units = false;
+        opts.include_world = false;
+        opts.include_hud = false;
+        opts.include_particles = false;
+        opts.include_audio = false;
+        let report = cook_pack(&opts).expect("cook scoped summon pack");
+        let pack = Pack::open(&report.cooked.store.manifest, report.cooked.identity)
+            .expect("open cooked pack");
+        for (hero_key, summon_keys) in [
+            ("npc_dota_hero_furion", &["npc_dota_furion_treant"][..]),
+            (
+                "npc_dota_hero_lone_druid",
+                &["npc_dota_lone_druid_bear1"][..],
+            ),
+            (
+                "npc_dota_hero_enigma",
+                &[
+                    "npc_dota_lesser_eidolon",
+                    "npc_dota_eidolon",
+                    "npc_dota_greater_eidolon",
+                    "npc_dota_dire_eidolon",
+                ][..],
+            ),
+            (
+                "npc_dota_hero_shadow_shaman",
+                &["npc_dota_shadow_shaman_ward_1"][..],
+            ),
+            (
+                "npc_dota_hero_skeleton_king",
+                &["npc_dota_wraith_king_skeleton_warrior"][..],
+            ),
+            (
+                "npc_dota_hero_tidehunter",
+                &["npc_dota_unit_tidehunter_anchor"][..],
+            ),
+            (
+                "npc_dota_hero_beastmaster",
+                &[
+                    "npc_dota_beastmaster_boar",
+                    "npc_dota_beastmaster_hawk",
+                    "npc_dota_beastmaster_thunderhide",
+                ][..],
+            ),
+        ] {
+            let hero_id = dotaoss_core::hero_by_key(hero_key).expect("hero id");
+            let hero_buckets: BTreeSet<_> = pack.hero_buckets(hero_id.0).iter().copied().collect();
+            assert!(
+                !hero_buckets.is_empty(),
+                "{hero_key} must have hero buckets"
+            );
+            for &summon in summon_keys {
+                let unit_buckets = pack.unit_buckets(gemdota2_assets::TemplateId::named(summon));
+                assert!(
+                    !unit_buckets.is_empty(),
+                    "summon {summon} for {hero_key} must be cooked automatically even with include_all_units=false"
+                );
+                assert!(
+                    unit_buckets.iter().all(|b| hero_buckets.contains(b)),
+                    "summon {summon} buckets {unit_buckets:?} must be covered by {hero_key} hero buckets {hero_buckets:?}"
+                );
+            }
+        }
     }
 }
