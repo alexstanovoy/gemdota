@@ -8,7 +8,8 @@ use super::{
 };
 use crate::{Client, Server};
 use dotaoss_proto::{
-    Cheat, EventKind, Fixed, ReplayRecord, ServerMsg, SkippedTick, UnitView, Vec2, WorldView,
+    Cheat, EventKind, Fixed, FullRecord, ReplayRecord, ServerMsg, SkippedTick, UnitView, Vec2,
+    WorldView,
 };
 use dotaoss_replay::{reader::ReplayPlayer, writer::ReplayWriter};
 use gemdota2_engine::api::{Action, Input, Phase};
@@ -103,23 +104,41 @@ fn strided() -> &'static [u8] {
 /// in the recordings made from those of the game.
 #[must_use]
 pub fn leave_out(replay: &[u8], is_left_out: impl Fn(u32) -> bool) -> Vec<u8> {
-    let mut player = ReplayPlayer::from_reader(Cursor::new(replay.to_vec()));
-    let mut writer = ReplayWriter::buffered(None, true).expect("write in memory");
     let mut skipped = Vec::new();
     let mut has_begun = false;
+    rewrite(replay, |mut full| {
+        let tick = full.tick;
+        if has_begun && is_left_out(tick.index()) {
+            let events = std::mem::take(&mut full.events);
+            skipped.push(SkippedTick { tick, events });
+            return None;
+        }
+        has_begun = true;
+        full.view.skipped_ticks.append(&mut skipped);
+        Some(full)
+    })
+}
+
+/// A recording of a match that was watched from some tick on.
+#[must_use]
+pub fn begin_at(replay: &[u8], first: u32) -> Vec<u8> {
+    rewrite(replay, |full| (full.tick.index() >= first).then_some(full))
+}
+
+/// A recording with what is made of each of its snapshots.
+fn rewrite<S>(replay: &[u8], mut remake: S) -> Vec<u8>
+where
+    S: FnMut(Box<FullRecord>) -> Option<Box<FullRecord>>,
+{
+    let mut player = ReplayPlayer::from_reader(Cursor::new(replay.to_vec()));
+    let mut writer = ReplayWriter::buffered(None, true).expect("write in memory");
     while !player.finished() {
         for record in player.read_through(u32::MAX) {
             match record {
-                ReplayRecord::Msg(ServerMsg::Spectate(mut full)) => {
-                    let tick = full.tick;
-                    if has_begun && is_left_out(tick.index()) {
-                        let events = std::mem::take(&mut full.events);
-                        skipped.push(SkippedTick { tick, events });
-                        continue;
+                ReplayRecord::Msg(ServerMsg::Spectate(full)) => {
+                    if let Some(full) = remake(full) {
+                        writer.record(&ReplayRecord::Msg(ServerMsg::Spectate(full)));
                     }
-                    has_begun = true;
-                    full.view.skipped_ticks.append(&mut skipped);
-                    writer.record(&ReplayRecord::Msg(ServerMsg::Spectate(full)));
                 }
                 other => writer.record(&other),
             }

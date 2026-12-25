@@ -40,7 +40,7 @@ pub const LIGHT_STAGES: [LightStage; 2] = [
             "invoker_exort",
             "invoker_invoke",
         ],
-        shown: 165,
+        shown: 120,
         is_night: true,
     },
     LightStage {
@@ -111,13 +111,15 @@ impl LightStage {
         let server = Server::match_cheats_recording(path.to_path_buf());
         let [mut caster, mut other] = server.playing([hero(self.hero), hero("npc_dota_hero_axe")]);
         setup(&mut caster, Cheat::StartGame);
-        setup(&mut caster, Cheat::CreepSpawning { on: false });
+        // The hour is that of a match that goes on.
+        settle(&mut caster, &mut other);
         setup(
             &mut caster,
             Cheat::TimeOfDay {
                 night: self.is_night,
             },
         );
+        setup(&mut caster, Cheat::CreepSpawning { on: false });
         setup(&mut caster, Cheat::Levels { count: 24 });
         setup(&mut caster, Cheat::MaxAbilities);
         for _ in 0..TURN_TICKS {
@@ -132,6 +134,7 @@ impl LightStage {
         settle(&mut caster, &mut other);
         let [x, y] = DARK;
         self.cast(&mut caster, self.key, Target::Pos(Vec2::from_ints(x, y)));
+        assert_eq!(caster.frame().night(), self.is_night, "the hour");
         let ordered = caster.frame().header().tick + 1;
         for _ in 0..self.shown + 2 * LEAD_TICKS {
             Client::step(&mut caster, &mut other);

@@ -933,8 +933,12 @@ fn spectator_both_teams_fow_unions_radiant_and_dire_while_fogging_unseen_areas()
 
     let mut grid = FogGrid::new(FOG_GRID_SIZE);
     let _ = grid.update(Some(frame), Some(dota_bounds));
-    let sees_rad = sample_at(grid.texels(), rad_hero) == 255;
-    let sees_dire = sample_at(grid.texels(), dire_hero) == 255;
+    // Who sees a place sees all of it, but the light on the ground is soft next to trees.
+    let sees = |pos: Vec2| {
+        let place = [pos.x, pos.y].map(|axis| axis.raw as f32 / 65536.0);
+        grid.shows(dota_bounds, place) && sample_at(grid.texels(), pos) > 127
+    };
+    let [sees_rad, sees_dire] = [rad_hero, dire_hero].map(sees);
     let fogs_unseen = sample_at(grid.texels(), unseen_corner) == 0;
     let has_minimap_fog = grid
         .minimap_fog([0, 0, 18432, 18432], dota_bounds)

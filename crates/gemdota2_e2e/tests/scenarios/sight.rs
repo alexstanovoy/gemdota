@@ -2,6 +2,7 @@
 use super::{
     deterministic_capture::{capture_out_dir, native_harness},
     hud_match::pack_of,
+    looks::hold,
 };
 use dotaoss_core::{Catalogue, DOTA_ID, rules_for};
 use dotaoss_proto::{
@@ -12,17 +13,25 @@ use dotaoss_world::{
     DraftSetup, Match, MatchCommand, MatchSecrets, MatchSetup, Sandbox, Side, chat::SeatChat,
 };
 use gemdota2_client::fog::FogGrid;
-use gemdota2_engine::api::{ClientApp, Clock, Duration, Instant, TickRate};
-use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
+use gemdota2_engine::api::{
+    ClientApp, Clock, Control, Duration, Input, Instant, Perspective, Tick, TickRate,
+    collect_perspective_sight,
+};
+use gemdota2_feed::{
+    Match as Playback,
+    synthetic::{SyntheticSession, ingest_tick, start_live_seat},
+};
 use gemdota2_testkit::{
     Expected, Manual,
     capture::{
-        CaptureBackend, FrameCapture,
+        CaptureBackend, FrameCapture, FrameSpec, WebHarness,
         lights::{LIGHT_STAGES, LightStage},
         save_capture_pair,
+        transitions::begin_at,
     },
     expect,
 };
+use std::path::Path;
 
 /// A place without anybody of the caster's side.
 const DARK: [i32; 2] = [1500, 2600];
@@ -81,7 +90,7 @@ const SPELLS: [Spell; 31] = [
             "invoker_exort",
             "invoker_invoke",
         ],
-        beyond: 350,
+        beyond: 400,
         ..spell(
             "npc_dota_hero_invoker",
             "invoker_sun_strike",
@@ -604,48 +613,140 @@ fn rings(frame: &FrameCapture) -> Vec<f64> {
     rings.into_iter().map(middle).collect()
 }
 
-/// How many times as bright build 7029 makes the four inner rings of a place in the dark.
-fn light_of_the_game(stage: &LightStage) -> [f64; 4] {
+/// How many times as bright build 7029 makes a place in the dark as it was before, ring by ring, at the
+/// very moment ours is looked at, and how far off that we may be. The shadows of clouds drift over it by
+/// night, for which a ring of one take is up to a fifth darker than of another.
+fn light_of_the_game(stage: &LightStage) -> ([f64; 9], std::ops::Range<f64>) {
     match stage.key {
-        "invoker_sun_strike" => [2.76, 2.27, 2.44, 2.38],
-        _ => [4.09, 4.12, 3.95, 3.71],
+        "invoker_sun_strike" => (
+            [2.10, 1.92, 2.68, 2.63, 1.96, 1.57, 1.33, 1.10, 0.99],
+            0.85..1.35,
+        ),
+        _ => (
+            [4.40, 4.57, 4.55, 4.47, 3.83, 3.08, 1.95, 1.52, 1.32],
+            0.85..1.2,
+        ),
     }
 }
 
-#[test]
-fn what_is_struck_in_the_dark_is_as_bright_as_in_the_game() {
+/// The frames of each stage before and while it is lit, as `capture` draws them.
+fn expect_the_light_of_the_game(capture: impl Fn(&[FrameSpec]) -> Vec<FrameCapture>) {
     let native = native_harness();
     for (stage, recording) in LIGHT_STAGES.iter().zip(LightStage::recordings()) {
         let pack = pack_of(native, stage.key, &recording.replay);
-        let specs = stage.specs(recording, &pack);
-        let frames = {
-            let _gpu = super::gpu_permit();
-            native.capture_batch(&specs).expect("capture the light")
-        };
-        if let Some(out) = capture_out_dir() {
-            for (spec, frame) in specs.iter().zip(&frames) {
-                save_capture_pair(&out.join("single"), &spec.id, frame).expect("write the picture");
-            }
-        }
+        let frames = capture(&stage.specs(recording, &pack));
         let [before, lit] = [0, 1].map(|index| rings(&frames[index]));
         let times: Vec<_> = lit
             .iter()
             .zip(before)
             .map(|(lit, before)| lit / before)
             .collect();
-        let inner = times.iter().zip(light_of_the_game(stage));
-        let is_as_bright = inner.map(|(times, game)| (0.7..1.7).contains(&(times / game)));
-        let stays_dark = times[10..].iter().all(|times| (0.85..1.15).contains(times));
-        expect(
-            (
-                is_as_bright.collect::<Vec<_>>(),
-                stays_dark,
-                format!("{times:.2?}"),
-            ),
-            Expected::contract(
-                "about as bright as the game in the middle, and nothing far from it",
-                (vec![true; 4], true, format!("{times:.2?}")),
-            ),
+        let (game, near) = light_of_the_game(stage);
+        let shares: Vec<_> = times
+            .iter()
+            .zip(game)
+            .map(|(own, game)| own / game)
+            .collect();
+        hold(
+            "as bright as in the game, ring by ring",
+            shares.iter().all(|share| near.contains(share)),
+            (stage.key, format!("{shares:.2?} of {game:?}")),
+        );
+        hold(
+            "nothing is lit far from it",
+            times[10..].iter().all(|times| (0.85..1.15).contains(times)),
+            (stage.key, format!("{times:.2?}")),
         );
     }
+}
+
+#[test]
+fn what_is_struck_in_the_dark_is_as_bright_as_in_the_game() {
+    let native = native_harness();
+    expect_the_light_of_the_game(|specs| {
+        let _gpu = super::gpu_permit();
+        let frames = native.capture_batch(specs).expect("capture the light");
+        if let Some(out) = capture_out_dir() {
+            for (spec, frame) in specs.iter().zip(&frames) {
+                save_capture_pair(&out.join("single"), &spec.id, frame).expect("write the picture");
+            }
+        }
+        frames
+    });
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+
+    #[test]
+    fn what_is_struck_in_the_dark_is_as_bright_as_in_the_game_in_the_browser() {
+        expect_the_light_of_the_game(|specs| {
+            let _gpu = super::super::gpu_permit();
+            let web = WebHarness::discover().expect("Chromium WebGPU harness");
+            let frames = web.capture_batch(specs);
+            frames.expect("capture the light in the browser")
+        });
+    }
+}
+
+/// What flies has another number for each side, and none of it has landed because of that.
+#[test]
+fn nothing_is_lit_where_a_missile_flew_as_the_eyes_changed() {
+    const FLOWN: u32 = 60;
+    let which = LIGHT_STAGES
+        .iter()
+        .position(|stage| stage.key == "rattletrap_rocket_flare");
+    let which = which.expect("the flare");
+    let recording = &LightStage::recordings()[which];
+    let [before, _] = LIGHT_STAGES[which].specs(recording, Path::new(""));
+    let at = |millis: u64| {
+        let nanos = millis * 1_000_000;
+        Clock::new(Manual { nanos }).now().expect("a time")
+    };
+    let radiant = Perspective::Team(Team::Radiant);
+    // Other eyes see it again from its last whole picture on, after which no light goes out so soon.
+    let replay = begin_at(&recording.replay, before.tick + FLOWN - 10);
+    let mut feed = Playback::recording(replay, at(0), radiant).expect("a replay");
+    let mut millis = 0;
+    let mut tell = |feed: &mut Playback, input| {
+        millis += 1;
+        feed.input_with(at(millis), input, |_| {})
+            .expect("a control");
+        // The flare goes on for a while in between.
+        for _ in 0..10 {
+            millis += 33;
+            feed.advance(at(millis), |_| {}).expect("play on");
+        }
+        let shown = feed.snapshot(at(millis));
+        let frame = shown.frame.expect("a match");
+        let missiles = frame.projectiles().iter().map(|missile| missile.pos);
+        let own: Vec<_> = frame
+            .units()
+            .map(|unit| unit.observation().pos)
+            .chain(missiles)
+            .collect();
+        let circles = collect_perspective_sight(&frame, frame.perspective());
+        let alone = circles
+            .iter()
+            .filter(|circle| !own.contains(&circle.pos))
+            .count();
+        (frame.projectiles().is_empty(), alone)
+    };
+    let start = Control::Seek(Tick::new(before.tick + FLOWN));
+    let flying = tell(&mut feed, Input::Transport(start));
+    let looks = [
+        Perspective::Spectator,
+        radiant,
+        Perspective::Team(Team::Dire),
+        Perspective::Spectator,
+    ];
+    let looks = looks.map(|eyes| tell(&mut feed, Input::Perspective(eyes)).1);
+    expect(
+        (flying, looks),
+        Expected::contract(
+            "missiles on their way, and nothing lit where none is",
+            ((false, 0), [0; 4]),
+        ),
+    );
 }

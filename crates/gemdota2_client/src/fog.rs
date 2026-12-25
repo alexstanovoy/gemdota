@@ -73,10 +73,13 @@ fn levels(rate: i64, [from, to]: [i64; 2]) -> u8 {
 /// brighten and darken over a quarter of a second of the match, as in the game.
 pub struct FogGrid {
     size: u32,
-    current: Vec<u8>,
-    /// What `current` is turning into.
-    target: Vec<u8>,
-    /// The time of the match `current` is of, in microseconds.
+    seen: Layer,
+    /// What is seen and what is around that. See `RIM`.
+    around: Layer,
+    /// How the ground is lit by both, with soft edges.
+    soft: Vec<u8>,
+    softener: Softener,
+    /// The time of the match the layers are of, in microseconds.
     shown_at: i64,
     initialized: bool,
     sight: SightEvaluator,
@@ -94,8 +97,10 @@ impl FogGrid {
         let len = (size as usize).saturating_mul(size as usize);
         Self {
             size,
-            current: vec![0; len],
-            target: vec![0; len],
+            seen: Layer::new(len),
+            around: Layer::new(len),
+            soft: vec![0; len],
+            softener: Softener::new(GAME_CELL),
             shown_at: 0,
             initialized: false,
             sight: SightEvaluator::new(),
@@ -115,9 +120,10 @@ impl FogGrid {
         [self.size, self.size]
     }
 
+    /// How much of each cell is seen, for the ground to be lit by.
     #[must_use]
     pub fn texels(&self) -> &[u8] {
-        &self.current
+        &self.soft
     }
 
     /// Bring the mask to the time of `frame`, over cooked `fog_bounds` (`[min_x, min_y, width,
@@ -147,12 +153,26 @@ impl FogGrid {
     /// Go on towards what was seen until `snapshot`, and from there to what `key` lets its side see
     /// until `now`, both in microseconds of the match.
     fn turn(&mut self, key: CacheKey, times: [i64; 2]) -> Option<FogPatch> {
-        let Changed { from, to } = self.go_on(key, times);
-        if from[0] >= to[0] {
+        let width = match &key {
+            CacheKey::Clear => None,
+            CacheKey::Team { bounds_bits, .. } => Some(f32::from_bits(bounds_bits[2])),
+        };
+        let changed = self.go_on(key, times);
+        if changed.is_empty() {
             return None;
         }
         self.minimap = None;
-        Some(self.patch(from, to))
+        if let Some(width) = width {
+            self.softener.fit(width / self.size as f32);
+        }
+        let side = self.size as usize;
+        let [seen, around] = [&self.seen.current, &self.around.current];
+        let light = |cell: usize| {
+            let [seen, around] = [seen[cell], around[cell]].map(|level| f32::from(level) / 255.0);
+            around * RIM_LIGHT + seen * (1.0 - RIM_LIGHT)
+        };
+        let changed = self.softener.soften(light, &mut self.soft, side, changed);
+        Some(self.patch(changed))
     }
 
     fn go_on(&mut self, key: CacheKey, [snapshot, now]: [i64; 2]) -> Changed {
@@ -168,7 +188,8 @@ impl FogGrid {
         let is_cut = went_back || last.is_none_or(|last| last != key && !last.turns_into(&key));
         self.last_key = Some(key);
         if is_cut {
-            self.current.copy_from_slice(&self.target);
+            self.seen.cut();
+            self.around.cut();
             self.shown_at = now;
             self.initialized = true;
             return Changed {
@@ -183,7 +204,10 @@ impl FogGrid {
     /// Work out what `key` lets its side see.
     fn look(&mut self, key: &CacheKey) {
         match key {
-            CacheKey::Clear => self.target.fill(255),
+            CacheKey::Clear => {
+                self.seen.target.fill(255);
+                self.around.target.fill(255);
+            }
             CacheKey::Team {
                 map_id,
                 bounds_bits,
@@ -200,7 +224,7 @@ impl FogGrid {
                     terrain,
                     pits,
                     forest,
-                    &mut self.target,
+                    [&mut self.seen.target, &mut self.around.target],
                 );
             }
         }
@@ -208,42 +232,18 @@ impl FogGrid {
 
     /// Turn every cell towards its target until `micros`, and tell which ones that changed.
     fn fade_to(&mut self, micros: i64) -> Changed {
-        let mut changed = Changed::default();
         let span = [self.shown_at, micros.max(self.shown_at)];
         self.shown_at = span[1];
-        let [brighter, darker] =
-            [FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE].map(|rate| levels(rate, span));
-        if brighter == 0 && darker == 0 {
-            return changed;
-        }
+        let speeds = [FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE].map(|rate| levels(rate, span));
         let side = (self.size as usize).max(1);
-        let rows = self.current.chunks_exact_mut(side);
-        for (y, (row, target)) in rows.zip(self.target.chunks_exact(side)).enumerate() {
-            if row == target {
-                continue;
-            }
-            let differs = |x: &usize| row[*x] != target[*x];
-            let first = (0..side).find(differs).unwrap_or(0);
-            let last = (0..side).rfind(differs).unwrap_or(0);
-            changed.join(Changed {
-                from: [first, y],
-                to: [last + 1, y + 1],
-            });
-            for (cell, &target) in row[first..=last].iter_mut().zip(&target[first..=last]) {
-                *cell = if *cell < target {
-                    cell.saturating_add(brighter).min(target)
-                } else {
-                    cell.saturating_sub(darker).max(target)
-                };
-            }
-        }
+        let mut changed = self.seen.turn(side, speeds);
+        changed.join(self.around.turn(side, speeds));
         changed
     }
 
-    /// The cells from the column and row `from` up to `to`.
-    fn patch(&self, from: [usize; 2], to: [usize; 2]) -> FogPatch {
+    fn patch(&self, Changed { from, to }: Changed) -> FogPatch {
         let side = self.size as usize;
-        let rows = (from[1]..to[1]).map(|y| &self.current[y * side + from[0]..y * side + to[0]]);
+        let rows = (from[1]..to[1]).map(|y| &self.soft[y * side + from[0]..y * side + to[0]]);
         FogPatch {
             origin: from.map(|at| at as u32),
             size: [0, 1].map(|axis| (to[axis] - from[axis]) as u32),
@@ -258,7 +258,7 @@ impl FogGrid {
         let cell = |at: f32, min: f32, side: f32| ((at - min) / side * size).clamp(0.0, size - 1.0);
         let [column, row] = [cell(x, min_x, width), cell(y, min_y, height)];
         let index = row as usize * self.size as usize + column as usize;
-        self.current.get(index).is_none_or(|&seen| seen > 127)
+        self.seen.current.get(index).is_none_or(|&seen| seen > 127)
     }
 
     /// The fog of the world as of the last `update` as the minimap has it, cell by cell, so that
@@ -308,8 +308,57 @@ impl FogGrid {
         let cells = rows
             .iter()
             .flat_map(|row| columns.iter().map(move |column| row * side + column));
-        let alpha = cells.map(|cell| dark(self.current[cell])).collect();
+        let alpha = cells.map(|cell| dark(self.seen.current[cell])).collect();
         MinimapFog::new([side as u16; 2], alpha)
+    }
+}
+
+/// How much of each cell is seen, and what that is turning into.
+struct Layer {
+    current: Vec<u8>,
+    target: Vec<u8>,
+}
+
+impl Layer {
+    fn new(len: usize) -> Self {
+        Self {
+            current: vec![0; len],
+            target: vec![0; len],
+        }
+    }
+
+    fn cut(&mut self) {
+        self.current.copy_from_slice(&self.target);
+    }
+
+    /// Turn every cell of rows `side` long towards its target by so many levels at most, and tell
+    /// which ones that changed.
+    fn turn(&mut self, side: usize, [brighter, darker]: [u8; 2]) -> Changed {
+        let mut changed = Changed::default();
+        if brighter == 0 && darker == 0 {
+            return changed;
+        }
+        let rows = self.current.chunks_exact_mut(side);
+        for (y, (row, target)) in rows.zip(self.target.chunks_exact(side)).enumerate() {
+            if row == target {
+                continue;
+            }
+            let differs = |x: &usize| row[*x] != target[*x];
+            let first = (0..side).find(differs).unwrap_or(0);
+            let last = (0..side).rfind(differs).unwrap_or(0);
+            changed.join(Changed {
+                from: [first, y],
+                to: [last + 1, y + 1],
+            });
+            for (cell, &target) in row[first..=last].iter_mut().zip(&target[first..=last]) {
+                *cell = if *cell < target {
+                    cell.saturating_add(brighter).min(target)
+                } else {
+                    cell.saturating_sub(darker).max(target)
+                };
+            }
+        }
+        changed
     }
 }
 
@@ -330,6 +379,18 @@ impl Default for Changed {
 }
 
 impl Changed {
+    fn is_empty(&self) -> bool {
+        self.from[0] >= self.to[0]
+    }
+
+    /// All that is no farther from it than so many of `side` cells.
+    fn grown(self, by: usize, side: usize) -> Self {
+        Self {
+            from: self.from.map(|at| at.saturating_sub(by)),
+            to: self.to.map(|at| (at + by).min(side)),
+        }
+    }
+
     fn join(&mut self, other: Self) {
         for axis in [0, 1] {
             self.from[axis] = self.from[axis].min(other.from[axis]);
@@ -338,8 +399,119 @@ impl Changed {
     }
 }
 
-/// Rasterize authorized `SightCircle`s into row-major R8 `out` (`row 0` = minimum world Y)
-/// using `dotaoss_core::SightBlock::spot_clear` for exact simulation parity.
+/// How wide the cells of the game are, in units. [source: dota_fow_grid_size]
+const GAME_CELL: f32 = 64.0;
+/// The ground has some light so far beyond where a unit sees to, if nothing is in the way, and that
+/// much of it. Neither units nor the minimap show anything there. [source: film of build 7029]
+const RIM: f32 = 256.0;
+const RIM_LIGHT: f32 = 0.65;
+/// Where the game looks at the fog to soften it along an axis, in cells of its own from the middle,
+/// and how much of each it takes. [source: materials/dev/fow_blur.vmat]
+const LOOKS: [(f32, f32); 5] = [
+    (-3.0, 0.004_433),
+    (-1.182_425, 0.296_042),
+    (0.0, 0.399_05),
+    (1.182_425, 0.296_042),
+    (3.0, 0.004_433),
+];
+/// How far what was softened along an axis turns into its square, so that the dark closes in.
+const SQUARED: f32 = 0.8;
+/// No cell of ours is so small that one of the game's holds more of them.
+const MOST_REACH: usize = 16;
+
+/// Gives the fog the soft edges it has in the game, which blurs it along one axis and then along the
+/// other.
+struct Softener {
+    cell: f32,
+    /// How much is taken of either cell so many steps away. The cell itself counts as both of those
+    /// no step away.
+    shares: Vec<f32>,
+    /// The fog after the first axis.
+    half: Vec<f32>,
+    /// A row of the fog with its ends drawn out.
+    line: Vec<f32>,
+}
+
+impl Softener {
+    fn new(cell: f32) -> Self {
+        let mut softener = Self {
+            cell: 0.0,
+            shares: Vec::new(),
+            half: Vec::new(),
+            line: Vec::new(),
+        };
+        softener.fit(cell);
+        softener
+    }
+
+    /// Works for cells of so many units from now on.
+    fn fit(&mut self, cell: f32) {
+        if self.cell == cell {
+            return;
+        }
+        self.cell = cell;
+        self.shares = vec![0.0; MOST_REACH + 2];
+        for (at, share) in LOOKS {
+            let at = (at * GAME_CELL / cell).abs().min(MOST_REACH as f32);
+            let [near, part] = [at.trunc(), at.fract()];
+            self.shares[near as usize] += share / 2.0 * (1.0 - part);
+            self.shares[near as usize + 1] += share / 2.0 * part;
+        }
+        let used = self.shares.iter().rposition(|share| *share > 0.0);
+        self.shares.truncate(used.map_or(1, |last| last + 1));
+    }
+
+    /// Softens all that a change of `light` changes, and tells where that is.
+    fn soften(
+        &mut self,
+        light: impl Fn(usize) -> f32,
+        soft: &mut [u8],
+        side: usize,
+        changed: Changed,
+    ) -> Changed {
+        let reach = self.shares.len() - 1;
+        let wide = changed.grown(reach, side);
+        let [left, right] = [wide.from[0], wide.to[0]];
+        self.half.resize(soft.len(), 0.0);
+        for y in changed.from[1]..changed.to[1] {
+            let columns = (left..right + 2 * reach).map(|x| x.saturating_sub(reach).min(side - 1));
+            self.line.clear();
+            self.line.extend(columns.map(|x| light(y * side + x)));
+            let beside = |step| [&self.line[reach - step..], &self.line[reach + step..]];
+            let row = &mut self.half[y * side..];
+            blend(&self.shares, beside, &mut row[left..right]);
+        }
+        // Rows beside those that changed are as they were after the first axis.
+        for y in wide.from[1]..wide.to[1] {
+            let row = |y: usize| &self.half[y * side + left..y * side + right];
+            let beside = |step| [row(y.saturating_sub(step)), row((y + step).min(side - 1))];
+            self.line.resize(right - left, 0.0);
+            blend(&self.shares, beside, &mut self.line);
+            let soft = &mut soft[y * side + left..y * side + right];
+            for (soft, light) in soft.iter_mut().zip(&self.line) {
+                *soft = (light * 255.0 + 0.5) as u8;
+            }
+        }
+        wide
+    }
+}
+
+/// What the cells so many steps on either side of each make of a line.
+fn blend<'a>(shares: &[f32], beside: impl Fn(usize) -> [&'a [f32]; 2], line: &mut [f32]) {
+    line.fill(0.0);
+    for (step, share) in shares.iter().enumerate() {
+        let [before, after] = beside(step);
+        for ((sum, before), after) in line.iter_mut().zip(before).zip(after) {
+            *sum += share * (before + after);
+        }
+    }
+    for sum in line {
+        *sum *= 1.0 - SQUARED + SQUARED * *sum;
+    }
+}
+
+/// Rasterize authorized `SightCircle`s into row-major R8 `seen` (`row 0` = minimum world Y), and the
+/// same with their `RIM` into `around`, using `dotaoss_core::SightBlock::spot_clear` for exact simulation parity.
 pub fn rasterize_sight_block(
     size: u32,
     fog_bounds: [f32; 4],
@@ -347,10 +519,11 @@ pub fn rasterize_sight_block(
     terrain: &Terrain,
     pits: &[PitZone],
     forest: &SightBlock,
-    out: &mut [u8],
+    [seen, around]: [&mut [u8]; 2],
 ) {
     let side = size as usize;
-    out.fill(0);
+    seen.fill(0);
+    around.fill(0);
     let [min_x, min_y, span_x, span_y] = fog_bounds;
     if side == 0 || !(span_x > 0.0 && span_y > 0.0) || !fog_bounds.iter().all(|v| v.is_finite()) {
         return;
@@ -359,8 +532,6 @@ pub fn rasterize_sight_block(
     let cell_y = span_y / side as f32;
     let inv_cell_x = cell_x.recip();
     let inv_cell_y = cell_y.recip();
-    let feather = cell_x.max(cell_y) * 1.5;
-
     for src in sources {
         let r = src.radius.raw as f32 * Q16_INV;
         if !(r > 0.0 && r.is_finite()) {
@@ -369,25 +540,24 @@ pub fn rasterize_sight_block(
         let sx = src.pos.x.raw as f32 * Q16_INV;
         let sy = src.pos.y.raw as f32 * Q16_INV;
         let viewer_tier = terrain.tier(src.pos);
-        let inner = (r - feather).max(0.0);
         let r2 = r * r;
-        let inner2 = inner * inner;
-        let inv_band = if r > inner { (r - inner).recip() } else { 0.0 };
+        let rim = r + RIM;
+        let rim2 = rim * rim;
 
-        let col0 = (libm::floorf((sx - r - min_x) * inv_cell_x) as isize)
+        let col0 = (libm::floorf((sx - rim - min_x) * inv_cell_x) as isize)
             .clamp(0, side as isize - 1) as usize;
-        let col1 = (libm::ceilf((sx + r - min_x) * inv_cell_x) as isize).clamp(0, side as isize - 1)
-            as usize;
-        let row0 = (libm::floorf((sy - r - min_y) * inv_cell_y) as isize)
+        let col1 = (libm::ceilf((sx + rim - min_x) * inv_cell_x) as isize)
             .clamp(0, side as isize - 1) as usize;
-        let row1 = (libm::ceilf((sy + r - min_y) * inv_cell_y) as isize).clamp(0, side as isize - 1)
-            as usize;
+        let row0 = (libm::floorf((sy - rim - min_y) * inv_cell_y) as isize)
+            .clamp(0, side as isize - 1) as usize;
+        let row1 = (libm::ceilf((sy + rim - min_y) * inv_cell_y) as isize)
+            .clamp(0, side as isize - 1) as usize;
 
         for row in row0..=row1 {
             let wy = min_y + (row as f32 + 0.5) * cell_y;
             let dy = wy - sy;
             let dy2 = dy * dy;
-            if dy2 >= r2 {
+            if dy2 >= rim2 {
                 continue;
             }
             let wy_fixed = Fixed {
@@ -395,14 +565,13 @@ pub fn rasterize_sight_block(
             };
             let base = row * side;
             for col in col0..=col1 {
-                // Nothing lights a cell further than fully, so spare it the line of sight.
-                if out[base + col] == u8::MAX {
-                    continue;
-                }
                 let wx = min_x + (col as f32 + 0.5) * cell_x;
                 let dx = wx - sx;
                 let d2 = dx * dx + dy2;
-                if d2 >= r2 {
+                let is_near = d2 < r2;
+                // Spare a cell the line of sight that has got all it can get from this one.
+                let had = if is_near { &*seen } else { &*around };
+                if d2 >= rim2 || had[base + col] == u8::MAX {
                     continue;
                 }
                 let at = Vec2 {
@@ -418,17 +587,9 @@ pub fn rasterize_sight_block(
                 if !forest.spot_clear(src.pos, viewer_tier, src.flying, at, target_tier, pits) {
                     continue;
                 }
-                let v = if d2 <= inner2 || inv_band == 0.0 {
-                    255
-                } else {
-                    let dist = libm::sqrtf(d2);
-                    let t = (1.0 - (dist - inner) * inv_band).clamp(0.0, 1.0);
-                    let smooth = t * t * (3.0 - 2.0 * t);
-                    libm::roundf(smooth * 255.0) as u8
-                };
-                let slot = &mut out[base + col];
-                if v > *slot {
-                    *slot = v;
+                around[base + col] = u8::MAX;
+                if is_near {
+                    seen[base + col] = u8::MAX;
                 }
             }
         }
@@ -441,6 +602,25 @@ mod tests {
     use dotaoss_core::{map_of, terrain_of};
 
     const DOTA_BOUNDS: [f32; 4] = [-256.0, -256.0, 18944.0, 18944.0];
+
+    /// What these see on the Dota map.
+    fn seen_by(
+        sources: &[SightCircle],
+        (terrain, pits, forest): (&Terrain, &[PitZone], &SightBlock),
+    ) -> Vec<u8> {
+        let mut layers = [(); 2].map(|()| vec![0; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize]);
+        rasterize_sight_block(
+            FOG_GRID_SIZE,
+            DOTA_BOUNDS,
+            sources,
+            terrain,
+            pits,
+            forest,
+            layers.each_mut().map(Vec::as_mut_slice),
+        );
+        let [seen, _] = layers;
+        seen
+    }
 
     fn sample_world(buf: &[u8], size: u32, bounds: [f32; 4], at: Vec2) -> u8 {
         let wx = at.x.raw as f32 * Q16_INV;
@@ -456,19 +636,7 @@ mod tests {
     fn units_standing_together_light_every_cell_as_well_as_the_best_of_them_alone() {
         let mut eval = SightEvaluator::new();
         let (terrain, pits, forest) = eval.sync(MapId::DOTA, &[], &[]);
-        let light = |sources: &[SightCircle]| {
-            let mut lit = vec![0_u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
-            rasterize_sight_block(
-                FOG_GRID_SIZE,
-                DOTA_BOUNDS,
-                sources,
-                terrain,
-                pits,
-                forest,
-                &mut lit,
-            );
-            lit
-        };
+        let light = |sources: &[SightCircle]| seen_by(sources, (terrain, pits, forest));
         let unit = |x, y, radius, flying| SightCircle {
             pos: Vec2::from_ints(x, y),
             radius: Fixed::from_int(radius),
@@ -487,7 +655,7 @@ mod tests {
                 *best = lit.max(*best);
             }
         }
-        assert!(best.iter().any(|lit| (1..u8::MAX).contains(lit)));
+        assert!(best.iter().any(|lit| *lit > 0));
         assert!(light(&units) == best, "a unit changed what another lights");
         let reversed: Vec<_> = units.iter().rev().copied().collect();
         assert!(light(&reversed) == best, "the order of the units matters");
@@ -505,20 +673,14 @@ mod tests {
             .find(|&p| terrain.tier(p) > low_tier)
             .expect("mid river to Radiant high-ground step");
 
-        let mut ground_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
-        rasterize_sight_block(
-            FOG_GRID_SIZE,
-            DOTA_BOUNDS,
+        let ground_buf = seen_by(
             &[SightCircle {
                 pos: low,
                 radius: Fixed::from_int(1400),
                 flying: false,
                 cone: None,
             }],
-            terrain,
-            pits,
-            forest,
-            &mut ground_buf,
+            (terrain, pits, forest),
         );
         assert_eq!(
             sample_world(&ground_buf, FOG_GRID_SIZE, DOTA_BOUNDS, low),
@@ -530,20 +692,14 @@ mod tests {
             "ground vision must not see uphill onto higher cliff tier"
         );
 
-        let mut flying_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
-        rasterize_sight_block(
-            FOG_GRID_SIZE,
-            DOTA_BOUNDS,
+        let flying_buf = seen_by(
             &[SightCircle {
                 pos: low,
                 radius: Fixed::from_int(1400),
                 flying: true,
                 cone: None,
             }],
-            terrain,
-            pits,
-            forest,
-            &mut flying_buf,
+            (terrain, pits, forest),
         );
         assert_eq!(
             sample_world(&flying_buf, FOG_GRID_SIZE, DOTA_BOUNDS, high),
@@ -588,51 +744,24 @@ mod tests {
             flying: false,
             cone: None,
         }];
-        let mut standing_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
         let (t, p, f_stand) = eval.sync(MapId::DOTA, &[], &[]);
-        rasterize_sight_block(
-            FOG_GRID_SIZE,
-            DOTA_BOUNDS,
-            &src,
-            t,
-            p,
-            f_stand,
-            &mut standing_buf,
-        );
+        let standing_buf = seen_by(&src, (t, p, f_stand));
         assert_eq!(
             sample_world(&standing_buf, FOG_GRID_SIZE, DOTA_BOUNDS, behind),
             0,
             "standing tree must block ground sight behind it"
         );
 
-        let mut felled_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
         let (t, p, f_felled) = eval.sync(MapId::DOTA, &[tree_idx], &[]);
-        rasterize_sight_block(
-            FOG_GRID_SIZE,
-            DOTA_BOUNDS,
-            &src,
-            t,
-            p,
-            f_felled,
-            &mut felled_buf,
-        );
+        let felled_buf = seen_by(&src, (t, p, f_felled));
         assert_eq!(
             sample_world(&felled_buf, FOG_GRID_SIZE, DOTA_BOUNDS, behind),
             255,
             "felling the tree via WorldView::felled_trees must immediately open sight"
         );
 
-        let mut replanted_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
         let (t, p, f_planted) = eval.sync(MapId::DOTA, &[tree_idx], &[trees[tree_idx as usize]]);
-        rasterize_sight_block(
-            FOG_GRID_SIZE,
-            DOTA_BOUNDS,
-            &src,
-            t,
-            p,
-            f_planted,
-            &mut replanted_buf,
-        );
+        let replanted_buf = seen_by(&src, (t, p, f_planted));
         assert_eq!(
             sample_world(&replanted_buf, FOG_GRID_SIZE, DOTA_BOUNDS, behind),
             0,
@@ -655,7 +784,7 @@ mod tests {
     /// A dark grid of `size` that turns bright from the start of the match on.
     fn dawning(size: u32) -> FogGrid {
         let mut grid = FogGrid::new(size);
-        grid.target.fill(255);
+        grid.seen.target.fill(255);
         grid
     }
 
@@ -664,16 +793,16 @@ mod tests {
         let mut grid = dawning(1);
         let mut level_at = |micros| {
             grid.fade_to(micros);
-            grid.texels()[0]
+            grid.seen.current[0]
         };
         assert_eq!(
             [0, 62_500, 125_000, 249_000, 250_000].map(&mut level_at),
             [0, 63, 127, 253, 255]
         );
-        grid.target.fill(0);
+        grid.seen.target.fill(0);
         let mut level_at = |micros| {
             grid.fade_to(micros);
-            grid.texels()[0]
+            grid.seen.current[0]
         };
         assert_eq!([375_000, 500_000].map(&mut level_at), [128, 0]);
     }
@@ -685,7 +814,7 @@ mod tests {
             for micros in (0..100_000).step_by(frame_micros).chain([100_000]) {
                 grid.fade_to(micros);
             }
-            grid.texels()[0]
+            grid.seen.current[0]
         };
         assert_eq!(
             [100_000, 33_333, 6_944, 500].map(at_a_tenth_of_a_second),
@@ -697,13 +826,13 @@ mod tests {
     fn nothing_fades_towards_a_time_that_has_passed() {
         let mut grid = dawning(1);
         grid.fade_to(125_000);
-        let shown = grid.texels()[0];
+        let shown = grid.seen.current[0];
         assert_eq!(
             grid.fade_to(50_000).from,
             [usize::MAX; 2],
             "nothing changes"
         );
-        assert_eq!(grid.texels(), [shown]);
+        assert_eq!(grid.seen.current, [shown]);
     }
 
     /// What a flying unit sees that stands alone at a point of the map.
@@ -759,7 +888,7 @@ mod tests {
         let alone = |key| {
             let mut grid = FogGrid::new(SIZE);
             grid.turn(key, [0; 2]);
-            grid.current
+            grid.soft
         };
         let [here, there] = [|| seen_from(4_000, 4_000), || seen_from(12_000, 12_000)];
         let mut grid = FogGrid::new(SIZE);
@@ -770,30 +899,76 @@ mod tests {
 
         // From there on it goes by the clock as it is, and may go back while the fog still turns.
         grid.turn(here(), [1_000_000, 1_100_000]);
-        assert!(grid.texels().iter().any(|level| (1..255).contains(level)));
         assert_ne!(grid.texels(), alone(here()));
         grid.turn(here(), [500_000; 2]);
         assert_eq!(grid.texels(), alone(here()));
     }
 
     #[test]
-    fn the_patches_of_a_fade_hold_every_cell_that_changes_and_no_more_around_them() {
-        let mut grid = FogGrid::new(8);
-        for cell in [2 * 8 + 3, 5 * 8 + 6] {
-            grid.target[cell] = 255;
-        }
-        let mut shown = vec![0; 64];
+    fn the_patches_of_a_fade_hold_every_cell_that_changes_and_little_around_them() {
+        const SIZE: usize = 256;
+        let whole = |key: CacheKey| {
+            let mut grid = FogGrid::new(SIZE as u32);
+            grid.turn(key, [0; 2]);
+            grid.soft
+        };
+        let mut grid = FogGrid::new(SIZE as u32);
+        let first = grid.turn(seen_from(4_000, 4_000), [0; 2]).expect("all");
+        let mut shown = first.bytes;
         for micros in [100_000, 200_000, 300_000] {
-            let Changed { from, to } = grid.fade_to(micros);
-            let patch = grid.patch(from, to);
-            assert_eq!([patch.origin, patch.size], [[3, 2], [4, 4]]);
-            for (row, cells) in patch.bytes.chunks(4).enumerate() {
-                let start = (2 + row) * 8 + 3;
-                shown[start..start + 4].copy_from_slice(cells);
+            let patch = grid.turn(seen_from(4_300, 4_000), [0, micros]);
+            let patch = patch.expect("it turns");
+            let [width, height] = patch.size.map(|size| size as usize);
+            assert!(width.max(height) < 70, "{:?}", patch.size);
+            for (row, cells) in patch.bytes.chunks(width).enumerate() {
+                let start = (patch.origin[1] as usize + row) * SIZE + patch.origin[0] as usize;
+                shown[start..start + width].copy_from_slice(cells);
             }
-            assert_eq!(shown, grid.texels());
+            assert!(shown == grid.texels(), "a cell changed beside them");
         }
-        assert_eq!(shown, grid.target);
+        assert!(
+            shown == whole(seen_from(4_300, 4_000)),
+            "not as it is there"
+        );
+    }
+
+    /// How much of the light the ground has so far from one that sees freely as far as `sees`.
+    fn light_around(sees: i32, away: std::ops::Range<i32>) -> f32 {
+        const AT: [i32; 2] = [9_216, 9_216];
+        let mut key = seen_from(AT[0], AT[1]);
+        if let CacheKey::Team { sources, .. } = &mut key {
+            sources[0].radius = Fixed::from_int(sees);
+        }
+        let mut grid = FogGrid::new(FOG_GRID_SIZE);
+        grid.turn(key, [0; 2]);
+        let cells = (0..FOG_GRID_SIZE * FOG_GRID_SIZE).filter(|cell| {
+            let middle = |at: u32| DOTA_BOUNDS[0] + (at as f32 + 0.5) * 74.0;
+            let [x, y] = [cell % FOG_GRID_SIZE, cell / FOG_GRID_SIZE].map(middle);
+            let far = libm::hypotf(x - AT[0] as f32, y - AT[1] as f32);
+            far >= away.start as f32 && far < away.end as f32
+        });
+        let lit: Vec<_> = cells.map(|cell| grid.texels()[cell as usize]).collect();
+        lit.iter().copied().map(f32::from).sum::<f32>() / 255.0 / lit.len() as f32
+    }
+
+    /// Two viewers over the same place, filmed by day and by night in build 7029.
+    #[test]
+    fn the_light_of_what_is_seen_goes_out_as_far_beyond_it_as_in_the_game() {
+        const FILM: [(i32, [f32; 7]); 2] = [
+            (400, [1.0, 0.97, 0.725, 0.35, 0.185, 0.08, 0.02]),
+            (600, [1.0, 0.97, 0.755, 0.425, 0.21, 0.075, 0.02]),
+        ];
+        for (sees, film) in FILM {
+            let from = sees - 300;
+            let rings = (0..).map(|ring| from + 100 * ring);
+            for (at, film) in rings.zip(film) {
+                let light = light_around(sees, at..at + 100);
+                assert!(
+                    (light - film).abs() < 0.08,
+                    "{sees} at {at}: {light}, not {film}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -839,16 +1014,7 @@ mod tests {
             flying: true,
             cone: Some(cone),
         }];
-        let mut alone_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
-        rasterize_sight_block(
-            FOG_GRID_SIZE,
-            DOTA_BOUNDS,
-            &sniper_only,
-            terrain,
-            pits,
-            forest,
-            &mut alone_buf,
-        );
+        let alone_buf = seen_by(&sniper_only, (terrain, pits, forest));
         assert_eq!(
             sample_world(&alone_buf, FOG_GRID_SIZE, DOTA_BOUNDS, sniper_pos),
             255,
@@ -886,16 +1052,7 @@ mod tests {
                 cone: None,
             },
         ];
-        let mut ally_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
-        rasterize_sight_block(
-            FOG_GRID_SIZE,
-            DOTA_BOUNDS,
-            &with_ally,
-            terrain,
-            pits,
-            forest,
-            &mut ally_buf,
-        );
+        let ally_buf = seen_by(&with_ally, (terrain, pits, forest));
         assert_eq!(
             sample_world(&ally_buf, FOG_GRID_SIZE, DOTA_BOUNDS, front),
             255,

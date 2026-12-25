@@ -117,20 +117,26 @@ fn brightness(frame: &FrameCapture, at: [usize; 2]) -> i32 {
     (30 * r + 59 * g + 11 * b) / 100
 }
 
-/// Every fourth pixel of the world, clear of the panels of the HUD.
-fn world() -> impl Iterator<Item = [usize; 2]> {
-    let rows = (120..780).step_by(4);
-    rows.flat_map(|y| (20..1900).step_by(4).map(move |x| [x, y]))
+/// How bright the world is on each square of 32 pixels that is clear of the panels of the HUD, by every
+/// fourth pixel of it. The waves of the river even out over one so large.
+fn squares(frame: &FrameCapture) -> impl Iterator<Item = i32> + '_ {
+    const SIDE: usize = 32;
+    let across = |from| (from..from + SIDE).step_by(4);
+    let corners = (120..760).step_by(SIDE);
+    let corners = corners.flat_map(|y| (20..1876).step_by(SIDE).map(move |x| [x, y]));
+    corners.map(move |[left, top]| {
+        let pixels = across(top).flat_map(|y| across(left).map(move |x| [x, y]));
+        pixels.map(|at| brightness(frame, at)).sum()
+    })
 }
 
 /// How lit the ground still is that is `lit` in one picture and `dark` in another, in hundredths.
 fn lit_share(name: &str, lit: &str, dark: &str) -> i32 {
-    /// What lies in the fog is at least this much darker.
-    const VEIL: i32 = 12;
-    let [now, lit, dark] = [name, lit, dark].map(frame);
+    /// What lies in the fog is at least this much darker, on each of the pixels of a square.
+    const VEIL: i32 = 12 * 64;
+    let [now, lit, dark] = [name, lit, dark].map(|name| squares(frame(name)));
     let (mut above, mut whole) = (0, 0);
-    for at in world() {
-        let [now, lit, dark] = [now, lit, dark].map(|frame| brightness(frame, at));
+    for ((now, lit), dark) in now.zip(lit).zip(dark) {
         if lit - dark > VEIL {
             above += now - dark;
             whole += lit - dark;
@@ -139,11 +145,12 @@ fn lit_share(name: &str, lit: &str, dark: &str) -> i32 {
     if whole < 100_000 {
         panic!("night leaves only {whole} of the picture in the fog");
     }
-    100 * above / whole
+    // Whole hundredths, the nearest.
+    (100 * above + whole / 2).div_euclid(whole)
 }
 
 /// How much of it the river alone, which flows on, makes look lit.
-const RIVER_FLOWS: i32 = 2;
+const RIVER_FLOWS: i32 = 1;
 
 /// Whether each is less than the one before by some, but not by nearly everything.
 fn goes_down_in_steps(shares: &[i32]) -> bool {
@@ -269,9 +276,20 @@ impl Watcher {
     }
 }
 
-/// How many cells of the fog are on their way.
-fn turning(fog: &[u8]) -> usize {
-    fog.iter().filter(|level| (1..255).contains(*level)).count()
+/// Of the cells of the fog that night changes, how many are as they were by day, how many on their way
+/// and how many as they are by night. Those along the edge of what is seen are never all light or all
+/// dark.
+fn turning(fog: &[u8], [by_day, by_night]: [&[u8]; 2]) -> [usize; 3] {
+    let cells = fog.iter().zip(by_day.iter().zip(by_night));
+    let changing = cells.filter(|(_, (day, night))| day != night);
+    changing.fold([0; 3], |[day, between, night], (now, ends)| {
+        let [is_day, is_night] = [now == ends.0, now == ends.1];
+        [
+            day + usize::from(is_day),
+            between + usize::from(!is_day && !is_night),
+            night + usize::from(is_night),
+        ]
+    })
 }
 
 #[test]
@@ -282,6 +300,7 @@ fn the_fog_turns_the_same_way_again_after_a_jump_back_and_at_any_frame_rate() {
     let mut watcher = Watcher::of(&spec);
     let by_day = watcher.seek(before);
     let first = watcher.play(halfway, 12);
+    let by_night = watcher.play(2 * FADE as u64, 12);
     let taken_back = watcher.seek(before);
     let again = watcher.play(halfway, 12);
     watcher.seek(before);
@@ -297,14 +316,11 @@ fn the_fog_turns_the_same_way_again_after_a_jump_back_and_at_any_frame_rate() {
     newcomer.seek(spec.tick + 3);
     let of_the_others_alone = newcomer.fog();
 
-    println!(
-        "cells on their way: {} by day, {} halfway",
-        turning(&by_day),
-        turning(&first)
-    );
+    let [day, between, night] = turning(&first, [&by_day, &by_night]);
+    println!("halfway {day} cells are as by day, {between} on their way, {night} as by night");
     expect(
         [
-            turning(&first) > 4 * turning(&by_day),
+            between > 4 * (day + night),
             taken_back == by_day,
             again == first,
             at_a_high_rate == first,
