@@ -443,7 +443,8 @@ impl Tick<'_> {
     }
 
     /// What a spell does later, on its caster or where it was aimed. Whoever is not told where that
-    /// is hears it where it strikes. What moves on from there is a course of its own.
+    /// is hears it where it strikes, and nothing of one that strikes nobody, until a fact tells of
+    /// that too. What moves on from there is a course of its own.
     fn go_on(
         &mut self,
         id: u64,

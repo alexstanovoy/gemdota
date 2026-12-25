@@ -46,15 +46,16 @@ the same ticks, and Native and Web pull the same samples from it.
   rolls on from there. The values of the ability do, by its level and by the orbs and the talents of
   its caster, and the rows `after:` and `rolls:` name them. Whoever is told where the cast was aimed
   hears each of these on its moment. Whoever is not hears the blast where and when it deals its
-  damage, and of a spell that strikes again and again each strike, however many there are. A spell
-  that winds up on its caster is no longer heard once its effect there is gone, for then the caster
-  has fallen or has called it off. No view tells of what is under way. So what a viewer was told of
-  a cast is kept until the session ends: a meteor is heard to roll on from where it is, and a blast
-  on its moment, once a client that fell more than three seconds behind a match has caught up, a
-  recording was taken back, or it is watched from the same side again. What one viewer was told is
-  never given to another: neither to the other side nor to or from whoever watches both. A session
-  that is left takes all of it along. The Reconnect button opens a new one, which knows of no cast.
-  A match under way has no seat for it anyway, for the client says hello without the key of its own.
+  damage, and of a spell that strikes again and again each strike, however many there are. That is
+  less than in the game, for want of facts: see the known gaps. A spell that winds up on its caster
+  is no longer heard once its effect there is gone, for then the caster has fallen or has called it
+  off. No view tells of what is under way. So what a viewer was told of a cast is kept until the
+  session ends: a meteor is heard to roll on from where it is, and a blast on its moment, once a
+  client that fell more than three seconds behind a match has caught up, a recording was taken back,
+  or it is watched from the same side again. What one viewer was told is never given to another:
+  neither to the other side nor to or from whoever watches both. A session that is left takes all of
+  it along. The Reconnect button opens a new one, which knows of no cast. A match under way has no
+  seat for it anyway, for the client says hello without the key of its own.
 - **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
   withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
   where the aimed unit stands, or else the caster.
@@ -62,12 +63,13 @@ the same ticks, and Native and Web pull the same samples from it.
   every missile that has a sound. Nothing else can sound. What was seen to fall can be heard there
   for ten more seconds, so the last blow and the last words are whole. A frame only moves those
   emitters. Purse, bag and refusals go to the player alone. The far end of an enemy's teleport is
-  heard only where the viewer has eyes on it. Stock keeps some
-  cues of a spell to the side of its caster: the warning of a Light Strike Array, a Torrent, a
-  Ghostship, a Nether Blast, a Sun Strike, a Firestorm and a Pit of Malice, and the first sound of
-  a Dark Pact, an Epicenter, a Powershot and a Global Silence, of which the other side has one of
-  its own. The rows `result:allies`, `phase:allies` and `result:enemies` do the same. What follows
-  is for everyone. Whoever watches both sides hears what the caster's side does.
+  heard only where the viewer has eyes on it. Stock keeps twelve cues of a spell to the side of its
+  caster: the warning of a Light Strike Array, a Torrent, a Ghostship, a Nether Blast, a Sun Strike,
+  a Firestorm and a Pit of Malice, and the first sound of a Dark Pact, an Epicenter, a Powershot and
+  a Global Silence, of which the other side has one of its own. This was heard from build 7029 with
+  a hero on either side, so an enemy is not to hear these, whatever more it is told one day. The
+  rows `result:allies`, `phase:allies` and `result:enemies` do the same. What follows is for
+  everyone. Whoever watches both sides hears what the caster's side does.
 - **What a pointer is answered with.** Nothing, unless the style of the control names a sound or the
   control does something that has one. In build 7029 a hero card sounds as the pointer comes, a
   small button as it is pressed, a page of the menu and the shop as they open. No control sounds
@@ -89,13 +91,21 @@ the same ticks, and Native and Web pull the same samples from it.
 - **Faces.** The line that sounds moves the vertices of its speaker through the flex rules of the
   model, in the world and on the portrait.
 
-Known gaps: an enemy is told that a spell is wound up and not which, and hears no wind-up. Nor is it
-told where a Chaos Meteor rolls or an Ice Vortex lies, and it does not hear them go on. A blast that
-strikes nobody is silent for the other side. Nobody tells of a cast again. A client that comes to a
-match in the middle, be it for the first time or in a new session, or a recording that is taken to a
-moment whose casts it has not played for this side, therefore does not hear a meteor roll, a vortex
-pull or a blast come that were cast before, and an enemy that burns already hears the meteor land
-once more. So it is after every change to a side that has not been watched until then. Of a recording, the feed reads the
+Known gap: an enemy hears less of a spell than in the game. This is not how it should be. In build
+7029 both sides hear all of a spell but the twelve cues above. Here the server does not tell the
+other side enough to play it. The facts that are missing are listed in `DOTAOSS-NEEDS.md`, and once
+they are told these are to be heard:
+
+- The wind-up of a spell. An enemy is told that one is wound up and not which. Those of a Firestorm,
+  a Pit of Malice and an Epicenter stay with the side of the caster even then.
+- A Chaos Meteor that rolls and an Ice Vortex that pulls. An enemy is not told where they are.
+- A blast that strikes nobody. An enemy is told of no more than the damage that one deals.
+
+Other known gaps: nobody tells of a cast again. A client that comes to a match in the middle, be it
+for the first time or in a new session, or a recording that is taken to a moment whose casts it has
+not played for this side, therefore does not hear a meteor roll, a vortex pull or a blast come that
+were cast before, and an enemy that burns already hears the meteor land once more. So it is after
+every change to a side that has not been watched until then. Of a recording, the feed reads the
 ticks from the last keyframe on, but hands on none before that moment. Of the meteors that a talent
 adds, and of the strikes of Cataclysm, one is heard. The end of a Kinetic Field and of an Earth
 Splitter is not bound. The stance that Kez takes and whether Morphling replicates or returns are not

@@ -177,8 +177,9 @@ impl Soundtrack {
         self.grants.bodies.extend(gone);
     }
 
-    /// Grant what the casts of this tick send on its way, and all that is still under way. The other
-    /// side is not told where a cast is aimed. One that is over fades where it came to.
+    /// Grant what the casts of this tick send on its way, and all that is still under way. One that
+    /// is over fades where it came to. The server does not tell the other side yet where a cast is
+    /// aimed, so an enemy does not hear one go on, though it would in the game.
     fn grant_courses(
         &mut self,
         context: &TickContext<'_>,

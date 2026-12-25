@@ -1,6 +1,10 @@
 //! What a client goes on to hear of a spell that is under way once it has fallen behind, looked at
 //! the other side or been connected anew. Nobody tells of a cast again, so it is what the client
-//! itself kept, and each side is to know no more than what it was told.
+//! itself kept, and what one viewer was told is never given to another.
+//!
+//! No view shows a meteor yet, neither to the enemy of its caster nor to whoever comes to it late.
+//! That is a known gap in what the server tells, and not how it should be: in the game whoever is near
+//! hears it roll. Until it is closed, a meteor that is heard to roll here tells whose memory it is from.
 use super::{
     audio_casts::{Aim, Duel, STOP, stock},
     audio_stages::{CASTER, METEOR_LOOP, Orders, keys, meteor, spell_of},
@@ -160,10 +164,11 @@ fn a_meteor_is_heard_on_by_the_side_of_its_caster_after_a_look_at_the_other() {
     );
 }
 
-/// Whoever looks on as another was not told of the cast, for the recording was not played to them.
-/// Nor do they come to know of it by leaps, and the Dire not even as they see it cast.
+/// Whoever looks on as another was not told of the cast, for the recording was not played to them. So
+/// if they heard the meteor roll, it would be from the memory of the one who was. The Dire are not
+/// even told where it rolls as they see it cast.
 #[test]
-fn a_meteor_that_one_viewer_was_told_of_is_never_heard_to_roll_by_another() {
+fn what_one_viewer_was_told_of_a_meteor_is_never_given_to_another() {
     for (told, other) in [(RADIANT, Side::Spectator), (Side::Spectator, RADIANT)] {
         let mut ear = watched_by(told);
         for side in [DIRE, other, DIRE] {
@@ -180,7 +185,10 @@ fn a_meteor_that_one_viewer_was_told_of_is_never_heard_to_roll_by_another() {
         let ticks = 30 + ROLLING;
         expect(
             leap(&mut ear, taped().cast - 30, ticks as usize),
-            Expected::contract("the Dire are not told where it rolls", 0),
+            Expected::self_check(
+                "known gap: the server does not tell an enemy where a meteor rolls",
+                0,
+            ),
         );
     }
 }
@@ -319,7 +327,10 @@ fn the_reconnect_button_ends_a_meteor_and_the_session_after_it_knows_of_no_cast(
     ear.catch_up();
     expect(
         (ear.client.phase(), times(&ear.heard, METEOR_LOOP)),
-        Expected::contract("nobody told this session of a cast", (Phase::Playing, 0)),
+        Expected::self_check(
+            "known gap: nobody tells a new session of a cast before it",
+            (Phase::Playing, 0),
+        ),
     );
     let at = ear.now();
     ear.client.reset_network(at);

@@ -251,16 +251,21 @@ fn a_chaos_meteor_is_cast_lands_and_rolls_on_until_it_is_spent() {
     );
 }
 
+/// In the game an enemy nearby hears the meteor roll as well. That it does not here is a gap in what
+/// the server tells: neither the point of the cast nor, in any view, the meteor.
 #[test]
-fn an_enemy_hears_a_chaos_meteor_being_cast_and_strike_but_not_where_it_will_come_down() {
+fn an_enemy_hears_a_chaos_meteor_being_cast_and_strike_and_is_not_yet_told_where_it_rolls() {
     let theirs = account(HeroId::INVOKER, ENEMY, 200, &meteor());
-    let times = ["Cast", "Loop", "Impact"];
-    let times = times.map(|stage| theirs.times(&format!("Hero_Invoker.ChaosMeteor.{stage}")));
+    let times = |stage: &str| theirs.times(&format!("Hero_Invoker.ChaosMeteor.{stage}"));
     expect(
-        times,
-        Expected::contract(
-            "the point of the cast is not told to the other side",
-            [1, 0, 1],
+        ["Cast", "Impact"].map(times),
+        Expected::contract("both are heard by an enemy too", [1, 1]),
+    );
+    expect(
+        times("Loop"),
+        Expected::self_check(
+            "known gap: the server does not tell an enemy where a meteor rolls",
+            0,
         ),
     );
 }
@@ -326,13 +331,22 @@ fn the_side_of_the_caster_hears_the_warning_and_the_blast() {
     }
 }
 
+/// That the warning is kept from an enemy is how build 7029 plays it, and so it is to stay. A blast
+/// that strikes nobody is heard by an enemy in the game, but is not told to one yet.
 #[test]
-fn an_enemy_hears_no_warning_and_only_the_blast_that_strikes_it() {
+fn an_enemy_hears_no_warning_as_in_the_game_and_the_blast_as_it_strikes() {
     for (hero, orders, warning, blast) in warned() {
         let theirs = account(hero, ENEMY, INVOKED + 130, &orders);
         expect(
-            (theirs.times(warning), theirs.times(blast)),
-            Expected::contract(warning, (0, 1)),
+            (warning, theirs.times(warning)),
+            Expected::contract(
+                "build 7029 warns the side of the caster alone",
+                (warning, 0),
+            ),
+        );
+        expect(
+            (blast, theirs.times(blast)),
+            Expected::contract("whom it strikes hears it", (blast, 1)),
         );
         let struck = theirs.blows[0] - theirs.casts[0];
         expect(
@@ -343,7 +357,7 @@ fn an_enemy_hears_no_warning_and_only_the_blast_that_strikes_it() {
 }
 
 /// What each side hears of a spell as it is wound up and cast: only that of the caster, both, and
-/// only the other one.
+/// only the other one. All of it was heard so from build 7029, on either side, and is to stay so.
 #[test]
 fn what_stock_plays_to_one_side_is_kept_from_the_other() {
     let (ground, nobody) = (Aim::Ground, Aim::Nobody);
@@ -762,18 +776,21 @@ fn a_stomp_that_was_called_off_is_not_heard_after_a_new_connection_either() {
     }
 }
 
-/// The other side was told of a meteor and not where it is, before as after. Whom it burns by then
-/// it has landed on already.
+/// Whom a meteor burns by then it has landed on already.
 #[test]
-fn an_enemy_is_told_no_more_of_a_meteor_by_a_new_connection() {
+fn an_enemy_hears_a_meteor_burn_after_a_new_connection_and_not_land_a_second_time() {
     let theirs = account_after(70, HeroId::INVOKER, ENEMY, &meteor());
-    let times = ["Loop", "Impact"].map(|stage| {
-        let name = format!("Hero_Invoker.ChaosMeteor.{stage}");
-        theirs.times(&name)
-    });
+    let times = |stage: &str| theirs.times(&format!("Hero_Invoker.ChaosMeteor.{stage}"));
     expect(
-        (times, theirs.times("Hero_Invoker.ChaosMeteor.Damage") > 0),
-        Expected::contract("it hears itself burn, and nothing else", ([0, 0], true)),
+        (times("Damage") > 0, times("Impact")),
+        Expected::contract("it burns on, and landed before", (true, 0)),
+    );
+    expect(
+        times("Loop"),
+        Expected::self_check(
+            "known gap: the server does not tell an enemy where a meteor rolls",
+            0,
+        ),
     );
 }
 
@@ -881,7 +898,7 @@ fn told(spell: &str, listens: Listens, in_sight: bool, blow: Option<u32>) -> Vec
     };
     view.units.push(ally);
     let ability = AbilityId::from_key(spell).expect("a stock ability");
-    // The other side is told neither where a spell is aimed nor how far it has been learned.
+    // The server does not tell the other side where a spell is aimed or how far it has been learned.
     let aim = (listens != Listens::Enemy).then_some(own.pos);
     let cast = EventKind::AbilityCast {
         caster,
@@ -945,6 +962,7 @@ fn told(spell: &str, listens: Listens, in_sight: bool, blow: Option<u32>) -> Vec
         .collect()
 }
 
+/// As in build 7029, where no enemy hears one.
 #[test]
 fn an_ally_and_a_spectator_hear_the_warning_that_an_enemy_does_not() {
     for (_, orders, warning, _) in warned() {
