@@ -3761,11 +3761,43 @@ fn build_cooked_bindings(
     (cast_bindings, leap_activities, attack_binding)
 }
 
+/// Modifiers measured in build 7029 that hide the unit's world body while invulnerable even when
+/// `StatusFlags::HIDDEN_BODY` is not explicitly set on the wire.
+const HIDDEN_BODY_TABLE: &str = include_str!("../data/hidden_body_7029.tsv");
+
+fn hidden_body_effects() -> &'static [dotaoss_proto::EffectId] {
+    static EFFECTS: std::sync::OnceLock<Vec<dotaoss_proto::EffectId>> = std::sync::OnceLock::new();
+    EFFECTS.get_or_init(|| {
+        let mut ids: Vec<dotaoss_proto::EffectId> = HIDDEN_BODY_TABLE
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(dotaoss_proto::EffectId::from_key)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    })
+}
+
 /// Whether anything of a unit stands in the world. One that is banished or hidden for a while has
 /// neither a model nor a shadow nor a ring there.
 #[must_use]
-pub(crate) const fn has_body(unit: &UnitView) -> bool {
-    unit.has_world_body() && unit.statuses.bits & StatusFlags::OUT_OF_GAME == 0
+pub(crate) fn has_body(unit: &UnitView) -> bool {
+    if !unit.has_world_body() || unit.statuses.bits & StatusFlags::OUT_OF_GAME != 0 {
+        return false;
+    }
+    if unit.statuses.bits & StatusFlags::INVULNERABLE != 0 {
+        let hidden = hidden_body_effects();
+        if unit
+            .effects
+            .iter()
+            .any(|eff| hidden.binary_search(&eff.id).is_ok())
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn combat_meta_of(
@@ -4056,6 +4088,44 @@ mod bonemerge_tests {
         assert_eq!(res_sing.bind_deltas, vec![None]);
 
         assert!(mat4_to_q16_delta(glam::Mat4::from_cols_array(&[f32::NAN; 16])).is_none());
+    }
+
+    #[test]
+    fn hidden_body_table_hides_invulnerable_dashes_and_splits() {
+        let raw_keys: Vec<&str> = HIDDEN_BODY_TABLE
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        assert!(
+            !raw_keys.is_empty(),
+            "hidden_body_7029.tsv must not be empty"
+        );
+        for &key in &raw_keys {
+            assert!(
+                dotaoss_proto::EffectId::from_key(key).is_some(),
+                "unknown modifier key in hidden_body_7029.tsv: {key}"
+            );
+        }
+        let mut unit = crate::forms::tests::unit(1, Vec::new(), Vec::new());
+        assert!(has_body(&unit));
+        unit.statuses.bits = StatusFlags::HIDDEN_BODY;
+        assert!(!has_body(&unit));
+        unit.statuses.bits = StatusFlags::OUT_OF_GAME;
+        assert!(!has_body(&unit));
+        // Invulnerable Waveform hides world body; plain invulnerability without a dash modifier does not.
+        unit.statuses.bits = StatusFlags::INVULNERABLE;
+        assert!(has_body(&unit));
+        unit.effects.push(dotaoss_proto::EffectView {
+            id: dotaoss_proto::EffectId::from_key("modifier_morphling_waveform").unwrap(),
+            caster: None,
+            inflictor: None,
+            stacks: None,
+            ticks_left: Some(dotaoss_proto::Ticks::new(10)),
+            ticks_total: Some(dotaoss_proto::Ticks::new(15)),
+            effective_controls: 0,
+        });
+        assert!(!has_body(&unit));
     }
 
     #[test]

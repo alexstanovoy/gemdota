@@ -688,7 +688,8 @@ fn world_plate(
 ) -> WorldPlate {
     let key = unit.template.and_then(|template| template.key());
     let script = key.and_then(|key| ctx.combat_meta.get(key));
-    let hero_icon = match unit.hero {
+    let displayed_hero = key.and_then(dotaoss_core::hero_by_key).or(unit.hero);
+    let hero_icon = match displayed_hero {
         Some(hero) => art.hero_icons.get(&hero),
         None => key.and_then(|key| art.unit_icons.get(key)),
     };
@@ -705,7 +706,7 @@ fn world_plate(
         style.enemy
     };
     let show_name = style.name && kind != PlateKind::OwnHero;
-    let name = (unit.hero.and_then(dotaoss_core::hero_def))
+    let name = (displayed_hero.and_then(dotaoss_core::hero_def))
         .map(|hero| hero.key)
         .or(key)
         .filter(|_| show_name)

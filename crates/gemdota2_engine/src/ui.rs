@@ -1030,7 +1030,7 @@ impl MatchHud {
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
         self.collect_buffs(frame, unit);
         let displayed_hero = unit
-            .and_then(|u| u.hero)
+            .and_then(displayed_hero_of)
             .or_else(|| unit_player.map(|p| p.hero));
         let portrait = displayed_hero.and_then(|hero| {
             self.hud_portraits
@@ -1662,11 +1662,12 @@ impl MatchHud {
                     continue;
                 };
                 let unit = hero.observation();
+                let displayed = displayed_hero_of(unit).unwrap_or(player.hero);
                 let hero = minimap::ShownHero {
                     unit,
                     place,
                     is_own: is_own(player),
-                    face: self.minimap_icons.get(&player.hero).cloned(),
+                    face: self.minimap_icons.get(&displayed).cloned(),
                 };
                 if let Some(center) = project(unit.pos) {
                     markers.extend(marks.hero(hero, viewer, (mark, size), center));
@@ -2612,9 +2613,18 @@ fn unit_barriers(unit: &UnitView) -> hud::Barriers {
     }
 }
 
+/// The hero identity shown by a unit's current template (following dynamic template swaps such as
+/// Morphling's Morph) before falling back to its permanent `UnitView.hero`.
+fn displayed_hero_of(unit: &UnitView) -> Option<HeroId> {
+    unit.template
+        .and_then(|t| t.key())
+        .and_then(dotaoss_core::hero_by_key)
+        .or(unit.hero)
+}
+
 fn stats(unit: &UnitView, player: &PlayerView, stats: hud::Stats) -> hud::HeroStats {
     hud::HeroStats {
-        hero: crate::selection::hero_key(player.hero),
+        hero: crate::selection::hero_key(displayed_hero_of(unit).unwrap_or(player.hero)),
         health: Some(resource(unit.hp, unit.max_hp, unit.hp_regen)),
         mana: Some(resource(unit.mana, unit.max_mana, unit.mana_regen)),
         barriers: unit_barriers(unit),
@@ -2629,8 +2639,7 @@ fn stats(unit: &UnitView, player: &PlayerView, stats: hud::Stats) -> hud::HeroSt
 fn unit_stats(unit: &UnitView, stats: hud::Stats, level: Option<i16>) -> hud::HeroStats {
     let script = level.and_then(|level| u16::try_from(level).ok());
     let own = Some(u16::from(unit.level)).filter(|&level| level > 0);
-    let hero = unit
-        .hero
+    let hero = displayed_hero_of(unit)
         .map(crate::selection::hero_key)
         .unwrap_or_else(|| crate::selection::hero_key(dotaoss_proto::HeroId(0)));
     hud::HeroStats {

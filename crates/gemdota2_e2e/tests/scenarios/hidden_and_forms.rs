@@ -1,0 +1,634 @@
+//! Hidden-in-dash world body hiding (`HIDDEN_BODY | OUT_OF_GAME` + build-7029 dash/split
+//! modifiers: Morphling Waveform, Storm Spirit Ball Lightning, Void Spirit Dissimilate) and
+//! mid-match dynamic `UnitView.template` swapping (Morphling Morph into Axe and revert) on
+//! Native Vulkan and Chromium WebGPU.
+use super::{
+    deterministic_capture::{capture_out_dir, native_harness},
+    pack_cache::ensure_dual_pack,
+};
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, Cheat, EffectId, HeroId, ReplayRecord, ServerMsg, SlotId, Target,
+    UnitTemplateId, Vec2,
+};
+use dotaoss_replay::{reader::ReplayPlayer, writer::ReplayWriter};
+use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
+use gemdota2_engine::api::{Action, Input};
+use gemdota2_scratch::Scratch;
+use gemdota2_testkit::{
+    Client, Expected, Server,
+    capture::{
+        CameraTarget, CaptureBackend, CaptureBatching, CapturePerspective, CaptureScene,
+        FrameCapture, FrameSpec, NativeHarness, ParityPolicy, UnitSnapshot, WebHarness,
+        compare_captures, save_comparison_artifacts, save_json, save_png, world_actors::on_map,
+    },
+    expect, resolve_dota_dir,
+};
+use std::{collections::BTreeMap, fs, io::Cursor, path::PathBuf, sync::OnceLock};
+
+const VIEWPORT: [u32; 2] = [1920, 1080];
+const STAGE: [i32; 2] = [-3900, -3500];
+const LEAD_TICKS: u32 = 10;
+
+fn order(client: &mut Client, action: Action) {
+    let at = client.frame().presented();
+    client.act(Input::Play(at, action));
+}
+
+fn setup(client: &mut Client, cheat: Cheat) {
+    order(client, Action::Setup(cheat));
+}
+
+fn settle(a: &mut Client, b: &mut Client) {
+    for _ in 0..8 {
+        Client::step(a, b);
+    }
+}
+
+const fn teleport([x, y]: [i32; 2]) -> Cheat {
+    Cheat::Teleport {
+        at: Vec2::from_ints(x, y),
+    }
+}
+
+fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
+    let ab = AbilityId::from_key(key).unwrap_or_else(|| panic!("unknown ability {key}"));
+    let frame = client.frame();
+    let hero = frame.hero(seat).expect("hero in view");
+    let idx = hero
+        .observation()
+        .abilities
+        .iter()
+        .position(|s| s.id == ab)
+        .unwrap_or_else(|| panic!("{key} not on hero"));
+    AbilitySlot(idx as u8)
+}
+
+fn rewrite_template_window(
+    replay: &[u8],
+    hero_to_swap: HeroId,
+    target_template: UnitTemplateId,
+    start_tick: u32,
+    end_tick: u32,
+) -> Vec<u8> {
+    let mut player = ReplayPlayer::from_reader(Cursor::new(replay.to_vec()));
+    let mut writer = ReplayWriter::buffered(None, true).expect("write in memory");
+    while !player.finished() {
+        for record in player.read_through(u32::MAX) {
+            match record {
+                ReplayRecord::Msg(ServerMsg::Spectate(mut full)) => {
+                    let tick = full.tick.index();
+                    if (start_tick..end_tick).contains(&tick) {
+                        for unit in &mut full.view.units {
+                            if unit.hero == Some(hero_to_swap) {
+                                unit.template = Some(target_template);
+                            }
+                        }
+                    }
+                    writer.record(&ReplayRecord::Msg(ServerMsg::Spectate(full)));
+                }
+                other => writer.record(&other),
+            }
+        }
+        assert!(player.error().is_none(), "rewritten replay is whole");
+    }
+    let (_, buffers) = writer.finish_buffered();
+    buffers.expect("in-memory replay").replay
+}
+
+struct HiddenAndFormsRecording {
+    morph_replay: Vec<u8>,
+    morph_swap_replay: Vec<u8>,
+    morph_before_tick: u32,
+    morph_wave_tick: u32,
+    morph_after_tick: u32,
+    morph_swap_tick: u32,
+    morph_revert_tick: u32,
+    morph_xy: [i32; 2],
+    storm_void_replay: Vec<u8>,
+    storm_before_tick: u32,
+    storm_ball_tick: u32,
+    void_dissim_tick: u32,
+    storm_void_xy: [i32; 2],
+}
+
+fn recording() -> &'static HiddenAndFormsRecording {
+    static REC: OnceLock<HiddenAndFormsRecording> = OnceLock::new();
+    REC.get_or_init(|| {
+        let scratch = Scratch::new("hidden-and-forms-recording");
+        let morph_path = scratch.path().join("morph_axe.gdr");
+        let storm_void_path = scratch.path().join("storm_void.gdr");
+
+        // 1. Morphling Waveform (before, mid-dash, after) + base replay for dynamic template swap
+        let (
+            morph_before_tick,
+            morph_wave_tick,
+            morph_after_tick,
+            morph_swap_tick,
+            morph_revert_tick,
+            morph_xy,
+        ) = {
+            let server = Server::match_cheats_recording(morph_path.clone());
+            let [mut morph, mut axe] = server.playing([HeroId::MORPHLING, HeroId::AXE]);
+            setup(&mut morph, Cheat::AllVision { on: true });
+            setup(&mut morph, Cheat::StartGame);
+            setup(&mut morph, Cheat::CreepSpawning { on: false });
+            setup(&mut morph, Cheat::TimeOfDay { night: false });
+            setup(&mut morph, Cheat::Wtf { on: true });
+            for p in [&mut morph, &mut axe] {
+                setup(p, Cheat::Levels { count: 24 });
+                setup(p, Cheat::MaxAbilities);
+            }
+            let base = on_map(STAGE);
+            setup(&mut morph, teleport([base[0] - 260, base[1]]));
+            setup(&mut axe, teleport([base[0] + 320, base[1]]));
+            settle(&mut morph, &mut axe);
+
+            let before_tick = morph.frame().header().tick;
+            let wave_slot = slot_of(&mut morph, SlotId(0), "morphling_waveform");
+            order(
+                &mut morph,
+                Action::Cast(
+                    wave_slot,
+                    Target::Pos(Vec2::from_ints(base[0] + 220, base[1])),
+                ),
+            );
+            let wave_eff = EffectId::from_key("modifier_morphling_waveform").expect("waveform eff");
+            let mut wave_tick = None;
+            let mut after_tick = None;
+            for _ in 0..80 {
+                Client::step(&mut morph, &mut axe);
+                let frame = morph.frame();
+                let hero = frame.hero(SlotId(0)).expect("morphling");
+                let in_wave = hero.observation().effects.iter().any(|e| e.id == wave_eff);
+                if in_wave && wave_tick.is_none() {
+                    // Advance 4 ticks into the dash so the wave is well underway.
+                    for _ in 0..4 {
+                        Client::step(&mut morph, &mut axe);
+                    }
+                    let mid_frame = morph.frame();
+                    let mid_hero = mid_frame.hero(SlotId(0)).expect("morph mid");
+                    if mid_hero
+                        .observation()
+                        .effects
+                        .iter()
+                        .any(|e| e.id == wave_eff)
+                    {
+                        wave_tick = Some(mid_frame.header().tick);
+                    }
+                } else if wave_tick.is_some() && !in_wave && after_tick.is_none() {
+                    for _ in 0..8 {
+                        Client::step(&mut morph, &mut axe);
+                    }
+                    after_tick = Some(morph.frame().header().tick);
+                    break;
+                }
+            }
+            let wave_tick = wave_tick.expect("Morphling mid-Waveform tick");
+            let after_tick = after_tick.expect("Morphling post-Waveform tick");
+            // Advance 40 more calm ticks for dynamic template swap window (`swap` then `revert`).
+            for _ in 0..16 {
+                Client::step(&mut morph, &mut axe);
+            }
+            let swap_tick = morph.frame().header().tick;
+            for _ in 0..24 {
+                Client::step(&mut morph, &mut axe);
+            }
+            let revert_tick = morph.frame().header().tick;
+            for _ in 0..6 {
+                Client::step(&mut morph, &mut axe);
+            }
+            drop(morph);
+            drop(axe);
+            drop(server);
+            (
+                before_tick,
+                wave_tick,
+                after_tick,
+                swap_tick,
+                revert_tick,
+                base,
+            )
+        };
+
+        // 2. Storm Spirit Ball Lightning + Void Spirit Dissimilate
+        let (storm_before_tick, storm_ball_tick, void_dissim_tick, storm_void_xy) = {
+            let server = Server::match_cheats_recording(storm_void_path.clone());
+            let [mut storm, mut void_s] =
+                server.playing([HeroId::STORM_SPIRIT, HeroId::VOID_SPIRIT]);
+            setup(&mut storm, Cheat::AllVision { on: true });
+            setup(&mut storm, Cheat::StartGame);
+            setup(&mut storm, Cheat::CreepSpawning { on: false });
+            setup(&mut storm, Cheat::TimeOfDay { night: false });
+            setup(&mut storm, Cheat::Wtf { on: true });
+            for p in [&mut storm, &mut void_s] {
+                setup(p, Cheat::Levels { count: 24 });
+                setup(p, Cheat::MaxAbilities);
+            }
+            let base = on_map(STAGE);
+            setup(&mut storm, teleport([base[0] - 260, base[1]]));
+            setup(&mut void_s, teleport([base[0] + 180, base[1]]));
+            settle(&mut storm, &mut void_s);
+
+            let before_tick = storm.frame().header().tick;
+            let ball = slot_of(&mut storm, SlotId(0), "storm_spirit_ball_lightning");
+            let dissim = slot_of(&mut void_s, SlotId(1), "void_spirit_dissimilate");
+            order(
+                &mut storm,
+                Action::Cast(ball, Target::Pos(Vec2::from_ints(base[0] + 340, base[1]))),
+            );
+            order(&mut void_s, Action::Cast(dissim, Target::None));
+            let ball_eff =
+                EffectId::from_key("modifier_storm_spirit_ball_lightning").expect("ball eff");
+            let dissim_eff =
+                EffectId::from_key("modifier_void_spirit_dissimilate_phase").expect("dissim eff");
+            let mut ball_tick = None;
+            let mut dissim_tick = None;
+            for _ in 0..80 {
+                Client::step(&mut storm, &mut void_s);
+                let s_frame = storm.frame();
+                let v_frame = void_s.frame();
+                let s_obs = s_frame.hero(SlotId(0)).expect("storm").observation();
+                let v_obs = v_frame.hero(SlotId(1)).expect("void").observation();
+                if ball_tick.is_none() && s_obs.effects.iter().any(|e| e.id == ball_eff) {
+                    ball_tick = Some(s_frame.header().tick);
+                }
+                if dissim_tick.is_none() && v_obs.effects.iter().any(|e| e.id == dissim_eff) {
+                    dissim_tick = Some(v_frame.header().tick);
+                }
+                if ball_tick.is_some() && dissim_tick.is_some() {
+                    break;
+                }
+            }
+            let ball_tick = ball_tick.expect("Storm Ball Lightning tick");
+            let dissim_tick = dissim_tick.expect("Void Spirit Dissimilate tick");
+            for _ in 0..6 {
+                Client::step(&mut storm, &mut void_s);
+            }
+            drop(storm);
+            drop(void_s);
+            drop(server);
+            (before_tick, ball_tick, dissim_tick, base)
+        };
+
+        let morph_replay = fs::read(&morph_path).expect("read morph_axe.gdr");
+        let axe_tpl = UnitTemplateId::from_key("npc_dota_hero_axe").expect("axe template");
+        let morph_swap_replay = rewrite_template_window(
+            &morph_replay,
+            HeroId::MORPHLING,
+            axe_tpl,
+            morph_after_tick + 4,
+            morph_swap_tick + 12,
+        );
+        HiddenAndFormsRecording {
+            morph_replay,
+            morph_swap_replay,
+            morph_before_tick,
+            morph_wave_tick,
+            morph_after_tick,
+            morph_swap_tick,
+            morph_revert_tick,
+            morph_xy,
+            storm_void_replay: fs::read(&storm_void_path).expect("read storm_void.gdr"),
+            storm_before_tick,
+            storm_ball_tick,
+            void_dissim_tick,
+            storm_void_xy,
+        }
+    })
+}
+
+fn hidden_pack_dir(native: &NativeHarness) -> &'static PathBuf {
+    static PACK: OnceLock<PathBuf> = OnceLock::new();
+    PACK.get_or_init(|| {
+        let mut opts = CookOptions::for_map(
+            resolve_dota_dir(),
+            MapChoice::Dota,
+            HeroSelection::List(vec![
+                "npc_dota_hero_morphling".into(),
+                "npc_dota_hero_axe".into(),
+                "npc_dota_hero_storm_spirit".into(),
+                "npc_dota_hero_void_spirit".into(),
+            ]),
+        );
+        opts.include_all_units = false;
+        opts.include_demo_map = false;
+        opts.include_audio = false;
+        opts.tier = native.asset_tier();
+        ensure_dual_pack(&opts)
+    })
+}
+
+fn spec(
+    id: &str,
+    replay: &[u8],
+    tick: u32,
+    lead: u32,
+    camera_xy: [i32; 2],
+    perspective: CapturePerspective,
+    pack: &std::path::Path,
+) -> FrameSpec {
+    FrameSpec {
+        id: id.to_owned(),
+        scene: CaptureScene::Playback { frames_per_tick: 1 },
+        replay_path: None,
+        replay_bytes: Some(replay.to_vec()),
+        pack_dir: pack.to_path_buf(),
+        tick,
+        play_from_tick: Some(tick.saturating_sub(lead)),
+        fraction_q16: 0,
+        perspective,
+        viewport: VIEWPORT,
+        camera: CameraTarget::FocusPoint(camera_xy),
+        zoom_steps: 0,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
+    let rec = recording();
+    let pack = hidden_pack_dir(native);
+    let p0 = CapturePerspective::Radiant;
+    vec![
+        spec(
+            "morph_before",
+            &rec.morph_replay,
+            rec.morph_before_tick,
+            LEAD_TICKS,
+            rec.morph_xy,
+            p0,
+            pack,
+        ),
+        spec(
+            "morph_waveform_mid",
+            &rec.morph_replay,
+            rec.morph_wave_tick,
+            rec.morph_wave_tick
+                .saturating_sub(rec.morph_before_tick)
+                .max(LEAD_TICKS),
+            rec.morph_xy,
+            p0,
+            pack,
+        ),
+        spec(
+            "morph_waveform_after",
+            &rec.morph_replay,
+            rec.morph_after_tick,
+            LEAD_TICKS,
+            rec.morph_xy,
+            p0,
+            pack,
+        ),
+        spec(
+            "morph_into_axe",
+            &rec.morph_swap_replay,
+            rec.morph_swap_tick,
+            rec.morph_swap_tick
+                .saturating_sub(rec.morph_after_tick)
+                .max(LEAD_TICKS),
+            rec.morph_xy,
+            p0,
+            pack,
+        ),
+        spec(
+            "morph_reverted",
+            &rec.morph_swap_replay,
+            rec.morph_revert_tick,
+            rec.morph_revert_tick
+                .saturating_sub(rec.morph_swap_tick)
+                .max(LEAD_TICKS),
+            rec.morph_xy,
+            p0,
+            pack,
+        ),
+        spec(
+            "storm_before",
+            &rec.storm_void_replay,
+            rec.storm_before_tick,
+            LEAD_TICKS,
+            rec.storm_void_xy,
+            CapturePerspective::Spectator,
+            pack,
+        ),
+        spec(
+            "storm_ball_mid",
+            &rec.storm_void_replay,
+            rec.storm_ball_tick,
+            rec.storm_ball_tick
+                .saturating_sub(rec.storm_before_tick)
+                .max(LEAD_TICKS),
+            rec.storm_void_xy,
+            CapturePerspective::Spectator,
+            pack,
+        ),
+        spec(
+            "void_dissim_mid",
+            &rec.storm_void_replay,
+            rec.void_dissim_tick,
+            rec.void_dissim_tick
+                .saturating_sub(rec.storm_before_tick)
+                .max(LEAD_TICKS),
+            rec.storm_void_xy,
+            CapturePerspective::Spectator,
+            pack,
+        ),
+    ]
+}
+
+fn frames() -> &'static BTreeMap<String, FrameCapture> {
+    static FRAMES: OnceLock<BTreeMap<String, FrameCapture>> = OnceLock::new();
+    FRAMES.get_or_init(|| {
+        let native = native_harness();
+        let list = specs(native);
+        let _gpu = super::gpu_permit();
+        let captured = native
+            .capture_batch(&list)
+            .expect("capture hidden-in-dash and template-swap stages");
+        let map: BTreeMap<String, FrameCapture> =
+            list.into_iter().map(|s| s.id).zip(captured).collect();
+        if let Some(out) = capture_out_dir().map(|d| d.join("hidden_and_forms")) {
+            fs::create_dir_all(&out).expect("mkdir hidden_and_forms capture out");
+            for (id, frame) in &map {
+                let path = out.join(id).with_extension("png");
+                let [w, h] = frame.meta.viewport;
+                save_png(&path, w, h, &frame.rgba8).expect("save png");
+                save_json(&path.with_extension("json"), frame).expect("save json");
+            }
+        }
+        map
+    })
+}
+
+fn unit_by_team_template<'a>(
+    frame: &'a FrameCapture,
+    team: &str,
+    template: &str,
+) -> Option<&'a UnitSnapshot> {
+    frame
+        .world
+        .units
+        .iter()
+        .find(|u| u.team == team && u.template.as_deref() == Some(template))
+}
+
+fn rect_diff_pixels(a: &FrameCapture, b: &FrameCapture, rect: [u32; 4]) -> usize {
+    let [w, _] = a.meta.viewport;
+    let [x0, y0, x1, y1] = rect;
+    let mut changed = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let idx = ((y * w + x) * 4) as usize;
+            let dr = a.rgba8[idx].abs_diff(b.rgba8[idx]);
+            let dg = a.rgba8[idx + 1].abs_diff(b.rgba8[idx + 1]);
+            let db = a.rgba8[idx + 2].abs_diff(b.rgba8[idx + 2]);
+            if dr.max(dg).max(db) >= 16 {
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+#[test]
+fn hidden_in_dash_abilities_hide_world_mesh_while_keeping_hud_portrait() {
+    let map = frames();
+    let m_before =
+        unit_by_team_template(&map["morph_before"], "Radiant", "npc_dota_hero_morphling")
+            .expect("morph before");
+    let m_wave = unit_by_team_template(
+        &map["morph_waveform_mid"],
+        "Radiant",
+        "npc_dota_hero_morphling",
+    )
+    .expect("morph mid wave");
+    let m_after = unit_by_team_template(
+        &map["morph_waveform_after"],
+        "Radiant",
+        "npc_dota_hero_morphling",
+    )
+    .expect("morph after wave");
+    let s_before = unit_by_team_template(
+        &map["storm_before"],
+        "Radiant",
+        "npc_dota_hero_storm_spirit",
+    )
+    .expect("storm before");
+    let s_ball = unit_by_team_template(
+        &map["storm_ball_mid"],
+        "Radiant",
+        "npc_dota_hero_storm_spirit",
+    )
+    .expect("storm mid ball");
+    let v_dissim =
+        unit_by_team_template(&map["void_dissim_mid"], "Dire", "npc_dota_hero_void_spirit")
+            .expect("void mid dissim");
+
+    // HUD portrait stays rendered during Waveform (non-black pixels inside bottom portrait box).
+    let portrait_box = [490, 910, 650, 1070];
+    let wave_frame = &map["morph_waveform_mid"];
+    let [w, _] = wave_frame.meta.viewport;
+    let mut non_black = 0usize;
+    for y in portrait_box[1]..portrait_box[3] {
+        for x in portrait_box[0]..portrait_box[2] {
+            let idx = ((y * w + x) * 4) as usize;
+            if wave_frame.rgba8[idx] > 20
+                || wave_frame.rgba8[idx + 1] > 20
+                || wave_frame.rgba8[idx + 2] > 20
+            {
+                non_black += 1;
+            }
+        }
+    }
+
+    expect(
+        (
+            m_before.drawn,
+            m_wave.drawn,
+            m_after.drawn,
+            s_before.drawn,
+            s_ball.drawn,
+            v_dissim.drawn,
+            non_black > 1000,
+        ),
+        Expected::contract(
+            "Waveform, Ball Lightning, and Dissimilate hide world bodies mid-ability while Morphling HUD portrait stays rendered",
+            (true, false, true, true, false, false, true),
+        ),
+    );
+}
+
+#[test]
+fn dynamic_unit_template_swap_updates_world_model_and_hud_portrait_and_reverts() {
+    let map = frames();
+    let before = &map["morph_waveform_after"];
+    let swapped = &map["morph_into_axe"];
+    let reverted = &map["morph_reverted"];
+
+    let morph_after =
+        unit_by_team_template(before, "Radiant", "npc_dota_hero_morphling").expect("morph after");
+    let morph_as_axe =
+        unit_by_team_template(swapped, "Radiant", "npc_dota_hero_axe").expect("morph as axe");
+    let morph_back = unit_by_team_template(reverted, "Radiant", "npc_dota_hero_morphling")
+        .expect("morph reverted");
+
+    // Same EntityId swapped template seamlessly and visibly changed BOTH world actor & 3D portrait!
+    let world_changed = rect_diff_pixels(before, swapped, [400, 200, 1520, 820]);
+    let portrait_changed = rect_diff_pixels(before, swapped, [490, 910, 650, 1070]);
+
+    expect(
+        (
+            morph_after.id == morph_as_axe.id && morph_as_axe.id == morph_back.id,
+            morph_as_axe.drawn && morph_back.drawn,
+            morph_as_axe.sequence != morph_after.sequence,
+            world_changed > 300,
+            portrait_changed > 500,
+        ),
+        Expected::contract(
+            "dynamic UnitView.template swap on the same EntityId swaps world model, animation, and 3D HUD portrait to Axe and cleanly reverts to Morphling",
+            (true, true, true, true, true),
+        ),
+    );
+}
+
+mod chromium {
+    use super::*;
+
+    #[test]
+    fn hidden_dash_and_template_swap_match_in_browser_webgpu() {
+        let native = native_harness();
+        let list: Vec<_> = specs(native)
+            .into_iter()
+            .filter(|s| {
+                matches!(
+                    s.id.as_str(),
+                    "morph_waveform_mid" | "storm_ball_mid" | "morph_into_axe"
+                )
+            })
+            .collect();
+        let native_map = frames();
+        let out = capture_out_dir();
+        let _gpu = super::super::gpu_permit();
+        let web = WebHarness::discover().expect("Chromium WebGPU harness");
+        let web_frames = web
+            .capture_batch(&list)
+            .expect("capture hidden-and-forms stages in Chromium WebGPU");
+        let mut failures = Vec::new();
+        for (spec, wf) in list.iter().zip(&web_frames) {
+            let nf = &native_map[&spec.id];
+            let cmp = compare_captures(nf, wf, &ParityPolicy::native_vs_web());
+            if let Some(out) = &out {
+                save_comparison_artifacts(out, &spec.id, nf, wf, &cmp)
+                    .expect("save hidden_and_forms parity comparison");
+            }
+            failures.extend(cmp.failures.iter().map(|why| format!("{}: {why}", spec.id)));
+        }
+        expect(
+            failures,
+            Expected::contract(
+                "hidden-in-dash and dynamic template-swap frames match between native Vulkan and Chromium WebGPU",
+                Vec::<String>::new(),
+            ),
+        );
+    }
+}

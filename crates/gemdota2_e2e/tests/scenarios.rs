@@ -47,6 +47,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hero_page;
     mod hero_turn;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hidden_and_forms;
     mod hosted_lobby;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hotkeys;
