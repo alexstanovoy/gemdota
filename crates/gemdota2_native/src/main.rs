@@ -901,7 +901,7 @@ fn open_accounts_file(presenter: &mut Presenter) -> Option<AccountsFile> {
     if let Some(KeptAccounts(text)) = kept
         && !presenter.restore_accounts(&text)
     {
-        tracing::warn!("kept accounts are damaged");
+        file.set_aside();
     }
     Some(file)
 }

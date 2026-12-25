@@ -48,6 +48,15 @@ fn profile(kept: &str, tab: &str) -> Screen {
     screen
 }
 
+/// The menu at home with what a process before this one kept.
+fn home(kept: &str) -> Screen {
+    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SCREEN);
+    let is_taken = screen.presenter.restore_accounts(kept);
+    expect(is_taken, Expected::contract("the text is whole", true));
+    rest(&mut screen);
+    screen
+}
+
 fn is_shown(screen: &Screen, path: &[&str]) -> bool {
     let ui = screen.ui();
     ui.panel(panel(ui, path)).unwrap().geometry.visible
@@ -190,6 +199,142 @@ fn matches_are_listed_as_in_the_game() {
     );
 }
 
+/// The colours of a part of a picture, row by row: of the screen, or of a page that shows the same.
+type Colours<'a> = &'a dyn Fn([usize; 4]) -> Vec<[u8; 3]>;
+
+/// The box around everything in a part of a picture that is as bright as letters are: left, top, and the
+/// first column and row after it.
+fn letters(colours: Colours<'_>, part: [usize; 4]) -> [usize; 4] {
+    const IS_LETTER: u8 = 110;
+    let [left, top, width, _] = part;
+    let is_letter = |colour: &[u8; 3]| colour.iter().any(|&bright| bright >= IS_LETTER);
+    let lit = colours(part).iter().map(is_letter).collect::<Vec<_>>();
+    let spots = lit.iter().enumerate().filter(|(_, lit)| **lit);
+    let spots: Vec<_> = spots.map(|(at, _)| [at % width, at / width]).collect();
+    let edge = |axis: usize| {
+        let along = spots.iter().map(move |spot| spot[axis]);
+        [along.clone().min(), along.max()].map(|edge| edge.expect("something is written there"))
+    };
+    let ([first, last], [upper, lower]) = (edge(0), edge(1));
+    [left + first, top + upper, left + last + 1, top + lower + 1]
+}
+
+/// What is not where build 7029 has it in the header of the profile: the ratings at the right end of the
+/// panel that begins with who the player is, one value over its name, and the matches under it from edge to
+/// edge. There are more of those than in the game, which has its offers under them.
+fn off_header(ui: &gemdota2_ui::Ui, colours: Colours<'_>) -> Vec<String> {
+    const HEADER: [usize; 4] = [264, 179, 1392, 81];
+    const MATCHES: [usize; 3] = [264, 260, 1392];
+    const AVATAR: [usize; 2] = [65, 65];
+    /// Where the box of the rating ends, and the lines on which it and its name have their middle.
+    const RATING_END: usize = 1616;
+    const VALUE_LINE: usize = 209;
+    const NAME_LINE: usize = 236;
+    let at = |path: &[&str]| place(ui, path);
+    let near = |ours: usize, game: usize| ours.abs_diff(game) <= 2;
+    let is_there = |ours: &[usize], game: &[usize]| {
+        ours.iter().zip(game).all(|(&ours, &game)| near(ours, game))
+    };
+    let page = |name| at(&["ProfilePage", name]);
+    let avatar = page("@first:DOTAAvatarImage");
+    let [solo, all] = ["RatingSoloMid", "RatingAllPick"].map(|name| {
+        let [left, _, width, _] = page(name);
+        [[VALUE_LINE, 11], [NAME_LINE, 11]].map(|[line, half]| {
+            let [first, top, end, bottom] = letters(colours, [left, line - half, width, 2 * half]);
+            [first, end, (top + bottom) / 2]
+        })
+    });
+    let tabs = page("AccountsTab");
+    let edge = avatar[0] + avatar[2];
+    let name = letters(
+        colours,
+        [edge + 2, 184, page("HistoryTab")[0] - edge - 20, 50],
+    );
+    let checks = [
+        ("the header", is_there(&page("Header"), &HEADER)),
+        ("the matches", is_there(&page("RecentGames"), &MATCHES)),
+        ("the avatar", is_there(&avatar[2..], &AVATAR)),
+        ("the name beside the avatar", near(name[0] - edge, 10)),
+        (
+            "the ratings beside the tabs",
+            solo[0][0] > tabs[0] + tabs[2],
+        ),
+        ("one rating beside the other", solo[0][1] < all[0][0]),
+        (
+            "the end of the last one",
+            all[0][1].abs_diff(RATING_END) <= 4,
+        ),
+        (
+            "the line of the values",
+            near(solo[0][2], VALUE_LINE) && near(all[0][2], VALUE_LINE),
+        ),
+        (
+            "the line of their names",
+            near(solo[1][2], NAME_LINE) && near(all[1][2], NAME_LINE),
+        ),
+    ];
+    let off = checks.into_iter().filter(|(_, is_right)| !is_right);
+    off.map(|(what, _)| format!("{what}: {avatar:?}, {name:?}, {solo:?}, {all:?}"))
+        .collect()
+}
+
+#[test]
+fn the_ratings_stand_at_the_right_of_who_the_player_is_and_the_matches_under_both() {
+    let _gpu = super::gpu_permit();
+    let screen = profile(KEPT, "HistoryTab");
+    screen.save("profile_ratings");
+    expect(
+        off_header(screen.ui(), &|part| screen.colours(part)),
+        Expected::contract("build 7029: the header of a profile", vec![]),
+    );
+}
+
+/// A name of capitals, which neither rise nor hang.
+fn in_capitals() -> String {
+    KEPT.replace("Midnight", "MIDNIGHT")
+}
+
+/// What is not right with the dock of the player at the lower left: it has the name alone, in the middle of
+/// the avatar and as far from it as the game has it in its card of the player.
+fn off_dock(screen: &Screen, colours: Colours<'_>) -> Vec<String> {
+    /// From the avatar to the letters, in the card of the game.
+    const GAP: usize = 17;
+    let words = screen.says(&["FriendlistBottom"]);
+    let ui = screen.ui();
+    let [left, top, width, height] = place(ui, &["FriendlistBottom", "Header"]);
+    let avatar = place(ui, &["FriendlistBottom", "@first:DOTAAvatarImage"]);
+    let edge = avatar[0] + avatar[2];
+    let rest = [edge + 2, top + 3, left + width - edge - 4, height - 6];
+    let [first, upper, _, lower] = letters(colours, rest);
+    let middle = |from: usize, to: usize| (from + to) as f32 / 2.0;
+    let off = middle(upper, lower) - middle(avatar[1], avatar[1] + avatar[3]);
+    let checks = [
+        ("its words", words == ["MIDNIGHT"]),
+        ("the gap", (first - edge).abs_diff(GAP) <= 1),
+        ("the middle", off.abs() <= 1.0),
+    ];
+    let wrong = checks.into_iter().filter(|(_, is_right)| !is_right);
+    wrong
+        .map(|(what, _)| {
+            format!(
+                "{what}: {words:?} {} px beside, {off} px under",
+                first - edge
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_dock_has_the_name_alone_in_the_middle_beside_the_avatar() {
+    let _gpu = super::gpu_permit();
+    let screen = home(&in_capitals());
+    screen.save("profile_dock");
+    expect(
+        off_dock(&screen, &|part| screen.colours(part)),
+        Expected::contract("nothing is off", vec![]),
+    );
+}
+
 #[test]
 fn the_page_of_the_player_has_no_title_over_it_and_nothing_of_the_replays_on_it() {
     let _gpu = super::gpu_permit();
@@ -232,14 +377,25 @@ fn services_have_a_name_an_address_and_a_type_and_nothing_else() {
     let _gpu = super::gpu_permit();
     let mut screen = profile(KEPT, "ServicesTab");
     screen.save("profile_services");
-    let buttons = ["EDIT", "REMOVE"];
-    let row = |words: [&str; 3]| texts_of(&[&words[..], &buttons].concat());
-    let local = row(["Local server", "127.0.0.1:7420", "dotaoss"]);
-    let home = row(["Home league", "play.example.org:7070", "radovid"]);
+    let used_by = |who: &str| format!("Cannot be removed: used by {who}");
+    let row = |[name, address, kind]: [&str; 3], reason: Option<String>| {
+        let mut row = texts_of(&[name, address]);
+        row.extend(reason);
+        row.extend(texts_of(&[kind, "EDIT", "REMOVE"]));
+        row
+    };
+    let local = row(
+        ["Local server", "127.0.0.1:7420", "dotaoss"],
+        Some(used_by("Player")),
+    );
+    let home = row(
+        ["Home league", "play.example.org:7070", "radovid"],
+        Some(used_by("Midnight")),
+    );
     expect(
         screen.says(&["ProfileServices"]),
         Expected::contract(
-            "the list and the button that adds to it",
+            "the list with why a service stays, and the button that adds to it",
             [local.clone(), home.clone(), texts_of(&["ADD SERVICE"])].concat(),
         ),
     );
@@ -292,7 +448,7 @@ fn services_have_a_name_an_address_and_a_type_and_nothing_else() {
             ),
         ),
     );
-    let friends = row(["Friends", "10.0.0.7:7420", "dotaoss"]);
+    let friends = row(["Friends", "10.0.0.7:7420", "dotaoss"], None);
     expect(
         (
             rows(&screen, "Service"),
@@ -342,6 +498,92 @@ fn services_have_a_name_an_address_and_a_type_and_nothing_else() {
             "the next start has the same services",
             rows(&screen, "Service"),
         ),
+    );
+}
+
+/// A service of another type may not take the names that its profiles have. The player is told whose, and
+/// what the names must be like, and nothing is lost.
+#[test]
+fn a_service_does_not_become_one_that_does_not_take_its_profiles() {
+    let _gpu = super::gpu_permit();
+    let kept_before = KEPT.replace(
+        "profile\t1",
+        "profile\t0\tNight owl\t\nprofile\t0\tab\t\nprofile\t1",
+    );
+    let kept_before = kept_before.replace("active\t1", "active\t3");
+    let mut screen = profile(&kept_before, "ServicesTab");
+    let before = screen.presenter.client().accounts().clone();
+    screen.click(&["Service0", "Edit"], 5);
+    screen.click(&["ServiceType1"], 5);
+    screen.click(&["SaveService"], 5);
+    rest(&mut screen);
+    screen.save("profile_service_conflict");
+    let told = ["ServiceProblem", "ServiceConflict"].map(|line| screen.says(&[line]).concat());
+    expect(
+        (told, is_shown(&screen, &["ServiceForm"])),
+        Expected::contract(
+            "the rule of a service with accounts, and those who do not meet it",
+            (
+                [
+                    "A nickname has 3 to 20 letters, digits and underscores.".to_owned(),
+                    "Rename first: Night owl, ab".to_owned(),
+                ],
+                true,
+            ),
+        ),
+    );
+    expect(
+        (
+            screen.presenter.client().accounts() == &before,
+            kept(&mut screen),
+        ),
+        Expected::contract("nothing is changed, and nothing written", (true, None)),
+    );
+    // The type that it has is still good, and the line about the others goes with the problem.
+    screen.click(&["ServiceType0"], 5);
+    fill(&mut screen, "ServiceName", "Office");
+    screen.click(&["SaveService"], 5);
+    let text = kept(&mut screen).expect("the host keeps the services");
+    let accounts = Accounts::from_text(&text).expect("the next start can read it");
+    let nicknames = accounts.profiles().iter();
+    let nicknames: Vec<_> = nicknames.map(|one| one.nickname.as_str()).collect();
+    expect(
+        (accounts.services()[0].name.as_str(), nicknames),
+        Expected::contract(
+            "everybody is still there",
+            ("Office", vec!["Player", "Night owl", "ab", "Midnight"]),
+        ),
+    );
+    screen.click(&["Service1", "Edit"], 5);
+    expect(
+        ["ServiceProblem", "ServiceConflict"].map(|line| is_shown(&screen, &[line])),
+        Expected::contract("another form begins without a problem", [false; 2]),
+    );
+}
+
+/// How bright the letters of a button are and its ground is, from 0 to 1, as the eye sees them.
+fn button_brightness(screen: &Screen, path: &[&str]) -> [f32; 2] {
+    let [x, y, width, height] = place(screen.ui(), path);
+    let colours = screen.colours([x + 4, y + 4, width - 8, height - 8]);
+    let linear = |part: u8| (f32::from(part) / 255.0).powf(2.2);
+    let bright = |[r, g, b]: [u8; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    let mut bright: Vec<f32> = colours.into_iter().map(bright).collect();
+    bright.sort_by(f32::total_cmp);
+    [bright[bright.len() - 6], bright[bright.len() / 2]]
+}
+
+/// The stock button that is off has dark letters on a dark ground.
+#[test]
+fn what_cannot_be_pressed_can_still_be_read() {
+    let _gpu = super::gpu_permit();
+    let screen = profile(KEPT, "ServicesTab");
+    let [letters, ground] = button_brightness(&screen, &["Service0", "Remove"]);
+    let [lit, _] = button_brightness(&screen, &["Service0", "Edit"]);
+    let contrast = (letters + 0.05) / (ground + 0.05);
+    expect_that(
+        (letters, ground, lit, contrast),
+        contrast >= 4.5 && lit > 1.5 * letters,
+        "at least 4.5 to 1, and darker than what can be pressed",
     );
 }
 
@@ -811,8 +1053,95 @@ fn a_server_of_the_command_line_is_kept_with_a_name_that_it_takes() {
 /// These start a browser. Gates find them by the name of this module.
 mod chromium {
     use super::*;
-    use crate::scenarios::deterministic_capture::capture_out_dir;
+    use crate::scenarios::{deterministic_capture::capture_out_dir, screen::look_at_page};
     use gemdota2_testkit::capture::{PlayedPage, decode_png};
+
+    /// The dock and the header of the profile are in a browser where they are on the desktop.
+    #[test]
+    fn a_page_shows_who_the_player_is_where_the_desktop_does() {
+        let _gpu = super::super::gpu_permit();
+        let pack = menu_pack_dir(native_harness());
+        let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu in a browser");
+        let keep = format!(
+            "localStorage.setItem('gemdota2.accounts', {:?})",
+            in_capitals()
+        );
+        page.eval(&keep).expect("keep what a page before kept");
+        page.reload().expect("load the page anew");
+        let mut twin = home(&in_capitals());
+        page.point(NOWHERE).expect("move the pointer away");
+        page.frames(40).expect("let the menu come");
+        let mut off = off_dock(&twin, &look_at_page(&mut page, "profile_dock", SCREEN));
+        let button = twin.middle_of(&["FriendlistBottom"]);
+        twin.click(&["FriendlistBottom"], 30);
+        rest(&mut twin);
+        page.click(button).expect("open the profile");
+        page.point(NOWHERE).expect("move the pointer away");
+        page.frames(60).expect("let the page come");
+        let header = look_at_page(&mut page, "profile_ratings", SCREEN);
+        off.extend(off_header(twin.ui(), &header));
+        expect(
+            (off, page.errors().expect("read the console")),
+            Expected::contract("nothing is off", (vec![], vec![])),
+        );
+    }
+
+    /// A page neither reads nor writes over what a newer one has kept, or what is damaged.
+    #[test]
+    fn a_page_sets_aside_what_it_cannot_read_of_who_the_player_is() {
+        const KEY: &str = "localStorage.getItem('gemdota2.accounts";
+        let _gpu = super::super::gpu_permit();
+        let pack = menu_pack_dir(native_harness());
+        let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu in a browser");
+        let mut twin = Screen::with_menu(pack, SCREEN);
+        let mut seen = Vec::new();
+        for (key, text) in [
+            ("", KEPT.replace("accounts 1", "accounts 2")),
+            ("-2", "a disk has eaten the rest".to_owned()),
+        ] {
+            let keep = format!("localStorage.setItem('gemdota2.accounts', {text:?})");
+            page.eval(&keep).expect("keep what another page kept");
+            page.reload().expect("load the page anew");
+            // Whoever adds a service has the page keep them all.
+            for path in [&["FriendlistBottom"][..], &["ServicesTab"], &["AddService"]] {
+                page.click(twin.middle_of(path)).expect("click");
+                twin.click(path, 40);
+                page.frames(40).expect("let the page change");
+            }
+            for (field, words) in [("ServiceName", "friends"), ("ServiceAddress", "friends:1")] {
+                page.click(twin.middle_of(&[field])).expect("click");
+                twin.click(&[field], 5);
+                for letter in words.chars() {
+                    let code = match letter {
+                        ':' => "Semicolon".to_owned(),
+                        '1' => "Digit1".to_owned(),
+                        _ => format!("Key{}", letter.to_ascii_uppercase()),
+                    };
+                    page.key(&code, &letter.to_string()).expect("a letter");
+                }
+                twin.write(words);
+            }
+            page.click(twin.middle_of(&["SaveService"])).expect("click");
+            page.frames(10).expect("let it be kept");
+            let mut read = |key: &str| {
+                let read = page.eval(&format!("{KEY}{key}')")).expect("ask for it");
+                read.as_str().unwrap_or_default().to_owned()
+            };
+            let is_aside = read(&format!(".damaged{key}")) == text;
+            let now = Accounts::from_text(&read(""));
+            let names = now.map(|now| now.services().iter().map(|one| one.name.clone()).collect());
+            seen.push((is_aside, names));
+            twin = Screen::with_menu(pack, SCREEN);
+        }
+        let first = ["Local server", "friends"].map(str::to_owned).to_vec();
+        expect(
+            seen,
+            Expected::contract(
+                "each is still there under another name, and the new one is kept",
+                vec![(true, Some(first.clone())), (true, Some(first))],
+            ),
+        );
+    }
 
     /// The page keeps the services and the profiles for the next one, and takes a picture for an avatar.
     #[test]

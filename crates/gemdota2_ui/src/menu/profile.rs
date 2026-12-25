@@ -56,6 +56,8 @@ pub struct ServiceRow {
     pub kind: usize,
     pub is_active: bool,
     pub removal: Removal,
+    /// The names of its profiles, for which it cannot be removed.
+    pub users: PlayerText,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +89,8 @@ pub struct ServiceForm<'a> {
     pub name: &'a str,
     pub address: &'a str,
     pub problem: Option<&'static str>,
+    /// The names of the profiles that the problem is about, if it is about any.
+    pub conflict: &'a str,
 }
 
 /// A profile as far as it is filled in, with the fields that its service has.
@@ -97,8 +101,8 @@ pub struct ProfileForm<'a> {
     pub service: usize,
     pub nickname: &'a str,
     pub login: Option<&'a str>,
-    /// The password and the one to take its place.
-    pub passwords: Option<[&'a str; 2]>,
+    /// How many letters the password has, and the one to take its place. The letters are not told.
+    pub passwords: Option<[usize; 2]>,
     pub has_avatar: bool,
     pub avatar: Option<Image>,
     pub problem: Option<&'static str>,
@@ -505,6 +509,7 @@ impl ProfilePanels {
             ] {
                 ui.string(row, field, UiText::Player(text.clone()))?;
             }
+            ui.string(row, "users", UiText::Player(service.users.clone()))?;
             bind_entry(ui, row, service.is_active, service.removal)?;
         }
         let add = ui.resolve(self.page, "AddService")?;
@@ -530,7 +535,11 @@ impl ProfilePanels {
             let field = ui.resolve(form_panel, field)?;
             type_in(ui, field, text)?;
         }
-        bind_line(ui, form_panel, "ServiceProblem", form.problem)
+        bind_line(ui, form_panel, "ServiceProblem", form.problem)?;
+        let conflict = ui.resolve(form_panel, "ServiceConflict")?;
+        ui.set_visible(conflict, !form.conflict.is_empty())?;
+        let names = PlayerText::new(form.conflict)?;
+        ui.string(conflict, "names", UiText::Player(names))
     }
 
     fn bind_profiles(&self, ui: &mut Ui, view: &ProfileView<'_>) -> Result<(), Error> {
@@ -591,7 +600,7 @@ impl ProfilePanels {
         ui.bind_image(self.avatar_preview, form.avatar.clone())?;
         let remove = ui.resolve(form_panel, "RemoveAvatar")?;
         ui.set_enabled(remove, form.avatar.is_some())?;
-        let hidden = |text: &str| "\u{25cf}".repeat(text.chars().count());
+        let hidden = |length: usize| "\u{25cf}".repeat(length);
         let [password, new_password] = form.passwords.unwrap_or_default().map(hidden);
         for (field, text) in [
             ("NicknameEntry", form.nickname),
@@ -612,6 +621,8 @@ fn bind_entry(ui: &mut Ui, row: PanelId, is_active: bool, removal: Removal) -> R
     ui.set_selected(chosen, is_active)?;
     let remove = ui.resolve(row, "Remove")?;
     ui.set_enabled(remove, removal != Removal::Refused)?;
+    let reason = ui.resolve(row, "Reason")?;
+    ui.set_visible(reason, removal == Removal::Refused)?;
     ui.toggle(remove, "Danger", removal == Removal::Asked)?;
     let caption = if removal == Removal::Asked {
         "DotaOSS_Form_Confirm"

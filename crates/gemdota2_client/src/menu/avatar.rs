@@ -91,6 +91,9 @@ fn parts(bytes: &[u8]) -> Option<Vec<Part<'_>>> {
         }
         let (&kind, data) = told.split_first_chunk()?;
         match &kind {
+            // Services take no such part without data, and none with data at the end, which nobody would see.
+            b"PLTE" | b"tRNS" if data.is_empty() => return None,
+            b"IEND" if !data.is_empty() => return None,
             b"IHDR" | b"PLTE" | b"tRNS" | b"IDAT" | b"IEND" => {
                 parts.push(Part { kind, data, whole })
             }
@@ -258,15 +261,22 @@ pub(super) fn sheet<'a>(avatars: impl Iterator<Item = (usize, &'a Avatar)>) -> F
     }
 }
 
-/// The mean of a pixel, its neighbour and the two below them.
+/// The mean of a pixel, its neighbour and the two below them. A colour counts for as much as can be seen of
+/// it: what is clear has one too, and would tint the edge of what is not.
 fn four_to_one(rgba: &[u8], [x, y]: [usize; 2]) -> [u8; 4] {
+    let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dy]| {
+        let at = ((y + dy) * AVATAR_SIDE + x + dx) * 4;
+        std::array::from_fn::<_, 4, _>(|channel| u32::from(rgba[at + channel]))
+    });
+    let seen: u32 = four.iter().map(|pixel| pixel[3]).sum();
     std::array::from_fn(|channel| {
-        let at = |dx: usize, dy: usize| rgba[((y + dy) * AVATAR_SIDE + x + dx) * 4 + channel];
-        let sum: u16 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]
-            .map(u16::from)
-            .iter()
-            .sum();
-        (sum / 4) as u8
+        let mean = if channel == 3 {
+            seen / 4
+        } else {
+            let sum: u32 = four.iter().map(|pixel| pixel[channel] * pixel[3]).sum();
+            sum / seen.max(1)
+        };
+        mean as u8
     })
 }
 
@@ -415,7 +425,21 @@ mod tests {
             encoder.set_animated(1, 0).expect("a moving picture");
             3
         });
+        // The same picture with a part put in before the last, or with something in the last.
+        let end = whole.len() - 12;
+        let with = |kind: &[u8; 4], data: &[u8]| {
+            let told = [&kind[..], data].concat();
+            let length = (data.len() as u32).to_be_bytes();
+            [&length[..], &told, &crc32(&told).to_be_bytes()].concat()
+        };
+        let hiding = [&whole[..end], &with(b"IEND", b"HOME-ADDRESS 5 Elm Street")].concat();
+        let after_header = |part: Vec<u8>| [&whole[..33], &part, &whole[33..]].concat();
+        let without_colours = after_header(with(b"PLTE", b""));
+        let without_clear = after_header(with(b"tRNS", b""));
         for (what, file) in [
+            ("a text in the part that ends it", &hiding[..]),
+            ("a palette without colours", &without_colours),
+            ("a list of clear colours without any", &without_clear),
             ("half of a file", &whole[..whole.len() / 2]),
             ("a damaged file", &damaged),
             ("too small", &file(255, |_| 3)),
@@ -471,6 +495,22 @@ mod tests {
             taken += usize::from(Avatar::from_picture(&made).is_some());
         }
         assert!((1..500).contains(&taken), "{taken} of 500 were taken");
+    }
+
+    /// Around a cut-out picture are clear pixels, and those have a colour as well.
+    #[test]
+    fn what_is_clear_does_not_tint_the_edge_of_what_is_not() {
+        let mut rgba = vec![0; 4 * AVATAR_SIDE * AVATAR_SIDE];
+        for (at, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = if at % 2 == 0 {
+                [200, 100, 50, 255]
+            } else {
+                [0, 255, 0, 0]
+            };
+        }
+        assert_eq!(four_to_one(&rgba, [0, 0]), [200, 100, 50, 127]);
+        let clear = [0, 255, 0, 0].repeat(AVATAR_SIDE * AVATAR_SIDE);
+        assert_eq!(four_to_one(&clear, [0, 0])[3], 0);
     }
 
     #[test]

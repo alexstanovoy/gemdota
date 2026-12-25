@@ -5,7 +5,9 @@ use gemdota2_engine::api::{LobbyView, Phase};
 use gemdota2_feed::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 use gemdota2_ui::{
     PlayerText,
-    menu::{DemoMap, Lobby, LobbyChoice, LobbyForm, LobbyRow, LobbySummary, MenuAction},
+    menu::{
+        DemoMap, Lobby, LobbyChoice, LobbyForm, LobbyPassword, LobbyRow, LobbySummary, MenuAction,
+    },
 };
 
 /// The maps in the order of [`gemdota2_ui::menu::LOBBY_MAPS`].
@@ -71,10 +73,14 @@ impl Lobbies {
 
     pub fn form(&self) -> Option<LobbyForm<'_>> {
         let form = self.form.as_ref()?;
+        let password = &form.settings.password;
         Some(LobbyForm {
             name: &form.settings.name,
-            password: &form.settings.password,
-            is_password_hidden: form.is_password_hidden,
+            password: if form.is_password_hidden {
+                LobbyPassword::Hidden(password.chars().count())
+            } else {
+                LobbyPassword::Shown(password)
+            },
             choice: choice(&form.settings),
             has_bots: form.settings.has_bots,
             has_cheats: form.settings.has_cheats,

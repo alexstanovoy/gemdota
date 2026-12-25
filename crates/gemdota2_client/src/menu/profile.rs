@@ -3,7 +3,7 @@ use super::{
     ClientError, DashboardOutcome, HostCommand, MenuStage,
     accounts::{
         Accounts, Capabilities, MAX_ADDRESS, MAX_SERVICE_NAME, PlayedMatch, PlayedMode, Profile,
-        Service, ServiceType, is_address, is_service_name,
+        Refusal, Service, ServiceType, is_address, is_service_name,
     },
     avatar::{self, Avatar},
 };
@@ -25,14 +25,19 @@ use std::fmt;
 const FORM_CELL: usize = MAX_PROFILES;
 const _: () = assert!(FORM_CELL < avatar::CELLS);
 
-/// What must not be told: no log and no message has it.
-#[derive(Clone, PartialEq, Eq)]
+/// What must not be told: no log and no message has it, and the menu learns how long it is.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secret(String);
 
 impl Secret {
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// How many letters it has.
+    fn length(&self) -> usize {
+        self.0.chars().count()
     }
 }
 
@@ -60,13 +65,15 @@ struct ServiceDraft {
     place: Option<usize>,
     service: Service,
     problem: Option<&'static str>,
+    /// The names of the profiles that the problem is about.
+    conflict: String,
 }
 
 struct ProfileDraft {
     place: Option<usize>,
     profile: Profile,
-    password: String,
-    new_password: String,
+    password: Secret,
+    new_password: Secret,
     problem: Option<&'static str>,
 }
 
@@ -110,6 +117,10 @@ const SERVICE_TYPES: [ServiceTypeRow; ServiceType::ALL.len()] = {
     rows
 };
 
+fn named<'a>(nicknames: impl Iterator<Item = &'a str>) -> String {
+    nicknames.collect::<Vec<_>>().join(", ")
+}
+
 fn hero_id(key: &str) -> Option<HeroId> {
     let hero = dotaoss_core::HEROES.iter().find(|hero| hero.key == key)?;
     HeroId::new(u32::from(hero.id.0) + 1)
@@ -136,7 +147,11 @@ impl Shown {
                 address: PlayerText::new(&service.address)?,
                 kind: kind.unwrap_or(0),
                 is_active: accounts.profile().service == place,
-                removal: removal(Entry::Service(place), accounts.can_remove_service(place)),
+                removal: removal(
+                    Entry::Service(place),
+                    accounts.users(place).next().is_none(),
+                ),
+                users: PlayerText::new(&named(accounts.users(place)))?,
             })
         });
         let services = services.collect::<Result<Vec<_>, ClientError>>()?;
@@ -189,6 +204,7 @@ impl Shown {
             name: &draft.service.name,
             address: &draft.service.address,
             problem: draft.problem,
+            conflict: &draft.conflict,
         });
         let profile_form = forms.profile.as_ref().map(|draft| {
             let profile = &draft.profile;
@@ -200,7 +216,7 @@ impl Shown {
                 login: knows.login.map(|_| profile.login.as_str()),
                 passwords: knows
                     .password
-                    .map(|_| [draft.password.as_str(), draft.new_password.as_str()]),
+                    .map(|_| [&draft.password, &draft.new_password].map(Secret::length)),
                 has_avatar: knows.has_avatar,
                 avatar: (profile.avatar.as_ref()).and_then(|_| avatar::image(FORM_CELL)),
                 problem: draft.problem,
@@ -227,22 +243,20 @@ impl ProfileDraft {
             .capabilities()
     }
 
-    /// The line of the language about the first thing that the service would not take. A login may be told
-    /// later, where nothing is asked of the service yet.
-    fn fault(&self, accounts: &Accounts, needs_login: bool) -> Option<&'static str> {
+    /// The line of the language about the first thing that the service would not take of who asks it for
+    /// something.
+    fn fault(&self, accounts: &Accounts) -> Option<&'static str> {
         let knows = self.knows(accounts);
         if !knows.nickname.admits(&self.profile.nickname) {
             return Some(knows.nickname.fault);
         }
-        let login = &self.profile.login;
-        let is_told = needs_login || !login.is_empty();
-        let rule = knows.login.filter(|rule| is_told && !rule.admits(login));
+        let rule = knows.login.filter(|rule| !rule.admits(&self.profile.login));
         rule.map(|rule| rule.fault)
     }
 
-    fn secret(&self, accounts: &Accounts, typed: &str) -> Result<Secret, &'static str> {
+    fn secret(&self, accounts: &Accounts, typed: &Secret) -> Result<Secret, &'static str> {
         match self.knows(accounts).password {
-            Some(rule) if rule.admits(typed) => Ok(Secret(typed.to_owned())),
+            Some(rule) if rule.admits(typed.expose()) => Ok(typed.clone()),
             Some(rule) => Err(rule.fault),
             None => Err("DotaOSS_Accounts_Unreachable"),
         }
@@ -269,7 +283,13 @@ impl MenuStage {
 
     /// Have the host keep the services and the profiles as they are now.
     fn keep_accounts(&mut self) {
-        self.push_command(HostCommand::KeepAccounts(self.accounts.to_text()));
+        let text = self.accounts.to_text();
+        // The next start would drop what it cannot read, all of it, and it takes the place of what it can.
+        if Accounts::from_text(&text).as_ref() == Some(&self.accounts) {
+            self.push_command(HostCommand::KeepAccounts(text));
+        } else {
+            tracing::error!("accounts are not kept: what is written of them cannot be read");
+        }
         self.bump_dashboard_revision();
     }
 
@@ -361,9 +381,9 @@ impl MenuStage {
                         Some((&mut draft.profile.nickname, knows.nickname.longest()))
                     }
                     "LoginEntry" => Some((&mut draft.profile.login, knows.login?.longest())),
-                    "PasswordEntry" => Some((&mut draft.password, knows.password?.longest())),
+                    "PasswordEntry" => Some((&mut draft.password.0, knows.password?.longest())),
                     "NewPasswordEntry" => {
-                        Some((&mut draft.new_password, knows.password?.longest()))
+                        Some((&mut draft.new_password.0, knows.password?.longest()))
                     }
                     _ => None,
                 }
@@ -407,6 +427,8 @@ impl MenuStage {
                 let kind = ServiceType::ALL.get(usize::from(kind));
                 if let Some((draft, &kind)) = self.forms.service.as_mut().zip(kind) {
                     draft.service.kind = kind;
+                    draft.problem = None;
+                    draft.conflict.clear();
                 }
             }
             AccountsAction::SaveService => self.save_service(),
@@ -462,6 +484,7 @@ impl MenuStage {
             place,
             service,
             problem: None,
+            conflict: String::new(),
         });
     }
 
@@ -469,6 +492,7 @@ impl MenuStage {
         let Some(draft) = &mut self.forms.service else {
             return;
         };
+        draft.conflict.clear();
         let service = &mut draft.service;
         service.name = service.name.trim().to_owned();
         draft.problem = if !is_service_name(&service.name) {
@@ -482,15 +506,21 @@ impl MenuStage {
             return;
         }
         let service = service.clone();
-        let is_saved = match draft.place {
+        let saved = match draft.place {
             Some(place) => self.accounts.change_service(place, service),
-            None => self.accounts.add_service(service),
+            None if self.accounts.add_service(service) => Ok(()),
+            None => Err(Refusal::NoRoom),
         };
-        if is_saved {
-            self.forms.service = None;
-            self.keep_accounts();
-        } else {
-            draft.problem = Some("DotaOSS_Services_Full");
+        match saved {
+            Ok(()) => {
+                self.forms.service = None;
+                self.keep_accounts();
+            }
+            Err(Refusal::NoRoom) => draft.problem = Some("DotaOSS_Services_Full"),
+            Err(Refusal::Fault { line, nicknames }) => {
+                draft.problem = Some(line);
+                draft.conflict = named(nicknames.iter().map(String::as_str));
+            }
         }
     }
 
@@ -504,8 +534,8 @@ impl MenuStage {
         self.forms.profile = Some(ProfileDraft {
             place,
             profile,
-            password: String::new(),
-            new_password: String::new(),
+            password: Secret::default(),
+            new_password: Secret::default(),
             problem: None,
         });
     }
@@ -514,31 +544,22 @@ impl MenuStage {
         let Some(draft) = &mut self.forms.profile else {
             return;
         };
-        draft.problem = draft.fault(&self.accounts, false);
-        if draft.problem.is_some() {
-            return;
-        }
-        let knows = draft.knows(&self.accounts);
-        let mut profile = draft.profile.clone();
-        if knows.login.is_none() {
-            profile.login.clear();
-        }
-        profile.avatar.take_if(|_| !knows.has_avatar);
-        let before = draft
-            .place
-            .map(|place| self.accounts.profiles()[place].clone());
-        let is_saved = match draft.place {
-            Some(place) => {
-                let changed = profile.clone();
-                self.accounts
-                    .change_profile(place, |known| *known = changed)
-            }
-            None => self.accounts.add_profile(profile.clone()),
+        let before = draft.place.map(|place| &self.accounts.profiles()[place]);
+        let before = before.cloned();
+        let profile = draft.profile.clone();
+        let saved = match draft.place {
+            Some(place) => self.accounts.change_profile(place, profile),
+            None => self.accounts.add_profile(profile),
         };
-        if !is_saved {
-            draft.problem = Some("DotaOSS_Accounts_Full");
+        if let Err(refusal) = saved {
+            draft.problem = Some(match refusal {
+                Refusal::NoRoom => "DotaOSS_Accounts_Full",
+                Refusal::Fault { line, .. } => line,
+            });
             return;
         }
+        let place = draft.place.unwrap_or(self.accounts.profiles().len() - 1);
+        let profile = self.accounts.profiles()[place].clone();
         self.forms.profile = None;
         self.keep_accounts();
         // The service has an account of whoever told a login, and is to know what is new.
@@ -566,7 +587,7 @@ impl MenuStage {
         let Some(draft) = &mut self.forms.profile else {
             return;
         };
-        let request = match draft.fault(accounts, true) {
+        let request = match draft.fault(accounts) {
             Some(fault) => Err(fault),
             None => draft
                 .secret(accounts, &draft.password)
@@ -585,8 +606,8 @@ impl MenuStage {
         };
         draft.problem = request.as_ref().err().copied();
         if let Ok(request) = request {
-            draft.password.clear();
-            draft.new_password.clear();
+            draft.password = Secret::default();
+            draft.new_password = Secret::default();
             let service = draft.profile.service;
             self.ask_service(service, request);
         }

@@ -56,12 +56,19 @@ pub struct LobbyRow {
     pub locked: bool,
 }
 
+/// The password of a lobby as the player sees it, who can have it hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LobbyPassword<'a> {
+    /// So many letters, which are not told.
+    Hidden(usize),
+    Shown(&'a str),
+}
+
 /// The dialog with the settings of a lobby, as far as it is filled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LobbyForm<'a> {
     pub name: &'a str,
-    pub password: &'a str,
-    pub is_password_hidden: bool,
+    pub password: LobbyPassword<'a>,
     pub choice: LobbyChoice,
     pub has_bots: bool,
     pub has_cheats: bool,
@@ -571,8 +578,9 @@ impl LobbyPanels {
             let button = ui.resolve(dialog, button)?;
             ui.set_enabled(button, !is_unnamed)?;
         }
+        let is_hidden = matches!(form.password, LobbyPassword::Hidden(_));
         for (name, is_on) in [
-            ("HidePasswordToggle", form.is_password_hidden),
+            ("HidePasswordToggle", is_hidden),
             ("CheatsToggleButton", form.has_cheats),
             ("FillWithBotsToggleButton", form.has_bots),
             ("AdvancedSettingsTitle", form.is_advanced),
@@ -597,13 +605,10 @@ impl LobbyPanels {
         let name = ui.resolve(dialog, "GameNameTextEntry")?;
         type_in(ui, name, form.name)?;
         let password = ui.resolve(dialog, "PasswordTextEntry")?;
-        let dots = "\u{25cf}".repeat(form.password.chars().count());
-        let shown = if form.is_password_hidden {
-            &dots
-        } else {
-            form.password
-        };
-        type_in(ui, password, shown)
+        match form.password {
+            LobbyPassword::Hidden(length) => type_in(ui, password, &"\u{25cf}".repeat(length)),
+            LobbyPassword::Shown(letters) => type_in(ui, password, letters),
+        }
     }
 
     /// Bring the dialog up that asks for a server, or take it away.

@@ -10,6 +10,8 @@ pub(super) const MAX_SERVICE_NAME: usize = 40;
 pub(super) const MAX_ADDRESS: usize = 128;
 /// The first line of what is kept. Another number is of a build that kept something else.
 const HEADER: &str = "gemdota2 accounts 1";
+/// What a player is called who has no name that a service takes. Every type of service takes this one.
+const NOBODY: &str = "Player";
 /// Far more than all entries take.
 pub const MAX_KEPT_BYTES: usize = 2 << 20;
 
@@ -207,7 +209,40 @@ impl Profile {
     }
 }
 
-/// There is a profile at least, and each has a service.
+impl Service {
+    /// The profile as this service has it, at its `place` among the services. What the service does not know
+    /// is let go of. This is the only way onto a service: whatever comes through it can be read again.
+    fn admit(&self, place: usize, mut profile: Profile) -> Result<Profile, &'static str> {
+        let knows = self.kind.capabilities();
+        if !knows.nickname.admits(&profile.nickname) {
+            return Err(knows.nickname.fault);
+        }
+        match knows.login {
+            None => profile.login.clear(),
+            Some(rule) if !profile.login.is_empty() && !rule.admits(&profile.login) => {
+                return Err(rule.fault);
+            }
+            Some(_) => {}
+        }
+        profile.avatar.take_if(|_| !knows.has_avatar);
+        profile.service = place;
+        Ok(profile)
+    }
+}
+
+/// Why something is not taken among the accounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// There is no such entry, or no room for another.
+    NoRoom,
+    /// A service of this type does not take what the profiles of these names have.
+    Fault {
+        line: &'static str,
+        nicknames: Vec<String>,
+    },
+}
+
+/// There is a profile at least, and each has a service that takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Accounts {
     services: Vec<Service>,
@@ -223,7 +258,7 @@ impl Default for Accounts {
                 address: "127.0.0.1:7420".into(),
                 kind: ServiceType::Dotaoss,
             }],
-            profiles: vec![Profile::new(0, "Player")],
+            profiles: vec![Profile::new(0, NOBODY)],
             active: 0,
         }
     }
@@ -283,21 +318,19 @@ impl Accounts {
         if service >= self.services.len() || self.profile().service == service {
             return false;
         }
+        let nickname = self.profile().nickname.clone();
         let known = self.profiles.iter().position(|one| one.service == service);
-        if known.is_none() {
-            let rule = self.services[service].kind.capabilities().nickname;
-            let nickname = &self.profile().nickname;
-            let nickname = if rule.admits(nickname) {
-                nickname
-            } else {
-                "Player"
-            };
-            if !self.add_profile(Profile::new(service, nickname)) {
-                return false;
-            }
-        }
-        self.active = known.unwrap_or(self.profiles.len() - 1);
-        true
+        let used = known.or_else(|| self.add_named(service, &[&nickname, NOBODY]));
+        self.active = used.unwrap_or(self.active);
+        used.is_some()
+    }
+
+    /// Adds a profile of the first of these names that the service takes, and tells its place.
+    fn add_named(&mut self, service: usize, nicknames: &[&str]) -> Option<usize> {
+        let mut added = nicknames.iter().map(|name| Profile::new(service, name));
+        added
+            .any(|profile| self.add_profile(profile).is_ok())
+            .then(|| self.profiles.len() - 1)
     }
 
     pub fn add_service(&mut self, service: Service) -> bool {
@@ -308,32 +341,39 @@ impl Accounts {
         has_room
     }
 
-    /// What its profiles have that a service of another type does not know is let go of.
-    pub fn change_service(&mut self, place: usize, service: Service) -> bool {
-        let Some(known) = self.services.get_mut(place) else {
-            return false;
-        };
-        let knows = service.kind.capabilities();
-        *known = service;
-        for profile in &mut self.profiles {
-            if profile.service == place {
-                if knows.login.is_none() {
-                    profile.login.clear();
+    /// What its profiles have that a service of another type does not know is let go of. If it does not take
+    /// one of them, nothing is changed.
+    pub fn change_service(&mut self, place: usize, service: Service) -> Result<(), Refusal> {
+        if place >= self.services.len() {
+            return Err(Refusal::NoRoom);
+        }
+        let mut profiles = self.profiles.clone();
+        let mut refused: Option<(&'static str, Vec<String>)> = None;
+        for profile in profiles.iter_mut().filter(|one| one.service == place) {
+            match service.admit(place, profile.clone()) {
+                Ok(admitted) => *profile = admitted,
+                Err(line) => {
+                    let (_, nicknames) = refused.get_or_insert((line, Vec::new()));
+                    nicknames.push(profile.nickname.clone());
                 }
-                profile.avatar.take_if(|_| !knows.has_avatar);
             }
         }
-        true
+        if let Some((line, nicknames)) = refused {
+            return Err(Refusal::Fault { line, nicknames });
+        }
+        self.services[place] = service;
+        self.profiles = profiles;
+        Ok(())
     }
 
-    /// A service that a profile is of stays.
-    #[must_use]
-    pub fn can_remove_service(&self, place: usize) -> bool {
-        self.profiles.iter().all(|profile| profile.service != place)
+    /// The names of the profiles of a service, which stays while it has any.
+    pub fn users(&self, place: usize) -> impl Iterator<Item = &str> {
+        let users = self.profiles.iter().filter(move |one| one.service == place);
+        users.map(|profile| profile.nickname.as_str())
     }
 
     pub fn remove_service(&mut self, place: usize) -> bool {
-        if place >= self.services.len() || !self.can_remove_service(place) {
+        if place >= self.services.len() || self.users(place).next().is_some() {
             return false;
         }
         self.services.remove(place);
@@ -343,17 +383,33 @@ impl Accounts {
         true
     }
 
-    pub fn add_profile(&mut self, profile: Profile) -> bool {
-        let has_room = self.profiles.len() < MAX_PROFILES && profile.service < self.services.len();
-        if has_room {
-            self.profiles.push(profile);
+    pub fn add_profile(&mut self, profile: Profile) -> Result<(), Refusal> {
+        if self.profiles.len() >= MAX_PROFILES {
+            return Err(Refusal::NoRoom);
         }
-        has_room
+        let admitted = self.admitted(profile)?;
+        self.profiles.push(admitted);
+        Ok(())
     }
 
-    pub fn change_profile(&mut self, place: usize, change: impl FnOnce(&mut Profile)) -> bool {
-        let known = self.profiles.get_mut(place);
-        known.map(change).is_some()
+    /// The matches played stay as they are.
+    pub fn change_profile(&mut self, place: usize, profile: Profile) -> Result<(), Refusal> {
+        let admitted = self.admitted(profile)?;
+        let known = self.profiles.get_mut(place).ok_or(Refusal::NoRoom)?;
+        let played = std::mem::take(&mut known.played);
+        *known = Profile { played, ..admitted };
+        Ok(())
+    }
+
+    fn admitted(&self, profile: Profile) -> Result<Profile, Refusal> {
+        let place = profile.service;
+        let service = self.services.get(place).ok_or(Refusal::NoRoom)?;
+        let nickname = profile.nickname.clone();
+        let admitted = service.admit(place, profile);
+        admitted.map_err(|line| Refusal::Fault {
+            line,
+            nicknames: vec![nickname],
+        })
     }
 
     /// The last one stays, as somebody has to play.
@@ -379,42 +435,39 @@ impl Accounts {
         list.truncate(MAX_MATCHES);
     }
 
-    /// Play on this server under this name, as the command line asks for. What is not among the entries
-    /// yet is added while there is room, and nothing of a player's own is changed for it. A name that no
-    /// server takes is left out: the player keeps the one they have.
+    /// Play on this service under this name, as the command line asks for. What is not among the entries
+    /// yet is added while there is room, and nothing of a player's own is changed for it. A name that the
+    /// service does not take is left out: the player keeps the one they have, or the one they have there.
     pub fn aim_at(&mut self, address: &str, nickname: &str) {
         if !is_address(address) {
             return;
         }
-        let rule = ServiceType::Dotaoss.capabilities().nickname;
         let known = self.profile().nickname.clone();
-        let nickname = if rule.admits(nickname) {
-            nickname
-        } else {
-            &known
-        };
         // Nobody has made anything of the entries that come with the game.
         if *self == Self::default() {
             self.services.clear();
             self.profiles.clear();
         }
-        let known = self.services.iter().position(|one| one.address == address);
-        let is_added = known.is_none()
+        let place = self.services.iter().position(|one| one.address == address);
+        let is_added = place.is_none()
             && self.add_service(Service {
                 name: address.chars().take(MAX_SERVICE_NAME).collect(),
                 address: address.to_owned(),
                 kind: ServiceType::Dotaoss,
             });
-        let Some(service) = known.or(is_added.then(|| self.services.len() - 1)) else {
+        let Some(service) = place.or(is_added.then(|| self.services.len() - 1)) else {
             return;
         };
-        let is_there =
-            |profile: &Profile| profile.service == service && profile.nickname == nickname;
-        let known = self.profiles.iter().position(is_there);
-        let is_added = known.is_none() && self.add_profile(Profile::new(service, nickname));
-        if let Some(profile) = known.or(is_added.then(|| self.profiles.len() - 1)) {
-            self.active = profile;
-        }
+        let rule = self.services[service].kind.capabilities().nickname;
+        let wanted = [nickname, &known]
+            .into_iter()
+            .find(|name| rule.admits(name));
+        let is_there = |profile: &Profile| {
+            profile.service == service && wanted.is_none_or(|name| profile.nickname == name)
+        };
+        let there = self.profiles.iter().position(is_there);
+        let used = there.or_else(|| self.add_named(service, &[wanted.unwrap_or(NOBODY)]));
+        self.active = used.unwrap_or(self.active);
     }
 
     /// All of it as lines of text, to be kept by the host. No password is in it, as none is known.
@@ -482,22 +535,22 @@ impl Accounts {
                 self.add_service(service).then_some(())
             }
             ["profile", service, nickname, login] => {
-                let service: usize = service.parse().ok()?;
-                let knows = self.services.get(service)?.kind.capabilities();
-                let is_login = login.is_empty() || knows.login?.admits(login);
-                if !is_login || !knows.nickname.admits(nickname) {
-                    return None;
-                }
                 let profile = Profile {
                     login: login.to_owned(),
-                    ..Profile::new(service, nickname)
+                    ..Profile::new(service.parse().ok()?, nickname)
                 };
-                self.add_profile(profile).then_some(())
+                let is_told = !login.is_empty();
+                self.add_profile(profile).ok()?;
+                // Of what was written nothing is let go.
+                (is_told != self.profiles.last()?.login.is_empty()).then_some(())
             }
             ["avatar", digits] => {
-                let avatar = Avatar::from_picture(&from_digits(digits)?)?;
-                self.profiles.last_mut()?.avatar = Some(avatar);
-                Some(())
+                let place = self.profiles.len().checked_sub(1)?;
+                let avatar = Avatar::from_picture(&from_digits(digits)?);
+                let mut profile = self.profiles[place].clone();
+                profile.avatar = Some(avatar?);
+                self.change_profile(place, profile).ok()?;
+                self.profiles[place].avatar.is_some().then_some(())
             }
             ["match", ..] => {
                 let played = &mut self.profiles.last_mut()?.played;
@@ -579,4 +632,184 @@ fn from_digits(digits: &str) -> Option<Vec<u8>> {
         .iter()
         .map(|&[high, low]| Some((digit(high)? * 16 + digit(low)?) as u8));
     rest.is_empty().then(|| bytes.collect())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ADDRESSES: [&str; 2] = ["10.0.0.7:7420", "play.example.org:7070"];
+    /// One that every type takes, and some that only a server does.
+    const NICKNAMES: [&str; 5] = [
+        "Midnight",
+        "ab",
+        "with space",
+        "a_name_of_more_than_20",
+        "Ночь",
+    ];
+
+    /// What the next start makes of it.
+    fn read_again(accounts: &Accounts) -> Option<Accounts> {
+        Accounts::from_text(&accounts.to_text())
+    }
+
+    /// A service of each of the two types, with a profile on the first one.
+    fn of_types([first, second]: [ServiceType; 2], nickname: &str) -> Option<Accounts> {
+        let [here, there] = ADDRESSES;
+        Accounts::from_text(&format!(
+            "{HEADER}\nservice\t{}\tHere\t{here}\nservice\t{}\tThere\t{there}\n\
+             profile\t0\t{nickname}\t\nactive\t0\n",
+            first.name(),
+            second.name(),
+        ))
+    }
+
+    fn pairs() -> impl Iterator<Item = [ServiceType; 2]> {
+        let all = ServiceType::ALL.into_iter();
+        all.flat_map(|first| ServiceType::ALL.map(|second| [first, second]))
+    }
+
+    /// Every pair of types with every name that the first of them takes.
+    fn starts() -> Vec<([ServiceType; 2], &'static str, Accounts)> {
+        let starts: Vec<_> = pairs()
+            .flat_map(|types| NICKNAMES.map(|nickname| (types, nickname)))
+            .filter_map(|(types, nickname)| Some((types, nickname, of_types(types, nickname)?)))
+            .collect();
+        assert_eq!(starts.len(), 2 * NICKNAMES.len() + 2);
+        starts
+    }
+
+    #[test]
+    fn a_profile_comes_only_onto_a_service_that_takes_its_name() {
+        type Way = fn(&mut Accounts, ServiceType) -> Result<(), Refusal>;
+        let ways: [(&str, Way); 3] = [
+            (
+                "its service becomes one of another type",
+                |accounts, kind| {
+                    let service = Service {
+                        kind,
+                        ..accounts.services()[0].clone()
+                    };
+                    accounts.change_service(0, service)
+                },
+            ),
+            ("it moves to the other service", |accounts, _| {
+                let service = 1;
+                let profile = accounts.profile().clone();
+                accounts.change_profile(0, Profile { service, ..profile })
+            }),
+            ("another one of that name comes there", |accounts, _| {
+                accounts.add_profile(Profile::new(1, &accounts.profile().nickname.clone()))
+            }),
+        ];
+        for (types, nickname, start) in starts() {
+            let rule = types[1].capabilities().nickname;
+            for (way, go) in ways {
+                let mut accounts = start.clone();
+                let went = go(&mut accounts, types[1]);
+                let context = format!("{nickname}, {types:?}: {way}");
+                if rule.admits(nickname) {
+                    assert_eq!(went, Ok(()), "{context}");
+                    let is_there = accounts.users(1).any(|name| name == nickname);
+                    let is_turned = accounts.services()[0].kind == types[1];
+                    assert!(is_there || is_turned, "{context}");
+                } else {
+                    let nicknames = vec![nickname.to_owned()];
+                    let line = rule.fault;
+                    let refusal = Refusal::Fault { line, nicknames };
+                    assert_eq!(went, Err(refusal), "{context}");
+                    assert_eq!(accounts, start, "{context}: nothing has changed");
+                }
+                assert_eq!(read_again(&accounts), Some(accounts), "{context}");
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_goes_to_a_service_has_a_name_there_that_it_takes() {
+        type Way = fn(&mut Accounts, &str);
+        let ways: [(&str, Way); 2] = [
+            ("it is used", |accounts, _| {
+                assert!(accounts.use_service(1));
+            }),
+            ("the command line asks for it", |accounts, nickname| {
+                accounts.aim_at(ADDRESSES[1], nickname);
+            }),
+        ];
+        for (types, nickname, start) in starts() {
+            let is_taken = types[1].capabilities().nickname.admits(nickname);
+            let wanted = if is_taken { nickname } else { NOBODY };
+            for (way, go) in ways {
+                let mut accounts = start.clone();
+                go(&mut accounts, nickname);
+                let context = format!("{nickname}, {types:?}: {way}");
+                let shown = (accounts.service(), accounts.profile().nickname.as_str());
+                assert_eq!(shown, (&start.services()[1], wanted), "{context}");
+                assert_eq!(accounts.profiles()[0], start.profiles()[0], "{context}");
+                assert_eq!(read_again(&accounts), Some(accounts), "{context}");
+            }
+        }
+    }
+
+    /// A name that the service of the command line does not take must not make a second nobody there.
+    #[test]
+    fn a_command_line_with_an_unusable_name_plays_as_who_is_there() {
+        let types = [ServiceType::Dotaoss, ServiceType::Radovid];
+        let mut accounts = of_types(types, "ab").expect("a whole text");
+        assert_eq!(accounts.add_profile(Profile::new(1, "June")), Ok(()));
+        accounts.aim_at(ADDRESSES[1], "with space");
+        assert_eq!(accounts.profile().nickname, "June");
+        assert_eq!(accounts.profiles().len(), 2);
+    }
+
+    #[test]
+    fn a_change_of_type_names_all_whom_the_service_would_not_take() {
+        let types = [ServiceType::Dotaoss; 2];
+        let mut accounts = of_types(types, "ab").expect("a whole text");
+        for nickname in ["June", "with space"] {
+            assert_eq!(accounts.add_profile(Profile::new(0, nickname)), Ok(()));
+        }
+        let before = accounts.clone();
+        let service = Service {
+            kind: ServiceType::Radovid,
+            ..accounts.services()[0].clone()
+        };
+        let refusal = Refusal::Fault {
+            line: ServiceType::Radovid.capabilities().nickname.fault,
+            nicknames: ["ab", "with space"].map(str::to_owned).to_vec(),
+        };
+        assert_eq!(accounts.change_service(0, service), Err(refusal));
+        assert_eq!(accounts, before);
+    }
+
+    #[test]
+    fn a_change_of_type_lets_go_of_what_the_service_does_not_know() {
+        let types = [ServiceType::Radovid; 2];
+        let mut accounts = of_types(types, "Midnight").expect("a whole text");
+        let profile = Profile {
+            login: "midnight_01".into(),
+            ..accounts.profile().clone()
+        };
+        assert_eq!(accounts.change_profile(0, profile), Ok(()));
+        let service = Service {
+            kind: ServiceType::Dotaoss,
+            ..accounts.services()[0].clone()
+        };
+        assert_eq!(accounts.change_service(0, service), Ok(()));
+        assert_eq!(accounts.profile().login, "");
+        assert_eq!(read_again(&accounts), Some(accounts));
+    }
+
+    /// Nobody of ours writes these, and whoever does loses nothing silently: the text is refused.
+    #[test]
+    fn a_profile_that_its_service_does_not_take_is_not_read() {
+        let types = [ServiceType::Radovid, ServiceType::Dotaoss];
+        assert_eq!(of_types(types, "ab"), None);
+        let text = of_types(types, "Midnight").expect("a whole text").to_text();
+        let with_login = text.replace(
+            "profile\t0\tMidnight\t",
+            "profile\t1\tMidnight\tmidnight_01",
+        );
+        assert_eq!(Accounts::from_text(&with_login), None);
+    }
 }

@@ -10,6 +10,7 @@
                 <Panel class="Column Grow EntryText">
                     <Label class="EntryName" text="{s:name}" />
                     <Label class="Meta" text="{s:address}" />
+                    <Label id="Reason" class="Meta" text="#DotaOSS_Services_Used" />
                 </Panel>
                 <Label class="EntryKind" text="{s:kind}" />
                 <TextButton id="Edit" class="ButtonBevel FormAction" text="#DOTA_Edit" />
@@ -23,6 +24,7 @@
                 <Panel class="Column Grow EntryText Inset">
                     <Label class="EntryName" text="{s:name}" />
                     <Label id="Login" class="Meta" text="{s:login}" />
+                    <Label id="Reason" class="Meta" text="#DotaOSS_Accounts_Only" />
                 </Panel>
                 <Label class="EntryKind" text="{s:service}" />
                 <TextButton id="Edit" class="ButtonBevel FormAction" text="#DOTA_Edit" />
@@ -46,6 +48,7 @@
                 <Label class="Caption Spaced" text="#DotaOSS_Services_Address" />
                 <TextEntry id="ServiceAddress" class="Field" placeholder="127.0.0.1:7420" />
                 <Label id="ServiceProblem" class="Hint Negative Spaced" />
+                <Label id="ServiceConflict" class="Hint Negative" text="#DotaOSS_Services_Conflict" />
                 <Panel class="Row Spaced">
                     <TextButton id="SaveService" class="ButtonBevel FormAction" text="#DotaOSS_Form_Save" />
                     <TextButton id="CancelService" class="ButtonBevel FormAction Inset" text="#UI_Cancel" />

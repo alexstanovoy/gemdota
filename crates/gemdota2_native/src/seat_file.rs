@@ -20,6 +20,9 @@ pub trait Kept: Sized + Send + 'static {
     /// The name of the file.
     const NAME: &'static str;
     const MAX_TEXT_BYTES: usize;
+    /// Whether a file that cannot be read may be written over. It may be damaged, and it may be of a newer
+    /// build.
+    const IS_REPLACEABLE: bool;
 
     fn to_text(&self) -> String;
     fn from_text(text: &str) -> Option<Self>;
@@ -28,6 +31,8 @@ pub trait Kept: Sized + Send + 'static {
 impl Kept for HeldSeat {
     const NAME: &'static str = "seat";
     const MAX_TEXT_BYTES: usize = HeldSeat::MAX_TEXT_BYTES;
+    // The match that it leads to is soon over.
+    const IS_REPLACEABLE: bool = true;
 
     fn to_text(&self) -> String {
         self.to_text()
@@ -44,6 +49,7 @@ pub struct KeptAccounts(pub String);
 impl Kept for KeptAccounts {
     const NAME: &'static str = "accounts";
     const MAX_TEXT_BYTES: usize = MAX_KEPT_BYTES;
+    const IS_REPLACEABLE: bool = false;
 
     fn to_text(&self) -> String {
         self.0.clone()
@@ -60,8 +66,13 @@ pub type AccountsFile = KeptFile<KeptAccounts>;
 /// Keeps something in its file. The window waits for no disk: a thread of its own writes, and what it was
 /// told last is written before this is dropped.
 pub struct KeptFile<T> {
-    told: Option<mpsc::Sender<Option<T>>>,
+    told: Option<mpsc::Sender<Word<T>>>,
     writer: Option<thread::JoinHandle<()>>,
+}
+
+enum Word<T> {
+    Keep(Option<T>),
+    SetAside,
 }
 
 impl<T: Kept> KeptFile<T> {
@@ -85,30 +96,39 @@ impl<T: Kept> KeptFile<T> {
     /// Go on with the file at `path`, and tell what the process before this one kept there. A file that is
     /// damaged holds nothing.
     pub fn open(path: PathBuf) -> io::Result<(Self, Option<T>)> {
-        let kept = read(&path).unwrap_or_else(|err| {
+        let found = read(&path);
+        let is_unreadable = found.is_err();
+        let kept = found.unwrap_or_else(|err| {
             tracing::warn!(path = %path.display(), error = %err, "kept file is unreadable");
             None
         });
-        let (told, words) = mpsc::channel::<Option<T>>();
+        let (told, words) = mpsc::channel::<Word<T>>();
         let writer = thread::Builder::new()
             .name(format!("gemdota-{}", T::NAME))
-            .spawn(move || {
-                for kept in words {
-                    if let Err(err) = write(&path, kept.as_ref()) {
-                        tracing::warn!(path = %path.display(), error = %err, "file is not kept");
-                    }
-                }
-            })?;
+            .spawn(move || follow(&path, words))?;
         let file = Self {
             told: Some(told),
             writer: Some(writer),
         };
+        if is_unreadable && !T::IS_REPLACEABLE {
+            file.set_aside();
+        }
         Ok((file, kept))
     }
 
     /// Keep this from now on, or nothing.
     pub fn keep(&self, kept: Option<T>) {
-        let told = self.told.as_ref().map(|told| told.send(kept));
+        self.tell(Word::Keep(kept));
+    }
+
+    /// What the file holds is of no use to this build. It gets another name before anything is written, so
+    /// that nothing in it is lost.
+    pub fn set_aside(&self) {
+        self.tell(Word::SetAside);
+    }
+
+    fn tell(&self, word: Word<T>) {
+        let told = self.told.as_ref().map(|told| told.send(word));
         if let Some(Err(_)) = told {
             tracing::warn!(file = T::NAME, "nobody keeps the file");
         }
@@ -126,6 +146,53 @@ impl<T> Drop for KeptFile<T> {
             tracing::warn!("the writer of a kept file has panicked");
         }
     }
+}
+
+/// Does what the file is told, one after the other.
+fn follow<T: Kept>(path: &Path, words: mpsc::Receiver<Word<T>>) {
+    let mut is_free = true;
+    for word in words {
+        let done = match word {
+            Word::SetAside => match set_aside(path) {
+                Ok(aside) => {
+                    tracing::warn!(path = %aside.display(), "unreadable file is set aside");
+                    Ok(())
+                }
+                Err(err) => {
+                    is_free = false;
+                    Err(err)
+                }
+            },
+            Word::Keep(_) if !is_free => Err(io::Error::other("an unreadable file is in the way")),
+            Word::Keep(kept) => write(path, kept.as_ref()),
+        };
+        if let Err(err) = done {
+            tracing::warn!(path = %path.display(), error = %err, "file is not kept");
+        }
+    }
+}
+
+/// How many unreadable files may lie beside each other.
+const MAX_ASIDE: u32 = 100;
+
+/// Gives a file a name that no other has, and tells it.
+fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let names = (1..=MAX_ASIDE).map(|n| match n {
+        1 => path.with_extension("damaged"),
+        n => path.with_extension(format!("damaged-{n}")),
+    });
+    for aside in names {
+        // A link is not made where there is a file already, however fast another window is.
+        match fs::hard_link(path, &aside) {
+            Ok(()) => return fs::remove_file(path).map(|()| aside),
+            // Another window has done it.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(aside),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists || aside.try_exists()? => {}
+            // Not every disk knows two names for a file.
+            Err(_) => return fs::rename(path, &aside).map(|()| aside),
+        }
+    }
+    Err(io::Error::other("there are too many unreadable files"))
 }
 
 fn read<T: Kept>(path: &Path) -> io::Result<Option<T>> {
@@ -259,6 +326,52 @@ mod tests {
         assert_eq!(reopen(&seat_path), Some(seat(1)));
         let usual = [SeatFile::usual_path(), AccountsFile::usual_path()];
         assert!(usual[0].is_none() || usual[0] != usual[1]);
+    }
+
+    /// The file of a newer build, one that is no text, and one that is far too long.
+    #[test]
+    fn accounts_that_cannot_be_read_are_set_aside_before_others_are_written() {
+        let scratch = Scratch::new("accounts_aside");
+        let path = scratch.join("accounts");
+        let huge = vec![b'a'; MAX_KEPT_BYTES + 1];
+        let files: [&[u8]; 3] = [b"gemdota2 accounts 2\n", b"\xff\xfe\0", &huge];
+        for (bytes, aside) in files.into_iter().zip([
+            "accounts.damaged",
+            "accounts.damaged-2",
+            "accounts.damaged-3",
+        ]) {
+            fs::write(&path, bytes).expect("a file");
+            let (file, kept) = AccountsFile::open(path.clone()).expect("open the file");
+            // The client is the one to tell that a text is of another build.
+            if kept.is_some() {
+                file.set_aside();
+            }
+            file.keep(Some(KeptAccounts("new\n".to_owned())));
+            drop(file);
+            assert_eq!(fs::read(scratch.join(aside)).expect("set aside"), bytes);
+            assert_eq!(fs::read(&path).expect("written"), b"new\n");
+        }
+        let left = fs::read_dir(scratch.join(".")).expect("the directory");
+        assert_eq!(left.count(), 4);
+    }
+
+    #[test]
+    fn accounts_that_cannot_be_set_aside_are_not_written_over() {
+        let scratch = Scratch::new("accounts_stuck");
+        let path = scratch.join("accounts");
+        fs::write(&path, b"\xff").expect("a file");
+        for n in 1..=MAX_ASIDE {
+            let suffix = if n == 1 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            fs::write(scratch.join(format!("accounts.damaged{suffix}")), b"old").expect("a file");
+        }
+        let (file, _) = AccountsFile::open(path.clone()).expect("open the file");
+        file.keep(Some(KeptAccounts("new\n".to_owned())));
+        drop(file);
+        assert_eq!(fs::read(&path).expect("the file"), b"\xff");
     }
 
     #[cfg(unix)]

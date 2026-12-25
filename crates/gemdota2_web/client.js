@@ -76,7 +76,33 @@ function keptAccounts() {
         return null;
     }
 }
+// What another build has kept, or what is damaged, gets a key that no other text has before anything takes
+// its place. While it cannot, nothing is kept.
+let accountsAreInTheWay = false;
+function setAccountsAside(text) {
+    accountsAreInTheWay = true;
+    try {
+        const storage = globalThis.localStorage;
+        for (let n = 1; n <= 100; n++) {
+            const key = `${ACCOUNTS_KEY}.damaged${n === 1 ? "" : `-${n}`}`;
+            const taken = storage.getItem(key);
+            if (taken !== null && taken !== text) continue;
+            storage.setItem(key, text);
+            storage.removeItem(ACCOUNTS_KEY);
+            accountsAreInTheWay = false;
+            console.warn("the kept accounts are unreadable and set aside as", key);
+            return;
+        }
+        console.warn("there are too many unreadable accounts");
+    } catch (err) {
+        console.warn("the unreadable accounts are not set aside:", err);
+    }
+}
 function keepAccounts(text) {
+    if (accountsAreInTheWay) {
+        console.warn("the accounts are not kept: unreadable ones are in the way");
+        return;
+    }
     try {
         globalThis.localStorage.setItem(ACCOUNTS_KEY, text);
     } catch (err) {
@@ -911,9 +937,7 @@ export function bindWebClient({
     }
 
     const accounts = keptAccounts();
-    if (accounts !== null && !client.restore_accounts(accounts)) {
-        console.warn("the kept accounts are damaged");
-    }
+    if (accounts !== null && !client.restore_accounts(accounts)) setAccountsAside(accounts);
     const kept = keptSeat();
     if (kept !== null && !client.restore_seat(kept)) keepSeat(null);
     if (socket) {
