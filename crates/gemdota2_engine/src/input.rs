@@ -78,7 +78,7 @@ impl Binding {
                     .filter(|a| a.visible)?;
                 (
                     Some(ability.aim),
-                    dotaoss_core::unit_ability_alternate_action(view, actor, ability),
+                    ability_alternate(view, actor, ability),
                     Content::Ability(ability.id),
                     actor.ability_layout_epoch,
                 )
@@ -180,6 +180,82 @@ impl Binding {
         };
         Some(self.slot.cast(target))
     }
+}
+
+/// Resolves an ability's double-tap / Alt+key action, upgrading Scepter overrides whose
+/// `NO_TARGET` flag is superseded by self-unit targeting (e.g. Scepter Enchant Totem) and
+/// Scepter-unlocked self-unit casts on dual point/unit spells (e.g. Exort Scepter Cataclysm).
+fn ability_alternate(
+    view: &dotaoss_proto::WorldView,
+    actor: &UnitView,
+    ability: &dotaoss_proto::AbilityView,
+) -> Option<AlternateAction> {
+    let base = dotaoss_core::unit_ability_alternate_action(view, actor, ability);
+    let Some(def) = dotaoss_core::ability_def(ability.id) else {
+        return base;
+    };
+    let effective =
+        dotaoss_core::admission::TargetingContext::observed(actor, view).targeting(def, ability.on);
+    let promoted_from_no_target = def.aim == Aim::Own && effective.aim != Aim::Own;
+    if (base == Some(AlternateAction::NoneTarget)
+        && !dotaoss_core::ability_aimed_right(&effective, &Target::None))
+        || (base.is_none() && !ability.passive && promoted_from_no_target)
+    {
+        let allows_self_unit =
+            dotaoss_core::ability_aimed_right(&effective, &Target::Unit(actor.id))
+                && effective.target_team != Some(dotaoss_core::TargetTeam::Enemy);
+        return if allows_self_unit {
+            Some(AlternateAction::SelfUnit)
+        } else if dotaoss_core::ability_aimed_right(&effective, &Target::Pos(actor.pos)) {
+            Some(AlternateAction::SelfPosition)
+        } else {
+            None
+        };
+    }
+    if base.is_none()
+        && !ability.passive
+        && effective.aim == Aim::Point
+        && effective.unit_targeted()
+        && effective.target_team.is_none()
+        && dotaoss_core::cast_unit_refusal(
+            effective.id,
+            true,
+            true,
+            dotaoss_proto::StatusFlags::default(),
+        )
+        .is_none()
+        && has_active_scepter_unlock(view, actor, def.key)
+    {
+        return Some(AlternateAction::SelfUnit);
+    }
+    base
+}
+
+fn has_active_scepter_unlock(view: &dotaoss_proto::WorldView, actor: &UnitView, key: &str) -> bool {
+    let Some(owner) = actor
+        .owner
+        .and_then(|slot| view.players.iter().find(|p| p.slot == slot))
+    else {
+        return false;
+    };
+    let has_scepter =
+        owner.scepter_active.unwrap_or(false) || owner.upgrades.is_some_and(|u| u.scepter_blessing);
+    if !has_scepter {
+        return false;
+    }
+    let chosen = owner
+        .upgrades
+        .and_then(|u| (u.scepter_option > 0).then_some(u.scepter_option));
+    let Some(data) = dotaoss_core::ability_data(key) else {
+        return false;
+    };
+    data.values.iter().any(|val| {
+        val.levels.iter().all(|d| d.0 == 0)
+            && val.bonuses.iter().any(|&(bonus_key, _)| {
+                dotaoss_core::upgrade_option(bonus_key, dotaoss_core::SCEPTER_BONUS)
+                    .is_some_and(|opt| opt == 0 || chosen == Some(opt))
+            })
+    })
 }
 
 impl CastSlot {

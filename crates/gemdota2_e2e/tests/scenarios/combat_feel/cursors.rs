@@ -189,6 +189,239 @@ fn an_item_of_the_shop_tells_whether_it_can_be_bought() {
     );
 }
 
+/// Vector-targeted abilities that also target trees (e.g. Muerta Dead Shot) accept standing trees
+/// as valid vector drag starts, show a valid spell cursor over them, preview the exact ricochet
+/// direction the server takes (caster through tree), fell the tree, hit the hero behind the tree
+/// rather than a hero to the side, and consume cooldown/mana.
+#[test]
+fn muerta_dead_shot_vector_drags_from_a_standing_tree_and_fells_it() {
+    let mut player = Player::of(HeroId::MUERTA, &[]);
+    player.ear.order(Action::Learn(AbilitySlot(0)));
+    player.ear.frames(10);
+
+    let hero = player.hero();
+    let standing_tree = |player: &mut Player| -> (usize, Vec2) {
+        let at = player.ear.now();
+        let snap = player.ear.client.match_snapshot(at);
+        let frame = snap.frame.as_ref().expect("frame");
+        let terrain = dotaoss_core::terrain_of(dotaoss_core::map_of(frame.map_id()));
+        let felled = frame.felled_trees();
+        let trees = terrain.tree_positions();
+        trees
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !felled.iter().any(|&f| f as usize == *idx))
+            .min_by_key(|(_, pos)| pos.distance_squared(hero.pos))
+            .map(|(idx, &pos)| (idx, pos))
+            .expect("standing tree near Muerta")
+    };
+
+    let (tree_idx, tree_pos) = standing_tree(&mut player);
+    let mid = Vec2::from_ints(
+        (hero.pos.x.to_int() + tree_pos.x.to_int()) / 2,
+        (hero.pos.y.to_int() + tree_pos.y.to_int()) / 2,
+    );
+    let at = player.ear.now();
+    player.ear.client.focus_point(at, mid);
+    player.ear.frames(15);
+
+    // Place one enemy hero directly behind the tree along caster->tree and another to the side.
+    let ax = (tree_pos.x.to_int() - hero.pos.x.to_int()) as f64;
+    let ay = (tree_pos.y.to_int() - hero.pos.y.to_int()) as f64;
+    let len = ax.hypot(ay).max(1.0);
+    let (ux, uy) = (ax / len, ay / len);
+    let off = |fx: f64, fy: f64| ((ax + fx * 350.0) as i32, (ay + fy * 350.0) as i32);
+    let (sx, sy) = off(-uy, ux);
+    let (bx, by) = off(ux, uy);
+    let side_foe = player.enemy(sx, sy);
+    let _ = player.enemy(bx, by);
+    let behind_foe_id = {
+        let at = player.ear.now();
+        let snap = player.ear.client.match_snapshot(at);
+        snap.frame
+            .as_ref()
+            .expect("frame")
+            .units()
+            .map(|u| u.observation())
+            .find(|u| {
+                u.team == dotaoss_proto::Team::Dire && u.hero.is_some() && u.id != side_foe.id
+            })
+            .expect("second enemy hero behind the tree")
+            .id
+    };
+    player.ear.frames(20);
+    let hp_of = |player: &mut Player, id: dotaoss_proto::EntityId| -> i32 {
+        let at = player.ear.now();
+        let snap = player.ear.client.match_snapshot(at);
+        snap.frame
+            .as_ref()
+            .expect("frame")
+            .units()
+            .find(|u| u.observation().id == id)
+            .expect("enemy unit")
+            .observation()
+            .hp
+    };
+    let side_hp_before = hp_of(&mut player, side_foe.id);
+    let behind_hp_before = hp_of(&mut player, behind_foe_id);
+
+    player.key("KeyQ", false);
+    // Pressing on bare ground (neither unit nor tree) must not start a Dead Shot cast.
+    player.point(
+        Vec2::from_ints(hero.pos.x.to_int() + 120, hero.pos.y.to_int()),
+        0,
+    );
+    player.ear.frame();
+    player.hold(Gesture::Down);
+    player.ear.frame();
+    player.hold(Gesture::Up);
+    player.ear.frames(10);
+    let ground_cast_cd = player.hero().abilities[0].cooldown_left > dotaoss_proto::Ticks::ZERO;
+
+    // Now arm Q again, hover the standing tree, and drag sideways toward the side enemy.
+    player.key("KeyQ", false);
+    player.point(tree_pos, 40);
+    player.ear.frame();
+    let tree_cursor = player.cursor();
+
+    player.hold(Gesture::Down);
+    player.ear.frame();
+    let drag_end = Vec2::from_ints(hero.pos.x.to_int() + sx, hero.pos.y.to_int() + sy);
+    player.point(drag_end, 0);
+    player.ear.frame();
+
+    // While dragging sideways, the ground preview must still point along caster->tree (matching
+    // the actual server ricochet), NOT sideways toward `drag_end`.
+    let preview_matches_ricochet = player
+        .ear
+        .client
+        .live_effects()
+        .find(|effect| {
+            effect
+                .template
+                .and_then(|t| t.strip_prefix("particles/ui_mouseactions/"))
+                .is_some_and(|name| name.starts_with("range_finder"))
+        })
+        .is_some_and(|effect| {
+            let cp1 = effect.points[gemdota2_particles::CpIndex::new(1).unwrap()].pos;
+            let cp2 = effect.points[gemdota2_particles::CpIndex::new(2).unwrap()].pos;
+            let px = f64::from(cp2.x - cp1.x);
+            let py = f64::from(cp2.y - cp1.y);
+            let plen = px.hypot(py);
+            plen > 100.0 && ((px * ux + py * uy) / plen) > 0.99
+        });
+
+    player.hold(Gesture::Up);
+    player.ear.frames(45);
+
+    let after_hero = player.hero();
+    let at = player.ear.now();
+    let snap = player.ear.client.match_snapshot(at);
+    let tree_felled = snap
+        .frame
+        .as_ref()
+        .expect("frame")
+        .felled_trees()
+        .iter()
+        .any(|&f| f as usize == tree_idx);
+    let q_on_cd = after_hero.abilities[0].cooldown_left > dotaoss_proto::Ticks::ZERO;
+    let side_hp_after = hp_of(&mut player, side_foe.id);
+    let behind_hp_after = hp_of(&mut player, behind_foe_id);
+
+    expect(
+        (
+            ground_cast_cd,
+            tree_cursor,
+            preview_matches_ricochet,
+            tree_felled,
+            q_on_cd,
+            behind_hp_after < behind_hp_before,
+            side_hp_after == side_hp_before,
+        ),
+        Expected::contract(
+            "Dead Shot refuses bare ground drag, shows valid cursor over standing tree, previews caster->tree ricochet, fells tree, hits the hero behind the tree, leaves the side hero unharmed, and starts cooldown",
+            (false, Spell, true, true, true, true, true),
+        ),
+    );
+}
+
+/// Aghanim's Scepter self-cast via both double-tap and Alt+key dispatches cleanly without router
+/// rejection for Invoker Cataclysm (Sun Strike) and Earthshaker Enchant Totem.
+#[test]
+fn scepter_self_cast_works_by_double_tap_and_alt_key_for_cataclysm_and_enchant_totem() {
+    use dotaoss_proto::Cheat;
+    // 1. Earthshaker Aghs Enchant Totem: double-tap W and Alt+W self-cast in place without leaping.
+    let mut shaker = Player::of(HeroId::EARTHSHAKER, &["ultimate_scepter"]);
+    shaker.ear.order(Action::Learn(AbilitySlot(1)));
+    shaker.ear.frames(10);
+    let start_pos = shaker.hero().pos;
+
+    shaker.key("KeyW", false);
+    shaker.key("KeyW", false);
+    shaker.ear.frames(45);
+    let es_dt_cd = shaker.hero().abilities[1].cooldown_left > dotaoss_proto::Ticks::ZERO;
+    let es_dt_stayed = shaker.hero().pos == start_pos;
+
+    shaker.ear.cheat(Cheat::Refresh);
+    shaker.ear.frames(10);
+    shaker.key("KeyW", true);
+    shaker.ear.frames(45);
+    let es_alt_cd = shaker.hero().abilities[1].cooldown_left > dotaoss_proto::Ticks::ZERO;
+    let es_alt_stayed = shaker.hero().pos == start_pos;
+
+    // 2. Invoker Aghs Sun Strike (Cataclysm): choose Exort Scepter (option 3), then double-tap D
+    // and Alt+D trigger Cataclysm cooldown (>60s).
+    let mut invoker = Player::of(HeroId::INVOKER, &["ultimate_scepter"]);
+    let _foe = invoker.enemy(400, 0);
+    invoker.ear.order(Action::ChooseUpgrade(
+        dotaoss_proto::UpgradeKind::Scepter,
+        3,
+    ));
+    for _ in 0..3 {
+        invoker.ear.order(Action::Learn(AbilitySlot(2)));
+    }
+    invoker.ear.frames(10);
+    for key in ["KeyE", "KeyE", "KeyE", "KeyR"] {
+        invoker.key(key, false);
+        invoker.ear.frames(4);
+    }
+    invoker.ear.frames(10);
+    let has_sun_strike = invoker
+        .hero()
+        .abilities
+        .get(3)
+        .is_some_and(|ab| ab.id == dotaoss_proto::AbilityId::SUN_STRIKE);
+
+    invoker.key("KeyD", false);
+    invoker.key("KeyD", false);
+    invoker.ear.frames(25);
+    let inv_dt_cataclysm =
+        invoker.hero().abilities[3].cooldown_left > dotaoss_proto::Ticks::new(60 * 30);
+
+    invoker.ear.cheat(Cheat::Refresh);
+    invoker.ear.frames(10);
+    invoker.key("KeyD", true);
+    invoker.ear.frames(25);
+    let inv_alt_cataclysm =
+        invoker.hero().abilities[3].cooldown_left > dotaoss_proto::Ticks::new(60 * 30);
+
+    expect(
+        (
+            es_dt_cd,
+            es_dt_stayed,
+            es_alt_cd,
+            es_alt_stayed,
+            has_sun_strike,
+            inv_dt_cataclysm,
+            inv_alt_cataclysm,
+        ),
+        Expected::contract(
+            "Earthshaker Aghs Enchant Totem and Invoker Aghs Cataclysm both self-cast via double-tap and Alt+key",
+            (true, true, true, true, true, true, true),
+        ),
+    );
+}
+
 /// These start a browser. Gates find them by the name of this module.
 mod chromium {
     use super::super::super::{

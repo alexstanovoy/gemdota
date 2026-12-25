@@ -146,6 +146,7 @@ enum Intent {
 pub enum DragStart {
     Spot(Vec2),
     Unit(EntityId),
+    Tree(Vec2),
 }
 
 struct Pending {
@@ -843,14 +844,47 @@ impl Binding {
         let takes = |target| self.takes(ray.frame(), target);
         let unit = ray.hit().map(|hit| hit.id());
         let unit = unit.filter(|&unit| takes(Target::VectorUnit { unit, end: press }));
+        let tree = || {
+            let tree = ray.tree()?;
+            if !self.targets_trees(ray.frame()) {
+                return None;
+            }
+            let vector = Target::Vector {
+                start: tree,
+                end: tree,
+            };
+            if takes(vector) {
+                Some(DragStart::Spot(tree))
+            } else {
+                Some(DragStart::Tree(tree))
+            }
+        };
         let spot = Target::Vector {
             start: press,
             end: press,
         };
         let spot = || takes(spot).then_some(DragStart::Spot(press));
-        let start = unit.map(DragStart::Unit).or_else(spot);
+        let start = unit.map(DragStart::Unit).or_else(tree).or_else(spot);
         let start = start.ok_or(InputError::InvalidTarget)?;
         Ok(Drag { start, press })
+    }
+
+    /// Whether the ability in this slot accepts standing trees as targets.
+    fn targets_trees(&self, frame: &WorldFrame<'_>) -> bool {
+        let (CastSlot::Ability(slot), Some(actor)) = (self.slot, frame.unit(self.actor)) else {
+            return false;
+        };
+        let actor = actor.observation();
+        let ability = actor.abilities.get(usize::from(slot.0));
+        ability.is_some_and(|ability| {
+            dotaoss_core::ability_def(ability.id).is_some_and(|def| {
+                let context = TargetingContext::observed(actor, frame.shop_view());
+                context
+                    .targeting(def, ability.on)
+                    .target_types
+                    .has(dotaoss_core::UnitTargets::TREE)
+            })
+        })
     }
 
     /// Whether the ability in this slot can be given a target of this shape.

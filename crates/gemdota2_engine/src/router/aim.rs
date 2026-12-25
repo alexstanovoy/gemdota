@@ -27,11 +27,16 @@ impl Drag {
         caster: Vec2,
         cursor: Vec2,
     ) -> Option<[Vec2; 2]> {
-        let from = match self.start {
-            DragStart::Spot(spot) => spot,
-            DragStart::Unit(unit) => frame.unit(unit)?.position(),
+        let (from, moved) = match self.start {
+            DragStart::Spot(spot) => (spot, (clamp_to_map(cursor) != self.press).then_some(cursor)),
+            DragStart::Unit(unit) => (
+                frame.unit(unit)?.position(),
+                (clamp_to_map(cursor) != self.press).then_some(cursor),
+            ),
+            // Pinned dotaoss only admits `Target::Pos(tree)` for tree-started vector casts and
+            // always ricochets from the caster straight through the tree; match that preview way.
+            DragStart::Tree(tree) => (tree, None),
         };
-        let moved = (clamp_to_map(cursor) != self.press).then_some(cursor);
         Some([from, pointed_to(caster, from, moved)])
     }
 }
@@ -53,6 +58,7 @@ impl Pending {
         let target = match drag.start {
             DragStart::Spot(start) => Target::Vector { start, end },
             DragStart::Unit(unit) => Target::VectorUnit { unit, end },
+            DragStart::Tree(tree) => Target::Pos(tree),
         };
         Ok((start, target))
     }
