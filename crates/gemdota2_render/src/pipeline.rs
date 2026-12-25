@@ -71,7 +71,7 @@ impl Targets {
         let copy = Usage::TEXTURE_BINDING | Usage::COPY_DST;
         let bloom_ext = bloom_size(config.size);
         Self {
-            background: view("refraction", extent, HDR, copy),
+            background: view("refraction", config.size, HDR, copy),
             floor: view("bed", extent, DEPTH, copy),
             reflection: view("planar reflection", refl_ext, HDR, sampled),
             reflection_depth: view("planar reflection depth", refl_ext, DEPTH, attachment),
@@ -81,7 +81,7 @@ impl Targets {
                 "atmosphere color",
                 config.size,
                 HDR,
-                sampled | Usage::COPY_DST,
+                sampled | Usage::COPY_DST | Usage::COPY_SRC,
             ),
             bloom_src: view("bloom source", config.size, HDR, sampled),
             bloom_a: view("bloom a", bloom_ext, HDR, sampled),

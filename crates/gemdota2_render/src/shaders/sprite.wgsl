@@ -6,6 +6,7 @@
 @group(0) @binding(5) var repeat_sampler: sampler;
 @group(0) @binding(6) var scene_depth: texture_depth_2d;
 @group(0) @binding(7) var scene: texture_2d<f32>;
+@group(0) @binding(8) var view_behind: texture_2d<f32>;
 @group(1) @binding(0) var image: texture_2d_array<f32>;
 @group(1) @binding(1) var<uniform> style: GpuSpriteStyle;
 // One row a sequence (first frame's row, frames, clamped), then two a frame: its texture cell and
@@ -559,6 +560,15 @@ fn rim_share(opacity: f32, middle: f32) -> f32 {
     return select(share, 1.0, style.ends.x == 0.0);
 }
 
+// What is behind a card that bends the view, at the place its `texture` sends `pixel` to. The
+// numbers of the texture are those of a normal, and its alpha scales them.
+fn bent_view(pixel: vec2f, texture: vec4f) -> vec3f {
+    let normal = linear_to_srgb_rgb(texture.rgb).xy * 2.0 - 1.0;
+    let size = vec2f(textureDimensions(view_behind));
+    let place = pixel / size - normal * style.bend.x * texture.a;
+    return textureSampleLevel(view_behind, clamp_sampler, place, 0.0).rgb;
+}
+
 fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
     var i = card;
     var footprint = 0.0;
@@ -609,7 +619,14 @@ fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
     if has(SPRITE_SATURATE) {
         color = saturate(color);
     }
+    let coverage = style.tint.w;
     let sighted = select(textureSampleLevel(sight, clamp_sampler, i.fog_uv, 0.0).r, 1.0, has(SPRITE_IGNORE_FOW));
+    if has(SPRITE_BENDS) {
+        // The fog is on what is behind already.
+        let behind = bent_view(i.clip.xy, surface) * i.tint.rgb * style.scales.x;
+        let light = behind * mix(alpha, 1.0, saturate(-coverage));
+        return vec4f(light, alpha * abs(coverage)) * sighted;
+    }
     let fog = fog_share(i.world);
     if has(SPRITE_MOD2X) {
         // Fog and unseen ground draw it toward the grey that leaves what is behind alone.
@@ -620,7 +637,6 @@ fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
     }
     // Premultiplied. Light a particle adds fades toward black in fog, what it covers takes the
     // fog's colour.
-    let coverage = style.tint.w;
     let covered = alpha * abs(coverage);
     let light = color * mix(alpha, 1.0, saturate(-coverage));
     return vec4f(light * (1.0 - fog) + frame.fog.rgb * fog * covered, covered) * sighted;

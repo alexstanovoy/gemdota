@@ -612,9 +612,6 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
         ),
         _ => return None,
     };
-    if look.refract {
-        return None;
-    }
     let texture = look.texture.as_deref()?;
     let mut color_scale = settled_tint(&look.color_scale);
     if let SpriteShape::Trail(_) = shape {
@@ -640,6 +637,7 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                 lit: renderer.extras.lit,
                 ignore_depth: look.no_depth_test,
                 bloom_only: renderer.extras.bloom_only,
+                bend: renderer.extras.refraction,
                 depth_bias: settled(&look.depth_bias, 0.0) + renderer.extras.camera_bias,
                 playback: SheetPlayback {
                     rate: if look.animate_in_fps {

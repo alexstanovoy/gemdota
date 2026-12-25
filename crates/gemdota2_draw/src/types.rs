@@ -1122,6 +1122,10 @@ pub struct SpriteLook {
     /// It feeds the bloom and is not drawn itself.
     #[cfg_attr(feature = "fixture", serde(default))]
     pub bloom_only: bool,
+    /// It shows what is behind it, bent the way its texture tells: how far at most, as a share of
+    /// the picture's width and height.
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub bend: Option<f32>,
     /// World units a card is moved toward the camera when it is depth-tested.
     pub depth_bias: f32,
     pub playback: SheetPlayback,
@@ -1147,6 +1151,7 @@ impl Default for SpriteLook {
             lit: false,
             ignore_depth: false,
             bloom_only: false,
+            bend: None,
             depth_bias: 0.0,
             playback: SheetPlayback::default(),
             size_limits: None,

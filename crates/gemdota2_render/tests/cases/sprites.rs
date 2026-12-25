@@ -1221,6 +1221,54 @@ fn a_decal_lies_under_a_model_one_can_see_through() {
     assert_eq!(shown(&[(&black, &mark, draw)]), [[255; 3], [0; 3]]);
 }
 
+/// How bright ground that is white right of its middle is left and right of that, seen through a card
+/// with this texture.
+fn seen_through(texture: [u8; 4], bend: f32) -> [u8; 3] {
+    let walls = [(RIGHT_HALF, -0.5)];
+    let mark = [particle([0.0; 2], 0.75)];
+    let mut draw = SpriteDraw::default();
+    draw.look.bend = Some(bend);
+    let (white, normal) = (Strip::plain(WHITE), Strip::plain(texture));
+    let layers = [
+        (&white, &mark[..], decal(|_| {})),
+        (&normal, &mark[..], draw),
+    ];
+    let picture = Stage::on_ground(SIDE, 1, &walls, &layers).paint();
+    [-0.3, -0.1, 0.3].map(|x| picture.at([x, 0.0])[0])
+}
+
+/// What only bends the view, such as the air around a Chronosphere, shows what is behind it, from
+/// as far to a side as its author says and as the normal of its texture leans.
+#[test]
+fn a_card_that_bends_the_view_shows_what_is_beside_it() {
+    /// Leans all the way to the left.
+    const NORMAL: [u8; 4] = [0, 128, 255, 255];
+    let seen = |bend| seen_through(NORMAL, bend);
+    assert_eq!(seen(0.0), [0, 0, 255]);
+    // From a tenth of the picture further to the right.
+    assert_eq!(seen(0.1), [0, 255, 255]);
+}
+
+/// The lights in a Chronosphere are seen through the air that ripples over them, which once hid them.
+#[test]
+fn a_card_that_bends_the_view_shows_the_cards_drawn_before_it() {
+    const FLAT: [u8; 4] = [128, 128, 255, 255];
+    let (white, normal) = (Strip::plain(WHITE), Strip::plain(FLAT));
+    let mark = [particle([0.0; 2], 0.75)];
+    let mut ripple = SpriteDraw::default();
+    ripple.look.bend = Some(0.0);
+    let light = SpriteDraw::default();
+    let seen = |layers: &[Layer<'_>]| {
+        let walls = [(EVERYWHERE, -0.5)];
+        Stage::on_ground(SIDE, 1, &walls, layers)
+            .paint()
+            .at([0.0, 0.0])
+    };
+    let (light, ripple) = ((&white, &mark[..], light), (&normal, &mark[..], ripple));
+    assert_eq!(seen(&[ripple]), [0; 3]);
+    assert_eq!(seen(&[light, ripple]), [255; 3]);
+}
+
 /// Some fade where the ground is steep. Build 7029 reads that off the normals it lights the ground
 /// by, so what is rounded off by them alone is not steep: the rim of the round stone has the black
 /// of a Chronosphere on it too.

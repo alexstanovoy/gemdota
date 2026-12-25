@@ -597,6 +597,7 @@ fn sprite_style(
     set(look.layer.is_some(), SPRITE_LAYER);
     set(look.projected, SPRITE_PROJECTED);
     set(look.lit, SPRITE_LIT);
+    set(look.bend.is_some(), SPRITE_BENDS);
     let rate = match look.playback.rate {
         SheetRate::Sequences(rate) => rate,
         SheetRate::Frames(rate) => {
@@ -682,6 +683,7 @@ fn sprite_style(
         proxy: sight[0],
         sight: sight[1],
         sight_scales: sight[2],
+        bend: [look.bend.unwrap_or(0.0), 0.0, 0.0, 0.0],
     }
 }
 
@@ -734,6 +736,8 @@ pub(crate) struct SpriteScene<'a> {
     pub depth: Option<&'a wgpu::TextureView>,
     /// What all that stands in front looks like, as deep as `depth`.
     pub scene: Option<&'a wgpu::TextureView>,
+    /// The picture as it is before the first of what bends the view is drawn.
+    pub behind: Option<&'a wgpu::TextureView>,
     pub resident: &'a crate::resident::Resident,
 }
 
@@ -1010,7 +1014,8 @@ impl SpritePool {
         pipelines: &ParticlePipelines,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> u32 {
-        self.draw_on_ground(pipelines, pass) + self.draw_in_air(pipelines, pass)
+        self.draw_on_ground(pipelines, pass)
+            + self.draw_in_air(pipelines, pass, 0..self.draws.len())
     }
 
     /// Draws what is laid on the ground, which lies under every model one can see through.
@@ -1019,28 +1024,52 @@ impl SpritePool {
         pipelines: &ParticlePipelines,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> u32 {
-        self.draw_with(pass, |draw| pipelines.of(draw).filter(|_| is_decal(draw)))
+        self.draw_with(pass, |_, draw| {
+            pipelines.of(draw).filter(|_| is_decal(draw))
+        })
     }
 
-    /// Draws all that is not laid on the ground.
+    /// Draws all of these that is not laid on the ground.
     pub(crate) fn draw_in_air(
         &self,
         pipelines: &ParticlePipelines,
         pass: &mut wgpu::RenderPass<'_>,
+        places: std::ops::Range<usize>,
     ) -> u32 {
-        self.draw_with(pass, |draw| pipelines.of(draw).filter(|_| !is_decal(draw)))
+        let sees_behind = self.sees_behind();
+        self.draw_with(pass, |place, draw| {
+            let is_drawn = !is_decal(draw) && (sees_behind || draw.look.bend.is_none());
+            pipelines
+                .of(draw)
+                .filter(|_| is_drawn && places.contains(&place))
+        })
+    }
+
+    /// The first draw that shows what is behind it, which has to be there by then.
+    pub(crate) fn first_that_bends_the_view(&self) -> Option<usize> {
+        let bends = |(draw, _): &(SpriteDraw, _)| draw.look.bend.is_some();
+        self.draws
+            .iter()
+            .position(bends)
+            .filter(|_| self.sees_behind())
+    }
+
+    /// A scene of particles alone has nothing behind it.
+    fn sees_behind(&self) -> bool {
+        let buffers = self.buffers.as_ref();
+        buffers.is_some_and(|buffers| buffers.views.depth.is_some())
     }
 
     /// Draws what only feeds the bloom. One that scales what is behind it finds nothing there.
     fn feed_bloom(&self, pipeline: &wgpu::RenderPipeline, pass: &mut wgpu::RenderPass<'_>) -> u32 {
-        self.draw_with(pass, |draw| feeds_bloom(draw).then_some(pipeline))
+        self.draw_with(pass, |_, draw| feeds_bloom(draw).then_some(pipeline))
     }
 
     /// Draws each span that `pipeline` has one for.
     fn draw_with<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipeline: impl Fn(&SpriteDraw) -> Option<&'a wgpu::RenderPipeline>,
+        pipeline: impl Fn(usize, &SpriteDraw) -> Option<&'a wgpu::RenderPipeline>,
     ) -> u32 {
         let Some(buffers) = &self.buffers else {
             return 0;
@@ -1052,7 +1081,7 @@ impl SpritePool {
             let (vertices, instances) = sprite_calls(draw);
             if let Some(sheet) = self.sheets.get(sheets)
                 && instances > 0
-                && let Some(pipeline) = pipeline(draw)
+                && let Some(pipeline) = pipeline(index, draw)
             {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(1, &sheet.bind, &[Self::style_offset(index)]);
@@ -1131,6 +1160,7 @@ impl ViewBinds {
             repeat_sampler: &pipelines.repeat_sampler,
             scene_depth,
             scene: scene.scene.unwrap_or(&pipelines.no_scene),
+            view_behind: scene.behind.unwrap_or(&pipelines.no_scene),
         };
         Self {
             gauge: gauge.bind(scene.device, &pipelines.gauge_layouts[0]),
@@ -1506,6 +1536,7 @@ fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
     shape
         && finite(&look.color_scale)
         && finite(&[look.add_self, look.depth_bias, rate])
+        && look.bend.is_none_or(f32::is_finite)
         && look.size_limits.is_none_or(|limits| finite(&limits))
         && look.visibility.is_none_or(|proxy| {
             let ranges = [
@@ -1593,6 +1624,7 @@ impl Renderer {
             fog: &fog,
             depth: Some(depth),
             scene: Some(&self.view_state.targets.hdr),
+            behind: Some(&self.view_state.targets.background),
             resident: &self.resident,
         };
         let pipelines = self.render_device.particle_pipelines();
@@ -1611,6 +1643,7 @@ impl Renderer {
             fog: &fog,
             depth: Some(&self.view_state.targets.depth),
             scene: Some(&self.view_state.targets.hdr),
+            behind: Some(&self.view_state.targets.background),
             resident: &self.resident,
         };
         let spare = self.spare_bytes();
@@ -1712,8 +1745,13 @@ impl Particles {
         &self,
         pipelines: &ParticlePipelines,
         pass: &mut wgpu::RenderPass<'_>,
+        places: std::ops::Range<usize>,
     ) -> u32 {
-        self.pool.draw_in_air(pipelines, pass)
+        self.pool.draw_in_air(pipelines, pass, places)
+    }
+
+    pub fn first_that_bends_the_view(&self) -> Option<usize> {
+        self.pool.first_that_bends_the_view()
     }
 
     pub fn feeds_bloom(&self) -> bool {

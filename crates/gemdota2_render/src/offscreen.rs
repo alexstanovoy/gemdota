@@ -387,6 +387,7 @@ impl EffectCost {
                 fog: ctx.fog_view,
                 depth,
                 scene: None,
+                behind: None,
                 resident: ctx.resident,
             };
             let room = ctx.max_additional_bytes.saturating_sub(self.added_bytes);

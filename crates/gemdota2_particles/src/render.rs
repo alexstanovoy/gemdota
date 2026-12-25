@@ -44,6 +44,8 @@ pub struct RendererExtras {
     pub bloom_only: bool,
     /// The light of the map falls on it.
     pub lit: bool,
+    /// It shows what is behind it, bent by its texture: how far at most, as a share of the picture.
+    pub refraction: Option<f32>,
     /// What a trail's colour is multiplied by at its two ends.
     pub head_color: Vec3,
     pub tail_color: Vec3,
@@ -169,6 +171,7 @@ impl Default for RendererExtras {
             closed_loop: false,
             bloom_only: false,
             lit: false,
+            refraction: None,
             head_color: Vec3::ONE,
             tail_color: Vec3::ONE,
             parts: ModelParts::Choice {

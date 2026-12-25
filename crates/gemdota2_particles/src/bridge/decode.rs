@@ -331,6 +331,9 @@ fn extras(item: &Value, version: i32) -> RendererExtras {
         closed_loop: flag("m_bClosedLoop"),
         bloom_only: flag("m_bOnlyRenderInEffectsBloomPass"),
         lit: flag("m_bTintByGlobalLight"),
+        // The blur an author may ask for with it is in no variant of the stock shader.
+        refraction: flag("m_bRefract")
+            .then(|| literal(item, "m_flRefractAmount", 1.0).unwrap_or(1.0)),
         head_color: scale("m_vecHeadColorScale"),
         tail_color: scale("m_vecTailColorScale"),
         parts: model_parts(item),

@@ -2497,11 +2497,23 @@ impl Renderer {
         }
         if self.resident.transparent_start < self.resident.buckets.len() || self.particles.is_some()
         {
-            main += self.geometry(
-                &mut encoder,
-                GeometryPass::Transparent,
-                self.resident.transparent_start..self.resident.buckets.len(),
-            );
+            let range = self.resident.transparent_start..self.resident.buckets.len();
+            let particles = self.particles.as_ref();
+            let bends = particles.and_then(|particles| particles.first_that_bends_the_view());
+            if let Some(first) = bends {
+                let behind = GeometryPass::Transparent(Layers::Before(first));
+                main += self.geometry(&mut encoder, behind, range.clone());
+                encoder.copy_texture_to_texture(
+                    self.view_state.targets.hdr_atmo.texture().as_image_copy(),
+                    self.view_state.targets.background.texture().as_image_copy(),
+                    texture::extent(self.config.size, 1),
+                );
+                let rest = GeometryPass::Transparent(Layers::From(first));
+                main += self.geometry(&mut encoder, rest, range);
+            } else {
+                let all = GeometryPass::Transparent(Layers::All);
+                main += self.geometry(&mut encoder, all, range);
+            }
         }
         let mut offscreen_draws = 0u32;
         let mut offscreen_dispatches = 0u32;
@@ -2615,18 +2627,22 @@ impl Renderer {
         range: std::ops::Range<usize>,
     ) -> u32 {
         let shadow = stage == GeometryPass::Shadow;
+        let layers = match stage {
+            GeometryPass::Transparent(layers) => Some(layers),
+            _ => None,
+        };
         let particles = self.particles.as_ref();
         let particles = particles
-            .filter(|_| stage == GeometryPass::Transparent)
+            .filter(|_| layers.is_some())
             .map(|particles| (particles, self.render_device.particle_pipelines()));
-        let resume = matches!(stage, GeometryPass::Water | GeometryPass::Transparent);
-        let color_view = if stage == GeometryPass::Transparent {
+        let resume = stage == GeometryPass::Water || layers.is_some();
+        let color_view = if layers.is_some() {
             &self.view_state.targets.hdr_atmo
         } else {
             &self.view_state.targets.hdr
         };
         let mut bloom_att = color_attachment(&self.view_state.targets.bloom_src);
-        if stage == GeometryPass::Transparent {
+        if layers.is_some() {
             bloom_att.ops.store = wgpu::StoreOp::Discard;
         }
         let mut targets = [
@@ -2644,7 +2660,8 @@ impl Renderer {
                 GeometryPass::Shadow => "shadow",
                 GeometryPass::Opaque => "world",
                 GeometryPass::Water => "water",
-                GeometryPass::Transparent => "transparent",
+                GeometryPass::Transparent(Layers::Before(_)) => "transparent-behind",
+                GeometryPass::Transparent(_) => "transparent",
             }),
             color_attachments: if shadow { &[] } else { &targets },
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -2655,7 +2672,7 @@ impl Renderer {
                 },
                 // Nothing transparent hides anything, and particles look for themselves in the
                 // depth they are drawn against.
-                depth_ops: (stage != GeometryPass::Transparent).then_some(wgpu::Operations {
+                depth_ops: layers.is_none().then_some(wgpu::Operations {
                     load: if resume {
                         wgpu::LoadOp::Load
                     } else {
@@ -2715,13 +2732,17 @@ impl Renderer {
             )
         };
         let over_decals = self.resident.over_decals.clamp(range.start, range.end);
-        let mut calls = draw_buckets(&mut pass, range.start..over_decals);
-        if let Some((particles, pipelines)) = &particles {
-            calls += particles.draw_on_ground(pipelines, &mut pass);
+        let mut calls = 0;
+        if !matches!(layers, Some(Layers::From(_))) {
+            calls += draw_buckets(&mut pass, range.start..over_decals);
+            if let Some((particles, pipelines)) = &particles {
+                calls += particles.draw_on_ground(pipelines, &mut pass);
+            }
+            calls += draw_buckets(&mut pass, over_decals..range.end);
         }
-        calls += draw_buckets(&mut pass, over_decals..range.end);
         if let Some((particles, pipelines)) = &particles {
-            calls += particles.draw_in_air(pipelines, &mut pass);
+            let places = layers.map_or(0..0, Layers::places_in_air);
+            calls += particles.draw_in_air(pipelines, &mut pass, places);
         }
         calls
     }
@@ -2974,7 +2995,28 @@ enum GeometryPass {
     Shadow,
     Opaque,
     Water,
-    Transparent,
+    Transparent(Layers),
+}
+
+/// What of the transparent pass is drawn at once. Particles in the air come last, and are told by
+/// their place among the draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layers {
+    All,
+    /// All that is behind this one.
+    Before(usize),
+    /// This one and what is in front of it.
+    From(usize),
+}
+
+impl Layers {
+    const fn places_in_air(self) -> std::ops::Range<usize> {
+        match self {
+            Self::All => 0..usize::MAX,
+            Self::Before(first) => 0..first,
+            Self::From(first) => first..usize::MAX,
+        }
+    }
 }
 
 fn wrapped_time_secs(time: crate::GameTime) -> f32 {
