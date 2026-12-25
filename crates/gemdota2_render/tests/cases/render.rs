@@ -2031,6 +2031,78 @@ fn an_inner_shadow_is_as_round_in_4k_as_in_1080p() {
     }
 }
 
+/// Shows a panel of 16 by 16 with a border of one pixel on some of its sides, `[top, right, bottom,
+/// left]`, and nothing within. It starts so many 64ths of a pixel after the eighth.
+fn show_bordered(renderer: &mut Renderer, sequence: u64, offset: i32, sides: [bool; 4]) {
+    let [near, far] = [8, 24].map(|pixel| pixel * 64 + offset);
+    let quad = Quad {
+        corners: [[near, near], [far, near], [far, far], [near, far]],
+        clip: [0, 0, 32 * 64, 32 * 64],
+        tint: [1.; 4],
+        mask: true,
+        border: sides.map(|has_border| if has_border { 64 } else { 0 }),
+        ..Quad::default()
+    };
+    let quads = Delta::Quads {
+        first: QuadIndex::new(0),
+        items: &[quad],
+    };
+    apply(renderer, sequence, &[quads]).unwrap();
+}
+
+/// In a window the edge of a panel can fall right on the middle of a pixel. A side without a border has
+/// none there either, and one with a border is no wider and no thinner for it.
+#[test]
+fn a_border_is_on_its_own_sides_and_a_pixel_wide_wherever_the_panel_starts() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([32; 2], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let atlas = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[255],
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &[atlas],
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let mut sequence = 0;
+    for offset in [0, 1, 16, 31, 32, 33, 48, 63] {
+        // The first pixel whose middle is in the panel, and the first one behind it.
+        let [first, end] = if offset <= 32 { [8, 24] } else { [9, 25] };
+        for side in 0..4 {
+            let sides = std::array::from_fn(|n| n == side);
+            show_bordered(&mut renderer, sequence, offset, sides);
+            sequence += 1;
+            renderer.draw(camera(), &target).unwrap();
+            let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+            let is_painted = |x: usize, y: usize| image.color[(y * 32 + x) * 4 + 3] != 0;
+            for (x, y) in (0..32).flat_map(|y| (0..32).map(move |x| (x, y))) {
+                let within = |at: usize| (first..end).contains(&at);
+                let on_side = [y == first, x + 1 == end, y + 1 == end, x == first][side];
+                assert_eq!(
+                    is_painted(x, y),
+                    within(x) && within(y) && on_side,
+                    "{x}, {y} of a panel that starts at 8 + {offset}/64 with side {side}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn particle_pipelines_compiled_once() {
     use bytemuck::Zeroable;

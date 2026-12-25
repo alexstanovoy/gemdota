@@ -32,6 +32,14 @@ fn sd_rounded_box(p: vec2f, half_size: vec2f, radii: vec4f) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - r;
 }
 
+// How far a pixel is into a quad, in the units of its corners. Exact where the quad stands upright, so
+// that every device sees the same pixels on an edge.
+fn from_first_corner(q: GpuQuad, pixel: vec2f, interpolated: vec2f) -> vec2f {
+    let is_upright = q.top.y == q.top.w && q.top.x == q.bottom.z
+        && q.top.x < q.top.z && q.top.y < q.bottom.w;
+    return select(interpolated, pixel - vec2f(q.top.xy), is_upright);
+}
+
 // Two colours mix as light. As filmed in the game, more of them mix by their numbers.
 fn mix_stops(a: vec4f, b: vec4f, f: f32, count: u32) -> vec4f {
     let light = mix(a, b, f);
@@ -212,8 +220,14 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
                 vec4f(0.0),
             );
             if inner_half.x > 0.0 && inner_half.y > 0.0 {
-                let d_in = sd_rounded_box(p - inner_center, inner_half, inner_radii);
-                if d_in < 0.0 { discard; }
+                // As with the panel itself, a pixel whose middle is right on the edge of the inside
+                // counts to it on the left and at the top alone. A side without a border would paint
+                // one there otherwise.
+                let at = from_first_corner(q, pixel_f, p + half_size);
+                let is_inside = all(at >= inner_min) && all(at < inner_max);
+                let is_rounded = any(inner_radii > vec4f(0.0));
+                if is_inside && !(is_rounded
+                    && sd_rounded_box(p - inner_center, inner_half, inner_radii) > 0.0) { discard; }
             }
         }
     }
