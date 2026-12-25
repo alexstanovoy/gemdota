@@ -1815,9 +1815,10 @@ impl Dashboard {
     }
 
     /// The menu hangs under the arrow beside the demo button. Its own arrow points at the middle of that one,
-    /// and the game has the menu a little to the right.
+    /// where the game has it a little to the left, and the menu a little to the right.
     fn bind_demo_menu(&mut self, menu: DemoMenu, page: MenuPage) -> Result<(), Error> {
-        const TO_THE_RIGHT: LayoutUnit = LayoutUnit::px(3);
+        const TO_THE_RIGHT: LayoutUnit = LayoutUnit::px(2);
+        const ARROW_TO_THE_LEFT: LayoutUnit = LayoutUnit::px(1);
         let is_open = menu.is_open && page == MenuPage::Hero;
         self.ui.set_visible(self.demo_menu, is_open)?;
         if !is_open {
@@ -1843,7 +1844,7 @@ impl Dashboard {
         };
         self.ui
             .set_panel_placement(body, place(left, Some(button.end(1))))?;
-        let left = middle - arrow_width.scaled(1, 2) - left;
+        let left = middle - ARROW_TO_THE_LEFT - arrow_width.scaled(1, 2) - left;
         self.ui.set_panel_placement(arrow, place(left, None))
     }
 

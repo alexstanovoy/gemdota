@@ -539,6 +539,20 @@ fn a_service_does_not_become_one_that_does_not_take_its_profiles() {
         ),
         Expected::contract("nothing is changed, and nothing written", (true, None)),
     );
+    // More names than the line has room for end before the type of the service.
+    let reason = place(screen.ui(), &["Service0", "Reason"]);
+    let kind = {
+        let row = screen.ui().descendants(panel(screen.ui(), &["Service0"]));
+        let mut labels = row.expect("the row of the service").iter();
+        let kind = labels.find(|label| label.text.as_deref() == Some("dotaoss"));
+        place_of(screen.ui(), kind.expect("the type of the service").id)
+    };
+    let [reason, kind] = [reason, kind].map(|part| letters(&|part| screen.colours(part), part));
+    expect_that(
+        (reason, kind),
+        reason[2] + 12 <= kind[0],
+        "the reason keeps its distance from the type",
+    );
     // The type that it has is still good, and the line about the others goes with the problem.
     screen.click(&["ServiceType0"], 5);
     fill(&mut screen, "ServiceName", "Office");
@@ -676,6 +690,26 @@ fn a_profile_has_the_fields_that_its_service_knows() {
             && last[0] + last[2] <= form[0] + form[2]
             && last[1] + last[3] <= form[1] + form[3],
         "all of it is within the page",
+    );
+    // A row without room squeezes its last button, and the letters stay where they are.
+    let ways = [
+        "EnterAccount",
+        "Register",
+        "ChangePassword",
+        "DeleteAccount",
+    ];
+    let sides = ways.map(|way| {
+        let [left, top, width, height] = place(screen.ui(), &[way]);
+        let within = [left + 3, top + 3, width - 6, height - 6];
+        let [first, _, end, _] = letters(&|part| screen.colours(part), within);
+        [first - left, left + width - end]
+    });
+    expect_that(
+        sides,
+        sides
+            .iter()
+            .all(|[before, behind]| before.abs_diff(*behind) <= 2 && *before >= 12),
+        "the letters of each are in its middle",
     );
 }
 

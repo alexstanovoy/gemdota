@@ -101,7 +101,7 @@
 .FormAction {
     min-width: 90px;
     height: 39px;
-    padding: 0px 14px;
+    padding: 0px 12px;
     vertical-align: center;
     background-image: url("s2r://panorama/images/backgrounds/background_play_button_2x_png.vtex");
     background-size: cover;
@@ -189,7 +189,8 @@
     white-space: nowrap;
 }
 .EntryKind {
-    width: 136px;
+    width: 122px;
+    margin-left: 14px;
     font-size: 18px;
     color: #c7ab7e;
     white-space: nowrap;

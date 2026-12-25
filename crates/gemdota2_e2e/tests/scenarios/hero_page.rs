@@ -100,6 +100,26 @@ fn the_arrow_beside_the_demo_button_opens_the_menu_of_the_maps_where_the_game_ha
         ground.iter().all(is_grey),
         Expected::contract("one grey ground", true),
     );
+    // Beside its edges, and on them.
+    let line = screen.colours([0, top + height - 6, 600, 1]);
+    expect(
+        [214, 215, 450, 451].map(|column| is_grey(&line[column])),
+        Expected::contract(
+            "build 7029: from 215 to 451 exactly",
+            [false, true, true, false],
+        ),
+    );
+    // The tip of its arrow, whose first line is two pixels wide.
+    let tip = screen.colours([328, 652, 4, 1]);
+    expect(
+        tip.iter()
+            .map(|&[_, green, _]| green >= 20)
+            .collect::<Vec<_>>(),
+        Expected::contract(
+            "build 7029: the columns 329 and 330",
+            vec![false, true, true, false],
+        ),
+    );
     // The choice is made and seen, and the menu stays until the player clicks elsewhere.
     screen.click(&["DemoMapMenu", "FullMap"], 0);
     rest(&mut screen);
