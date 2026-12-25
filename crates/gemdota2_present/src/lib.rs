@@ -264,6 +264,8 @@ struct BlobReleaseWatermark {
 pub(crate) struct GpuScene {
     epoch: u64,
     last_sequence: Option<u64>,
+    /// Of which session the match was that was drawn last.
+    last_session: Option<u64>,
     size: [u32; 2],
     renderer: Renderer,
     projection: Projection,
@@ -1771,7 +1773,11 @@ impl Presenter {
             self.scene_rebuilds = self.scene_rebuilds.saturating_add(1);
             reset_client_gpu_state = true;
         } else if let Some(scene) = &mut self.scene {
+            // Another session may have a match with the same epoch, and begin where the last one ended.
+            let left = scene.last_session.take();
+            let has_left = left.is_some() && left != self.client.shown_session();
             let needs_rebase = scene.epoch != cut.epoch
+                || has_left
                 || scene.last_sequence.is_some_and(|last| cut.sequence < last);
             if needs_rebase {
                 scene.renderer.rebase(Epoch::new(cut.epoch), cut.sequence);
@@ -2383,6 +2389,7 @@ impl Presenter {
         }
         if let Some(scene) = &mut self.scene {
             scene.last_sequence = Some(ready.prepared.cut.sequence);
+            scene.last_session = self.client.shown_session();
         }
         if !ready.dispatch_outcome.finished.is_empty() {
             self.client
@@ -3046,6 +3053,7 @@ impl GpuScene {
         Ok(Self {
             epoch: cut.epoch,
             last_sequence: None,
+            last_session: None,
             size: gpu.size,
             renderer,
             projection,

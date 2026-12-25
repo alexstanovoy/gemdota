@@ -476,6 +476,12 @@ impl EffectStage {
         self.last_sync = None;
     }
 
+    /// Forgets the match with its timeline. Another one begins its own at the same number.
+    pub fn leave_match(&mut self) {
+        self.clear_active();
+        self.epoch = None;
+    }
+
     /// Begins another timeline, unless it is the one that goes on already. The facts of its first
     /// ticks come before its first frame.
     pub fn enter_epoch(&mut self, epoch: u64) {

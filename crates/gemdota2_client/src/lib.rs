@@ -442,6 +442,8 @@ pub struct Client {
     settings_requested: bool,
     /// When the player was last told that the connection is being made again.
     link_told: Option<Instant>,
+    /// How many sessions there have been before this one. Each counts its epochs from the beginning.
+    sessions_before: u64,
     shader_warm_progress: Option<(u32, u32)>,
     overlay_atlas_generation: u64,
     overlay_glyph_side: u32,
@@ -533,6 +535,7 @@ impl Client {
             last_at: at,
             settings_requested: false,
             link_told: None,
+            sessions_before: 0,
             shader_warm_progress: None,
             overlay_atlas_generation: 0,
             overlay_glyph_side: hud::glyph_atlas_side_for_viewport(clamped),
@@ -671,6 +674,37 @@ impl Client {
             .ok_or(ClientError::PackResidencyInactive)?
             .epoch();
         Ok(epoch)
+    }
+
+    /// Nothing that is under way goes on in the next match. That one may have the same units and the
+    /// same epoch, so nothing else tells what is of which.
+    pub(crate) fn leave_match(&mut self) {
+        self.sessions_before += 1;
+        self.audio.clear();
+        self.effects.leave_match();
+    }
+
+    /// Let go of all that is of the session that is left.
+    fn forget_session(&mut self, at: Instant) {
+        self.leave_match();
+        self.last_epoch = None;
+        self.initial_camera_framed = false;
+        self.pending_transition = None;
+        self.transition_committed = false;
+        self.live_match_gpu_ready = false;
+        self.faces = face::Faces::default();
+        self.reset_session_state(at, false);
+        self.hud.reset_match_state();
+        self.cast.reset_match_entities();
+        self.clear_requested_templates();
+        self.invalidate_shard_plan_cache();
+    }
+
+    /// Which of all sessions the match on the screen is of. Nothing without one.
+    #[must_use]
+    pub fn shown_session(&self) -> Option<u64> {
+        let has_match = self.session.app().latest_tick().is_some();
+        has_match.then_some(self.sessions_before)
     }
 
     /// Unified per-match / per-pack reset helper shared across `mount_pack`, `launch_local`,
@@ -3145,18 +3179,8 @@ impl Client {
     /// preserving mounted pack assets and hydrated menu/HUD UI.
     pub fn reset_network(&mut self, at: Instant) {
         self.session.reset_network();
-        self.audio.clear();
-        self.reset_session_state(at, false);
-        self.hud.reset_match_state();
-        self.cast.reset_match_entities();
-        self.clear_requested_templates();
-        self.pending_transition = None;
-        self.transition_committed = false;
-        self.live_match_gpu_ready = false;
-        self.last_epoch = None;
-        self.initial_camera_framed = false;
+        self.forget_session(at);
         self.set_active_map(None);
-        self.invalidate_shard_plan_cache();
         let _ = self.enforce_residency_budget(at);
     }
 
@@ -3207,20 +3231,9 @@ impl Client {
     /// `Menu -> Replay` holds the live Dashboard cleanly until the replay is 100% ready.
     pub fn install_recording_session(&mut self, at: Instant, session: Match) {
         self.session = session;
-        self.last_epoch = None;
-        self.initial_camera_framed = false;
         self.active_map_id = None;
-        self.pending_transition = None;
-        self.transition_committed = false;
-        self.live_match_gpu_ready = false;
         self.active_match_plan.clear();
-        self.audio.clear();
-        self.reset_session_state(at, false);
-        self.hud.reset_match_state();
-        self.cast.reset_match_entities();
-        self.faces = face::Faces::default();
-        self.clear_requested_templates();
-        self.invalidate_shard_plan_cache();
+        self.forget_session(at);
         self.bump_scene_revision();
     }
 
