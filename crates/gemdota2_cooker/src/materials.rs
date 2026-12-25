@@ -30,7 +30,7 @@ pub(super) fn read(
             Input::Vector(v) => Value::Vector(v),
             Input::Texture(path) => Value::Texture(plan.texture(path, class, role(name))?),
             Input::String(text) => Value::Text(text.to_owned()),
-            Input::Dynamic(bytes) => Value::Dynamic(bytes.to_vec()),
+            Input::Dynamic(code) => settled(code).unwrap_or_else(|| Value::Dynamic(code.to_vec())),
             Input::DynamicTexture(bytes) => Value::DynamicTexture(bytes.to_vec()),
             _ => return Err(Error::Invalid("material parameter type")),
         };
@@ -71,5 +71,115 @@ fn role(slot: &str) -> Role {
         | "g_tFresnelWarpRim"
         | "g_tSpecularWarp" => Role::Lookup,
         _ => Role::Data,
+    }
+}
+
+/// What the code of a parameter comes to in the game if nothing can change it: numbers, and what it
+/// has instead of an attribute that is not there, for nothing gives a body any. As in
+/// `exists($color) ? $color : float3(0.3, 0.7, 1)`.
+fn settled(code: &[u8]) -> Option<Value> {
+    const RETURN: u8 = 0x00;
+    const JUMP: u8 = 0x02;
+    const BRANCH: u8 = 0x04;
+    const FUNCTION: u8 = 0x06;
+    const NUMBER: u8 = 0x07;
+    const EXISTS: u8 = 0x1F;
+    const FLOAT4: u16 = 0x18;
+    const FLOAT3: u16 = 0x19;
+    const FLOAT2: u16 = 0x1A;
+    let short = |at: usize| Some(u16::from_le_bytes(*code.get(at..)?.first_chunk()?));
+    let mut numbers = Vec::new();
+    let mut vector = None;
+    let mut at = 0;
+    // Its jumps go on only, so no code has more steps than bytes.
+    for _ in 0..code.len() {
+        match *code.get(at)? {
+            RETURN => {
+                return vector.or_else(|| match numbers[..] {
+                    [number] => Some(Value::Float(number)),
+                    _ => None,
+                });
+            }
+            _ if vector.is_some() => return None,
+            NUMBER => {
+                let bytes = code.get(at + 1..)?.first_chunk()?;
+                numbers.push(f32::from_le_bytes(*bytes));
+                at += 5;
+            }
+            // The name of the attribute, and then where to go on if it is there and if not.
+            EXISTS if code.get(at + 5) == Some(&BRANCH) => at = short(at + 8)?.into(),
+            JUMP => at = short(at + 1)?.into(),
+            FUNCTION => {
+                let wanted = match short(at + 1)? {
+                    FLOAT2 => 2,
+                    FLOAT3 => 3,
+                    FLOAT4 => 4,
+                    _ => return None,
+                };
+                if numbers.len() != wanted {
+                    return None;
+                }
+                let mut all = [0.0; 4];
+                all[..wanted].copy_from_slice(&numbers);
+                vector = Some(Value::Vector(all));
+                at += 3;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number(value: f32) -> Vec<u8> {
+        [&[7][..], &value.to_le_bytes()].concat()
+    }
+
+    /// `exists($a) ? $a : float3(0.25, 0.5, 1)`, as the materials of Terrorblade have it.
+    fn blue_or_an_attribute() -> Vec<u8> {
+        let attribute = [0xE6, 0x16, 0x46, 0x51];
+        let told = [&[0x19][..], &attribute, &[2, 36, 0]].concat();
+        let own = [number(0.25), number(0.5), number(1.0), vec![6, 0x19, 0]].concat();
+        [
+            &[0x1F][..],
+            &attribute,
+            &[4, 10, 0, 18, 0],
+            &told,
+            &own,
+            &[0],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_colour_is_that_of_the_material_where_no_attribute_gives_another() {
+        let settled = settled(&blue_or_an_attribute());
+        assert_eq!(settled, Some(Value::Vector([0.25, 0.5, 1.0, 0.0])));
+    }
+
+    #[test]
+    fn plain_numbers_are_taken_as_they_are() {
+        let alone = [number(3.0), vec![0]].concat();
+        assert_eq!(settled(&alone), Some(Value::Float(3.0)));
+        let pair = [number(3.0), number(4.0), vec![6, 0x1A, 0, 0]].concat();
+        assert_eq!(settled(&pair), Some(Value::Vector([3.0, 4.0, 0.0, 0.0])));
+    }
+
+    #[test]
+    fn what_changes_with_time_or_ends_too_soon_is_left_as_it_is() {
+        // frac(float2(0.2, 0.85) * time())
+        let scroll = [
+            7, 205, 204, 76, 62, 7, 154, 153, 89, 63, 6, 26, 0, 6, 27, 0, 21, 6, 3, 0, 0,
+        ];
+        assert_eq!(settled(&scroll), None);
+        let whole = blue_or_an_attribute();
+        for end in 0..whole.len() {
+            assert_eq!(settled(&whole[..end]), None, "cut after {end} bytes");
+        }
+        // It goes back to its start without an end.
+        assert_eq!(settled(&[2, 0, 0]), None);
     }
 }

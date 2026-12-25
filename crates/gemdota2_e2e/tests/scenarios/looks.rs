@@ -268,6 +268,21 @@ fn a_form_takes_the_place_of_the_body_in_the_world_and_on_the_portrait_until_it_
     }
 }
 
+/// The material of the form has the colour of its shine and of its detail from expressions, not as
+/// numbers.
+#[test]
+fn the_shoulders_of_terrorblades_form_are_as_blue_on_the_portrait_as_in_the_game() {
+    const SHOULDERS: Area = [540, 1015, 75, 23];
+    const FILMED: f64 = 0.38;
+    let stage = FORM_STAGES
+        .iter()
+        .find(|stage| stage.spell.id == "terrorblade_metamorphosis");
+    let [_, during, _] = moments(Group::Forms, stage.expect("the form"));
+    let sums = pixels(during, SHOULDERS).fold([0; 2], |[red, blue], [r, _, b]| [red + r, blue + b]);
+    let share = f64::from(sums[0]) / f64::from(sums[1]);
+    hold("red to blue", (share - FILMED).abs() < 0.1, (share, FILMED));
+}
+
 /// The bare ground behind each form, by its spell.
 fn grounds() -> &'static BTreeMap<String, FrameCapture> {
     static GROUNDS: OnceLock<BTreeMap<String, FrameCapture>> = OnceLock::new();
