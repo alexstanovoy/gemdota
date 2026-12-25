@@ -940,8 +940,8 @@ impl Renderer {
         self.resident.hide_from_mirror(key);
     }
 
-    /// Put a model one sees through under what effects lay on the ground, from the next
-    /// [`Self::prepare`] on.
+    /// Put a model of light under what effects lay on the ground, from the next [`Self::prepare`]
+    /// on. One that hides the ground stays over that.
     pub fn lay_under_decals(&mut self, key: ResidencyKey) {
         self.resident.lay_under_decals(key);
     }

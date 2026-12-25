@@ -186,8 +186,8 @@ impl Stage {
         Self::made_of(side, made_of, Vec3::Z, walls, layers)
     }
 
-    /// Each wall is of a unit, of the map or of light, which are 0, 1 and 2. All of them have the
-    /// same normal, whichever way they face.
+    /// Each wall is of a unit, of the map, of light or of white glass, which are 0, 1, 2 and 3. All of
+    /// them have the same normal, whichever way they face.
     fn made_of(
         side: u32,
         made_of: impl Fn(usize) -> u32,
@@ -239,13 +239,13 @@ impl Stage {
             terrain: Some([soil; 4]),
             ..Material::unlit(black)
         };
-        let of_light = Material {
-            blend: Blend::Additive,
+        let [of_light, of_glass] = [Blend::Additive, Blend::Alpha].map(|blend| Material {
+            blend,
             ..Material::unlit(Image {
                 page: PageId::new(layers.len() as u32 + 1),
                 layer: 0,
             })
-        };
+        });
         let models: Vec<_> = parts
             .iter()
             .map(|parts| Model {
@@ -259,7 +259,7 @@ impl Stage {
             epoch: Self::EPOCH,
             first_sequence: 0,
             pages: &pages,
-            materials: &[Material::unlit(black), of_the_map, of_light],
+            materials: &[Material::unlit(black), of_the_map, of_light, of_glass],
             models: &models,
             overlay: None,
             fog_size: [1, 1],
@@ -1220,6 +1220,50 @@ fn a_decal_lies_under_a_model_one_can_see_through() {
     };
     let draw = decal(|_| {});
     assert_eq!(shown(&[(&black, &mark, draw)]), [[255; 3], [0; 3]]);
+}
+
+/// An effect draws some of its models before its decals. The core of a Chronosphere of build 7029
+/// lights up what comes after it, and the scorch of a Sun Strike is about its crater and not on it.
+#[test]
+fn a_decal_drawn_after_a_model_covers_its_light_but_not_one_that_hides_the_ground() {
+    const LIGHT_AND_GLASS: [u32; 2] = [2, 3];
+    let black = Strip::plain([0, 0, 0, 255]);
+    let mark = [particle([0.0; 2], 0.75)];
+    let shown = LIGHT_AND_GLASS.map(|made_of| {
+        let layers = [(&black, &mark[..], decal(|_| {}))];
+        let mut stage = Stage::on_ground(SIDE, 1, &[(EVERYWHERE, -0.5)], &layers);
+        let [left, bottom, right, top] = EVERYWHERE;
+        let pane = flat_quad(left, right, bottom, top, 0.0).map(|vertex| Vertex {
+            weights: [0; 8],
+            ..vertex
+        });
+        let pane = quad_part(made_of, &pane);
+        let model = Model {
+            capacity: 1,
+            bones: 0,
+            faces: 0,
+            parts: &pane,
+        };
+        let key = ResidencyKey::from_tagged(b"test.mdl", b"pane");
+        let (model, _) = stage.renderer.admit_model(key, &model).unwrap();
+        stage.renderer.lay_under_decals(key);
+        stage.renderer.prepare().unwrap();
+        let pane = InstanceId {
+            model,
+            slot: 0,
+            generation: 1,
+        };
+        let standing = Instance {
+            from: Transform::IDENTITY,
+            to: Transform::IDENTITY,
+            radius: 2,
+            tint: [1.0; 4],
+            cut: None,
+        };
+        stage.apply(&[fog(&[255]), Delta::Spawn(pane, standing, &[])]);
+        stage.paint().at([0.0, 0.0])
+    });
+    assert_eq!(shown, [[0; 3], [255; 3]]);
 }
 
 /// How bright ground that is white right of its middle is left and right of that, seen through a card

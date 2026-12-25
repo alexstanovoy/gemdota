@@ -1388,8 +1388,11 @@ impl Resident {
     }
 
     pub(crate) fn lay_under_decals(&mut self, key: ResidencyKey) {
+        // What hides the ground hides them as well: a Sun Strike of build 7029 scorches the ground
+        // about its crater and not the crater.
+        let adds_light = |entry: &&mut DrawEntry| entry.key.pipeline.1 == Blend::Additive as u8;
         let own = self.entries.iter_mut().filter(|entry| entry.owner == key);
-        own.for_each(DrawEntry::lay);
+        own.filter(adds_light).for_each(DrawEntry::lay);
         self.draws_dirty = true;
     }
 
