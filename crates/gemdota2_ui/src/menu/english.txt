@@ -33,6 +33,7 @@
 "DotaOSS_Dock_Disconnect" "DISCONNECT"
 "DotaOSS_Dock_Reconnect" "RECONNECT"
 "DotaOSS_Dock_Abandon" "ABANDON"
+"DotaOSS_Connection_Reconnecting" "Connection lost. Reconnecting..."
 "DotaOSS_Profile_OpenReplay" "Open Replay..."
 "DotaOSS_Recording_LeaveMatchFirst" "Cannot open recording: leave the match first"
 "DotaOSS_Profile_Refresh" "Refresh"

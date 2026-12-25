@@ -16,7 +16,7 @@ pub use crate::capture::{
     self, CaptureSession, CaptureSpec, FrameCapture, execute_capture, execute_capture_cached,
 };
 
-pub use dotaoss_proto::{HeroId, Role, SlotId, Team};
+pub use dotaoss_proto::{HeroId, Role, SlotId, Team, WEBSOCKET_IDLE_CLOSE};
 pub use gemdota2_assets::{CursorImage, CursorKind};
 
 pub use gemdota2_engine::api::{
@@ -29,7 +29,7 @@ pub use gemdota2_engine::api::Manual;
 
 pub use gemdota2_client::resolve_hero_name;
 pub use gemdota2_feed::{
-    LocalConfig, MAX_RECORDING_BYTES, Match, MatchError, RecordingCompatibility,
+    HeldSeat, LocalConfig, MAX_RECORDING_BYTES, Match, MatchError, RecordingCompatibility, Redials,
     check_recording_size, inspect_recording_preamble,
 };
 pub use gemdota2_render::{Batching, RenderDevice, ShaderWarmProgress};

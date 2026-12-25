@@ -40,7 +40,7 @@ use gemdota2_engine::api::{
     InstanceKey, Instant, Keys, MatchHud, MatchSnapshot, PaintRegion, Phase, SelectionScreen,
     Soundtrack, TerrainGrid, Tick, Transform,
 };
-use gemdota2_feed::{Match, MatchError};
+use gemdota2_feed::{HeldSeat, Match, MatchError};
 use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, Identity, InstanceId,
     LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
@@ -194,6 +194,15 @@ pub enum PresentError {
     Capture(String),
     /// There is no match to watch a player of.
     NoMatch,
+}
+
+impl PresentError {
+    /// Whether the server has yet to let go of the connection that broke, so that the seat is to be
+    /// asked for again.
+    #[must_use]
+    pub fn is_seat_held(&self) -> bool {
+        matches!(self, Self::Client(ClientError::Match(MatchError::SeatHeld)))
+    }
 }
 
 impl std::fmt::Display for PresentError {
@@ -1067,6 +1076,23 @@ impl Presenter {
 
     pub fn on_transport_closed(&mut self, reason: Option<String>) {
         self.client.on_transport_closed(reason);
+    }
+
+    pub fn on_link_lost(&mut self, at: Instant) {
+        self.client.on_link_lost(at);
+    }
+
+    #[must_use]
+    pub fn is_link_lost(&self) -> bool {
+        self.client.is_link_lost()
+    }
+
+    pub fn dial_again(&mut self, at: Instant) -> Result<(), PresentError> {
+        Ok(self.client.dial_again(at)?)
+    }
+
+    pub fn restore_seat(&mut self, seat: HeldSeat) {
+        self.client.restore_seat(seat);
     }
 
     pub fn open_recording(

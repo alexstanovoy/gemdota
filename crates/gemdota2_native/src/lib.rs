@@ -1,8 +1,10 @@
 //! CPAL runs just the final converter. Recovery runs on the host, outside
 //! the callback. A suspended or failed route never owns the engine.
 pub mod file_dialog;
+pub mod link;
 pub mod loader;
 pub mod recording;
+pub mod seat_file;
 
 use cpal::{
     FromSample, SampleFormat, SizedSample, StreamError, SupportedStreamConfig,

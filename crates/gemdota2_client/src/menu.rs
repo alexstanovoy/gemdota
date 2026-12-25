@@ -7,7 +7,7 @@ use crate::{
     audio::AudioStage,
     hud::{DetectedOffscreen, OffscreenAvailability, UiSurface},
 };
-use dotaoss_proto::{AbilityId, Fixed, HeroId, Role, SlotId};
+use dotaoss_proto::{AbilityId, Fixed, HeroId, Role, SeatKey, SlotId};
 use gemdota2_assets::{CursorKind, Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
@@ -16,7 +16,7 @@ use gemdota2_engine::api::{
     Instant, Keys, LobbyView, PaintRegion, Perspective, Phase, SelectionAction, SelectionScreen,
     action_hotkey,
 };
-use gemdota2_feed::LobbySettings;
+use gemdota2_feed::{HeldSeat, LobbySettings};
 use gemdota2_ui::{
     Image as UiImage, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
     menu::{
@@ -138,6 +138,10 @@ pub enum HostCommand {
         role: Role,
     },
     Disconnect,
+    /// Keep the seat of a match that goes on where another process or page finds it, or keep none.
+    KeepSeat(Option<HeldSeat>),
+    /// Tell the server that nobody comes back to the seat.
+    GiveUpSeat(HeldSeat),
     RefreshRecordings,
     OpenRecording {
         path: String,
@@ -158,8 +162,15 @@ pub enum DashboardOutcome {
     None,
     OpenSettings,
     ResetOffline,
-    ResetAndConnect { name: String, role: Role },
-    LaunchDemo { hero: HeroId },
+    ResetAndConnect {
+        name: String,
+        role: Role,
+    },
+    /// Take back the seat of a match that goes on.
+    Rejoin(HeldSeat),
+    LaunchDemo {
+        hero: HeroId,
+    },
     HostLobby(LobbySettings),
     ChangeLobby(LobbySettings),
     TakeSeat(SlotId),
@@ -457,6 +468,10 @@ pub struct MenuStage {
     history_cursor: usize,
     dashboard_revision: u64,
     connect_address: String,
+    /// The server that was asked last, which need not be the one that is typed in.
+    dialed: Option<String>,
+    /// The seat of the player in a match that goes on, with them or without.
+    held_seat: Option<HeldSeat>,
     player_name: String,
     searching: Option<(QueueCard, Instant)>,
     options_popover: Option<QueueCard>,
@@ -506,6 +521,8 @@ impl Default for MenuStage {
             history_cursor: 0,
             dashboard_revision: 1,
             connect_address: "127.0.0.1:7420".to_owned(),
+            dialed: None,
+            held_seat: None,
             player_name: "Player".to_owned(),
             searching: None,
             options_popover: None,
@@ -809,6 +826,12 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
+    pub(crate) fn clear_notice(&mut self) {
+        self.status_message = None;
+        self.status_is_error = false;
+        self.bump_dashboard_revision();
+    }
+
     pub fn set_notice(&mut self, notice: impl Into<String>, is_error: bool) {
         self.status_message = Some(notice.into());
         self.status_is_error = is_error;
@@ -863,7 +886,63 @@ impl MenuStage {
         true
     }
 
+    /// The seat that the player can come back to.
+    #[must_use]
+    pub fn held_seat(&self) -> Option<&HeldSeat> {
+        self.held_seat.as_ref()
+    }
+
+    /// Offer the seat that a process or a page before this one has kept.
+    pub fn restore_seat(&mut self, seat: HeldSeat) {
+        self.held_seat = Some(seat);
+        self.bump_dashboard_revision();
+    }
+
+    /// The player has the seat of this key in a match that goes on.
+    pub(crate) fn hold_seat(&mut self, key: SeatKey) {
+        if self
+            .held_seat
+            .as_ref()
+            .is_some_and(|seat| seat.key() == key)
+        {
+            return;
+        }
+        let address = self.dialed.as_ref().unwrap_or(&self.connect_address);
+        let Some(seat) = HeldSeat::new(address.trim(), &self.player_name, key) else {
+            return;
+        };
+        self.held_seat = Some(seat.clone());
+        self.push_command(HostCommand::KeepSeat(Some(seat)));
+        self.bump_dashboard_revision();
+    }
+
+    /// There is no seat to come back to any more.
+    pub(crate) fn let_go_of_seat(&mut self) -> Option<HeldSeat> {
+        let seat = self.held_seat.take()?;
+        self.push_command(HostCommand::KeepSeat(None));
+        self.bump_dashboard_revision();
+        Some(seat)
+    }
+
+    /// Have the host drop its connection.
+    pub(crate) fn hang_up(&mut self) {
+        if self.commands.back() != Some(&HostCommand::Disconnect) {
+            self.push_command(HostCommand::Disconnect);
+        }
+    }
+
+    /// What the dock offers: the way back into a match, on the screen behind the menu or on a server.
+    fn active_match(&self, phase: Phase) -> ActiveMatchDock {
+        match phase {
+            Phase::Starting | Phase::Playing => ActiveMatchDock::Running,
+            Phase::Disconnected => ActiveMatchDock::Disconnected,
+            Phase::Offline if self.held_seat.is_some() => ActiveMatchDock::Disconnected,
+            _ => ActiveMatchDock::Idle,
+        }
+    }
+
     pub fn set_connect_target(&mut self, address: String, name: String) {
+        self.dialed = None;
         self.connect_address = address;
         self.player_name = name;
         self.bump_dashboard_revision();
@@ -1664,6 +1743,7 @@ impl MenuStage {
         lobby: LobbyView<'_>,
     ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
         let blurs = self.blurs_dashboard();
+        let active_match = self.active_match(phase);
         let Some((dash, surface)) = &mut self.dashboard else {
             return Ok(None);
         };
@@ -1707,11 +1787,6 @@ impl MenuStage {
             None
         };
 
-        let active_match = match phase {
-            Phase::Disconnected => ActiveMatchDock::Disconnected,
-            Phase::Starting | Phase::Playing => ActiveMatchDock::Running,
-            _ => ActiveMatchDock::Idle,
-        };
         let searching = self.searching.map(|(card, started_at)| {
             let secs = at
                 .since(started_at)
@@ -2355,9 +2430,11 @@ impl MenuStage {
         let Some(action) = action else {
             return Ok(DashboardOutcome::None);
         };
-        let match_locked = (self.dashboard_over_match
-            && matches!(phase, Phase::Starting | Phase::Playing))
-            || phase == Phase::Disconnected;
+        let match_locked = match self.active_match(phase) {
+            ActiveMatchDock::Running => self.dashboard_over_match,
+            ActiveMatchDock::Disconnected => true,
+            ActiveMatchDock::Idle => false,
+        };
         if match_locked
             && matches!(
                 action,
@@ -2422,16 +2499,7 @@ impl MenuStage {
                 self.options_popover = None;
                 self.status_message = None;
                 self.status_is_error = false;
-                self.bump_dashboard_revision();
-                self.push_command(HostCommand::Connect {
-                    address: self.connect_address.clone(),
-                    name: self.player_name.clone(),
-                    role: Role::Player,
-                });
-                return Ok(DashboardOutcome::ResetAndConnect {
-                    name: self.player_name.clone(),
-                    role: Role::Player,
-                });
+                return Ok(self.connect_to(self.connect_address.clone()));
             }
             MenuAction::ToggleQueueOptions(card) => {
                 self.options_popover = if self.options_popover == Some(card) {
@@ -2598,6 +2666,11 @@ impl MenuStage {
                 } else {
                     DashboardView::Home
                 });
+                if action == MenuAction::AbandonMatch
+                    && let Some(seat) = self.let_go_of_seat()
+                {
+                    self.push_command(HostCommand::GiveUpSeat(seat));
+                }
                 self.push_command(HostCommand::Disconnect);
                 if matches!(phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
                     return Ok(DashboardOutcome::LeaveAndDisconnect);
@@ -2609,21 +2682,32 @@ impl MenuStage {
                 return Ok(DashboardOutcome::ReturnToGame);
             }
             MenuAction::ReconnectMatch => {
-                return Ok(self.connect_to(self.connect_address.clone()));
+                let Some(seat) = self.held_seat.clone() else {
+                    let address = self.dialed.as_ref().unwrap_or(&self.connect_address);
+                    return Ok(self.connect_to(address.clone()));
+                };
+                self.dial(seat.address().to_owned(), seat.name().to_owned());
+                return Ok(DashboardOutcome::Rejoin(seat));
             }
         }
         Ok(DashboardOutcome::None)
     }
 
-    fn connect_to(&mut self, address: String) -> DashboardOutcome {
+    /// Have the host connect to a server.
+    fn dial(&mut self, address: String, name: String) {
         self.status_message = None;
         self.status_is_error = false;
         self.bump_dashboard_revision();
+        self.dialed = Some(address.clone());
         self.push_command(HostCommand::Connect {
             address,
-            name: self.player_name.clone(),
+            name,
             role: Role::Player,
         });
+    }
+
+    fn connect_to(&mut self, address: String) -> DashboardOutcome {
+        self.dial(address, self.player_name.clone());
         DashboardOutcome::ResetAndConnect {
             name: self.player_name.clone(),
             role: Role::Player,

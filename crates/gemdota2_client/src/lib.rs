@@ -66,7 +66,7 @@ use gemdota2_engine::api::{
     PointerInput, SelectionScreen, Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate,
     WorldError, WorldFrame,
 };
-use gemdota2_feed::{Fault, Match, MatchError};
+use gemdota2_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
 use gemdota2_particles::{
     Action as FxAction, ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, Playing,
@@ -440,6 +440,8 @@ pub struct Client {
     pending_scrub_seek: Option<(Instant, Tick)>,
     last_at: Instant,
     settings_requested: bool,
+    /// When the player was last told that the connection is being made again.
+    link_told: Option<Instant>,
     shader_warm_progress: Option<(u32, u32)>,
     overlay_atlas_generation: u64,
     overlay_glyph_side: u32,
@@ -530,6 +532,7 @@ impl Client {
             pending_scrub_seek: None,
             last_at: at,
             settings_requested: false,
+            link_told: None,
             shader_warm_progress: None,
             overlay_atlas_generation: 0,
             overlay_glyph_side: hud::glyph_atlas_side_for_viewport(clamped),
@@ -685,7 +688,11 @@ impl Client {
         self.hovered_unit = None;
         self.marquee = None;
         self.held_portrait = None;
+        self.camera.set_follow(at, false, None);
         self.last_select_key_tap = None;
+        self.asked = None;
+        self.pending_scrub_seek = None;
+        self.link_told = None;
         self.last_at = at;
         self.fog.invalidate();
         if reset_hydrated {
@@ -2933,8 +2940,11 @@ impl Client {
     /// Whether a recording may take the place of what is on. A match goes on until its player leaves
     /// it, and the menu says so, or the HUD while there is one.
     pub fn admits_recording(&mut self) -> bool {
-        let is_free =
-            self.session.is_recording() || matches!(self.phase(), Phase::Offline | Phase::Ended(_));
+        let is_free = match self.phase() {
+            Phase::Offline => self.menu.held_seat().is_none(),
+            Phase::Ended(_) => true,
+            _ => self.session.is_recording(),
+        };
         if !is_free {
             self.report_host_error("Cannot open recording: leave the match first".to_owned());
             self.notify(self.last_at, "DotaOSS_Recording_LeaveMatchFirst");
@@ -3043,16 +3053,66 @@ impl Client {
         }
     }
 
-    /// Leave the active match (sending `ClientMsg::LeaveGame` when seated in a live match)
-    /// and cleanly reset the session back to the Main Menu Dashboard (`Phase::Offline`).
+    /// Go back to the menu. A match on a server goes on without its player, who can come back to it:
+    /// only `Input::Leave` gives a seat up for good, and a server takes nobody back after it.
     pub fn leave_to_dashboard(&mut self, at: Instant) {
         self.camera.clear_edge_pan(at);
         self.marquee = None;
         self.menu.set_dashboard_over_match(false);
-        if self.phase() == Phase::Playing && self.input(at, Input::Leave).is_err() {
-            self.input_errors = self.input_errors.saturating_add(1);
+        if self.session.is_network() && self.phase() != Phase::Offline {
+            self.menu.hang_up();
         }
         self.reset_network(at);
+    }
+
+    /// The seat in a match on a server that the player can come back to.
+    #[must_use]
+    pub fn held_seat(&self) -> Option<&HeldSeat> {
+        self.menu.held_seat()
+    }
+
+    /// Offer the way back to a seat that a process or a page before this one has kept.
+    pub fn restore_seat(&mut self, seat: HeldSeat) {
+        self.menu.restore_seat(seat);
+    }
+
+    /// The host has lost the connection and is making it again. The match stays on the screen, and
+    /// the player is told.
+    pub fn on_link_lost(&mut self, at: Instant) {
+        if !self.session.on_link_lost() {
+            return;
+        }
+        self.let_go_of_match(at);
+        self.router.cancel();
+        let text = "Connection lost. Reconnecting...";
+        self.menu.set_notice(text, true);
+        self.tell_of_link(at);
+    }
+
+    #[must_use]
+    pub fn is_link_lost(&self) -> bool {
+        self.session.app().is_link_lost()
+    }
+
+    /// The line of the HUD fades after a while, so it is told anew for as long as it is true.
+    fn tell_of_link(&mut self, at: Instant) {
+        const AGAIN_NANOS: u64 = 2_000_000_000;
+        if !self.is_link_lost() {
+            if self.link_told.take().is_some() {
+                self.menu.clear_notice();
+            }
+            return;
+        }
+        let is_due = |told| at.since(told).is_ok_and(|age| age.nanos() >= AGAIN_NANOS);
+        if self.link_told.is_none_or(is_due) {
+            self.link_told = Some(at);
+            self.notify(at, refusal::RECONNECTING);
+        }
+    }
+
+    /// Go on with what is on over another connection, for a host that has to greet the server again.
+    pub fn dial_again(&mut self, at: Instant) -> Result<(), ClientError> {
+        Ok(self.session.dial_again(at)?)
     }
 
     /// Let go of what the pointer holds in the match, for a screen that opens over it and has the
@@ -3106,7 +3166,10 @@ impl Client {
         self.session.mark_disconnected();
         self.router.cancel();
         self.floaters.clear();
-        self.menu.on_transport_closed(reason);
+        self.link_told = None;
+        // The server hangs up at the end of a match, which is no news to anybody.
+        let is_over = matches!(self.phase(), Phase::Ended(_));
+        self.menu.on_transport_closed(reason.filter(|_| !is_over));
     }
 
     #[must_use]
@@ -3777,20 +3840,42 @@ impl Client {
     }
 
     pub fn on_server_frame(&mut self, at: Instant, frame: &[u8]) -> Result<(), ClientError> {
-        if let Err(err) = self.observe_session(|session, obs| session.receive_frame(at, frame, obs))
-        {
-            self.menu.report_connection_error(err.to_string());
-            return Err(err.into());
-        }
-        self.sync_epoch_and_audio(at)
+        let heard = self.observe_session(|session, obs| session.receive_frame(at, frame, obs));
+        self.on_heard(at, heard)
     }
 
     pub fn on_server_msg(&mut self, at: Instant, msg: ServerMsg) -> Result<(), ClientError> {
-        if let Err(err) = self.observe_session(|session, obs| session.receive_msg(at, msg, obs)) {
-            self.menu.report_connection_error(err.to_string());
-            return Err(err.into());
+        let heard = self.observe_session(|session, obs| session.receive_msg(at, msg, obs));
+        self.on_heard(at, heard)
+    }
+
+    /// Whatever the server says can change whether there is a seat to come back to.
+    fn on_heard(&mut self, at: Instant, heard: Result<(), MatchError>) -> Result<(), ClientError> {
+        match heard {
+            Ok(()) => {
+                if let Some(key) = self.session.running_seat() {
+                    self.menu.hold_seat(key);
+                } else if self.session.is_network() && matches!(self.phase(), Phase::Ended(_)) {
+                    self.menu.let_go_of_seat();
+                }
+                self.tell_of_link(at);
+                self.sync_epoch_and_audio(at)
+            }
+            // The host asks again.
+            Err(MatchError::SeatHeld) => Err(MatchError::SeatHeld.into()),
+            Err(err) => {
+                let mut reason = err.to_string();
+                if err.is_turned_away() {
+                    if self.menu.let_go_of_seat().is_some() {
+                        "the match is over, or your seat in it was given up"
+                            .clone_into(&mut reason);
+                    }
+                    self.reset_network(at);
+                }
+                self.menu.report_connection_error(reason);
+                Err(err.into())
+            }
         }
-        self.sync_epoch_and_audio(at)
     }
 
     pub fn next_outgoing_frame(&mut self) -> Result<Option<Vec<u8>>, MatchError> {
@@ -4476,6 +4561,10 @@ impl Client {
                     }
                     self.input(at, Input::Connect { name, role })?;
                 }
+                menu::DashboardOutcome::Rejoin(seat) if !match_locked => {
+                    self.reset_network(at);
+                    self.session.rejoin(at, &seat)?;
+                }
                 menu::DashboardOutcome::LaunchDemo { hero } if !match_locked => {
                     self.launch_demo(at, hero)?;
                 }
@@ -4499,6 +4588,7 @@ impl Client {
                 }
                 menu::DashboardOutcome::ResetOffline
                 | menu::DashboardOutcome::ResetAndConnect { .. }
+                | menu::DashboardOutcome::Rejoin(_)
                 | menu::DashboardOutcome::LaunchDemo { .. }
                 | menu::DashboardOutcome::HostLobby(_) => {}
             }
@@ -4891,6 +4981,7 @@ impl Client {
         }
         self.audio.begin_frame(at)?;
         self.flush_pending_scrub_seek(at)?;
+        self.tell_of_link(at);
         let observed_map = self.session.snapshot(at).frame.as_ref().map(|f| f.map_id());
         if observed_map.is_some() && observed_map != self.active_map_id {
             self.set_active_map(observed_map);

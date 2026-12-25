@@ -48,6 +48,41 @@ function normalizeWsUrl(address) {
     return `${scheme}${trimmed}`;
 }
 
+// The seat of a match that goes on, for this tab alone and only until it is closed. A browser can
+// refuse a page its storage, and then a page that is loaded again knows of no match.
+const SEAT_KEY = "gemdota2.seat";
+function keptSeat() {
+    try {
+        return globalThis.sessionStorage.getItem(SEAT_KEY);
+    } catch {
+        return null;
+    }
+}
+function keepSeat(text) {
+    try {
+        if (text === null) globalThis.sessionStorage.removeItem(SEAT_KEY);
+        else globalThis.sessionStorage.setItem(SEAT_KEY, text);
+    } catch (err) {
+        console.warn("the seat is not kept:", err);
+    }
+}
+
+// How much is still heard of a server that was told that a seat is given up. Hanging up at once could
+// take the word back on its way.
+const LAST_WORDS = 8;
+// Tell the server that the player does not come back. Nobody waits for it.
+function giveUpSeat(url, frames) {
+    const sock = new WebSocket(url);
+    let heard = 0;
+    sock.addEventListener("open", () => {
+        for (const frame of frames) sock.send(frame);
+    });
+    sock.addEventListener("message", () => {
+        heard += 1;
+        if (heard === LAST_WORDS) sock.close(1000, "seat given up");
+    });
+}
+
 export async function loadWebPack(
     client,
     baseUrl,
@@ -576,6 +611,7 @@ export function bindWebClient({
     const { signal } = controller;
     let activeSocket = null;
     let socketController = null;
+    let dialedUrl = "";
     let activePackLoader = packLoader;
     let closed = false;
     let lastMs = 0;
@@ -653,9 +689,24 @@ export function bindWebClient({
         }
     }
 
+    function dial(url) {
+        attachSocket(new WebSocket(url), url);
+    }
+
+    // The client says when a connection that broke is due to be made again, if at all.
+    function redialIfDue(ms) {
+        try {
+            if (client.redials(stamp(ms))) dial(dialedUrl);
+        } catch (err) {
+            detachSocket(true);
+            client.on_connect_error(stamp(ms), `connect to ${dialedUrl} failed: ${err}`);
+        }
+    }
+
     function attachSocket(sock, addressLabel = "") {
         detachSocket(false);
         activeSocket = sock;
+        dialedUrl = sock.url;
         socketController = new AbortController();
         const sockSignal = socketController.signal;
         let errored = false;
@@ -665,7 +716,11 @@ export function bindWebClient({
             if (sock !== activeSocket) return;
             if (event.data instanceof ArrayBuffer) {
                 try {
-                    client.incoming(stamp(event.timeStamp), new Uint8Array(event.data));
+                    const goesOn = client.incoming(stamp(event.timeStamp), new Uint8Array(event.data));
+                    if (!goesOn) {
+                        detachSocket(true);
+                        client.on_disconnect(stamp(event.timeStamp), false, 1006, "Connection closed by server");
+                    }
                     processHostCommands(event.timeStamp);
                     flush();
                 } catch (err) {
@@ -687,7 +742,7 @@ export function bindWebClient({
                 : errored
                     ? `Connection failed${addressLabel ? ` (${addressLabel})` : ""}`
                     : "Connection closed by server";
-            client.on_disconnect(reason);
+            client.on_disconnect(stamp(event.timeStamp), event.wasClean, event.code, reason);
         }, { signal: sockSignal });
     }
 
@@ -743,8 +798,7 @@ export function bindWebClient({
                 const url = normalizeWsUrl(address);
                 try {
                     client.begin_connect(stamp(ms), name || "Player", role);
-                    const ws = new WebSocket(url);
-                    attachSocket(ws, url);
+                    dial(url);
                     flush();
                 } catch (err) {
                     detachSocket(true);
@@ -754,6 +808,18 @@ export function bindWebClient({
                 flush();
                 detachSocket(true);
                 client.disconnect(stamp(ms));
+            } else if (kind === "keep_seat" && i < cmds.length) {
+                keepSeat(cmds[i++]);
+            } else if (kind === "forget_seat") {
+                keepSeat(null);
+            } else if (kind === "give_up_seat" && i + 1 < cmds.length) {
+                const url = normalizeWsUrl(cmds[i++]);
+                const text = cmds[i++];
+                try {
+                    giveUpSeat(url, client.farewell(text));
+                } catch (err) {
+                    console.warn("the seat is not given up:", err);
+                }
             } else if (kind === "choose_recording") {
                 recordingInput?.click();
             } else if (kind === "cursor" && i < cmds.length) {
@@ -762,6 +828,8 @@ export function bindWebClient({
         }
     }
 
+    const kept = keptSeat();
+    if (kept !== null && !client.restore_seat(kept)) keepSeat(null);
     if (socket) {
         attachSocket(socket);
     }
@@ -927,6 +995,7 @@ export function bindWebClient({
         },
         present(timeStampMs) {
             followDensity();
+            redialIfDue(timeStampMs);
             processHostCommands(timeStampMs);
             flush();
             // Advance WebClient host clock first so pack_work_dirty() observes expired backoff

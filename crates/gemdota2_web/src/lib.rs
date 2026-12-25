@@ -16,9 +16,10 @@ use gemdota2_assets::{
     pack::bundle::{FLAT_HEADER_LEN, parse_flat_header},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, CursorKind, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
-    Instant, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer,
-    Presenter, Role, SlotId, check_recording_size, resolve_hero_name,
+    AllyClick, Clock, CursorKind, Gesture, HeldSeat, HeroId, HostCommand, HostEvent, HostTime,
+    Input, Instant, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer,
+    Presenter, Redials, Role, SlotId, WEBSOCKET_IDLE_CLOSE, check_recording_size,
+    resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -50,6 +51,9 @@ pub struct WebClient {
     pack: Option<WebPackState>,
     next_job_id: u64,
     compression: Compression,
+    redials: Redials,
+    /// When to dial again a connection that broke.
+    redial_at: Option<Instant>,
     #[cfg(target_arch = "wasm32")]
     has_presented_ready: bool,
     #[cfg(target_arch = "wasm32")]
@@ -78,6 +82,8 @@ impl WebClient {
                 astc: true,
                 etc2: true,
             },
+            redials: Redials::default(),
+            redial_at: None,
             #[cfg(target_arch = "wasm32")]
             has_presented_ready: false,
             #[cfg(target_arch = "wasm32")]
@@ -255,11 +261,84 @@ impl WebClient {
             .map_err(|e| e.to_string())
     }
 
-    pub fn incoming(&mut self, micros: u64, frame: &[u8]) -> Result<(), String> {
+    /// Take in what the server says. False tells the page to hang up and to ask
+    /// `on_disconnect` what comes next.
+    pub fn incoming(&mut self, micros: u64, frame: &[u8]) -> Result<bool, String> {
         let at = self.stamp(micros)?;
-        self.presenter
-            .on_server_frame(at, frame)
-            .map_err(|e| format!("server frame: {e}"))
+        match self.presenter.on_server_frame(at, frame) {
+            Ok(()) => {
+                if !self.presenter.is_link_lost() {
+                    self.redials.answered();
+                }
+                Ok(true)
+            }
+            Err(err) if err.is_seat_held() => {
+                self.presenter.on_link_lost(at);
+                Ok(false)
+            }
+            // The menu has the reason by now, and nothing is left to come back to.
+            Err(_) if self.presenter.phase() == Phase::Offline => Ok(false),
+            Err(err) => Err(format!("server frame: {err}")),
+        }
+    }
+
+    /// The socket has closed, or never opened. It is dialed again after a while, unless the match has
+    /// ended, the server has turned the player away or hung up by itself, or all attempts are spent.
+    pub fn on_disconnect(
+        &mut self,
+        micros: u64,
+        was_clean: bool,
+        code: u16,
+        reason: String,
+    ) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        let phase = self.presenter.phase();
+        if phase == Phase::Offline {
+            return Ok(());
+        }
+        // A server that lets go of a page which was asleep means no farewell either.
+        let is_broken = !was_clean || code == WEBSOCKET_IDLE_CLOSE;
+        // Whoever was never answered is told at once that nobody is there.
+        if is_broken && phase != Phase::Connecting {
+            self.presenter.on_link_lost(at);
+        }
+        let is_wanted = is_broken && self.presenter.is_link_lost();
+        let wait = is_wanted.then(|| self.redials.next_wait()).flatten();
+        self.redial_at = wait.and_then(|wait| at.after(wait).ok());
+        if self.redial_at.is_none() {
+            self.redials = Redials::default();
+            self.presenter.on_transport_closed(Some(reason));
+        }
+        Ok(())
+    }
+
+    /// Whether it is time to dial again. The client has a greeting for the new socket then. A page
+    /// asks once a frame, so that one which nobody sees does not dial until it is seen again.
+    pub fn redials(&mut self, micros: u64) -> Result<bool, String> {
+        let at = self.stamp(micros)?;
+        let is_due = self.redial_at.is_some_and(|due| due <= at);
+        if is_due {
+            self.redial_at = None;
+            self.presenter.dial_again(at).map_err(|e| e.to_string())?;
+        }
+        Ok(is_due)
+    }
+
+    /// Whatever is dialed or left now is not what broke before.
+    fn forget_redial(&mut self) {
+        self.redials = Redials::default();
+        self.redial_at = None;
+    }
+
+    /// Offer the way back to the seat that the page before this one has kept. False for a text that
+    /// is no seat.
+    pub fn restore_seat(&mut self, text: &str) -> bool {
+        let seat = HeldSeat::from_text(text);
+        let is_seat = seat.is_some();
+        if let Some(seat) = seat {
+            self.presenter.restore_seat(seat);
+        }
+        is_seat
     }
 
     pub fn outgoing(&mut self) -> Result<Option<Vec<u8>>, String> {
@@ -276,13 +355,10 @@ impl WebClient {
         self.presenter.is_screen_ready()
     }
 
-    pub fn on_disconnect(&mut self, reason: Option<String>) {
-        self.presenter.on_transport_closed(reason);
-    }
-
     /// Drain browser-actionable host commands as flat tagged strings:
-    /// `["connect", address, name, role_code, ...]`, `["disconnect", ...]` and
-    /// `["cursor", name, ...]` and `["choose_recording", ...]`.
+    /// `["connect", address, name, role_code, ...]`, `["disconnect", ...]`,
+    /// `["cursor", name, ...]`, `["choose_recording", ...]`, `["keep_seat", text, ...]`,
+    /// `["forget_seat", ...]` and `["give_up_seat", address, text, ...]`.
     pub fn take_host_commands(&mut self) -> Vec<String> {
         let cmds = self.presenter.drain_host_commands();
         let mut out = Vec::new();
@@ -311,6 +387,14 @@ impl WebClient {
                     out.extend(["cursor", kind.name()].map(str::to_owned));
                 }
                 HostCommand::ChooseRecording => out.push("choose_recording".to_owned()),
+                HostCommand::KeepSeat(Some(seat)) => {
+                    out.extend(["keep_seat".to_owned(), seat.to_text()]);
+                }
+                HostCommand::KeepSeat(None) => out.push("forget_seat".to_owned()),
+                HostCommand::GiveUpSeat(seat) => {
+                    let address = seat.address().to_owned();
+                    out.extend(["give_up_seat".to_owned(), address, seat.to_text()]);
+                }
                 HostCommand::SetPresentMode(_)
                 | HostCommand::SetFullscreen(_)
                 | HostCommand::Quit
@@ -353,6 +437,11 @@ impl WebClient {
             3 => Role::Referee,
             _ => return Err(format!("unknown role code {role_code}")),
         };
+        self.forget_redial();
+        // The menu greets by itself, and with the key of the seat if there is one to come back to.
+        if self.presenter.phase() == Phase::Connecting {
+            return Ok(());
+        }
         if self.presenter.phase() != Phase::Offline {
             self.presenter.reset_network(at);
         }
@@ -365,6 +454,7 @@ impl WebClient {
     /// Reset network session back to `Offline` after browser WebSocket teardown.
     pub fn disconnect(&mut self, micros: u64) -> Result<(), String> {
         let at = self.stamp(micros)?;
+        self.forget_redial();
         if self.presenter.phase() != Phase::Offline {
             self.presenter.reset_network(at);
         }
@@ -374,6 +464,7 @@ impl WebClient {
     /// Surface a browser WebSocket dial/protocol failure in the menu UI and return to `Offline`.
     pub fn on_connect_error(&mut self, micros: u64, reason: String) -> Result<(), String> {
         let at = self.stamp(micros)?;
+        self.forget_redial();
         self.presenter.reset_network(at);
         self.presenter.report_connection_error(reason);
         Ok(())
@@ -915,6 +1006,16 @@ impl WebClient {
             self.has_presented_ready = true;
         }
         Ok(presented)
+    }
+
+    /// The frames that give a kept seat up, for a socket of their own.
+    pub fn farewell(&self, text: &str) -> Result<js_sys::Array, String> {
+        let seat = HeldSeat::from_text(text).ok_or("no seat")?;
+        let frames = seat.farewell().map_err(|e| format!("farewell: {e:?}"))?;
+        let frames = frames
+            .iter()
+            .map(|frame| js_sys::Uint8Array::from(&frame[..]));
+        Ok(frames.collect())
     }
 
     pub fn attach_audio(&mut self, outlet: BrowserOutlet) -> Result<(), String> {

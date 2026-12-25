@@ -2,20 +2,22 @@ include!("../../../tools/product_guard.rs");
 
 mod launch;
 
-use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
+use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Redial, Transport};
 use gemdota2_native::{
     NativeDevice,
     file_dialog::FileDialog,
+    link::{ServerLink, give_up},
     loader::{
         NativePackLoader, preflight_pack_dir, read_recording_sync, spawn_pack_open,
         spawn_recordings_scan,
     },
     recording::RecordingLoad,
+    seat_file::SeatFile,
 };
 use gemdota2_present::api::{
-    AllyClick, Batching, Clock, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeroId,
-    HostCommand, HostEvent, HostTime, Input, Instant as EngineInstant, LocalRecording, Match,
-    MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
+    AllyClick, Batching, Clock, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeldSeat,
+    HeroId, HostCommand, HostEvent, HostTime, Input, Instant as EngineInstant, LocalRecording,
+    Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
     TransitionState,
     gpu::{self, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
@@ -95,7 +97,8 @@ struct WindowHost {
     origin: Instant,
     clock: Clock<HostTime>,
     presenter: Presenter,
-    net: Option<Net>,
+    link: ServerLink,
+    seat_file: Option<SeatFile>,
     audio: Option<NativeDevice>,
     window: Option<Arc<Window>>,
     surface: Option<SurfaceState<'static>>,
@@ -157,39 +160,21 @@ impl WindowHost {
         engine_now(self.origin, &mut self.clock)
     }
 
-    fn sync_net(&mut self) {
-        let (messages, closed, mismatch) = match &mut self.net {
-            Some(net) => {
-                let messages = net.poll();
-                let closed = net.is_closed();
-                let mismatch = closed.then(|| net.build_mismatch()).flatten();
-                (messages, closed, mismatch)
-            }
-            None => return,
-        };
-        let mut disconnect = false;
-        for msg in messages {
-            let at = self.now();
-            if let Err(err) = self.presenter.on_server_msg(at, msg) {
-                tracing::error!(error = %err, "server message error");
-                disconnect = true;
-                break;
-            }
+    fn sync_link(&mut self) {
+        let (origin, clock) = (self.origin, &mut self.clock);
+        let now = || engine_now(origin, clock);
+        self.link.sync(&mut self.presenter, now);
+    }
+
+    fn flush_link(&mut self) {
+        self.link.flush(&mut self.presenter);
+    }
+
+    /// Keep the seat of a match that goes on for the next time the game is started.
+    fn keep_seat(&self, seat: Option<HeldSeat>) {
+        if let Some(file) = &self.seat_file {
+            file.keep(seat);
         }
-        if disconnect {
-            self.net = None;
-            return;
-        }
-        if closed {
-            self.net = None;
-            let reason = mismatch.map_or_else(
-                || Some("Connection closed by server".to_owned()),
-                |err| Some(format!("Server build mismatch: {err}")),
-            );
-            self.presenter.on_transport_closed(reason);
-            return;
-        }
-        self.flush_net();
     }
 
     fn poll_pending_pack_open(&mut self) {
@@ -325,7 +310,7 @@ impl WindowHost {
         if !is_on {
             return;
         }
-        self.net = None;
+        self.link.hang_up();
         // Keep the existing worker pool and Arc<Pack>; rebind already-decoded
         // completions in memory via Completion::rebind with zero disk I/O.
         let Some(loader) = &mut self.pack_loader else {
@@ -414,53 +399,6 @@ impl WindowHost {
         }
     }
 
-    fn flush_net(&mut self) {
-        if let Some(net) = &mut self.net
-            && let Err(err) = self.presenter.send_all(|msg| net.send(msg))
-        {
-            tracing::warn!(error = %err, "network send error");
-        }
-    }
-
-    fn connect_to_server(&mut self, address: &str, name: String, role: Role) {
-        self.net = None;
-        let at = self.now();
-        match Net::connect_with(address, Redial::OFF) {
-            Ok(net) => {
-                self.net = Some(net);
-                if self.presenter.phase() != gemdota2_present::api::Phase::Connecting {
-                    if self.presenter.phase() != gemdota2_present::api::Phase::Offline {
-                        self.presenter.reset_network(at);
-                    }
-                    if let Err(err) = self.presenter.input(at, Input::Connect { name, role }) {
-                        tracing::error!(address, error = %err, "connect error");
-                        self.net = None;
-                        self.presenter.reset_network(at);
-                        self.presenter
-                            .report_connection_error(format!("connect to {address} failed: {err}"));
-                        return;
-                    }
-                }
-                self.flush_net();
-            }
-            Err(err) => {
-                tracing::error!(address, error = %err, "connect failed");
-                self.presenter.reset_network(at);
-                self.presenter
-                    .report_connection_error(format!("connect to {address} failed: {err}"));
-            }
-        }
-    }
-
-    fn disconnect_from_server(&mut self) {
-        self.flush_net();
-        self.net = None;
-        let at = self.now();
-        if self.presenter.phase() != gemdota2_present::api::Phase::Offline {
-            self.presenter.reset_network(at);
-        }
-    }
-
     fn refresh_recordings(&mut self) {
         self.pending_recordings_scan = Some(spawn_recordings_scan(self.recordings_dir.clone()));
     }
@@ -520,20 +458,23 @@ impl WindowHost {
                     }
                 }
                 HostCommand::SetCursor(kind) => self.show_cursor(event_loop, kind),
-                HostCommand::Quit => {
-                    let at = self.now();
-                    if let Err(err) = self.presenter.input(at, Input::Leave) {
-                        tracing::warn!(error = %err, "leave on quit failed");
-                    }
-                    self.flush_net();
-                    event_loop.exit();
-                }
+                // A match goes on without its player, who can come back to it.
+                HostCommand::Quit => event_loop.exit(),
                 HostCommand::Connect {
                     address,
                     name,
                     role,
-                } => self.connect_to_server(&address, name, role),
-                HostCommand::Disconnect => self.disconnect_from_server(),
+                } => {
+                    let at = self.now();
+                    self.link
+                        .connect(&mut self.presenter, at, &address, name, role);
+                }
+                HostCommand::Disconnect => {
+                    let at = self.now();
+                    self.link.disconnect(&mut self.presenter, at);
+                }
+                HostCommand::KeepSeat(seat) => self.keep_seat(seat),
+                HostCommand::GiveUpSeat(seat) => drop(give_up(seat)),
                 HostCommand::RefreshRecordings => self.refresh_recordings(),
                 HostCommand::OpenRecording { path, perspective } => {
                     self.open_recording(path.into(), perspective);
@@ -616,20 +557,13 @@ impl ApplicationHandler for WindowHost {
         self.cursor_grab_retries = 0;
         self.window = Some(window.clone());
         self.surface = Some(state);
-        self.flush_net();
+        self.flush_link();
         window.request_redraw();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => {
-                let at = self.now();
-                if let Err(err) = self.presenter.input(at, Input::Leave) {
-                    tracing::warn!(error = %err, "leave error");
-                }
-                self.flush_net();
-                event_loop.exit();
-            }
+            WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
                 let dims = [size.width.max(1), size.height.max(1)];
                 if let Some(surface) = &mut self.surface {
@@ -711,7 +645,7 @@ impl ApplicationHandler for WindowHost {
                     ) {
                         tracing::warn!(error = %err, "pointer input error");
                     }
-                    self.flush_net();
+                    self.flush_link();
                     self.process_host_commands(event_loop);
                     self.sync_cursor_grab();
                 }
@@ -757,7 +691,7 @@ impl ApplicationHandler for WindowHost {
                     ) {
                         tracing::warn!(error = %err, "key input error");
                     }
-                    self.flush_net();
+                    self.flush_link();
                     self.process_host_commands(event_loop);
                     self.sync_cursor_grab();
                 }
@@ -766,7 +700,7 @@ impl ApplicationHandler for WindowHost {
                 if let Err(err) = self.presenter.forecast_audio() {
                     tracing::warn!(error = %err, "audio forecast error");
                 }
-                self.sync_net();
+                self.sync_link();
                 self.poll_recording();
                 self.poll_pending_recordings_scan();
                 self.poll_file_dialog();
@@ -837,9 +771,9 @@ impl ApplicationHandler for WindowHost {
 fn open_presenter(
     options: WindowOptions,
     start: EngineInstant,
-) -> io::Result<(Presenter, Option<Net>, Option<HeroId>)> {
+) -> io::Result<(Presenter, ServerLink, Option<HeroId>)> {
     let mut target = options.server.map(|address| (address, "Player".to_owned()));
-    let mut net = None;
+    let mut link = ServerLink::default();
     let mut demo_hero = None;
     let session = match options.opening {
         Opening::Menu => Match::network(),
@@ -853,7 +787,7 @@ fn open_presenter(
         }
         Opening::Recording { path, perspective } => read_recording_sync(&path, start, perspective)?,
         Opening::Match { address, name } => {
-            net = Some(Net::connect_with(&address, Redial::OFF)?);
+            link = ServerLink::open(&address)?;
             let mut session = Match::network();
             let connect = Input::Connect {
                 name: name.clone(),
@@ -875,7 +809,18 @@ fn open_presenter(
             .select_keymap(&template)
             .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
     }
-    Ok((presenter, net, demo_hero))
+    Ok((presenter, link, demo_hero))
+}
+
+/// Offer the way back to the match that the process before this one was in.
+fn open_seat_file(presenter: &mut Presenter) -> Option<SeatFile> {
+    let opened = SeatFile::open(SeatFile::usual_path()?);
+    let opened = opened.inspect_err(|err| tracing::warn!(error = %err, "seats are not kept"));
+    let (file, seat) = opened.ok()?;
+    if let Some(seat) = seat {
+        presenter.restore_seat(seat);
+    }
+    Some(file)
 }
 
 #[expect(clippy::disallowed_methods, reason = "native process origin")]
@@ -897,13 +842,15 @@ fn run() -> io::Result<()> {
     let recordings_dir = options.recordings_dir.clone();
     let local_server = options.local_server.clone();
     let windowed = options.windowed;
-    let (presenter, net, initial_demo_hero) = open_presenter(options, start)?;
+    let (mut presenter, link, initial_demo_hero) = open_presenter(options, start)?;
+    let seat_file = open_seat_file(&mut presenter);
     let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
     let mut host = WindowHost {
         origin,
         clock,
         presenter,
-        net,
+        link,
+        seat_file,
         audio: None,
         window: None,
         surface: None,

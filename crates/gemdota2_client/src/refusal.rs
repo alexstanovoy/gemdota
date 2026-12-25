@@ -4,6 +4,9 @@ use dotaoss_proto::{RejectReason, StatusFlags};
 use gemdota2_engine::api::{AppError, CastSlot, InputError, Instant, Unready};
 use gemdota2_feed::{Fault, MatchError};
 
+/// Our own line, for as long as a broken connection is being made again.
+pub(crate) const RECONNECTING: &str = "DotaOSS_Connection_Reconnecting";
+
 /// The stock line for `reason`, of an order that used an `item` or did not, by a unit in the state
 /// of `statuses`. Stock has none for what no order of its interface can run into.
 fn line(reason: RejectReason, item: bool, statuses: StatusFlags) -> Option<&'static str> {
@@ -86,6 +89,10 @@ impl Client {
         match error {
             MatchError::App(AppError::Session(Fault::Illegal(reason))) => {
                 self.refuse(at, slot, *reason);
+            }
+            MatchError::App(AppError::Input(InputError::LinkLost)) => {
+                self.audio.press("cancel");
+                self.notify(at, RECONNECTING);
             }
             // The order named something the player cannot act on or no longer sees.
             MatchError::App(AppError::Input(_)) => self.audio.press("cancel"),
