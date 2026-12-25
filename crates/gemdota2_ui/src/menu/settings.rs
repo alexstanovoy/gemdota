@@ -1708,9 +1708,8 @@ impl Settings {
         use_custom_res: bool,
         use_advanced_video: bool,
         direct_cast: bool,
-        minimap_bg: &str,
-        minimap_primary: &str,
-        minimap_secondary: &str,
+        [minimap_bg, minimap_primary, minimap_secondary]: [&str; 3],
+        is_colorblind: bool,
     ) -> Result<(), Error> {
         // A choice that is not there locks nothing.
         let is_offered = |group: &str| {
@@ -1737,6 +1736,7 @@ impl Settings {
                 self.ui
                     .toggle(minimap, "SimpleBackground", minimap_bg == "1"),
             )?;
+            set_optional_class(self.ui.toggle(minimap, "ColorBlindMode", is_colorblind))?;
             for (val, class) in [
                 ("0", "PrimaryUseHeroIconsWithArrow"),
                 ("1", "PrimaryArrowPlayerColors"),

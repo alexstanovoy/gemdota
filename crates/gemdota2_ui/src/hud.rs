@@ -65,6 +65,8 @@ pub use world_bars::{
     WorldPlate,
 };
 
+/// The class of a root by which the sheets of the game show it for Colorblind Mode.
+pub(crate) const COLORBLIND_CLASS: &str = "ColorBlindModeEnabled";
 const HUD_CSS: &str = include_str!("../assets/hud/hud.css");
 pub(super) const HUD_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/hud.css";
 const HUD_CSS_PATH: &str = "panorama/styles/gemdota/hud.vcss_c";
@@ -141,6 +143,8 @@ pub struct HudFacts<'a> {
     pub hero_demo: HeroDemoView,
     pub gold: i32,
     pub flipped: bool,
+    /// Whether what is told apart by green and red has other colours.
+    pub is_colorblind: bool,
     pub minimap_is_large: bool,
     /// The minimap has no picture of the ground.
     pub minimap_is_bare: bool,
@@ -460,6 +464,8 @@ impl Hud {
         self.ui
             .toggle(self.ui.root(), "HUDFlipped", facts.flipped)?;
         let root = self.ui.root();
+        self.ui
+            .toggle(root, COLORBLIND_CLASS, facts.is_colorblind)?;
         self.ui
             .toggle(root, "MinimapExtraLarge", facts.minimap_is_large)?;
         self.tooltips.bind(&mut self.ui, at, facts.tooltip)?;

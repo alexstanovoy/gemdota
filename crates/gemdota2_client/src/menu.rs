@@ -1289,9 +1289,8 @@ impl MenuStage {
             use_custom_res,
             use_advanced_video,
             direct_cast,
-            bg,
-            primary,
-            secondary,
+            [bg, primary, secondary],
+            self.settings_store.on("dota_hud_colorblind"),
         )?;
         settings.ui.flush();
         Ok(())

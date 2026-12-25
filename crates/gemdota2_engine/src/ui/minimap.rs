@@ -10,9 +10,9 @@ use dotaoss_proto::{
 use gemdota2_assets::{
     UnitCombatMeta,
     dota_7029_constants::{
-        HOME_SHOPKEEPERS, MINIMAP_BOSS_RGBA, MINIMAP_DIRE_RGBA, MINIMAP_ICON_SPAN,
-        MINIMAP_NEUTRAL_RGBA, MINIMAP_POWER_RUNE_SCALE, MINIMAP_RADIANT_RGBA, MINIMAP_RUNE_REACH,
-        MINIMAP_SIZES, PLAYER_RGBA,
+        HOME_SHOPKEEPERS, MINIMAP_BOSS_RGBA, MINIMAP_DIRE_RGBA, MINIMAP_FRIEND_COLORBLIND_RGBA,
+        MINIMAP_ICON_SPAN, MINIMAP_NEUTRAL_RGBA, MINIMAP_POWER_RUNE_SCALE, MINIMAP_RADIANT_RGBA,
+        MINIMAP_RUNE_REACH, MINIMAP_SIZES, PLAYER_RGBA,
     },
 };
 use gemdota2_ui::{Image, Ratio, hud};
@@ -134,7 +134,7 @@ impl MinimapIcons {
     pub(super) fn hero(
         &self,
         hero: ShownHero<'_>,
-        viewer: Option<Team>,
+        viewer: Viewer,
         (mark, size): (HeroMark, i32),
         center: [Ratio; 2],
     ) -> Vec<hud::Marker> {
@@ -172,11 +172,11 @@ impl MinimapIcons {
         };
         let marks = match mark {
             HeroMark::ArrowOfPlayer => ring(PLAYER_RGBA[hero.place]),
-            HeroMark::ArrowOfTeam => ring(side(hero.unit.team, viewer)),
+            HeroMark::ArrowOfTeam => ring(viewer.side(hero.unit.team)),
             HeroMark::Face => [face(), None],
             HeroMark::FaceWithArrow => {
                 // The arrow is an arc at the edge of a picture twice as wide.
-                let tint = side(hero.unit.team, viewer);
+                let tint = viewer.side(hero.unit.team);
                 let arc = arrow("minimap_heroicon_arrow_large", size.saturating_mul(2), tint);
                 [arc, face()]
             }
@@ -187,7 +187,7 @@ impl MinimapIcons {
     fn unit(
         &self,
         unit: &UnitView,
-        viewer: Option<Team>,
+        viewer: Viewer,
         center: [Ratio; 2],
         is_dark: impl Fn([Ratio; 2]) -> bool,
     ) -> Option<hud::Marker> {
@@ -211,13 +211,13 @@ impl MinimapIcons {
             UnitKind::Courier | UnitKind::Shrine => MINIMAP_NEUTRAL_RGBA,
             UnitKind::Roshan | UnitKind::Tormentor => MINIMAP_BOSS_RGBA[0],
             UnitKind::Watcher if is_dark(center) => dim(),
-            _ => side(unit.team, viewer),
+            _ => viewer.side(unit.team),
         };
         self.marker(icon, size, center, tint)
     }
 
-    fn courier(&self, unit: &UnitView, viewer: Option<Team>) -> (&'static str, i32) {
-        let is_foe = side(unit.team, viewer) == MINIMAP_DIRE_RGBA;
+    fn courier(&self, unit: &UnitView, viewer: Viewer) -> (&'static str, i32) {
+        let is_foe = viewer.is_foe(unit.team);
         let flies = unit.level >= dotaoss_core::rules::COURIER_FLYING_LEVEL;
         let (icon, of_foe, size) = if flies {
             let size = MINIMAP_SIZES.flying_courier;
@@ -237,7 +237,7 @@ impl MinimapIcons {
     pub(super) fn markers(
         &self,
         view: &WorldView,
-        viewer: Option<Team>,
+        viewer: Viewer,
         map: &dotaoss_core::MapDef,
         (clock, expected, bosses): (i64, &[RuneSpot], &[UnseenBoss]),
         project: impl Fn(Vec2) -> Option<[Ratio; 2]>,
@@ -444,12 +444,28 @@ const fn layer(kind: UnitKind) -> u8 {
     }
 }
 
-/// The colour of a side for who looks at the map. Without a side of one's own Radiant is the friend.
-fn side(team: Team, viewer: Option<Team>) -> [u8; 4] {
-    match team {
-        Team::Neutral | Team::Demo => MINIMAP_NEUTRAL_RGBA,
-        team if team == viewer.unwrap_or(Team::Radiant) => MINIMAP_RADIANT_RGBA,
-        _ => MINIMAP_DIRE_RGBA,
+/// Who looks at the map.
+#[derive(Clone, Copy)]
+pub(super) struct Viewer {
+    pub team: Option<Team>,
+    /// Whether friends have a colour that green and red are not needed for.
+    pub is_colorblind: bool,
+}
+
+impl Viewer {
+    /// The colour of a side. Without a side of one's own Radiant is the friend.
+    fn side(self, team: Team) -> [u8; 4] {
+        match team {
+            Team::Neutral | Team::Demo => MINIMAP_NEUTRAL_RGBA,
+            _ if self.is_foe(team) => MINIMAP_DIRE_RGBA,
+            _ if self.is_colorblind => MINIMAP_FRIEND_COLORBLIND_RGBA,
+            _ => MINIMAP_RADIANT_RGBA,
+        }
+    }
+
+    fn is_foe(self, team: Team) -> bool {
+        let is_of_side = !matches!(team, Team::Neutral | Team::Demo);
+        is_of_side && team != self.team.unwrap_or(Team::Radiant)
     }
 }
 

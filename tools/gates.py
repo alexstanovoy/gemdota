@@ -170,7 +170,7 @@ ALLOWED_SHADERS = {
 ALLOWED_CUSTOM_UI_ASSETS = {
     "crates/gemdota2_ui/assets/hud/floaters.css": "Floating damage, gold, heal & mana numbers over units: Radiance with four dark edge copies and the colour of each kind",
     "crates/gemdota2_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, tooltips, replay transport, courier and item menus, carried item, gold in the feed, empty top bar places)",
-    "crates/gemdota2_ui/assets/hud/world_bars.css": "Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette (plate_6997.tsv + dota_hud_new_healthbar_* + stock creep SVGs), and the green marquee that build 7029 draws without a sheet",
+    "crates/gemdota2_ui/assets/hud/world_bars.css": "Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette (plate_6997.tsv + dota_hud_new_healthbar_* + stock creep SVGs), the green marquee that build 7029 draws without a sheet, and the blue bars of friends in Colorblind Mode",
     "crates/gemdota2_ui/assets/hud/world_bars.xml": "World-space overhead healthbar overlay root shell hosting pooled native Dota 7029 healthbar plates & the marquee of a drag",
     "crates/gemdota2_ui/assets/menu/boot_loading.css": "Loading overlay & progress bar CSS, for shader precompilation at boot and for the files of a match the client starts with",
     "crates/gemdota2_ui/assets/menu/boot_loading.xml": "Boot-time shader precompilation loading screen overlay shell (blocking Main Menu until 100% compiled), and that of a match the client starts with",
@@ -192,7 +192,7 @@ ALLOWED_CUSTOM_UI_ASSETS = {
 ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
     "crates/gemdota2_ui/assets/hud/floaters.css": 17,
     "crates/gemdota2_ui/assets/hud/hud.css": 20,
-    "crates/gemdota2_ui/assets/hud/world_bars.css": 100,
+    "crates/gemdota2_ui/assets/hud/world_bars.css": 109,
     "crates/gemdota2_ui/assets/menu/boot_loading.css": 7,
     "crates/gemdota2_ui/assets/menu/dock.css": 15,
     "crates/gemdota2_ui/assets/menu/pages.css": 80,
@@ -1276,6 +1276,22 @@ def _vpk_list_entries(vpk_path):
     return entries
 
 
+def _written_for_call(text, name_at, found):
+    """Of the values `found` as (place, value) around the place where a ConVar's name is taken, the one
+    that the call right after the name is given: the last to be written before that call. The nearest to
+    the name may well be of the ConVar that was registered before it."""
+    call_at = len(text)
+    for call in re.finditer(rb"\xe8", text[name_at:]):
+        at = name_at + call.start()
+        if at + 5 <= len(text):
+            target = at + 5 + struct.unpack_from("<i", text, at + 1)[0]
+            if 0 <= target < len(text):
+                call_at = at
+                break
+    before = [(place, value) for place, value in found if place < call_at]
+    return max(before, default=(None, None))[1]
+
+
 def _extract_libclient_convar_defaults(libclient_path, convar_specs, binary_strings):
     """Verify binary strings and extract ConVar defaults directly from Dota 7029 `libclient.so`."""
     data = libclient_path.read_bytes()
@@ -1345,7 +1361,9 @@ def _extract_libclient_convar_defaults(libclient_path, convar_specs, binary_stri
         if not refs[cv]:
             raise SystemExit(f"provenance: no .text registration reference found for ConVar {cv}")
         cands = []
+        colours = []
         for pos in refs[cv]:
+            found = []
             win_start = max(0, pos - 80)
             win_end = min(text_size, pos + 160)
             chunk = text_bytes[win_start:win_end]
@@ -1377,12 +1395,16 @@ def _extract_libclient_convar_defaults(libclient_path, convar_specs, binary_stri
                     if toff is not None and sn.startswith(".rodata"):
                         rgba = tuple(data[toff : toff + 4])
                         if rgba != (0, 0, 0, 0):
-                            cands.append((abs(p - pos), rgba))
+                            found.append((p, rgba))
                 for mm in mov_rbp_imm32_re.finditer(chunk):
                     p = win_start + mm.start()
                     rgba = tuple(mm.group(1))
                     if rgba != (0, 0, 0, 0):
-                        cands.append((abs(p - pos), rgba))
+                        found.append((p, rgba))
+                rgba = _written_for_call(text_bytes, pos, found)
+                if rgba is not None:
+                    colours.append((0, rgba))
+        cands = colours or cands
         if not cands:
             raise SystemExit(f"provenance: could not extract {kind} default for ConVar {cv}")
         cands.sort(key=lambda item: item[0])

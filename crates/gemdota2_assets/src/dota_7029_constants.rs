@@ -384,6 +384,9 @@ pub const IDLE_RARE_TOWER_SCALE: u32 = 2;
 /// Default minimap Radiant/friendly marker RGBA (`0, 255, 0, 255`). [source: convar:dota_friendly_color=0,255,0,255]
 pub const MINIMAP_RADIANT_RGBA: [u8; 4] = [0, 255, 0, 255];
 
+/// The same for who asked for Colorblind Mode. [source: convar:dota_friendly_color_cb=33,161,255,255]
+pub const MINIMAP_FRIEND_COLORBLIND_RGBA: [u8; 4] = [33, 161, 255, 255];
+
 /// Default minimap Dire/enemy marker RGBA (`255, 0, 0, 255`). [source: convar:dota_enemy_color=255,0,0,255]
 pub const MINIMAP_DIRE_RGBA: [u8; 4] = [255, 0, 0, 255];
 

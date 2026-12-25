@@ -576,3 +576,47 @@
     height: 100%;
     background-color: #00ff000a;
 }
+
+/* --- Colorblind Mode: the bars of friends in blue. Measured over one's own hero (#5bb1dc for the green
+   #8af266) and over a tower, which is as much darker in both. The others are of that blue, as bright
+   as the green that it stands for. --- */
+.ColorBlindModeEnabled .PlateOwnHero #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #5db5e1 ), to( #56a7d0 ) );
+}
+
+.ColorBlindModeEnabled .PlateAllyHero #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #58aad4 ), color-stop( 0.33, #4f99be ), color-stop( 0.42, #488cae ), to( #3f7a98 ) );
+}
+
+.ColorBlindModeEnabled .PlateHeroUnitAlly #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #3f7b99 ), to( #2f5c72 ) );
+}
+
+.ColorBlindModeEnabled .PlateCreepAlly #HPBar .ProgressBarLeft {
+    wash-color: #60bbe8;
+}
+
+.ColorBlindModeEnabled .PlateTowerAlly #TowerEmpty,
+.ColorBlindModeEnabled .PlateTowerAlly #HPBar .ProgressBarLeft,
+.ColorBlindModeEnabled .PlateBarracksAlly #TowerEmpty,
+.ColorBlindModeEnabled .PlateBarracksAlly #HPBar .ProgressBarLeft {
+    wash-color: #4e97bc;
+}
+
+.ColorBlindModeEnabled .PlateAncientAlly #TowerEmpty,
+.ColorBlindModeEnabled .PlateAncientAlly #HPBar .ProgressBarLeft {
+    wash-color: #529fc6;
+}
+
+.ColorBlindModeEnabled .PlatePipsAlly #HPPips,
+.ColorBlindModeEnabled .PlatePipsAlly #HPPipsLost {
+    color: #60bbe8;
+}
+
+.ColorBlindModeEnabled #Dial {
+    background-color: #386e88;
+}
+
+.ColorBlindModeEnabled #DialSpent {
+    background-color: #142731;
+}

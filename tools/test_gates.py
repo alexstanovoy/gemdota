@@ -1261,6 +1261,24 @@ class Gates(unittest.TestCase):
         with patch.object(gates, "public_notes", scan), self.assertRaisesRegex(SystemExit, "scanned them all"):
             gates.sources()
 
+    def test_a_colour_is_that_of_the_call_after_the_name_and_not_the_nearest_to_it(self):
+        write = lambda rgba: b"\xc7\x85\x4c\xff\xff\xff" + bytes(rgba)
+        name = b"\x48\x8d\x35\x00\x00\x00\x00"
+        call = lambda at: b"\xe8" + (-at - 5).to_bytes(4, "little", signed=True)
+        green, blue = (0, 255, 0, 255), (33, 161, 255, 255)
+        text = write(green)
+        text += call(len(text))
+        name_at = len(text)
+        text += name + b"\x90" * 40
+        blue_at = len(text)
+        text += write(blue)
+        text += call(len(text))
+        red_at = len(text)
+        text += write((255, 0, 0, 255))
+        found = [(0, green), (blue_at, blue), (red_at, (255, 0, 0, 255))]
+        self.assertEqual(gates._written_for_call(text, name_at, found), blue)
+        self.assertIsNone(gates._written_for_call(text, name_at, []))
+
 
 if __name__ == "__main__":
     unittest.main()

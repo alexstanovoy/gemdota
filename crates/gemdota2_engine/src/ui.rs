@@ -1182,6 +1182,7 @@ impl MatchHud {
             },
             gold,
             flipped: self.flipped,
+            is_colorblind: self.colorblind,
             minimap_is_large: self.minimap_is_large,
             minimap_is_bare: self.minimap_is_bare,
             notice: self.notice.as_ref(),
@@ -1594,7 +1595,10 @@ impl MatchHud {
             };
             let ping = self.minimap_marks.icons.get("minimap_ping").cloned();
             let map = dotaoss_core::map_of(frame.map_id());
-            let viewer = snap_view.viewer;
+            let viewer = minimap::Viewer {
+                team: snap_view.viewer,
+                is_colorblind: self.colorblind,
+            };
             let marks = &self.minimap_marks;
             let is_dark = |at: [Ratio; 2]| {
                 fog.as_ref()

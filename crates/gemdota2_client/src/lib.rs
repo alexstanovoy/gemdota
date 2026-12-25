@@ -6399,6 +6399,8 @@ impl Client {
                 combat_meta: &self.unit_combat_meta,
             });
             self.world_overlay.show_floaters(self.floaters.shown())?;
+            let is_colorblind = self.menu.settings().on("dota_hud_colorblind");
+            self.world_overlay.set_colorblind(is_colorblind)?;
             let wo = self.world_overlay.refresh(
                 &world_overlay::WorldOverlayContext {
                     frame,

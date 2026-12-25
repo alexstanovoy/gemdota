@@ -471,6 +471,12 @@ impl WorldBars {
         self.ui.resize(viewport);
     }
 
+    pub fn set_colorblind(&mut self, is_on: bool) -> Result<(), Error> {
+        self.ui
+            .toggle(self.ui.root(), super::COLORBLIND_CLASS, is_on)
+            .map(drop)
+    }
+
     pub fn present(&mut self, at: UiTime) -> Result<Work, Error> {
         self.ui.present(at)
     }

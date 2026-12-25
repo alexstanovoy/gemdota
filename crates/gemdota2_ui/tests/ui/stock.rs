@@ -2707,7 +2707,7 @@ fn settings_that_are_left_out_take_their_headings_lines_and_locks_along() {
         .select(screen.section_by_name("GraphicsSection").unwrap())
         .unwrap();
     screen
-        .sync_dependent_states(false, false, false, "1", "0", "0")
+        .sync_dependent_states(false, false, false, ["1", "0", "0"], false)
         .unwrap();
     screen.ui.flush();
     let modes = screen.field_by_name("DisplayModeDropDown").unwrap().panel;

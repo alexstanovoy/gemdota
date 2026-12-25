@@ -103,6 +103,13 @@ impl WorldOverlayStage {
         }
     }
 
+    pub fn set_colorblind(&mut self, is_on: bool) -> Result<(), ClientError> {
+        if let Some((bars, _)) = &mut self.surface {
+            bars.set_colorblind(is_on)?;
+        }
+        Ok(())
+    }
+
     pub fn reset_incremental(&mut self) -> Result<(), ClientError> {
         if let Some((bars, surface)) = &mut self.surface {
             surface.invalidate(bars.ui())?;
