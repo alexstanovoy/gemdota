@@ -87,6 +87,7 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
         "C++ child of DOTAAbilityList & DOTAInventory",
     ),
     ("DOTABuff", "C++ child of DOTABuffList"),
+    ("DOTAHeroDisplayRow", "C++ child of DOTAHeroDisplay"),
     ("DOTAShopItem", "C++ child of DOTAHUDShop / DOTAQuickBuy"),
     ("DOTAShopItemCombines", "C++ child of DOTAHUDShop"),
     ("DOTAScoreboardPlayer", "C++ child of DOTAScoreboard"),
@@ -1163,6 +1164,9 @@ mod tests {
             "panorama/layout/hud/context_menu_courier.vxml_c",
             "panorama/layout/hud/dota_hud_str_agi_int.vxml_c",
             "panorama/layout/hud/dota_hud_pregame.vxml_c",
+            "panorama/layout/hud/dota_hud_herodisplay.vxml_c",
+            "panorama/layout/hud/dota_hud_herodisplay_row.vxml_c",
+            "panorama/layout/hud/dota_hud_multi_unit.vxml_c",
             "panorama/layout/popups/popup_settings_reborn.vxml_c",
         ] {
             assert!(

@@ -38,6 +38,9 @@ pub struct UnitTemplate {
     pub level: Option<i16>,
     /// From Dota KV `ConsideredHero`.
     pub considered_hero: bool,
+    pub has_inventory: bool,
+    pub selection_group: Option<String>,
+    pub stays_out_of_selection: bool,
     /// How near a missile homing on it gets, from Dota KV `ProjectileCollisionSize`.
     pub projectile_collision_size: Option<i16>,
     /// `.vpcf` systems its class starts with every windup.
@@ -165,6 +168,12 @@ impl Catalog {
                 minimap_icon_size: length("MinimapIconSize")?,
                 level: length("Level")?,
                 considered_hero: length("ConsideredHero")?.is_some(),
+                has_inventory: length("HasInventory")?.is_some(),
+                selection_group: inherit(&definitions, name, "SelectionGroup")?
+                    .map(str::trim)
+                    .filter(|group| !group.is_empty())
+                    .map(str::to_owned),
+                stays_out_of_selection: length("IgnoreAddSummonedToSelection")?.is_some(),
                 projectile_collision_size: length("ProjectileCollisionSize")?,
                 windup_particles: class_windup_particles(entry.nonempty("BaseClass"), team),
                 objective_poses: class_objective_poses(entry.nonempty("BaseClass")),
@@ -243,6 +252,9 @@ impl Catalog {
                     idle_expression: None,
                     level: None,
                     considered_hero: false,
+                    has_inventory: false,
+                    selection_group: None,
+                    stays_out_of_selection: false,
                     projectile_collision_size: None,
                     windup_particles: Vec::new(),
                     objective_poses: Vec::new(),

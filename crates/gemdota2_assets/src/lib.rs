@@ -49,6 +49,7 @@ pub use descriptor::{
 pub use hud::{
     DefaultKeymap, HeroArt, IconArt, ItemFace, ItemFaceArt, KeyBinding, KeymapTemplate, MinimapArt,
     MinimapIcon, ShopCatalog, ShopCategory, ShopItem, ShopTab, ability_icon_path,
+    unit_picture_name,
 };
 pub use index::{CurrentIndex, format_hex32, parse_hex32};
 pub use loader::{

@@ -106,6 +106,13 @@ pub fn ability_icon_path(ability: &str) -> String {
     format!("panorama/images/spellicons/{ability}_png.vtex_c")
 }
 
+/// What the picture of a unit is called after: its name without the number of its level.
+#[must_use]
+pub fn unit_picture_name(unit: &str) -> &str {
+    let is_digit = |c: char| c.is_ascii_digit();
+    unit.trim_end_matches(is_digit).trim_end_matches('_')
+}
+
 /// Cooked HUD texture link keyed by raw `u16` registry ID (`AbilityId.0` or `ItemId.0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IconArt {

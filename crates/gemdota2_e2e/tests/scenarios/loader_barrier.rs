@@ -1707,6 +1707,7 @@ fn make_synthetic_multi_screen_pack() -> (
             water_flow: None,
             map_frame: None,
             minimap: None,
+            realistic_minimap: None,
             placed_units: Vec::new(),
         }],
         ..BootDescriptor::default()

@@ -403,6 +403,13 @@ pub struct UnitCombatMeta {
     pub level: Option<i16>,
     /// Whether the game treats it as a hero (`ConsideredHero` KV).
     pub considered_hero: bool,
+    /// Whether it has a bag of its own (`HasInventory` KV).
+    pub has_inventory: bool,
+    /// The units it is selected together with, by the name they share (`SelectionGroup` KV).
+    pub selection_group: Option<String>,
+    /// Whether it does not join what is selected as it is summoned (`IgnoreAddSummonedToSelection`
+    /// KV).
+    pub stays_out_of_selection: bool,
     /// World-space Z height of `attach_attack1` (or `attach_attack2`) scaled by `ModelScale`.
     pub attack_attach_z: Option<i16>,
     /// World-space Z height of `attach_hitloc` scaled by `ModelScale`.
@@ -431,6 +438,9 @@ wire!(UnitCombatMeta {
     minimap_icon_size,
     level,
     considered_hero,
+    has_inventory,
+    selection_group,
+    stays_out_of_selection,
     attack_attach_z,
     hitloc_z,
     bounds_height,
@@ -535,6 +545,8 @@ pub struct MapAssets {
     pub water_flow: Option<Link<Texture>>,
     pub map_frame: Option<MapFrame>,
     pub minimap: Option<Link<Texture>>,
+    /// The picture for those who want the minimap to look like the ground, where there is one.
+    pub realistic_minimap: Option<Link<Texture>>,
     /// The units standing on it from the start that are drawn as units, by their place: the world
     /// has no copy of them.
     pub placed_units: Vec<PlacedUnit>,
@@ -545,6 +557,7 @@ wire!(MapAssets {
     water_flow,
     map_frame,
     minimap,
+    realistic_minimap,
     placed_units
 });
 
@@ -638,9 +651,8 @@ impl BootDescriptor {
             if let Some(wf) = m.water_flow {
                 out.push(wf.id());
             }
-            if let Some(mm) = m.minimap {
-                out.push(mm.id());
-            }
+            let minimaps = [m.minimap, m.realistic_minimap].into_iter().flatten();
+            out.extend(minimaps.map(|minimap| minimap.id()));
         }
         if let Some(sb) = self.sound_bank {
             out.push(sb.id());

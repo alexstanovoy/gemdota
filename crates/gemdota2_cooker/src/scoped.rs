@@ -7,7 +7,7 @@ use super::{
     },
     cues,
     fields::Fields,
-    hud::{MapOverview, cook_keymap, cook_locale_table, cook_shop_catalog},
+    hud::{cook_keymap, cook_locale_table, cook_shop_catalog},
     install::{compiled, mount_digest},
     parallel::in_order,
     partition::{self, HeroPartitionInput, PartitionAudit, PartitionRoots, ScenePartitionInput},
@@ -360,11 +360,15 @@ fn cook_map(
         map_frame = resolve_map_frame(&env, &lumps, world_desc.as_ref(), overview.as_ref())
             .map(|(frame, _)| frame);
     }
-    let minimap = if include_minimap {
-        schedule_minimap(install, overview.as_ref(), plan, digest_files)?
-    } else {
-        None
+    let [simple, realistic] = match &overview {
+        Some(overview) if include_minimap => {
+            [&overview.simple_material, &overview.material].map(Option::as_deref)
+        }
+        _ => [None; 2],
     };
+    let mut picture = |material| schedule_minimap(install, material, plan, digest_files);
+    let realistic_minimap = picture(realistic)?;
+    let minimap = picture(simple)?.or(realistic_minimap);
     let map_id = match choice {
         MapChoice::Dota => dotaoss_core::DOTA_ID,
         MapChoice::Demo => dotaoss_core::DEMO_ID,
@@ -387,6 +391,7 @@ fn cook_map(
         water_flow,
         map_frame,
         minimap,
+        realistic_minimap,
         placed_units,
     }))
 }
@@ -454,9 +459,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         if let Some(flow) = m.water_flow {
             target.insert(flow.id());
         }
-        if let Some(mini) = m.minimap {
-            target.insert(mini.id());
-        }
+        let minimaps = [m.minimap, m.realistic_minimap].into_iter().flatten();
+        target.extend(minimaps.map(|minimap| minimap.id()));
         roots.map_unit_templates.insert(
             m.map_id,
             partition::map_spawnable_unit_templates(MapId(m.map_id)),
@@ -983,6 +987,18 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let faces = "materials/vgui/hud/minimap_hero_sheet.vmat";
         unit_icons = schedule_sheet(&install, faces, &mut plan)?;
         unit_icons.icons = unit_faces(&unit_icons.icons, catalog.iter());
+        // What stands beside its hero in the list of bodies has a picture of its own.
+        let has_row = |unit: &&super::catalog::UnitTemplate| {
+            unit.hero.is_none() && unit.considered_hero && unit.has_inventory
+        };
+        for unit in catalog.iter().filter(has_row) {
+            let name = gemdota2_assets::unit_picture_name(&unit.name);
+            let picture = format!("panorama/images/heroes/{name}_png.vtex_c");
+            if install.contains(&picture) {
+                let picture = plan.texture(&picture, Class::Interface, Role::Colour)?;
+                roots.hud_icons.insert(picture.id());
+            }
+        }
         let sheets = [&minimap_art, &unit_icons].map(|art| art.sheet);
         for sheet in sheets.into_iter().flatten() {
             roots.hud_icons.insert(sheet.id());
@@ -1338,6 +1354,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             || template.minimap_icon.is_some()
             || template.level.is_some()
             || template.considered_hero
+            || template.selection_group.is_some()
+            || template.stays_out_of_selection
             || attack_attach_z.is_some()
             || hitloc_z.is_some()
             || bounds_height.is_some()
@@ -1355,6 +1373,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 minimap_icon_size: template.minimap_icon_size,
                 level: template.level,
                 considered_hero: template.considered_hero,
+                has_inventory: template.has_inventory,
+                selection_group: template.selection_group.clone(),
+                stays_out_of_selection: template.stays_out_of_selection,
                 attack_attach_z,
                 hitloc_z,
                 bounds_height,
@@ -1617,33 +1638,23 @@ fn material_colour(install: &Install, material: &str) -> Result<Option<String>> 
 
 fn schedule_minimap(
     install: &Install,
-    overview: Option<&MapOverview>,
+    material: Option<&str>,
     plan: &mut Plan,
     digest_files: &mut Vec<(String, PathBuf)>,
 ) -> Result<Option<Link<Texture>>> {
-    let candidates = overview
-        .into_iter()
-        .flat_map(|o| [o.simple_material.as_deref(), o.material.as_deref()])
-        .flatten();
-    for raw_vmat in candidates {
-        let vmat_path = compiled(raw_vmat);
-        if !install.contains(&vmat_path) {
-            continue;
-        }
-        let Some(colour) = material_colour(install, &vmat_path)? else {
-            continue;
-        };
-        let compiled_tex = compiled(&colour);
-        if let Some(loose) = install.loose_file(&compiled_tex) {
-            digest_files.push((format!("loose/{compiled_tex}"), loose));
-        }
-        return Ok(Some(plan.texture(
-            &colour,
-            Class::Interface,
-            Role::Colour,
-        )?));
+    let material = material.map(compiled);
+    let Some(material) = material.filter(|material| install.contains(material)) else {
+        return Ok(None);
+    };
+    let Some(colour) = material_colour(install, &material)? else {
+        return Ok(None);
+    };
+    let picture = compiled(&colour);
+    if let Some(loose) = install.loose_file(&picture) {
+        digest_files.push((format!("loose/{picture}"), loose));
     }
-    Ok(None)
+    plan.texture(&colour, Class::Interface, Role::Colour)
+        .map(Some)
 }
 
 /// Cooks the systems that `abilities`, items and modifiers start and those that units of the map
