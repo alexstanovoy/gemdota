@@ -742,7 +742,7 @@ doom_bringer: 1 doom_bringer_scorched_earth nobody: Hero_DoomBringer.ScorchedEar
 earth_spirit: 1 earth_spirit_rolling_boulder ground: Hero_EarthSpirit.RollingBoulder.Loop
 ember_spirit: 1 ember_spirit_searing_chains nobody: Hero_EmberSpirit.SearingChains.Burn Hero_EmberSpirit.SearingChains.Target
 ember_spirit: 1 ember_spirit_fire_remnant ground, 60 ember_spirit_activate_fire_remnant ground: Hero_EmberSpirit.FireRemnant.Activate
-enigma: 1 enigma_black_hole ground: Hero_Enigma.BlackHole.Cast
+enigma: 1 enigma_black_hole ground: Hero_Enigma.Black_Hole
 invoker: 6 invoker_exort nobody, 12 invoker_exort nobody, 18 invoker_wex nobody, \
     24 invoker_invoke nobody, 40 invoker_chaos_meteor ground: Hero_Invoker.ChaosMeteor.Loop
 lich: 1 lich_chain_frost foe: Hero_Lich.ChainFrostLoop
@@ -882,5 +882,24 @@ fn no_lasting_sound_of_a_hero_is_left_untried() {
     expect(
         untried,
         Expected::contract("each is tried", BTreeSet::new()),
+    );
+}
+
+#[test]
+fn enigma_black_hole_channel_loop_and_stop_are_audible() {
+    let mut duel = Duel::new(HeroId::ENIGMA, &["enigma_black_hole"]);
+    let ((started, audible), endless) =
+        duel.listen(0, TO_THE_END, &[(1, "enigma_black_hole", Aim::Ground)]);
+    expect(
+        (
+            started.iter().any(|s| s == "Hero_Enigma.Black_Hole"),
+            started.iter().any(|s| s == "Hero_Enigma.Black_Hole.Stop"),
+            audible,
+            endless,
+        ),
+        Expected::contract(
+            "Black Hole plays its audible channel loop and its stop cue when channeling ends",
+            (true, true, true, Vec::<String>::new()),
+        ),
     );
 }

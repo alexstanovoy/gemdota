@@ -123,13 +123,10 @@ pub(super) const KNOWN: &Known = &[
     ),
     (
         "it is laid in that very moment, and here it is a frame old",
-        &[
-            ("techies_land_mines/01_0400ms", within(2.3, 65.0, 24.0)),
-            (
-                "templar_assassin_psionic_trap/01_0400ms",
-                within(5.1, 225.0, 69.0),
-            ),
-        ],
+        &[(
+            "templar_assassin_psionic_trap/01_0400ms",
+            within(5.1, 225.0, 69.0),
+        )],
     ),
     (
         "whoever walks into a trap sets out a moment earlier than in the game",
@@ -182,8 +179,8 @@ pub(super) const KNOWN: &Known = &[
         "hardly anything is there but the caster, who stands otherwise than in the game",
         &[
             ("pudge_meat_hook_missed/06_2000ms", within(4.7, 60.0, 24.0)),
-            ("techies_land_mines/04_2500ms", within(1.7, 75.0, 24.0)),
-            ("techies_land_mines/06_8000ms", within(1.7, 100.0, 24.0)),
+            ("techies_land_mines/02_1000ms", within(2.2, 130.0, 36.0)),
+            ("techies_land_mines/03_1800ms", within(1.7, 75.0, 24.0)),
             (
                 "arc_warden_spark_wraith/04_2400ms",
                 within(1.7, 105.0, 24.0),

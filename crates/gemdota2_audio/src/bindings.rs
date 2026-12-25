@@ -111,6 +111,8 @@ impl Trigger {
     pub const LAUNCHED_RESULT: &'static str = "launched";
     /// Told to the player whose own hero is the user.
     pub const OWN_RESULT: &'static str = "own";
+    /// Fired when a channelled ability loop finishes or is interrupted.
+    pub const CHANNEL_END_RESULT: &'static str = "channel_end";
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,
@@ -229,6 +231,7 @@ impl Trigger {
             Self::ENEMIES_RESULT,
             Self::LAUNCHED_RESULT,
             Self::OWN_RESULT,
+            Self::CHANNEL_END_RESULT,
         ];
         let mut told = told.into_iter().flatten().chain(own);
         let is_after = matches!(Sequel::parse(label), Some(Sequel::After { .. }));

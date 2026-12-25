@@ -398,6 +398,7 @@ result:allies	windrunner_powershot	Ability.PowershotPull	caster	6552/6552
 result:launched	windrunner_powershot	Ability.Powershot	caster	heard
 result:enemies	silencer_global_silence	Hero_Silencer.GlobalSilence.Effect	caster	heard
 result:own	item_aghanims_shard_roshan	hud.equip.agh_shard	caster	heard
+result:channel_end	enigma_black_hole	Hero_Enigma.Black_Hole.Stop	caster	fact:server
 after:delay	invoker_emp	Hero_Invoker.EMP.Discharge	world	fact:server
 after:delay	invoker_sun_strike	Hero_Invoker.SunStrike.Ignite	world	heard
 after:delay	kunkka_torrent	Ability.Torrent	world	heard

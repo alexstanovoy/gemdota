@@ -935,6 +935,13 @@ impl Tick<'_> {
         for (cause, key) in ended {
             self.scene.loops.remove(&cause);
             self.engine.cancel(key, End::Cancelled)?;
+            if let Loop::Channel(unit, ability) = cause
+                && let Some(role) = self.desk.hooks.result(Trigger::CHANNEL_END_RESULT)
+                && let Some(hook) = self.desk.ability(ability, role)
+            {
+                let origins = self.at_unit(unit);
+                self.fire(Some(hook), self.moment_of(unit), Part::Outcome, origins)?;
+            }
         }
         for (&cause, &(hook, origins)) in wanted {
             if self.scene.loops.contains_key(&cause) {
