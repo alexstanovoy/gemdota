@@ -2402,7 +2402,6 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
         "Header",
         "AvatarImage",
         "ProfileName",
-        "UserRichPresence",
         "QueuePage",
         "solo_mid_unranked",
         "all_pick_unranked",

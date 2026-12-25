@@ -46,7 +46,7 @@
 }
 #Header.CompactProfile .TopBottomFlow {
     vertical-align: center;
-    margin-left: 10px;
+    margin-left: 16px;
 }
 #Header.CompactProfile #ProfileName {
     margin-left: 0px;
@@ -57,13 +57,6 @@
     font-size: 20px;
     font-weight: semi-bold;
     color: #e5eaec;
-    white-space: nowrap;
-}
-#Header.CompactProfile #UserRichPresence.ProfileUserRichPresence Label {
-    margin-left: 0px;
-    font-size: 13px;
-    color: #9aaca8;
-    brightness: 1.0;
     white-space: nowrap;
 }
 #ActiveMatchDock {

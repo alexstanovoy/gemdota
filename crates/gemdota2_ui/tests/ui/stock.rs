@@ -598,7 +598,6 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "DOTAQuitButton",
         "TopBarDefaultBackground",
         "FriendlistBottom",
-        "UserRichPresence",
     ] {
         let p = panel(id);
         assert!(
@@ -619,6 +618,21 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "expected visible non-zero FriendlistBottom Header: {:?}",
         dock_header.geometry.rect
     );
+    // The dock has the name alone beside the avatar, in the middle of it.
+    let in_dock = |kind| {
+        let mut parts = ui.descendants(dock_header.id).unwrap().iter();
+        parts.find(|part| part.kind == kind).unwrap().geometry.rect
+    };
+    let [avatar, name] = ["DOTAAvatarImage", "DOTAUserName"].map(in_dock);
+    let middle = |rect: Rect| rect.origin[1].raw() + rect.size[1].raw() / 2;
+    assert_eq!(
+        name.origin[0] - avatar.origin[0] - avatar.size[0],
+        U::px(16)
+    );
+    assert!(middle(name).abs_diff(middle(avatar)) <= 64);
+    let within = ui.descendants(dock_header.id).unwrap().iter();
+    let texts = within.filter(|panel| panel.geometry.visible && panel.text.is_some());
+    assert_eq!(texts.count(), 1, "nothing is written but the name");
     // Stock TopBar tabs keep 164px CSS width and custom relabeled text (HEROES / LOBBIES / LADDER), and
     // the menu's own tab of the replays is as wide (WATCH).
     for (id, expected_label) in [

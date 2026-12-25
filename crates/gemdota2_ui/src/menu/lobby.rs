@@ -115,7 +115,7 @@ fn filters(stock: &mut Stock<'_>) -> Result<Xml, Error> {
 }
 
 /// The first panel under this one that has the class.
-fn by_class<'a>(node: &'a mut Xml, class: &str) -> Result<&'a mut Xml, Error> {
+pub(super) fn by_class<'a>(node: &'a mut Xml, class: &str) -> Result<&'a mut Xml, Error> {
     let mut open = vec![node];
     while let Some(panel) = open.pop() {
         if panel.classes.iter().any(|held| held == class) {

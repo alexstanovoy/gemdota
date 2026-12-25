@@ -3,7 +3,7 @@
 use super::{
     Controls,
     dashboard::{MenuAction, remove_by_class, text_panel},
-    lobby::type_in,
+    lobby::{by_class, type_in},
     markup::parse_layout_xml,
     remove,
 };
@@ -237,6 +237,9 @@ pub(super) fn register(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), 
         ],
     );
     remove_by_class(tree, &["LoadingSpinnerPanel"]);
+    // The badge of the rank made it as high as the header, and the avatar takes its height from it.
+    let identity = by_class(tree, "HeaderNameContainer")?;
+    identity.classes.push("FullHeight".into());
     set_tabs(tree)?;
     set_ratings(tree)?;
     let table = element(tree, "RecentGamesTable")?;

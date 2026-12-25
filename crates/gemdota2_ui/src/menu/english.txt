@@ -41,7 +41,6 @@
 "DotaOSS_Watch_Empty" "No local replays found. Open one, or drop its file here."
 "DotaOSS_Watch_Players" "{d:players} of {d:seats} players"
 "DotaOSS_Watch_OtherBuild" "Recorded with a different build"
-"DotaOSS_Profile_Dock" "Profile"
 "DotaOSS_Profile_Services" "Services"
 "DotaOSS_Profile_Accounts" "Accounts"
 "DotaOSS_Profile_NoMatches" "The matches that you play to their end are listed here."

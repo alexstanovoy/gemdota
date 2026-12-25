@@ -350,7 +350,6 @@ pub struct Dashboard {
     social_controls: PanelId,
     profile_dock: PanelId,
     profile_dock_name: PanelId,
-    profile_dock_status: PanelId,
     profile_dock_avatar: PanelId,
     active_match_dock: PanelId,
     return_btn: PanelId,
@@ -448,7 +447,12 @@ fn build_stock_profile_header(stock: &mut Stock<'_>) -> Result<(Vec<StyleInclude
     header.children.truncate(1);
     remove(
         &mut header,
-        &["RankBadge", "BattleCupVictoryIcon", "ProfileNickname"],
+        &[
+            "RankBadge",
+            "BattleCupVictoryIcon",
+            "ProfileNickname",
+            "UserRichPresence",
+        ],
     );
     Ok((styles, header))
 }
@@ -1008,7 +1012,6 @@ impl Dashboard {
         let social_controls = ui.named("SocialControls")?;
         let profile_dock = ui.named("FriendlistBottom")?;
         let profile_dock_name = ui.resolve(profile_dock, "ProfileName")?;
-        let profile_dock_status = ui.resolve(profile_dock, "UserRichPresence")?;
         let profile_dock_avatar = profile::avatar_image(&ui, profile_dock, "AvatarImage")?;
         let active_match_dock = ui.named("ActiveMatchDock")?;
         let return_btn = ui.named("ReturnToGameButton")?;
@@ -1239,7 +1242,6 @@ impl Dashboard {
             social_controls,
             profile_dock,
             profile_dock_name,
-            profile_dock_status,
             profile_dock_avatar,
             active_match_dock,
             return_btn,
@@ -1609,9 +1611,6 @@ impl Dashboard {
             self.profile_dock_name,
             Some(UiText::Player(state.player_name.clone())),
         )?;
-        let caption = self.ui.token("DotaOSS_Profile_Dock")?;
-        self.ui
-            .native_text(self.profile_dock_status, Some(UiText::Token(caption)))?;
         self.ui
             .bind_image(self.profile_dock_avatar, state.profile.avatar.clone())?;
         let dock_visible = state.active_match != ActiveMatchDock::Idle;
