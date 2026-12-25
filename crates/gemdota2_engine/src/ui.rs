@@ -563,6 +563,14 @@ impl MatchHud {
         self.minimap_frustum = None;
         self.minimap_fog = None;
         self.rune_memory = minimap::RuneMemory::default();
+        self.close_chat();
+        self.close_shop();
+        self.set_talents_open(false);
+        self.pings.clear();
+        self.notice = None;
+        self.items = items::ItemHands::default();
+        self.minimap_dragging = false;
+        self.portrait_held = false;
     }
 
     /// Add a timed ping on the minimap at `world` stamped with `at`.

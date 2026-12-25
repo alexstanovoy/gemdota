@@ -306,6 +306,8 @@ impl Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputError {
     WrongPhase,
+    /// The connection broke and is being made again. Nobody would hear of it.
+    LinkLost,
     Unauthorized,
     StaleFrame,
     ChangedBinding,

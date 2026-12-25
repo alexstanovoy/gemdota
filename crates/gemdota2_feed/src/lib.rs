@@ -1,12 +1,14 @@
 #![deny(clippy::float_arithmetic)]
 //! Adapter for dotaoss's session and replay APIs. Socket and replay code in that
 //! dependency must stay out of the engine's feature graph.
+mod held;
 mod lobby;
 mod local;
 mod replay;
 #[cfg(feature = "snapshot")]
 pub mod synthetic;
 
+pub use held::{HeldSeat, Redials};
 pub use lobby::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 pub use local::{LocalConfig, PreparedLocalMatch};
 
@@ -69,6 +71,8 @@ pub fn inspect_recording_preamble(head: &[u8]) -> RecordingCompatibility {
 pub enum Fault {
     ExpectedWelcome,
     NotSeated,
+    /// The server knows nothing of the seat that was to be taken back, and gave out another one.
+    AnotherSeat,
     IncompleteTick,
     Timing(TimingError),
     Session(SessionError),
@@ -105,6 +109,21 @@ pub enum MatchError {
     /// The file ends within the recording, as one does that was not copied whole.
     RecordingCutShort,
     WrongLink,
+    /// The server has not let go yet of the connection that broke. It is to be asked again.
+    SeatHeld,
+}
+
+impl MatchError {
+    /// Whether the server has no seat for the player, which asking again does not change.
+    #[must_use]
+    pub fn is_turned_away(&self) -> bool {
+        matches!(
+            self,
+            Self::App(AppError::Session(
+                Fault::AnotherSeat | Fault::Session(SessionError::Refused(_))
+            ))
+        )
+    }
 }
 
 impl std::fmt::Display for MatchError {
@@ -119,6 +138,7 @@ impl std::fmt::Display for MatchError {
             }
             Self::Preamble(err) => write!(f, "wire preamble: {err}"),
             Self::Codec(err) => write!(f, "codec: {err:?}"),
+            Self::App(_) if self.is_turned_away() => f.write_str("the server has no seat for you"),
             Self::App(err) => write!(f, "app: {err:?}"),
             Self::World(err) => write!(f, "world: {err:?}"),
             Self::Io(msg) => f.write_str(msg),
@@ -134,6 +154,7 @@ impl std::fmt::Display for MatchError {
             }
             Self::RecordingCutShort => f.write_str("the file ends within the recording"),
             Self::WrongLink => f.write_str("network frame delivered to non-network match"),
+            Self::SeatHeld => f.write_str("your seat is still taken by a connection that broke"),
         }
     }
 }
@@ -164,6 +185,8 @@ pub struct Session {
     lobby: Lobby,
     seat: Option<Seat>,
     rejoin: Option<SeatKey>,
+    /// The seat that is to be taken back, and no other.
+    returns_to: Option<SeatKey>,
 }
 
 impl Default for Session {
@@ -181,6 +204,16 @@ impl Session {
             lobby: Lobby::default(),
             seat: None,
             rejoin: None,
+            returns_to: None,
+        }
+    }
+
+    /// A session that takes back a seat in a match that has begun.
+    #[must_use]
+    pub fn returning(key: SeatKey) -> Self {
+        Self {
+            returns_to: Some(key),
+            ..Self::network()
         }
     }
 
@@ -196,6 +229,7 @@ impl Session {
             lobby: Lobby::default(),
             seat: Some(Seat::watching(SessionOptions::default())),
             rejoin: None,
+            returns_to: None,
         }
     }
 
@@ -203,6 +237,26 @@ impl Session {
     #[must_use]
     pub fn rejoin_key(&self) -> Option<SeatKey> {
         self.rejoin
+    }
+
+    /// The key of the seat in a match that goes on. A lobby gives its seats to whoever asks next, and
+    /// a match that is over has none to come back to.
+    #[must_use]
+    pub fn running_seat(&self) -> Option<SeatKey> {
+        let session = self.seat.as_ref()?.session()?;
+        let is_on = session.slot().is_some() && session.ended().is_none();
+        self.rejoin.filter(|_| is_on)
+    }
+
+    /// Take the key that the server gave out. A match that has begun gives its seats only to who has
+    /// the key, so another one is of another match.
+    fn take_key(&mut self, key: SeatKey) -> Result<(), Fault> {
+        let expected = self.returns_to.or_else(|| self.running_seat());
+        if expected.is_some_and(|expected| expected != key) {
+            return Err(Fault::AnotherSeat);
+        }
+        self.rejoin = Some(key);
+        Ok(())
     }
 
     #[must_use]
@@ -278,7 +332,7 @@ impl Session {
     fn welcome(&mut self, message: &ServerMsg) -> Result<(), Fault> {
         match message {
             ServerMsg::Welcome { rejoin, .. } => {
-                self.rejoin = Some(*rejoin);
+                self.take_key(*rejoin)?;
                 self.lobby.observe(message);
             }
             ServerMsg::Refused { reason } => {
@@ -390,11 +444,11 @@ impl SessionPort for Session {
         Ok(match result {
             Ingested::Passed(msg) => match *msg {
                 ServerMsg::Welcome { rejoin, .. } if has_session => {
-                    self.rejoin = Some(rejoin);
+                    self.take_key(rejoin)?;
                     Update::Resume
                 }
                 ServerMsg::Welcome { rejoin, .. } => {
-                    self.rejoin = Some(rejoin);
+                    self.take_key(rejoin)?;
                     self.lobby.observe(&msg);
                     Update::Lobby
                 }
@@ -581,16 +635,61 @@ impl Match {
     /// Reset this match transport to a fresh offline network session while preserving
     /// any mounted pack resources inside `ClientApp`.
     pub fn reset_network(&mut self) {
-        self.app.reset_session(Session::network());
+        self.reset_to(Session::network());
+    }
+
+    fn reset_to(&mut self, session: Session) {
+        self.app.reset_session(session);
+        self.renew_link();
+    }
+
+    /// Both sides begin a connection with the build that they are of.
+    fn renew_link(&mut self) {
         self.link = Link::Network {
             preamble_sent: false,
             preamble_verified: false,
         };
     }
 
+    /// Ask for a seat in a match that has begun, as one who comes back to it.
+    pub fn rejoin(&mut self, at: Instant, seat: &HeldSeat) -> Result<(), MatchError> {
+        self.reset_to(Session::returning(seat.key()));
+        let name = seat.name().to_owned();
+        let greeted = self.app.greet(at, Role::Player, name, Some(seat.key()));
+        Ok(greeted?)
+    }
+
+    #[must_use]
+    pub fn is_network(&self) -> bool {
+        matches!(self.link, Link::Network { .. })
+    }
+
+    /// The key of the seat in a match on a server, for as long as it goes on.
+    #[must_use]
+    pub fn running_seat(&self) -> Option<SeatKey> {
+        let session = self.app.session();
+        session.running_seat().filter(|_| self.is_network())
+    }
+
+    /// The connection broke and is being made again. Tells whether that is news.
+    pub fn on_link_lost(&mut self) -> bool {
+        self.is_network() && self.app.on_link_lost()
+    }
+
+    /// Go on with what is on over another connection, for a host whose transport does not greet the
+    /// server again by itself.
+    pub fn dial_again(&mut self, at: Instant) -> Result<(), MatchError> {
+        if !self.is_network() {
+            return Err(MatchError::WrongLink);
+        }
+        self.renew_link();
+        let key = self.app.session().rejoin_key();
+        Ok(self.app.greet_again(at, key)?)
+    }
+
     /// Mark an active network session as disconnected after transport EOF/close.
     pub fn mark_disconnected(&mut self) {
-        if matches!(self.link, Link::Network { .. }) {
+        if self.is_network() {
             self.app.mark_disconnected();
         }
     }
@@ -800,8 +899,12 @@ impl Match {
         msg: ServerMsg,
         on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        if !matches!(self.link, Link::Network { .. }) {
+        if !self.is_network() {
             return Err(MatchError::WrongLink);
+        }
+        let reason = RejectReason::SeatHeld;
+        if msg == (ServerMsg::Refused { reason }) {
+            return Err(MatchError::SeatHeld);
         }
         self.app.push_server(at, msg)?;
         self.app.advance_to(at, on_tick)?;

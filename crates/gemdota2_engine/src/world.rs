@@ -243,6 +243,8 @@ pub struct World {
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
+    /// The server goes on on another connection. What was last seen stands until it tells the next.
+    is_resuming: bool,
 }
 
 impl World {
@@ -279,6 +281,7 @@ impl World {
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
+            is_resuming: false,
         }
     }
 
@@ -367,7 +370,20 @@ impl World {
         }
     }
 
-    pub(crate) fn reconnect(&mut self) -> Result<(), WorldError> {
+    pub(crate) fn reconnect(&mut self) {
+        self.is_resuming = true;
+    }
+
+    /// The match went on from where it was last seen, so that nothing has to start over.
+    pub(crate) fn go_on(&mut self) {
+        self.is_resuming = false;
+    }
+
+    /// Start over at the first tick of another connection. Nobody tells of the ticks before it, so what
+    /// can have changed in them unseen is known no more.
+    fn resume(&mut self) -> Result<(), WorldError> {
+        self.is_resuming = false;
+        self.orbs = Arc::default();
         self.reset()?;
         if let Playout::Arrival(live) = &mut self.playout {
             live.reconnect();
@@ -442,6 +458,9 @@ impl World {
         allowed_perspectives: Perspectives,
         on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), WorldError> {
+        if self.is_resuming {
+            self.resume()?;
+        }
         let viewer_changed = view.viewer != self.scope.viewer;
         match &self.playout {
             Playout::Arrival(_) => {
@@ -1692,6 +1711,46 @@ mod tests {
         assert_eq!(world.perspective(), Perspective::Team(Team::Dire));
         assert_eq!(world.epoch(), 1);
         assert_eq!(world.sample(at_ms(50)).unwrap().header().epoch, 1);
+    }
+
+    /// He can have taken others meanwhile, and nobody tells of those.
+    #[test]
+    fn the_orbs_that_a_hero_had_are_not_known_after_another_connection_came_in_between() {
+        use dotaoss_core::heroes::invoker::ORBS;
+        let start = Start {
+            match_id: 1,
+            map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate: TickRate::new(30).unwrap(),
+            perspective: Perspective::Team(Team::Radiant),
+            pregame: 0,
+            timeline: Timeline::Arrival,
+        };
+        let hero = EntityId::new(1, 1);
+        let mut world = World::start(&start, at_ms(0));
+        let tell = |world: &mut World, tick, orbs: &[dotaoss_proto::AbilityId]| {
+            let view = WorldView {
+                tick: Tick::new(tick),
+                viewer: Some(Team::Radiant),
+                units: vec![orb_bearer(hero, &ORBS)],
+                ..WorldView::default()
+            };
+            let casts: Vec<_> = orbs.iter().map(|&orb| orb_cast(hero, orb)).collect();
+            let at = at_ms(u64::from(tick) * 40);
+            let view = Arc::new(view);
+            let told = world.ingest(at, view, &casts, None, Perspectives::RADIANT, |_| {});
+            told.unwrap();
+            world.orbs.around(hero).to_vec()
+        };
+        assert_eq!(tell(&mut world, 1, &ORBS), ORBS);
+        world.reconnect();
+        world.go_on();
+        assert_eq!(tell(&mut world, 2, &[]), ORBS, "nothing was missed");
+        world.reconnect();
+        assert_eq!(world.orbs.around(hero), ORBS, "what was last seen stands");
+        assert_eq!(tell(&mut world, 9, &[]), []);
+        assert_eq!(tell(&mut world, 10, &ORBS[..1]), ORBS[..1]);
     }
 
     #[test]

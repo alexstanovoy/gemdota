@@ -17,7 +17,7 @@ use alloc::{
 };
 use dotaoss_proto::{
     Audience, Body, ClientMsg, EntityId, EventKind, Heard, HeroId, Line, LobbySlot, OutgoingOrder,
-    PickPhase, Ping, RejectReason, Role, ServerMsg, SlotId, Team, UnitKind, WorldView,
+    PickPhase, Ping, RejectReason, Role, SeatKey, ServerMsg, SlotId, Team, UnitKind, WorldView,
 };
 
 const OUTBOX: usize = dotaoss_proto::limits::MAX_ORDERS_PER_TICK + 2;
@@ -216,6 +216,20 @@ impl Input {
             other => other,
         }
     }
+
+    /// Whether it is a word to the server, and not for this client alone.
+    fn is_for_server(&self) -> bool {
+        !matches!(
+            self,
+            Self::Connect { .. }
+                | Self::Select(..)
+                | Self::ToggleSelect(..)
+                | Self::SelectGroup(..)
+                | Self::CycleSelected
+                | Self::CycleSelectedPrev
+                | Self::Focus(_)
+        )
+    }
 }
 
 enum Work {
@@ -394,6 +408,10 @@ pub struct ClientApp<S> {
     receipt: Option<(u32, Tick)>,
     last_consumed_raw: Option<Instant>,
     bumped_at: Option<(Instant, Instant)>,
+    /// As whom the server was greeted, to greet it again on another connection.
+    greeted_as: Option<(Role, String)>,
+    /// The connection broke, and the server has not answered on another one yet.
+    link_lost: bool,
 }
 
 impl<S: SessionPort> ClientApp<S> {
@@ -421,6 +439,8 @@ impl<S: SessionPort> ClientApp<S> {
             receipt: None,
             last_consumed_raw: None,
             bumped_at: None,
+            greeted_as: None,
+            link_lost: false,
         }
     }
 
@@ -447,6 +467,68 @@ impl<S: SessionPort> ClientApp<S> {
         self.receipt = None;
         self.last_consumed_raw = None;
         self.bumped_at = None;
+        self.greeted_as = None;
+        self.link_lost = false;
+    }
+
+    /// The connection broke and is being made again. What is on stays as it is until the server
+    /// answers, and takes no orders: nobody could tell what became of them. Tells whether that is
+    /// news.
+    pub fn on_link_lost(&mut self) -> bool {
+        let is_on = !matches!(
+            self.phase,
+            Phase::Offline | Phase::Ended(_) | Phase::Disconnected
+        );
+        let is_news = is_on && !self.link_lost;
+        if is_news {
+            self.link_lost = true;
+            self.outbox.clear();
+        }
+        is_news
+    }
+
+    #[must_use]
+    pub fn is_link_lost(&self) -> bool {
+        self.link_lost
+    }
+
+    /// Say hello on a fresh connection, with the key of the seat that is taken back.
+    pub fn greet(
+        &mut self,
+        at: Instant,
+        role: Role,
+        name: String,
+        key: Option<SeatKey>,
+    ) -> Result<(), AppError<S::Error>> {
+        if dotaoss_core::name_fault(&name).is_some() {
+            return Err(InputError::InvalidText.into());
+        }
+        self.enqueue(at, ClientMsg::hello(role, name.clone(), key))?;
+        self.greeted_as = Some((role, name));
+        if self.phase == Phase::Offline {
+            self.phase = Phase::Connecting;
+        }
+        Ok(())
+    }
+
+    /// Greet the server again on a connection that takes the place of one that broke. A spectator
+    /// asks for the eyes they had, which the server forgets with the connection.
+    pub fn greet_again(
+        &mut self,
+        at: Instant,
+        key: Option<SeatKey>,
+    ) -> Result<(), AppError<S::Error>> {
+        let (role, name) = self.greeted_as.clone().ok_or(InputError::WrongPhase)?;
+        self.outbox.clear();
+        self.greet(at, role, name, key)?;
+        if let Perspective::Team(team) = self.viewpoint.perspective
+            && self.session.authority().seat.is_none()
+            && let Some(world) = &self.world
+            && let Some(seat) = world.slot_for_team(team, self.viewpoint.focus)
+        {
+            self.enqueue(at, ClientMsg::ViewAs { seat: Some(seat) })?;
+        }
+        Ok(())
     }
 
     /// Transition an active network session to `Phase::Disconnected` when the host
@@ -455,11 +537,16 @@ impl<S: SessionPort> ClientApp<S> {
         if matches!(self.phase, Phase::Offline | Phase::Ended(_)) {
             return;
         }
+        self.disconnect();
+    }
+
+    fn disconnect(&mut self) {
         self.phase = Phase::Disconnected;
         self.world = None;
         self.clear_selection();
         self.outbox.clear();
         self.reposition = None;
+        self.link_lost = false;
     }
 
     pub fn quotes<'a>(
@@ -803,11 +890,7 @@ impl<S: SessionPort> ClientApp<S> {
                 Work::Input(input) => self.route(at, input)?,
                 Work::Server(message) => {
                     if let Err(error) = self.receive(at, *message, &mut on_tick) {
-                        self.phase = Phase::Disconnected;
-                        self.world = None;
-                        self.clear_selection();
-                        self.outbox.clear();
-                        self.reposition = None;
+                        self.disconnect();
                         return Err(error);
                     }
                 }
@@ -827,6 +910,7 @@ impl<S: SessionPort> ClientApp<S> {
         }
         match self.session.ingest(message).map_err(AppError::Session)? {
             Update::Lobby => {
+                self.link_lost = false;
                 self.phase = match self.lobby().pick {
                     PickPhase::Waiting => Phase::Lobby,
                     PickPhase::Tactical { .. } => Phase::Starting,
@@ -859,7 +943,7 @@ impl<S: SessionPort> ClientApp<S> {
                 let lobby = self.session.lobby();
                 let world = self.world.as_mut().ok_or(InputError::WrongPhase)?;
                 let placed = self.resources.placed_units(world.map_id());
-                let prev_epoch = world.epoch();
+                let prev_perspective = world.perspective();
                 let known_heroes = &mut self.known_heroes;
                 let multikills = &mut self.multikills;
                 let reposition_target = &mut self.reposition_target;
@@ -882,14 +966,14 @@ impl<S: SessionPort> ClientApp<S> {
                         on_tick(ctx.placed_by_map(placed));
                     })
                     .map_err(AppError::World)?;
-                let new_epoch = world.epoch();
+                let perspective = world.perspective();
                 let own_hero = self
                     .session
                     .authority()
                     .seat
                     .and_then(|seat| world.hero_entity(seat));
-                self.viewpoint.perspective = world.perspective();
-                if new_epoch != prev_epoch {
+                self.viewpoint.perspective = perspective;
+                if perspective != prev_perspective {
                     self.clear_selection();
                     self.kills.clear();
                     self.multikills.clear();
@@ -920,18 +1004,22 @@ impl<S: SessionPort> ClientApp<S> {
                 let world = self.world.as_mut().ok_or(InputError::WrongPhase)?;
                 if world.latest_tick() == Some(tick) {
                     world.pause(tick).map_err(AppError::World)?;
+                    // Whoever comes back within a pause has missed nothing.
+                    if self.phase == Phase::Starting {
+                        world.go_on();
+                        self.phase = Phase::Playing;
+                    }
                 }
             }
             Update::Resume => {
                 self.rejection = None;
                 self.receipt = None;
-                self.world
-                    .as_mut()
-                    .ok_or(InputError::WrongPhase)?
-                    .reconnect()
-                    .map_err(AppError::World)?;
-                self.clear_selection();
+                let world = self.world.as_mut().ok_or(InputError::WrongPhase)?;
+                world.reconnect();
+                // Kills in between are not told, so none of them follows on one before.
+                self.multikills.clear();
                 self.outbox.clear();
+                self.link_lost = false;
                 self.phase = Phase::Starting;
             }
             Update::End(outcome) => {
@@ -967,16 +1055,12 @@ impl<S: SessionPort> ClientApp<S> {
         let lobby = matches!(self.phase, Phase::Lobby | Phase::Selecting);
         let playing = self.phase == Phase::Playing;
         let active_world = matches!(self.phase, Phase::Playing | Phase::Ended(_));
+        if self.link_lost && input.is_for_server() {
+            return Err(InputError::LinkLost.into());
+        }
         let egress = match input {
             Input::Connect { name, role } if self.phase == Phase::Offline => {
-                if dotaoss_core::name_fault(&name).is_some() {
-                    return Err(InputError::InvalidText.into());
-                }
-                if self.outbox.len() + 1 > OUTBOX {
-                    return Err(AppError::Backpressure);
-                }
-                self.phase = Phase::Connecting;
-                Egress::Send(ClientMsg::hello(role, name, None))
+                return self.greet(at, role, name, None);
             }
             Input::Chat { audience, text } if lobby || playing || self.phase == Phase::Starting => {
                 if auth.seek.is_some() {
