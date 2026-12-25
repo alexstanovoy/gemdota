@@ -14,6 +14,7 @@ use gemdota2_testkit::{
     },
     hero_card, resolve_dota_dir,
 };
+use std::ops::RangeInclusive;
 
 fn seen(stage: &LookStage) -> &'static FrameCapture {
     &Group::Worn.frames()[&stage.name(LookMoment::Before)]
@@ -255,6 +256,8 @@ struct Lit {
     area: [usize; 4],
     is_lit: fn([u8; 3]) -> bool,
     filmed: usize,
+    /// How many percent of that there may be on average. The film is of one moment.
+    percent: RangeInclusive<usize>,
 }
 
 /// The page of a hero in the menu, with whom it is about standing there.
@@ -275,37 +278,59 @@ fn page_of(hero: HeroId) -> Screen {
 /// The eyes of Enigma once were cut off by his brow there, for his body was drawn over their glow.
 #[test]
 fn heroes_glow_on_their_pages_as_in_the_game() {
-    let is_white = |[r, g, b]: [u8; 3]| r.min(g).min(b) > 240;
+    /// Flames are up to seven times as large in one moment as in another. These are three seconds.
+    const MOMENTS: usize = 24;
+    const FRAMES_BETWEEN: usize = 8;
     let is_fire = |[r, g, b]: [u8; 3]| r > 235 && g > 130 && b < 110;
-    let fire = |what, area, filmed| Lit {
-        what,
-        area,
-        is_lit: is_fire,
-        filmed,
-    };
-    let eyes = Lit {
+    let eyes = [Lit {
         what: "the eyes",
         area: [800, 150, 300, 300],
-        is_lit: is_white,
+        is_lit: |[r, g, b]| r.min(g).min(b) > 240,
         filmed: 729,
-    };
+        percent: 50..=200,
+    }];
     let hands = [
-        fire("the right hand", [600, 250, 220, 310], 2469),
-        fire("the left hand", [1090, 230, 150, 230], 3999),
+        Lit {
+            what: "the right hand",
+            area: [600, 250, 220, 310],
+            is_lit: is_fire,
+            filmed: 2469,
+            percent: 75..=130,
+        },
+        Lit {
+            what: "the left hand",
+            area: [1090, 230, 150, 230],
+            is_lit: is_fire,
+            filmed: 3999,
+            // Known to be less than on film: 45. That moment is one of a tall flame, though. On another
+            // picture of build 7029, that of the page about her, this one is as thin as here.
+            percent: 40..=130,
+        },
     ];
     let _gpu = gpu_permit();
     for (name, hero, parts) in [
-        ("enigma", HeroId::ENIGMA, vec![eyes]),
-        ("lina", HeroId::LINA, hands.into()),
+        ("enigma", HeroId::ENIGMA, &eyes[..]),
+        ("lina", HeroId::LINA, &hands),
     ] {
-        let screen = page_of(hero);
+        let mut screen = page_of(hero);
         screen.save(&format!("page_{name}"));
-        for part in parts {
-            let colours = screen.colours(part.area).into_iter();
-            let lit = colours.filter(|&colour| (part.is_lit)(colour)).count();
-            println!("{name}, {}: {lit} for {}", part.what, part.filmed);
-            // Flames flicker, and heads sway.
-            let is_alike = (part.filmed / 2..=part.filmed * 2).contains(&lit);
+        let mut lit = vec![Vec::new(); parts.len()];
+        for _ in 0..MOMENTS {
+            for _ in 0..FRAMES_BETWEEN {
+                screen.settle();
+            }
+            for (part, lit) in parts.iter().zip(&mut lit) {
+                let colours = screen.colours(part.area).into_iter();
+                lit.push(colours.filter(|&colour| (part.is_lit)(colour)).count());
+            }
+        }
+        for (part, moments) in parts.iter().zip(lit) {
+            let lit = moments.iter().sum::<usize>() / MOMENTS;
+            println!(
+                "{name}, {}: {lit} for {}: {moments:?}",
+                part.what, part.filmed
+            );
+            let is_alike = part.percent.contains(&(lit * 100 / part.filmed));
             hold("as on film", is_alike, (name, part.what, lit));
         }
     }

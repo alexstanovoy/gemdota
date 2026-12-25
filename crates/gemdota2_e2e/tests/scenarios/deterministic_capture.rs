@@ -3123,6 +3123,12 @@ fn hidpi_4k_menu_and_match_hud_captures() {
     // excluding only the animated logo particles, the state-dependent `◀ ▶` nav arrows at 100 ms after
     // boot, and the replay-count dock subtitle). The particles fly as far as the first tab, `TopBarHeroes`.
     let canon_4k = canonical_dashboard_4k.expect("canonical menu_dashboard_4k captured");
+    // One in a while falls onto the upper edge of the first card, which is this close to the logo.
+    let is_among_embers = |x: u32, y: u32| {
+        const LOGO: [u32; 2] = [580, 72];
+        const REACH: u32 = 300;
+        x.abs_diff(LOGO[0]).pow(2) + y.abs_diff(LOGO[1]).pow(2) < REACH.pow(2)
+    };
     for panel_name in [
         "TopBarCollection",
         "TopBarLearn",
@@ -3140,6 +3146,9 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         let mut max_diff = 0u8;
         for y in y0..y1 {
             for x in x0..x1 {
+                if panel_name == "QueueCard0" && is_among_embers(x, y) {
+                    continue;
+                }
                 let off = ((y * 3840 + x) * 4) as usize;
                 let d = snap_4k.color[off]
                     .abs_diff(canon_4k[off])
