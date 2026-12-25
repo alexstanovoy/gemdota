@@ -322,6 +322,12 @@ pub(super) fn compose_crafters(shop: &mut heatel::panorama::Layout) -> Result<()
 }
 
 /// The Neutrals tab of the shop, apart from the lists of its items.
+#[derive(PartialEq, Eq)]
+struct CraftingSnapshot {
+    crafters: [Vec<Crafter>; 2],
+    selected: Option<(usize, usize)>,
+}
+
 pub(super) struct Crafting {
     tab: PanelId,
     status: PanelId,
@@ -331,7 +337,7 @@ pub(super) struct Crafting {
     select_all: PanelId,
     lines: [Vec<PanelId>; 2],
     filters: [Vec<PanelId>; 2],
-    last: Option<([Vec<Crafter>; 2], Option<(usize, usize)>)>,
+    last: Option<CraftingSnapshot>,
 }
 
 impl Crafting {
@@ -380,12 +386,15 @@ impl Crafting {
         ui.bind_action(self.view_team, view.view_team_action)?;
         ui.bind_action(self.select_all, view.filter_all_action)?;
         ui.toggle(self.select_all, "Active", view.selected_crafter.is_none())?;
-        let crafters = view.crafters.map(<[Crafter]>::to_vec);
-        let state = (crafters, view.selected_crafter);
+        let state = CraftingSnapshot {
+            crafters: view.crafters.map(<[Crafter]>::to_vec),
+            selected: view.selected_crafter,
+        };
         if self.last.as_ref() == Some(&state) {
             return Ok(());
         }
-        let (crafters, selected_crafter) = &state;
+        let crafters = &state.crafters;
+        let selected_crafter = &state.selected;
         for (opens, number) in view.opens.into_iter().zip(1..) {
             ui.string(
                 self.tab,

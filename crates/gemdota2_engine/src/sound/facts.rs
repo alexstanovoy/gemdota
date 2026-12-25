@@ -1073,7 +1073,7 @@ impl Tick<'_> {
         let has_bag = hero.is_some() || player.kit.is_some();
         let before = core::mem::replace(&mut self.scene.bag, bag);
         let prev_gold = core::mem::replace(&mut self.scene.bag_gold, player.gold);
-        let prev_has_bag = core::mem::replace(&mut self.scene.bag_has_hero, Some(has_bag));
+        let prev_has_bag = self.scene.bag_has_hero.replace(has_bag);
         // The first look has nothing to compare with, and a missing bag cannot be diffed.
         if prev_has_bag != Some(true) || !has_bag {
             return Ok(());

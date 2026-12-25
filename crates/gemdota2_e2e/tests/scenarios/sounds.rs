@@ -491,7 +491,7 @@ fn selling_items_and_managing_quickbuy_play_stock_cues() {
 
     // Trying to sell an already-empty slot must NOT play General.Sell.
     ear.forget();
-    let _ = ear.give(Action::Sell(dotaoss_proto::ItemSlot(0)));
+    drop(ear.give(Action::Sell(dotaoss_proto::ItemSlot(0))));
     ear.frames(6);
     let empty_sells = times(&ear.heard, "General.Sell");
 

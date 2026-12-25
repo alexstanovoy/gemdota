@@ -996,9 +996,9 @@ fn spawning_more_than_five_heroes_per_team_renders_topbar_scoreboard_and_minimap
     // 1. Spawn 9 enemy heroes (1 Radiant + 9 Dire = 10 total seats, >5 on Dire).
     let mut screen = demo_of(HeroId::AXE);
     let own = hero(&screen, HeroId::AXE).pos;
-    for idx in 0..9 {
-        let angle_x = ((idx % 3) as i32 - 1) * 180;
-        let angle_y = ((idx / 3) as i32 - 1) * 180;
+    for idx in 0..9i32 {
+        let angle_x = (idx % 3 - 1) * 180;
+        let angle_y = (idx / 3 - 1) * 180;
         let at = dotaoss_proto::Vec2 {
             x: dotaoss_proto::Fixed {
                 raw: own.x.raw + ((320 + angle_x) << 16),
@@ -1069,13 +1069,13 @@ fn spawning_more_than_five_heroes_per_team_renders_topbar_scoreboard_and_minimap
     //    and Radiant #6/#7 keep Radiant colors (never colliding into Dire colors on the minimap).
     let mut ally_screen = demo_of(HeroId::AXE);
     let own = hero(&ally_screen, HeroId::AXE).pos;
-    for idx in 0..6 {
+    for idx in 0..6i32 {
         let at = dotaoss_proto::Vec2 {
             x: dotaoss_proto::Fixed {
-                raw: own.x.raw + (((idx % 3) as i32 * 160 - 160) << 16),
+                raw: own.x.raw + ((idx % 3 * 160 - 160) << 16),
             },
             y: dotaoss_proto::Fixed {
-                raw: own.y.raw + ((220 + (idx / 3) as i32 * 160) << 16),
+                raw: own.y.raw + ((220 + idx / 3 * 160) << 16),
             },
         };
         ally_screen.act(Action::Setup(Cheat::CreateHero {
@@ -1620,8 +1620,7 @@ mod chromium {
             .ui
             .panels
             .iter()
-            .filter(|p| p.kind == "DOTABuff" && p.visible && (p.rect_q6[2] >> 6) > 16)
-            .last()
+            .rfind(|p| p.kind == "DOTABuff" && p.visible && (p.rect_q6[2] >> 6) > 16)
             .map(|p| q6_rect(p.rect_q6));
         if let Some([x, y, w, h]) = buff_rect {
             let half = w / 2;
