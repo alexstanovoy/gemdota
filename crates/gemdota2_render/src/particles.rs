@@ -769,6 +769,14 @@ impl SpritePool {
         self.styles.as_ref().map_or(0, |styles| styles.capacity)
     }
 
+    /// Upload the styles of the next draws even if they are those of the last ones.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn forget_styles(&mut self) {
+        if let Some(styles) = &mut self.styles {
+            styles.written.clear();
+        }
+    }
+
     pub(crate) fn storage_bytes(&self) -> u64 {
         Self::bytes_of(self.capacity(), self.style_capacity())
     }
@@ -1345,6 +1353,9 @@ impl ParticlePipelines {
         let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();
         validate(&converted)?;
         let (uploaded, added) = pool.stage(self, scene, draws, count, max_additional_bytes)?;
+        if scene.depth.is_some_and(|depth| !pool.sees(depth)) {
+            pool.look_at(self, scene);
+        }
         Ok((uploaded + pool.write_rows(scene.queue, &converted), added))
     }
 }

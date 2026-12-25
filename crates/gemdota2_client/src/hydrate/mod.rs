@@ -10,7 +10,7 @@ use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::learn_face;
 use gemdota2_anim::{BonePose, Rotation, SequenceGraph};
 use gemdota2_assets::{
-    Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame,
+    Asset, AssetState, Assets, BodyPlace, BodyPoint, BootDescriptor, HeightField, Link, MapFrame,
     MatchDescriptor, MinimapIcon, Model, NamedParticle, Pack, Scale, SourceModel, SourcePanorama,
     SourceParticle, SourceSound, Texture, World,
     dota_7029_constants::SELECTION_HITBOX_SETS,
@@ -3164,6 +3164,8 @@ pub enum AnchorPlace {
     Origin,
     /// An attachment of the unit's model.
     Attachment(String),
+    /// A bone of the unit's model.
+    Bone(String),
 }
 
 impl Anchor {
@@ -3176,6 +3178,25 @@ impl Anchor {
         offset: Vec3::ZERO,
         turn: Quat::IDENTITY,
     };
+
+    /// As the cooker has it. None for a point there is no such number of.
+    #[must_use]
+    pub fn cooked(point: &BodyPoint) -> Option<Self> {
+        let place = match &point.place {
+            BodyPlace::World => AnchorPlace::World,
+            BodyPlace::Origin => AnchorPlace::Origin,
+            BodyPlace::Attachment(name) => AnchorPlace::Attachment(name.clone()),
+            BodyPlace::Bone(name) => AnchorPlace::Bone(name.clone()),
+        };
+        Some(Self {
+            point: CpIndex::new(usize::from(point.index))?,
+            place,
+            follows: point.follows,
+            upright: false,
+            offset: Vec3::from_array(point.offset),
+            turn: Quat::from_array(point.turn),
+        })
+    }
 
     /// As Dota's attach type says, which a particle system spells `PATTACH_POINT_FOLLOW` and an
     /// animation `point_follow`. One that names none means `absorigin_follow`.

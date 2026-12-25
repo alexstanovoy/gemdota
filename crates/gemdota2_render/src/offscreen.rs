@@ -176,7 +176,11 @@ impl SceneTargets {
                 drawn,
             ),
             bloom: scratch("offscreen-scratch-bloom", HDR, drawn),
-            depth: scratch("offscreen-scratch-depth", DEPTH, drawn),
+            depth: scratch(
+                "offscreen-scratch-depth",
+                DEPTH,
+                drawn | Usage::TEXTURE_BINDING,
+            ),
             blit_bind: Blur0 {
                 params_table,
                 source_tex: &hdr,
@@ -187,6 +191,31 @@ impl SceneTargets {
             atlas,
         };
         (targets, sampled_atlas)
+    }
+
+    /// Goes on with the scratch targets as they are, whose depth can be read meanwhile.
+    fn over_bodies<'a>(&self, encoder: &'a mut CommandEncoder) -> wgpu::RenderPass<'a> {
+        let targets = [&self.hdr, &self.selection, &self.bloom].map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("offscreen-scene-panel-effects"),
+            color_attachments: &targets,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        })
     }
 
     fn bytes(scratch_size: [u32; 2], atlas_size: [u32; 2]) -> u64 {
@@ -341,10 +370,11 @@ pub(crate) struct EffectCost {
 
 impl EffectCost {
     /// Fills `pool` with an effect seen as `frame` says, or leaves it empty if there is no room.
+    /// `depth` is that of what may stand before it.
     fn stage(
         &mut self,
         pool: &mut SpritePool,
-        frame: &Buffer,
+        (frame, depth): (&Buffer, Option<&TextureView>),
         batch: Option<&OffscreenParticleBatch>,
         encoder: &mut CommandEncoder,
         ctx: &ParticleSceneContext<'_>,
@@ -355,7 +385,7 @@ impl EffectCost {
                 queue: ctx.queue,
                 frame,
                 fog: ctx.fog_view,
-                depth: None,
+                depth,
                 scene: None,
                 resident: ctx.resident,
             };
@@ -669,6 +699,7 @@ impl Offscreen {
         Self::clear_target(encoder, "offscreen-particle-reset", &self.particle_out_2d);
         for pool in self.particle_pools.iter_mut().chain(&mut self.effect_pools) {
             pool.rest();
+            pool.forget_styles();
         }
     }
 
@@ -996,12 +1027,12 @@ impl Offscreen {
             let has_effect = !panel.effect.draws.is_empty();
             let effects = ctx.effects.as_ref().filter(|_| has_effect);
             let effect_pool = &mut self.effect_pools[panel_idx];
-            if let Some(effects) = effects {
-                let frame = &self.portrait_frames[panel_idx];
-                cost.stage(effect_pool, frame, Some(&panel.effect), encoder, effects)?;
+            // What plays on the bodies looks for how much of it they hide.
+            let kept = if effects.is_some() {
+                wgpu::StoreOp::Store
             } else {
-                effect_pool.rest();
-            }
+                wgpu::StoreOp::Discard
+            };
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-scene-panel"),
@@ -1021,7 +1052,7 @@ impl Offscreen {
                             resolve_target: None,
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Discard,
+                                store: kept,
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
@@ -1030,7 +1061,7 @@ impl Offscreen {
                             resolve_target: None,
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Discard,
+                                store: kept,
                             },
                         }),
                     ],
@@ -1038,7 +1069,7 @@ impl Offscreen {
                         view: &self.targets.depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Discard,
+                            store: kept,
                         }),
                         stencil_ops: None,
                     }),
@@ -1074,9 +1105,16 @@ impl Offscreen {
                         },
                     ),
                 );
-                if let Some(effects) = effects {
-                    calls += effect_pool.draw(effects.pipelines, &mut pass);
-                }
+            }
+            if let Some(effects) = effects {
+                let seen = (&self.portrait_frames[panel_idx], Some(&self.targets.depth));
+                cost.stage(effect_pool, seen, Some(&panel.effect), encoder, effects)?;
+                let mut pass = self.targets.over_bodies(encoder);
+                pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, rw, rh);
+                calls += effect_pool.draw(effects.pipelines, &mut pass);
+            } else {
+                effect_pool.rest();
             }
             calls += self.blit_region_slot(
                 encoder,
@@ -1162,7 +1200,7 @@ impl Offscreen {
             };
             let pool = &mut self.particle_pools[scene_idx];
             let frame = &self.particle_frames[scene_idx];
-            cost.stage(pool, frame, batches.get(scene_idx), encoder, ctx)?;
+            cost.stage(pool, (frame, None), batches.get(scene_idx), encoder, ctx)?;
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-particle-scene"),

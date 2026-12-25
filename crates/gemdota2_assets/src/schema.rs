@@ -245,7 +245,8 @@ macro_rules! assets {
                             * 24
                     }
                     Self::Appearance(v) => {
-                        128 + ((v.equipment.len() + v.changes.len()) as u64) * 64
+                        let parts = v.equipment.len() + v.changes.len() + v.worn_effects.len();
+                        128 + (parts as u64) * 64
                     }
                     Self::World(v) => {
                         256 + (v.chunks.len() as u64) * 24

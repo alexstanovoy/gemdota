@@ -53,7 +53,7 @@ impl EffectStage {
     /// Start what the windups on screen have cued.
     pub(super) fn start_windups(&mut self, cues: &[WindupCue], around: Surroundings<'_>) {
         for cue in cues {
-            let Some(effect) = self.windups.get(&cue.effect.system) else {
+            let Some(effect) = self.attached.get(&cue.effect.system) else {
                 continue;
             };
             let Some(id) = effect_id(cue).filter(|id| !self.runs(*id)) else {
@@ -168,7 +168,7 @@ impl Life {
 }
 
 impl Anchor {
-    fn on(&self, unit: &UnitSample<'_>, around: Surroundings<'_>) -> ControlPoint {
+    pub(super) fn on(&self, unit: &UnitSample<'_>, around: Surroundings<'_>) -> ControlPoint {
         let terrain = around.terrain;
         let place = match &self.place {
             AnchorPlace::World => AttachmentPose {
@@ -179,6 +179,10 @@ impl Anchor {
             AnchorPlace::Attachment(name) => around
                 .poses
                 .attachment(unit, terrain, name)
+                .unwrap_or_else(|| root_of(unit, terrain)),
+            AnchorPlace::Bone(name) => around
+                .poses
+                .bone(unit, terrain, name)
                 .unwrap_or_else(|| root_of(unit, terrain)),
         };
         let rotation = if self.upright {

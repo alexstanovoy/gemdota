@@ -28,8 +28,14 @@ pub(crate) struct Body<'a> {
     pub at: GameTime,
 }
 
+/// A system that a body in a panel has on.
+pub(crate) struct Plays<'a> {
+    pub system: &'a NamedParticle,
+    /// Where its points are. None where the system itself says that.
+    pub anchors: Option<Arc<[Anchor]>>,
+}
+
 struct Played {
-    path: String,
     sim: CpuParticleSim,
     points: ControlPoints,
     anchors: Arc<[Anchor]>,
@@ -39,58 +45,80 @@ struct Played {
 pub(crate) struct PortraitEffects {
     /// None of one that cannot be played.
     known: BTreeMap<String, Option<AttachedEffect>>,
-    /// By panel.
-    played: BTreeMap<u32, Played>,
+    /// By panel and system.
+    played: BTreeMap<(u32, String), Played>,
     pub draws_dropped: u64,
+    /// Whether bodies are drawn alone.
+    #[cfg(feature = "snapshot")]
+    pub are_off: bool,
 }
 
 impl PortraitEffects {
     /// Forget those of panels that show no body any more.
     pub fn keep(&mut self, is_shown: impl Fn(u32) -> bool) {
-        self.played.retain(|&panel, _| is_shown(panel));
+        self.played.retain(|&(panel, _), _| is_shown(panel));
     }
 
-    /// What of `effect` is seen on `body` now.
+    /// What of `effects` is seen on `body` now, which has nothing else about it.
     pub fn play(
         &mut self,
-        (pack, assets): (&Pack, &Assets),
+        known: (&Pack, &Assets),
         hydrated: &mut Hydrated,
-        effect: &NamedParticle,
+        effects: &[Plays<'_>],
         body: &Body<'_>,
         now_micros: i64,
     ) -> ParticleFrame {
+        self.played.retain(|(panel, path), _| {
+            *panel != body.panel || effects.iter().any(|effect| effect.system.path == *path)
+        });
         let mut frame = ParticleFrame::default();
-        if !self.known.contains_key(&effect.path) {
-            let (compiled, is_pending) =
-                hydrate::compile_attached_effect(pack, assets, &effect.path, hydrated);
-            if is_pending {
-                return frame;
-            }
-            self.known.insert(effect.path.clone(), compiled);
-        }
-        let Some(Some(compiled)) = self.known.get(&effect.path) else {
+        #[cfg(feature = "snapshot")]
+        if self.are_off {
             return frame;
-        };
-        let start = || Played::new(effect, compiled, body, now_micros);
-        let played = match self.played.get_mut(&body.panel) {
-            Some(played) if played.path == effect.path => played,
-            _ => {
-                self.played.insert(body.panel, start());
-                let Some(played) = self.played.get_mut(&body.panel) else {
-                    return frame;
-                };
-                played
+        }
+        for effect in effects {
+            self.play_one(known, hydrated, effect, body, now_micros, &mut frame);
+        }
+        frame
+    }
+
+    fn play_one(
+        &mut self,
+        (pack, assets): (&Pack, &Assets),
+        hydrated: &mut Hydrated,
+        effect: &Plays<'_>,
+        body: &Body<'_>,
+        now_micros: i64,
+        frame: &mut ParticleFrame,
+    ) {
+        let Plays { system, anchors } = effect;
+        if !self.known.contains_key(&system.path) {
+            let (compiled, is_pending) =
+                hydrate::compile_attached_effect(pack, assets, &system.path, hydrated);
+            if is_pending {
+                return;
             }
+            if let Some(compiled) = &compiled {
+                hydrated.keep_for_interface(&compiled.tree);
+            }
+            self.known.insert(system.path.clone(), compiled);
+        }
+        let Some(Some(compiled)) = self.known.get(&system.path) else {
+            return;
         };
+        let start = || Played::new(compiled, anchors.clone(), body, now_micros);
+        let key = (body.panel, system.path.clone());
+        let played = self.played.entry(key).or_insert_with(start);
         attach(&played.anchors, body, &mut played.points);
         let until = gemdota2_particles::GameTime::from_micros(now_micros + HEAD_START_MICROS);
         // One that time went back for, or too far ahead, starts anew.
         if played.sim.advance(until, &played.points).is_err() {
             *played = start();
             if played.sim.advance(until, &played.points).is_err() {
-                return frame;
+                return;
             }
         }
+        let first = frame.draws.len();
         let mut sink = ParticleRenderSink {
             state: &mut State::default(),
             birth_index: &mut Vec::new(),
@@ -99,18 +127,27 @@ impl PortraitEffects {
             draws_dropped: &mut self.draws_dropped,
         };
         render_sim_into(&played.sim, &hydrated.particle_textures, &mut sink);
-        for draw in &mut frame.draws {
-            draw.draw.look.ignore_depth = true;
+        // What a portrait plays of its own lies over the body. What the body has on may be behind it.
+        if anchors.is_none() {
+            for draw in &mut frame.draws[first..] {
+                draw.draw.look.ignore_depth = true;
+            }
         }
         frame.live_effects_digest = ResidencyKey::ZERO;
-        frame
     }
 }
 
 impl Played {
-    fn new(effect: &NamedParticle, compiled: &AttachedEffect, body: &Body<'_>, now: i64) -> Self {
-        let named = compiled.configs.get(CONFIG).cloned();
-        let anchors = named.unwrap_or_else(|| Arc::from([Anchor::ORIGIN]));
+    fn new(
+        compiled: &AttachedEffect,
+        anchors: Option<Arc<[Anchor]>>,
+        body: &Body<'_>,
+        now: i64,
+    ) -> Self {
+        let named = || compiled.configs.get(CONFIG).cloned();
+        let anchors = anchors
+            .or_else(named)
+            .unwrap_or_else(|| Arc::from([Anchor::ORIGIN]));
         let mut points = ControlPoints::default();
         attach(&anchors, body, &mut points);
         // Its configuration names every point it is given.
@@ -123,7 +160,6 @@ impl Played {
             held: true,
         };
         Self {
-            path: effect.path.clone(),
             sim: CpuParticleSim::new(Arc::clone(&compiled.tree.definition), start, &points),
             points,
             anchors,
@@ -142,6 +178,11 @@ fn attach(anchors: &[Anchor], body: &Body<'_>, points: &mut ControlPoints) {
             let place = attachment
                 .and_then(|(name, bones)| bones.attachment_world(graph, name, body.place));
             place.unwrap_or(body.place)
+        }
+        AnchorPlace::Bone(name) => {
+            let bones = bones.as_ref();
+            let bone = bones.and_then(|bones| cast::bone_of(graph, bones, name));
+            bone.map_or(body.place, |bone| body.place * bone)
         }
     };
     for anchor in anchors {

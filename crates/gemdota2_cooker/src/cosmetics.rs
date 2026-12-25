@@ -2,10 +2,14 @@
 //! original order, including repeated asset_modifier keys and style predicates.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Install, Plan, UnitTemplate, catalog::scale};
+use super::{
+    Install, Plan, UnitTemplate,
+    catalog::scale,
+    worn::{AttachTable, Wearer},
+};
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Appearance, LoadoutPortrait, NamedParticle, Selection, TemplateId,
+    Appearance, LoadoutPortrait, NamedParticle, Selection, TemplateId, WornEffect,
     appearance::{Background, Choice, Equipment, Field, Light, Part, Portrait, StyleId, Visual},
     texture::Class,
 };
@@ -25,6 +29,7 @@ pub struct Cosmetics {
     /// Whether every portrait does what the table says, whatever its own entry does.
     portrait_activity_is_fixed: bool,
     loadout_portraits: LoadoutPortraitTable,
+    attached: AttachTable,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -98,6 +103,25 @@ impl Change {
             .map(|f| f.value.as_str())
     }
 
+    fn is_set(&self, name: &str) -> bool {
+        self.field(name) == Some("1")
+    }
+
+    /// The system it has going on in a match about a wearer who is in this variant of its body. Some
+    /// are only of the page of a hero, and some stand for one that the game starts by itself.
+    fn system(&self, variant: u8) -> Option<&str> {
+        const ELSEWHERE: [&str; 3] = [
+            "spawn_in_loadout_only",
+            "spawn_in_alternate_loadout_only",
+            "fake_particle_system",
+        ];
+        let own = self.field("required_model_variant");
+        let is_of_match = self.kind == "particle_create"
+            && !ELSEWHERE.iter().any(|name| self.is_set(name))
+            && own.is_none_or(|own| own.parse() == Ok(variant));
+        is_of_match.then_some(self.modifier.as_str())
+    }
+
     fn visual(&self, item: Selection, plan: &mut Plan) -> Result<Visual> {
         let replacement = if self.kind == "additional_wearable" {
             &self.asset
@@ -137,6 +161,11 @@ struct Active<'a> {
 }
 
 impl Active<'_> {
+    fn model(&self) -> Option<&str> {
+        let styled = self.style.and_then(|style| style.model.as_deref());
+        styled.or(self.item.model.as_deref())
+    }
+
     fn changes(&self) -> impl Iterator<Item = &Change> {
         self.item
             .changes
@@ -173,6 +202,7 @@ impl Cosmetics {
         let game = tree
             .get("items_game")
             .ok_or(Error::Invalid("items_game root"))?;
+        registry.attached = AttachTable::read(game)?;
         let prefabs = game.get("prefabs").ok_or(Error::Invalid("item prefabs"))?;
         for (key, item) in game.children_of("items") {
             let heroes = item.children_of("used_by_heroes");
@@ -327,19 +357,28 @@ impl Cosmetics {
             bone_merge: Vec::new(),
         };
         let mut equipment = Vec::new();
+        let mut worn_effects = Vec::new();
         if !selected.is_empty() {
             let rig = install.resource(base, |resource| Ok(ModelRig::read(resource)?))?;
+            let parts = |active: &Active<'_>| {
+                let own = active.model().into_iter();
+                let more = active.changes().filter(|m| m.kind == "additional_wearable");
+                let paths = own.chain(more.map(|m| m.asset.as_str()));
+                paths
+                    .map(|path| models.get(path).copied().unwrap_or(path).to_owned())
+                    .collect()
+            };
+            worn_effects = self.worn_effects(install, &rig, 0, &selected, parts, plan)?;
             let mut make = |path: &str, style: Option<&Style>| {
                 let path = models.get(path).copied().unwrap_or(path);
                 let choices = groups.get(path).cloned().unwrap_or_default();
                 wearable(install, &rig, path, style, choices, plan)
             };
             for active in &selected {
-                let model = active
-                    .style
-                    .and_then(|s| s.model.as_deref())
-                    .or(active.item.model.as_deref());
-                let wearable = model.map(|path| make(path, active.style)).transpose()?;
+                let wearable = active
+                    .model()
+                    .map(|path| make(path, active.style))
+                    .transpose()?;
                 let additional = active
                     .changes()
                     .filter(|m| m.kind == "additional_wearable")
@@ -366,6 +405,7 @@ impl Cosmetics {
             base: base_part,
             equipment,
             changes,
+            worn_effects,
             portrait,
             expression: super::expression::of(install, unit)?,
             anim: unit.anim.clone(),
@@ -400,8 +440,8 @@ impl Cosmetics {
                 portrait.effect = Some(portrait_effect(path, plan)?);
             }
         }
-        let equipment = match form.items {
-            None => Vec::new(),
+        let (equipment, worn_effects) = match form.items {
+            None => Default::default(),
             Some(variant) => self.worn_by_form(install, form, variant, unit, plan)?,
         };
         Ok(Appearance {
@@ -417,6 +457,7 @@ impl Cosmetics {
             },
             equipment,
             changes: Vec::new(),
+            worn_effects,
             portrait,
             expression: None,
             anim: unit.map(|unit| unit.anim.clone()).unwrap_or_default(),
@@ -431,7 +472,7 @@ impl Cosmetics {
         variant: u8,
         unit: Option<&UnitTemplate>,
         plan: &mut Plan,
-    ) -> Result<Vec<Equipment>> {
+    ) -> Result<(Vec<Equipment>, Vec<WornEffect>)> {
         let rig = install.resource(form.model, |resource| Ok(ModelRig::read(resource)?))?;
         let selected = match unit {
             Some(unit) => self.select(&unit.name, &[])?,
@@ -454,7 +495,52 @@ impl Cosmetics {
                 row: format!("{}: no item has a model_player{variant}", form.name),
             });
         }
-        Ok(equipment)
+        let parts = |active: &Active<'_>| {
+            let own = active.item.variants.get(&variant);
+            own.cloned().into_iter().collect()
+        };
+        let effects = self.worn_effects(install, &rig, variant, &selected, parts, plan)?;
+        Ok((equipment, effects))
+    }
+
+    /// What goes on about whoever has `selected` on, whose items are made of `parts`.
+    fn worn_effects(
+        &self,
+        install: &Install,
+        rig: &ModelRig,
+        variant: u8,
+        selected: &[Active<'_>],
+        parts: impl Fn(&Active<'_>) -> Vec<String>,
+        plan: &mut Plan,
+    ) -> Result<Vec<WornEffect>> {
+        let mut effects: Vec<WornEffect> = Vec::new();
+        for active in selected {
+            let systems = active.changes().filter_map(|change| change.system(variant));
+            let mut systems = systems
+                .filter(|system| install.contains_resource(system))
+                .peekable();
+            if systems.peek().is_none() {
+                continue;
+            }
+            let worn = parts(active).into_iter();
+            let worn = worn.filter(|path| install.contains_resource(path));
+            let worn: Vec<_> = worn
+                .map(|path| install.resource(&path, |file| Ok(ModelRig::read(file)?)))
+                .collect::<Result<_>>()?;
+            let wearer = Wearer {
+                install,
+                table: &self.attached,
+                rig,
+                worn: &worn,
+            };
+            for system in systems {
+                // Two items may bring the same one.
+                if !effects.iter().any(|known| known.system.path == system) {
+                    effects.push(wearer.effect(system, plan)?);
+                }
+            }
+        }
+        Ok(effects)
     }
 
     /// Cook the stock `"default"` portrait entry from `scripts/npc/portraits.txt`
@@ -972,6 +1058,7 @@ fn portrait(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemdota2_assets::BodyPlace;
 
     #[test]
     fn a_form_that_names_a_portrait_the_game_does_not_have_is_an_error() {
@@ -1023,6 +1110,53 @@ mod tests {
         assert!(refused.contains("model_player9"), "{refused}");
         row.items = None;
         assert!(worn(&row).expect("its looks").is_empty());
+    }
+
+    #[test]
+    fn whatever_the_items_of_a_unit_have_about_them_has_its_place_on_the_model() {
+        let install = Install::open(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let install = install.expect("open install");
+        let cosmetics = Cosmetics::read(&install).expect("read items_game.txt");
+        let units = super::super::catalog::Catalog::read(&install).expect("read the units");
+        let mut plan = Plan::new(gemdota2_assets::Tier::Bc, 0);
+        let mut heroes = 0;
+        let mut lost = Vec::new();
+        for unit in units.iter().filter(|unit| unit.model.is_some()) {
+            let Ok(looks) = cosmetics.assemble(&install, unit, &[], &mut plan) else {
+                continue;
+            };
+            if looks.worn_effects.is_empty() {
+                continue;
+            }
+            let entity = looks.changes.iter().rfind(|v| v.kind == "entity_model");
+            let entity = entity.filter(|change| change.asset == unit.name);
+            let base = entity.map_or(unit.model.as_deref(), |change| Some(&change.modifier));
+            let read = |file: &heatel::Resource<'_>| Ok(ModelRig::read(file)?);
+            let rig = install
+                .resource(base.expect("a model"), read)
+                .expect("its rig");
+            for worn in &looks.worn_effects {
+                for point in &worn.points {
+                    let is_there = match &point.place {
+                        BodyPlace::Attachment(name) => rig
+                            .attachments
+                            .iter()
+                            .any(|own| own.name.eq_ignore_ascii_case(name)),
+                        BodyPlace::Bone(name) => rig.bones.iter().any(|own| own.name == *name),
+                        BodyPlace::World | BodyPlace::Origin => true,
+                    };
+                    if !is_there {
+                        let (_, name) = unit.name.split_once("dota_").expect("a unit");
+                        lost.push((name, point.place.clone()));
+                    }
+                }
+            }
+            heroes += u32::from(unit.hero.is_some());
+        }
+        // Its table asks for what its model does not have, so the game too has it where the mine is.
+        let missing = BodyPlace::Attachment("attach_hitloc".to_owned());
+        assert_eq!(lost, [("techies_remote_mine", missing)]);
+        assert_eq!(heroes, 78, "heroes of build 7029 whose own items have some");
     }
 
     #[test]

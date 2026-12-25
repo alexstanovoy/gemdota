@@ -102,11 +102,12 @@ const KNOWN: [(&str, &[(&str, Limits)]); 9] = [
         &[("nevermore_shadowraze/01_0600ms", within(2.8, 300.0, 24.0))],
     ),
     (
-        "the ground of the game is still burnt by the spell filmed before",
+        "the ground of the game is still burnt by the spell filmed before, and the fire in the hands \
+         of the caster flickers for either as it likes",
         &[
             (
                 "lina_light_strike_array/01_0500ms",
-                within(4.2, 110.0, 24.0),
+                within(4.2, 130.0, 24.0),
             ),
             (
                 "lina_light_strike_array/02_0750ms",

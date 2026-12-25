@@ -146,6 +146,8 @@ fn measure_showcase_product_framing_1080p(
     native
         .mount_pack_cached(presenter.client_mut(), at, pack_dir)
         .expect("mount pack on Presenter");
+    // How a body is framed does not depend on the smoke around it, which hides the ends of some.
+    presenter.client_mut().bare_portraits();
     presenter.hydrate_pack(at);
     presenter
         .attach_render_device(
@@ -362,6 +364,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
         gated_only_loadout: bool,
         axe_loadout: Option<gemdota2_assets::LoadoutPortrait>,
         sf_loadout: Option<gemdota2_assets::LoadoutPortrait>,
+        lina_loadout: Option<gemdota2_assets::LoadoutPortrait>,
     }
 
     #[derive(Default)]
@@ -376,6 +379,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
         gated_only_loadout_heroes: Vec<String>,
         axe_loadout: Option<gemdota2_assets::LoadoutPortrait>,
         sf_loadout: Option<gemdota2_assets::LoadoutPortrait>,
+        lina_loadout: Option<gemdota2_assets::LoadoutPortrait>,
     }
 
     impl SweepTotals {
@@ -401,6 +405,9 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             }
             if hero.sf_loadout.is_some() {
                 self.sf_loadout = hero.sf_loadout;
+            }
+            if hero.lina_loadout.is_some() {
+                self.lina_loadout = hero.lina_loadout;
             }
         }
     }
@@ -569,6 +576,8 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             out.axe_loadout = Some(loadout.clone());
         } else if hero_def.id == HeroId::SHADOW_FIEND {
             out.sf_loadout = Some(loadout.clone());
+        } else if hero_def.id == HeroId::LINA {
+            out.lina_loadout = Some(loadout.clone());
         }
         if let Some(bg_link) = loadout.background_model {
             out.pedestal = Some(bg_link.id());
@@ -680,6 +689,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
         mut gated_only_loadout_heroes,
         axe_loadout,
         sf_loadout,
+        lina_loadout,
     } = totals;
 
     hovering_heroes.sort();
@@ -729,6 +739,20 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     {
         failures.push(format!(
             "Shadow Fiend 1080p showcase framing out of real-Dota bounds: proj_floor={sf_proj_floor:.4} (expected 0.898..=0.918), bottom={sf_bottom:.4} (expected 0.850..=0.905), height={sf_height}px (expected 740..=840)"
+        ));
+    }
+    // Lina hovers too, with fire but no smoke: in a picture of her page in build 7029 the edges end at
+    // 0.829 of the height and are 697 px apart. Where she sways the lowest is not much below that.
+    let (_, lina_bottom, lina_height, _, _) = measure_showcase_product_framing_1080p(
+        native,
+        &pack_dir,
+        HeroId::LINA,
+        lina_loadout.as_ref().expect("Lina LoadoutPortrait"),
+    );
+    eprintln!("SHOWCASE_1080P_PRODUCT: lina bottom={lina_bottom:.4} height={lina_height}px");
+    if !(0.825..=0.860).contains(&lina_bottom) || !(669..=725).contains(&lina_height) {
+        failures.push(format!(
+            "Lina 1080p showcase framing out of real-Dota bounds: bottom={lina_bottom:.4} (expected 0.825..=0.860), height={lina_height}px (expected 669..=725)"
         ));
     }
     if sf_prev != Some(HeroId::SHADOW_DEMON) || sf_next != Some(HeroId::SHADOW_SHAMAN) {

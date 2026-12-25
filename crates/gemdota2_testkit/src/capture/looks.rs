@@ -15,6 +15,7 @@ use std::{fs, path::Path, sync::OnceLock};
 
 pub mod copies;
 pub mod rows;
+pub mod worn;
 
 const VIEWPORT: [u32; 2] = [1920, 1080];
 /// Ticks played before the one looked at. As many each time, for what stands around to have come as
@@ -363,6 +364,7 @@ pub fn last_hit_tick() -> u32 {
 pub fn staged_heroes() -> Vec<String> {
     let spells = FORM_STAGES.iter().chain(&BODY_STAGES);
     let spells = spells.chain(&copies::COPY_STAGES);
+    let spells = spells.chain(&worn::WORN_STAGES);
     let rows = rows::ROW_STAGES.iter().map(|row| &row.look);
     let casters = spells.chain(rows).map(|look| look.spell.caster);
     let faces = FACES.iter().map(|&(hero, _)| hero);

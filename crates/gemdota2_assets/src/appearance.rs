@@ -2,7 +2,9 @@
 //! cosmetics. Consumers share the same body, equipment, tags and replacements.
 use crate::{
     Error, HeroId, Link, Material, Model, NamedParticle, ParticleSet, Placement, Result, Scale,
-    TemplateId, Tier, schema::Id, wire::wire,
+    TemplateId, Tier,
+    schema::Id,
+    wire::{wire, wire_enum},
 };
 
 /// Styles are keys in an ordered KV block. Some shipped keys are nonnumeric.
@@ -114,6 +116,8 @@ pub struct Appearance {
     pub base: Part,
     pub equipment: Vec<Equipment>,
     pub changes: Vec<Visual>,
+    /// What its items have about them, such as the glow of eyes.
+    pub worn_effects: Vec<WornEffect>,
     pub portrait: Option<Portrait>,
     /// How its face moves on the portrait by itself, blinking and all.
     pub expression: Option<Expression>,
@@ -127,10 +131,77 @@ wire!(Appearance {
     base,
     equipment,
     changes,
+    worn_effects,
     portrait,
     expression,
     anim
 });
+
+/// A particle system that goes on for as long as the body it is on is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WornEffect {
+    pub system: NamedParticle,
+    /// Where its control points are.
+    pub points: Vec<BodyPoint>,
+}
+wire!(WornEffect { system, points });
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyPoint {
+    /// Which control point it is.
+    pub index: u8,
+    pub place: BodyPlace,
+    /// It moves on with the body.
+    pub follows: bool,
+    /// How far from its place it is, along the axes of that.
+    pub offset: [f32; 3],
+    /// How it is turned there, a quaternion.
+    pub turn: [f32; 4],
+}
+wire!(BodyPoint {
+    index,
+    place,
+    follows,
+    offset,
+    turn
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyPlace {
+    /// The middle of the world: such a point carries numbers.
+    World,
+    /// Where the body stands.
+    Origin,
+    /// An attachment of its model.
+    Attachment(String),
+    /// A bone of its model, which an attachment of something it wears hangs on.
+    Bone(String),
+}
+wire_enum!(BodyPlace {
+    0 => World,
+    1 => Origin,
+    2 => Attachment(name),
+    3 => Bone(name),
+});
+
+impl WornEffect {
+    fn validate(&self) -> Result<Id> {
+        let is_sound = |point: &BodyPoint| {
+            let name = match &point.place {
+                BodyPlace::World | BodyPlace::Origin => None,
+                BodyPlace::Attachment(name) | BodyPlace::Bone(name) => Some(name),
+            };
+            point.index < 64
+                && name.is_none_or(|name| !name.is_empty() && name.len() <= 128)
+                && point.offset.iter().all(|part| part.is_finite())
+                && point.turn.iter().all(|part| part.is_finite())
+        };
+        if self.points.len() > 64 || !self.points.iter().all(is_sound) {
+            return Err(Error::Invalid("points of a worn effect"));
+        }
+        Ok(self.system.set.id())
+    }
+}
 
 /// A scene of a face alone, over and over.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -416,6 +487,12 @@ impl Appearance {
             }
             refs.extend(change.particle.map(Link::id));
             refs.extend(change.model.map(Link::id));
+        }
+        if self.worn_effects.len() > 64 {
+            return Err(Error::Invalid("worn effects"));
+        }
+        for effect in &self.worn_effects {
+            refs.push(effect.validate()?);
         }
         if let Some(portrait) = &self.portrait {
             refs.extend(portrait.validate()?);

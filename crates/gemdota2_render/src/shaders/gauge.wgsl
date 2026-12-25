@@ -42,7 +42,8 @@ fn share_in_sight() -> f32 {
     }
     let camera = transpose(frame.camera);
     let half_side = style.proxy.w * sqrt(0.5);
-    let screen = vec2f(textureDimensions(scene_depth));
+    // The depth may be larger than what is drawn in it.
+    let screen = frame.viewport;
     let to_pixels = vec2f(0.5, -0.5) * screen / middle.w;
     let across = (frame.camera * vec4f(unit(camera[0].xyz, vec3f(0.0)) * half_side, 0.0)).xy * to_pixels;
     let up = (frame.camera * vec4f(unit(camera[1].xyz, vec3f(0.0)) * half_side, 0.0)).xy * to_pixels;

@@ -44,6 +44,7 @@ mod standing;
 mod textures;
 mod vertex;
 mod world;
+mod worn;
 
 pub use cache::{
     cook_abi_hex, cook_abi_key, cook_cache_key, cook_cache_key_hex, cook_cache_key_with,

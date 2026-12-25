@@ -610,7 +610,7 @@ impl LiveEffect {
     /// Whether it goes on with something of the match or the map, which need not tell since when.
     #[must_use]
     pub fn lasts(&self) -> bool {
-        self.is_lasting() || self.is_ambient()
+        self.is_lasting() || self.is_ambient() || self.is_worn()
     }
 
     /// Whether it was over long before a time.

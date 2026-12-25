@@ -47,6 +47,7 @@ impl LiveEffect {
                     }
             }
             EffectBinding::Windup(_) | EffectBinding::Burst => is_there(CpIndex::ORIGIN),
+            EffectBinding::Worn(worn) => worn.places().any(is_there),
             // These are asked for by who looks, or have a rule of their own.
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }

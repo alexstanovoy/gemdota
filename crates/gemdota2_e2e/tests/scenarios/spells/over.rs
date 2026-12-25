@@ -23,6 +23,8 @@ impl Patch {
     /// All that shows the map, with no part of the interface over it.
     const OPEN: Self = Self([[-300, -110], [200, 90]]);
     const MIDDLE: Self = Self([[-60, -45], [60, 45]]);
+    /// The way of a missile and where it lands, clear of who let it go.
+    const AHEAD: Self = Self([[-30, -110], [200, 90]]);
 
     /// Which of its pixels are further apart than `least` on two screens.
     fn apart(&self, native: &NativeHarness, viewers: [&Viewer; 2], least: u8) -> Vec<[i32; 2]> {
@@ -253,8 +255,9 @@ fn a_missile_that_landed_unseen_does_not_hang_in_the_air() {
             (id, only_for(leaves, stays, missile)),
             Expected::contract("no missile but those all others see", (id, Vec::new())),
         );
-        // A few sparks of what a hero wears begin anew. A missile covers hundreds of pixels.
-        let differs = Patch::OPEN.unlike(native, [&*leaves, &*stays]);
+        // What a hero wears begins anew, and a few sparks of it get as far. A missile covers hundreds
+        // of pixels.
+        let differs = Patch::AHEAD.unlike(native, [&*leaves, &*stays]);
         expect(
             (id, differs < 40),
             Expected::contract("both see the same", (id, true)),

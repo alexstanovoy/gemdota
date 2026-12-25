@@ -1,7 +1,7 @@
 //! Resident per-`UnitTemplateId` animation rigs and independent `EntityId`-keyed GPU `Animator`s.
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph & script decoding strictly to `hydrate`).
 use crate::{
-    effects::{Fallen, facing_quat},
+    effects::{Fallen, WornSystem, facing_quat},
     forms::{Form, Forms, Look},
     hydrate::{self, Anchor, AnchorPlace, Hydrated},
 };
@@ -200,6 +200,8 @@ pub struct ActorRig {
     pub attack_binding: Option<AttackBinding<'static>>,
     /// Every particle system its attack animations start.
     pub attack_particles: BTreeSet<String>,
+    /// What goes on about its body for as long as it is drawn.
+    pub worn: Arc<[WornSystem]>,
     pub pick_mesh: Option<PickMesh>,
     /// What particles cover its body by, scaled as it is drawn.
     pub hitboxes: Option<Arc<Hitboxes>>,
@@ -2142,18 +2144,24 @@ impl Cast {
             .map_or(ATTACK_ATTACHMENT, |anim| anim.attack_attachment)
     }
 
-    /// Every particle system the windups of the resident rigs may start.
-    pub fn attack_particles<'a>(
+    /// What a unit is drawn as, and what that has about it.
+    pub(crate) fn worn_by(&self, unit: EntityId) -> Option<(Look, &[WornSystem])> {
+        let look = self.anims.get(&unit)?.look;
+        Some((look, &self.rigs.get(&look)?.worn))
+    }
+
+    /// Every particle system the windups of the resident rigs may start, or their bodies have about
+    /// them.
+    pub fn attached_particles<'a>(
         &'a self,
         combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
     ) -> impl Iterator<Item = &'a str> {
         self.rigs.iter().flat_map(|(look, rig)| {
             let meta = combat_meta_of(look.template, combat_meta);
             let classed = meta.map_or(&[][..], |meta| &meta.windup_particles);
-            rig.attack_particles
-                .iter()
-                .chain(classed)
-                .map(String::as_str)
+            let worn = rig.worn.iter().map(|worn| &worn.system);
+            let own = rig.attack_particles.iter();
+            own.chain(classed).chain(worn).map(String::as_str)
         })
     }
 
@@ -2777,6 +2785,22 @@ impl<'a> ActorPoses<'a> {
         })
     }
 
+    /// The named bone of `unit` as it is drawn. None when it has no rig or its model no such bone.
+    #[must_use]
+    pub fn bone(
+        &self,
+        unit: &UnitSample<'_>,
+        terrain: &TerrainGrid,
+        name: &str,
+    ) -> Option<AttachmentPose> {
+        let root = root_of(unit, terrain);
+        self.posed(unit, false, |rig, bones| {
+            let place = model_to_world(rig, rig.held(root)) * bone_of(&rig.graph, bones, name)?;
+            let (_, rotation, position) = place.to_scale_rotation_translation();
+            Some(AttachmentPose { position, rotation })
+        })
+    }
+
     /// The named attachment of `unit` as what it throws leaves it: that of a swing is where
     /// build 7029 shows it.
     #[must_use]
@@ -2856,12 +2880,19 @@ fn attachment_of(
     name: &str,
 ) -> Option<AttachmentPose> {
     let attachment = rig.graph.attachment(name)?;
-    let model_to_world =
-        Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), root.rotation, root.position);
     let (_, rotation, position) = bones
-        .attachment_world(&rig.graph, attachment, model_to_world)?
+        .attachment_world(&rig.graph, attachment, model_to_world(rig, root))?
         .to_scale_rotation_translation();
     Some(AttachmentPose { position, rotation })
+}
+
+fn model_to_world(rig: &ActorRig, root: AttachmentPose) -> Mat4 {
+    Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), root.rotation, root.position)
+}
+
+/// Where a bone is in the space of its model.
+pub(crate) fn bone_of(graph: &SequenceGraph, bones: &BoneMatrices, name: &str) -> Option<Mat4> {
+    bones.model().get(graph.bone(name)?.index()).copied()
 }
 
 /// The bones of a body as it is at a time, in the space of its model.
@@ -3032,6 +3063,14 @@ fn attack_particles(graph: &SequenceGraph) -> BTreeSet<String> {
         .collect()
 }
 
+fn worn_systems(appearance: &Appearance) -> Arc<[WornSystem]> {
+    let worn = appearance.worn_effects.iter().map(|worn| WornSystem {
+        system: worn.system.path.clone(),
+        anchors: worn.points.iter().filter_map(Anchor::cooked).collect(),
+    });
+    worn.collect()
+}
+
 fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option<ActorRig> {
     let RigBuildContext {
         pack,
@@ -3125,6 +3164,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         cast_bindings,
         attack_binding,
         attack_particles,
+        worn: worn_systems(appearance),
         pick_mesh,
         hitboxes,
         wearables,

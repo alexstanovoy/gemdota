@@ -28,8 +28,8 @@ mod wire;
 
 pub use aligned::{AlignedBuf, AlignedBufMut, BulkBytes, BulkSlice, ByteSpan};
 pub use appearance::{
-    AnimBindings, Appearance, AttackAnimData, CastAnimData, Expression, ExpressionControl,
-    ExpressionMove, LoadoutPortrait, ModifierTier, Selection,
+    AnimBindings, Appearance, AttackAnimData, BodyPlace, BodyPoint, CastAnimData, Expression,
+    ExpressionControl, ExpressionMove, LoadoutPortrait, ModifierTier, Selection, WornEffect,
 };
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]

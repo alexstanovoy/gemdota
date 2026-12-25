@@ -49,6 +49,7 @@ mod news;
 mod rest;
 mod view;
 mod windup;
+mod worn;
 
 use acts::{Aims, CUT, Causes, FADE, Reading, Tie};
 pub(crate) use acts::{level_of, levels_by_scepter};
@@ -61,6 +62,8 @@ pub use news::HeardPing;
 pub(crate) use news::{Fallen, Hitters};
 pub use view::MapView;
 use windup::{Surroundings, Windup};
+pub use worn::WornSystem;
+use worn::{MAX_ACTIVE_WORN, Worn};
 
 const MAX_ACTIVE_ACT_EFFECTS: usize = 48;
 /// What ten heroes and their creeps wear in a fight.
@@ -97,6 +100,8 @@ enum EffectBinding {
         path: Path,
     },
     Windup(Windup),
+    /// Of what a unit wears.
+    Worn(Worn),
     Selection {
         unit_id: EntityId,
     },
@@ -384,7 +389,8 @@ pub struct EffectStage {
     epoch: Option<u64>,
     ambient: Ambient,
     unit_projectiles: BTreeMap<String, ParticleTree>,
-    windups: BTreeMap<String, AttachedEffect>,
+    /// Those that hold on to a body, whether windups start them or items have them.
+    attached: BTreeMap<String, AttachedEffect>,
     selection_defs: BTreeMap<String, ParticleTree>,
     pings: Vec<PingLook>,
     pings_set: u64,
@@ -392,6 +398,9 @@ pub struct EffectStage {
     pending_selection_flashes: Vec<EntityId>,
     active: VecDeque<LiveEffect>,
     next_act_id: u64,
+    next_worn_id: u64,
+    /// The units of the last frame.
+    worn_units: BTreeSet<EntityId>,
     next_projectile_id: u64,
     next_selection_id: u64,
     /// When the frame before was.
@@ -407,8 +416,9 @@ pub struct EffectHydrationScope<'a> {
     pub abilities: Option<&'a BTreeSet<AbilityId>>,
     pub items: Option<&'a BTreeSet<ItemId>>,
     pub units: Option<&'a BTreeSet<&'a str>>,
-    /// The particle systems windups may start. There are none without a list.
-    pub windups: Option<&'a BTreeSet<&'a str>>,
+    /// The particle systems that windups may start or bodies have about them. There are none without
+    /// a list.
+    pub attached: Option<&'a BTreeSet<&'a str>>,
     /// Whose falls have effects of their own.
     pub trees: Option<&'a Trees>,
 }
@@ -431,7 +441,7 @@ impl EffectStage {
         self.clear_active();
         self.book = Book::default();
         self.unit_projectiles.clear();
-        self.windups.clear();
+        self.attached.clear();
         self.selection_defs.clear();
         self.draws_dropped = 0;
         self.evicted_effects = 0;
@@ -472,6 +482,7 @@ impl EffectStage {
         self.active.clear();
         self.causes = None;
         self.known_units.clear();
+        self.worn_units.clear();
         self.aims.clear();
         self.last_sync = None;
     }
@@ -576,15 +587,15 @@ impl EffectStage {
             &mut self.unit_projectiles,
             hydrated,
         );
-        let mut windup_pending = false;
-        for &system in scope.windups.into_iter().flatten() {
-            if self.windups.contains_key(system) {
+        let mut attached_pending = false;
+        for &system in scope.attached.into_iter().flatten() {
+            if self.attached.contains_key(system) {
                 continue;
             }
             let (effect, pending) =
                 hydrate::compile_attached_effect(pack, assets, system, hydrated);
-            windup_pending |= pending;
-            self.windups
+            attached_pending |= pending;
+            self.attached
                 .extend(effect.map(|effect| (system.to_owned(), effect)));
         }
         let defs = &mut self.selection_defs;
@@ -611,7 +622,7 @@ impl EffectStage {
         let models = models.map(|&(_, model)| model);
         let models = models.filter(|model| hydrate::is_loaded(pack, assets, model.link));
         hydrated.particle_models = models.collect();
-        saw_pending || proj_pending || windup_pending || named_pending
+        saw_pending || proj_pending || attached_pending || named_pending
     }
 
     /// The effects in `scope`, of all that were compiled for this and earlier matches.
@@ -624,11 +635,11 @@ impl EffectStage {
             .unit_projectiles
             .iter()
             .filter(move |(name, _)| scope.units.is_none_or(|some| some.contains(name.as_str())));
-        let windups = scope.windups.into_iter().flatten();
-        let windups = windups.filter_map(|&system| Some(&self.windups.get(system)?.tree));
+        let attached = scope.attached.into_iter().flatten();
+        let attached = attached.filter_map(|&system| Some(&self.attached.get(system)?.tree));
         let projectiles = projectiles.map(|(_, tree)| tree);
         let selections = self.selection_defs.values();
-        acts.chain(projectiles).chain(windups).chain(selections)
+        acts.chain(projectiles).chain(attached).chain(selections)
     }
 
     fn runs(&self, id: FxEffectId) -> bool {
@@ -659,6 +670,7 @@ impl EffectStage {
             EffectBinding::Windup(_) => (MAX_ACTIVE_WINDUP_EFFECTS, |item| {
                 item.is_windup() && !item.run.rests
             }),
+            EffectBinding::Worn(_) => (MAX_ACTIVE_WORN, LiveEffect::is_worn),
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
             | EffectBinding::CastRange(_)
@@ -739,6 +751,7 @@ impl EffectStage {
             self.start_windups(&cues, figures.around);
             live_projectile_ids = self.sync_missiles(figures, game_micros);
             self.sync_lasting(figures, view, game_micros);
+            self.sync_worn(figures, view, game_micros);
             let now = GameTime::from_micros(game_micros);
             self.start_pings(&pings, figures.around.frame, terrain, now);
         }
@@ -967,6 +980,13 @@ impl EffectStage {
                         let actions = windup.follow(&mut item.points, figures.around);
                         item.run.is_let_go |= actions.contains(&FxAction::Release);
                         item.run.actions.extend_from_slice(actions);
+                    }
+                }
+                EffectBinding::Worn(worn) => {
+                    if let Some(figures) = figures
+                        && let Some(end) = worn.follow(&mut item.points, figures)
+                    {
+                        item.run.let_go(end);
                     }
                 }
                 EffectBinding::Projectile {
@@ -1362,6 +1382,9 @@ pub(crate) fn render_sim_into(
             draw.radius_scale = 1.0;
             draw.alpha_scale = 1.0;
             draw.look.color_scale = [1.0; 3];
+            if let (Some(proxy), Some(at)) = (&mut draw.look.visibility, batch.sighted_at()) {
+                proxy.center = at.to_array();
+            }
             sink.draws.push(ParticleDraw {
                 texture: link,
                 texture_key: ResidencyKey::from_link(link),

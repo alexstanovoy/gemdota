@@ -3,9 +3,9 @@ use super::*;
 use gemdota2_testkit::capture::looks::rows::RowStage;
 
 /// The mean colours of the quarters of a portrait: the two at its top, then those below them.
-type Quarters = [[i32; 3]; 4];
+pub(super) type Quarters = [[i32; 3]; 4];
 
-fn quarters(frame: &FrameCapture) -> Quarters {
+pub(super) fn quarters(frame: &FrameCapture) -> Quarters {
     let [left, top, width, height] = PORTRAIT.map(|side| side / 2);
     [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[column, row]| {
         let area = [
@@ -22,9 +22,10 @@ fn quarters(frame: &FrameCapture) -> Quarters {
 }
 
 /// How far apart two portraits are, on average over their quarters.
-fn distance(one: Quarters, other: Quarters) -> i32 {
-    let pairs = one.into_iter().flatten().zip(other.into_iter().flatten());
-    pairs.map(|(one, other)| (one - other).abs()).sum::<i32>() / 12
+pub(super) fn distance(one: &[[i32; 3]], other: &[[i32; 3]]) -> i32 {
+    let pairs = one.as_flattened().iter().zip(other.as_flattened());
+    let apart = pairs.map(|(one, other)| (one - other).abs()).sum::<i32>();
+    apart / one.as_flattened().len() as i32
 }
 
 /// The portraits of build 7029, by the names of the stages. Its HUD lays a mask over those of who is
@@ -227,9 +228,14 @@ fn every_form_looks_on_its_portrait_as_in_the_game() {
     for (id, filmed) in FILMED {
         let row = ROW_STAGES.iter().find(|row| row.look.spell.id == id);
         let frames = frames_of(row.expect("a stage that was filmed"));
-        let [before, during] = frames.map(|frame| distance(quarters(frame), filmed));
+        let [before, during] = frames.map(quarters);
+        let apart = distance(&during, &filmed);
         // At the most 22, for the light on a mound, and 18 of 25, for the head of a red dragon.
-        hold("as on film", during <= 24, (id, during));
+        hold("as on film", apart <= 24, (id, apart));
+        // The eyes of Terrorblade light up all but the first quarter with his form and without it, on
+        // film as well.
+        let told = if id == "form_terrorblade" { 1 } else { 4 };
+        let [before, during] = [before, during].map(|own| distance(&own[..told], &filmed[..told]));
         let is_nearer = during * 5 < before * 4;
         hold("unlike without the form", is_nearer, (id, before, during));
     }
@@ -242,7 +248,7 @@ fn every_level_of_a_form_has_a_look_of_its_own() {
         let lower = ROW_STAGES[..at].iter().filter(|own| own.cause == row.cause);
         for lower in lower {
             let [one, other] = [row, lower].map(|row| quarters(frames_of(row)[1]));
-            let apart = distance(one, other);
+            let apart = distance(&one, &other);
             let levels = (row.cause, lower.level, row.level);
             hold("levels look different", apart > 10, (levels, apart));
         }

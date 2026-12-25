@@ -33,6 +33,7 @@ fn rig(rare: Option<(&'static str, &'static str, u32, bool)>) -> ActorRig {
         cast_bindings: CastBindings::new_shared(Arc::clone(&graph), slots),
         attack_binding: None,
         attack_particles: BTreeSet::new(),
+        worn: Arc::from([]),
         pick_mesh: None,
         hitboxes: None,
         wearables: Vec::new(),

@@ -41,6 +41,20 @@ pub(super) fn mix(a: f64, b: f64, t: f64) -> f64 {
     libm::fma(fsub(b, a), t, a)
 }
 
+/// `v` turned by the quaternion `q`.
+pub(super) fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let [x, y, z, w] = q.map(f64::from);
+    let [vx, vy, vz] = v.map(f64::from);
+    let tx = fmul(2.0, fsub(fmul(y, vz), fmul(z, vy)));
+    let ty = fmul(2.0, fsub(fmul(z, vx), fmul(x, vz)));
+    let tz = fmul(2.0, fsub(fmul(x, vy), fmul(y, vx)));
+    [
+        fadd(fadd(vx, fmul(w, tx)), fsub(fmul(y, tz), fmul(z, ty))) as f32,
+        fadd(fadd(vy, fmul(w, ty)), fsub(fmul(z, tx), fmul(x, tz))) as f32,
+        fadd(fadd(vz, fmul(w, tz)), fsub(fmul(x, ty), fmul(y, tx))) as f32,
+    ]
+}
+
 /// Exact IEC 61966-2-1 sRGB `[0, ∞)` to linear transfer (`libm`-only).
 pub(super) fn srgb_to_linear(v: f64) -> f64 {
     if !v.is_finite() || v <= 0.0 {

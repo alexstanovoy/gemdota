@@ -2084,22 +2084,8 @@ struct ModelCombatGeom {
     bounds_radius: Option<f32>,
 }
 
-fn rotate_quat_vec3(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    use super::math::{fadd, fmul, fsub};
-    let [x, y, z, w] = q.map(f64::from);
-    let [vx, vy, vz] = v.map(f64::from);
-    let tx = fmul(2.0, fsub(fmul(y, vz), fmul(z, vy)));
-    let ty = fmul(2.0, fsub(fmul(z, vx), fmul(x, vz)));
-    let tz = fmul(2.0, fsub(fmul(x, vy), fmul(y, vx)));
-    [
-        fadd(fadd(vx, fmul(w, tx)), fsub(fmul(y, tz), fmul(z, ty))) as f32,
-        fadd(fadd(vy, fmul(w, ty)), fsub(fmul(z, tx), fmul(x, tz))) as f32,
-        fadd(fadd(vz, fmul(w, tz)), fsub(fmul(x, ty), fmul(y, tx))) as f32,
-    ]
-}
-
 fn rig_attachment_z(rig: &heatel::model::ModelRig, name: &str) -> Option<f32> {
-    use super::math::{fadd, fmul};
+    use super::math::{fadd, fmul, rotate};
     let att = rig
         .attachments
         .iter()
@@ -2121,7 +2107,7 @@ fn rig_attachment_z(rig: &heatel::model::ModelRig, name: &str) -> Option<f32> {
             fmul(f64::from(pos[1]), bs) as f32,
             fmul(f64::from(pos[2]), bs) as f32,
         ];
-        let rot = rotate_quat_vec3(bone.rotation, scaled);
+        let rot = rotate(bone.rotation, scaled);
         pos = [
             fadd(f64::from(rot[0]), f64::from(bone.position[0])) as f32,
             fadd(f64::from(rot[1]), f64::from(bone.position[1])) as f32,

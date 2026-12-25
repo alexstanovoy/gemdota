@@ -2315,8 +2315,8 @@ impl Client {
             let needed_templates_owned = self.needed_template_names();
             let needed_templates: BTreeSet<&str> =
                 needed_templates_owned.iter().map(String::as_str).collect();
-            let windups = self.cast.attack_particles(&self.unit_combat_meta);
-            let windups: BTreeSet<&str> = windups.collect();
+            let attached = self.cast.attached_particles(&self.unit_combat_meta);
+            let attached: BTreeSet<&str> = attached.collect();
             let saw_pending = self.effects.hydrate_scoped(
                 pack,
                 assets,
@@ -2325,7 +2325,7 @@ impl Client {
                     abilities: Some(&active_abilities),
                     items: Some(&self.requested_items),
                     units: Some(&needed_templates),
-                    windups: Some(&windups),
+                    attached: Some(&attached),
                     trees: Some(&self.trees),
                 },
                 &mut self.hydrated,
@@ -3548,6 +3548,12 @@ impl Client {
     #[cfg(feature = "snapshot")]
     pub fn still_faces(&mut self) {
         self.faces.are_still = true;
+    }
+
+    /// Draw bodies in panels without their smoke and fire, to see where the bodies themselves end.
+    #[cfg(feature = "snapshot")]
+    pub fn bare_portraits(&mut self) {
+        self.portrait_effects.are_off = true;
     }
 
     /// Every sound the mixer started since the last call. The first call begins to listen.
@@ -5995,9 +6001,19 @@ impl Client {
                         active_portrait_panels.insert(panel.panel_id);
                     }
                     let mut effect = ParticleFrame::default();
-                    if let Some(plays) = portrait.and_then(|portrait| portrait.effect.as_ref())
-                        && let Some(anim) = self.portrait_animators.get(&panel.panel_id)
-                    {
+                    let own = portrait.and_then(|portrait| portrait.effect.as_ref());
+                    let own = own.map(|system| portrait_effects::Plays {
+                        system,
+                        anchors: None,
+                    });
+                    let worn = appearance.worn_effects.iter().map(|worn| {
+                        let anchors = worn.points.iter().filter_map(hydrate::Anchor::cooked);
+                        portrait_effects::Plays {
+                            system: &worn.system,
+                            anchors: Some(anchors.collect()),
+                        }
+                    });
+                    if let Some(anim) = self.portrait_animators.get(&panel.panel_id) {
                         let body = portrait_effects::Body {
                             panel: panel.panel_id,
                             anim,
@@ -6011,7 +6027,8 @@ impl Client {
                         let known = (pack, assets);
                         let hydrated = &mut self.hydrated;
                         let effects = &mut self.portrait_effects;
-                        effect = effects.play(known, hydrated, plays, &body, ui_fx_micros);
+                        let plays: Vec<_> = own.into_iter().chain(worn).collect();
+                        effect = effects.play(known, hydrated, &plays, &body, ui_fx_micros);
                     }
                     overlay.offscreen.scene_panels.push(ScenePanelPass {
                         panel_id: panel.panel_id,
