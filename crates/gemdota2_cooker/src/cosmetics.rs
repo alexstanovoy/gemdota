@@ -81,6 +81,14 @@ struct Item {
     changes: Vec<Change>,
 }
 
+impl Item {
+    /// Whether it is nothing but effects that no match shows.
+    fn is_of_loadout_alone(&self) -> bool {
+        let is_unseen = |change: &Change| change.is_set("spawn_in_loadout_only");
+        self.model.is_none() && !self.changes.is_empty() && self.changes.iter().all(is_unseen)
+    }
+}
+
 struct Style {
     model: Option<String>,
     skin: u16,
@@ -267,10 +275,13 @@ impl Cosmetics {
             } else {
                 continue;
             };
-            // The item file gives one unit two default items for a slot by mistake (the second is
-            // an effect of another hero's ward). A slot holds one, and the first is its own.
             if !slots.insert(&item.slot) {
-                continue;
+                // The item file gives a unit the effect of another hero's ward by mistake, beside its
+                // own. Only the page of a hero would show it. Any other second item is an error.
+                if item.default && item.is_of_loadout_alone() {
+                    continue;
+                }
+                return Err(Error::Invalid("two items for a slot"));
             }
             result.push(self.active(selection)?);
         }
@@ -1112,6 +1123,47 @@ mod tests {
         assert!(refused.contains("model_player9"), "{refused}");
         row.items = None;
         assert!(worn(&row).expect("its looks").is_empty());
+    }
+
+    #[test]
+    fn a_second_default_item_is_left_out_only_when_no_match_would_show_it() {
+        let install = Install::open(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let install = install.expect("open install");
+        let mut cosmetics = Cosmetics::read(&install).expect("read items_game.txt");
+        let slots_of = |cosmetics: &Cosmetics, unit: &str| {
+            let items = cosmetics.by_hero[unit]
+                .iter()
+                .map(|id| &cosmetics.items[id]);
+            let items = items.filter(|item| item.default);
+            items.map(|item| item.slot.clone()).collect::<Vec<_>>()
+        };
+        let has_two = |unit: &&String| {
+            let slots = slots_of(&cosmetics, unit);
+            slots.iter().collect::<BTreeSet<_>>().len() < slots.len()
+        };
+        let units: Vec<_> = cosmetics.by_hero.keys().filter(has_two).cloned().collect();
+        let [unit] = &units[..] else {
+            panic!("one unit has two default items for a slot: {units:?}");
+        };
+        let worn = cosmetics.select(unit, &[]).expect("the known mistake");
+        let worn: Vec<_> = worn.iter().map(|worn| worn.selection.id()).collect();
+        let left_out = cosmetics.by_hero[unit].iter().copied();
+        let left_out = left_out.filter(|id| cosmetics.items[id].default && !worn.contains(id));
+        let left_out: Vec<_> = left_out.collect();
+        assert_eq!(left_out.len(), 1);
+        for change in &mut cosmetics.items.get_mut(&left_out[0]).expect("it").changes {
+            change
+                .fields
+                .retain(|field| field.name != "spawn_in_loadout_only");
+        }
+        let refused = cosmetics
+            .select(unit, &[])
+            .err()
+            .expect("a second item in earnest");
+        assert!(
+            refused.to_string().contains("two items for a slot"),
+            "{refused}"
+        );
     }
 
     #[test]
