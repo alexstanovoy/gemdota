@@ -485,12 +485,26 @@ impl Shaper<'_> {
             width += glyph.advance;
             out.missing += usize::from(glyph.glyph == 0 && !glyph.inline_image);
         }
+        // The spacing after the last letter counts for nothing where a line is put into the middle or at
+        // the end. A label as wide as its text has the room of two behind that letter all the same.
+        let behind = self.spacing_after(&out.glyphs[first..]);
         out.lines.push(Line {
             glyphs: first..out.glyphs.len(),
-            width,
+            width: width - behind,
             baseline,
         });
-        out.size[0] = out.size[0].max(width);
+        out.size[0] = out.size[0].max(width + behind);
+    }
+
+    /// The letter spacing that a line ends with.
+    fn spacing_after(&self, line: &[Glyph]) -> U {
+        let last = line.last().filter(|glyph| !glyph.inline_image);
+        last.filter(|glyph| glyph.advance != U::ZERO)
+            .map_or(U::ZERO, |glyph| {
+                let at = glyph.cluster as usize;
+                let run = self.runs.iter().find(|run| run.run.bytes.contains(&at));
+                run.map_or(self.spacing, |run| run.spacing)
+            })
     }
 
     fn apply_ellipsis(&mut self, max_width: U, out: &mut Label) {

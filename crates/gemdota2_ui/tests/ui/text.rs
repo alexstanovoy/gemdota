@@ -480,6 +480,68 @@ fn lines_too_low_for_their_letters_close_up_in_a_box_that_stays_as_high() {
     }
 }
 
+/// Labels of build 7029 with 0, 1, 1.5, 2, 3, 4 and 5 pixels between their letters. The first letter stays
+/// where it is, and there is the room of two spacings behind the last one. In a label of 200 pixels that has
+/// its text in the middle or at the end nothing is behind it.
+#[test]
+fn letters_are_spaced_as_in_the_game() {
+    const SPACINGS: [f32; 7] = [0.0, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0];
+    // (text, size, how wide the labels are, how far from the left the text in the middle starts)
+    let measured = [
+        (
+            "HHH",
+            16,
+            [33, 37, 39, 41, 45, 49, 53],
+            [84, 83, 82, 82, 81, 80, 79],
+        ),
+        (
+            "HHH",
+            18,
+            [36, 40, 42, 44, 48, 52, 56],
+            [82, 81, 81, 80, 79, 78, 77],
+        ),
+        (
+            "HHH",
+            20,
+            [42, 46, 48, 50, 54, 58, 62],
+            [79, 78, 78, 77, 76, 75, 74],
+        ),
+    ];
+    for (text, size, widths, starts) in measured {
+        let shown = |rules: &str| {
+            let mut fonts = Fonts::default();
+            let regular = font("radiance-regular");
+            fonts.add("Face", 400, false, regular).unwrap();
+            let style = format!("font-family: Face; font-size: {size}px; {rules}");
+            let mut ui = label(text, &style);
+            ui.set_fonts(Arc::new(fonts));
+            ui.flush();
+            let row = &ui.panels()[0];
+            let [first, .., last] = &row.label.as_ref().unwrap().glyphs[..] else {
+                panic!("a label with letters");
+            };
+            let width = row.geometry.rect.size[0];
+            // Every letter is as wide as an H, whose sides are alike.
+            (
+                width,
+                first.origin[0],
+                width - last.origin[0] - first.advance,
+            )
+        };
+        for ((spacing, width), start) in SPACINGS.into_iter().zip(widths).zip(starts) {
+            let rule = format!("letter-spacing: {spacing}px;");
+            let context = format!("{text} of {size} with {spacing}");
+            let (fitting, at, _) = shown(&rule);
+            assert_eq!((fitting, at), (U::px(width), U::ZERO), "{context}");
+            let (_, at, _) = shown(&format!("{rule} width: 200px; text-align: center;"));
+            assert_eq!(at, U::px(start), "{context} in the middle");
+            let (_, _, behind) = shown(&format!("{rule} width: 200px; text-align: right;"));
+            let behind = behind + U::from_raw((spacing * 64.0) as i32);
+            assert_eq!(behind, U::ZERO, "{context} at the end");
+        }
+    }
+}
+
 /// Where the game (build 7029) starts letters in the middle of something with an odd number of pixels
 /// left: the half of one is dropped above them, and is one more on their left. Between two pixels the
 /// letters would be soft.
