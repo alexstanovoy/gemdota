@@ -1426,8 +1426,8 @@ effect	modifier_sven_warcry	sven_warcry	particles/units/heroes/hero_sven/sven_wa
 effect	modifier_sven_warcry_barrier	sven_warcry	particles/units/heroes/hero_sven/sven_warcry_barrier.vpcf	effect	0=bearer@overhead 1=bearer	code
 effect	modifier_tango_heal	item_tango	particles/items_fx/healing_tango.vpcf	effect	0=bearer	code
 effect	modifier_techies_land_mine	techies_land_mines	particles/generic_hero_status/status_invisibility_start.vpcf	effect	0=bearer	code
+# It looks like Veil of Discord from outside only: the game never runs status_effect_veil on whoever a mine burns.
 effect	modifier_techies_land_mine_burn	techies_land_mines	particles/items2_fx/veil_of_discord_debuff.vpcf	effect	0=bearer	code
-effect	modifier_techies_land_mine_burn	techies_land_mines	particles/status_fx/status_effect_veil.vpcf	effect	0=bearer	code
 effect	modifier_techies_reactive_tazer	techies_reactive_tazer	particles/status_fx/status_effect_techies_tazer.vpcf	after:$duration	0=still:bearer 1=$explosion_radius,$explosion_radius,$explosion_radius	383
 effect	modifier_techies_reactive_tazer	techies_reactive_tazer	particles/units/heroes/hero_techies/techies_tazer.vpcf	after:$duration	0=bearer 15?=255,175,0 16=0,0,0	384
 effect	modifier_techies_reactive_tazer_disarmed	techies_reactive_tazer	particles/units/heroes/hero_techies/techies_tazer_target.vpcf	effect	0=caster@attach_attack1	350
