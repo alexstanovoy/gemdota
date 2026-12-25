@@ -107,6 +107,8 @@ pub struct AudioStage {
     pub(crate) library: Library,
     /// The newest chat line and the last refusal that have been sounded.
     heard: feedback::Heard,
+    /// Whether a line that others write is heard as it comes.
+    sounds_chat: bool,
     last_audio_at: Option<Instant>,
     /// Every sound the mixer started since a test began to listen.
     #[cfg(any(test, feature = "snapshot"))]
@@ -148,6 +150,7 @@ impl AudioStage {
             clip_decode_errors: 0,
             library: Library::default(),
             heard: feedback::Heard::default(),
+            sounds_chat: false,
             last_audio_at: Some(at),
             #[cfg(any(test, feature = "snapshot"))]
             sounded: None,

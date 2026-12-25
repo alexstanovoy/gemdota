@@ -1582,7 +1582,7 @@ pub fn resolve_map_minimap(
     assets: &Assets,
     boot: &BootDescriptor,
     match_desc: Option<&MatchDescriptor>,
-    active_map: Option<dotaoss_proto::MapId>,
+    (active_map, is_realistic): (Option<dotaoss_proto::MapId>, bool),
     texture_links: &mut Vec<Link<Texture>>,
 ) -> Option<(Option<UiImage>, Option<[i32; 4]>)> {
     let map_assets = active_map_assets(Some(boot), active_map);
@@ -1593,10 +1593,11 @@ pub fn resolve_map_minimap(
     {
         return None;
     }
-    let minimap = match map_assets
-        .as_ref()
-        .and_then(|m| m.minimap)
-        .or_else(|| match_desc.and_then(|m| m.minimap))
+    let realistic = map_assets.as_ref().and_then(|m| m.realistic_minimap);
+    let minimap = match realistic
+        .filter(|_| is_realistic)
+        .or_else(|| map_assets.as_ref()?.minimap)
+        .or_else(|| match_desc?.minimap)
     {
         Some(link) => late_hud_image(pack, assets, texture_links, link)?,
         None => None,

@@ -10,11 +10,13 @@ use crate::api::{
     WorldFrame,
 };
 use crate::input::{Binding, item_at};
+use crate::keys::SquadCommand;
+use crate::squad::GroupAct;
 use aim::Drag;
 pub use aim::{AimShape, CastAim};
 use dotaoss_core::{ability_aimed_right, admission::TargetingContext};
 use dotaoss_proto::{
-    AbilitySlot, Aim, AlternateAction, Audience, EntityId, RejectReason, SlotId, Target,
+    AbilitySlot, Aim, AlternateAction, Audience, EntityId, RejectReason, SlotId, Target, UnitView,
     UpgradeKind, Vec2,
 };
 pub use pointer::{Gesture, Hover, PointerError, PointerInput};
@@ -55,7 +57,7 @@ pub enum KeyRoute {
     IssueBatch(alloc::vec::Vec<Input>),
 }
 
-/// How the player wants abilities and items to be cast.
+/// How the player wants what a key calls to be aimed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CastPreferences {
     /// Cast at the cursor as soon as the key is pressed.
@@ -68,6 +70,35 @@ pub struct CastPreferences {
     pub double_tap: Duration,
     /// ALT with the key does at once what pressing it twice does.
     pub alt_double_tap: bool,
+    /// What is cast at the cursor goes off as its key goes down, and not as it comes up.
+    pub quick_on_press: bool,
+    pub quick_attack: bool,
+    pub quick_move: bool,
+    /// ALT with a click on the ground walks straight there.
+    pub alt_moves_straight: bool,
+    /// The click of the right button that calls off an aim is an order as well.
+    pub moves_after_cancel: bool,
+    pub on_ally: OnAlly,
+}
+
+/// What of the right button on an ally is meant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnAlly {
+    #[default]
+    Follow,
+    Attack,
+    /// Attack one that may be denied, and follow any other.
+    Deny,
+}
+
+impl OnAlly {
+    fn attacks(self, ally: &UnitView) -> bool {
+        match self {
+            Self::Follow => false,
+            Self::Attack => true,
+            Self::Deny => dotaoss_core::is_deniable(ally.kind, ally.hp, ally.max_hp),
+        }
+    }
 }
 
 impl Default for CastPreferences {
@@ -79,6 +110,12 @@ impl Default for CastPreferences {
             double_tap_items: true,
             double_tap: Duration::from_nanos(600_000_000),
             alt_double_tap: true,
+            quick_on_press: true,
+            quick_attack: false,
+            quick_move: false,
+            alt_moves_straight: false,
+            moves_after_cancel: true,
+            on_ally: OnAlly::Follow,
         }
     }
 }
@@ -95,6 +132,8 @@ enum Press {
 enum Intent {
     Scan,
     Move,
+    MoveDirection,
+    Patrol,
     Attack,
     Spell(Binding),
 }
@@ -251,6 +290,19 @@ impl InputRouter {
         repeat: bool,
         snap: &MatchSnapshot<'_>,
     ) -> Result<KeyRoute, InputError> {
+        if snap.authority.seat.is_some()
+            && let Some(command) = self.keys.squad_command(chord)
+        {
+            if repeat {
+                return Ok(KeyRoute::Consumed);
+            }
+            let input = match command {
+                SquadCommand::Group(number, act) => Input::Group { number, act },
+                SquadCommand::StepBack => Input::CycleSelectedPrev,
+            };
+            self.cancel();
+            return Ok(KeyRoute::Issue(input));
+        }
         let Some((key, shift)) = self.keys.command(chord) else {
             return Ok(KeyRoute::Ignored);
         };
@@ -269,16 +321,12 @@ impl InputRouter {
             }
             Hotkey::CycleSelected | Hotkey::CycleSelectedPrev => {
                 if snap.authority.seat.is_some() {
-                    return if snap.selected_units.len() > 1 {
-                        let input = if key == Hotkey::CycleSelectedPrev {
-                            Input::CycleSelectedPrev
-                        } else {
-                            Input::CycleSelected
-                        };
-                        Ok(KeyRoute::Issue(input))
+                    self.cancel();
+                    return Ok(KeyRoute::Issue(if key == Hotkey::CycleSelectedPrev {
+                        Input::CycleSelectedPrev
                     } else {
-                        Ok(KeyRoute::Consumed)
-                    };
+                        Input::CycleSelected
+                    }));
                 }
                 return Ok(KeyRoute::Scoreboard(true));
             }
@@ -316,8 +364,14 @@ impl InputRouter {
         };
         let route =
             self.route_seated_key(key, shift, frame, seat, snap.selected_unit, Some(snap.at));
-        if let Ok(KeyRoute::Quick(Aim::Vector)) = route {
-            self.held = Some(chord);
+        if let Ok(KeyRoute::Quick(aim)) = route {
+            let waits = aim != Aim::Vector && !self.preferences.quick_on_press;
+            if waits || aim == Aim::Vector {
+                self.held = Some(chord);
+            }
+            if waits {
+                return Ok(KeyRoute::Aim(aim));
+            }
         }
         route
     }
@@ -463,6 +517,30 @@ impl InputRouter {
                     unit.observation().id,
                 )));
             }
+            Hotkey::SelectAll { with_hero } => {
+                self.cancel();
+                return Ok(KeyRoute::Issue(Input::SelectAll { with_hero }));
+            }
+            Hotkey::SelectAlly(place) => {
+                self.cancel();
+                let side = frame.players().iter().find(|player| player.slot == seat);
+                let side = side.ok_or(InputError::NoHero)?.team;
+                // By their places in the top bar, where the player has one as well.
+                let mut allies = frame.players().iter().filter(|ally| ally.team == side);
+                let ally = allies.nth(usize::from(place)).ok_or(InputError::NoHero)?;
+                let ally = frame.hero(ally.slot).ok_or(InputError::NoHero)?;
+                let ally = ally.observation().id;
+                return Ok(KeyRoute::Issue(Input::Select(frame.presented(), ally)));
+            }
+            Hotkey::Group(number) => {
+                self.cancel();
+                let act = if shift {
+                    GroupAct::Add
+                } else {
+                    GroupAct::Select
+                };
+                return Ok(KeyRoute::Issue(Input::Group { number, act }));
+            }
             Hotkey::CycleSelected => {
                 self.cancel();
                 return Ok(KeyRoute::Issue(Input::CycleSelected));
@@ -495,6 +573,8 @@ impl InputRouter {
         let stamp = frame.presented();
         let intent = match key {
             Hotkey::Move => Intent::Move,
+            Hotkey::MoveDirection => Intent::MoveDirection,
+            Hotkey::Patrol => Intent::Patrol,
             Hotkey::Attack => Intent::Attack,
             Hotkey::Hold | Hotkey::Stop => {
                 self.cancel();
@@ -535,7 +615,16 @@ impl InputRouter {
             shift,
             drag: None,
         });
-        Ok(KeyRoute::Aim(Aim::Point))
+        let is_quick = match intent {
+            Intent::Move => self.preferences.quick_move,
+            Intent::Attack => self.preferences.quick_attack,
+            _ => false,
+        };
+        Ok(if is_quick {
+            KeyRoute::Quick(Aim::Point)
+        } else {
+            KeyRoute::Aim(Aim::Point)
+        })
     }
 
     pub fn key_up(&mut self, chord: Chord) -> KeyRoute {
@@ -678,6 +767,8 @@ impl InputRouter {
         let action = match pending.intent {
             Intent::Scan => unreachable!("team scan does not require a body"),
             Intent::Move => Action::Move(ground()?),
+            Intent::MoveDirection => Action::MoveDirection(ground()?),
+            Intent::Patrol => Action::Patrol(ground()?),
             Intent::Attack => Action::Attack(match target {
                 Some(unit) => unit,
                 None => Target::Pos(ground()?),

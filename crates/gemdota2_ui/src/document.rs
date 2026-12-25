@@ -508,6 +508,11 @@ impl Ui {
                 let piece = Xml {
                     kind: "Panel".into(),
                     id: Some(part_id.into()),
+                    // The sheet of the game knows the knob by its class.
+                    classes: (part_id == "SliderThumb")
+                        .then(|| part_id.into())
+                        .into_iter()
+                        .collect(),
                     attributes: vec![Attribute {
                         name: "hittest".into(),
                         value: "false".into(),

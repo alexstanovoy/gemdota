@@ -5,7 +5,7 @@ use crate::{
     style::decimal,
 };
 use heatel::panorama::{Attribute, Panel as Xml, StyleInclude};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SETTINGS_CSS: &str = include_str!("../../assets/menu/settings.css");
 
@@ -100,6 +100,9 @@ pub struct Settings {
     active_subsection: Option<PanelId>,
     controls: Controls<SettingAction>,
     search_query: String,
+    /// What is kept out of sight, as nothing in it would do anything.
+    idle: BTreeSet<PanelId>,
+    hover_classes: Vec<HoverClass>,
 }
 
 const ABILITY_BAR_SLOTS: [(&str, &str); 6] = [
@@ -108,7 +111,10 @@ const ABILITY_BAR_SLOTS: [(&str, &str); 6] = [
     ("AbilityPrimary3", "3"),
     ("AbilitySecondary1", "4"),
     ("AbilitySecondary2", "5"),
-    ("AbilityUltimate", "U"),
+    (
+        "AbilityUltimate",
+        "#dota_settings_ability_ultimate_hotkey_label",
+    ),
 ];
 
 const INVENTORY_BAR_SLOTS: [&str; 8] = [
@@ -560,11 +566,8 @@ fn bind_stock_placeholders(ui: &mut Ui) -> Result<(), Error> {
         set_optional_var(ui.string(ability_bar, "selected_hero", hero_text))?;
         for &(bind_name, symbol) in &ABILITY_BAR_SLOTS {
             if let Ok(slot_id) = ui.resolve(ability_bar, bind_name) {
-                set_optional_var(ui.string(
-                    slot_id,
-                    "ability_text",
-                    UiText::Player(PlayerText::new(symbol).expect("valid symbol")),
-                ))?;
+                let symbol = resolve_token_or_player(ui, symbol).expect("valid symbol");
+                set_optional_var(ui.string(slot_id, "ability_text", symbol))?;
                 set_optional_var(ui.string(
                     slot_id,
                     "key",
@@ -622,7 +625,288 @@ fn bind_stock_placeholders(ui: &mut Ui) -> Result<(), Error> {
     Ok(())
 }
 
+/// What a panel is to its neighbours in a column of settings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The name of all settings down to the next heading or line.
+    Heading,
+    /// The name of the one group of choices below it.
+    Title,
+    Line,
+    Gap,
+    Idle,
+    Shown,
+}
+
+impl Part {
+    fn of(row: &crate::Panel, rows: &[crate::Panel], is_idle: bool, has_settings: bool) -> Self {
+        let has_class = |row: &crate::Panel, start: &str| {
+            row.classes.iter().any(|class| class.starts_with(start))
+        };
+        let mut inside = rows
+            .iter()
+            .filter(|inner| inner.parent == Some(row.id))
+            .peekable();
+        if is_idle {
+            Self::Idle
+        } else if has_settings {
+            Self::Shown
+        } else if has_class(row, "HorizontalRadioGroupTitle") {
+            Self::Title
+        } else if has_class(row, "SettingsSectionDivider") {
+            Self::Line
+        } else if row.kind == "Panel" && row.name.is_none() && inside.peek().is_none() {
+            Self::Gap
+        } else if std::iter::once(row)
+            .chain(inside)
+            .any(|row| has_class(row, "SettingsSectionSubSubtitle"))
+        {
+            Self::Heading
+        } else {
+            Self::Shown
+        }
+    }
+}
+
+/// What has nothing left to stand by in a column, top to bottom, that lost its idle settings:
+/// headings over nothing, lines with nothing on one side, and the gaps below what is gone.
+fn left_over(parts: &[(PanelId, Part)]) -> Vec<PanelId> {
+    let mut gone = Vec::new();
+    let is_named = |at: usize, part: Part| {
+        let mut below = parts[at + 1..].iter().map(|&(_, part)| part);
+        let ends = [Part::Heading, Part::Line];
+        match part {
+            Part::Title => below.find(|&part| part != Part::Gap) != Some(Part::Idle),
+            _ => {
+                let mut named = below.take_while(|part| !ends.contains(part)).peekable();
+                named.peek().is_none() || named.any(|part| part == Part::Shown)
+            }
+        }
+    };
+    let is_shown = |&(_, part): &(PanelId, Part)| part == Part::Shown;
+    let mut is_above = false;
+    let mut is_last_gone = false;
+    for (at, &(id, part)) in parts.iter().enumerate() {
+        let is_gone = match part {
+            Part::Heading | Part::Title => !is_named(at, part),
+            Part::Line => !is_above || !parts[at + 1..].iter().any(is_shown),
+            Part::Gap => is_last_gone,
+            Part::Idle => true,
+            Part::Shown => false,
+        };
+        if is_gone && part != Part::Idle {
+            gone.push(id);
+        }
+        is_above = (is_above && (part != Part::Line || is_gone)) || part == Part::Shown;
+        is_last_gone = is_gone;
+    }
+    gone
+}
+
+/// A class that a panel has, or has not, for as long as the pointer is over another.
+#[derive(Clone, Debug)]
+struct HoverClass {
+    over: PanelId,
+    panel: PanelId,
+    class: String,
+    is_added: bool,
+}
+
+/// What the layout does as the pointer comes: `AddStyle( panel, class ); RemoveStyle( panel, class )`.
+fn hover_classes(ui: &Ui) -> Result<Vec<HoverClass>, Error> {
+    let mut found = Vec::new();
+    for row in ui.descendants(ui.root())? {
+        let Some(steps) = row.attr("onmouseover") else {
+            continue;
+        };
+        for step in steps.split(';').map(str::trim) {
+            let (is_added, step) = match (
+                step.strip_prefix("AddStyle("),
+                step.strip_prefix("RemoveStyle("),
+            ) {
+                (Some(step), _) => (true, step),
+                (_, Some(step)) => (false, step),
+                _ => continue,
+            };
+            let names = step
+                .strip_suffix(')')
+                .and_then(|names| names.split_once(','));
+            let Some((name, class)) = names.map(|(name, class)| (name.trim(), class.trim())) else {
+                return Err(Error::InvalidBinding(
+                    "a class for the pointer without a panel",
+                ));
+            };
+            let panel = ui.named(name)?;
+            let (over, class) = (row.id, class.to_owned());
+            found.push(HoverClass {
+                over,
+                panel,
+                class,
+                is_added,
+            });
+        }
+    }
+    Ok(found)
+}
+
 impl Settings {
+    /// Shows what the window has for the place of the pointer.
+    pub fn follow_pointer(&mut self) -> Result<(), Error> {
+        for HoverClass {
+            over,
+            panel,
+            class,
+            is_added,
+        } in &self.hover_classes
+        {
+            let is_over = self.ui.panel(*over)?.state.hovered;
+            self.ui.toggle(*panel, class, is_over == *is_added)?;
+        }
+        Ok(())
+    }
+
+    /// Show only the settings that `has_effect` knows by their names, and what is around them. Of the
+    /// choices of a setting, `idle_choices` are left out: its name and the value of each.
+    pub fn show_only(
+        &mut self,
+        has_effect: impl Fn(&str) -> bool,
+        idle_choices: &[(&str, &str)],
+    ) -> Result<(), Error> {
+        let works: BTreeMap<PanelId, bool> = self
+            .fields
+            .iter()
+            .map(|field| (field.panel, has_effect(&field.name)))
+            .collect();
+        let is_idle = |field: &Field, value: &str| {
+            idle_choices.contains(&(field.name.as_str(), value)) || !works[&field.panel]
+        };
+        let mut idle = BTreeSet::new();
+        for field in &self.fields {
+            match &field.kind {
+                FieldKind::Choice(choices) => {
+                    let choices = choices.iter().filter(|(_, value)| is_idle(field, value));
+                    idle.extend(choices.map(|&(panel, _)| panel));
+                }
+                FieldKind::DropDown => {
+                    for &option in self.ui.dropdown_options(field.panel)? {
+                        let row = self.ui.panel(option)?;
+                        let value = row.attr("value").or(row.name.as_deref());
+                        if value.is_some_and(|value| is_idle(field, value)) {
+                            idle.insert(option);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for entry in &self.nav_tree {
+            let mut is_section_used = false;
+            for sub in &entry.sub_entries {
+                let is_used = self.gather_idle(sub.target, &works, &has_effect, &mut idle)?;
+                is_section_used |= is_used;
+                if !is_used {
+                    idle.extend([sub.target, sub.wrapper]);
+                }
+            }
+            if !is_section_used {
+                idle.extend([entry.section, entry.wrapper, entry.sub_container]);
+            }
+        }
+        for &panel in &idle {
+            self.ui.set_visible(panel, false)?;
+        }
+        self.idle = idle;
+        let first = self
+            .nav_tree
+            .iter()
+            .find(|entry| !self.idle.contains(&entry.section));
+        if let Some(section) = first.map(|entry| entry.section) {
+            self.select(section)?;
+        }
+        Ok(())
+    }
+
+    /// Finds the outermost panels of a subsection in which nothing works, and says whether anything
+    /// in it does.
+    fn gather_idle(
+        &self,
+        subsection: PanelId,
+        works: &BTreeMap<PanelId, bool>,
+        has_effect: &impl Fn(&str) -> bool,
+        idle: &mut BTreeSet<PanelId>,
+    ) -> Result<bool, Error> {
+        let rows = self.ui.descendants(subsection)?;
+        // For each panel, how many settings are in it and how many of them work.
+        let mut counts: BTreeMap<PanelId, [usize; 2]> = BTreeMap::new();
+        let parents: BTreeMap<_, _> = rows.iter().map(|row| (row.id, row.parent)).collect();
+        let is_of_field = |mut id: PanelId| {
+            while let Some(Some(parent)) = parents.get(&id) {
+                if works.contains_key(parent) {
+                    return true;
+                }
+                id = *parent;
+            }
+            false
+        };
+        for row in rows {
+            let is_button = matches!(row.kind.as_str(), "Button" | "TextButton")
+                && row.attr("onactivate").is_some();
+            let is_reset = row
+                .classes
+                .iter()
+                .any(|class| class == "ResetDefaultsButton");
+            let does = match works.get(&row.id) {
+                Some(&does) => does,
+                None if is_button && !is_reset && !is_of_field(row.id) => {
+                    row.name.as_deref().is_some_and(has_effect)
+                }
+                None => continue,
+            };
+            let mut at = Some(row.id);
+            while let Some(id) = at {
+                let [all, working] = counts.entry(id).or_default();
+                *all += 1;
+                *working += usize::from(does);
+                at = parents
+                    .get(&id)
+                    .copied()
+                    .flatten()
+                    .filter(|_| id != subsection);
+            }
+        }
+        for row in rows.iter().filter(|row| row.id != subsection) {
+            let is_idle = |id| {
+                counts
+                    .get(&id)
+                    .is_some_and(|&[all, working]| all > 0 && working == 0)
+            };
+            if is_idle(row.id) && !row.parent.is_some_and(|parent| idle.contains(&parent)) {
+                idle.insert(row.id);
+            }
+        }
+        let is_around = |id| !works.contains_key(id) && counts.get(id).is_some_and(|n| n[1] > 0);
+        for row in rows.iter().filter(|row| is_around(&row.id)) {
+            let inside = rows.iter().filter(|inner| inner.parent == Some(row.id));
+            let parts: Vec<_> = inside
+                .map(|inner| {
+                    let is_idle = idle.contains(&inner.id);
+                    let part = Part::of(inner, rows, is_idle, counts.contains_key(&inner.id));
+                    (inner.id, part)
+                })
+                .collect();
+            idle.extend(left_over(&parts));
+        }
+        Ok(counts
+            .get(&subsection)
+            .is_some_and(|&[_, working]| working > 0))
+    }
+
+    /// Whether a setting is there for the player to change.
+    #[must_use]
+    pub fn is_shown(&self, field: &Field) -> bool {
+        !self.is_in_idle(field.panel)
+    }
+
     /// Show the whole window at once, also if it was on its way out.
     pub fn open(&mut self) -> Result<(), Error> {
         for panel in self.window()? {
@@ -1015,6 +1299,7 @@ impl Settings {
         controls.bind(&mut ui, close_btn, SettingAction::Close, 0)?;
         let clear_search = ui.named("SettingsNavigationSearchClearButton")?;
         controls.bind(&mut ui, clear_search, SettingAction::ClearSearch, 0)?;
+        let hover_classes = hover_classes(&ui)?;
         let mut result = Self {
             ui,
             fields,
@@ -1024,6 +1309,8 @@ impl Settings {
             active_section: None,
             active_subsection: None,
             controls,
+            idle: BTreeSet::new(),
+            hover_classes,
             search_query: String::new(),
         };
         if let Some(&(section, _)) = result.navigation.first() {
@@ -1138,11 +1425,17 @@ impl Settings {
             self.ui.resolve(field, "Slider").ok()?
         };
         let bounds = self.ui.panel(slider).ok()?.geometry.bounds();
-        let width = bounds.size[0].raw();
+        let knob = self
+            .ui
+            .resolve(slider, "SliderThumb")
+            .and_then(|knob| self.ui.panel(knob));
+        let knob = knob.map_or(0, |knob| knob.geometry.bounds().size[0].raw());
+        // The way of the middle of the knob, which goes from edge to edge.
+        let width = bounds.size[0].raw() - knob;
         if width <= 0 {
             return None;
         }
-        let rel = (point[0].raw() - bounds.origin[0].raw()).clamp(0, width);
+        let rel = (point[0].raw() - bounds.origin[0].raw() - knob / 2).clamp(0, width);
         let span = i64::from(max.millis()) - i64::from(min.millis());
         let mut val = i64::from(min.millis())
             + (span * i64::from(rel) + i64::from(width) / 2) / i64::from(width);
@@ -1297,14 +1590,18 @@ impl Settings {
             let sub_container = self.nav_tree[entry_idx].sub_container;
             let sub_count = self.nav_tree[entry_idx].sub_entries.len();
 
+            if self.idle.contains(&section) {
+                continue;
+            }
             if needle.is_empty() {
                 self.ui.set_visible(section, true)?;
                 self.ui.set_visible(wrapper, true)?;
                 for m in 0..sub_count {
                     let target = self.nav_tree[entry_idx].sub_entries[m].target;
                     let sub_wrap = self.nav_tree[entry_idx].sub_entries[m].wrapper;
-                    self.ui.set_visible(target, true)?;
-                    self.ui.set_visible(sub_wrap, true)?;
+                    let is_used = !self.idle.contains(&target);
+                    self.ui.set_visible(target, is_used)?;
+                    self.ui.set_visible(sub_wrap, is_used)?;
                 }
                 any_match = true;
                 if first_visible_sec.is_none() {
@@ -1321,8 +1618,8 @@ impl Settings {
                 let sub_title = self.nav_tree[entry_idx].sub_entries[m]
                     .label_text
                     .to_ascii_lowercase();
-                let sub_hit =
-                    sub_title.contains(&needle) || self.panel_subtree_matches(target, &needle);
+                let sub_hit = !self.idle.contains(&target)
+                    && (sub_title.contains(&needle) || self.panel_subtree_matches(target, &needle));
                 self.ui.set_visible(target, sub_hit)?;
                 self.ui.set_visible(sub_wrap, sub_hit)?;
                 any_sub_visible |= sub_hit;
@@ -1365,11 +1662,26 @@ impl Settings {
         Ok(())
     }
 
+    fn is_in_idle(&self, mut id: PanelId) -> bool {
+        if self.idle.is_empty() {
+            return false;
+        }
+        loop {
+            if self.idle.contains(&id) {
+                return true;
+            }
+            match self.ui.panel(id).ok().and_then(|row| row.parent) {
+                Some(parent) => id = parent,
+                None => return false,
+            }
+        }
+    }
+
     fn panel_subtree_matches(&self, root_id: PanelId, needle: &str) -> bool {
         let Ok(desc) = self.ui.descendants(root_id) else {
             return false;
         };
-        for p in desc {
+        for p in desc.iter().filter(|row| !self.is_in_idle(row.id)) {
             if let Some(t) = p.text.as_deref()
                 && t.to_ascii_lowercase().contains(needle)
             {
@@ -1400,6 +1712,13 @@ impl Settings {
         minimap_primary: &str,
         minimap_secondary: &str,
     ) -> Result<(), Error> {
+        // A choice that is not there locks nothing.
+        let is_offered = |group: &str| {
+            let mut fields = self.fields.iter().filter(|field| field.name == group);
+            fields.any(|field| self.is_shown(field))
+        };
+        let use_custom_res = use_custom_res || !is_offered("CustomResolution");
+        let use_advanced_video = use_advanced_video || !is_offered("VideoDetails");
         if let Ok(panel) = self.ui.named("CustomVideoResolution") {
             self.ui.set_enabled(panel, use_custom_res)?;
         }

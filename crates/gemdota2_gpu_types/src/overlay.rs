@@ -50,7 +50,7 @@ pub const SCENE_PANEL_MAX_ATLAS_SIDE: u32 = 8192;
 pub const SCENE_PANEL_GUTTER: u32 = 2;
 
 /// Maximum distinct `<DOTAScenePanel>` / `<DOTAPortrait>` sub-viewports packed in one frame.
-pub const MAX_SCENE_PANELS: usize = 8;
+pub const MAX_SCENE_PANELS: usize = 16;
 
 /// Maximum distinct `<DOTAParticleScenePanel>` sub-viewports packed in one frame.
 pub const MAX_PARTICLE_SCENES: usize = 8;

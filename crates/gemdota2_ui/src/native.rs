@@ -201,7 +201,6 @@ pub(crate) fn is_permanently_collapsed_in_game_overlay(kind: &str) -> bool {
             | "DOTAHudItemPurchaseNotification"
             | "DOTAHudNeutralItemNotification"
             | "DOTAHudToastManager"
-            | "DOTAMultiUnit"
             | "DOTAQueryUnit"
             | "DOTATalentChangedItem"
             | "DOTAHUDBigHealthBar"

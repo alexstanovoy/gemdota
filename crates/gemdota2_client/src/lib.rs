@@ -60,11 +60,11 @@ use gemdota2_draw::{
     ResidencyKey, Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
-    AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, FrameHeader,
-    Gesture, Hover, Input, InputError, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud,
-    MatchSnapshot, PaintRegion, PanoramaError, Phase, PickError, Picker, PointerError,
-    PointerInput, SelectionScreen, Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate,
-    WorldError, WorldFrame,
+    AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, CourierCommand,
+    FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input, InputError, InputRouter, Instant,
+    KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion, PanoramaError, Phase,
+    PickError, Picker, PointerError, PointerInput, SelectionScreen, Soundtrack, Speed, TerrainGrid,
+    Tick, TickContext, TickRate, WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -199,6 +199,13 @@ enum ActiveSurface {
 
 /// Offscreen portrait actor instance generation tag (distinct from live match entities).
 const PORTRAIT_INSTANCE_GENERATION: u32 = 1;
+
+/// What a key that selects was pressed for, which a second press looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectKey {
+    Unit(EntityId),
+    Group(u8),
+}
 
 /// Persistent per-panel GPU `Animator` for an isolated `<DOTAPortrait>` / `<DOTAScenePanel>` actor.
 /// One bone-merged wearable attached to an isolated offscreen portrait or showcase rig.
@@ -404,7 +411,7 @@ pub struct Client {
     held_portrait: Option<EntityId>,
     marquee: Option<MarqueeDrag>,
     floaters: combat_floaters::CombatFloaters,
-    last_select_key_tap: Option<(EntityId, Instant)>,
+    last_select_key_tap: Option<(SelectKey, Instant)>,
     unit_combat_meta: BTreeMap<String, gemdota2_assets::UnitCombatMeta>,
     pan_keys: [bool; 4],
     ally_click: AllyClick,
@@ -414,6 +421,8 @@ pub struct Client {
     last_mounted_pack_graph: Option<[u8; 32]>,
     active_map_id: Option<dotaoss_proto::MapId>,
     loaded_hud_map_id: Option<dotaoss_proto::MapId>,
+    /// Whether the picture of the minimap is the one that looks like the ground.
+    minimap_is_realistic: bool,
     loaded_terrain_map_id: Option<dotaoss_proto::MapId>,
     pending_transition: Option<transition::PendingLocalMatch>,
     transition_committed: bool,
@@ -433,6 +442,13 @@ pub struct Client {
     /// The scene and the menu that were last looked through for letters without a font.
     last_glyph_check: (u64, Option<u64>),
     initial_camera_framed: bool,
+    ctrl_held: bool,
+    /// The key that selects the player's hero while it is down, and since when.
+    held_hero_key: Option<(Chord, Instant)>,
+    /// Whether the player's hero was dead in the last frame.
+    hero_was_dead: bool,
+    /// The match whose courier was told whether to deliver by itself, and what it was told.
+    told_courier: Option<(u64, bool)>,
     scene_revision: u64,
     #[cfg(feature = "snapshot")]
     last_digest: Option<FrameDigest>,
@@ -511,6 +527,7 @@ impl Client {
             last_mounted_pack_graph: None,
             active_map_id: None,
             loaded_hud_map_id: None,
+            minimap_is_realistic: false,
             loaded_terrain_map_id: None,
             pending_transition: None,
             transition_committed: false,
@@ -529,6 +546,10 @@ impl Client {
             pending_cache_drops: Vec::new(),
             last_glyph_check: (0, None),
             initial_camera_framed: false,
+            ctrl_held: false,
+            held_hero_key: None,
+            hero_was_dead: false,
+            told_courier: None,
             scene_revision: 1,
             #[cfg(feature = "snapshot")]
             last_digest: None,
@@ -1590,8 +1611,10 @@ impl Client {
             && (!self.hydrated.particles_hydrated
                 || self.hydrated.compiled_fx_rev != fx_rev
                 || self.hydrated.last_residency_version != version);
-        let need_minimap_swap =
-            self.hud.is_mounted() && hydrate_map.is_some_and(|m| self.loaded_hud_map_id != Some(m));
+        let is_realistic = self.menu.settings().minimap().is_realistic;
+        let need_minimap_swap = self.hud.is_mounted()
+            && (hydrate_map.is_some_and(|m| self.loaded_hud_map_id != Some(m))
+                || self.minimap_is_realistic != is_realistic);
         let need_terrain = !self.custom_terrain
             && !self.hydrated.terrain_failed
             && (!self.hydrated.terrain_hydrated
@@ -1893,6 +1916,7 @@ impl Client {
                             hydrate_map.or(Some(dotaoss_proto::MapId(desc.primary_map_id)))
                     {
                         self.loaded_hud_map_id = Some(m);
+                        self.minimap_is_realistic = false;
                     }
                     hud_mounted = true;
                 } else {
@@ -1916,14 +1940,15 @@ impl Client {
             && let Some(desc) = desc
             && let Some(target_map) =
                 hydrate_map.or(Some(dotaoss_proto::MapId(desc.primary_map_id)))
-            && self.loaded_hud_map_id != Some(target_map)
+            && (self.loaded_hud_map_id != Some(target_map)
+                || is_realistic != self.minimap_is_realistic)
         {
             hydrate::resolve_map_minimap(
                 pack,
                 assets,
                 desc,
                 match_desc,
-                Some(target_map),
+                (Some(target_map), is_realistic),
                 &mut self.hydrated.hud_texture_links,
             )
             .map(|(minimap, map_bounds)| (target_map, minimap, map_bounds))
@@ -1973,6 +1998,7 @@ impl Client {
                 if let Some((target_map, minimap, map_bounds)) = late_minimap {
                     match_hud.set_minimap(minimap, map_bounds);
                     self.loaded_hud_map_id = Some(target_map);
+                    self.minimap_is_realistic = is_realistic;
                 }
                 if let Some(art) = late_hero_demo {
                     match_hud.set_hero_demo_addon(art);
@@ -2630,6 +2656,20 @@ impl Client {
     #[cfg(feature = "snapshot")]
     pub fn set_setting(&mut self, name: &str, on: bool) {
         self.menu.set_setting(name, on);
+    }
+
+    /// The settings of the films that pictures are compared with: they had the minimap put on the
+    /// left, and the game comes with it on the right.
+    #[cfg(feature = "snapshot")]
+    pub fn set_up_as_filmed(&mut self) {
+        self.menu
+            .choose_setting("dota_minimap_position_option", "0");
+    }
+
+    /// Choose one of the values of a setting by its stock name, as its row of buttons does.
+    #[cfg(feature = "snapshot")]
+    pub fn choose_setting(&mut self, name: &str, value: &str) {
+        self.menu.choose_setting(name, value);
     }
 
     #[must_use]
@@ -3327,6 +3367,12 @@ impl Client {
 
     /// Count stock images in the mounted `PopupSettingsReborn` draw list whose pack assets are
     /// still `Pending` (or `>= 1` if Settings is not yet mounted while a pack is mounted).
+    /// The settings that the window has for the player to change.
+    #[must_use]
+    pub fn shown_settings(&self) -> Vec<gemdota2_ui::menu::Field> {
+        self.menu.shown_settings()
+    }
+
     #[must_use]
     pub fn settings_pending_images(&self) -> usize {
         let Some((pack, assets)) = self.session.app().pack().zip(self.session.app().assets())
@@ -3348,8 +3394,10 @@ impl Client {
     /// Toggle the in-match Shop overlay and bind its catalog/offers immediately, returning whether
     /// the Shop is now open.
     pub fn toggle_shop(&mut self, at: Instant) -> Result<bool, ClientError> {
+        let settings = self.menu.settings();
         if let Some(hud) = self.hud.match_hud_mut() {
             hud.toggle_shop()?;
+            hud.set_shop_search_focused(settings.on("dota_shop_search_autofocus"));
         }
         let snap = self.session.snapshot(at);
         self.hud.bind_snapshot(self.session.app(), &snap)?;
@@ -3872,7 +3920,9 @@ impl Client {
         }
         let spoken = self.spoken(at, &input);
         let order = match &input {
-            Input::Play(_, action) | Input::QueueOrder(_, action) => Some(action.slot()),
+            Input::Play(_, action) | Input::PlayByAll(_, action) | Input::QueueOrder(_, action) => {
+                Some(action.slot())
+            }
             _ => None,
         };
         if let Some(Some(slot)) = order {
@@ -4044,8 +4094,11 @@ impl Client {
     /// Lets go of what is held: a window out of focus is not told that Alt or Ctrl went up.
     pub fn on_focus_lost(&mut self, at: Instant) -> Result<(), ClientError> {
         self.alt_overlay.hold(false);
+        self.ctrl_held = false;
+        self.let_go_of_hero(at);
         if let Some((hud, _)) = &mut self.hud.hud {
             hud.set_alt_held(false);
+            hud.set_ctrl_held(false);
             hud.set_learn_held(false);
         }
         self.on_pointer_lost(at, Pointer::Mouse)
@@ -4092,6 +4145,51 @@ impl Client {
         }
     }
 
+    /// The second press of a key that selects looks at what it selected.
+    fn look_at_selected(&mut self, at: Instant, key: SelectKey) {
+        let last = self.last_select_key_tap.replace((key, at));
+        let is_double = last.is_some_and(|(last, since)| {
+            last == key && at.nanos().saturating_sub(since.nanos()) <= 400_000_000
+        });
+        if !is_double {
+            return;
+        }
+        let snap = self.session.snapshot(at);
+        let frame = snap.frame.as_ref();
+        let hero = snap.authority.seat.and_then(|seat| frame?.hero(seat));
+        let selected = match key {
+            SelectKey::Unit(id) => Some(id),
+            SelectKey::Group(_) => snap.selected_unit,
+        };
+        let unit = selected.and_then(|id| frame?.unit(id));
+        if let Some(place) = unit.or(hero).map(|unit| unit.position()) {
+            self.camera.center_on(at, place);
+        }
+    }
+
+    /// While the key of the hero is held, the camera goes with it, if the settings say so.
+    fn follow_held_hero(&mut self, at: Instant) {
+        /// A press that is over sooner only selects.
+        const HELD_AFTER_NANOS: u64 = 250_000_000;
+        let is_held = self
+            .held_hero_key
+            .is_some_and(|(_, since)| at.nanos().saturating_sub(since.nanos()) >= HELD_AFTER_NANOS);
+        if is_held && self.camera.hold_select_to_follow() && !self.camera.following() {
+            self.camera.set_follow(at, true, None);
+        }
+    }
+
+    fn let_go_of_hero(&mut self, at: Instant) {
+        if self.held_hero_key.take().is_some() && self.camera.following() {
+            let snap = self.session.snapshot(at);
+            let hero = snap
+                .frame
+                .as_ref()
+                .and_then(|frame| subject(frame, snap.authority.seat, None));
+            self.camera.set_follow(at, false, hero);
+        }
+    }
+
     /// Route a physical W3C `KeyboardEvent.code` edge through ONE unified `Keys` / `InputRouter` path.
     /// Returns `true` when the key was consumed by the client (allowing browser hosts to call
     /// `event.preventDefault()` on bound keys like `Tab`, `F1`, and `F2`).
@@ -4109,6 +4207,14 @@ impl Client {
         let is_ctrl = matches!(code, "ControlLeft" | "ControlRight");
         let learn_now = if is_ctrl { down } else { modifiers.ctrl };
         self.alt_overlay.hold(alt_now);
+        self.ctrl_held = learn_now;
+        if !down
+            && self
+                .held_hero_key
+                .is_some_and(|(key, _)| key.is_of_code(code))
+        {
+            self.let_go_of_hero(at);
+        }
         if self.boot_shader_loading_active() {
             return Ok(true);
         }
@@ -4192,6 +4298,7 @@ impl Client {
         }
         if let Some(hud) = self.hud.match_hud_mut() {
             hud.set_alt_held(alt_now);
+            hud.set_ctrl_held(learn_now);
             hud.set_learn_held(learn_now);
             let escapes = down && code == "Escape";
             if escapes && (hud.close_menus() || hud.escape_hero_demo_picker()) {
@@ -4293,10 +4400,11 @@ impl Client {
         }
 
         let had_pending = self.router.has_pending_or_learn();
-        let (auth, hero_pos, route) = {
+        let pan_keys = self.menu.pan_keys(self.router.keys());
+        let (auth, route) = {
             let snap = self.session.snapshot(at);
             let auth = snap.authority;
-            if let Some(slot) = input::pan_key_slot(code, modifiers, auth) {
+            if let Some(slot) = input::pan_key_slot(code, modifiers, auth, pan_keys) {
                 self.pan_keys[slot] = down;
                 self.initial_camera_framed = true;
                 let dx = i8::from(self.pan_keys[1]) - i8::from(self.pan_keys[0]);
@@ -4333,11 +4441,8 @@ impl Client {
                 }
                 return Ok(bound);
             }
-            let hero_pos = auth
-                .seat
-                .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
-                .map(|h| h.position());
-            self.router.set_preferences(self.menu.cast_preferences());
+            self.router
+                .set_preferences(self.menu.settings().cast_preferences());
             let route = match self.router.press_snapshot(chord, repeat, &snap) {
                 Ok(route) => route,
                 Err(_) => {
@@ -4345,7 +4450,7 @@ impl Client {
                     KeyRoute::Ignored
                 }
             };
-            (auth, hero_pos, route)
+            (auth, route)
         };
 
         let consumed = !matches!(route, KeyRoute::Ignored);
@@ -4421,33 +4526,25 @@ impl Client {
             KeyRoute::FocusWorld(pos) => self.focus_point(at, pos),
             KeyRoute::Issue(input) => {
                 let recenter_focus = matches!(input, Input::Focus(Some(_)));
-                if let Input::Select(_, id) = input {
-                    let double_tap = self.last_select_key_tap.is_some_and(|(prev_id, prev_at)| {
-                        prev_id == id && at.nanos().saturating_sub(prev_at.nanos()) <= 400_000_000
-                    });
-                    self.last_select_key_tap = Some((id, at));
-                    let (target_pos, is_own_hero) = {
-                        let snap = self.session.snapshot(at);
-                        let own_hero_id = auth
-                            .seat
-                            .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
-                            .map(|h| h.observation().id);
-                        let pos = snap
-                            .frame
-                            .as_ref()
-                            .and_then(|f| f.unit(id))
-                            .map(|u| u.position())
-                            .or(hero_pos);
-                        (pos, own_hero_id == Some(id))
-                    };
-                    if double_tap && let Some(pos) = target_pos {
-                        self.camera.center_on(at, pos);
-                        if is_own_hero && self.camera.hold_select_to_follow() {
-                            self.camera.set_follow(at, true, Some(pos));
-                        }
-                    }
+                let chord =
+                    Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift);
+                let is_of_hero =
+                    |chord: &Chord| self.router.keys().lookup(*chord) == Some(Hotkey::SelectHero);
+                if let Some(chord) = chord.filter(is_of_hero) {
+                    self.held_hero_key = Some((chord, at));
                 }
+                let key = match input {
+                    Input::Select(_, id) => Some(SelectKey::Unit(id)),
+                    Input::Group {
+                        number,
+                        act: GroupAct::Select,
+                    } => Some(SelectKey::Group(number)),
+                    _ => None,
+                };
                 self.ask(at, input)?;
+                if let Some(key) = key {
+                    self.look_at_selected(at, key);
+                }
                 if recenter_focus {
                     self.center_on_hero(at);
                 }
@@ -4670,7 +4767,8 @@ impl Client {
 
         let mut follow_focus: Option<SlotId> = None;
         let mut missed = None;
-        self.router.set_preferences(self.menu.cast_preferences());
+        self.router
+            .set_preferences(self.menu.settings().cast_preferences());
         let outcome = {
             let snap = self.session.snapshot(at);
             let Some(frame) = &snap.frame else {
@@ -4924,6 +5022,7 @@ impl Client {
                     } else {
                         self.flush_pending_scrub_seek(at)?;
                     }
+                    let input = self.given_to_all(input);
                     let recenter_focus = matches!(input, Input::Focus(Some(_)));
                     self.ask(at, input)?;
                     if let Some(slot) = follow_focus {
@@ -5010,6 +5109,58 @@ impl Client {
         Ok(None)
     }
 
+    /// An order for whatever is in hand, or for all of the player's units while CTRL is down and the
+    /// settings say so.
+    fn given_to_all(&self, input: Input) -> Input {
+        let is_for_all = self.ctrl_held && self.menu.settings().on("dota_player_multipler_orders");
+        match input {
+            Input::Play(stamp, action) if is_for_all => Input::PlayByAll(stamp, action),
+            input => input,
+        }
+    }
+
+    /// What the settings do to a match by themselves.
+    fn follow_settings(&mut self, at: Instant) -> Result<(), ClientError> {
+        let rules = self.menu.settings().order_rules();
+        if self.session.app().rules() != rules {
+            self.input(at, Input::Rules(rules))?;
+        }
+        let snap = self.session.snapshot(at);
+        let (Some(seat), Some(frame)) = (snap.authority.seat, &snap.frame) else {
+            self.hero_was_dead = false;
+            return Ok(());
+        };
+        let mut players = frame.players().iter();
+        let own = players.find(|player| player.slot == seat);
+        let is_dead = own.is_some_and(|player| !player.respawn_left.is_zero());
+        let stands_up = std::mem::replace(&mut self.hero_was_dead, is_dead) && !is_dead;
+        let hero = frame.hero(seat).map(|hero| hero.position());
+        let place = hero.filter(|_| stands_up);
+        // It is told once, and is the player's to switch until the setting changes.
+        let told = CourierCommand::AutoDeliver;
+        let wanted = (
+            snap.match_id,
+            self.menu.settings().on("dota_courier_autodeliver"),
+        );
+        let courier = frame
+            .courier(seat)
+            .filter(|_| self.told_courier != Some(wanted));
+        let state = courier.and_then(|courier| told.is_on(courier.observation()));
+        let stamp = frame.presented();
+        if let Some(place) = place
+            && self.menu.settings().on("dota_reset_camera_on_spawn")
+        {
+            self.camera.center_on(at, place);
+        }
+        if let Some(is_on) = state {
+            self.told_courier = Some(wanted);
+            if is_on != wanted.1 {
+                self.input(at, Input::Courier(stamp, told))?;
+            }
+        }
+        Ok(())
+    }
+
     fn update_audio_listener(&mut self, at: Instant) {
         let snap = self.session.snapshot(at);
         if !self.initial_camera_framed
@@ -5064,6 +5215,8 @@ impl Client {
         if !self.gpu_upload_barrier {
             let _ = self.try_commit_pending_transition(at, true)?;
         }
+        self.follow_settings(at)?;
+        self.follow_held_hero(at);
         self.update_audio_listener(at);
         if self.audio.soundtrack.is_some() && self.audio.world_epoch.is_none() {
             self.sync_epoch_and_audio(at)?;
@@ -5497,8 +5650,12 @@ impl Client {
             self.hud.set_minimap_frustum(frustum);
             if let Some(hud) = self.hud.match_hud_mut() {
                 hud.set_keys(self.router.keys());
-                hud.set_hero_marks(self.menu.hero_marks());
-                hud.set_colorblind(self.menu.is_colorblind());
+                let settings = self.menu.settings();
+                hud.set_hero_marks(settings.hero_marks());
+                hud.set_colorblind(settings.on("dota_hud_colorblind"));
+                let minimap = settings.minimap();
+                hud.flip(minimap.on_right);
+                hud.set_minimap_looks(minimap.is_large, minimap.has_picture, minimap.deaf_for);
             }
             let app = self.session.app();
             if self.hud.bind_snapshot(app, &snap)? {
@@ -5970,20 +6127,21 @@ impl Client {
                             &mut isolated_actors,
                         );
                     }
-                    let is_on_hud = panel.kind == "DOTAPortrait";
-                    let window = if is_on_hud {
-                        view::hud_portrait_window()
-                    } else {
-                        [[1.0; 2], [0.0; 2]]
+                    // The HUD has one square picture of a unit and shows a part of it.
+                    let part = match &*panel.kind {
+                        "DOTAPortrait" => Some(view::hud_portrait_window()),
+                        "DOTAMultiUnitFrame" => Some(view::strip_portrait_window()),
+                        _ => None,
                     };
+                    let window = part.unwrap_or([[1.0; 2], [0.0; 2]]);
                     let seconds = game_micros as f64 / 1_000_000.0;
                     let background = portrait.and_then(|p| {
                         resolve_portrait_background(pack, assets, p, window, seconds)
                     });
                     let opaque_bg = background.is_some();
                     let (pview, clear_color) = if let Some(p) = portrait {
-                        if is_on_hud {
-                            view::hud_portrait_view(p, sample, opaque_bg)
+                        if let Some(part) = part {
+                            view::square_portrait_view(p, part, sample, opaque_bg)
                         } else {
                             view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
                         }
@@ -6039,8 +6197,8 @@ impl Client {
                         scene_key,
                         view: pview,
                         clear_color,
-                        // The portrait of the HUD has hard edges in the game.
-                        smooth_edges: !is_on_hud,
+                        // The portrait of the HUD has hard edges in the game, and so has the strip.
+                        smooth_edges: part.is_none(),
                         background,
                         actors: isolated_actors,
                         effect,
@@ -6221,9 +6379,7 @@ impl Client {
             );
             self.hovered_unit = picker.hit().map(|h| h.id());
             self.world_cursor = self.router.cursor(&picker);
-            if self.menu.shows_cast_range() {
-                cast_aims = self.router.cast_aims(&picker);
-            }
+            cast_aims = self.router.cast_aims(&picker);
         } else if target_surface != ActiveSurface::Hud {
             self.hovered_unit = None;
         }
@@ -6272,7 +6428,12 @@ impl Client {
         let looked_at = self.camera.focus_at(at);
         let markers = markers.map(|frame| {
             let overlay = &self.alt_overlay;
-            overlay.markers(frame, &self.terrain, viewer_team, looked_at)
+            let settings = self.menu.settings();
+            let shown = alt_overlay::Shown {
+                tower_ranges: settings.on("dota_alt_shows_tower_attack_range"),
+                camps: settings.on("dota_alt_shows_neutral_spawn_boxes"),
+            };
+            overlay.markers(frame, &self.terrain, viewer_team, looked_at, shown)
         });
         let markers = markers.unwrap_or_default();
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
@@ -6294,7 +6455,6 @@ impl Client {
             cast_range: snap
                 .frame
                 .as_ref()
-                .filter(|_| self.menu.shows_cast_range())
                 .and_then(|frame| self.router.marked_reach(frame))
                 .map(|(unit, range)| effects::CastRange { unit, range }),
             cast_aims,

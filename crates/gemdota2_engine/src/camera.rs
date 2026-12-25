@@ -401,7 +401,7 @@ impl CameraRig {
             follow: false,
             edge_pan_enabled: true,
             zoom_enabled: true,
-            hold_select_to_follow: true,
+            hold_select_to_follow: false,
             smooth_z: None,
         }
     }

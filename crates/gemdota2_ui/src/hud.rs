@@ -47,6 +47,7 @@ pub use shop::{
     CombineNode, CombineTree, MAX_COMBINE_PARTS, MAX_COMBINE_UPGRADES, MAX_QUICKBUY_SLOTS, Offer,
     Product, QuickBuyBuyback, QuickBuySlot, QuickBuyView, ShopTab, ShopView,
 };
+mod squad;
 mod status;
 mod talents;
 pub(crate) mod tooltip;
@@ -68,6 +69,7 @@ const HUD_CSS: &str = include_str!("../assets/hud/hud.css");
 pub(super) const HUD_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/hud.css";
 const HUD_CSS_PATH: &str = "panorama/styles/gemdota/hud.vcss_c";
 pub use slots::{AbilitySlot, Automatic, Cooldown, Inventory, ItemSlot, Slot};
+pub use squad::{Body, Cell, Hold, MAX_BODIES, STRIP_CELLS, STRIP_PAGES, SquadView, Strip};
 pub use status::{
     BuffSlot, HeroStats, PrimaryAttribute, QuickStats, Resource, Stats, TopBar, TopPlayer,
     UltStatus,
@@ -132,12 +134,16 @@ pub struct HudFacts<'a> {
     /// Whether the inspected unit has an innate ability (`None` defaults to `hero.is_some()`).
     pub has_innate: Option<bool>,
     pub buffs: &'a [BuffSlot],
+    pub squad: SquadView,
     pub top: TopBar,
     pub talents: TalentTreeView,
     pub transport: TransportView,
     pub hero_demo: HeroDemoView,
     pub gold: i32,
     pub flipped: bool,
+    pub minimap_is_large: bool,
+    /// The minimap has no picture of the ground.
+    pub minimap_is_bare: bool,
     /// What was turned down last.
     pub notice: Option<&'a Notice>,
     /// What was asked for last before it was ready.
@@ -159,6 +165,7 @@ pub struct Hud {
     chat: chat::Chat,
     tooltips: tooltip::Tooltips,
     status: status::Status,
+    squad: squad::Squad,
     talents: talents::Talents,
     madstone: neutrals::Counter,
     transport: transport::Transport,
@@ -201,6 +208,7 @@ impl Hud {
         let mut doc = Document::from(hud);
         slots::compose(&mut stock, &mut doc, ability_capacity)?;
         status::compose(&mut stock, &mut doc)?;
+        squad::compose(&mut stock, &mut doc)?;
         shop::compose(&mut stock, &mut doc, catalog)?;
         feed::compose(&mut stock, &mut doc)?;
         controls::compose(&mut stock, &mut doc)?;
@@ -231,6 +239,7 @@ impl Hud {
         let minimap_frame = ui.named("minimap_block")?;
         let coin = ui.named("GoldLabel")?;
         let status = status::Status::new(&mut ui)?;
+        let squad = squad::Squad::new(&mut ui)?;
         let talents = talents::Talents::new(&mut ui)?;
         let madstone = neutrals::Counter::new(&ui)?;
         let transport = transport::Transport::new(&mut ui)?;
@@ -250,6 +259,7 @@ impl Hud {
             tooltips,
             chat,
             status,
+            squad,
             talents,
             madstone,
             transport,
@@ -357,6 +367,14 @@ impl Hud {
     pub fn portrait_panel(&self) -> Option<PanelId> {
         self.status.portrait_panel()
     }
+    /// The frame of a unit in hand, by its place on the page.
+    pub fn strip_cell(&self, at: usize) -> Option<PanelId> {
+        self.squad.cell(at)
+    }
+    /// The row of a body of the hero.
+    pub fn body_row(&self, at: usize) -> Option<PanelId> {
+        self.squad.body(at)
+    }
     pub fn buff_panels(&self) -> &[PanelId] {
         self.status.buff_panels()
     }
@@ -410,6 +428,9 @@ impl Hud {
         self.slots
             .bind(&mut self.ui, facts.abilities, &facts.inventory)?;
         self.ui.set_map(self.minimap, facts.map.as_ref())?;
+        let ground = facts.map.as_ref().filter(|_| !facts.minimap_is_bare);
+        let ground = ground.map(|map| map.terrain.clone());
+        self.ui.bind_image(self.minimap, ground)?;
         self.items
             .bind(&mut self.ui, &facts.handling, &facts.stash)?;
         self.chat.bind(&mut self.ui, &facts.chat)?;
@@ -425,6 +446,7 @@ impl Hud {
             .bind(&mut self.ui, facts.upgrade_picker)?;
         self.spell_card.bind(&mut self.ui, facts.spell_card)?;
         self.status.bind(&mut self.ui, facts)?;
+        self.squad.bind(&mut self.ui, &facts.squad)?;
         self.talents.bind(&mut self.ui, &facts.talents)?;
         self.madstone.bind(&mut self.ui, facts.madstone)?;
         let root_panel = self.ui.root();
@@ -437,6 +459,9 @@ impl Hud {
         }
         self.ui
             .toggle(self.ui.root(), "HUDFlipped", facts.flipped)?;
+        let root = self.ui.root();
+        self.ui
+            .toggle(root, "MinimapExtraLarge", facts.minimap_is_large)?;
         self.tooltips.bind(&mut self.ui, at, facts.tooltip)?;
         self.ui.present(at)
     }

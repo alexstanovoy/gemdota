@@ -10,12 +10,14 @@ pub(crate) mod minimap;
 mod neutrals;
 mod shop;
 mod spell_card;
+mod squad;
 mod tooltip;
 mod upgrade_choice;
 mod worth;
 use crate::api::{
-    AbilityKeybind, Action, CastSlot, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome,
-    PauseRight, Perspective, Phase, Presented, Speed, TalentPick, Tick, TickRate, WorldFrame,
+    AbilityKeybind, Action, CastSlot, Control, Duration, Input, Instant, LobbyView, MatchSnapshot,
+    Outcome, PauseRight, Perspective, Phase, Presented, Speed, TalentPick, Tick, TickRate,
+    WorldFrame,
 };
 use crate::input::{Binding, item_at};
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
@@ -309,8 +311,14 @@ pub struct MatchHud {
     hotkeys_dirty: bool,
     last_hotkey_commandable: Option<bool>,
     alt_held: bool,
+    squad: squad::SquadPanels,
     learn_held: bool,
     flipped: bool,
+    minimap_is_large: bool,
+    minimap_is_bare: bool,
+    /// How long a press on the minimap does nothing after the pointer came to it, and when it did.
+    minimap_deaf_for: Duration,
+    minimap_entered: Option<Instant>,
     notice: Option<hud::Notice>,
     unready: Option<hud::Unready>,
 }
@@ -392,8 +400,13 @@ impl MatchHud {
             hotkeys_dirty: true,
             last_hotkey_commandable: None,
             alt_held: false,
+            squad: squad::SquadPanels::default(),
             learn_held: false,
             flipped: false,
+            minimap_is_large: false,
+            minimap_is_bare: false,
+            minimap_deaf_for: Duration::from_nanos(0),
+            minimap_entered: None,
             notice: None,
             unready: None,
         }
@@ -418,6 +431,15 @@ impl MatchHud {
             cooldown_micros: unready.cooldown_micros,
             lacks_mana: unready.lacks_mana,
         });
+    }
+
+    pub fn set_ctrl_held(&mut self, held: bool) {
+        self.squad.ctrl_held = held;
+    }
+
+    #[must_use]
+    pub fn is_alt_held(&self) -> bool {
+        self.alt_held
     }
 
     pub fn set_alt_held(&mut self, held: bool) {
@@ -714,6 +736,14 @@ impl MatchHud {
         self.flipped = right;
     }
 
+    /// How large the minimap is, whether it has a picture of the ground, and for how long a press on
+    /// it does nothing after the pointer came to it.
+    pub fn set_minimap_looks(&mut self, is_large: bool, has_picture: bool, deaf_for: Duration) {
+        self.minimap_is_large = is_large;
+        self.minimap_is_bare = !has_picture;
+        self.minimap_deaf_for = deaf_for;
+    }
+
     pub fn show_scores(&mut self, visible: bool) {
         if visible {
             self.scores.get_or_insert_default();
@@ -979,6 +1009,7 @@ impl MatchHud {
             });
             (death, glyph, scan)
         };
+        let squad = self.squad.view(snap.squad, frame);
         let mut top = scoreboard(frame)?;
         top.alt_pressed = self.alt_held;
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
@@ -1151,6 +1182,8 @@ impl MatchHud {
             },
             gold,
             flipped: self.flipped,
+            minimap_is_large: self.minimap_is_large,
+            minimap_is_bare: self.minimap_is_bare,
             notice: self.notice.as_ref(),
             unready: self.unready.as_ref(),
             abilities: &self.abilities,
@@ -1190,6 +1223,7 @@ impl MatchHud {
             }),
             has_innate: Some(has_innate),
             buffs: &self.buffs,
+            squad,
             top,
             talents,
             transport,
@@ -1952,6 +1986,20 @@ impl MatchHud {
             }
             return Ok(None);
         }
+        if let PointerEvent::Move(pt) = event {
+            let is_on_it = self.hud.minimap_uv(pt).is_some();
+            self.minimap_entered = is_on_it.then(|| self.minimap_entered.unwrap_or(at));
+        }
+        let is_deaf = self.minimap_entered.is_some_and(|since| {
+            at.nanos().saturating_sub(since.nanos()) < self.minimap_deaf_for.nanos()
+        });
+        if let PointerEvent::Down(pt) = event
+            && is_deaf
+            && self.hud.minimap_uv(pt).is_some()
+        {
+            let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
+            return Ok(None);
+        }
         if let PointerEvent::Down(pt) | PointerEvent::Up(pt) = event
             && let Some(uv) = self.hud.minimap_uv(pt)
             && let Some(world) = self.minimap_uv_to_world(uv)
@@ -1995,6 +2043,11 @@ impl MatchHud {
             }
             if let Some(press) = self.press_spell_card(action) {
                 return Ok(Some(press));
+            }
+            if let Some(shown) = self.shown
+                && let Some(press) = self.squad.press(action, shown.stamp, at, shift)
+            {
+                return Ok(press);
             }
             if let Some(press) = self.hero_demo.resolve_action(self.shown, action) {
                 return Ok(Some(press));
@@ -2422,6 +2475,8 @@ fn experience(player: &PlayerView) -> Option<Ratio> {
             player.xp.saturating_sub(*base).max(0) as u32,
             (next - base) as u32,
         ),
+        // The game leaves the ring closed around the last level.
+        Some([_]) => Some(Ratio::ONE),
         _ => None,
     }
 }

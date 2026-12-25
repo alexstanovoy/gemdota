@@ -14,14 +14,16 @@ use crate::api::{
     Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,
     TickRate, Timeline, TimingError,
 };
+use crate::app::OrderRules;
 use crate::playout::TickSpan;
+use crate::squad::{BodyKind, Own};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     vec::Vec,
 };
-use dotaoss_proto::{EntityId, EventKind, Fixed, Team, UnitView, Vec2, WorldView};
-use gemdota2_assets::PlacedUnit;
+use dotaoss_proto::{EntityId, EventKind, Fixed, SlotId, Team, UnitView, Vec2, WorldView};
+use gemdota2_assets::{PlacedUnit, UnitCombatMeta};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
 pub use occurrence::{ActiveEffect, EffectStream, Occurrence, ability_key};
 use scene::Scope;
@@ -989,7 +991,6 @@ fn standing_height(placed: Option<&PlacedUnit>, position: Vec2, terrain: &Terrai
 }
 
 use crate::input::{Action, InputError, Presented, RoutedOrder};
-use dotaoss_proto::SlotId;
 
 impl WorldFrame<'_> {
     pub fn presented(&self) -> Presented {
@@ -1068,25 +1069,66 @@ impl World {
             .is_some_and(|u| unit_controllable_by(&latest.view, self.map, u, seat))
     }
 
-    pub fn sort_selection_group(&self, ids: &mut alloc::vec::Vec<EntityId>, seat: SlotId) {
-        let Some(latest) = self.records.back().map(|r| &r.view) else {
-            return;
+    /// Every unit that obeys `seat` or will when it lives again, by its id.
+    pub(crate) fn own_units<'a>(
+        &self,
+        seat: SlotId,
+        scripts: &'a [UnitCombatMeta],
+    ) -> Vec<Own<'a>> {
+        let Some(view) = self.records.back().map(|record| &record.view) else {
+            return Vec::new();
         };
-        let own_hero = latest.player(seat).and_then(|p| p.unit);
-        ids.sort_by_key(|&id| {
-            let u = latest.unit(id);
-            let rank = if Some(id) == own_hero {
-                0_u8
-            } else if u.is_some_and(|u| u.hero.is_some()) {
-                1
-            } else if u.is_some_and(|u| u.kind != dotaoss_proto::UnitKind::Courier) {
-                2
-            } else {
-                3
-            };
-            (rank, id)
+        let hero = view.player(seat).and_then(|player| player.unit);
+        let Some(facts) = facts_of(view, self.map, seat) else {
+            return Vec::new();
+        };
+        let own = view.units.iter().filter(|unit| facts.controls(unit));
+        let own = own.map(|unit| {
+            let template = unit.template.and_then(|template| template.key());
+            let script = template.and_then(|key| {
+                let at = scripts.binary_search_by(|script| script.name.as_str().cmp(key));
+                at.ok().map(|at| &scripts[at])
+            });
+            // A hero's second body, or a companion that the game counts as a hero and gives a bag.
+            let is_companion = script.is_some_and(|row| row.considered_hero && row.has_inventory);
+            let is_body = (unit.hero.is_some() && !unit.is_illusion) || is_companion;
+            Own {
+                id: unit.id,
+                kind: script.and_then(|row| row.selection_group.as_deref()),
+                is_own_hero: Some(unit.id) == hero,
+                is_alive: unit.hp > 0,
+                is_courier: unit.kind == dotaoss_proto::UnitKind::Courier,
+                is_left_out: script.is_some_and(|row| row.stays_out_of_selection),
+                body: is_body.then_some(BodyKind {
+                    hero: unit.hero,
+                    template: unit.template,
+                }),
+            }
         });
-        ids.dedup();
+        let mut own: Vec<_> = own.collect();
+        own.sort_by_key(|unit| (!unit.is_own_hero, unit.id));
+        own
+    }
+
+    /// Whether a unit channels something that the player wants to go on until Stop or Hold.
+    pub(crate) fn goes_on_channelling(&self, id: EntityId, rules: OrderRules) -> bool {
+        let Some(view) = self.records.back().map(|record| &record.view) else {
+            return false;
+        };
+        let Some(unit) = view.unit(id) else {
+            return false;
+        };
+        let is_of = |slot| view.player(slot).and_then(|player| player.unit) == Some(id);
+        let ability = unit.channel.map(|channel| channel.ability);
+        let mut kinds = dotaoss_core::UNIT_KINDS.iter();
+        unit.statuses.bits & dotaoss_proto::StatusFlags::CHANNELLING != 0
+            && if view.teleports.iter().any(|teleport| is_of(teleport.slot)) {
+                rules.keeps_teleport
+            } else if ability.is_some() && kinds.any(|kind| kind.interact == ability) {
+                rules.keeps_interaction
+            } else {
+                rules.keeps_channel
+            }
     }
 
     pub fn confirm_target(&self, stamp: Presented, id: EntityId) -> Result<(), InputError> {
@@ -1253,12 +1295,18 @@ pub fn unit_controllable_by(
     if unit.hp <= 0 {
         return false;
     }
-    let Some(player) = view.player(seat) else {
-        return false;
-    };
-    let facts = dotaoss_core::admission::Facts::new(
+    facts_of(view, map_id, seat).is_some_and(|facts| facts.controls(unit))
+}
+
+/// What says whose orders a unit takes.
+fn facts_of(
+    view: &WorldView,
+    map_id: dotaoss_proto::MapId,
+    seat: SlotId,
+) -> Option<dotaoss_core::admission::Facts<'_>> {
+    Some(dotaoss_core::admission::Facts::new(
         view,
-        player,
+        view.player(seat)?,
         dotaoss_core::map_of(map_id),
         dotaoss_core::rules_for_rate(
             map_id,
@@ -1267,8 +1315,7 @@ pub fn unit_controllable_by(
         ),
         dotaoss_core::Catalogue::FULL,
         view.cheats.is_some(),
-    );
-    facts.controls(unit)
+    ))
 }
 
 /// One authorized circular (optionally cone-restricted) vision source in fixed-point world coordinates.

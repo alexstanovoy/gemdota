@@ -194,6 +194,10 @@ impl CastSlot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Move(Vec2),
+    /// Straight that way, around nothing.
+    MoveDirection(Vec2),
+    /// To there and back, over and over.
+    Patrol(Vec2),
     Follow(EntityId),
     Stop,
     Buyback,
@@ -248,6 +252,8 @@ impl Action {
             Self::Move(pos) => Order::Move {
                 target: Target::Pos(pos),
             },
+            Self::MoveDirection(toward) => Order::MoveDirection { toward },
+            Self::Patrol(to) => Order::Patrol { to },
             Self::Follow(unit) => Order::Move {
                 target: Target::Unit(unit),
             },

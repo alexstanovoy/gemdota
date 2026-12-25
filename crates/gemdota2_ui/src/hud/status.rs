@@ -12,7 +12,7 @@ pub struct Resource {
     pub regen_tenths: i32,
 }
 impl Resource {
-    fn share(&self) -> Option<Ratio> {
+    pub(super) fn share(&self) -> Option<Ratio> {
         Ratio::fraction(self.current, self.maximum)
     }
 }
@@ -215,6 +215,8 @@ impl Status {
                 .descendants(stack)?
                 .iter()
                 .filter(|p| p.parent == Some(stack) && Some(p.id) != quick_stats)
+                // The bodies of a hero stand below the room of a quest, which nobody sees.
+                .filter(|p| !matches!(p.kind.as_str(), "DOTAPlusStatus" | "DOTAHeroDisplay"))
                 .map(|p| p.id)
                 .collect();
             for sib in hide_siblings {

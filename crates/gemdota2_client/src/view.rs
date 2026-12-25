@@ -997,10 +997,32 @@ pub fn hud_portrait_window() -> [[f32; 2]; 2] {
     [scale, [left, top].map(|inset| inset / HUD_PORTRAIT_SIDE)]
 }
 
+/// The part of that picture in a cell of the strip of units in hand: as much of it as there is, drawn
+/// over the whole cell and behind its bars, with the unit in the middle and not to the left of the
+/// statistics. Measured on films of build 7029 with Meepo, Arc Warden and Lone Druid. Their heads move,
+/// so it may be off by a twentieth of the cell.
+const STRIP_PORTRAIT_OFFSET: [f32; 2] = [-0.15, 0.06];
+
+#[must_use]
+pub fn strip_portrait_window() -> [[f32; 2]; 2] {
+    [[1.0; 2], STRIP_PORTRAIT_OFFSET]
+}
+
 /// The view of a `<DOTAPortrait>` of the HUD, by the entry of its unit in `portraits.txt`.
 #[must_use]
 pub fn hud_portrait_view(
     portrait: &CookedPortrait,
+    sample: Sample,
+    opaque_background: bool,
+) -> (View, [f32; 4]) {
+    square_portrait_view(portrait, hud_portrait_window(), sample, opaque_background)
+}
+
+/// The view of a `window` of the square picture of a unit.
+#[must_use]
+pub fn square_portrait_view(
+    portrait: &CookedPortrait,
+    window: [[f32; 2]; 2],
     sample: Sample,
     opaque_background: bool,
 ) -> (View, [f32; 4]) {
@@ -1015,7 +1037,7 @@ pub fn hud_portrait_view(
         PORTRAIT_NEAR,
         portrait.far,
     );
-    let [[width, height], [left, top]] = hud_portrait_window();
+    let [[width, height], [left, top]] = window;
     let scale = Vec3::new(1.0 / width, 1.0 / height, 1.0);
     let center = Vec3::new(2.0 * left + width - 1.0, 1.0 - 2.0 * top - height, 0.0);
     let window = Mat4::from_scale(scale) * Mat4::from_translation(-center);

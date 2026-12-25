@@ -342,7 +342,9 @@ impl Ui {
             let basis = query.room[a];
             let min = l.min[a].resolve(basis).max(U::ZERO);
             let max = l.max[a].absolute(basis).unwrap_or(U::from_raw(i32::MAX));
-            let mut value = v.min(max);
+            // What squeezes its children does so below their least size as well: the statistics beside
+            // the portrait ask for more than there is, and end where the portrait does.
+            let mut value = v.min(max).max(min);
             if let Some(budget) = query.squish[a] {
                 let cap = (budget - margin.total(a)).max(U::ZERO);
                 if cap < value {
@@ -350,7 +352,7 @@ impl Ui {
                     squish_used[a] = true;
                 }
             }
-            value.max(min)
+            value
         };
         let mut size = [None; 2];
         for a in 0..2 {
@@ -643,8 +645,14 @@ impl Ui {
         let row = &self.rows[i];
         let l = row.style.layout;
         let cache = &self.nodes[i].cache;
+        // The game mirrors a panel on whole pixels. With the minimap on the right the HUD is mirrored,
+        // and its middle once more: where that fell between two pixels, it is one to the left.
+        let mirrored = row.style.transform.scale.map(|scale| scale < Ratio::ZERO);
         let rect = Rect {
-            origin: placement.origin,
+            origin: std::array::from_fn(|a| match placement.origin[a] {
+                at if mirrored[a] => self.viewport.nearest_pixels(at),
+                at => at,
+            }),
             size: cache.size,
         };
         let transform = placement.transform.compose(&row.style, rect);
@@ -948,9 +956,9 @@ impl Ui {
                     Some("SliderThumb") => {
                         let thumb_w = self.nodes[j].cache.size[0];
                         let thumb_h = self.nodes[j].cache.size[1];
-                        let max_x = (room[0] - thumb_w).max(U::ZERO);
-                        let x =
-                            base.origin[0] + (split - thumb_w.scaled(1, 2)).clamp(U::ZERO, max_x);
+                        // Filmed: the knob goes from edge to edge, and never past them.
+                        let way = (room[0] - thumb_w).max(U::ZERO);
+                        let x = base.origin[0] + self.rows[i].value.unwrap_or_default().apply(way);
                         let y = base.origin[1] + (room[1] - thumb_h).scaled(1, 2);
                         self.arrange(
                             j,

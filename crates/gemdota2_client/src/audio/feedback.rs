@@ -165,7 +165,7 @@ impl AudioStage {
                 );
             }
             // One's own line is no news.
-            _ if is_own => {}
+            _ if is_own || !self.sounds_chat => {}
             _ if line.heard.line.to == Audience::All => self.press("chat_all"),
             _ => self.press("chat_team"),
         }
@@ -214,7 +214,9 @@ impl Client {
 
     /// The order in `input` that is heard as soon as it is given, from the unit that will obey.
     pub(crate) fn spoken(&self, at: Instant, input: &Input) -> Option<Spoken> {
-        let (Input::Play(_, action) | Input::QueueOrder(_, action)) = input else {
+        let (Input::Play(_, action) | Input::PlayByAll(_, action) | Input::QueueOrder(_, action)) =
+            input
+        else {
             return None;
         };
         let snap = self.session.snapshot(at);
@@ -224,7 +226,9 @@ impl Client {
             Action::Learn(_) | Action::LearnTalent(_) | Action::LearnAttributeBonus => {
                 return Some(Spoken::Learn);
             }
-            Action::Move(_) | Action::Follow(_) => VoiceOrder::Move,
+            Action::Move(_) | Action::MoveDirection(_) | Action::Patrol(_) | Action::Follow(_) => {
+                VoiceOrder::Move
+            }
             Action::Attack(Target::Pos(_) | Target::Unit(_)) => VoiceOrder::Attack,
             Action::Cast(slot, _) => {
                 let ability = unit.abilities.get(usize::from(slot.0))?;
@@ -296,6 +300,8 @@ impl Client {
         let inspected = self.menu.selection().and_then(|draft| draft.inspected());
         let app = self.session.app();
         let audio = &mut self.audio;
+        audio.sounds_chat = self.menu.settings().on("chat_sound");
+        let speech = self.menu.settings().unit_speech();
         for cue in self.menu.drain_cues().iter().chain(&self.hud.drain_cues()) {
             audio.sound(|track| track.panel(&cue.0));
         }
@@ -309,6 +315,7 @@ impl Client {
         }
         audio.sound(|track| {
             track.select(snap.selected_unit);
+            track.set_unit_speech(speech);
             track.set_stage(stage)?;
             if stage == SoundStage::Draft {
                 track.follow_draft(snap.lobby, inspected)?;

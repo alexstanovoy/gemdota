@@ -359,7 +359,7 @@ static ALL_CASES: [TestCase; 47] = [
     },
     TestCase {
         id: "menu_settings_dropdown_open",
-        description: "Open Settings #DisplayDropDown menu: #DisplayDropDownDropDownMenu visible above settings modal",
+        description: "Open Settings #DisplayModeDropDown menu: #DisplayModeDropDownDropDownMenu visible above settings modal",
         build: build_menu_settings_dropdown_open,
         verify: verify_menu_settings_dropdown_open,
     },
@@ -2642,6 +2642,15 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
         "AudioSection",
         "GraphicsSection",
         "AbilityBarSettings",
+        "DisplayModeDropDown",
+        "MinimapPreview",
+    ] {
+        if !cap.ui.panels.iter().any(|p| p.id == required) {
+            errs.push(format!("missing full stock Settings panel {required}"));
+        }
+    }
+    // They are mounted and would do nothing, so nobody gets to see them.
+    for idle in [
         "UseNativeResolution",
         "UseCustomResolution",
         "UseBasicVideoButton",
@@ -2650,10 +2659,9 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
         "NormalMapToggle",
         "GrassToggle",
         "FSRToggle",
-        "MinimapPreview",
     ] {
-        if !cap.ui.panels.iter().any(|p| p.id == required) {
-            errs.push(format!("missing full stock Settings panel {required}"));
+        if cap.ui.panels.iter().any(|p| p.id == idle && p.visible) {
+            errs.push(format!("Settings panel {idle} is offered and does nothing"));
         }
     }
     for forbidden in [
@@ -3966,7 +3974,7 @@ fn build_menu_settings_dropdown_open(replay: &Path, pack: &Path) -> FrameSpec {
     spec.id = "menu_settings_dropdown_open".to_owned();
     push_click(
         &mut spec.pointer_steps,
-        &["DisplayDropDown"],
+        &["DisplayModeDropDown"],
         false,
         false,
         200_000_000,
@@ -3976,8 +3984,8 @@ fn build_menu_settings_dropdown_open(replay: &Path, pack: &Path) -> FrameSpec {
 
 fn verify_menu_settings_dropdown_open(cap: &FrameCapture) -> Vec<String> {
     let mut errs = verify_menu_settings_video_and_hotkeys(cap);
-    if find_panel(&cap.ui.panels, "DisplayDropDownDropDownMenu").is_none() {
-        errs.push("expected open Settings #DisplayDropDownDropDownMenu".into());
+    if find_panel(&cap.ui.panels, "DisplayModeDropDownDropDownMenu").is_none() {
+        errs.push("expected open Settings #DisplayModeDropDownDropDownMenu".into());
     }
     errs
 }

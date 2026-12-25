@@ -16,6 +16,8 @@ const GROUND: [u32; 2] = [1100, 400];
 const SCEPTER_BUTTON: [u32; 2] = [140, 364];
 /// Where a drag over the world begins and how far it has come.
 const DRAG: [[u32; 2]; 2] = [[700, 300], [1000, 520]];
+/// A drag around all that stands near the hero.
+const WIDE_DRAG: [[u32; 2]; 2] = [[300, 150], [1500, 850]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemoStage {
@@ -41,10 +43,14 @@ pub enum DemoStage {
     Innate,
     /// The box of a drag that selects units.
     SelectionBox,
+    /// The bodies of Meepo down the left edge, and all of them in hand.
+    Squad,
+    /// What is told of an effect on the hero.
+    Effect,
 }
 
 impl DemoStage {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Picker,
         Self::Neutrals,
         Self::EmptySlot,
@@ -56,6 +62,8 @@ impl DemoStage {
         Self::SpellCard,
         Self::Innate,
         Self::SelectionBox,
+        Self::Squad,
+        Self::Effect,
     ];
 
     #[must_use]
@@ -72,6 +80,8 @@ impl DemoStage {
             Self::SpellCard => "demo_spell_card",
             Self::Innate => "demo_innate",
             Self::SelectionBox => "demo_selection_box",
+            Self::Squad => "demo_squad",
+            Self::Effect => "demo_effect",
         }
     }
 
@@ -122,6 +132,14 @@ impl DemoStage {
             ),
             Self::Innate => (&[], &["@first:DOTAInnateDisplay", "InnateIcon"]),
             Self::SelectionBox => (&[], &["quickbuy", "ShopButton"]),
+            Self::Squad => (
+                &[
+                    &["HudHeroDemoRoot", "LevelMaxSelectedHeroesButton"],
+                    &["abilities", "Ability3", "LevelUpTab"],
+                ],
+                &["quickbuy", "ShopButton"],
+            ),
+            Self::Effect => (&[], &["buffs", "@first:DOTABuff"]),
         }
     }
 
@@ -132,6 +150,8 @@ impl DemoStage {
             Self::UpgradeChoice => Some("AghanimUpgradePicker"),
             Self::SpellCard => Some("InvokerSpellCard"),
             Self::Innate => Some("DOTATooltipInnateWindow"),
+            Self::Squad => Some("Unit1"),
+            Self::Effect => Some("DOTATooltipBuffWindow"),
             _ => None,
         }
     }
@@ -141,6 +161,7 @@ impl DemoStage {
         let hero = match self {
             Self::EmptySlot | Self::UpgradeChoice | Self::SpellCard => HeroId::INVOKER,
             Self::Innate => HeroId::KUNKKA,
+            Self::Squad => HeroId::MEEPO,
             Self::Aghanim => HeroId::HUSKAR,
             Self::ChargeRing => HeroId::SNIPER,
             _ => HeroId::AXE,
@@ -174,7 +195,18 @@ impl DemoStage {
                 PointerStep::pixel_gesture(from, PointerGesture::Down, 0),
                 PointerStep::move_pixel(to, SETTLED),
             ]);
+        } else if self == Self::Squad {
+            let [from, to] = WIDE_DRAG;
+            pointer_steps.extend([
+                PointerStep::pixel_gesture(from, PointerGesture::Down, 0),
+                PointerStep::move_pixel(to, SETTLED),
+                PointerStep::pixel_gesture(to, PointerGesture::Up, SETTLED),
+            ]);
         } else {
+            pointer_steps.push(PointerStep::hover_panel(rest, SETTLED));
+        }
+        if self == Self::Effect {
+            // The row of effects goes up as the tabs over the abilities come.
             pointer_steps.push(PointerStep::hover_panel(rest, SETTLED));
         }
         FrameSpec {

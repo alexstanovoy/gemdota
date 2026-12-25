@@ -33,7 +33,7 @@ impl InputRouter {
             };
         };
         match pending.intent {
-            Intent::Move => CursorKind::Move,
+            Intent::Move | Intent::MoveDirection | Intent::Patrol => CursorKind::Move,
             Intent::Scan => CursorKind::Spell,
             Intent::Attack => match under {
                 None => CursorKind::Attack,
@@ -116,7 +116,7 @@ impl Pending {
                 CastSlot::Ability(slot) => TargetQuery::Cast(slot),
                 CastSlot::Item(slot) => TargetQuery::Use(slot),
             },
-            Intent::Move | Intent::Scan => return false,
+            Intent::Move | Intent::MoveDirection | Intent::Patrol | Intent::Scan => return false,
         };
         let view = frame.shop_view();
         let Some(player) = view.player(self.seat) else {

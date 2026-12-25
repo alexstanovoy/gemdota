@@ -19,6 +19,7 @@ mod router;
 mod selection;
 mod sight;
 mod sound;
+mod squad;
 mod ui;
 mod upgrade;
 mod world;
@@ -26,7 +27,7 @@ mod world;
 pub mod api {
     pub use super::app::{
         AppError, Authority, ClientApp, DraftAction, Egress, Input, KillParty, KillPartyKind,
-        KillRecord, LobbyView, MatchSnapshot, Outcome, PauseRight, Perspectives, Phase,
+        KillRecord, LobbyView, MatchSnapshot, OrderRules, Outcome, PauseRight, Perspectives, Phase,
         PlaybackStatus, Reposition, SessionPort, Start, Transmission, Update, Viewpoint,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
@@ -44,14 +45,17 @@ pub mod api {
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::router::{
-        AimShape, CastAim, CastPreferences, Gesture, Hover, InputRouter, KeyRoute, PointerError,
-        PointerInput,
+        AimShape, CastAim, CastPreferences, Gesture, Hover, InputRouter, KeyRoute, OnAlly,
+        PointerError, PointerInput,
     };
     pub use super::selection::{
         HeroMeta, SelectionAction, SelectionScreen, compute_hero_inspect_stats,
     };
     pub use super::sight::SightEvaluator;
-    pub use super::sound::{Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage};
+    pub use super::sound::{
+        Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage, UnitSpeech,
+    };
+    pub use super::squad::{GROUPS, GroupAct, Squad, SquadRules};
     pub use super::ui::{
         AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, Gift, HeroBonusContext,
         HeroDemoArt, HeroMark, HeroMarks, HudPress, ItemFaces, MatchHud, MinimapIcons, Purchase,

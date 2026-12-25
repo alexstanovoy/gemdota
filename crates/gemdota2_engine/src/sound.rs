@@ -81,6 +81,16 @@ fn hertz(rate: TickRate) -> NonZeroU32 {
     NonZeroU32::new(u32::from(rate.per_second())).expect("validated tick rate")
 }
 
+/// How much units say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnitSpeech {
+    Nothing,
+    /// What happens to them, and no answers to their player.
+    OfEvents,
+    #[default]
+    All,
+}
+
 pub struct Soundtrack {
     engine: AudioEngine,
     /// The catalogue of the pack, and the same with every voice that has joined.
@@ -100,6 +110,7 @@ pub struct Soundtrack {
     draft: draft::Heard,
     forecast: forecast::Forecast,
     presses: u64,
+    speech: UnitSpeech,
     epoch: Epoch,
     hz: NonZeroU32,
 }
@@ -140,7 +151,12 @@ impl Soundtrack {
             draft: draft::Heard::default(),
             forecast: forecast::Forecast::default(),
             presses: 0,
+            speech: UnitSpeech::All,
         }
+    }
+
+    pub fn set_unit_speech(&mut self, speech: UnitSpeech) {
+        self.speech = speech;
     }
 
     /// Join the simulator's registries to everything the cook bound, once at load.

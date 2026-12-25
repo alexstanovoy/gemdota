@@ -1957,7 +1957,8 @@ fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
     hud.bind(UiTime::ZERO, &facts).unwrap();
     let ui = &hud.ui;
     let mut list = ui.draw_list();
-    let progress = ui.resolve(ui.root(), "HealthProgress").unwrap();
+    let bars = ui.resolve(ui.root(), "health_mana").unwrap();
+    let progress = ui.resolve(bars, "HealthProgress").unwrap();
     let filled = ui.resolve(progress, "HealthProgress_Left").unwrap();
     let empty = ui.resolve(progress, "HealthProgress_Right").unwrap();
     // Build 6997, full 840/840 health, then a half-full bar by ratio.
@@ -2077,8 +2078,8 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
                     .ok(),
                 left_tenths: Some(620),
                 level: None,
-                specials: Vec::new(),
                 is_undispellable: false,
+                specials: Vec::new(),
             },
             "Duration 62.0s",
         ),
@@ -2456,11 +2457,9 @@ fn stock_aghs_aspect_health_mana_gradients_and_localized_html_tokens_work_end_to
 
     let mut panorama = Panorama::new(&list, 512).unwrap();
     let cut = panorama.prepare(&list, |_| None).unwrap();
-    let hp_left = hud
-        .ui
-        .resolve(hud.ui.root(), "HealthProgress_Left")
-        .unwrap();
-    let mp_left = hud.ui.resolve(hud.ui.root(), "ManaProgress_Left").unwrap();
+    let bars = hud.ui.resolve(hud.ui.root(), "health_mana").unwrap();
+    let hp_left = hud.ui.resolve(bars, "HealthProgress_Left").unwrap();
+    let mp_left = hud.ui.resolve(bars, "ManaProgress_Left").unwrap();
     let hp_idx = list
         .quads()
         .iter()
@@ -2685,6 +2684,130 @@ fn settings_vsync_toggle_respects_host_capability_gating() {
         web.field_by_name("VSyncToggle").is_none(),
         "VSyncToggle must be hidden when host exposes no present-mode capability (Web)"
     );
+}
+
+#[test]
+fn settings_that_are_left_out_take_their_headings_lines_and_locks_along() {
+    use gemdota2_ui::{Pointer, PointerEvent, menu::Settings};
+    let mut screen = Settings::mount(mount(48), |_| true).unwrap();
+    let offered = [
+        "DisplayModeDropDown",
+        "VSyncToggle",
+        "volume",
+        "dota_smart_doubletap",
+    ];
+    let idle = [
+        ("DisplayModeDropDown", "fullscreen"),
+        ("DisplayModeDropDown", "coop_fullscreen"),
+    ];
+    screen
+        .show_only(|name| offered.contains(&name), &idle)
+        .unwrap();
+    screen
+        .select(screen.section_by_name("GraphicsSection").unwrap())
+        .unwrap();
+    screen
+        .sync_dependent_states(false, false, false, "1", "0", "0")
+        .unwrap();
+    screen.ui.flush();
+    let modes = screen.field_by_name("DisplayModeDropDown").unwrap().panel;
+    let list = screen.ui.panel(modes).unwrap().geometry.bounds();
+    let place = std::array::from_fn(|n| U::from_raw(list.origin[n].raw() + list.size[n].raw() / 2));
+    let now = UiTime::from_micros(200_000);
+    for event in [PointerEvent::Down(place), PointerEvent::Up(place)] {
+        screen.ui.pointer(now, Pointer::Mouse, event).unwrap();
+    }
+    screen.ui.flush();
+    let ui = &screen.ui;
+    let shown: Vec<_> = screen
+        .sections()
+        .iter()
+        .flat_map(|&(section, _)| ui.descendants(section).unwrap())
+        .filter(|row| row.geometry.visible)
+        .collect();
+    let has_class = |row: &gemdota2_ui::Panel, start: &str| {
+        row.classes.iter().any(|class| class.starts_with(start))
+    };
+    let headings = shown.iter().filter(|row| {
+        has_class(row, "SettingsSectionSubSubtitle") || has_class(row, "HorizontalRadioGroupTitle")
+    });
+    let headings: Vec<_> = headings.filter_map(|row| row.text.as_deref()).collect();
+    assert_eq!(headings, ["DOUBLE TAP", "RESOLUTION"]);
+    let lines = shown
+        .iter()
+        .filter(|row| has_class(row, "SettingsSectionDivider"));
+    assert_eq!(lines.count(), 0);
+    let radios = shown.iter().filter(|row| row.kind == "RadioButton");
+    assert_eq!(radios.count(), 0);
+    let options = ui
+        .dropdown_options(modes)
+        .unwrap()
+        .iter()
+        .map(|&id| ui.panel(id).unwrap());
+    let options = options.filter(|row| row.geometry.visible);
+    let options: Vec<_> = options.filter_map(|row| row.name.as_deref()).collect();
+    assert_eq!(options, ["window", "no_border"]);
+    // They are locked by a choice that is not there any more.
+    for name in ["CustomVideoResolution", "AdvancedVideo"] {
+        let panel = ui.resolve(ui.root(), name).unwrap();
+        assert!(!ui.panel(panel).unwrap().state.disabled, "{name}");
+    }
+}
+
+/// Filmed in build 7029: a third of the way is a third of what is left of the bar beside the knob, 277.5
+/// pixels of 849.
+#[test]
+fn the_knob_of_a_slider_goes_from_edge_to_edge_and_is_taken_by_its_middle() {
+    use gemdota2_ui::menu::{Amount, SettingValue, Settings};
+    let mut screen = Settings::mount(mount(48), |_| true).unwrap();
+    let field = screen.field_by_name("fps_max").unwrap().panel;
+    for (value, share) in [(60, 0.0), (120, 1.0 / 3.0), (240, 1.0)] {
+        let value = Amount::from_millis(value * 1000);
+        screen.set(field, SettingValue::Slider(value)).unwrap();
+        screen.ui.flush();
+        let bounds = |name: &str| {
+            let id = screen.ui.resolve(field, name).unwrap();
+            screen.ui.panel(id).unwrap().geometry.bounds()
+        };
+        let [bar, knob] = ["Slider", "SliderThumb"].map(bounds);
+        assert_eq!(knob.size, [16, 30].map(U::px));
+        let way = f64::from((bar.size[0] - knob.size[0]).raw());
+        let gone = f64::from((knob.origin[0] - bar.origin[0]).raw());
+        assert!((gone - way * share).abs() < 64.0, "{gone} of {way}");
+        let middle =
+            std::array::from_fn(|n| U::from_raw(knob.origin[n].raw() + knob.size[n].raw() / 2));
+        let taken = screen.slider_value_at(field, middle).unwrap().millis();
+        assert!((taken - value.millis()).abs() < 300, "{taken}");
+    }
+}
+
+#[test]
+fn the_preview_of_the_minimap_shows_the_marks_of_alt_under_the_pointer() {
+    use gemdota2_ui::{Pointer, PointerEvent, menu::Settings};
+    let mut screen = Settings::mount(mount(48), |_| true).unwrap();
+    screen
+        .show_only(|name| name == "dota_minimap_background_option", &[])
+        .unwrap();
+    screen.ui.flush();
+    let [preview, key] = ["MinimapPreview", "AltKeycontainer"]
+        .map(|name| screen.ui.resolve(screen.ui.root(), name).unwrap());
+    let key = screen.ui.panel(key).unwrap().geometry;
+    assert!(key.visible);
+    let key = key.bounds();
+    let middle = std::array::from_fn(|n| U::from_raw(key.origin[n].raw() + key.size[n].raw() / 2));
+    let mut classes = |place| {
+        let now = UiTime::from_micros(200_000);
+        screen
+            .ui
+            .pointer(now, Pointer::Mouse, PointerEvent::Move(place))
+            .unwrap();
+        screen.follow_pointer().unwrap();
+        let shown = &screen.ui.panel(preview).unwrap().classes;
+        ["AltUp", "AltDown"].map(|class| shown.iter().any(|own| own == class))
+    };
+    assert_eq!(classes([U::ZERO; 2]), [true, false]);
+    assert_eq!(classes(middle), [false, true]);
+    assert_eq!(classes([U::ZERO; 2]), [true, false]);
 }
 
 #[test]
@@ -4733,4 +4856,66 @@ fn the_ring_around_charges_closes_by_the_part_of_the_wait_that_is_over() {
         None,
         "charges that do not come back have no ring"
     );
+}
+
+/// Filmed in build 7029: rows of 89 by 72 pixels at 22, one each 76, under the statistics.
+#[test]
+fn the_bodies_of_a_hero_have_a_row_each_down_the_left_edge() {
+    let mut hud = Hud::mount(mount(25), 6).unwrap();
+    let body = |hold| gemdota2_ui::hud::Body {
+        unit: "npc_dota_hero_meepo".into(),
+        health: None,
+        mana: None,
+        hold,
+        action: None,
+    };
+    use gemdota2_ui::hud::{Hold, QuickStats, SquadView};
+    let facts = HudFacts {
+        squad: SquadView {
+            bodies: [Hold::Active, Hold::InHand, Hold::Out].map(body).to_vec(),
+            strip: None,
+        },
+        // The list stands below them.
+        quick_stats: Some(QuickStats::default()),
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.flush();
+    let place = |at: usize| {
+        let row = hud.ui.panel(hud.body_row(at).unwrap()).unwrap();
+        let bounds = row.geometry.bounds();
+        let px = |unit: U| (unit.raw() + 32) / 64;
+        let [x, y] = bounds.origin.map(px);
+        let [width, height] = bounds.size.map(px);
+        (row.geometry.visible, [x, y, width, height])
+    };
+    let first = place(0).1[1];
+    assert!(first > 104, "{first}");
+    assert_eq!(
+        [0, 1, 2].map(place),
+        [0, 76, 152].map(|down| (true, [22, first + down, 89, 72]))
+    );
+}
+
+/// Filmed in build 7029: with the minimap on the right the HUD is a mirror image that mirrors its
+/// middle once more, and the statistics end at the edge of the portrait as they do otherwise.
+#[test]
+fn the_statistics_stay_beside_the_portrait_on_either_side_of_the_minimap() {
+    let right_edge = |flipped: bool| {
+        let mut hud = Hud::mount(mount(26), 6).unwrap();
+        let facts = HudFacts {
+            hero: Some(axe()),
+            flipped,
+            ..HudFacts::default()
+        };
+        hud.bind(UiTime::ZERO, &facts).unwrap();
+        hud.ui.flush();
+        let edge = |name: &str| {
+            let id = hud.ui.resolve(hud.ui.root(), name).unwrap();
+            let bounds = hud.ui.panel(id).unwrap().geometry.bounds();
+            (bounds.origin[0] + bounds.size[0]).raw() / 64
+        };
+        edge("PortraitGroup") - edge("StatContainer")
+    };
+    assert_eq!([false, true].map(right_edge), [5, 6]);
 }

@@ -6,6 +6,7 @@ use crate::api::{
     WorldError, WorldFrame,
 };
 use crate::assets::{AssetError, AssetEvent, Resources};
+use crate::squad::{GroupAct, Own, Squad, SquadRules};
 use crate::ui::ChatLine;
 use alloc::{
     boxed::Box,
@@ -177,6 +178,18 @@ pub struct Start {
     pub timeline: Timeline,
 }
 
+/// What the settings of a player say of selecting and of orders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OrderRules {
+    pub squad: SquadRules,
+    /// Nothing but Stop and Hold breaks off a teleport.
+    pub keeps_teleport: bool,
+    /// Nor any other channel.
+    pub keeps_channel: bool,
+    /// Nor what a hero does to something of the map, which takes it a while.
+    pub keeps_interaction: bool,
+}
+
 #[derive(Debug)]
 pub enum Input {
     Connect {
@@ -194,10 +207,23 @@ pub enum Input {
     Select(Presented, EntityId),
     ToggleSelect(Presented, EntityId),
     SelectGroup(Presented, Vec<EntityId>),
+    /// Every unit of one's own but couriers.
+    SelectAll {
+        with_hero: bool,
+    },
+    /// What a key does with one of the groups, counted from zero.
+    Group {
+        number: u8,
+        act: GroupAct,
+    },
     CycleSelected,
     CycleSelectedPrev,
     Play(Presented, Action),
     QueueOrder(Presented, Action),
+    /// An order that every unit of one's own but couriers takes, whatever is in hand.
+    PlayByAll(Presented, Action),
+    /// What the player's settings say from now on.
+    Rules(OrderRules),
     Courier(Presented, crate::api::CourierCommand),
     EndTurn,
     Buy(crate::api::Purchase),
@@ -307,6 +333,7 @@ pub struct MatchSnapshot<'a> {
     pub frame: Option<WorldFrame<'a>>,
     pub selected_unit: Option<EntityId>,
     pub selected_units: &'a [EntityId],
+    pub squad: &'a Squad,
     pub chat: &'a VecDeque<ChatLine>,
     pub kills: &'a VecDeque<KillRecord>,
     pub playback: Option<PlaybackStatus>,
@@ -402,8 +429,8 @@ pub struct ClientApp<S> {
     multikills: BTreeMap<SlotId, (GameTime, u8)>,
     reposition_target: Option<Tick>,
     world: Option<World>,
-    selected_group: Vec<EntityId>,
-    selected_active: usize,
+    squad: Squad,
+    rules: OrderRules,
     rejection: Option<(u32, RejectReason)>,
     receipt: Option<(u32, Tick)>,
     last_consumed_raw: Option<Instant>,
@@ -433,8 +460,8 @@ impl<S: SessionPort> ClientApp<S> {
             multikills: BTreeMap::new(),
             reposition_target: None,
             world: None,
-            selected_group: Vec::new(),
-            selected_active: 0,
+            squad: Squad::default(),
+            rules: OrderRules::default(),
             rejection: None,
             receipt: None,
             last_consumed_raw: None,
@@ -462,7 +489,7 @@ impl<S: SessionPort> ClientApp<S> {
         self.multikills.clear();
         self.reposition_target = None;
         self.world = None;
-        self.clear_selection();
+        self.squad.put_down();
         self.rejection = None;
         self.receipt = None;
         self.last_consumed_raw = None;
@@ -543,7 +570,7 @@ impl<S: SessionPort> ClientApp<S> {
     fn disconnect(&mut self) {
         self.phase = Phase::Disconnected;
         self.world = None;
-        self.clear_selection();
+        self.squad.put_down();
         self.outbox.clear();
         self.reposition = None;
         self.link_lost = false;
@@ -767,34 +794,29 @@ impl<S: SessionPort> ClientApp<S> {
     }
 
     pub fn selected(&self) -> Option<EntityId> {
-        self.selected_group.get(self.selected_active).copied()
+        self.squad.active()
     }
 
     pub fn selected_units(&self) -> &[EntityId] {
-        &self.selected_group
+        self.squad.units()
     }
 
-    fn clear_selection(&mut self) {
-        self.selected_group.clear();
-        self.selected_active = 0;
+    /// What the settings of the player say, as it was told last.
+    pub fn rules(&self) -> OrderRules {
+        self.rules
     }
 
-    fn set_single_selection(&mut self, id: EntityId) {
-        self.selected_group.clear();
-        self.selected_group.push(id);
-        self.selected_active = 0;
+    pub fn squad(&self) -> &Squad {
+        &self.squad
     }
 
-    fn reanchor_active_unit(&mut self, prev_active: Option<EntityId>) {
-        if self.selected_group.is_empty() {
-            self.selected_active = 0;
-        } else if let Some(prev) = prev_active
-            && let Some(pos) = self.selected_group.iter().position(|&id| id == prev)
-        {
-            self.selected_active = pos;
-        } else {
-            self.selected_active = 0;
-        }
+    /// Changes what is in hand, given the units that obey this seat.
+    fn change_squad(&mut self, seat: Option<SlotId>, change: impl FnOnce(&mut Squad, &[Own<'_>])) {
+        let own = self.world.as_ref().zip(seat).map(|(world, seat)| {
+            let scripts = self.resources.match_descriptor();
+            world.own_units(seat, scripts.map_or(&[], |all| &all.unit_combat_meta))
+        });
+        change(&mut self.squad, &own.unwrap_or_default());
     }
 
     pub fn pause(&self) -> Option<dotaoss_proto::PauseView> {
@@ -862,7 +884,8 @@ impl<S: SessionPort> ClientApp<S> {
             lobby: self.session.lobby(),
             frame,
             selected_unit: self.selected(),
-            selected_units: &self.selected_group,
+            selected_units: self.squad.units(),
+            squad: &self.squad,
             chat: &self.chat,
             kills: &self.kills,
             playback,
@@ -933,6 +956,7 @@ impl<S: SessionPort> ClientApp<S> {
                         return Err(AppError::World(WorldError::WrongViewer));
                     }
                 } else {
+                    self.squad.enter(start.match_id);
                     self.world = Some(World::start(&start, at));
                     self.viewpoint.perspective = start.perspective;
                     self.phase = Phase::Starting;
@@ -974,22 +998,18 @@ impl<S: SessionPort> ClientApp<S> {
                     .and_then(|seat| world.hero_entity(seat));
                 self.viewpoint.perspective = perspective;
                 if perspective != prev_perspective {
-                    self.clear_selection();
+                    self.squad.put_down();
                     self.kills.clear();
                     self.multikills.clear();
                     self.known_heroes.clear();
-                } else {
-                    let prev_active = self.selected_group.get(self.selected_active).copied();
-                    let world = self.world.as_ref().expect("world checked above");
-                    self.selected_group.retain(|id| world.still_visible(*id));
-                    self.reanchor_active_unit(prev_active);
                 }
-                if self.selected_group.is_empty()
-                    && let Some(hero) = own_hero
-                {
-                    self.selected_group.push(hero);
-                    self.selected_active = 0;
-                }
+                let scripts = self.resources.match_descriptor();
+                let scripts = scripts.map_or(&[][..], |all| &all.unit_combat_meta);
+                let world = self.world.as_ref().expect("world checked above");
+                let seat = self.session.authority().seat;
+                let own = seat.map_or_else(Vec::new, |seat| world.own_units(seat, scripts));
+                self.squad
+                    .watch(&own, own_hero, |id| world.still_visible(id));
                 for record in new_kills {
                     if self.kills.len() == KILL_FEED_HISTORY {
                         self.kills.pop_front();
@@ -1129,83 +1149,50 @@ impl<S: SessionPort> ClientApp<S> {
                     .as_ref()
                     .ok_or(InputError::WrongPhase)?
                     .confirm_target(stamp, id)?;
-                self.set_single_selection(id);
+                self.change_squad(auth.seat, |squad, own| squad.select(id, own));
                 return Ok(());
             }
             Input::ToggleSelect(stamp, id) if playing => {
                 let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
                 world.confirm_target(stamp, id)?;
-                let Some(seat) = auth.seat else {
-                    self.set_single_selection(id);
-                    return Ok(());
-                };
-                if !world.is_unit_controllable(id, seat) {
-                    if !self
-                        .selected_group
-                        .iter()
-                        .any(|&u| world.is_unit_controllable(u, seat))
-                    {
-                        self.set_single_selection(id);
-                    }
-                    return Ok(());
-                }
-                let prev_active = self.selected_group.get(self.selected_active).copied();
-                self.selected_group
-                    .retain(|&u| world.is_unit_controllable(u, seat));
-                if let Some(pos) = self.selected_group.iter().position(|&u| u == id) {
-                    if self.selected_group.len() > 1 {
-                        self.selected_group.remove(pos);
-                        self.reanchor_active_unit(prev_active);
-                    }
-                } else if self.selected_group.len() < 64 {
-                    self.selected_group.push(id);
-                    world.sort_selection_group(&mut self.selected_group, seat);
-                    self.reanchor_active_unit(prev_active);
-                }
+                self.change_squad(auth.seat, |squad, own| squad.toggle(id, own));
                 return Ok(());
             }
-            Input::SelectGroup(stamp, ids) if playing => {
+            Input::SelectGroup(stamp, mut ids) if playing => {
                 let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
-                let Some(seat) = auth.seat else {
-                    return Ok(());
-                };
-                let mut valid = Vec::new();
-                for id in ids {
-                    if valid.len() >= 64 {
-                        break;
-                    }
-                    if world.confirm_target(stamp, id).is_ok()
-                        && world.is_unit_controllable(id, seat)
-                    {
-                        valid.push(id);
-                    }
-                }
-                if !valid.is_empty() {
-                    world.sort_selection_group(&mut valid, seat);
-                    self.selected_group = valid;
-                    self.selected_active = 0;
-                }
+                ids.retain(|&id| world.confirm_target(stamp, id).is_ok());
+                self.change_squad(auth.seat, |squad, own| squad.take_own(&ids, own));
+                return Ok(());
+            }
+            Input::SelectAll { with_hero } if playing => {
+                self.change_squad(auth.seat, |squad, own| squad.take_all(own, with_hero));
                 return Ok(());
             }
             Input::CycleSelected if playing => {
-                if self.selected_group.len() > 1 {
-                    self.selected_active = (self.selected_active + 1) % self.selected_group.len();
-                }
+                self.change_squad(auth.seat, |squad, own| squad.step(own, true));
                 return Ok(());
             }
             Input::CycleSelectedPrev if playing => {
-                if self.selected_group.len() > 1 {
-                    self.selected_active = if self.selected_active == 0 {
-                        self.selected_group.len() - 1
-                    } else {
-                        self.selected_active - 1
-                    };
-                }
+                self.change_squad(auth.seat, |squad, own| squad.step(own, false));
                 return Ok(());
             }
-            Input::Play(stamp, action) | Input::QueueOrder(stamp, action) if playing => {
+            Input::Group { number, act } if playing => {
+                self.change_squad(auth.seat, |squad, own| squad.group(number, act, own));
+                return Ok(());
+            }
+            Input::Rules(rules) => {
+                self.rules = rules;
+                self.squad.set_rules(rules.squad);
+                return Ok(());
+            }
+            Input::Play(stamp, action)
+            | Input::QueueOrder(stamp, action)
+            | Input::PlayByAll(stamp, action)
+                if playing =>
+            {
                 let slot = auth.seat.ok_or(InputError::Unauthorized)?;
                 let queued = matches!(input, Input::QueueOrder(..));
+                let by_all = matches!(input, Input::PlayByAll(..));
                 let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
                 let is_global = matches!(
                     action,
@@ -1216,6 +1203,8 @@ impl<S: SessionPort> ClientApp<S> {
                     Action::Move(_)
                         | Action::Attack(_)
                         | Action::Follow(_)
+                        | Action::MoveDirection(_)
+                        | Action::Patrol(_)
                         | Action::Stop
                         | Action::Hold
                         | Action::UnitCheat { .. }
@@ -1228,10 +1217,15 @@ impl<S: SessionPort> ClientApp<S> {
                     }
                 );
                 let own_hero = world.hero_entity(slot);
-                let targets: Vec<Option<EntityId>> = if is_global {
+                let mut targets: Vec<Option<EntityId>> = if is_global {
                     alloc::vec![None]
+                } else if by_all && is_group_order {
+                    let own = world.own_units(slot, &[]);
+                    let own = own.iter().filter(|unit| unit.is_alive && !unit.is_courier);
+                    own.map(|unit| Some(unit.id)).collect()
                 } else if skip_own_hero {
-                    self.selected_group
+                    self.squad
+                        .units()
                         .iter()
                         .copied()
                         .filter(|&id| Some(id) != own_hero && world.is_unit_controllable(id, slot))
@@ -1239,7 +1233,8 @@ impl<S: SessionPort> ClientApp<S> {
                         .collect()
                 } else if is_group_order {
                     let owned: Vec<Option<EntityId>> = self
-                        .selected_group
+                        .squad
+                        .units()
                         .iter()
                         .copied()
                         .filter(|&id| world.is_unit_controllable(id, slot))
@@ -1256,6 +1251,17 @@ impl<S: SessionPort> ClientApp<S> {
                         _ => alloc::vec![None],
                     }
                 };
+                let breaks_off =
+                    is_group_order && !queued && !matches!(action, Action::Stop | Action::Hold);
+                if breaks_off {
+                    let unit = |id: Option<EntityId>| id.or(own_hero);
+                    targets.retain(|&id| {
+                        !unit(id).is_some_and(|id| world.goes_on_channelling(id, self.rules))
+                    });
+                    if targets.is_empty() {
+                        return Ok(());
+                    }
+                }
                 let mut routed_orders = Vec::with_capacity(targets.len());
                 let mut first_err: Option<InputError> = None;
                 for unit in targets {
@@ -1404,7 +1410,7 @@ impl<S: SessionPort> ClientApp<S> {
                     .control(at, Control::Seek(clamped))
                     .map_err(AppError::World)?;
                 let perspective = world.perspective();
-                self.clear_selection();
+                self.squad.put_down();
                 self.chat.clear();
                 self.kills.clear();
                 self.multikills.clear();
@@ -1445,7 +1451,7 @@ impl<S: SessionPort> ClientApp<S> {
                 .set_perspective(perspective)
                 .map_err(AppError::World)?;
             self.viewpoint.perspective = perspective;
-            self.clear_selection();
+            self.squad.put_down();
             self.chat.clear();
             self.kills.clear();
             self.multikills.clear();

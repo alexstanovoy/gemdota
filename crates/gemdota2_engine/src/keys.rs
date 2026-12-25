@@ -1,6 +1,7 @@
 //! Resolve a cooked Pack v8 `DefaultKeymap` template once at load. Interpret
 //! binder names as data. In particular no console command in a profile is executed.
 use crate::api::Perspective;
+use crate::squad::GroupAct;
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::str::FromStr;
 use dotaoss_proto::{ItemSlot, Team};
@@ -53,6 +54,20 @@ impl Chord {
     #[must_use]
     pub fn is_same_key(self, other: Self) -> bool {
         self.name == other.name
+    }
+
+    /// Whether it is of the key that a host calls `code`. The game says `LEFTARROW` for an arrow.
+    #[must_use]
+    pub fn is_of_code(self, code: &str) -> bool {
+        let Some(token) = w3c_code_token(code) else {
+            return false;
+        };
+        let end = self.name.iter().position(|&b| b == 0);
+        let name = &self.name[..end.unwrap_or(self.name.len())];
+        let arrow = name.strip_suffix(b"ARROW").unwrap_or(name);
+        [name, arrow]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(token.as_bytes()))
     }
 
     /// Convert a standardized W3C `KeyboardEvent.code` string and modifier state
@@ -200,6 +215,13 @@ pub enum PlaybackKey {
     CenterHero,
 }
 
+/// What a key with CTRL or SHIFT does with what is in hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SquadCommand {
+    Group(u8, GroupAct),
+    StepBack,
+}
+
 /// What the keys of the open talent tree learn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TalentPick {
@@ -216,6 +238,8 @@ pub enum Hotkey {
     Learn,
     Attack,
     Move,
+    MoveDirection,
+    Patrol,
     Hold,
     Stop,
     Scoreboard,
@@ -231,6 +255,13 @@ pub enum Hotkey {
     SelectHero,
     CycleSelected,
     CycleSelectedPrev,
+    /// One of the ten groups, counted from zero.
+    Group(u8),
+    SelectAll {
+        with_hero: bool,
+    },
+    /// Another hero of one's side, by its place among them.
+    SelectAlly(u8),
     Courier(crate::api::CourierCommand),
     TeamChat,
     AllChat,
@@ -252,6 +283,8 @@ fn action(name: &str) -> Option<Hotkey> {
         "CourierSelect" => Some(SelectCourier),
         "ControlGroupCycle" => Some(CycleSelected),
         "ControlGroupCyclePrev" => Some(CycleSelectedPrev),
+        "SelectAll" => Some(SelectAll { with_hero: true }),
+        "SelectAllOthers" => Some(SelectAll { with_hero: false }),
         "CourierDeliver" => Some(Courier(crate::api::CourierCommand::Deliver)),
         "CourierBurst" | "CourierHaste" => Some(Courier(crate::api::CourierCommand::SpeedBurst)),
         "CourierShield" => Some(Courier(crate::api::CourierCommand::Shield)),
@@ -259,6 +292,8 @@ fn action(name: &str) -> Option<Hotkey> {
         "ActivateRadar" | "ActivateScan" => Some(Scan),
         "HeroAttack" => Some(Attack),
         "HeroMove" => Some(Move),
+        "HeroMoveDirection" => Some(MoveDirection),
+        "HeroPatrol" => Some(Patrol),
         "HeroHold" => Some(Hold),
         "HeroStop" => Some(Stop),
         "LearnAbilities" => Some(Learn),
@@ -284,6 +319,8 @@ fn action(name: &str) -> Option<Hotkey> {
         )))),
         "Escape" => Some(Cancel),
         "Pause" => Some(Pause),
+        _ if name.starts_with("ControlGroup") => numbered(name, "ControlGroup", 10).map(Group),
+        _ if name.starts_with("SelectAlly") => numbered(name, "SelectAlly", 5).map(SelectAlly),
         _ => {
             let name = name
                 .strip_suffix("Alternate2")
@@ -300,6 +337,12 @@ fn action(name: &str) -> Option<Hotkey> {
             AbilityKeybind::from_binder(binder).map(mode)
         }
     }
+}
+
+/// The place, counted from zero, that a name such as `ControlGroup1` ends with.
+fn numbered(name: &str, stem: &str, count: u8) -> Option<u8> {
+    let number = name.strip_prefix(stem)?.parse::<u8>().ok()?;
+    (1..=count).contains(&number).then(|| number - 1)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,13 +374,15 @@ impl Default for Keys {
 }
 
 /// Which of two intents keeps a chord that a template gives to both. The stock templates put the
-/// scroll on the key of an ability or of the scoreboard, and items on ALT with an ability's key.
+/// scroll on the key of an ability or of the scoreboard, items on ALT with an ability's key, and
+/// items on the number of a group.
 fn precedence(key: Hotkey) -> u8 {
     match key {
         Hotkey::Alternate(AbilityKeybind::Item(_)) => 0,
         Hotkey::Alternate(_) => 1,
-        Hotkey::Cast(AbilityKeybind::Item(_)) | Hotkey::Quick(AbilityKeybind::Item(_)) => 2,
-        _ => 3,
+        Hotkey::Group(_) => 2,
+        Hotkey::Cast(AbilityKeybind::Item(_)) | Hotkey::Quick(AbilityKeybind::Item(_)) => 3,
+        _ => 4,
     }
 }
 
@@ -457,8 +502,19 @@ impl Keys {
                 self.playback.entry(chord).or_insert(pb);
             }
         }
+        for (camera, arrow) in [
+            ("CameraLeft", "LEFTARROW"),
+            ("CameraRight", "RIGHTARROW"),
+            ("CameraUp", "UPARROW"),
+            ("CameraDown", "DOWNARROW"),
+        ] {
+            if let Ok(chord) = arrow.parse::<Chord>() {
+                self.extra_actions.entry(camera.into()).or_insert(chord);
+            }
+        }
         self.default_bindings = self.bindings.clone();
         self.default_playback = self.playback.clone();
+        self.default_extra_actions = self.extra_actions.clone();
         self
     }
 
@@ -575,6 +631,33 @@ impl Keys {
         }
         chord.shift = false;
         Some((self.lookup(chord)?, true))
+    }
+
+    /// What a key of a group, or the one that steps, does with CTRL or SHIFT held. A chord that is
+    /// bound itself does what it is bound to.
+    pub(crate) fn squad_command(&self, chord: Chord) -> Option<SquadCommand> {
+        let bound = self.lookup(chord).is_some();
+        let (ctrl, shift) = (chord.ctrl, chord.shift);
+        let bare = Chord {
+            ctrl: false,
+            shift: false,
+            ..chord
+        };
+        if bound && bare != chord {
+            return None;
+        }
+        match self.lookup(bare)? {
+            Hotkey::Group(number) => Some(SquadCommand::Group(
+                number,
+                match (ctrl, shift) {
+                    (_, true) => GroupAct::Add,
+                    (true, false) => GroupAct::Assign,
+                    (false, false) => GroupAct::Select,
+                },
+            )),
+            Hotkey::CycleSelected if ctrl => Some(SquadCommand::StepBack),
+            _ => None,
+        }
     }
 
     pub fn lookup(&self, chord: Chord) -> Option<Hotkey> {

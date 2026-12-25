@@ -1,6 +1,7 @@
 //! Menu, Settings, and Hero-Selection UI stage (Original-`gemdota` 5-page Panorama Menu,
 //! 4-tab Modal Settings, and Hero Pick / Captains Mode SelectionScreen).
 pub(crate) mod lobby;
+mod store;
 
 use crate::{
     ClientError,
@@ -12,9 +13,8 @@ use gemdota2_assets::{CursorKind, Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
-    CameraRig, CastPreferences, ChatLine, Chord, Duration, Gesture, HeroMark, HeroMarks, Input,
-    Instant, Keys, LobbyView, PaintRegion, Perspective, Phase, SelectionAction, SelectionScreen,
-    action_hotkey,
+    CameraRig, ChatLine, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective,
+    Phase, SelectionAction, SelectionScreen, action_hotkey,
 };
 use gemdota2_feed::{HeldSeat, LobbySettings};
 use gemdota2_ui::{
@@ -29,6 +29,9 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
+
+pub use store::has_effect;
+pub(crate) use store::{PAN_ACTIONS, SettingsStore};
 
 /// Upper bound on host commands buffered between frames so unhandled commands never grow unbounded.
 pub const MAX_HOST_COMMANDS: usize = 64;
@@ -82,6 +85,12 @@ impl MenuCapabilities {
             local_server_address: None,
             supported_present_modes: Vec::new(),
         }
+    }
+
+    /// Whether the client has a window of its own, and not a page in that of a browser.
+    #[must_use]
+    pub fn owns_window(&self) -> bool {
+        self.can_quit
     }
 
     #[must_use]
@@ -210,223 +219,6 @@ impl DashboardView {
     }
 }
 
-/// Client-side backing store for all stock `PopupSettingsReborn` convars, radios, sliders,
-/// dropdowns, and auxiliary keybinds so every stock control binds and persists live.
-#[derive(Clone, Debug)]
-struct SettingsStore {
-    bools: BTreeMap<String, bool>,
-    choices: BTreeMap<String, String>,
-    sliders: BTreeMap<String, Amount>,
-    dropdowns: BTreeMap<String, String>,
-    custom_keys: BTreeMap<String, Option<Chord>>,
-}
-
-impl Default for SettingsStore {
-    fn default() -> Self {
-        let mut store = Self {
-            bools: BTreeMap::new(),
-            choices: BTreeMap::new(),
-            sliders: BTreeMap::new(),
-            dropdowns: BTreeMap::new(),
-            custom_keys: BTreeMap::new(),
-        };
-        store.reset_hotkeys();
-        store.reset_options();
-        store.reset_video();
-        store.reset_audio();
-        store.reset_ping_wheel();
-        store
-    }
-}
-
-impl SettingsStore {
-    fn set_bool(&mut self, key: &str, value: bool) {
-        self.bools.insert(key.to_owned(), value);
-    }
-
-    fn set_choice(&mut self, key: &str, value: &str) {
-        self.choices.insert(key.to_owned(), value.to_owned());
-    }
-
-    fn set_slider(&mut self, key: &str, millis: i32) {
-        self.sliders
-            .insert(key.to_owned(), Amount::from_millis(millis));
-    }
-
-    fn set_dropdown(&mut self, key: &str, value: &str) {
-        self.dropdowns.insert(key.to_owned(), value.to_owned());
-    }
-
-    fn reset_hotkeys(&mut self) {
-        self.set_bool("dota_quickcast_onkeydown", true);
-        self.set_bool("DirectCastBindingCheckBox", false);
-        self.set_bool("DefaultAbilityQuickcastCheckBox", false);
-        self.set_bool("DefaultItemQuickcastCheckBox", false);
-        self.set_bool("LegacyKeysCheckBox", false);
-        self.set_bool("AllowGuiKeyToBindCheckbox", false);
-        self.set_bool("ButtonCodeIsScanCodeCheckbox", false);
-        self.set_bool("MirrorSpectatorButton", false);
-        self.set_choice("hotkey_unit", "#dota_settings_abilitybar_default");
-        self.set_choice("cast", "#dota_settings_cast");
-        self.set_choice("itemcast", "#dota_settings_cast");
-        self.custom_keys.clear();
-    }
-
-    fn reset_options(&mut self) {
-        for (k, v) in [
-            ("dota_player_add_summoned_to_selection", false),
-            ("dota_player_multipler_orders", true),
-            ("dota_player_auto_repeat_right_mouse", false),
-            ("dota_selection_groups", true),
-            ("dota_player_smart_multiunit_cast", true),
-            ("dota_player_teleport_requires_halt", true),
-            ("dota_player_channels_require_stop", false),
-            ("dota_player_interaction_channels_require_stop", false),
-            ("dota_ability_quick_cast", true),
-            ("dota_item_double_tap_self_cast", true),
-            ("dota_smart_doubletap", true),
-            ("dota_settings_quick_target_attack", false),
-            ("dota_disable_autoattack_during_stop", true),
-            ("dota_toggle_autoattack_automatically_during_orders", false),
-            ("dota_settings_targeted_attack_move", true),
-            ("dota_settings_quick_move", false),
-            ("dota_continue_click_movement_after_cast_cancel", false),
-            ("cl_dota_alt_unit_movetodirection", false),
-            ("dota_hud_extra_large_minimap", false),
-            ("dota_minimap_hero_scalar", true),
-            ("dota_camera_reverse", false),
-            ("dota_reset_camera_on_spawn", false),
-            ("dota_leftclick_cameragrip_new", false),
-            ("dota_screen_shake", true),
-            ("dota_camera_dotatv_smooth_drag", true),
-            ("dota_spectator_enable_edgepan_temporary_free_camera", true),
-            ("dota_shop_force_hotkeys", false),
-            ("dota_shop_search_autofocus", false),
-            ("dota_enable_new_player_shop", false),
-            ("dota_enable_range_finder", true),
-            ("dota_show_range_finder_on_quickcast_down", false),
-            ("dota_camera_deatheffect", true),
-            ("dota_hud_disable_damage_numbers", false),
-            ("dota_hud_new_query_panel", false),
-            ("dota_hud_queued_orders_enable", true),
-            ("dota_show_ability_video_in_tooltips", true),
-            ("dota_hud_colorblind", false),
-            ("cl_dota_preview_hero_vision", true),
-            ("r_dota_render_occluded_npcs", true),
-            ("dota_show_hero_finder", true),
-            ("dota_alt_shows_neutral_spawn_boxes", true),
-            ("dota_alt_shows_tower_attack_range", true),
-            ("dota_alt_right_range_hint", true),
-            ("HelpTipsEnabled", true),
-            ("dota_hide_tips_on_loading_screens", false),
-            ("dota_hero_grid_show_persona_portraits", true),
-            ("AutoCursorScaleButton", true),
-            ("dota_hud_healthbar_local_player_high_visibility", true),
-            ("SelfFocus", false),
-            ("dota_health_bar_hurt_effect", true),
-            ("dota_health_bar_healing_effect", true),
-            ("dota_hud_healthbar_disable_status_display", false),
-            ("dota_toasts_show_itempickups", true),
-            ("dota_toasts_show_foundneutralitems", true),
-            ("dota_toasts_show_talentchanges", true),
-            ("dota_toasts_show_spellsteals", true),
-            ("dota_toasts_show_courierleftfountain", true),
-            ("dota_activate_window_on_match_found", true),
-            ("dota_activate_window_on_hero_picking_start", false),
-            ("dota_activate_window_on_unpause", false),
-            ("dota_activate_window_on_ready_check", true),
-            ("dota_hud_netgraph", false),
-            ("EnableConsoleCheckbox", false),
-            ("dota_chat_enable_whispers", true),
-            ("dota_chat_allow_global", true),
-            ("dota_chat_filter_settings_apply_to_spectators", true),
-        ] {
-            self.set_bool(k, v);
-        }
-        self.set_choice("dota_player_units_auto_attack_mode", "1");
-        self.set_choice("dota_force_right_click_attack", "0");
-        self.set_choice("dota_summoned_units_auto_attack_mode_2", "-1");
-        self.set_choice("dota_minimap_primary_option", "1");
-        self.set_choice("dota_minimap_secondary_option", "0");
-        self.set_choice("dota_minimap_background_option", "2");
-        self.set_choice("dota_overlaymap_togglemode", "0");
-        self.set_choice("dota_overlaymap_inputmode", "0");
-        self.set_choice("dota_overlaymap_position", "0");
-        self.set_choice("dota_hero_overhead_names", "0");
-        self.set_choice("netquality", "HighNetQuality");
-        self.set_choice("dota_chat_filter_settings", "3");
-        self.set_slider("dota_ability_self_cast_timeout", 600);
-        self.set_slider("dota_minimap_hero_size", 600_000);
-        self.set_slider("dota_minimap_misclick_time", 200);
-        self.set_slider("dota_overlaymap_opacity", 600);
-        self.set_slider("dota_camera_accelerate", 49_000);
-        self.set_slider("dota_camera_temporary_freecamera_time", 0);
-        self.set_slider("cl_cursor_scale", 1000);
-    }
-
-    fn reset_video(&mut self) {
-        self.set_choice("CustomResolution", "UseNativeResolution");
-        self.set_choice("AspectRatioButtons", "16x9Button");
-        self.set_choice("VideoDetails", "UseAdvancedVideoButton");
-        self.set_slider("VideoPresetsSlider", 3000);
-        self.set_slider("r_fullscreen_gamma", 2200);
-        self.set_slider("mat_viewportscale", 1000);
-        self.set_slider("fps_max", 120_000);
-        self.set_slider("fps_max_ui", 120_000);
-        for (k, v) in [
-            ("dota_portrait_animate", true),
-            ("r_deferred_additive_pass", true),
-            ("r_deferred_simple_light", true),
-            ("r_ssao", true),
-            ("NormalMapToggle", true),
-            ("r_dota_allow_parallax_mapping", true),
-            ("dota_ambient_creatures", true),
-            ("dota_ambient_cloth", true),
-            ("GrassToggle", true),
-            ("r_dota_fxaa", true),
-            ("r_deferred_specular", true),
-            ("r_deferred_specular_bloom", true),
-            ("dota_cheap_water", false),
-            ("r_deferred_height_fog", true),
-            ("r_dashboard_render_quality", true),
-            ("r_dota_allow_wind_on_trees", true),
-            ("r_dota_bloom_compute_shader", true),
-            ("FSRToggle", false),
-        ] {
-            self.set_bool(k, v);
-        }
-        self.set_choice("r_texture_stream_mip_bias", "0");
-        self.set_choice("cl_particle_fallback_base", "0");
-        self.set_choice("cl_globallight_shadow_mode", "2");
-        self.set_dropdown("DisplayModeDropDown", "no_border");
-        self.set_dropdown("ResolutionDropDown", "1920x1080");
-        self.set_dropdown("RenderSystemDropDown", "vulkan");
-        self.set_dropdown("r_low_latency", "1");
-    }
-
-    fn reset_audio(&mut self) {
-        self.set_bool("snd_mute_losefocus", false);
-        self.set_bool("chat_sound", true);
-        self.set_bool("dota_mute_cobroadcasters", false);
-        self.set_bool("closecaption", false);
-        self.set_bool("dota_force_default_respawn_stinger", false);
-        self.set_bool("dota_force_default_death_stinger", false);
-        self.set_bool("snd_autodetect_latency", true);
-        self.set_bool("voice_always_sample_mic", false);
-        self.set_bool("PartyOpenMicCheckbox", false);
-        self.set_bool("TeamOpenMicCheckbox", false);
-        self.set_choice("dota_speech_level", "2");
-        self.set_slider("voice_threshold", -30_000);
-        self.set_dropdown("sound_device_override", "default");
-        self.set_dropdown("speaker_config", "-1");
-        self.set_dropdown("VoiceDeviceDropDown", "default");
-    }
-
-    fn reset_ping_wheel(&mut self) {
-        self.set_slider("dota_ping_menu_delay", 250);
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ToldCursor {
     kind: CursorKind,
@@ -462,7 +254,6 @@ pub struct MenuStage {
     settings_needs_remount: bool,
     listening_key: Option<(PanelId, String)>,
     settings_store: SettingsStore,
-    minimap_right: bool,
     view: DashboardView,
     history: Vec<DashboardView>,
     history_cursor: usize,
@@ -515,7 +306,6 @@ impl Default for MenuStage {
             settings_needs_remount: false,
             listening_key: None,
             settings_store: SettingsStore::default(),
-            minimap_right: false,
             view: DashboardView::Home,
             history: vec![DashboardView::Home],
             history_cursor: 0,
@@ -617,59 +407,31 @@ impl MenuStage {
         self.selection.is_some()
     }
 
-    /// How the settings say abilities and items are cast.
-    pub(crate) fn cast_preferences(&self) -> CastPreferences {
-        let store = &self.settings_store;
-        let on = |name: &str| store.bools.get(name).copied().unwrap_or(false);
-        let timeout = store.sliders.get("dota_ability_self_cast_timeout");
-        // The slider counts in seconds.
-        let millis = timeout.map_or(0, |seconds| seconds.millis().max(0));
-        CastPreferences {
-            quick_abilities: on("DefaultAbilityQuickcastCheckBox"),
-            quick_items: on("DefaultItemQuickcastCheckBox"),
-            double_tap_abilities: on("dota_ability_quick_cast"),
-            double_tap_items: on("dota_item_double_tap_self_cast"),
-            alt_double_tap: on("dota_smart_doubletap"),
-            double_tap: Duration::from_nanos(millis as u64 * 1_000_000),
-        }
+    /// What the settings say.
+    pub(crate) fn settings(&self) -> &SettingsStore {
+        &self.settings_store
     }
 
-    /// What stands for heroes on the minimap.
-    pub(crate) fn hero_marks(&self) -> HeroMarks {
-        let store = &self.settings_store;
-        let mark = |option: &str| match store.choices.get(option).map(String::as_str) {
-            Some("0") => HeroMark::FaceWithArrow,
-            Some("2") => HeroMark::ArrowOfTeam,
-            Some("3") => HeroMark::Face,
-            _ => HeroMark::ArrowOfPlayer,
-        };
-        let size = store.sliders.get("dota_minimap_hero_size");
-        HeroMarks {
-            usual: mark("dota_minimap_primary_option"),
-            alternate: mark("dota_minimap_secondary_option"),
-            size: size.map_or(0, |size| size.millis() / 1_000),
-        }
-    }
-
-    /// Whether the settings ask for the range of what is being aimed.
-    pub(crate) fn shows_cast_range(&self) -> bool {
-        self.settings_store.bools.get("dota_enable_range_finder") == Some(&true)
-    }
-
-    pub(crate) fn is_colorblind(&self) -> bool {
-        self.settings_store.bools.get("dota_hud_colorblind") == Some(&true)
+    /// The keys that move the camera left, right, up and down.
+    pub(crate) fn pan_keys(&self, keys: &Keys) -> [Option<Chord>; 4] {
+        PAN_ACTIONS.map(|action| {
+            let changed = self.settings_store.custom_keys.get(action).copied();
+            changed.unwrap_or_else(|| keys.chord_for_action(action))
+        })
     }
 
     pub(crate) fn shows_damage_numbers(&self) -> bool {
-        self.settings_store
-            .bools
-            .get("dota_hud_disable_damage_numbers")
-            != Some(&true)
+        !self.settings_store.on("dota_hud_disable_damage_numbers")
     }
 
     #[cfg(feature = "snapshot")]
     pub(crate) fn set_setting(&mut self, name: &str, on: bool) {
         self.settings_store.set_bool(name, on);
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn choose_setting(&mut self, name: &str, value: &str) {
+        self.settings_store.set_choice(name, value);
     }
 
     #[must_use]
@@ -866,7 +628,8 @@ impl MenuStage {
     }
 
     pub fn set_capabilities(&mut self, caps: MenuCapabilities) {
-        let vsync_changed = caps.can_toggle_vsync() != self.capabilities.can_toggle_vsync();
+        let offered = |caps: &MenuCapabilities| (caps.can_toggle_vsync(), caps.owns_window());
+        let is_offer_changed = offered(&caps) != offered(&self.capabilities);
         self.capabilities = caps;
         if let Some(mode) = self
             .capabilities
@@ -884,7 +647,7 @@ impl MenuStage {
         {
             dash.ui.flush();
         }
-        if vsync_changed && self.settings.is_some() {
+        if is_offer_changed && self.settings.is_some() {
             self.settings_needs_remount = true;
         }
         self.bump_dashboard_revision();
@@ -1034,7 +797,7 @@ impl MenuStage {
     pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
         self.settings_store.set_dropdown(
             "DisplayModeDropDown",
-            if fullscreen { "no_border" } else { "windowed" },
+            if fullscreen { "no_border" } else { "window" },
         );
     }
 
@@ -1063,6 +826,14 @@ impl MenuStage {
                 dash.ui.flush();
             }
         }
+    }
+
+    pub(crate) fn shown_settings(&self) -> Vec<gemdota2_ui::menu::Field> {
+        let settings = self.settings.iter().flat_map(|(settings, _)| {
+            let fields = settings.fields().iter();
+            fields.filter(|field| settings.is_shown(field)).cloned()
+        });
+        settings.collect()
     }
 
     pub fn select_settings_section(&mut self, section_id: &str) -> Result<bool, ClientError> {
@@ -1306,11 +1077,15 @@ impl MenuStage {
 
     pub fn mount_settings(
         &mut self,
-        settings: Settings,
+        mut settings: Settings,
         texture_links: Vec<Link<Texture>>,
         texture_regions: Vec<Option<PaintRegion>>,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
+        let owns_window = self.capabilities.owns_window();
+        let is_offered =
+            |name: &str| has_effect(name) && (owns_window || !store::OF_THE_WINDOW.contains(&name));
+        settings.show_only(is_offered, &store::IDLE_CHOICES)?;
         let mut surface = UiSurface::new(&settings.ui, Vec::new(), regions)?;
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
@@ -1429,13 +1204,6 @@ impl MenuStage {
                     let speed = ((i64::from(camera.pan_speed().raw) * 1000) >> 16)
                         .clamp(2_000_000, 8_000_000) as i32;
                     Some(SettingValue::Slider(Amount::from_millis(speed)))
-                }
-                "dota_minimap_position_option" => {
-                    Some(SettingValue::Choice(if self.minimap_right {
-                        "1"
-                    } else {
-                        "0"
-                    }))
                 }
                 other => match &field.kind {
                     FieldKind::Key => {
@@ -2136,6 +1904,7 @@ impl MenuStage {
             pointer.source,
             event,
         )?;
+        settings.follow_pointer()?;
         let Some(action) = result.activate.and_then(|t| settings.action(t)) else {
             return Ok(());
         };
@@ -2201,13 +1970,9 @@ impl MenuStage {
                     match &entry.kind {
                         FieldKind::Choice(opts) => {
                             if let Some((_, val)) = opts.iter().find(|(id, _)| *id == option) {
-                                if entry.name == "dota_minimap_position_option" {
-                                    self.minimap_right = val == "1";
-                                } else {
-                                    self.settings_store
-                                        .choices
-                                        .insert(entry.name.clone(), val.clone());
-                                }
+                                self.settings_store
+                                    .choices
+                                    .insert(entry.name.clone(), val.clone());
                                 self.sync_settings_values(camera, audio, keys)?;
                             }
                         }

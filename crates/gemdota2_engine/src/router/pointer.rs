@@ -202,13 +202,28 @@ impl InputRouter {
                         Some(crate::api::HudPress::HudStateChanged) => KeyRoute::HudStateChanged,
                         _ => KeyRoute::Ignored,
                     }
-                } else if self.pending.is_some() || self.learn {
+                } else if self.has_pending_or_learn() && !self.preferences.moves_after_cancel {
                     self.cancel();
                     KeyRoute::Cancelled
                 } else if let Some(seat) = displayed.command_seat {
-                    KeyRoute::Issue(shift(
-                        ray.context(seat, allies).map_err(PointerError::Pick)?,
-                    ))
+                    self.cancel();
+                    let command = ray.context(seat, allies).map_err(PointerError::Pick)?;
+                    let is_straight = self.preferences.alt_moves_straight && hud.is_alt_held();
+                    let is_attacked = |ally| {
+                        let ally = ray.frame().unit(ally);
+                        ally.is_some_and(|ally| {
+                            self.preferences.on_ally.attacks(ally.observation())
+                        })
+                    };
+                    KeyRoute::Issue(shift(match command {
+                        Input::Play(stamp, Action::Move(to)) if is_straight => {
+                            Input::Play(stamp, Action::MoveDirection(to))
+                        }
+                        Input::Play(stamp, Action::Follow(ally)) if is_attacked(ally) => {
+                            Input::Play(stamp, Action::Attack(Target::Unit(ally)))
+                        }
+                        command => command,
+                    }))
                 } else {
                     KeyRoute::Ignored
                 }

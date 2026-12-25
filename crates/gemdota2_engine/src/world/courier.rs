@@ -15,6 +15,8 @@ pub enum CourierCommand {
     SecretShop,
     SpeedBurst,
     Shield,
+    /// Turns its own deliveries on, or off.
+    AutoDeliver,
 }
 
 impl CourierCommand {
@@ -43,6 +45,12 @@ impl CourierCommand {
         Some((AbilitySlot(u8::try_from(index).ok()?), button))
     }
 
+    /// Whether the courier does this by itself, once it has learned how to.
+    #[must_use]
+    pub fn is_on(self, actor: &UnitView) -> Option<bool> {
+        self.button(actor).map(|(_, button)| button.on)
+    }
+
     fn role(self) -> Role {
         match self {
             Self::Deliver => Role::Deliver,
@@ -51,6 +59,7 @@ impl CourierCommand {
             Self::SecretShop => Role::GoToSecretShop,
             Self::SpeedBurst => Role::SpeedBurst,
             Self::Shield => Role::Shield,
+            Self::AutoDeliver => Role::AutoDeliver,
         }
     }
 }

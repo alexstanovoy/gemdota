@@ -28,6 +28,13 @@ mod camp_point {
     pub const HAS_COLOUR: u8 = 16;
 }
 
+/// What of it the settings ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub tower_ranges: bool,
+    pub camps: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct AltOverlay {
     is_held: bool,
@@ -51,6 +58,7 @@ impl AltOverlay {
         terrain: &TerrainGrid,
         viewer: Option<Team>,
         focus: Vec2,
+        shown: Shown,
     ) -> Vec<Marker> {
         if !self.is_held {
             return Vec::new();
@@ -66,6 +74,7 @@ impl AltOverlay {
         let units = frame.units().map(|unit| unit.observation());
         let towers =
             units.filter(|unit| unit.kind == UnitKind::Tower && unit.hp > 0 && is_near(unit.pos));
+        let towers = towers.filter(|_| shown.tower_ranges);
         let towers = towers.map(|tower| {
             let at = place(tower.pos);
             let is_enemy = tower.team != viewer.unwrap_or(Team::Radiant);
@@ -82,6 +91,7 @@ impl AltOverlay {
             }
         });
         let camps = (0_u64..).zip(&self.camps);
+        let camps = camps.filter(|_| shown.camps);
         let camps = camps.filter(|(_, camp)| is_near(Vec2::from_ints(camp.min[0], camp.min[1])));
         let camps = camps.map(|(index, camp)| {
             let [[west, south], [east, north]] = [camp.min, camp.max];

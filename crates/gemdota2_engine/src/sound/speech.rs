@@ -1,7 +1,7 @@
 //! What heroes say, by their own stock rules. The rules pick the line and the engine enforces
 //! their cooldowns: a busy speaker finishes first, and an order inside the pause stays silent.
 use super::{
-    Part, Soundtrack, change,
+    Part, Soundtrack, UnitSpeech, change,
     scene::{Digest, Seen, rewarded, weapon},
 };
 use crate::api::{Fact, TickContext};
@@ -127,7 +127,7 @@ impl Soundtrack {
         target: Option<&'static str>,
         event: VoiceEvent<'_>,
     ) -> Result<bool, Error> {
-        let Some(seat) = self.seat() else {
+        let Some(seat) = self.seat().filter(|_| self.speech == UnitSpeech::All) else {
             return Ok(false);
         };
         self.presses += 1;
@@ -182,7 +182,7 @@ impl Soundtrack {
         event: VoiceEvent<'_>,
     ) -> Result<bool, Error> {
         let books = speaker.name.map_or(&[][..], |name| self.voices.books(name));
-        if books.is_empty() {
+        if books.is_empty() || self.speech == UnitSpeech::Nothing {
             return Ok(false);
         }
         let seconds = moment.seconds.to_string();

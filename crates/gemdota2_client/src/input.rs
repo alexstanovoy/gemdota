@@ -1,6 +1,6 @@
 //! Unified platform-neutral W3C input event vocabulary and transport status projection.
 use dotaoss_proto::{EntityId, SlotId};
-use gemdota2_engine::api::{Authority, Gesture, Perspective};
+use gemdota2_engine::api::{Authority, Chord, Gesture, Perspective};
 use gemdota2_ui::Pointer;
 
 /// Modifier keys held during a physical keyboard edge.
@@ -57,9 +57,15 @@ pub struct TransportStatus {
 }
 
 /// Resolve physical pan key slots (`0=left, 1=right, 2=up, 3=down`) from W3C `KeyboardEvent.code`
-/// strictly according to `Authority` capabilities (unseated observers get WASD + arrows).
+/// strictly according to `Authority` capabilities (unseated observers get WASD + arrows, and players
+/// the keys that they have bound to it).
 #[must_use]
-pub(crate) fn pan_key_slot(code: &str, modifiers: Modifiers, auth: Authority) -> Option<usize> {
+pub(crate) fn pan_key_slot(
+    code: &str,
+    modifiers: Modifiers,
+    auth: Authority,
+    bound: [Option<Chord>; 4],
+) -> Option<usize> {
     if modifiers.ctrl || modifiers.alt {
         return None;
     }
@@ -74,12 +80,7 @@ pub(crate) fn pan_key_slot(code: &str, modifiers: Modifiers, auth: Authority) ->
             _ => None,
         }
     } else {
-        match code {
-            "ArrowLeft" => Some(0),
-            "ArrowRight" => Some(1),
-            "ArrowUp" => Some(2),
-            "ArrowDown" => Some(3),
-            _ => None,
-        }
+        let is_bound = |chord: &Option<Chord>| chord.is_some_and(|chord| chord.is_of_code(code));
+        bound.iter().position(is_bound)
     }
 }
