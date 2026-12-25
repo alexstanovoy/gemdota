@@ -22,7 +22,7 @@ use dotaoss_proto::{
     UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{
-    Amount, Bearers, CuePoint, Numbers, Place, Quotient, Source, Spot, Trigger, Until, Who,
+    Amount, Bearers, Cue, CuePoint, Numbers, Place, Quotient, Source, Spot, Trigger, Until, Who,
     dota_7029_constants::HIT_ATTACHMENT,
 };
 use gemdota2_engine::api::{GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint};
@@ -901,6 +901,9 @@ impl Tie {
     fn place(&mut self, points: &mut ControlPoints, figures: Figures<'_>) -> bool {
         let is_first = !std::mem::replace(&mut self.placed, true);
         let is_turning = std::mem::take(&mut self.turns);
+        if is_first && lacks_withheld_point(&self.entry.cue, self.entry.of, &self.parties) {
+            return false;
+        }
         let caster = figures.unit(self.parties.caster);
         self.parties.is_unhurt = caster.is_some_and(|unit| unit.hp >= unit.max_hp);
         if let (Some(Cause::Worn { effect, .. }), Some(bearer)) =
@@ -936,6 +939,7 @@ impl Tie {
                 && !self.put(index, source, points, figures)
                 && is_first
                 && !self.put_where_it_stood(index, source, points)
+                && !matches!(source, Source::Place(place) if place.who == Who::Point)
             {
                 // Whom it names is out of sight: together with the rest, not across the map.
                 self.put(index, &usual, points, figures);
@@ -966,6 +970,7 @@ impl Tie {
             Trigger::Hit | Trigger::Blow => Who::Target,
             Trigger::Effect | Trigger::EffectEnd | Trigger::Unit | Trigger::Channel => Who::Bearer,
             _ if self.parties.point.is_some() => Who::Point,
+            Trigger::Cast if is_point_only_act(self.entry.of) => Who::Point,
             _ => Who::Caster,
         };
         Source::Place(Place {
@@ -1380,6 +1385,48 @@ fn in_micros(seconds: f32) -> i64 {
     libm::roundf(seconds * 1_000_000.0) as i64
 }
 
+/// Whether `of` is a purely ground-targeted ability or item (never `NO_TARGET` or `UNIT_TARGET`).
+fn is_point_only_act(of: Option<Inflictor>) -> bool {
+    let point_only = |behavior: dotaoss_core::Behavior| {
+        behavior.has(dotaoss_core::Behavior::POINT)
+            && !behavior.has(dotaoss_core::Behavior::NO_TARGET)
+            && !behavior.has(dotaoss_core::Behavior::UNIT_TARGET)
+    };
+    match of {
+        Some(Inflictor::Ability(ability)) => ability
+            .key()
+            .and_then(dotaoss_core::ability_data)
+            .is_some_and(|data| point_only(data.behavior)),
+        Some(Inflictor::Item(item)) => {
+            dotaoss_core::item_def(item).is_some_and(|data| point_only(data.behavior))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `cue` requires a ground `Who::Point` that was withheld by visibility/disclosure rules.
+/// Returning `true` aborts placement rather than substituting the caster's position.
+fn lacks_withheld_point(cue: &Cue, of: Option<Inflictor>, parties: &Parties) -> bool {
+    if parties.point.is_some() {
+        return false;
+    }
+    let asks_point =
+        |point: &CuePoint| matches!(&point.source, Source::Place(place) if place.who == Who::Point);
+    let origin_asks_point = cue
+        .points
+        .iter()
+        .any(|point| point.index == 0 && asks_point(point));
+    if origin_asks_point {
+        return true;
+    }
+    let any_asks_point = cue.points.iter().any(asks_point);
+    if any_asks_point && parties.target.is_none() {
+        return true;
+    }
+    let has_origin = cue.points.iter().any(|point| point.index == 0);
+    cue.on == Trigger::Cast && !has_origin && parties.target.is_none() && is_point_only_act(of)
+}
+
 /// What the last frame showed.
 pub(super) type Causes = BTreeSet<Cause>;
 /// Whom and where each unit last aimed an ability at.
@@ -1397,4 +1444,103 @@ pub(super) struct Aim {
 pub(super) struct Reading {
     tick: u32,
     part: [i32; 2],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dotaoss_proto::AbilityId;
+    use gemdota2_assets::Bearers;
+
+    fn cue_with(on: Trigger, subject: &str, points: Vec<CuePoint>) -> Cue {
+        Cue {
+            on,
+            subject: subject.to_owned(),
+            level: None,
+            bearers: Bearers::All,
+            delay: None,
+            until: Until::Itself,
+            is_cut: false,
+            points,
+            caught: Vec::new(),
+        }
+    }
+
+    fn point_cp(index: u8, who: Who) -> CuePoint {
+        CuePoint {
+            index,
+            source: Source::Place(Place {
+                who,
+                spot: Spot::Origin,
+                follows: false,
+                lift: 0.0,
+            }),
+        }
+    }
+
+    #[test]
+    fn withheld_point_aborts_ground_targeted_cues_instead_of_falling_back_to_caster() {
+        let sun_strike = cue_with(
+            Trigger::Cast,
+            "invoker_sun_strike",
+            vec![point_cp(0, Who::Point)],
+        );
+        let withheld = Parties {
+            caster: Some(EntityId::new(1, 0)),
+            ..Parties::default()
+        };
+        assert!(lacks_withheld_point(
+            &sun_strike,
+            Some(Inflictor::Ability(AbilityId::SUN_STRIKE)),
+            &withheld,
+        ));
+
+        let with_point = Parties {
+            point: Some(FxVec3::new(100.0, 200.0, 128.0)),
+            ..withheld
+        };
+        assert!(!lacks_withheld_point(
+            &sun_strike,
+            Some(Inflictor::Ability(AbilityId::SUN_STRIKE)),
+            &with_point,
+        ));
+
+        // Purely ground-targeted cast with no explicit CP0 also aborts when `point` is withheld.
+        let implicit_point = cue_with(Trigger::Cast, "snapfire_mortimer_kisses", vec![]);
+        assert!(lacks_withheld_point(
+            &implicit_point,
+            Some(Inflictor::Ability(AbilityId::MORTIMER_KISSES)),
+            &withheld,
+        ));
+    }
+
+    #[test]
+    fn dual_unit_or_point_cast_allows_unit_targeted_invocation_without_point() {
+        let smash = cue_with(
+            Trigger::Cast,
+            "earth_spirit_boulder_smash",
+            vec![point_cp(0, Who::Target), point_cp(1, Who::Point)],
+        );
+        let unit_aimed = Parties {
+            caster: Some(EntityId::new(1, 0)),
+            target: Some(EntityId::new(2, 0)),
+            ..Parties::default()
+        };
+        assert!(!lacks_withheld_point(
+            &smash,
+            AbilityId::from_key("earth_spirit_boulder_smash").map(Inflictor::Ability),
+            &unit_aimed,
+        ));
+
+        // When BOTH point and target are withheld (enemy fog), abort cleanly.
+        let both_withheld = Parties {
+            caster: Some(EntityId::new(1, 0)),
+            ..Parties::default()
+        };
+        assert!(lacks_withheld_point(
+            &smash,
+            AbilityId::from_key("earth_spirit_boulder_smash").map(Inflictor::Ability),
+            &both_withheld,
+        ));
+    }
 }
