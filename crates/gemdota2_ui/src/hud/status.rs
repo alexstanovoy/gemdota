@@ -163,11 +163,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         }
     }
     doc.register(buff_list)?;
-    let mut buff = stock.layout("DOTABuff")?;
-    buff.styles.push(StyleInclude {
-        path: HUD_CSS_INCLUDE.into(),
-    });
-    doc.register(buff)?;
+    doc.register(stock.layout("DOTABuff")?)?;
     Ok(())
 }
 

@@ -1558,10 +1558,20 @@ impl MatchHud {
                 .ticks_left
                 .zip(effect.ticks_total)
                 .and_then(|(left, total)| Ratio::fraction(left.count(), total.count()));
+            // Dota 7029 displays damage barrier remaining amounts on the health bar overlay, not as
+            // a stack badge over the buff icon (Pavise, Pipe, Aphotic Shield, etc.).
+            let is_barrier_amount = actor
+                .barriers
+                .iter()
+                .any(|b| b.effect == Some(effect.id) && Some(b.remaining) == effect.stacks);
             self.buffs.push(hud::BuffSlot {
                 icon,
                 harmful: def.harmful,
-                stacks: effect.stacks,
+                stacks: if is_barrier_amount {
+                    None
+                } else {
+                    effect.stacks
+                },
                 duration,
                 undispellable: !def.dispellable && !def.strong_dispellable,
             });

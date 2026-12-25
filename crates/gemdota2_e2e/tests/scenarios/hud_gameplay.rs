@@ -1984,6 +1984,12 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
     let plate_box = [860, 420, 220, 160];
     let (plate_gold, plate_red, plate_blue) = count_colors(&screen, plate_box);
 
+    // Dota 7029 prints no stack badge over Pavise / Pipe barrier buff icons.
+    let buffs_root = panel(ui, &["buffs"]);
+    let any_barrier_buff_has_stacks = ui.descendants(buffs_root).unwrap().iter().any(|p| {
+        p.kind == "DOTABuff" && p.geometry.visible && p.classes.iter().any(|c| c == "has_stacks")
+    });
+
     expect_that(
         (
             phys_hud_shown,
@@ -1993,6 +1999,7 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
             mag_bar[2],
             (hud_gold, hud_red, hud_blue),
             (plate_gold, plate_red, plate_blue),
+            any_barrier_buff_has_stacks,
         ),
         phys_hud_shown
             && hud_red_alone > 100
@@ -2006,8 +2013,83 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
             && hud_blue > 40
             && plate_gold > 20
             && plate_red > 20
-            && plate_blue > 20,
-        "Physical, Magical, and All-damage barriers all render side-by-side in gold/red/blue on both HUD health bar and overhead unit plate",
+            && plate_blue > 20
+            && !any_barrier_buff_has_stacks,
+        "Physical, Magical, and All-damage barriers all render side-by-side in gold/red/blue on both HUD health bar and overhead unit plate without stack badges over barrier buffs",
+    );
+
+    // 4. Partially damage Physical and Magical barriers (matching Dota 7029 `barrier_all_three_damaged.png`):
+    //    remaining < capacity shrinks the active coloured fill proportionally while keeping total
+    //    segment containers ordered and visible.
+    let full_phys_red = count_colors(&screen, phys_bar).1;
+    let full_mag_blue = count_colors(&screen, mag_bar).2;
+    for (amount, kind) in [
+        (100, dotaoss_proto::DamageKind::Physical),
+        (180, dotaoss_proto::DamageKind::Magical),
+    ] {
+        screen.act(Action::Setup(Cheat::Hit {
+            target: dotaoss_proto::Target::Unit(own),
+            amount,
+            kind,
+            attributed: false,
+        }));
+    }
+    for _ in 0..12 {
+        screen.settle();
+    }
+    screen.save("barriers_damaged");
+
+    let seen_dmg = screen.presenter.match_snapshot(now(&screen));
+    let axe_dmg = seen_dmg
+        .frame
+        .as_ref()
+        .expect("frame")
+        .units()
+        .find(|u| u.observation().id == own)
+        .expect("axe")
+        .observation();
+    let damaged_barriers_ok = [
+        dotaoss_proto::BarrierKind::Physical,
+        dotaoss_proto::BarrierKind::Magical,
+    ]
+    .into_iter()
+    .all(|k| {
+        axe_dmg
+            .barriers
+            .iter()
+            .any(|b| b.kind == k && b.remaining > 0 && b.remaining < b.maximum)
+    }) && axe_dmg
+        .barriers
+        .iter()
+        .any(|b| b.kind == dotaoss_proto::BarrierKind::All && b.remaining > 0);
+    let ui_dmg = screen.ui();
+    let phys_bar_dmg = place_of(
+        ui_dmg,
+        panel(ui_dmg, &["health_mana", "PhysicalBarrierContainer"]),
+    );
+    let mag_bar_dmg = place_of(
+        ui_dmg,
+        panel(ui_dmg, &["health_mana", "MagicBarrierContainer"]),
+    );
+    let dmg_phys_red = count_colors(&screen, phys_bar_dmg).1;
+    let dmg_mag_blue = count_colors(&screen, mag_bar_dmg).2;
+    let (dmg_plate_gold, dmg_plate_red, dmg_plate_blue) = count_colors(&screen, plate_box);
+    expect_that(
+        (
+            damaged_barriers_ok,
+            (full_phys_red, dmg_phys_red),
+            (full_mag_blue, dmg_mag_blue),
+            (dmg_plate_gold, dmg_plate_red, dmg_plate_blue),
+        ),
+        damaged_barriers_ok
+            && dmg_phys_red > 15
+            && dmg_phys_red < full_phys_red
+            && dmg_mag_blue > 15
+            && dmg_mag_blue < full_mag_blue
+            && dmg_plate_gold > 10
+            && dmg_plate_red > 10
+            && dmg_plate_blue > 10,
+        "damaged Physical and Magical barriers shrink their filled HUD segments proportionally while keeping all three barrier colors visible on both HUD and overhead plate",
     );
 }
 
