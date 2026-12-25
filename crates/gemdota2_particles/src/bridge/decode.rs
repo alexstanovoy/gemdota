@@ -334,6 +334,7 @@ fn extras(item: &Value, version: i32) -> RendererExtras {
         // The blur an author may ask for with it is in no variant of the stock shader.
         refraction: flag("m_bRefract")
             .then(|| literal(item, "m_flRefractAmount", 1.0).unwrap_or(1.0)),
+        zoom: [0, 1].map(|layer| zoom(item, layer)),
         head_color: scale("m_vecHeadColorScale"),
         tail_color: scale("m_vecTailColorScale"),
         parts: model_parts(item),
@@ -344,6 +345,15 @@ fn extras(item: &Value, version: i32) -> RendererExtras {
         among_siblings: flag("m_bForceDrawInterlevedWithSiblings"),
         variables: variables(item),
     }
+}
+
+/// How many times larger a texture of a renderer is about its middle.
+fn zoom(item: &Value, layer: usize) -> f32 {
+    let layers = item.get("m_vecTexturesInput").and_then(Value::as_array);
+    let layer = layers.and_then(|layers| layers.get(layer));
+    let controls = layer.and_then(|layer| layer.get("m_TextureControls"));
+    let zoom = controls.and_then(|controls| literal_input(controls, "m_flZoomScale", 1.0));
+    zoom.filter(|zoom| *zoom > 0.0).unwrap_or(1.0)
 }
 
 /// What the particles of a renderer tell the materials of their models.

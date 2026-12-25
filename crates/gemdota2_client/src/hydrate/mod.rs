@@ -618,6 +618,7 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
         color_scale *= renderer.extras.head_color;
     }
     let layer = look.layers.first();
+    let [zoom, layer_zoom] = renderer.extras.zoom;
     Some(RendererSprite {
         texture,
         layer: layer.map(|layer| layer.texture.as_str()),
@@ -655,10 +656,10 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                     alpha: inputs.alpha,
                     size: inputs.size,
                 }),
-                base: texture_mix(look.channels, look.texture_transform),
+                base: texture_mix(look.channels, look.texture_transform, zoom),
                 layer: layer.map(|layer| TextureLayer {
                     page: PageId::new(0),
-                    mix: texture_mix(layer.channels, layer.transform),
+                    mix: texture_mix(layer.channels, layer.transform, layer_zoom),
                     blend: layer.blend as u8,
                 }),
             },
@@ -717,11 +718,11 @@ const _: () = {
 };
 
 /// `transform` is the V scale and offset, then the U's.
-fn texture_mix(channels: source::TextureChannels, transform: [f32; 4]) -> TextureMix {
+fn texture_mix(channels: source::TextureChannels, transform: [f32; 4], zoom: f32) -> TextureMix {
     let [scale_v, offset_v, scale_u, offset_u] = transform;
     TextureMix {
         channels: channels as u8,
-        scale: [scale_u, scale_v],
+        scale: [scale_u * zoom, scale_v * zoom],
         offset: [offset_u, offset_v],
     }
 }

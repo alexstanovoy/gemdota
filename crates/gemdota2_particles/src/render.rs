@@ -46,6 +46,8 @@ pub struct RendererExtras {
     pub lit: bool,
     /// It shows what is behind it, bent by its texture: how far at most, as a share of the picture.
     pub refraction: Option<f32>,
+    /// How many times larger about its middle the first texture is, and the one over it.
+    pub zoom: [f32; 2],
     /// What a trail's colour is multiplied by at its two ends.
     pub head_color: Vec3,
     pub tail_color: Vec3,
@@ -197,6 +199,7 @@ impl Default for RendererExtras {
             bloom_only: false,
             lit: false,
             refraction: None,
+            zoom: [1.0; 2],
             head_color: Vec3::ONE,
             tail_color: Vec3::ONE,
             parts: ModelParts::Choice {

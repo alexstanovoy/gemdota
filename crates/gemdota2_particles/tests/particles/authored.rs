@@ -584,6 +584,42 @@ fn a_model_casts_a_shadow_unless_told_not_to_or_still_faded_in() {
     assert!(casts(&[], Some(&[("m_nOpEndCapState", at_the_end)])));
 }
 
+/// Razor's cloud takes its colour from the middle of a smoke, 24 times as large, and once took that of
+/// all of it with the black around. The air around a Chronosphere was not drawn at all.
+#[test]
+fn a_card_says_how_large_its_textures_are_and_how_far_it_bends_the_view() {
+    let read = |texture: Keys<'_>, renderer: Keys<'_>| {
+        let plain = Object::from([("m_hTexture", "smoke.vtex")]);
+        let controls = texture.iter().cloned().collect::<Object>();
+        let over = Object::from([
+            ("m_hTexture", Value::from("smoke.vtex")),
+            ("m_TextureControls", controls.into()),
+        ]);
+        let textures = Value::Array(vec![plain.into(), over.into()]);
+        let mut keys = renderer.to_vec();
+        keys.push(("m_vecTexturesInput", textures));
+        let system = Authored::new(1).with("m_Renderers", "C_OP_RenderSprites", &keys);
+        let sim = system.run(&ControlPoints::default());
+        let mut read = None;
+        let mut see = |zoom, refraction| read = Some((zoom, refraction));
+        sim.root().render(|batch| {
+            see(batch.renderer.extras.zoom, batch.renderer.extras.refraction);
+        });
+        read.expect("a card")
+    };
+    assert_eq!(read(&[], &[]), ([1.0; 2], None));
+    let literal = Object::from([
+        ("m_nType", Value::from("PF_TYPE_LITERAL")),
+        ("m_flLiteralValue", Value::Float(24.0)),
+    ]);
+    let zoomed = [("m_flZoomScale", literal.into())];
+    assert_eq!(read(&zoomed, &[]), ([1.0, 24.0], None));
+    let bends = ("m_bRefract", Value::Bool(true));
+    let amount = ("m_flRefractAmount", Value::Float(0.0075));
+    assert_eq!(read(&[], &[bends.clone(), amount]).1, Some(0.0075));
+    assert_eq!(read(&[], &[bends]).1, Some(1.0));
+}
+
 /// The shell of a mine's blast wears away as its particle tells its material, and once hid the whole
 /// fight for as long as it lived.
 #[test]
