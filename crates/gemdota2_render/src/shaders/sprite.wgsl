@@ -562,11 +562,12 @@ fn rim_share(opacity: f32, middle: f32) -> f32 {
 
 // What is behind a card that bends the view, at the place its `texture` sends `pixel` to. The
 // numbers of the texture are those of a normal, and its alpha scales them.
+// The stock build has no light above white there, so a card tints what shines the most as well.
 fn bent_view(pixel: vec2f, texture: vec4f) -> vec3f {
     let normal = linear_to_srgb_rgb(texture.rgb).xy * 2.0 - 1.0;
     let size = vec2f(textureDimensions(view_behind));
     let place = pixel / size - normal * style.bend.x * texture.a;
-    return textureSampleLevel(view_behind, clamp_sampler, place, 0.0).rgb;
+    return saturate(textureSampleLevel(view_behind, clamp_sampler, place, 0.0).rgb);
 }
 
 fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {

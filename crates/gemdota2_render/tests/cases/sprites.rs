@@ -1314,6 +1314,33 @@ fn a_card_that_bends_the_view_shows_the_cards_drawn_before_it() {
     assert_eq!(seen(&[light, ripple]), [255; 3]);
 }
 
+/// Whoever is under a Decrepify of build 7029 shines more than white can, and the green card before
+/// them makes them green all the same.
+#[test]
+fn a_card_that_bends_the_view_tints_what_is_brighter_than_white() {
+    const FLAT: [u8; 4] = [128, 128, 255, 255];
+    let (white, normal) = (Strip::plain(WHITE), Strip::plain(FLAT));
+    let mark = particle([0.0; 2], 0.75);
+    let light = SpriteDraw {
+        blend: Blend::Additive,
+        ..SpriteDraw::default()
+    };
+    let mut tinted = SpriteDraw::default();
+    tinted.look.bend = Some(0.0);
+    tinted.look.color_scale = [0.25, 0.5, 0.25];
+    let seen = |lights: &[Particle]| {
+        let layers = [(&white, lights, light), (&normal, &[mark][..], tinted)];
+        Stage::on_ground(SIDE, 1, &[(EVERYWHERE, -0.5)], &layers)
+            .paint()
+            .at([0.0, 0.0])
+    };
+    let as_white = seen(&[mark]);
+    let [red, green, _] = as_white;
+    assert!(red < green, "{red} and {green}");
+    assert!(green < 255, "{green}");
+    assert_eq!(seen(&[mark; 4]), as_white);
+}
+
 /// The shell of a mine's blast wears away until nothing is as opaque as its particle asks for.
 #[test]
 fn what_is_less_opaque_than_an_effect_asks_for_is_not_there() {
