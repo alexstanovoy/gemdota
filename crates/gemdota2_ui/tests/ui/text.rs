@@ -542,6 +542,63 @@ fn letters_are_spaced_as_in_the_game() {
     }
 }
 
+/// Some sheets of the game push letters together, by 0.3 of a pixel in the words about a hero. The label is as
+/// wide as the same rule makes it, which is less than its letters, and still has all of them on one line.
+#[test]
+fn letters_that_are_pushed_together_stay_on_their_line_and_in_the_middle() {
+    const TEXT: &str = "HHH HHH HHH HHH";
+    let shown = |rules: &str| {
+        let mut fonts = Fonts::default();
+        fonts
+            .add("Face", 400, false, font("radiance-regular"))
+            .unwrap();
+        let mut ui = label(
+            TEXT,
+            &format!("font-family: Face; font-size: 20px; {rules}"),
+        );
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let row = &ui.panels()[0];
+        let label = row.label.as_ref().unwrap();
+        let [first, .., last] = &label.glyphs[..] else {
+            panic!("a label with letters");
+        };
+        let ends = [first.origin[0], last.origin[0] + first.advance];
+        let letters = (label.lines.len(), label.glyphs.len());
+        (letters, row.geometry.rect.size[0], ends)
+    };
+    let (_, natural, _) = shown("");
+    for spacing in [-0.3_f32, -1.0, -2.0] {
+        let together = U::from_raw((spacing * 64.0) as i32);
+        let length = natural + (0..14).fold(U::ZERO, |sum, _| sum + together);
+        for wrapping in ["", "white-space: nowrap;"] {
+            let rule = format!("letter-spacing: {spacing}px; {wrapping}");
+            let (letters, width, [start, end]) = shown(&rule);
+            assert_eq!(letters, (1, TEXT.len()), "one whole line with {rule}");
+            assert_eq!(start, U::ZERO, "{rule}");
+            assert_eq!(end - together, length, "fourteen gaps with {rule}");
+            let off = (width - (length + together + together)).raw();
+            assert!(
+                (0..64).contains(&off),
+                "{width:?} for {length:?} with {rule}"
+            );
+            let (letters, _, [start, end]) =
+                shown(&format!("{rule} width: 400px; text-align: center;"));
+            assert_eq!(
+                letters,
+                (1, TEXT.len()),
+                "one whole line in the middle with {rule}"
+            );
+            let behind = U::px(400) - (end - together);
+            let off = (start - behind).raw().abs();
+            assert!(
+                off <= 64,
+                "{start:?} before and {behind:?} behind with {rule}"
+            );
+        }
+    }
+}
+
 /// Where the game (build 7029) starts letters in the middle of something with an odd number of pixels
 /// left: the half of one is dropped above them, and is one more on their left. Between two pixels the
 /// letters would be soft.
