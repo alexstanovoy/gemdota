@@ -2,11 +2,11 @@
 //! portrait, and the keys that step, select and group. All of it as build 7029 was filmed.
 use super::{
     deterministic_capture::native_harness,
-    hud_demo::{press, wait},
+    hud_demo::{item, press, wait},
     hud_heroes::{expect_that, place_of},
-    screen::Screen,
+    screen::{Screen, at},
 };
-use dotaoss_proto::{AbilitySlot, Cheat, EntityId, Target, UnitView, Vec2};
+use dotaoss_proto::{AbilitySlot, Cheat, EntityId, ItemSlot, Target, UnitView, Vec2};
 use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, Gesture, Input};
 use gemdota2_present::Modifiers;
@@ -34,7 +34,14 @@ pub(super) const BARE: Modifiers = Modifiers {
 pub(super) fn pack_dir() -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
-        let heroes = ["meepo", "arc_warden", "lone_druid", "furion"];
+        let heroes = [
+            "meepo",
+            "arc_warden",
+            "lone_druid",
+            "furion",
+            "invoker",
+            "juggernaut",
+        ];
         let heroes = heroes.map(|hero| format!("npc_dota_hero_{hero}")).to_vec();
         let mut options = CookOptions::for_map(
             gemdota2_testkit::resolve_dota_dir(),
@@ -155,7 +162,7 @@ pub(super) fn call_treants(screen: &mut Screen) {
     cast(screen, "furion_force_of_nature", beside);
 }
 
-fn call_double(screen: &mut Screen) {
+pub(super) fn call_double(screen: &mut Screen) {
     let beside = |hero: &UnitView| {
         let [x, y] = [hero.pos.x.to_int() + 200, hero.pos.y.to_int()];
         Target::Pos(Vec2::from_ints(x, y))
@@ -547,6 +554,176 @@ fn presses_on_the_strip_take_one_drop_one_and_keep_one_kind() {
     );
 }
 
+/// Filmed with the same hero and the same item in build 7029: a box around the three gives the strip, the
+/// hero first and then each illusion in blue, whichever way they are taken in hand.
+#[test]
+fn a_hero_and_the_illusions_of_a_manta_style_take_the_place_of_the_portrait_together() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_juggernaut");
+    let manta = dotaoss_core::item_by_key("item_manta").expect("the item");
+    screen.act(Action::Setup(Cheat::Item { item: manta }));
+    let own = own_hero(&screen);
+    let hero = units(&screen)
+        .into_iter()
+        .find(|unit| unit.id == own)
+        .unwrap();
+    let is_manta =
+        |held: &Option<dotaoss_proto::ItemView>| held.as_ref().is_some_and(|held| held.id == manta);
+    let slot = hero.items.iter().position(is_manta).expect("it is held");
+    screen.act(Action::Use(
+        dotaoss_proto::ItemSlot(slot as u8),
+        Target::None,
+    ));
+    wait(&mut screen, 60);
+    let illusions = units(&screen).into_iter().filter(|unit| unit.is_illusion);
+    let mut illusions: Vec<_> = illusions.map(|unit| unit.id).collect();
+    illusions.sort();
+    let three: Vec<_> = [own].into_iter().chain(illusions.iter().copied()).collect();
+    expect(
+        three.len(),
+        Expected::contract("a hero and two illusions", 3),
+    );
+
+    // Whether the strip stands there and the portrait does not, how many cells it has, who is in hand,
+    // who is the active one, and which cells have the blue of an illusion.
+    let look = |screen: &Screen| {
+        let ui = screen.ui();
+        let is_shown = |name: &str| {
+            let id = ui.resolve(ui.root(), name).unwrap();
+            ui.panel(id).unwrap().geometry.visible
+        };
+        // The figure is blue, and what is behind it is as warm as ever.
+        let is_blue = |at: usize| {
+            let [x, y, width, height] = place_of(ui, cell(screen, at));
+            blue_of(screen, [x + 3, y + 3, width - 6, height - 18]) > 20
+        };
+        let cells = count(screen, cell, 12);
+        let (mut units, active) = hand(screen);
+        units.sort();
+        let mut wanted = three.clone();
+        wanted.sort();
+        let active = three.iter().position(|&id| Some(id) == active);
+        (
+            [is_shown("multiunit"), is_shown("PortraitGroup")],
+            cells,
+            units == wanted,
+            active,
+            (0..cells).map(is_blue).collect::<Vec<_>>(),
+        )
+    };
+    let together = |active| {
+        let blue = vec![false, true, true];
+        ([true, false], 3, true, Some(active), blue)
+    };
+    let boxed = |screen: &mut Screen| {
+        let corners = [[420, 180], [1500, 860]];
+        for (gesture, corner) in [
+            (Gesture::Move, 0),
+            (Gesture::Down, 0),
+            (Gesture::Move, 1),
+            (Gesture::Up, 1),
+        ] {
+            screen.hand(gesture, corners[corner]);
+            screen.settle();
+        }
+        screen.hand(Gesture::Move, [960, 250]);
+        wait(screen, 20);
+    };
+    tap(&mut screen, "F1", BARE);
+    boxed(&mut screen);
+    screen.save("manta_boxed");
+    expect(
+        look(&screen),
+        Expected::contract("the box takes the three", together(0)),
+    );
+    for active in [1, 2, 0] {
+        tap(&mut screen, "Tab", BARE);
+        wait(&mut screen, 10);
+        expect(
+            look(&screen),
+            Expected::contract("Tab steps from one to the next", together(active)),
+        );
+        if active == 1 {
+            screen.save("manta_tab");
+        }
+    }
+    let second = middle(&screen, cell(&screen, 1));
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+        screen.hand(gesture, second);
+        screen.settle();
+    }
+    wait(&mut screen, 20);
+    screen.save("manta_clicked");
+    let ui = screen.ui();
+    let portrait = ui.resolve(ui.root(), "PortraitGroup").unwrap();
+    expect(
+        (
+            hand(&screen),
+            count(&screen, cell, 12),
+            ui.panel(portrait).unwrap().geometry.visible,
+        ),
+        Expected::contract(
+            "a press on a cell takes that illusion alone, with its portrait",
+            ((vec![illusions[0]], Some(illusions[0])), 0, true),
+        ),
+    );
+    tap(&mut screen, "F1", BARE);
+    take_all(&mut screen);
+    wait(&mut screen, 20);
+    expect(
+        look(&screen),
+        Expected::contract("Select All takes the three as well", together(0)),
+    );
+}
+
+/// The share of a part of the screen that is of the blue of an illusion, in percent.
+fn blue_of(screen: &Screen, part: [usize; 4]) -> usize {
+    let colours = screen.colours(part);
+    let blue = colours.iter().filter(|c| c[2] > 100 && c[2] / 3 > c[0] / 2);
+    blue.count() * 100 / colours.len()
+}
+
+/// Filmed: the portrait of Juggernaut's image is blue, and that of Axe keeps its colours when he is a
+/// ghost, is gilded by a Black King Bar or is in ice.
+#[test]
+fn an_illusion_is_blue_in_its_portrait_and_a_ghost_is_as_ever() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_juggernaut");
+    for key in ["item_manta", "item_ghost"] {
+        screen.act(Action::Setup(Cheat::Item { item: item(key) }));
+    }
+    let own = own_hero(&screen);
+    tap(&mut screen, "F1", BARE);
+    let portrait = |screen: &mut Screen, name: &str| {
+        wait(screen, 40);
+        screen.save(name);
+        let ui = screen.ui();
+        let id = ui.resolve(ui.root(), "PortraitGroup").unwrap();
+        let [x, y, _, height] = place_of(ui, id);
+        // Its left part, where no number stands.
+        let part = [x + 4, y + 4, 90, height - 40];
+        let colours = screen.colours(part);
+        let sum = |n: usize| colours.iter().map(|c| usize::from(c[n])).sum::<usize>();
+        let mean: [usize; 3] = core::array::from_fn(|n| sum(n) / colours.len());
+        (blue_of(screen, part), mean)
+    };
+    let (blue, plain) = portrait(&mut screen, "portrait_plain");
+    screen.act(Action::Use(ItemSlot(1), Target::None));
+    let (_, ghost) = portrait(&mut screen, "portrait_ghost");
+    let is_same = plain.iter().zip(ghost).all(|(a, b)| a.abs_diff(b) <= 12);
+    expect_that((plain, ghost), is_same, "a ghost has its colours there");
+    wait(&mut screen, 300);
+    screen.act(Action::Use(ItemSlot(0), Target::None));
+    wait(&mut screen, 60);
+    let images = named(&screen, "juggernaut").into_iter();
+    let image = images.into_iter().find(|&id| id != own).expect("an image");
+    let seen = screen.presenter.match_snapshot(at(screen.now));
+    let stamp = seen.frame.as_ref().expect("a match is on").presented();
+    give(&mut screen, Input::Select(stamp, image));
+    let (image, _) = portrait(&mut screen, "portrait_illusion");
+    expect_that((blue, image), blue < 3 && image > 20, "an image is blue");
+}
+
 #[test]
 fn a_summon_group_is_stepped_to_as_one_and_its_key_finds_those_that_come_later() {
     let _gpu = super::gpu_permit();
@@ -683,6 +860,22 @@ fn the_second_press_of_a_key_of_a_group_looks_at_it() {
         once > 600 && twice < 400,
         "one press leaves the camera, the second puts it over the group",
     );
+    for _ in 0..2 {
+        tap(&mut screen, "F1", BARE);
+    }
+    tap(&mut screen, "Digit3", BARE);
+    wait(&mut screen, 40);
+    let before = (looked_at(&screen), hand(&screen));
+    for _ in 0..2 {
+        tap(&mut screen, "Digit8", BARE);
+    }
+    wait(&mut screen, 40);
+    let after = (looked_at(&screen), hand(&screen));
+    expect_that(
+        (before.0, after.0, distance(before.0, place(&screen))),
+        after == before && distance(before.0, place(&screen)) > 600,
+        "two presses of the key of an empty group move neither the camera nor the hand",
+    );
 }
 
 #[test]
@@ -712,9 +905,22 @@ fn a_group_finds_the_second_body_of_a_hero_when_it_comes_back() {
         (named(&screen, "arc_warden"), count(&screen, row, 6)),
         Expected::contract("its row stays when it is gone", (vec![own], 2)),
     );
-    let bar = screen.colours([23, 197 + 76, 87, 1]);
-    let is_empty = bar.iter().all(|c| c[1] < 90);
-    expect_that(bar[0], is_empty, "with an empty bar");
+    // Filmed: no health is left in it, and its mana stays full.
+    let [health, mana] = [273, 279].map(|y| screen.colours([26, y, 80, 1]));
+    let is_near = |seen: &[[u8; 3]], filmed: [u8; 3]| {
+        let far = |c: &[u8; 3]| (0..3).map(|n| c[n].abs_diff(filmed[n])).max().unwrap();
+        seen.iter().all(|c| far(c) <= 6)
+    };
+    expect_that(
+        health[0],
+        is_near(&health, [46, 61, 28]),
+        "with an empty bar of health",
+    );
+    expect_that(
+        mana[0],
+        is_near(&mana, [99, 152, 255]),
+        "and a full one of mana",
+    );
     tap(&mut screen, "Digit1", BARE);
     expect(
         hand(&screen).0,

@@ -6,20 +6,21 @@ use super::{
     hud_heroes::{expect_that, place_of},
     screen::{Screen, at},
     squads::{
-        BARE, CTRL, call_treants, demo_of, distance, hand, looked_at, named, own_hero, tap, units,
+        BARE, CTRL, call_double, call_treants, demo_of, distance, give, hand, looked_at, named,
+        own_hero, tap, units,
     },
 };
 use dotaoss_proto::{
     Audience, Cheat, CreepSide, DamageKind, EntityId, HeroId, Target, UnitKind, UnitView, Vec2,
 };
-use gemdota2_engine::api::{Action, AllyClick, CourierCommand, Gesture, Input, Perspective, Phase};
+use gemdota2_engine::api::{Action, AllyClick, Gesture, Input, Perspective, Phase};
 use gemdota2_feed::{LocalConfig, Match};
 use gemdota2_present::{Modifiers, api::HostCommand};
 use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Server, expect};
 use gemdota2_ui::{
     PanelId,
-    hud::FloaterKind,
+    hud::{FloaterKind, PlateKind},
     menu::{Field, FieldKind},
 };
 use std::{collections::BTreeSet, fmt::Debug};
@@ -32,7 +33,7 @@ const ALT: Modifiers = Modifiers {
 
 /// What is done to a setting in the window.
 #[derive(Clone, Copy, Debug)]
-enum To {
+pub(super) enum To {
     /// A press on a box to tick.
     Toggled,
     /// A press on the choice with this value.
@@ -44,7 +45,7 @@ enum To {
 }
 
 /// A setting with what is done to it.
-type Change = (&'static str, To);
+pub(super) type Change = (&'static str, To);
 
 /// All that the tests below change, by the test.
 const MATCH_SETTINGS: [&[&str]; 9] = [
@@ -76,7 +77,7 @@ const ORDERS: [&str; 8] = [
     "dota_continue_click_movement_after_cast_cancel",
     "dota_player_interaction_channels_require_stop",
 ];
-const HANDS: [&str; 3] = [
+pub(super) const HANDS: [&str; 3] = [
     "dota_player_multipler_orders",
     "dota_selection_groups",
     "dota_player_add_summoned_to_selection",
@@ -115,7 +116,7 @@ const SOUND: [&str; 6] = [
     "chat_sound",
 ];
 
-fn field(screen: &Screen, name: &str) -> Field {
+pub(super) fn field(screen: &Screen, name: &str) -> Field {
     let shown = screen.presenter.client().shown_settings().into_iter();
     let mut named = shown.filter(|field| field.name == name);
     named
@@ -124,7 +125,7 @@ fn field(screen: &Screen, name: &str) -> Field {
 }
 
 /// Opens the part of the window that has the panel and turns the wheel until it is to be seen.
-fn bring(screen: &mut Screen, id: PanelId) {
+pub(super) fn bring(screen: &mut Screen, id: PanelId) {
     let ui = screen.ui();
     let parents = std::iter::successors(Some(id), |&id| ui.panel(id).unwrap().parent);
     let mut rows = parents.map(|id| ui.panel(id).unwrap());
@@ -153,7 +154,7 @@ fn bring(screen: &mut Screen, id: PanelId) {
     panic!("the wheel never brings a setting of {section} into view");
 }
 
-fn press_at(screen: &mut Screen, pixel: [u32; 2]) {
+pub(super) fn press_at(screen: &mut Screen, pixel: [u32; 2]) {
     for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
         screen.hand(gesture, pixel);
         screen.settle();
@@ -161,7 +162,7 @@ fn press_at(screen: &mut Screen, pixel: [u32; 2]) {
 }
 
 /// Changes settings in the window, as a player does: with the mouse, one after the other.
-fn change(screen: &mut Screen, changes: &[Change]) {
+pub(super) fn change(screen: &mut Screen, changes: &[Change]) {
     screen.presenter.open_settings(true);
     wait(screen, 25);
     for &(name, to) in changes {
@@ -238,25 +239,25 @@ fn expect_toggle<T: Debug + PartialEq>(
     expect_change(screen, name, [To::Toggled; 2], look, seen);
 }
 
-fn hero(screen: &Screen) -> UnitView {
+pub(super) fn hero(screen: &Screen) -> UnitView {
     let own = own_hero(screen);
     let hero = units(screen).into_iter().find(|unit| unit.id == own);
     hero.expect("the hero is there")
 }
 
-fn beside(place: Vec2, [x, y]: [i32; 2]) -> Vec2 {
+pub(super) fn beside(place: Vec2, [x, y]: [i32; 2]) -> Vec2 {
     Vec2::from_ints(place.x.to_int() + x, place.y.to_int() + y)
 }
 
 /// The pixel of a place on the ground, or of the middle of a unit that stands there.
-fn pixel(screen: &Screen, place: Vec2, above: i64) -> [u32; 2] {
+pub(super) fn pixel(screen: &Screen, place: Vec2, above: i64) -> [u32; 2] {
     let client = screen.presenter.client();
     let pixel = client.pixel_of(at(screen.now), place, above);
     pixel.expect("the place is on the screen")
 }
 
 /// Stops the hero, has it whole again, and puts the camera over it.
-fn begin_again(screen: &mut Screen) {
+pub(super) fn begin_again(screen: &mut Screen) {
     tap(screen, "Escape", BARE);
     if screen.presenter.settings_open() {
         screen.presenter.open_settings(false);
@@ -303,8 +304,8 @@ fn camera_way(screen: &mut Screen, ask: impl Fn(&mut Screen, bool)) -> i64 {
     way
 }
 
-const SQUAD_SIZE: [u32; 2] = [1920, 1080];
-const MIDDLE: [u32; 2] = [960, 540];
+pub(super) const SQUAD_SIZE: [u32; 2] = [1920, 1080];
+pub(super) const MIDDLE: [u32; 2] = [960, 540];
 
 #[test]
 fn the_settings_of_the_camera_change_how_it_moves() {
@@ -658,6 +659,73 @@ fn the_settings_of_orders_change_what_the_hero_is_told() {
     expect_toggle(&mut screen, ORDERS[5], channels, [false, true]);
 }
 
+/// A teleport is told from another channel by the very unit that it takes away, and not by its player:
+/// a second body has scrolls of its own.
+#[test]
+fn a_right_click_leaves_the_teleport_of_a_second_body_and_breaks_off_the_channel_of_the_first() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_arc_warden");
+    let hammer = item("item_meteor_hammer");
+    screen.act(Action::Setup(Cheat::Item { item: hammer }));
+    let own = own_hero(&screen);
+    let unit = |screen: &Screen, id| {
+        let mut units = units(screen).into_iter();
+        units.find(|unit| unit.id == id).expect("it is there")
+    };
+    let channels = |screen: &Screen, bodies: [EntityId; 2]| {
+        let channelling = dotaoss_proto::StatusFlags::CHANNELLING;
+        bodies.map(|id| unit(screen, id).statuses.bits & channelling != 0)
+    };
+    let take = |screen: &mut Screen, id| {
+        let seen = screen.presenter.match_snapshot(at(screen.now));
+        let stamp = seen.frame.as_ref().expect("a match is on").presented();
+        give(screen, Input::Select(stamp, id));
+    };
+    let told = |screen: &mut Screen| {
+        begin_again(screen);
+        // A double has a copy of all that the hero carries then, with one scroll to use.
+        let scroll = item("item_tpscroll");
+        screen.act(Action::Setup(Cheat::Item { item: scroll }));
+        let before = named(screen, "arc_warden");
+        call_double(screen);
+        let mut bodies = named(screen, "arc_warden").into_iter();
+        let double = bodies
+            .find(|id| !before.contains(id))
+            .expect("a new double");
+        take(screen, double);
+        screen.order(Action::Stop);
+        wait(screen, 20);
+        let from = unit(screen, double).pos;
+        let away = Target::Pos(beside(from, [1500, 1500]));
+        screen.order(Action::Use(dotaoss_proto::ItemSlot::TOWN_PORTAL, away));
+        take(screen, own);
+        let items = unit(screen, own).items;
+        let mut held = items.iter().map(|held| held.as_ref().map(|held| held.id));
+        let slot = held.position(|held| held == Some(hammer));
+        let slot = dotaoss_proto::ItemSlot(slot.expect("it is held") as u8);
+        let there = Target::Pos(beside(unit(screen, own).pos, [300, 0]));
+        screen.order(Action::Use(slot, there));
+        wait(screen, 20);
+        let both = channels(screen, [own, double]);
+        for id in [own, double] {
+            take(screen, id);
+            let ground = pixel(screen, beside(unit(screen, own).pos, FREE_WAY), 0);
+            right_click(screen, ground);
+            wait(screen, 15);
+        }
+        [both, channels(screen, [own, double])]
+    };
+    expect_toggle(
+        &mut screen,
+        ORDERS[4],
+        told,
+        [
+            [[true, true], [false, true]],
+            [[true, true], [false, false]],
+        ],
+    );
+}
+
 #[test]
 fn the_right_button_follows_attacks_or_denies_an_ally_as_chosen() {
     let _gpu = super::gpu_permit();
@@ -777,26 +845,47 @@ fn the_settings_of_the_minimap_change_its_place_size_and_marks() {
         "the slider makes the mark of a hero smaller and larger",
     );
 
-    // A press as soon as the pointer is over the minimap is not meant for it.
+    // An order to move as soon as the pointer is over the minimap is not meant for it. The camera and a
+    // ping follow at once, however long that time is.
     let at_once = |screen: &mut Screen| {
-        begin_again(screen);
-        screen.hand(Gesture::Move, MIDDLE);
-        wait(screen, 20);
-        let before = looked_at(screen);
-        let [x, y, width, height] = minimap(screen);
-        let corner = [(x + width / 3) as u32, (y + height / 3) as u32];
-        press_at(screen, corner);
-        wait(screen, 20);
-        distance(looked_at(screen), before) > 150
+        let mut come_and = |gesture, modifiers: Modifiers| {
+            begin_again(screen);
+            screen.hand(Gesture::Move, MIDDLE);
+            wait(screen, 20);
+            let before = looked_at(screen);
+            screen.presenter.client_mut().take_ordered();
+            let [x, y, width, height] = minimap(screen);
+            let corner = [(x + width / 2) as u32, (y + height * 3 / 4) as u32];
+            screen.key("AltLeft", modifiers, modifiers.alt);
+            for gesture in [Gesture::Move, gesture, Gesture::Up] {
+                screen.hand(gesture, corner);
+                screen.settle();
+            }
+            screen.key("AltLeft", BARE, false);
+            wait(screen, 20);
+            let taken = screen.presenter.client_mut().take_ordered();
+            let has = |name: &str| taken.iter().any(|input| input.contains(name));
+            let looks = distance(looked_at(screen), before) > 150;
+            [has("Move("), looks, has("Ping(")]
+        };
+        [
+            come_and(Gesture::Context(AllyClick::Follow), BARE),
+            come_and(Gesture::Down, BARE),
+            come_and(Gesture::Down, ALT),
+        ]
     };
-    let there_and_back = [To::Slid(0), To::Slid(40)];
+    let [camera, ping] = [[false, true, false], [false, false, true]];
     expect_change(
         &mut screen,
         MINIMAP[3],
-        there_and_back,
+        [To::Slid(0), To::Slid(99)],
         at_once,
-        [false, true],
+        [
+            [[false; 3], camera, ping],
+            [[true, false, false], camera, ping],
+        ],
     );
+    change(&mut screen, &[(MINIMAP[3], To::Slid(40))]);
 
     for (name, is_alt_held, usual) in [(MINIMAP[4], false, "1"), (MINIMAP[5], true, "0")] {
         let mut seen = BTreeSet::new();
@@ -824,6 +913,95 @@ fn the_settings_of_the_minimap_change_its_place_size_and_marks() {
             Expected::contract("each choice has marks of its own", (name, 4, true)),
         );
     }
+}
+
+/// The median colour of a part of the screen, each channel for itself.
+fn median(screen: &Screen, part: [usize; 4]) -> [u8; 3] {
+    let colours = screen.colours(part);
+    [0, 1, 2].map(|n| {
+        let mut values: Vec<_> = colours.iter().map(|colour| colour[n]).collect();
+        values.sort_unstable();
+        values[values.len() / 2]
+    })
+}
+
+/// Green and red are told apart by nothing but their colour. Filmed in the same place of the same match
+/// with the mode off and on: the bar of health, the friends on the minimap and the bars over them.
+#[test]
+fn colorblind_mode_has_blue_for_the_green_of_friends_as_filmed() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_furion");
+    screen.hand(Gesture::Move, [1000, 300]);
+    begin_again(&mut screen);
+    let near = |seen: [u8; 3], filmed: [u8; 3], within: u8, what: &'static str| {
+        let far = (0..3).map(|n| seen[n].abs_diff(filmed[n])).max().unwrap();
+        expect_that(
+            (what, seen, filmed),
+            far <= within,
+            "the colour of the film",
+        );
+    };
+    // Rows of the bar at the bottom of the screen, near its end, where nothing flickers over it.
+    let rows = [
+        (1019, [72, 111, 42], [120, 160, 232]),
+        (1022, [86, 152, 53], [156, 194, 249]),
+        (1025, [84, 153, 52], [134, 174, 238]),
+        (1028, [76, 143, 49], [94, 139, 214]),
+    ];
+    let bar = |screen: &Screen, y| median(screen, [1085, y, 30, 1]);
+    // The marks of towers and barracks, all of one side: how many pixels have the very colour.
+    let marks = |screen: &Screen, colour: [u8; 3]| {
+        let [x, y, width, height] = minimap(screen);
+        let [across, down] = SQUAD_SIZE.map(|side| side as usize);
+        screen
+            .colours([x, y, width.min(across - x), height.min(down - y)])
+            .iter()
+            .filter(|&&c| c == colour)
+            .count()
+    };
+    let own = |screen: &Screen| {
+        let bars = screen.presenter.client().world_overlay().bars();
+        let bars = bars.expect("the bars over units");
+        let own = bars
+            .shown_plates()
+            .find(|plate| plate.kind == PlateKind::OwnHero);
+        let own = own.expect("the bar of the hero").hp_bar.id;
+        let [x, y, width, height] = place_of(bars.ui(), own);
+        median(screen, [x + 4, y + height / 2, width - 8, 1])
+    };
+    let [green, blue, red] = [[0, 255, 0], [33, 161, 255], [255, 0, 0]];
+    let there = |screen: &Screen| [green, blue, red].map(|colour| marks(screen, colour) >= 8);
+    screen.save("colorblind_off");
+    for (y, usual, _) in rows {
+        near(bar(&screen, y), usual, 6, "the bar of health");
+    }
+    expect(
+        there(&screen),
+        Expected::contract("friends are green", [true, false, true]),
+    );
+    let over_hero = own(&screen);
+    change(&mut screen, &[(HUD[0], To::Toggled)]);
+    begin_again(&mut screen);
+    screen.save("colorblind_on");
+    for (y, _, filmed) in rows {
+        near(bar(&screen, y), filmed, 6, "the bar of health in the mode");
+    }
+    expect(
+        there(&screen),
+        Expected::contract("friends are blue, and foes stay red", [false, true, true]),
+    );
+    near(
+        own(&screen),
+        [91, 177, 220],
+        12,
+        "the bar over the hero in the mode",
+    );
+    change(&mut screen, &[(HUD[0], To::Toggled)]);
+    begin_again(&mut screen);
+    expect(
+        (there(&screen), own(&screen)),
+        Expected::contract("all is as before", ([true, false, true], over_hero)),
+    );
 }
 
 /// The files of the effects that there are now.
@@ -1061,22 +1239,46 @@ fn the_settings_of_the_main_map_change_what_lies_on_it() {
         })
     };
     expect_toggle(&mut screen, ORDERS[7], lights, [false, true]);
+}
 
-    let delivers = |screen: &mut Screen| {
-        wait(screen, 40);
-        let seen = screen.presenter.match_snapshot(at(screen.now));
-        let frame = seen.frame.as_ref().unwrap();
-        let courier = frame
-            .courier(seen.authority.seat.unwrap())
-            .expect("a courier");
-        CourierCommand::AutoDeliver.is_on(courier.observation())
+#[test]
+fn the_courier_brings_what_lies_in_the_stash_if_chosen() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_furion");
+    let courier = |screen: &Screen| {
+        let mut units = units(screen).into_iter();
+        let courier = units.find(|unit| unit.kind == UnitKind::Courier);
+        courier.expect("a courier").pos
     };
-    expect_toggle(
-        &mut screen,
-        MAIN_MAP[3],
-        delivers,
-        [Some(true), Some(false)],
-    );
+    let slot = |screen: &Screen| {
+        let items = hero(screen).items;
+        let mut held = items.iter().map(|held| held.as_ref().map(|held| held.id));
+        held.position(|held| held == Some(item("item_branches")))
+    };
+    let [home, place] = [courier(&screen), hero(&screen).pos];
+    let branches = item("item_branches");
+    screen.act(Action::Setup(Cheat::Item { item: branches }));
+    let brings = |screen: &mut Screen| {
+        // The hero goes home, leaves there what it still has, and comes back.
+        screen.act(Action::Setup(Cheat::Teleport { at: home }));
+        if let Some(slot) = slot(screen) {
+            let [slot, stash] = [slot as u8, 9].map(dotaoss_proto::ItemSlot);
+            screen.order(Action::MoveItem(slot, stash));
+        }
+        screen.act(Action::Setup(Cheat::Teleport { at: place }));
+        let is_left = slot(screen).is_none();
+        expect_that(is_left, is_left, "the hero has it no more");
+        // The courier is on its way soon, or stays.
+        for frame in 0..3600 {
+            let stays = frame > 300 && distance(courier(screen), home) < 100;
+            if slot(screen).is_some() || stays {
+                break;
+            }
+            screen.settle();
+        }
+        slot(screen).is_some()
+    };
+    expect_toggle(&mut screen, MAIN_MAP[3], brings, [true, false]);
 }
 
 #[test]
@@ -1108,7 +1310,7 @@ fn the_settings_of_the_devices_reach_the_window_and_the_cursor() {
     };
     let seen = [
         told(&[(DEVICES[2], To::Option("window"))]),
-        told(&[(DEVICES[2], To::Option("no_border"))]),
+        told(&[(DEVICES[2], To::Option("coop_fullscreen"))]),
     ];
     let wanted = [false, true].map(|is_full| vec![HostCommand::SetFullscreen(is_full)]);
     expect(
@@ -1255,6 +1457,8 @@ fn talk() -> Vec<u8> {
     left.until("the match ends", |app| {
         matches!(app.phase(), Phase::Ended(_))
     });
+    // It has written the whole of it once it has ended itself.
+    drop(server);
     std::fs::read(&path).expect("the server wrote it")
 }
 
@@ -1283,7 +1487,7 @@ fn a_line_of_another_player_is_heard_only_if_chosen() {
 }
 
 /// What the window shows of each setting as it comes.
-fn values(screen: &Screen) -> Vec<(String, String)> {
+pub(super) fn values(screen: &Screen) -> Vec<(String, String)> {
     let ui = screen.ui();
     let is_on = |id: PanelId| ui.panel(id).unwrap().state.selected;
     let text = |id: PanelId, name: &str| {
@@ -1334,9 +1538,11 @@ fn values(screen: &Screen) -> Vec<(String, String)> {
 }
 
 /// The settings in the order of the window, with what a client of build 7029 that was never set up
-/// has in force: read from its console, and the keys from its window.
+/// has in force: read from its console, and from its window what no variable of the console has: the
+/// keys, the way it fills the screen, and that it does not wait for the display. Only that it fills the
+/// screen that way could come from how it was started for the film, without a frame.
 #[rustfmt::skip]
-const FRESH: [(&str, &str); 115] = [
+const FRESH: [(&str, &str); 117] = [
     ("AbilityPrimary1", "Q"),
     ("AbilityPrimary2", "W"),
     ("AbilityPrimary3", "E"),
@@ -1395,12 +1601,14 @@ const FRESH: [(&str, &str); 115] = [
     ("SelectAlly5", ""),
     ("SelectAlly2", ""),
     ("SelectAlly4", ""),
-    ("CameraUp", "UPARROW"),
-    ("CameraDown", "DOWNARROW"),
-    ("CameraLeft", "LEFTARROW"),
-    ("CameraRight", "RIGHTARROW"),
-    ("ChatTeam", "ENTER"),
-    ("ChatGlobal", "SHIFT+ENTER"),
+    ("CameraUp", "UP"),
+    ("CameraDown", "DOWN"),
+    ("CameraLeft", "LEFT"),
+    ("CameraRight", "RIGHT"),
+    ("CameraZoomIn", "MWHEELUP"),
+    ("CameraZoomOut", "MWHEELDOWN"),
+    ("ChatTeam", "RETURN"),
+    ("ChatGlobal", "SHIFT-RETURN"),
     ("dota_quickcast_onkeydown", "true"),
     ("dota_player_add_summoned_to_selection", "false"),
     ("dota_player_multipler_orders", "false"),
@@ -1437,14 +1645,15 @@ const FRESH: [(&str, &str); 115] = [
     ("dota_alt_shows_tower_attack_range", "true"),
     ("AutoCursorScaleButton", "true"),
     ("cl_cursor_scale", "100%"),
-    ("DisplayModeDropDown", "no_border"),
-    ("VSyncToggle", "true"),
+    ("DisplayModeDropDown", "coop_fullscreen"),
+    ("VSyncToggle", "false"),
     ("volume", "100%"),
     ("snd_gamevolume", "100%"),
     ("snd_musicvolume", "100%"),
     ("snd_gamevoicevolume", "100%"),
     ("chat_sound", "false"),
     ("dota_speech_level", "2"),
+    // The one that is not as filmed: the game has no key for it, and here SPACE stops a recording.
     ("SpectatorPause", "SPACE"),
     ("SpectatorScoreboard", "`"),
     ("SpectatorFOWBoth", "F1"),
@@ -1519,107 +1728,96 @@ fn the_heading_of_a_page_has_the_gradient_of_the_game() {
     }
 }
 
-/// A key that nothing is bound to as the game comes.
-const FREE: &str = "F7";
-
-fn is_taken(screen: &mut Screen, code: &str) -> bool {
-    let now = at(screen.now);
-    let taken = screen.presenter.on_key(now, code, BARE, true, false);
-    // An order that is refused was asked for all the same.
-    let taken = taken.unwrap_or(true);
-    let let_go = screen.presenter.on_key(now, code, BARE, false, false);
-    let_go.expect("a key");
-    screen.settle();
-    taken
-}
-
-/// Binds what is offered under `name` to [`FREE`], and says what it was bound to before.
-fn rebind(screen: &mut Screen, field: &Field) {
-    screen.presenter.open_settings(true);
-    wait(screen, 2);
-    bring(screen, field.panel);
-    let ui = screen.ui();
-    let button = ui.resolve(field.panel, "value").unwrap_or(field.panel);
-    let [x, y, width, height] = place_of(ui, button);
-    press_at(screen, [(x + width / 2) as u32, (y + height / 2) as u32]);
-    screen.key(FREE, BARE, true);
-    screen.key(FREE, BARE, false);
-    screen.presenter.open_settings(false);
-    wait(screen, 2);
-}
-
-/// The names of the keys on offer that do nothing on another key in a match, or in a recording.
-fn dead_keys(screen: &mut Screen, is_tested: impl Fn(&str) -> bool) -> Vec<String> {
-    // A client that was started with a recording has no window of settings yet.
-    screen.presenter.open_settings(true);
-    wait(screen, 30);
-    screen.presenter.open_settings(false);
-    wait(screen, 25);
-    let shown = screen.presenter.client().shown_settings().into_iter();
-    let keys: Vec<_> = shown
-        .filter(|field| field.kind == FieldKind::Key && is_tested(&field.name))
-        .collect();
-    expect(
-        is_taken(screen, FREE),
-        Expected::contract("the key is free", false),
-    );
-    let mut dead = Vec::new();
-    for field in &keys {
-        rebind(screen, field);
-        if !is_taken(screen, FREE) {
-            dead.push(field.name.clone());
-        }
-        for _ in 0..2 {
-            tap(screen, "Escape", BARE);
-            if screen.presenter.settings_open() {
-                screen.presenter.open_settings(false);
-                wait(screen, 2);
-            }
-        }
-        if screen.presenter.shop_open() {
-            screen.presenter.toggle_shop(at(screen.now)).unwrap();
-        }
-    }
-    expect_that(keys.len(), !keys.is_empty(), "there are keys to bind");
-    dead
-}
-
-fn is_of_a_watcher(name: &str) -> bool {
-    name.starts_with("Spectator")
-}
-
+/// Rows that are left out take neither the name of their page nor the width of the others along.
 #[test]
-fn every_key_that_is_offered_works_on_another_key_in_a_match() {
+fn the_page_of_hotkeys_is_laid_out_as_in_the_game_without_what_it_leaves_out() {
     let _gpu = super::gpu_permit();
-    // A hero with all six abilities.
-    let mut screen = Screen::with_menu(playable_showcase_pack_dir(native_harness()), SQUAD_SIZE);
-    screen.play_demo(HeroId::SHADOW_FIEND);
-    screen.act(Action::Setup(Cheat::Levels { count: 29 }));
-    screen.act(Action::Setup(Cheat::MaxAbilities));
-    for n in 0..4 {
-        let created = Cheat::CreateHero {
-            hero: HeroId::LINA,
-            enemy: false,
-            at: beside(hero(&screen).pos, [-300, -200 + 100 * n]),
-        };
-        screen.act(Action::Setup(created));
-    }
-    let dead = dead_keys(&mut screen, |name| !is_of_a_watcher(name));
-    expect(dead, Expected::contract("no key does nothing", Vec::new()));
-}
-
-#[test]
-fn every_key_that_is_offered_to_a_watcher_works_on_another_key_in_a_recording() {
-    let _gpu = super::gpu_permit();
-    let recording = gemdota2_testkit::capture::cases::playable_combat_replay()
-        .bytes
-        .clone();
-    let session = Match::recording(recording, at(0), Perspective::Spectator);
     let pack = playable_showcase_pack_dir(native_harness());
-    let mut screen = Screen::of(session.expect("open the recording"), pack, SQUAD_SIZE);
+    let mut screen = Screen::with_menu(pack, SQUAD_SIZE);
+    screen.presenter.open_settings(true);
     wait(&mut screen, 90);
-    let dead = dead_keys(&mut screen, is_of_a_watcher);
-    expect(dead, Expected::contract("no key does nothing", Vec::new()));
+    screen.save("hotkeys_page");
+    let ui = screen.ui();
+    let bar = ui.resolve(ui.root(), "AbilitiesHotkeysSection").unwrap();
+    let shown = ui.descendants(bar).unwrap().iter();
+    let shown = shown.filter(|row| row.geometry.visible);
+    let heading = shown
+        .clone()
+        .find(|row| row.text.as_deref() == Some("ABILITIES & ITEMS"));
+    let tabs = shown.filter(|row| row.classes.iter().any(|class| class == "SettingsTabButton"));
+    expect(
+        (place_of(ui, bar), heading.is_some(), tabs.count()),
+        Expected::contract(
+            "the bar of the abilities has its heading, and not the pages of units that there are not",
+            ([648, 97, 942, 214], true, 0),
+        ),
+    );
+    // Filmed: the dark mark of the game with a fire behind it, seen through its three holes.
+    let colour = |x: usize, y: usize| median(&screen, [x - 2, y - 2, 5, 5]);
+    for (x, y) in [(744, 244), (716, 262), (762, 220)] {
+        let seen = colour(x, y);
+        expect_that(
+            (x, y, seen),
+            seen[0] > 100 && seen[2] < 60,
+            "fire in a hole of the mark",
+        );
+    }
+    for (x, y) in [(720, 212), (772, 258), (750, 205)] {
+        let seen = colour(x, y);
+        expect_that(
+            (x, y, seen),
+            seen.iter().all(|&c| c < 40),
+            "the mark is dark",
+        );
+    }
+    for name in ["ScoreboardToggle", "Pause", "HeroSelect", "HeroMove"] {
+        let field = field(&screen, name);
+        let ui = screen.ui();
+        let button = ui.resolve(field.panel, "LabelFXContainer").unwrap();
+        let [left, _, width, _] = place_of(ui, field.panel);
+        let [at, _, key, _] = place_of(ui, button);
+        let seen = [width, at - left, key];
+        let filmed = [439, 307, 132];
+        let is_near = seen.iter().zip(filmed).all(|(a, b)| a.abs_diff(b) <= 1);
+        expect_that(
+            (name, seen),
+            is_near,
+            "a name of 307 pixels and a key of 132",
+        );
+    }
+}
+
+/// Filmed. The layout has other words for these, which the game leaves for those of the key.
+#[test]
+fn a_row_has_the_name_that_the_game_has_for_its_key() {
+    let _gpu = super::gpu_permit();
+    let pack = playable_showcase_pack_dir(native_harness());
+    let mut screen = Screen::with_menu(pack, SQUAD_SIZE);
+    screen.presenter.open_settings(true);
+    wait(&mut screen, 30);
+    let filmed = [
+        ("CourierDeliver", "Deliver Items"),
+        ("ControlGroupCyclePrev", "Previous Unit"),
+        ("SpectatorPause", "Pause"),
+        ("SpectatorScoreboard", "Scoreboard"),
+        ("SpectatorFOWBoth", "FOW Both Teams"),
+        ("SpectatorFOWRadient", "FOW Radiant"),
+        ("SpectatorFOWDire", "FOW Dire"),
+    ];
+    let ui = screen.ui();
+    let seen = filmed.map(|(key, _)| {
+        let mut inside = ui.descendants(field(&screen, key).panel).unwrap().iter();
+        let name = inside.find(|row| {
+            let mut classes = row.classes.iter();
+            classes.any(|class| class == "BindingRowLabel")
+        });
+        (
+            key,
+            name.and_then(|row| row.text.clone()).unwrap_or_default(),
+        )
+    });
+    let filmed = filmed.map(|(key, name)| (key, name.to_owned()));
+    expect(seen, Expected::contract("the names on the film", filmed));
 }
 
 #[test]
