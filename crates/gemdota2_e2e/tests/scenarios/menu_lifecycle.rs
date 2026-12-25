@@ -33,7 +33,7 @@ fn stock(id: u32) -> gemdota2_ui::Stock<'static> {
     )
 }
 
-fn panel_center_px(ui: &gemdota2_ui::Ui, id: &str) -> [u32; 2] {
+pub(super) fn panel_center_px(ui: &gemdota2_ui::Ui, id: &str) -> [u32; 2] {
     let p = ui.resolve(ui.root(), id).expect("resolve panel");
     let bounds = ui.panel(p).expect("panel").geometry.bounds();
     let phys = ui.viewport().physical(bounds);

@@ -67,20 +67,78 @@ function keepSeat(text) {
     }
 }
 
-// How much is still heard of a server that was told that a seat is given up. Hanging up at once could
-// take the word back on its way.
-const LAST_WORDS = 8;
-// Tell the server that the player does not come back. Nobody waits for it.
-function giveUpSeat(url, frames) {
-    const sock = new WebSocket(url);
-    let heard = 0;
-    sock.addEventListener("open", () => {
-        for (const frame of frames) sock.send(frame);
-    });
-    sock.addEventListener("message", () => {
-        heard += 1;
-        if (heard === LAST_WORDS) sock.close(1000, "seat given up");
-    });
+// The seats that are being given up, each over a socket of its own, so that no server waits for a player
+// who does not come back. The words of a farewell are those of a `SeatFarewell`. Nobody waits for them:
+// it ends by itself within seconds, and with the page.
+class Farewells {
+    #underWay = new Set();
+    #stamp;
+
+    constructor(stamp) {
+        this.#stamp = stamp;
+    }
+
+    say(url, words) {
+        this.#underWay.add({ url, words, socket: null });
+    }
+
+    // Called once a frame, as whatever is due is.
+    step(ms) {
+        for (const farewell of this.#underWay) {
+            try {
+                if (farewell.words.redials(this.#stamp(ms))) this.#dial(farewell);
+            } catch (err) {
+                console.warn("the seat is not given up:", err);
+                this.#end(farewell);
+                continue;
+            }
+            if (farewell.words.is_over()) this.#end(farewell);
+        }
+    }
+
+    close() {
+        for (const farewell of this.#underWay) this.#end(farewell);
+    }
+
+    #end(farewell) {
+        this.#underWay.delete(farewell);
+        this.#hangUp(farewell);
+        farewell.words.free();
+    }
+
+    #hangUp(farewell) {
+        const { socket } = farewell;
+        farewell.socket = null;
+        socket?.close(1000, "seat given up");
+    }
+
+    #dial(farewell) {
+        const { url, words } = farewell;
+        const socket = new WebSocket(url);
+        socket.binaryType = "arraybuffer";
+        farewell.socket = socket;
+        const isOn = () => farewell.socket === socket;
+        const flush = () => {
+            for (let frame = words.outgoing(); frame; frame = words.outgoing()) socket.send(frame);
+        };
+        socket.addEventListener("open", () => {
+            if (isOn()) flush();
+        });
+        socket.addEventListener("message", event => {
+            if (!isOn()) return;
+            if (words.incoming(new Uint8Array(event.data))) {
+                flush();
+            } else {
+                this.#hangUp(farewell);
+                words.on_disconnect(this.#stamp(event.timeStamp));
+            }
+        });
+        socket.addEventListener("close", event => {
+            if (!isOn()) return;
+            farewell.socket = null;
+            words.on_disconnect(this.#stamp(event.timeStamp));
+        });
+    }
 }
 
 export async function loadWebPack(
@@ -689,6 +747,8 @@ export function bindWebClient({
         }
     }
 
+    const farewells = new Farewells(stamp);
+
     function dial(url) {
         attachSocket(new WebSocket(url), url);
     }
@@ -816,7 +876,7 @@ export function bindWebClient({
                 const url = normalizeWsUrl(cmds[i++]);
                 const text = cmds[i++];
                 try {
-                    giveUpSeat(url, client.farewell(text));
+                    farewells.say(url, client.farewell(stamp(ms), text));
                 } catch (err) {
                     console.warn("the seat is not given up:", err);
                 }
@@ -976,10 +1036,12 @@ export function bindWebClient({
         audio?.close();
         activePackLoader?.close?.();
         detachSocket(true);
+        farewells.close();
         controller.abort();
     }
 
     window.addEventListener("pagehide", event => {
+        farewells.close();
         if (!event.persisted) close();
     }, { signal });
     window.addEventListener("pageshow", event => {
@@ -996,6 +1058,7 @@ export function bindWebClient({
         present(timeStampMs) {
             followDensity();
             redialIfDue(timeStampMs);
+            farewells.step(timeStampMs);
             processHostCommands(timeStampMs);
             flush();
             // Advance WebClient host clock first so pack_work_dirty() observes expired backoff

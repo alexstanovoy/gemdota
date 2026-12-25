@@ -832,6 +832,16 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
+    /// Tell the trouble that this line of the language of the game is about.
+    pub(crate) fn set_notice_of(&mut self, line: &str) {
+        let menu = self.dashboard.as_ref().map(|(menu, _)| menu.ui.locale());
+        let words = self.locale.as_deref().into_iter().chain(menu);
+        let found = words.filter_map(|words| Some(words.get(&words.token(line).ok()?)?.to_owned()));
+        if let Some(notice) = found.take(1).next() {
+            self.set_notice(notice, true);
+        }
+    }
+
     pub fn set_notice(&mut self, notice: impl Into<String>, is_error: bool) {
         self.status_message = Some(notice.into());
         self.status_is_error = is_error;
@@ -916,9 +926,9 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
-    /// There is no seat to come back to any more.
-    pub(crate) fn let_go_of_seat(&mut self) -> Option<HeldSeat> {
-        let seat = self.held_seat.take()?;
+    /// There is no way back any more to the seat of this key. One of another match stays.
+    pub(crate) fn let_go_of_seat(&mut self, key: Option<SeatKey>) -> Option<HeldSeat> {
+        let seat = self.held_seat.take_if(|seat| Some(seat.key()) == key)?;
         self.push_command(HostCommand::KeepSeat(None));
         self.bump_dashboard_revision();
         Some(seat)
@@ -932,11 +942,14 @@ impl MenuStage {
     }
 
     /// What the dock offers: the way back into a match, on the screen behind the menu or on a server.
+    /// While a server is asked for the seat, the player can ask anew or give it up, and nothing else.
     fn active_match(&self, phase: Phase) -> ActiveMatchDock {
         match phase {
             Phase::Starting | Phase::Playing => ActiveMatchDock::Running,
             Phase::Disconnected => ActiveMatchDock::Disconnected,
-            Phase::Offline if self.held_seat.is_some() => ActiveMatchDock::Disconnected,
+            Phase::Offline | Phase::Connecting if self.held_seat.is_some() => {
+                ActiveMatchDock::Disconnected
+            }
             _ => ActiveMatchDock::Idle,
         }
     }
@@ -2666,8 +2679,9 @@ impl MenuStage {
                 } else {
                     DashboardView::Home
                 });
+                let held = self.held_seat.as_ref().map(HeldSeat::key);
                 if action == MenuAction::AbandonMatch
-                    && let Some(seat) = self.let_go_of_seat()
+                    && let Some(seat) = self.let_go_of_seat(held)
                 {
                     self.push_command(HostCommand::GiveUpSeat(seat));
                 }

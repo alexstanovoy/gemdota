@@ -3118,8 +3118,7 @@ impl Client {
         }
         self.let_go_of_match(at);
         self.router.cancel();
-        let text = "Connection lost. Reconnecting...";
-        self.menu.set_notice(text, true);
+        self.menu.set_notice_of(refusal::RECONNECTING);
         self.tell_of_link(at);
     }
 
@@ -3185,8 +3184,16 @@ impl Client {
     }
 
     /// Record an unexpected host transport close (EOF/drop) so the UI enters `Phase::Disconnected`
-    /// and displays the Reconnect / Abandon dock.
+    /// and displays the Reconnect / Abandon dock. Whoever no server has answered yet is back at the
+    /// menu instead, which offers the way back to a seat if there is one.
     pub fn on_transport_closed(&mut self, reason: Option<String>) {
+        if self.phase() == Phase::Connecting {
+            self.reset_network(self.last_at);
+            if let Some(reason) = reason {
+                self.menu.report_connection_error(reason);
+            }
+            return;
+        }
         self.session.mark_disconnected();
         self.router.cancel();
         self.floaters.clear();
@@ -3839,11 +3846,20 @@ impl Client {
         let given = self.observe_session(|session, obs| session.input_with(at, input, obs));
         match (&given, spoken) {
             (Ok(()), Some(spoken)) => self.audio.answer(&spoken),
-            (Err(error), _) if let Some(slot) = order => self.deny(at, slot, error),
+            (Err(error), _) => self.deny(at, order.flatten(), error),
             _ => {}
         }
         given?;
         self.sync_epoch_and_audio(at)
+    }
+
+    /// What the player asks for with a key or the pointer. One that is turned down was told to them,
+    /// and is no fault that the host has to hear of.
+    fn ask(&mut self, at: Instant, input: Input) -> Result<(), ClientError> {
+        match self.input(at, input) {
+            Err(ClientError::Match(error)) if error.is_denial() => Ok(()),
+            asked => asked,
+        }
     }
 
     pub fn asset_event(&mut self, at: Instant, event: AssetEvent) -> Result<(), ClientError> {
@@ -3869,7 +3885,7 @@ impl Client {
                 if let Some(key) = self.session.running_seat() {
                     self.menu.hold_seat(key);
                 } else if self.session.is_network() && matches!(self.phase(), Phase::Ended(_)) {
-                    self.menu.let_go_of_seat();
+                    self.menu.let_go_of_seat(self.rejoin_key());
                 }
                 self.tell_of_link(at);
                 self.sync_epoch_and_audio(at)
@@ -3879,7 +3895,8 @@ impl Client {
             Err(err) => {
                 let mut reason = err.to_string();
                 if err.is_turned_away() {
-                    if self.menu.let_go_of_seat().is_some() {
+                    // Another server than that of the seat says nothing of it.
+                    if self.menu.let_go_of_seat(self.rejoin_key()).is_some() {
                         "the match is over, or your seat in it was given up"
                             .clone_into(&mut reason);
                     }
@@ -4117,7 +4134,7 @@ impl Client {
                     }
                 };
                 if let Some(cmd) = submitted {
-                    self.input(at, cmd)?;
+                    self.ask(at, cmd)?;
                 }
             } else {
                 match code {
@@ -4172,7 +4189,7 @@ impl Client {
                     }
                 };
                 if let Some(cmd) = submitted {
-                    self.input(at, cmd)?;
+                    self.ask(at, cmd)?;
                 }
                 let snap = self.session.snapshot(at);
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
@@ -4235,7 +4252,7 @@ impl Client {
         {
             let learned = hud.learn_talent_input(pick).filter(|_| !repeat);
             if let Some(command) = learned {
-                self.input(at, command)?;
+                self.ask(at, command)?;
             }
             return Ok(true);
         }
@@ -4308,7 +4325,7 @@ impl Client {
                     .match_hud()
                     .and_then(gemdota2_engine::api::MatchHud::buy_quickbuy_input);
                 if let Some(cmd) = cmd {
-                    self.input(at, cmd)?;
+                    self.ask(at, cmd)?;
                 }
             }
             KeyRoute::PurchaseSticky => {
@@ -4317,7 +4334,7 @@ impl Client {
                     .match_hud()
                     .and_then(gemdota2_engine::api::MatchHud::buy_sticky_input);
                 if let Some(cmd) = cmd {
-                    self.input(at, cmd)?;
+                    self.ask(at, cmd)?;
                 }
             }
             KeyRoute::TalentTree => {
@@ -4395,14 +4412,14 @@ impl Client {
                         }
                     }
                 }
-                self.input(at, input)?;
+                self.ask(at, input)?;
                 if recenter_focus {
                     self.center_on_hero(at);
                 }
             }
             KeyRoute::IssueBatch(inputs) => {
                 for input in inputs {
-                    self.input(at, input)?;
+                    self.ask(at, input)?;
                 }
             }
             // The key that is still held ends the drag when it comes up.
@@ -4440,7 +4457,7 @@ impl Client {
     /// Cast what is aimed at the cursor.
     fn quick_cast(&mut self, at: Instant) -> Result<(), ClientError> {
         match self.at_cursor(at, InputRouter::release) {
-            Ok(Some(cast)) => self.input(at, cast),
+            Ok(Some(cast)) => self.ask(at, cast),
             Ok(None) => Ok(()),
             Err(error) => {
                 self.miss(at, error);
@@ -4541,7 +4558,7 @@ impl Client {
                 self.settings_requested = true;
             }
             if let Some(input) = submitted {
-                self.input(at, input)?;
+                self.ask(at, input)?;
             }
             return Ok(None);
         }
@@ -4596,7 +4613,7 @@ impl Client {
                     if matches!(self.phase(), Phase::Starting | Phase::Playing) {
                         self.leave_to_dashboard(at);
                     } else {
-                        self.input(at, Input::Leave)?;
+                        self.ask(at, Input::Leave)?;
                     }
                 }
                 menu::DashboardOutcome::ResetOffline
@@ -4873,9 +4890,9 @@ impl Client {
                         self.flush_pending_scrub_seek(at)?;
                     }
                     let recenter_focus = matches!(input, Input::Focus(Some(_)));
-                    self.input(at, input)?;
+                    self.ask(at, input)?;
                     if let Some(slot) = follow_focus {
-                        self.input(at, Input::Focus(Some(slot)))?;
+                        self.ask(at, Input::Focus(Some(slot)))?;
                     }
                     if recenter_focus {
                         self.center_on_hero(at);
@@ -4887,7 +4904,7 @@ impl Client {
                 KeyRoute::IssueBatch(inputs) => {
                     self.flush_pending_scrub_seek(at)?;
                     for input in inputs {
-                        self.input(at, input)?;
+                        self.ask(at, input)?;
                     }
                     let next_snap = self.session.snapshot(at);
                     self.hud.bind_snapshot(self.session.app(), &next_snap)?;

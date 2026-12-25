@@ -269,6 +269,7 @@ impl Client {
         );
         // The mark is theirs even where it cannot be sent on.
         if from.is_some()
+            && self.phase() == Phase::Playing
             && let Err(cause) = self.input(at, Input::Ping(ping))
         {
             tracing::debug!(%cause, "a mark reaches nobody else");

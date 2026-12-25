@@ -2,12 +2,13 @@
 //! TCP arrival time never drives either the simulation or the presentation clock.
 use crate::{Manual, ScriptedNetwork};
 use dotaoss_proto::{
-    EventKind, FrameReader, PREAMBLE_LEN, RulePreset, ServerMsg, TickMode, WIRE_PREAMBLE_MAGIC,
-    check_preamble, encode_frame_to_vec, encode_preamble,
+    EventKind, FrameReader, PREAMBLE_LEN, RulePreset, SeatKey, ServerMsg, Team, TickMode,
+    WIRE_PREAMBLE_MAGIC, check_preamble, encode_frame_to_vec, encode_preamble,
 };
 use dotaoss_server::{
     chat::ChatOpts,
     game_loop::{self, MatchEnd, ServerOpts},
+    lobby::{ReservedSeat, VersionSource},
     net::{DEFAULT_MESSAGES_PER_SEC, Listeners, WsListener},
     outside::{Clock as ServerClock, Outside, StopRequest, VirtualClock},
     spectators::Spectators,
@@ -159,6 +160,23 @@ impl Server {
             spectators: Spectators::Open,
             max_connections: Some(12),
             replay: Some(replay),
+            ..solo_options()
+        })
+    }
+
+    /// Whoever has no key can only watch here, for both seats are kept for somebody.
+    pub fn reserved_with_spectators() -> Self {
+        let seat = |key, name: &str, team| ReservedSeat {
+            key: SeatKey([key; 32]),
+            name: name.to_owned(),
+            team,
+            kind: None,
+            version: VersionSource::default(),
+        };
+        Self::start(ServerOpts {
+            reserved: vec![seat(1, "left", Team::Radiant), seat(2, "right", Team::Dire)],
+            spectators: Spectators::Open,
+            max_connections: Some(4),
             ..solo_options()
         })
     }

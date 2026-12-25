@@ -1,6 +1,7 @@
 #![deny(clippy::float_arithmetic)]
 //! Adapter for dotaoss's session and replay APIs. Socket and replay code in that
 //! dependency must stay out of the engine's feature graph.
+mod framing;
 mod held;
 mod lobby;
 mod local;
@@ -8,7 +9,7 @@ mod replay;
 #[cfg(feature = "snapshot")]
 pub mod synthetic;
 
-pub use held::{HeldSeat, Redials};
+pub use held::{Farewell, FarewellStep, HeldSeat, Redials};
 pub use lobby::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 pub use local::{LocalConfig, PreparedLocalMatch};
 
@@ -17,10 +18,11 @@ use dotaoss_client::{
 };
 use dotaoss_core::admission::{Verdict, scan_legality};
 use dotaoss_proto::{
-    ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, PREAMBLE_LEN, PreambleError,
+    ClientMsg, CodecError, LobbySlot, OutgoingOrder, PREAMBLE_LEN, PreambleError,
     REPLAY_PREAMBLE_MAGIC, RejectReason, Role, SeatIdentity, SeatKey, ServerMsg, SlotId,
-    WIRE_PREAMBLE_MAGIC, check_preamble, decode_payload, encode_frame_to_vec, encode_preamble,
+    check_preamble, encode_frame_to_vec,
 };
+use framing::Framing;
 use gemdota2_engine::api::{
     AppError, AssetEvent, Authority, ClientApp, Control, Input, Instant, LobbyView, MatchSnapshot,
     Outcome, PauseRight, Perspective, Perspectives, PurchaseAvailability, Quote, QuoteParts,
@@ -114,6 +116,15 @@ pub enum MatchError {
 }
 
 impl MatchError {
+    /// Whether what the player asked for was turned down before any server heard of it.
+    #[must_use]
+    pub fn is_denial(&self) -> bool {
+        matches!(
+            self,
+            Self::App(AppError::Input(_) | AppError::Session(Fault::Illegal(_)))
+        )
+    }
+
     /// Whether the server has no seat for the player, which asking again does not change.
     #[must_use]
     pub fn is_turned_away(&self) -> bool {
@@ -234,9 +245,11 @@ impl Session {
     }
 
     /// Server-minted rejoin key received in `ServerMsg::Welcome::rejoin`.
+    /// The key to greet the server with again: that of the seat, also while the server has yet to give
+    /// it back.
     #[must_use]
     pub fn rejoin_key(&self) -> Option<SeatKey> {
-        self.rejoin
+        self.rejoin.or(self.returns_to)
     }
 
     /// The key of the seat in a match that goes on. A lobby gives its seats to whoever asks next, and
@@ -248,14 +261,16 @@ impl Session {
         self.rejoin.filter(|_| is_on)
     }
 
-    /// Take the key that the server gave out. A match that has begun gives its seats only to who has
-    /// the key, so another one is of another match.
-    fn take_key(&mut self, key: SeatKey) -> Result<(), Fault> {
+    /// Take the key that the server gave out with a seat. A match that has begun gives its seats only to
+    /// who has the key, so another one is of another match. Who watches has no seat, and is told of a key
+    /// that opens nothing: a server with reserved seats turns away whoever comes back with it.
+    fn take_key(&mut self, slot: Option<SlotId>, key: SeatKey) -> Result<(), Fault> {
+        let key = slot.map(|_| key);
         let expected = self.returns_to.or_else(|| self.running_seat());
-        if expected.is_some_and(|expected| expected != key) {
+        if expected.is_some() && expected != key {
             return Err(Fault::AnotherSeat);
         }
-        self.rejoin = Some(key);
+        self.rejoin = key.or(self.rejoin);
         Ok(())
     }
 
@@ -331,8 +346,8 @@ impl Session {
 
     fn welcome(&mut self, message: &ServerMsg) -> Result<(), Fault> {
         match message {
-            ServerMsg::Welcome { rejoin, .. } => {
-                self.take_key(*rejoin)?;
+            ServerMsg::Welcome { slot, rejoin, .. } => {
+                self.take_key(*slot, *rejoin)?;
                 self.lobby.observe(message);
             }
             ServerMsg::Refused { reason } => {
@@ -443,12 +458,12 @@ impl SessionPort for Session {
         let has_session = seat.session().is_some();
         Ok(match result {
             Ingested::Passed(msg) => match *msg {
-                ServerMsg::Welcome { rejoin, .. } if has_session => {
-                    self.take_key(rejoin)?;
+                ServerMsg::Welcome { slot, rejoin, .. } if has_session => {
+                    self.take_key(slot, rejoin)?;
                     Update::Resume
                 }
-                ServerMsg::Welcome { rejoin, .. } => {
-                    self.take_key(rejoin)?;
+                ServerMsg::Welcome { slot, rejoin, .. } => {
+                    self.take_key(slot, rejoin)?;
                     self.lobby.observe(&msg);
                     Update::Lobby
                 }
@@ -605,10 +620,7 @@ impl SessionPort for Session {
 }
 
 enum Link {
-    Network {
-        preamble_sent: bool,
-        preamble_verified: bool,
-    },
+    Network(Framing),
     Recording(Box<replay::Recording>),
     Local(Box<local::LocalSession>),
     Lobby(Box<lobby::HostedLobby>),
@@ -625,10 +637,7 @@ impl Match {
     pub fn network() -> Self {
         Self {
             app: ClientApp::new(Session::network()),
-            link: Link::Network {
-                preamble_sent: false,
-                preamble_verified: false,
-            },
+            link: Link::Network(Framing::default()),
         }
     }
 
@@ -640,15 +649,7 @@ impl Match {
 
     fn reset_to(&mut self, session: Session) {
         self.app.reset_session(session);
-        self.renew_link();
-    }
-
-    /// Both sides begin a connection with the build that they are of.
-    fn renew_link(&mut self) {
-        self.link = Link::Network {
-            preamble_sent: false,
-            preamble_verified: false,
-        };
+        self.link = Link::Network(Framing::default());
     }
 
     /// Ask for a seat in a match that has begun, as one who comes back to it.
@@ -661,7 +662,7 @@ impl Match {
 
     #[must_use]
     pub fn is_network(&self) -> bool {
-        matches!(self.link, Link::Network { .. })
+        matches!(self.link, Link::Network(_))
     }
 
     /// The key of the seat in a match on a server, for as long as it goes on.
@@ -682,7 +683,7 @@ impl Match {
         if !self.is_network() {
             return Err(MatchError::WrongLink);
         }
-        self.renew_link();
+        self.link = Link::Network(Framing::default());
         let key = self.app.session().rejoin_key();
         Ok(self.app.greet_again(at, key)?)
     }
@@ -841,7 +842,7 @@ impl Match {
         match &mut self.link {
             Link::Local(local) => local.drain_outgoing(&mut self.app, at, &mut on_tick)?,
             Link::Lobby(lobby) => lobby.drain_outgoing(&mut self.app),
-            Link::Network { .. } | Link::Recording(_) => {}
+            Link::Network(_) | Link::Recording(_) => {}
         }
         self.service_reposition(at, &mut on_tick)
     }
@@ -867,30 +868,13 @@ impl Match {
         frame: &[u8],
         on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        let Link::Network {
-            preamble_verified, ..
-        } = &mut self.link
-        else {
+        let Link::Network(framing) = &mut self.link else {
             return Err(MatchError::WrongLink);
         };
-        if !*preamble_verified {
-            let raw: &[u8; PREAMBLE_LEN] = frame
-                .try_into()
-                .map_err(|_| MatchError::PreambleLength { got: frame.len() })?;
-            check_preamble(raw, WIRE_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID)
-                .map_err(MatchError::Preamble)?;
-            *preamble_verified = true;
-            return Ok(());
+        match framing.read(frame)? {
+            Some(message) => self.receive_msg(at, message, on_tick),
+            None => Ok(()),
         }
-        let (size, payload) = frame.split_first_chunk::<4>().ok_or(MatchError::Length)?;
-        if payload.len() > MAX_PAYLOAD_LEN || u32::from_le_bytes(*size) as usize != payload.len() {
-            return Err(MatchError::Length);
-        }
-        self.receive_msg(
-            at,
-            decode_payload(payload).map_err(MatchError::Codec)?,
-            on_tick,
-        )
     }
 
     pub fn receive_msg(
@@ -928,7 +912,7 @@ impl Match {
                 local.advance(&mut self.app, at, &mut on_tick)?;
             }
             Link::Lobby(lobby) => lobby.advance(&mut self.app, at, &mut on_tick)?,
-            Link::Network { .. } => {}
+            Link::Network(_) => {}
         }
         Ok(())
     }
@@ -937,13 +921,10 @@ impl Match {
         if matches!(self.link, Link::Local(_) | Link::Lobby(_)) {
             return Ok(None);
         }
-        if let Link::Network { preamble_sent, .. } = &mut self.link
-            && !*preamble_sent
+        if let Link::Network(framing) = &mut self.link
+            && let Some(preamble) = framing.preamble()
         {
-            *preamble_sent = true;
-            return Ok(Some(
-                encode_preamble(WIRE_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID).to_vec(),
-            ));
+            return Ok(Some(preamble));
         }
         self.app
             .send_next(|out| encode_frame_to_vec(out.message()).map_err(MatchError::Codec))

@@ -16,9 +16,9 @@ use gemdota2_assets::{
     pack::bundle::{FLAT_HEADER_LEN, parse_flat_header},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, CursorKind, Gesture, HeldSeat, HeroId, HostCommand, HostEvent, HostTime,
-    Input, Instant, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer,
-    Presenter, Redials, Role, SlotId, WEBSOCKET_IDLE_CLOSE, check_recording_size,
+    AllyClick, Clock, CursorKind, Farewell, Gesture, HeldSeat, HeroId, HostCommand, HostEvent,
+    HostTime, Input, Instant, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase,
+    Pointer, Presenter, Redials, Role, SlotId, WEBSOCKET_IDLE_CLOSE, check_recording_size,
     resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
@@ -41,6 +41,18 @@ struct WebPackState {
     /// Jobs of the pack as it was mounted before, that a worker may still be at.
     abandoned: Vec<JobId>,
     last_work_sig: Option<u64>,
+}
+
+/// The time that a page tells with everything it says. It never goes back.
+fn stamped(
+    clock: &mut Clock<HostTime>,
+    last_micros: &mut u64,
+    micros: u64,
+) -> Result<Instant, String> {
+    *last_micros = micros.max(*last_micros);
+    let elapsed = Duration::from_micros(*last_micros);
+    *clock.port_mut() = HostTime::measured(elapsed);
+    clock.now().map_err(|e| format!("clock: {e:?}"))
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -82,7 +94,7 @@ impl WebClient {
                 astc: true,
                 etc2: true,
             },
-            redials: Redials::default(),
+            redials: Redials::TO_A_MATCH,
             redial_at: None,
             #[cfg(target_arch = "wasm32")]
             has_presented_ready: false,
@@ -100,11 +112,7 @@ impl WebClient {
     }
 
     fn stamp(&mut self, micros: u64) -> Result<Instant, String> {
-        let clamped = micros.max(self.last_micros);
-        self.last_micros = clamped;
-        let elapsed = Duration::from_micros(clamped);
-        *self.clock.port_mut() = HostTime::measured(elapsed);
-        self.clock.now().map_err(|e| format!("clock: {e:?}"))
+        stamped(&mut self.clock, &mut self.last_micros, micros)
     }
 
     /// Give the pack to what is on now. The workers drop the jobs that are `abandoned`.
@@ -306,7 +314,7 @@ impl WebClient {
         let wait = is_wanted.then(|| self.redials.next_wait()).flatten();
         self.redial_at = wait.and_then(|wait| at.after(wait).ok());
         if self.redial_at.is_none() {
-            self.redials = Redials::default();
+            self.redials = Redials::TO_A_MATCH;
             self.presenter.on_transport_closed(Some(reason));
         }
         Ok(())
@@ -326,7 +334,7 @@ impl WebClient {
 
     /// Whatever is dialed or left now is not what broke before.
     fn forget_redial(&mut self) {
-        self.redials = Redials::default();
+        self.redials = Redials::TO_A_MATCH;
         self.redial_at = None;
     }
 
@@ -339,6 +347,18 @@ impl WebClient {
             self.presenter.restore_seat(seat);
         }
         is_seat
+    }
+
+    /// Give up a seat that the page was told of with `give_up_seat`.
+    pub fn farewell(&self, micros: u64, text: &str) -> Result<SeatFarewell, String> {
+        let seat = HeldSeat::from_text(text).ok_or("no seat")?;
+        let mut clock = Clock::new(HostTime::measured(Duration::from_micros(micros)));
+        let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
+        Ok(SeatFarewell {
+            clock,
+            last_micros: micros,
+            farewell: Farewell::new(seat, at),
+        })
     }
 
     pub fn outgoing(&mut self) -> Result<Option<Vec<u8>>, String> {
@@ -935,6 +955,53 @@ impl WebClient {
     }
 }
 
+/// Gives a seat up over sockets of its own, as `WebClient` plays over one: the page opens a socket when
+/// `redials` says so, sends what is `outgoing`, tells of what is `incoming`, and is done once it
+/// `is_over`.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct SeatFarewell {
+    clock: Clock<HostTime>,
+    last_micros: u64,
+    farewell: Farewell,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl SeatFarewell {
+    pub fn redials(&mut self, micros: u64) -> Result<bool, String> {
+        let at = stamped(&mut self.clock, &mut self.last_micros, micros)?;
+        Ok(self.farewell.redials(at))
+    }
+
+    pub fn outgoing(&mut self) -> Result<Option<Vec<u8>>, String> {
+        let frame = self.farewell.outgoing();
+        frame.map_err(|e| format!("outgoing frame: {e}"))
+    }
+
+    /// False tells the page to hang up.
+    pub fn incoming(&mut self, frame: &[u8]) -> bool {
+        self.farewell.incoming(frame)
+    }
+
+    /// The socket has closed, or never opened.
+    pub fn on_disconnect(&mut self, micros: u64) -> Result<(), String> {
+        let at = stamped(&mut self.clock, &mut self.last_micros, micros)?;
+        self.farewell.on_disconnect(at);
+        Ok(())
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.farewell.is_over()
+    }
+}
+
+/// Without a page a test puts the screens there itself.
+#[cfg(not(target_arch = "wasm32"))]
+impl AsMut<Presenter> for WebClient {
+    fn as_mut(&mut self) -> &mut Presenter {
+        &mut self.presenter
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl WebClient {
@@ -1006,16 +1073,6 @@ impl WebClient {
             self.has_presented_ready = true;
         }
         Ok(presented)
-    }
-
-    /// The frames that give a kept seat up, for a socket of their own.
-    pub fn farewell(&self, text: &str) -> Result<js_sys::Array, String> {
-        let seat = HeldSeat::from_text(text).ok_or("no seat")?;
-        let frames = seat.farewell().map_err(|e| format!("farewell: {e:?}"))?;
-        let frames = frames
-            .iter()
-            .map(|frame| js_sys::Uint8Array::from(&frame[..]));
-        Ok(frames.collect())
     }
 
     pub fn attach_audio(&mut self, outlet: BrowserOutlet) -> Result<(), String> {

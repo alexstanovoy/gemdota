@@ -44,7 +44,6 @@ heatel = { workspace = true, features = ["world", "panorama", "particle", "talke
 gemdota2_engine = { workspace = true, features = ["snapshot"] }
 gemdota2_feed = { workspace = true, features = ["snapshot"] }
 dotaoss_proto.workspace = true
-rustix = { workspace = true, features = ["std", "net"] }
 dotaoss_core.workspace = true
 dotaoss_replay = { workspace = true, features = ["reader", "writer"] }
 dotaoss_server = { workspace = true, features = ["websocket"] }
@@ -60,6 +59,9 @@ serde_json = { workspace = true, features = ["std"], optional = true }
 blake3 = { workspace = true, features = ["std"], optional = true }
 libm = { workspace = true, optional = true }
 thiserror = { workspace = true, features = ["std"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["std", "net"] }
 
 [[bin]]
 name = "gemdota2_capture"

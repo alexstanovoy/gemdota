@@ -416,6 +416,7 @@ ALLOWED_WEB_EXPORTS = {
     "redials",
     "restore_seat",
     "farewell",
+    "is_over",
     "take_host_commands",
     "cursor_side",
     "cursor_picture",

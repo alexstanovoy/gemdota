@@ -1,11 +1,11 @@
 //! What a player keeps of a match that goes on without them, to take their seat back: at once when the
 //! connection breaks, and later as another process or a page that was loaded again.
-use crate::WIRE_BUILD_ID;
+use crate::{MatchError, framing::Framing};
 use dotaoss_proto::{
-    ClientMsg, CodecError, MatchAction, Role, SeatKey, WIRE_PREAMBLE_MAGIC, encode_frame_to_vec,
-    encode_preamble,
+    ClientMsg, MatchAction, RejectReason, Role, SeatKey, ServerMsg, encode_frame_to_vec,
 };
-use gemdota2_engine::api::Duration;
+use gemdota2_engine::api::{Duration, Instant};
+use std::collections::VecDeque;
 
 /// The first line of a seat that was written down. Another version of it is another line.
 const FORMAT: &str = "dotaoss-seat 1";
@@ -56,15 +56,33 @@ impl HeldSeat {
         self.key
     }
 
-    /// All that is said on a connection which only gives the seat up, so that nobody waits for its
-    /// player.
-    pub fn farewell(&self) -> Result<[Vec<u8>; 3], CodecError> {
-        let hello = ClientMsg::hello(Role::Player, self.name.clone(), Some(self.key));
-        Ok([
-            encode_preamble(WIRE_PREAMBLE_MAGIC, WIRE_BUILD_ID).to_vec(),
-            encode_frame_to_vec(&hello)?,
-            encode_frame_to_vec(&ClientMsg::Match(MatchAction::Leave))?,
-        ])
+    /// How whoever has the seat greets its server.
+    #[must_use]
+    pub fn hello(&self) -> ClientMsg {
+        ClientMsg::hello(Role::Player, self.name.clone(), Some(self.key))
+    }
+
+    /// What to do on a connection that is there only to give the seat up, after the server has said
+    /// this. The player leaves for good only when the server gives them this very seat. One that was
+    /// started again has another match by now, or a lobby, and gives a stranger a seat there: to leave
+    /// that one for good would call off the match of others.
+    #[must_use]
+    pub fn farewell(&self, heard: &ServerMsg) -> FarewellStep {
+        match heard {
+            ServerMsg::Welcome {
+                slot: Some(_),
+                rejoin,
+                ..
+            } if *rejoin == self.key => FarewellStep::Say(ClientMsg::Match(MatchAction::Leave)),
+            ServerMsg::Refused {
+                reason: RejectReason::SeatHeld,
+            } => FarewellStep::AskAgain,
+            ServerMsg::Welcome { .. }
+            | ServerMsg::Refused { .. }
+            | ServerMsg::MatchOver { .. }
+            | ServerMsg::MatchAborted { .. } => FarewellStep::Over,
+            _ => FarewellStep::Listen,
+        }
     }
 
     /// The seat as a host writes it down. It ends with an empty line, so that a text which was cut
@@ -92,32 +110,146 @@ impl HeldSeat {
     }
 }
 
-/// When to dial again after a connection broke, on a page.
+/// What a host does next on the connection over which a seat is given up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FarewellStep {
+    Listen,
+    /// Say this, and hang up once the server has read it.
+    Say(ClientMsg),
+    /// Hang up and dial again in a while: the server has yet to let go of the connection before.
+    AskAgain,
+    /// Hang up. There is nobody to tell.
+    Over,
+}
+
+/// Gives a seat up for good, for a page: a native client has `dotaoss_client::Net` for it. Whoever has
+/// the sockets asks what comes next.
+pub struct Farewell {
+    seat: HeldSeat,
+    framing: Framing,
+    redials: Redials,
+    /// When to dial. Nothing while there is a connection.
+    due: Option<Instant>,
+    ends: Option<Instant>,
+    unsaid: VecDeque<ClientMsg>,
+    is_over: bool,
+}
+
+impl Farewell {
+    #[must_use]
+    pub fn new(seat: HeldSeat, at: Instant) -> Self {
+        Self {
+            seat,
+            framing: Framing::default(),
+            redials: Redials::TO_LEAVE,
+            due: Some(at),
+            ends: at.after(Redials::LONGEST_FAREWELL).ok(),
+            unsaid: VecDeque::new(),
+            is_over: false,
+        }
+    }
+
+    /// Whether it is time to dial. What there is to say from then on is for the new connection.
+    pub fn redials(&mut self, at: Instant) -> bool {
+        self.is_over |= self.ends.is_none_or(|ends| ends <= at);
+        let is_due = !self.is_over && self.due.take_if(|due| *due <= at).is_some();
+        if is_due {
+            self.framing = Framing::default();
+            self.unsaid = [self.seat.hello()].into();
+        }
+        is_due
+    }
+
+    pub fn outgoing(&mut self) -> Result<Option<Vec<u8>>, MatchError> {
+        if let Some(preamble) = self.framing.preamble() {
+            return Ok(Some(preamble));
+        }
+        let word = self.unsaid.pop_front();
+        let frame = word.map(|word| encode_frame_to_vec(&word));
+        frame.transpose().map_err(MatchError::Codec)
+    }
+
+    /// Hear the server out. False to hang up.
+    pub fn incoming(&mut self, frame: &[u8]) -> bool {
+        let step = match self.framing.read(frame) {
+            Ok(None) => FarewellStep::Listen,
+            Ok(Some(ServerMsg::Ping)) => FarewellStep::Say(ClientMsg::Pong),
+            Ok(Some(ServerMsg::Echo { .. })) => FarewellStep::Over,
+            Ok(Some(heard)) => self.seat.farewell(&heard),
+            // A server of another build has not got the match any more.
+            Err(_) => FarewellStep::Over,
+        };
+        match step {
+            FarewellStep::Listen => true,
+            FarewellStep::Say(ClientMsg::Pong) => {
+                self.unsaid.push_back(ClientMsg::Pong);
+                true
+            }
+            FarewellStep::Say(word) => {
+                // The server answers this one as it has read all that was said before.
+                self.unsaid.extend([word, ClientMsg::Probe { id: 0 }]);
+                true
+            }
+            FarewellStep::AskAgain => false,
+            FarewellStep::Over => {
+                self.is_over = true;
+                false
+            }
+        }
+    }
+
+    /// The connection is gone, or was never there.
+    pub fn on_disconnect(&mut self, at: Instant) {
+        let wait = self.redials.next_wait();
+        self.due = wait.and_then(|wait| at.after(wait).ok());
+        self.is_over |= self.due.is_none();
+    }
+
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.is_over
+    }
+}
+
+/// When to dial again after a connection broke.
 ///
-/// A native client leaves that to `dotaoss_client::Redial`, which a page does not have. A test holds
-/// this to the same numbers, so that a player waits as long on either.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A native client leaves that to `dotaoss_client::Redial`, which a page does not have. Both take the
+/// numbers from here or are held to them by a test, so that a player waits as long on either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Redials {
+    /// Attempts after one break before giving up.
+    pub attempts: u32,
+    /// The wait before the first attempt. Each that fails doubles it.
+    pub first_wait: Duration,
+    pub longest_wait: Duration,
     spent: u32,
 }
 
 impl Redials {
-    /// Attempts after one break before giving up.
-    pub const ATTEMPTS: u32 = 40;
-    /// The wait before the first attempt. Each that fails doubles it.
-    pub const FIRST_WAIT: Duration = Duration::from_nanos(100_000_000);
-    pub const LONGEST_WAIT: Duration = Duration::from_nanos(4_000_000_000);
+    /// To come back to a match, for about two and a half minutes.
+    pub const TO_A_MATCH: Self = Self::new(40, 4_000);
+    /// To give a seat up, for about nine seconds. A server lets go of a dead connection after five.
+    pub const TO_LEAVE: Self = Self::new(8, 2_000);
+    /// The longest that a farewell takes with all its attempts, however slow the server is.
+    pub const LONGEST_FAREWELL: Duration = Duration::from_nanos(15_000_000_000);
+
+    const fn new(attempts: u32, longest_wait_millis: u64) -> Self {
+        Self {
+            attempts,
+            first_wait: Duration::from_nanos(100_000_000),
+            longest_wait: Duration::from_nanos(longest_wait_millis * 1_000_000),
+            spent: 0,
+        }
+    }
 
     /// How long to wait before the next attempt. Nothing once all are spent.
     pub fn next_wait(&mut self) -> Option<Duration> {
-        if self.spent == Self::ATTEMPTS {
+        if self.spent == self.attempts {
             return None;
         }
-        let doubled = Self::FIRST_WAIT.nanos() << self.spent.min(16);
+        let doubled = self.first_wait.nanos() << self.spent.min(16);
         self.spent += 1;
-        Some(Duration::from_nanos(
-            doubled.min(Self::LONGEST_WAIT.nanos()),
-        ))
+        Some(Duration::from_nanos(doubled.min(self.longest_wait.nanos())))
     }
 
     /// A server has answered, so that the next break begins anew.
@@ -129,6 +261,7 @@ impl Redials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dotaoss_proto::{PlayerId, SlotId, TickMode};
 
     fn seat() -> HeldSeat {
         HeldSeat::new("ws://127.0.0.1:7420", "Miracle Maker", SeatKey([0xa5; 32])).expect("a seat")
@@ -184,15 +317,46 @@ mod tests {
 
     #[test]
     fn waits_double_up_to_the_longest_and_end() {
-        let mut redials = Redials::default();
+        let mut redials = Redials::TO_A_MATCH;
         let waits: Vec<u64> = std::iter::from_fn(|| redials.next_wait())
             .map(|wait| wait.nanos() / 1_000_000)
             .collect();
         assert_eq!(waits[..7], [100, 200, 400, 800, 1600, 3200, 4000]);
-        assert_eq!(waits.len(), Redials::ATTEMPTS as usize);
+        assert_eq!(waits.len(), 40);
         assert!(waits[6..].iter().all(|&wait| wait == 4000));
         assert_eq!(redials.next_wait(), None);
         redials.answered();
-        assert_eq!(redials.next_wait(), Some(Redials::FIRST_WAIT));
+        assert_eq!(redials.next_wait(), Some(redials.first_wait));
+    }
+
+    fn welcome(slot: Option<SlotId>, rejoin: SeatKey) -> ServerMsg {
+        ServerMsg::Welcome {
+            player_id: PlayerId(1),
+            slot,
+            tick_rate: 30,
+            mode: TickMode::Realtime,
+            rejoin,
+        }
+    }
+
+    #[test]
+    fn only_the_very_seat_is_left_for_good() {
+        let (seat, slot) = (seat(), Some(SlotId(0)));
+        let leave = FarewellStep::Say(ClientMsg::Match(MatchAction::Leave));
+        assert_eq!(seat.farewell(&welcome(slot, seat.key())), leave);
+        for other in [
+            welcome(slot, SeatKey([0xaa; 32])),
+            welcome(None, SeatKey([0; 32])),
+            welcome(None, seat.key()),
+        ] {
+            assert_eq!(seat.farewell(&other), FarewellStep::Over, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_farewell_is_said_again_only_while_the_seat_is_held() {
+        let refused = |reason| seat().farewell(&ServerMsg::Refused { reason });
+        assert_eq!(refused(RejectReason::SeatHeld), FarewellStep::AskAgain);
+        assert_eq!(refused(RejectReason::NotAdmitted), FarewellStep::Over);
     }
 }

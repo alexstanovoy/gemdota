@@ -1023,6 +1023,7 @@ impl<S: SessionPort> ClientApp<S> {
                 self.phase = Phase::Starting;
             }
             Update::End(outcome) => {
+                self.link_lost = false;
                 self.phase = Phase::Ended(outcome);
                 self.outbox.clear();
             }

@@ -1148,7 +1148,6 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "dotaoss_client",
- "dotaoss_proto",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_present",

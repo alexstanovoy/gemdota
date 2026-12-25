@@ -181,10 +181,19 @@ impl PlayedPage {
     }
 
     pub fn click(&mut self, pixel: [u32; 2]) -> Result<(), CaptureError> {
+        self.press("left", 1, pixel)
+    }
+
+    /// The other button of the mouse, which orders in a match.
+    pub fn right_click(&mut self, pixel: [u32; 2]) -> Result<(), CaptureError> {
+        self.press("right", 2, pixel)
+    }
+
+    fn press(&mut self, button: &str, held: i32, pixel: [u32; 2]) -> Result<(), CaptureError> {
         self.point(pixel)?;
         let [x, y] = pixel.map(f64::from);
-        for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
-            self.page.dispatch_mouse(kind, x, y, "left", buttons, 1)?;
+        for (kind, buttons) in [("mousePressed", held), ("mouseReleased", 0)] {
+            self.page.dispatch_mouse(kind, x, y, button, buttons, 1)?;
             self.frames(2)?;
         }
         Ok(())

@@ -6,7 +6,7 @@ use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Redial, Transport};
 use gemdota2_native::{
     NativeDevice,
     file_dialog::FileDialog,
-    link::{ServerLink, give_up},
+    link::{Farewells, ServerLink},
     loader::{
         NativePackLoader, preflight_pack_dir, read_recording_sync, spawn_pack_open,
         spawn_recordings_scan,
@@ -99,6 +99,7 @@ struct WindowHost {
     presenter: Presenter,
     link: ServerLink,
     seat_file: Option<SeatFile>,
+    farewells: Farewells,
     audio: Option<NativeDevice>,
     window: Option<Arc<Window>>,
     surface: Option<SurfaceState<'static>>,
@@ -167,7 +168,8 @@ impl WindowHost {
     }
 
     fn flush_link(&mut self) {
-        self.link.flush(&mut self.presenter);
+        let at = self.now();
+        self.link.flush(&mut self.presenter, at);
     }
 
     /// Keep the seat of a match that goes on for the next time the game is started.
@@ -474,7 +476,7 @@ impl WindowHost {
                     self.link.disconnect(&mut self.presenter, at);
                 }
                 HostCommand::KeepSeat(seat) => self.keep_seat(seat),
-                HostCommand::GiveUpSeat(seat) => drop(give_up(seat)),
+                HostCommand::GiveUpSeat(seat) => self.farewells.say(seat),
                 HostCommand::RefreshRecordings => self.refresh_recordings(),
                 HostCommand::OpenRecording { path, perspective } => {
                     self.open_recording(path.into(), perspective);
@@ -634,6 +636,7 @@ impl ApplicationHandler for WindowHost {
                 };
                 if let Some(gesture) = gesture {
                     let at = self.now();
+                    self.link.notice_break(&mut self.presenter, at);
                     if let Err(err) = self.presenter.on_event(
                         at,
                         HostEvent::Pointer {
@@ -676,6 +679,7 @@ impl ApplicationHandler for WindowHost {
                         return;
                     }
                     let at = self.now();
+                    self.link.notice_break(&mut self.presenter, at);
                     if let Err(err) = self.presenter.on_event(
                         at,
                         HostEvent::Key {
@@ -851,6 +855,7 @@ fn run() -> io::Result<()> {
         presenter,
         link,
         seat_file,
+        farewells: Farewells::default(),
         audio: None,
         window: None,
         surface: None,
@@ -881,10 +886,14 @@ fn run() -> io::Result<()> {
     event_loop
         .run_app(&mut host)
         .map_err(|e| io::Error::other(e.to_string()))?;
-    if let Some(msg) = host.fatal_exit_error {
-        return Err(io::Error::other(msg));
+    let farewells = std::mem::take(&mut host.farewells);
+    let fatal_exit_error = host.fatal_exit_error.take();
+    // The window goes first, so that nobody looks at one that does nothing any more.
+    drop(host);
+    if !farewells.finish() {
+        tracing::warn!("a server may not know that its seat is given up");
     }
-    Ok(())
+    fatal_exit_error.map_or(Ok(()), |msg| Err(io::Error::other(msg)))
 }
 
 /// 2 tells that the command line was refused, 1 that something failed later.

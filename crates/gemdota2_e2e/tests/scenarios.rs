@@ -90,6 +90,7 @@ mod scenarios {
     mod pointer;
     mod presentation_streams;
     mod queue;
+    #[cfg(unix)]
     mod reconnect;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod recorded_match;

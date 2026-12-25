@@ -1,17 +1,29 @@
 //! The connection of a player to their server. Whoever holds the window asks it once a frame, and a
 //! test does without a window.
-use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
-use dotaoss_proto::{ClientMsg, MatchAction};
-use gemdota2_present::api::{HeldSeat, Input, Instant, Phase, Presenter, Role};
-use std::{io, task::Waker, thread};
+use dotaoss_client::{Endpoint, Net, Redial, Transport};
+use gemdota2_present::api::{
+    FarewellStep, HeldSeat, Input, Instant, Phase, Presenter, Redials, Role,
+};
+use std::{
+    io,
+    sync::mpsc::{self, RecvTimeoutError},
+    task::Waker,
+    thread,
+    time::Duration,
+};
 
 /// How a connection that broke is made again: for about two and a half minutes, and never once the
 /// match is over or the server has turned the player away.
 pub const REDIAL: Redial = Redial::DEFAULT;
 
-/// How much is still heard of a server that was told that a seat is given up. Hanging up at once
-/// could take the word back on its way.
-const LAST_WORDS: usize = 8;
+/// How long a server that is told of a farewell may be silent. It says something every second.
+const FAREWELL_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a farewell looks what there is, and how many times at most.
+const FAREWELL_TURN: Duration = Duration::from_millis(100);
+const FAREWELL_TURNS: usize = 130;
+/// How long the game waits for its farewells as it ends. A server that has just been left lets go of
+/// the connection within two seconds, and then the farewell goes through.
+const LAST_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct ServerLink {
@@ -62,7 +74,7 @@ impl ServerLink {
         match greeted {
             Ok(link) => {
                 *self = link;
-                self.flush(presenter);
+                self.flush(presenter, at);
             }
             Err(err) => {
                 tracing::error!(address, error = %err, "connect failed");
@@ -73,7 +85,7 @@ impl ServerLink {
     }
 
     pub fn disconnect(&mut self, presenter: &mut Presenter, at: Instant) {
-        self.flush(presenter);
+        self.flush(presenter, at);
         self.net = None;
         if presenter.phase() != Phase::Offline {
             presenter.reset_network(at);
@@ -94,11 +106,10 @@ impl ServerLink {
         // end of a match is the last of it.
         let closed = net.is_closed();
         let mismatch = net.build_mismatch().filter(|_| closed);
-        let is_redialing = net.is_redialing();
-        let messages = net.poll();
-        if is_redialing {
+        if net.is_redialing() {
             presenter.on_link_lost(now());
         }
+        let messages = net.poll();
         for message in messages {
             if let Err(err) = presenter.on_server_msg(now(), message) {
                 tracing::error!(error = %err, "server message error");
@@ -118,12 +129,21 @@ impl ServerLink {
             presenter.on_transport_closed(Some(reason));
             return;
         }
-        self.flush(presenter);
+        self.flush(presenter, now());
+    }
+
+    /// Tell the client at once of a connection that broke since the last frame. What the player asks
+    /// for from then on is turned down. The transport would keep it, and give an order minutes later.
+    pub fn notice_break(&self, presenter: &mut Presenter, at: Instant) {
+        if self.net.as_ref().is_some_and(Net::is_redialing) {
+            presenter.on_link_lost(at);
+        }
     }
 
     /// While the connection is made again, what the player wants waits with the client, which knows
     /// what is still true once the server has answered.
-    pub fn flush(&mut self, presenter: &mut Presenter) {
+    pub fn flush(&mut self, presenter: &mut Presenter, at: Instant) {
+        self.notice_break(presenter, at);
         if let Some(net) = &mut self.net
             && !presenter.is_link_lost()
             && let Err(err) = presenter.send_all(|message| net.send(message))
@@ -133,32 +153,89 @@ impl ServerLink {
     }
 }
 
-/// Tell the server that the player does not come back, so that nobody waits for them. This is a
-/// favour to the others: the player goes on without waiting for it, and nothing hangs on it.
-pub fn give_up(seat: HeldSeat) -> thread::JoinHandle<io::Result<()>> {
-    thread::spawn(move || {
-        let link = Link::connect(seat.address(), DEFAULT_IO_TIMEOUT)?;
-        let mut link = link.with_redial(REDIAL);
-        dotaoss_client::greet(&mut link, Role::Player, seat.name(), Some(seat.key()))?;
-        link.send(&ClientMsg::Match(MatchAction::Leave))?;
-        for _ in 0..LAST_WORDS {
-            if link.recv()?.is_none() {
-                break;
+/// The servers that are being told that the player does not come back, so that nobody waits for them.
+/// That is a favour to the others: the player goes on without waiting for it, and nothing hangs on it.
+pub struct Farewells {
+    /// Each farewell holds a copy of this until it is over.
+    under_way: mpsc::Sender<()>,
+    over: mpsc::Receiver<()>,
+}
+
+impl Default for Farewells {
+    fn default() -> Self {
+        let (under_way, over) = mpsc::channel();
+        Self { under_way, over }
+    }
+}
+
+impl Farewells {
+    /// Give a seat up on a connection of its own.
+    pub fn say(&self, seat: HeldSeat) {
+        let under_way = self.under_way.clone();
+        let farewell = thread::Builder::new().name("gemdota-farewell".to_owned());
+        let begun = farewell.spawn(move || {
+            if let Err(err) = give_up(&seat) {
+                tracing::warn!(address = seat.address(), error = %err, "seat is not given up");
+            }
+            drop(under_way);
+        });
+        if let Err(err) = begun {
+            tracing::warn!(error = %err, "seat is not given up");
+        }
+    }
+
+    /// Wait for those under way, for a moment and no longer. Tells whether all are over.
+    pub fn finish(self) -> bool {
+        drop(self.under_way);
+        self.over.recv_timeout(LAST_WAIT) == Err(RecvTimeoutError::Disconnected)
+    }
+}
+
+/// No server holds this up for more than some fifteen seconds, whatever it says or keeps to itself.
+fn give_up(seat: &HeldSeat) -> io::Result<()> {
+    let server = Endpoint::parse(seat.address())?;
+    let mut net = Net::open_with_timeout(server, policy(Redials::TO_LEAVE), FAREWELL_TIMEOUT)?;
+    net.send(&seat.hello())?;
+    let mut is_said = false;
+    for _ in 0..FAREWELL_TURNS {
+        if is_said {
+            // The transport sends its first probe with the first poll, so that it comes behind the
+            // farewell. A server that has answered it has read both.
+            drop(net.poll());
+            if net.ping().is_some() || net.is_closed() {
+                return Ok(());
             }
         }
-        Ok(())
-    })
+        let heard = match net.recv_timeout(FAREWELL_TURN) {
+            // The match may end with the farewell, and the connection with the match.
+            Err(_) if is_said => return Ok(()),
+            heard => heard?,
+        };
+        let Some(heard) = heard else {
+            continue;
+        };
+        match seat.farewell(&heard) {
+            FarewellStep::Say(word) => {
+                net.send(&word)?;
+                is_said = true;
+            }
+            FarewellStep::Listen => {}
+            FarewellStep::AskAgain | FarewellStep::Over => return Ok(()),
+        }
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+fn policy(redials: Redials) -> Redial {
+    Redial {
+        attempts: redials.attempts,
+        first_wait: Duration::from_nanos(redials.first_wait.nanos()),
+        longest_wait: Duration::from_nanos(redials.longest_wait.nanos()),
+    }
 }
 
 /// A page has a schedule of its own, for `Redial` is there for native only.
 #[test]
 fn a_page_waits_as_long_as_a_native_client() {
-    use gemdota2_present::api::Redials;
-    use std::time::Duration;
-    let of_a_page = Redial {
-        attempts: Redials::ATTEMPTS,
-        first_wait: Duration::from_nanos(Redials::FIRST_WAIT.nanos()),
-        longest_wait: Duration::from_nanos(Redials::LONGEST_WAIT.nanos()),
-    };
-    assert_eq!(of_a_page, REDIAL);
+    assert_eq!(policy(Redials::TO_A_MATCH), REDIAL);
 }
