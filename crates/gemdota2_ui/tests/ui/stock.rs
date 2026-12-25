@@ -4889,3 +4889,74 @@ fn the_statistics_stay_beside_the_portrait_on_either_side_of_the_minimap() {
     };
     assert_eq!([false, true].map(right_edge), [5, 6]);
 }
+
+#[test]
+fn buff_duration_ring_sweeps_counter_clockwise_while_madstone_fills_clockwise() {
+    use gemdota2_ui::hud::{BuffSlot, Madstone};
+    let mut hud = Hud::mount(mount(27), 6).unwrap();
+    let buffs = [BuffSlot {
+        icon: None,
+        harmful: false,
+        stacks: None,
+        duration: Ratio::fraction(1, 2),
+        undispellable: false,
+    }];
+    let facts = HudFacts {
+        hero: Some(axe()),
+        buffs: &buffs,
+        madstone: Some(Madstone {
+            count: 3,
+            cost: 6,
+            tier: 1,
+            craftable: false,
+            opens_in: None,
+        }),
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    let list = hud.ui.draw_list();
+    let buffs_list = hud.ui.resolve(hud.ui.root(), "buffs").unwrap();
+    let buff = hud.ui.resolve(buffs_list, "Buff0").unwrap();
+    let ring = hud.ui.resolve(buff, "CircularDuration").unwrap();
+    let buff_clip = list
+        .quads()
+        .iter()
+        .filter(|quad| quad.panel == ring)
+        .find_map(|quad| quad.radial_clip)
+        .map(|clip| (clip.start_turn, clip.sweep_turn));
+    assert_eq!(
+        buff_clip,
+        Some((0, -32768)),
+        "half-elapsed buff ring keeps left half (CCW from 12 o'clock) so it empties clockwise"
+    );
+    let madstone_ring = hud
+        .ui
+        .resolve(hud.ui.root(), "inventory_neutral_madstone_progress")
+        .unwrap();
+    let madstone_clip = list
+        .quads()
+        .iter()
+        .filter(|quad| quad.panel == madstone_ring)
+        .find_map(|quad| quad.radial_clip)
+        .map(|clip| (clip.start_turn, clip.sweep_turn));
+    assert_eq!(
+        madstone_clip,
+        Some((0, 32768)),
+        "Madstone progress ring still fills clockwise from 12 o'clock"
+    );
+}
+
+#[test]
+fn inventory_context_menu_contents_has_opaque_backdrop_behind_translucent_hover() {
+    let hud = Hud::mount(mount(28), 6).unwrap();
+    let menu = hud.ui.resolve(hud.ui.root(), "ItemMenu").unwrap();
+    let contents = hud
+        .ui
+        .resolve(menu, "Contents")
+        .expect("ItemMenu is framed inside stock ContextMenuBase #Contents");
+    let panel = hud.ui.panel(contents).unwrap();
+    assert!(
+        panel.style.background.is_some() || panel.style.background_gradient.is_some(),
+        "ContextMenuBase #Contents provides the opaque backdrop behind translucent Button:hover"
+    );
+}

@@ -457,6 +457,44 @@ fn the_time_of_an_effect_is_all_that_it_was_laid_for_while_its_ring_runs_down() 
     );
 }
 
+/// Verified against Dota 7029: buff/debuff duration rings empty clockwise from 12 o'clock,
+/// so at half elapsed time the left half of `#CircularDuration` stays green while the right
+/// half is emptied.
+#[test]
+fn buff_duration_ring_empties_clockwise_from_twelve_oclock() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    let item = item("item_disperser");
+    screen.act(Action::Setup(Cheat::Item { item }));
+    let own = hero(&screen, HeroId::AXE).id;
+    screen.act(Action::Use(ItemSlot(0), Target::Unit(own)));
+    let effect = ["modifier_item_disperser_movespeed_buff", "Dispersed"];
+    let [icon, _] = point_at_effect(&mut screen, effect, HeroId::AXE, false);
+    // Move pointer away so tooltip doesn't obscure anything, wait until ~50% duration remains (4s total).
+    screen.hand(Gesture::Move, [960, 300]);
+    wait(&mut screen, 45);
+    let ui = screen.ui();
+    let [x, y, width, height] = place_of(ui, icon);
+    let half_w = width / 2;
+    let is_green = |[red, green, blue]: &&[u8; 3]| *green > red.max(blue).saturating_add(30);
+    let left_green = screen
+        .colours([x, y, half_w, height])
+        .iter()
+        .filter(is_green)
+        .count();
+    let right_green = screen
+        .colours([x + half_w, y, width - half_w, height])
+        .iter()
+        .filter(is_green)
+        .count();
+    screen.save("buff_ring_cw");
+    expect_that(
+        (left_green, right_green),
+        left_green > 100 && left_green > right_green * 4,
+        "at ~50% elapsed the remaining green ring is on the left half (emptied clockwise from 12 o'clock)",
+    );
+}
+
 /// The hero of the player holds one, and an enemy stands by: the two sides of the aura, each on the
 /// hero that has it.
 #[test]

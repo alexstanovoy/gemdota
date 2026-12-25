@@ -103,17 +103,22 @@ DOTAQuickBuy:not(.HasBuybackCost) #BuybackHeader {
     margin-left: 5px;
 }
 
-/* The menu of an item stands where it is put, over all else. */
+/* Buff and debuff duration rings empty clockwise from 12 o'clock (counter-clockwise sweep). */
+DOTABuff #CircularDuration {
+    clip: radial( 50% 50%, 0deg, -360deg );
+}
+
+/* The menu of an item stands where it is put, over all else; stock `context_menu_base` `#Contents`
+   supplies its opaque backdrop and outer border. */
 DOTACourierContextMenu {
-    width: 252px;
-    flow-children: down;
+    width: fit-children;
+    height: fit-children;
     z-index: 100;
 }
 
 DOTAContextMenuInventoryItem {
-    width: 202px;
-    flow-children: down;
-    border: 1px solid #000000;
+    width: fit-children;
+    height: fit-children;
     z-index: 100;
 }
 

@@ -100,6 +100,31 @@ const STASH_SLOTS: usize = 6;
 /// How far below and right of the pointer the carried picture hangs.
 const CARRY_OFFSET: i32 = 6;
 
+/// Puts the contents of a context menu inside stock `context_menu_base` `#Contents` so
+/// translucent button hover styles composite over its opaque dark backdrop as in Dota 7029.
+pub(super) fn frame_context_menu(
+    stock: &mut Stock<'_>,
+    doc: &mut Document,
+    kind: &str,
+) -> Result<(), Error> {
+    let mut framed = stock.load_path("panorama/layout/context_menus/context_menu_base.vxml_c")?;
+    let mut inner = stock.layout(kind)?;
+    let content = inner.root.take().ok_or(Error::NoRoot)?;
+    framed.styles.extend(inner.styles);
+    framed.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    let outer = root(&mut framed)?;
+    outer.kind = kind.into();
+    // `ContextMenu` in `dotastyles` forces 100%x100% for the full-screen modal backdrop layer;
+    // the anchored menu box itself sizes to fit `#Contents`.
+    outer.classes.retain(|class| class != "ContextMenu");
+    let contents = element(outer, "Contents")?;
+    contents.classes.extend(content.classes);
+    contents.children.extend(content.children);
+    doc.register(framed)
+}
+
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let mut stash = stock.layout("DOTAStash")?;
     let row = element(root(&mut stash)?, "stash_row")?;
@@ -110,11 +135,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         row.children.push(item);
     }
     doc.register(stash)?;
-    let mut menu = stock.layout("DOTAContextMenuInventoryItem")?;
-    menu.styles.push(StyleInclude {
-        path: HUD_CSS_INCLUDE.into(),
-    });
-    doc.register(menu)?;
+    frame_context_menu(stock, doc, "DOTAContextMenuInventoryItem")?;
     let hud = root(&mut doc.layout)?;
     hud.children
         .push(widget("DOTAContextMenuInventoryItem", "ItemMenu".into()));

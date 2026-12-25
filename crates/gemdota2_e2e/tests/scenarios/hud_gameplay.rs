@@ -1683,6 +1683,75 @@ fn the_menu_of_an_item_offers_what_can_be_done_and_does_it() {
     );
 }
 
+/// Verified against Dota 7029 (`item_rmb_hover_y978.png`): hovering an entry in the inventory
+/// item RMB context menu renders an opaque grey-blue highlight (~#484f5c) over the dark
+/// `#Contents` backdrop rather than turning transparent to the world behind it.
+#[test]
+fn hovering_inventory_context_menu_entry_shows_opaque_highlight() {
+    use crate::scenarios::hud_heroes::{expect_that, panel, place_of};
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    screen.act(Action::Setup(Cheat::Item {
+        item: ItemId::CHAINMAIL,
+    }));
+    let slot = screen.middle_of(&["inventory_slot_0"]);
+    screen.hand(Gesture::Move, slot);
+    screen.settle();
+    screen.hand(Gesture::Context(AllyClick::Follow), slot);
+    screen.settle();
+    screen.settle();
+
+    // Hover the `Sell` entry and sample its right-hand empty area (clear of the label text)
+    // alongside the unhovered `ShowInShop` row.
+    let sell_mid = screen.middle_of(&["ItemMenu", "Sell"]);
+    screen.hand(Gesture::Move, sell_mid);
+    screen.settle();
+    screen.settle();
+    screen.save("item_rmb_hover");
+
+    let ui = screen.ui();
+    let sell_rect = place_of(ui, panel(ui, &["ItemMenu", "Sell"]));
+    let shop_rect = place_of(ui, panel(ui, &["ItemMenu", "ShowInShop"]));
+    let stats = |rect: [usize; 4]| -> ([f32; 3], u8) {
+        // Sample the full interior strip to the right of the entry label (clear of text & borders).
+        // When transparent, the circular neutral slot and HUD bevels leak through with high variance.
+        let sample = [
+            rect[0] + 76,
+            rect[1] + 6,
+            rect[2].saturating_sub(84),
+            rect[3].saturating_sub(12),
+        ];
+        let pixels = screen.colours(sample);
+        let n = pixels.len().max(1) as f32;
+        let mut sum = [0.0f32; 3];
+        let mut lo = [255u8; 3];
+        let mut hi = [0u8; 3];
+        for [r, g, b] in pixels {
+            for (c, v) in [r, g, b].into_iter().enumerate() {
+                sum[c] += f32::from(v);
+                lo[c] = lo[c].min(v);
+                hi[c] = hi[c].max(v);
+            }
+        }
+        let max_spread = (0..3).map(|c| hi[c].saturating_sub(lo[c])).max().unwrap_or(0);
+        ([sum[0] / n, sum[1] / n, sum[2] / n], max_spread)
+    };
+    let (hovered, hover_spread) = stats(sell_rect);
+    let (unhovered, _) = stats(shop_rect);
+    // Dota 7029 measured: unhovered #192229 (25, 34, 41), hovered #484f5c (72, 79, 92), uniform opaque.
+    expect_that(
+        (hovered, hover_spread, unhovered),
+        hover_spread <= 10
+            && (62.0..=84.0).contains(&hovered[0])
+            && (68.0..=90.0).contains(&hovered[1])
+            && (80.0..=104.0).contains(&hovered[2])
+            && hovered[2] > hovered[0] + 10.0
+            && hovered[0] > unhovered[0] + 35.0
+            && unhovered[0] < 38.0,
+        "hovered Sell row renders uniform opaque Dota 7029 highlight (#484f5c) with no HUD/world bleed-through",
+    );
+}
+
 /// The buttons of the courier stand beside the shop from the start: those it has yet to learn are
 /// dim. One selects it, and the menu of the one that sends it takes it home.
 #[test]

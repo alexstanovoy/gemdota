@@ -165,11 +165,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         path: HUD_CSS_INCLUDE.into(),
     });
     doc.register(courier)?;
-    let mut menu = stock.layout("DOTACourierContextMenu")?;
-    menu.styles.push(StyleInclude {
-        path: HUD_CSS_INCLUDE.into(),
-    });
-    doc.register(menu)?;
+    super::items::frame_context_menu(stock, doc, "DOTACourierContextMenu")?;
     root(&mut doc.layout)?
         .children
         .push(widget("DOTACourierContextMenu", "CourierMenu".into()));

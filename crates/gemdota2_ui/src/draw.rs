@@ -1298,10 +1298,15 @@ fn resolve_radial_clip(panel: &Panel) -> Option<RadialClip> {
                 div_round(i64::from(c.raw()) * 65536, i64::from(basis.raw()))
             }
         });
+        let sweep_turn = match swept {
+            Some(amount) if sweep_turn < 0 => -amount,
+            Some(amount) => amount,
+            None => sweep_turn,
+        };
         return Some(RadialClip {
             center_q16,
             start_turn,
-            sweep_turn: swept.unwrap_or(sweep_turn),
+            sweep_turn,
         });
     }
     swept.map(|sweep_turn| RadialClip {
