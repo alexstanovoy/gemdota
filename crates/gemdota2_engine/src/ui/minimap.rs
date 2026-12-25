@@ -56,17 +56,20 @@ pub(super) struct ShownHero<'a> {
     pub face: Option<Image>,
 }
 
-/// The place of a seat among the ten players of a match: those of Radiant come first.
+/// The place of a seat among the ten player colours of a match: those of Radiant come first.
+/// Extra heroes beyond five on a side wrap within their own team's five colours so they remain
+/// visible on the minimap and never collide with the opposite team's palette.
 pub(super) fn place_of(players: &[PlayerView], seat: SlotId) -> Option<usize> {
     let team = players.iter().find(|player| player.slot == seat)?.team;
+    let half = PLAYER_RGBA.len() / 2;
     let first = match team {
         Team::Radiant => 0,
-        Team::Dire => PLAYER_RGBA.len() / 2,
+        Team::Dire => half,
         Team::Neutral | Team::Demo => return None,
     };
     let mut side = players.iter().filter(|player| player.team == team);
-    let place = first + side.position(|player| player.slot == seat)?;
-    (place < PLAYER_RGBA.len()).then_some(place)
+    let pos = side.position(|player| player.slot == seat)?;
+    Some(first + pos % half)
 }
 
 /// The size of a rune of power, and of what is marked with one.

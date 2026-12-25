@@ -2665,7 +2665,9 @@ pub(crate) fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
         *score = score
             .checked_add(player.kills)
             .ok_or(Error::Limit("team score"))?;
-        let slot = slot.ok_or(Error::Limit("team seats"))?;
+        let Some(slot) = slot else {
+            continue;
+        };
         let enemy = viewer.is_some_and(|vt| vt != player.team);
         slot.hero = Some(crate::selection::hero_key(player.hero));
         slot.enemy = enemy;

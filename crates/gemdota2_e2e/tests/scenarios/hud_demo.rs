@@ -862,6 +862,153 @@ fn quitting_the_demo_leaves_nothing_to_come_back_to() {
     );
 }
 
+#[test]
+fn spawning_more_than_five_heroes_per_team_renders_topbar_scoreboard_and_minimap() {
+    let _gpu = super::gpu_permit();
+    // 1. Spawn 9 enemy heroes (1 Radiant + 9 Dire = 10 total seats, >5 on Dire).
+    let mut screen = demo_of(HeroId::AXE);
+    let own = hero(&screen, HeroId::AXE).pos;
+    for idx in 0..9 {
+        let angle_x = ((idx % 3) as i32 - 1) * 180;
+        let angle_y = ((idx / 3) as i32 - 1) * 180;
+        let at = dotaoss_proto::Vec2 {
+            x: dotaoss_proto::Fixed {
+                raw: own.x.raw + ((320 + angle_x) << 16),
+            },
+            y: dotaoss_proto::Fixed {
+                raw: own.y.raw + (angle_y << 16),
+            },
+        };
+        screen.act(Action::Setup(Cheat::CreateHero {
+            hero: HeroId::SVEN,
+            enemy: true,
+            at,
+        }));
+    }
+    wait(&mut screen, 30);
+    let seen = screen.presenter.match_snapshot(now(&screen));
+    let frame = seen.frame.as_ref().expect("a match is on");
+    let enemy_count = frame
+        .players()
+        .iter()
+        .filter(|p| p.team == Team::Dire)
+        .count();
+    expect(
+        enemy_count,
+        Expected::contract("nine enemy heroes are present in the demo", 9),
+    );
+    // TopBar shows 5 Dire slots cleanly without overflowing; open Scoreboard too.
+    let ui = screen.ui();
+    let dire_top_shown = (0..5)
+        .filter(|i| {
+            let slot = panel(
+                ui,
+                &["TopBarDirePlayersContainer", &format!("DirePlayer{i}")],
+            );
+            ui.panel(slot).is_ok_and(|p| p.geometry.visible)
+        })
+        .count();
+    expect(
+        dire_top_shown,
+        Expected::contract("five Dire TopBar slots render without error", 5),
+    );
+    // All 9 Dire heroes + 1 Radiant hero appear as minimap markers (no Dire #6..#9 dropped).
+    let minimap = panel(ui, &["minimap"]);
+    let dire_tints = &gemdota2_assets::dota_7029_constants::PLAYER_RGBA[5..10];
+    let dire_markers = ui
+        .panel(minimap)
+        .expect("minimap panel")
+        .map
+        .as_ref()
+        .expect("minimap data")
+        .markers
+        .iter()
+        .filter(|m| dire_tints.contains(&m.tint))
+        .count();
+    expect(
+        dire_markers,
+        Expected::contract("all nine Dire heroes remain visible on the minimap", 9),
+    );
+    screen.save("demo_6plus_heroes");
+    // Open Scoreboard (`) and verify clean render with >5 enemies.
+    screen.key("Backquote", Default::default(), true);
+    wait(&mut screen, 10);
+    screen.save("demo_6plus_scoreboard");
+    screen.key("Backquote", Default::default(), false);
+    wait(&mut screen, 10);
+
+    // 2. Also test spawning 6 allied heroes (7 Radiant + 2 Dire = 9 heroes) and verify no panic
+    //    and Radiant #6/#7 keep Radiant colors (never colliding into Dire colors on the minimap).
+    let mut ally_screen = demo_of(HeroId::AXE);
+    let own = hero(&ally_screen, HeroId::AXE).pos;
+    for idx in 0..6 {
+        let at = dotaoss_proto::Vec2 {
+            x: dotaoss_proto::Fixed {
+                raw: own.x.raw + (((idx % 3) as i32 * 160 - 160) << 16),
+            },
+            y: dotaoss_proto::Fixed {
+                raw: own.y.raw + ((220 + (idx / 3) as i32 * 160) << 16),
+            },
+        };
+        ally_screen.act(Action::Setup(Cheat::CreateHero {
+            hero: HeroId::LINA,
+            enemy: false,
+            at,
+        }));
+    }
+    for idx in 0..2 {
+        let at = dotaoss_proto::Vec2 {
+            x: dotaoss_proto::Fixed {
+                raw: own.x.raw + ((360 + idx * 140) << 16),
+            },
+            y: own.y,
+        };
+        ally_screen.act(Action::Setup(Cheat::CreateHero {
+            hero: HeroId::SVEN,
+            enemy: true,
+            at,
+        }));
+    }
+    wait(&mut ally_screen, 30);
+    let seen = ally_screen.presenter.match_snapshot(now(&ally_screen));
+    let frame = seen.frame.as_ref().expect("a match is on");
+    let radiant_count = frame
+        .players()
+        .iter()
+        .filter(|p| p.team == Team::Radiant)
+        .count();
+    expect(
+        radiant_count,
+        Expected::contract("seven allied Radiant heroes are present in the demo", 7),
+    );
+    let ally_ui = ally_screen.ui();
+    let ally_minimap = panel(ally_ui, &["minimap"]);
+    let radiant_tints = &gemdota2_assets::dota_7029_constants::PLAYER_RGBA[0..5];
+    let map = ally_ui
+        .panel(ally_minimap)
+        .expect("minimap panel")
+        .map
+        .as_ref()
+        .expect("minimap data");
+    let radiant_markers = map
+        .markers
+        .iter()
+        .filter(|m| radiant_tints.contains(&m.tint))
+        .count();
+    let enemy_markers = map
+        .markers
+        .iter()
+        .filter(|m| dire_tints.contains(&m.tint))
+        .count();
+    expect(
+        (radiant_markers, enemy_markers),
+        Expected::contract(
+            "all seven Radiant heroes keep Radiant tints and only the two Dire heroes use Dire tints",
+            (7, 2),
+        ),
+    );
+}
+
 /// These start a browser. Gates find them by the name of this module.
 mod chromium {
     use crate::scenarios::{
