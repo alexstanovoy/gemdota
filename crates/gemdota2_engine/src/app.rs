@@ -801,12 +801,6 @@ impl<S: SessionPort> ClientApp<S> {
         self.squad.units()
     }
 
-    /// Whether anyone was in the group of units that was called last.
-    #[must_use]
-    pub fn has_called_anyone(&self) -> bool {
-        self.squad.has_called_anyone()
-    }
-
     /// What the settings of the player say, as it was told last.
     pub fn rules(&self) -> OrderRules {
         self.rules

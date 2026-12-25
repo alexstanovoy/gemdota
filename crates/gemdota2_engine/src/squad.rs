@@ -74,8 +74,6 @@ pub struct Squad {
     kinds: Vec<Option<String>>,
     active: usize,
     groups: [Vec<Member>; GROUPS],
-    /// Whether anyone was in the group that was called last.
-    has_called_anyone: bool,
     bodies: Vec<(EntityId, BodyKind)>,
     /// The player's units of the last look, and nothing before the first.
     known: Option<Vec<EntityId>>,
@@ -239,7 +237,6 @@ impl Squad {
                     })
             };
             let units: Vec<_> = own.iter().filter(is_member).map(|unit| unit.id).collect();
-            self.has_called_anyone = !units.is_empty();
             self.take_own(&units, own);
             return;
         }
@@ -262,11 +259,6 @@ impl Squad {
                 group.push(member);
             }
         }
-    }
-
-    /// Whether anyone was in the group that was called last.
-    pub(crate) fn has_called_anyone(&self) -> bool {
-        self.has_called_anyone
     }
 
     /// Goes on with a new look at the world: what is gone leaves the hand, what came back as a new

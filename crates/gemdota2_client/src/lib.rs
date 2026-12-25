@@ -4202,16 +4202,14 @@ impl Client {
         }
     }
 
-    /// The second press of a key that selects looks at what it selected. A group without anyone in it
-    /// selects nothing, and leaves the camera where it is.
+    /// The second press of a key that selects looks at what is in hand then. A group without anyone in it
+    /// selects nothing, so its key looks at what was in hand before.
     fn look_at_selected(&mut self, at: Instant, key: SelectKey) {
         let last = self.last_select_key_tap.replace((key, at));
         let is_double = last.is_some_and(|(last, since)| {
             last == key && at.nanos().saturating_sub(since.nanos()) <= 400_000_000
         });
-        let is_empty =
-            matches!(key, SelectKey::Group(_)) && !self.session.app().has_called_anyone();
-        if !is_double || is_empty {
+        if !is_double {
             return;
         }
         let snap = self.session.snapshot(at);

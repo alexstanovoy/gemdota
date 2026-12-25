@@ -865,16 +865,22 @@ fn the_second_press_of_a_key_of_a_group_looks_at_it() {
     }
     tap(&mut screen, "Digit3", BARE);
     wait(&mut screen, 40);
+    // Filmed too: a group without anyone takes nobody, and its key looks at whoever is in hand.
     let before = (looked_at(&screen), hand(&screen));
-    for _ in 0..2 {
-        tap(&mut screen, "Digit8", BARE);
-    }
-    wait(&mut screen, 40);
-    let after = (looked_at(&screen), hand(&screen));
+    tap(&mut screen, "Digit8", BARE);
+    let once = (looked_at(&screen), hand(&screen));
     expect_that(
-        (before.0, after.0, distance(before.0, place(&screen))),
-        after == before && distance(before.0, place(&screen)) > 600,
-        "two presses of the key of an empty group move neither the camera nor the hand",
+        (before.0, once.0, distance(before.0, place(&screen))),
+        once == before && distance(before.0, place(&screen)) > 600,
+        "one press of the key of an empty group moves neither the camera nor the hand",
+    );
+    tap(&mut screen, "Digit8", BARE);
+    wait(&mut screen, 40);
+    let (view, in_hand) = (looked_at(&screen), hand(&screen));
+    expect_that(
+        (view, place(&screen), &in_hand),
+        in_hand == before.1 && distance(view, place(&screen)) < 400,
+        "the second puts the camera over the clone, which stays in hand",
     );
 }
 
