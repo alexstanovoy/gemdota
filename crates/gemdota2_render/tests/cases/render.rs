@@ -2051,20 +2051,182 @@ fn show_bordered(renderer: &mut Renderer, sequence: u64, offset: i32, border: [i
     apply(renderer, sequence, &[quads]).unwrap();
 }
 
-/// Borders on a display that has so many 64ths of a pixel for them: one pixel of a style sheet at 1080p and
-/// at 1440p, and the pixel and a half of the golden button of the shop.
-fn drawn_borders() -> [i32; 3] {
-    let style = |height: i32, width: i32, wanted: i32| {
-        let display = Viewport::new(height * 16 / 9, height).unwrap();
-        let width = LayoutUnit::from_raw(width);
-        assert_eq!(display.scale(width).raw(), wanted);
-        display.stroke(width).raw()
-    };
+/// What a display draws a border with that has so many 64ths of a pixel there.
+fn drawn_border(height: i32, width: i32, wanted: i32) -> i32 {
+    let display = Viewport::new(height * 16 / 9, height).unwrap();
+    let width = LayoutUnit::from_raw(width);
+    assert_eq!(display.scale(width).raw(), wanted);
+    display.stroke(width).raw()
+}
+
+/// One pixel of a style sheet at 1080p and at 1440p, the pixel and a half of the golden button of the shop,
+/// and the two pixels of the lists of the menu in windows of 900 and of 1000 lines.
+fn drawn_borders() -> [i32; 5] {
     [
-        style(1080, 64, 64),
-        style(1440, 64, 85),
-        style(1080, 96, 96),
+        drawn_border(1080, 64, 64),
+        drawn_border(1440, 64, 85),
+        drawn_border(1080, 96, 96),
+        drawn_border(900, 128, 107),
+        drawn_border(1000, 128, 119),
     ]
+}
+
+/// The coverage, from 0 to 255, of every pixel of 32 by 32 that a panel shows with nothing within its border.
+/// It starts at the third pixel.
+fn show_round_border(size: [i32; 2], radius: i32, border: [i32; 4]) -> Vec<u8> {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([32; 2], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let atlas = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[255],
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &[atlas],
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let [near, right, bottom] = [2, 2 + size[0], 2 + size[1]].map(|pixel| pixel * 64);
+    let quad = Quad {
+        corners: [[near, near], [right, near], [right, bottom], [near, bottom]],
+        clip: [0, 0, 32 * 64, 32 * 64],
+        tint: [1.; 4],
+        mask: true,
+        radii: [radius * 64; 4],
+        border,
+        ..Quad::default()
+    };
+    let quads = Delta::Quads {
+        first: QuadIndex::new(0),
+        items: &[quad],
+    };
+    apply(&mut renderer, 0, &[quads]).unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let pixels = image.color.as_chunks::<4>().0.iter();
+    pixels.map(|pixel| pixel[3]).collect()
+}
+
+/// How much of a pixel the rings around the buttons of the courier cover in build 7029 at 1080p, which have
+/// 28 pixels across and a border of one and a half: `(right, down, percent)`, counted from the middle. The
+/// other seven eighths are the same mirrored, and the ones that are left out are clear.
+const GAME_RING: [(usize, usize, i32); 25] = [
+    (0, 13, 100),
+    (1, 13, 100),
+    (2, 13, 100),
+    (3, 13, 66),
+    (4, 13, 23),
+    (0, 12, 9),
+    (1, 12, 23),
+    (2, 12, 44),
+    (3, 12, 73),
+    (4, 12, 99),
+    (5, 12, 99),
+    (6, 12, 30),
+    (4, 11, 15),
+    (5, 11, 59),
+    (6, 11, 100),
+    (7, 11, 78),
+    (8, 11, 8),
+    (6, 10, 23),
+    (7, 10, 80),
+    (8, 10, 100),
+    (9, 10, 18),
+    (7, 9, 2),
+    (8, 9, 66),
+    (9, 9, 100),
+    (8, 8, 0),
+];
+
+/// Where a ring runs straight it is hardly wider than one pixel, and it is wider between.
+#[test]
+fn a_ring_of_a_pixel_and_a_half_covers_what_it_does_in_the_game() {
+    let shown = show_round_border([28; 2], 14, [drawn_border(1080, 96, 96); 4]);
+    for (x, y) in (0..14).flat_map(|y| (0..14).map(move |x| (x, y))) {
+        let is_it = |&&(right, down, _): &&(usize, usize, i32)| {
+            [(right, down), (down, right)].contains(&(x, y))
+        };
+        let game = GAME_RING.iter().find(is_it).map_or(0, |ring| ring.2);
+        let around = [
+            (16 + x, 16 + y),
+            (15 - x, 16 + y),
+            (16 + x, 15 - y),
+            (15 - x, 15 - y),
+        ];
+        for (column, row) in around {
+            let ours = i32::from(shown[row * 32 + column]) * 100 / 255;
+            assert!(
+                ours.abs_diff(game) <= 8,
+                "{ours}% and not {game}% at {x}, {y} from the middle, in the pixel {column}, {row}"
+            );
+        }
+    }
+}
+
+/// The part of a pixel is in the corners alone.
+#[test]
+fn a_box_with_round_corners_has_whole_pixels_on_its_straight_sides() {
+    for border in drawn_borders() {
+        let shown = show_round_border([28, 24], 6, [border; 4]);
+        // Across the left side and the right one, and down through the one at the top and at the bottom.
+        let across = |row: usize| (0..32).map(move |column| (column, row));
+        let down = |column: usize| (0..32).map(move |row| (column, row));
+        let lit = |line: &mut dyn Iterator<Item = (usize, usize)>| {
+            let line = line.map(|(column, row)| shown[row * 32 + column]);
+            let lit = line.enumerate().filter(|(_, light)| *light != 0);
+            lit.collect::<Vec<_>>()
+        };
+        for row in 8..20 {
+            let sides = lit(&mut across(row));
+            assert_eq!(sides, [(2, 255), (29, 255)], "{border}/64 in row {row}");
+        }
+        for column in 8..24 {
+            let sides = lit(&mut down(column));
+            assert_eq!(
+                sides,
+                [(2, 255), (25, 255)],
+                "{border}/64 in column {column}"
+            );
+        }
+    }
+}
+
+/// A line over a round panel goes into the corners beside it, and there is none in the others.
+#[test]
+fn a_corner_between_two_sides_without_a_border_is_empty() {
+    for border in drawn_borders() {
+        let shown = show_round_border([28; 2], 8, [border, 0, 0, 0]);
+        let [above, below] = [0..16, 16..32].map(|rows| {
+            let part = shown[rows.start * 32..rows.end * 32].iter();
+            part.filter(|&&light| light != 0).count()
+        });
+        assert!(above >= 12, "{above} pixels of a line of {border}/64");
+        assert_eq!(below, 0, "pixels in the lower half with {border}/64 above");
+    }
+}
+
+/// A border of whole pixels is cut as the panel under it is, so that nothing of that looks out.
+#[test]
+fn a_ring_of_whole_pixels_has_hard_edges() {
+    for width in [1, 2, 3] {
+        let shown = show_round_border([28; 2], 14, [width * 64; 4]);
+        assert!(shown.iter().all(|light| [0, 255].contains(light)));
+        let through_the_middle = shown[16 * 32..][..16].iter().filter(|&&light| light != 0);
+        assert!(through_the_middle.count() >= width as usize);
+    }
 }
 
 /// In a window the edge of a panel can fall right on the middle of a pixel. A side without a border has

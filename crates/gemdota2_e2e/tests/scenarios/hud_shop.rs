@@ -334,6 +334,88 @@ fn the_golden_button_has_one_line_over_it_and_one_under_it() {
     );
 }
 
+/// How wide the ring around a round button of 28 pixels is, in pixels of its own colour: where it runs
+/// straight, which is at the top, at the bottom and at both sides, and halfway between those.
+fn ring_widths(
+    colours: &dyn Fn([usize; 4]) -> Vec<[u8; 3]>,
+    [left, top, width, height]: [usize; 4],
+) -> [f64; 2] {
+    const AROUND: usize = 4;
+    expect(
+        [width, height],
+        Expected::contract("the size of the button", [28; 2]),
+    );
+    let across = width + 2 * AROUND;
+    let picture = colours([left - AROUND, top - AROUND, across, across]);
+    // Everything is told by how far the middle of a pixel is from that of the button.
+    let light = |x: f64, y: f64| {
+        let [column, row] = [x, y].map(|at| (at + across as f64 / 2.0) as usize);
+        f64::from(
+            picture[row * across + column]
+                .map(u16::from)
+                .iter()
+                .sum::<u16>(),
+        )
+    };
+    let share = |x: f64, y: f64| {
+        let far = x.hypot(y);
+        let ground = [11.0, 16.5].map(|at| light(x / far * at, y / far * at));
+        let ground = (ground[0] + ground[1]) / 2.0;
+        // The ring gets darker from its top to its bottom, and has a whole pixel in every line.
+        let line = (-14..14).map(|column| f64::from(column) + 0.5);
+        let ring = line.filter(|&column| (12.0..14.5).contains(&column.hypot(y)));
+        let whole = ring.map(|column| light(column, y)).fold(0.0, f64::max);
+        (light(x, y) - ground).max(0.0) / (whole - ground)
+    };
+    let inward = |near: f64, side: f64| {
+        let pixels = [11.5, 12.5, 13.5].map(|far| far * side);
+        pixels.map(|far| share(near, far) + share(far, near))
+    };
+    let straight = [(-0.5, -1.0), (-0.5, 1.0), (0.5, -1.0), (0.5, 1.0)];
+    let straight = straight.map(|(near, side)| inward(near, side).iter().sum::<f64>());
+    let quarter = (0..14).flat_map(|y| (0..14).map(move |x| [x, y].map(|at| f64::from(at) + 0.5)));
+    let between = quarter.filter(|[x, y]| {
+        (y.atan2(*x).to_degrees() - 45.0).abs() <= 15.0 && (11.4..15.2).contains(&x.hypot(*y))
+    });
+    let mirrored = |[x, y]: [f64; 2]| {
+        let four = [[x, y], [-x, y], [x, -y], [-x, -y]];
+        four.map(|[x, y]| share(x, y)).iter().sum::<f64>()
+    };
+    let arc = 13.4 * 30_f64.to_radians();
+    [
+        straight.iter().sum::<f64>() / 8.0,
+        between.map(mirrored).sum::<f64>() / (4.0 * arc),
+    ]
+}
+
+/// The style sheet gives these rings a pixel and a half. The game draws hardly more than one where they run
+/// straight, and nearly all of it between. These are the same measure of its picture.
+fn expect_rings_of_the_game(
+    colours: &dyn Fn([usize; 4]) -> Vec<[u8; 3]>,
+    buttons: [[usize; 4]; 2],
+) {
+    const GAME: [f64; 2] = [1.15, 1.41];
+    let rings = buttons.map(|button| ring_widths(colours, button));
+    let is_alike = |ring: &[f64; 2]| ring.iter().zip(GAME).all(|(a, b)| (a - b).abs() <= 0.12);
+    expect_that(
+        rings,
+        rings.iter().all(is_alike),
+        "build 7029: 1.13 and 1.16 pixels straight, 1.40 and 1.41 between",
+    );
+}
+
+const COURIER_BUTTONS: [&str; 2] = ["CourierBurstButton", "CourierShieldButton"];
+
+#[test]
+fn the_ring_of_a_courier_button_is_wider_between_its_sides_than_on_them() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    look_away(&mut screen);
+    screen.save("courier_rings");
+    let buttons = COURIER_BUTTONS.map(|button| place(screen.ui(), &[button]));
+    expect_rings_of_the_game(&|part| screen.colours(part), buttons);
+}
+
 /// As a player does who looks at an item and then takes two of it: the mouse rests all the time.
 #[test]
 fn a_mouse_that_rests_takes_the_same_item_each_time() {
@@ -917,6 +999,24 @@ mod chromium {
                 "build 7029: the same above and below",
                 (GOLDEN_FRAME, vec![]),
             ),
+        );
+    }
+
+    #[test]
+    fn the_ring_of_a_courier_button_of_a_page_is_as_wide() {
+        const SCREEN: [u32; 2] = [1920, 1080];
+        let _gpu = super::super::gpu_permit();
+        let twin = twin_of_page();
+        let query = "&mode=demo&hero=axe";
+        let mut page = PlayedPage::open(demo_pack_dir(), query, SCREEN).expect("open the demo");
+        page.point(ASIDE).expect("move the pointer away");
+        page.frames(30).expect("let the demo rest");
+        let colours = look_at_page(&mut page, "courier_rings", SCREEN);
+        let buttons = COURIER_BUTTONS.map(|button| place(twin.ui(), &[button]));
+        expect_rings_of_the_game(&colours, buttons);
+        expect(
+            page.errors().expect("read the console"),
+            Expected::contract("nothing went wrong", vec![]),
         );
     }
 }

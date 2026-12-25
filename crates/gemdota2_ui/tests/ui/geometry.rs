@@ -17,17 +17,16 @@ fn a_one_pixel_stroke_is_one_device_pixel_and_its_extent_never_undershoots_it() 
     }
 }
 
-/// From build 7029: the golden button of the shop at 1080p, and the lists of the menu in windows of 900
-/// and of 1000 lines, whose borders have 1.5, 1.67 and 1.85 pixels, all have one on every side.
+/// The renderer shows the whole pixels of it on a straight side, and the part of one in a round corner.
 #[test]
-fn a_line_has_as_many_pixels_as_fit_in_it_whole() {
+fn a_line_keeps_the_part_of_a_pixel_that_it_has() {
     let drawn = |height: i32, width: U| {
         let display = Viewport::new(height * 16 / 9, height).unwrap();
         let stroke = display.stroke(width).raw();
         let extent = display.stroke_extent(width);
         assert!(extent >= width, "what is beside a line keeps clear of it");
         assert!(display.scale(extent).raw() >= stroke);
-        (stroke / 64, stroke % 64)
+        stroke
     };
     let one_and_a_half = U::from_raw(96);
     let seen = [
@@ -39,7 +38,7 @@ fn a_line_has_as_many_pixels_as_fit_in_it_whole() {
         drawn(2160, one_and_a_half),
         drawn(2160, U::px(1)),
     ];
-    assert_eq!(seen, [1, 1, 1, 1, 2, 3, 2].map(|pixels| (pixels, 0)));
+    assert_eq!(seen, [96, 107, 119, 85, 128, 192, 128]);
 }
 
 #[test]

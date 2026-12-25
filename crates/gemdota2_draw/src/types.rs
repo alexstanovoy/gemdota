@@ -237,7 +237,8 @@ pub struct Quad {
     pub radius: i32,
     /// Per-corner radii `[tl, tr, br, bl]` in Q26.6 physical pixels.
     pub radii: [i32; 4],
-    /// Hollow border stroke widths `[top, right, bottom, left]` in Q26.6 (`[0; 4]` = filled).
+    /// Hollow border stroke widths `[top, right, bottom, left]` in Q26.6 (`[0; 4]` = filled). A straight
+    /// side shows the whole pixels of its width, and a round corner the part of one as well.
     /// For an outer shadow, the insets from this quad to the panel box that casts it instead, and for
     /// an inner one, those to the hole that it leaves.
     pub border: [i32; 4],

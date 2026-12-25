@@ -134,14 +134,14 @@ impl Viewport {
     pub fn scale(self, v: LayoutUnit) -> PhysicalPx {
         PhysicalPx(v.scaled(self.size[1], DESIGN_HEIGHT).raw())
     }
-    /// Device width of a drawn line: whole pixels, as many as fit in it, and never less than one. The part of
-    /// a pixel would be drawn on one side of a panel and not on the other. The game has one pixel for a
-    /// width of 1.5, of 1.67 and of 1.85.
+    /// Device width of a drawn line, never less than one whole pixel: below 1080p a thinner line
+    /// can fall between pixel centres and disappear. The renderer shows the whole pixels of it where a side
+    /// runs straight, and all of it in round corners.
     pub fn stroke(self, width: LayoutUnit) -> PhysicalPx {
         if width <= LayoutUnit::ZERO {
             return PhysicalPx(0);
         }
-        PhysicalPx((self.scale(width).raw() / 64).max(1) * 64)
+        PhysicalPx(self.scale(width).raw().max(64))
     }
     /// Design-space room that a [`stroke`](Self::stroke) of `width` takes. Rounded up, so whatever
     /// is laid out next to the line never covers it.

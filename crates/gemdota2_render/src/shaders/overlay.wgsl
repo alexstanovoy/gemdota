@@ -24,12 +24,34 @@ struct Paint {
     @location(3) mask_uv: vec2f,
 }
 
-fn sd_rounded_box(p: vec2f, half_size: vec2f, radii: vec4f) -> f32 {
+// The way to a point from the middle of the corner that is nearest to it, and the radius of that. The point is
+// beside a straight side unless both parts of the way are positive.
+fn way_in_corner(p: vec2f, half_size: vec2f, radii: vec4f) -> vec3f {
     let pair = select(radii.xw, radii.yz, p.x >= 0.0);
     let raw_r = select(pair.x, pair.y, p.y >= 0.0);
     let r = min(raw_r, min(half_size.x, half_size.y));
-    let q = abs(p) - half_size + vec2f(r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - r;
+    return vec3f(abs(p) - half_size + vec2f(r), r);
+}
+
+fn sd_rounded_box(p: vec2f, half_size: vec2f, radii: vec4f) -> f32 {
+    let corner = way_in_corner(p, half_size, radii);
+    let q = corner.xy;
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - corner.z;
+}
+
+// How much of a pixel the two edges of a ring in a round corner cover, the outer one and the inner one.
+// Fitted to rings of 28 pixels with a border of 1.5 and of 56 with one of 3 in build 7029: a ring lies
+// further out where it runs straight than between, so that 1.5 pixels are hardly more than one there.
+const RING_LEAN: f32 = 0.8;
+fn outer_edge_of_ring(corner: vec3f) -> f32 {
+    let far = length(corner.xy);
+    let lean = RING_LEAN * (corner.x + corner.y) / far;
+    return saturate((1.39 - lean - (far - corner.z) / 64.0) / 0.7);
+}
+fn inner_edge_of_ring(corner: vec3f) -> f32 {
+    let far = length(corner.xy);
+    let lean = RING_LEAN * (corner.x + corner.y) / far;
+    return saturate((far - corner.z) / 64.0 + lean - 0.74);
 }
 
 // How far a pixel is into a quad, in the units of its corners. Exact where the quad stands upright, so
@@ -201,9 +223,22 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
             coverage *= 1.0 - light * light;
         }
     } else {
+        // The game shows the whole pixels of a border where a side runs straight. The part of one that is
+        // left is in the round corners between two borders, whose edges are soft for it.
+        let lines = select(floor(q.border / 64.0) * 64.0, q.border, q.border < vec4f(64.0));
+        let has_part = any(lines != q.border);
+        let beside = vec2f(
+            select(q.border.w, q.border.y, p.x >= 0.0),
+            select(q.border.x, q.border.z, p.y >= 0.0),
+        );
+        let is_soft = has_part && all(beside > vec2f(0.0));
         if any(q.radii > vec4f(0.0)) {
-            let d_out = sd_rounded_box(p, half_size, q.radii);
-            if d_out > 0.0 { discard; }
+            let corner = way_in_corner(p, half_size, q.radii);
+            if is_soft && all(corner.xy > vec2f(0.0)) {
+                coverage *= outer_edge_of_ring(corner);
+            } else if sd_rounded_box(p, half_size, q.radii) > 0.0 {
+                discard;
+            }
         }
         if any(q.border > vec4f(0.0)) {
             let inner_min = vec2f(q.border.w, q.border.x);
@@ -224,12 +259,20 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
                 // counts to it on the left and at the top alone. A side without a border would paint
                 // one there otherwise.
                 let at = from_first_corner(q, pixel_f, p + half_size);
-                let is_inside = all(at >= inner_min) && all(at < inner_max);
-                let is_rounded = any(inner_radii > vec4f(0.0));
-                if is_inside && !(is_rounded
-                    && sd_rounded_box(p - inner_center, inner_half, inner_radii) > 0.0) { discard; }
+                let is_inside = all(at >= lines.wx) && all(at < size - lines.yz);
+                if is_inside {
+                    let corner = way_in_corner(p - inner_center, inner_half, inner_radii);
+                    let is_straight = any(corner.xy <= vec2f(0.0));
+                    if is_soft && !is_straight {
+                        coverage *= inner_edge_of_ring(corner);
+                    } else if (has_part && is_straight)
+                        || sd_rounded_box(p - inner_center, inner_half, inner_radii) <= 0.0 {
+                        discard;
+                    }
+                }
             }
         }
+        if coverage == 0.0 { discard; }
     }
 
     let sweep = q.radial_clip.w;
