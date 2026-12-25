@@ -528,19 +528,8 @@ fn scene_place(pixel: vec2u) -> vec3f {
     return hit.xyz / hit.w;
 }
 
-// The way along the scene from `pixel`, which shows `world`, one pixel on by `step`. Where one thing
-// ends and another begins it is taken on the side of the same thing.
-fn scene_way(pixel: vec2u, world: vec3f, step: vec2u) -> vec3f {
-    let last = textureDimensions(scene_depth) - 1u;
-    let on = scene_place(min(pixel + step, last)) - world;
-    let back = world - scene_place(pixel - min(pixel, step));
-    let is_last = any(pixel + step > last);
-    let is_first = any(pixel < step);
-    return select(on, back, is_last || (!is_first && length(back) < length(on)));
-}
-
-// `pixel` of the scene, which a decal lies on.
-fn lay(i: SpriteOut, pixel: vec2u) -> Laid {
+// `pixel` of the scene, which a decal lies on and which points that far `upright`.
+fn lay(i: SpriteOut, pixel: vec2u, upright: f32) -> Laid {
     let size = vec2f(textureDimensions(scene_depth));
     let world = scene_place(pixel);
     let offset = world - i.decal.xyz;
@@ -552,11 +541,6 @@ fn lay(i: SpriteOut, pixel: vec2u) -> Laid {
         frame.camera[2].y,
     )));
     let radius = max(i.decal.w, 1e-6);
-    let facing = cross(
-        scene_way(pixel, world, vec2u(1u, 0u)),
-        scene_way(pixel, world, vec2u(0u, 1u)),
-    );
-    let upright = abs(facing.z) / max(length(facing), 1e-12);
     let slope = style.line.zw;
     let share = saturate((upright - slope.x) / (slope.y - slope.x));
     return Laid(
@@ -581,11 +565,13 @@ fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
     var share = 1.0;
     let is_decal = ((style.flags.x >> 8u) & 255u) == SHAPE_DECAL;
     if is_decal {
-        let laid = lay(i, pixel);
+        let left = textureLoad(scene, pixel, 0).a;
+        let upright = saturate((left - GROUND_ALPHA) / (UPRIGHT_ALPHA - GROUND_ALPHA));
+        let laid = lay(i, pixel, upright);
         let reach = select(style.line.xy, vec2f(i.decal.w), all(style.line.xy == vec2f(0.0)));
         let height = laid.world.z - i.decal.z;
         let is_off = any(laid.uv != saturate(laid.uv)) || height < -reach.x || height > reach.y;
-        if is_off || textureLoad(scene, pixel, 0).a > GROUND_ALPHA {
+        if is_off || left > UPRIGHT_ALPHA {
             discard;
         }
         i.world = laid.world;

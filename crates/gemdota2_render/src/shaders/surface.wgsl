@@ -448,7 +448,7 @@ fn finish(slot: GpuSlot, color: vec4f, n: vec3f, eye: vec3f, light: vec3f) -> ve
     return mix(color, vec4f(rgb, color.a * opacity), slot.status.a);
 }
 
-fn shade_surface(i: Interpolants, front: bool) -> Pixel {
+fn shade_surface(i: Interpolants, front: bool, is_ground: bool) -> Pixel {
     let m = materials[i.material];
     let base = coverage(i, m);
     let eye = normalize(vec3f(frame.eye.xyz) / 65536.0 - i.world);
@@ -568,7 +568,8 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
     let pixel = finish(owner, vec4f(color, alpha), s.normal, eye, frame.light.xyz);
     if pixel.a <= 0.0 { discard; }
     if is_opaque {
-        return Pixel(pixel, owner.outline, vec4f(bloom_rgb, 1.0));
+        let left = select(pixel.a, ground_alpha(s.normal), is_ground);
+        return Pixel(vec4f(pixel.rgb, left), owner.outline, vec4f(bloom_rgb, 1.0));
     }
     let cam_eye = vec3f(frame.eye.xyz) / 65536.0;
     var fog_f = 0.0;
@@ -601,9 +602,14 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
 }
 
 @fragment fn world_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> Pixel {
-    return shade_surface(i, front);
+    return shade_surface(i, front, false);
+}
+
+// What is solid of the map.
+@fragment fn ground_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> Pixel {
+    return shade_surface(i, front, true);
 }
 
 @fragment fn reflect_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return shade_surface(i, front).color;
+    return shade_surface(i, front, false).color;
 }

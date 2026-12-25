@@ -128,5 +128,5 @@ struct WaterPixel {
     for (var li = 0u; li < light_count; li++) {
         local_light += point_light_irradiance(i.world, normalize(i.normal), point_lights[li]);
     }
-    return WaterPixel(vec4f(color * (1.0 + local_light), 1.0), slots[i.owner].outline, vec4f(0.0));
+    return WaterPixel(vec4f(color * (1.0 + local_light), UPRIGHT_ALPHA), slots[i.owner].outline, vec4f(0.0));
 }

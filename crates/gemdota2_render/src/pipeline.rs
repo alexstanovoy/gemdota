@@ -527,8 +527,9 @@ fn unit_color() -> wgpu::ColorTargetState {
     }
 }
 
-/// The alpha units leave where decals look for the ground, which leaves 1.
-pub(crate) const UNIT_ALPHA: f64 = 2.0;
+/// The alpha units leave where decals look for the ground. Its own is `UPRIGHT_ALPHA` at most, and
+/// a unit that is hardly there is still told from it.
+pub(crate) const UNIT_ALPHA: f64 = 16.0;
 
 /// Has the units a pass draws from here on leave `alpha` where they are solid.
 pub(crate) fn mark_units(pass: &mut wgpu::RenderPass<'_>, alpha: f64) {
@@ -587,6 +588,7 @@ pub(crate) fn create_geometry_pipeline(
         family,
         mirrored,
     } = spec;
+    let is_ground = family != VertexFamily::Skinned && material.blend == Blend::Opaque;
     let mut skinned_attrs = VERTEX;
     skinned_attrs[7].offset = std::mem::offset_of!(GpuVertex, paint) as u64;
     skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
@@ -677,6 +679,8 @@ pub(crate) fn create_geometry_pipeline(
                     "shadow_fragment"
                 } else if mirrored {
                     "reflect_fragment"
+                } else if is_ground {
+                    "ground_fragment"
                 } else {
                     "world_fragment"
                 },
@@ -721,6 +725,9 @@ pub(crate) fn create_geometry_pipeline(
     let is_unit = family == VertexFamily::Skinned && material.blend == Blend::Opaque;
     let scene_target = if is_unit {
         unit_color()
+    } else if depth_write {
+        // The map never fades, and its alpha is how far up it points.
+        color(HDR, Blend::Opaque)
     } else {
         color(HDR, blend)
     };

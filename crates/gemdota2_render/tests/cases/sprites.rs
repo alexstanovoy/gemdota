@@ -183,13 +183,15 @@ impl Stage {
     /// The first `ground` of the walls are of the map, the others of units.
     fn on_ground(side: u32, ground: usize, walls: &[Wall], layers: &[Layer<'_>]) -> Self {
         let made_of = |wall| u32::from(wall < ground);
-        Self::made_of(side, made_of, walls, layers)
+        Self::made_of(side, made_of, Vec3::Z, walls, layers)
     }
 
-    /// Each wall is of a unit, of the map or of light, which are 0, 1 and 2.
+    /// Each wall is of a unit, of the map or of light, which are 0, 1 and 2. All of them have the
+    /// same normal, whichever way they face.
     fn made_of(
         side: u32,
         made_of: impl Fn(usize) -> u32,
+        normal: Vec3,
         walls: &[Wall],
         layers: &[Layer<'_>],
     ) -> Self {
@@ -206,6 +208,7 @@ impl Stage {
             .iter()
             .map(|&([left, bottom, right, top], height)| {
                 flat_quad(left, right, bottom, top, height).map(|vertex| Vertex {
+                    normal: normal.to_array(),
                     weights: [0; 8],
                     ..vertex
                 })
@@ -1209,7 +1212,7 @@ fn a_decal_lies_under_a_model_one_can_see_through() {
     let shown = |layers: &[Layer<'_>]| {
         let walls = [(EVERYWHERE, -0.5), (LEFT_HALF, 0.0)];
         let made_of = |wall| wall as u32 + 1;
-        let mut stage = Stage::made_of(SIDE, made_of, &walls, layers);
+        let mut stage = Stage::made_of(SIDE, made_of, Vec3::Z, &walls, layers);
         stage.apply(&[fog(&[255])]);
         let picture = stage.paint();
         [[-0.5, 0.0], [0.5, 0.0]].map(|place| picture.at(place))
@@ -1218,24 +1221,32 @@ fn a_decal_lies_under_a_model_one_can_see_through() {
     assert_eq!(shown(&[(&black, &mark, draw)]), [[255; 3], [0; 3]]);
 }
 
-/// Some fade where the ground is steep. This one is level, which is a height of 1.
+/// Some fade where the ground is steep. Build 7029 reads that off the normals it lights the ground
+/// by, so what is rounded off by them alone is not steep: the rim of the round stone has the black
+/// of a Chronosphere on it too.
 #[test]
-fn a_decal_fades_by_how_steep_the_ground_is() {
+fn a_decal_fades_by_how_far_up_the_normals_of_the_ground_point() {
     let white = Strip::plain(WHITE);
-    let shown = |slope| {
+    let shown = |upright: f32, slope| {
         let mark = [particle([0.0; 2], 0.75)];
         let draw = decal(|shape| shape.slope = Some(slope));
+        let normal = Vec3::new((1.0 - upright * upright).sqrt(), 0.0, upright);
         let walls = [(EVERYWHERE, -0.5)];
-        let mut stage = Stage::on_ground(SIDE, 1, &walls, &[(&white, &mark, draw)]);
+        let layers = [(&white, &mark[..], draw)];
+        let mut stage = Stage::made_of(SIDE, |_| 1, normal, &walls, &layers);
         stage.paint().at([0.0; 2])
     };
     let faint = |alpha| {
         let card = [shaded([1.0; 3], alpha)];
         paint(&[(&white, &card, SpriteDraw::default())]).at([0.0; 2])
     };
-    assert_color(shown([0.3, 0.4]), faint(1.0));
-    assert_color(shown([0.5, 1.5]), faint(0.5));
-    assert_color(shown([1.5, 2.0]), faint(0.0));
+    // The black decal of a Chronosphere is gone at 0.3 and whole at 0.4.
+    let stock = [0.3, 0.4];
+    assert_color(shown(1.0, stock), faint(1.0));
+    assert_color(shown(0.5, stock), faint(1.0));
+    assert_color(shown(0.35, stock), faint(0.5));
+    assert_color(shown(0.2, stock), faint(0.0));
+    assert_color(shown(1.0, [0.5, 1.5]), faint(0.5));
 }
 
 /// Of a pulse that runs over the ground only the faint edge of its texture is there to see. It gets

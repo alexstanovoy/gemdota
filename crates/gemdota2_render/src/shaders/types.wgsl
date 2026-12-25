@@ -328,9 +328,14 @@ const SPRITE_LIT = 4096u;
 const LAST_TEXTURE_CHANNELS = 14u;
 const LAST_LAYER_BLEND = 6u;
 
-// Units leave more than this alpha behind and the ground no more, by which decals lie on one and
-// not on the other.
+// What the map leaves for the alpha of a pixel says how far up its normal points, from this alpha
+// where it does not to `UPRIGHT_ALPHA` where it points straight up. Units leave more than either.
 const GROUND_ALPHA = 1.0;
+const UPRIGHT_ALPHA = 1.5;
+
+fn ground_alpha(normal: vec3f) -> f32 {
+    return mix(GROUND_ALPHA, UPRIGHT_ALPHA, saturate(normal.z));
+}
 
 // The Q0.16 share of the last step at which particle rows are drawn.
 struct GpuMotion {

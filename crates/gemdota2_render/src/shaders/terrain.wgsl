@@ -315,7 +315,7 @@ fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
         spec_dir,
         spec_col,
     );
-    return TerrainPixel(vec4f(color, 1.0), slots[i.owner].outline, vec4f(bloom_rgb, 1.0));
+    return TerrainPixel(vec4f(color, ground_alpha(n)), slots[i.owner].outline, vec4f(bloom_rgb, 1.0));
 }
 
 @fragment fn terrain_fragment(i: TerrainInterpolants, @builtin(front_facing) front: bool) -> TerrainPixel {
@@ -323,5 +323,5 @@ fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
 }
 
 @fragment fn terrain_reflect_fragment(i: TerrainInterpolants, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return shade_terrain(i, front).color;
+    return vec4f(shade_terrain(i, front).color.rgb, 1.0);
 }
