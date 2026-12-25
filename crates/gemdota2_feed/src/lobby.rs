@@ -11,6 +11,7 @@ use dotaoss_world::{
     draft::{AllPickTimings, DraftSeat, late_pick_gold_lost},
 };
 use gemdota2_engine::api::{ClientApp, Duration, Input, Instant, TickContext};
+use std::fmt;
 
 /// The longest name and password of a lobby, in letters.
 pub const MAX_LOBBY_TEXT: usize = 32;
@@ -62,7 +63,7 @@ impl LobbyMode {
 }
 
 /// What the host of a lobby decides.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LobbySettings {
     pub name: String,
     /// Empty for a lobby that is open to everybody.
@@ -72,6 +73,30 @@ pub struct LobbySettings {
     /// Whether somebody who only stands there takes every seat that is left.
     pub has_bots: bool,
     pub has_cheats: bool,
+}
+
+/// The password is not told.
+impl fmt::Debug for LobbySettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            name,
+            password,
+            mode,
+            map,
+            has_bots,
+            has_cheats,
+        } = self;
+        let password = (!password.is_empty()).then_some(format_args!("hidden"));
+        formatter
+            .debug_struct("LobbySettings")
+            .field("name", name)
+            .field("password", &password)
+            .field("mode", mode)
+            .field("map", map)
+            .field("has_bots", has_bots)
+            .field("has_cheats", has_cheats)
+            .finish()
+    }
 }
 
 impl Default for LobbySettings {
@@ -412,5 +437,25 @@ impl HostedLobby {
             gold_lost: vec![(self.seat, late_pick_gold_lost(late))],
             player_name: self.player_name.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_of_the_settings_does_not_tell_the_password() {
+        let open = LobbySettings::default();
+        let locked = LobbySettings {
+            name: "Friday".to_owned(),
+            password: "swordfish".to_owned(),
+            ..LobbySettings::default()
+        };
+        let [open, locked] = [open, locked].map(|settings| format!("{settings:?}"));
+        assert!(!locked.contains("swordfish"), "{locked}");
+        assert!(locked.contains("Friday"), "{locked}");
+        assert!(locked.contains("password: Some(hidden)"), "{locked}");
+        assert!(open.contains("password: None"), "{open}");
     }
 }
