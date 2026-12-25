@@ -116,7 +116,7 @@ impl Soundtrack {
         let mut emitters = BTreeMap::new();
         for unit in &view.units {
             let before = self.scene.before(unit.id).map(|seen| seen.at);
-            let at = thousandths(WorldPoint::at(unit.pos, context.ground(unit, terrain)));
+            let at = thousandths(WorldPoint::at(unit.pos, context.elevation(unit, terrain)));
             emitters.insert(unit.id, self.grants.emitter(unit, before, seat, at));
         }
         let until = game_tick + BODY_SECONDS * i64::from(self.hz.get());
@@ -251,7 +251,7 @@ impl Soundtrack {
     ) -> Result<(), Error> {
         for unit in frame.units() {
             if let Some(emitter) = self.grants.emitters.get_mut(&unit.observation().id) {
-                let at = WorldPoint::at(unit.position(), unit.ground(terrain));
+                let at = WorldPoint::at(unit.position(), unit.elevation(terrain));
                 emitter.point = thousandths(at);
             }
         }

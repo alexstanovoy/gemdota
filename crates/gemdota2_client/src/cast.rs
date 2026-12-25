@@ -7,9 +7,9 @@ use crate::{
 };
 use dotaoss_core::Behavior;
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, Inflictor, PlayerView,
-    SlotId, StatusFlags, Team, TetherView, TickRate, UnitActionPhase, UnitKind, UnitTemplateId,
-    UnitView, Vec2,
+    AbilityId, ActivityFlags, Angle, EffectId, EntityId, EventKind, Fixed, ForcedPhase, ForcedView,
+    GameSpan, Inflictor, PlayerView, SlotId, StatusFlags, Team, TetherView, TickRate,
+    UnitActionPhase, UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
@@ -122,6 +122,7 @@ pub struct StandardActivities {
     pub die: Option<ActivityId>,
     pub disabled: Option<ActivityId>,
     pub flail: Option<ActivityId>,
+    pub perch: Option<ActivityId>,
     pub constant: Option<ActivityId>,
     pub mod_haste: Option<ModifierId>,
     pub mod_injured: Option<ModifierId>,
@@ -140,6 +141,9 @@ impl StandardActivities {
             die: graph.activity("ACT_DOTA_DIE"),
             disabled: graph.activity("ACT_DOTA_DISABLED"),
             flail: graph.activity("ACT_DOTA_FLAIL"),
+            perch: graph
+                .activity("ACT_DOTA_MK_TREE_SOAR")
+                .or_else(|| graph.activity("ACT_DOTA_MK_TREE_PERCH")),
             constant: graph.activity("ACT_DOTA_CONSTANT_LAYER"),
             mod_haste: graph
                 .modifier("haste")
@@ -204,6 +208,9 @@ pub struct ActorRig {
     pub bone_count: usize,
     pub activities: StandardActivities,
     pub cast_bindings: CastBindings<'static>,
+    /// Override/leap activities keyed by ability for voluntary airborne leaps (e.g. Aghanim
+    /// `ACT_DOTA_OVERRIDE_ABILITY_2` when the model also has a grounded `ACT_DOTA_CAST_ABILITY_2`).
+    pub leap_activities: BTreeMap<AbilityId, ActivityId>,
     pub attack_binding: Option<AttackBinding<'static>>,
     /// Every particle system its attack animations start.
     pub attack_particles: BTreeSet<String>,
@@ -247,6 +254,8 @@ enum BaseMode {
     Dead,
     Disabled,
     Flail,
+    Leap(AbilityId),
+    Perch,
     Objective(ObjectiveState),
     FallbackSequence,
 }
@@ -1306,17 +1315,50 @@ impl ActorAnim {
             );
             return;
         }
-        if obs.forced.is_some() && rig.activities.flail.is_some() {
+        let mut voluntary_leap = false;
+        if let Some(forced) = obs.forced {
+            if is_voluntary_leap(obs, forced) {
+                voluntary_leap = true;
+                if let Some(act) = resolve_leap_activity(rig, forced.ability) {
+                    self.force_base(
+                        obs.id,
+                        (BaseMode::Leap(forced.ability), Some(act), Phase::Cast),
+                        mods,
+                        at,
+                        pose_errors,
+                    );
+                    return;
+                }
+            } else if rig.activities.flail.is_some() {
+                self.force_base(
+                    obs.id,
+                    (BaseMode::Flail, rig.activities.flail, Phase::Rest),
+                    mods,
+                    at,
+                    pose_errors,
+                );
+                return;
+            }
+        }
+        if obs
+            .effects
+            .iter()
+            .any(|e| e.id == EffectId::TREE_DANCE_PERCH)
+            && let Some(perch) = rig.activities.perch.or(rig.activities.idle)
+        {
             self.force_base(
                 obs.id,
-                (BaseMode::Flail, rig.activities.flail, Phase::Rest),
+                (BaseMode::Perch, Some(perch), Phase::Rest),
                 mods,
                 at,
                 pose_errors,
             );
             return;
         }
-        if (obs.statuses.bits & StatusFlags::STUNNED) != 0 && rig.activities.disabled.is_some() {
+        if !voluntary_leap
+            && (obs.statuses.bits & StatusFlags::STUNNED) != 0
+            && rig.activities.disabled.is_some()
+        {
             self.force_base(
                 obs.id,
                 (BaseMode::Disabled, rig.activities.disabled, Phase::Rest),
@@ -2332,7 +2374,7 @@ impl Cast {
             actor_key: hero.key(),
             model_key: ResidencyKey::from_link(rig.model),
             bracket: hero.bracket(),
-            z_q16: hero.ground(terrain).raw,
+            z_q16: hero.elevation(terrain).raw,
             scale: rig.scale,
             spec: rig.portrait,
         })
@@ -2648,18 +2690,22 @@ impl Cast {
                 continue;
             }
 
-            let z = unit.ground(terrain);
-            let mut transform = DrawTransform::IDENTITY;
-            transform.origin[2] = z.raw.saturating_add(rig.lift_q16());
-            transform.scale = rig.scale;
+            let [from_z, to_z] = unit.elevation_bracket(terrain);
+            let lift_q16 = rig.lift_q16();
+            let mut from = DrawTransform::IDENTITY;
+            from.origin[2] = from_z.raw.saturating_add(lift_q16);
+            from.scale = rig.scale;
+            let mut to = DrawTransform::IDENTITY;
+            to.origin[2] = to_z.raw.saturating_add(lift_q16);
+            to.scale = rig.scale;
             let [red, green, blue] = unit.placed().map_or([1.0; 3], |placed| {
                 placed
                     .colour
                     .map(|part| srgb_to_linear(f32::from(part) / 255.0))
             });
             let instance = Instance {
-                from: transform,
-                to: transform,
+                from,
+                to,
                 radius: 256,
                 tint: [red, green, blue, 1.0],
                 cut: None,
@@ -2822,7 +2868,7 @@ impl Cast {
             if obs.hp <= 0 || !has_body(obs) {
                 continue;
             }
-            let z = unit.ground(terrain);
+            let z = unit.elevation(terrain);
             let mut picked_with_mesh = false;
             if let Some(look) = look
                 && let Some(rig) = rigs.get_mut(&look)
@@ -2999,7 +3045,7 @@ impl<'a> ActorPoses<'a> {
 /// Where a unit is drawn.
 pub(crate) fn root_of(unit: &UnitSample<'_>, terrain: &TerrainGrid) -> AttachmentPose {
     let Vec2 { x, y } = unit.position();
-    let position = [x, y, unit.ground(terrain)].map(|v| v.raw as f32 / 65536.0);
+    let position = [x, y, unit.elevation(terrain)].map(|v| v.raw as f32 / 65536.0);
     AttachmentPose {
         position: position.into(),
         rotation: facing_quat(Angle {
@@ -3116,10 +3162,97 @@ fn return_of(graph: &SequenceGraph, over: &str) -> Option<String> {
     graph.activity(&returning).is_some().then_some(returning)
 }
 
+/// Whether `forced` represents a voluntary self-leap (which plays the hero's leap/cast pose
+/// rather than involuntary `ACT_DOTA_FLAIL`).
+fn is_voluntary_leap(obs: &UnitView, forced: ForcedView) -> bool {
+    if forced.phase != ForcedPhase::Airborne || forced.ability == AbilityId(0) {
+        return false;
+    }
+    if obs
+        .effects
+        .iter()
+        .any(|e| dotaoss_core::lifts_as_cyclone(e.id))
+    {
+        return false;
+    }
+    if matches!(
+        forced.ability,
+        AbilityId::ENCHANT_TOTEM
+            | AbilityId::POUNCE
+            | AbilityId::TREE_DANCE
+            | AbilityId::PRIMAL_SPRING
+            | AbilityId::BOUNDLESS_STRIKE
+            | AbilityId::LEAP
+            | AbilityId::CRYSTAL_CLONE
+            | AbilityId::MARCI_REBOUND
+            | AbilityId::BUNNY_HOP
+            | AbilityId::BLAST_OFF
+            | AbilityId::SHIELD_CRASH
+            | AbilityId::NOSE_DIVE
+            | AbilityId::SOLAR_GUARDIAN
+    ) {
+        return true;
+    }
+    if forced.ability == AbilityId::FIRESNAP_COOKIE
+        && (obs.statuses.bits & StatusFlags::STUNNED) == 0
+    {
+        return true;
+    }
+    obs.abilities.iter().any(|slot| slot.id == forced.ability)
+        && obs.effects.iter().any(|e| {
+            e.inflictor == Some(Inflictor::Ability(forced.ability)) && e.caster == Some(obs.id)
+        })
+}
+
+/// Resolve the best animation activity for a voluntary airborne leap:
+/// 1. Ability's cooked `ACT_DOTA_OVERRIDE_ABILITY_<N>` leap override (e.g. Aghanim Enchant Totem),
+/// 2. Named ability activity in the model's `SequenceGraph` (`ACT_DOTA_<ABILITY>`,
+///    `ACT_DOTA_CAST_<SUFFIX>`, `ACT_DOTA_<SUFFIX>`, or soaring leap activity),
+/// 3. The ability's cooked cast activity from `CastBindings`.
+fn resolve_leap_activity(rig: &ActorRig, ability: AbilityId) -> Option<ActivityId> {
+    if let Some(&act) = rig.leap_activities.get(&ability) {
+        return Some(act);
+    }
+    if let Some(key) = ability.key() {
+        let upper = key.to_ascii_uppercase();
+        if let Some(act) = rig.graph.activity(&format!("ACT_DOTA_{upper}")) {
+            return Some(act);
+        }
+        if let Some((_, suffix)) = upper.split_once('_') {
+            if let Some(act) = rig
+                .graph
+                .activity(&format!("ACT_DOTA_CAST_{suffix}"))
+                .or_else(|| rig.graph.activity(&format!("ACT_DOTA_{suffix}")))
+            {
+                return Some(act);
+            }
+        }
+    }
+    if ability == AbilityId::TREE_DANCE {
+        if let Some(act) = rig.graph.activity("ACT_DOTA_MK_TREE_SOAR") {
+            return Some(act);
+        }
+    } else if ability == AbilityId::PRIMAL_SPRING {
+        if let Some(act) = rig.graph.activity("ACT_DOTA_MK_SPRING_SOAR") {
+            return Some(act);
+        }
+    }
+    if let Some(bound) = rig.cast_bindings.get(ability_key(ability))
+        && let ActivityLink::Model(act) = bound.cast
+    {
+        return Some(act);
+    }
+    None
+}
+
 fn build_cooked_bindings(
     graph: &Arc<SequenceGraph>,
     anim: &gemdota2_assets::AnimBindings,
-) -> (CastBindings<'static>, Option<AttackBinding<'static>>) {
+) -> (
+    CastBindings<'static>,
+    BTreeMap<AbilityId, ActivityId>,
+    Option<AttackBinding<'static>>,
+) {
     let slots = GestureSlots::new(
         GESTURE_SLOT_DEFAULT,
         GESTURE_SLOT_ABSOLUTE,
@@ -3127,6 +3260,7 @@ fn build_cooked_bindings(
     )
     .expect("three distinct gesture overlay slots");
     let mut cast_bindings = CastBindings::new_shared(Arc::clone(graph), slots);
+    let mut leap_activities = BTreeMap::new();
     for row in &anim.casts {
         let Some(ab_id) = dotaoss_core::ABILITIES
             .iter()
@@ -3135,6 +3269,13 @@ fn build_cooked_bindings(
         else {
             continue;
         };
+        if let Some(cast_name) = row.cast.as_deref()
+            && let Some(number) = cast_name.strip_prefix("ACT_DOTA_CAST_ABILITY_")
+            && let Some(override_act) =
+                graph.activity(&format!("ACT_DOTA_OVERRIDE_ABILITY_{number}"))
+        {
+            leap_activities.entry(ab_id).or_insert(override_act);
+        }
         let key = ability_key(ab_id);
         if cast_bindings.get(key).is_some() {
             continue;
@@ -3192,7 +3333,7 @@ fn build_cooked_bindings(
         .ok()
         .map(|binding| binding.with_alternate(graph.activity(SECOND_ATTACK_ACTIVITY)))
     });
-    (cast_bindings, attack_binding)
+    (cast_bindings, leap_activities, attack_binding)
 }
 
 /// Whether anything of a unit stands in the world. One that is banished or hidden for a while has
@@ -3271,7 +3412,8 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         return None;
     };
     let graph = hydrate::sequence_graph(hydrated, pack, assets, model)?;
-    let (cast_bindings, attack_binding) = build_cooked_bindings(&graph, &appearance.anim);
+    let (cast_bindings, leap_activities, attack_binding) =
+        build_cooked_bindings(&graph, &appearance.anim);
     let attack_particles = attack_particles(&graph);
     let lod = model.levels().next()?;
     let pick_mesh = hydrate::pick_mesh(
@@ -3345,6 +3487,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         bone_count: model.bones.len(),
         activities,
         cast_bindings,
+        leap_activities,
         attack_binding,
         attack_particles,
         worn: worn_systems(appearance),
@@ -3488,6 +3631,95 @@ mod bonemerge_tests {
         assert_eq!(res_sing.bind_deltas, vec![None]);
 
         assert!(mat4_to_q16_delta(glam::Mat4::from_cols_array(&[f32::NAN; 16])).is_none());
+    }
+
+    #[test]
+    fn voluntary_leaps_and_tree_perch_do_not_flail_while_cyclone_and_knockback_do() {
+        use dotaoss_proto::{EffectView, UnitKind};
+        let graph = Arc::new(crate::hydrate::synthetic_graph(&[
+            ("idle", "ACT_DOTA_IDLE", 30, true),
+            ("flail", "ACT_DOTA_FLAIL", 30, true),
+            ("disabled", "ACT_DOTA_DISABLED", 30, true),
+            ("totem", "ACT_DOTA_CAST_ABILITY_2", 30, false),
+            ("totem_leap", "ACT_DOTA_OVERRIDE_ABILITY_2", 30, false),
+            ("pounce", "ACT_DOTA_SLARK_POUNCE", 30, false),
+            ("perch", "ACT_DOTA_MK_TREE_SOAR", 30, true),
+        ]));
+        let anim = gemdota2_assets::AnimBindings {
+            casts: vec![gemdota2_assets::CastAnimData {
+                ability: "earthshaker_enchant_totem".into(),
+                cast: Some("ACT_DOTA_CAST_ABILITY_2".into()),
+                behavior: None,
+                channel: None,
+                gesture: None,
+                playback_millionths: 1_000_000,
+                ignores_model_scale: false,
+                points_us: vec![500_000],
+            }],
+            attack: gemdota2_assets::AttackAnimData::default(),
+        };
+        let (cast_bindings, leap_activities, attack_binding) = build_cooked_bindings(&graph, &anim);
+        let rig = ActorRig {
+            appearance_key: None,
+            model: Link::from_digest([2; 16]),
+            skin: 0,
+            is_hero: true,
+            scale: 1.0,
+            lift: 0.0,
+            bounds_height: 100.0,
+            bone_count: 1,
+            activities: StandardActivities::resolve(&graph),
+            cast_bindings,
+            leap_activities,
+            attack_binding,
+            attack_particles: BTreeSet::new(),
+            worn: Arc::from([]),
+            pick_mesh: None,
+            hitboxes: None,
+            wearables: Vec::new(),
+            portrait: None,
+            graph: Arc::clone(&graph),
+        };
+
+        let mut es = crate::forms::tests::unit(1, Vec::new(), Vec::new());
+        let totem_forced = ForcedView {
+            ability: AbilityId::ENCHANT_TOTEM,
+            phase: ForcedPhase::Airborne,
+            height: Fixed::from_int(520),
+            inflictor: Some(Inflictor::Ability(AbilityId::ENCHANT_TOTEM)),
+        };
+        es.statuses.bits |= StatusFlags::STUNNED;
+        assert!(is_voluntary_leap(&es, totem_forced));
+        assert_eq!(
+            resolve_leap_activity(&rig, AbilityId::ENCHANT_TOTEM),
+            graph.activity("ACT_DOTA_OVERRIDE_ABILITY_2")
+        );
+        assert_eq!(
+            resolve_leap_activity(&rig, AbilityId::POUNCE),
+            graph.activity("ACT_DOTA_SLARK_POUNCE")
+        );
+
+        let cyclone_forced = ForcedView {
+            ability: AbilityId(0),
+            phase: ForcedPhase::Airborne,
+            height: Fixed::from_int(250),
+            inflictor: None,
+        };
+        es.effects.push(EffectView {
+            id: EffectId::CYCLONE,
+            caster: None,
+            inflictor: None,
+            stacks: None,
+            ticks_left: Some(dotaoss_proto::Ticks::new(60)),
+            ticks_total: Some(dotaoss_proto::Ticks::new(75)),
+            effective_controls: 0,
+        });
+        assert!(!is_voluntary_leap(&es, cyclone_forced));
+        assert!(!is_voluntary_leap(&es, totem_forced));
+        assert_eq!(
+            rig.activities.perch,
+            graph.activity("ACT_DOTA_MK_TREE_SOAR")
+        );
     }
 
     #[test]

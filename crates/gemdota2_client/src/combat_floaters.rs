@@ -234,7 +234,7 @@ impl Stage<'_> {
     fn head(&self, unit: &UnitSample<'_>) -> [i64; 3] {
         let at = unit.position();
         let bar = health_bar_z_offset(unit.observation(), self.combat_meta);
-        let height = i64::from(unit.ground(self.terrain).raw) + (i64::from(bar) << 16);
+        let height = i64::from(unit.elevation(self.terrain).raw) + (i64::from(bar) << 16);
         [i64::from(at.x.raw), i64::from(at.y.raw), height]
     }
 

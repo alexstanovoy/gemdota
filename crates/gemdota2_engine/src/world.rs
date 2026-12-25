@@ -24,7 +24,9 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use dotaoss_proto::{EntityId, EventKind, Fixed, SlotId, Team, UnitView, Vec2, WorldView};
+use dotaoss_proto::{
+    EffectId, EntityId, EventKind, Fixed, SlotId, Team, UnitView, Vec2, WorldView,
+};
 use gemdota2_assets::{PlacedUnit, UnitCombatMeta};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
 pub use occurrence::{ActiveEffect, EffectStream, Occurrence, ability_key};
@@ -112,6 +114,15 @@ impl<'a> TickContext<'a> {
     /// How high `unit` stands on this tick, as [`UnitSample::ground`] has it on a frame.
     pub fn ground(&self, unit: &UnitView, terrain: &TerrainGrid) -> Fixed {
         standing_height(placed_as(self.placed, unit), unit.pos, terrain)
+    }
+    /// Full visual world Z of `unit` on this tick: ground plus airborne/perch/flight lift.
+    pub fn elevation(&self, unit: &UnitView, terrain: &TerrainGrid) -> Fixed {
+        Fixed {
+            raw: self
+                .ground(unit, terrain)
+                .raw
+                .saturating_add(unit_visual_lift(unit).raw),
+        }
     }
     pub fn rate(&self) -> TickRate {
         self.rate
@@ -917,7 +928,9 @@ impl<'a> WorldFrame<'a> {
         let next = next.and_then(|r| Some((&*r.view, r.view.unit(unit.id)?)));
         let (after, end) = next.unwrap_or((self.earlier, unit));
         let placed = placed_as(self.placed, unit);
-        let transform = |view: &WorldView, unit: &UnitView| {
+        let earlier_gt = self.earlier.game_tick().index();
+        let after_gt = after.game_tick().index();
+        let transform = |view: &WorldView, unit: &UnitView, game_tick: u32| {
             let own = scene::transform(unit);
             if let Some(hold) = latch::held(view, unit) {
                 return Transform {
@@ -925,15 +938,20 @@ impl<'a> WorldFrame<'a> {
                     facing: hold.facing.brads,
                 };
             }
-            Transform {
-                facing: placed.map_or(own.facing, |placed| placed.facing),
-                ..own
-            }
+            let base_facing = placed.map_or(own.facing, |placed| placed.facing);
+            let facing = if is_cycloned(unit) {
+                base_facing.wrapping_add(cyclone_spin_brads(game_tick, self.rate))
+            } else {
+                base_facing
+            };
+            Transform { facing, ..own }
         };
         Some(UnitSample {
             unit,
-            start: transform(self.earlier, unit),
-            finish: transform(after, end),
+            start: transform(self.earlier, unit, earlier_gt),
+            finish: transform(after, end, after_gt),
+            start_lift: unit_visual_lift(unit),
+            finish_lift: unit_visual_lift(end),
             fraction: self.header.fraction,
             placed,
             latched_run: latch::held(self.earlier, unit).and_then(|hold| hold.run),
@@ -956,6 +974,8 @@ pub struct UnitSample<'a> {
     unit: &'a UnitView,
     start: Transform,
     finish: Transform,
+    start_lift: Fixed,
+    finish_lift: Fixed,
     fraction: u16,
     placed: Option<&'a PlacedUnit>,
     latched_run: Option<LatchedRun>,
@@ -988,11 +1008,87 @@ impl<'a> UnitSample<'a> {
         let [x, y] = self.transform().xy.map(|raw| Fixed { raw });
         Vec2 { x, y }
     }
-    /// How high it stands where it is drawn. Whatever is drawn on, of or at a unit takes its
-    /// height from here, so that all of it stays together.
+    /// Sub-tick interpolated visual lift above terrain (0 on ground; respects `jumps`).
+    pub fn lift(&self) -> Fixed {
+        let distance = i64::from(self.finish_lift.raw) - i64::from(self.start_lift.raw);
+        let raw = i64::from(self.start_lift.raw) + ((distance * i64::from(self.fraction)) >> 16);
+        Fixed {
+            raw: raw.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        }
+    }
+    /// Start and finish visual lift values across this snapshot bracket.
+    pub fn lift_bracket(&self) -> [Fixed; 2] {
+        [self.start_lift, self.finish_lift]
+    }
+    /// How high its ground stands beneath it (shadows, selection rings, ground decals).
     pub fn ground(&self, terrain: &TerrainGrid) -> Fixed {
         standing_height(self.placed, self.position(), terrain)
     }
+    /// Full visual world Z: terrain height plus interpolated airborne/perch/flight lift.
+    pub fn elevation(&self, terrain: &TerrainGrid) -> Fixed {
+        Fixed {
+            raw: self.ground(terrain).raw.saturating_add(self.lift().raw),
+        }
+    }
+    /// Start and finish visual world Z across this snapshot bracket for GPU sub-tick interpolation.
+    pub fn elevation_bracket(&self, terrain: &TerrainGrid) -> [Fixed; 2] {
+        let at = |xy: [i32; 2], lift: Fixed| {
+            let pos = Vec2 {
+                x: Fixed { raw: xy[0] },
+                y: Fixed { raw: xy[1] },
+            };
+            Fixed {
+                raw: standing_height(self.placed, pos, terrain)
+                    .raw
+                    .saturating_add(lift.raw),
+            }
+        };
+        [
+            at(self.start.xy, self.start_lift),
+            at(self.finish.xy, self.finish_lift),
+        ]
+    }
+}
+
+/// Visual height delta above ground for sustained airborne effects where the server keeps
+/// origin Z on terrain (tree perch and visual flying-height buffs).
+const FLYING_BUFF_VISUAL_HEIGHT: i32 = 128;
+
+fn effect_visual_lift(id: EffectId) -> Fixed {
+    match id {
+        EffectId::TREE_DANCE_PERCH => Fixed::from_int(dotaoss_core::MONKEY_KING_LEAP_HEIGHT),
+        EffectId::FIREFLY
+        | EffectId::ARCTIC_BURN_FLIGHT
+        | EffectId::DARK_ASCENSION
+        | EffectId::JETPACK => Fixed::from_int(FLYING_BUFF_VISUAL_HEIGHT),
+        _ => Fixed::ZERO,
+    }
+}
+
+/// Total visual Z lift above standing ground for a unit snapshot.
+#[must_use]
+pub fn unit_visual_lift(unit: &UnitView) -> Fixed {
+    let forced = unit
+        .forced
+        .map_or(Fixed::ZERO, |forced| forced.height.max(Fixed::ZERO));
+    let effect = unit
+        .effects
+        .iter()
+        .map(|effect| effect_visual_lift(effect.id))
+        .fold(Fixed::ZERO, Fixed::max);
+    forced.max(effect)
+}
+
+fn is_cycloned(unit: &UnitView) -> bool {
+    unit.effects
+        .iter()
+        .any(|effect| dotaoss_core::lifts_as_cyclone(effect.id))
+}
+
+/// Continuous deterministic yaw spin for cycloned units (~720 deg/s = 2 rev/s).
+fn cyclone_spin_brads(game_tick: u32, rate: TickRate) -> u16 {
+    let hz = u64::from(rate.per_second()).max(1);
+    ((u64::from(game_tick) * 2 * 65_536) / hz) as u16
 }
 
 /// How high a unit at `position` stands: where its map has `placed` it, or on the ground.
@@ -1608,6 +1704,8 @@ mod tests {
                 xy: [20 << 16, 0],
                 ..start
             },
+            start_lift: Fixed::ZERO,
+            finish_lift: Fixed::ZERO,
             fraction: 1 << 15,
             placed,
             latched_run: None,
@@ -1615,6 +1713,79 @@ mod tests {
         assert_eq!(half_way(None).position(), Vec2::from_ints(15, 0));
         assert_eq!(half_way(None).ground(&slope), Fixed::from_int(15));
         assert_eq!(half_way(Some(&placed)).ground(&slope), Fixed::from_int(40));
+        assert_eq!(half_way(None).elevation(&slope), Fixed::from_int(15));
+
+        let lifted = UnitSample {
+            start_lift: Fixed::from_int(100),
+            finish_lift: Fixed::from_int(300),
+            ..half_way(None)
+        };
+        assert_eq!(lifted.lift(), Fixed::from_int(200));
+        assert_eq!(lifted.ground(&slope), Fixed::from_int(15));
+        assert_eq!(lifted.elevation(&slope), Fixed::from_int(215));
+        assert_eq!(
+            lifted.elevation_bracket(&slope),
+            [Fixed::from_int(110), Fixed::from_int(320)]
+        );
+    }
+
+    #[test]
+    fn unit_visual_lift_and_cyclone_spin_cover_forced_perch_and_flight() {
+        use dotaoss_proto::{AbilityId, EffectView, ForcedPhase, ForcedView, UnitKind};
+        let mut unit = test_unit(
+            EntityId::new(1, 1),
+            UnitKind::Hero,
+            Team::Radiant,
+            None,
+            SlotId(0),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(unit_visual_lift(&unit), Fixed::ZERO);
+
+        unit.forced = Some(ForcedView {
+            ability: AbilityId::ENCHANT_TOTEM,
+            phase: ForcedPhase::Airborne,
+            height: Fixed::from_int(520),
+            inflictor: None,
+        });
+        assert_eq!(unit_visual_lift(&unit), Fixed::from_int(520));
+
+        unit.forced = None;
+        unit.effects.push(EffectView {
+            id: EffectId::TREE_DANCE_PERCH,
+            caster: Some(unit.id),
+            inflictor: None,
+            stacks: None,
+            ticks_left: None,
+            ticks_total: None,
+            effective_controls: 0,
+        });
+        assert_eq!(
+            unit_visual_lift(&unit),
+            Fixed::from_int(dotaoss_core::MONKEY_KING_LEAP_HEIGHT)
+        );
+
+        // Forced height takes max with effect lift without double-stacking.
+        unit.forced = Some(ForcedView {
+            ability: AbilityId::TREE_DANCE,
+            phase: ForcedPhase::Airborne,
+            height: Fixed::from_int(100),
+            inflictor: None,
+        });
+        assert_eq!(
+            unit_visual_lift(&unit),
+            Fixed::from_int(dotaoss_core::MONKEY_KING_LEAP_HEIGHT)
+        );
+
+        let rate = TickRate::new(30).unwrap();
+        let spin0 = cyclone_spin_brads(0, rate);
+        let spin1 = cyclone_spin_brads(1, rate);
+        let spin15 = cyclone_spin_brads(15, rate);
+        assert_eq!(spin0, 0);
+        assert!(spin1.wrapping_sub(spin0) as i16 > 4000);
+        // Half a second at 2 rev/s is one full revolution (wraps cleanly back to 0).
+        assert_eq!(spin15, 0);
     }
 
     /// A match at 30 ticks a second that went from a snapshot of tick 10, where a unit stands at 0, to

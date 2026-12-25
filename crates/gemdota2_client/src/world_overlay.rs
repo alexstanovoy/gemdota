@@ -261,7 +261,7 @@ pub fn collect_marquee_units(
     for unit in frame.units() {
         let obs = unit.observation();
         let xy = unit.position();
-        let z = unit.ground(terrain);
+        let z = unit.elevation(terrain);
         let torso_z = obs
             .template
             .and_then(|t| t.key())
@@ -647,12 +647,12 @@ pub fn build_world_plates(
             continue;
         }
         let xy = unit.position();
-        let ground_z = unit.ground(terrain);
+        let elevation_z = unit.elevation(terrain);
         let z_off = health_bar_z_offset(obs, combat_meta);
         let anchor = [
             i64::from(xy.x.raw),
             i64::from(xy.y.raw),
-            i64::from(ground_z.raw).saturating_add(i64::from(z_off) << 16),
+            i64::from(elevation_z.raw).saturating_add(i64::from(z_off) << 16),
         ];
         if let Some((screen, depth)) = camera.project_screen_q6(anchor)
             && screen[0] >= -margin

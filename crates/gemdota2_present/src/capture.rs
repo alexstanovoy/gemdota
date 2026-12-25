@@ -691,6 +691,9 @@ pub struct UnitSnapshot {
     pub drawn: bool,
     /// The height it stands at, in Q16.16 world units.
     pub ground_q16: i32,
+    /// Visual airborne/perch/flight height above standing ground, in Q16.16 world units.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub lift_q16: i32,
     /// How large its body is drawn, in Q16.16 of its model. Zero for one without a body.
     #[serde(default)]
     pub scale_q16: i32,
@@ -706,6 +709,10 @@ pub struct UnitSnapshot {
 }
 
 fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+fn is_zero_i32(v: &i32) -> bool {
     *v == 0
 }
 
@@ -2136,6 +2143,7 @@ async fn execute_capture_from_prepared(
                 Some(Standing {
                     drawn: slot.is_some_and(|slot| drawn_visible_slots.contains(&slot)),
                     ground: sample.ground(terrain),
+                    lift: sample.lift(),
                     scale: presenter
                         .client()
                         .cast()
@@ -2425,6 +2433,7 @@ fn hash_depth(depth: &[u32]) -> String {
 struct Standing<'a> {
     drawn: bool,
     ground: Fixed,
+    lift: Fixed,
     scale: f32,
     sequence: Option<&'a str>,
     form: Option<String>,
@@ -2531,6 +2540,7 @@ fn snapshot_world<'a>(
             let Standing {
                 drawn,
                 ground,
+                lift,
                 scale,
                 sequence,
                 form,
@@ -2554,6 +2564,7 @@ fn snapshot_world<'a>(
                 buffs,
                 drawn,
                 ground_q16: ground.raw,
+                lift_q16: lift.raw,
                 scale_q16: (scale * 65536.0).round() as i32,
                 sequence: sequence.map(str::to_owned),
                 form,

@@ -3,6 +3,8 @@ mod scenarios {
     mod ability_and_fx;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod aims;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod airborne;
     mod animation;
     #[cfg(feature = "cook")]
     mod appearance;
