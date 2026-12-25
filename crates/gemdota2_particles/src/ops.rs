@@ -7,7 +7,7 @@ use heatel::particle as source;
 
 use crate::{
     cp::{ControlPoints, CpIndex, CpMask, Skin},
-    geometry::{Fall, Ground, Projection},
+    geometry::{Fall, Ground, Projection, Trace},
     math::{
         SplitMix64, atan2, fraction, lattice_noise, length_squared, lerp, lerp_vec, nonnegative,
         normalize, particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about,
@@ -78,6 +78,67 @@ impl PointVector {
     }
 }
 
+/// The way of [`PreEmission::Impact`], by the numbers its function is authored with.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Impact {
+    pub input: CpIndex,
+    pub output: CpIndex,
+    /// None goes where the input faces.
+    pub direction: Option<Vec3>,
+    pub length: ScalarInput,
+    pub start_offset: f32,
+    /// How far back along the way from where it ends the output is.
+    pub offset: f32,
+    /// How many seconds pass until it looks again. None looks once.
+    pub every: Option<f32>,
+    /// The output goes to the end of a way that meets nothing. Otherwise it stays where it is.
+    pub is_put_at_end: bool,
+    pub stops_at_water: bool,
+}
+
+impl Impact {
+    fn apply(
+        &self,
+        points: &mut ControlPoints,
+        state: &mut PreState,
+        cx: &mut PreContext<'_>,
+    ) -> Applied {
+        if cx.system_age < state.due {
+            return Applied::Done;
+        }
+        let Some(terrain) = points.terrain() else {
+            return Applied::Unwritten;
+        };
+        let from = &points[self.input];
+        let direction = self.direction.unwrap_or(from.forward);
+        let start = from.pos + direction * self.start_offset;
+        let length = self.length.eval(&cx.scalars(points), cx.rng);
+        let end = start + direction * length;
+        let trace = if self.stops_at_water {
+            terrain.trace_to_water(start, end)
+        } else {
+            terrain.trace(start, end)
+        };
+        let (place, normal) = match trace {
+            Trace::Unavailable => return Applied::Unwritten,
+            Trace::Hit { position, normal } => (Some(position), normal),
+            // The ground is over the start, or out of reach.
+            Trace::Beside { position, normal } if (position - end).dot(direction) <= 0. => {
+                (Some(position), normal)
+            }
+            Trace::Beside { .. } | Trace::Miss => (self.is_put_at_end.then_some(end), -direction),
+        };
+        state.due = self
+            .every
+            .map_or(f32::INFINITY, |every| cx.system_age + every);
+        points.write_facing(self.output, normal);
+        if let Some(place) = place {
+            points.write_position(self.output, place - direction * self.offset);
+        }
+        Applied::Ran
+    }
+}
+
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum PreEmission {
     /// Puts a point at a place in a box about another, and leaves it there or draws another place
@@ -88,6 +149,9 @@ pub enum PreEmission {
         bounds: [Vec3; 2],
         every: Option<f32>,
     },
+    /// Puts a point where a way from another meets the ground, facing off it
+    /// (`C_OP_SetControlPointToImpactPoint`).
+    Impact(Box<Impact>),
     /// The scale of the object at one point as the place of another
     /// (`C_OP_SetControlPointFromObjectScale`).
     ObjectScale {
@@ -215,6 +279,8 @@ pub(crate) struct PreState {
     drawn: Option<Vec3>,
     /// How many times it was due to draw anew.
     round: u64,
+    /// The age of the system at which it looks again.
+    due: f32,
 }
 
 pub(crate) struct PreContext<'a> {
@@ -272,6 +338,7 @@ impl PreEmission {
             } => reads_of(values).union(interpolation.reads()),
             Self::RemapSpeedToCp { source, .. } => CpMask::of(*source),
             Self::Scatter { head, .. } => head.map_or(CpMask::EMPTY, CpMask::of),
+            Self::Impact(impact) => CpMask::of(impact.input).union(impact.length.reads()),
             Self::ObjectScale { input, .. } => CpMask::of(*input),
             Self::Rotate { local, .. } => local.map_or(CpMask::EMPTY, CpMask::of),
             Self::SetSingleControlPointPosition {
@@ -387,6 +454,7 @@ impl PreEmission {
                 let place = head.map_or(place, |head| points[head].transform_point(place));
                 points.write_position(*cp, place);
             }
+            Self::Impact(impact) => return impact.apply(points, state, cx),
             Self::ObjectScale { input, output } => {
                 let scale = points[*input].object_scale.unwrap_or(1.0);
                 points.write_position(*output, Vec3::splat(scale));
@@ -591,6 +659,7 @@ impl PreEmission {
             Self::Remap(_) | Self::Expression { .. } => false,
             Self::Rotate { .. }
             | Self::Scatter { .. }
+            | Self::Impact(_)
             | Self::ObjectScale { .. }
             | Self::Center { .. }
             | Self::Average { .. }

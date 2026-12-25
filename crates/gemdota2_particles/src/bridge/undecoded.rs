@@ -4,10 +4,10 @@
 use super::{Operator, PreEmission, attributes, decode, source, stages};
 use crate::geometry::Fall;
 use crate::{
-    BirthRelation, CpIndex, Curve, Falloff, Flock, Force, Initializer, Lineage, ModelPlacement,
-    ModelSurface, PointLight, PointLights, PointVector, Relation, ScalarInput, ScalarMapping,
-    ScalarSource, SetMethod, SpiralSphere, Vec3, VectorCombination, VectorExpression, VectorField,
-    VectorInput, VectorMeasure,
+    BirthRelation, CpIndex, Curve, Falloff, Flock, Force, Impact, Initializer, Lineage,
+    ModelPlacement, ModelSurface, PointLight, PointLights, PointVector, Relation, ScalarInput,
+    ScalarMapping, ScalarSource, SetMethod, SpiralSphere, Vec3, VectorCombination,
+    VectorExpression, VectorField, VectorInput, VectorMeasure,
 };
 use decode::{ends, field, literal, literal_input, method, point, vector};
 use heatel::kv3::{Document, Object, Value};
@@ -672,6 +672,22 @@ pub(super) fn pre_emission(name: &str, item: &Value) -> Option<PreEmission> {
                 ],
                 every: (every > 0.0).then_some(every),
             }
+        }
+        // The nearest surface all around is another question, which no stock system asks.
+        "C_OP_SetControlPointToImpactPoint" if !flag(item, "m_bTraceToClosestSurface", false) => {
+            let direction = constant(item, "m_vecTraceDir", Vec3::ZERO)?;
+            let every = literal(item, "m_flUpdateRate", 0.5)?;
+            PreEmission::Impact(Box::new(Impact {
+                input: point(item, "m_nCPIn", 1)?,
+                output: point(item, "m_nCPOut", 1)?,
+                direction: (direction != Vec3::ZERO).then_some(direction),
+                length: scalar_input(item, "m_flTraceLength", 1024.0)?,
+                start_offset: literal(item, "m_flStartOffset", 0.0)?,
+                offset: literal(item, "m_flOffset", 0.0)?,
+                every: (every >= 0.0).then_some(every),
+                is_put_at_end: flag(item, "m_bSetToEndpoint", false),
+                stops_at_water: flag(item, "m_bIncludeWater", false),
+            }))
         }
         "C_OP_SetControlPointRotation" => {
             let local = item.get("m_nLocalCP").map_or(Some(-1), Value::as_i64)?;

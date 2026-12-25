@@ -1960,3 +1960,77 @@ fn what_a_path_carries_lets_its_spray_go_where_the_path_is_now() {
         "{places:?}"
     );
 }
+
+const FROM: usize = 4;
+const HIT: usize = 3;
+
+/// What keeps the strands of Shadow Wave off the ground: the point under their middle.
+fn impact(keys: Keys<'_>) -> Authored {
+    let points = [
+        ("m_nCPIn", Value::Int(FROM as i64)),
+        ("m_nCPOut", Value::Int(HIT as i64)),
+    ];
+    let keys: Vec<_> = points.into_iter().chain(keys.iter().cloned()).collect();
+    let class = "C_OP_SetControlPointToImpactPoint";
+    Authored::new(1).with("m_PreEmissionOperators", class, &keys)
+}
+
+fn over_slope(set: &[(usize, Vec3)]) -> ControlPoints {
+    let mut points = points(set);
+    points.set_terrain(Arc::new(Slope));
+    points
+}
+
+fn hit(sim: &CpuParticleSim) -> (Vec3, Vec3) {
+    let point = &sim.root().control_points()[CpIndex::new(HIT).unwrap()];
+    (point.pos, point.forward)
+}
+
+#[test]
+fn an_impact_point_is_over_the_ground_below_another_and_faces_off_it() {
+    let system = impact(&[
+        ("m_vecTraceDir", vector([0., 0., -1.])),
+        ("m_flOffset", Value::Float(12.)),
+    ]);
+    let points = over_slope(&[(FROM, Vec3::new(40., 8., 100.))]);
+    let (place, forward) = hit(&system.run(&points));
+    // The slope is 20 high there, and the offset goes back along the way.
+    assert!(place.distance(Vec3::new(40., 8., 32.)) < 1e-2, "{place}");
+    assert!(forward.distance(Slope::UP.normalize()) < 1e-4, "{forward}");
+}
+
+#[test]
+fn an_impact_point_goes_the_way_its_point_faces_unless_it_has_one_of_its_own() {
+    let points = over_slope(&[(FROM, Vec3::new(-100., 0., 10.))]);
+    let (place, _) = hit(&impact(&[]).run(&points));
+    assert!(place.distance(Vec3::new(20., 0., 10.)) < 1e-2, "{place}");
+}
+
+#[test]
+fn an_impact_point_stays_if_the_way_meets_nothing_and_faces_back_along_it() {
+    let down = ("m_vecTraceDir", vector([0., 0., -1.]));
+    let short = ("m_flTraceLength", Value::Float(50.));
+    let points = over_slope(&[(FROM, Vec3::Z * 100.), (HIT, Vec3::ONE)]);
+    let (place, forward) = hit(&impact(&[down.clone(), short.clone()]).run(&points));
+    assert_eq!(place, Vec3::ONE);
+    assert!(forward.distance(Vec3::Z) < 1e-4, "{forward}");
+    let to_the_end = ("m_bSetToEndpoint", Value::Bool(true));
+    let (place, _) = hit(&impact(&[down, short, to_the_end]).run(&points));
+    assert!(place.distance(Vec3::Z * 50.) < 1e-3, "{place}");
+}
+
+#[test]
+fn an_impact_point_looks_again_only_after_its_time() {
+    let system = impact(&[
+        ("m_vecTraceDir", vector([0., 0., -1.])),
+        ("m_flUpdateRate", Value::Float(0.25)),
+    ]);
+    let from = |x: f32| over_slope(&[(FROM, Vec3::new(x, 0., 100.))]);
+    let mut sim = system.start(&from(0.));
+    let mut seen = Vec::new();
+    for (milliseconds, x) in [(10, 0.), (150, 40.), (300, 40.)] {
+        advance_to(&mut sim, milliseconds, &from(x));
+        seen.push(hit(&sim).0.x.round());
+    }
+    assert_eq!(seen, [0., 0., 40.]);
+}
