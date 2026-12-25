@@ -653,6 +653,14 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         exit_bg.style.opacity_mask.is_some(),
         "TopBarDefaultBackground must carry stock Exit-slot opacity-mask"
     );
+    // The way back to the last match holds its place in the row of the gear, unseen and out of reach.
+    let last_match = panel("LeftTopBarPostGame");
+    assert_eq!(
+        last_match.geometry.rect.size,
+        [U::px(60), U::from_raw(121 * 32)]
+    );
+    assert_eq!(last_match.style.opacity, Ratio::ZERO);
+    assert!(!last_match.geometry.hittable);
     // ActiveMatchDock must be collapsed when idle.
     assert!(
         !panel("ActiveMatchDock").geometry.visible,
@@ -670,7 +678,6 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "TopBarPlus",
         "TopBarViolators",
         "TopBarDescendingContent",
-        "LeftTopBarPostGame",
         "DOTASettingsButton",
         "DOTASettingsViolator",
         "TopBarArmoryBackground",

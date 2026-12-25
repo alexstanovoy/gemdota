@@ -2538,7 +2538,6 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
         "TopBarPlus",
         "TopBarViolators",
         "TopBarDescendingContent",
-        "LeftTopBarPostGame",
         "DOTASettingsButton",
         "DOTASettingsViolator",
         "TopBarArmoryBackground",

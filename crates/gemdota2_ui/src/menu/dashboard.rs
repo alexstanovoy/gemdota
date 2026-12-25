@@ -876,7 +876,6 @@ fn build_shell(
     remove(
         top,
         &[
-            "LeftTopBarPostGame",
             "TopBarViolators",
             "PlusButtonParticlesOverlay",
             "TopBarDescendingContent",
@@ -884,6 +883,10 @@ fn build_shell(
             "DOTASettingsViolator",
         ],
     );
+    // Nobody sees the way back to the last match until one has ended, and yet it is the highest in the
+    // row, in the middle of which the gear stands.
+    let last_match = element(top, "LeftTopBarPostGame")?;
+    last_match.attributes = vec![attr("hittest", "false")];
     // Keep stock `#TopBarHome`, `#TopBarHeroes`, `#TopBarCollection` (relabeled LOBBIES), and
     // `#TopBarLearn` (relabeled LADDER) so every stock `dashboard.vcss` width, slanted divider,
     // spacing, and selection rule applies natively; drop all unused Valve tabs.

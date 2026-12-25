@@ -146,50 +146,49 @@ fn gear(stage: &str) -> ([usize; 2], usize, Vec<[u8; 3]>) {
     (columns, lit[0].0, colours.collect())
 }
 
-/// Build 7029 was filmed with the gear at rest, under the pointer and held down. The game spreads its
-/// brush over the whole button and we over the picture alone. So the two agree in the middle row, and
-/// above and below it only in which end is the brighter one. In the game the row of buttons is a little
-/// taller, for one that is hidden, and the gear stands up to two pixels lower.
+/// Build 7029 was filmed with the gear at rest, under the pointer and held down. Its brush is spread
+/// over the whole button, and the button is as tall as one beside it that nobody sees.
 #[test]
 fn the_gear_of_the_settings_has_the_size_and_the_middle_colour_of_the_game() {
-    // The columns it takes, its first row below the top of the bar, the number of its rows, the colour of
-    // the middle one, and whether it is brighter above than below.
+    // The columns it takes, the number of its rows, and the colours of three of them. The first is row
+    // 18. While the gear is held, that one is hardly to be seen.
     let filmed = [
-        ("settings_gear", [66, 89], 18, 25, [0x56, 0x5b, 0x62], true),
+        (
+            "settings_gear",
+            [66, 89],
+            25,
+            [[0x5d, 0x64, 0x6b], [0x56, 0x5b, 0x62], [0x4d, 0x52, 0x58]],
+        ),
         (
             "settings_gear_pointed",
             [65, 90],
-            18,
             25,
-            [0x8a, 0x92, 0x9c],
-            true,
+            [[0x92, 0x9a, 0xa4], [0x8a, 0x92, 0x9c], [0x81, 0x89, 0x92]],
         ),
         (
             "settings_gear_pressed",
             [66, 89],
-            18,
             24,
-            [0x5c, 0x62, 0x69],
-            false,
+            [[0x54, 0x59, 0x5e], [0x5c, 0x62, 0x69], [0x64, 0x6b, 0x71]],
         ),
     ];
+    const FIRST: usize = 18;
+    const COLOURED: [usize; 3] = [20, 30, 40];
     let mut wrong = Vec::new();
-    for (stage, columns, first, rows, colour, from_above) in filmed {
+    for (stage, columns, rows, colours) in filmed {
         let (across, top, shown) = gear(stage);
         println!(
             "{stage}: {across:?}, {} rows from {top} on, {shown:x?}",
             shown.len()
         );
-        let middle = shown.len() / 2;
-        let light = |row: usize| shown[row].map(u32::from).iter().sum::<u32>();
-        let (above, below) = (light(middle - 10), light(middle + 10));
-        let apart = shown[middle].iter().zip(colour).map(|(a, b)| a.abs_diff(b));
+        let near = |(row, filmed): (usize, [u8; 3])| {
+            let seen = row.checked_sub(top).and_then(|row| shown.get(row));
+            seen.is_some_and(|seen| (0..3).all(|n| seen[n].abs_diff(filmed[n]) <= 8))
+        };
         let is_as_filmed = across == columns
-            && top.abs_diff(first) <= 2
+            && (top == FIRST || stage == "settings_gear_pressed" && top == FIRST + 1)
             && shown.len().abs_diff(rows) <= 1
-            && apart.max() <= Some(8)
-            && above != below
-            && (above > below) == from_above;
+            && COLOURED.into_iter().zip(colours).all(near);
         if !is_as_filmed {
             wrong.push(stage);
         }
