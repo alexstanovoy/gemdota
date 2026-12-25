@@ -1136,16 +1136,17 @@ fn fog_on_the_minimap_is_as_fine_as_sight() {
     let map = panel.map.as_ref().expect("a map").clone();
     let fog = map.fog.as_ref().expect("fog, as not all is seen");
     let cols = usize::from(fog.size()[0]);
-    let transitions = fog
+    let narrow = fog
         .alpha()
         .chunks_exact(cols)
-        .filter(|row| row.windows(2).any(|w| w[0] != w[1]))
+        .flat_map(|row| row.split(|&alpha| alpha == 0))
+        .filter(|run| !run.is_empty() && run.len() < 16)
         .count();
     let dark = fog.alpha().iter().filter(|&&alpha| alpha > 0).count();
     expect(
         (
             fog.size(),
-            transitions > 20,
+            narrow > 20,
             dark > 0 && dark < fog.alpha().len(),
         ),
         Expected::contract(
@@ -1195,7 +1196,7 @@ fn fog_on_the_minimap_is_as_fine_as_sight() {
     }
     let clear = screen.brightness([x, y, side, side]);
     screen.save("minimap_all_seen");
-    // Stored numbers halve where 0.27 of the light is left.
+    // Stored numbers halve where 0.24 of the light is left.
     let halved = clear
         .iter()
         .zip(&foggy)

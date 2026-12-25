@@ -5739,6 +5739,8 @@ impl Client {
         let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
         let fog_span = tracing::trace_span!("fog").entered();
         let fog_patch = self.fog.update(snap.frame.as_ref(), fog_bounds_opt);
+        self.fog
+            .set_minimap_bare(!self.menu.settings().minimap().has_picture);
         let minimap_fog =
             map_frame.and_then(|mf| self.fog.minimap_fog(mf.minimap_bounds, mf.fog_bounds_f32()));
         self.hud.set_minimap_fog(minimap_fog);

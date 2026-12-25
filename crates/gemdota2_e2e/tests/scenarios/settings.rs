@@ -1278,6 +1278,275 @@ fn the_settings_of_the_main_map_change_what_lies_on_it() {
     expect_toggle(&mut screen, ORDERS[7], lights, [false, true]);
 }
 
+/// In Simple minimap mode (`dota_minimap_background_option = "1"`, the default), minimap FoW must
+/// only darken pixels covered by the map texture and leave all four sides of the stone frame
+/// completely untouched (normal and Extra-Large sizes alike), matching live Dota 7029.
+#[test]
+fn simple_minimap_fog_leaves_stone_frame_untouched_on_all_four_sides() {
+    let _gpu = super::gpu_permit();
+    let mut screen = practice();
+    // Park camera near Dire base so the frustum stays clear of the frame edges.
+    let moment = at(screen.now);
+    screen
+        .presenter
+        .focus_point(moment, Vec2::from_ints(14_000, 14_000));
+    wait(&mut screen, 20);
+
+    let block_rect = |screen: &Screen| {
+        let ui = screen.ui();
+        let id = ui
+            .resolve(ui.root(), "minimap_block")
+            .expect("minimap_block");
+        let bounds = ui.panel(id).unwrap().geometry.bounds();
+        let px = |unit: gemdota2_ui::LayoutUnit| (unit.raw() + 32).div_euclid(64);
+        let [across, down] = screen.size.map(|side| side as i32);
+        let x0 = px(bounds.origin[0]).clamp(0, across);
+        let y0 = px(bounds.origin[1]).clamp(0, down);
+        let x1 = px(bounds.origin[0] + bounds.size[0]).clamp(x0, across);
+        let y1 = px(bounds.origin[1] + bounds.size[1]).clamp(y0, down);
+        [x0, y0, x1 - x0, y1 - y0].map(|n| n as usize)
+    };
+    let check_frame = |fow: &[[u8; 3]], allv: &[[u8; 3]], w: usize, h: usize| {
+        let side_max = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+            let mut max_diff = 0u8;
+            let mut sum = [0u64; 3];
+            let mut n = 0u64;
+            for y in ys {
+                for x in xs.clone() {
+                    let a = fow[y * w + x];
+                    let b = allv[y * w + x];
+                    for ch in 0..3 {
+                        max_diff = max_diff.max(a[ch].abs_diff(b[ch]));
+                        sum[ch] += u64::from(a[ch]);
+                    }
+                    n += 1;
+                }
+            }
+            let mean = sum.map(|s| s as f32 / n.max(1) as f32);
+            (max_diff, mean)
+        };
+        let (top_d, top_m) = side_max(24..w - 24, 0..6);
+        let (bot_d, bot_m) = side_max(24..w - 24, h - 6..h);
+        let (left_d, left_m) = side_max(0..6, 24..h - 24);
+        let (right_d, right_m) = side_max(w - 6..w, 24..h - 24);
+        let mut interior_darkened = 0usize;
+        for y in 16..h - 16 {
+            for x in 16..w - 16 {
+                let a = fow[y * w + x];
+                let b = allv[y * w + x];
+                if (0..3).any(|ch| b[ch].saturating_sub(a[ch]) > 15) {
+                    interior_darkened += 1;
+                }
+            }
+        }
+        (
+            [top_d, bot_d, left_d, right_d],
+            [top_m, bot_m, left_m, right_m],
+            interior_darkened,
+        )
+    };
+
+    // 1. Default Simple mode (`bg1`), normal size (244x244).
+    let [x, y, w, h] = block_rect(&screen);
+    let fow_normal = screen.colours([x, y, w, h]);
+    screen.save("minimap_bg1_frame_fow");
+    screen.act(Action::Setup(Cheat::AllVision { on: true }));
+    wait(&mut screen, 30);
+    let allv_normal = screen.colours([x, y, w, h]);
+    screen.save("minimap_bg1_frame_all_vision");
+
+    let (diffs_n, means_n, dark_n) = check_frame(&fow_normal, &allv_normal, w, h);
+    println!(
+        "bg1_frame normal ({w}x{h}): diffs={diffs_n:?} top={:.1?} right={:.1?} dark_interior={dark_n}",
+        means_n[0], means_n[3]
+    );
+    let right_matches_dota = (34.0..=44.0).contains(&means_n[3][0])
+        && (37.0..=47.0).contains(&means_n[3][1])
+        && (39.0..=49.0).contains(&means_n[3][2]);
+
+    // 2. Extra-Large Simple mode (`bg1`, 280x280).
+    screen.act(Action::Setup(Cheat::AllVision { on: false }));
+    change(&mut screen, &[(MINIMAP[1], To::Toggled)]);
+    wait(&mut screen, 30);
+    let [xx, xy, xw, xh] = block_rect(&screen);
+    let fow_xl = screen.colours([xx, xy, xw, xh]);
+    screen.save("minimap_bg1_xl_fow");
+    screen.act(Action::Setup(Cheat::AllVision { on: true }));
+    wait(&mut screen, 30);
+    let allv_xl = screen.colours([xx, xy, xw, xh]);
+    let (diffs_xl, _, dark_xl) = check_frame(&fow_xl, &allv_xl, xw, xh);
+    println!("bg1_frame xl ({xw}x{xh}): diffs={diffs_xl:?} dark_interior={dark_xl}");
+
+    expect(
+        (
+            diffs_n,
+            right_matches_dota,
+            dark_n > 3000,
+            xw > w,
+            diffs_xl,
+            dark_xl > 4000,
+        ),
+        Expected::contract(
+            "Simple-mode minimap FoW leaves all four stone frame sides untouched in normal and XL sizes",
+            ([0, 0, 0, 0], true, true, true, [0, 0, 0, 0], true),
+        ),
+    );
+}
+
+/// In No-Background mode (`dota_minimap_background_option = "0"`), lit ground is Dota 7029's flat
+/// `(32, 32, 36)` slate and fogged ground preserves the dark panel sheen (`~18.4, 18.9, 21.0` in
+/// the lower right), rather than over-darkening a textured panel.
+#[test]
+fn no_background_minimap_renders_flat_lit_ground_over_dark_panel() {
+    let _gpu = super::gpu_permit();
+    let mut screen = practice();
+    let moment = at(screen.now);
+    screen
+        .presenter
+        .focus_point(moment, Vec2::from_ints(14_000, 14_000));
+    change(&mut screen, &[(MAIN_MAP[0], To::Choice("0"))]);
+    wait(&mut screen, 30);
+
+    let ui = screen.ui();
+    let block_id = ui
+        .resolve(ui.root(), "minimap_block")
+        .expect("minimap_block");
+    let map_id = ui.resolve(ui.root(), "minimap").expect("minimap");
+    let block_bounds = ui.panel(block_id).unwrap().geometry.bounds();
+    let map_box = ui.panel(map_id).unwrap().geometry.content_box;
+    let fog = ui
+        .panel(map_id)
+        .unwrap()
+        .map
+        .as_ref()
+        .expect("minimap")
+        .fog
+        .clone()
+        .expect("minimap fog");
+    let px = |unit: gemdota2_ui::LayoutUnit| (unit.raw() + 32).div_euclid(64);
+    let [across, down] = screen.size.map(|side| side as i32);
+    let x0 = px(block_bounds.origin[0]).clamp(0, across) as usize;
+    let y0 = px(block_bounds.origin[1]).clamp(0, down) as usize;
+    let w = (px(block_bounds.origin[0] + block_bounds.size[0]).clamp(0, across) as usize) - x0;
+    let h = (px(block_bounds.origin[1] + block_bounds.size[1]).clamp(0, down) as usize) - y0;
+    let map_x0 = px(map_box.origin[0]) as f32;
+    let map_y0 = px(map_box.origin[1]) as f32;
+    let map_w = px(map_box.size[0]).max(1) as f32;
+    let map_h = px(map_box.size[1]).max(1) as f32;
+    let cols = usize::from(fog.size()[0]);
+    let rows = usize::from(fog.size()[1]);
+    let darkest = fog.alpha().iter().copied().max().unwrap_or(0);
+    let cell_alpha = |gx: usize, gy: usize| -> u8 {
+        let u = ((gx as f32 + 0.5 - map_x0) / map_w).clamp(0.0, 0.9999);
+        let v = ((gy as f32 + 0.5 - map_y0) / map_h).clamp(0.0, 0.9999);
+        let cx = (u * cols as f32) as usize;
+        let cy = (v * rows as f32) as usize;
+        fog.alpha()[cy * cols + cx]
+    };
+
+    let fow_px = screen.colours([x0, y0, w, h]);
+    screen.save("minimap_bg0_fow");
+
+    // Collect marker-free strictly lit ground pixels and strictly fogged lower-right pixels.
+    // Skip any pixel whose 3x3 neighborhood touches a coloured/bright icon or its black outline.
+    let is_clean_ground = |px_buf: &[[u8; 3]], lx: usize, ly: usize| -> bool {
+        for dy in -1isize..=1 {
+            for dx in -1isize..=1 {
+                let rgb = px_buf[(ly as isize + dy) as usize * w + (lx as isize + dx) as usize];
+                let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+                let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+                if min_c < 8 || max_c > 48 || max_c - min_c > 6 {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let mut lit_samples = Vec::new();
+    let mut fog_lr_samples = Vec::new();
+    for ly in 14..h - 14 {
+        for lx in 14..w - 14 {
+            if !is_clean_ground(&fow_px, lx, ly) {
+                continue;
+            }
+            let rgb = fow_px[ly * w + lx];
+            let a = cell_alpha(x0 + lx, y0 + ly);
+            if a == 0 {
+                lit_samples.push(rgb);
+            } else if a == darkest && (165..225).contains(&lx) && (180..228).contains(&ly) {
+                fog_lr_samples.push(rgb);
+            }
+        }
+    }
+    let stats = |samples: &[[u8; 3]]| -> ([f32; 3], [f32; 3]) {
+        let n = samples.len().max(1) as f32;
+        let mut mean = [0.0f32; 3];
+        for rgb in samples {
+            for ch in 0..3 {
+                mean[ch] += f32::from(rgb[ch]);
+            }
+        }
+        for m in &mut mean {
+            *m /= n;
+        }
+        let mut var = [0.0f32; 3];
+        for rgb in samples {
+            for ch in 0..3 {
+                let d = f32::from(rgb[ch]) - mean[ch];
+                var[ch] += d * d;
+            }
+        }
+        let std = var.map(|v| (v / n).sqrt());
+        (mean, std)
+    };
+    let (lit_mean, lit_std) = stats(&lit_samples);
+    let (fog_mean, fog_std) = stats(&fog_lr_samples);
+
+    // Under All-Vision in bg0, the previously fogged lower-right patch becomes flat (32, 32, 36).
+    screen.act(Action::Setup(Cheat::AllVision { on: true }));
+    wait(&mut screen, 30);
+    let allv_px = screen.colours([x0, y0, w, h]);
+    screen.save("minimap_bg0_all_vision");
+    let mut allv_lr_samples = Vec::new();
+    for ly in 180..228.min(h - 14) {
+        for lx in 165..225.min(w - 14) {
+            if is_clean_ground(&allv_px, lx, ly) {
+                allv_lr_samples.push(allv_px[ly * w + lx]);
+            }
+        }
+    }
+    let (allv_mean, allv_std) = stats(&allv_lr_samples);
+
+    println!(
+        "bg0: lit(n={}) mean={lit_mean:.2?} std={lit_std:.2?} | fog_lr(n={}) mean={fog_mean:.2?} std={fog_std:.2?} | allv_lr(n={}) mean={allv_mean:.2?} std={allv_std:.2?}",
+        lit_samples.len(),
+        fog_lr_samples.len(),
+        allv_lr_samples.len(),
+    );
+    let near_flat_lit = |mean: [f32; 3], std: [f32; 3]| {
+        (mean[0] - 32.0).abs() <= 1.5
+            && (mean[1] - 32.0).abs() <= 1.5
+            && (mean[2] - 36.0).abs() <= 1.5
+            && std.iter().all(|&s| s <= 1.2)
+    };
+    let fog_lr_matches_dota = (15.5..=21.5).contains(&fog_mean[0])
+        && (16.0..=22.0).contains(&fog_mean[1])
+        && (17.5..=23.5).contains(&fog_mean[2]);
+    expect(
+        (
+            lit_samples.len() > 200,
+            near_flat_lit(lit_mean, lit_std),
+            fog_lr_samples.len() > 200,
+            fog_lr_matches_dota,
+            near_flat_lit(allv_mean, allv_std),
+        ),
+        Expected::contract(
+            "bg0 lit ground is flat (32, 32, 36) and fogged ground preserves Dota 7029 dark panel level",
+            (true, true, true, true, true),
+        ),
+    );
+}
+
 #[test]
 fn the_courier_brings_what_lies_in_the_stash_if_chosen() {
     let _gpu = super::gpu_permit();

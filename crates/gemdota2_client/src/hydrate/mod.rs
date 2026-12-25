@@ -1581,8 +1581,18 @@ pub fn build_hud_with_shared(
             }
             _ => {}
         }
-        if let Some((mask_path, _, _)) = &quad.opacity_mask {
-            initial_stock_set.insert(panorama_image_path(mask_path));
+        if let Some(mask) = &quad.opacity_mask {
+            match &mask.source {
+                gemdota2_ui::ImageSource::Stock(raw) => {
+                    initial_stock_set.insert(panorama_image_path(raw));
+                }
+                gemdota2_ui::ImageSource::Texture(tid) => {
+                    if let Some(idx) = (tid.get() as usize).checked_sub(1) {
+                        initial_tex_set.insert(idx);
+                    }
+                }
+                gemdota2_ui::ImageSource::Live(_) => {}
+            }
         }
     }
 
@@ -2642,7 +2652,13 @@ pub fn stock_images(list: &DrawList) -> impl Iterator<Item = &Arc<str>> + Clone 
             DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) => Some(raw),
             _ => None,
         };
-        let mask = quad.opacity_mask.as_ref().map(|(path, _, _)| path);
+        let mask = quad
+            .opacity_mask
+            .as_ref()
+            .and_then(|mask| match &mask.source {
+                gemdota2_ui::ImageSource::Stock(raw) => Some(raw),
+                _ => None,
+            });
         painted.into_iter().chain(mask)
     })
 }

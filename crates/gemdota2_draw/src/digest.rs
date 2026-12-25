@@ -648,6 +648,7 @@ impl CanonicalHasher {
                 self.f32_slice("quad.opacity_mask.uv", &m.uv)?;
                 self.bool(m.ycocg);
                 self.f32("quad.opacity_mask.strength", m.strength)?;
+                self.bool(m.alpha_only);
             }
             None => self.u8(0),
         }

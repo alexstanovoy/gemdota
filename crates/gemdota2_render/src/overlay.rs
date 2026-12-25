@@ -1166,7 +1166,11 @@ fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad, brush_rect: [f
     {
         let msheet = &pages[m.page.get() as usize];
         let muv = std::array::from_fn(|i| m.uv[i] * msheet.scale[i % 2]);
-        let z = (m.layer & 65535) | (1 << 16) | (u32::from(m.ycocg) << 17) | (premul_bit << 18);
+        let z = (m.layer & 65535)
+            | (1 << 16)
+            | (u32::from(m.ycocg) << 17)
+            | (premul_bit << 18)
+            | (u32::from(m.alpha_only) << 19);
         (muv, z, m.strength)
     } else {
         ([0.0; 4], premul_bit << 18, 0.0)

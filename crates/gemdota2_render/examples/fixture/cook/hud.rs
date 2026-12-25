@@ -180,6 +180,7 @@ impl Display {
                 terrain,
                 sight: None,
                 fog: None,
+                bare_ground: None,
                 markers: vec![],
                 pings: vec![],
                 frustum: None,

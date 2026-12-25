@@ -1734,6 +1734,7 @@ fn minimap_composes_authorized_markers_in_order_and_revokes_the_old_hit() {
             terrain: tex(1, 512),
             sight: Some(tex(2, 64)),
             fog: None,
+            bare_ground: None,
             markers: vec![marker(3), marker(4)],
             pings: Vec::new(),
             frustum: None,
@@ -1904,6 +1905,7 @@ fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
         terrain: image(11, 512),
         sight: Some(image(12, 64)),
         fog: None,
+        bare_ground: None,
         markers: vec![Marker {
             image: image(13, 16),
             center: [Ratio::fraction(1, 2).unwrap(); 2],

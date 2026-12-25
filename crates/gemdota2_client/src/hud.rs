@@ -1332,14 +1332,28 @@ pub fn hash_draw_list(
         } else {
             h.update(&[0]);
         }
-        if let Some((path, uv, strength)) = &q.opacity_mask {
-            h.update(&[1]);
-            h.update(&(path.len() as u64).to_le_bytes());
-            h.update(path.as_bytes());
-            for u in uv {
+        if let Some(mask) = &q.opacity_mask {
+            h.update(&[1, u8::from(mask.alpha_only)]);
+            match &mask.source {
+                ImageSource::Texture(id) => {
+                    h.update(&[0]);
+                    h.update(&id.get().to_le_bytes());
+                }
+                ImageSource::Stock(path) => {
+                    h.update(&[1]);
+                    h.update(&(path.len() as u64).to_le_bytes());
+                    h.update(path.as_bytes());
+                }
+                ImageSource::Live(name) => {
+                    h.update(&[2]);
+                    h.update(&(name.len() as u64).to_le_bytes());
+                    h.update(name.as_bytes());
+                }
+            }
+            for u in mask.uv_q16 {
                 h.update(&u.to_le_bytes());
             }
-            h.update(&strength.raw().to_le_bytes());
+            h.update(&mask.strength.raw().to_le_bytes());
         } else {
             h.update(&[0]);
         }

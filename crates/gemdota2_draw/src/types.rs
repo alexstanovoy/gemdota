@@ -213,6 +213,9 @@ pub struct OpacityMask {
     pub uv: [f32; 4],
     pub ycocg: bool,
     pub strength: f32,
+    /// When true, mask by the texture's alpha channel only (ignoring RGB luminance).
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub alpha_only: bool,
 }
 
 /// Optional radial sector clip (clockwise from 12 o'clock, angles in radians).

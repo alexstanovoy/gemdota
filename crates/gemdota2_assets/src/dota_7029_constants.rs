@@ -393,8 +393,26 @@ pub const MINIMAP_DIRE_RGBA: [u8; 4] = [255, 0, 0, 255];
 /// Default minimap neutral marker RGBA (`255, 255, 255, 255`). [source: convar:dota_neutral_color=255,255,255,255]
 pub const MINIMAP_NEUTRAL_RGBA: [u8; 4] = [255, 255, 255, 255];
 
-/// How dark the fog of war is on the minimap: it leaves ~0.24 of linear light (~0.49 sRGB). [source: UNVERIFIED:measured on build 7029 minimap captures]
-pub const MINIMAP_FOG_ALPHA: u8 = 194;
+/// Measured build 7029 minimap Fog of War colours across `bg0`, `bg1`, and `bg2`.
+#[derive(Clone, Copy, Debug)]
+pub struct MinimapFogLook {
+    /// Overlay alpha over terrain textures (`bg1`/`bg2`): leaves ~0.24 linear light (~0.49 sRGB).
+    pub alpha: u8,
+    /// Flat lit ground RGBA in No-Background (`bg0`) mode (`32, 32, 36, 255`).
+    pub bare_lit: [u8; 4],
+    /// Fogged overlay RGBA over `#minimap_block`'s panel texture in No-Background (`bg0`) mode (`12, 12, 14, 214`).
+    pub bare_fog: [u8; 4],
+}
+
+/// Measured build 7029 minimap Fog of War colours across `bg0`, `bg1`, and `bg2`. [source: UNVERIFIED:measured on build 7029 minimap captures]
+pub const MINIMAP_FOG: MinimapFogLook = MinimapFogLook {
+    alpha: 194,
+    bare_lit: [32, 32, 36, 255],
+    bare_fog: [12, 12, 14, 214],
+};
+
+/// How dark the fog of war is on the minimap: it leaves ~0.24 of linear light (~0.49 sRGB). [source: derived:MINIMAP_FOG.alpha]
+pub const MINIMAP_FOG_ALPHA: u8 = MINIMAP_FOG.alpha;
 
 /// How much larger a power rune is, as a fraction (`1.5`). [source: convar:dota_minimap_power_rune_scale=1.5]
 pub const MINIMAP_POWER_RUNE_SCALE: (i32, i32) = (3, 2);

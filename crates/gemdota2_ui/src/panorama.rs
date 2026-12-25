@@ -2,7 +2,7 @@
 //! Produces device-independent `gemdota2_gpu_types::overlay` cuts with glyph
 //! atlas packing, analytical CSS gradients, opacity masks, and nested ancestor clips.
 use crate::{
-    DocumentId, Fonts, ImageSource, RasterKey,
+    DocumentId, Fonts, RasterKey,
     draw::{self, DrawList, Op, Source},
 };
 use gemdota2_gpu_types::overlay::{
@@ -597,12 +597,13 @@ impl Panorama {
         }
         let mut host_mask_missing = false;
         let host_opacity_mask = match &host.opacity_mask {
-            Some((path, uv, strength)) => {
-                let mask_src = Source::Image(ImageSource::Stock(path.clone()));
+            Some(mask) => {
+                let mask_src = Source::Image(mask.source.clone());
                 match resolve(&mask_src) {
                     Some(region) => Some(OverlayOpacityMask {
-                        region: region.sub_uv(*uv),
-                        strength_q16: strength.raw(),
+                        region: region.sub_uv(mask.uv_q16),
+                        strength_q16: mask.strength.raw(),
+                        alpha_only: mask.alpha_only,
                     }),
                     None => {
                         host_mask_missing = true;
@@ -796,12 +797,13 @@ impl Panorama {
             },
         };
         let opacity_mask = match &q.opacity_mask {
-            Some((path, uv, strength)) => {
-                let mask_src = Source::Image(ImageSource::Stock(path.clone()));
+            Some(mask) => {
+                let mask_src = Source::Image(mask.source.clone());
                 match resolve(&mask_src) {
                     Some(region) => Some(OverlayOpacityMask {
-                        region: region.sub_uv(*uv),
-                        strength_q16: strength.raw(),
+                        region: region.sub_uv(mask.uv_q16),
+                        strength_q16: mask.strength.raw(),
+                        alpha_only: mask.alpha_only,
                     }),
                     None => {
                         *missing = true;

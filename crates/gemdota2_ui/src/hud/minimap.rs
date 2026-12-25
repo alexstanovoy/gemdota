@@ -25,7 +25,10 @@ pub const MINIMAP_FOG_LIVE: &str = "minimap_fog";
 pub struct MinimapFog {
     size: [u16; 2],
     alpha: Vec<u8>,
-    /// A cell darker than this is out of sight.
+    /// Optional unblurred out-of-sight bitmask (1 bit per cell, LSB-first) so `covers()` has zero
+    /// blur drift relative to the underlying sight grid.
+    covered: Option<Vec<u8>>,
+    /// A cell darker than this is out of sight when `covered` is not supplied separately.
     half_dark: u8,
 }
 
@@ -37,6 +40,21 @@ impl MinimapFog {
         let darkest = alpha.iter().max().copied().unwrap_or(0);
         Self {
             size,
+            covered: None,
+            half_dark: darkest / 2,
+            alpha,
+        }
+    }
+
+    /// Construct a minimap fog mask paired with an exact unblurred out-of-sight bitmask (`covered`,
+    /// 1 bit per cell LSB-first, `1` = out of sight) so [`Self::covers`] never drifts from the
+    /// underlying sight grid due to visual edge smoothing.
+    #[must_use]
+    pub fn with_covered(size: [u16; 2], alpha: Vec<u8>, covered: Vec<u8>) -> Self {
+        let darkest = alpha.iter().max().copied().unwrap_or(0);
+        Self {
+            size,
+            covered: Some(covered),
             half_dark: darkest / 2,
             alpha,
         }
@@ -62,7 +80,13 @@ impl MinimapFog {
             cell.clamp(0, i64::from(count.max(1)) - 1) as usize
         };
         let [x, y] = [0, 1].map(|axis| cell(center[axis], self.size[axis]));
-        let alpha = self.alpha.get(y * usize::from(self.size[0]) + x);
+        let idx = y * usize::from(self.size[0]) + x;
+        if let Some(bits) = &self.covered {
+            return bits
+                .get(idx >> 3)
+                .is_some_and(|byte| (byte >> (idx & 7)) & 1 != 0);
+        }
+        let alpha = self.alpha.get(idx);
         alpha.is_some_and(|alpha| *alpha > self.half_dark)
     }
 }
@@ -81,6 +105,9 @@ pub struct Minimap {
     pub terrain: Image,
     pub sight: Option<Image>,
     pub fog: Option<Arc<MinimapFog>>,
+    /// Flat lit ground colour when `dota_minimap_background_option = 0` (No Background) and no
+    /// terrain image is drawn.
+    pub bare_ground: Option<Color>,
     /// Paint order, back to front. Omit hidden entities.
     pub markers: Vec<Marker>,
     /// Active timed minimap pings.

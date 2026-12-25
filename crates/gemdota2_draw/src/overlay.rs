@@ -363,6 +363,7 @@ pub fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
         uv: m.region.uv_q16.map(|v| v as f32 / 65536.0),
         ycocg: m.region.ycocg,
         strength: factor(m.strength_q16),
+        alpha_only: m.alpha_only,
     });
     let radial_clip = q.radial_clip.map(|r| RadialClip {
         center: r.center_q16.map(factor),

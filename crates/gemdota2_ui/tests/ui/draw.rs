@@ -562,10 +562,11 @@ fn a_mask_lies_over_a_text_as_a_whole_and_not_over_each_letter() {
         .collect();
     assert_eq!(letters.len(), 4);
     for letter in letters {
-        let (_, part, _) = letter
+        let part = letter
             .opacity_mask
             .as_ref()
-            .expect("a letter under the mask");
+            .expect("a letter under the mask")
+            .uv_q16;
         let [left, top, right, bottom] = [
             letter.corners[0][0] * 65536 / (100 * 64),
             letter.corners[0][1] * 65536 / (80 * 64),

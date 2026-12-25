@@ -3,9 +3,7 @@
 //! pits, flying vision, felled trees, and planted trees), shared with the Minimap FoW overlay.
 use dotaoss_core::{PitZone, SightBlock, Terrain};
 use dotaoss_proto::{Fixed, MapId, Vec2};
-use gemdota2_assets::dota_7029_constants::{
-    FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE, MINIMAP_FOG_ALPHA,
-};
+use gemdota2_assets::dota_7029_constants::{FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE, MINIMAP_FOG};
 use gemdota2_draw::{FilmPicture, ResidencyKey};
 use gemdota2_engine::api::{
     GameTime, SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight,
@@ -85,6 +83,8 @@ pub struct FogGrid {
     last_key: Option<CacheKey>,
     /// The fog as the minimap has it, until a cell changes.
     minimap: Option<(MinimapBounds, Arc<MinimapFog>, FilmPicture)>,
+    /// Whether `dota_minimap_background_option = 0` (No Background) is active.
+    minimap_is_bare: bool,
     /// Reusable scratch buffers for separable minimap FoW smoothing.
     minimap_a: Vec<f32>,
     minimap_b: Vec<f32>,
@@ -108,6 +108,7 @@ impl FogGrid {
             sight: SightEvaluator::new(),
             last_key: None,
             minimap: None,
+            minimap_is_bare: false,
             minimap_a: Vec::new(),
             minimap_b: Vec::new(),
         }
@@ -294,6 +295,15 @@ impl FogGrid {
         Some(fog)
     }
 
+    /// Select No-Background (`bg0`) minimap FoW compositing (flat lit ground over the dark panel)
+    /// vs terrain-overlay darkening (`bg1`/`bg2`). Invalidates the cached picture on change.
+    pub fn set_minimap_bare(&mut self, bare: bool) {
+        if self.minimap_is_bare != bare {
+            self.minimap_is_bare = bare;
+            self.minimap = None;
+        }
+    }
+
     /// Cached RGBA GPU texture corresponding to the last [`Self::minimap_fog`] result.
     /// Returns the exact same `ResidencyKey` while fog is unchanged so GPU uploads are skipped.
     #[must_use]
@@ -342,50 +352,78 @@ impl FogGrid {
             }
         }
 
-        // Separable `[0.25, 0.50, 0.25]` smoothing matching build 7029's soft minimap FoW edges.
-        // On full-size maps (~72u/cell) 1 pass gives the measured ~2.5px ramp; on smaller maps
-        // like Hero Demo (~24u/cell) scaling passes to the 64u sight-cell span prevents staircasing.
-        let cell_world = width.min(height) / side_f;
-        let passes = libm::roundf(GAME_CELL / cell_world).clamp(1.0, 3.0) as usize;
-        for _ in 0..passes {
-            for y in 0..side {
-                let src = &self.minimap_a[y * side..(y + 1) * side];
-                let dst = &mut self.minimap_b[y * side..(y + 1) * side];
-                for x in 0..side {
-                    let l = src[x.saturating_sub(1)];
-                    let c = src[x];
-                    let r = src[(x + 1).min(side - 1)];
-                    dst[x] = 0.25 * l + 0.5 * c + 0.25 * r;
-                }
-            }
-            for y in 0..side {
-                let y_up = y.saturating_sub(1) * side;
-                let y_mid = y * side;
-                let y_dn = (y + 1).min(side - 1) * side;
-                let dst = &mut self.minimap_a[y_mid..y_mid + side];
-                for x in 0..side {
-                    dst[x] = 0.25 * self.minimap_b[y_up + x]
-                        + 0.5 * self.minimap_b[y_mid + x]
-                        + 0.25 * self.minimap_b[y_dn + x];
-                }
+        // Record the exact unblurred out-of-sight bitmask (`vis <= 0.5`, matching `seen <= 127`)
+        // before visual smoothing so `MinimapFog::covers()` has zero blur drift.
+        let mut covered = vec![0u8; len.div_ceil(8)];
+        for (i, &vis) in self.minimap_a.iter().enumerate() {
+            if vis <= 0.5 {
+                covered[i >> 3] |= 1u8 << (i & 7);
             }
         }
 
-        let max_alpha = f32::from(MINIMAP_FOG_ALPHA);
+        // Single separable `[0.25, 0.50, 0.25]` smoothing pass applied uniformly on all maps,
+        // matching build 7029's soft minimap FoW edges (~1-2 partly lit pixels on both full and Demo maps).
+        for y in 0..side {
+            let src = &self.minimap_a[y * side..(y + 1) * side];
+            let dst = &mut self.minimap_b[y * side..(y + 1) * side];
+            for x in 0..side {
+                let l = src[x.saturating_sub(1)];
+                let c = src[x];
+                let r = src[(x + 1).min(side - 1)];
+                dst[x] = 0.25 * l + 0.5 * c + 0.25 * r;
+            }
+        }
+        for y in 0..side {
+            let y_up = y.saturating_sub(1) * side;
+            let y_mid = y * side;
+            let y_dn = (y + 1).min(side - 1) * side;
+            let dst = &mut self.minimap_a[y_mid..y_mid + side];
+            for x in 0..side {
+                dst[x] = 0.25 * self.minimap_b[y_up + x]
+                    + 0.5 * self.minimap_b[y_mid + x]
+                    + 0.25 * self.minimap_b[y_dn + x];
+            }
+        }
+
+        let max_alpha = f32::from(MINIMAP_FOG.alpha);
         let mut alpha = Vec::with_capacity(len);
         let mut pixels = vec![0u8; len * 4];
-        for (i, &vis) in self.minimap_a.iter().enumerate() {
-            let dark = ((1.0 - vis.clamp(0.0, 1.0)) * max_alpha + 0.5) as u8;
-            alpha.push(dark);
-            pixels[i * 4 + 3] = dark;
+        if self.minimap_is_bare {
+            let lerp_u8 = |a: u8, b: u8, t: f32| {
+                (f32::from(a) + (f32::from(b) - f32::from(a)) * t + 0.5) as u8
+            };
+            for (i, &vis) in self.minimap_a.iter().enumerate() {
+                let v = vis.clamp(0.0, 1.0);
+                let dark = ((1.0 - v) * max_alpha + 0.5) as u8;
+                alpha.push(dark);
+                let base = i * 4;
+                for ch in 0..4 {
+                    pixels[base + ch] =
+                        lerp_u8(MINIMAP_FOG.bare_fog[ch], MINIMAP_FOG.bare_lit[ch], v);
+                }
+            }
+        } else {
+            for (i, &vis) in self.minimap_a.iter().enumerate() {
+                let dark = ((1.0 - vis.clamp(0.0, 1.0)) * max_alpha + 0.5) as u8;
+                alpha.push(dark);
+                pixels[i * 4 + 3] = dark;
+            }
         }
-        let key = ResidencyKey::from_tagged(b"minimap.fog.", &alpha);
+        let tag: &[u8] = if self.minimap_is_bare {
+            b"minimap.fog.bare."
+        } else {
+            b"minimap.fog."
+        };
+        let key = ResidencyKey::from_tagged(tag, &alpha);
         let picture = FilmPicture {
             size: [self.size; 2],
             key,
             pixels: pixels.into(),
         };
-        (MinimapFog::new([side as u16; 2], alpha), picture)
+        (
+            MinimapFog::with_covered([side as u16; 2], alpha, covered),
+            picture,
+        )
     }
 }
 
@@ -979,6 +1017,64 @@ mod tests {
         assert!(
             grid.minimap_picture().is_none(),
             "picture cleared when all seen"
+        );
+    }
+
+    #[test]
+    fn minimap_fog_covers_matches_unblurred_sight_without_blur_drift() {
+        const MAP: [i32; 4] = [-256, -256, 18944, 18944];
+        let f = MAP.map(|v| v as f32);
+        let mut grid = FogGrid::new(FOG_GRID_SIZE);
+        let sources = vec![
+            SightCircle {
+                pos: Vec2::from_ints(5_000, 6_000),
+                radius: Fixed::from_int(1_200),
+                flying: false,
+                cone: None,
+            },
+            SightCircle {
+                pos: Vec2::from_ints(11_000, 9_500),
+                radius: Fixed::from_int(800),
+                flying: false,
+                cone: None,
+            },
+        ];
+        grid.turn(
+            CacheKey::Team {
+                map_id: MapId::DOTA,
+                bounds_bits: f.map(f32::to_bits),
+                sources,
+                felled: Vec::new(),
+                planted: Vec::new(),
+            },
+            [0; 2],
+        );
+        let fog = grid.minimap_fog(MAP, f).expect("fog");
+        let cell_w = f[2] / FOG_GRID_SIZE as f32;
+        let cell_h = f[3] / FOG_GRID_SIZE as f32;
+        let mut mismatches = 0u32;
+        for row in 0..FOG_GRID_SIZE {
+            for col in 0..FOG_GRID_SIZE {
+                let wx = f[0] + (col as f32 + 0.5) * cell_w;
+                let wy = f[1] + (row as f32 + 0.5) * cell_h;
+                let is_seen = grid.shows(f, [wx, wy]);
+                let ratio = |v: f32| {
+                    gemdota2_ui::Ratio::fraction(
+                        (v.clamp(0.0, 1.0) * 1_000_000.0) as u32,
+                        1_000_000,
+                    )
+                    .expect("ratio")
+                };
+                let covered =
+                    fog.covers([ratio((wx - f[0]) / f[2]), ratio((f[1] + f[3] - wy) / f[3])]);
+                if is_seen == covered {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert_eq!(
+            mismatches, 0,
+            "MinimapFog::covers() must match unblurred FogGrid::shows() on every cell"
         );
     }
 

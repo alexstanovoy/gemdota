@@ -22,7 +22,9 @@ pub const PORTABLE_MAX_BUFFER_BYTES: u64 = 256 << 20;
 /// for offscreen blur passes, `<DOTAScenePanel>` render targets and films.
 pub const OVERLAY_DYNAMIC_SLOT_COUNT: u32 = 5;
 
-/// Most films that play at once: that of the hero under the pointer and that of the chosen one.
+/// Live dynamic film slots (`OverlayPageId::FILMS`): outside a match both serve hero films
+/// (hovered and selected); during a match one holds the minimap Fog of War overlay while the other
+/// serves a hero tooltip film.
 pub const MAX_FILMS: usize = OverlayPageId::FILMS.len();
 
 /// First static (pack/owned) overlay page ID (`0` = glyph atlas, then the dynamic slots).

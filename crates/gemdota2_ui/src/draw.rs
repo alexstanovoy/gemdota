@@ -90,6 +90,16 @@ pub enum Source {
     Offscreen(OffscreenSource),
 }
 
+/// Optional opacity mask texture sampled alongside a quad.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuadOpacityMask {
+    pub source: ImageSource,
+    pub uv_q16: [u32; 4],
+    pub strength: Ratio,
+    /// When true, mask by the texture's alpha channel only (ignoring RGB luminance).
+    pub alpha_only: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quad {
     pub panel: PanelId,
@@ -112,7 +122,7 @@ pub struct Quad {
     pub silhouette: bool,
     pub blend: BlendMode,
     pub gradient: Option<OverlayGradient>,
-    pub opacity_mask: Option<(Arc<str>, [u32; 4], Ratio)>,
+    pub opacity_mask: Option<QuadOpacityMask>,
     pub opacity_brush: Option<OverlayGradient>,
 }
 
@@ -1028,11 +1038,12 @@ fn emit_blur_composite(
             viewport,
             owner.geometry.transform.bounds(owner.geometry.rect),
         );
-        Some((
-            mask.path.clone(),
-            mask_uv_physical(bounds_q6, m_bounds),
-            mask.strength,
-        ))
+        Some(QuadOpacityMask {
+            source: ImageSource::Stock(mask.path.clone()),
+            uv_q16: mask_uv_physical(bounds_q6, m_bounds),
+            strength: mask.strength,
+            alpha_only: false,
+        })
     });
     let [x0, y0, x1, y1] = bounds_q6;
     stream.ops.push(Op::Quad(stream.quads.len() as u32));
@@ -1579,6 +1590,7 @@ fn emit(
         }
 
         // 4. Panel image (<Image>, DOTAPortrait, DOTAAbilityImage, DOTAItemImage, DOTAHeroImage).
+        let mut panel_image_mask: Option<(Rect, ImageSource, [u32; 4])> = None;
         if let Some(image) = &panel.image {
             let scaling = ImageScaling::parse(panel.attr("scaling"), &panel.kind);
             let nat = image.size(style.scale).or_else(|| {
@@ -1595,6 +1607,7 @@ fn emit(
                     Some(sub) => remap_uv_q16(sub, fit_uv),
                     None => fit_uv,
                 };
+                panel_image_mask = Some((draw_rect, image.source().clone(), uv_q16));
                 if let Some(sh) = style.img_shadow {
                     w.emit_img_shadow(
                         draw_rect,
@@ -1750,12 +1763,15 @@ fn emit(
             }
             w.clip = scissor(viewport, g.clip.intersect(g.bounds()));
             if map.fog.is_some() {
-                w.rect(
-                    g.content_box,
-                    Source::Image(ImageSource::Live(Arc::from(crate::hud::MINIMAP_FOG_LIVE))),
-                    [255; 4],
-                    [0; 4],
-                );
+                let fog_source =
+                    Source::Image(ImageSource::Live(Arc::from(crate::hud::MINIMAP_FOG_LIVE)));
+                if let Some((terrain_rect, mask_source, mask_uv)) = panel_image_mask {
+                    w.rect_alpha_masked(terrain_rect, fog_source, mask_source, mask_uv);
+                } else {
+                    w.rect(g.content_box, fog_source, [255; 4], [0; 4]);
+                }
+            } else if let Some(bare_lit) = map.bare_ground {
+                w.rect(g.content_box, Source::Solid, bare_lit, [0; 4]);
             }
             // Under the marks: nothing of theirs is lit by it.
             if let (Some(frustum), Some(picture)) = (map.frustum, &map.frustum_image) {
@@ -2142,9 +2158,15 @@ impl Writer<'_> {
             i64::from(tint[3]) * i64::from(self.effective_opacity.raw()),
             65536,
         ) as u8;
-        let opacity_mask = self.active_mask.as_ref().map(|(path, mrect, strength)| {
-            (path.clone(), mask_uv_for(spec.mask_rect, *mrect), *strength)
-        });
+        let opacity_mask =
+            self.active_mask
+                .as_ref()
+                .map(|(path, mrect, strength)| QuadOpacityMask {
+                    source: ImageSource::Stock(path.clone()),
+                    uv_q16: mask_uv_for(spec.mask_rect, *mrect),
+                    strength: *strength,
+                    alpha_only: false,
+                });
         let (filters, blend) = if self.suppress_root_effects {
             (Filters::NONE, BlendMode::Normal)
         } else {
@@ -2233,6 +2255,28 @@ impl Writer<'_> {
 
     fn rect(&mut self, rect: Rect, source: Source, tint: Color, radii: [i32; 4]) {
         self.part(rect, source, PaintRegion::FULL_UV, tint, radii);
+    }
+
+    fn rect_alpha_masked(
+        &mut self,
+        rect: Rect,
+        source: Source,
+        mask_source: ImageSource,
+        mask_uv: [u32; 4],
+    ) {
+        let len_before = self.stream.quads.len();
+        self.rect(rect, source, [255; 4], [0; 4]);
+        if self.stream.quads.len() > len_before
+            && let Some(quad) = self.stream.quads.last_mut()
+            && quad.opacity_mask.is_none()
+        {
+            quad.opacity_mask = Some(QuadOpacityMask {
+                source: mask_source,
+                uv_q16: mask_uv,
+                strength: Ratio::ONE,
+                alpha_only: true,
+            });
+        }
     }
 
     /// Health that is counted in hits: either what is left, or the parts that are not whole any more.

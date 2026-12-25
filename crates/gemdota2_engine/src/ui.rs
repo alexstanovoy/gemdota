@@ -1722,6 +1722,9 @@ impl MatchHud {
             terrain: terrain.clone(),
             sight: None,
             fog,
+            bare_ground: self
+                .minimap_is_bare
+                .then_some(gemdota2_assets::dota_7029_constants::MINIMAP_FOG.bare_lit),
             markers,
             pings,
             frustum: self.minimap_frustum,

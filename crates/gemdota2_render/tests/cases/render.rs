@@ -1587,6 +1587,7 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
             ycocg: false,
             uv: [0., 0., 1., 1.],
             strength: 1.0,
+            alpha_only: false,
         }),
         ..Quad::default()
     };
@@ -1663,6 +1664,7 @@ fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
         ycocg: false,
         uv: [0., 0., 1., 1.],
         strength: 1.0,
+        alpha_only: false,
     };
     let mut stops = [GradientStop::default(); 8];
     for (stop, level) in stops.iter_mut().zip([0.0, 1.0, 1.0]) {
