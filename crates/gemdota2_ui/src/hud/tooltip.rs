@@ -144,9 +144,11 @@ pub enum TooltipBody {
     Item(Details),
     Buff {
         name: LocKey,
-        description: LocKey,
-        seconds: Option<u16>,
+        description: Option<LocKey>,
+        /// Until it wears off, in tenths of a second.
+        left_tenths: Option<u32>,
         level: Option<u16>,
+        is_undispellable: bool,
         specials: Vec<SpecialValue>,
     },
     Gold {
@@ -595,20 +597,29 @@ impl Tooltips {
             TooltipBody::Buff {
                 name,
                 description,
-                seconds,
+                left_tenths,
                 level,
+                is_undispellable,
                 specials,
             } => {
                 ui.set_specials(id, *level, specials.clone())?;
                 ui.set_token(ui.resolve(id, "BuffName")?, Some(name.clone()))?;
-                ui.set_token(
-                    ui.resolve(id, "BuffDescription")?,
-                    Some(description.clone()),
-                )?;
-                ui.native_text(
-                    ui.resolve(id, "BuffDuration")?,
-                    seconds.map(|n| UiText::Clock(i32::from(n))),
-                )?;
+                // The game goes on in the same line where the text of an effect has a break.
+                let text = description.as_ref().and_then(|key| ui.locale().get(key));
+                let text = text.map(|text| text.replace('\n', " "));
+                ui.set_rich_html(ui.resolve(id, "BuffDescription")?, text.as_deref())?;
+                ui.toggle(id, "is_undispellable", *is_undispellable)?;
+                let left = left_tenths.map(|left| format!("{}.{}", left / 10, left % 10));
+                let level = level.map(|level| level.to_string());
+                for (label, pattern, number) in [
+                    ("BuffDuration", "DOTA_Hero_Tooltip_Duration", left),
+                    ("BuffLevel", "DOTA_Hero_Tooltip_Level", level),
+                ] {
+                    let label = ui.resolve(id, label)?;
+                    let text = number.map(|number| filled(ui, pattern, &number));
+                    let text = text.transpose()?;
+                    ui.native_text(label, text)?;
+                }
             }
             TooltipBody::Gold {
                 reliable,
@@ -1243,6 +1254,13 @@ const BOSS_TIMES: [&str; 2] = ["roshan_respawn_time", "tormentor_spawn_time"];
 fn is_glued(text: &str, value: &str) -> bool {
     let before = text.split_once(&format!("{{s:{value}}}"));
     before.is_some_and(|(before, _)| before.ends_with(|last: char| !last.is_whitespace()))
+}
+
+/// A stock text with `number` where it leaves a place for one.
+fn filled(ui: &Ui, pattern: &str, number: &str) -> Result<UiText, Error> {
+    let pattern = ui.token(pattern)?;
+    let text = ui.locale().get(&pattern).unwrap_or_default();
+    PlayerText::new(&text.replace("%s1", number)).map(UiText::Player)
 }
 
 /// The key of an order as the titles of the game have it behind its name.

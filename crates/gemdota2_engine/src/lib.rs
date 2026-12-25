@@ -60,7 +60,9 @@ pub mod api {
         talent_specials_from_core, told_by_badge, upgrade_specials_from_core,
     };
     #[cfg(any(test, feature = "snapshot"))]
-    pub use super::ui::{TooltipAuditEntry, all_tooltip_audit_entries};
+    pub use super::ui::{
+        EffectAuditEntry, TooltipAuditEntry, all_effect_audit_entries, all_tooltip_audit_entries,
+    };
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
         Perspective, ScanState, SceneBatch, SceneReader, SightCircle, TickContext, UnitSample,

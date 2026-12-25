@@ -2074,12 +2074,13 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
                 name,
                 description: loc
                     .token("DOTA_Tooltip_ability_axe_berserkers_call_Description")
-                    .unwrap(),
-                seconds: Some(62),
+                    .ok(),
+                left_tenths: Some(620),
                 level: None,
                 specials: Vec::new(),
+                is_undispellable: false,
             },
-            "1:02",
+            "Duration 62.0s",
         ),
         (
             "DOTATooltipGoldWindow",

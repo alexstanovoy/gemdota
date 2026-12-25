@@ -1,6 +1,6 @@
 //! Layout-owned text patterns. Slot values are inserted once and are never
 //! parsed as markup or as additional placeholders.
-use std::{collections::BTreeMap, fmt::Write, marker::PhantomData, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, fmt::Write, marker::PhantomData, sync::Arc};
 
 use heatel::keyvalues::{decode_text, ordered_localization_table};
 
@@ -840,7 +840,7 @@ impl Ui {
                             runs: &mut runs,
                         };
                         let is_share = is_percent_sign(binding.parts.get(part_idx + 1));
-                        has_sign = html.emit_special(levels, active_level, is_share)?;
+                        has_sign = html.emit_special(&levels, active_level, is_share)?;
                         continue;
                     } else {
                         text.push('%');
@@ -864,7 +864,7 @@ impl Ui {
                                 text: &mut text,
                                 runs: &mut runs,
                             };
-                            html.emit_special(levels, active_level, false)?;
+                            html.emit_special(&levels, active_level, false)?;
                             continue;
                         }
                         return None;
@@ -1304,7 +1304,7 @@ impl HtmlWriter<'_> {
                         lookup_special(self.rows, self.nodes, self.index, name)
                     {
                         let is_share = is_percent_sign(parts.get(index + 1));
-                        has_sign = self.emit_special(levels, active_level, is_share)?;
+                        has_sign = self.emit_special(&levels, active_level, is_share)?;
                     } else {
                         self.emit_plain(&format!("%{name}%"))?;
                     }
@@ -1425,27 +1425,68 @@ fn push_percent_parts(parts: &mut Vec<Part>, text: &str) {
     }
 }
 
+/// The numbers of a special by level, and the level that is shown.
+type Levels<'a> = (Cow<'a, [Arc<str>]>, Option<u16>);
+
 fn lookup_special<'a>(
     rows: &[crate::Panel],
     nodes: &'a [crate::Node],
     mut i: usize,
     name: &str,
-) -> Option<(&'a [Arc<str>], Option<u16>)> {
-    let modifier_prop_alias = name.strip_prefix(['d', 'D', 'f', 'F']).filter(|rest| {
-        rest.len() > "MODIFIER_PROPERTY_".len()
-            && rest[.."MODIFIER_PROPERTY_".len()].eq_ignore_ascii_case("MODIFIER_PROPERTY_")
-    });
+) -> Option<Levels<'a>> {
+    let property = name
+        .split_at_checked(1)
+        .and_then(|(print, rest)| Some((Print::of(print)?, rest)))
+        .filter(|(_, rest)| {
+            rest.len() > "MODIFIER_PROPERTY_".len()
+                && rest[.."MODIFIER_PROPERTY_".len()].eq_ignore_ascii_case("MODIFIER_PROPERTY_")
+        });
     loop {
         let binding = &nodes[i].binding;
-        if let Some(entry) = binding.specials.iter().find(|entry| {
-            !entry.levels.is_empty()
-                && (entry.name.eq_ignore_ascii_case(name)
-                    || modifier_prop_alias
-                        .is_some_and(|alias| entry.name.eq_ignore_ascii_case(alias)))
-        }) {
-            return Some((&entry.levels, binding.special_level));
+        let specials = || {
+            let specials = binding.specials.iter();
+            specials.filter(|entry| !entry.levels.is_empty())
+        };
+        if let Some(entry) = specials().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
+            return Some((Cow::Borrowed(&entry.levels), binding.special_level));
+        }
+        if let Some((print, property)) = property
+            && let Some(entry) = specials().find(|entry| entry.name.eq_ignore_ascii_case(property))
+        {
+            let printed = entry.levels.iter().map(|number| print.of_number(number));
+            return Some((Cow::Owned(printed.collect()), binding.special_level));
         }
         i = rows[i].parent?.index();
+    }
+}
+
+/// How a text prints the number of a property, by the letter before its name.
+#[derive(Clone, Copy)]
+enum Print {
+    Whole,
+    OneDecimal,
+}
+
+impl Print {
+    fn of(letter: &str) -> Option<Self> {
+        match letter {
+            "d" | "D" => Some(Self::Whole),
+            "f" | "F" => Some(Self::OneDecimal),
+            _ => None,
+        }
+    }
+
+    fn of_number(self, number: &Arc<str>) -> Arc<str> {
+        let Ok(value) = number.parse::<f64>() else {
+            return number.clone();
+        };
+        match self {
+            Self::Whole => match value.trunc().to_string().as_str() {
+                "-0" => "0".into(),
+                whole => whole.into(),
+            },
+            Self::OneDecimal => format!("{value:.1}").into(),
+        }
     }
 }
 

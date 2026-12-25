@@ -1,21 +1,22 @@
 //! Hover-driven stock Panorama tooltips built strictly from displayed HUD
 //! state, `dotaoss_core` metadata, and mounted stock localization tables.
+use super::worth::{Ask, Worth};
 use crate::api::{TickRate, WorldFrame};
 use alloc::{
     boxed::Box, collections::BTreeMap, format, string::String, string::ToString, sync::Arc,
     vec::Vec,
 };
 use dotaoss_core::{
-    AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectSource, EffectStat,
+    AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectDef, EffectSource, EffectStat,
     HERO_LEVELUP, Laying, Pierces, SCEPTER_BONUS, SHARD_BONUS, TargetTeam, UnitTargets,
-    ability_data, effect_source, effect_stat, hero_data, rules, upgrade_option,
+    ability_data, effect_source, hero_data, rules, upgrade_option,
 };
 use dotaoss_proto::{
     AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
     NeutralEquipmentView, PlayerView, Talents, UnitView,
 };
 use gemdota2_assets::{Aghanim, HeroScriptMeta};
-use gemdota2_ui::{Image, LocKey, PanelId, PlayerText, SpecialValue, Target, Ui, hud};
+use gemdota2_ui::{Image, LocKey, Locale, PanelId, PlayerText, SpecialValue, Target, Ui, hud};
 
 /// Live hero progression state driving dynamic talent, Scepter, Shard, and hero-level
 /// tooltip value resolution directly from `dotaoss_core`.
@@ -1581,57 +1582,155 @@ fn buff_tooltip(ui: &Ui, q: BuffQuery<'_>, rate: TickRate) -> Option<hud::Toolti
         .caster
         .and_then(|cid| q.frame.unit(cid))
         .map(|u| u.observation());
-    let base = format!("DOTA_Tooltip_{}", def.key);
-    let (name, description) = match (
-        opt_token(ui, &base),
-        opt_token(ui, &format!("{base}_Description")),
-    ) {
-        (Some(n), Some(d)) => (n, d),
-        (n, d) => {
-            let fallback_prefix =
-                effect.inflictor.and_then(|inf| match inf {
-                    Inflictor::Ability(ab) => dotaoss_core::ability_def(ab)
-                        .map(|a| format!("DOTA_Tooltip_ability_{}", a.key)),
-                    Inflictor::Item(it) => dotaoss_core::item_def(it)
-                        .map(|i| format!("DOTA_Tooltip_ability_{}", i.key)),
-                    _ => None,
-                });
-            let name = n.or_else(|| fallback_prefix.as_deref().and_then(|p| opt_token(ui, p)))?;
-            let desc = d
-                .or_else(|| {
-                    fallback_prefix
-                        .as_deref()
-                        .and_then(|p| opt_token(ui, &format!("{p}_Description")))
-                })
-                .unwrap_or_else(|| name.clone());
-            (name, desc)
-        }
-    };
-    let (inflictor_key, level) = resolve_effect_inflictor(def.key, effect, q.unit, caster);
-    let mut specials = Vec::new();
-    if let Some(key) = inflictor_key {
-        let caster_ctx = HeroBonusContext::from_views(q.frame, None, caster.or(Some(q.unit)));
-        if let Some(item_id) = dotaoss_core::item_by_key(key) {
-            specials = item_specials_from_core(item_id, rate, &[], &[]);
-        } else {
-            specials = ability_specials_from_core(key, &caster_ctx, &[], &[]);
-        }
-    }
-    if let Some(raw_desc) = ui.locale().get(&description) {
-        synthesize_modifier_properties(raw_desc, q.unit, caster, effect, level, &mut specials);
-    }
-    let seconds = effect.ticks_left.map(|t| ticks_to_secs(t.count(), rate));
+    let held = HeroBonusContext::from_views(q.frame, None, caster.or(Some(q.unit)));
+    let words = effect_words(ui.locale(), def, effect, q.unit, caster, &held, rate)?;
+    let left_tenths = effect.ticks_left.map(|t| ticks_to_tenths(t.count(), rate));
     Some(hud::Tooltip {
         target: target(ui, q.panel)?,
         side: edge(ui, q.panel, q.panel, hud::Edge::Right),
         body: hud::TooltipBody::Buff {
-            name,
-            description,
-            seconds,
-            level,
-            specials,
+            name: words.name,
+            description: words.description,
+            left_tenths,
+            level: words.level,
+            is_undispellable: words.is_undispellable,
+            specials: words.specials,
         },
     })
+}
+
+/// What the tooltip of an effect says, and the numbers that stand in it.
+struct EffectWords {
+    name: LocKey,
+    /// Absent for an effect whose text has a number that nothing here knows.
+    description: Option<LocKey>,
+    /// Of the ability that laid it. An item's level is not told.
+    level: Option<u16>,
+    is_undispellable: bool,
+    specials: Vec<SpecialValue>,
+}
+
+/// The words of `effect` on `wearer`, by whom `caster` is, and what the hero that laid it holds.
+fn effect_words(
+    locale: &Locale,
+    def: &EffectDef,
+    effect: &EffectView,
+    wearer: &UnitView,
+    caster: Option<&UnitView>,
+    held: &HeroBonusContext,
+    rate: TickRate,
+) -> Option<EffectWords> {
+    let token = |key: &str| locale.token(key).ok();
+    let words = names_of_effect(def.key).find_map(|name| {
+        let base = format!("DOTA_Tooltip_{name}");
+        Some((token(&base)?, token(&format!("{base}_Description"))))
+    });
+    // An effect without words of its own is called after what laid it, and nothing more is told.
+    let laid_by = || {
+        let key = match effect.inflictor? {
+            Inflictor::Ability(ability) => dotaoss_core::ability_def(ability)?.key,
+            Inflictor::Item(item) => dotaoss_core::item_def(item)?.key,
+            _ => return None,
+        };
+        Some((token(&format!("DOTA_Tooltip_ability_{key}"))?, None))
+    };
+    let (name, description) = words.or_else(laid_by)?;
+    let (inflictor_key, level) = resolve_effect_inflictor(def.key, effect, wearer, caster);
+    let mut specials = Vec::new();
+    // What an item gives to its bearer is told of with a plus, and is not what its effect does.
+    let mut given = Vec::new();
+    if let Some(key) = inflictor_key {
+        let is_given = |special: &SpecialValue| {
+            let label = format!("DOTA_Tooltip_ability_{key}_{}", special.name);
+            let label = token(&label).and_then(|label| locale.get(&label));
+            label.is_some_and(|label| label.starts_with('+'))
+        };
+        (given, specials) = match dotaoss_core::item_by_key(key) {
+            Some(item) => {
+                let all = item_specials_from_core(item, rate, &[], &[]);
+                all.into_iter().partition(is_given)
+            }
+            None => (given, ability_specials_from_core(key, held, &[], &[])),
+        };
+    }
+    let is_told = |description: &LocKey| {
+        locale.get(description).is_some_and(|text| {
+            synthesize_modifier_properties(text, wearer, caster, effect, level, &mut specials)
+        })
+    };
+    let description = description.filter(is_told);
+    specials.extend(given);
+    let laid_by_ability = inflictor_key.and_then(ability_data);
+    Some(EffectWords {
+        name,
+        description,
+        level: level.filter(|_| laid_by_ability.is_some()),
+        is_undispellable: laid_by_ability.is_some_and(|data| data.dispel == Dispel::No),
+        specials,
+    })
+}
+
+/// What the texts of the game can call an effect: by its own name, without the word that says that an
+/// item lays it, or without the last word, which tells the parts of one effect from each other.
+fn names_of_effect(key: &str) -> impl Iterator<Item = String> {
+    let of_item = key.split_once("_item_");
+    let of_item = of_item.map(|(kind, name)| format!("{kind}_{name}"));
+    let whole = key.rsplit_once('_').map(|(whole, _)| whole.to_string());
+    [Some(key.to_string()), of_item, whole]
+        .into_iter()
+        .flatten()
+}
+
+/// What the tooltip of one effect says of it, with each number in its place.
+#[cfg(any(test, feature = "snapshot"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectAuditEntry {
+    pub effect: dotaoss_proto::EffectId,
+    /// The words that the game has for it, whether all of its numbers are known or not.
+    pub text: Option<LocKey>,
+    /// Absent where the tooltip shows a name alone.
+    pub description: Option<LocKey>,
+    pub level: Option<u16>,
+    pub specials: Vec<SpecialValue>,
+}
+
+/// What the tooltip of every effect with words says on `wearer`, laid by nobody that is seen.
+#[cfg(any(test, feature = "snapshot"))]
+pub fn all_effect_audit_entries(
+    locale: &Locale,
+    wearer: &UnitView,
+    rate: TickRate,
+) -> Vec<EffectAuditEntry> {
+    let known = (0..=u16::MAX).map(dotaoss_proto::EffectId);
+    let known = known.filter_map(|id| dotaoss_core::effect_def(id).filter(|def| def.id == id));
+    let shown = known.filter(|def| !def.retired && !def.hidden);
+    let plain = HeroBonusContext::default();
+    let entry = |def: &EffectDef| {
+        let effect = EffectView {
+            id: def.id,
+            ticks_left: None,
+            stacks: None,
+            caster: None,
+            inflictor: None,
+            ticks_total: None,
+            effective_controls: 0,
+        };
+        let words = effect_words(locale, def, &effect, wearer, None, &plain, rate)?;
+        let mut texts = names_of_effect(def.key);
+        let text = texts.find_map(|name| {
+            let named = locale.token(&format!("DOTA_Tooltip_{name}")).is_ok();
+            let text = locale.token(&format!("DOTA_Tooltip_{name}_Description"));
+            named.then_some(text.ok())
+        });
+        Some(EffectAuditEntry {
+            effect: def.id,
+            text: text.flatten(),
+            description: words.description,
+            level: words.level,
+            specials: words.specials,
+        })
+    };
+    shown.filter_map(entry).collect()
 }
 
 fn ability_level_on(unit: &UnitView, ab: AbilityId) -> Option<u16> {
@@ -1728,48 +1827,6 @@ fn format_hundredths(hundredths: i64) -> String {
     }
 }
 
-fn is_metadata_special(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("ability")
-        || matches!(
-            lower.as_str(),
-            "duration"
-                | "cast_point"
-                | "cast_range"
-                | "cooldown"
-                | "mana_cost"
-                | "should_stack"
-                | "linkedspecialbonus"
-        )
-}
-
-fn special_value_at(
-    specials: &[SpecialValue],
-    level: Option<u16>,
-    needles: &[&str],
-) -> Option<String> {
-    let idx = level
-        .and_then(|l| usize::from(l).checked_sub(1))
-        .unwrap_or(0);
-    for needle in needles {
-        if let Some(sv) = specials.iter().find(|s| {
-            !is_metadata_special(&s.name)
-                && s.name.to_ascii_lowercase().contains(needle)
-                && !s.levels.is_empty()
-        }) {
-            let chosen = sv.levels.get(idx).or_else(|| sv.levels.last())?;
-            return Some(chosen.as_ref().to_string());
-        }
-    }
-    None
-}
-
-fn parse_i32_prefix(raw: &str) -> Option<i32> {
-    let trimmed = raw.trim().trim_end_matches('%');
-    let head = trimmed.split('.').next()?;
-    head.parse::<i32>().ok()
-}
-
 fn build_effect_laying(
     unit: &UnitView,
     caster: Option<&UnitView>,
@@ -1825,7 +1882,7 @@ fn build_effect_laying(
     laying
 }
 
-fn effect_stat_hundredths(prop: &str, s: &EffectStat) -> Option<i64> {
+pub(super) fn effect_stat_hundredths(prop: &str, s: &EffectStat) -> Option<i64> {
     let d = &s.delta;
     let fx100 = |f: Fixed| (i64::from(f.raw) * 100) >> 16;
     let val = match prop {
@@ -1889,39 +1946,9 @@ fn clause_implies_magnitude(raw_desc: &str, token_start: usize) -> bool {
         || clause.contains("minus")
 }
 
-fn tooltip_context_needles(
-    raw_desc: &str,
-    token_start: usize,
-    token_end: usize,
-) -> &'static [&'static str] {
-    let lo = raw_desc[..token_start]
-        .rfind(['.', '\n'])
-        .map_or(0, |pos| pos + 1);
-    let hi = raw_desc[token_end..]
-        .find(['.', '\n'])
-        .map_or(raw_desc.len(), |rel| token_end + rel);
-    let ctx = raw_desc[lo..hi].to_ascii_lowercase();
-    if ctx.contains("damage per second") || ctx.contains("per second") && ctx.contains("damage") {
-        &["damage_per_second", "burn_damage", "dps", "damage"]
-    } else if ctx.contains("damage") {
-        &["damage_per_second", "bonus_damage", "damage"]
-    } else if ctx.contains("armor") {
-        &["bonus_armor", "armor_reduction", "armor"]
-    } else if ctx.contains("slow") || ctx.contains("movement speed") || ctx.contains("move speed") {
-        &["slow", "move_speed", "movespeed", "speed"]
-    } else if ctx.contains("attack speed") {
-        &["attack_speed", "attackspeed"]
-    } else if ctx.contains("block") || ctx.contains("barrier") || ctx.contains("shield") {
-        &["block", "barrier", "shield"]
-    } else if ctx.contains("health") || ctx.contains("regen") || ctx.contains("heal") {
-        &["hp_regen", "health_regen", "heal", "health"]
-    } else if ctx.contains("mana") {
-        &["mana_regen", "mana"]
-    } else {
-        &[]
-    }
-}
-
+/// Puts the number of every property that `raw_desc` names into `specials`, and says whether all of
+/// them are known. A nought is not: it is what the rules have for a value that a talent, a facet or an
+/// upgrade gives, and an effect that changes nothing would not be there.
 fn synthesize_modifier_properties(
     raw_desc: &str,
     unit: &UnitView,
@@ -1929,259 +1956,81 @@ fn synthesize_modifier_properties(
     effect: &EffectView,
     level: Option<u16>,
     specials: &mut Vec<SpecialValue>,
-) {
+) -> bool {
     let harmful = dotaoss_core::effect_def(effect.id).is_some_and(|d| d.harmful);
     let laying = build_effect_laying(unit, caster, effect, harmful, level);
-    let stat = effect_stat(effect.id, &laying);
-
-    let bytes = raw_desc.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'%' {
-            i += 1;
+    let worth = Worth::of(effect, unit, &laying, level);
+    let mut told = Vec::new();
+    let mut is_known = true;
+    for (at, property) in properties(raw_desc) {
+        let is_same = |special: &SpecialValue| special.name.eq_ignore_ascii_case(property);
+        if told.iter().any(is_same) {
             continue;
         }
-        let token_pos = i;
-        let start = i + 1;
-        let Some(rel_end) = bytes[start..].iter().position(|&b| b == b'%') else {
-            break;
+        let change = property[PROPERTY.len()..].to_ascii_uppercase();
+        let by_rules = worth.told(&change, raw_desc).map(|hundredths| {
+            let is_size = hundredths < 0 && clause_implies_magnitude(raw_desc, at);
+            format_hundredths(if is_size { -hundredths } else { hundredths })
+        });
+        let ask = Ask {
+            change: &change,
+            text: raw_desc,
+            at,
+            wearer: unit,
+            stacks: effect.stacks,
+            harmful,
+            level,
         };
-        let end = start + rel_end;
-        i = end + 1;
-        if end == start {
+        let number = by_rules.or_else(|| ask.of_script(specials));
+        let is_change = |number: &str| number.contains(|digit| matches!(digit, '1'..='9'));
+        let Some(number) = number.filter(|number| is_change(number)) else {
+            is_known = false;
             continue;
-        }
-        let token = &raw_desc[start..end];
-        let body = token
-            .strip_prefix(['d', 'D', 'f', 'F'])
-            .filter(|r| {
-                r.len() > "MODIFIER_PROPERTY_".len()
-                    && r[.."MODIFIER_PROPERTY_".len()].eq_ignore_ascii_case("MODIFIER_PROPERTY_")
-            })
-            .unwrap_or(token);
-        if body.len() <= "MODIFIER_PROPERTY_".len()
-            || !body[.."MODIFIER_PROPERTY_".len()].eq_ignore_ascii_case("MODIFIER_PROPERTY_")
-        {
-            continue;
-        }
-        let key_lower = body.to_ascii_lowercase();
-        if specials
-            .iter()
-            .any(|s| s.name.eq_ignore_ascii_case(&key_lower))
-        {
-            continue;
-        }
-        let prop = &body["MODIFIER_PROPERTY_".len()..].to_ascii_uppercase();
-        let resolved: String =
-            if let Some(h) = stat.as_ref().and_then(|s| effect_stat_hundredths(prop, s)) {
-                let shaped = if h < 0 && clause_implies_magnitude(raw_desc, token_pos) {
-                    -h
-                } else {
-                    h
-                };
-                format_hundredths(shaped)
-            } else {
-                resolve_modifier_fallback(
-                    prop,
-                    ModifierFallbackCtx {
-                        raw_desc,
-                        token_pos,
-                        token_end: end + 1,
-                        unit,
-                        effect,
-                        harmful,
-                        level,
-                    },
-                    specials,
-                )
-            };
-        specials.push(SpecialValue {
-            name: Arc::from(key_lower),
-            levels: alloc::vec![Arc::from(resolved)],
+        };
+        let shown = match number.split_once('.') {
+            Some((whole, _)) if raw_desc[at + 1..].starts_with(['d', 'D']) => whole,
+            _ => &number,
+        };
+        is_known &= is_change(shown);
+        told.push(SpecialValue {
+            name: Arc::from(property.to_ascii_lowercase()),
+            levels: alloc::vec![Arc::from(number)],
         });
     }
+    specials.extend(told);
+    // How the game prints a number with a minus before its letter is not known.
+    is_known && !raw_desc.contains("%-")
 }
 
-struct ModifierFallbackCtx<'a> {
-    raw_desc: &'a str,
-    token_pos: usize,
-    token_end: usize,
-    unit: &'a UnitView,
-    effect: &'a EffectView,
-    harmful: bool,
-    level: Option<u16>,
-}
+const PROPERTY: &str = "MODIFIER_PROPERTY_";
 
-fn resolve_modifier_fallback(
-    prop: &str,
-    ctx: ModifierFallbackCtx<'_>,
-    specials: &[SpecialValue],
-) -> String {
-    let ModifierFallbackCtx {
-        raw_desc,
-        token_pos,
-        token_end,
-        unit,
-        effect,
-        harmful,
-        level,
-    } = ctx;
-    match prop {
-        "STATS_STRENGTH_BONUS" | "EXTRA_STRENGTH_BONUS" => {
-            if let Some(pct_str) = special_value_at(
-                specials,
-                level,
-                &["armor_pct_as_strength", "strength_per_armor"],
-            ) && let Some(pct) = parse_i32_prefix(&pct_str)
-            {
-                let bonus =
-                    ((i64::from(unit.armor.raw).max(0) * i64::from(pct)) / 100 + 32768) >> 16;
-                bonus.to_string()
-            } else {
-                special_value_at(
-                    specials,
-                    level,
-                    &["bonus_strength", "strength_bonus", "strength", "all_stats"],
-                )
-                .unwrap_or_else(|| effect.stacks.unwrap_or(0).to_string())
+/// Every property that a text names between percent signs, without the letter that says how it is
+/// printed, and where it stands.
+fn properties(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut from = 0;
+    core::iter::from_fn(move || {
+        while let Some(at) = text[from..].find('%') {
+            let at = from + at;
+            let name = &text[at + 1..];
+            let Some(end) = name.find('%') else {
+                break;
+            };
+            let name = &name[..end];
+            // A percent sign that stands for itself opens no name.
+            let is_name = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            from = if is_name { at + end + 2 } else { at + 1 };
+            let is_property = |name: &&str| {
+                let start = name.get(..PROPERTY.len());
+                name.len() > PROPERTY.len()
+                    && start.is_some_and(|start| start.eq_ignore_ascii_case(PROPERTY))
+            };
+            let bare = name.strip_prefix(['d', 'D', 'f', 'F']);
+            if let Some(name) = bare.filter(is_property).or(Some(name).filter(is_property)) {
+                return Some((at, name));
             }
         }
-        "STATS_AGILITY_BONUS" => {
-            special_value_at(specials, level, &["bonus_agility", "agility", "all_stats"])
-                .unwrap_or_else(|| effect.stacks.unwrap_or(0).to_string())
-        }
-        "STATS_INTELLECT_BONUS" => special_value_at(
-            specials,
-            level,
-            &[
-                "bonus_intellect",
-                "bonus_intelligence",
-                "intellect",
-                "all_stats",
-            ],
-        )
-        .unwrap_or_else(|| effect.stacks.unwrap_or(0).to_string()),
-        "PHYSICAL_ARMOR_BONUS" => special_value_at(
-            specials,
-            level,
-            &[
-                "armor_reduction",
-                "bonus_armor",
-                "armor_bonus",
-                "armor_debuff",
-                "armor",
-            ],
-        )
-        .or_else(|| effect.stacks.map(|s| s.to_string()))
-        .unwrap_or_else(|| "0".to_string()),
-        "HEALTH_REGEN_CONSTANT" => special_value_at(
-            specials,
-            level,
-            &["bonus_hp_regen", "health_regen", "hp_regen", "regen"],
-        )
-        .or_else(|| effect.stacks.map(|s| s.to_string()))
-        .unwrap_or_else(|| "0".to_string()),
-        "HEALTH_REGEN_PERCENTAGE" => special_value_at(
-            specials,
-            level,
-            &["hp_regen_pct", "health_regen_pct", "regen_pct", "heal_pct"],
-        )
-        .unwrap_or_else(|| "0".to_string()),
-        "MANA_REGEN_TOTAL_PERCENTAGE" | "MANA_REGEN_CONSTANT" => {
-            special_value_at(specials, level, &["mana_regen_pct", "mana_regen"])
-                .unwrap_or_else(|| "0".to_string())
-        }
-        "TOOLTIP" | "TOOLTIP2" => {
-            let ctx_needles = tooltip_context_needles(raw_desc, token_pos, token_end);
-            special_value_at(specials, level, ctx_needles)
-                .or_else(|| effect.stacks.map(|s| s.to_string()))
-                .or_else(|| {
-                    let idx = level
-                        .and_then(|l| usize::from(l).checked_sub(1))
-                        .unwrap_or(0);
-                    specials
-                        .iter()
-                        .find(|s| !is_metadata_special(&s.name) && !s.levels.is_empty())
-                        .and_then(|s| s.levels.get(idx).or_else(|| s.levels.last()))
-                        .map(|v| v.as_ref().to_string())
-                })
-                .unwrap_or_else(|| "0".to_string())
-        }
-        _ => {
-            let needles: &[&str] = if prop.contains("MOVESPEED") {
-                if harmful {
-                    &[
-                        "movespeed_slow",
-                        "movement_slow",
-                        "move_speed_slow",
-                        "slow",
-                        "move_speed",
-                        "movespeed",
-                        "speed",
-                    ]
-                } else {
-                    &[
-                        "bonus_move_speed",
-                        "bonus_movespeed",
-                        "bonus_speed",
-                        "movespeed_bonus",
-                        "move_speed",
-                        "movespeed",
-                        "speed",
-                    ]
-                }
-            } else if prop.contains("ATTACKSPEED") {
-                if harmful {
-                    &[
-                        "attack_speed_slow",
-                        "attackspeed_slow",
-                        "attack_slow",
-                        "attack_speed",
-                        "attackspeed",
-                    ]
-                } else {
-                    &[
-                        "bonus_attack_speed",
-                        "bonus_attackspeed",
-                        "attack_speed",
-                        "attackspeed",
-                        "bonus_as",
-                    ]
-                }
-            } else if prop.contains("SPELL_AMPLIFY") {
-                &["spell_amp", "spell_amplify", "bonus_spell_amp"]
-            } else if prop.contains("DAMAGE") {
-                &[
-                    "incoming_damage",
-                    "damage_reduction",
-                    "bonus_damage",
-                    "damage_pct",
-                    "damage",
-                ]
-            } else if prop.contains("MAGICAL_RESISTANCE") {
-                &["magic_resist", "magical_resist", "bonus_magic"]
-            } else if prop.contains("STATUS_RESISTANCE") {
-                &["status_resist"]
-            } else if prop.contains("SLOW_RESISTANCE") {
-                &["slow_resist"]
-            } else if prop.contains("EVASION") {
-                &["evasion"]
-            } else if prop.contains("RANGE") {
-                &["range"]
-            } else if prop.contains("COOLDOWN") {
-                &["cooldown"]
-            } else if prop.contains("HEALTH") {
-                &["health", "hp"]
-            } else if prop.contains("MANA") {
-                &["mana"]
-            } else {
-                &[]
-            };
-            special_value_at(specials, level, needles)
-                .or_else(|| effect.stacks.map(|s| s.to_string()))
-                .unwrap_or_else(|| "0".to_string())
-        }
-    }
+        None
+    })
 }
 
 fn topbar_tooltip(
@@ -2264,6 +2113,7 @@ fn topbar_tooltip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dotaoss_core::effect_stat;
     use dotaoss_proto::{
         AbilityView, ActivityView, Angle, Attributes, EffectId, EntityId, GameSpan, SlotId,
         StatusFlags, Team, Ticks, UnitKind, Vec2,

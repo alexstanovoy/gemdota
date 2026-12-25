@@ -12,6 +12,7 @@ mod shop;
 mod spell_card;
 mod tooltip;
 mod upgrade_choice;
+mod worth;
 use crate::api::{
     AbilityKeybind, Action, CastSlot, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome,
     PauseRight, Perspective, Phase, Presented, Speed, TalentPick, Tick, TickRate, WorldFrame,
@@ -35,12 +36,14 @@ use item_face::ItemArt;
 pub use item_face::ItemFaces;
 pub use minimap::{HeroMark, HeroMarks, MinimapIcons};
 pub use shop::{Gift, Purchase, PurchaseAvailability, Quote, QuoteParts};
+#[cfg(any(test, feature = "snapshot"))]
+pub use tooltip::{
+    EffectAuditEntry, TooltipAuditEntry, all_effect_audit_entries, all_tooltip_audit_entries,
+};
 pub use tooltip::{
     HeroBonusContext, ability_specials_from_core, hero_ability_tooltip, item_specials_from_core,
     talent_specials_from_core, upgrade_specials_from_core,
 };
-#[cfg(any(test, feature = "snapshot"))]
-pub use tooltip::{TooltipAuditEntry, all_tooltip_audit_entries};
 
 // Ability buttons use 0..N, topbar focus portraits use TOP_FOCUS_BASE + slot,
 // shop products use 1<<16 + item, shop UI controls use 1<<17 + idx,
