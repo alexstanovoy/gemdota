@@ -101,9 +101,28 @@ impl PlayedPage {
         };
         played.set_display([width, height], 1.0)?;
         played.wait_for(IS_READY)?;
-        played.page.eval_async_json(WITNESS)?;
-        played.wait_for("Boolean(window.__client)")?;
+        played.watch()?;
         Ok(played)
+    }
+
+    fn watch(&mut self) -> Result<(), CaptureError> {
+        self.page.eval_async_json(WITNESS)?;
+        self.wait_for("Boolean(window.__client)").map(drop)
+    }
+
+    /// Load the page anew, as a player does, and wait for its first screen.
+    pub fn reload(&mut self) -> Result<(), CaptureError> {
+        self.eval("window.__isLeft = true")?;
+        self.page.call("Page.reload", json!({}))?;
+        let is_new = format!("!window.__isLeft && ({IS_READY}) || null");
+        let page = &mut self.page;
+        // Nobody answers for a page that is on its way out.
+        let found = wait_until(|| {
+            let shown = page.eval_json(&is_new).unwrap_or_default();
+            Ok((shown == true).then_some(()))
+        })?;
+        found.ok_or_else(|| CaptureError::Web("the page never came back".into()))?;
+        self.watch()
     }
 
     /// Show the page on a display of so many pixels of a page, each of which has `density` of its own.

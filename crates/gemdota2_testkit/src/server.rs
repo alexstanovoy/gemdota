@@ -8,7 +8,7 @@ use dotaoss_proto::{
 use dotaoss_server::{
     chat::ChatOpts,
     game_loop::{self, MatchEnd, ServerOpts},
-    net::DEFAULT_MESSAGES_PER_SEC,
+    net::{DEFAULT_MESSAGES_PER_SEC, Listeners, WsListener},
     outside::{Clock as ServerClock, Outside, StopRequest, VirtualClock},
     spectators::Spectators,
 };
@@ -31,6 +31,8 @@ const IO_GUARD: Duration = gemdota2_scratch::hang_guard();
 
 pub struct Server {
     address: SocketAddr,
+    /// Where it takes the sockets of pages.
+    web_address: SocketAddr,
     stop: Arc<AtomicBool>,
     task: Option<JoinHandle<io::Result<MatchEnd>>>,
 }
@@ -111,6 +113,10 @@ impl Server {
         self.address
     }
 
+    pub fn web_address(&self) -> SocketAddr {
+        self.web_address
+    }
+
     pub fn connect_wire(&self) -> RawWire {
         let mut wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
         wire.set_read_timeout(Some(IO_GUARD)).unwrap();
@@ -157,22 +163,36 @@ impl Server {
         })
     }
 
+    /// A match that goes on by itself, as on any server that a page can ask. Nobody has to end a turn.
+    pub fn realtime() -> Self {
+        let options = ServerOpts {
+            mode: TickMode::Realtime,
+            max_connections: Some(4),
+            ..solo_options()
+        };
+        Self::start_on(ServerClock::Wall, options)
+    }
+
     fn start(options: ServerOpts) -> Self {
+        Self::start_on(ServerClock::Virtual(VirtualClock::new()), options)
+    }
+
+    fn start_on(clock: ServerClock, options: ServerOpts) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("local test listener");
         let address = listener.local_addr().unwrap();
+        let pages = TcpListener::bind(("127.0.0.1", 0)).expect("local listener for pages");
+        let web_address = pages.local_addr().unwrap();
+        let listeners = Listeners::with_websocket(listener, WsListener::new(pages, None));
         let stop = Arc::new(AtomicBool::new(false));
-        let outside = Outside::on_clock(
-            None,
-            StopRequest::on(stop.clone()),
-            ServerClock::Virtual(VirtualClock::new()),
-        );
+        let outside = Outside::on_clock(None, StopRequest::on(stop.clone()), clock);
         let task = thread::Builder::new()
             .name("scenario-server".into())
             .stack_size(8 * 1024 * 1024)
-            .spawn(move || game_loop::run_with(listener, options, outside))
+            .spawn(move || game_loop::run_with(listeners, options, outside))
             .expect("start server");
         Self {
             address,
+            web_address,
             stop,
             task: Some(task),
         }
@@ -322,6 +342,11 @@ pub struct RawWire {
 }
 
 impl RawWire {
+    /// Send a frame that somebody else has made.
+    pub fn send_frame(&mut self, frame: &[u8]) -> io::Result<()> {
+        self.wire.write_all(frame)
+    }
+
     pub fn send(&mut self, msg: &dotaoss_proto::ClientMsg) -> io::Result<()> {
         let bytes = encode_frame_to_vec(msg).map_err(|e| io::Error::other(e.to_string()))?;
         self.wire.write_all(&bytes)
@@ -482,16 +507,17 @@ impl Client {
     ) {
         let mut pings = 0;
         let mut last = None;
-        for _ in 0..128 {
+        let mut told = 0;
+        // It pings once a second, also while the test is busy with something else.
+        while told < 128 && pings < IO_GUARD.as_secs() {
             if predicate(&self.app) {
                 return;
             }
             let message = self.receive();
             if matches!(message, ServerMsg::Ping) {
                 pings += 1;
-                if pings == 8 {
-                    break;
-                }
+            } else {
+                told += 1;
             }
             last = Some(std::mem::discriminant(&message));
             // Distinct causal receipts get one ns in the script. Complete ticks

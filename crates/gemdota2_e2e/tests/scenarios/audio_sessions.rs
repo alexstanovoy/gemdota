@@ -287,9 +287,9 @@ fn a_meteor_is_heard_on_in_a_match_whose_connection_stalled() {
     );
 }
 
-/// The button opens a session of its own, and a match under way has no seat for whoever asks for one
-/// so. Nothing is heard of the match before, and nothing of it is known in the next, though that has
-/// the same number and the same seat.
+/// The button opens a session of its own, which asks for the seat of the one before. Another match has
+/// no seat for its key. Nothing is heard of the match before, and nothing of it is known in the next,
+/// though that has the same number and the same seat.
 #[test]
 fn the_reconnect_button_ends_a_meteor_and_the_session_after_it_knows_of_no_cast() {
     let cast = taped().cast;

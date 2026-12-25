@@ -44,9 +44,10 @@ heatel = { workspace = true, features = ["world", "panorama", "particle", "talke
 gemdota2_engine = { workspace = true, features = ["snapshot"] }
 gemdota2_feed = { workspace = true, features = ["snapshot"] }
 dotaoss_proto.workspace = true
+rustix = { workspace = true, features = ["std", "net"] }
 dotaoss_core.workspace = true
 dotaoss_replay = { workspace = true, features = ["reader", "writer"] }
-dotaoss_server.workspace = true
+dotaoss_server = { workspace = true, features = ["websocket"] }
 gemdota2_assets = { workspace = true, optional = true }
 gemdota2_cooker = { workspace = true, optional = true }
 gemdota2_present = { workspace = true, optional = true }

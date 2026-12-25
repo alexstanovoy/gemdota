@@ -43,7 +43,7 @@ fn panel_center_px(ui: &gemdota2_ui::Ui, id: &str) -> [u32; 2] {
     ]
 }
 
-fn click_panel(client: &mut PresentationClient, clock: &mut Clock<Manual>, id: &str) {
+pub(super) fn click_panel(client: &mut PresentationClient, clock: &mut Clock<Manual>, id: &str) {
     let px = panel_center_px(client.active_ui().expect("active ui"), id);
     clock.port_mut().nanos += 1_000_000;
     let t1 = clock.now().unwrap();
@@ -73,7 +73,7 @@ fn click_panel(client: &mut PresentationClient, clock: &mut Clock<Manual>, id: &
         .expect("pointer up");
 }
 
-fn mount_stock_menu_and_hud(
+pub(super) fn mount_stock_menu_and_hud(
     client: &mut PresentationClient,
     caps: MenuCapabilities,
     doc_base: u32,

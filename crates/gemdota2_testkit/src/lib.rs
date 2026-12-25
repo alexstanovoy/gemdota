@@ -60,6 +60,9 @@ pub use par::par_map;
 #[cfg(any(feature = "cook", feature = "capture"))]
 pub use gemdota2_cooker::{HeroKit, all_hero_kits};
 
+mod relay;
+pub use relay::Relay;
+
 mod server;
 pub use server::{Client, RawWire, Server, all_hero_ids};
 
