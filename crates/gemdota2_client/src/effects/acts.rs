@@ -998,6 +998,7 @@ impl Seen<'_> {
             is_aimed_at: aim(worn.caster).and_then(|aim| aim.target) == Some(unit.id),
             on_dire_ground: is_dire_ground(self.figures, unit.pos),
             point: aim(worn.caster).and_then(|aim| aim.point),
+            way: aim(worn.caster).and_then(|aim| aim.way),
             level: level_of(caster, of),
             of,
             marks_illusion: dotaoss_core::disclosure::shown_illusion(std::slice::from_ref(worn)),
@@ -1369,7 +1370,15 @@ impl Tie {
                 lift,
                 ..
             }) => {
-                let Some(center) = self.parties.point else {
+                let center = if let Some(point) = self.parties.point {
+                    point
+                } else if let Some(unit) = self
+                    .parties
+                    .bearer
+                    .and_then(|id| figures.around.frame.unit(id))
+                {
+                    root_of(&unit, figures.around.terrain).position
+                } else {
                     return false;
                 };
                 let radius = self.amount(radius).unwrap_or(0.0);
@@ -1938,7 +1947,10 @@ fn lacks_withheld_point(cue: &Cue, of: Option<Inflictor>, parties: &Parties) -> 
     if parties.point.is_some() {
         return false;
     }
-    let asks_point = |point: &CuePoint| needs_point(&point.source);
+    let asks_point = |point: &CuePoint| match &point.source {
+        Source::Orbit(_) if cue.on == Trigger::Effect && parties.bearer.is_some() => false,
+        other => needs_point(other),
+    };
     let origin_asks_point = cue
         .points
         .iter()
@@ -2060,6 +2072,22 @@ mod tests {
             &wall_cue,
             Some(Inflictor::Ability(AbilityId::WALL_OF_REPLICA)),
             &withheld,
+        ));
+
+        // Unit-orbiting modifier (e.g. Luna Lunar Orbit) orbits `bearer`, so it does not require `point`.
+        let unit_orbit = cue_with(
+            Trigger::Effect,
+            "modifier_luna_moon_glaive_shield",
+            orbit_cue.points,
+        );
+        let worn = Parties {
+            bearer: Some(EntityId::new(3, 0)),
+            ..Parties::default()
+        };
+        assert!(!lacks_withheld_point(
+            &unit_orbit,
+            Some(Inflictor::Ability(AbilityId::LUNAR_ORBIT)),
+            &worn,
         ));
     }
 
