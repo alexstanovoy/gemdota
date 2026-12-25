@@ -40,3 +40,21 @@ fn all_enabled_default_parts_match_the_stock_item_file_in_order() {
     );
     assert_eq!(parts, 580);
 }
+
+#[test]
+fn every_other_unit_with_a_body_has_a_look() {
+    let install = super::install();
+    let registry = super::cosmetics();
+    let mut bad = Vec::new();
+    for unit in super::catalog().iter().filter(|v| v.hero.is_none()) {
+        let has_body = |model: &str| install.contains_resource(model);
+        if !unit.model.as_deref().is_some_and(has_body) {
+            continue;
+        }
+        let mut plan = Plan::new(Tier::Bc, 0);
+        if let Err(error) = registry.assemble(install, unit, &[], &mut plan) {
+            bad.push((&unit.name, error));
+        }
+    }
+    assert!(bad.is_empty(), "{} failures: {bad:?}", bad.len());
+}

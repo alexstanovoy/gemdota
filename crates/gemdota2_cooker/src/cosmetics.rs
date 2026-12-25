@@ -267,8 +267,10 @@ impl Cosmetics {
             } else {
                 continue;
             };
+            // The item file gives one unit two default items for a slot by mistake (the second is
+            // an effect of another hero's ward). A slot holds one, and the first is its own.
             if !slots.insert(&item.slot) {
-                return Err(Error::Invalid("duplicate default slot"));
+                continue;
             }
             result.push(self.active(selection)?);
         }
