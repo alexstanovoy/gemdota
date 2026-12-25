@@ -9,6 +9,7 @@ use crate::{
     filters::{Filters, washed},
     geometry::div_round,
     raster::ShadowMask,
+    turntable::Turntable,
 };
 use gemdota2_gpu_types::overlay::{
     BLUR_MAX_ATLAS_SIZE, BlendMode, BlurShelves, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
@@ -37,6 +38,8 @@ pub struct ScenePanelAttrs {
     pub particle_only: bool,
     /// Whether the hero stands in it as in the loadout, but on nothing.
     pub full_body: bool,
+    /// How far its model is turned by hand, counterclockwise as seen from above.
+    pub yaw_q6: i32,
     /// The entities of the map that play because a handler started them.
     pub started: Vec<Arc<str>>,
 }
@@ -740,6 +743,7 @@ fn parse_scene_panel_attrs(panel: &Panel, particle_only: bool) -> ScenePanelAttr
         square_pixels: attr_opt_bool(panel, &["squarePixels", "squarepixels"]),
         particle_only,
         full_body: attr_bool(panel, &["fullbody"]),
+        yaw_q6: panel.turntable.as_ref().map_or(0, Turntable::yaw_q6),
         started: playing_entities(panel),
     }
 }

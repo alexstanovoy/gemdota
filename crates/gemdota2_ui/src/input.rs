@@ -1,6 +1,6 @@
 //! One primary pointer. The engine owns action meanings and supplies the
 //! binding revision observed in the presented view.
-use crate::{Error, LayoutUnit, PanelId, Ui, UiTime, Work};
+use crate::{Error, LayoutUnit, PanelId, Ui, UiTime, Work, turntable::Hold};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ActionId {
@@ -76,6 +76,7 @@ pub(crate) struct Input {
     capture: Option<(Pointer, Target)>,
     scroll_drag: Option<ScrollDrag>,
     content_drag: Option<ContentDrag>,
+    scene_hold: Option<Hold>,
     last_dropdown_pick: Option<PanelId>,
 }
 
@@ -227,6 +228,18 @@ impl Ui {
         }))
     }
 
+    /// Whether a press on a target means the target, and nothing around it.
+    fn is_control(&self, target: Target) -> bool {
+        let panel = &self.rows[target.panel.index()];
+        target.action.is_some()
+            || panel.attr("onactivate").is_some()
+            || crate::document::is_text_entry_kind(&panel.kind)
+            || self
+                .dropdowns
+                .iter()
+                .any(|dropdown| dropdown.button == panel.id || dropdown.options.contains(&panel.id))
+    }
+
     pub fn pointer(
         &mut self,
         at: UiTime,
@@ -309,6 +322,7 @@ impl Ui {
     fn release_capture(&mut self) -> Option<Target> {
         self.input.scroll_drag = None;
         self.input.content_drag = None;
+        self.input.scene_hold = None;
         let (_, target) = self.input.capture.take()?;
         self.set_active_chain(target.panel, false);
         Some(target)
@@ -338,8 +352,8 @@ impl Ui {
             .find(|&id| is_wanted(self, id))
     }
 
-    /// Scrolls what is under the pointer by steps of the wheel, down when they are negative.
-    /// Whether there is anything there that scrolls.
+    /// Scrolls what is under the pointer by steps of the wheel, down when they are negative, or has
+    /// the scene there spin. Whether there is anything there that does.
     pub fn wheel(&mut self, steps: i32) -> bool {
         const DOWN: usize = 1;
         let Some(hit) = self.pointer_pos().and_then(|point| self.hit_test(point)) else {
@@ -356,7 +370,7 @@ impl Ui {
             scrolls(ui, id) && scrolled(ui, id) != ui.rows[id.index()].geometry.scroll[DOWN]
         };
         let Some(container) = self.scrolled_around(hit, moves) else {
-            return self.scrolled_around(hit, scrolls).is_some();
+            return self.scrolled_around(hit, scrolls).is_some() || self.spin_scene(hit, steps);
         };
         let mut scroll = self.rows[container.index()].geometry.scroll;
         scroll[DOWN] = scrolled(self, container);
@@ -503,6 +517,13 @@ impl Ui {
                     {
                         self.drag_contents(drag, point);
                     }
+                    // Only the pointer that has the capture gets here while a scene is held.
+                    if matches!(event, PointerEvent::Move(_))
+                        && let Some(mut hold) = self.input.scene_hold.take()
+                    {
+                        self.turn_held_scene(&mut hold, point[0]);
+                        self.input.scene_hold = Some(hold);
+                    }
                     let raw_hit = self.hit_test(point);
                     let target = raw_hit.and_then(|p| self.target(p));
                     if matches!(event, PointerEvent::Down(_)) && self.input.capture.is_none() {
@@ -563,6 +584,11 @@ impl Ui {
                                     from: point,
                                     scroll: self.rows[container.index()].geometry.scroll,
                                 });
+                            let is_free = self.input.content_drag.is_none()
+                                && target.is_none_or(|target| !self.is_control(target));
+                            self.input.scene_hold = raw_hit
+                                .filter(|_| is_free)
+                                .and_then(|hit| self.hold_scene(hit, point[0]));
                             if let Some(t) = target {
                                 self.input.capture = Some((pointer, t));
                                 self.set_active_chain(t.panel, true);

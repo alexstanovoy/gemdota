@@ -38,6 +38,7 @@ mod scenarios {
     mod gpu_scene;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hero_page;
+    mod hero_turn;
     mod hosted_lobby;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hotkeys;

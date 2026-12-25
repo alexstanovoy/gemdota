@@ -282,6 +282,10 @@ impl Ui {
         if let Some(name) = &panel_name {
             self.name_index.entry(name.clone()).or_default().push(slot);
         }
+        let is_turned = flag("allowrotation", false);
+        if is_turned {
+            self.turntables.push(slot);
+        }
         self.rows.push(Panel {
             id,
             parent,
@@ -293,6 +297,7 @@ impl Ui {
             map: None,
             health_ticks: None,
             health_pips: None,
+            turntable: is_turned.then(Default::default),
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind.clone(),
             name: panel_name,

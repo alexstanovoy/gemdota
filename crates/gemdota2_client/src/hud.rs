@@ -1129,6 +1129,7 @@ fn hash_scene_panel_attrs(h: &mut blake3::Hasher, attrs: &ScenePanelAttrs) {
         Some(true) => 2_u8,
     };
     h.update(&[sq, u8::from(attrs.particle_only), u8::from(attrs.full_body)]);
+    h.update(&attrs.yaw_q6.to_le_bytes());
     h.update(&(attrs.started.len() as u64).to_le_bytes());
     for entity in &attrs.started {
         h.update(&(entity.len() as u64).to_le_bytes());

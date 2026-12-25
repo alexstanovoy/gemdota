@@ -1406,6 +1406,21 @@ mod tests {
         }
     }
 
+    /// The camera of a portrait looks at the front of the hero, along -x. A hand that drags to the right
+    /// turns the front to its own right.
+    #[test]
+    fn a_hero_who_is_turned_further_looks_to_the_right_of_who_sees_them() {
+        let front = |yaw: f32| {
+            let [x, y, z] = [0.0, yaw, 0.0];
+            let turn = Quat::from_array(portrait_hero_rotation_quat([x, y, z]));
+            turn * Vec3::X
+        };
+        let right_of_the_camera = Vec3::NEG_X.cross(Vec3::Z);
+        assert!((front(0.0) - Vec3::X).length() < 1e-5);
+        assert!((front(90.0) - right_of_the_camera).length() < 1e-5);
+        assert!((front(180.0) + Vec3::X).length() < 1e-5);
+    }
+
     #[test]
     fn a_preset_turns_the_large_model_of_a_hero_twice_and_its_portrait_once() {
         let bane = [0.0, -31.5, 0.0];

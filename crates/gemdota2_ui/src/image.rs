@@ -332,6 +332,10 @@ impl Ui {
 
     /// Update the `unit` target attribute on a `<DOTAScenePanel>` and mark it dirty for draw-list refresh.
     pub fn set_scene_unit(&mut self, id: PanelId, unit: Option<&str>) -> Result<(), Error> {
+        let scene = self.check(id)?;
+        if let Some(unit) = unit {
+            self.stand_on_turntable(scene, unit);
+        }
         self.set_drawn_attribute(id, "unit", unit)
     }
 

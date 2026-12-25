@@ -6226,10 +6226,11 @@ impl Client {
                     let activity = portrait.map_or("", |p| p.activity.as_str());
                     let fallback_activity =
                         portrait.map_or("", |portrait| portrait.fallback_activity.as_str());
-                    let hero_rotation = loadout.map_or([0.0, 0.0, 0.0, 1.0], |l| {
-                        let turn = view::preset_turn(l.hero_rotation, has_pedestal);
-                        view::portrait_hero_rotation_quat(turn)
+                    let [pitch, yaw, roll] = loadout.map_or([0.0; 3], |l| {
+                        view::preset_turn(l.hero_rotation, has_pedestal)
                     });
+                    let yaw = yaw + panel.attrs.yaw_q6 as f32 / 64.0;
+                    let hero_rotation = view::portrait_hero_rotation_quat([pitch, yaw, roll]);
                     let hero_scale = loadout.map_or(1.0, |l| l.hero_scale.q16() as f32 / 65536.0);
                     let mut isolated_actors = stage_isolated_portrait_actors(
                         &mut self.hydrated,

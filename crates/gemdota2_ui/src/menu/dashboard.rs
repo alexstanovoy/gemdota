@@ -581,7 +581,8 @@ fn build_hero_showcase_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::L
         ],
     );
     if let Ok(preview) = element(page, "FocusedHeroSetPreview") {
-        preview.attributes.push(attr("hittest", "false"));
+        // In the stock page it is the scene within that says so.
+        preview.attributes.push(attr("allowrotation", "true"));
     }
     if let Ok(roles_box) = element(page, "HeroRoles") {
         for idx in 0..SHOWCASE_ROLES.len() {

@@ -29,6 +29,7 @@ pub use stock::{LayoutIndex, Stock, StockCache};
 mod style;
 mod text;
 mod transform;
+mod turntable;
 mod uifont;
 pub use text::{FontId, Fonts, Glyph, Label, Line};
 pub use transform::{Affine, Transform};
@@ -199,6 +200,7 @@ pub struct Panel {
     pub label: Option<Label>,
     pub image: Option<Image>,
     pub geometry: Geometry,
+    turntable: Option<turntable::Turntable>,
     scope: cascade::Scope,
     tag: String,
     attributes: Vec<panorama::Attribute>,
@@ -288,6 +290,7 @@ pub struct Ui {
     order_dirty: bool,
     tooltip_anchor: Option<(PanelId, PanelId, PanelId, hud::Edge)>,
     dropdowns: Vec<document::DropDownState>,
+    turntables: Vec<usize>,
     cues: Vec<Cue>,
     revision: u64,
     order_revision: u64,
@@ -352,6 +355,7 @@ impl Ui {
             order_dirty: true,
             tooltip_anchor: None,
             dropdowns: Vec::new(),
+            turntables: Vec::new(),
             cues: Vec::new(),
             revision: 0,
             order_revision: 0,
@@ -607,8 +611,9 @@ impl Ui {
         self.changed.append(&mut self.pending);
         let mut work = Work::default();
         if at != self.time {
-            self.time = at;
+            let before = std::mem::replace(&mut self.time, at);
             self.sample_tracks(&mut work);
+            self.turn_scenes(before);
         }
         self.resolve_dirty(&mut work);
         let mut activate = None;

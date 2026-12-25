@@ -199,6 +199,22 @@ impl PlayedPage {
         Ok(())
     }
 
+    /// Hold what is under one pixel with the button of the mouse, and let go of it over another.
+    pub fn drag(&mut self, from: [u32; 2], to: [u32; 2]) -> Result<(), CaptureError> {
+        self.point(from)?;
+        let steps = [
+            ("mousePressed", from, 1),
+            ("mouseMoved", to, 1),
+            ("mouseReleased", to, 0),
+        ];
+        for (kind, pixel, buttons) in steps {
+            let [x, y] = pixel.map(f64::from);
+            self.page.dispatch_mouse(kind, x, y, "left", buttons, 1)?;
+            self.frames(2)?;
+        }
+        Ok(())
+    }
+
     /// Press and let go of a key by its `code`, such as `KeyA`, that writes this text.
     pub fn key(&mut self, code: &str, text: &str) -> Result<(), CaptureError> {
         for kind in ["keyDown", "keyUp"] {
