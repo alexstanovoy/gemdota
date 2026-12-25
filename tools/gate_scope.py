@@ -33,6 +33,7 @@ class Crate:
     has_binaries: bool
     has_doc_tests: bool
     test_targets: tuple[str, ...]
+    bin_targets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,8 @@ def workspace(root: Path = ROOT) -> tuple[Crate, ...]:
 
 def crate_of(package: dict, names: set[str], root: Path) -> Crate:
     targets = package["targets"]
-    kinds = {kind for target in targets for kind in target["kind"]}
+    tested_targets = [target for target in targets if target.get("test", True)]
+    kinds = {kind for target in tested_targets for kind in target["kind"]}
     return Crate(
         name=package["name"],
         directory=Path(package["manifest_path"]).parent.relative_to(root.resolve()).as_posix(),
@@ -84,7 +86,8 @@ def crate_of(package: dict, names: set[str], root: Path) -> Crate:
         has_library=bool(kinds & LIBRARIES),
         has_binaries="bin" in kinds,
         has_doc_tests=any(target["doctest"] for target in targets),
-        test_targets=tuple(sorted(target["name"] for target in targets if "test" in target["kind"])),
+        test_targets=tuple(sorted(target["name"] for target in tested_targets if "test" in target["kind"])),
+        bin_targets=tuple(sorted(target["name"] for target in tested_targets if "bin" in target["kind"])),
     )
 
 

@@ -7,7 +7,7 @@ at once. Those of `measured` tell how long something takes, so each runs alone, 
 The steps that build and test take the crates that tools/gate_scope.py has chosen. The static ones look at the whole tree.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -81,17 +81,23 @@ class Step:
     remembered: bool = True
     idle: str = ""  # with exit status 2, output that says that there was nothing to do
     summary: str = ""  # finds what to tell about a pass in its output; otherwise the results of cargo's tests are told
+    # When set, this step writes Cargo's JSON artifact messages on stdout to a dedicated `.json.log` file,
+    # keeping stderr (`heavy:`, `env -v`, compiler diagnostics) in the step's `.log` without interleaving.
+    json_stdout: bool = False
     # When set, this step discovers and executes child test processes (each in its own governor lease) from the Cargo JSON log
     # written by the named build step.
     per_unit_from: str = ""
     per_unit_mode: str = ""  # "native", "browser", or "tests"
+    # Crate metadata for `tests` steps so discovered test binaries are cross-checked against expected targets.
+    crate_metadata: tuple["Crate", ...] = ()
 
     def for_only(self, crates: tuple[str, ...]) -> "Step":
         """The same step for some of its crates."""
         if crates == self.crates:
             return self
         assert self.command_for is not None, f"{self.name} has one command for all of its crates"
-        return replace(self, crates=crates, command=self.command_for(crates))
+        kept = tuple(crate for crate in self.crate_metadata if crate.name in crates)
+        return replace(self, crates=crates, command=self.command_for(crates), crate_metadata=kept)
 
 
 def target_directory(root: Path) -> Path:
@@ -104,12 +110,34 @@ def per_crate(name: str, lane: str, crates: tuple[str, ...], command_for: Callab
     return [Step(name, lane, command_for(crates), crates=crates, command_for=command_for, **others)] if crates else []
 
 
-def cargo_test(scope: "Scope", names: tuple[str, ...]) -> tuple[str, ...]:
+def cargo_test(scope: "Scope", names: tuple[str, ...], *, no_run: bool = False) -> tuple[str, ...]:
     """How the tests of these crates are built. The end-to-end crate is always taken with them if it is checked at all: it
     decides the features of most others, and without it cargo would compile those a second time for the scenarios."""
     beside = (END_TO_END,) if END_TO_END in scope else ()
     packages = scope.packages((*names, *beside))
-    return ("cargo", "test", "--locked", "--no-fail-fast", *packages, "--all-features", "--profile", "test-release", "--quiet")
+    fail_fast = () if no_run else ("--no-fail-fast",)
+    return ("cargo", "test", "--locked", *fail_fast, *packages, "--all-features", "--profile", "test-release", "--quiet")
+
+
+def scenarios_build_command(packages: Sequence[str] = ("--workspace",)) -> tuple[str, ...]:
+    """Cargo command that compiles `scenarios` once with unified features and emits JSON artifacts."""
+    return (
+        "cargo", "test", "--locked", *packages, "--all-features", "--profile", "test-release", "--quiet",
+        "--test", SCENARIOS, "--no-run", "--message-format=json-render-diagnostics",
+    )
+
+
+def tests_build_command(packages: Sequence[str], targets: Sequence[str]) -> tuple[str, ...]:
+    """Cargo command that compiles crate unit/integration test binaries once and emits JSON artifacts."""
+    return (
+        "cargo", "test", "--locked", *packages, "--all-features", "--profile", "test-release", "--quiet",
+        *targets, "--no-run", "--message-format=json-render-diagnostics",
+    )
+
+
+def capture_build_command() -> tuple[str, ...]:
+    """Cargo command that builds the wasm32 capture page used by headless Chromium scenarios."""
+    return ("cargo", "build", "--locked", "--profile", "test-release", "-p", WEB, "--target", WASM, *CAPTURE)
 
 
 def test_targets(crates: list["Crate"]) -> tuple[str, ...]:
@@ -147,13 +175,13 @@ def crate_steps(scope: "Scope", *, with_browser: bool = False) -> list[Step]:
     beside = (END_TO_END,) if END_TO_END in scope else ()
 
     def scenarios_build_cmd() -> tuple[str, ...]:
-        return (*cargo_test(scope, everything), "--test", SCENARIOS, "--no-run", "--message-format=json-render-diagnostics")
+        return (*cargo_test(scope, everything, no_run=True), "--test", SCENARIOS, "--no-run", "--message-format=json-render-diagnostics")
 
     def scenarios_cmd(_names: tuple[str, ...]) -> tuple[str, ...]:
         return ("python3", "-B", "tools/run_scenarios.py", "--mode", "native", *scope.packages(everything))
 
     def tests_build_cmd(names: tuple[str, ...]) -> tuple[str, ...]:
-        return (*cargo_test(scope, names), *test_targets([crates[name] for name in names]), "--no-run", "--message-format=json-render-diagnostics")
+        return (*cargo_test(scope, names, no_run=True), *test_targets([crates[name] for name in names]), "--no-run", "--message-format=json-render-diagnostics")
 
     def tests_cmd(names: tuple[str, ...]) -> tuple[str, ...]:
         return ("python3", "-B", "tools/run_scenarios.py", "--mode", "tests", *scope.packages((*names, *beside)))
@@ -166,11 +194,12 @@ def crate_steps(scope: "Scope", *, with_browser: bool = False) -> list[Step]:
         return ("cargo", "clippy", "--locked", *taken, "--all-targets", "--all-features", "--profile", "test-release", "--", "--no-deps", "-D", "warnings")
 
     tested = tuple(name for name, crate in crates.items() if test_targets([crate]))
+    tested_meta = tuple(crates[name] for name in tested)
     documented = tuple(name for name, crate in crates.items() if crate.has_doc_tests)
     scenario_targets = ("scenarios", "browser-tests") if with_browser else ("scenarios",)
     scenarios_steps = (
         [
-            Step("scenarios-build", "scenarios", scenarios_build_cmd(), builds_for=scenario_targets, memory="4G", gpu_memory="0"),
+            Step("scenarios-build", "scenarios", scenarios_build_cmd(), builds_for=scenario_targets, memory="4G", gpu_memory="0", json_stdout=True),
             *per_crate("scenarios", "scenarios", (END_TO_END,), scenarios_cmd, environment=NO_BROWSER | FREED_IS_GIVEN_BACK,
                        needs_install=True, takes=(PICTURES,), memory=NATIVE_SCENE_MEMORY, gpu_memory=NATIVE_SCENE_GPU_MEMORY,
                        per_unit_from="scenarios-build", per_unit_mode="native"),
@@ -181,11 +210,11 @@ def crate_steps(scope: "Scope", *, with_browser: bool = False) -> list[Step]:
     unit_test_steps = (
         [
             Step("tests-build", "tests", tests_build_cmd(tested), crates=tested, command_for=tests_build_cmd,
-                 builds_for=("tests",), memory="4G", gpu_memory="0"),
+                 builds_for=("tests",), memory="4G", gpu_memory="0", json_stdout=True),
             *per_crate("tests", "tests", tested, tests_cmd, environment=NO_BROWSER | FREED_IS_GIVEN_BACK, needs_install=True,
                        memory=COOKER_TEST_MEMORY if COOKER in scope else CRATE_TEST_MEMORY,
                        gpu_memory=COOKER_TEST_GPU_MEMORY if COOKER in scope else CRATE_TEST_GPU_MEMORY,
-                       per_unit_from="tests-build", per_unit_mode="tests"),
+                       per_unit_from="tests-build", per_unit_mode="tests", crate_metadata=tested_meta),
         ]
         if tested
         else []
@@ -204,7 +233,6 @@ def browser_steps(scope: "Scope") -> list[Step]:
     Each `::chromium::` test runs in its own process (and its own governor lease) from the `scenarios` binary built by
     `scenarios-build`, so module caches and Vulkan/Chromium resources are reclaimed after every scene.
     """
-    capture = ("cargo", "build", "--locked", "--profile", "test-release", "-p", WEB, "--target", WASM, *CAPTURE)
     everything = tuple(crate.name for crate in scope.crates)
 
     def browser_scenarios(_names: tuple[str, ...]) -> tuple[str, ...]:
@@ -216,7 +244,7 @@ def browser_steps(scope: "Scope") -> list[Step]:
 
     return [
         # After the other scenarios, not beside them: that would take twice the memory.
-        Step("capture-build", "scenarios", capture, builds_for=("browser-tests",)),
+        Step("capture-build", "scenarios", capture_build_command(), builds_for=("browser-tests",)),
         *per_crate("browser-tests", "scenarios", (END_TO_END,), browser_scenarios, environment=FREED_IS_GIVEN_BACK, needs_install=True,
                    takes=(BROWSER, BINDGEN, PICTURES), memory=BROWSER_SCENE_MEMORY, gpu_memory=BROWSER_SCENE_GPU_MEMORY,
                    per_unit_from="scenarios-build", per_unit_mode="browser"),

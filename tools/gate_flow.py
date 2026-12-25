@@ -8,7 +8,6 @@ in a worktree at a time.
 """
 
 import argparse
-from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass, field
 import fcntl
@@ -17,7 +16,6 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import select
 import shlex
 import shutil
 import signal
@@ -43,7 +41,6 @@ STATIC_AT_ONCE = 8
 SHOWN_LINES = 40
 STOP_SECONDS = 10
 STEP_SECONDS = 3 * 3600  # a hang guard
-QUEUE_SECONDS = 0.25  # how often a step that waits for the governor is looked at
 
 
 def git_path(name: str, cwd: Path = ROOT) -> Path:
@@ -422,6 +419,13 @@ class Runner:
             summary_log.write_text("\n".join(summary_lines) + ("\n" if summary_lines else ""))
             self.time_step(step, seconds, "stopped")
             return
+        if len(result.ran) + len(result.reused) != len(units):
+            problem = f"incomplete run: {len(result.ran) + len(result.reused)} of {len(units)} units accounted for"
+            summary_lines.append(f"FAIL\t{problem}")
+            summary_log.write_text("\n".join(summary_lines) + "\n")
+            self.time_step(step, seconds, problem)
+            self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({problem}; full output: {summary_log})", summary_log)
+            return
         if problem := self.verify_unchanged(step):
             summary_lines.append(f"FAIL\t{problem}")
             summary_log.write_text("\n".join(summary_lines) + "\n")
@@ -437,25 +441,30 @@ class Runner:
         self.say(f"  ok      {step.name} {seconds:.1f} s{self.counted_units(ran_logs, result)}")
 
     def discover_units(self, step: Step, environment: dict[str, str]) -> list[run_scenarios.Unit]:
-        build_output = self.log(self.steps[step.per_unit_from]).read_text(errors="replace")
+        build_step = self.steps[step.per_unit_from]
+        build_log = self.json_log(build_step) if build_step.json_stdout else self.log(build_step)
+        build_output = build_log.read_text(errors="replace")
         if step.per_unit_mode == "browser":
-            binary = run_scenarios.parse_scenarios_binary(build_output, root=ROOT)
+            artifact = run_scenarios.parse_scenarios_artifact(build_output, root=ROOT)
             if bindgen_error := run_scenarios.ensure_capture_pkg(ROOT, environment, stop_fds=(self.stopped,)):
                 raise RuntimeError(bindgen_error)
             return run_scenarios.browser_units(
-                binary, cwd=ROOT, env=environment, memory=step.memory, gpu_memory=step.gpu_memory,
+                artifact.path, cwd=artifact.manifest_dir or ROOT, env=environment, memory=step.memory,
+                gpu_memory=step.gpu_memory, manifest_dir=artifact.manifest_dir,
                 stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
             )
         if step.per_unit_mode == "native":
-            binary = run_scenarios.parse_scenarios_binary(build_output, root=ROOT)
+            artifact = run_scenarios.parse_scenarios_artifact(build_output, root=ROOT)
             return run_scenarios.native_units(
-                binary, cwd=ROOT, env=environment, memory=step.memory, gpu_memory=step.gpu_memory,
+                artifact.path, cwd=artifact.manifest_dir or ROOT, env=environment, memory=step.memory,
+                gpu_memory=step.gpu_memory, manifest_dir=artifact.manifest_dir,
                 stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
             )
         if step.per_unit_mode == "tests":
             return run_scenarios.crate_test_units(
-                build_output, crates=step.crates, root=ROOT, env=environment,
-                stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
+                build_output, crates=step.crates, expected_crates=step.crate_metadata or None,
+                root=ROOT, env=environment, stop_fds=(self.stopped,),
+                step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
             )
         raise RuntimeError(f"unknown per-unit mode {step.per_unit_mode!r} for {step.name}")
 
@@ -473,10 +482,15 @@ class Runner:
     def execute(self, step: Step, queue: Queue) -> str | None:
         """Runs one step to its end; what is wrong, if anything."""
         environment = self.step_environment(step)
-        with open(self.log(step), "wb") as log:
+        with contextlib.ExitStack() as stack:
+            err_log = stack.enter_context(open(self.log(step), "wb"))
+            out_log = stack.enter_context(open(self.json_log(step), "wb")) if step.json_stdout else err_log
             try:
-                process = subprocess.Popen(self.governed(step), cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=log,
-                                           stderr=subprocess.STDOUT, start_new_session=True)
+                process = subprocess.Popen(
+                    self.governed(step), cwd=ROOT, env=environment, stdin=subprocess.DEVNULL,
+                    stdout=out_log, stderr=err_log if step.json_stdout else subprocess.STDOUT,
+                    start_new_session=True,
+                )
             except OSError as error:
                 return str(error)
             status = self.wait(process, queue)
@@ -493,6 +507,9 @@ class Runner:
 
     def log(self, step: Step) -> Path:
         return self.logs / f"{step.name}.log"
+
+    def json_log(self, step: Step) -> Path:
+        return self.logs / f"{step.name}.json.log"
 
     def was_idle(self, step: Step) -> bool:
         return bool(step.idle) and step.idle in self.log(step).read_text(errors="replace")
@@ -516,8 +533,8 @@ class Runner:
             if self.failure is not None:
                 return
             self.failure = summary
-            if log is not None:
-                print("\n".join(log.read_text(errors="replace").splitlines()[-SHOWN_LINES:]))
+            if log is not None and (tail := run_scenarios.read_tail(log, SHOWN_LINES)):
+                print(tail)
             print(summary, flush=True)
             self.stop_steps()
 

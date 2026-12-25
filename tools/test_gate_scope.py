@@ -36,7 +36,8 @@ def packages(*names: str) -> str:
 
 
 def tests(names: tuple[str, ...], rest: str) -> str:
-    return f"cargo test --locked --no-fail-fast {packages(*names)} --all-features --profile test-release --quiet {rest}"
+    fail_fast = "" if "--no-run" in rest else "--no-fail-fast "
+    return f"cargo test --locked {fail_fast}{packages(*names)} --all-features --profile test-release --quiet {rest}"
 
 
 def clippy(*names: str) -> str:

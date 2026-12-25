@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Deterministic unit and integration tests for `tools/run_scenarios.py` (no Rust compilation, no wall-clock sleeps)."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -9,21 +10,25 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
+import gate_scope
 import gate_steps
 import run_scenarios
 
 BUILD_HASH = "0123456789abcdef"
 
 
-def artifact_json(crate: str, kind: str, name: str, executable: Path, *, test: bool = True, package_id: str | None = None) -> str:
+def artifact_json(crate: str, kind: str, name: str, executable: Path, *, test: bool = True,
+                  package_id: str | None = None, manifest_path: Path | None = None) -> str:
     pid = package_id or f"path+file:///repo/crates/{crate}#0.1.0"
+    manifest = str(manifest_path) if manifest_path is not None else f"/repo/crates/{crate}/Cargo.toml"
     return json.dumps({
         "reason": "compiler-artifact",
         "package_id": pid,
-        "manifest_path": f"/repo/crates/{crate}/Cargo.toml",
+        "manifest_path": manifest,
         "target": {"name": name, "kind": [kind]},
         "profile": {"test": test},
         "executable": str(executable),
@@ -31,15 +36,11 @@ def artifact_json(crate: str, kind: str, name: str, executable: Path, *, test: b
 
 
 class ArtifactParsing(unittest.TestCase):
-    def test_parse_test_binaries_filters_non_test_artifacts_and_noise(self):
+    def test_parse_test_binaries_filters_non_test_artifacts(self):
         output = "\n".join([
-            "heavy: queued (#1): ram: 2G short",
-            "executing: cargo",
-            "warning: unused variable",
-            "{not valid json",
             # Non-test production binary (`profile.test == False`) must never be executed as a test harness.
             artifact_json("gemdota2_native", "bin", "gemdota2_native", Path("/target/test-release/gemdota2_native"), test=False),
-            # Example / bench / custom-build targets are excluded.
+            # Example / bench targets are excluded.
             artifact_json("gemdota2_audio", "example", "probe_media", Path("/target/examples/probe_media"), test=True),
             artifact_json("gemdota2_audio", "bench", "mix", Path("/target/deps/mix-1"), test=True),
             # Valid test binaries (including `package_id` with explicit `@version` and duplicate re-emitted entry).
@@ -52,25 +53,56 @@ class ArtifactParsing(unittest.TestCase):
         ])
         binaries = run_scenarios.parse_test_binaries(output, exclude_targets=("scenarios",))
         self.assertEqual(
-            [(b.crate, b.target_kind, b.target_name, str(b.path)) for b in binaries],
+            [(b.crate, b.target_kind, b.target_name, str(b.path), str(b.manifest_dir)) for b in binaries],
             [
-                ("gemdota2_native", "bin", "gemdota2_native", "/target/deps/gemdota2_native-new"),
-                ("gemdota2_ui", "test", "ui", "/target/deps/ui-1"),
-                ("gemdota2_web", "lib", "gemdota2_web", "/target/deps/gemdota2_web-1"),
+                ("gemdota2_native", "bin", "gemdota2_native", "/target/deps/gemdota2_native-new", "/repo/crates/gemdota2_native"),
+                ("gemdota2_ui", "test", "ui", "/target/deps/ui-1", "/repo/crates/gemdota2_ui"),
+                ("gemdota2_web", "lib", "gemdota2_web", "/target/deps/gemdota2_web-1", "/repo/crates/gemdota2_web"),
             ],
         )
         only_ui = run_scenarios.parse_test_binaries(output, crates={"gemdota2_ui"}, exclude_targets=("scenarios",))
         self.assertEqual([b.key for b in only_ui], ["gemdota2_ui/test:ui"])
 
+    def test_parse_test_binaries_fails_loudly_on_corrupted_or_interleaved_json(self):
+        interleaved = "\n".join([
+            artifact_json("gemdota2_ui", "test", "ui", Path("/target/deps/ui-1")),
+            '{"reason":"compiler-artifact","package_id":"gemdota2_anim"warning: interleaved stderr',
+            artifact_json("gemdota2_anim", "lib", "gemdota2_anim", Path("/target/deps/gemdota2_anim-1")),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "corrupted JSON on line 2"):
+            run_scenarios.parse_test_binaries(interleaved)
+
+    def test_run_build_step_separates_json_stdout_from_stderr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake = root / "fake_cargo.py"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "print('heavy: ignored RUSTFLAGS', file=sys.stderr)\n"
+                "print('warning: compiler diagnostic on stderr', file=sys.stderr)\n"
+                "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///r/crates/gemdota2_anim#0.1.0', "
+                "'manifest_path': '/r/crates/gemdota2_anim/Cargo.toml', 'target': {'name': 'anim', 'kind': ['test']}, "
+                "'profile': {'test': True}, 'executable': '/target/deps/anim-1'}))\n"
+            )
+            fake.chmod(0o755)
+            log_path = root / "build.log"
+            stdout_json, _secs, _q = run_scenarios.run_build_step((str(fake),), log_path, root=root, env=dict(os.environ), json_stdout=True)
+            binaries = run_scenarios.parse_test_binaries(stdout_json)
+            self.assertEqual([b.key for b in binaries], ["gemdota2_anim/test:anim"])
+            self.assertIn("compiler diagnostic on stderr", log_path.read_text())
+
     def test_parse_scenarios_binary_extracts_path_and_fails_loudly_when_missing(self):
         output = "\n".join([
-            "heavy: ignored RUSTFLAGS",
             artifact_json("gemdota2_ui", "test", "ui", Path("/target/deps/ui-1")),
             artifact_json("gemdota2_e2e", "test", "scenarios", Path("/target/deps/scenarios-abc")),
         ])
+        artifact = run_scenarios.parse_scenarios_artifact(output)
+        self.assertEqual(artifact.path, Path("/target/deps/scenarios-abc"))
+        self.assertEqual(artifact.manifest_dir, Path("/repo/crates/gemdota2_e2e"))
         self.assertEqual(run_scenarios.parse_scenarios_binary(output), Path("/target/deps/scenarios-abc"))
         with self.assertRaisesRegex(RuntimeError, "no compiled `scenarios` test binary"):
-            run_scenarios.parse_scenarios_binary("executing: cargo\n")
+            run_scenarios.parse_scenarios_binary(json.dumps({"reason": "build-finished", "success": True}) + "\n")
 
 
 class DiscoveryAndGrouping(unittest.TestCase):
@@ -152,19 +184,15 @@ class DiscoveryAndGrouping(unittest.TestCase):
             "scenarios::menu_screens::",
             "scenarios::standalone_fn",
         ])
-        # Pure-native modules (including `scenarios::menu::` whose name prefixes `menu_screens`) must NOT mention `chromium`.
         for pure in ("scenarios::clock::", "scenarios::menu::"):
             self.assertEqual(units[pure].command, (str(binary), pure, "--include-ignored", "--test-threads=4"))
             self.assertNotIn("chromium", " ".join(units[pure].command))
             self.assertEqual((units[pure].memory, units[pure].gpu_memory), ("4G", None))
-        # Mixed modules DO skip `::chromium::`.
         for mixed in ("scenarios::menu_screens::", "scenarios::combat_feel::"):
             self.assertEqual(units[mixed].command, (str(binary), mixed, "--include-ignored", "--skip", "::chromium::", "--test-threads=4"))
-        # Standalone tests run individually with `--exact`.
         for single in ("scenarios::standalone_fn", "root_test"):
             self.assertEqual(units[single].command, (str(binary), "--exact", single, "--include-ignored", "--test-threads=1"))
             self.assertNotIn("chromium", " ".join(units[single].command))
-        # Whole-module filter keeps the module group; narrow test filter runs only matching `--exact` test(s).
         by_module = run_scenarios.native_units_from_list(binary, tests, filters=("clock",))
         self.assertEqual([(u.key, u.command) for u in by_module], [
             ("scenarios::clock::", (str(binary), "scenarios::clock::", "--include-ignored", "--test-threads=4")),
@@ -174,7 +202,7 @@ class DiscoveryAndGrouping(unittest.TestCase):
             ("scenarios::clock::advances", (str(binary), "--exact", "scenarios::clock::advances", "--include-ignored", "--test-threads=1")),
         ])
 
-    def test_crate_test_units_skip_only_present_exclusions_and_set_cooker_resources(self):
+    def test_crate_test_units_skip_only_present_exclusions_and_cross_check_expected_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
@@ -199,12 +227,10 @@ class DiscoveryAndGrouping(unittest.TestCase):
                 artifact_json("gemdota2_audio", "test", "audio", audio),
                 artifact_json("gemdota2_native", "bin", "gemdota2_native", empty_bin),
                 artifact_json("gemdota2_web", "lib", "gemdota2_web", chromium_only),
-                # Extra crate from Cargo feature unification must be ignored when not in `crates`.
                 artifact_json("gemdota2_e2e", "lib", "gemdota2_e2e", ui),
             ])
             crates = ("gemdota2_cooker", "gemdota2_ui", "gemdota2_testkit", "gemdota2_audio", "gemdota2_native", "gemdota2_web")
             units = {u.key: u for u in run_scenarios.crate_test_units(build_out, crates=crates, root=root)}
-            # Empty bin and chromium-only binary are not launched.
             self.assertEqual(sorted(units), [
                 "gemdota2_audio/test:audio",
                 "gemdota2_cooker/lib:gemdota2_cooker",
@@ -218,8 +244,12 @@ class DiscoveryAndGrouping(unittest.TestCase):
             self.assertEqual(units["gemdota2_testkit/lib:gemdota2_testkit"].command, (str(testkit), "--include-ignored", "--skip", "::chromium::"))
             self.assertEqual(units["gemdota2_audio/test:audio"].command, (str(audio), "--include-ignored", "--skip", gate_steps.SOUND_COST))
 
-            with self.assertRaisesRegex(RuntimeError, "no compiled test binaries found for missing_crate"):
-                run_scenarios.crate_test_units(build_out, crates=("missing_crate",), root=root)
+            # Expected target cross-check catches a missing integration test target (e.g. `anim`) even when the crate's lib exists.
+            anim_lib = make_bin("gemdota2_anim", ["clip::runs"])
+            partial_anim = artifact_json("gemdota2_anim", "lib", "gemdota2_anim", anim_lib)
+            expected_anim = gate_scope.Crate("gemdota2_anim", "crates/gemdota2_anim", frozenset(), True, False, True, ("anim",), ())
+            with self.assertRaisesRegex(RuntimeError, r"missing compiled test target\(s\) in cargo output: gemdota2_anim/test:anim"):
+                run_scenarios.crate_test_units(partial_anim, expected_crates=(expected_anim,), root=root)
 
 
 class GovernorAndCapturePkg(unittest.TestCase):
@@ -231,12 +261,14 @@ class GovernorAndCapturePkg(unittest.TestCase):
             ["/opt/heavy.py", "--mem", "5G", "--vram", "4G", "--", "env", "-v", *cmd],
         )
         self.assertEqual(
-            run_scenarios.governed_command(cmd, governor=gov, memory="4G", gpu_memory=None, env={}),
-            ["/opt/heavy.py", "--mem", "4G", "--", "env", "-v", *cmd],
+            run_scenarios.governed_command(cmd, governor=gov, memory="4G", gpu_memory=None, env={},
+                                           extra_env=(("CARGO_MANIFEST_DIR", "/repo/crates/gemdota2_e2e"),)),
+            ["/opt/heavy.py", "--mem", "4G", "--", "env", "-v", "CARGO_MANIFEST_DIR=/repo/crates/gemdota2_e2e", *cmd],
         )
         self.assertEqual(run_scenarios.governed_command(cmd, governor=gov, memory="5G", gpu_memory="4G", env={"HEAVY_ACTIVE": "1"}), list(cmd))
         self.assertEqual(run_scenarios.governed_command(cmd, governor=None, memory="5G", gpu_memory="4G", env={}), list(cmd))
-        self.assertEqual(run_scenarios.default_jobs("browser", gov, {}), 4)
+        # Browser concurrency defaults to 2 both governed and ungoverned (matching chromium.rs MOST_AT_ONCE = 2).
+        self.assertEqual(run_scenarios.default_jobs("browser", gov, {}), 2)
         self.assertEqual(run_scenarios.default_jobs("browser", gov, {"HEAVY_ACTIVE": "1"}), 2)
         self.assertEqual(run_scenarios.default_jobs("browser", None, {}), 2)
         self.assertEqual(run_scenarios.default_jobs("native", gov, {}), 6)
@@ -244,7 +276,7 @@ class GovernorAndCapturePkg(unittest.TestCase):
         self.assertEqual(run_scenarios.default_jobs("tests", gov, {}), 6)
         self.assertEqual(run_scenarios.default_jobs("tests", None, {}), 4)
 
-    def test_ensure_capture_pkg_runs_wasm_bindgen_once_only_when_needed(self):
+    def test_ensure_capture_pkg_runs_atomically_and_recovers_from_mid_write_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             wasm = root / "target/wasm32-unknown-unknown/test-release/gemdota2_web.wasm"
@@ -261,22 +293,39 @@ class GovernorAndCapturePkg(unittest.TestCase):
                 "out = Path(sys.argv[sys.argv.index('--out-dir') + 1])\n"
                 "out.mkdir(parents=True, exist_ok=True)\n"
                 "(out / 'gemdota2_web.js').write_text('export default 1;')\n"
+                "if os.environ.get('BINDGEN_CRASH_HALFWAY') == '1':\n"
+                "    sys.exit(1)\n"
                 "bg = out / 'gemdota2_web_bg.wasm'\n"
                 "bg.write_bytes(b'wasm')\n"
                 "os.utime(bg, (2000, 2000))\n"
+                "os.utime(out / 'gemdota2_web.js', (2000, 2000))\n"
                 f"with open({str(trace)!r}, 'a') as f: f.write(' '.join(sys.argv[1:]) + '\\n')\n"
             )
             bindgen.chmod(0o755)
             env = {"PATH": f"{bindgen.parent}{os.pathsep}{os.environ['PATH']}"}
+
+            # A crashed mid-write `wasm-bindgen` must not leave a broken `web-pkg-capture` or leftover staging directory.
+            err = run_scenarios.ensure_capture_pkg(root, env | {"BINDGEN_CRASH_HALFWAY": "1"})
+            self.assertIsNotNone(err)
+            self.assertIn("wasm-bindgen failed", err)
+            self.assertFalse((root / "target/web-pkg-capture").exists())
+            self.assertEqual(list((root / "target").glob(".web-pkg-capture.*")), [])
+
+            # Subsequent healthy run populates `web-pkg-capture` atomically; a second run is a no-op.
             self.assertIsNone(run_scenarios.ensure_capture_pkg(root, env))
             self.assertEqual(len(trace.read_text().splitlines()), 1)
-            # Second call is a no-op because web-pkg-capture is already newer than gemdota2_web.wasm.
+            self.assertTrue((root / "target/web-pkg-capture/gemdota2_web.js").is_file())
+            self.assertTrue((root / "target/web-pkg-capture/gemdota2_web_bg.wasm").is_file())
             self.assertIsNone(run_scenarios.ensure_capture_pkg(root, env))
             self.assertEqual(len(trace.read_text().splitlines()), 1)
-            # Updating gemdota2_web.wasm triggers a refresh.
+
+            # Updating `gemdota2_web.wasm` triggers an atomic swap; a failed swap leaves the prior good package untouched.
             os.utime(wasm, (3000, 3000))
+            self.assertIsNotNone(run_scenarios.ensure_capture_pkg(root, env | {"BINDGEN_CRASH_HALFWAY": "1"}))
+            self.assertTrue((root / "target/web-pkg-capture/gemdota2_web_bg.wasm").is_file())
             self.assertIsNone(run_scenarios.ensure_capture_pkg(root, env))
             self.assertEqual(len(trace.read_text().splitlines()), 2)
+
             # Explicit GEMDOTA_WEB_CAPTURE_PKG skips bindgen completely.
             os.utime(wasm, (4000, 4000))
             self.assertIsNone(run_scenarios.ensure_capture_pkg(root, env | {"GEMDOTA_WEB_CAPTURE_PKG": str(root / "custom")}))
@@ -288,6 +337,46 @@ class ExecutionAndTeardown(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+    def test_units_run_with_crate_cwd_and_cargo_manifest_dir_even_under_heavy(self):
+        crate_a = self.root / "crates/alpha"
+        crate_b = self.root / "crates/beta"
+        crate_a.mkdir(parents=True)
+        crate_b.mkdir(parents=True)
+        records = self.root / "cwd_records"
+        script = self.root / f"crate_bin-{BUILD_HASH}"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"with open({str(records)!r}, 'a') as f:\n"
+            "    f.write(json.dumps({'tag': sys.argv[1], 'cwd': os.getcwd(), 'manifest': os.environ.get('CARGO_MANIFEST_DIR')}) + '\\n')\n"
+        )
+        script.chmod(0o755)
+        # Fake heavy.py scrubs all CARGO_* env vars (just like real heavy.py) before executing `env -v ...`.
+        fake_heavy = self.root / "heavy.py"
+        fake_heavy.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "for key in [k for k in os.environ if k.startswith('CARGO_')]:\n"
+            "    os.environ.pop(key, None)\n"
+            "cmd = sys.argv[sys.argv.index('--') + 1:]\n"
+            "os.execvp(cmd[0], cmd)\n"
+        )
+        fake_heavy.chmod(0o755)
+        units = [
+            run_scenarios.Unit("alpha/lib:alpha", (str(script), "alpha"), "2G", None, "alpha", crate_a),
+            run_scenarios.Unit("beta/lib:beta", (str(script), "beta"), "2G", None, "beta", crate_b),
+        ]
+        for label, gov in (("direct", None), ("governed", fake_heavy)):
+            with self.subTest(label):
+                records.write_text("")
+                res = run_scenarios.run_units(units, self.root / f"logs-{label}", env=dict(os.environ), cwd=self.root, governor=gov, jobs=2)
+                self.assertIsNone(res.failure)
+                seen = {row["tag"]: (row["cwd"], row["manifest"]) for row in map(json.loads, records.read_text().splitlines())}
+                self.assertEqual(seen, {
+                    "alpha": (str(crate_a), str(crate_a)),
+                    "beta": (str(crate_b), str(crate_b)),
+                })
 
     def test_units_run_in_separate_processes_with_malloc_env_and_per_unit_pass_caching(self):
         records = self.root / "records"
@@ -307,7 +396,6 @@ class ExecutionAndTeardown(unittest.TestCase):
         passed: set[str] = set()
         base_env = dict(os.environ) | gate_steps.FREED_IS_GIVEN_BACK
 
-        # First run with jobs=1: scene 1 passes and is cached; scene 2 fails; scene 3 never runs.
         res1 = run_scenarios.run_units(
             units, self.root / "logs1", env=base_env | {"FAIL_SCENE": scenes[1]}, cwd=self.root,
             mode="browser", jobs=1, is_passed=lambda u: u.key in passed,
@@ -318,7 +406,6 @@ class ExecutionAndTeardown(unittest.TestCase):
         self.assertEqual(res1.ran, (scenes[0],))
         self.assertEqual(passed, {scenes[0]})
 
-        # Rerun without failure: scene 1 is skipped from cache, scenes 2 & 3 run in distinct OS processes.
         records.write_text("")
         res2 = run_scenarios.run_units(
             units, self.root / "logs2", env=base_env, cwd=self.root,
@@ -335,6 +422,70 @@ class ExecutionAndTeardown(unittest.TestCase):
             self.assertEqual(row["mmap"], gate_steps.FREED_IS_GIVEN_BACK["MALLOC_MMAP_THRESHOLD_"])
             self.assertEqual(row["trim"], gate_steps.FREED_IS_GIVEN_BACK["MALLOC_TRIM_THRESHOLD_"])
 
+    def test_worker_exceptions_record_failure_and_never_pass(self):
+        # 1. `verify_unit` raising inside worker must surface a UnitFailure and stop remaining units.
+        marker = self.root / "second-ran"
+        ok_bin = self.root / "ok.sh"
+        ok_bin.write_text("#!/bin/sh\nexit 0\n")
+        ok_bin.chmod(0o755)
+        second_bin = self.root / "second.sh"
+        second_bin.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        second_bin.chmod(0o755)
+        units = [
+            run_scenarios.Unit("unit-one", (str(ok_bin),), "1G"),
+            run_scenarios.Unit("unit-two", (str(second_bin),), "1G"),
+        ]
+
+        def broken_verify(_unit):
+            raise RuntimeError("verify exploded")
+
+        res = run_scenarios.run_units(units, self.root / "vlogs", env=dict(os.environ), cwd=self.root, jobs=1, verify_unit=broken_verify)
+        self.assertIsNotNone(res.failure)
+        self.assertEqual(res.failure.unit, "unit-one")
+        self.assertIn("verify exploded", res.failure.problem)
+        self.assertEqual(res.ran, ())
+        self.assertFalse(marker.exists())
+
+        # 2. Unopenable log path (directory where log file goes) must record failure instead of passing.
+        log_dir = self.root / "blocked-logs"
+        (log_dir / run_scenarios.unit_log_name("unit-one")).mkdir(parents=True)
+        res_log = run_scenarios.run_units(units[:1], log_dir, env=dict(os.environ), cwd=self.root, jobs=1)
+        self.assertIsNotNone(res_log.failure)
+        self.assertEqual(res_log.failure.unit, "unit-one")
+        self.assertEqual(res_log.ran, ())
+
+    def test_pidfd_open_emfile_kills_and_reaps_child_process_group(self):
+        alive = self.root / "pidfd_alive"
+        started = self.root / "pidfd_started"
+        os.mkfifo(alive)
+        os.mkfifo(started)
+        alive_fd = os.open(alive, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, alive_fd)
+
+        child_script = self.root / "child.sh"
+        child_script.write_text(
+            "#!/bin/sh\n"
+            f'exec 5>"{alive}"\n'
+            'sh -c \'trap "" TERM; while :; do sleep 600; done\' &\n'
+            f'echo ready > "{started}"\n'
+            "wait\n"
+        )
+        child_script.chmod(0o755)
+        proc = subprocess.Popen([str(child_script)], start_new_session=True)
+        started_fd = os.open(started, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, started_fd)
+        self.assertEqual(select.select([started_fd], [], [], 600)[0], [started_fd])
+        os.read(started_fd, 64)
+
+        with mock.patch.object(os, "pidfd_open", side_effect=OSError(errno.EMFILE, "too many open files")):
+            with self.assertRaises(OSError) as ctx:
+                run_scenarios.wait_process(proc)
+        self.assertEqual(ctx.exception.errno, errno.EMFILE)
+        self.assertIsNotNone(proc.returncode, "child process must be reaped before wait_process re-raises")
+        os.set_blocking(alive_fd, True)
+        self.assertEqual(select.select([alive_fd], [], [], 600)[0], [alive_fd])
+        self.assertEqual(os.read(alive_fd, 64), b"", "grandchild survived pidfd_open failure")
+
     def test_fail_fast_cancels_remaining_units_and_reaps_sibling_process_groups(self):
         started = self.root / "started"
         alive = self.root / "alive"
@@ -342,7 +493,6 @@ class ExecutionAndTeardown(unittest.TestCase):
         os.mkfifo(started)
         os.mkfifo(alive)
 
-        # Unit 1 spawns a grandchild that ignores SIGTERM and holds `alive` open; Unit 2 waits for Unit 1 to start then fails.
         sleeper = self.root / "unit_sleeper.sh"
         sleeper.write_text(
             "#!/bin/sh\n"
@@ -359,7 +509,6 @@ class ExecutionAndTeardown(unittest.TestCase):
         never.write_text(f'#!/bin/sh\ntouch "{third_marker}"\n')
         never.chmod(0o755)
 
-        # Open read end of `alive` non-blocking so sleeper's `exec 5>` does not block before starting.
         alive_fd = os.open(alive, os.O_RDONLY | os.O_NONBLOCK)
         self.addCleanup(os.close, alive_fd)
 
@@ -368,18 +517,22 @@ class ExecutionAndTeardown(unittest.TestCase):
             run_scenarios.Unit("unit-failer", (str(failer),), "1G"),
             run_scenarios.Unit("unit-never", (str(never),), "1G"),
         ]
-        # `stop_seconds=0` immediately escalates to SIGKILL on the SIGTERM-ignoring grandchild after SIGTERM.
-        result = run_scenarios.run_units(
-            units, self.root / "logs", env=dict(os.environ), cwd=self.root,
-            jobs=2, stop_seconds=0,
-        )
+        result = run_scenarios.run_units(units, self.root / "logs", env=dict(os.environ), cwd=self.root, jobs=2, stop_seconds=0)
         self.assertIsNotNone(result.failure)
         self.assertEqual(result.failure.unit, "unit-failer")
         self.assertFalse(third_marker.exists(), "queued unit must not start after fail-fast")
-        # Wait for EOF on `alive`: returns only once every process (including the SIGTERM-ignoring grandchild) has exited.
         os.set_blocking(alive_fd, True)
         self.assertEqual(select.select([alive_fd], [], [], 600)[0], [alive_fd])
         self.assertEqual(os.read(alive_fd, 64), b"", "sibling process group outlived fail-fast teardown")
+
+    def test_no_fail_fast_runs_all_units_and_reports_every_failure(self):
+        script = self.root / "unit.py"
+        script.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(1 if sys.argv[1] in ('u1', 'u3') else 0)\n")
+        script.chmod(0o755)
+        units = [run_scenarios.Unit(name, (str(script), name), "1G") for name in ("u1", "u2", "u3")]
+        res = run_scenarios.run_units(units, self.root / "nff-logs", env=dict(os.environ), cwd=self.root, jobs=1, fail_fast=False)
+        self.assertEqual(res.ran, ("u2",))
+        self.assertEqual([f.unit for f in res.failures], ["u1", "u3"])
 
     def test_signal_to_standalone_cli_reaps_child_process_groups(self):
         started = self.root / "cli_started"
@@ -451,6 +604,8 @@ class StandaloneCli(unittest.TestCase):
             "    sys.exit(0)\n"
             f"with open({str(self.trace)!r}, 'a') as f:\n"
             "    f.write(json.dumps({'args': args, 'no_browser': os.environ.get('GEMDOTA_NO_BROWSER'), 'mmap': os.environ.get('MALLOC_MMAP_THRESHOLD_')}) + '\\n')\n"
+            "if any(p in ' '.join(args) for p in os.environ.get('MOCK_FAIL', '').split(';') if p):\n"
+            "    sys.exit(1)\n"
         )
         self.mock_bin.chmod(0o755)
         self.heavy_trace = self.root / "heavy_trace"
@@ -466,7 +621,7 @@ class StandaloneCli(unittest.TestCase):
             "os.execvp(cmd[0], cmd)\n"
         )
         self.fake_heavy.chmod(0o755)
-        self.clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("HEAVY", "GEMDOTA"))}
+        self.clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("HEAVY", "GEMDOTA", "MOCK_"))}
 
     def run_cli(self, *args: str, **extra_env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -475,13 +630,14 @@ class StandaloneCli(unittest.TestCase):
         )
 
     def test_dry_run_with_bin_prints_per_unit_commands_and_runs_nothing(self):
+        e2e_dir = f"CARGO_MANIFEST_DIR={TOOLS.parent / 'crates/gemdota2_e2e'}"
         done = self.run_cli("--mode", "all", "--bin", str(self.mock_bin), "--dry-run", HEAVY=str(self.fake_heavy))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.trace.read_text(), "")
         self.assertEqual(self.heavy_trace.read_text(), "")
-        self.assertIn(f"{self.fake_heavy} --mem 4G -- env -v {self.mock_bin} scenarios::clock:: --include-ignored --test-threads=4", done.stdout)
-        self.assertIn(f"{self.fake_heavy} --mem 4G -- env -v {self.mock_bin} scenarios::menu_screens:: --include-ignored --skip ::chromium:: --test-threads=4", done.stdout)
-        self.assertIn(f"{self.fake_heavy} --mem 5G --vram 4G -- env -v {self.mock_bin} --exact scenarios::hud::chromium::draws --test-threads=1 --include-ignored", done.stdout)
+        self.assertIn(f"{self.fake_heavy} --mem 4G -- env -v {e2e_dir} {self.mock_bin} scenarios::clock:: --include-ignored --test-threads=4", done.stdout)
+        self.assertIn(f"{self.fake_heavy} --mem 4G -- env -v {e2e_dir} {self.mock_bin} scenarios::menu_screens:: --include-ignored --skip ::chromium:: --test-threads=4", done.stdout)
+        self.assertIn(f"{self.fake_heavy} --mem 5G --vram 4G -- env -v {e2e_dir} {self.mock_bin} --exact scenarios::hud::chromium::draws --test-threads=1 --include-ignored", done.stdout)
 
     def test_dry_run_without_bin_never_compiles(self):
         for mode in ("all", "browser", "native", "tests"):
@@ -489,8 +645,16 @@ class StandaloneCli(unittest.TestCase):
                 done = self.run_cli("--mode", mode, "--dry-run", "--no-heavy")
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn("would build:", done.stdout)
+                if mode in ("all", "browser"):
+                    self.assertIn("would build (capture):", done.stdout)
+                else:
+                    self.assertNotIn("would build (capture):", done.stdout)
+        no_build = self.run_cli("--mode", "browser", "--dry-run", "--no-heavy", "--no-build")
+        self.assertEqual(no_build.returncode, 0, no_build.stderr)
+        self.assertNotIn("would build (capture):", no_build.stdout)
 
     def test_cli_runs_governed_per_unit_and_skips_heavy_when_active_or_disabled(self):
+        e2e_dir = f"CARGO_MANIFEST_DIR={TOOLS.parent / 'crates/gemdota2_e2e'}"
         done = self.run_cli(
             "--mode", "all", "--bin", str(self.mock_bin), "--log-dir", str(self.root / "logs"),
             "menu_screens", HEAVY=str(self.fake_heavy),
@@ -498,8 +662,8 @@ class StandaloneCli(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         heavy_lines = sorted(self.heavy_trace.read_text().splitlines())
         self.assertEqual(heavy_lines, [
-            f"--mem 4G -- env -v {self.mock_bin} scenarios::menu_screens:: --include-ignored --skip ::chromium:: --test-threads=4",
-            f"--mem 5G --vram 4G -- env -v {self.mock_bin} --exact scenarios::menu_screens::chromium::title --test-threads=1 --include-ignored",
+            f"--mem 4G -- env -v {e2e_dir} {self.mock_bin} scenarios::menu_screens:: --include-ignored --skip ::chromium:: --test-threads=4",
+            f"--mem 5G --vram 4G -- env -v {e2e_dir} {self.mock_bin} --exact scenarios::menu_screens::chromium::title --test-threads=1 --include-ignored",
         ])
         runs = [json.loads(line) for line in self.trace.read_text().splitlines()]
         by_mode = {("browser" if "--exact" in r["args"] else "native"): r for r in runs}
@@ -507,7 +671,6 @@ class StandaloneCli(unittest.TestCase):
         self.assertIsNone(by_mode["browser"]["no_browser"])
         self.assertEqual(by_mode["browser"]["mmap"], gate_steps.FREED_IS_GIVEN_BACK["MALLOC_MMAP_THRESHOLD_"])
 
-        # When HEAVY_ACTIVE=1 or --no-heavy, heavy.py is never invoked.
         for label, args, extra in (
             ("heavy_active", ("--mode", "browser", "--bin", str(self.mock_bin), "--log-dir", str(self.root / "logs2"), "--filter", "hud"),
              {"HEAVY": str(self.fake_heavy), "HEAVY_ACTIVE": "1"}),
@@ -524,7 +687,16 @@ class StandaloneCli(unittest.TestCase):
                 self.assertEqual(len(runs), 1)
                 self.assertEqual(runs[0]["args"], ["--exact", "scenarios::hud::chromium::draws", "--test-threads=1", "--include-ignored"])
 
-    def test_cli_builds_via_cargo_json_for_browser_and_tests_modes(self):
+    def test_cli_no_fail_fast_runs_remaining_units_and_lists_all_failures(self):
+        done = self.run_cli(
+            "--mode", "all", "--bin", str(self.mock_bin), "--no-heavy", "--no-fail-fast", "-j", "1",
+            "--log-dir", str(self.root / "nff-logs"),
+            MOCK_FAIL="scenarios::clock::;scenarios::hud::chromium::draws",
+        )
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("2 failed (scenarios::clock::, scenarios::hud::chromium::draws), 2 passed", done.stdout)
+
+    def test_cli_builds_capture_wasm_and_scenarios_via_cargo_json(self):
         bin_dir = self.root / "fake-bin"
         bin_dir.mkdir()
         cooker_bin = self.root / f"gemdota2_cooker-{BUILD_HASH}"
@@ -548,31 +720,45 @@ class StandaloneCli(unittest.TestCase):
             f"{str((TOOLS.parent / 'crates/gemdota2_cooker/Cargo.toml').resolve())!r}, "
             "'targets': [{'kind': ['lib'], 'doctest': True, 'name': 'gemdota2_cooker'}], 'dependencies': []}]}))\n"
             "    sys.exit(0)\n"
+            "if args[:1] == ['build']:\n"
+            "    sys.exit(0)\n"
             "if '--test' in args and 'scenarios' in args:\n"
             "    print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota2_e2e#0.1.0', "
-            "'manifest_path': '/repo/crates/gemdota2_e2e/Cargo.toml', 'target': {'name': 'scenarios', 'kind': ['test']}, "
+            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota2_e2e/Cargo.toml').resolve())!r}, "
+            "'target': {'name': 'scenarios', 'kind': ['test']}, "
             f"'profile': {{'test': True}}, 'executable': {str(self.mock_bin)!r}}}))\n"
             "    sys.exit(0)\n"
             "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota2_cooker#0.1.0', "
-            "'manifest_path': '/repo/crates/gemdota2_cooker/Cargo.toml', 'target': {'name': 'gemdota2_cooker', 'kind': ['lib']}, "
+            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota2_cooker/Cargo.toml').resolve())!r}, "
+            "'target': {'name': 'gemdota2_cooker', 'kind': ['lib']}, "
             f"'profile': {{'test': True}}, 'executable': {str(cooker_bin)!r}}}))\n"
         )
         fake_cargo.chmod(0o755)
         env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HEAVY": str(self.fake_heavy)}
 
+        # Default `--mode browser` builds BOTH `scenarios` AND `gemdota2_web` capture wasm before running scenes.
         done_browser = self.run_cli("--mode", "browser", "--log-dir", str(self.root / "b-logs"), "hud", **env)
         self.assertEqual(done_browser.returncode, 0, done_browser.stdout + done_browser.stderr)
         heavy_browser = self.heavy_trace.read_text().splitlines()
         self.assertTrue(any("--mem 4G --vram 0 -- env -v cargo test" in line and "--test scenarios --no-run" in line for line in heavy_browser))
+        self.assertTrue(any("--mem 4G --vram 0 -- env -v cargo build" in line and "gemdota2_web" in line for line in heavy_browser))
         self.assertTrue(any("--mem 5G --vram 4G -- env -v" in line and "scenarios::hud::chromium::draws" in line for line in heavy_browser))
 
+        # `--no-build` skips building capture wasm.
+        self.heavy_trace.write_text("")
+        done_nobuild = self.run_cli("--mode", "browser", "--no-build", "--log-dir", str(self.root / "b-logs2"), "hud", **env)
+        self.assertEqual(done_nobuild.returncode, 0, done_nobuild.stdout + done_nobuild.stderr)
+        self.assertFalse(any("cargo build" in line for line in self.heavy_trace.read_text().splitlines()))
+
+        # `--mode tests` builds and runs cooker binary with `--mem 6G --vram 0` and `CARGO_MANIFEST_DIR`.
         self.heavy_trace.write_text("")
         self.trace.write_text("")
         done_tests = self.run_cli("--mode", "tests", "-p", "gemdota2_cooker", "--log-dir", str(self.root / "t-logs"), **env)
         self.assertEqual(done_tests.returncode, 0, done_tests.stdout + done_tests.stderr)
         heavy_tests = self.heavy_trace.read_text().splitlines()
+        cooker_dir = f"CARGO_MANIFEST_DIR={(TOOLS.parent / 'crates/gemdota2_cooker').resolve()}"
         self.assertTrue(any("--mem 4G --vram 0 -- env -v cargo test" in line and "--lib --no-run" in line for line in heavy_tests))
-        self.assertTrue(any(f"--mem 6G --vram 0 -- env -v {cooker_bin} --include-ignored" == line for line in heavy_tests))
+        self.assertTrue(any(f"--mem 6G --vram 0 -- env -v {cooker_dir} {cooker_bin} --include-ignored" == line for line in heavy_tests))
         runs = [json.loads(line) for line in self.trace.read_text().splitlines()]
         self.assertEqual(runs, [{"bin": "cooker", "args": ["--include-ignored"], "no_browser": "1"}])
 
