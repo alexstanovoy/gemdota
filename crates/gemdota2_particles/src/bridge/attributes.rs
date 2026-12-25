@@ -2,9 +2,9 @@ use super::stages::{cp, scalar, scalar_input, transform, vector, vector_input};
 use super::undecoded::unit;
 use super::*;
 use crate::{
-    FadeDuration, Initializer, Lineage, Operator, ParticleField, Relation, ScalarField,
-    ScalarInput, ScalarMapping, ScalarSource, ScratchField, ScratchVector, SequenceOrder,
-    SetMethod, TimeRange, VectorField, VectorOscillation,
+    FadeDuration, Initializer, Lineage, Operator, ParticleField, Relation, Rise, RiseCurve,
+    ScalarField, ScalarInput, ScalarMapping, ScalarSource, ScratchField, ScratchVector,
+    SequenceOrder, SetMethod, TimeRange, VectorField, VectorOscillation,
 };
 
 /// Angle input providers and their mappings are authored in degrees. A
@@ -806,7 +806,7 @@ pub(super) fn operator(input: &source::Operator) -> Option<Operator> {
             }
         }
         S::RampScalarLinearSimple { rate, time, field } => Operator::RampScalar {
-            spline: None,
+            rise: None,
             field: scalar_field(*field)?,
             rate: [*rate; 2],
             start: [time[0]; 2],
@@ -819,7 +819,10 @@ pub(super) fn operator(input: &source::Operator) -> Option<Operator> {
             field,
             ease_out,
         } => Operator::RampScalar {
-            spline: Some((0.5, *ease_out)),
+            rise: Some(Rise {
+                curve: RiseCurve::Smooth,
+                falls_back: *ease_out,
+            }),
             field: scalar_field(*field)?,
             rate: [*rate; 2],
             start: [time[0]; 2],
@@ -840,7 +843,10 @@ pub(super) fn operator(input: &source::Operator) -> Option<Operator> {
             start: *start,
             end: *end,
             proportional: *proportional,
-            spline: Some((*bias, *ease_out)),
+            rise: Some(Rise {
+                curve: RiseCurve::Biased(*bias),
+                falls_back: *ease_out,
+            }),
         },
         S::RampScalarLinear {
             rate,
@@ -852,7 +858,7 @@ pub(super) fn operator(input: &source::Operator) -> Option<Operator> {
             // Over the whole life means for as long as the particle is there, which may be longer.
             let is_endless = *proportional && *start == [0.0; 2] && *end == [1.0; 2];
             Operator::RampScalar {
-                spline: None,
+                rise: None,
                 field: scalar_field(*field)?,
                 rate: *rate,
                 start: *start,

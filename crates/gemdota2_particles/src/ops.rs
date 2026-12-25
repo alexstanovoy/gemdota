@@ -2078,6 +2078,37 @@ pub struct NoiseDomain {
     pub position_offset: Vec3,
 }
 
+/// How the rate of a ramp rises over its window.
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub struct Rise {
+    pub curve: RiseCurve,
+    /// It is whole in the middle of the window and falls back.
+    pub falls_back: bool,
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub enum RiseCurve {
+    /// Evenly, but for a bias that is even at 0.5 (`C_OP_RampScalarSpline`).
+    Biased(f32),
+    /// Slowly at both ends (`C_OP_RampScalarSplineSimple`).
+    Smooth,
+}
+
+impl Rise {
+    /// The part of the rate there is at a share of the window.
+    pub(crate) fn at(self, share: f32) -> f32 {
+        let share = if self.falls_back {
+            1. - (2. * share - 1.).abs()
+        } else {
+            share
+        };
+        match self.curve {
+            RiseCurve::Biased(bias) => Bias::standard(share, bias),
+            RiseCurve::Smooth => smoothstep(share),
+        }
+    }
+}
+
 impl NoiseDomain {
     fn place(self, pos: Vec3) -> Vec3 {
         (pos + self.position_offset) * self.position_scale
@@ -3028,7 +3059,8 @@ pub enum Operator {
     /// An attribute changes at a rate within a window (`C_OP_RampScalarLinear`). A particle draws
     /// its rate and window once.
     RampScalar {
-        spline: Option<(f32, bool)>,
+        /// None for one that has its whole rate at once.
+        rise: Option<Rise>,
         field: ScalarField,
         rate: [f32; 2],
         start: [f32; 2],
@@ -4957,7 +4989,7 @@ impl Operator {
             }
             Self::RampScalar {
                 field,
-                spline,
+                rise,
                 rate,
                 start,
                 end,
@@ -4974,13 +5006,7 @@ impl Operator {
                 if (start..=end).contains(&time) {
                     let step_time = particle.pool.step_time[index];
                     let current = particle.attributes().get(field);
-                    let factor = spline.map_or(1., |(bias, ease_out)| {
-                        let mut t = fraction(time, [start, end]);
-                        if ease_out {
-                            t = 1. - (2. * t - 1.).abs();
-                        }
-                        smoothstep(Bias::standard(t, bias))
-                    });
+                    let factor = rise.map_or(1., |rise| rise.at(fraction(time, [start, end])));
                     particle.set_scalar(
                         field,
                         current + rate * factor * step_time * context.strength,

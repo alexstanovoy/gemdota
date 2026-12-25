@@ -8,7 +8,7 @@ use crate::{
     bridge::{SystemDefinition, Update},
     geometry::Constraint,
     gpu::{ABSENT, Particle},
-    math::{fraction, lerp, particle_random, power, sine_cycles, smoothstep},
+    math::{fraction, lerp, particle_random, power, sine_cycles},
     ops::{OperatorContext, ParticleStep, lock_strength},
 };
 
@@ -1065,7 +1065,7 @@ impl Deferred {
             ),
             Op::RampScalar {
                 field,
-                spline,
+                rise,
                 rate,
                 start,
                 end,
@@ -1078,13 +1078,7 @@ impl Deferred {
                     age
                 };
                 if (start..=end).contains(&time) {
-                    let factor = spline.map_or(1., |(bias, ease_out)| {
-                        let mut t = fraction(time, [start, end]);
-                        if ease_out {
-                            t = 1. - (2. * t - 1.).abs();
-                        }
-                        smoothstep(crate::Bias::standard(t, bias))
-                    });
+                    let factor = rise.map_or(1., |rise| rise.at(fraction(time, [start, end])));
                     row.scalar(field, 8., rate * factor, ctx.strength, 1., dt);
                 }
             }

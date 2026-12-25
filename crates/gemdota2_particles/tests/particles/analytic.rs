@@ -328,6 +328,33 @@ fn a_particle_dies_once_it_has_faded_out_wherever_the_rule_stands() {
     }
 }
 
+/// What is left of a crater's scorch hangs on it: by the library of build 7029 only the simple ramp
+/// rises slowly at both ends.
+#[test]
+fn the_rate_of_a_ramp_rises_evenly_over_its_window_unless_it_is_a_simple_one() {
+    let added = |class, keys: &[(&'static str, Value)]| {
+        let mut f = fixture();
+        let field = ("m_nField", Value::Int(18));
+        let keys: Vec<_> = keys.iter().cloned().chain([field]).collect();
+        f.0.operators = from_keys("m_Operators", class, &keys).operators;
+        f.0.emitters.push(burst(1., 0.));
+        let points = ControlPoints::default();
+        let mut sim = f.start(&points);
+        for step in 1..=100 {
+            sim.advance(GameTime::from_micros(step * 5000), &points)
+                .unwrap();
+        }
+        sim.root().particles().scratch()[0][0]
+    };
+    let rate = Value::Float(2.);
+    let even = [("m_RateMin", rate.clone()), ("m_RateMax", rate.clone())];
+    let even = added("C_OP_RampScalarSpline", &even);
+    let smooth = added("C_OP_RampScalarSplineSimple", &[("m_Rate", rate)]);
+    // Half a second of a window of one: the integrals of 2t and of 2(3t^2 - 2t^3).
+    assert!((even - 0.25).abs() < 0.01, "{even}");
+    assert!((smooth - 0.1875).abs() < 0.01, "{smooth}");
+}
+
 /// A missile's head shrinks to nothing at its end, by a rule whose limit is nothing.
 #[test]
 fn a_particle_dies_once_it_has_shrunk_to_the_limit() {
