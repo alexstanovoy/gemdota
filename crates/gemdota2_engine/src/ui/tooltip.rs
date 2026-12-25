@@ -1,6 +1,6 @@
 //! Hover-driven stock Panorama tooltips built strictly from displayed HUD
 //! state, `dotaoss_core` metadata, and mounted stock localization tables.
-use super::worth::{Ask, Worth};
+use super::worth::{Ask, Told, Worth};
 use crate::api::{TickRate, WorldFrame};
 use alloc::{
     boxed::Box, collections::BTreeMap, format, string::String, string::ToString, sync::Arc,
@@ -8,7 +8,7 @@ use alloc::{
 };
 use dotaoss_core::{
     AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectDef, EffectSource, EffectStat,
-    HERO_LEVELUP, Laying, Pierces, SCEPTER_BONUS, SHARD_BONUS, TargetTeam, UnitTargets,
+    HERO_LEVELUP, Laying, Lv, Pierces, SCEPTER_BONUS, SHARD_BONUS, TargetTeam, UnitTargets,
     ability_data, effect_source, hero_data, rules, upgrade_option,
 };
 use dotaoss_proto::{
@@ -1582,7 +1582,9 @@ fn buff_tooltip(ui: &Ui, q: BuffQuery<'_>, rate: TickRate) -> Option<hud::Toolti
         .caster
         .and_then(|cid| q.frame.unit(cid))
         .map(|u| u.observation());
-    let held = HeroBonusContext::from_views(q.frame, None, caster.or(Some(q.unit)));
+    // An effect that says nobody laid it is the wearer's own.
+    let holder = effect.caster.map_or(Some(q.unit), |_| caster);
+    let held = HeroBonusContext::from_views(q.frame, None, holder);
     let words = effect_words(ui.locale(), def, effect, q.unit, caster, &held, rate)?;
     let left_tenths = effect.ticks_left.map(|t| ticks_to_tenths(t.count(), rate));
     Some(hud::Tooltip {
@@ -1604,7 +1606,7 @@ struct EffectWords {
     name: LocKey,
     /// Absent for an effect whose text has a number that nothing here knows.
     description: Option<LocKey>,
-    /// Of the ability that laid it. An item's level is not told.
+    /// Of the ability that laid a buff. The level of an item is not told, nor that of a debuff.
     level: Option<u16>,
     is_undispellable: bool,
     specials: Vec<SpecialValue>,
@@ -1636,6 +1638,15 @@ fn effect_words(
     };
     let (name, description) = words.or_else(laid_by)?;
     let (inflictor_key, level) = resolve_effect_inflictor(def.key, effect, wearer, caster);
+    let laid = LaidEffect {
+        effect,
+        wearer,
+        caster,
+        def,
+        held,
+        level,
+        max_level: inflictor_key.map_or(1, max_level),
+    };
     let mut specials = Vec::new();
     // What an item gives to its bearer is told of with a plus, and is not what its effect does.
     let mut given = Vec::new();
@@ -1654,9 +1665,8 @@ fn effect_words(
         };
     }
     let is_told = |description: &LocKey| {
-        locale.get(description).is_some_and(|text| {
-            synthesize_modifier_properties(text, wearer, caster, effect, level, &mut specials)
-        })
+        let text = locale.get(description);
+        text.is_some_and(|text| synthesize_modifier_properties(text, &laid, &mut specials))
     };
     let description = description.filter(is_told);
     specials.extend(given);
@@ -1664,7 +1674,7 @@ fn effect_words(
     Some(EffectWords {
         name,
         description,
-        level: level.filter(|_| laid_by_ability.is_some()),
+        level: level.filter(|_| laid_by_ability.is_some() && !def.harmful),
         is_undispellable: laid_by_ability.is_some_and(|data| data.dispel == Dispel::No),
         specials,
     })
@@ -1691,10 +1701,13 @@ pub struct EffectAuditEntry {
     /// Absent where the tooltip shows a name alone.
     pub description: Option<LocKey>,
     pub level: Option<u16>,
+    /// The key of the ability or item that lays it.
+    pub laid_by: Option<&'static str>,
     pub specials: Vec<SpecialValue>,
 }
 
-/// What the tooltip of every effect with words says on `wearer`, laid by nobody that is seen.
+/// What the tooltip of every effect with words says on `wearer`, laid by another unit of the first level
+/// with the first level of the ability that lays it: as each was filmed in the game.
 #[cfg(any(test, feature = "snapshot"))]
 pub fn all_effect_audit_entries(
     locale: &Locale,
@@ -1704,18 +1717,32 @@ pub fn all_effect_audit_entries(
     let known = (0..=u16::MAX).map(dotaoss_proto::EffectId);
     let known = known.filter_map(|id| dotaoss_core::effect_def(id).filter(|def| def.id == id));
     let shown = known.filter(|def| !def.retired && !def.hidden);
-    let plain = HeroBonusContext::default();
+    let mut caster = wearer.clone();
+    caster.id = dotaoss_proto::EntityId::new(u16::MAX.into(), 0);
+    let held = HeroBonusContext {
+        hero_level: caster.level,
+        ..HeroBonusContext::default()
+    };
     let entry = |def: &EffectDef| {
         let effect = EffectView {
             id: def.id,
             ticks_left: None,
             stacks: None,
-            caster: None,
+            caster: Some(caster.id),
             inflictor: None,
             ticks_total: None,
             effective_controls: 0,
         };
-        let words = effect_words(locale, def, &effect, wearer, None, &plain, rate)?;
+        let (laid_by, _) = resolve_effect_inflictor(def.key, &effect, wearer, None);
+        let mut caster = caster.clone();
+        let ability = laid_by.and_then(AbilityId::from_key);
+        caster.abilities.truncate(usize::from(ability.is_some()));
+        for (held, id) in caster.abilities.iter_mut().zip(ability) {
+            held.id = id;
+            held.level = Some(1);
+        }
+        let caster = Some(&caster);
+        let words = effect_words(locale, def, &effect, wearer, caster, &held, rate)?;
         let mut texts = names_of_effect(def.key);
         let text = texts.find_map(|name| {
             let named = locale.token(&format!("DOTA_Tooltip_{name}")).is_ok();
@@ -1727,6 +1754,7 @@ pub fn all_effect_audit_entries(
             text: text.flatten(),
             description: words.description,
             level: words.level,
+            laid_by,
             specials: words.specials,
         })
     };
@@ -1742,24 +1770,29 @@ fn ability_level_on(unit: &UnitView, ab: AbilityId) -> Option<u16> {
         .filter(|&l| l > 0)
 }
 
+/// The most levels that an ability has. An item lays what it lays at its first.
+fn max_level(key: &str) -> u16 {
+    ability_data(key).map_or(1, |data| u16::from(data.max_level))
+}
+
+/// What laid an effect, and the level of that ability where it is seen: an ability of one level needs
+/// no seeing.
 fn resolve_effect_inflictor(
     effect_key: &str,
     effect: &EffectView,
     unit: &UnitView,
     caster: Option<&UnitView>,
 ) -> (Option<&'static str>, Option<u16>) {
-    let find_ab_level = |ab: AbilityId| {
-        caster
-            .and_then(|c| ability_level_on(c, ab))
-            .or_else(|| ability_level_on(unit, ab))
-            .or(Some(1))
+    let find_ab_level = |ab: AbilityId, key: &str| {
+        let seen = caster.and_then(|caster| ability_level_on(caster, ab));
+        let by_itself = || ability_level_on(unit, ab).filter(|_| caster.is_none());
+        let only = (max_level(key) == 1).then_some(1);
+        seen.or_else(by_itself).or(only)
     };
     match effect.inflictor {
         Some(Inflictor::Ability(ab)) => {
-            return (
-                dotaoss_core::ability_def(ab).map(|a| a.key),
-                find_ab_level(ab),
-            );
+            let key = dotaoss_core::ability_def(ab).map(|def| def.key);
+            return (key, key.and_then(|key| find_ab_level(ab, key)));
         }
         Some(Inflictor::Item(it)) => {
             return (dotaoss_core::item_def(it).map(|i| i.key), Some(1));
@@ -1775,7 +1808,7 @@ fn resolve_effect_inflictor(
         if let Some(ab) = AbilityId::from_key(candidate)
             && let Some(adef) = dotaoss_core::ability_def(ab)
         {
-            return (Some(adef.key), find_ab_level(ab));
+            return (Some(adef.key), find_ab_level(ab, adef.key));
         }
         if let Some(it) = dotaoss_core::item_by_key(candidate)
             .or_else(|| dotaoss_core::item_by_key(&format!("item_{candidate}")))
@@ -1784,7 +1817,7 @@ fn resolve_effect_inflictor(
             return (Some(idef.key), Some(1));
         }
         if let Some(data) = ability_data(candidate) {
-            return (Some(data.key), Some(1));
+            return (Some(data.key), (data.max_level == 1).then_some(1));
         }
         let Some((prefix, _)) = candidate.rsplit_once('_') else {
             break;
@@ -1827,13 +1860,14 @@ fn format_hundredths(hundredths: i64) -> String {
     }
 }
 
-fn build_effect_laying(
+fn build_effect_laying<'a>(
     unit: &UnitView,
     caster: Option<&UnitView>,
     effect: &EffectView,
     harmful: bool,
     level: Option<u16>,
-) -> Laying<'static> {
+    values: &'a dyn Fn(&Lv, usize) -> Dec,
+) -> Laying<'a> {
     let rank = level
         .and_then(|l| usize::from(l).checked_sub(1))
         .unwrap_or(0);
@@ -1845,7 +1879,7 @@ fn build_effect_laying(
     } else {
         Fixed::ONE
     };
-    let mut laying = Laying::unbonused(rank)
+    let mut laying = Laying::new(rank, values)
         .with_stacks(stacks)
         .with_on_caster(on_caster)
         .with_wearer_mana(Fixed::from_int(unit.mana), Fixed::from_int(unit.max_mana))
@@ -1929,84 +1963,108 @@ pub(super) fn effect_stat_hundredths(prop: &str, s: &EffectStat) -> Option<i64> 
         "HP_REGEN_AMPLIFY_PERCENTAGE" => i64::from(d.hp_regen_amp_pct) * 100,
         _ => return None,
     };
-    (val != 0).then_some(val)
-}
-
-fn clause_implies_magnitude(raw_desc: &str, token_start: usize) -> bool {
-    let prefix = &raw_desc[..token_start];
-    let clause_start = prefix.rfind(['.', ',', ';', '\n']).map_or(0, |pos| pos + 1);
-    let clause = prefix[clause_start..].to_ascii_lowercase();
-    clause.contains("reduc")
-        || clause.contains("slow")
-        || clause.contains("decreas")
-        || clause.contains("lower")
-        || clause.contains("less ")
-        || clause.contains("lost")
-        || clause.contains("penalt")
-        || clause.contains("minus")
+    Some(val)
 }
 
 /// Puts the number of every property that `raw_desc` names into `specials`, and says whether all of
-/// them are known. A nought is not: it is what the rules have for a value that a talent, a facet or an
-/// upgrade gives, and an effect that changes nothing would not be there.
+/// them are known. A text that names one property for several numbers is not told: which of them is
+/// which, nothing says.
 fn synthesize_modifier_properties(
     raw_desc: &str,
-    unit: &UnitView,
-    caster: Option<&UnitView>,
-    effect: &EffectView,
-    level: Option<u16>,
+    effect: &LaidEffect<'_>,
     specials: &mut Vec<SpecialValue>,
 ) -> bool {
-    let harmful = dotaoss_core::effect_def(effect.id).is_some_and(|d| d.harmful);
-    let laying = build_effect_laying(unit, caster, effect, harmful, level);
-    let worth = Worth::of(effect, unit, &laying, level);
-    let mut told = Vec::new();
-    let mut is_known = true;
-    for (at, property) in properties(raw_desc) {
+    let mut told: Vec<SpecialValue> = Vec::new();
+    for (around, print, property) in properties(raw_desc) {
         let is_same = |special: &SpecialValue| special.name.eq_ignore_ascii_case(property);
         if told.iter().any(is_same) {
-            continue;
+            return false;
         }
         let change = property[PROPERTY.len()..].to_ascii_uppercase();
-        let by_rules = worth.told(&change, raw_desc).map(|hundredths| {
-            let is_size = hundredths < 0 && clause_implies_magnitude(raw_desc, at);
-            format_hundredths(if is_size { -hundredths } else { hundredths })
-        });
-        let ask = Ask {
-            change: &change,
-            text: raw_desc,
-            at,
-            wearer: unit,
-            stacks: effect.stacks,
-            harmful,
-            level,
+        let is_whole = !print.ends_with(['f', 'F']);
+        let Some(number) = effect.number(raw_desc, &change, around, is_whole, specials) else {
+            return false;
         };
-        let number = by_rules.or_else(|| ask.of_script(specials));
-        let is_change = |number: &str| number.contains(|digit| matches!(digit, '1'..='9'));
-        let Some(number) = number.filter(|number| is_change(number)) else {
-            is_known = false;
-            continue;
-        };
-        let shown = match number.split_once('.') {
-            Some((whole, _)) if raw_desc[at + 1..].starts_with(['d', 'D']) => whole,
-            _ => &number,
-        };
-        is_known &= is_change(shown);
         told.push(SpecialValue {
             name: Arc::from(property.to_ascii_lowercase()),
             levels: alloc::vec![Arc::from(number)],
         });
     }
     specials.extend(told);
-    // How the game prints a number with a minus before its letter is not known.
-    is_known && !raw_desc.contains("%-")
+    true
+}
+
+/// An effect as it is worn, for the numbers of its text.
+struct LaidEffect<'a> {
+    effect: &'a EffectView,
+    wearer: &'a UnitView,
+    caster: Option<&'a UnitView>,
+    def: &'a EffectDef,
+    /// What the hero that laid it has learned and holds.
+    held: &'a HeroBonusContext,
+    /// Of the ability that laid it, counted from one, where it is seen.
+    level: Option<u16>,
+    /// The most that the level can be.
+    max_level: u16,
+}
+
+impl LaidEffect<'_> {
+    /// The number of one property, by the rules where they know it, or else by the script.
+    fn number(
+        &self,
+        text: &str,
+        change: &str,
+        around: (&str, &str),
+        is_whole: bool,
+        script: &[SpecialValue],
+    ) -> Option<String> {
+        let ask = Ask {
+            change,
+            around,
+            effect: self.def.key,
+            harmful: self.def.harmful,
+            is_whole,
+            is_counted: self.effect.stacks.is_some(),
+            level: self.level,
+        };
+        let by_script = || ask.of_script(script);
+        let stacks = self.effect.stacks.map_or(1, i64::from);
+        match self.by_rules(change, text)? {
+            Told::Hundredths(of_stacks) if ask.is_of_stacks_alone(of_stacks, stacks, script) => {
+                None
+            }
+            Told::Hundredths(hundredths) => Some(format_hundredths(hundredths)),
+            Told::Nought => Some("0".into()),
+            // Where the two do not agree, neither is told.
+            Told::Never => by_script().filter(|number| number == "0"),
+            Told::Unknown => by_script(),
+        }
+    }
+
+    /// Absent where the number hangs on the level and that is not seen.
+    fn by_rules(&self, change: &str, text: &str) -> Option<Told> {
+        let at = |level| {
+            let Self { effect, wearer, .. } = self;
+            let values = |value: &Lv, rank| self.held.value(value.value, rank);
+            let is_harmful = self.def.harmful;
+            let laying =
+                build_effect_laying(wearer, self.caster, effect, is_harmful, level, &values);
+            Worth::of(effect, wearer, &laying, level).told(change, text)
+        };
+        if self.level.is_some() {
+            return Some(at(self.level));
+        }
+        let first = at(Some(1));
+        let is_one = (2..=self.max_level).all(|level| at(Some(level)) == first);
+        is_one.then_some(first)
+    }
 }
 
 const PROPERTY: &str = "MODIFIER_PROPERTY_";
 
-/// Every property that a text names between percent signs, without the letter that says how it is
-/// printed, and where it stands.
-fn properties(text: &str) -> impl Iterator<Item = (usize, &str)> {
+/// Every property that a text names between percent signs: the text on both sides, how the number is
+/// printed, and the name.
+fn properties(text: &str) -> impl Iterator<Item = ((&str, &str), &str, &str)> {
     let mut from = 0;
     core::iter::from_fn(move || {
         while let Some(at) = text[from..].find('%') {
@@ -2017,16 +2075,17 @@ fn properties(text: &str) -> impl Iterator<Item = (usize, &str)> {
             };
             let name = &name[..end];
             // A percent sign that stands for itself opens no name.
-            let is_name = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            let is_name = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+            let is_name = name.bytes().all(is_name);
             from = if is_name { at + end + 2 } else { at + 1 };
-            let is_property = |name: &&str| {
-                let start = name.get(..PROPERTY.len());
-                name.len() > PROPERTY.len()
-                    && start.is_some_and(|start| start.eq_ignore_ascii_case(PROPERTY))
-            };
-            let bare = name.strip_prefix(['d', 'D', 'f', 'F']);
-            if let Some(name) = bare.filter(is_property).or(Some(name).filter(is_property)) {
-                return Some((at, name));
+            let upper = name.to_ascii_uppercase();
+            if let Some(start) = upper.find(PROPERTY)
+                && matches!(&upper[..start], "" | "D" | "F" | "-D" | "-F")
+                && name.len() > start + PROPERTY.len()
+                && is_name
+            {
+                let (print, name) = name.split_at(start);
+                return Some(((&text[..at], &text[from..]), print, name));
             }
         }
         None
@@ -2240,25 +2299,33 @@ mod tests {
             }
             for lvl in [1u16, 4u16] {
                 let ev = effect_view(id, None, None);
-                let laying = build_effect_laying(&unit, None, &ev, def.harmful, Some(lvl));
+                let held = HeroBonusContext {
+                    hero_level: 1,
+                    ..HeroBonusContext::default()
+                };
+                let values = |value: &Lv, rank| held.value(value.value, rank);
+                let laying = build_effect_laying(&unit, None, &ev, def.harmful, Some(lvl), &values);
                 let Some(stat) = effect_stat(id, &laying) else {
                     continue;
                 };
                 for prop in props {
-                    let Some(expected_h) = effect_stat_hundredths(prop, &stat) else {
+                    let expected_h = effect_stat_hundredths(prop, &stat).unwrap_or(0);
+                    if expected_h == 0 {
                         continue;
-                    };
+                    }
                     let token_name = format!("MODIFIER_PROPERTY_{prop}");
                     let raw_desc = format!("Value: %d{token_name}%");
                     let mut specials = Vec::new();
-                    synthesize_modifier_properties(
-                        &raw_desc,
-                        &unit,
-                        None,
-                        &ev,
-                        Some(lvl),
-                        &mut specials,
-                    );
+                    let laid = LaidEffect {
+                        effect: &ev,
+                        wearer: &unit,
+                        caster: None,
+                        def,
+                        held: &held,
+                        level: Some(lvl),
+                        max_level: 4,
+                    };
+                    synthesize_modifier_properties(&raw_desc, &laid, &mut specials);
                     let synthesized = specials
                         .iter()
                         .find(|s| s.name.eq_ignore_ascii_case(&token_name))

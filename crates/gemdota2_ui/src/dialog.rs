@@ -1403,11 +1403,12 @@ fn push_percent_parts(parts: &mut Vec<Part>, text: &str) {
                 i += 2;
                 continue;
             }
-            let mut j = i + 1;
+            // A minus before the letter asks for the sign of the number.
+            let mut j = i + 1 + usize::from(bytes.get(i + 1) == Some(&b'-'));
             while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
                 j += 1;
             }
-            if j > i + 1 && j < bytes.len() && bytes[j] == b'%' {
+            if j > i + 1 && bytes[j - 1] != b'-' && j < bytes.len() && bytes[j] == b'%' {
                 if !lit.is_empty() {
                     parts.push(Part::Literal(std::mem::take(&mut lit)));
                 }
@@ -1434,8 +1435,9 @@ fn lookup_special<'a>(
     mut i: usize,
     name: &str,
 ) -> Option<Levels<'a>> {
+    let letter = 1 + usize::from(name.starts_with('-'));
     let property = name
-        .split_at_checked(1)
+        .split_at_checked(letter)
         .and_then(|(print, rest)| Some((Print::of(print)?, rest)))
         .filter(|(_, rest)| {
             rest.len() > "MODIFIER_PROPERTY_".len()
@@ -1460,11 +1462,13 @@ fn lookup_special<'a>(
     }
 }
 
-/// How a text prints the number of a property, by the letter before its name.
+/// How a text prints the number of a property, by the letter before its name. It has words for whether
+/// the number grows or falls, and so the game prints the size alone unless a minus asks for the sign.
 #[derive(Clone, Copy)]
 enum Print {
     Whole,
     OneDecimal,
+    Signed,
 }
 
 impl Print {
@@ -1472,6 +1476,7 @@ impl Print {
         match letter {
             "d" | "D" => Some(Self::Whole),
             "f" | "F" => Some(Self::OneDecimal),
+            "-d" | "-D" => Some(Self::Signed),
             _ => None,
         }
     }
@@ -1480,12 +1485,17 @@ impl Print {
         let Ok(value) = number.parse::<f64>() else {
             return number.clone();
         };
-        match self {
-            Self::Whole => match value.trunc().to_string().as_str() {
-                "-0" => "0".into(),
-                whole => whole.into(),
-            },
-            Self::OneDecimal => format!("{value:.1}").into(),
+        let printed = match self {
+            Self::Whole => value.abs().trunc().to_string(),
+            Self::OneDecimal => format!("{:.1}", value.abs()),
+            Self::Signed => value.trunc().to_string(),
+        };
+        // A change of less than one below nothing has no sign.
+        let is_nought = printed == "-0";
+        if is_nought {
+            "0".into()
+        } else {
+            printed.into()
         }
     }
 }

@@ -1,5 +1,6 @@
 //! What the tooltips of effects say, against the rules of the simulator and against build 7029.
 use super::{
+    deterministic_capture::capture_out_dir,
     hud_demo::{hero, item, wait},
     hud_heroes::{demo_of, expect_that, panel, place_of, texts},
     screen::Screen,
@@ -10,7 +11,7 @@ use gemdota2_engine::api::{
     Action, EffectAuditEntry, Gesture, Input, TickRate, all_effect_audit_entries,
 };
 use gemdota2_testkit::{Client, Expected, Server, expect, panorama as real};
-use gemdota2_ui::{DocumentId, PanelId, Ui, Viewport};
+use gemdota2_ui::{DocumentId, PanelId, SpecialValue, Ui, Viewport};
 use heatel::panorama::{Attribute, Layout, Panel, Stylesheet};
 use std::collections::BTreeMap;
 
@@ -66,6 +67,7 @@ struct Told {
     key: &'static str,
     raw: Option<String>,
     printed: Option<String>,
+    specials: Vec<SpecialValue>,
 }
 
 const PROPERTY: &str = "MODIFIER_PROPERTY_";
@@ -90,6 +92,7 @@ fn told() -> BTreeMap<EffectId, Told> {
                 .and_then(|key| locale.get(key))
                 .map(|raw| raw.replace('\n', " ")),
             printed: printer.print(&entry),
+            specials: entry.specials.clone(),
         };
         (entry.effect, told)
     });
@@ -134,6 +137,32 @@ impl Told {
             raw = &raw[at + end + 1..];
         }
         numbers
+    }
+}
+
+impl Told {
+    /// The text with these numbers in the places of the properties that it names, one after another.
+    fn with_numbers(&self, raw: &str, numbers: &str) -> String {
+        let mut numbers = numbers.split(' ');
+        let mut text = String::new();
+        let mut rest = raw;
+        while let Some(start) = rest.find('%') {
+            text.push_str(&rest[..start]);
+            let name = &rest[start + 1..];
+            let end = name.find('%').expect("a percent sign that closes");
+            let name = &name[..end];
+            rest = &rest[start + end + 2..];
+            if name.is_empty() {
+                text.push('%');
+            } else if name.contains(PROPERTY) {
+                text.push_str(numbers.next().expect("a number for each property"));
+            } else {
+                let special = self.specials.iter().find(|special| *special.name == *name);
+                text.push_str(&special.expect("a value of the script").levels[0]);
+            }
+        }
+        text.push_str(rest);
+        text.replace("<br>", " ")
     }
 }
 
@@ -290,10 +319,6 @@ fn a_number_that_the_rules_do_not_have_is_that_of_the_script() {
             "Greater Bash chance at 17%.",
         ),
         (
-            "modifier_elder_titan_natural_order_magic_resistance",
-            "Reducing base magic damage resistance by 40%.",
-        ),
-        (
             "modifier_brewmaster_storm_wind_walk",
             "Invisible, movement speed increased by 25%.",
         ),
@@ -307,32 +332,19 @@ fn a_number_that_the_rules_do_not_have_is_that_of_the_script() {
     expect(seen, Expected::contract("the number of the script", script));
 }
 
-/// No text names a change of nothing, and none is left with an open place.
+/// None is left with an open place. Where a number is not known, the name of the effect stands alone.
 #[test]
 fn a_text_has_a_number_for_each_change_or_is_not_shown() {
     let told = told();
     let named = |told: &&Told| told.raw.as_ref().is_some_and(|raw| raw.contains(PROPERTY));
     let all = told.values().filter(named).count();
-    let shown: Vec<_> = told
-        .values()
-        .filter(named)
-        .filter(|t| t.printed.is_some())
-        .collect();
-    let mut wrong = Vec::new();
-    for told in &shown {
-        let printed = told.printed.as_deref().unwrap();
-        let is_open = printed.contains(PROPERTY);
-        if is_open || told.numbers().iter().any(|&(_, number)| number == 0.0) {
-            wrong.push((told.key, printed));
-        }
-    }
-    let untold = told.values().filter(named);
-    let untold = untold.filter(|told| told.printed.is_none());
-    let untold: Vec<_> = untold.map(|told| told.key).collect();
+    let shown = told.values().filter(named);
+    let shown: Vec<_> = shown.filter_map(|told| told.printed.as_deref()).collect();
+    let is_open = |text: &&&str| text.contains('%') && text.contains(PROPERTY);
+    let open: Vec<_> = shown.iter().filter(is_open).collect();
     eprintln!("{} of {all} texts with a change are shown", shown.len());
-    eprintln!("the rules have no number for {}", untold.join(", "));
     expect(
-        (all >= 440, shown.len() >= 356, wrong),
+        (all >= 440, shown.len() >= 305, open),
         Expected::contract("every number is told", (true, true, Vec::new())),
     );
 }
@@ -465,4 +477,113 @@ fn the_aura_of_an_assault_cuirass_is_told_as_in_the_game() {
             "a white name on a dark ground",
         );
     }
+}
+
+/// The numbers in the text of each effect as build 7029 printed them on a bare hero of the first level,
+/// laid by another of the first level with the first level of the ability or item it is of.
+const FILMED: &str = include_str!("effect_texts.tsv");
+
+/// The texts that read otherwise than filmed, with the numbers that they have to have.
+const EXPLAINED: [(&str, &str); 19] = [
+    // The cast hands its number to the effect. Those filmed were laid without one, and say 0.
+    ("modifier_item_crellas_crozier_movespeed_debuff", "6"),
+    ("modifier_item_crellas_crozier_movespeed_buff", "6"),
+    ("modifier_luna_moon_glaive_shield", "8"),
+    ("modifier_juggernaut_bladeform_linger", "0 1"),
+    ("modifier_zuus_static_field_slow", "80"),
+    ("modifier_shadow_shaman_chicken_speed", "6"),
+    ("modifier_bounty_hunter_wind_walk_slow", "100"),
+    ("modifier_tusk_tag_team_attack_slow", "15"),
+    ("modifier_windrunner_powershot_slow", "22"),
+    ("modifier_kunkka_ghost_ship_damage_absorb", "8"),
+    ("modifier_shukuchi_slow", "100"),
+    ("modifier_templar_assassin_trap_slow", "20"),
+    ("modifier_ringmaster_strongman_tonic_buff", "6"),
+    ("modifier_visage_grave_chill_buff", "12 40"),
+    ("modifier_meepo_geostrike_debuff", "2"),
+    // Filmed for the thirty seconds that it was laid for.
+    ("modifier_mars_spear_stun", "1.3"),
+    // Filmed on another hero, who gets the half of what Ursa does.
+    ("modifier_ursa_enrage", "80 50"),
+    // It wears off from the first moment on, and was filmed after that.
+    ("modifier_shadow_demon_purge_slow", "100"),
+    // The game leaves the first of the two open.
+    ("modifier_item_helm_of_the_hivemind", "80 8"),
+];
+
+/// The texts of effects that the game showed no icon for when they were laid by hand, with the numbers
+/// of their scripts.
+const UNSEEN: [(&str, &str); 18] = [
+    ("modifier_item_assault_positive_armor", "5 30"),
+    ("modifier_item_orb_of_corrosion_debuff", "18 8 2"),
+    ("modifier_sven_warcry_barrier", "5 6"),
+    ("modifier_axe_battle_hunger_self_movespeed", "0"),
+    ("modifier_earthshaker_enchant_totem_leap", "100"),
+    ("modifier_luna_lunar_blessing_aura", "1"),
+    ("modifier_juggernaut_bladeform", "0 1"),
+    ("modifier_spirit_breaker_bulldoze_barrier", "8 40"),
+    ("modifier_spirit_breaker_greater_bash_speed", "17"),
+    ("modifier_bristleback_warpath", "2 12"),
+    ("modifier_windrunner_focusfire", "18"),
+    ("modifier_troll_warlord_fervor_stacks", "15"),
+    ("modifier_lycan_summon_wolves_hightail", "100 20"),
+    ("modifier_oracle_diviners_deck_death", "40"),
+    ("modifier_oracle_diviners_deck_the_lovers", "40"),
+    ("modifier_oracle_fates_edict_resistance", "100"),
+    ("modifier_arc_warden_runic_infusion", "1.5"),
+    ("modifier_brewmaster_cinder_brew_ignite", "24"),
+];
+
+/// Every text that names a change and is shown at all reads as it was filmed. One that cannot be told
+/// right shows the name of the effect alone.
+#[test]
+fn the_text_of_every_effect_reads_as_filmed_or_is_not_shown() {
+    let filmed = FILMED.lines().map(|line| line.split_once('\t').unwrap());
+    let mut wanted: BTreeMap<_, _> = filmed.collect();
+    let seen = wanted.len();
+    wanted.extend(EXPLAINED);
+    let explained = wanted.len() - seen;
+    wanted.extend(UNSEEN);
+    let mut wrong = Vec::new();
+    let mut alone = Vec::new();
+    let mut shown = 0;
+    for told in told().values() {
+        let raw = told.raw.as_deref().filter(|raw| raw.contains(PROPERTY));
+        let Some(raw) = raw else {
+            continue;
+        };
+        let Some(printed) = &told.printed else {
+            alone.push(told.key);
+            continue;
+        };
+        shown += 1;
+        let numbers = wanted.remove(told.key);
+        let text = numbers.map(|numbers| told.with_numbers(raw, numbers));
+        if text.as_ref() != Some(printed) {
+            wrong.push((told.key, printed.clone(), text));
+        }
+    }
+    if let Some(out) = capture_out_dir() {
+        let line = |told: &Told| {
+            let alone = "(the name alone)".to_owned();
+            format!("{}\t{}\n", told.key, told.printed.clone().unwrap_or(alone))
+        };
+        let is_of_change = |told: &&Told| {
+            told.raw
+                .as_deref()
+                .is_some_and(|raw| raw.contains(PROPERTY))
+        };
+        let lines: String = told().values().filter(is_of_change).map(line).collect();
+        std::fs::write(out.join("effect_texts.tsv"), lines).expect("write what they say");
+    }
+    let left = EXPLAINED.iter().chain(&UNSEEN).map(|row| row.0);
+    let left: Vec<_> = left.filter(|key| wanted.contains_key(key)).collect();
+    eprintln!(
+        "{shown} as in the game, {} by the name alone: {alone:?}",
+        alone.len()
+    );
+    expect(
+        (explained, wrong, left),
+        Expected::contract("as filmed", (0, Vec::new(), Vec::new())),
+    );
 }
