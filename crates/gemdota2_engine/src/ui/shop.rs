@@ -198,9 +198,9 @@ pub(super) struct Shop {
     /// Whether the Neutrals tab lists all the items.
     all_neutrals: bool,
     crafters: [Vec<hud::Crafter>; 2],
-    crafter_meta: [Vec<(HeroId, Option<NeutralEquipmentView>)>; 2],
-    /// Active hero filter `(team_idx, crafter_idx)` in `View All Neutral Items` (`None` = `ALL`).
-    neutral_filter: Option<(usize, usize)>,
+    crafter_meta: [Vec<neutrals::CrafterMeta>; 2],
+    /// Active hero filter by seat identity in `View All Neutral Items` (`None` = `ALL`).
+    neutral_filter: Option<SlotId>,
     offers: Vec<hud::Offer>,
     open: bool,
     tab: hud::ShopTab,
@@ -682,22 +682,16 @@ impl Shop {
                 if quotes.is_none() && can_command {
                     return Err(Error::InvalidBinding("missing buyer"));
                 }
-                if let Some((team_idx, idx)) = self.neutral_filter
-                    && self
-                        .crafter_meta
-                        .get(team_idx)
-                        .and_then(|team| team.get(idx))
-                        .is_none()
+                if let Some(slot) = self.neutral_filter
+                    && self.crafter_slot_pos(slot).is_none()
                 {
                     self.neutral_filter = None;
                 }
                 let filtered = self
                     .neutral_filter
-                    .and_then(|(team_idx, idx)| self.crafter_meta[team_idx].get(idx));
-                let focused_neutral = filtered
-                    .map(|&(_, neutral)| neutral)
-                    .unwrap_or_else(|| self.recipient.as_ref().and_then(|r| r.neutral));
-                let focused_hero = filtered.map(|&(hero, _)| hero);
+                    .and_then(|slot| self.crafter_slot_pos(slot))
+                    .and_then(|(team_idx, idx)| self.crafter_meta[team_idx].get(idx))
+                    .cloned();
                 for index in 0..self.stock.len() {
                     let id = self.stock[index].item;
                     let mut terms = eval_quote(id);
@@ -707,26 +701,54 @@ impl Shop {
                         if self.recipient.is_some() {
                             terms.availability = PurchaseAvailability::Available;
                         }
-                        neutral_match = Some(match shelf.part {
-                            hud::NeutralPart::Enchantment => {
-                                neutrals::enchantment_for_hero(shelf.tier, id, focused_hero)
-                            }
-                            _ => true,
-                        });
-                        neutral_selected =
-                            Some(focused_neutral.is_some_and(|held| match shelf.part {
-                                hud::NeutralPart::Artifact => held.artifact == id,
-                                hud::NeutralPart::Enchantment => {
-                                    held.enchantment.is_some_and(|ench| {
-                                        ench.item == id
-                                            && neutrals::tier_of(&held) == Some(shelf.tier)
-                                            && dotaoss_core::neutral_enchantment_level(
-                                                shelf.tier, id,
-                                            ) == Some(ench.level)
-                                    })
+                        if let Some(meta) = filtered.as_ref() {
+                            let is_offer_tier = meta.offer_tier == Some(shelf.tier);
+                            neutral_match = Some(match shelf.part {
+                                hud::NeutralPart::Artifact => {
+                                    if is_offer_tier && !meta.offered_artifacts.is_empty() {
+                                        meta.offered_artifacts.contains(&id)
+                                            || (meta.crafted_tier > 0
+                                                && meta.held.is_some_and(|h| h.artifact == id))
+                                    } else {
+                                        true
+                                    }
                                 }
-                                hud::NeutralPart::Whole => false,
-                            }));
+                                hud::NeutralPart::Enchantment => {
+                                    if is_offer_tier && !meta.offered_enchantments.is_empty() {
+                                        meta.offered_enchantments.contains(&id)
+                                    } else {
+                                        neutrals::enchantment_for_hero(
+                                            shelf.tier,
+                                            id,
+                                            Some(meta.hero),
+                                        )
+                                    }
+                                }
+                                hud::NeutralPart::Whole => true,
+                            });
+                            // Dota 7029 draws `.NeutralChoiceSelected` only when filtering by a
+                            // specific hero and only for items that hero has crafted.
+                            neutral_selected = Some(
+                                meta.crafted_tier > 0
+                                    && meta.held.is_some_and(|held| match shelf.part {
+                                        hud::NeutralPart::Artifact => held.artifact == id,
+                                        hud::NeutralPart::Enchantment => {
+                                            held.enchantment.is_some_and(|ench| {
+                                                ench.item == id
+                                                    && neutrals::tier_of(&held) == Some(shelf.tier)
+                                                    && dotaoss_core::neutral_enchantment_level(
+                                                        shelf.tier, id,
+                                                    ) == Some(ench.level)
+                                            })
+                                        }
+                                        hud::NeutralPart::Whole => false,
+                                    }),
+                            );
+                        } else {
+                            // In `ALL` view Dota 7029 shows every item with no selection highlight.
+                            neutral_match = Some(true);
+                            neutral_selected = Some(false);
+                        }
                     }
                     let item = handle(id);
                     let secret_shop = self.stock[index].secret || is_secret_item(id);
@@ -883,12 +905,25 @@ impl Shop {
                 view_all_action: Some(ActionId::new(SHOP_VIEW_ALL_NEUTRALS_KEY, self.revision)),
                 view_team_action: Some(ActionId::new(SHOP_VIEW_CRAFTING_KEY, self.revision)),
                 filter_all_action: Some(ActionId::new(SHOP_NEUTRAL_FILTER_ALL_KEY, self.revision)),
-                selected_crafter: self.neutral_filter,
+                selected_crafter: self
+                    .neutral_filter
+                    .and_then(|slot| self.crafter_slot_pos(slot)),
                 opens: neutrals::tier_times(None).map(|tier| tier.opens),
                 crafters: self.crafters.each_ref().map(Vec::as_slice),
             },
             quickbuy,
         }
+    }
+
+    fn crafter_slot_pos(&self, slot: SlotId) -> Option<(usize, usize)> {
+        self.crafter_meta
+            .iter()
+            .enumerate()
+            .find_map(|(team_idx, team)| {
+                team.iter()
+                    .position(|meta| meta.slot == slot)
+                    .map(|idx| (team_idx, idx))
+            })
     }
 
     /// Look at how the heroes come along with their neutral items.
@@ -912,11 +947,11 @@ impl Shop {
             if viewer.is_some_and(|viewer| viewer != team) {
                 continue;
             }
-            for (crafter, hero, held) in
+            for (crafter, meta) in
                 neutrals::crafters(frame, team, faces, items, base, self.revision)
             {
                 self.crafters[team_idx].push(crafter);
-                self.crafter_meta[team_idx].push((hero, held));
+                self.crafter_meta[team_idx].push(meta);
             }
         }
     }
@@ -959,13 +994,15 @@ impl Shop {
             key if (SHOP_NEUTRAL_FILTER_TEAM0_BASE..SHOP_NEUTRAL_FILTER_TEAM0_BASE + 5)
                 .contains(&key) =>
             {
-                self.neutral_filter = Some((0, (key - SHOP_NEUTRAL_FILTER_TEAM0_BASE) as usize));
+                let idx = (key - SHOP_NEUTRAL_FILTER_TEAM0_BASE) as usize;
+                self.neutral_filter = self.crafter_meta[0].get(idx).map(|meta| meta.slot);
                 self.last = None;
             }
             key if (SHOP_NEUTRAL_FILTER_TEAM1_BASE..SHOP_NEUTRAL_FILTER_TEAM1_BASE + 5)
                 .contains(&key) =>
             {
-                self.neutral_filter = Some((1, (key - SHOP_NEUTRAL_FILTER_TEAM1_BASE) as usize));
+                let idx = (key - SHOP_NEUTRAL_FILTER_TEAM1_BASE) as usize;
+                self.neutral_filter = self.crafter_meta[1].get(idx).map(|meta| meta.slot);
                 self.last = None;
             }
             SHOP_SEARCH_KEY => self.search_focused = true,

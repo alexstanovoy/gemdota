@@ -564,18 +564,28 @@ fn a_neutral_item_is_told_by_its_tier_in_the_shop() {
     }
 }
 
-/// Verified against Dota 7029 (`all_items_after.png`): the Shop Neutrals `View All` header populates
-/// per-hero filter buttons beside `ALL`, filters enchantments by hero attribute when clicked,
-/// highlights currently equipped artifact + enchantment with `.NeutralChoiceSelected`, and lets
-/// Demo players equip arbitrary valid artifact + enchantment combinations cleanly.
+/// Verified against Dota 7029 (`shop_neutrals_all_1hero.png`, `shop_neutrals_all_2allies.png`,
+/// `shop_neutrals_all_3allies.png`, `shop_neutrals_filter_hero0_empty.png`,
+/// `shop_neutrals_filter_hero1.png`, `shop_neutrals_all_after_craft.png`):
+/// `View All` populates ally hero filter buttons beside `ALL`, tracks the selected hero by seat
+/// identity across Demo removals, filters rolled/hero-eligible items and draws
+/// `.NeutralChoiceSelected` (without `.Purchased`) only when filtering by a hero who has crafted,
+/// draws zero selection highlight in `ALL` view, preserves higher-tier enchantments when swapping
+/// to a lower-tier artifact, and never silently swaps or invents an artifact on incompatible clicks.
 #[test]
-fn shop_neutrals_header_shows_hero_filters_and_demo_equips_any_combination() {
+fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifacts() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
     add(&mut screen, HeroId::LINA, "SpawnAlly");
-    // Select own hero (Axe) so demo equips apply to Axe.
+    add(&mut screen, HeroId::SVEN, "SpawnAlly");
+    // Select own hero (Axe) so demo actions apply to Axe.
     let axe_id = hero(&screen, HeroId::AXE).id;
+    let lina_id = hero(&screen, HeroId::LINA).id;
+    let sven_id = hero(&screen, HeroId::SVEN).id;
     select(&mut screen, axe_id);
+    // Grant 6 Madstone so Axe's Tier 1 rolled 4-artifact + 4-enchantment offer is disclosed.
+    screen.act(Action::Setup(dotaoss_proto::Cheat::Madstone { amount: 6 }));
+    wait(&mut screen, 15);
     open_shop(&mut screen, "GridNeutralsTab");
     screen.click(&["shop", "ViewAllButton"], 30);
 
@@ -598,13 +608,21 @@ fn shop_neutrals_header_shows_hero_filters_and_demo_equips_any_combination() {
             .map(|row| row.id)
             .collect()
     };
-    let visible_enchantments = |screen: &Screen| -> usize {
+    let click_panel_id = |screen: &mut Screen, id: gemdota2_ui::PanelId| {
+        let [x, y, w, h] = place_of(screen.ui(), id);
+        let mid = [(x + w / 2) as u32, (y + h / 2) as u32];
+        screen.hand(Gesture::Move, mid);
+        screen.hand(Gesture::Down, mid);
+        screen.hand(Gesture::Up, mid);
+        wait(screen, 10);
+    };
+    let visible_in_lists = |screen: &Screen, list_name: &str| -> Vec<usize> {
         let ui = screen.ui();
         let grid = panel(ui, &["shop", "GridNeutralItems"]);
         ui.descendants(grid)
             .unwrap()
             .iter()
-            .filter(|row| row.name.as_deref() == Some("NeutralEnhancementsList"))
+            .filter(|row| row.name.as_deref() == Some(list_name))
             .map(|list| {
                 ui.descendants(list.id)
                     .unwrap()
@@ -612,81 +630,133 @@ fn shop_neutrals_header_shows_hero_filters_and_demo_equips_any_combination() {
                     .filter(|cell| cell.kind == "DOTAShopItem" && cell.geometry.visible)
                     .count()
             })
-            .sum()
+            .collect()
     };
 
-    // Part A: Header shows [ALL] + [Axe] + [Lina] hero filter buttons with rendered icons.
+    // Part A: Header shows [ALL] + [Axe] + [Lina] + [Sven]. Clicking Axe narrows Tier 1 artifacts
+    // to Axe's 4 rolled choices and enchantments to Axe's Strength + Global pool (4+5+5+5 = 19).
     let filters = visible_hero_filters(&screen);
     let all_btn = panel(screen.ui(), &["shop", "NeutralItemsSelectAllButton"]);
     let all_active_initial = has_class(&screen, all_btn, "Active");
     let filter_count = filters.len();
-    let total_ench_all = visible_enchantments(&screen);
+    let total_t1_arts_all = visible_in_lists(&screen, "NeutralItemsList")[0];
+    let total_ench_all: usize = visible_in_lists(&screen, "NeutralEnhancementsList")
+        .into_iter()
+        .sum();
 
-    let (hero0_active, filtered_ench, all_restored) = if let Some(&hero0) = filters.first() {
-        let mid = {
-            let [x, y, w, h] = place_of(screen.ui(), hero0);
-            [(x + w / 2) as u32, (y + h / 2) as u32]
-        };
-        screen.hand(Gesture::Move, mid);
-        screen.hand(Gesture::Down, mid);
-        screen.hand(Gesture::Up, mid);
-        wait(&mut screen, 10);
-        let active = has_class(&screen, hero0, "Active") && !has_class(&screen, all_btn, "Active");
-        let filtered = visible_enchantments(&screen);
-        screen.click(&["shop", "NeutralItemsSelectAllButton"], 10);
-        let restored = has_class(&screen, all_btn, "Active")
-            && !has_class(&screen, hero0, "Active")
-            && visible_enchantments(&screen) == total_ench_all;
-        (active, filtered, restored)
-    } else {
-        (false, total_ench_all, false)
-    };
+    click_panel_id(&mut screen, filters[0]);
+    let hero0_active =
+        has_class(&screen, filters[0], "Active") && !has_class(&screen, all_btn, "Active");
+    let hero0_t1_arts = visible_in_lists(&screen, "NeutralItemsList")[0];
+    let hero0_ench_counts = visible_in_lists(&screen, "NeutralEnhancementsList");
+    screen.click(&["shop", "NeutralItemsSelectAllButton"], 10);
+    let all_restored = has_class(&screen, all_btn, "Active")
+        && !has_class(&screen, filters[0], "Active")
+        && visible_in_lists(&screen, "NeutralItemsList")[0] == total_t1_arts_all
+        && visible_in_lists(&screen, "NeutralEnhancementsList")
+            .into_iter()
+            .sum::<usize>()
+            == total_ench_all;
 
-    // Part B: Demo combination picker — enchantment-first on empty slot, then Tier 4 enchantment
-    // preserved when swapping to a Tier 1 artifact, with both cells highlighted.
-    take(&mut screen, "item_enhancement_brawny", Some(2));
-    let after_ench_first = hero(&screen, HeroId::AXE)
-        .neutral
-        .and_then(|n| n.enchantment.map(|e| (e.item, e.level)));
-
-    take(&mut screen, "item_enhancement_timeless", Some(4));
-    take(&mut screen, "item_chipped_vest", Some(1));
+    // Part B: Hero filter tracks seat identity, not positional slot index.
+    // Select Sven (index 2), remove Lina (index 1) -> Sven shifts to index 1 and stays Active;
+    // then remove Sven -> filter cleanly resets to ALL.
+    click_panel_id(&mut screen, filters[2]);
+    let sven_selected_before = has_class(&screen, filters[2], "Active");
+    select(&mut screen, lina_id);
+    press_control(&mut screen, "RemoveSelectedHeroes");
+    wait(&mut screen, 15);
+    let filters_after_lina_removed = visible_hero_filters(&screen);
+    let sven_tracked_after_shift = filters_after_lina_removed.len() == 2
+        && has_class(&screen, filters_after_lina_removed[1], "Active")
+        && !has_class(&screen, all_btn, "Active");
+    select(&mut screen, sven_id);
+    press_control(&mut screen, "RemoveSelectedHeroes");
+    wait(&mut screen, 15);
+    let reset_to_all_when_removed =
+        visible_hero_filters(&screen).len() == 1 && has_class(&screen, all_btn, "Active");
+    select(&mut screen, axe_id);
     wait(&mut screen, 10);
-    let after_t1_art_with_t4_ench = hero(&screen, HeroId::AXE)
+
+    // Part C: Safe Demo neutral pairing — never invent or silently swap an unclicked artifact.
+    // 1. Clicking an enchantment while empty leaves the slot empty (does NOT equip Chipped Vest).
+    take(&mut screen, "item_enhancement_brawny", Some(1));
+    let after_ench_on_empty = hero(&screen, HeroId::AXE).neutral;
+
+    // 2. Tier 1 artifact + Tier 4 enchantment, then swap to Tier 2 artifact keeping Tier 4 enchantment.
+    take(&mut screen, "item_chipped_vest", Some(1));
+    take(&mut screen, "item_enhancement_timeless", Some(4));
+    take(&mut screen, "item_psychic_headband", Some(2));
+    let after_t2_art_keeps_t4_ench = hero(&screen, HeroId::AXE)
         .neutral
         .map(|n| (n.artifact, n.enchantment.map(|e| (e.item, e.level))));
 
+    // 3. Tier 4 artifact + Tier 1 enchantment click must NEVER silently swap the Tier 4 artifact!
+    let t4_art_id = dotaoss_core::NEUTRAL_CRAFTING.tiers[3].artifact_pools[0].artifacts[0].item;
+    let t4_art_key = dotaoss_core::item_def(t4_art_id).unwrap().key;
+    take(&mut screen, t4_art_key, Some(4));
+    let before_incompat_ench = hero(&screen, HeroId::AXE).neutral.map(|n| n.artifact);
+    take(&mut screen, "item_enhancement_brawny", Some(1));
+    let after_incompat_ench = hero(&screen, HeroId::AXE).neutral.map(|n| n.artifact);
+
+    // Part D: `.NeutralChoiceSelected` parity with Dota 7029.
+    // In `ALL` view, ZERO `.NeutralChoiceSelected` highlight; when filtering by Axe (who crafted),
+    // Axe's crafted artifact + enchantment show `.NeutralChoiceSelected` (and NOT `.Purchased`).
+    take(&mut screen, "item_chipped_vest", Some(1));
+    take(&mut screen, "item_enhancement_timeless", Some(4));
+    wait(&mut screen, 10);
     let art_cell = cell(&screen, "item_chipped_vest", Some(1));
     let ench_cell = cell(&screen, "item_enhancement_timeless", Some(4));
-    let both_highlighted = has_class(&screen, art_cell, "NeutralChoiceSelected")
-        && has_class(&screen, ench_cell, "NeutralChoiceSelected");
+    let highlighted_in_all = has_class(&screen, art_cell, "NeutralChoiceSelected")
+        || has_class(&screen, ench_cell, "NeutralChoiceSelected");
     screen.save("shop_neutrals_demo");
+
+    let filters_axe = visible_hero_filters(&screen);
+    click_panel_id(&mut screen, filters_axe[0]);
+    let art_cell_filtered = cell(&screen, "item_chipped_vest", Some(1));
+    let ench_cell_filtered = cell(&screen, "item_enhancement_timeless", Some(4));
+    let highlighted_in_hero_filter = has_class(&screen, art_cell_filtered, "NeutralChoiceSelected")
+        && has_class(&screen, ench_cell_filtered, "NeutralChoiceSelected")
+        && !has_class(&screen, art_cell_filtered, "Purchased")
+        && !has_class(&screen, ench_cell_filtered, "Purchased");
+    screen.save("shop_neutrals_demo_filtered");
 
     expect(
         (
-            all_active_initial,
-            filter_count,
-            hero0_active,
-            filtered_ench < total_ench_all && filtered_ench > 0,
-            all_restored,
-            after_ench_first,
-            after_t1_art_with_t4_ench,
-            both_highlighted,
+            (
+                all_active_initial,
+                filter_count,
+                hero0_active,
+                hero0_t1_arts,
+                hero0_ench_counts,
+                all_restored,
+            ),
+            (
+                sven_selected_before,
+                sven_tracked_after_shift,
+                reset_to_all_when_removed,
+            ),
+            (
+                after_ench_on_empty.is_none(),
+                after_t2_art_keeps_t4_ench,
+                before_incompat_ench == Some(t4_art_id) && after_incompat_ench == Some(t4_art_id),
+            ),
+            (highlighted_in_all, highlighted_in_hero_filter),
         ),
         Expected::contract(
-            "Neutrals header populates hero filters and Demo equips & highlights arbitrary artifact + enchantment combinations",
+            "Neutrals View All hero filter matches Dota 7029 pools/highlights/seat-identity and Demo never silently swaps incompatible artifacts",
             (
-                true,
-                2,
-                true,
-                true,
-                true,
-                Some((item("item_enhancement_brawny"), 2)),
-                Some((
-                    item("item_chipped_vest"),
-                    Some((item("item_enhancement_timeless"), 1)),
-                )),
-                true,
+                (true, 3, true, 4, vec![4, 5, 5, 5], true),
+                (true, true, true),
+                (
+                    true,
+                    Some((
+                        item("item_psychic_headband"),
+                        Some((item("item_enhancement_timeless"), 1)),
+                    )),
+                    true,
+                ),
+                (false, true),
             ),
         ),
     );
@@ -1318,13 +1388,12 @@ mod chromium {
             DuelStep::Wait(8),
         ];
 
-        // 5. shop_neutrals_demo: Neutrals header hero filters + Tier 1 artifact + Tier 4 enchantment.
+        // 5. shop_neutrals_demo: Neutrals View All with 2 allied hero filters and equipped neutral
+        // (matching Dota 7029 `shop_neutrals_all_2allies.png` — zero highlight in ALL view).
         let neutrals_demo_script = vec![
             DuelStep::Wait(4),
-            DuelStep::Enemy {
-                hero: HeroId::LINA.0,
-                beside: [260, 0],
-            },
+            DuelStep::click_panel(&["SpawnAllyButton"]),
+            DuelStep::Wait(10),
             DuelStep::Cheat(Cheat::EquipNeutral {
                 tier: 4,
                 artifact: item("item_chipped_vest"),

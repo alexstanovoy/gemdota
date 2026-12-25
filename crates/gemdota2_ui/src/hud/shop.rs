@@ -907,7 +907,7 @@ fn bind_offer(ui: &mut Ui, cell: PanelId, product: &Product, offer: Offer) -> Re
         secret_shop: offer.secret_shop,
         at_other_shop: offer.at_other_shop && sold,
         out_of_stock: offer.stock == Some(0),
-        owned: offer.owned,
+        owned: offer.owned && sold,
         stock: offer.stock,
     };
     bind_shop_item_classes(ui, cell, state)
