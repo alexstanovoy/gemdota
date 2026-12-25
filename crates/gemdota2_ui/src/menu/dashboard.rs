@@ -1,21 +1,23 @@
 //! Custom original-`gemdota` Panorama Dashboard over stock Dota 7.42a shell chrome
 //! (`DOTADashboard` top bar + `dashboard_background_default` backdrop + bottom-left Profile
-//! dock + conditional bottom-right Active Match dock + 5 custom Panorama pages:
-//! Home queue cards, Heroes grid/showcase, Lobbies, Profile & Local Replays, and Ladder).
+//! dock + conditional bottom-right Active Match dock + the pages: Home queue cards, the grid of
+//! heroes, a hero, About a hero, Lobbies, Ladder, Watch and Profile).
 //! Zero Valve side Play drawer.
 use super::{
     Controls, keep,
-    lobby::{self, Lobby, LobbyChoice, LobbyForm, LobbyPanels, LobbyRow},
+    lobby::{self, DirectConnect, Lobby, LobbyChoice, LobbyForm, LobbyPanels, LobbyRow, type_in},
     markup::parse_layout_xml,
     pick::{
         self, Attribute, FILTER_BUTTONS, Hero, HeroFilter, HeroInspectStats, HeroRole,
         format_hundredths_trimmed, format_tenths, stats_match_filters, toggle_hero_filter,
     },
+    profile::{self, AccountsAction, ProfilePanels, ProfileTab, ProfileView},
     remove,
+    watch::{self, RecordingRow, WatchPanels},
 };
 use crate::{
-    Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Target, Ui, UiText, UiTime,
-    Viewport, Work,
+    Document, Error, Image, LayoutUnit, LocKey, PanelId, PanelPlacement, PlayerText, Ratio, Stock,
+    Target, Ui, UiText, UiTime, Viewport, Work,
     stock::{element, root, widget},
 };
 use heatel::panorama::{Attribute as XmlAttr, Panel as Xml, StyleInclude};
@@ -23,7 +25,6 @@ use std::collections::BTreeMap;
 
 const QUEUE_XML: &str = include_str!("../../assets/menu/queue.xml");
 const LOBBIES_XML: &str = include_str!("../../assets/menu/local_lobbies.xml");
-const PROFILE_XML: &str = include_str!("../../assets/menu/profile.xml");
 const LADDER_XML: &str = include_str!("../../assets/menu/ladder.xml");
 
 const QUEUE_CSS: &str = include_str!("../../assets/menu/queue.css");
@@ -31,8 +32,11 @@ const QUEUE_CONTROLS_CSS: &str = include_str!("../../assets/menu/queue_controls.
 const PAGES_CSS: &str = include_str!("../../assets/menu/pages.css");
 const DOCK_CSS: &str = include_str!("../../assets/menu/dock.css");
 
-const MAX_RECORDING_ROWS: usize = 16;
-const MAX_LADDER_ROWS: usize = 16;
+/// The stock menu that chooses the map on which a hero is tried out.
+const DEMO_MENU: &str = "DOTAContextMenuDemoMode";
+
+/// How many of the best players the ladder lists.
+pub const MAX_LADDER_ROWS: usize = 100;
 
 fn embedded_css(path: &str) -> Option<&'static str> {
     match path {
@@ -77,14 +81,6 @@ impl QueueCard {
     }
 
     #[must_use]
-    pub const fn format_badge(self) -> &'static str {
-        match self {
-            Self::SoloMidUnranked | Self::SoloMidRanked => "1v1",
-            Self::AllPickUnranked | Self::AllPickRanked => "5v5",
-        }
-    }
-
-    #[must_use]
     pub const fn name_token(self) -> &'static str {
         match self {
             Self::SoloMidUnranked | Self::SoloMidRanked => "#DotaOSS_Mode_SoloMid",
@@ -112,31 +108,69 @@ pub enum MenuPage {
     #[default]
     Home,
     Heroes,
+    /// The loadout of `DashboardState::selected_hero`.
+    Hero,
+    /// What there is to read about that hero.
+    HeroAbout,
     Lobbies,
-    Profile,
     Ladder,
+    Watch,
+    Profile,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ProfileTab {
-    #[default]
-    History,
-    Services,
-    Account,
+impl MenuPage {
+    /// The panel of each page, in the order of the pages.
+    const PANELS: [&str; 8] = [
+        "QueuePage",
+        "HeroesPage",
+        "HeroShowcasePage",
+        "HeroAboutPage",
+        "LobbiesPage",
+        "LadderPage",
+        "DOTAWatchDownloadsPage",
+        "ProfilePage",
+    ];
+
+    /// Whether it is a page of one hero, which has a backdrop and tabs of its own.
+    const fn is_of_hero(self) -> bool {
+        matches!(self, Self::Hero | Self::HeroAbout)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LadderFilter {
     #[default]
-    Players,
+    Humans,
     Bots,
 }
 
+/// Where a hero is tried out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HeroShowcaseTab {
+pub enum DemoMap {
     #[default]
-    Loadout,
-    About,
+    Demo,
+    Full,
+}
+
+impl DemoMap {
+    pub const ALL: [Self; 2] = [Self::Demo, Self::Full];
+
+    /// The radio button that chooses it.
+    const fn button(self) -> &'static str {
+        match self {
+            Self::Demo => "DemoMap",
+            Self::Full => "FullMap",
+        }
+    }
+}
+
+/// What the menu beside the demo button shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DemoMenu {
+    pub is_open: bool,
+    pub map: DemoMap,
+    /// Which of [`DemoMap::ALL`] there are.
+    pub has_map: [bool; DemoMap::ALL.len()],
 }
 
 /// Conditional bottom-right Active Match rejoin dock state (completely collapsed when `Idle`).
@@ -146,16 +180,6 @@ pub enum ActiveMatchDock {
     Idle,
     Running,
     Disconnected,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordingRow {
-    pub label: PlayerText,
-    pub mode: LocKey,
-    pub players: u16,
-    pub capacity: u16,
-    pub compatible: bool,
-    pub note: Option<PlayerText>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,17 +193,15 @@ pub struct LadderRow {
     pub losses: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DashboardState<'a> {
     pub page: MenuPage,
     pub can_back: bool,
     pub can_forward: bool,
     pub player_name: PlayerText,
-    pub connect_address: PlayerText,
-    pub local_server: Option<PlayerText>,
     pub searching: Option<(QueueCard, i32)>,
-    pub options_popover: Option<QueueCard>,
-    pub allow_bots: bool,
+    /// For each card whether bots may play too.
+    pub allow_bots: [bool; QueueCard::ALL.len()],
     pub status_message: Option<PlayerText>,
     pub status_is_error: bool,
     pub active_match: ActiveMatchDock,
@@ -189,14 +211,19 @@ pub struct DashboardState<'a> {
     /// The settings dialog while it is up, and the maps it can offer.
     pub lobby_form: Option<LobbyForm<'a>>,
     pub lobby_maps: &'a [usize],
+    /// The dialog that asks for the address of a server while it is up.
+    pub direct_connect: Option<DirectConnect<'a>>,
     pub room: Option<&'a Lobby>,
-    pub profile_tab: ProfileTab,
+    pub profile: ProfileView<'a>,
     pub recordings: &'a [RecordingRow],
     pub ladder_mode_all_pick: bool,
     pub ladder_filter: LadderFilter,
+    /// What is typed to look for a player.
+    pub ladder_search: &'a str,
+    /// Those of the ladder with such a name.
     pub ladder_rows: &'a [LadderRow],
-    pub ladder_page: u32,
     pub selected_hero: Option<usize>,
+    pub demo_menu: DemoMenu,
     pub hero_search: &'a str,
 }
 
@@ -208,18 +235,19 @@ pub enum MenuAction {
     Settings,
     Quit,
     FindOrCancel(QueueCard),
-    ToggleQueueOptions(QueueCard),
-    CloseQueueOptions,
-    ToggleAllowBots,
+    ToggleAllowBots(QueueCard),
     SelectHero(u16),
     ToggleHeroFilter(HeroFilter),
-    HeroShowcaseTab(HeroShowcaseTab),
     HeroShowcaseToggleFullscreen,
     HeroShowcasePrev,
     HeroShowcaseNext,
     DemoHero,
+    ToggleDemoMenu,
+    ChooseDemoMap(DemoMap),
     RefreshLobbies,
     CreateLobby,
+    OpenDirectConnect,
+    CloseDirectConnect,
     DirectJoin,
     JoinLocalServer,
     Seat(u8),
@@ -234,13 +262,12 @@ pub enum MenuAction {
     SubmitLobby,
     CloseLobbyForm,
     ProfileTab(ProfileTab),
+    Accounts(AccountsAction),
     RefreshRecordings,
     OpenReplay,
     WatchRecording(u16),
     LadderMode(bool),
     LadderFilter(LadderFilter),
-    LadderPrev,
-    LadderNext,
     ReturnToGame,
     DisconnectMatch,
     ReconnectMatch,
@@ -292,15 +319,6 @@ fn build_hero_nav_order(heroes: &[MountedHero]) -> Vec<usize> {
     order
 }
 
-struct RecordingRowPanels {
-    row: PanelId,
-    match_id: PanelId,
-    mode: PanelId,
-    result: PanelId,
-    status: PanelId,
-    action: PanelId,
-}
-
 struct LadderRowPanels {
     row: PanelId,
     rank: PanelId,
@@ -314,11 +332,11 @@ struct LadderRowPanels {
 pub struct Dashboard {
     pub ui: Ui,
     controls: Controls<MenuAction>,
-    pages: [PanelId; 5],
-    open_page: Option<PanelId>,
-    /// Pages that were left and have not faded yet.
-    leaving_pages: Vec<PanelId>,
-    nav_buttons: [PanelId; 4],
+    pages: [PanelId; MenuPage::PANELS.len()],
+    open_page: Option<MenuPage>,
+    /// Pages that were left and have not faded yet. One of them at most can still be seen.
+    leaving_pages: Vec<MenuPage>,
+    nav_buttons: [(MenuPage, PanelId); 5],
     top_bar_bg: PanelId,
     top_exit_bg: Option<PanelId>,
     top_exit_hover: Option<PanelId>,
@@ -331,6 +349,7 @@ pub struct Dashboard {
     profile_dock: PanelId,
     profile_dock_name: PanelId,
     profile_dock_status: PanelId,
+    profile_dock_avatar: PanelId,
     active_match_dock: PanelId,
     return_btn: PanelId,
     disconnect_btn: PanelId,
@@ -339,15 +358,10 @@ pub struct Dashboard {
     queue_cards: [PanelId; 4],
     queue_actions: [PanelId; 4],
     queue_action_labels: [PanelId; 4],
-    queue_options: [PanelId; 4],
+    queue_allow_bots: [PanelId; 4],
     queue_elapsed: [PanelId; 4],
-    queue_popover: PanelId,
-    queue_popover_mode: PanelId,
-    queue_allow_bots: PanelId,
-    queue_popover_hint: PanelId,
     queue_status: PanelId,
     background: PanelId,
-    hero_showcase_page: PanelId,
     hero_showcase_scene: PanelId,
     about_hero_scene: PanelId,
     hero_secondary_bar: PanelId,
@@ -357,7 +371,6 @@ pub struct Dashboard {
     hero_tabs_icon: PanelId,
     hero_tab_loadout: PanelId,
     hero_tab_about: PanelId,
-    hero_tab_contents: PanelId,
     hero_about_contents: PanelId,
     hero_attack_type_icon: PanelId,
     hero_fullscreen_close: PanelId,
@@ -368,23 +381,22 @@ pub struct Dashboard {
     hero_quick_search: Option<PanelId>,
     hero_filter_buttons: Vec<(HeroFilter, PanelId)>,
     active_hero_filters: Vec<HeroFilter>,
-    hero_showcase_tab: HeroShowcaseTab,
     hero_fullscreen: bool,
+    demo_map_button: PanelId,
+    demo_menu: PanelId,
     hero_abilities: BTreeMap<crate::hud::HeroId, Vec<(crate::hud::AbilityId, Image)>>,
     hero_hype: BTreeMap<crate::hud::HeroId, LocKey>,
     hero_lore: BTreeMap<crate::hud::HeroId, LocKey>,
     hero_mini_icons: BTreeMap<crate::hud::HeroId, Image>,
     active_showcase_hero: Option<crate::hud::HeroId>,
-    /// The class of the hero whose page is shown.
-    hero_page_class: Option<String>,
+    /// The classes that the page of a hero and the one about a hero have for theirs.
+    hero_page_classes: [Option<String>; 2],
     tooltips: crate::hud::tooltip::Tooltips,
     heroes: Vec<MountedHero>,
     hero_nav_order: Vec<usize>,
     lobby: LobbyPanels,
-    profile_history_pane: PanelId,
-    profile_services_pane: PanelId,
-    profile_account_pane: PanelId,
-    recording_rows: Vec<RecordingRowPanels>,
+    profile: ProfilePanels,
+    watch: WatchPanels,
     ladder_rows: Vec<LadderRowPanels>,
     revision: Option<u64>,
 }
@@ -491,9 +503,6 @@ fn build_queue_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
         if card.is_ranked() {
             instance.classes.push("Ranked".into());
         }
-        element(&mut instance, "QueueKind")?
-            .attributes
-            .push(attr("text", card.format_badge()));
         element(&mut instance, "QueueName")?
             .attributes
             .push(attr("text", card.name_token()));
@@ -503,7 +512,7 @@ fn build_queue_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
         element(&mut instance, "QueueElapsed")?.id = Some(format!("QueueElapsed{idx}"));
         element(&mut instance, "QueueActionLabel")?.id = Some(format!("QueueActionLabel{idx}"));
         element(&mut instance, "QueueAction")?.id = Some(format!("QueueAction{idx}"));
-        element(&mut instance, "QueueOptions")?.id = Some(format!("QueueOptions{idx}"));
+        element(&mut instance, "QueueAllowBots")?.id = Some(format!("QueueAllowBots{idx}"));
         element(&mut instance, "FXSearching")?.id = Some(format!("FXSearching{idx}"));
         element(&mut instance, "SearchingSmoke")?.id = Some(format!("SearchingSmoke{idx}"));
         slot.children.push(instance);
@@ -512,110 +521,15 @@ fn build_queue_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
     Ok((layout.styles, root_xml))
 }
 
-fn build_profile_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
-    let mut layout = parse_layout_xml(PROFILE_XML)?;
-    let page = root(&mut layout)?;
-    let rows = element(page, "HistoryRows")?;
-    for i in 0..MAX_RECORDING_ROWS {
-        let mut row_classes = vec!["TableRow".to_owned()];
-        if i % 2 == 1 {
-            row_classes.push("Alternate".to_owned());
-        }
-        let replay_cell = Xml {
-            kind: "Panel".into(),
-            classes: vec!["ReplayCell".into()],
-            children: vec![
-                text_panel(
-                    "Label",
-                    Some(&format!("ReplayStatus{i}")),
-                    &["Muted", "Centred"],
-                    None,
-                ),
-                text_panel(
-                    "TextButton",
-                    Some(&format!("ReplayAction{i}")),
-                    &["ButtonBevel", "FormAction", "Compact"],
-                    Some("#DotaOSS_Profile_WatchReplay"),
-                ),
-            ],
-            ..Xml::default()
-        };
-        rows.children.push(Xml {
-            kind: "Panel".into(),
-            id: Some(format!("HistoryRow{i}")),
-            classes: row_classes,
-            children: vec![
-                text_panel(
-                    "Label",
-                    Some(&format!("HistoryMatchId{i}")),
-                    &["MatchCell", "Meta"],
-                    None,
-                ),
-                text_panel("Label", Some(&format!("HistoryMode{i}")), &["Grow"], None),
-                text_panel(
-                    "Label",
-                    Some(&format!("HistoryResult{i}")),
-                    &["ResultCell"],
-                    None,
-                ),
-                replay_cell,
-            ],
-            ..Xml::default()
-        });
-    }
-    let root_xml = layout.root.take().ok_or(Error::NoRoot)?;
-    Ok((layout.styles, root_xml))
-}
-
 fn build_ladder_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
     let mut layout = parse_layout_xml(LADDER_XML)?;
+    let template = profile::snippet(&layout, "LadderRow")?;
     let page = root(&mut layout)?;
-    let rows = element(page, "LadderRows")?;
-    for i in 0..MAX_LADDER_ROWS {
-        let mut row_classes = vec!["TableRow".to_owned()];
-        if i % 2 == 1 {
-            row_classes.push("Alternate".to_owned());
-        }
-        rows.children.push(Xml {
-            kind: "Panel".into(),
-            id: Some(format!("LadderRow{i}")),
-            classes: row_classes,
-            children: vec![
-                text_panel(
-                    "Label",
-                    Some(&format!("LadderRank{i}")),
-                    &["Number", "Rating", "RankCell"],
-                    None,
-                ),
-                text_panel("Label", Some(&format!("LadderPlayer{i}")), &["Grow"], None),
-                text_panel(
-                    "Label",
-                    Some(&format!("LadderRating{i}")),
-                    &["Number", "Rating", "RatingCell"],
-                    None,
-                ),
-                text_panel(
-                    "Label",
-                    Some(&format!("LadderConf{i}")),
-                    &["Number", "ConfidenceCell"],
-                    None,
-                ),
-                text_panel(
-                    "Label",
-                    Some(&format!("LadderGames{i}")),
-                    &["Number", "GamesCell"],
-                    None,
-                ),
-                text_panel(
-                    "Label",
-                    Some(&format!("LadderRecord{i}")),
-                    &["Number", "RecordCell"],
-                    None,
-                ),
-            ],
-            ..Xml::default()
-        });
+    let mut rows: Vec<Xml> = profile::rows(&template, "LadderRow", MAX_LADDER_ROWS).collect();
+    for row in rows.iter_mut().skip(1).step_by(2) {
+        row.classes.push("Alternate".into());
     }
+    element(page, "LadderRows")?.children = rows;
     let root_xml = layout.root.take().ok_or(Error::NoRoot)?;
     Ok((layout.styles, root_xml))
 }
@@ -635,6 +549,7 @@ fn build_heroes_grid_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::Lay
     Ok(layout)
 }
 
+/// The stock page of a hero with its loadout. What it opens over itself is a page of its own here.
 fn build_hero_showcase_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
     let mut layout = stock.layout("DOTAHeroPageNewV2")?;
     let page = root(&mut layout)?;
@@ -652,11 +567,7 @@ fn build_hero_showcase_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::L
             "ChangeModelTabsContainer",
             "DebutToolButton",
             "HeroQuickSearch",
-            "ProgressionTabContents",
-            "StatsTabContents",
-            "GuidesTabContents",
-            "GlobalStatsContents",
-            "ChangesTabContents",
+            "TabContents",
         ],
     );
     remove_by_class(
@@ -672,10 +583,6 @@ fn build_hero_showcase_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::L
     if let Ok(preview) = element(page, "FocusedHeroSetPreview") {
         preview.attributes.push(attr("hittest", "false"));
     }
-    if let Ok(about_scene) = element(page, "AboutHeroScenePanel") {
-        let attributes = [attr("hittest", "false"), attr("fullbody", "true")];
-        about_scene.attributes.extend(attributes);
-    }
     if let Ok(roles_box) = element(page, "HeroRoles") {
         for idx in 0..SHOWCASE_ROLES.len() {
             let mut role = widget("Panel", format!("ShowcaseRole{idx}"));
@@ -690,6 +597,27 @@ fn build_hero_showcase_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::L
                 .push(widget("DOTAAbilityImage", format!("ShowcaseAbility{idx}")));
         }
     }
+    Ok(layout)
+}
+
+/// What there is to read about a hero: what the stock page of the hero shows over its loadout.
+fn build_hero_about_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout("DOTAHeroPageNewV2")?;
+    let page = root(&mut layout)?;
+    page.kind = "HeroAboutPage".into();
+    page.classes.push("SubTabAboutTabContents".into());
+    keep(
+        page,
+        &["HeroLoadoutBackgroundImageContainer", "TabContents"],
+    );
+    keep(
+        element(page, "TabContentsContainer")?,
+        &["AboutTabContents"],
+    );
+    let scene = element(page, "AboutHeroScenePanel")?;
+    scene
+        .attributes
+        .extend([attr("hittest", "false"), attr("fullbody", "true")]);
     Ok(layout)
 }
 
@@ -749,20 +677,41 @@ fn build_hero_roles_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama::La
     Ok(layout)
 }
 
+/// The stock button that tries a hero out, with the arrow beside it that opens the menu of the maps.
 fn build_demo_mode_button_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
     let mut layout = stock.layout("DemoModeButton")?;
     let tree = root(&mut layout)?;
-    remove_by_class(tree, &["OptionsButton", "ReturnToDemo"]);
-    fn mark_start_button(node: &mut Xml) {
-        if node.kind == "Button" && node.classes.iter().any(|c| c == "StartDemo") {
-            node.id = Some("DemoHeroStartButton".into());
-        }
-        for child in &mut node.children {
-            mark_start_button(child);
-        }
+    remove_by_class(tree, &["ReturnToDemo"]);
+    let buttons = tree.children.iter_mut().flat_map(|row| &mut row.children);
+    for button in buttons {
+        let is_arrow = button.classes.iter().any(|class| class == "OptionsButton");
+        let name = if is_arrow {
+            "DemoMapButton"
+        } else {
+            "DemoHeroStartButton"
+        };
+        button.id = Some(name.into());
     }
-    mark_start_button(tree);
     Ok(layout)
+}
+
+/// The stock menu of the maps. The game puts what is in it into the stock frame of such menus, which has the
+/// sheets of both then.
+fn build_demo_menu(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout(DEMO_MENU)?;
+    // Under the maps the game asks whether friends may join, and nobody can here.
+    let maps = root(&mut layout)?.children.drain(..).take(1).collect();
+    let mut frame = stock.load_path("panorama/layout/context_menus/context_menu_base.vxml_c")?;
+    let tree = root(&mut frame)?;
+    tree.kind = DEMO_MENU.into();
+    // What lies under the menu can still be clicked, and that closes it.
+    tree.attributes = vec![attr("hittest", "false")];
+    element(tree, "ContextMenuBody")?
+        .classes
+        .push("TopArrowVisible".into());
+    element(tree, "Contents")?.children = maps;
+    frame.styles.append(&mut layout.styles);
+    Ok(frame)
 }
 
 fn build_shell(
@@ -799,7 +748,6 @@ fn build_shell(
     let (hero_tabs_styles, hero_tabs_root) = build_hero_tabs(stock)?;
     let mut lobbies_layout = parse_layout_xml(LOBBIES_XML)?;
     let mut lobbies_root = lobbies_layout.root.take().ok_or(Error::NoRoot)?;
-    let (profile_styles, mut profile_root) = build_profile_page()?;
     let (ladder_styles, mut ladder_root) = build_ladder_page()?;
     let (stock_profile_styles, stock_profile_header) = build_stock_profile_header(stock)?;
 
@@ -811,7 +759,6 @@ fn build_shell(
         queue_styles,
         hero_tabs_styles,
         lobbies_layout.styles,
-        profile_styles,
         ladder_styles,
     ] {
         layout.styles.extend(styles);
@@ -821,8 +768,11 @@ fn build_shell(
     });
 
     let (dialog, lobby_settings) = lobby::dialog(stock, &mut layout.styles)?;
-    // Beside the menu, so that what blurs and darkens the menu leaves the dialog alone.
-    root(&mut layout)?.children.push(dialog);
+    let (direct_dialog, direct_connect) = lobby::direct_connect(stock)?;
+    let demo_menu = widget(DEMO_MENU, "DemoMapMenu".into());
+    // Beside the menu, so that what blurs and darkens the menu leaves the dialogs alone.
+    let popups = [demo_menu, dialog, direct_dialog];
+    root(&mut layout)?.children.extend(popups);
     let foreground = element(root(&mut layout)?, "DashboardForeground")?;
     // Keep stock DashboardPages + TopBarSecondaryContainer + SocialControls (#FriendlistBottom)
     // + TopBar; strictly drop Valve's side Play drawer, Friends list, Party, Guilds, and Coaching.
@@ -838,25 +788,20 @@ fn build_shell(
     let pages_host = element(foreground, "DashboardPages")?;
     pages_host.children.clear();
     // The stock pages have this class in layouts of their own.
-    let own_pages = [
-        &mut queue_root,
-        &mut lobbies_root,
-        &mut profile_root,
-        &mut ladder_root,
-    ];
-    for page in own_pages {
+    for page in [&mut queue_root, &mut lobbies_root, &mut ladder_root] {
         page.classes.push("DashboardPage".into());
     }
-    pages_host.children.push(queue_root);
-    pages_host
-        .children
-        .push(widget("DOTAHeroesPage", "HeroesPage".into()));
-    pages_host.children.push(lobbies_root);
-    pages_host.children.push(profile_root);
-    pages_host.children.push(ladder_root);
-    pages_host
-        .children
-        .push(widget("DOTAHeroPageNewV2", "HeroShowcasePage".into()));
+    let stock_page = |kind: &str, name: &str| widget(kind, name.into());
+    pages_host.children.extend([
+        queue_root,
+        stock_page("DOTAHeroesPage", "HeroesPage"),
+        lobbies_root,
+        ladder_root,
+        stock_page("DOTAWatchDownloadsPage", "DOTAWatchDownloadsPage"),
+        stock_page("DOTAProfileHeroStatsPage", "ProfilePage"),
+        stock_page("DOTAHeroPageNewV2", "HeroShowcasePage"),
+        stock_page("HeroAboutPage", "HeroAboutPage"),
+    ]);
 
     let secondary_content = element(foreground, "TopBarSecondaryContent")?;
     keep(secondary_content, &["TopBarSecondaryTabs"]);
@@ -889,7 +834,9 @@ fn build_shell(
     last_match.attributes = vec![attr("hittest", "false")];
     // Keep stock `#TopBarHome`, `#TopBarHeroes`, `#TopBarCollection` (relabeled LOBBIES), and
     // `#TopBarLearn` (relabeled LADDER) so every stock `dashboard.vcss` width, slanted divider,
-    // spacing, and selection rule applies natively; drop all unused Valve tabs.
+    // spacing, and selection rule applies natively; drop all unused Valve tabs. The replays of this
+    // computer have nothing of the Valve tab that shows live games and tournaments, so theirs is an
+    // own tab in the stock class.
     let nav = element(top, "TopBarMainNav")?;
     keep(
         nav,
@@ -900,10 +847,14 @@ fn build_shell(
             "TopBarLearn",
         ],
     );
+    let mut replays = element(nav, "TopBarLearn")?.clone();
+    replays.id = Some("TopBarReplays".into());
+    nav.children.push(replays);
     for (id, token) in [
         ("TopBarHeroes", "#DOTA_MainMenu_Heroes"),
         ("TopBarCollection", "#DotaOSS_Nav_Lobbies"),
         ("TopBarLearn", "#DotaOSS_Nav_Ladder"),
+        ("TopBarReplays", "#DotaOSS_Nav_Watch"),
     ] {
         let tab = element(nav, id)?;
         tab.attributes.retain(|a| {
@@ -956,10 +907,16 @@ fn build_shell(
 
     lobby::register(stock, &mut doc, browser_capacity)?;
     doc.register(lobby_settings)?;
+    doc.register(direct_connect)?;
+    doc.register(build_demo_menu(stock)?)?;
+    doc.register(stock.layout("DOTASettingsEnum")?)?;
+    profile::register(stock, &mut doc)?;
+    watch::register(stock, &mut doc)?;
 
     // Register stock Hero Grid & Hero Showcase pages + child templates + stock ability/text tooltips.
     doc.register(build_heroes_grid_page(stock)?)?;
     doc.register(build_hero_showcase_page(stock)?)?;
+    doc.register(build_hero_about_page(stock)?)?;
     let grid_layout = dashboard_grid(stock, heroes)?;
     doc.register(grid_layout)?;
     doc.register(stock.layout("DOTALargeModelLoadout")?)?;
@@ -1022,18 +979,16 @@ impl Dashboard {
         let doc = build_shell(&mut stock, browser_capacity, roster)?;
         let mut ui = stock.mount_with_styles(doc, embedded_css)?;
 
-        let pages = [
-            ui.named("QueuePage")?,
-            ui.named("HeroesPage")?,
-            ui.named("LobbiesPage")?,
-            ui.named("ProfilePage")?,
-            ui.named("LadderPage")?,
-        ];
+        let mut pages = [ui.root(); MenuPage::PANELS.len()];
+        for (page, name) in pages.iter_mut().zip(MenuPage::PANELS) {
+            *page = ui.named(name)?;
+        }
         let nav_buttons = [
-            ui.named("TopBarHome")?,
-            ui.named("TopBarHeroes")?,
-            ui.named("TopBarCollection")?,
-            ui.named("TopBarLearn")?,
+            (MenuPage::Home, ui.named("TopBarHome")?),
+            (MenuPage::Heroes, ui.named("TopBarHeroes")?),
+            (MenuPage::Lobbies, ui.named("TopBarCollection")?),
+            (MenuPage::Ladder, ui.named("TopBarLearn")?),
+            (MenuPage::Watch, ui.named("TopBarReplays")?),
         ];
         let top_bar_bg = ui.named("TopBarBackground")?;
         let top_exit_bg = ui.named("TopBarDefaultBackground").ok();
@@ -1051,6 +1006,7 @@ impl Dashboard {
         let profile_dock = ui.named("FriendlistBottom")?;
         let profile_dock_name = ui.resolve(profile_dock, "ProfileName")?;
         let profile_dock_status = ui.resolve(profile_dock, "UserRichPresence")?;
+        let profile_dock_avatar = profile::avatar_image(&ui, profile_dock, "AvatarImage")?;
         let active_match_dock = ui.named("ActiveMatchDock")?;
         let return_btn = ui.named("ReturnToGameButton")?;
         let disconnect_btn = ui.named("DisconnectButton")?;
@@ -1075,11 +1031,11 @@ impl Dashboard {
             ui.named("QueueActionLabel2")?,
             ui.named("QueueActionLabel3")?,
         ];
-        let queue_options = [
-            ui.named("QueueOptions0")?,
-            ui.named("QueueOptions1")?,
-            ui.named("QueueOptions2")?,
-            ui.named("QueueOptions3")?,
+        let queue_allow_bots = [
+            ui.named("QueueAllowBots0")?,
+            ui.named("QueueAllowBots1")?,
+            ui.named("QueueAllowBots2")?,
+            ui.named("QueueAllowBots3")?,
         ];
         let queue_elapsed = [
             ui.named("QueueElapsed0")?,
@@ -1087,16 +1043,13 @@ impl Dashboard {
             ui.named("QueueElapsed2")?,
             ui.named("QueueElapsed3")?,
         ];
-        let queue_popover = ui.named("QueueOptionsPopover")?;
-        let queue_popover_mode = ui.named("QueueOptionsMode")?;
-        let queue_allow_bots = ui.named("QueueAllowBotsToggle")?;
-        let queue_popover_hint = ui.named("QueueOptionsHint")?;
         let queue_status = ui.named("QueueStatus")?;
 
         let background = ui.named("DashboardBackgroundManager")?;
-        let hero_showcase_page = ui.named("HeroShowcasePage")?;
+        let hero_showcase_page = pages[MenuPage::Hero as usize];
+        let hero_about_page = pages[MenuPage::HeroAbout as usize];
         let hero_showcase_scene = ui.resolve(hero_showcase_page, "FocusedHeroSetPreview")?;
-        let about_hero_scene = ui.resolve(hero_showcase_page, "AboutHeroScenePanel")?;
+        let about_hero_scene = ui.resolve(hero_about_page, "AboutHeroScenePanel")?;
         let hero_secondary_bar = ui.named("TopBarSecondaryContainer")?;
         let hero_secondary_content = ui.named("TopBarSecondaryContent")?;
         let hero_secondary_tabs = ui.named("TopBarSecondaryTabs")?;
@@ -1106,14 +1059,15 @@ impl Dashboard {
         let hero_tab_about = ui.resolve(hero_tabs_root, "HeroesAbout")?;
         let hero_prev_btn = ui.resolve(hero_tabs_root, "PreviousHero")?;
         let hero_next_btn = ui.resolve(hero_tabs_root, "NextHero")?;
-        let hero_tab_contents = ui.resolve(hero_showcase_page, "TabContents")?;
-        let hero_about_contents = ui.resolve(hero_showcase_page, "AboutTabContents")?;
+        let hero_about_contents = ui.resolve(hero_about_page, "AboutTabContents")?;
         let hero_attack_type_icon = ui.resolve(hero_showcase_page, "HeroAttackTypeIcon")?;
         let hero_fullscreen_btn = ui.resolve(hero_showcase_page, "FullscreenButton")?;
         let hero_fullscreen_close = ui.resolve(hero_showcase_page, "FullscreenCloseButton")?;
         let hero_lore_label = ui.resolve(hero_about_contents, "HeroLore")?;
         let demo_button_root = ui.resolve(hero_showcase_page, "DemoHeroButton")?;
         let demo_start_btn = ui.resolve(demo_button_root, "DemoHeroStartButton")?;
+        let demo_map_button = ui.resolve(demo_button_root, "DemoMapButton")?;
+        let demo_menu = ui.named("DemoMapMenu")?;
         if let Ok(tok) = ui.token("DOTA_HeroLoadout_HeroFilterName") {
             ui.string(
                 demo_button_root,
@@ -1138,7 +1092,7 @@ impl Dashboard {
             hero_about_role_rows.push((role, row));
         }
 
-        let grid = ui.resolve(pages[1], "HeroGrid")?;
+        let grid = ui.resolve(pages[MenuPage::Heroes as usize], "HeroGrid")?;
         for category in ["Strength", "Agility", "Intelligence", "All"] {
             if let Ok(panel) = ui.resolve(grid, &format!("Category{category}"))
                 && let Ok(name_tok) = ui.token(&format!(
@@ -1179,40 +1133,25 @@ impl Dashboard {
 
         let lobby = LobbyPanels::find(&mut ui, &mut controls, browser_capacity)?;
 
-        let profile_history_pane = ui.named("ProfileHistory")?;
-        let profile_services_pane = ui.named("ProfileServices")?;
-        let profile_account_pane = ui.named("ProfileAccount")?;
-        let mut recording_rows = Vec::with_capacity(MAX_RECORDING_ROWS);
-        for i in 0..MAX_RECORDING_ROWS {
-            recording_rows.push(RecordingRowPanels {
-                row: ui.named(&format!("HistoryRow{i}"))?,
-                match_id: ui.named(&format!("HistoryMatchId{i}"))?,
-                mode: ui.named(&format!("HistoryMode{i}"))?,
-                result: ui.named(&format!("HistoryResult{i}"))?,
-                status: ui.named(&format!("ReplayStatus{i}"))?,
-                action: ui.named(&format!("ReplayAction{i}"))?,
-            });
-        }
-
+        let profile_page = pages[MenuPage::Profile as usize];
+        let profile = ProfilePanels::find(&mut ui, &mut controls, profile_page)?;
+        let watch = WatchPanels::find(&mut ui, &mut controls, pages[MenuPage::Watch as usize])?;
         let mut ladder_rows = Vec::with_capacity(MAX_LADDER_ROWS);
         for i in 0..MAX_LADDER_ROWS {
+            let row = ui.named(&format!("LadderRow{i}"))?;
             ladder_rows.push(LadderRowPanels {
-                row: ui.named(&format!("LadderRow{i}"))?,
-                rank: ui.named(&format!("LadderRank{i}"))?,
-                player: ui.named(&format!("LadderPlayer{i}"))?,
-                rating: ui.named(&format!("LadderRating{i}"))?,
-                confidence: ui.named(&format!("LadderConf{i}"))?,
-                games: ui.named(&format!("LadderGames{i}"))?,
-                record: ui.named(&format!("LadderRecord{i}"))?,
+                row,
+                rank: ui.resolve(row, "Rank")?,
+                player: ui.resolve(row, "Player")?,
+                rating: ui.resolve(row, "Rating")?,
+                confidence: ui.resolve(row, "Confidence")?,
+                games: ui.resolve(row, "Games")?,
+                record: ui.resolve(row, "Record")?,
             });
         }
 
         // Bind static chrome & page controls.
         for (id, action) in [
-            (nav_buttons[0], MenuAction::OpenPage(MenuPage::Home)),
-            (nav_buttons[1], MenuAction::OpenPage(MenuPage::Heroes)),
-            (nav_buttons[2], MenuAction::OpenPage(MenuPage::Lobbies)),
-            (nav_buttons[3], MenuAction::OpenPage(MenuPage::Ladder)),
             (ui.named("DOTASettingsRebornButton")?, MenuAction::Settings),
             (quit_button, MenuAction::Quit),
             (profile_dock, MenuAction::OpenPage(MenuPage::Profile)),
@@ -1220,21 +1159,10 @@ impl Dashboard {
             (disconnect_btn, MenuAction::DisconnectMatch),
             (reconnect_btn, MenuAction::ReconnectMatch),
             (abandon_btn, MenuAction::AbandonMatch),
-            (
-                ui.named("QueueOptionsClose")?,
-                MenuAction::CloseQueueOptions,
-            ),
-            (queue_allow_bots, MenuAction::ToggleAllowBots),
             (hero_prev_btn, MenuAction::HeroShowcasePrev),
             (hero_next_btn, MenuAction::HeroShowcaseNext),
-            (
-                hero_tab_loadout,
-                MenuAction::HeroShowcaseTab(HeroShowcaseTab::Loadout),
-            ),
-            (
-                hero_tab_about,
-                MenuAction::HeroShowcaseTab(HeroShowcaseTab::About),
-            ),
+            (hero_tab_loadout, MenuAction::OpenPage(MenuPage::Hero)),
+            (hero_tab_about, MenuAction::OpenPage(MenuPage::HeroAbout)),
             (
                 hero_fullscreen_btn,
                 MenuAction::HeroShowcaseToggleFullscreen,
@@ -1244,36 +1172,26 @@ impl Dashboard {
                 MenuAction::HeroShowcaseToggleFullscreen,
             ),
             (demo_start_btn, MenuAction::DemoHero),
-            (ui.named("JoinServer")?, MenuAction::DirectJoin),
-            (ui.named("JoinLocalServer")?, MenuAction::JoinLocalServer),
-            (
-                ui.named("HistoryTab")?,
-                MenuAction::ProfileTab(ProfileTab::History),
-            ),
-            (
-                ui.named("ServicesTab")?,
-                MenuAction::ProfileTab(ProfileTab::Services),
-            ),
-            (
-                ui.named("AccountTab")?,
-                MenuAction::ProfileTab(ProfileTab::Account),
-            ),
-            (ui.named("RefreshHistory")?, MenuAction::RefreshRecordings),
-            (ui.named("OpenReplay")?, MenuAction::OpenReplay),
+            (demo_map_button, MenuAction::ToggleDemoMenu),
             (ui.named("LadderMode0")?, MenuAction::LadderMode(false)),
             (ui.named("LadderMode1")?, MenuAction::LadderMode(true)),
             (
-                ui.named("PlayersTab")?,
-                MenuAction::LadderFilter(LadderFilter::Players),
+                ui.named("HumansTab")?,
+                MenuAction::LadderFilter(LadderFilter::Humans),
             ),
             (
                 ui.named("BotsTab")?,
                 MenuAction::LadderFilter(LadderFilter::Bots),
             ),
-            (ui.named("LadderPrevious")?, MenuAction::LadderPrev),
-            (ui.named("LadderNext")?, MenuAction::LadderNext),
         ] {
             controls.bind(&mut ui, id, action, 0)?;
+        }
+        for (page, button) in nav_buttons {
+            controls.bind(&mut ui, button, MenuAction::OpenPage(page), 0)?;
+        }
+        for map in DemoMap::ALL {
+            let button = ui.resolve(demo_menu, map.button())?;
+            controls.bind(&mut ui, button, MenuAction::ChooseDemoMap(map), 0)?;
         }
         if let Some(back) = back_button {
             controls.bind(&mut ui, back, MenuAction::Back, 0)?;
@@ -1291,13 +1209,13 @@ impl Dashboard {
             )?;
             controls.bind(
                 &mut ui,
-                queue_options[idx],
-                MenuAction::ToggleQueueOptions(card),
+                queue_allow_bots[idx],
+                MenuAction::ToggleAllowBots(card),
                 0,
             )?;
         }
         let hero_nav_order = build_hero_nav_order(&heroes);
-        for page in pages.into_iter().chain([hero_showcase_page]) {
+        for page in pages {
             ui.set_visible(page, false)?;
         }
         let mut dash = Self {
@@ -1319,6 +1237,7 @@ impl Dashboard {
             profile_dock,
             profile_dock_name,
             profile_dock_status,
+            profile_dock_avatar,
             active_match_dock,
             return_btn,
             disconnect_btn,
@@ -1327,15 +1246,10 @@ impl Dashboard {
             queue_cards,
             queue_actions,
             queue_action_labels,
-            queue_options,
-            queue_elapsed,
-            queue_popover,
-            queue_popover_mode,
             queue_allow_bots,
-            queue_popover_hint,
+            queue_elapsed,
             queue_status,
             background,
-            hero_showcase_page,
             hero_showcase_scene,
             about_hero_scene,
             hero_secondary_bar,
@@ -1345,7 +1259,6 @@ impl Dashboard {
             hero_tabs_icon,
             hero_tab_loadout,
             hero_tab_about,
-            hero_tab_contents,
             hero_about_contents,
             hero_attack_type_icon,
             hero_fullscreen_close,
@@ -1356,51 +1269,28 @@ impl Dashboard {
             hero_quick_search,
             hero_filter_buttons,
             active_hero_filters: Vec::new(),
-            hero_showcase_tab: HeroShowcaseTab::Loadout,
             hero_fullscreen: false,
+            demo_map_button,
+            demo_menu,
             hero_abilities: BTreeMap::new(),
             hero_hype: BTreeMap::new(),
             hero_lore: BTreeMap::new(),
             hero_mini_icons: BTreeMap::new(),
             active_showcase_hero: None,
-            hero_page_class: None,
+            hero_page_classes: [None, None],
             tooltips,
             heroes,
             hero_nav_order,
             lobby,
-            profile_history_pane,
-            profile_services_pane,
-            profile_account_pane,
-            recording_rows,
+            profile,
+            watch,
             ladder_rows,
             revision: None,
         };
         let initial_state = DashboardState {
-            page: MenuPage::Home,
-            can_back: false,
-            can_forward: false,
-            player_name: PlayerText::new("Player").expect("valid default player name"),
-            connect_address: PlayerText::new("127.0.0.1:7420").expect("valid default address"),
-            local_server: None,
-            searching: None,
-            options_popover: None,
-            allow_bots: true,
-            status_message: None,
-            status_is_error: false,
-            active_match: ActiveMatchDock::Idle,
-            lobbies: &[],
-            lobby_search: "",
-            lobby_form: None,
-            lobby_maps: &[],
-            room: None,
-            profile_tab: ProfileTab::History,
-            recordings: &[],
-            ladder_mode_all_pick: false,
-            ladder_filter: LadderFilter::Players,
-            ladder_rows: &[],
-            ladder_page: 1,
-            selected_hero: None,
-            hero_search: "",
+            player_name: PlayerText::new("Player")?,
+            allow_bots: [true; QueueCard::ALL.len()],
+            ..DashboardState::default()
         };
         dash.update(&initial_state, 0)?;
         dash.ui.flush();
@@ -1487,21 +1377,6 @@ impl Dashboard {
     }
 
     #[must_use]
-    pub fn hero_showcase_tab(&self) -> HeroShowcaseTab {
-        self.hero_showcase_tab
-    }
-
-    pub fn set_hero_showcase_tab(&mut self, tab: HeroShowcaseTab) {
-        if self.hero_showcase_tab != tab {
-            self.hero_showcase_tab = tab;
-            if tab == HeroShowcaseTab::About {
-                self.hero_fullscreen = false;
-            }
-            self.revision = None;
-        }
-    }
-
-    #[must_use]
     pub fn hero_fullscreen(&self) -> bool {
         self.hero_fullscreen
     }
@@ -1532,7 +1407,7 @@ impl Dashboard {
     pub fn hovered_showcase_ability(
         &self,
     ) -> Option<(crate::hud::HeroId, crate::hud::AbilityId, PanelId)> {
-        if self.hero_showcase_tab != HeroShowcaseTab::Loadout || self.hero_fullscreen {
+        if self.open_page != Some(MenuPage::Hero) || self.hero_fullscreen {
             return None;
         }
         let hero = self.active_showcase_hero?;
@@ -1587,93 +1462,117 @@ impl Dashboard {
         }
         let work = self.ui.present(at)?;
         self.put_away_pages()?;
+        self.frame_pages()?;
         Ok(work)
     }
 
-    /// Opens a page as the stock sheet has it: the new one fades in while the last one fades away.
-    /// The first page of all is there at once.
-    fn turn_to(&mut self, page: PanelId) -> Result<(), Error> {
+    fn panel_of(&self, page: MenuPage) -> PanelId {
+        self.pages[page as usize]
+    }
+
+    /// Opens a page. The last one goes first and this one comes after it, so that only one of them is
+    /// ever to be seen. The first page of all is there at once.
+    ///
+    /// A page that is wanted again before it has gone is the one that is seen, and turns back without a
+    /// wait. Any other waits for as long as a page takes to go, which is enough for whichever was seen.
+    fn turn_to(&mut self, page: MenuPage) -> Result<(), Error> {
         if self.open_page == Some(page) {
             return Ok(());
         }
+        let panel = self.panel_of(page);
+        let is_seen = self.ui.panel(panel)?.geometry.opacity > Ratio::ZERO;
+        let returns = is_seen && self.leaving_pages.contains(&page);
         self.leaving_pages.retain(|&leaving| leaving != page);
-        self.ui.set_visible(page, true)?;
-        self.ui.toggle(page, "PageVisible", true)?;
-        self.ui.pointer_active(page, true)?;
+        self.ui.set_visible(panel, true)?;
+        self.ui.toggle(panel, "PageReturns", returns)?;
+        self.ui.toggle(panel, "PageVisible", true)?;
+        self.ui.pointer_active(panel, true)?;
         let Some(last) = self.open_page.replace(page) else {
-            return self.ui.cancel_motion(page);
+            return self.ui.cancel_motion(panel);
         };
-        self.ui.toggle(last, "PageVisible", false)?;
-        self.ui.pointer_active(last, false)?;
+        let last_panel = self.panel_of(last);
+        self.ui.toggle(last_panel, "PageVisible", false)?;
+        self.ui.pointer_active(last_panel, false)?;
         self.leaving_pages.push(last);
         Ok(())
     }
 
     /// Hides the pages that have faded.
     fn put_away_pages(&mut self) -> Result<(), Error> {
-        let ui = &self.ui;
-        let has_faded = |page: &mut PanelId| !ui.panel_moving(*page);
+        let (ui, pages) = (&self.ui, &self.pages);
+        let has_faded = |page: &mut MenuPage| !ui.panel_moving(pages[*page as usize]);
         let faded: Vec<_> = self.leaving_pages.extract_if(.., has_faded).collect();
         for page in faded {
-            self.ui.set_visible(page, false)?;
-            if page == self.hero_showcase_page {
-                self.ui.set_scene_unit(self.hero_showcase_scene, None)?;
-                self.ui.set_scene_unit(self.about_hero_scene, None)?;
-            }
+            self.ui.set_visible(self.panel_of(page), false)?;
+            let scene = match page {
+                MenuPage::Hero => self.hero_showcase_scene,
+                MenuPage::HeroAbout => self.about_hero_scene,
+                _ => continue,
+            };
+            self.ui.set_scene_unit(scene, None)?;
+        }
+        Ok(())
+    }
+
+    /// What is around the pages belongs to them: the tabs of a hero come and go with the pages of the
+    /// hero, and the common backdrop goes once the hero's own covers it.
+    fn frame_pages(&mut self) -> Result<(), Error> {
+        let is_of_hero = self.open_page.is_some_and(MenuPage::is_of_hero);
+        let leaves_hero = self.leaving_pages.iter().any(|page| page.is_of_hero());
+        let has_come = self.leaving_pages.is_empty();
+        let is_still = self
+            .open_page
+            .is_some_and(|page| !self.ui.panel_moving(self.panel_of(page)));
+        let has_tabs = is_of_hero && (has_come || leaves_hero);
+        self.ui.toggle(
+            self.background,
+            "HideDashboardBackground",
+            is_of_hero && has_come && is_still,
+        )?;
+        self.ui
+            .set_visible(self.hero_secondary_bar, has_tabs || leaves_hero)?;
+        for panel in [self.hero_secondary_content, self.hero_secondary_tabs] {
+            self.ui.toggle(panel, "Hidden", !has_tabs)?;
         }
         Ok(())
     }
 
     fn update(&mut self, state: &DashboardState<'_>, revision: u64) -> Result<(), Error> {
         // 1. Active page visibility & top-bar selection + background highlight + history buttons.
-        let show_showcase = state.page == MenuPage::Heroes
-            && state
-                .selected_hero
-                .is_some_and(|idx| idx < self.heroes.len());
-        let active_idx = match state.page {
-            MenuPage::Home => 0,
-            MenuPage::Heroes => 1,
-            MenuPage::Lobbies => 2,
-            MenuPage::Profile => 3,
-            MenuPage::Ladder => 4,
-        };
-        self.turn_to(if show_showcase {
-            self.hero_showcase_page
+        let shown_hero = state
+            .selected_hero
+            .filter(|&idx| state.page.is_of_hero() && idx < self.heroes.len());
+        // Without its hero the page has nothing to show.
+        let page = if state.page.is_of_hero() && shown_hero.is_none() {
+            MenuPage::Heroes
         } else {
-            self.pages[active_idx]
-        })?;
-        // The page of a hero has a backdrop of its own, and `hidebackground` for that.
-        self.ui
-            .toggle(self.background, "HideDashboardBackground", show_showcase)?;
-        self.ui
-            .set_visible(self.hero_secondary_bar, show_showcase)?;
-        self.ui
-            .toggle(self.hero_secondary_content, "Hidden", !show_showcase)?;
-        self.ui
-            .toggle(self.hero_secondary_tabs, "Hidden", !show_showcase)?;
-        let fullscreen = show_showcase && self.hero_fullscreen;
+            state.page
+        };
+        self.turn_to(page)?;
+        self.frame_pages()?;
+        let fullscreen = page == MenuPage::Hero && self.hero_fullscreen;
         self.ui
             .toggle(self.ui.root(), "FullscreenPage", fullscreen)?;
         self.ui
-            .toggle(self.hero_showcase_page, "FullscreenPage", fullscreen)?;
+            .toggle(self.panel_of(MenuPage::Hero), "FullscreenPage", fullscreen)?;
         self.ui
             .toggle(self.hero_fullscreen_close, "Show", fullscreen)?;
-        let nav_selected = [
-            state.page == MenuPage::Home,
-            state.page == MenuPage::Heroes,
-            state.page == MenuPage::Lobbies,
-            state.page == MenuPage::Ladder,
-        ];
-        for (i, &btn) in self.nav_buttons.iter().enumerate() {
-            self.ui.set_selected(btn, nav_selected[i])?;
+        let tab = if page.is_of_hero() {
+            MenuPage::Heroes
+        } else {
+            page
+        };
+        for (page, button) in self.nav_buttons {
+            self.ui.set_selected(button, page == tab)?;
         }
         for (page, class) in [
             (MenuPage::Home, "TopBarHome"),
             (MenuPage::Heroes, "TopBarHeroes"),
             (MenuPage::Lobbies, "TopBarCollection"),
             (MenuPage::Ladder, "TopBarWatch"),
+            (MenuPage::Watch, "TopBarLearn"),
         ] {
-            self.ui.toggle(self.top_bar_bg, class, state.page == page)?;
+            self.ui.toggle(self.top_bar_bg, class, tab == page)?;
         }
         if let Some(back) = self.back_button {
             self.ui.set_enabled(back, state.can_back)?;
@@ -1707,15 +1606,11 @@ impl Dashboard {
             self.profile_dock_name,
             Some(UiText::Player(state.player_name.clone())),
         )?;
-        let summary = if state.recordings.is_empty() {
-            "Profile & Replays".to_owned()
-        } else {
-            format!("{} local replays", state.recordings.len())
-        };
-        if let Ok(pt) = PlayerText::new(&summary) {
-            self.ui
-                .native_text(self.profile_dock_status, Some(UiText::Player(pt)))?;
-        }
+        let caption = self.ui.token("DotaOSS_Profile_Dock")?;
+        self.ui
+            .native_text(self.profile_dock_status, Some(UiText::Token(caption)))?;
+        self.ui
+            .bind_image(self.profile_dock_avatar, state.profile.avatar.clone())?;
         let dock_visible = state.active_match != ActiveMatchDock::Idle;
         self.ui.set_visible(self.active_match_dock, dock_visible)?;
         self.ui.set_visible(
@@ -1735,7 +1630,7 @@ impl Dashboard {
             state.active_match == ActiveMatchDock::Disconnected,
         )?;
 
-        // 3. Home page queue cards, options popover & status notice.
+        // 3. Home page queue cards & status notice.
         let match_locked = state.active_match != ActiveMatchDock::Idle;
         let find_tok = self.ui.token("DOTA_FindMatch")?;
         let cancel_tok = self.ui.token("DOTA_Cancel")?;
@@ -1754,7 +1649,10 @@ impl Dashboard {
             self.ui
                 .toggle(self.queue_actions[idx], "Red", is_searching_this)?;
             self.ui.set_enabled(self.queue_actions[idx], !disabled)?;
-            self.ui.set_enabled(self.queue_options[idx], !disabled)?;
+            let allow_bots = self.queue_allow_bots[idx];
+            self.ui
+                .set_enabled(allow_bots, !disabled && !is_searching_this)?;
+            self.ui.set_selected(allow_bots, state.allow_bots[idx])?;
             self.ui.set_token(
                 self.queue_action_labels[idx],
                 Some(if is_searching_this {
@@ -1767,34 +1665,12 @@ impl Dashboard {
                 self.ui.native_text(self.queue_elapsed[idx], None)?;
             }
         }
-        if let Ok(demo_btn) = self
+        let demo_button = self
             .ui
-            .resolve(self.hero_showcase_page, "DemoHeroStartButton")
-        {
-            self.ui.set_enabled(demo_btn, !match_locked)?;
-        }
-        if let Ok(join_btn) = self.ui.named("JoinServer") {
-            self.ui.set_enabled(join_btn, !match_locked)?;
-        }
-        if let Ok(create_btn) = self.ui.named("CreateLobbyButton") {
-            self.ui.set_enabled(create_btn, !match_locked)?;
-        }
-        if let Some(opt_card) = state.options_popover {
-            self.ui.set_visible(self.queue_popover, true)?;
-            if let Ok(tok) = self.ui.token(opt_card.name_token()) {
-                self.ui.set_token(self.queue_popover_mode, Some(tok))?;
-            }
-            self.ui
-                .set_selected(self.queue_allow_bots, state.allow_bots)?;
-            let hint_tok = self.ui.token(if state.allow_bots {
-                "DotaOSS_Queue_Mixed"
-            } else {
-                "DotaOSS_Queue_Players"
-            })?;
-            self.ui.set_token(self.queue_popover_hint, Some(hint_tok))?;
-        } else {
-            self.ui.set_visible(self.queue_popover, false)?;
-        }
+            .resolve(self.panel_of(MenuPage::Hero), "DemoHeroStartButton")?;
+        self.ui.set_enabled(demo_button, !match_locked)?;
+        let create_button = self.ui.named("CreateLobbyButton")?;
+        self.ui.set_enabled(create_button, !match_locked)?;
         self.ui
             .toggle(self.queue_status, "QueueError", state.status_is_error)?;
         self.ui.native_text(
@@ -1822,37 +1698,13 @@ impl Dashboard {
             self.ui.native_text(qs, text)?;
             self.ui.set_visible(qs, !state.hero_search.is_empty())?;
         }
-        if show_showcase
-            && let Some(idx) = state.selected_hero
-            && idx < self.heroes.len()
-        {
-            self.active_showcase_hero = Some(self.heroes[idx].id);
-            self.bind_hero_showcase(idx, state.hero_search)?;
-        } else {
-            self.active_showcase_hero = None;
+        self.active_showcase_hero = shown_hero.map(|idx| self.heroes[idx].id);
+        if let Some(idx) = shown_hero {
+            self.bind_hero_showcase(page, idx, state.hero_search)?;
         }
+        self.bind_demo_menu(state.demo_menu, page)?;
 
         // 5. Lobbies page.
-        let join_local = self.ui.named("JoinLocalServer")?;
-        self.ui
-            .set_visible(join_local, state.local_server.is_some())?;
-        if let Ok(status) = self.ui.named("DirectJoinStatus") {
-            let show = state.page == MenuPage::Lobbies;
-            let text = if show && state.status_message.is_some() {
-                state.status_message.clone()
-            } else {
-                PlayerText::new(&format!("Target: {}", state.connect_address.as_str())).ok()
-            };
-            self.ui.native_text(status, text.map(UiText::Player))?;
-        }
-        if let Ok(p) = self.ui.named("ServerAddress") {
-            let addr = if state.connect_address.as_str().is_empty() {
-                None
-            } else {
-                Some(UiText::Player(state.connect_address.clone()))
-            };
-            self.ui.native_text(p, addr)?;
-        }
         let (ui, controls) = (&mut self.ui, &mut self.controls);
         self.lobby.bind_room(ui, controls, state.room, revision)?;
         if state.room.is_none() {
@@ -1861,104 +1713,44 @@ impl Dashboard {
         }
         self.lobby
             .bind_dialog(ui, state.lobby_form.as_ref(), state.lobby_maps)?;
+        self.lobby
+            .bind_direct_connect(ui, state.direct_connect.as_ref())?;
 
-        // 6. Profile & Local Replays page.
-        self.ui.set_visible(
-            self.profile_history_pane,
-            state.profile_tab == ProfileTab::History,
-        )?;
-        self.ui.set_visible(
-            self.profile_services_pane,
-            state.profile_tab == ProfileTab::Services,
-        )?;
-        self.ui.set_visible(
-            self.profile_account_pane,
-            state.profile_tab == ProfileTab::Account,
-        )?;
-        for (id, sel) in [
-            ("HistoryTab", state.profile_tab == ProfileTab::History),
-            ("ServicesTab", state.profile_tab == ProfileTab::Services),
-            ("AccountTab", state.profile_tab == ProfileTab::Account),
-        ] {
-            if let Ok(p) = self.ui.named(id) {
-                self.ui.set_selected(p, sel)?;
-            }
-        }
-        if let Ok(p) = self.ui.resolve(self.pages[3], "ProfileName") {
-            self.ui
-                .native_text(p, Some(UiText::Player(state.player_name.clone())))?;
-        }
-        if let Ok(p) = self.ui.named("AccountNickname") {
-            self.ui
-                .native_text(p, Some(UiText::Player(state.player_name.clone())))?;
-        }
-        if let Ok(p) = self.ui.named("ActiveService") {
-            self.ui
-                .native_text(p, Some(UiText::Player(state.connect_address.clone())))?;
-        }
-        if let Ok(p) = self.ui.named("ActiveURL") {
-            self.ui
-                .native_text(p, Some(UiText::Player(state.connect_address.clone())))?;
-        }
-        if let Ok(p) = self.ui.named("Connection") {
-            let label = if state.status_is_error {
-                "Disconnected"
-            } else if state.searching.is_some() {
-                "Searching"
-            } else {
-                "Idle"
-            };
-            if let Ok(pt) = PlayerText::new(label) {
-                self.ui.native_text(p, Some(UiText::Player(pt)))?;
-            }
-        }
-        if let Ok(p) = self.ui.named("ProfileStatus") {
-            let msg = format!("{} local recordings available", state.recordings.len());
-            if let Ok(pt) = PlayerText::new(&msg) {
-                self.ui.native_text(p, Some(UiText::Player(pt)))?;
-            }
-        }
-        if let Ok(p) = self.ui.named("HistoryNotice") {
-            let msg = if state.recordings.is_empty() {
-                PlayerText::new("No local replays found. Open one, or drop its file here.").ok()
-            } else if state.page == MenuPage::Profile && state.status_message.is_some() {
-                state.status_message.clone()
-            } else {
-                None
-            };
-            self.ui.native_text(p, msg.map(UiText::Player))?;
-        }
-        self.bind_recordings(state.recordings, revision)?;
+        // 6. Profile and Watch pages.
+        let heroes = &self.heroes;
+        let hero = |id: crate::hud::HeroId| {
+            let hero = heroes.iter().find(|hero| hero.id == id)?;
+            Some((hero.name.clone(), hero.portrait.clone()))
+        };
+        self.profile
+            .bind(ui, &state.profile, &state.player_name, hero)?;
+        let notice = state.status_message.as_ref();
+        let notice = notice.filter(|_| state.page == MenuPage::Watch);
+        self.watch
+            .bind(ui, controls, state.recordings, notice, revision)?;
 
         // 7. Ladder page.
         for (id, sel) in [
             ("LadderMode0", !state.ladder_mode_all_pick),
             ("LadderMode1", state.ladder_mode_all_pick),
-            ("PlayersTab", state.ladder_filter == LadderFilter::Players),
+            ("HumansTab", state.ladder_filter == LadderFilter::Humans),
             ("BotsTab", state.ladder_filter == LadderFilter::Bots),
         ] {
-            if let Ok(p) = self.ui.named(id) {
-                self.ui.set_selected(p, sel)?;
-            }
+            let tab = self.ui.named(id)?;
+            self.ui.set_selected(tab, sel)?;
         }
-        if let Ok(p) = self.ui.named("LadderService") {
-            self.ui
-                .native_text(p, Some(UiText::Player(state.connect_address.clone())))?;
-        }
-        if let Ok(p) = self.ui.named("LadderNotice") {
-            let msg = if state.ladder_rows.is_empty() {
-                PlayerText::new("Connect to a matchmaking service to view live Glicko-2 rankings.")
-                    .ok()
-            } else {
-                None
-            };
-            self.ui.native_text(p, msg.map(UiText::Player))?;
-        }
-        if let Ok(p) = self.ui.named("LadderPageNumber")
-            && let Ok(pt) = PlayerText::new(&format!("Page {}", state.ladder_page.max(1)))
-        {
-            self.ui.native_text(p, Some(UiText::Player(pt)))?;
-        }
+        let search = self.ui.named("LadderSearch")?;
+        type_in(&mut self.ui, search, state.ladder_search)?;
+        let notice = self.ui.named("LadderNotice")?;
+        let why_empty = if state.ladder_search.trim().is_empty() {
+            "DotaOSS_Ladder_Empty"
+        } else {
+            "DotaOSS_Ladder_NotFound"
+        };
+        let why_empty = self.ui.token(why_empty)?;
+        self.ui.set_visible(notice, state.ladder_rows.is_empty())?;
+        self.ui
+            .native_text(notice, Some(UiText::Token(why_empty)))?;
         self.bind_ladder(state.ladder_rows)?;
         Ok(())
     }
@@ -2001,7 +1793,58 @@ impl Dashboard {
         Some(list[next_pos])
     }
 
-    fn bind_hero_showcase(&mut self, idx: usize, hero_search: &str) -> Result<(), Error> {
+    /// Whether a point of the screen is on the open menu of the maps, or on the arrow that opens it.
+    #[must_use]
+    pub fn is_on_demo_menu(&self, point: [LayoutUnit; 2]) -> bool {
+        let is_on = |panel: PanelId| {
+            let panel = self.ui.panel(panel).ok();
+            panel.is_some_and(|panel| {
+                panel.geometry.visible && panel.geometry.bounds().contains(point)
+            })
+        };
+        let body = self.ui.resolve(self.demo_menu, "ContextMenuBody").ok();
+        body.is_some_and(is_on) || is_on(self.demo_map_button)
+    }
+
+    /// The menu hangs under the arrow beside the demo button. Its own arrow points at the middle of that one,
+    /// and the game has the menu a little to the right.
+    fn bind_demo_menu(&mut self, menu: DemoMenu, page: MenuPage) -> Result<(), Error> {
+        const TO_THE_RIGHT: LayoutUnit = LayoutUnit::px(3);
+        let is_open = menu.is_open && page == MenuPage::Hero;
+        self.ui.set_visible(self.demo_menu, is_open)?;
+        if !is_open {
+            return Ok(());
+        }
+        for (map, is_there) in DemoMap::ALL.into_iter().zip(menu.has_map) {
+            let button = self.ui.resolve(self.demo_menu, map.button())?;
+            self.ui.set_selected(button, map == menu.map)?;
+            self.ui.set_enabled(button, is_there)?;
+        }
+        self.ui.flush();
+        let body = self.ui.resolve(self.demo_menu, "ContextMenuBody")?;
+        let arrow = self.ui.resolve(self.demo_menu, "TopArrow")?;
+        let button = self.ui.panel(self.demo_map_button)?.geometry.bounds();
+        let [width, _] = self.ui.panel(body)?.geometry.rect.size;
+        let [arrow_width, _] = self.ui.panel(arrow)?.geometry.rect.size;
+        let middle = button.origin[0] + button.size[0].scaled(1, 2);
+        let left = (middle + TO_THE_RIGHT - width.scaled(1, 2)).max(LayoutUnit::ZERO);
+        let place = |left, top| PanelPlacement {
+            margin_left: Some(left),
+            margin_top: top,
+            ..PanelPlacement::default()
+        };
+        self.ui
+            .set_panel_placement(body, place(left, Some(button.end(1))))?;
+        let left = middle - arrow_width.scaled(1, 2) - left;
+        self.ui.set_panel_placement(arrow, place(left, None))
+    }
+
+    fn bind_hero_showcase(
+        &mut self,
+        shown: MenuPage,
+        idx: usize,
+        hero_search: &str,
+    ) -> Result<(), Error> {
         let hero_id = self.heroes[idx].id;
         let hero_name = self.heroes[idx].name.clone();
         let hero_key = hero_name.as_str();
@@ -2019,8 +1862,8 @@ impl Dashboard {
             .unwrap_or(idx);
         let prev_name = self.heroes[prev_idx].name.clone();
         let next_name = self.heroes[next_idx].name.clone();
-        let page = self.hero_showcase_page;
-        let is_about = self.hero_showcase_tab == HeroShowcaseTab::About;
+        let page = self.panel_of(shown);
+        let is_about = shown == MenuPage::HeroAbout;
         let complexity = stats.map_or(1, |s| s.complexity);
 
         for (class, active) in [
@@ -2030,18 +1873,17 @@ impl Dashboard {
             ("Universal", attribute == Attribute::Universal),
             ("Complexity2", complexity == 2),
             ("Complexity3", complexity >= 3),
-            ("SubTabAboutTabContents", is_about),
         ] {
             self.ui.toggle(page, class, active)?;
         }
         // The stock sheets give each hero a backdrop by this class.
-        if self.hero_page_class.as_deref() != Some(hero_class) {
-            if let Some(previous) = self.hero_page_class.replace(hero_class.to_owned()) {
+        let known = &mut self.hero_page_classes[usize::from(is_about)];
+        if known.as_deref() != Some(hero_class) {
+            if let Some(previous) = known.replace(hero_class.to_owned()) {
                 self.ui.toggle(page, &previous, false)?;
             }
             self.ui.toggle(page, hero_class, true)?;
         }
-        self.ui.set_visible(self.hero_tab_contents, is_about)?;
         self.ui
             .toggle(self.hero_about_contents, "AnimateLeftIn", is_about)?;
         self.ui.set_selected(self.hero_tab_loadout, !is_about)?;
@@ -2061,26 +1903,24 @@ impl Dashboard {
             .bind_hero_image(self.hero_tabs_icon, Some(hero_name.as_str()), mini_icon)?;
         self.ui
             .string(page, "selected_hero_name", UiText::Token(hero_name.clone()))?;
-        if let Ok(about_tok) = self.ui.token("DOTA_HeroLoadout_About") {
+        if is_about {
+            let title = self.ui.token("DOTA_HeroLoadout_About")?;
             self.ui
-                .string(page, "selected_tab_title", UiText::Token(about_tok))?;
+                .string(page, "selected_tab_title", UiText::Token(title))?;
+            let nothing = UiText::Player(PlayerText::default());
+            let hype = self.hero_hype.get(&hero_id).cloned();
+            self.ui
+                .string(page, "hero_hype", hype.map_or(nothing, UiText::Token))?;
+            self.ui
+                .set_token(self.hero_lore_label, self.hero_lore.get(&hero_id).cloned())?;
         }
-        let hype = self
-            .hero_hype
-            .get(&hero_id)
-            .cloned()
-            .map(UiText::Token)
-            .unwrap_or_else(|| UiText::Player(PlayerText::new("").expect("empty hype")));
-        self.ui.string(page, "hero_hype", hype)?;
-        self.ui
-            .set_token(self.hero_lore_label, self.hero_lore.get(&hero_id).cloned())?;
-
-        // Drive only the active 3D scene panel (Loadout full-body OR About portrait) to avoid
-        // rendering two offscreen hero scenes in the same frame.
-        self.ui
-            .set_scene_unit(self.hero_showcase_scene, (!is_about).then_some(hero_key))?;
-        self.ui
-            .set_scene_unit(self.about_hero_scene, is_about.then_some(hero_key))?;
+        // That of the other page is let go of when the page has gone.
+        let scene = if is_about {
+            self.about_hero_scene
+        } else {
+            self.hero_showcase_scene
+        };
+        self.ui.set_scene_unit(scene, Some(hero_key))?;
 
         self.bind_hero_showcase_roles_and_abilities(hero_id, stats)?;
         if let Some(s) = stats {
@@ -2164,8 +2004,11 @@ impl Dashboard {
             ("health_regen", health_regen.as_str()),
             ("mana_regen", mana_regen.as_str()),
         ] {
-            self.ui
-                .string(page, key, UiText::Player(PlayerText::new(value)?))?;
+            // Each of the two pages tells some of them.
+            if let Ok(shown) = self.ui.text_var(page, key) {
+                let value = PlayerText::new(value)?;
+                self.ui.set_text(&shown, UiText::Player(value))?;
+            }
         }
         for (key, value) in [
             ("damage_min", s.damage_min),
@@ -2179,45 +2022,8 @@ impl Dashboard {
             ("max_health", s.max_health),
             ("max_mana", s.max_mana),
         ] {
-            self.ui.number(page, key, value)?;
-        }
-        Ok(())
-    }
-
-    fn bind_recordings(&mut self, rows: &[RecordingRow], revision: u64) -> Result<(), Error> {
-        let diff_build_tok = self.ui.token("DotaOSS_Profile_DiffBuild")?;
-        for (i, slot) in self.recording_rows.iter().enumerate() {
-            let Some(rec) = rows.get(i) else {
-                self.ui.set_visible(slot.row, false)?;
-                continue;
-            };
-            self.ui.set_visible(slot.row, true)?;
-            self.ui
-                .native_text(slot.match_id, Some(UiText::Player(rec.label.clone())))?;
-            self.ui.set_token(slot.mode, Some(rec.mode.clone()))?;
-            self.ui.native_text(
-                slot.result,
-                Some(UiText::Count {
-                    current: rec.players,
-                    total: rec.capacity,
-                }),
-            )?;
-            self.ui.set_visible(slot.action, rec.compatible)?;
-            self.ui.set_enabled(slot.action, rec.compatible)?;
-            self.ui.set_visible(slot.status, !rec.compatible)?;
-            if rec.compatible {
-                self.controls.bind(
-                    &mut self.ui,
-                    slot.action,
-                    MenuAction::WatchRecording(i as u16),
-                    revision,
-                )?;
-            } else if let Some(note) = &rec.note {
-                self.ui
-                    .native_text(slot.status, Some(UiText::Player(note.clone())))?;
-            } else {
-                self.ui
-                    .set_token(slot.status, Some(diff_build_tok.clone()))?;
+            if let Ok(shown) = self.ui.integer_var(page, key) {
+                self.ui.set_integer(&shown, value)?;
             }
         }
         Ok(())

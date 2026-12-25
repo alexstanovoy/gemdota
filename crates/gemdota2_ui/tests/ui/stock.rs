@@ -534,7 +534,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         PlayerText, Pointer, PointerEvent,
         menu::{
             ActiveMatchDock, Attribute, Dashboard, DashboardState, Hero, LadderFilter, LadderRow,
-            Lobby, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow, Seat,
+            Lobby, LobbyRow, MenuAction, MenuPage, QueueCard, RecordingRow, Seat,
         },
     };
     let at = UiTime::from_micros;
@@ -619,11 +619,13 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "expected visible non-zero FriendlistBottom Header: {:?}",
         dock_header.geometry.rect
     );
-    // Stock TopBar tabs keep 164px CSS width and custom relabeled text (HEROES / LOBBIES / LADDER).
+    // Stock TopBar tabs keep 164px CSS width and custom relabeled text (HEROES / LOBBIES / LADDER), and
+    // the menu's own tab of the replays is as wide (WATCH).
     for (id, expected_label) in [
         ("TopBarHeroes", "HEROES"),
         ("TopBarCollection", "LOBBIES"),
         ("TopBarLearn", "LADDER"),
+        ("TopBarReplays", "WATCH"),
     ] {
         let tab = panel(id);
         assert_eq!(
@@ -693,7 +695,8 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             "out-of-scope / side-drawer panel {forbidden} must not be mounted"
         );
     }
-    // Verify TopBarMainNav contains strictly the 4 stock tabs (Home crest, HEROES, LOBBIES, LADDER).
+    // Verify TopBarMainNav contains strictly the 4 stock tabs (Home crest, HEROES, LOBBIES, LADDER) and
+    // that of the replays.
     let nav_id = ui.resolve(ui.root(), "TopBarMainNav").unwrap();
     let nav_children: Vec<&str> = ui
         .descendants(nav_id)
@@ -708,7 +711,8 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             "TopBarHome",
             "TopBarHeroes",
             "TopBarCollection",
-            "TopBarLearn"
+            "TopBarLearn",
+            "TopBarReplays"
         ]
     );
 
@@ -788,45 +792,22 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         can_back: true,
         can_forward: false,
         player_name: PlayerText::new("Alex").unwrap(),
-        connect_address: PlayerText::new("127.0.0.1:7420").unwrap(),
-        local_server: None,
         searching: Some((QueueCard::SoloMidUnranked, 12)),
-        options_popover: Some(QueueCard::SoloMidUnranked),
-        allow_bots: true,
-        status_message: None,
-        status_is_error: false,
+        allow_bots: [true, false, true, true],
         active_match: ActiveMatchDock::Running,
-        lobby_search: "",
-        lobby_form: None,
-        lobby_maps: &[],
-        lobbies: &[],
-        room: None,
-        profile_tab: ProfileTab::History,
-        recordings: &[],
-        ladder_mode_all_pick: false,
-        ladder_filter: LadderFilter::Players,
-        ladder_rows: &[],
-        ladder_page: 1,
-        selected_hero: None,
-        hero_search: "",
+        ladder_filter: LadderFilter::Humans,
+        ..DashboardState::default()
     };
 
-    // Home searching + popover + running active match dock.
+    // Home searching + who may play + running active match dock.
     let mut s_home = base_state(MenuPage::Home);
     screen.bind(at(10), &s_home, 1).unwrap();
-    assert!(
-        screen
-            .ui
-            .panel(
-                screen
-                    .ui
-                    .resolve(screen.ui.root(), "QueueOptionsPopover")
-                    .unwrap()
-            )
-            .unwrap()
-            .geometry
-            .visible
-    );
+    for (card, allows_bots) in [("QueueAllowBots0", true), ("QueueAllowBots1", false)] {
+        let toggle = screen.ui.resolve(screen.ui.root(), card).unwrap();
+        let toggle = screen.ui.panel(toggle).unwrap();
+        assert!(toggle.geometry.visible);
+        assert_eq!(toggle.state.selected, allows_bots);
+    }
     assert!(
         screen
             .ui
@@ -860,11 +841,13 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         let bg = s.ui.resolve(s.ui.root(), "TopBarBackground").unwrap();
         s.ui.panel(bg).unwrap().classes.clone()
     };
-    s_home.page = MenuPage::Heroes;
+    s_home.page = MenuPage::Hero;
     s_home.selected_hero = Some(0);
     screen.bind(at(20), &s_home, 2).unwrap();
-    // Advance past stock `.DashboardPage.PageVisible` 150 ms opacity transition.
-    screen.ui.present(at(200_000)).unwrap();
+    // Advance past the last page, which goes first, and past the 225 ms in which this one comes.
+    screen.bind(at(250_000), &s_home, 2).unwrap();
+    screen.bind(at(500_000), &s_home, 2).unwrap();
+    screen.bind(at(590_000), &s_home, 2).unwrap();
     assert!(bg_classes(&screen).iter().any(|c| c == "TopBarHeroes"));
     assert!(!bg_classes(&screen).iter().any(|c| c == "TopBarHome"));
     let showcase = screen
@@ -919,14 +902,14 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     };
     let mut s_lobbies = base_state(MenuPage::Lobbies);
     s_lobbies.lobbies = std::slice::from_ref(&browser_row);
-    screen.bind(at(300_000), &s_lobbies, 3).unwrap();
+    screen.bind(at(600_000), &s_lobbies, 3).unwrap();
     assert!(bg_classes(&screen).iter().any(|c| c == "TopBarCollection"));
     // Verify Ladder lights up physical slot 3 (`TopBarWatch`) and Profile clears page highlight.
     let s_ladder = base_state(MenuPage::Ladder);
-    screen.bind(at(300_001), &s_ladder, 301).unwrap();
+    screen.bind(at(600_001), &s_ladder, 301).unwrap();
     assert!(bg_classes(&screen).iter().any(|c| c == "TopBarWatch"));
     let s_profile = base_state(MenuPage::Profile);
-    screen.bind(at(300_002), &s_profile, 302).unwrap();
+    screen.bind(at(600_002), &s_profile, 302).unwrap();
     for cls in [
         "TopBarHome",
         "TopBarHeroes",
@@ -935,9 +918,9 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     ] {
         assert!(!bg_classes(&screen).iter().any(|c| c == cls));
     }
-    screen.bind(at(300_003), &s_lobbies, 303).unwrap();
+    screen.bind(at(600_003), &s_lobbies, 303).unwrap();
     // Advance past DOTALobbyBrowser's stock `.NoSearchMatches` opacity fade-in transition.
-    screen.ui.present(at(1_000_000)).unwrap();
+    screen.ui.present(at(1_080_000)).unwrap();
     let entry = screen.ui.resolve(screen.ui.root(), "LobbyRow0").unwrap();
     assert!(
         screen
@@ -975,11 +958,10 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     assert_eq!(name_text, Some("Alex"));
     assert!(name.geometry.visible);
 
-    // Profile page: compatible local recording shows WATCH REPLAY; incompatible shows different build label.
+    // Watch page: a recording of this build can be watched, and another tells of its build.
     let recs = [
         RecordingRow {
             label: PlayerText::new("current_build.drp").unwrap(),
-            mode: install().locale.token("DotaOSS_Local_Replays").unwrap(),
             players: 10,
             capacity: 10,
             compatible: true,
@@ -987,15 +969,24 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         },
         RecordingRow {
             label: PlayerText::new("old_build.drp").unwrap(),
-            mode: install().locale.token("DotaOSS_Local_Replays").unwrap(),
             players: 2,
             capacity: 10,
             compatible: false,
             note: Some(PlayerText::new("Recorded with a different build").unwrap()),
         },
     ];
-    let mut s_prof = base_state(MenuPage::Profile);
-    s_prof.recordings = &recs;
+    let mut s_watch = base_state(MenuPage::Watch);
+    s_watch.recordings = &recs;
+    screen.bind(at(2_010_000), &s_watch, 51).unwrap();
+    assert!(bg_classes(&screen).iter().any(|c| c == "TopBarLearn"));
+    let watched = [0, 1].map(|n| {
+        let row = format!("Replay{n}");
+        let row = screen.ui.resolve(screen.ui.root(), &row).unwrap();
+        let button = screen.ui.resolve(row, "Watch").unwrap();
+        !screen.ui.panel(button).unwrap().state.disabled
+    });
+    assert_eq!(watched, [true, false]);
+    let s_prof = base_state(MenuPage::Profile);
     screen.bind(at(2_100_000), &s_prof, 5).unwrap();
     // A page is there once it has begun to fade in.
     screen.ui.present(at(2_190_000)).unwrap();
@@ -1013,44 +1004,13 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             .visible,
         "bottom-left stock #FriendlistBottom profile dock hides while on Profile page"
     );
-    assert!(
-        screen
-            .ui
-            .panel(
-                screen
-                    .ui
-                    .resolve(screen.ui.root(), "ReplayAction0")
-                    .unwrap()
-            )
-            .unwrap()
-            .geometry
-            .visible
-    );
-    assert!(
-        !screen
-            .ui
-            .panel(
-                screen
-                    .ui
-                    .resolve(screen.ui.root(), "ReplayAction1")
-                    .unwrap()
-            )
-            .unwrap()
-            .geometry
-            .visible
-    );
+    let other_build = screen.ui.resolve(screen.ui.root(), "Replay1").unwrap();
+    let details = screen
+        .ui
+        .resolve(other_build, "NoMatchDetailsText")
+        .unwrap();
     assert_eq!(
-        screen
-            .ui
-            .panel(
-                screen
-                    .ui
-                    .resolve(screen.ui.root(), "ReplayStatus1")
-                    .unwrap()
-            )
-            .unwrap()
-            .text
-            .as_deref(),
+        screen.ui.panel(details).unwrap().text.as_deref(),
         Some("Recorded with a different build")
     );
 
@@ -1067,15 +1027,11 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     let mut s_ladder = base_state(MenuPage::Ladder);
     s_ladder.ladder_rows = &ladder;
     screen.bind(at(2_200_000), &s_ladder, 6).unwrap();
+    let ladder_row = screen.ui.resolve(screen.ui.root(), "LadderRow0").unwrap();
     assert_eq!(
         screen
             .ui
-            .panel(
-                screen
-                    .ui
-                    .resolve(screen.ui.root(), "LadderRating0")
-                    .unwrap()
-            )
+            .panel(screen.ui.resolve(ladder_row, "Rating").unwrap())
             .unwrap()
             .text
             .as_deref(),

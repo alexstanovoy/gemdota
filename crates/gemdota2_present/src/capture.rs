@@ -1538,9 +1538,7 @@ fn prepare_capture_scene_cpu(
                 },
             ]);
             if *show_recordings {
-                presenter.set_dashboard_view(DashboardView::Profile(
-                    gemdota2_ui::menu::ProfileTab::History,
-                ));
+                presenter.set_dashboard_view(DashboardView::Watch);
             } else {
                 let _ = open_play;
                 presenter.set_dashboard_view(DashboardView::Home);
@@ -2755,7 +2753,7 @@ fn snapshot_ui(
             .and_then(|img| {
                 img.dimensions().or_else(|| match img.source() {
                     ImageSource::Stock(p) => ui.image_dimensions(p),
-                    ImageSource::Texture(_) => None,
+                    ImageSource::Texture(_) | ImageSource::Live(_) => None,
                 })
             })
             .or_else(|| {

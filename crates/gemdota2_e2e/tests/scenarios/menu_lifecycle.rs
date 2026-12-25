@@ -1,6 +1,7 @@
 //! Menu E2E tests: live Menu -> Lobby -> Selecting -> Starting -> Playing -> Ended
 //! lifecycle over the 40-byte BUILD_ID wire handshake, Dashboard/Settings/VSync/Audio/Camera/Hotkeys,
 //! and Captains Mode draft transitions.
+use super::hud_interactions::resolve_panel_center;
 use dotaoss_proto::{
     AbilitySlot, CaptainsModePhase, CaptainsModeState, Fixed, HeroId, LobbySlot, PickPhase, Role,
     SlotId, Team, Vec2,
@@ -714,12 +715,10 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         ),
     );
 
-    // 3. Dashboard Profile -> Local Replays browser opens compatible recording via
+    // 3. Dashboard Watch -> the list of local replays opens a compatible recording via
     //    HostCommand::OpenRecording, and rejects incompatible-build recordings cleanly!
     menu.open_settings(false);
-    menu.set_dashboard_view(DashboardView::Profile(
-        gemdota2_ui::menu::ProfileTab::History,
-    ));
+    menu.set_dashboard_view(DashboardView::Watch);
     let empty_lobby = LobbyView {
         same_heroes: false,
         slot: None,
@@ -728,19 +727,23 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         heroes: &[],
         pick: &PickPhase::Waiting,
     };
-    let t_prof = t7.after(Duration::from_nanos(1_000_000)).unwrap();
-    let _ = menu
-        .bind_and_refresh_surface(
-            gemdota2_client::menu::MenuSurfaceKind::Dashboard,
-            t_prof,
-            Phase::Offline,
-            empty_lobby,
-            &[],
-            gemdota2_client::hud::OffscreenAvailability::default(),
-        )
-        .unwrap();
-    let row0_px = panel_center_px(menu.dashboard_ui().unwrap(), "ReplayAction0");
-    let t8 = t_prof.after(Duration::from_nanos(2_000_000)).unwrap();
+    let t_turn = t7.after(Duration::from_nanos(1_000_000)).unwrap();
+    // The page before it goes first.
+    let t_watch = t_turn.after(Duration::from_nanos(500_000_000)).unwrap();
+    for at in [t_turn, t_watch] {
+        let _ = menu
+            .bind_and_refresh_surface(
+                gemdota2_client::menu::MenuSurfaceKind::Dashboard,
+                at,
+                Phase::Offline,
+                empty_lobby,
+                &[],
+                gemdota2_client::hud::OffscreenAvailability::default(),
+            )
+            .unwrap();
+    }
+    let row0_px = resolve_panel_center(menu.dashboard_ui().unwrap(), &["Replay0", "Watch"]);
+    let t8 = t_watch.after(Duration::from_nanos(2_000_000)).unwrap();
     menu.on_dashboard_pointer(t8, Phase::Offline, Pointer::Mouse, Gesture::Down, row0_px)
         .unwrap();
     let t9 = t8.after(Duration::from_nanos(1_000_000)).unwrap();
@@ -756,18 +759,26 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
             }],
         ),
     );
-    // Incompatible recording hides WATCH REPLAY button, displays "Recorded with a different build"
-    // in ReplayStatus1, and emits ZERO OpenRecording command.
+    // Incompatible recording turns the stock WATCH button of its row off, displays "Recorded with a
+    // different build" there, and a click emits ZERO OpenRecording command.
+    let row1_px = resolve_panel_center(menu.dashboard_ui().unwrap(), &["Replay1", "Watch"]);
+    for (step, gesture) in [(1, Gesture::Down), (2, Gesture::Up)] {
+        let at = t9.after(Duration::from_nanos(step * 1_000_000)).unwrap();
+        menu.on_dashboard_pointer(at, Phase::Offline, Pointer::Mouse, gesture, row1_px)
+            .unwrap();
+    }
+    let commands = menu.drain_commands();
     let dash_ui = menu.dashboard_ui().unwrap();
-    let action1 = dash_ui
-        .panel(dash_ui.resolve(dash_ui.root(), "ReplayAction1").unwrap())
-        .unwrap();
-    let status1 = dash_ui
-        .panel(dash_ui.resolve(dash_ui.root(), "ReplayStatus1").unwrap())
-        .unwrap();
+    let row1 = dash_ui.resolve(dash_ui.root(), "Replay1").unwrap();
+    let within = |name| {
+        let found = dash_ui.resolve(row1, name).unwrap();
+        dash_ui.panel(found).unwrap()
+    };
+    let (action1, status1) = (within("Watch"), within("NoMatchDetailsText"));
     expect(
         (
-            action1.geometry.visible,
+            action1.state.disabled,
+            commands,
             status1.geometry.visible,
             status1
                 .text
@@ -775,8 +786,8 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
                 .is_some_and(|t| t.contains("different build")),
         ),
         Expected::contract(
-            "incompatible-build recording hides ReplayAction1 and displays 'different build' in ReplayStatus1",
-            (false, true, true),
+            "incompatible-build recording cannot be watched and displays 'different build' in its row",
+            (true, vec![], true, true),
         ),
     );
 }
@@ -1024,7 +1035,10 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     let _ = menu.drain_commands();
 
     menu.set_capabilities(MenuCapabilities::web());
-    menu.set_dashboard_view(DashboardView::Profile(ProfileTab::History));
+    menu.set_dashboard_view(DashboardView::Watch);
+    refresh(&mut menu, &mut clock);
+    // The page before it goes first.
+    clock.port_mut().nanos += 500_000_000;
     refresh(&mut menu, &mut clock);
     click_dash(&mut menu, &mut clock, "OpenReplay");
     expect(
@@ -1403,8 +1417,13 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
     let hellos_reconnect = drain_hellos(&mut client);
     let phase_after_reconnect = client.phase();
 
-    // 4. Typing into focused #ServerAddress updates Direct Join connect target.
+    // 4. Typing into focused #ServerAddress of the Direct Connect dialog updates Direct Join connect target.
     click_panel(&mut client, &mut clock, "TopBarCollection");
+    refresh_frame(&mut client, &mut clock);
+    // The page before it goes first.
+    clock.port_mut().nanos += 500_000_000;
+    refresh_frame(&mut client, &mut clock);
+    click_panel(&mut client, &mut clock, "DirectConnectButton");
     refresh_frame(&mut client, &mut clock);
     click_panel(&mut client, &mut clock, "ServerAddress");
     for _ in 0..4 {

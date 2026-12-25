@@ -8,17 +8,6 @@
     </styles>
     <Panel id="LobbiesPage">
         <DOTACustomGamesLobbyListPage id="LobbyBrowser" />
-        <Panel id="DirectJoinPane">
-            <Label class="Caption" text="#DotaOSS_Lobbies_ServerAddress" />
-            <TextEntry id="ServerAddress" placeholder="127.0.0.1:7420" />
-            <Label id="DirectJoinStatus" class="Hint" />
-            <Button id="JoinLocalServer" class="GenericButton ButtonBevel">
-                <Label text="#DotaOSS_Lobbies_JoinLocal" />
-            </Button>
-            <Button id="JoinServer" class="GenericButton ButtonBevel">
-                <Label text="#DotaOSS_Lobbies_Join" />
-            </Button>
-        </Panel>
         <Panel id="LobbyDrawer" hittest="false">
             <DOTALobby id="Lobby" hittest="false" />
         </Panel>

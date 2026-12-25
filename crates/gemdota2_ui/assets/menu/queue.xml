@@ -13,24 +13,19 @@
                     <DOTAScenePanel id="SearchingSmoke" hittest="false" map="scenes/play_searching" camera="camera_1" particleonly="true" />
                 </Panel>
                 <Panel class="QueueContent">
-                    <Panel class="QueueKindLine">
-                        <Label id="QueueKind" class="QueueKind" />
-                        <Panel class="QueueFill" />
+                    <Panel class="QueueTitle">
+                        <Label id="QueueName" class="QueueName" />
                         <Label id="QueueElapsed" class="QueueElapsed" />
                     </Panel>
-                    <Label id="QueueName" class="QueueName" />
                     <Panel class="QueueDescription">
                         <Label id="QueueSummary" class="QueueSummary" />
                     </Panel>
                 </Panel>
-                <Panel class="DemoButtonContainer">
-                    <Button id="QueueAction" class="QueueAction DemoButton StartDemo ButtonPrimary Green">
+                <Panel class="QueueControls">
+                    <ToggleButton id="QueueAllowBots" selected="true" class="CheckBox QueueAllowBots" text="#DotaOSS_Queue_AllowBots" />
+                    <Button id="QueueAction" class="QueueAction ButtonPrimary Green">
                         <Panel class="QueueActionArt" />
                         <Label id="QueueActionLabel" text="#DOTA_FindMatch" />
-                    </Button>
-                    <Button id="QueueOptions" class="OptionsButton StartDemo ButtonPrimary Green">
-                        <Panel class="QueueActionArt" />
-                        <Image class="ArrowIcon" src="s2r://panorama/images/control_icons/24px/caret_down.vsvg" />
                     </Button>
                 </Panel>
             </Panel>
@@ -44,18 +39,6 @@
             <Panel class="QueueRow">
                 <Panel id="solo_mid_unranked" class="QueueTileSlot" />
                 <Panel id="all_pick_unranked" class="QueueTileSlot" />
-                <Panel id="QueueOptionsPopover" class="QueuePopover DashboardCard">
-                    <Panel class="QueuePopoverHeader">
-                        <Label id="QueueOptionsTitle" class="QueuePopoverTitle" text="#DotaOSS_Queue_Options_Title" />
-                        <Panel class="QueueFill" />
-                        <Button id="QueueOptionsClose" class="QueuePopoverClose">
-                            <Image class="QueuePopoverCloseIcon" src="s2r://panorama/images/control_icons/x_close_grey_psd.vtex" />
-                        </Button>
-                    </Panel>
-                    <Label id="QueueOptionsMode" class="QueuePopoverMode" />
-                    <ToggleButton id="QueueAllowBotsToggle" class="CheckBox QueuePopoverCheck" text="#DotaOSS_Queue_AllowBots" />
-                    <Label id="QueueOptionsHint" class="QueuePopoverHint" text="#DotaOSS_Queue_Mixed" />
-                </Panel>
             </Panel>
             <Panel class="QueueRowGap" />
             <Panel class="QueueHeading">

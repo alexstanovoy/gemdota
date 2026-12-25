@@ -23,7 +23,7 @@ use gemdota2_present::api::{
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
-    Batching, DEFAULT_SHADER_PRECOMPILE_BATCH, TransitionState,
+    Batching, DEFAULT_SHADER_PRECOMPILE_BATCH, LocalMoment, TransitionState,
     gpu::{self, SurfaceState},
 };
 use std::{collections::BTreeSet, fmt::Write as _, sync::Arc, time::Duration};
@@ -72,6 +72,18 @@ pub struct WebClient {
     surface: Option<SurfaceState<'static>>,
 }
 
+#[cfg(target_arch = "wasm32")]
+fn local_time() -> LocalMoment {
+    let now = js_sys::Date::new_0();
+    LocalMoment {
+        year: now.get_full_year() as u16,
+        month: now.get_month() as u8 + 1,
+        day: now.get_date() as u8,
+        hour: now.get_hours() as u8,
+        minute: now.get_minutes() as u8,
+    }
+}
+
 impl WebClient {
     fn from_session(
         micros: u64,
@@ -83,6 +95,8 @@ impl WebClient {
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
         let mut presenter = Presenter::new(make(at)?, at, DEFAULT_SIZE);
         presenter.set_menu_capabilities(MenuCapabilities::web());
+        #[cfg(target_arch = "wasm32")]
+        presenter.set_local_clock(local_time);
         Ok(WebClient {
             clock,
             last_micros: micros,
@@ -233,6 +247,21 @@ impl WebClient {
         admitted.is_ok()
     }
 
+    /// Go on with the services and the profiles that a page before this one kept, unless they are damaged.
+    pub fn restore_accounts(&mut self, text: &str) -> bool {
+        self.presenter.restore_accounts(text)
+    }
+
+    /// Whether the player is choosing an avatar now.
+    pub fn wants_avatar(&self) -> bool {
+        self.presenter.wants_avatar()
+    }
+
+    /// Take the picture that the player chose for an avatar. The menu tells why it cannot be one.
+    pub fn on_avatar_chosen(&mut self, bytes: &[u8]) {
+        self.presenter.on_avatar_chosen(bytes);
+    }
+
     /// Tell in the menu why a recording cannot be played.
     pub fn on_recording_error(&mut self, reason: &str) {
         let reason = format!("Cannot open recording: {reason}");
@@ -377,7 +406,8 @@ impl WebClient {
 
     /// Drain browser-actionable host commands as flat tagged strings:
     /// `["connect", address, name, role_code, ...]`, `["disconnect", ...]`,
-    /// `["cursor", name, ...]`, `["choose_recording", ...]`, `["keep_seat", text, ...]`,
+    /// `["cursor", name, ...]`, `["choose_recording", ...]`, `["choose_avatar", ...]`,
+    /// `["keep_accounts", text, ...]`, `["keep_seat", text, ...]`,
     /// `["forget_seat", ...]` and `["give_up_seat", address, text, ...]`.
     pub fn take_host_commands(&mut self) -> Vec<String> {
         let cmds = self.presenter.drain_host_commands();
@@ -407,6 +437,12 @@ impl WebClient {
                     out.extend(["cursor", kind.name()].map(str::to_owned));
                 }
                 HostCommand::ChooseRecording => out.push("choose_recording".to_owned()),
+                HostCommand::ChooseAvatar => out.push("choose_avatar".to_owned()),
+                HostCommand::KeepAccounts(text) => {
+                    out.extend(["keep_accounts".to_owned(), text]);
+                }
+                // No client of a matchmaking service is in this build.
+                HostCommand::AskService { .. } => self.presenter.on_service_unreachable(),
                 HostCommand::KeepSeat(Some(seat)) => {
                     out.extend(["keep_seat".to_owned(), seat.to_text()]);
                 }

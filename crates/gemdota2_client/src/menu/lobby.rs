@@ -1,15 +1,22 @@
 //! What a player types and chooses in the lobbies of the menu, before the session hears of it.
-use super::{ClientError, DashboardOutcome, MenuStage};
+use super::{ClientError, DashboardOutcome, HostCommand, MenuStage, accounts::MAX_ADDRESS};
 use dotaoss_proto::{MapId, SlotId};
-use gemdota2_engine::api::LobbyView;
+use gemdota2_engine::api::{LobbyView, Phase};
 use gemdota2_feed::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 use gemdota2_ui::{
     PlayerText,
-    menu::{Lobby, LobbyChoice, LobbyForm, LobbyRow, LobbySummary, MenuAction},
+    menu::{DemoMap, Lobby, LobbyChoice, LobbyForm, LobbyRow, LobbySummary, MenuAction},
 };
 
 /// The maps in the order of [`gemdota2_ui::menu::LOBBY_MAPS`].
 pub(crate) const MAPS: [MapId; 2] = [dotaoss_core::DOTA_ID, dotaoss_core::DEMO_ID];
+/// The place of each of [`DemoMap::ALL`] among them.
+const DEMO_MAPS: [usize; DemoMap::ALL.len()] = [1, 0];
+
+pub(crate) const fn map_of(demo: DemoMap) -> MapId {
+    MAPS[DEMO_MAPS[demo as usize]]
+}
+
 /// Rows of a side in the room.
 const SIDE: usize = 5;
 
@@ -108,6 +115,11 @@ impl Lobbies {
         Ok(room)
     }
 
+    fn has_field(&self, name: &str) -> bool {
+        name == "LobbySearchTextEntry"
+            || (self.has_form() && matches!(name, "GameNameTextEntry" | "PasswordTextEntry"))
+    }
+
     /// What is typed in the field of that name. The game searches in one that it named for passwords.
     fn field(&mut self, name: &str) -> Option<&mut String> {
         let settings = self.form.as_mut().map(|form| &mut form.settings);
@@ -167,10 +179,34 @@ impl MenuStage {
         }
     }
 
+    /// Tell the menu which of [`MAPS`] a hero can be tried on.
+    pub(crate) fn set_demo_maps(&mut self, has_map: [bool; MAPS.len()]) {
+        let has_map = DEMO_MAPS.map(|place| has_map[place]);
+        if self.demo_menu.has_map != has_map {
+            self.demo_menu.has_map = has_map;
+            self.bump_dashboard_revision();
+        }
+        // A pack with one map leaves nothing to choose.
+        let is_there = |map: &DemoMap| has_map[*map as usize];
+        if !is_there(&self.demo_menu.map)
+            && let Some(map) = DemoMap::ALL.into_iter().find(is_there)
+        {
+            self.demo_menu.map = map;
+            self.bump_dashboard_revision();
+        }
+    }
+
     /// Shows lobbies as if a service had told of them.
     #[cfg(feature = "snapshot")]
     pub(crate) fn list_lobbies(&mut self, rows: Vec<LobbyRow>) {
         self.lobbies.listed = rows;
+        self.bump_dashboard_revision();
+    }
+
+    /// Shows a ladder as if a service had told of it.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn list_ladder(&mut self, rows: Vec<gemdota2_ui::menu::LadderRow>) {
+        self.ladder_rows = rows;
         self.bump_dashboard_revision();
     }
 
@@ -213,19 +249,44 @@ impl MenuStage {
 
     /// The text that a field of the menu holds, and how long it can get.
     pub(super) fn typed_text(&mut self, field: &str) -> Option<(&mut String, usize)> {
-        if field == "ServerAddress" {
-            return Some((&mut self.connect_address, 128));
+        match field {
+            "ServerAddress" => Some((self.direct_address.as_mut()?, MAX_ADDRESS)),
+            "LadderSearch" => Some((&mut self.ladder_search, MAX_LOBBY_TEXT)),
+            _ if self.lobbies.has_field(field) => {
+                Some((self.lobbies.field(field)?, MAX_LOBBY_TEXT))
+            }
+            _ => self.account_field(field),
         }
-        Some((self.lobbies.field(field)?, MAX_LOBBY_TEXT))
     }
 
-    /// Whether the dialog took the key: it closes on Escape, and nothing else reaches the menu
+    /// Whether a dialog took the key: it closes on Escape, and nothing else reaches the menu
     /// behind it.
-    pub(super) fn on_lobby_key(&mut self, code: &str, down: bool) -> bool {
-        let is_up = self.lobbies.has_form();
-        if is_up && down && code == "Escape" {
-            self.on_lobby_action(MenuAction::CloseLobbyForm);
+    pub(super) fn on_lobby_key(&mut self, phase: Phase, code: &str, down: bool) -> bool {
+        let (has_form, has_address) = (self.lobbies.has_form(), self.direct_address.is_some());
+        if down && code == "Escape" {
+            if has_form {
+                self.on_lobby_action(MenuAction::CloseLobbyForm);
+            } else if has_address {
+                self.close_direct_connect(phase);
+            }
         }
-        is_up
+        has_form || has_address
+    }
+
+    /// Whether a server is asked whose address was typed in the dialog that is still up.
+    pub(crate) fn asks_typed_server(&self, phase: Phase) -> bool {
+        let is_for_match = self.searching.is_some() || self.held_seat.is_some();
+        self.direct_address.is_some() && phase == Phase::Connecting && !is_for_match
+    }
+
+    /// Takes the dialog away, and tells whether a server was still asked: it is let go of then.
+    pub(super) fn close_direct_connect(&mut self, phase: Phase) -> bool {
+        let lets_go = self.asks_typed_server(phase);
+        if lets_go {
+            self.push_command(HostCommand::Disconnect);
+        }
+        self.direct_address = None;
+        self.bump_dashboard_revision();
+        lets_go
     }
 }

@@ -36,6 +36,8 @@ mod scenarios {
     mod glyphs;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod gpu_scene;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hero_page;
     mod hosted_lobby;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hotkeys;
@@ -78,10 +80,16 @@ mod scenarios {
     mod match_hud;
     mod menu;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod menu_accounts;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod menu_hands;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod menu_ladder;
     mod menu_lifecycle;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod menu_pages;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod menu_queue;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod menu_screens;
     mod network;

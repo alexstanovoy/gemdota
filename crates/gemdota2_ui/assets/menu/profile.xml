@@ -1,87 +1,111 @@
 <root>
     <styles>
         <include src="s2r://panorama/styles/dotastyles.vcss" />
-        <include src="s2r://panorama/styles/dashboard_page_profile_battle_stats.vcss" />
         <include src="s2r://panorama/styles/gemdota/pages.vcss" />
     </styles>
-    <Panel id="ProfilePage" class="CustomMenuPage">
-        <Panel class="PageHeading">
-            <Label class="PageTitle" text="#DotaOSS_Profile_Title" />
-        </Panel>
-        <Panel id="ProfileTabs" class="PageTabs">
-            <Panel class="TabGroupContainer">
-                <TabButton id="HistoryTab" class="TabItem" text="#DotaOSS_Profile_History" />
-                <TabButton id="ServicesTab" class="TabItem" text="#DotaOSS_Profile_Services" />
-                <TabButton id="AccountTab" class="TabItem" text="#DotaOSS_Profile_Account" />
-            </Panel>
-        </Panel>
-        <Panel id="ProfileHistory" class="Column Remaining Spaced">
-            <Panel id="ProfileIdentity" class="Row DashboardCard Identity">
-                <Panel id="ProfileAvatar" class="SquareAvatar" />
-                <Panel class="Column Grow Gutter IdentityCaption">
-                    <Label id="ProfileName" class="AccountName" />
-                    <Label id="ProfileStatus" class="Meta" />
+    <snippets>
+        <snippet name="ServiceRow">
+            <Panel class="EntryRow">
+                <RadioButton id="Use" group="Services" />
+                <Panel class="Column Grow EntryText">
+                    <Label class="EntryName" text="{s:name}" />
+                    <Label class="Meta" text="{s:address}" />
                 </Panel>
+                <Label class="EntryKind" text="{s:kind}" />
+                <TextButton id="Edit" class="ButtonBevel FormAction" text="#DOTA_Edit" />
+                <TextButton id="Remove" class="ButtonBevel FormAction Inset" />
             </Panel>
-            <Label id="ProfileNotice" class="Hint Spaced" />
-            <Panel class="Row ProfileSections Spaced">
-                <Panel class="Column Grow HistoryColumn">
-                    <Panel id="HistoryToolbar" class="Row Toolbar">
-                        <Label class="SectionTitle" text="#DotaOSS_Profile_RecentMatches" />
-                        <Panel class="Grow" />
-                        <TextButton id="OpenReplay" class="ButtonBevel FormAction Compact" text="#DotaOSS_Profile_OpenReplay" />
-                        <TextButton id="RefreshHistory" class="ButtonBevel FormAction Compact Inset" text="#DotaOSS_Profile_Refresh" />
-                    </Panel>
-                    <Label id="HistoryNotice" class="Hint" />
-                    <Panel id="HistoryTable" class="Table">
-                        <Panel class="TableHeader">
-                            <Label class="MatchCell" text="#DotaOSS_Profile_Col_Match" />
-                            <Label class="Grow" text="#DotaOSS_Profile_Col_Mode" />
-                            <Label class="ResultCell" text="#DotaOSS_Profile_Col_Players" />
-                            <Label class="ReplayCell" text="#DotaOSS_Profile_Col_Replay" />
-                        </Panel>
-                        <Panel id="HistoryRows" class="Column TableBody" />
-                    </Panel>
+        </snippet>
+        <snippet name="ProfileRow">
+            <Panel class="EntryRow">
+                <RadioButton id="Use" group="Profiles" />
+                <DOTAAvatarImage id="Avatar" class="SquareAvatar" />
+                <Panel class="Column Grow EntryText Inset">
+                    <Label class="EntryName" text="{s:name}" />
+                    <Label id="Login" class="Meta" text="{s:login}" />
                 </Panel>
-                <Panel id="Ratings" class="Column DashboardCard ProfileSide Gutter">
-                    <Label class="SectionTitle" text="#DotaOSS_Profile_Ratings" />
-                    <Panel class="Column Spaced">
-                        <Panel class="Divider FormLabel" />
-                        <Label class="Caption" text="#DotaOSS_Mode_SoloMid" />
-                        <Label id="RatingSoloValue" class="RatingValue" text="--" />
-                        <Label id="RatingSoloDetails" class="Meta" text="#DotaOSS_Profile_Unrated" />
-                    </Panel>
-                    <Panel class="Column Spaced">
-                        <Panel class="Divider FormLabel" />
-                        <Label class="Caption" text="#DotaOSS_Mode_AllPick" />
-                        <Label id="RatingAllPickValue" class="RatingValue" text="--" />
-                        <Label id="RatingAllPickDetails" class="Meta" text="#DotaOSS_Profile_Unrated" />
-                    </Panel>
-                </Panel>
+                <Label class="EntryKind" text="{s:service}" />
+                <TextButton id="Edit" class="ButtonBevel FormAction" text="#DOTA_Edit" />
+                <TextButton id="Remove" class="ButtonBevel FormAction Inset" />
             </Panel>
-        </Panel>
-        <Panel id="ProfileServices" class="Row Spaced">
-            <Panel class="Column Grow DashboardCard">
-                <Label class="SectionTitle" text="#DotaOSS_Profile_Services_Title" />
-                <Label id="NoServices" class="Hint Spaced" text="#DotaOSS_Profile_Services_Hint" />
+        </snippet>
+    </snippets>
+    <Panel id="ProfilePanes">
+        <Panel id="ProfileServices" class="Row EntryPane">
+            <Panel class="Column Grow">
+                <Panel id="ServiceRows" class="Column" />
+                <TextButton id="AddService" class="ButtonBevel FormAction Spaced" text="#DotaOSS_Services_Add" />
             </Panel>
-            <Panel class="Column DashboardCard ServiceDetails Gutter">
-                <Label class="SectionTitle FormLabel" text="#DotaOSS_Profile_ActiveTarget" />
-                <Label id="ActiveService" class="AccountName" />
-                <Label id="ActiveURL" class="Meta" />
-                <Panel class="Divider Spaced" />
+            <Panel id="ServiceForm" class="Column DashboardCard EntryForm Gutter">
+                <Label id="ServiceFormTitle" class="SectionTitle" />
+                <Label class="Caption Spaced" text="#DotaOSS_Services_Type" />
+                <Panel id="ServiceTypes" class="TabGroupContainer Choices" />
+                <Label id="ServiceOffers" class="Hint" />
+                <Label class="Caption Spaced" text="#DotaOSS_Services_Name" />
+                <TextEntry id="ServiceName" class="Field" />
+                <Label class="Caption Spaced" text="#DotaOSS_Services_Address" />
+                <TextEntry id="ServiceAddress" class="Field" placeholder="127.0.0.1:7420" />
+                <Label id="ServiceProblem" class="Hint Negative Spaced" />
                 <Panel class="Row Spaced">
-                    <Label class="Caption Grow" text="#DotaOSS_Profile_Connection" />
-                    <Label id="Connection" class="Meta" />
+                    <TextButton id="SaveService" class="ButtonBevel FormAction" text="#DotaOSS_Form_Save" />
+                    <TextButton id="CancelService" class="ButtonBevel FormAction Inset" text="#UI_Cancel" />
                 </Panel>
             </Panel>
         </Panel>
-        <Panel id="ProfileAccount" class="Row Spaced">
-            <Panel class="Column AuthForm DashboardCard">
-                <Label class="SectionTitle" text="#DotaOSS_Profile_LocalIdentity" />
-                <Label class="Caption FormLabel Spaced" text="#DotaOSS_Profile_Nickname" />
-                <Label id="AccountNickname" class="AccountName" />
-                <Label class="Hint Spaced" text="#DotaOSS_Profile_AccountHint" />
+        <Panel id="ProfileAccounts" class="Row EntryPane">
+            <Panel class="Column Grow">
+                <Panel id="ProfileRows" class="Column" />
+                <TextButton id="AddProfile" class="ButtonBevel FormAction Spaced" text="#DotaOSS_Accounts_Add" />
+                <Label id="AccountsNotice" class="Hint Spaced" />
+            </Panel>
+            <Panel id="ProfileForm" class="Column DashboardCard EntryForm Gutter">
+                <Label id="ProfileFormTitle" class="SectionTitle" />
+                <Label class="Caption Spaced" text="#DotaOSS_Accounts_Service" />
+                <Panel id="ProfileServiceChoices" class="TabGroupContainer Choices" />
+                <Panel id="AvatarField" class="Row Spaced">
+                    <DOTAAvatarImage id="AvatarPreview" class="SquareAvatar Large" />
+                    <Panel class="Column Grow EntryText Inset">
+                        <Label class="Caption" text="#DotaOSS_Accounts_Avatar" />
+                        <Panel class="Row">
+                            <TextButton id="ChooseAvatar" class="ButtonBevel FormAction" text="#DotaOSS_Accounts_ChooseAvatar" />
+                            <TextButton id="RemoveAvatar" class="ButtonBevel FormAction Inset" text="#DOTA_Remove" />
+                        </Panel>
+                    </Panel>
+                </Panel>
+                <Panel class="Row FieldPair Spaced">
+                    <Panel class="Column">
+                        <Label class="Caption" text="#DotaOSS_Accounts_Nickname" />
+                        <TextEntry id="NicknameEntry" class="Field" />
+                    </Panel>
+                    <Panel id="LoginField" class="Column Inset">
+                        <Label class="Caption" text="#DotaOSS_Accounts_Login" />
+                        <TextEntry id="LoginEntry" class="Field" />
+                    </Panel>
+                </Panel>
+                <Panel class="Row Spaced">
+                    <TextButton id="SaveProfile" class="ButtonBevel FormAction" text="#DotaOSS_Form_Save" />
+                    <TextButton id="CancelProfile" class="ButtonBevel FormAction Inset" text="#UI_Cancel" />
+                </Panel>
+                <Panel id="PasswordFields" class="Column">
+                    <Panel class="Divider Spaced" />
+                    <Panel class="Row FieldPair Spaced">
+                        <Panel class="Column">
+                            <Label class="Caption" text="#DotaOSS_Accounts_Password" />
+                            <TextEntry id="PasswordEntry" class="Field" />
+                        </Panel>
+                        <Panel class="Column Inset">
+                            <Label class="Caption" text="#DotaOSS_Accounts_NewPassword" />
+                            <TextEntry id="NewPasswordEntry" class="Field" />
+                        </Panel>
+                    </Panel>
+                    <Panel class="Row Spaced">
+                        <TextButton id="EnterAccount" class="ButtonBevel FormAction" text="#DotaOSS_Accounts_Enter" />
+                        <TextButton id="Register" class="ButtonBevel FormAction Inset" text="#DotaOSS_Accounts_Register" />
+                        <TextButton id="ChangePassword" class="ButtonBevel FormAction Inset" text="#DotaOSS_Accounts_ChangePassword" />
+                        <TextButton id="DeleteAccount" class="ButtonBevel FormAction Inset Danger" text="#DotaOSS_Accounts_Delete" />
+                    </Panel>
+                </Panel>
+                <Label id="ProfileProblem" class="Hint Negative Spaced" />
             </Panel>
         </Panel>
     </Panel>

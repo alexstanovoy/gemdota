@@ -9,45 +9,90 @@ use std::{
 /// A path, nothing for a dialog that was closed, or why there was no dialog.
 pub type Choice = Result<Option<PathBuf>, String>;
 
+/// What a player can be asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Recording,
+    Avatar,
+}
+
 /// Dialogs of GNOME and of KDE, of which the first that is there is shown.
 #[cfg(unix)]
-const DIALOGS: &[(&str, &[&str])] = &[
-    (
-        "zenity",
-        &[
-            "--file-selection",
-            "--title=Open Replay",
-            "--file-filter=Replays (*.drp) | *.drp",
+const fn dialogs(asked: Asked) -> &'static [(&'static str, &'static [&'static str])] {
+    match asked {
+        Asked::Recording => &[
+            (
+                "zenity",
+                &[
+                    "--file-selection",
+                    "--title=Open Replay",
+                    "--file-filter=Replays (*.drp) | *.drp",
+                ],
+            ),
+            (
+                "kdialog",
+                &[
+                    "--title",
+                    "Open Replay",
+                    "--getopenfilename",
+                    ".",
+                    "Replays (*.drp)",
+                ],
+            ),
         ],
-    ),
-    (
-        "kdialog",
-        &[
-            "--title",
-            "Open Replay",
-            "--getopenfilename",
-            ".",
-            "Replays (*.drp)",
+        Asked::Avatar => &[
+            (
+                "zenity",
+                &[
+                    "--file-selection",
+                    "--title=Choose Avatar",
+                    "--file-filter=Pictures (*.png) | *.png",
+                ],
+            ),
+            (
+                "kdialog",
+                &[
+                    "--title",
+                    "Choose Avatar",
+                    "--getopenfilename",
+                    ".",
+                    "Pictures (*.png)",
+                ],
+            ),
         ],
-    ),
-];
+    }
+}
 /// No other desktop has such a program.
 #[cfg(not(unix))]
-const DIALOGS: &[(&str, &[&str])] = &[];
+const fn dialogs(_: Asked) -> &'static [(&'static str, &'static [&'static str])] {
+    &[]
+}
 
 /// Far more than the longest path. It fits into a pipe, so a dialog never waits for it to be read.
 const MAX_PRINTED_BYTES: u64 = 16 << 10;
 
 /// A dialog that is on the screen. It goes away with this.
 pub struct FileDialog {
+    asked: Asked,
     program: String,
     process: Child,
 }
 
 impl FileDialog {
-    /// Asks for a recording.
-    pub fn choose_recording() -> Result<Self, String> {
-        Self::show(DIALOGS)
+    pub fn ask(asked: Asked) -> Result<Self, String> {
+        let shown = Self::show(dialogs(asked));
+        let mut dialog = shown.map_err(|reason| match asked {
+            Asked::Recording => reason,
+            Asked::Avatar => reason.replace("the replay", "the picture"),
+        })?;
+        dialog.asked = asked;
+        Ok(dialog)
+    }
+
+    /// What the player chooses in it.
+    #[must_use]
+    pub fn asked(&self) -> Asked {
+        self.asked
     }
 
     fn show(dialogs: &[(&str, &[&str])]) -> Result<Self, String> {
@@ -58,7 +103,11 @@ impl FileDialog {
             match dialog.spawn() {
                 Ok(process) => {
                     let program = program.to_owned();
-                    return Ok(Self { program, process });
+                    return Ok(Self {
+                        asked: Asked::Recording,
+                        program,
+                        process,
+                    });
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("cannot run {program}: {error}")),

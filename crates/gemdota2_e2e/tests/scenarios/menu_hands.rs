@@ -248,6 +248,10 @@ fn embers_fly_around_the_logo_at_home_and_nowhere_else() {
     let _gpu = super::gpu_permit();
     let mut screen = menu();
     screen.save("dashboard");
+    // They start on one side of it and take two seconds to be all around it.
+    for _ in 0..180 {
+        screen.settle();
+    }
     let (count, [x, y]) = sparks(&screen);
     expect(
         (count > 100, x.abs_diff(305) <= 20, y.abs_diff(53) <= 20),
@@ -404,11 +408,23 @@ fn five_steps_of_the_wheel_bring_a_biography_where_the_game_has_it() {
     );
 }
 
+/// The large buttons at home.
+const HOME: [&str; 4] = [
+    "QueueAction0",
+    "QueueAction1",
+    "QueueAction2",
+    "QueueAction3",
+];
+
+/// The brightness of a part of a picture, row by row. The picture is that of the screen or of a page which
+/// shows the same.
+type Look<'a> = &'a dyn Fn([usize; 4]) -> Vec<f32>;
+
 /// The rows of pixels with ink of a label, from the first to the one after the last.
-fn ink(screen: &Screen, label: &Panel) -> [f32; 2] {
+fn ink(screen: &Screen, look: Look<'_>, label: &Panel) -> [f32; 2] {
     const IS_INK: f32 = 210.0;
     let [x, y, width, height] = rect_of(screen, label).map(|edge| edge.round() as usize);
-    let brightness = screen.brightness([x, y, width, height]);
+    let brightness = look([x, y, width, height]);
     let mut sorted = brightness.clone();
     sorted.sort_by(f32::total_cmp);
     let ground = sorted[sorted.len() / 2];
@@ -419,8 +435,39 @@ fn ink(screen: &Screen, label: &Panel) -> [f32; 2] {
     [(y + first) as f32, (y + last + 1) as f32]
 }
 
+/// The first label that one can read on a panel or within it.
+fn label_of<'a>(screen: &'a Screen, path: &[&str]) -> &'a Panel {
+    let control = panel(screen, path);
+    let within = screen.ui().descendants(control.id);
+    let within = within.expect("what is in the control").iter();
+    let mut labels = std::iter::once(control).chain(within).filter(|panel| {
+        let text = panel.text.as_deref().unwrap_or_default();
+        panel.geometry.visible && !text.is_empty()
+    });
+    labels
+        .next()
+        .unwrap_or_else(|| panic!("{path:?} has no letters"))
+}
+
+/// Where the ink of a label has its centre of mass, in lines of the screen.
+fn weight(screen: &Screen, look: Look<'_>, label: &Panel) -> f32 {
+    let [x, y, width, height] = rect_of(screen, label).map(|edge| edge.round() as usize);
+    let brightness = look([x, y, width, height]);
+    let ink = brightness.chunks_exact(width).map(|row| {
+        let mut sorted = row.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let ground = sorted[width / 2];
+        let apart = row.iter().map(|pixel| (pixel - ground).abs());
+        apart.filter(|&apart| apart > 60.0).sum::<f32>()
+    });
+    let ink: Vec<f32> = ink.collect();
+    let rows = ink.iter().enumerate();
+    let moment: f32 = rows.map(|(row, ink)| (row as f32 + 0.5) * ink).sum();
+    y as f32 + moment / ink.iter().sum::<f32>()
+}
+
 /// How far the letters of a control are from its middle. Capitals neither rise nor hang.
-fn off_middle(screen: &Screen, control: &str) -> f32 {
+fn off_middle(screen: &Screen, look: Look<'_>, control: &str) -> f32 {
     let name = control;
     let control = panel(screen, &[control]);
     let within = screen
@@ -434,15 +481,19 @@ fn off_middle(screen: &Screen, control: &str) -> f32 {
     let label = within.iter().find(has_letters);
     let label = label.unwrap_or_else(|| panic!("{name} has no letters"));
     let [_, top, _, height] = rect_of(screen, control);
-    let [first, last] = ink(screen, label);
+    let [first, last] = ink(screen, look, label);
     (first + last) / 2.0 - (top + height / 2.0)
 }
 
 /// The names of those of the controls whose letters are more than a pixel off their middle.
 fn off_controls(screen: &Screen, controls: &[&str]) -> Vec<String> {
+    off_controls_in(screen, &|part| screen.brightness(part), controls)
+}
+
+fn off_controls_in(screen: &Screen, look: Look<'_>, controls: &[&str]) -> Vec<String> {
     let off = controls
         .iter()
-        .map(|control| (control, off_middle(screen, control)));
+        .map(|control| (control, off_middle(screen, look, control)));
     let off = off.filter(|(_, by)| by.abs() > 1.0);
     off.map(|(control, by)| format!("{control} by {by}"))
         .collect()
@@ -452,17 +503,31 @@ fn off_controls(screen: &Screen, controls: &[&str]) -> Vec<String> {
 fn letters_stand_in_the_middle_of_the_controls_they_are_on() {
     let _gpu = super::gpu_permit();
     let mut screen = menu();
+    let mut off = off_controls(&screen, &HOME);
     screen.click(&["TopBarCollection"], 30);
-    let mut off = off_controls(&screen, &["JoinServer", "SubmitButton"]);
+    off.extend(off_controls(
+        &screen,
+        &["SubmitButton", "DirectConnectButton"],
+    ));
     // The game has these letters over the middle.
     expect(
-        off_middle(&screen, "CreateLobbyButton"),
+        off_middle(
+            &screen,
+            &|part| screen.brightness(part),
+            "CreateLobbyButton",
+        ),
         Expected::contract("CREATE LOBBY stands 3 px higher", -3.0),
     );
+    screen.click(&["DirectConnectButton"], 30);
+    off.extend(off_controls(&screen, &["JoinServer", "CloseDirectConnect"]));
+    screen.click(&["CloseDirectConnect"], 30);
+    screen.click(&["TopBarReplays"], 30);
+    off.extend(off_controls(&screen, &["OpenReplay", "RefreshReplays"]));
     screen.click(&["FriendlistBottom"], 30);
-    off.extend(off_controls(&screen, &["OpenReplay", "RefreshHistory"]));
+    let profile = ["HistoryTab", "ServicesTab", "AccountsTab"];
+    off.extend(off_controls(&screen, &profile));
     screen.click(&["TopBarLearn"], 30);
-    let ladder = ["LadderMode1", "BotsTab", "LadderPrevious", "LadderNext"];
+    let ladder = ["LadderMode0", "LadderMode1", "HumansTab", "BotsTab"];
     off.extend(off_controls(&screen, &ladder));
     screen.play_demo(HeroId::AXE);
     let now = at(screen.now);
@@ -490,6 +555,73 @@ fn letters_stand_in_the_middle_of_the_controls_they_are_on() {
     );
 }
 
+/// The game gives the lists over the lobbies 41 pixels. A lower one squeezes them, and their words keep
+/// their distance from the top. Words with small letters are weighed: some of them rise and some hang.
+#[test]
+fn the_words_of_the_filters_stand_on_one_line_in_the_middle_of_the_lists() {
+    let _gpu = super::gpu_permit();
+    let mut screen = menu();
+    screen.click(&["TopBarCollection"], 30);
+    screen.hand(Gesture::Move, NOWHERE);
+    for _ in 0..30 {
+        screen.settle();
+    }
+    screen.save("vertical_centering_filters");
+    expect(
+        off_filters(&screen, &|part| screen.brightness(part)),
+        Expected::contract(
+            "both lists have their height, their words and their names in the middle",
+            vec![],
+        ),
+    );
+}
+
+/// The bar at the top shows 61 lines, and the game has the letters of its tabs in the middle of them.
+#[test]
+fn the_words_of_the_tabs_stand_on_one_line_in_the_middle_of_the_bar() {
+    let _gpu = super::gpu_permit();
+    let screen = menu();
+    expect(
+        off_tabs(&screen, &|part| screen.brightness(part)),
+        Expected::contract("all four within a pixel", vec![]),
+    );
+}
+
+/// The tabs that are not chosen whose words are not in the middle of the bar, with how far they are.
+fn off_tabs(screen: &Screen, look: Look<'_>) -> Vec<String> {
+    const MIDDLE: f32 = 30.5;
+    let tabs = [
+        "TopBarHeroes",
+        "TopBarCollection",
+        "TopBarLearn",
+        "TopBarReplays",
+    ];
+    let off = tabs.map(|tab| (tab, weight(screen, look, label_of(screen, &[tab])) - MIDDLE));
+    let off = off.into_iter().filter(|(_, by)| by.abs() > 1.0);
+    off.map(|(tab, by)| format!("{tab} by {by}")).collect()
+}
+
+/// The filters over the lobbies whose list is not as high as in the game, or whose words are not in the
+/// middle of it.
+fn off_filters(screen: &Screen, look: Look<'_>) -> Vec<(f32, f32, f32)> {
+    let filters = [
+        ["RegionDropdownContainer", "RegionDropdown"],
+        ["GameModeDropdownContainer", "GameModeDropdown"],
+    ];
+    let seen = filters.map(|[filter, list]| {
+        let [_, top, _, height] = rect(screen, &["LobbyFilters", filter, list]);
+        let words = label_of(screen, &["LobbyFilters", filter, list]);
+        let name = label_of(screen, &["LobbyFilters", filter]);
+        let middle = top + height / 2.0;
+        let off = |label| weight(screen, look, label) - middle;
+        (height, off(words), off(name))
+    });
+    let is_even = |(height, words, name): &(f32, f32, f32)| {
+        (height - 41.0).abs() < 0.5 && words.abs() <= 1.5 && (words - name).abs() <= 1.0
+    };
+    seen.into_iter().filter(|filter| !is_even(filter)).collect()
+}
+
 /// The game takes a hand to point with in its menu, and a bar where one can type.
 #[test]
 fn a_field_to_type_in_has_a_cursor_of_its_own() {
@@ -504,6 +636,7 @@ fn a_field_to_type_in_has_a_cursor_of_its_own() {
         cursors.collect::<Vec<_>>()
     };
     screen.click(&["TopBarCollection"], 30);
+    screen.click(&["DirectConnectButton"], 30);
     let before = told(&mut screen);
     let field = screen.middle_of(&["ServerAddress"]);
     let seen = [field, NOWHERE, field, field].map(|pixel| {
@@ -586,7 +719,68 @@ fn a_cursor_has_as_many_pixels_as_the_display_wants() {
 /// These start a browser. Gates find them by the name of this module.
 mod chromium {
     use super::*;
-    use gemdota2_testkit::capture::PlayedPage;
+    use crate::scenarios::deterministic_capture::capture_out_dir;
+    use gemdota2_testkit::capture::{PlayedPage, decode_png};
+
+    /// What the browser draws has its letters where the screen beside it has them.
+    #[test]
+    fn letters_stand_in_the_middle_of_the_controls_of_a_page_too() {
+        let _gpu = super::super::gpu_permit();
+        let mut twin = menu();
+        let pack = menu_pack_dir(native_harness());
+        let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu in a browser");
+        let mut off = Vec::new();
+        let profile = ["HistoryTab", "ServicesTab", "AccountsTab"];
+        let ladder = ["LadderMode0", "LadderMode1", "HumansTab", "BotsTab"];
+        let steps: [(&str, &[&str]); 6] = [
+            ("TopBarHome", &HOME),
+            ("FriendlistBottom", &profile),
+            ("TopBarLearn", &ladder),
+            ("TopBarReplays", &["OpenReplay", "RefreshReplays"]),
+            ("TopBarCollection", &["SubmitButton", "DirectConnectButton"]),
+            ("DirectConnectButton", &["JoinServer", "CloseDirectConnect"]),
+        ];
+        for (press, controls) in steps {
+            page.click(twin.middle_of(&[press])).expect("click");
+            page.point(NOWHERE).expect("move the pointer away");
+            twin.click(&[press], 30);
+            twin.hand(Gesture::Move, NOWHERE);
+            for _ in 0..30 {
+                twin.settle();
+            }
+            page.frames(60).expect("let the page change");
+            let file = page.picture().expect("a picture of the page");
+            if let Some(out) = capture_out_dir() {
+                let out = out.join("chromium");
+                std::fs::create_dir_all(&out).expect("a directory for pictures");
+                let kept = std::fs::write(out.join(format!("letters_{press}.png")), &file);
+                kept.expect("write the picture");
+            }
+            let picture = decode_png(&file).expect("a sound picture");
+            let look = |[x, y, width, height]: [usize; 4]| {
+                let row = |y: usize| &picture[4 * (y * SCREEN[0] as usize + x)..][..4 * width];
+                let pixels = (y..y + height).flat_map(|y| row(y).as_chunks::<4>().0);
+                let light = |&[r, g, b, _]: &[u8; 4]| f32::from(r) + f32::from(g) + f32::from(b);
+                pixels.map(light).collect::<Vec<_>>()
+            };
+            off.extend(off_controls_in(&twin, &look, controls));
+            if press == "TopBarHome" {
+                off.extend(off_tabs(&twin, &look));
+            }
+            if press == "TopBarCollection" {
+                let filters = off_filters(&twin, &look);
+                off.extend(
+                    filters
+                        .iter()
+                        .map(|filter| format!("a filter by {filter:?}")),
+                );
+            }
+        }
+        expect(
+            (off, page.errors().expect("read the console")),
+            Expected::contract("no more than a pixel off", (vec![], vec![])),
+        );
+    }
 
     #[test]
     fn a_page_shows_a_bar_over_a_field_and_the_hand_of_the_menu_elsewhere() {
@@ -597,7 +791,11 @@ mod chromium {
         let lobbies = twin.middle_of(&["TopBarCollection"]);
         twin.click(&["TopBarCollection"], 30);
         page.click(lobbies).expect("click");
-        page.frames(30).expect("let the page change");
+        page.frames(40).expect("let the page change");
+        let button = twin.middle_of(&["DirectConnectButton"]);
+        twin.click(&["DirectConnectButton"], 30);
+        page.click(button).expect("open the dialog");
+        page.frames(30).expect("let the dialog come");
         let field = twin.middle_of(&["ServerAddress"]);
         let shown = [NOWHERE, field, NOWHERE].map(|pixel| {
             page.point(pixel).expect("move the pointer");

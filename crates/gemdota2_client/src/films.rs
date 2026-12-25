@@ -2,7 +2,10 @@
 use gemdota2_assets::{AssetState, Assets, BootDescriptor, Link, Pack, SourcePanorama};
 use gemdota2_draw::{FilmPicture, MAX_FILMS, ResidencyKey};
 use gemdota2_video::{Film, Player};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Films play from their start whenever they come on the screen, round and round.
 #[derive(Default)]
@@ -12,6 +15,8 @@ pub(crate) struct Films {
     broken: BTreeSet<Arc<str>>,
     /// What is still to be loaded for those on the screen.
     awaited: Vec<Link<SourcePanorama>>,
+    /// Pictures of the client's own that stand still, by their names.
+    stills: BTreeMap<Arc<str>, FilmPicture>,
 }
 
 struct Playing {
@@ -54,6 +59,14 @@ impl Films {
         &self.awaited
     }
 
+    /// Have a picture of the client's own at hand under a name, or let go of it.
+    pub fn set_still(&mut self, name: &str, picture: Option<FilmPicture>) {
+        match picture {
+            Some(picture) => self.stills.insert(name.into(), picture),
+            None => self.stills.remove(name),
+        };
+    }
+
     /// The pictures of the films of `heroes` at a time, in the same order. One that is not there
     /// yet has none, and plays from its start once it is.
     pub fn show(
@@ -68,6 +81,10 @@ impl Films {
             .retain(|playing| heroes.contains(&playing.hero));
         let mut pictures = [const { None }; MAX_FILMS];
         for (hero, picture) in heroes.iter().zip(&mut pictures) {
+            if let Some(still) = self.stills.get(hero) {
+                *picture = Some(still.clone());
+                continue;
+            }
             if self.broken.contains(hero) {
                 continue;
             }

@@ -297,8 +297,9 @@ impl UiSurface {
                 Source::Offscreen(OffscreenSource::ParticleScene { panel, .. }) => {
                     particle_regions.get(panel).copied()
                 }
-                Source::Offscreen(OffscreenSource::Film { hero }) => {
-                    let slot = films.iter().position(|film| film == hero)?;
+                Source::Offscreen(OffscreenSource::Film { hero: name })
+                | Source::Image(ImageSource::Live(name)) => {
+                    let slot = films.iter().position(|film| film == name)?;
                     Some(PaintRegion::full(
                         OverlayPageId::FILMS[slot].get(),
                         0,
@@ -974,16 +975,18 @@ fn place_scene_panels(list: &DrawList) -> (ShelfPacker, BTreeMap<PanelId, [u32; 
     (packer, places)
 }
 
-/// The heroes whose films are on the screen, as many as there are slots for.
+/// The heroes whose films are on the screen, and the pictures that the client makes as it runs, as many
+/// as there are slots for.
 fn shown_films(list: &DrawList) -> Vec<Arc<str>> {
     let mut films: Vec<Arc<str>> = Vec::new();
     let layers = list.blur_layers().iter().flat_map(|layer| &layer.quads);
     for quad in list.quads().iter().chain(layers) {
-        if let Source::Offscreen(OffscreenSource::Film { hero }) = &quad.source
+        if let Source::Offscreen(OffscreenSource::Film { hero: name })
+        | Source::Image(ImageSource::Live(name)) = &quad.source
             && films.len() < MAX_FILMS
-            && !films.contains(hero)
+            && !films.contains(name)
         {
-            films.push(Arc::clone(hero));
+            films.push(Arc::clone(name));
         }
     }
     films
@@ -1257,6 +1260,11 @@ pub fn hash_draw_list(
                     h.update(&[0]);
                 }
                 hash_scene_panel_attrs(&mut h, attrs);
+            }
+            Source::Image(ImageSource::Live(name)) => {
+                h.update(&[11]);
+                h.update(&(name.len() as u64).to_le_bytes());
+                h.update(name.as_bytes());
             }
             Source::Offscreen(OffscreenSource::Film { hero }) => {
                 h.update(&[10]);

@@ -291,6 +291,16 @@ impl PlayerText {
     }
 }
 
+/// A minute on the calendar and the clock of whoever reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalMoment {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiText {
     Token(LocKey),
@@ -314,12 +324,43 @@ pub enum UiText {
     RegenTenths(i32),
     /// Already sampled signed clock seconds, independent of tick rate.
     Clock(i32),
+    /// A day as the game writes one, such as `24/12/2025`.
+    Date {
+        year: u16,
+        month: u8,
+        day: u8,
+    },
+    /// A time of the day as the game writes one, such as `21:05`.
+    TimeOfDay {
+        hour: u8,
+        minute: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Text,
     Integer,
+    Date,
+    TimeOfDay,
+    Duration,
+}
+
+impl Kind {
+    /// What a slot such as `s:name` or `T:d:name` asks for.
+    fn of(slot: &str) -> Option<Self> {
+        let mut parts = slot.split(':');
+        let first = parts.next()?;
+        Some(match (first, parts.next()?) {
+            ("s" | "S" | "g", _) => Self::Text,
+            ("d" | "i" | "u", _) => Self::Integer,
+            // One instant is written as its day here and as its time there.
+            ("t" | "T", "s") => Self::Date,
+            ("t" | "T", "t") => Self::TimeOfDay,
+            ("t" | "T", "d") => Self::Duration,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,12 +481,7 @@ impl Binding {
                 break;
             };
             self.literal(before, html);
-            let kind = match slot.split_once(':').map(|(kind, _)| kind) {
-                Some("s" | "S" | "g") => Some(Kind::Text),
-                Some("d" | "i" | "u") => Some(Kind::Integer),
-                _ => None,
-            };
-            if let Some(kind) = kind
+            if let Some(kind) = Kind::of(slot)
                 && let Some((_, name)) = slot.rsplit_once(':')
             {
                 // The game writes `{d:r:cost}` where a number is to stay in one piece.
@@ -641,6 +677,42 @@ impl Ui {
             field,
             value: PhantomData,
         })
+    }
+
+    /// Bind the time at which something was, for a label with its day and another with its hour.
+    pub(crate) fn set_moment(
+        &mut self,
+        scope: PanelId,
+        name: &str,
+        moment: LocalMoment,
+    ) -> Result<(), Error> {
+        let LocalMoment {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        } = moment;
+        let date = UiText::Date { year, month, day };
+        for (kind, value) in [
+            (Kind::Date, date),
+            (Kind::TimeOfDay, UiText::TimeOfDay { hour, minute }),
+        ] {
+            let var = self.variable::<UiText>(scope, name, kind)?;
+            self.write_var(var.scope, &var.field, Some(value), true)?;
+        }
+        Ok(())
+    }
+
+    /// Bind how long something took, in seconds.
+    pub(crate) fn set_duration(
+        &mut self,
+        scope: PanelId,
+        name: &str,
+        seconds: i32,
+    ) -> Result<(), Error> {
+        let var = self.variable::<UiText>(scope, name, Kind::Duration)?;
+        self.write_var(var.scope, &var.field, Some(UiText::Clock(seconds)), true)
     }
 
     pub fn set_text(&mut self, var: &DialogVar<UiText>, value: UiText) -> Result<(), Error> {
@@ -1096,6 +1168,10 @@ impl UiText {
                 )
                 .ok()?;
             }
+            Self::Date { year, month, day } => {
+                write!(out, "{day:02}/{month:02}/{year}").ok()?;
+            }
+            Self::TimeOfDay { hour, minute } => write!(out, "{hour:02}:{minute:02}").ok()?,
         }
         (out.len() <= MAX_TEXT_BYTES).then_some(())
     }

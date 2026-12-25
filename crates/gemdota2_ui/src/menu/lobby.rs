@@ -11,8 +11,8 @@ use crate::{
 };
 use heatel::panorama::{Panel as Xml, StyleInclude};
 
-/// What a hosted lobby can be played as, by the names the game has for it.
-pub const LOBBY_MODES: [&str; 2] = ["game_mode_lobby_name_1", "game_mode_lobby_name_21"];
+/// What a hosted lobby can be played as.
+pub const LOBBY_MODES: [&str; 2] = ["DotaOSS_Mode_AllPick", "DotaOSS_Mode_SoloMid"];
 /// Where it can be played.
 pub const LOBBY_MAPS: [&str; 2] = ["DotaOSS_Map_Dota", "DotaOSS_Map_Demo"];
 
@@ -68,6 +68,19 @@ pub struct LobbyForm<'a> {
     pub is_advanced: bool,
     /// Whether there is such a lobby already, whose settings change.
     pub is_edit: bool,
+}
+
+/// The dialog that asks for the address of a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectConnect<'a> {
+    pub address: &'a str,
+    /// Whether there is a server on this computer to join without an address.
+    pub has_local: bool,
+    /// Whether a server can be joined now.
+    pub is_ready: bool,
+    /// What came of the last try.
+    pub status: Option<PlayerText>,
+    pub is_error: bool,
 }
 
 /// What is chosen in the lists of the dialog.
@@ -129,9 +142,18 @@ fn register_browser(
     let submit = by_class(tree, "GenericButton")?;
     submit.id = Some("SubmitButton".into());
     set_text(only_label(submit)?, "#dota_lobby_submit_filter");
+    let mut direct = submit.clone();
+    direct.id = Some("DirectConnectButton".into());
+    set_text(only_label(&mut direct)?, "#DotaOSS_Lobbies_Direct");
     let create = by_class(tree, "CreateLobbyButton")?;
     create.id = Some("CreateLobbyButton".into());
     set_text(only_label(create)?, "#DOTA_Create_Lobby");
+    // Beside the way into a lobby of the list is the way to a server that is in none.
+    let row = &mut by_class(tree, "LowerButtonRow")?.children;
+    let first = row
+        .iter()
+        .position(|child| child.id.as_deref() == Some("SubmitButton"));
+    row.insert(first.map_or(0, |first| first + 1), direct);
     doc.register(page)?;
 
     let mut list = stock.layout("DOTACustomLobbyList")?;
@@ -218,7 +240,7 @@ fn leaves(node: &mut Xml) -> Vec<&mut Xml> {
     found
 }
 
-fn include(sheet: &str) -> StyleInclude {
+pub(super) fn include(sheet: &str) -> StyleInclude {
     StyleInclude {
         path: format!("s2r://panorama/styles/{sheet}"),
     }
@@ -271,18 +293,55 @@ pub(super) fn dialog(
     bots.children.truncate(2);
 
     styles.push(include("popups/popup_manager.css"));
-    let host = Xml {
+    let host = popup_host("LobbySettingsHost", "PopupLobbySettings", "LobbySettings");
+    Ok((host, layout))
+}
+
+fn popup_host(name: &str, dialog: &str, dialog_name: &str) -> Xml {
+    Xml {
         kind: "PopupManager".into(),
-        id: Some("LobbySettingsHost".into()),
-        children: vec![widget("PopupLobbySettings", "LobbySettings".into())],
+        id: Some(name.into()),
+        children: vec![widget(dialog, dialog_name.into())],
         ..Xml::default()
-    };
+    }
+}
+
+/// The stock dialog that asks for the password of a lobby, which asks for the address of a server.
+pub(super) fn direct_connect(
+    stock: &mut Stock<'_>,
+) -> Result<(Xml, heatel::panorama::Layout), Error> {
+    let mut layout = stock.layout("PopupLobbyPassword")?;
+    layout.styles.push(include("gemdota/pages.vcss"));
+    let tree = root(&mut layout)?;
+    remove(tree, &["HidePasswordToggle"]);
+    set_text(by_class(tree, "DialogTitle")?, "#DotaOSS_Lobbies_Direct");
+    let entry = element(tree, "PasswordTextEntry")?;
+    entry.id = Some("ServerAddress".into());
+    entry.attributes = vec![attr("placeholder", "127.0.0.1:7420")];
+    let status = text_panel("Label", Some("DirectConnectStatus"), &["Hint"], None);
+    by_class(tree, "TopBottomFlow")?.children.push(status);
+    // There is a third button beside the two, and room for three of the small kind.
+    for button in &mut by_class(tree, "ButtonFooter")?.children {
+        button.classes.push("Small".into());
+    }
+    let join = element(tree, "OKButton")?;
+    join.id = Some("JoinServer".into());
+    set_text(only_label(join)?, "#DotaOSS_Lobbies_Join");
+    let mut join_local = join.clone();
+    join_local.id = Some("JoinLocalServer".into());
+    set_text(only_label(&mut join_local)?, "#DotaOSS_Lobbies_JoinLocal");
+    let close = element(tree, "CancelButton")?;
+    close.id = Some("CloseDirectConnect".into());
+    set_text(only_label(close)?, "#DOTA_Close");
+    by_class(tree, "ButtonFooter")?
+        .children
+        .insert(0, join_local);
+    let host = popup_host("DirectConnectHost", "PopupLobbyPassword", "DirectConnect");
     Ok((host, layout))
 }
 
 /// The panels of the lobbies that change with what goes on.
 pub(super) struct LobbyPanels {
-    direct_join: PanelId,
     browser: PanelId,
     entries: Vec<PanelId>,
     room: PanelId,
@@ -290,6 +349,8 @@ pub(super) struct LobbyPanels {
     play_text: PanelId,
     dialog_host: PanelId,
     dialog: PanelId,
+    direct_host: PanelId,
+    direct: PanelId,
 }
 
 impl LobbyPanels {
@@ -301,7 +362,6 @@ impl LobbyPanels {
         let browser = ui.named("LobbyBrowser")?;
         let entries = (0..browser_capacity).map(|n| ui.resolve(browser, &format!("LobbyRow{n}")));
         let panels = Self {
-            direct_join: ui.named("DirectJoinPane")?,
             browser,
             entries: entries.collect::<Result<_, _>>()?,
             room: ui.named("Lobby")?,
@@ -309,8 +369,15 @@ impl LobbyPanels {
             play_text: ui.named("LobbyPlayText")?,
             dialog_host: ui.named("LobbySettingsHost")?,
             dialog: ui.named("LobbySettings")?,
+            direct_host: ui.named("DirectConnectHost")?,
+            direct: ui.named("DirectConnect")?,
         };
-        let Self { room, dialog, .. } = panels;
+        let Self {
+            room,
+            dialog,
+            direct,
+            ..
+        } = panels;
         for (parent, name, action) in [
             (
                 browser,
@@ -330,6 +397,14 @@ impl LobbyPanels {
             (dialog, "CreateButton", MenuAction::SubmitLobby),
             (dialog, "OKButton", MenuAction::SubmitLobby),
             (dialog, "CancelButton", MenuAction::CloseLobbyForm),
+            (
+                browser,
+                "DirectConnectButton",
+                MenuAction::OpenDirectConnect,
+            ),
+            (direct, "JoinServer", MenuAction::DirectJoin),
+            (direct, "JoinLocalServer", MenuAction::JoinLocalServer),
+            (direct, "CloseDirectConnect", MenuAction::CloseDirectConnect),
         ] {
             let panel = ui.resolve(parent, name)?;
             controls.bind(ui, panel, action, 0)?;
@@ -370,7 +445,6 @@ impl LobbyPanels {
         room: Option<&Lobby>,
         revision: u64,
     ) -> Result<(), Error> {
-        ui.set_visible(self.direct_join, room.is_none())?;
         ui.set_visible(self.browser, room.is_none())?;
         ui.set_visible(self.room, room.is_some())?;
         let can_start = room.is_some_and(|room| room.hosted.is_some());
@@ -481,14 +555,8 @@ impl LobbyPanels {
         form: Option<&LobbyForm<'_>>,
         maps: &[usize],
     ) -> Result<(), Error> {
-        ui.set_visible(self.dialog_host, form.is_some())?;
-        // The stock host has two backdrops. This dialog darkens the page and leaves it sharp.
-        for (backdrop, is_shown) in [("DimBackground", form.is_some()), ("BlurBackground", false)] {
-            let backdrop = ui.resolve(self.dialog_host, backdrop)?;
-            ui.toggle(backdrop, "Hidden", !is_shown)?;
-        }
         let dialog = self.dialog;
-        ui.toggle(dialog, "Hidden", form.is_none())?;
+        show_popup(ui, self.dialog_host, dialog, form.is_some())?;
         let Some(form) = form else {
             return Ok(());
         };
@@ -537,10 +605,49 @@ impl LobbyPanels {
         };
         type_in(ui, password, shown)
     }
+
+    /// Bring the dialog up that asks for a server, or take it away.
+    pub(super) fn bind_direct_connect(
+        &self,
+        ui: &mut Ui,
+        asked: Option<&DirectConnect<'_>>,
+    ) -> Result<(), Error> {
+        let dialog = self.direct;
+        show_popup(ui, self.direct_host, dialog, asked.is_some())?;
+        let Some(asked) = asked else {
+            return Ok(());
+        };
+        let has_address = !asked.address.trim().is_empty();
+        for (button, is_shown, is_ready) in [
+            ("JoinServer", true, asked.is_ready && has_address),
+            ("JoinLocalServer", asked.has_local, asked.is_ready),
+        ] {
+            let button = ui.resolve(dialog, button)?;
+            ui.set_visible(button, is_shown)?;
+            ui.set_enabled(button, is_ready)?;
+        }
+        let address = ui.resolve(dialog, "ServerAddress")?;
+        type_in(ui, address, asked.address)?;
+        let status = ui.resolve(dialog, "DirectConnectStatus")?;
+        ui.toggle(status, "Negative", asked.is_error)?;
+        let hint = UiText::Token(ui.token("DotaOSS_Lobbies_DirectHint")?);
+        let line = asked.status.clone().map_or(hint, UiText::Player);
+        ui.native_text(status, Some(line))
+    }
+}
+
+/// The stock host has two backdrops. These dialogs darken the page and leave it sharp.
+fn show_popup(ui: &mut Ui, host: PanelId, dialog: PanelId, is_up: bool) -> Result<(), Error> {
+    ui.set_visible(host, is_up)?;
+    for (backdrop, is_shown) in [("DimBackground", is_up), ("BlurBackground", false)] {
+        let backdrop = ui.resolve(host, backdrop)?;
+        ui.toggle(backdrop, "Hidden", !is_shown)?;
+    }
+    ui.toggle(dialog, "Hidden", !is_up)
 }
 
 /// Show what is typed in a field. An empty one shows its hint.
-fn type_in(ui: &mut Ui, entry: PanelId, text: &str) -> Result<(), Error> {
+pub(super) fn type_in(ui: &mut Ui, entry: PanelId, text: &str) -> Result<(), Error> {
     let text = (!text.is_empty())
         .then(|| PlayerText::new(text))
         .transpose()?;

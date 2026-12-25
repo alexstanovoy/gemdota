@@ -101,31 +101,19 @@
     flow-children: down;
     padding: 34px;
 }
-.QueueKindLine {
+.QueueTitle {
     width: 100%;
-    height: 21px;
+    height: 47px;
     flow-children: right;
-    margin-bottom: 21px;
-}
-#QueuePage .QueueKind {
-    color: #c4d7e2;
-    font-size: 15px;
-    letter-spacing: 2px;
-    text-transform: uppercase;
-    vertical-align: center;
-    text-shadow: 0px 1px 6px 2 rgba(0, 0, 0, 0.8);
-}
-#QueuePage .Ranked .QueueKind {
-    color: #dbc092;
+    margin-bottom: 13px;
 }
 #QueuePage .QueueName {
     color: #f1f1eb;
     font-weight: semi-bold;
     font-size: 36px;
-    height: 57px;
-    margin-bottom: 13px;
     text-overflow: shrink;
-    width: 100%;
+    width: fill-parent-flow(1.0);
+    vertical-align: center;
     text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.8);
 }
 .QueueDescription {
@@ -141,30 +129,40 @@
     width: 100%;
     vertical-align: top;
 }
-#QueuePage .DemoButtonContainer {
+.QueueControls {
     width: 422px;
-    height: 55px;
+    height: fit-children;
     margin-bottom: 34px;
     horizontal-align: center;
     vertical-align: bottom;
+    flow-children: down;
 }
-#QueuePage .ButtonPrimary {
-    height: 100%;
-    border: 1px solid white;
-    padding: 0px;
-    flow-children: none;
+.QueueAllowBots {
+    margin-bottom: 21px;
+}
+#QueuePage .QueueAllowBots Label {
+    font-size: 20px;
+    color: #d0d9de;
+    text-shadow: 0px 1px 6px 2 rgba(0, 0, 0, 0.8);
+}
+/* While a match is looked for no choice can be changed, and each is still there to be read. */
+#QueuePage .QueueAllowBots:selected:disabled .TickBox {
+    background-color: gradient(linear, 0% 0%, 0% 100%, from(#e7f6f5), to(#a0d6d7));
 }
 #QueuePage .QueueAction {
-    width: fill-parent-flow(1.0);
-}
-#QueuePage .QueueSearching .QueueAction {
+    width: 100%;
+    height: 55px;
+    border: 1px solid white;
     border-radius: 3px;
+    padding: 0px;
+    flow-children: none;
+    box-shadow: 0px 2px 8px #0000004d;
 }
-#QueuePage .OptionsButton {
-    width: 55px;
-}
+/* Letters and line as in the large buttons of the game: 24 in 28. */
 #QueuePage .QueueAction Label {
     font-size: 24px;
+    line-height: 28px;
+    margin: 0px;
     text-transform: uppercase;
     font-weight: semi-bold;
     letter-spacing: 2px;
@@ -189,20 +187,15 @@
 .QueueDisabled .QueueActionArt {
     visibility: collapse;
 }
-#QueuePage .QueueDisabled Label,
-#QueuePage .QueueDisabled .QueueKind {
+#QueuePage .QueueDisabled Label {
     color: #7f8588;
 }
 #QueuePage .QueueDisabled .QueueName {
     color: #a0a4a5;
 }
-#QueuePage .QueueDisabled .QueueAction,
-#QueuePage .QueueDisabled .OptionsButton {
+#QueuePage .QueueDisabled .QueueAction {
     background-color: #292b2d;
     border: 1px solid #4a4f52;
-}
-#QueuePage .QueueDisabled .ArrowIcon {
-    opacity: 0.27;
 }
 #QueuePage .QueueDisabled .QueueAction Label {
     color: #8a8f91;
@@ -214,11 +207,7 @@
     font-weight: semi-bold;
     font-size: 17px;
     vertical-align: center;
-    horizontal-align: right;
     text-shadow: 0px 1px 6px 2 rgba(0, 0, 0, 0.8);
-}
-.QueueFill {
-    width: fill-parent-flow(1.0);
 }
 .QueueCard #FXSearching {
     visibility: collapse;
@@ -247,54 +236,4 @@
 }
 #QueuePage .QueueStatus.QueueError {
     color: #e69285;
-}
-.QueuePopover {
-    width: 420px;
-    height: fit-children;
-    margin-left: 34px;
-    vertical-align: bottom;
-    flow-children: down;
-    padding: 20px 22px;
-    background-color: gradient(linear, 0% 0%, 0% 100%, from(#24272bf5), to(#13171cf5));
-    border: 1px solid #515b5b88;
-    border-top: 1px solid #83938b88;
-    box-shadow: #00000099 0px 2px 8px 0px;
-}
-.QueuePopoverHeader {
-    width: 100%;
-    height: 32px;
-    flow-children: right;
-    margin-bottom: 10px;
-}
-#QueuePage .QueuePopoverTitle {
-    font-family: Reaver;
-    font-size: 18px;
-    letter-spacing: 2px;
-    color: #e2e7e3;
-    vertical-align: center;
-}
-.QueuePopoverClose {
-    width: 28px;
-    height: 28px;
-    vertical-align: center;
-}
-.QueuePopoverCloseIcon {
-    width: 18px;
-    height: 18px;
-    horizontal-align: center;
-    vertical-align: center;
-}
-#QueuePage .QueuePopoverMode {
-    font-size: 20px;
-    font-weight: semi-bold;
-    color: #f1f1eb;
-    margin-bottom: 14px;
-}
-.QueuePopoverCheck {
-    margin-bottom: 10px;
-}
-#QueuePage .QueuePopoverHint {
-    font-size: 16px;
-    color: #98a5a3;
-    white-space: normal;
 }

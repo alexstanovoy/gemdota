@@ -64,6 +64,7 @@
 <div id="error-banner" role="status"></div>
 <div id="toast" role="status"></div>
 <input id="recording" type="file" accept=".drp" hidden>
+<input id="avatar" type="file" accept="image/png" hidden>
 <div id="pump" aria-hidden="true"></div>
 <script type="module">
 import init, { WebClient } from "./pkg/gemdota2_web.js";
@@ -221,6 +222,7 @@ async function boot(eventMs, packUrl, explicitPack, prefetchedCurrent) {
         client,
         canvas,
         recordingInput: document.getElementById("recording"),
+        avatarInput: document.getElementById("avatar"),
         onAudioUnavailable: () => showToast("Sound is unavailable. Reload the page to try again."),
     });
 

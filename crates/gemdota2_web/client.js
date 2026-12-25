@@ -67,6 +67,23 @@ function keepSeat(text) {
     }
 }
 
+// The services and the profiles of the player, for every page from here on.
+const ACCOUNTS_KEY = "gemdota2.accounts";
+function keptAccounts() {
+    try {
+        return globalThis.localStorage.getItem(ACCOUNTS_KEY);
+    } catch {
+        return null;
+    }
+}
+function keepAccounts(text) {
+    try {
+        globalThis.localStorage.setItem(ACCOUNTS_KEY, text);
+    } catch (err) {
+        console.warn("the accounts are not kept:", err);
+    }
+}
+
 // The seats that are being given up, each over a socket of its own, so that no server waits for a player
 // who does not come back. The words of a farewell are those of a `SeatFarewell`. Nobody waits for them:
 // it ends by itself within seconds, and with the page.
@@ -663,6 +680,7 @@ export function bindWebClient({
     socket = null,
     packLoader = null,
     recordingInput = null,
+    avatarInput = null,
     onAudioUnavailable = () => {},
 }) {
     const controller = new AbortController();
@@ -882,12 +900,20 @@ export function bindWebClient({
                 }
             } else if (kind === "choose_recording") {
                 recordingInput?.click();
+            } else if (kind === "choose_avatar") {
+                avatarInput?.click();
+            } else if (kind === "keep_accounts" && i < cmds.length) {
+                keepAccounts(cmds[i++]);
             } else if (kind === "cursor" && i < cmds.length) {
                 showCursor(cmds[i++]);
             }
         }
     }
 
+    const accounts = keptAccounts();
+    if (accounts !== null && !client.restore_accounts(accounts)) {
+        console.warn("the kept accounts are damaged");
+    }
     const kept = keptSeat();
     if (kept !== null && !client.restore_seat(kept)) keepSeat(null);
     if (socket) {
@@ -916,6 +942,23 @@ export function bindWebClient({
         recordingInput.value = "";
         openRecording(file);
     }, { signal });
+    // Whatever is too large for a picture is not read whole. The menu tells why it is none.
+    const MAX_PICTURE_BYTES = 4 << 20;
+    async function takeAvatar(file) {
+        if (!file) return;
+        try {
+            const bytes = new Uint8Array(await file.slice(0, MAX_PICTURE_BYTES + 1).arrayBuffer());
+            if (!closed) client.on_avatar_chosen(bytes);
+        } catch (err) {
+            console.warn("the picture cannot be read:", err);
+        }
+    }
+    avatarInput?.addEventListener("change", () => {
+        const [file] = avatarInput.files;
+        avatarInput.value = "";
+        takeAvatar(file);
+    }, { signal });
+
     // A browser leaves the page for a file that is dropped on it, unless the page takes it.
     window.addEventListener("dragover", event => {
         if (!event.dataTransfer?.types.includes("Files")) return;
@@ -925,7 +968,9 @@ export function bindWebClient({
     window.addEventListener("drop", event => {
         if (!event.dataTransfer?.types.includes("Files")) return;
         event.preventDefault();
-        openRecording(event.dataTransfer.files[0]);
+        const [file] = event.dataTransfer.files;
+        if (file?.type === "image/png" && client.wants_avatar()) takeAvatar(file);
+        else openRecording(file);
     }, { signal });
 
     let pointerOutsideCanvas = false;

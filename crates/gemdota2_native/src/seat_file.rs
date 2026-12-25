@@ -1,6 +1,7 @@
-//! The seat that a player can come back to, in a file that outlives the process. It holds the key of
-//! the seat, so nobody but its owner may read it.
-use gemdota2_present::api::HeldSeat;
+//! What outlives the process, each in a file of its own: the seat that a player can come back to, and the
+//! services and profiles of the player. The first holds a key and the other names, so nobody but their
+//! owner may read them.
+use gemdota2_present::api::{HeldSeat, MAX_KEPT_BYTES};
 use std::{
     env,
     fs::{self, DirBuilder, File, OpenOptions},
@@ -14,14 +15,56 @@ use std::{
     thread,
 };
 
-/// Keeps a seat in its file. The window waits for no disk: a thread of its own writes, and what it was
+/// What is kept as a text that says itself whether it is whole.
+pub trait Kept: Sized + Send + 'static {
+    /// The name of the file.
+    const NAME: &'static str;
+    const MAX_TEXT_BYTES: usize;
+
+    fn to_text(&self) -> String;
+    fn from_text(text: &str) -> Option<Self>;
+}
+
+impl Kept for HeldSeat {
+    const NAME: &'static str = "seat";
+    const MAX_TEXT_BYTES: usize = HeldSeat::MAX_TEXT_BYTES;
+
+    fn to_text(&self) -> String {
+        self.to_text()
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        HeldSeat::from_text(text)
+    }
+}
+
+/// The services and the profiles as the client wrote them. It is the one to tell whether they are whole.
+pub struct KeptAccounts(pub String);
+
+impl Kept for KeptAccounts {
+    const NAME: &'static str = "accounts";
+    const MAX_TEXT_BYTES: usize = MAX_KEPT_BYTES;
+
+    fn to_text(&self) -> String {
+        self.0.clone()
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        Some(Self(text.to_owned()))
+    }
+}
+
+pub type SeatFile = KeptFile<HeldSeat>;
+pub type AccountsFile = KeptFile<KeptAccounts>;
+
+/// Keeps something in its file. The window waits for no disk: a thread of its own writes, and what it was
 /// told last is written before this is dropped.
-pub struct SeatFile {
-    told: Option<mpsc::Sender<Option<HeldSeat>>>,
+pub struct KeptFile<T> {
+    told: Option<mpsc::Sender<Option<T>>>,
     writer: Option<thread::JoinHandle<()>>,
 }
 
-impl SeatFile {
+impl<T: Kept> KeptFile<T> {
     /// Where the system keeps what programs of its user go on with. Nothing where it does not say.
     #[must_use]
     pub fn usual_path() -> Option<PathBuf> {
@@ -36,23 +79,23 @@ impl SeatFile {
         } else {
             named("XDG_STATE_HOME").or_else(|| Some(named("HOME")?.join(".local/state")))
         };
-        Some(state?.join("gemdota2").join("seat"))
+        Some(state?.join("gemdota2").join(T::NAME))
     }
 
-    /// Go on with the file at `path`, and tell the seat that the process before this one kept there.
-    /// A file that is damaged holds none.
-    pub fn open(path: PathBuf) -> io::Result<(Self, Option<HeldSeat>)> {
-        let seat = read(&path).unwrap_or_else(|err| {
-            tracing::warn!(path = %path.display(), error = %err, "kept seat is unreadable");
+    /// Go on with the file at `path`, and tell what the process before this one kept there. A file that is
+    /// damaged holds nothing.
+    pub fn open(path: PathBuf) -> io::Result<(Self, Option<T>)> {
+        let kept = read(&path).unwrap_or_else(|err| {
+            tracing::warn!(path = %path.display(), error = %err, "kept file is unreadable");
             None
         });
-        let (told, words) = mpsc::channel::<Option<HeldSeat>>();
+        let (told, words) = mpsc::channel::<Option<T>>();
         let writer = thread::Builder::new()
-            .name("gemdota-seat".to_owned())
+            .name(format!("gemdota-{}", T::NAME))
             .spawn(move || {
-                for seat in words {
-                    if let Err(err) = write(&path, seat.as_ref()) {
-                        tracing::warn!(path = %path.display(), error = %err, "seat is not kept");
+                for kept in words {
+                    if let Err(err) = write(&path, kept.as_ref()) {
+                        tracing::warn!(path = %path.display(), error = %err, "file is not kept");
                     }
                 }
             })?;
@@ -60,19 +103,19 @@ impl SeatFile {
             told: Some(told),
             writer: Some(writer),
         };
-        Ok((file, seat))
+        Ok((file, kept))
     }
 
-    /// Keep this seat from now on, or none.
-    pub fn keep(&self, seat: Option<HeldSeat>) {
-        let told = self.told.as_ref().map(|told| told.send(seat));
+    /// Keep this from now on, or nothing.
+    pub fn keep(&self, kept: Option<T>) {
+        let told = self.told.as_ref().map(|told| told.send(kept));
         if let Some(Err(_)) = told {
-            tracing::warn!("nobody keeps the seat");
+            tracing::warn!(file = T::NAME, "nobody keeps the file");
         }
     }
 }
 
-impl Drop for SeatFile {
+impl<T> Drop for KeptFile<T> {
     fn drop(&mut self) {
         self.told = None;
         if self
@@ -80,12 +123,12 @@ impl Drop for SeatFile {
             .take()
             .is_some_and(|writer| writer.join().is_err())
         {
-            tracing::warn!("the writer of the seat has panicked");
+            tracing::warn!("the writer of a kept file has panicked");
         }
     }
 }
 
-fn read(path: &Path) -> io::Result<Option<HeldSeat>> {
+fn read<T: Kept>(path: &Path) -> io::Result<Option<T>> {
     let file = match open_kept(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         opened => opened?,
@@ -95,10 +138,10 @@ fn read(path: &Path) -> io::Result<Option<HeldSeat>> {
         return Err(io::Error::other("it is not a file"));
     }
     let mut text = String::new();
-    let limit = HeldSeat::MAX_TEXT_BYTES as u64 + 1;
+    let limit = T::MAX_TEXT_BYTES as u64 + 1;
     file.take(limit).read_to_string(&mut text)?;
-    let seat = HeldSeat::from_text(&text);
-    seat.map(Some)
+    T::from_text(&text)
+        .map(Some)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it is damaged"))
 }
 
@@ -123,8 +166,8 @@ fn open_kept(path: &Path) -> io::Result<File> {
 }
 
 /// The file is there as a whole or as it was before, whenever the process or the machine ends.
-fn write(path: &Path, seat: Option<&HeldSeat>) -> io::Result<()> {
-    let Some(seat) = seat else {
+fn write<T: Kept>(path: &Path, kept: Option<&T>) -> io::Result<()> {
+    let Some(kept) = kept else {
         return gone(fs::remove_file(path));
     };
     if let Some(directory) = path.parent() {
@@ -136,7 +179,7 @@ fn write(path: &Path, seat: Option<&HeldSeat>) -> io::Result<()> {
     let draft = draft_of(path);
     // One that a process of the same number left which ended as it wrote.
     gone(fs::remove_file(&draft))?;
-    let written = write_draft(&draft, seat).and_then(|()| fs::rename(&draft, path));
+    let written = write_draft(&draft, kept).and_then(|()| fs::rename(&draft, path));
     if written.is_err() {
         gone(fs::remove_file(&draft))?;
     }
@@ -150,13 +193,13 @@ fn draft_of(path: &Path) -> PathBuf {
     path.with_extension(format!("{}-{number}.draft", process::id()))
 }
 
-fn write_draft(draft: &Path, seat: &HeldSeat) -> io::Result<()> {
+fn write_draft<T: Kept>(draft: &Path, kept: &T) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(draft)?;
-    file.write_all(seat.to_text().as_bytes())?;
+    file.write_all(kept.to_text().as_bytes())?;
     file.sync_all()
 }
 
@@ -197,6 +240,25 @@ mod tests {
         drop(file);
         assert_eq!(reopen(&path), None);
         assert!(!path.exists());
+    }
+
+    /// The client tells whether they are whole. The file is only as long as they can be.
+    #[test]
+    fn the_accounts_lie_beside_the_seat_and_neither_takes_the_place_of_the_other() {
+        let scratch = Scratch::new("accounts_kept");
+        let [seat_path, path] = ["seat", "accounts"].map(|name| scratch.join(name));
+        write(&seat_path, Some(&seat(1))).expect("write");
+        let (file, before) = AccountsFile::open(path.clone()).expect("open the file");
+        assert!(before.is_none());
+        for text in ["first\n", "second\n"] {
+            file.keep(Some(KeptAccounts(text.to_owned())));
+        }
+        drop(file);
+        let (_, kept) = AccountsFile::open(path.clone()).expect("open the file");
+        assert_eq!(kept.map(|kept| kept.0).as_deref(), Some("second\n"));
+        assert_eq!(reopen(&seat_path), Some(seat(1)));
+        let usual = [SeatFile::usual_path(), AccountsFile::usual_path()];
+        assert!(usual[0].is_none() || usual[0] != usual[1]);
     }
 
     #[cfg(unix)]

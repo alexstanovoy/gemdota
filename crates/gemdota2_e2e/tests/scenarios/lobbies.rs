@@ -2,13 +2,16 @@
 use super::{
     deterministic_capture::{native_harness, playable_showcase_pack_dir},
     gpu_permit,
-    hud_heroes::expect_that,
+    hud_heroes::{self, expect_that},
     menu_screens::menu_pack_dir,
     screen::{Screen, at},
 };
 use dotaoss_proto::{HeroId, SlotId};
 use gemdota2_engine::api::Phase;
-use gemdota2_present::{Modifiers, api::HostCommand};
+use gemdota2_present::{
+    Modifiers,
+    api::{HostCommand, MenuCapabilities},
+};
 use gemdota2_testkit::{Expected, capture::decode_png, expect, hero_card};
 use gemdota2_ui::{
     Panel, PanelId, PlayerText,
@@ -133,7 +136,7 @@ fn a_lobby_is_made_changed_and_played() {
             "it is as they asked for",
             [
                 "LOBBY SETTINGS EDIT",
-                "GAME MODE 1V1 SOLO MID BOTS PASSIVE / PASSIVE PASSWORD YES SPECTATORS NO",
+                "GAME MODE SOLO MID BOTS PASSIVE / PASSIVE PASSWORD YES SPECTATORS NO",
                 "SERVER LOCAL HOST CHEATS YES VISIBILITY UNLISTED MAP DOTA",
             ]
             .join(" "),
@@ -198,9 +201,11 @@ fn a_lobby_needs_a_name_and_is_left_without_a_trace() {
     let _gpu = gpu_permit();
     let mut screen = lobbies(menu_pack_dir(native_harness()));
     let is_asking = |screen: &Screen| is_shown(screen, &["LobbySettings"]);
+    screen.click(&["DirectConnectButton"], 20);
     screen.click(&["JoinServer"], 5);
     screen.presenter.drain_host_commands();
     let joining = screen.presenter.phase();
+    screen.click(&["CloseDirectConnect"], 20);
     screen.click(&["CreateLobbyButton"], 20);
     let commands = screen.presenter.drain_host_commands();
     expect(
@@ -243,6 +248,185 @@ fn a_lobby_needs_a_name_and_is_left_without_a_trace() {
     }
 }
 
+/// The address of a server is asked for in a dialog of its own, which tells how the try goes.
+#[test]
+fn a_server_is_joined_by_its_address_in_a_dialog_and_nowhere_else() {
+    let _gpu = gpu_permit();
+    let mut screen = lobbies(menu_pack_dir(native_harness()));
+    let is_up = |screen: &Screen| is_shown(screen, &["DirectConnect"]);
+    let is_ready = |screen: &Screen| {
+        !panel(screen, &["DirectConnect", "JoinServer"])
+            .state
+            .disabled
+    };
+    let status = |screen: &Screen| letters(screen, &["DirectConnect", "DirectConnectStatus"]);
+    screen.save("lobbies_page");
+    let named = |name: &str| {
+        let mut panels = screen.ui().panels().iter();
+        panels.any(|panel| panel.geometry.visible && panel.name.as_deref() == Some(name))
+    };
+    let before = [
+        "DirectJoinPane",
+        "ServerAddress",
+        "JoinServer",
+        "JoinLocalServer",
+    ]
+    .map(named);
+    screen.click(&["DirectConnectButton"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_direct_connect");
+    let address = |screen: &Screen| letters(screen, &["DirectConnect", "ServerAddress"]);
+    expect(
+        (before, is_up(&screen), address(&screen), is_ready(&screen)),
+        Expected::contract(
+            "the button of the page opens it, with the address of the service in it",
+            ([false; 4], true, "127.0.0.1:7420".to_owned(), true),
+        ),
+    );
+    // Without a server on this computer there is no button for one.
+    expect(
+        is_shown(&screen, &["DirectConnect", "JoinLocalServer"]),
+        Expected::contract("no local server to join", false),
+    );
+    screen.click(&["DirectConnect", "ServerAddress"], 2);
+    screen.erase(20);
+    let without_address = (address(&screen), is_ready(&screen));
+    screen.write("play.example.org:7001");
+    screen.presenter.drain_host_commands();
+    screen.click(&["DirectConnect", "JoinServer"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_direct_connecting");
+    let is_dialed = screen.presenter.drain_host_commands().iter().any(|command| {
+        matches!(command, HostCommand::Connect { address, .. } if address == "play.example.org:7001")
+    });
+    expect(
+        (
+            without_address,
+            is_dialed,
+            screen.presenter.phase(),
+            status(&screen),
+        ),
+        Expected::contract(
+            "it needs an address, and tells whom it asks",
+            (
+                (String::new(), false),
+                true,
+                Phase::Connecting,
+                "Connecting to play.example.org:7001".to_owned(),
+            ),
+        ),
+    );
+    screen
+        .presenter
+        .on_transport_closed(Some("nobody answers there".to_owned()));
+    rest(&mut screen);
+    screen.save("lobbies_direct_error");
+    let [x, y, width, height] = {
+        let line = panel(&screen, &["DirectConnect", "DirectConnectStatus"]);
+        let place = screen.ui().viewport().physical(line.geometry.bounds());
+        place.map(|edge| (edge.raw() / 64) as usize)
+    };
+    let is_red = |colour: &[u8; 3]| colour[0] > 150 && colour[0] > colour[2] + 60;
+    let red = screen
+        .colours([x, y, width, height])
+        .iter()
+        .filter(|colour| is_red(colour))
+        .count();
+    expect(
+        (
+            is_up(&screen),
+            status(&screen),
+            red > 100,
+            is_ready(&screen),
+        ),
+        Expected::contract(
+            "the reason is told in red, and the player can try again",
+            (
+                true,
+                "Disconnected: nobody answers there".to_owned(),
+                true,
+                true,
+            ),
+        ),
+    );
+    // Whoever closes the dialog, by the button or by Escape, asks no server any longer.
+    for closes_by_key in [false, true] {
+        if closes_by_key {
+            screen.click(&["DirectConnectButton"], 20);
+        }
+        screen.click(&["DirectConnect", "JoinServer"], 5);
+        screen.presenter.drain_host_commands();
+        let asks = screen.presenter.phase();
+        if closes_by_key {
+            // The first press lets go of the field, if it has the letters.
+            for _ in 0..2 {
+                screen.key("Escape", Modifiers::default(), true);
+                screen.key("Escape", Modifiers::default(), false);
+            }
+        } else {
+            screen.click(&["CloseDirectConnect"], 0);
+        }
+        rest(&mut screen);
+        let commands = screen.presenter.drain_host_commands();
+        expect(
+            (
+                asks,
+                screen.presenter.phase(),
+                is_up(&screen),
+                commands.contains(&HostCommand::Disconnect),
+            ),
+            Expected::contract(
+                "the dialog is gone, and so is the try",
+                (Phase::Connecting, Phase::Offline, false, true),
+            ),
+        );
+    }
+}
+
+/// A host that runs a server beside the game offers it without an address.
+#[test]
+fn a_server_on_this_computer_is_joined_without_an_address() {
+    let _gpu = gpu_permit();
+    let mut screen = lobbies(menu_pack_dir(native_harness()));
+    screen.presenter.set_menu_capabilities(MenuCapabilities {
+        local_server_address: Some("127.0.0.1:7999".to_owned()),
+        ..MenuCapabilities::default()
+    });
+    screen.click(&["DirectConnectButton"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_direct_local");
+    let dialog = hud_heroes::place(screen.ui(), &["DirectConnect"]);
+    let buttons = ["JoinLocalServer", "JoinServer", "CloseDirectConnect"];
+    let buttons = buttons.map(|button| hud_heroes::place(screen.ui(), &["DirectConnect", button]));
+    let end = |[left, _, width, _]: [usize; 4]| left + width;
+    expect_that(
+        (dialog, buttons),
+        buttons.windows(2).all(|pair| end(pair[0]) <= pair[1][0])
+            && dialog[0] <= buttons[0][0]
+            && end(buttons[2]) <= end(dialog),
+        "the three buttons stand beside each other within the dialog",
+    );
+    // The letters of a button that is too narrow for them shrink, and it with them.
+    let heights = buttons.map(|[_, top, _, height]| [top, height]);
+    expect(
+        heights,
+        Expected::contract("each has room for its letters", [heights[1]; 3]),
+    );
+    screen.presenter.drain_host_commands();
+    screen.click(&["DirectConnect", "JoinLocalServer"], 5);
+    let commands = screen.presenter.drain_host_commands();
+    let is_dialed = commands.iter().any(
+        |command| matches!(command, HostCommand::Connect { address, .. } if address == "127.0.0.1:7999"),
+    );
+    expect(
+        (is_dialed, screen.presenter.phase()),
+        Expected::contract(
+            "the server of this computer is asked",
+            (true, Phase::Connecting),
+        ),
+    );
+}
+
 /// A pixel, and its colour in build 7029 (the list of the arcade and the dialog) or in build 6997,
 /// which has the same sheets for the room, but without a connection does not let one in.
 type Spot = ([usize; 2], [u8; 3]);
@@ -269,7 +453,7 @@ const BROWSER: [Spot; 13] = [
 /// arrow of a list, and black. That is how build 6997 darkens the same colours.
 const BEHIND: [Spot; 3] = [
     ([1205, 150], [7, 7, 7]),
-    ([1059, 173], [45, 45, 45]),
+    ([1059, 167], [45, 45, 45]),
     ([1400, 197], [6, 6, 6]),
 ];
 /// The ground of the dialog, what is right behind its heading, its fields, the arrow of a list, a

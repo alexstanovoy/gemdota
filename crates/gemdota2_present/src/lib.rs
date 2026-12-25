@@ -1147,6 +1147,32 @@ impl Presenter {
         Ok(self.client.dial_again(at)?)
     }
 
+    /// Go on with the services and the profiles that were kept, unless the text is damaged.
+    pub fn restore_accounts(&mut self, text: &str) -> bool {
+        self.client.restore_accounts(text)
+    }
+
+    /// Whether the player is choosing an avatar.
+    #[must_use]
+    pub fn wants_avatar(&self) -> bool {
+        self.client.wants_avatar()
+    }
+
+    /// Take the picture that the player chose for an avatar.
+    pub fn on_avatar_chosen(&mut self, bytes: &[u8]) {
+        self.client.on_avatar_chosen(bytes);
+    }
+
+    /// Tell the player that this host cannot reach the service that was asked for something.
+    pub fn on_service_unreachable(&mut self) {
+        self.client.on_service_unreachable();
+    }
+
+    /// How the host reads its local time.
+    pub fn set_local_clock(&mut self, clock: fn() -> gemdota2_ui::LocalMoment) {
+        self.client.set_local_clock(clock);
+    }
+
     pub fn restore_seat(&mut self, seat: HeldSeat) {
         self.client.restore_seat(seat);
     }

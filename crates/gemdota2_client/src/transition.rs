@@ -57,6 +57,16 @@ impl Client {
         } else {
             dotaoss_core::DOTA_ID
         };
+        self.launch_demo_on(at, hero, map)
+    }
+
+    /// Start an embedded Hero Demo match for `hero` on `map`.
+    pub fn launch_demo_on(
+        &mut self,
+        at: Instant,
+        hero: HeroId,
+        map: MapId,
+    ) -> Result<(), ClientError> {
         let cfg = gemdota2_feed::LocalConfig::hero_demo(map, hero, self.menu.player_name());
         self.launch_local(at, cfg)
     }

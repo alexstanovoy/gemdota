@@ -1,31 +1,28 @@
+/* One page is gone before the next one comes. Each takes half of the time in which the pages of the game cross:
+   0.35 s for the old one, after a tenth of a second. */
+#DashboardPages > .DashboardPage {
+    transition-duration: 0.225s;
+    transition-delay: 0s;
+    transition-timing-function: ease-in;
+}
+#DashboardPages > .DashboardPage.PageVisible {
+    transition-duration: 0.225s;
+    transition-delay: 0.225s;
+    transition-timing-function: ease-out;
+}
+/* A page that is wanted again before it is gone turns back at once. */
+#DashboardPages > .DashboardPage.PageVisible.PageReturns {
+    transition-delay: 0s;
+}
+
 .CustomMenuPage {
     width: 87%;
     max-width: 1320px;
     height: fill-parent-flow(1);
-    margin-top: 72px;
-    margin-bottom: 84px;
+    margin-top: 96px;
+    margin-bottom: 100px;
     horizontal-align: center;
     flow-children: down;
-}
-.CustomMenuPage.Narrow {
-    max-width: 1080px;
-}
-.PageHeading {
-    height: 60px;
-    width: 100%;
-    flow-children: right;
-}
-.PageHeading Label {
-    vertical-align: center;
-}
-.PageTitle {
-    font-family: Radiance;
-    font-size: 36px;
-    font-weight: semi-bold;
-    color: #e2e7e3;
-    letter-spacing: 3px;
-    text-transform: uppercase;
-    text-shadow: 0px 2px 8px #000000bb;
 }
 .SectionTitle {
     font-size: 24px;
@@ -33,12 +30,8 @@
     letter-spacing: 1px;
     font-weight: semi-bold;
 }
-.AccountName {
-    font-size: 27px;
-    color: #e3e5dc;
-    font-weight: semi-bold;
-}
 .Caption {
+    margin-bottom: 4px;
     font-size: 14px;
     color: #9aaca8;
     letter-spacing: 2px;
@@ -53,14 +46,6 @@
     color: #98a5a3;
     white-space: normal;
 }
-.Muted {
-    font-size: 14px;
-    color: #9ca5a5;
-    white-space: normal;
-}
-.Positive {
-    color: #9ac279;
-}
 .Negative {
     color: #d17567;
 }
@@ -71,11 +56,6 @@
 }
 .Rating {
     color: #c7ab7e;
-}
-.RatingValue {
-    color: #c7ab7e;
-    font-size: 29px;
-    font-weight: semi-bold;
 }
 
 .Row {
@@ -93,21 +73,6 @@
 }
 .Grow {
     width: fill-parent-flow(1);
-}
-.Remaining {
-    height: fill-parent-flow(1);
-}
-.Centred {
-    vertical-align: center;
-}
-.PageTabs {
-    width: 100%;
-    height: 47px;
-}
-.PageTabs .TabGroupContainer {
-    horizontal-align: center;
-    vertical-align: center;
-    flow-children: right;
 }
 .Spaced {
     margin-top: 16px;
@@ -131,7 +96,7 @@
     border-top: 1px solid #83938b88;
     box-shadow: #00000099 0px 2px 8px 0px;
 }
-.CustomMenuPage .FormAction {
+.FormAction {
     min-width: 90px;
     height: 39px;
     padding: 0px 14px;
@@ -139,7 +104,7 @@
     background-image: url("s2r://panorama/images/backgrounds/background_play_button_2x_png.vtex");
     background-size: cover;
 }
-.CustomMenuPage .FormAction > Label {
+.FormAction > Label {
     font-size: 16px;
     line-height: 20px;
     font-weight: semi-bold;
@@ -150,37 +115,19 @@
     text-shadow: 0px 1px 5px #000000bb;
     white-space: nowrap;
 }
-.CustomMenuPage .FormAction.Compact {
-    min-width: 84px;
-    height: 30px;
-    padding: 0px 10px;
-}
-.CustomMenuPage .FormAction.Compact > Label {
-    font-size: 13px;
-    line-height: 16px;
-    letter-spacing: 1px;
-}
-.CustomMenuPage .FormAction.Danger {
+.FormAction.Danger {
     background-color: #412c2b;
     wash-color: #d6988d;
 }
-.CustomMenuPage .Field {
+.Field {
     width: 100%;
-    height: 40px;
-    padding: 8px 10px;
+    height: 36px;
     vertical-align: center;
 }
-.CustomMenuPage .Field.Grow {
+.Field.Grow {
     width: fill-parent-flow(1);
 }
-.CustomMenuPage .Field Label {
-    font-size: 18px;
-}
 
-.Identity {
-    height: 112px;
-    padding: 0px 22px;
-}
 .SquareAvatar {
     width: 72px;
     height: 72px;
@@ -188,31 +135,71 @@
     background-color: #1f2830;
     border: 1px solid #849487;
 }
-.IdentityCaption {
-    vertical-align: center;
+
+.SquareAvatar.Large {
+    width: 96px;
+    height: 96px;
 }
-.ProfileSide {
-    width: 325px;
+
+/* The button that the game has at the end of this row makes it as high. */
+#RecentGames > .HeroStatsHeaderRow {
+    height: 39px;
 }
-.ProfileSections {
+/* The services and the accounts lie where the page of the game has its other tables. */
+#ProfilePanes {
     width: 100%;
-    height: fill-parent-flow(1);
-}
-.HistoryColumn {
     height: 100%;
 }
-.ProfileSections .Toolbar {
-    height: 42px;
-    margin-bottom: 10px;
+.EntryPane {
+    height: 100%;
+    padding: 24px;
 }
-.ServiceDetails {
-    width: 360px;
+.EntryRow {
+    width: 100%;
+    height: 80px;
+    flow-children: right;
+    padding: 0px 16px;
+    background-color: #1d2225;
+    border-bottom: 1px solid #0d1013;
 }
-.AuthForm {
-    width: 520px;
+.EntryRow > RadioButton,
+.EntryRow > Label {
+    vertical-align: center;
 }
-.FormLabel {
-    margin-bottom: 10px;
+.EntryRow > RadioButton {
+    width: 40px;
+}
+.EntryRow .SquareAvatar {
+    width: 56px;
+    height: 56px;
+}
+.EntryText {
+    vertical-align: center;
+}
+.EntryName {
+    font-size: 22px;
+    color: #e3e5dc;
+    white-space: nowrap;
+}
+.EntryKind {
+    width: 136px;
+    font-size: 18px;
+    color: #c7ab7e;
+    white-space: nowrap;
+}
+.EntryForm {
+    width: 640px;
+}
+/* A field that has the line to itself takes all of it. */
+.FieldPair > .Column {
+    width: fill-parent-flow(1);
+}
+.TabGroupContainer.Choices {
+    horizontal-align: left;
+    margin-left: 0px;
+    margin-top: 6px;
+    margin-bottom: 6px;
+    flow-children: right-wrap;
 }
 
 .Table {
@@ -223,7 +210,7 @@
 }
 .TableBody {
     height: fill-parent-flow(1);
-    overflow: clip;
+    overflow: clip scroll;
 }
 .TableHeader,
 .TableRow {
@@ -256,18 +243,6 @@
     vertical-align: center;
     white-space: nowrap;
 }
-.MatchCell {
-    width: 240px;
-}
-.ResultCell {
-    width: 120px;
-}
-.ReplayCell {
-    width: 260px;
-    height: 100%;
-    vertical-align: center;
-    flow-children: right;
-}
 .RankCell {
     width: 82px;
 }
@@ -283,16 +258,24 @@
 }
 
 /* The lobbies look as the list of the arcade does. The strip over its table has the filters of the
-   stock browser of lobbies, and the row under its buttons the way to a server by its address. */
+   stock browser of lobbies. */
 #LobbiesPage,
 #LobbyDrawer {
     width: 100%;
     height: 100%;
 }
+/* The strip is as high as the lists in it are in the game, and starts over the page for that. One that is lower
+   squeezes them, and their words keep their distance from the top. */
 #LobbyFilters {
+    y: -9px;
     width: 840px;
-    height: 40px;
+    height: 49px;
     flow-children: right;
+}
+/* Two ways stand here where the page of the arcade has one. */
+#SubmitButton,
+#DirectConnectButton {
+    width: 210px;
 }
 #LobbyFilters .FilterHeader,
 #LobbyFilters DropDown {
@@ -308,25 +291,6 @@
 .LobbyPassworded #InfoIcon {
     opacity: 1;
     background-image: url("s2r://panorama/images/icon_locked_png.vtex");
-}
-#DirectJoinPane {
-    width: 1392px;
-    height: 40px;
-    margin-top: 875px;
-    horizontal-align: center;
-    flow-children: right;
-}
-#DirectJoinPane > Label {
-    vertical-align: center;
-}
-#ServerAddress {
-    width: 334px;
-    height: 36px;
-    margin-left: 14px;
-}
-#DirectJoinStatus {
-    width: fill-parent-flow(1);
-    margin-left: 14px;
 }
 
 /* The drawer of the stock play tab, with the numbers of play.vcss. */
@@ -385,4 +349,25 @@
 /* The game gives a name a span of its own, which is white. */
 .LobbyRow #LobbyPlayerName Label {
     color: white;
+}
+
+/* The stock dialog that asks for the password of a lobby asks for the address of a server here. */
+#DirectConnect #ServerAddress,
+#DirectConnectStatus {
+    width: 406px;
+}
+#DirectConnect #ServerAddress {
+    margin-bottom: 8px;
+}
+#DirectConnect #JoinLocalServer {
+    width: fit-children;
+}
+
+/* A replay on disk has no match to tell of. The buttons over the list stand where the game says how much of the
+   disk it takes. */
+.ReplayActions {
+    width: fit-children;
+    horizontal-align: right;
+    vertical-align: center;
+    margin-right: 10px;
 }

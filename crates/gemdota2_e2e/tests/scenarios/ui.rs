@@ -138,7 +138,7 @@ fn selecting_and_locking_a_stock_card_starts_the_live_match() {
 fn a_live_lobby_binds_the_two_sides_to_their_stock_player_rows() {
     use gemdota2_ui::{
         PlayerText,
-        menu::{ActiveMatchDock, Dashboard, DashboardState, LadderFilter, MenuPage, ProfileTab},
+        menu::{Dashboard, DashboardState, MenuPage},
     };
     let server = Server::solo();
     let mut left = server.connect("june");
@@ -159,30 +159,9 @@ fn a_live_lobby_binds_the_two_sides_to_their_stock_player_rows() {
     );
     let make_state = |r| DashboardState {
         page: MenuPage::Lobbies,
-        can_back: false,
-        can_forward: false,
         player_name: host.clone(),
-        connect_address: PlayerText::new("127.0.0.1:27015").unwrap(),
-        local_server: None,
-        searching: None,
-        options_popover: None,
-        allow_bots: false,
-        status_message: None,
-        status_is_error: false,
-        active_match: ActiveMatchDock::default(),
-        lobby_search: "",
-        lobby_form: None,
-        lobby_maps: &[],
-        lobbies: &[],
         room: Some(r),
-        profile_tab: ProfileTab::History,
-        recordings: &[],
-        ladder_mode_all_pick: false,
-        ladder_filter: LadderFilter::default(),
-        ladder_rows: &[],
-        ladder_page: 1,
-        selected_hero: None,
-        hero_search: "",
+        ..DashboardState::default()
     };
     menu.bind(UiTime::ZERO, &make_state(&room), 1).unwrap();
     let mut right = server.connect("march");

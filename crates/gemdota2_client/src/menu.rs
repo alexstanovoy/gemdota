@@ -1,6 +1,9 @@
 //! Menu, Settings, and Hero-Selection UI stage (Original-`gemdota` 5-page Panorama Menu,
 //! 4-tab Modal Settings, and Hero Pick / Captains Mode SelectionScreen).
+pub mod accounts;
+pub mod avatar;
 pub(crate) mod lobby;
+pub mod profile;
 mod store;
 
 use crate::{
@@ -18,11 +21,13 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::{HeldSeat, LobbySettings};
 use gemdota2_ui::{
-    Image as UiImage, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
+    Image as UiImage, LocalMoment, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime,
+    Viewport,
     menu::{
-        ActiveMatchDock, Amount, BootLoading, Dashboard, DashboardState, FieldKind, HeroFilter,
-        HeroShowcaseTab, LadderFilter, LadderRow, LoadingProgress, MenuAction, MenuPage,
-        ProfileTab, QueueCard, RecordingRow, ResetScope, SettingAction, SettingValue, Settings,
+        ActiveMatchDock, Amount, BootLoading, Dashboard, DashboardState, DemoMap, DemoMenu,
+        DirectConnect, FieldKind, HeroFilter, LadderFilter, LadderRow, LoadingProgress,
+        MAX_LADDER_ROWS, MAX_RECORDINGS, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
+        ResetScope, SettingAction, SettingValue, Settings,
     },
 };
 use std::{
@@ -120,7 +125,7 @@ impl MenuCapabilities {
     }
 }
 
-/// Local `.drp` recording entry shown in Profile -> Match History & Local Replays.
+/// Local `.drp` recording entry shown in Watch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalRecording {
     pub label: String,
@@ -165,6 +170,17 @@ pub enum HostCommand {
     },
     /// Let the player choose a recording among their files, and open it.
     ChooseRecording,
+    /// Let the player choose a PNG among their files, for [`MenuStage::on_avatar_chosen`].
+    ChooseAvatar,
+    /// Keep the services and the profiles where another process or page finds them, for
+    /// [`MenuStage::restore_accounts`].
+    KeepAccounts(String),
+    /// Ask a service for something that only it can do.
+    AskService {
+        kind: accounts::ServiceType,
+        address: String,
+        request: profile::AccountRequest,
+    },
     SetPresentMode(PresentModeSetting),
     SetFullscreen(bool),
     /// Show another cursor. `Client::cursor_image` has its picture.
@@ -186,6 +202,7 @@ pub enum DashboardOutcome {
     Rejoin(HeldSeat),
     LaunchDemo {
         hero: HeroId,
+        map: DemoMap,
     },
     HostLobby(LobbySettings),
     ChangeLobby(LobbySettings),
@@ -208,9 +225,14 @@ pub struct SettingsPointer {
 pub enum DashboardView {
     Home,
     Heroes,
+    /// The page of the hero in this place of the grid.
+    Hero(u16),
+    /// The page about that hero.
+    HeroAbout(u16),
     Lobbies,
-    Profile(ProfileTab),
     Ladder,
+    Watch,
+    Profile(ProfileTab),
 }
 
 impl DashboardView {
@@ -219,11 +241,53 @@ impl DashboardView {
         match self {
             Self::Home => MenuPage::Home,
             Self::Heroes => MenuPage::Heroes,
+            Self::Hero(_) => MenuPage::Hero,
+            Self::HeroAbout(_) => MenuPage::HeroAbout,
             Self::Lobbies => MenuPage::Lobbies,
-            Self::Profile(_) => MenuPage::Profile,
             Self::Ladder => MenuPage::Ladder,
+            Self::Watch => MenuPage::Watch,
+            Self::Profile(_) => MenuPage::Profile,
         }
     }
+
+    /// The place in the grid of the hero whose page it is.
+    #[must_use]
+    pub const fn hero(self) -> Option<u16> {
+        match self {
+            Self::Hero(place) | Self::HeroAbout(place) => Some(place),
+            _ => None,
+        }
+    }
+
+    /// The same page of another hero.
+    const fn of_hero(self, place: u16) -> Self {
+        match self {
+            Self::HeroAbout(_) => Self::HeroAbout(place),
+            _ => Self::Hero(place),
+        }
+    }
+
+    /// The page that Escape goes back to.
+    const fn above(self) -> Option<Self> {
+        match self {
+            Self::Hero(_) => Some(Self::Heroes),
+            Self::HeroAbout(place) => Some(Self::Hero(place)),
+            _ => None,
+        }
+    }
+
+    const fn shows_forms(self) -> bool {
+        matches!(self, Self::Profile(_))
+    }
+}
+
+/// What a player looks for on a service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Search {
+    pub card: QueueCard,
+    /// Whether bots may play too, as it was when the search began.
+    pub allows_bots: bool,
+    pub since: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,24 +329,29 @@ pub struct MenuStage {
     history: Vec<DashboardView>,
     history_cursor: usize,
     dashboard_revision: u64,
-    connect_address: String,
-    /// The server that was asked last, which need not be the one that is typed in.
+    accounts: accounts::Accounts,
+    forms: profile::Forms,
+    local_clock: Option<fn() -> LocalMoment>,
+    /// The picture of the avatars and the revision that it was made for.
+    avatar_sheet: (u64, Option<gemdota2_draw::FilmPicture>),
+    /// What is typed in the dialog that asks for a server while it is up.
+    direct_address: Option<String>,
+    /// The server that was asked last.
     dialed: Option<String>,
     /// The seat of the player in a match that goes on, with them or without.
     held_seat: Option<HeldSeat>,
-    player_name: String,
-    searching: Option<(QueueCard, Instant)>,
-    options_popover: Option<QueueCard>,
-    allow_bots: bool,
+    searching: Option<Search>,
+    /// For each card whether bots may play too.
+    allow_bots: [bool; QueueCard::ALL.len()],
     status_message: Option<String>,
     status_is_error: bool,
     lobbies: lobby::Lobbies,
     ladder_mode_all_pick: bool,
     ladder_filter: LadderFilter,
-    ladder_page: u32,
+    ladder_search: String,
     ladder_rows: Vec<LadderRow>,
     hero_count: usize,
-    selected_hero: Option<usize>,
+    demo_menu: DemoMenu,
     hero_search: String,
     dashboard_abilities_populated: bool,
     dashboard_ability_icons: BTreeMap<AbilityId, UiImage>,
@@ -317,22 +386,24 @@ impl Default for MenuStage {
             history: vec![DashboardView::Home],
             history_cursor: 0,
             dashboard_revision: 1,
-            connect_address: "127.0.0.1:7420".to_owned(),
+            accounts: accounts::Accounts::default(),
+            forms: profile::Forms::default(),
+            local_clock: None,
+            avatar_sheet: (0, None),
+            direct_address: None,
             dialed: None,
             held_seat: None,
-            player_name: "Player".to_owned(),
             searching: None,
-            options_popover: None,
-            allow_bots: true,
+            allow_bots: [true; QueueCard::ALL.len()],
             status_message: None,
             status_is_error: false,
             lobbies: lobby::Lobbies::default(),
             ladder_mode_all_pick: false,
-            ladder_filter: LadderFilter::Players,
-            ladder_page: 1,
+            ladder_filter: LadderFilter::Humans,
+            ladder_search: String::new(),
             ladder_rows: Vec::new(),
             hero_count: 0,
-            selected_hero: None,
+            demo_menu: DemoMenu::default(),
             hero_search: String::new(),
             dashboard_abilities_populated: false,
             dashboard_ability_icons: BTreeMap::new(),
@@ -549,6 +620,12 @@ impl MenuStage {
         self.searching.is_some()
     }
 
+    /// What is looked for now.
+    #[must_use]
+    pub fn search(&self) -> Option<Search> {
+        self.searching
+    }
+
     #[must_use]
     pub fn status_message(&self) -> Option<&str> {
         self.status_message.as_deref()
@@ -686,8 +763,8 @@ impl MenuStage {
         {
             return;
         }
-        let address = self.dialed.as_ref().unwrap_or(&self.connect_address);
-        let Some(seat) = HeldSeat::new(address.trim(), &self.player_name, key) else {
+        let Some(seat) = HeldSeat::new(self.server_address().trim(), self.player_name(), key)
+        else {
             return;
         };
         self.held_seat = Some(seat.clone());
@@ -723,11 +800,16 @@ impl MenuStage {
         }
     }
 
-    pub fn set_connect_target(&mut self, address: String, name: String) {
-        self.dialed = None;
-        self.connect_address = address;
-        self.player_name = name;
+    pub fn set_connect_target(&mut self, address: &str, name: &str) {
+        self.accounts.aim_at(address, name);
+        self.dialed = Some(address.to_owned());
         self.bump_dashboard_revision();
+    }
+
+    /// The server that was asked last, or that would be asked first.
+    fn server_address(&self) -> &str {
+        let service = || self.accounts.service().address.as_str();
+        self.dialed.as_deref().unwrap_or_else(service)
     }
 
     pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
@@ -746,7 +828,6 @@ impl MenuStage {
 
     pub fn set_dashboard_view(&mut self, view: DashboardView) {
         if self.view != view {
-            self.view = view;
             self.history.truncate(self.history_cursor + 1);
             if self.history.last().copied() != Some(view) {
                 self.history.push(view);
@@ -755,26 +836,58 @@ impl MenuStage {
                 }
                 self.history_cursor = self.history.len().saturating_sub(1);
             }
-            self.options_popover = None;
-            self.bump_dashboard_revision();
+            self.show_view(view);
         }
+    }
+
+    /// Whatever was open over the last page goes with it.
+    fn show_view(&mut self, view: DashboardView) {
+        self.view = view;
+        self.demo_menu.is_open = false;
+        self.direct_address = None;
+        self.forms = profile::Forms::default();
+        if let Some((dash, _)) = &mut self.dashboard {
+            dash.set_hero_fullscreen(false);
+        }
+        self.bump_dashboard_revision();
     }
 
     fn navigate_back(&mut self) {
         if self.history_cursor > 0 {
             self.history_cursor -= 1;
-            self.view = self.history[self.history_cursor];
-            self.options_popover = None;
-            self.bump_dashboard_revision();
+            self.show_view(self.history[self.history_cursor]);
         }
     }
 
     fn navigate_forward(&mut self) {
         if self.history_cursor + 1 < self.history.len() {
             self.history_cursor += 1;
-            self.view = self.history[self.history_cursor];
-            self.options_popover = None;
-            self.bump_dashboard_revision();
+            self.show_view(self.history[self.history_cursor]);
+        }
+    }
+
+    /// Goes up to a page that is above this one, which is a way back if it was come from there.
+    fn navigate_up(&mut self, view: DashboardView) {
+        let last = self.history_cursor.checked_sub(1);
+        if last.is_some_and(|last| self.history[last] == view) {
+            self.navigate_back();
+        } else {
+            self.set_dashboard_view(view);
+        }
+    }
+
+    /// Shows the hero before this one or after it on the same page, which the way back has no part of.
+    fn turn_to_hero(&mut self, forward: bool) {
+        let shown = self.view.hero();
+        let next = shown
+            .zip(self.dashboard.as_ref())
+            .and_then(|(place, (dash, _))| {
+                dash.adjacent_hero_index(place.into(), &self.hero_search, forward)
+            });
+        if let Some(place) = next.and_then(|next| u16::try_from(next).ok()) {
+            let view = self.view.of_hero(place);
+            self.history[self.history_cursor] = view;
+            self.show_view(view);
         }
     }
 
@@ -890,7 +1003,7 @@ impl MenuStage {
 
     #[must_use]
     pub fn player_name(&self) -> &str {
-        &self.player_name
+        &self.accounts.profile().nickname
     }
 
     #[must_use]
@@ -901,25 +1014,18 @@ impl MenuStage {
 
     #[must_use]
     pub fn selected_hero_id(&self) -> Option<HeroId> {
-        let idx = self.selected_hero?;
+        let idx = self.view.hero()?;
         let (dash, _) = self.dashboard.as_ref()?;
-        let ui_id = dash.hero_id(idx)?;
+        let ui_id = dash.hero_id(idx.into())?;
         let raw = u16::try_from(ui_id.get().checked_sub(1)?).ok()?;
         Some(HeroId(raw))
-    }
-
-    #[must_use]
-    pub fn selected_dashboard_hero_id(&self) -> Option<HeroId> {
-        (self.view == DashboardView::Heroes)
-            .then(|| self.selected_hero_id())
-            .flatten()
     }
 
     /// The hero whose page is on the screen.
     #[must_use]
     pub fn shown_hero_page(&self, phase: Phase) -> Option<HeroId> {
         let shown = self.shows_dashboard(phase) && self.has_dashboard();
-        self.selected_dashboard_hero_id().filter(|_| shown)
+        self.selected_hero_id().filter(|_| shown)
     }
 
     #[must_use]
@@ -971,13 +1077,6 @@ impl MenuStage {
         self.dashboard
             .as_ref()
             .map_or(&[], |(dash, _)| dash.active_hero_filters())
-    }
-
-    pub fn set_hero_showcase_tab(&mut self, tab: HeroShowcaseTab) {
-        if let Some((dash, _)) = &mut self.dashboard {
-            dash.set_hero_showcase_tab(tab);
-            self.bump_dashboard_revision();
-        }
     }
 
     /// Tell the host which cursor to show, if it is another one than before or looks different.
@@ -1537,62 +1636,65 @@ impl MenuStage {
         };
         dash.set_popup_blur(blurs)?;
         let ui_time = UiTime::from_micros(at.nanos() / 1000);
-        let mode_tok = self
-            .locale
-            .as_ref()
-            .and_then(|l| l.token("DotaOSS_Local_Replays").ok())
-            .or_else(|| dash.ui.token("DotaOSS_Local_Replays").ok());
-        let recording_rows: Vec<RecordingRow> = if let Some(mode) = mode_tok {
-            self.recordings
-                .iter()
-                .take(16)
-                .filter_map(|rec| {
-                    let label = PlayerText::new(&rec.label).ok()?;
-                    let note = rec
-                        .status_note
-                        .as_deref()
-                        .and_then(|s| PlayerText::new(s).ok());
-                    Some(RecordingRow {
-                        label,
-                        mode: mode.clone(),
-                        players: rec.players,
-                        capacity: rec.capacity,
-                        compatible: rec.compatible,
-                        note,
-                    })
+        let recordings = self.recordings.iter().take(MAX_RECORDINGS);
+        let recording_rows: Vec<RecordingRow> = recordings
+            .filter_map(|rec| {
+                let note = rec.status_note.as_deref();
+                Some(RecordingRow {
+                    label: PlayerText::new(&rec.label).ok()?,
+                    players: rec.players,
+                    capacity: rec.capacity,
+                    compatible: rec.compatible,
+                    note: note.and_then(|note| PlayerText::new(note).ok()),
                 })
-                .collect()
-        } else {
-            Vec::new()
+            })
+            .collect();
+        let looked_for = self.ladder_search.trim().to_lowercase();
+        let has_name = |row: &&LadderRow| {
+            let name = row.player.as_str().to_lowercase();
+            looked_for.is_empty() || name.contains(&looked_for)
         };
+        let ladder_rows = self.ladder_rows.iter().filter(has_name);
+        let ladder_rows: Vec<LadderRow> = ladder_rows.take(MAX_LADDER_ROWS).cloned().collect();
+        let shown_accounts = profile::Shown::new(&self.accounts, &self.forms, dash.ui.locale())?;
 
-        let player_name = PlayerText::new(&self.player_name)
-            .unwrap_or_else(|_| PlayerText::new("Player").expect("valid default name"));
+        let player_name = PlayerText::new(&self.accounts.profile().nickname)?;
         let room = if phase == Phase::Lobby && !lobby.seats.is_empty() {
-            let player = &player_name;
-            Some(self.lobbies.room(lobby, &self.connect_address, player)?)
+            // Whoever is in a lobby has found the server.
+            self.direct_address = None;
+            let service = &self.accounts.service().address;
+            let address = self.dialed.as_ref().unwrap_or(service);
+            Some(self.lobbies.room(lobby, address, &player_name)?)
         } else {
             None
         };
 
-        let searching = self.searching.map(|(card, started_at)| {
+        let searching = self.searching.map(|search| {
             let secs = at
-                .since(started_at)
+                .since(search.since)
                 .map_or(0, |d| (d.nanos() / 1_000_000_000) as i32);
-            (card, secs)
+            (search.card, secs)
         });
-        let connect_address = PlayerText::new(&self.connect_address)
-            .unwrap_or_else(|_| PlayerText::new("127.0.0.1:7420").expect("valid address"));
-        let local_server = self
-            .capabilities
-            .local_server_address
-            .as_deref()
-            .and_then(|s| PlayerText::new(s).ok());
         let status_message = self
             .status_message
             .as_deref()
             .and_then(|s| PlayerText::new(s).ok());
 
+        let connecting = (phase == Phase::Connecting)
+            .then(|| dash.ui.token("DotaOSS_Lobbies_Connecting").ok())
+            .flatten()
+            .and_then(|line| dash.ui.locale().get(&line));
+        let connecting = connecting.and_then(|line| {
+            let address = self.dialed.as_deref()?;
+            PlayerText::new(&format!("{line} {address}")).ok()
+        });
+        let direct_connect = self.direct_address.as_deref().map(|address| DirectConnect {
+            address,
+            has_local: self.capabilities.local_server_address.is_some(),
+            is_ready: active_match == ActiveMatchDock::Idle,
+            status: status_message.clone().or(connecting),
+            is_error: self.status_is_error,
+        });
         let profile_tab = match self.view {
             DashboardView::Profile(tab) => tab,
             _ => ProfileTab::History,
@@ -1607,10 +1709,7 @@ impl MenuStage {
             can_back: self.history_cursor > 0,
             can_forward: self.history_cursor + 1 < self.history.len(),
             player_name,
-            connect_address,
-            local_server,
             searching,
-            options_popover: self.options_popover,
             allow_bots: self.allow_bots,
             status_message,
             status_is_error: self.status_is_error,
@@ -1619,14 +1718,16 @@ impl MenuStage {
             lobby_search: self.lobbies.search(),
             lobby_form: self.lobbies.form(),
             lobby_maps: self.lobbies.maps(),
+            direct_connect,
             room: room.as_ref(),
-            profile_tab,
+            profile: shown_accounts.view(&self.forms, profile_tab, &self.accounts),
             recordings: &recording_rows,
             ladder_mode_all_pick: self.ladder_mode_all_pick,
             ladder_filter: self.ladder_filter,
-            ladder_rows: &self.ladder_rows,
-            ladder_page: self.ladder_page,
-            selected_hero: self.selected_hero,
+            ladder_search: &self.ladder_search,
+            ladder_rows: &ladder_rows,
+            selected_hero: self.view.hero().map(usize::from),
+            demo_menu: self.demo_menu,
             hero_search: &self.hero_search,
         };
         let effective_revision =
@@ -2119,28 +2220,34 @@ impl MenuStage {
         if !self.shows_dashboard(phase) {
             return false;
         }
-        if self.type_text(code, modifiers, down) || self.on_lobby_key(code, down) {
+        if self.type_text(code, modifiers, down)
+            || self.on_lobby_key(phase, code, down)
+            || self.on_account_key(code, down)
+        {
             return true;
         }
         let Some((dash, _)) = &mut self.dashboard else {
             return false;
         };
-        if self.view != DashboardView::Heroes {
-            return false;
-        }
-        if self.selected_hero.is_some() {
-            if code == "Escape" {
-                if down {
-                    if dash.hero_fullscreen() {
-                        dash.set_hero_fullscreen(false);
-                    } else {
-                        self.selected_hero = None;
-                        dash.set_hero_showcase_tab(HeroShowcaseTab::Loadout);
-                    }
-                    self.bump_dashboard_revision();
-                }
+        if let Some(above) = self.view.above() {
+            if code != "Escape" {
+                return false;
+            }
+            if !down {
                 return true;
             }
+            if self.demo_menu.is_open {
+                self.demo_menu.is_open = false;
+                self.bump_dashboard_revision();
+            } else if dash.hero_fullscreen() {
+                dash.set_hero_fullscreen(false);
+                self.bump_dashboard_revision();
+            } else {
+                self.navigate_up(above);
+            }
+            return true;
+        }
+        if self.view != DashboardView::Heroes {
             return false;
         }
         // Stock DOTAHeroGridNew type-to-search on the Heroes grid page.
@@ -2192,6 +2299,11 @@ impl MenuStage {
             Gesture::Up => PointerEvent::Up(pt),
             Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
         };
+        // A click beside the menu of the maps closes it, whatever else it does.
+        if self.demo_menu.is_open && gesture == Gesture::Down && !dash.is_on_demo_menu(pt) {
+            self.demo_menu.is_open = false;
+            self.dashboard_revision = self.dashboard_revision.wrapping_add(1);
+        }
         let shown = dash.lobby_choice()?;
         let result = dash
             .ui
@@ -2213,7 +2325,6 @@ impl MenuStage {
             && matches!(
                 action,
                 MenuAction::FindOrCancel(_)
-                    | MenuAction::ToggleQueueOptions(_)
                     | MenuAction::DemoHero
                     | MenuAction::JoinLocalServer
                     | MenuAction::DirectJoin
@@ -2225,27 +2336,18 @@ impl MenuStage {
             return Ok(DashboardOutcome::None);
         }
         match action {
-            MenuAction::OpenPage(MenuPage::Home) => self.set_dashboard_view(DashboardView::Home),
-            MenuAction::OpenPage(MenuPage::Heroes) => {
-                if self.view == DashboardView::Heroes && self.selected_hero.is_some() {
-                    self.selected_hero = None;
-                    if let Some((dash, _)) = &mut self.dashboard {
-                        dash.set_hero_showcase_tab(HeroShowcaseTab::Loadout);
-                        dash.set_hero_fullscreen(false);
-                    }
-                    self.bump_dashboard_revision();
-                } else {
-                    self.set_dashboard_view(DashboardView::Heroes);
-                }
-            }
-            MenuAction::OpenPage(MenuPage::Lobbies) => {
-                self.set_dashboard_view(DashboardView::Lobbies);
-            }
-            MenuAction::OpenPage(MenuPage::Profile) => {
-                self.set_dashboard_view(DashboardView::Profile(ProfileTab::History));
-            }
-            MenuAction::OpenPage(MenuPage::Ladder) => {
-                self.set_dashboard_view(DashboardView::Ladder);
+            MenuAction::OpenPage(page) => {
+                let hero = self.view.hero().unwrap_or_default();
+                self.set_dashboard_view(match page {
+                    MenuPage::Home => DashboardView::Home,
+                    MenuPage::Heroes => DashboardView::Heroes,
+                    MenuPage::Hero => DashboardView::Hero(hero),
+                    MenuPage::HeroAbout => DashboardView::HeroAbout(hero),
+                    MenuPage::Lobbies => DashboardView::Lobbies,
+                    MenuPage::Ladder => DashboardView::Ladder,
+                    MenuPage::Watch => DashboardView::Watch,
+                    MenuPage::Profile => DashboardView::Profile(ProfileTab::History),
+                });
             }
             MenuAction::Back => self.navigate_back(),
             MenuAction::Forward => self.navigate_forward(),
@@ -2261,7 +2363,7 @@ impl MenuStage {
                 }
             }
             MenuAction::FindOrCancel(card) => {
-                if self.searching.is_some_and(|(q, _)| q == card) {
+                if self.searching.is_some_and(|search| search.card == card) {
                     self.searching = None;
                     self.status_message = None;
                     self.status_is_error = false;
@@ -2269,45 +2371,23 @@ impl MenuStage {
                     self.push_command(HostCommand::Disconnect);
                     return Ok(DashboardOutcome::ResetOffline);
                 }
-                self.searching = Some((card, at));
-                self.options_popover = None;
+                self.searching = Some(Search {
+                    card,
+                    allows_bots: self.allow_bots[card.index()],
+                    since: at,
+                });
                 self.status_message = None;
                 self.status_is_error = false;
-                return Ok(self.connect_to(self.connect_address.clone()));
+                return Ok(self.connect_to(self.accounts.service().address.clone()));
             }
-            MenuAction::ToggleQueueOptions(card) => {
-                self.options_popover = if self.options_popover == Some(card) {
-                    None
-                } else {
-                    Some(card)
-                };
+            MenuAction::ToggleAllowBots(card) => {
+                self.allow_bots[card.index()] ^= true;
                 self.bump_dashboard_revision();
             }
-            MenuAction::CloseQueueOptions => {
-                self.options_popover = None;
-                self.bump_dashboard_revision();
-            }
-            MenuAction::ToggleAllowBots => {
-                self.allow_bots = !self.allow_bots;
-                self.bump_dashboard_revision();
-            }
-            MenuAction::SelectHero(idx) => {
-                self.selected_hero = Some(usize::from(idx));
-                if let Some((dash, _)) = &mut self.dashboard {
-                    dash.set_hero_showcase_tab(HeroShowcaseTab::Loadout);
-                    dash.set_hero_fullscreen(false);
-                }
-                self.bump_dashboard_revision();
-            }
+            MenuAction::SelectHero(idx) => self.set_dashboard_view(DashboardView::Hero(idx)),
             MenuAction::ToggleHeroFilter(filter) => {
                 if let Some((dash, _)) = &mut self.dashboard {
                     dash.toggle_hero_filter(filter);
-                }
-                self.bump_dashboard_revision();
-            }
-            MenuAction::HeroShowcaseTab(tab) => {
-                if let Some((dash, _)) = &mut self.dashboard {
-                    dash.set_hero_showcase_tab(tab);
                 }
                 self.bump_dashboard_revision();
             }
@@ -2317,41 +2397,52 @@ impl MenuStage {
                 }
                 self.bump_dashboard_revision();
             }
-            MenuAction::HeroShowcasePrev => {
-                if let Some(idx) = self.selected_hero
-                    && let Some(prev) = self
-                        .dashboard
-                        .as_ref()
-                        .and_then(|(d, _)| d.adjacent_hero_index(idx, &self.hero_search, false))
-                {
-                    self.selected_hero = Some(prev);
-                    self.bump_dashboard_revision();
-                }
-            }
-            MenuAction::HeroShowcaseNext => {
-                if let Some(idx) = self.selected_hero
-                    && let Some(next) = self
-                        .dashboard
-                        .as_ref()
-                        .and_then(|(d, _)| d.adjacent_hero_index(idx, &self.hero_search, true))
-                {
-                    self.selected_hero = Some(next);
-                    self.bump_dashboard_revision();
-                }
-            }
+            MenuAction::HeroShowcasePrev => self.turn_to_hero(false),
+            MenuAction::HeroShowcaseNext => self.turn_to_hero(true),
             MenuAction::DemoHero => {
                 let hero = self.preferred_hero_id();
                 self.status_message = None;
                 self.status_is_error = false;
-                return Ok(DashboardOutcome::LaunchDemo { hero });
+                self.demo_menu.is_open = false;
+                self.bump_dashboard_revision();
+                return Ok(DashboardOutcome::LaunchDemo {
+                    hero,
+                    map: self.demo_menu.map,
+                });
+            }
+            MenuAction::ToggleDemoMenu => {
+                self.demo_menu.is_open ^= true;
+                self.bump_dashboard_revision();
+            }
+            // The game leaves the menu open, so that a player sees what is chosen now.
+            MenuAction::ChooseDemoMap(map) => {
+                self.demo_menu.map = map;
+                self.bump_dashboard_revision();
             }
             MenuAction::JoinLocalServer => {
                 if let Some(address) = self.capabilities.local_server_address.clone() {
+                    self.searching = None;
                     return Ok(self.connect_to(address));
                 }
             }
             MenuAction::DirectJoin => {
-                return Ok(self.connect_to(self.connect_address.clone()));
+                let address = self.direct_address.as_deref().unwrap_or_default().trim();
+                if !address.is_empty() {
+                    let address = address.to_owned();
+                    self.searching = None;
+                    return Ok(self.connect_to(address));
+                }
+            }
+            MenuAction::OpenDirectConnect => {
+                self.status_message = None;
+                self.status_is_error = false;
+                self.direct_address = Some(self.server_address().to_owned());
+                self.bump_dashboard_revision();
+            }
+            MenuAction::CloseDirectConnect => {
+                if self.close_direct_connect(phase) {
+                    return Ok(DashboardOutcome::ResetOffline);
+                }
             }
             MenuAction::CreateLobby
             | MenuAction::EditLobby
@@ -2391,6 +2482,7 @@ impl MenuStage {
             MenuAction::ProfileTab(tab) => {
                 self.set_dashboard_view(DashboardView::Profile(tab));
             }
+            MenuAction::Accounts(action) => return Ok(self.on_accounts_action(action)),
             MenuAction::WatchRecording(idx) => {
                 if let Some(rec) = self.recordings.get(usize::from(idx)).cloned() {
                     if !rec.compatible {
@@ -2423,14 +2515,6 @@ impl MenuStage {
                 self.ladder_filter = filter;
                 self.bump_dashboard_revision();
             }
-            MenuAction::LadderPrev => {
-                self.ladder_page = self.ladder_page.saturating_sub(1).max(1);
-                self.bump_dashboard_revision();
-            }
-            MenuAction::LadderNext => {
-                self.ladder_page = self.ladder_page.saturating_add(1);
-                self.bump_dashboard_revision();
-            }
             MenuAction::Leave | MenuAction::DisconnectMatch | MenuAction::AbandonMatch => {
                 self.searching = None;
                 self.status_message = None;
@@ -2458,8 +2542,7 @@ impl MenuStage {
             }
             MenuAction::ReconnectMatch => {
                 let Some(seat) = self.held_seat.clone() else {
-                    let address = self.dialed.as_ref().unwrap_or(&self.connect_address);
-                    return Ok(self.connect_to(address.clone()));
+                    return Ok(self.connect_to(self.server_address().to_owned()));
                 };
                 self.dial(seat.address().to_owned(), seat.name().to_owned());
                 return Ok(DashboardOutcome::Rejoin(seat));
@@ -2482,9 +2565,10 @@ impl MenuStage {
     }
 
     fn connect_to(&mut self, address: String) -> DashboardOutcome {
-        self.dial(address, self.player_name.clone());
+        let name = self.player_name().to_owned();
+        self.dial(address, name.clone());
         DashboardOutcome::ResetAndConnect {
-            name: self.player_name.clone(),
+            name,
             role: Role::Player,
         }
     }

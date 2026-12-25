@@ -2728,10 +2728,13 @@ fn menu_heroes_grid_and_showcase_captures() {
             )
             .expect("pointer up");
         let _ = client.prepare_frame(*at).expect("frame at click");
-        *at = at
-            .after(gemdota2_engine::api::Duration::from_nanos(250_000_000))
-            .expect("advance clock");
-        let _ = client.prepare_frame(*at).expect("frame after click");
+        // Half a second of frames: one page goes, the next one comes, and its tabs come after it.
+        for _ in 0..30 {
+            *at = at
+                .after(gemdota2_engine::api::Duration::from_nanos(16_666_667))
+                .expect("advance clock");
+            let _ = client.prepare_frame(*at).expect("frame after click");
+        }
     };
 
     // 1. Open Heroes grid, verify every attribute column is sorted alphabetically by localized

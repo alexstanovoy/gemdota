@@ -11,12 +11,12 @@ use gemdota2_engine::api::{Action, AppError, Clock, Control, Input, InputError, 
 use gemdota2_feed::{HeldSeat, LocalConfig, Match};
 use gemdota2_native::{
     link::{Farewells, ServerLink},
-    seat_file::SeatFile,
+    seat_file::{AccountsFile, KeptAccounts, SeatFile},
 };
 use gemdota2_present::{HostCommand, Presenter};
 use gemdota2_scratch::{Scratch, hang_guard};
 use gemdota2_testkit::{Client, Expected, Manual, RawWire, Relay, Server, expect};
-use gemdota2_ui::Ui;
+use gemdota2_ui::{LocalMoment, Ui};
 use gemdota2_web::{SeatFarewell, WebClient};
 use std::{
     net::SocketAddr,
@@ -45,12 +45,27 @@ struct Host {
     presenter: Presenter,
     link: ServerLink,
     file: SeatFile,
+    /// The services and the profiles lie beside the seat.
+    accounts: AccountsFile,
     clock: Clock<Manual>,
     farewells: Farewells,
 }
 
+/// What the clock of the player shows when a match ends.
+const EVENING: LocalMoment = LocalMoment {
+    year: 2025,
+    month: 12,
+    day: 24,
+    hour: 21,
+    minute: 5,
+};
+
+fn file_of_accounts(seat: &Path) -> PathBuf {
+    seat.with_file_name("accounts")
+}
+
 impl Host {
-    fn start(server: SocketAddr, file: &Path, documents: u32) -> Self {
+    fn start(server: SocketAddr, place: &Path, documents: u32) -> Self {
         let mut clock = Clock::new(Manual::default());
         let at = clock.now().expect("scenario clock");
         let mut presenter = Presenter::new(Match::network(), at, VIEWPORT);
@@ -60,15 +75,22 @@ impl Host {
             documents,
         );
         presenter.set_connect_target(server.to_string(), "left".into());
-        let (file, seat) = SeatFile::open(file.to_owned()).expect("keep seats");
+        let (file, seat) = SeatFile::open(place.to_owned()).expect("keep seats");
         if let Some(seat) = seat {
             presenter.restore_seat(seat);
         }
+        let beside = file_of_accounts(place);
+        let (accounts, kept) = AccountsFile::open(beside).expect("keep accounts");
+        if let Some(KeptAccounts(text)) = kept {
+            presenter.restore_accounts(&text);
+        }
+        presenter.set_local_clock(|| EVENING);
         Self {
             server,
             presenter,
             link: ServerLink::default(),
             file,
+            accounts,
             clock,
             farewells: Farewells::default(),
         }
@@ -96,6 +118,7 @@ impl Host {
                 } => self.dial(at, &address, name, role),
                 HostCommand::Disconnect => self.link.disconnect(&mut self.presenter, at),
                 HostCommand::KeepSeat(seat) => self.file.keep(seat),
+                HostCommand::KeepAccounts(text) => self.accounts.keep(Some(KeptAccounts(text))),
                 HostCommand::GiveUpSeat(seat) => self.farewells.say(seat),
                 _ => {}
             }
@@ -465,6 +488,48 @@ fn a_game_that_is_started_again_takes_its_seat_back_until_the_match_ends() {
     );
 }
 
+/// The match that the player saw to its end is among theirs, once, and still is after the next start.
+#[test]
+fn a_match_that_is_played_to_its_end_is_in_the_history_of_the_player() {
+    let scratch = Scratch::new("reconnect_history");
+    let path = seat_path(&scratch);
+    let server = Server::solo();
+    let mut host = Host::start(server.address(), &path, 1_165);
+    let mut right = play(&server, &mut host);
+    let played = |host: &Host| host.presenter.client().accounts().profile().played.clone();
+    let while_it_goes_on = played(&host).len();
+    right.act(Input::Leave);
+    host.input(Input::EndTurn);
+    host.until("the end", |it| matches!(it.phase(), Phase::Ended(_)));
+    for _ in 0..5 {
+        let at = host.pass(17_000_000);
+        let advanced = host.presenter.client_mut().advance_frame(at);
+        advanced.expect("a frame after the end");
+        host.turn();
+    }
+    let seen = played(&host);
+    host.quit();
+    let nobody = SocketAddr::from(([127, 0, 0, 1], 9));
+    let host = Host::start(nobody, &path, 1_166);
+    expect(
+        (while_it_goes_on, seen.len(), played(&host) == seen),
+        Expected::contract("one match, now and after the next start", (0, 1, true)),
+    );
+    let last = &seen[0];
+    expect(
+        (
+            last.hero.as_str(),
+            last.is_won,
+            last.ended,
+            last.seconds < 60,
+        ),
+        Expected::contract(
+            "the hero, how it ended and when",
+            ("npc_dota_hero_axe", true, EVENING, true),
+        ),
+    );
+}
+
 #[test]
 fn a_seat_that_is_abandoned_is_given_up_on_the_server_too() {
     let scratch = Scratch::new("reconnect_abandon");
@@ -617,6 +682,13 @@ fn the_menu_stays_locked_on_the_seat_while_a_server_is_asked_for_it() {
     host.click("ReconnectButton");
     let asks = (host.presenter.phase(), host.dock());
     host.click("TopBarCollection");
+    // The page before it goes first.
+    for _ in 0..30 {
+        host.pass(17_000_000);
+        host.draw();
+    }
+    host.click("DirectConnectButton");
+    host.draw();
     host.click("JoinServer");
     let still_asks = (host.presenter.phase(), host.dock(), relay.dialed());
     expect(
@@ -1626,6 +1698,10 @@ mod chromium {
         menu.click(&["TopBarCollection"], 40);
         page.click(lobbies).expect("go to the lobbies");
         page.frames(40).expect("let the page change");
+        page.click(menu.middle_of(&["DirectConnectButton"]))
+            .expect("open the dialog");
+        menu.click(&["DirectConnectButton"], 20);
+        page.frames(20).expect("let the dialog come");
         page.click(menu.middle_of(&["ServerAddress"]))
             .expect("click the field");
         for _ in USUAL_PORT.chars() {

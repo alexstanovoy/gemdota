@@ -18,6 +18,7 @@ dotaoss_client = { workspace = true, features = ["transport"] }
 cpal.workspace = true
 gemdota2_assets = { workspace = true, features = ["cache"] }
 gemdota2_present.workspace = true
+jiff = { workspace = true, features = ["std", "tz-system"] }
 pollster.workspace = true
 tracing = { workspace = true, features = ["std"] }
 tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }

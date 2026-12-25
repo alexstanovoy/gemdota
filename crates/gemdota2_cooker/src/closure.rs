@@ -329,8 +329,6 @@ pub const CUSTOM_MENU_IMAGE_PATHS: &[&str] = &[
     "panorama/images/textures/playtabbg_1v1_psd.vtex_c",
     "panorama/images/textures/playtabbg_ranked_psd.vtex_c",
     "panorama/images/backgrounds/background_play_button_2x_png.vtex_c",
-    "panorama/images/control_icons/24px/caret_down.vsvg_c",
-    "panorama/images/control_icons/x_close_grey_psd.vtex_c",
     "panorama/images/masks/softedge_box_png.vtex_c",
     "panorama/images/textures/miniprofile_rock_psd.vtex_c",
     "panorama/images/textures/miniprofile_rock_darker_psd.vtex_c",

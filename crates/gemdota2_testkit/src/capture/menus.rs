@@ -50,7 +50,9 @@ pub struct MenuStage {
 
 use Step::{Click, ClickAndWait, ClickCard, Hold, Leave, PointAt, PointAtCard};
 
-const HEROES: Step = Click(&["TopBarHeroes"]);
+/// The last page goes before the next one comes, which can be clicked half a second later.
+const HEROES: Step = ClickAndWait(&["TopBarHeroes"], 500);
+const TO_HERO: Step = Leave(500);
 const SETTINGS_GEAR: [&str; 1] = ["DOTASettingsRebornButton"];
 const OPEN_SETTINGS: Step = Click(&SETTINGS_GEAR);
 /// Two of its panels are named `CloseButton`. The one that closes it comes first.
@@ -61,12 +63,12 @@ pub const MENU_STAGES: [MenuStage; 17] = [
     MenuStage {
         id: "lobbies",
         start: Start::Dashboard,
-        steps: &[Click(&["TopBarCollection"]), Leave(400)],
+        steps: &[Click(&["TopBarCollection"]), Leave(500)],
     },
     MenuStage {
         id: "ladder",
         start: Start::Dashboard,
-        steps: &[Click(&["TopBarLearn"]), Leave(400)],
+        steps: &[Click(&["TopBarLearn"]), Leave(500)],
     },
     MenuStage {
         id: "heroes",
@@ -117,12 +119,18 @@ pub const MENU_STAGES: [MenuStage; 17] = [
     MenuStage {
         id: "about_batrider",
         start: Start::Dashboard,
-        steps: &[HEROES, ClickCard(HeroId::BATRIDER), ABOUT, Leave(3_000)],
+        steps: &[
+            HEROES,
+            ClickCard(HeroId::BATRIDER),
+            TO_HERO,
+            ABOUT,
+            Leave(3_000),
+        ],
     },
     MenuStage {
         id: "about_axe",
         start: Start::Dashboard,
-        steps: &[HEROES, ClickCard(HeroId::AXE), ABOUT, Leave(3_000)],
+        steps: &[HEROES, ClickCard(HeroId::AXE), TO_HERO, ABOUT, Leave(3_000)],
     },
     MenuStage {
         id: "settings_begin_to_close",

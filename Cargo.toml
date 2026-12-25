@@ -24,6 +24,8 @@ wgpu = { version = "30.0.1", default-features = false }
 winit = { version = "0.30.13", default-features = false }
 pollster = { version = "0.4", default-features = false }
 png = { version = "0.18", default-features = false }
+miniz_oxide = { version = "0.9.1", default-features = false }
+jiff = { version = "0.2.43", default-features = false }
 resvg = { version = "0.48.1", default-features = false }
 wasm-bindgen-futures = { version = "0.4.80", default-features = false }
 web-sys = { version = "0.3.107", default-features = false }

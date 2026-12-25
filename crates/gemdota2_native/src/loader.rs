@@ -10,8 +10,8 @@ use gemdota2_assets::{
     LoadJob, Loader, Pack, Priority, Request,
 };
 use gemdota2_present::api::{
-    Instant as EngineInstant, LocalRecording, MAX_RECORDING_BYTES, Match, Perspective,
-    RecordingCompatibility, check_recording_size, inspect_recording_preamble,
+    Instant as EngineInstant, LocalRecording, MAX_PICTURE_BYTES, MAX_RECORDING_BYTES, Match,
+    Perspective, RecordingCompatibility, check_recording_size, inspect_recording_preamble,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -249,6 +249,30 @@ pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<Vec<LocalRe
         });
     if let Err(err) = spawn {
         tracing::warn!(error = %err, "failed to spawn recordings scan thread");
+    }
+    rx
+}
+
+/// Read the picture that a player chose on a background thread. No more is read of a file than an avatar
+/// can be made of, and the client tells why that is none.
+#[must_use]
+pub fn spawn_picture_read(path: PathBuf) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    let spawn = thread::Builder::new()
+        .name("gemdota-picture".to_owned())
+        .spawn(move || {
+            let limit = MAX_PICTURE_BYTES as u64 + 1;
+            let mut bytes = Vec::new();
+            let read = File::open(&path).and_then(|file| file.take(limit).read_to_end(&mut bytes));
+            if let Err(err) = read {
+                tracing::warn!(path = %path.display(), error = %err, "picture is unreadable");
+            }
+            if tx.send(bytes).is_err() {
+                tracing::debug!("picture receiver dropped before completion");
+            }
+        });
+    if let Err(err) = spawn {
+        tracing::warn!(error = %err, "failed to spawn picture thread");
     }
     rx
 }

@@ -74,6 +74,8 @@ pub enum ImageSource {
     /// Original resource name from the XML, for pack resolution only.
     Stock(Arc<str>),
     Texture(TextureId),
+    /// A picture that the host makes as the game runs, by its name.
+    Live(Arc<str>),
 }
 
 /// Image metadata supplied by the asset service. Use display dimensions,
@@ -100,6 +102,16 @@ impl Image {
             source: ImageSource::Texture(id),
             natural: Some(display),
             uv_q16: Some(uv_q16),
+        })
+    }
+
+    /// A part of a picture that the host makes as the game runs.
+    pub fn live(name: &str, display: [u16; 2], uv_q16: [u32; 4]) -> Option<Self> {
+        let first = TextureId(NonZeroU32::MIN);
+        let part = Self::loaded_region(first, display, uv_q16)?;
+        Some(Self {
+            source: ImageSource::Live(name.into()),
+            ..part
         })
     }
 

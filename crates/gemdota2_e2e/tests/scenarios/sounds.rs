@@ -221,7 +221,8 @@ fn the_menu_plays_its_theme_and_answers_the_pointer() {
 fn a_hero_whose_page_is_opened_says_the_line_of_its_pick_once() {
     let mut ear = Ear::at_menu();
     ear.click(&["TopBarHeroes"]);
-    ear.frames(10);
+    // The page before it goes first.
+    ear.frames(40);
     let mut said = |path: &[&str]| {
         ear.forget();
         ear.click(path);

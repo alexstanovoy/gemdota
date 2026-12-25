@@ -5,22 +5,30 @@ mod dashboard;
 mod lobby;
 pub(crate) mod markup;
 mod pick;
+mod profile;
 mod settings;
+mod watch;
 use crate::{ActionId, Error, PanelId, Target, Ui};
 pub use boot_loading::{BootLoading, Progress as LoadingProgress};
 pub use dashboard::{
-    ActiveMatchDock, Dashboard, DashboardState, HERO_ABILITY_SLOTS, HeroShowcaseTab, LadderFilter,
-    LadderRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
+    ActiveMatchDock, Dashboard, DashboardState, DemoMap, DemoMenu, HERO_ABILITY_SLOTS,
+    LadderFilter, LadderRow, MAX_LADDER_ROWS, MenuAction, MenuPage, QueueCard,
 };
 use heatel::panorama::Panel as Xml;
 pub use lobby::{
-    LOBBY_MAPS, LOBBY_MODES, Lobby, LobbyChoice, LobbyForm, LobbyRow, LobbySummary, Seat,
+    DirectConnect, LOBBY_MAPS, LOBBY_MODES, Lobby, LobbyChoice, LobbyForm, LobbyRow, LobbySummary,
+    Seat,
 };
 pub use pick::{
     Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroFilter, HeroInspectStats,
     HeroPick, HeroRole, PickAction, PickSlot, PickView,
 };
+pub use profile::{
+    AccountsAction, MAX_MATCHES, MAX_PROFILES, MAX_SERVICES, MatchRow, ProfileForm, ProfileRow,
+    ProfileTab, ProfileView, Removal, ServiceForm, ServiceRow, ServiceTypeRow,
+};
 pub use settings::{Amount, Field, FieldKind, ResetScope, SettingAction, SettingValue, Settings};
+pub use watch::{MAX_RECORDINGS, RecordingRow};
 
 struct Controls<A>(Vec<(PanelId, A)>);
 

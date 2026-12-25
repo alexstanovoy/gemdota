@@ -14,6 +14,8 @@ use std::{fs, path::Path, sync::OnceLock};
 
 pub const DEFAULT_VIEWPORT: [u32; 2] = [1280, 720];
 pub const MID_CENTER: i32 = 9216;
+/// One page of the menu goes before the next one comes. Half a second later it is all there.
+const PAGE_SETTLE_NS: u64 = 500_000_000;
 pub const TOOLTIP_SETTLE_NS: u64 = 500_000_000;
 /// `150ms` Panorama hover-delay + `87.5ms` (midpoint of `tooltip_base.vcss_c` `0.175s` opacity transition).
 pub const TOOLTIP_MID_FADE_NS: u64 = 237_500_000;
@@ -5339,7 +5341,7 @@ fn build_menu_heroes_grid_and_filters(replay: &Path, pack: &Path) -> FrameSpec {
     };
     spec.pointer_steps = vec![
         PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Down, 0),
-        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Up, 250_000_000),
+        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Up, PAGE_SETTLE_NS),
     ];
     spec
 }
@@ -5424,9 +5426,11 @@ fn build_hero_showcase_spec(
     let card_id = crate::hero_card(hero);
     let mut steps = vec![
         PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Down, 0),
-        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Up, 250_000_000),
+        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Up, PAGE_SETTLE_NS),
         PointerStep::panel_gesture(&["HeroGrid", &card_id], PointerGesture::Down, 0),
-        PointerStep::panel_gesture(&["HeroGrid", &card_id], PointerGesture::Up, 300_000_000),
+        PointerStep::panel_gesture(&["HeroGrid", &card_id], PointerGesture::Up, PAGE_SETTLE_NS),
+        // The tabs of the hero come once the grid has gone.
+        PointerStep::hover_panel(&["HeroShowcasePage", "HeroName"], PAGE_SETTLE_NS),
     ];
     if hover_ability0 {
         steps.push(PointerStep::hover_panel(

@@ -5,20 +5,20 @@ mod launch;
 use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Redial, Transport};
 use gemdota2_native::{
     NativeDevice,
-    file_dialog::FileDialog,
+    file_dialog::{Asked, FileDialog},
     link::{Farewells, ServerLink},
     loader::{
         NativePackLoader, preflight_pack_dir, read_recording_sync, spawn_pack_open,
-        spawn_recordings_scan,
+        spawn_picture_read, spawn_recordings_scan,
     },
     recording::RecordingLoad,
-    seat_file::SeatFile,
+    seat_file::{AccountsFile, KeptAccounts, SeatFile},
 };
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeldSeat,
-    HeroId, HostCommand, HostEvent, HostTime, Input, Instant as EngineInstant, LocalRecording,
-    Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
-    TransitionState,
+    HeroId, HostCommand, HostEvent, HostTime, Input, Instant as EngineInstant, LocalMoment,
+    LocalRecording, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer,
+    Presenter, Role, TransitionState,
     gpu::{self, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
@@ -102,6 +102,7 @@ struct WindowHost {
     presenter: Presenter,
     link: ServerLink,
     seat_file: Option<SeatFile>,
+    accounts_file: Option<AccountsFile>,
     farewells: Farewells,
     audio: Option<NativeDevice>,
     window: Option<Arc<Window>>,
@@ -118,6 +119,7 @@ struct WindowHost {
     recording: RecordingLoad,
     pending_recordings_scan: Option<mpsc::Receiver<Vec<LocalRecording>>>,
     file_dialog: Option<FileDialog>,
+    pending_picture: Option<mpsc::Receiver<Vec<u8>>>,
     has_presented_ready: bool,
     boot_clear_presented: bool,
     initial_hydrated: bool,
@@ -355,37 +357,68 @@ impl WindowHost {
         self.presenter.set_local_recordings(list);
     }
 
-    /// Ask the player for a recording, in one dialog at a time.
-    fn choose_recording(&mut self) {
+    /// Ask the player for a file, in one dialog at a time.
+    fn choose_file(&mut self, asked: Asked) {
         if self.file_dialog.is_some() {
             return;
         }
-        match FileDialog::choose_recording() {
+        match FileDialog::ask(asked) {
             Ok(dialog) => self.file_dialog = Some(dialog),
-            Err(reason) => self.refuse_choice(&reason),
+            Err(reason) => self.refuse_choice(asked, &reason),
         }
     }
 
     /// Open what the player has chosen in the file dialog, once they have.
     fn poll_file_dialog(&mut self) {
-        let answer = self.file_dialog.as_mut().and_then(FileDialog::answer);
-        let Some(choice) = answer else {
+        let dialog = self.file_dialog.as_mut();
+        let answer = dialog.and_then(|dialog| Some((dialog.asked(), dialog.answer()?)));
+        let Some((asked, choice)) = answer else {
             return;
         };
         self.file_dialog = None;
-        match choice {
-            Ok(Some(path)) => {
+        match (asked, choice) {
+            (Asked::Recording, Ok(Some(path))) => {
                 self.open_recording(path, self.presenter.recording_perspective());
             }
-            Ok(None) => {}
-            Err(reason) => self.refuse_choice(&reason),
+            (Asked::Avatar, Ok(Some(path))) => {
+                self.pending_picture = Some(spawn_picture_read(path));
+            }
+            (_, Ok(None)) => {}
+            (asked, Err(reason)) => self.refuse_choice(asked, &reason),
         }
     }
 
-    fn refuse_choice(&mut self, reason: &str) {
+    fn refuse_choice(&mut self, asked: Asked, reason: &str) {
         tracing::warn!(reason, "no file dialog");
+        let what = match asked {
+            Asked::Recording => "open recording",
+            Asked::Avatar => "choose a picture",
+        };
         self.presenter
-            .report_host_error(format!("Cannot open recording: {reason}"));
+            .report_host_error(format!("Cannot {what}: {reason}"));
+    }
+
+    /// Hand the picture that the player has chosen on, once it is read.
+    fn poll_picture(&mut self) {
+        let read = self.pending_picture.as_ref().map(mpsc::Receiver::try_recv);
+        match read {
+            Some(Ok(bytes)) => self.presenter.on_avatar_chosen(&bytes),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {}
+            Some(Err(mpsc::TryRecvError::Empty)) | None => return,
+        }
+        self.pending_picture = None;
+    }
+
+    /// Take a file that was dropped on the window for what the player is about to choose.
+    fn take_dropped(&mut self, path: PathBuf) {
+        let is_picture = path
+            .extension()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("png"));
+        if is_picture && self.presenter.wants_avatar() {
+            self.pending_picture = Some(spawn_picture_read(path));
+        } else {
+            self.open_recording(path, self.presenter.recording_perspective());
+        }
     }
 
     fn surface_host_errors(&mut self) {
@@ -484,7 +517,18 @@ impl WindowHost {
                 HostCommand::OpenRecording { path, perspective } => {
                     self.open_recording(path.into(), perspective);
                 }
-                HostCommand::ChooseRecording => self.choose_recording(),
+                HostCommand::ChooseRecording => self.choose_file(Asked::Recording),
+                HostCommand::ChooseAvatar => self.choose_file(Asked::Avatar),
+                HostCommand::KeepAccounts(text) => {
+                    if let Some(file) = &self.accounts_file {
+                        file.keep(Some(KeptAccounts(text)));
+                    }
+                }
+                // No client of a matchmaking service is in this build.
+                HostCommand::AskService { kind, .. } => {
+                    tracing::warn!(kind = kind.name(), "no client for this type of service");
+                    self.presenter.on_service_unreachable();
+                }
             }
         }
     }
@@ -606,7 +650,7 @@ impl ApplicationHandler for WindowHost {
                 self.show_cursor(event_loop, self.cursor_kind)
             }
             WindowEvent::DroppedFile(path) => {
-                self.open_recording(path, self.presenter.recording_perspective());
+                self.take_dropped(path);
             }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
             WindowEvent::Focused(focused) => {
@@ -730,6 +774,7 @@ impl ApplicationHandler for WindowHost {
                 self.poll_recording();
                 self.poll_pending_recordings_scan();
                 self.poll_file_dialog();
+                self.poll_picture();
                 self.process_host_commands(event_loop);
                 self.pump_pack_loader();
                 self.sync_cursor_grab();
@@ -803,8 +848,8 @@ impl ApplicationHandler for WindowHost {
 fn open_presenter(
     options: WindowOptions,
     start: EngineInstant,
-) -> io::Result<(Presenter, ServerLink, Option<HeroId>)> {
-    let mut target = options.server.map(|address| (address, "Player".to_owned()));
+) -> io::Result<(Presenter, ServerLink, Option<HeroId>, Option<AccountsFile>)> {
+    let mut target = options.server.map(|address| (address, None));
     let mut link = ServerLink::default();
     let mut demo_hero = None;
     let session = match options.opening {
@@ -828,12 +873,16 @@ fn open_presenter(
             session
                 .input(start, connect)
                 .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
-            target = Some((address, name));
+            target = Some((address, Some(name)));
             session
         }
     };
     let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
+    let accounts_file = open_accounts_file(&mut presenter);
+    // What the command line says goes before what was kept.
     if let Some((address, name)) = target {
+        let known = || presenter.client().accounts().profile().nickname.clone();
+        let name = name.unwrap_or_else(known);
         presenter.set_connect_target(address, name);
     }
     if let Some(template) = options.keymap {
@@ -841,7 +890,31 @@ fn open_presenter(
             .select_keymap(&template)
             .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
     }
-    Ok((presenter, link, demo_hero))
+    Ok((presenter, link, demo_hero, accounts_file))
+}
+
+/// Go on with the services and the profiles that the process before this one kept.
+fn open_accounts_file(presenter: &mut Presenter) -> Option<AccountsFile> {
+    let opened = AccountsFile::open(AccountsFile::usual_path()?);
+    let opened = opened.inspect_err(|err| tracing::warn!(error = %err, "accounts are not kept"));
+    let (file, kept) = opened.ok()?;
+    if let Some(KeptAccounts(text)) = kept
+        && !presenter.restore_accounts(&text)
+    {
+        tracing::warn!("kept accounts are damaged");
+    }
+    Some(file)
+}
+
+fn local_time() -> LocalMoment {
+    let now = jiff::Zoned::now();
+    LocalMoment {
+        year: now.year().unsigned_abs(),
+        month: now.month().unsigned_abs(),
+        day: now.day().unsigned_abs(),
+        hour: now.hour().unsigned_abs(),
+        minute: now.minute().unsigned_abs(),
+    }
 }
 
 /// Offer the way back to the match that the process before this one was in.
@@ -874,7 +947,8 @@ fn run() -> io::Result<()> {
     let recordings_dir = options.recordings_dir.clone();
     let local_server = options.local_server.clone();
     let windowed = options.windowed;
-    let (mut presenter, link, initial_demo_hero) = open_presenter(options, start)?;
+    let (mut presenter, link, initial_demo_hero, accounts_file) = open_presenter(options, start)?;
+    presenter.set_local_clock(local_time);
     let seat_file = open_seat_file(&mut presenter);
     let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
     let mut host = WindowHost {
@@ -883,6 +957,7 @@ fn run() -> io::Result<()> {
         presenter,
         link,
         seat_file,
+        accounts_file,
         farewells: Farewells::default(),
         audio: None,
         window: None,
@@ -898,6 +973,7 @@ fn run() -> io::Result<()> {
         recording: RecordingLoad::default(),
         pending_recordings_scan: None,
         file_dialog: None,
+        pending_picture: None,
         has_presented_ready: false,
         boot_clear_presented: false,
         initial_hydrated: false,

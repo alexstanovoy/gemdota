@@ -4,24 +4,29 @@
         <include src="s2r://panorama/styles/dashboard_page_profile_battle_stats.vcss" />
         <include src="s2r://panorama/styles/gemdota/pages.vcss" />
     </styles>
+    <snippets>
+        <snippet name="LadderRow">
+            <Panel class="TableRow">
+                <Label id="Rank" class="Number Rating RankCell" />
+                <Label id="Player" class="Grow" />
+                <Label id="Rating" class="Number Rating RatingCell" />
+                <Label id="Confidence" class="Number ConfidenceCell" />
+                <Label id="Games" class="Number GamesCell" />
+                <Label id="Record" class="Number RecordCell" />
+            </Panel>
+        </snippet>
+    </snippets>
     <Panel id="LadderPage" class="CustomMenuPage">
-        <Panel class="PageHeading">
-            <Label class="PageTitle" text="#DotaOSS_Ladder_Title" />
-            <Panel class="Grow" />
-            <Label id="LadderService" class="Meta" />
-        </Panel>
-        <Panel id="LadderModes" class="PageTabs">
+        <Panel id="LadderFilters" class="Row">
             <Panel class="TabGroupContainer">
                 <TabButton id="LadderMode0" class="TabItem" text="#DotaOSS_Mode_SoloMid" />
                 <TabButton id="LadderMode1" class="TabItem" text="#DotaOSS_Mode_AllPick" />
             </Panel>
-        </Panel>
-        <Panel id="LadderFilters" class="Row Spaced">
-            <TextEntry id="LadderSearch" class="Field Grow" placeholder="Filter by nickname" />
             <Panel class="TabGroupContainer Gutter">
-                <TabButton id="PlayersTab" class="TabItem" text="#DotaOSS_Ladder_Players" />
+                <TabButton id="HumansTab" class="TabItem" text="#DotaOSS_Ladder_Humans" />
                 <TabButton id="BotsTab" class="TabItem" text="#DotaOSS_Ladder_Bots" />
             </Panel>
+            <TextEntry id="LadderSearch" class="Field Grow Gutter" placeholder="#DotaOSS_Ladder_Search" />
         </Panel>
         <Label id="LadderNotice" class="Hint Spaced" />
         <Panel id="LadderTable" class="Table Spaced">
@@ -34,11 +39,6 @@
                 <Label class="RecordCell" text="#DotaOSS_Ladder_Col_Record" />
             </Panel>
             <Panel id="LadderRows" class="Column TableBody" />
-            <Panel id="LadderPager" class="Row Spaced">
-                <TextButton id="LadderPrevious" class="ButtonBevel FormAction Compact" text="#DotaOSS_Ladder_Previous" />
-                <Label id="LadderPageNumber" class="Meta Inset" />
-                <TextButton id="LadderNext" class="ButtonBevel FormAction Compact Inset" text="#DotaOSS_Ladder_Next" />
-            </Panel>
         </Panel>
     </Panel>
 </root>

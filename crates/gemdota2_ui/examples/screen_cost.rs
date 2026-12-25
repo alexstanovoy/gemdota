@@ -6,8 +6,7 @@ use gemdota2_ui::{
     DocumentId, PlayerText, Ui, UiTime, Viewport, Work,
     hud::{AbilityId, AbilitySlot, Cooldown, HeroStats, Hud, HudFacts, Resource, ShopView},
     menu::{
-        ActiveMatchDock, Availability, Dashboard, DashboardState, HeroPick, LadderFilter, Lobby,
-        MenuPage, PickView, ProfileTab, Settings,
+        Availability, Dashboard, DashboardState, HeroPick, Lobby, MenuPage, PickView, Settings,
     },
 };
 use std::{
@@ -56,31 +55,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         hosted: None,
     };
     let home_state = DashboardState {
-        page: MenuPage::Home,
-        can_back: false,
-        can_forward: false,
         player_name: PlayerText::new("Host")?,
-        connect_address: PlayerText::new("127.0.0.1:27015")?,
-        local_server: None,
-        searching: None,
-        options_popover: None,
-        allow_bots: false,
-        status_message: None,
-        status_is_error: false,
-        active_match: ActiveMatchDock::default(),
-        lobby_search: "",
-        lobby_form: None,
-        lobby_maps: &[],
-        lobbies: &[],
-        room: None,
-        profile_tab: ProfileTab::History,
-        recordings: &[],
-        ladder_mode_all_pick: false,
-        ladder_filter: LadderFilter::default(),
-        ladder_rows: &[],
-        ladder_page: 1,
-        selected_hero: None,
-        hero_search: "",
+        ..DashboardState::default()
     };
     let room_state = DashboardState {
         page: MenuPage::Lobbies,

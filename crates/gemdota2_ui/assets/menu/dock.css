@@ -1,7 +1,11 @@
 /* Compact modifier for stock DOTADashboard #FriendlistBottom + DOTAProfileBattleStatsPage #Header,
    declarative TopBar right-rail fill & Exit slot mask, and conditional bottom-right Active Match dock. */
+/* The replays have a tab of the menu's own, as wide as those of the game. */
+#TopBarReplays {
+    width: 164px;
+}
 #TopBarRightFill {
-    x: 891px;
+    x: 1060px;
     y: 0px;
     width: 970px;
     height: 61px;

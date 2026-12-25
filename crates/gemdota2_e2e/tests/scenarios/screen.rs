@@ -2,6 +2,7 @@
 //! the mouse, and files that take their time to load.
 use super::{
     deterministic_capture::{capture_out_dir, native_harness},
+    hud_heroes::panel,
     hud_interactions::resolve_panel_center,
 };
 use dotaoss_proto::{
@@ -339,6 +340,40 @@ impl Screen {
         taken.expect("a key");
     }
 
+    /// Types letters, digits and a few signs into the field that has the focus.
+    pub fn write(&mut self, text: &str) {
+        for letter in text.chars() {
+            let (code, has_shift) = match letter {
+                '0'..='9' => (format!("Digit{letter}"), false),
+                ' ' => ("Space".to_owned(), false),
+                '.' => ("Period".to_owned(), false),
+                ':' => ("Semicolon".to_owned(), true),
+                '-' => ("Minus".to_owned(), false),
+                '_' => ("Minus".to_owned(), true),
+                _ => {
+                    let key = letter.to_ascii_uppercase();
+                    (format!("Key{key}"), letter.is_ascii_uppercase())
+                }
+            };
+            let modifiers = Modifiers {
+                shift: has_shift,
+                ..Modifiers::default()
+            };
+            self.key(&code, modifiers, true);
+            self.key(&code, modifiers, false);
+        }
+        self.settle();
+    }
+
+    /// Takes so many letters away from the end of the field that has the focus.
+    pub fn erase(&mut self, letters: usize) {
+        for _ in 0..letters {
+            self.key("Backspace", Modifiers::default(), true);
+            self.key("Backspace", Modifiers::default(), false);
+        }
+        self.settle();
+    }
+
     /// Orders something in a match and waits until it is done.
     pub fn act(&mut self, action: Action) {
         self.order(action);
@@ -365,6 +400,21 @@ impl Screen {
 
     pub fn middle_of(&self, path: &[&str]) -> [u32; 2] {
         resolve_panel_center(self.ui(), path)
+    }
+
+    /// What one can read on a panel and within it, in the order of its layout.
+    pub fn says(&self, path: &[&str]) -> Vec<String> {
+        let ui = self.ui();
+        let id = panel(ui, path);
+        let itself = ui.panel(id).expect("a panel that was found");
+        let within = ui.descendants(id).expect("what is in it").iter();
+        let shown = std::iter::once(itself).chain(within);
+        let shown = shown.filter(|row| row.geometry.visible);
+        let texts = shown.filter_map(|row| row.text.as_deref().map(str::trim));
+        texts
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Clicks a panel and waits so many frames.

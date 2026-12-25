@@ -33,7 +33,10 @@ pub use gemdota2_audio::AudioGains;
 pub use input::{HostEvent, Modifiers, TransportStatus};
 pub use menu::{
     DashboardView, HostCommand, LocalRecording, MAX_HOST_COMMANDS, MenuCapabilities,
-    PresentModeSetting,
+    PresentModeSetting, Search,
+    accounts::{Accounts, MAX_KEPT_BYTES, ServiceType},
+    avatar::{Avatar, MAX_PICTURE_BYTES},
+    profile::AccountRequest,
 };
 pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 
@@ -363,6 +366,8 @@ struct MarqueeDrag {
 /// Pure-CPU Dota 2 client coordinator owning match session, input routing, camera,
 /// pack hydration, animation rigs/poses, particle sims, FoW grid, Panorama HUD, and audio.
 pub struct Client {
+    /// Whether the end of this match is written down.
+    is_end_noted: bool,
     session: Match,
     camera: CameraRig,
     terrain: TerrainGrid,
@@ -477,6 +482,7 @@ impl Client {
     pub fn new(session: Match, at: Instant, viewport: [u32; 2]) -> Self {
         let clamped = [viewport[0].max(1), viewport[1].max(1)];
         Self {
+            is_end_noted: false,
             session,
             camera: CameraRig::new(at, Vec2::ZERO),
             terrain: TerrainGrid::default(),
@@ -1231,7 +1237,7 @@ impl Client {
             active_map_id: self.active_map_id,
             pending_map_id: self.pending_transition.as_ref().map(|p| p.cfg.map),
             pending_hero: self.pending_transition.as_ref().map(|p| p.cfg.hero()),
-            showcase_hero: self.menu.selected_dashboard_hero_id(),
+            showcase_hero: self.menu.selected_hero_id(),
             requested_templates_rev: self.requested_templates_rev,
             lobby_heroes_hash: lobby_hash,
             hud_links_rev: self.hydrated.hud_links_rev,
@@ -2654,7 +2660,13 @@ impl Client {
         (pixel[0] < self.viewport[0] && pixel[1] < self.viewport[1]).then_some(pixel)
     }
 
-    /// List lobbies as if a service had told of them.
+    /// Show a ladder as if a service had told of it.
+    #[cfg(feature = "snapshot")]
+    pub fn list_ladder(&mut self, rows: Vec<gemdota2_ui::menu::LadderRow>) {
+        self.menu.list_ladder(rows);
+    }
+
+    /// Show lobbies as if a service had told of them.
     #[cfg(feature = "snapshot")]
     pub fn list_lobbies(&mut self, rows: Vec<gemdota2_ui::menu::LobbyRow>) {
         self.menu.list_lobbies(rows);
@@ -3032,7 +3044,7 @@ impl Client {
     }
 
     pub fn set_connect_target(&mut self, address: String, name: String) {
-        self.menu.set_connect_target(address, name);
+        self.menu.set_connect_target(&address, &name);
     }
 
     pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
@@ -3182,7 +3194,43 @@ impl Client {
         self.menu.held_seat()
     }
 
-    /// Offer the way back to a seat that a process or a page before this one has kept.
+    /// Go on with the services and the profiles that were kept, unless the text is damaged.
+    pub fn restore_accounts(&mut self, text: &str) -> bool {
+        self.menu.restore_accounts(text)
+    }
+
+    #[must_use]
+    pub fn accounts(&self) -> &Accounts {
+        self.menu.accounts()
+    }
+
+    /// What is looked for on the service now.
+    #[must_use]
+    pub fn search(&self) -> Option<Search> {
+        self.menu.search()
+    }
+
+    /// Whether the player is choosing an avatar.
+    #[must_use]
+    pub fn wants_avatar(&self) -> bool {
+        self.menu.wants_avatar()
+    }
+
+    /// Take the picture that the player chose for an avatar.
+    pub fn on_avatar_chosen(&mut self, bytes: &[u8]) {
+        self.menu.on_avatar_chosen(bytes);
+    }
+
+    /// Tell the player that this host cannot reach the service that was asked for something.
+    pub fn on_service_unreachable(&mut self) {
+        self.menu.on_service_unreachable();
+    }
+
+    /// How the host reads its local time.
+    pub fn set_local_clock(&mut self, clock: fn() -> gemdota2_ui::LocalMoment) {
+        self.menu.set_local_clock(clock);
+    }
+
     pub fn restore_seat(&mut self, seat: HeldSeat) {
         self.menu.restore_seat(seat);
     }
@@ -3349,7 +3397,7 @@ impl Client {
 
     #[must_use]
     pub fn selected_dashboard_hero_id(&self) -> Option<dotaoss_proto::HeroId> {
-        self.menu.selected_dashboard_hero_id()
+        self.menu.selected_hero_id()
     }
 
     pub fn open_settings(&mut self, open: bool) {
@@ -4294,10 +4342,14 @@ impl Client {
             self.settings_requested = self.menu.settings_open();
             return Ok(true);
         }
+        let asked_server = self.menu.asks_typed_server(self.phase());
         if self
             .menu
             .on_dashboard_key(self.phase(), code, modifiers, down)
         {
+            if asked_server && !self.menu.asks_typed_server(self.phase()) {
+                self.reset_network(at);
+            }
             return Ok(true);
         }
         if self.menu.dashboard_over_match()
@@ -4786,8 +4838,8 @@ impl Client {
                     self.reset_network(at);
                     self.session.rejoin(at, &seat)?;
                 }
-                menu::DashboardOutcome::LaunchDemo { hero } if !match_locked => {
-                    self.launch_demo(at, hero)?;
+                menu::DashboardOutcome::LaunchDemo { hero, map } if !match_locked => {
+                    self.launch_demo_on(at, hero, menu::lobby::map_of(map))?;
                 }
                 menu::DashboardOutcome::HostLobby(settings) if !match_locked => {
                     self.reset_network(at);
@@ -5291,6 +5343,8 @@ impl Client {
         }
         let maps = menu::lobby::MAPS.map(|map| self.pack_supports_map(map));
         self.menu.set_lobbies(self.session.hosted_lobby(), maps);
+        self.menu.set_demo_maps(maps);
+        self.follow_end(at);
         if self.router.aims()
             && let Some(frame) = &self.session.snapshot(at).frame
         {
@@ -6043,6 +6097,8 @@ impl Client {
             };
             overlay.offscreen.blur = detected_offscreen.blur;
             overlay.offscreen.scene_atlas_size = detected_offscreen.scene_atlas_size;
+            self.films
+                .set_still(menu::avatar::SHEET, self.menu.avatars());
             overlay.offscreen.films = self.films.show(
                 &detected_offscreen.films,
                 at.nanos() / 1000,

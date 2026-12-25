@@ -8,7 +8,7 @@ use super::{
 use dotaoss_proto::HeroId;
 use gemdota2_engine::api::Phase;
 use gemdota2_native::recording::RecordingLoad;
-use gemdota2_present::api::HostCommand;
+use gemdota2_present::api::{HostCommand, LocalRecording};
 use gemdota2_scratch::{Scratch, hang_guard};
 use gemdota2_testkit::{Expected, capture::cases::playable_combat_replay, expect};
 use std::{
@@ -64,7 +64,7 @@ const REFUSED: [(&str, &str); 3] = [
 fn replays() -> Screen {
     let pack = playable_showcase_pack_dir(native_harness());
     let mut screen = Screen::with_menu(pack, SCREEN);
-    screen.click(&["FriendlistBottom"], 10);
+    screen.click(&["TopBarReplays"], 30);
     screen
 }
 
@@ -102,6 +102,94 @@ fn notice(screen: &Screen) -> Option<String> {
     let label = ui.panel(label).expect("a panel that was found");
     let text = label.text.as_deref().filter(|text| !text.is_empty());
     text.filter(|_| label.geometry.visible).map(str::to_owned)
+}
+
+/// The replays of this computer have a page of their own behind WATCH, which lists them, plays them and
+/// says why one cannot be played. With none there it tells what to do.
+#[test]
+fn the_page_behind_watch_lists_the_replays_of_this_computer() {
+    let _gpu = gpu_permit();
+    let mut screen = replays();
+    let said = |screen: &Screen| screen.says(&["DOTAWatchDownloadsPage"]);
+    screen.save("watch_empty");
+    let empty = said(&screen);
+    let replay = |name: &str, compatible, note: Option<&str>| LocalRecording {
+        label: name.to_owned(),
+        path: format!("replays/{name}"),
+        players: 10,
+        capacity: 10,
+        compatible,
+        status_note: note.map(str::to_owned),
+    };
+    screen.presenter.set_local_recordings(vec![
+        replay("friday.drp", true, None),
+        replay("old.drp", false, None),
+        replay(
+            "broken.drp",
+            false,
+            Some("the file ends within the recording"),
+        ),
+    ]);
+    screen.presenter.drain_host_commands();
+    screen.click(&["Replay0"], 10);
+    screen.save("watch_replays");
+    let rows = [0, 1, 2].map(|n| screen.says(&[&format!("Replay{n}")]));
+    let is_there =
+        |words: &[String], line: &str| words.iter().any(|word| word.eq_ignore_ascii_case(line));
+    let of_page = said(&screen);
+    expect(
+        (
+            is_there(
+                &empty,
+                "No local replays found. Open one, or drop its file here.",
+            ),
+            is_there(&empty, "Replays on disk: 0"),
+            is_there(&of_page, "Replays on disk: 3"),
+            is_there(
+                &of_page,
+                "No local replays found. Open one, or drop its file here.",
+            ),
+        ),
+        Expected::contract(
+            "how many there are, and what to do without any",
+            (true, true, true, false),
+        ),
+    );
+    expect(
+        [
+            is_there(&rows[0], "friday.drp"),
+            is_there(&rows[0], "10 of 10 players"),
+            is_there(&rows[1], "Recorded with a different build"),
+            is_there(&rows[2], "the file ends within the recording"),
+        ],
+        Expected::contract("a name, the players, and what is wrong", [true; 4]),
+    );
+    for row in ["Replay1", "Replay2", "Replay0"] {
+        screen.click(&[row, "Watch"], 5);
+    }
+    let opened: Vec<_> = screen
+        .presenter
+        .drain_host_commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            HostCommand::OpenRecording { path, .. } => Some(path),
+            _ => None,
+        })
+        .collect();
+    screen.click(&["RefreshReplays"], 5);
+    expect(
+        (
+            opened,
+            screen
+                .presenter
+                .drain_host_commands()
+                .contains(&HostCommand::RefreshRecordings),
+        ),
+        Expected::contract(
+            "only the good one is opened, and the list is read again when asked for",
+            (vec!["replays/friday.drp".to_owned()], true),
+        ),
+    );
 }
 
 #[test]
@@ -288,14 +376,14 @@ mod chromium {
         let pack = playable_showcase_pack_dir(native_harness());
         // It knows where everything is, also once the bar at the top has moved the page down.
         let mut twin = Screen::with_menu(pack, SCREEN);
-        let dock = twin.middle_of(&["FriendlistBottom"]);
-        twin.click(&["FriendlistBottom"], 10);
+        let tab = twin.middle_of(&["TopBarReplays"]);
+        twin.click(&["TopBarReplays"], 30);
         open(&mut twin, &files.path("large"));
         let button = twin.middle_of(&["OpenReplay"]);
         for is_dropped in [false, true] {
             let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu");
-            page.click(dock).expect("go to the replays");
-            page.frames(20).expect("let the page change");
+            page.click(tab).expect("go to the replays");
+            page.frames(40).expect("let the page change");
             let before = save(&mut page, "open_replay_menu");
             // A dialog of the browser is outside of the page, so the page only counts that it opens.
             page.eval(
