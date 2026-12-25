@@ -557,6 +557,17 @@ mod chromium {
             ),
         );
     }
+
+    /// Where a bar falls between two pixels, the browser is to choose the same one.
+    #[test]
+    fn couriers_and_wards_have_the_pips_of_the_game_pixel_by_pixel_in_the_browser() {
+        let pack = pack_of(native_harness(), "pips", pips::replay());
+        let specs = PIP_STAGES.map(|stage| stage.spec(&pack));
+        let _gpu = super::super::gpu_permit();
+        let web = WebHarness::discover().expect("Chromium WebGPU harness");
+        let frames = web.capture_batch(&specs);
+        expect_pips_of_the_game(&frames.expect("capture the pips in the browser"));
+    }
 }
 
 /// The three rows of a pip in build 7029 from left to right, by whether it is full.
@@ -677,7 +688,11 @@ fn off_from_the_game(frame: &FrameCapture, plate: [i32; 4], stage: PipStage, is_
 /// A courier has the bar of a ward, whether it walks or flies and whoever looks at it.
 #[test]
 fn couriers_and_wards_have_the_pips_of_the_game_pixel_by_pixel() {
-    for (stage, frame) in PIP_STAGES.into_iter().zip(pip_frames()) {
+    expect_pips_of_the_game(pip_frames());
+}
+
+fn expect_pips_of_the_game(frames: &[FrameCapture]) {
+    for (stage, frame) in PIP_STAGES.into_iter().zip(frames) {
         for (kind, is_ally) in [("PlatePipsAlly", true), ("PlatePipsEnemy", false)] {
             let plates = frame.ui.world_plates.iter();
             let plates: Vec<_> = plates.filter(|plate| plate.class == kind).collect();

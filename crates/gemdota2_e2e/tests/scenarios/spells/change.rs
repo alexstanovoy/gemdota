@@ -20,6 +20,23 @@ const PICTURE: [u32; 2] = [1920, 1080];
 /// A square is changed if a channel of it is further from what was there than this.
 const CHANGED: f32 = 16.0;
 
+/// The first squares of a part of a picture along both axes, and those after the last.
+type Part = [[usize; 2]; 2];
+/// Where a caster stands whose own flames flicker for either as they like, so it is left out.
+const FLICKERS: (&str, Part) = ("lina_light_strike_array", [[50, 40], [66, 59]]);
+/// The body of the game grows, and its shadow with it, of which a match tells nothing. So only what is
+/// around the body is compared, and so many squares change elsewhere on each picture of the game.
+const GROWS: (&str, Part, [usize; 4]) = (
+    "sven_black_king_bar",
+    [[76, 35], [112, 54]],
+    [58, 81, 125, 144],
+);
+/// Moments before a spell strikes. The ground of the game still has the burns of an earlier one, which
+/// fade.
+const NOT_YET: [&str; 1] = ["lina_light_strike_array/01_0500ms"];
+/// So many squares change at most where nothing happens, for trees sway: 15 on the picture of the game.
+const SWAYS: usize = 20;
+
 /// What is different on a picture from the stage before the order, in pixels and in 8-bit sRGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Change {
@@ -82,7 +99,7 @@ const fn within(squares: f32, place: f32, colour: f32) -> Limits {
 }
 
 /// Pictures that are further from ours than usual, by how much at most, and why.
-const KNOWN: [(&str, &[(&str, Limits)]); 9] = [
+const KNOWN: [(&str, &[(&str, Limits)]); 8] = [
     (
         "a thin arrow, a bow that is drawn and the last smoke change no more than the clouds do",
         &[
@@ -102,22 +119,12 @@ const KNOWN: [(&str, &[(&str, Limits)]); 9] = [
         &[("nevermore_shadowraze/01_0600ms", within(2.8, 300.0, 24.0))],
     ),
     (
-        "the ground of the game is still burnt by the spell filmed before, and the fire in the hands \
-         of the caster flickers for either as it likes",
-        &[
-            (
-                "lina_light_strike_array/01_0500ms",
-                within(4.2, 130.0, 24.0),
-            ),
-            (
-                "lina_light_strike_array/02_0750ms",
-                within(1.7, 105.0, 24.0),
-            ),
-        ],
+        "the ground of the game is still burnt by the spell filmed before",
+        &[("lina_light_strike_array/02_0750ms", within(1.7, 80.0, 24.0))],
     ),
     (
         "it goes off in that very moment, and the ground of the game is still burnt",
-        &[("lina_light_strike_array/03_0950ms", within(1.7, 75.0, 30.0))],
+        &[("lina_light_strike_array/03_0950ms", within(1.7, 70.0, 30.0))],
     ),
     (
         "the caster of the game whirls around, and the burns of an earlier spell fade",
@@ -147,14 +154,6 @@ const KNOWN: [(&str, &[(&str, Limits)]); 9] = [
     (
         "every light of the trail shines, and in the game only the first and that of the arrow",
         &[("windrunner_powershot/06_1450ms", within(2.3, 60.0, 24.0))],
-    ),
-    (
-        "the body has no golden coat, which leaves the crescent and what the wind moves far from it",
-        &[
-            ("sven_black_king_bar/01_0200ms", within(2.8, 140.0, 24.0)),
-            ("sven_black_king_bar/02_0600ms", within(1.7, 72.0, 26.0)),
-            ("sven_black_king_bar/04_2000ms", within(2.6, 156.0, 38.0)),
-        ],
     ),
 ];
 
@@ -215,6 +214,34 @@ struct Square {
     by: [f32; 3],
 }
 
+fn is_inside([from, to]: Part, square: usize) -> bool {
+    let at = [square % SQUARES[0], square / SQUARES[0]];
+    let is_along = |axis: usize| (from[axis]..to[axis]).contains(&at[axis]);
+    is_along(0) && is_along(1)
+}
+
+/// Whether a square of a stage is not compared.
+fn is_left_out(stage: &str, square: usize) -> bool {
+    let is_of_flames = stage == FLICKERS.0 && is_inside(FLICKERS.1, square);
+    let is_far_from_the_body = stage == GROWS.0 && !is_inside(GROWS.1, square);
+    is_of_flames || is_far_from_the_body
+}
+
+/// How many squares have a colour that is not on the way from what the stage was to the empty ground.
+fn unlike_a_fading_burn(stage: &str, picture: &Picture, [before, ground]: [&Picture; 2]) -> usize {
+    let is_unlike = |&square: &usize| {
+        let way: [f32; 3] =
+            std::array::from_fn(|channel| ground[square][channel] - before[square][channel]);
+        let own: [f32; 3] =
+            std::array::from_fn(|channel| picture[square][channel] - before[square][channel]);
+        let along = |by: [f32; 3]| by.iter().zip(way).map(|(by, way)| by * way).sum::<f32>();
+        let share = (along(own) / along(way).max(1e-6)).clamp(0.0, 1.0);
+        let off = std::array::from_fn(|channel| own[channel] - way[channel] * share);
+        furthest(off) > CHANGED && !is_left_out(stage, square)
+    };
+    (0..picture.len()).filter(is_unlike).count()
+}
+
 /// The smaller of what a square changed by from the stage before and from the empty ground, which
 /// takes care of what the game still showed of an earlier spell.
 fn change_of(square: usize, picture: &Picture, before: [&Picture; 2]) -> Square {
@@ -239,8 +266,9 @@ fn furthest(by: [f32; 3]) -> f32 {
 }
 
 /// Where a picture is like neither of what was there before.
-fn changed(picture: &Picture, before: [&Picture; 2]) -> Change {
-    let all = (0..picture.len()).map(|square| change_of(square, picture, before));
+fn changed(stage: &str, picture: &Picture, before: [&Picture; 2]) -> Change {
+    let all = (0..picture.len()).filter(|&square| !is_left_out(stage, square));
+    let all = all.map(|square| change_of(square, picture, before));
     let found: Vec<_> = all.filter(|square| furthest(square.by) > CHANGED).collect();
     let count = found.len() as f32;
     let mean = |of: &dyn Fn(&Square) -> f32| found.iter().map(of).sum::<f32>() / count;
@@ -262,7 +290,7 @@ fn changes(pictures: &[Picture], stages: &[Picture]) -> Vec<(String, Change)> {
     let measured = taken.map(|(((stage, _), name), picture)| {
         let before = &stages[stage_of(stage.id).expect("its own stage")];
         let name = name.with_extension("").to_string_lossy().into_owned();
-        (name, changed(picture, [before, &ground]))
+        (name, changed(stage.id, picture, [before, &ground]))
     });
     measured.collect()
 }
@@ -308,6 +336,9 @@ fn a_spell_changes_as_much_of_the_picture_as_in_the_game_and_to_the_same_colour(
     let mut far = Vec::new();
     for ((name, ours), (_, game)) in ours.iter().zip(&game) {
         println!("{name}: {ours:.0?} for {game:.0?}");
+        if NOT_YET.contains(&name.as_str()) {
+            continue;
+        }
         let differs = !too_far(ours, game, USUAL).is_empty();
         let limits = known.remove(name.as_str());
         if limits.is_some() && !differs {
@@ -330,6 +361,65 @@ fn a_spell_changes_as_much_of_the_picture_as_in_the_game_and_to_the_same_colour(
     );
 }
 
+/// How many squares are not as before at the moments of [`NOT_YET`], but for burns that fade.
+fn struck_too_early(pictures: &[Picture], stages: &[Picture]) -> Vec<usize> {
+    let ground = empty_ground(stages);
+    let struck = moments().zip(super::pictures(moments())).zip(pictures);
+    let struck = struck.filter_map(|(((stage, _), name), picture)| {
+        let name = name.with_extension("");
+        let is_early = NOT_YET.contains(&name.to_str()?);
+        let at = SPELL_STAGES.iter().position(|own| own.id == stage.id)?;
+        is_early.then(|| unlike_a_fading_burn(stage.id, picture, [&stages[at], &ground]))
+    });
+    struck.collect()
+}
+
+#[test]
+fn the_ground_is_as_it_was_until_a_spell_strikes() {
+    let ours = films().iter().flat_map(|film| film.pictures.clone());
+    let stages: Vec<_> = films().iter().map(|film| film.before.clone()).collect();
+    let struck = struck_too_early(&ours.collect::<Vec<_>>(), &stages);
+    let is_still = struck.iter().map(|&squares| squares <= SWAYS);
+    expect(
+        (is_still.collect::<Vec<_>>(), &struck),
+        Expected::contract(
+            "no more changes than trees sway on the picture of build 7029",
+            (vec![true; NOT_YET.len()], &struck),
+        ),
+    );
+}
+
+/// How many squares change that are not compared on the pictures of [`GROWS`].
+fn changed_elsewhere(pictures: &[Picture], stages: &[Picture]) -> Vec<usize> {
+    let ground = empty_ground(stages);
+    let own = moments()
+        .zip(pictures)
+        .filter(|((stage, _), _)| stage.id == GROWS.0);
+    let at = SPELL_STAGES.iter().position(|stage| stage.id == GROWS.0);
+    let before = &stages[at.expect("its own stage")];
+    let elsewhere = own.map(|(_, picture)| {
+        let left_out = (0..picture.len()).filter(|&square| is_left_out(GROWS.0, square));
+        let by = left_out.map(|square| change_of(square, picture, [before, &ground]).by);
+        by.filter(|&by| furthest(by) > CHANGED).count()
+    });
+    elsewhere.collect()
+}
+
+#[test]
+fn no_more_changes_far_from_a_body_that_grows_than_in_the_game() {
+    let ours = films().iter().flat_map(|film| film.pictures.clone());
+    let stages: Vec<_> = films().iter().map(|film| film.before.clone()).collect();
+    let ours = changed_elsewhere(&ours.collect::<Vec<_>>(), &stages);
+    let is_less = ours.iter().zip(GROWS.2).map(|(&ours, game)| ours <= game);
+    expect(
+        (is_less.collect::<Vec<_>>(), &ours),
+        Expected::contract(
+            "no more squares than on the pictures of build 7029",
+            (vec![true; GROWS.2.len()], &ours),
+        ),
+    );
+}
+
 /// So that what is asked of ours is what is on the pictures.
 #[test]
 fn what_the_game_changes_is_what_is_on_its_pictures() {
@@ -346,7 +436,17 @@ fn what_the_game_changes_is_what_is_on_its_pictures() {
         spread: change.spread.map(f32::round),
         colour: change.colour.map(f32::round),
     };
-    let measured = changes(&game.collect::<Vec<_>>(), &stages.collect::<Vec<_>>());
+    let [game, stages] = [game.collect::<Vec<_>>(), stages.collect::<Vec<_>>()];
+    let struck = struck_too_early(&game, &stages);
+    expect(
+        struck.iter().all(|&squares| squares <= SWAYS),
+        Expected::contract("nothing has struck there on film either", true),
+    );
+    expect(
+        changed_elsewhere(&game, &stages),
+        Expected::contract("so many are on film", GROWS.2.to_vec()),
+    );
+    let measured = changes(&game, &stages);
     let measured: Vec<_> = measured
         .iter()
         .map(|(name, change)| (name.as_str(), rounded(*change)))

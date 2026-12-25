@@ -975,6 +975,42 @@ fn verify_hud_tooltip_mid_fade(cap: &FrameCapture) -> Vec<String> {
     errs
 }
 
+/// How far the portrait of Shadow Fiend is from that of build 7029, on average over the colours of 3 by
+/// 4 parts of it, clear of the numbers of the HUD.
+fn apart_from_filmed_shadow_fiend(cap: &FrameCapture, [left, top, right, bottom]: [u32; 4]) -> f32 {
+    const FILMED: [[i32; 3]; 12] = [
+        [88, 16, 4],
+        [105, 25, 12],
+        [82, 15, 6],
+        [68, 10, 4],
+        [56, 18, 14],
+        [46, 14, 11],
+        [14, 7, 8],
+        [55, 14, 15],
+        [45, 13, 14],
+        [15, 6, 6],
+        [43, 5, 6],
+        [39, 6, 7],
+    ];
+    let [width, height] = [(right - left) * 65 / 100, (bottom - top) * 80 / 100];
+    let mean = |part: u32, channel: usize| {
+        let [column, row] = [part % 3, part / 3];
+        let [x0, x1] = [column, column + 1].map(|at| left + width * at / 3);
+        let [y0, y1] = [row, row + 1].map(|at| top + height * at / 4);
+        let pixels = (y0..y1).flat_map(|y| (x0..x1).map(move |x| [x, y]));
+        let sum: f32 = pixels
+            .clone()
+            .map(|[x, y]| f32::from(rgb_at(cap, x as i32, y as i32)[channel]))
+            .sum();
+        sum / pixels.count().max(1) as f32
+    };
+    let apart = (0..).zip(FILMED).flat_map(|(part, filmed)| {
+        let own = [0, 1, 2].map(|channel| mean(part, channel));
+        [0, 1, 2].map(|channel| (own[channel] - filmed[channel] as f32).abs())
+    });
+    apart.sum::<f32>() / 36.0
+}
+
 /// Sample average `(r, g, b)` and dark-pixel ratio (`r + g + b < 45`) across the left-center
 /// interior (`x in [10%..65%]`, avoiding the right-side stats overlay) of `#portraitHUD`
 /// between normalized vertical percentages `y0_pct..y1_pct`.
@@ -4913,19 +4949,18 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     if !find_panel(&cap.ui.panels, "minimap").is_some_and(|p| p.visible && p.has_image) {
         errs.push("expected #minimap visible with cooked demo minimap texture".into());
     }
-    // Pin how large Shadow Fiend is in his HUD `<DOTAPortrait>`. The band above his skull (`14%..19%`
-    // of the clipped portrait) shows the lit backdrop between his horns, the one below (`25%..38%`)
-    // his dark head with the glow of his eyes. Filmed 1.2 times as wide as `PortraitFOV` says, as the
-    // game does, they measure `avg_r` 86, `dark` 0.05 and `dark` 0.30. At 1.1 times the backdrop is 69
-    // and 0.16, at 1.3 times it is 93, 0.01 and 0.27, and so wide that he is a speck nothing is dark.
+    // Pin how large Shadow Fiend is in his HUD `<DOTAPortrait>`, which the game films 1.2 times as
+    // wide as `PortraitFOV` says. The band above his skull (`14%..19%` of the clipped portrait) shows
+    // the lit backdrop between his horns: `avg_r` 91 and `dark` 0.01 in build 7029, 86 and 0.05 here,
+    // and at 1.1 times 69 and 0.16. All of him is as on film, 3.6 apart, and at 1.3 times 6.8.
     if let Some(portrait) = find_panel(&cap.ui.panels, "portraitHUD")
         && let Some(rect) = clipped_panel_px(portrait, cap.meta.viewport)
     {
         let (headroom_r, _, _, headroom_dark) = portrait_hud_band_stats(cap, rect, 14, 19);
-        let (_, _, _, head_dark) = portrait_hud_band_stats(cap, rect, 25, 38);
-        if headroom_r < 75.0 || headroom_dark > 0.12 || head_dark < 0.285 {
+        let apart = apart_from_filmed_shadow_fiend(cap, rect);
+        if headroom_r < 75.0 || headroom_dark > 0.12 || apart > 4.5 {
             errs.push(format!(
-                "Shadow Fiend HUD portraitHUD framing regression (zoomed or empty?): headroom(14..19%) avg_r={headroom_r:.1} dark={headroom_dark:.2} (expected >= 75.0, <= 0.12), head(25..38%) dark={head_dark:.3} (expected >= 0.285)"
+                "Shadow Fiend HUD portraitHUD framing regression (zoomed or empty?): headroom(14..19%) avg_r={headroom_r:.1} dark={headroom_dark:.2} (expected >= 75.0, <= 0.12), {apart:.1} apart from the film (expected <= 4.5)"
             ));
         }
     } else {

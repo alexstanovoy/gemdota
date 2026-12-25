@@ -105,6 +105,7 @@ fn try_out(screen: &mut Screen, key: &str) -> [Held; 2] {
         seen == [1; 3],
         (key, seen, on),
     );
+    screen.save(&format!("demo_{key}"));
     leave(screen);
     [on, Held::by(screen)]
 }
@@ -190,4 +191,71 @@ fn a_lobby_on_the_whole_map_opens_however_many_demos_were_played_before() {
     );
     let map = screen.presenter.last_world_upload_stats();
     hold("the whole map is there", map.is_some(), map);
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+    use gemdota2_testkit::capture::PlayedPage;
+
+    /// The time of the last frame, as the client takes it.
+    const NOW: &str = "BigInt(Math.round(document.timeline.currentTime * 1000))";
+    const STATUS: &str = "JSON.parse(window.__client.pack_status())";
+
+    /// The bytes the client holds of the GPU.
+    fn held(page: &mut PlayedPage) -> u64 {
+        let told = page.eval(&format!("{STATUS}.gpu_bytes"));
+        let told = told.expect("the status of the client");
+        told.as_u64().expect("a number of bytes")
+    }
+
+    /// Plays the demo of a hero, and tells what is held once it is left.
+    fn try_out(page: &mut PlayedPage, key: &str) -> [u64; 2] {
+        page.eval(&format!("window.__client.launch_demo('{key}', {NOW})"))
+            .expect("start the demo");
+        page.wait_for(&format!(
+            "window.__client.phase() === 'Playing' && window.__client.is_screen_ready()
+                && {STATUS}.blocking_pending === 0"
+        ))
+        .expect("the demo is on");
+        page.frames(30).expect("draw it");
+        let on = held(page);
+        page.eval(&format!("window.__client.disconnect({NOW})"))
+            .expect("leave");
+        page.wait_for("window.__client.phase() === 'Offline'")
+            .expect("the menu is back");
+        page.frames(30).expect("draw the menu");
+        [on, held(page)]
+    }
+
+    #[test]
+    fn demos_that_are_left_again_and_again_leave_nothing_behind_in_the_browser() {
+        const ROUNDS: usize = 3;
+        /// A page draws by the clock, so the poses it has room for vary by some KiB. The model of a
+        /// hero takes at least ten times this.
+        const VARIES: u64 = 1 << 20;
+        let heroes = &HEROES[..4];
+        let pack = rematch_pack_dir(native_harness());
+        let _gpu = gpu_permit();
+        let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu");
+        let rounds: [Vec<[u64; 2]>; ROUNDS] = std::array::from_fn(|_| {
+            let demos = heroes.iter().map(|key| try_out(&mut page, key));
+            demos.collect()
+        });
+        let [_, second, third] = &rounds;
+        let both = second.iter().flatten().zip(third.iter().flatten());
+        let is_alike = both
+            .into_iter()
+            .all(|(second, third)| second.abs_diff(*third) < VARIES);
+        hold("another round leaves nothing behind", is_alike, &rounds);
+        let refused = page.eval(&format!("{STATUS}.residency_failures"));
+        let refused = refused.expect("the status of the client");
+        hold(
+            "there was room for everybody",
+            refused.as_u64() == Some(0),
+            refused,
+        );
+        let errors = page.errors().expect("read the console");
+        hold("without an error", errors.is_empty(), errors);
+    }
 }

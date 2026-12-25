@@ -133,12 +133,16 @@ fn a_hero_is_picked_where_the_game_picks_it() {
     let mut wrong = Vec::new();
     for y in (340..640).step_by(7) {
         let row = LIT.iter().find(|row| row.0 == y);
+        let mut picked = String::new();
         for x in (600..880).step_by(7) {
             let lit = row.is_some_and(|&(_, from, to)| (from..=to).contains(&x));
-            if stage.picked([x, y]).is_some() != lit {
+            let is_picked = stage.picked([x, y]).is_some();
+            if is_picked != lit {
                 wrong.push((x, y, lit));
             }
+            picked.push(if is_picked { 'S' } else { '.' });
         }
+        println!("{y}: {picked}");
     }
     expect(
         wrong,
@@ -184,6 +188,7 @@ fn of_two_units_the_one_whose_box_is_nearer_is_picked() {
         marks.collect::<String>()
     });
     let rows: Vec<_> = rows.collect();
+    println!("{}", rows.join("\n"));
     expect(
         rows,
         Expected::contract("the same as in the game", LIT.map(str::to_owned).to_vec()),
