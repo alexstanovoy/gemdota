@@ -1188,4 +1188,467 @@ mod chromium {
             ),
         );
     }
+
+    #[test]
+    fn hud_shop_ux_polish_surfaces_match_between_native_vulkan_and_chromium_webgpu() {
+        use dotaoss_proto::{Cheat, HeroId, ItemId};
+        use gemdota2_present::capture::{
+            CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, DuelPlace, DuelStep,
+            FrameCapture, PointerGesture, PointerStep,
+        };
+        use gemdota2_testkit::capture::FrameSpec;
+
+        const VIEWPORT: [u32; 2] = [1920, 1080];
+        const SETTLED: u64 = 250_000_000;
+        const ASIDE: [u32; 2] = [960, 700];
+
+        let item = |key: &str| dotaoss_core::item_by_key(key).expect(key);
+        let pack = demo_pack_dir();
+        let make =
+            |id: &str, hero: HeroId, script: Vec<DuelStep>, pointer_steps: Vec<PointerStep>| {
+                FrameSpec {
+                    id: id.to_owned(),
+                    scene: CaptureScene::Duel {
+                        hero_id: hero.0,
+                        script,
+                    },
+                    replay_path: None,
+                    replay_bytes: None,
+                    pack_dir: pack.to_path_buf(),
+                    tick: 0,
+                    play_from_tick: None,
+                    fraction_q16: 0,
+                    perspective: CapturePerspective::Radiant,
+                    viewport: VIEWPORT,
+                    camera: CameraTarget::KeepInitial,
+                    zoom_steps: 0,
+                    key_steps: Vec::new(),
+                    pointer_steps,
+                    batching: CaptureBatching::Indirect,
+                }
+            };
+        let click_steps = |path: &[&str]| {
+            [
+                PointerStep::panel_gesture(path, PointerGesture::Down, 0),
+                PointerStep::panel_gesture(path, PointerGesture::Up, SETTLED),
+            ]
+        };
+
+        // 1. demo_6plus_heroes: 9 Dire heroes + 1 Radiant Axe in Demo.
+        let extra_enemies = [
+            HeroId::LINA,
+            HeroId::SNIPER,
+            HeroId::JUGGERNAUT,
+            HeroId::INVOKER,
+            HeroId::KUNKKA,
+            HeroId::MEEPO,
+            HeroId::HUSKAR,
+            HeroId::AXE,
+            HeroId::LION,
+        ];
+        let mut many_script = vec![DuelStep::Wait(4)];
+        for (i, hero_id) in extra_enemies.into_iter().enumerate() {
+            let dx = ((i % 3) as i32 - 1) * 140 + 200;
+            let dy = (i / 3) as i32 * 140 - 120;
+            many_script.push(DuelStep::Enemy {
+                hero: hero_id.0,
+                beside: [dx, dy],
+            });
+        }
+        many_script.push(DuelStep::Wait(12));
+
+        // 2. barriers_phys_mag_all: All (Safety Bubble) + Physical (Pavise) + Magical (Pipe).
+        let barriers_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Levels { count: 24 }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_pavise"),
+            }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_pipe"),
+            }),
+            DuelStep::Cheat(Cheat::EquipNeutral {
+                tier: 2,
+                artifact: item("item_safety_bubble"),
+                enchantment: None,
+                curio_boost: false,
+            }),
+            DuelStep::Wait(160),
+            DuelStep::Cheat(Cheat::Refresh),
+            DuelStep::click_panel(&["inventory_slot_0", "AbilityButton"]),
+            DuelStep::Point(DuelPlace::Hero),
+            DuelStep::Click,
+            DuelStep::click_panel(&["inventory_slot_1", "AbilityButton"]),
+            DuelStep::Wait(12),
+        ];
+
+        // 3. item_rmb_hover: Inventory RMB context menu with hovered Sell entry.
+        let rmb_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Item {
+                item: ItemId::CHAINMAIL,
+            }),
+            DuelStep::Wait(6),
+        ];
+        let rmb_pointer = vec![
+            PointerStep::hover_panel(&["inventory_slot_0"], 0),
+            PointerStep::panel_gesture(&["inventory_slot_0"], PointerGesture::Context, SETTLED),
+            PointerStep::hover_panel(&["ItemMenu", "Sell"], SETTLED),
+        ];
+
+        // 4. neutral_slot_hotkey: bind InventoryNeutral to G via Settings, equip active neutral, aim with G.
+        let neutral_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::click_panel(&["MenuButtons", "SettingsButton"]),
+            DuelStep::Wait(6),
+            DuelStep::click_panel(&["InventoryNeutral"]),
+            DuelStep::Wait(2),
+            DuelStep::key("KeyG"),
+            DuelStep::Wait(2),
+            DuelStep::key("Escape"),
+            DuelStep::Wait(6),
+            DuelStep::Cheat(Cheat::EquipNeutral {
+                tier: 2,
+                artifact: item("item_psychic_headband"),
+                enchantment: None,
+                curio_boost: false,
+            }),
+            DuelStep::Wait(10),
+            DuelStep::key("KeyG"),
+            DuelStep::Wait(8),
+        ];
+
+        // 5. shop_neutrals_demo: Neutrals header hero filters + Tier 1 artifact + Tier 4 enchantment.
+        let neutrals_demo_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Enemy {
+                hero: HeroId::LINA.0,
+                beside: [260, 0],
+            },
+            DuelStep::Cheat(Cheat::EquipNeutral {
+                tier: 4,
+                artifact: item("item_chipped_vest"),
+                enchantment: Some(item("item_enhancement_timeless")),
+                curio_boost: false,
+            }),
+            DuelStep::Wait(10),
+        ];
+        let mut neutrals_demo_pointer = Vec::new();
+        neutrals_demo_pointer.extend(click_steps(&["quickbuy", "ShopButton"]));
+        neutrals_demo_pointer.extend(click_steps(&["shop", "GridNeutralsTab"]));
+        neutrals_demo_pointer.extend(click_steps(&["shop", "ViewAllButton"]));
+        neutrals_demo_pointer.push(PointerStep::move_pixel(ASIDE, SETTLED));
+
+        // 6 & 7. autocast_glow_f0 / f15: Huskar Burning Spears enabled autocast particle glow.
+        let autocast_script = |wait_ticks: u32| {
+            vec![
+                DuelStep::Wait(4),
+                DuelStep::Cheat(Cheat::Levels { count: 4 }),
+                DuelStep::key("KeyO"),
+                DuelStep::key("KeyW"),
+                DuelStep::Wait(4),
+                DuelStep::Key {
+                    code: "KeyW".to_owned(),
+                    alt: true,
+                },
+                DuelStep::Wait(wait_ticks),
+            ]
+        };
+
+        // 8. shop_dagon_bot2: Search "travel" + Boots of Travel -> Boots of Travel 2 combine tree.
+        let mut shop_bot2_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::click_panel(&["quickbuy", "ShopButton"]),
+            DuelStep::Wait(4),
+            DuelStep::click_panel(&["shop", "SearchTextEntry"]),
+        ];
+        for code in ["KeyT", "KeyR", "KeyA", "KeyV", "KeyE", "KeyL"] {
+            shop_bot2_script.push(DuelStep::key(code));
+        }
+        shop_bot2_script.push(DuelStep::Wait(6));
+        shop_bot2_script.push(DuelStep::click_panel(&[
+            "shop",
+            "SearchResults",
+            "SearchResultsContents",
+            "@first:DOTAShopItem",
+        ]));
+        shop_bot2_script.push(DuelStep::Wait(6));
+
+        // 9. buff_ring_cw: Disperser self-buff at ~50% elapsed emptying clockwise from 12 o'clock.
+        let buff_cw_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_disperser"),
+            }),
+            DuelStep::Wait(4),
+            DuelStep::click_panel(&["inventory_slot_0", "AbilityButton"]),
+            DuelStep::Point(DuelPlace::Hero),
+            DuelStep::Click,
+            DuelStep::Wait(60),
+        ];
+
+        let specs = [
+            make(
+                "demo_6plus_heroes",
+                HeroId::AXE,
+                many_script,
+                vec![PointerStep::move_pixel(ASIDE, 0)],
+            ),
+            make(
+                "barriers_phys_mag_all",
+                HeroId::AXE,
+                barriers_script,
+                vec![PointerStep::move_pixel(ASIDE, SETTLED)],
+            ),
+            make("item_rmb_hover", HeroId::AXE, rmb_script, rmb_pointer),
+            make(
+                "neutral_slot_hotkey",
+                HeroId::AXE,
+                neutral_script,
+                vec![PointerStep::move_pixel(ASIDE, 0)],
+            ),
+            make(
+                "shop_neutrals_demo",
+                HeroId::AXE,
+                neutrals_demo_script,
+                neutrals_demo_pointer,
+            ),
+            make(
+                "autocast_glow_f0",
+                HeroId::HUSKAR,
+                autocast_script(24),
+                vec![PointerStep::move_pixel(ASIDE, 0)],
+            ),
+            make(
+                "autocast_glow_f15",
+                HeroId::HUSKAR,
+                autocast_script(39),
+                vec![PointerStep::move_pixel(ASIDE, 0)],
+            ),
+            make(
+                "shop_dagon_bot2",
+                HeroId::AXE,
+                shop_bot2_script,
+                vec![PointerStep::move_pixel(ASIDE, SETTLED)],
+            ),
+            make(
+                "buff_ring_cw",
+                HeroId::AXE,
+                buff_cw_script,
+                vec![PointerStep::move_pixel(ASIDE, 0)],
+            ),
+        ];
+
+        let _gpu = gpu_permit();
+        let native = native_harness()
+            .capture_batch(&specs)
+            .expect("capture UX polish surfaces on Native Vulkan");
+        let web = WebHarness::discover()
+            .expect("Chromium WebGPU harness")
+            .capture_batch(&specs)
+            .expect("capture UX polish surfaces on Chromium WebGPU");
+
+        let q6_rect = |q6: [i32; 4]| -> [usize; 4] {
+            [
+                (q6[0].max(0) >> 6) as usize,
+                (q6[1].max(0) >> 6) as usize,
+                (q6[2].max(0) >> 6) as usize,
+                (q6[3].max(0) >> 6) as usize,
+            ]
+        };
+        let panel_rect = |frame: &FrameCapture, id: &str| -> Option<[usize; 4]> {
+            frame
+                .ui
+                .panels
+                .iter()
+                .find(|p| p.id == id && p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0)
+                .map(|p| q6_rect(p.rect_q6))
+        };
+        let rect_pixels = |frame: &FrameCapture, [x, y, w, h]: [usize; 4]| -> Vec<[u8; 3]> {
+            let stride = frame.image.width as usize;
+            let mut out = Vec::with_capacity(w * h);
+            for py in y..(y + h).min(frame.image.height as usize) {
+                for px in x..(x + w).min(stride) {
+                    let off = (py * stride + px) * 4;
+                    out.push([frame.rgba8[off], frame.rgba8[off + 1], frame.rgba8[off + 2]]);
+                }
+            }
+            out
+        };
+
+        let mut failures = Vec::new();
+        for ((spec, nat), wb) in specs.iter().zip(&native).zip(&web) {
+            let compared = compare_captures(nat, wb, &ParityPolicy::native_vs_web());
+            if let Some(out) = capture_out_dir() {
+                save_comparison_artifacts(&out, &spec.id, nat, wb, &compared)
+                    .expect("write Native vs Chromium comparison artifacts");
+            }
+            failures.extend(
+                compared
+                    .failures
+                    .iter()
+                    .map(|why| format!("{}: {why}", spec.id)),
+            );
+        }
+
+        // Verify Chromium WebGPU rendered real surface invariants (not blank-on-both parity).
+        let by_id = |id: &str| -> &FrameCapture {
+            let idx = specs.iter().position(|s| s.id == id).expect(id);
+            &web[idx]
+        };
+
+        // 1. demo_6plus_heroes: >= 10 heroes rendered in world snapshot.
+        let hero_count = by_id("demo_6plus_heroes")
+            .world
+            .units
+            .iter()
+            .filter(|u| u.kind == "Hero")
+            .count();
+        if hero_count < 10 {
+            failures.push(format!(
+                "demo_6plus_heroes: expected >=10 heroes on web, got {hero_count}"
+            ));
+        }
+
+        // 2. barriers_phys_mag_all: All/Physical/Magical barrier segments present on web HUD bar.
+        let barrier_frame = by_id("barriers_phys_mag_all");
+        if let Some(rect) = panel_rect(barrier_frame, "BarrierContainer") {
+            let px = rect_pixels(barrier_frame, rect);
+            let gold = px
+                .iter()
+                .filter(|&&[r, g, b]| r > 170 && g > 130 && b < 130 && r > g.saturating_add(15))
+                .count();
+            let red = px
+                .iter()
+                .filter(|&&[r, g, b]| r > 140 && g < 110 && b < 110 && r > g.saturating_add(60))
+                .count();
+            let blue = px
+                .iter()
+                .filter(|&&[r, g, b]| b > 150 && g > 100 && r < 145 && b > r.saturating_add(40))
+                .count();
+            if gold < 15 || red < 15 || blue < 15 {
+                failures.push(format!(
+                    "barriers_phys_mag_all: web HUD barriers gold={gold} red={red} blue={blue}"
+                ));
+            }
+        } else {
+            failures.push("barriers_phys_mag_all: BarrierContainer missing on web".into());
+        }
+
+        // 3. item_rmb_hover: Sell row visible and opaque highlighted on web.
+        let rmb_frame = by_id("item_rmb_hover");
+        if let Some(rect) = panel_rect(rmb_frame, "Sell") {
+            let sample = [
+                rect[0] + 76,
+                rect[1] + 6,
+                rect[2].saturating_sub(84),
+                rect[3].saturating_sub(12),
+            ];
+            let px = rect_pixels(rmb_frame, sample);
+            let n = px.len().max(1) as f32;
+            let avg = [
+                px.iter().map(|p| f32::from(p[0])).sum::<f32>() / n,
+                px.iter().map(|p| f32::from(p[1])).sum::<f32>() / n,
+                px.iter().map(|p| f32::from(p[2])).sum::<f32>() / n,
+            ];
+            if !(62.0..=84.0).contains(&avg[0]) || !(80.0..=104.0).contains(&avg[2]) {
+                failures.push(format!(
+                    "item_rmb_hover: unexpected web Sell hover rgb={avg:?}"
+                ));
+            }
+        } else {
+            failures.push("item_rmb_hover: Sell menu panel missing on web".into());
+        }
+
+        // 4. neutral_slot_hotkey: hotkey container visible on web.
+        if panel_rect(
+            by_id("neutral_slot_hotkey"),
+            "inventory_neutral_slot_HotkeyContainer",
+        )
+        .is_none()
+        {
+            failures.push("neutral_slot_hotkey: hotkey container not visible on web".into());
+        }
+
+        // 5. shop_neutrals_demo: NeutralItemsSelectAllButton visible on web.
+        if panel_rect(by_id("shop_neutrals_demo"), "NeutralItemsSelectAllButton").is_none() {
+            failures.push("shop_neutrals_demo: Neutrals tab header missing on web".into());
+        }
+
+        // 6 & 7. autocast_glow_f0 vs f15: golden border pixels animate on web!
+        let f0_frame = by_id("autocast_glow_f0");
+        let f15_frame = by_id("autocast_glow_f15");
+        if let Some(rect) = panel_rect(f0_frame, "AutoCasting") {
+            let p0 = rect_pixels(f0_frame, rect);
+            let p15 = rect_pixels(f15_frame, rect);
+            let golden = |px: &[[u8; 3]]| {
+                px.iter()
+                    .filter(|&&[r, g, b]| r > 170 && g > 80 && r > b.saturating_add(45))
+                    .count()
+            };
+            let diff = p0
+                .iter()
+                .zip(&p15)
+                .filter(|(a, b)| {
+                    a[0].abs_diff(b[0]) > 12 || a[1].abs_diff(b[1]) > 12 || a[2].abs_diff(b[2]) > 12
+                })
+                .count();
+            if golden(&p0) <= 60 || golden(&p15) <= 60 || diff <= 60 {
+                failures.push(format!(
+                    "autocast_glow: web f0_gold={} f15_gold={} diff={}",
+                    golden(&p0),
+                    golden(&p15),
+                    diff
+                ));
+            }
+        } else {
+            failures.push("autocast_glow_f0: AutoCasting panel missing on web".into());
+        }
+
+        // 8. shop_dagon_bot2: SearchResults and CombineInto0 visible on web.
+        let shop_frame = by_id("shop_dagon_bot2");
+        if panel_rect(shop_frame, "SearchResults").is_none()
+            || panel_rect(shop_frame, "CombineInto0").is_none()
+        {
+            failures.push("shop_dagon_bot2: SearchResults or CombineInto0 missing on web".into());
+        }
+
+        // 9. buff_ring_cw: Disperser timed buff (last visible DOTABuff, after innate passive) has
+        // left half green and right half emptied on web.
+        let buff_frame = by_id("buff_ring_cw");
+        let buff_rect = buff_frame
+            .ui
+            .panels
+            .iter()
+            .filter(|p| p.kind == "DOTABuff" && p.visible && (p.rect_q6[2] >> 6) > 16)
+            .last()
+            .map(|p| q6_rect(p.rect_q6));
+        if let Some([x, y, w, h]) = buff_rect {
+            let half = w / 2;
+            let is_green = |&&[r, g, b]: &&[u8; 3]| g > r.max(b).saturating_add(30);
+            let left_g = rect_pixels(buff_frame, [x, y, half, h])
+                .iter()
+                .filter(is_green)
+                .count();
+            let right_g = rect_pixels(buff_frame, [x + half, y, w - half, h])
+                .iter()
+                .filter(is_green)
+                .count();
+            if left_g <= 100 || left_g <= right_g * 4 {
+                failures.push(format!(
+                    "buff_ring_cw: web left_green={left_g} right_green={right_g}"
+                ));
+            }
+        } else {
+            failures.push("buff_ring_cw: visible DOTABuff missing on web".into());
+        }
+
+        expect(
+            failures,
+            Expected::contract(
+                "all 9 HUD/shop UX polish surfaces render cleanly and match between Native Vulkan and Chromium WebGPU",
+                Vec::<String>::new(),
+            ),
+        );
+    }
 }

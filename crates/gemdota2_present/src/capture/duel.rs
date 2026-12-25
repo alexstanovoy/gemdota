@@ -52,6 +52,8 @@ pub enum DuelStep {
     Point(DuelPlace),
     /// Press and let go the left button where the pointer is.
     Click,
+    /// Resolve a UI panel by hierarchical path and click its center with the left button.
+    ClickPanel(Vec<String>),
 }
 
 impl DuelStep {
@@ -61,6 +63,11 @@ impl DuelStep {
             code: code.to_owned(),
             alt: false,
         }
+    }
+
+    #[must_use]
+    pub fn click_panel(path: &[&str]) -> Self {
+        Self::ClickPanel(path.iter().map(|s| (*s).to_owned()).collect())
     }
 }
 
@@ -142,6 +149,18 @@ impl Duel<'_> {
                 self.pointer(Gesture::Move)?;
             }
             DuelStep::Click => {
+                self.pointer(Gesture::Down)?;
+                self.ticks(1)?;
+                self.pointer(Gesture::Up)?;
+            }
+            DuelStep::ClickPanel(path) => {
+                let ui = self
+                    .presenter
+                    .active_ui()
+                    .ok_or_else(|| missing("mounted UI"))?;
+                self.pixel = super::resolve_panel_point(ui, path, None)?;
+                self.pointer(Gesture::Move)?;
+                self.ticks(1)?;
                 self.pointer(Gesture::Down)?;
                 self.ticks(1)?;
                 self.pointer(Gesture::Up)?;
