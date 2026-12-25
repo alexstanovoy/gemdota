@@ -187,11 +187,31 @@ pub struct ScanState {
 pub struct BossFalls {
     /// `(game_tick_of_last_fall, total_falls)` for Roshan.
     pub roshan: Option<(u32, u32)>,
+    /// Whether the viewer has known Roshan to be alive since he last fell.
+    pub is_roshan_back: bool,
     /// `game_tick_of_last_fall` for Tormentor.
     pub tormentor: Option<u32>,
 }
 
 impl BossFalls {
+    /// Every view tells of all that befell Roshan up to then, also to who was not there. The Tormentor
+    /// is told of by the event of a fall alone.
+    fn read(&mut self, map: dotaoss_proto::MapId, view: &WorldView) {
+        let lairs = dotaoss_core::map_of(map).lairs;
+        let is_of_roshan = |lair: &&dotaoss_proto::LairView| {
+            let lair = lairs.get(usize::from(lair.lair));
+            lair.is_some_and(|lair| lair.objective == dotaoss_proto::ObjectiveKind::Roshan)
+        };
+        let Some(lair) = view.lairs.iter().find(is_of_roshan) else {
+            return;
+        };
+        let known = lair.alive_known_by;
+        self.roshan = lair.fell_at.map(|fell| (fell.index(), lair.falls));
+        self.is_roshan_back = view
+            .viewer
+            .map_or(known.radiant || known.dire, |team| known.by(team));
+    }
+
     fn record(&mut self, tick: u32, events: &[EventKind]) {
         for event in events {
             if let EventKind::BossFell { objective, .. } = event {
@@ -199,6 +219,7 @@ impl BossFalls {
                     dotaoss_proto::ObjectiveKind::Roshan => {
                         let count = self.roshan.map_or(0, |(_, n)| n).saturating_add(1);
                         self.roshan = Some((tick, count));
+                        self.is_roshan_back = false;
                     }
                     dotaoss_proto::ObjectiveKind::Tormentor => {
                         self.tormentor = Some(tick);
@@ -526,6 +547,7 @@ impl World {
             });
         }
         self.bosses.record(view.game_tick().index(), events);
+        self.bosses.read(self.map, &view);
         self.record_orbs(&view, events);
         on_tick(TickContext {
             rate: self.rate,
@@ -1955,6 +1977,72 @@ mod tests {
             b_demo.tormentor.expect("demo tormentor timer").status,
             TormentorStatus::NotSpawned
         );
+    }
+
+    /// Whoever was not there when Roshan fell is told of it by every view.
+    #[test]
+    fn whoever_comes_back_knows_when_roshan_fell_and_whether_he_is_back() {
+        use dotaoss_proto::{LairView, SeenBy, UnitKind};
+        use gemdota2_ui::hud::RoshanStatus::{Alive, BaseTimer, VariableTimer};
+        let hz = 30;
+        let [base, late] = dotaoss_core::ROSHAN_LAIR.respawn_bounds(2);
+        let viewer = Some(Team::Radiant);
+        let start = Start {
+            match_id: 13,
+            map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate: TickRate::new(30).unwrap(),
+            perspective: Perspective::Team(Team::Radiant),
+            pregame: 0,
+            timeline: Timeline::Arrival,
+        };
+        let fell = 1_000 * hz;
+        let tell = |world: &mut World, seconds: u32, fell_at: Option<u32>, radiant: bool| {
+            let tick = fell + seconds * hz;
+            let lair = LairView {
+                lair: 0,
+                fell_at: fell_at.map(Tick::new),
+                alive_known_by: SeenBy {
+                    radiant,
+                    dire: false,
+                },
+                falls: 2,
+                predicted_respawn_at: None,
+            };
+            let view = WorldView {
+                tick: Tick::new(tick),
+                viewer,
+                lairs: vec![lair],
+                ..WorldView::default()
+            };
+            let at = at_ms(u64::from(tick) * 1_000 / u64::from(hz));
+            let told = world.ingest(at, Arc::new(view), &[], None, Perspectives::RADIANT, |_| {});
+            told.unwrap();
+            let frame = world
+                .sample(at_ms(u64::from(tick) * 1_000 / u64::from(hz) + 1_000))
+                .unwrap();
+            let timer = crate::ui::controls::compute_boss_timers(&frame).roshan;
+            let marks = crate::ui::minimap::unseen_bosses(&frame);
+            let is_marked = marks.iter().any(|(kind, ..)| *kind == UnitKind::Roshan);
+            let timer = timer.unwrap();
+            (timer.status, timer.seconds.map(u32::from), is_marked)
+        };
+        // As another process, which has seen nothing.
+        let mut world = World::start(&start, at_ms(0));
+        let first = tell(&mut world, 10, Some(fell), false);
+        assert_eq!(first, (BaseTimer, Some(base - 10), false));
+        // The same client after a gap in which he fell.
+        let mut world = World::start(&start, at_ms(0));
+        assert_eq!(tell(&mut world, 0, None, true), (Alive, None, true));
+        world.reconnect();
+        let after = tell(&mut world, 10, Some(fell), false);
+        assert_eq!(after, (BaseTimer, Some(base - 10), false));
+        let later = tell(&mut world, base + 5, Some(fell), false);
+        assert_eq!(later, (VariableTimer, Some(late - base - 5), false));
+        // Somebody of the side has seen him since, and does not any more.
+        let seen = tell(&mut world, base + 6, Some(fell), true);
+        assert_eq!(seen, (Alive, None, true));
     }
 
     fn test_player(

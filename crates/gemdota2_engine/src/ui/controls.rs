@@ -309,7 +309,7 @@ impl Controls {
 }
 
 /// Derive stock Roshan & Tormentor timer states cleanly from `dotaoss_core` map/lair rules,
-/// match tick rate, day/night schedule, Aegis carriers, and observed `BossFell` events.
+/// match tick rate, day/night schedule, Aegis carriers, and what is known of their falls.
 pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
     let map = dotaoss_core::map_of(frame.map_id());
     let hz = u32::from(frame.rate().per_second()).max(1);
@@ -354,11 +354,8 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         } else {
             hud::RoshanPit::Bottom
         };
-        let seen_alive = frame
-            .shop_view()
-            .units
-            .iter()
-            .any(|u| u.kind == UnitKind::Roshan && u.hp > 0);
+        let is_in_sight = |u: &dotaoss_proto::UnitView| u.kind == UnitKind::Roshan && u.hp > 0;
+        let seen_alive = falls.is_roshan_back || frame.shop_view().units.iter().any(is_in_sight);
         let (status, seconds, progress) = match falls.roshan {
             Some((fell, count)) if !seen_alive || now <= fell => {
                 let [base_secs, late_secs] = lair.respawn_bounds(count);
