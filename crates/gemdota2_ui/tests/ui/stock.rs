@@ -5052,7 +5052,10 @@ fn neutral_slot_toggles_passive_and_active_classes_and_hotkey_container() {
     assert!(!has_class(&hud.ui, container, "is_passive"));
     assert!(!has_class(&hud.ui, slot, "is_active"));
     assert!(hud.ui.panel(hotkey_box).unwrap().geometry.visible);
-    assert_eq!(hud.ui.panel(hotkey_text).unwrap().text.as_deref(), Some("G"));
+    assert_eq!(
+        hud.ui.panel(hotkey_text).unwrap().text.as_deref(),
+        Some("G")
+    );
 
     // Aiming / active state: `.is_active` is toggled on the neutral slot and scales `#ItemImage`.
     let mut aiming = active_neutral();
@@ -5086,4 +5089,72 @@ fn neutral_slot_toggles_passive_and_active_classes_and_hotkey_container() {
         "passive neutral item must toggle `.is_passive` on `#inventory_neutral_slot_container`"
     );
     assert!(!hud.ui.panel(hotkey_box).unwrap().geometry.visible);
+}
+
+#[test]
+fn autocast_enabled_emits_particle_scene_quad_with_nonzero_size() {
+    use gemdota2_ui::Ui;
+    use gemdota2_ui::draw::{OffscreenSource, Source};
+    use gemdota2_ui::hud::Automatic;
+    let mut hud = Hud::mount(mount(29), 6).unwrap();
+    let mut slot = AbilitySlot {
+        content: AbilityId::new(1),
+        enabled: true,
+        learned: true,
+        level: 1,
+        max_level: 4,
+        automatic: Some((Automatic::Cast, false)),
+        ..AbilitySlot::default()
+    };
+    let count_autocast_quads = |ui: &Ui| {
+        ui.draw_list()
+            .quads()
+            .iter()
+            .filter(|q| {
+                matches!(
+                    &q.source,
+                    Source::Offscreen(OffscreenSource::ParticleScene { particle: Some(p), .. })
+                        if p.as_ref() == "scenes/hud/autocasting"
+                )
+            })
+            .count()
+    };
+
+    hud.bind(
+        UiTime::ZERO,
+        &HudFacts {
+            abilities: std::slice::from_ref(&slot),
+            ..HudFacts::default()
+        },
+    )
+    .unwrap();
+    hud.ui.flush();
+    assert_eq!(
+        count_autocast_quads(&hud.ui),
+        0,
+        "autocast OFF must emit zero ParticleScene quads"
+    );
+
+    slot.automatic = Some((Automatic::Cast, true));
+    hud.bind(
+        UiTime::from_micros(200_000),
+        &HudFacts {
+            abilities: std::slice::from_ref(&slot),
+            ..HudFacts::default()
+        },
+    )
+    .unwrap();
+    hud.ui.present(UiTime::from_micros(400_000)).unwrap();
+    let ab0 = hud.ui.resolve(hud.ui.root(), "Ability0").unwrap();
+    let ac = hud.ui.resolve(ab0, "AutoCasting").unwrap();
+    let ac_size = hud.ui.panel(ac).unwrap().geometry.content_box.size;
+    assert!(
+        ac_size[0].raw() > 0 && ac_size[1].raw() > 0,
+        "AutoCasting panel must have nonzero content box: {ac_size:?}"
+    );
+    assert_eq!(
+        count_autocast_quads(&hud.ui),
+        1,
+        "autocast ON must emit exactly one scenes/hud/autocasting ParticleScene quad"
+    );
 }

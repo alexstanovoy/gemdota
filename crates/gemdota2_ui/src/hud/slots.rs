@@ -141,6 +141,16 @@ pub(super) fn compose(
             .push("InventoryItem".into());
     }
     let mut ability_panel = stock.layout("DOTAAbilityPanel")?;
+    if let Some(auto_cast) = ability_panel
+        .snippets
+        .iter()
+        .find(|s| s.name == "AutoCastingContents")
+        .map(|s| s.panel.clone())
+        && let Ok(container) = element(root(&mut ability_panel)?, "AutoCastingContainer")
+        && container.children.is_empty()
+    {
+        container.children.extend(auto_cast.children);
+    }
     let make_pips = || -> Vec<heatel::panorama::Panel> {
         (0..MAX_LEVEL_PIPS)
             .map(|i| {
@@ -175,6 +185,7 @@ struct Cell<T> {
     level_up_tab: Option<PanelId>,
     level_up_light: Option<PanelId>,
     level_pips: Vec<PanelId>,
+    auto_casting: Option<PanelId>,
     spell_card: PanelId,
     item: bool,
     external: Option<PanelId>,
@@ -213,6 +224,7 @@ impl<T: Clone + Eq> Cell<T> {
             level_up_tab,
             level_up_light,
             level_pips,
+            auto_casting: ui.resolve(host, "AutoCasting").ok(),
             spell_card: ui.resolve(host, "InvokerSpellCardButton")?,
             item,
             external: None,
@@ -278,6 +290,12 @@ impl<T: Clone + Eq> Cell<T> {
             .is_some_and(|(kind, _)| kind == Automatic::Cast);
         ui.toggle(id, "auto_castable", automatic)?;
         ui.toggle(id, "auto_cast_enabled", is_on(Automatic::Cast))?;
+        if let Some(auto_casting) = self.auto_casting {
+            ui.set_visible(
+                auto_casting,
+                !self.item && present && is_on(Automatic::Cast),
+            )?;
+        }
         ui.toggle(id, "alt_cast_enabled", is_on(Automatic::Alternate))?;
         ui.toggle(id, "activate_to_use", present && value.waits_for_use)?;
         let card = value.spell_card.filter(|_| present);

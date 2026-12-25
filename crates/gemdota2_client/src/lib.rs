@@ -6361,6 +6361,7 @@ impl Client {
             }
             let mut active_ui_fx = BTreeSet::new();
             let mut ui_particle_draws_dropped = 0u64;
+            let before_ui_ptex = self.hydrated.particle_textures.len();
             for ps in detected_offscreen.particle_scenes {
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.particle_scene.",
@@ -6407,6 +6408,9 @@ impl Client {
             }
             self.ui_particle_sims
                 .retain(|key, _| active_ui_fx.contains(key));
+            if self.hydrated.particle_textures.len() != before_ui_ptex {
+                self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+            }
             if ui_particle_draws_dropped > 0 {
                 self.effects.record_draws_dropped(ui_particle_draws_dropped);
             }
@@ -7334,6 +7338,7 @@ fn spawn_ui_particle_sim(
         FxVec3::new(origin[0], origin[1], origin[2]),
         FxQuat::IDENTITY,
     );
+    pts.complete();
     let fx_id = FxEffectId::new(((u64::from(panel_id) + 1) << 32) | (u64::from(idx) + 1))
         .expect("non-zero ui effect id");
     let start = FxStart {

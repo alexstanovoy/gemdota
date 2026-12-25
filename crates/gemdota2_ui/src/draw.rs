@@ -1642,34 +1642,39 @@ fn emit(
         {
             let attrs = parse_scene_panel_attrs(panel, particle_only);
             let source = if is_scene_panel {
-                Source::Offscreen(OffscreenSource::ScenePanel {
+                Some(Source::Offscreen(OffscreenSource::ScenePanel {
                     panel: panel.id,
                     kind: panel.kind.as_str().into(),
                     attrs,
+                }))
+            } else if w.effective_opacity > Ratio::ZERO {
+                attr_any(panel, &["particleName", "particle", "map"]).map(|name| {
+                    Source::Offscreen(OffscreenSource::ParticleScene {
+                        panel: panel.id,
+                        particle: Some(Arc::from(name)),
+                        attrs,
+                    })
                 })
             } else {
-                let particle = attr_any(panel, &["particleName", "particle", "map"]).map(Arc::from);
-                Source::Offscreen(OffscreenSource::ParticleScene {
-                    panel: panel.id,
-                    particle,
-                    attrs,
-                })
+                None
             };
-            w.emit_rect(
-                g.content_box,
-                source,
-                [255; 4],
-                QuadSpec {
-                    uv_q16: PaintRegion::FULL_UV,
-                    radii,
-                    border: [0; 4],
-                    shadow_blur: 0,
-                    shadow_mode: ShadowMode::None,
-                    silhouette: false,
-                    gradient: None,
-                    mask_rect: g.content_box,
-                },
-            );
+            if let Some(source) = source {
+                w.emit_rect(
+                    g.content_box,
+                    source,
+                    [255; 4],
+                    QuadSpec {
+                        uv_q16: PaintRegion::FULL_UV,
+                        radii,
+                        border: [0; 4],
+                        shadow_blur: 0,
+                        shadow_mode: ShadowMode::None,
+                        silhouette: false,
+                        gradient: None,
+                        mask_rect: g.content_box,
+                    },
+                );
+            }
         }
 
         // 5. Native `DOTAHeroHealthBarTicks` vertical HP-segment dividers (driven by CSS color +

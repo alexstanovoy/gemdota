@@ -1033,7 +1033,10 @@ fn pack_scene_and_particle_panels(
                 panel,
                 particle,
                 attrs,
-            }) if available.particle_scene => {
+            }) if available.particle_scene
+                && q.tint[3] > 0
+                && (particle.is_some() || attrs.map.is_some()) =>
+            {
                 let id = *panel;
                 if particle_regions.contains_key(&id)
                     || particle_scenes.len() >= MAX_PARTICLE_SCENES

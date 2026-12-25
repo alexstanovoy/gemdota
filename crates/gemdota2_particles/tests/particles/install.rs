@@ -2269,3 +2269,69 @@ fn a_preview_of_a_line_runs_along_both_sides_of_what_it_reaches() {
 fn a_preview_of_a_wedge_opens_from_the_hand_to_its_far_width() {
     assert_eq!(sides_of_a_line([0., 540.]), [vec![0.], vec![-540., 540.]]);
 }
+
+#[test]
+fn autocasting_square_spawns_and_animates_golden_particles() {
+    let archive = install();
+    let effect = bridge::compile("particles/ui/hud/autocasting_square.vpcf", archive).unwrap();
+    assert!(
+        effect.coverage.program_complete(),
+        "autocasting_square must compile completely: {:?}",
+        effect.coverage
+    );
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+    points.complete();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(1).unwrap(),
+        variation: 1,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    sim.advance(GameTime::from_micros(1_500_000), &points)
+        .unwrap();
+    let m0 = sim.metrics();
+    let mut batches0 = 0usize;
+    let mut samples0 = Vec::new();
+    let mut glow_ring_count = 0usize;
+    let mut ember_ring_count = 0usize;
+    sim.root().render(|batch| {
+        batches0 += 1;
+        let path = batch.system.definition().path.as_ref();
+        for s in batch.samples() {
+            let on_ring = s.position.x.abs() > 25.0 || s.position.y.abs() > 25.0;
+            if on_ring {
+                if path.contains("autocasting_child_embers") {
+                    ember_ring_count += 1;
+                } else if path.contains("autocasting_child") {
+                    glow_ring_count += 1;
+                }
+            }
+            if samples0.len() < 12 {
+                samples0.push((s.position, s.radius, s.alpha, s.color));
+            }
+        }
+    });
+    sim.advance(GameTime::from_micros(2_000_000), &points)
+        .unwrap();
+    let m1 = sim.metrics();
+    let mut samples1 = Vec::new();
+    sim.root().render(|batch| {
+        for s in batch.samples() {
+            if samples1.len() < 12 {
+                samples1.push((s.position, s.radius, s.alpha, s.color));
+            }
+        }
+    });
+    assert!(m0.live > 0 && m1.live > 0, "expected live particles");
+    assert_eq!(
+        batches0, 2,
+        "expected both autocasting_child and autocasting_child_embers batches"
+    );
+    assert!(
+        glow_ring_count > 0 && ember_ring_count > 0,
+        "expected both glow ({glow_ring_count}) and embers ({ember_ring_count}) along the outer square snapshot ring"
+    );
+    assert_ne!(samples0, samples1, "expected particles to move across 0.5s");
+}

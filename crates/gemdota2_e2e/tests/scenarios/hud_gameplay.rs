@@ -323,6 +323,103 @@ fn a_right_click_and_alt_with_the_key_switch_an_ability_that_casts_by_itself() {
     );
 }
 
+/// Verified against Dota 7029 (`autocast/drow_on_f0..f5.png`): enabling autocast instantiates the
+/// stock `AutoCastingContents` (`scenes/hud/autocasting`) particle scene so bright golden sparks
+/// and orange border glow visibly animate around the ability slot border across frames, and hides
+/// again when disabled.
+#[test]
+fn autocast_enabled_renders_spinning_golden_glow_across_frames() {
+    use super::hud_heroes::{demo_of, panel, place_of};
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::HUSKAR);
+    screen.act(Action::Learn(AbilitySlot(1)));
+    for _ in 0..8 {
+        screen.settle();
+    }
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+
+    // Inspect Ability1 (Burning Spears) before enabling autocast.
+    let has_autocasting_panel = |screen: &Screen| {
+        let ui = screen.ui();
+        let ab = panel(ui, &["Ability1"]);
+        ui.resolve(ab, "AutoCasting")
+            .ok()
+            .and_then(|id| ui.panel(id).ok())
+            .map(|p| p.geometry.visible)
+    };
+    let off_visible = has_autocasting_panel(&screen);
+
+    // Enable autocast via Alt+W and let the UI particle scene hydrate and warm up.
+    screen.key("KeyW", alt, true);
+    screen.key("KeyW", alt, false);
+    for _ in 0..24 {
+        screen.settle();
+    }
+    let on_visible = has_autocasting_panel(&screen);
+    let slot_rect = place_of(screen.ui(), panel(screen.ui(), &["Ability1", "ButtonWell"]));
+    let ring_pixels = |screen: &Screen| -> Vec<[u8; 3]> {
+        let [w, h] = [slot_rect[2], slot_rect[3]];
+        let all = screen.colours(slot_rect);
+        let mut ring = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if x < 10 || x + 10 >= w || y < 10 || y + 10 >= h {
+                    ring.push(all[y * w + x]);
+                }
+            }
+        }
+        ring
+    };
+    let golden_count = |pixels: &[[u8; 3]]| {
+        pixels
+            .iter()
+            .filter(|&&[r, g, b]| r > 170 && g > 80 && r > b.saturating_add(45))
+            .count()
+    };
+
+    let f0 = ring_pixels(&screen);
+    screen.save("autocast_glow_f0");
+    for _ in 0..15 {
+        screen.settle();
+    }
+    let f15 = ring_pixels(&screen);
+    screen.save("autocast_glow_f15");
+
+    let changed = f0
+        .iter()
+        .zip(&f15)
+        .filter(|(a, b)| {
+            a[0].abs_diff(b[0]) > 12 || a[1].abs_diff(b[1]) > 12 || a[2].abs_diff(b[2]) > 12
+        })
+        .count();
+
+    // Disable autocast again and verify the particle scene turns off.
+    screen.key("KeyW", alt, true);
+    screen.key("KeyW", alt, false);
+    for _ in 0..15 {
+        screen.settle();
+    }
+    let off_again_visible = has_autocasting_panel(&screen);
+
+    expect(
+        (
+            off_visible,
+            on_visible,
+            golden_count(&f0) > 60,
+            golden_count(&f15) > 60,
+            changed > 60,
+            off_again_visible,
+        ),
+        Expected::contract(
+            "enabled autocast renders stock AutoCasting golden glow that animates between f0 and f15",
+            (Some(false), Some(true), true, true, true, Some(false)),
+        ),
+    );
+}
+
 /// An ability with another way to cast is switched to it by the same hand, and has the turquoise
 /// frame of build 7029 while it is.
 #[test]
@@ -1733,7 +1830,10 @@ fn hovering_inventory_context_menu_entry_shows_opaque_highlight() {
                 hi[c] = hi[c].max(v);
             }
         }
-        let max_spread = (0..3).map(|c| hi[c].saturating_sub(lo[c])).max().unwrap_or(0);
+        let max_spread = (0..3)
+            .map(|c| hi[c].saturating_sub(lo[c]))
+            .max()
+            .unwrap_or(0);
         ([sum[0] / n, sum[1] / n, sum[2] / n], max_spread)
     };
     let (hovered, hover_spread) = stats(sell_rect);
@@ -2151,7 +2251,8 @@ fn neutral_slot_shows_bound_hotkey_hides_when_passive_and_highlights_when_aiming
     };
 
     let active_idle_hotkey = (hotkey_visible(&screen), hotkey_text(&screen));
-    let active_idle_passive = has_class(&screen, &["inventory_neutral_slot_container"], "is_passive");
+    let active_idle_passive =
+        has_class(&screen, &["inventory_neutral_slot_container"], "is_passive");
     let active_idle_selected = has_class(&screen, &["inventory_neutral_slot"], "is_active");
     let slot_rect = place_of(screen.ui(), panel(screen.ui(), &["inventory_neutral_slot"]));
     let idle_pixels = screen.colours(slot_rect);

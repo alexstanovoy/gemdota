@@ -2351,4 +2351,40 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn autocasting_scene_extracts_camera_and_active_square_emitter() {
+        let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let core_dir = dir.parent().expect("dota parent").join("core");
+        let mut install = Install::open(&dir)
+            .expect("open install")
+            .with_core(&core_dir)
+            .expect("open core");
+        let closure = PanoramaClosure::walk(&install).expect("walk panorama closure");
+        let refs = discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
+        assert!(
+            refs.maps.contains_key("scenes/hud/autocasting"),
+            "Panorama scene discovery must find scenes/hud/autocasting"
+        );
+        install
+            .push_fallback_overlay("maps/scenes/hud/autocasting.vpk")
+            .expect("push autocasting overlay");
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let (cameras, particles) = extract_scene_world_entities(
+            &install,
+            "maps/scenes/hud/autocasting/world.vwrld_c",
+            &BTreeSet::new(),
+            &mut plan,
+        );
+        assert!(
+            cameras.iter().any(|c| c.name == "camera_1"),
+            "expected camera_1 in scenes/hud/autocasting"
+        );
+        assert!(
+            particles
+                .iter()
+                .any(|p| p.path == "particles/ui/hud/autocasting_square.vpcf" && p.active),
+            "expected active autocasting_square emitter"
+        );
+    }
 }
