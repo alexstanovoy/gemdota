@@ -15,3 +15,18 @@ DOTASettingsEnum .EnumButton {
 #SettingsPopupHost.Closing #BlurBackground {
     z-index: 1;
 }
+
+/* A picture of the film that the game shows beside the keys of the abilities: the dark mark of the game
+   with a fire behind it. Placed and coloured by a frame of it. */
+#PortraitGlow {
+    width: 100%;
+    height: 100%;
+    background-color: gradient( radial, 50% 62%, 0% 0%, 58% 58%, from( #d03a10 ), color-stop( 0.35, #a01c04 ), color-stop( 0.75, #3c0400 ), to( #0a0000 ) );
+}
+
+#PortraitMark {
+    width: 100px;
+    height: 100px;
+    margin: 21px 0px 0px 20px;
+    wash-color: #000000;
+}

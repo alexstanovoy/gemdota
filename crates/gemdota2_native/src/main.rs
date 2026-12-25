@@ -33,8 +33,8 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{ModifiersState, PhysicalKey},
     window::{CursorGrabMode, CursorIcon, CustomCursor, Fullscreen, Window, WindowId},
 };
@@ -42,6 +42,9 @@ use winit::{
 use launch::{Launch, Opening, WindowOptions};
 
 const INITIAL_SIZE: [u32; 2] = [1280, 720];
+
+/// A frame of a client that does not wait for the display: a fresh one of the game has `fps_max 120`.
+const FRAME_UNSYNCED: Duration = Duration::from_nanos(1_000_000_000 / 120);
 
 #[expect(clippy::disallowed_methods, reason = "native monotonic clock port")]
 fn stamp(origin: Instant) -> HostTime {
@@ -487,6 +490,23 @@ impl WindowHost {
     }
 }
 
+impl WindowHost {
+    /// The display holds back the frames that wait for it. Of the others there are as many as in a
+    /// fresh client of the game, and not as many as the machine can make.
+    fn ask_for_next_frame(&self, event_loop: &ActiveEventLoop, began: EngineInstant) {
+        let is_synced = self.presenter.present_mode_setting().is_vsync();
+        if is_synced {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        } else {
+            let next = self.origin + Duration::from_nanos(began.nanos()) + FRAME_UNSYNCED;
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+        }
+    }
+}
+
 impl ApplicationHandler for WindowHost {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -509,7 +529,7 @@ impl ApplicationHandler for WindowHost {
             Some("gemdota2-native"),
         ))
         .expect("GPU device");
-        let state = SurfaceState::new(surface, ctx, dims).expect("surface config");
+        let mut state = SurfaceState::new(surface, ctx, dims).expect("surface config");
         let supported_present_modes = state
             .supported_present_modes()
             .iter()
@@ -521,6 +541,7 @@ impl ApplicationHandler for WindowHost {
             local_server_address: self.local_server.clone(),
             supported_present_modes,
         });
+        state.set_present_mode(present_mode_to_wgpu(self.presenter.present_mode_setting()));
         self.refresh_recordings();
         self.presenter.set_incremental_shader_precompile(true);
         self.presenter
@@ -701,6 +722,7 @@ impl ApplicationHandler for WindowHost {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let began = self.now();
                 if let Err(err) = self.presenter.forecast_audio() {
                     tracing::warn!(error = %err, "audio forecast error");
                 }
@@ -762,11 +784,17 @@ impl ApplicationHandler for WindowHost {
                 {
                     tracing::warn!(error = %err, "audio recover error");
                 }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                self.ask_for_next_frame(event_loop, began);
             }
             _ => {}
+        }
+    }
+
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        if let StartCause::ResumeTimeReached { .. } = cause
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
         }
     }
 }

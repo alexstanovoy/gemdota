@@ -98,6 +98,13 @@ impl MenuCapabilities {
         self.vsync_on_mode().is_some() && self.vsync_off_mode().is_some()
     }
 
+    /// What a fresh client of the game has: frames that do not wait for the display.
+    #[must_use]
+    fn fresh_present_mode(&self) -> Option<PresentModeSetting> {
+        let first = || self.supported_present_modes.first().copied();
+        self.vsync_off_mode().or_else(first)
+    }
+
     #[must_use]
     pub fn vsync_on_mode(&self) -> Option<PresentModeSetting> {
         [PresentModeSetting::Fifo, PresentModeSetting::FifoRelaxed]
@@ -297,7 +304,7 @@ impl Default for MenuStage {
             selection: None,
             locale: None,
             capabilities: MenuCapabilities::default(),
-            present_mode: PresentModeSetting::Fifo,
+            present_mode: PresentModeSetting::Immediate,
             settings_open: false,
             settings_closed_at: None,
             pending_settings_open: false,
@@ -631,10 +638,7 @@ impl MenuStage {
         let offered = |caps: &MenuCapabilities| (caps.can_toggle_vsync(), caps.owns_window());
         let is_offer_changed = offered(&caps) != offered(&self.capabilities);
         self.capabilities = caps;
-        if let Some(mode) = self
-            .capabilities
-            .vsync_on_mode()
-            .or_else(|| self.capabilities.supported_present_modes.first().copied())
+        if let Some(mode) = self.capabilities.fresh_present_mode()
             && !self
                 .capabilities
                 .supported_present_modes
@@ -797,7 +801,11 @@ impl MenuStage {
     pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
         self.settings_store.set_dropdown(
             "DisplayModeDropDown",
-            if fullscreen { "no_border" } else { "window" },
+            if fullscreen {
+                store::FULLSCREEN
+            } else {
+                "window"
+            },
         );
     }
 
@@ -1946,7 +1954,7 @@ impl MenuStage {
                     }
                     ResetScope::Video => {
                         self.settings_store.reset_video();
-                        if let Some(mode) = self.capabilities.vsync_on_mode()
+                        if let Some(mode) = self.capabilities.fresh_present_mode()
                             && self.present_mode != mode
                         {
                             self.present_mode = mode;
@@ -1956,9 +1964,6 @@ impl MenuStage {
                     ResetScope::Audio => {
                         audio.set_gains(AudioGains::default());
                         self.settings_store.reset_audio();
-                    }
-                    ResetScope::PingWheel => {
-                        self.settings_store.reset_ping_wheel();
                     }
                 }
                 self.sync_settings_values(camera, audio, keys)?;

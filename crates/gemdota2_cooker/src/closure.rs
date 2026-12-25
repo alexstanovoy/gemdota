@@ -318,6 +318,7 @@ pub const CUSTOM_MENU_IMAGE_PATHS: &[&str] = &[
     "panorama/images/textures/miniprofile_rock_psd.vtex_c",
     "panorama/images/textures/miniprofile_rock_darker_psd.vtex_c",
     "panorama/images/custom_game/empty_slot_avatar_png.vtex_c",
+    "panorama/images/logos/dota_logo_psd.vtex_c",
 ];
 
 /// Stock Dota 7029 world-space overhead healthbar art used natively by

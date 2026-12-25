@@ -147,7 +147,6 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
         (ResetScope::Hotkeys, "HotkeysSection"),
         (ResetScope::Video, "GraphicsSection"),
         (ResetScope::Audio, "AudioSection"),
-        (ResetScope::PingWheel, "CommunicationWheelSection"),
     ]
     .into_iter()
     .map(|(scope, section)| {
@@ -300,7 +299,25 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
         );
     }
 
-    // 3. All 4 ResetDefaultsButton scopes are visible, hittable, and activate end-to-end.
+    // There are no wheels here to set up, so their section with its button is not offered at all.
+    let ui = rig.menu.settings_ui().expect("settings ui");
+    let wheels = ui
+        .resolve(ui.root(), "CommunicationWheelSection")
+        .expect("the section of the wheels");
+    let is_offered = |row: &gemdota2_ui::Panel| {
+        let resets = row
+            .classes
+            .iter()
+            .any(|class| class == "ResetDefaultsButton");
+        resets && row.geometry.visible
+    };
+    let offered = ui.descendants(wheels).expect("its rows").iter();
+    expect(
+        offered.filter(|row| is_offered(row)).count(),
+        Expected::contract("no button for what does nothing", 0),
+    );
+
+    // 3. All 3 ResetDefaultsButton scopes are visible, hittable, and activate end-to-end.
     expect(
         rig.keys.chord_for_action("HeroAttack").is_some(),
         Expected::contract("default keymap binds HeroAttack", true),
@@ -319,16 +336,6 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
         Expected::contract("audio gains mutated before reset", true),
     );
     for (scope, section, btn) in reset_targets {
-        if scope == ResetScope::PingWheel {
-            // There are no wheels here to set up, so the section is not offered at all.
-            let ui = rig.menu.settings_ui().expect("settings ui");
-            let is_shown = ui.panel(btn).expect("btn").geometry.visible;
-            expect(
-                is_shown,
-                Expected::contract("no button for what does nothing", false),
-            );
-            continue;
-        }
         rig.menu
             .select_settings_section(section)
             .expect("select section");

@@ -446,7 +446,8 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         ),
     );
 
-    // Switch to GraphicsSection -> Rendering subsection and click VSyncToggle -> switches Fifo -> Immediate!
+    // Switch to GraphicsSection -> Rendering subsection and click VSyncToggle -> switches Immediate -> Fifo:
+    // the game comes without waiting for the screen.
     expect(
         menu.select_settings_subsection("#dota_settings_rendering")
             .unwrap(),
@@ -483,10 +484,10 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     expect(
         (menu.present_mode(), cmds),
         Expected::contract(
-            "toggling VSyncToggle switches PresentModeSetting Fifo -> Immediate and emits HostCommand::SetPresentMode",
+            "toggling VSyncToggle switches PresentModeSetting Immediate -> Fifo and emits HostCommand::SetPresentMode",
             (
-                PresentModeSetting::Immediate,
-                vec![HostCommand::SetPresentMode(PresentModeSetting::Immediate)],
+                PresentModeSetting::Fifo,
+                vec![HostCommand::SetPresentMode(PresentModeSetting::Fifo)],
             ),
         ),
     );

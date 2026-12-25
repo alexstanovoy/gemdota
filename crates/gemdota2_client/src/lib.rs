@@ -3365,14 +3365,14 @@ impl Client {
         self.menu.settings_open()
     }
 
-    /// Count stock images in the mounted `PopupSettingsReborn` draw list whose pack assets are
-    /// still `Pending` (or `>= 1` if Settings is not yet mounted while a pack is mounted).
     /// The settings that the window has for the player to change.
     #[must_use]
     pub fn shown_settings(&self) -> Vec<gemdota2_ui::menu::Field> {
         self.menu.shown_settings()
     }
 
+    /// Count stock images in the mounted `PopupSettingsReborn` draw list whose pack assets are
+    /// still `Pending` (or `>= 1` if Settings is not yet mounted while a pack is mounted).
     #[must_use]
     pub fn settings_pending_images(&self) -> usize {
         let Some((pack, assets)) = self.session.app().pack().zip(self.session.app().assets())

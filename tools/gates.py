@@ -183,7 +183,7 @@ ALLOWED_CUSTOM_UI_ASSETS = {
     "crates/gemdota2_ui/assets/menu/queue.css": "Home matchmaking queue card layout CSS",
     "crates/gemdota2_ui/assets/menu/queue.xml": "Home matchmaking & Play queue card shell (uses stock Play button & dotastyles)",
     "crates/gemdota2_ui/assets/menu/queue_controls.css": "Stock dotastyles ButtonPrimary Green/Red gradient rules for queue controls",
-    "crates/gemdota2_ui/assets/menu/settings.css": "Declarative PopupSettingsReborn overlay rules",
+    "crates/gemdota2_ui/assets/menu/settings.css": "Declarative PopupSettingsReborn overlay rules, and a still in place of the film beside the keys of abilities",
 }
 
 # G41: Exact reviewed CSS selector-block (`{`) counts for custom stylesheets under
@@ -199,7 +199,7 @@ ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
     "crates/gemdota2_ui/assets/menu/pregame.css": 3,
     "crates/gemdota2_ui/assets/menu/queue.css": 55,
     "crates/gemdota2_ui/assets/menu/queue_controls.css": 7,
-    "crates/gemdota2_ui/assets/menu/settings.css": 3,
+    "crates/gemdota2_ui/assets/menu/settings.css": 5,
 }
 
 # G42: Universal game-rule ItemId constants permitted in product runtime code.

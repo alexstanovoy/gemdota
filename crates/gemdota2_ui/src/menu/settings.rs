@@ -52,7 +52,6 @@ pub enum ResetScope {
     Hotkeys,
     Video,
     Audio,
-    PingWheel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,18 +278,18 @@ fn prepare_controls(node: &mut Xml, accept: &impl Fn(&str) -> bool, locale: &cra
         if child.kind == "DOTASettingsKeyBinder"
             && let Some(bind) = child.attr("bind").map(str::to_owned)
         {
-            let needs_title = match child.attr("text") {
-                None | Some("") => true,
-                Some(t) if t.starts_with('#') => locale.token(t).is_err(),
-                Some(_) => false,
+            // The game goes by the key that is bound, and takes the text of the layout without a name
+            // for that alone.
+            let of_key = format!("#dota_settings_bind_{bind}");
+            let is_named = match child.attr("text") {
+                None | Some("") => false,
+                Some(text) if text.starts_with('#') => locale.token(text).is_ok(),
+                Some(_) => true,
             };
-            if needs_title {
-                let candidate = format!("#dota_settings_bind_{bind}");
-                if locale.token(&candidate).is_ok() {
-                    set_attr(child, "text", candidate);
-                } else {
-                    set_attr(child, "text", humanize_identifier(&bind));
-                }
+            if locale.token(&of_key).is_ok() {
+                set_attr(child, "text", of_key);
+            } else if !is_named {
+                set_attr(child, "text", humanize_identifier(&bind));
             }
         }
         prepare_controls(child, accept, locale);
@@ -308,8 +307,15 @@ fn collect_subsections(node: &Xml, out: &mut Vec<String>) {
     }
 }
 
+fn own_style() -> StyleInclude {
+    StyleInclude {
+        path: "s2r://panorama/styles/gemdota/settings.css".into(),
+    }
+}
+
 fn prepare_ability_bar_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
     let mut layout = stock.layout("DOTAAbilityBarSettings")?;
+    layout.styles.push(own_style());
     let slot_snippet = layout
         .snippets
         .iter()
@@ -337,6 +343,25 @@ fn prepare_ability_bar_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama:
         if let Ok(inv) = element(tree, inv_id) {
             set_attr(inv, "bind", inv_id);
         }
+    }
+    // The mark of the game burns there in a film of a kind that nothing here can read. Its picture
+    // stands for it, over the light that comes through.
+    if let Ok(film) = element(tree, "PortraitMovie") {
+        let mark = Xml {
+            kind: "Image".into(),
+            id: Some("PortraitMark".into()),
+            attributes: vec![Attribute {
+                name: "src".into(),
+                value: "panorama/images/logos/dota_logo_psd.vtex".into(),
+            }],
+            ..Xml::default()
+        };
+        *film = Xml {
+            kind: "Panel".into(),
+            id: Some("PortraitGlow".into()),
+            children: vec![mark],
+            ..Xml::default()
+        };
     }
     Ok(layout)
 }
@@ -418,9 +443,7 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
         nav_items.push(sub_box);
     }
     element(tree, "SettingsNavigationButtonsContainer")?.children = nav_items;
-    layout.styles.push(StyleInclude {
-        path: "s2r://panorama/styles/gemdota/settings.css".into(),
-    });
+    layout.styles.push(own_style());
     let mut doc = if stock.has_asset("panorama/styles/popups/popup_manager.vcss_c") {
         let mut host_styles = vec![StyleInclude {
             path: "s2r://panorama/styles/popups/popup_manager.css".into(),
@@ -874,13 +897,23 @@ impl Settings {
                     .filter(|_| id != subsection);
             }
         }
+        let is_idle = |id| {
+            let count = counts.get(&id);
+            count.is_some_and(|&[all, working]| all > 0 && working == 0)
+        };
         for row in rows.iter().filter(|row| row.id != subsection) {
-            let is_idle = |id| {
-                counts
-                    .get(&id)
-                    .is_some_and(|&[all, working]| all > 0 && working == 0)
-            };
-            if is_idle(row.id) && !row.parent.is_some_and(|parent| idle.contains(&parent)) {
+            if !is_idle(row.id) || row.parent.is_some_and(|parent| idle.contains(&parent)) {
+                continue;
+            }
+            // An empty column keeps the other as wide as it is, and the name of a whole subsection
+            // stays where the settings beside it go.
+            let has_class = |row: &crate::Panel, class| row.classes.iter().any(|own| own == class);
+            let inside = || rows.iter().filter(|inner| inner.parent == Some(row.id));
+            let is_name = |inner: &&crate::Panel| has_class(inner, "SettingsSectionSubtitle");
+            if has_class(row, "SettingsSectionColumn") || inside().any(|inner| is_name(&inner)) {
+                let rest = inside().filter(|inner| !is_name(inner));
+                idle.extend(rest.map(|inner| inner.id));
+            } else {
                 idle.insert(row.id);
             }
         }
@@ -889,8 +922,8 @@ impl Settings {
             let inside = rows.iter().filter(|inner| inner.parent == Some(row.id));
             let parts: Vec<_> = inside
                 .map(|inner| {
-                    let is_idle = idle.contains(&inner.id);
-                    let part = Part::of(inner, rows, is_idle, counts.contains_key(&inner.id));
+                    let is_used = counts.contains_key(&inner.id);
+                    let part = Part::of(inner, rows, is_idle(inner.id), is_used);
                     (inner.id, part)
                 })
                 .collect();
@@ -1048,19 +1081,18 @@ impl Settings {
         for (panel_id, kind, name, classes) in &body_descendants {
             let p = ui.panel(*panel_id)?;
             if kind == "Button" && classes.iter().any(|c| c == "ResetDefaultsButton") {
-                let scope = if p.attr("onactivate").is_some_and(|a| a.contains("Video")) {
-                    ResetScope::Video
-                } else if p.attr("onactivate").is_some_and(|a| a.contains("Audio")) {
-                    ResetScope::Audio
-                } else if p
-                    .attr("onactivate")
-                    .is_some_and(|a| a.contains("PingWheel"))
-                {
-                    ResetScope::PingWheel
-                } else {
-                    ResetScope::Hotkeys
-                };
-                reset_buttons.push((*panel_id, scope));
+                let resets = |what| p.attr("onactivate").is_some_and(|does| does.contains(what));
+                // There are no wheels here to set up, and their button has nothing to bring back.
+                if !resets("PingWheel") {
+                    let scope = if resets("Video") {
+                        ResetScope::Video
+                    } else if resets("Audio") {
+                        ResetScope::Audio
+                    } else {
+                        ResetScope::Hotkeys
+                    };
+                    reset_buttons.push((*panel_id, scope));
+                }
                 continue;
             }
             if name.as_deref() == Some("ApplyResolutionButton") {
