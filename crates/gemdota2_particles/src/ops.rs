@@ -60,7 +60,7 @@ impl PointVector {
         match self {
             Self::Literal(value) => *value,
             Self::Components(inputs) => {
-                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                let at = cx.scalars(points);
                 Vec3::new(
                     inputs[0].eval(&at, cx.rng),
                     inputs[1].eval(&at, cx.rng),
@@ -71,7 +71,7 @@ impl PointVector {
             Self::ControlPoint { cp, scale } => points[*cp].pos * *scale,
             Self::ControlPointDelta { cp, from } => points[*cp].pos - points[*from].pos,
             Self::Input(input) => {
-                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                let at = cx.scalars(points);
                 input.eval(&at, cx.rng)
             }
         }
@@ -227,6 +227,27 @@ pub(crate) struct PreContext<'a> {
     pub(crate) rng: &'a mut SplitMix64,
 }
 
+impl PreContext<'_> {
+    /// What of a particle is asked for is that of the eldest, and it is at its beginning before any
+    /// is born.
+    fn scalars<'a>(&self, points: &'a ControlPoints) -> ScalarContext<'a> {
+        let system = ScalarContext::of_system(points, self.system_age, self.end_cap_age);
+        let eldest = self.pool.age.first().zip(self.pool.lifetime.first());
+        match eldest {
+            Some((age, lifetime)) => ScalarContext {
+                age: age + self.interval,
+                lifetime: *lifetime,
+                ..system
+            },
+            None if self.pool.emitted() == 0 => ScalarContext {
+                lifetime: f32::INFINITY,
+                ..system
+            },
+            None => system,
+        }
+    }
+}
+
 impl PreEmission {
     /// The control points it reads, which must hold a value for it to run.
     pub(crate) fn reads(&self) -> CpMask {
@@ -330,7 +351,7 @@ impl PreEmission {
                 interpolation,
                 mapping,
             } => {
-                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                let at = cx.scalars(points);
                 let [a, b] = values.each_ref().map(|v| v.eval(&at, cx.rng));
                 let value = mapping.map(operation.evaluate(a, b));
                 let mut pos = points[*cp].pos;
@@ -440,7 +461,7 @@ impl PreEmission {
                 };
                 let turn = turn_by(angles.to_array());
                 let target = head.map_or(turn, |head| points[head].orientation * turn);
-                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                let at = cx.scalars(points);
                 let share = if *once {
                     1.0
                 } else {
@@ -510,7 +531,7 @@ impl PreEmission {
                     EndCapPhase::InEndCap => cx.end_cap_age,
                     EndCapPhase::Always | EndCapPhase::BeforeEndCap => cx.system_age,
                 };
-                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                let at = cx.scalars(points);
                 if age >= duration.eval(&at, cx.rng) {
                     return Applied::Stop {
                         destroy: *destroy,
@@ -538,7 +559,7 @@ impl PreEmission {
                     delta.z = 0.0;
                 }
                 if let Some(dir) = delta.try_normalize() {
-                    let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                    let at = cx.scalars(points);
                     let t = interpolation.eval(&at, cx.rng).clamp(0., 1.);
                     let old = points[*output].orientation;
                     if *avoid_singularity
@@ -4179,8 +4200,13 @@ impl Operator {
                 let target = path.evaluate(context.points, share, context.seed);
                 let max = max_distance.eval(&at, &mut rng).max(0.);
                 let strength = cohesion.eval(&at, &mut rng).clamp(0., 1.);
-                let offset = particle.pool.pos[index] - target;
-                particle.pool.pos[index] = target + offset.clamp_length_max(max) * (1. - strength);
+                // Where it was is held as well, or what it lets go between two steps would come out on
+                // the way from where it was born.
+                let pool = &mut particle.pool;
+                for place in [&mut pool.pos[index], &mut pool.prev_pos[index]] {
+                    let offset = *place - target;
+                    *place = target + offset.clamp_length_max(max) * (1. - strength);
+                }
             }
             Self::BasicMovement {
                 gravity,

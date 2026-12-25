@@ -199,6 +199,16 @@ fn normalized(v:vec3<f32>)->vec3<f32>{
     if d>0. {return scale(v,divide(1.,d));}
     return vec3(0.);
 }
+// No further from `middle` than `most`, and `share` of what is left of the way.
+fn held(middle:vec3<f32>,place:vec3<f32>,most:f32,share:f32)->vec3<f32>{
+    var delta=add3(place,-middle);
+    let sq=squared(delta);
+    if sq>product(most,most){
+        let d=root(sq);
+        delta=scale(vec3(divide(delta.x,d),divide(delta.y,d),divide(delta.z,d)),most);
+    }
+    return add3(middle,scale(delta,share));
+}
 fn rotation(v:vec3<f32>,w:f32,r:vec3<f32>)->vec3<f32>{
     let c=scale(cross3(v,r),2.);
     return add3(add3(r,scale(c,w)),cross3(v,c));
@@ -631,13 +641,8 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                 p.alpha2=clamp(interpolate(p.alpha2,interpolate(op.a,op.b,op.c),op.d),0.,1.);
             }
             case 38u:{
-                var delta=add3(p.position,-xyz);
-                let sq=squared(delta);
-                if sq>product(op.d,op.d){
-                    let d=root(sq);
-                    delta=scale(vec3(divide(delta.x,d),divide(delta.y,d),divide(delta.z,d)),op.d);
-                }
-                p.position=add3(xyz,scale(delta,op.e));
+                p.position=held(xyz,p.position,op.d,op.e);
+                p.previous=held(xyz,p.previous,op.d,op.e);
             }
             case 39u:{
                 let d=root(squared(p.velocity));

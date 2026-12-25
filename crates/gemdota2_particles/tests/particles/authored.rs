@@ -1872,3 +1872,91 @@ fn an_initializer_of_an_old_system_runs_if_one_of_its_fields_is_not_given_yet() 
     let speed_first = place("C_INIT_InitialVelocityNoise", away, "C_INIT_RingWave", ring);
     assert_close(speed_first.with_z(0.).length(), 50.);
 }
+
+fn advance_to(sim: &mut CpuParticleSim, milliseconds: i64, points: &ControlPoints) {
+    let at = GameTime::from_micros(milliseconds * 1000);
+    sim.advance(at, points).unwrap();
+}
+
+/// The front of Tidebringer's water: what moves the points it is strung between goes by the share
+/// of a life that has gone by, which the engine takes from the first particle of the system.
+#[test]
+fn a_point_goes_from_one_place_to_another_in_the_life_of_the_eldest_particle() {
+    let share = Object::from([("m_nType", Value::from("PF_TYPE_PARTICLE_AGE_NORMALIZED"))]);
+    let system = Authored::new(1)
+        .with(
+            "m_PreEmissionOperators",
+            "C_OP_SetControlPointToVectorExpression",
+            &[
+                ("m_nExpression", "VECTOR_EXPRESSION_LERP".into()),
+                ("m_nOutputCP", Value::Int(3)),
+                ("m_vInput1", place(1)),
+                ("m_vInput2", place(2)),
+                ("m_flLerp", share.into()),
+            ],
+        )
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[
+                ("m_nOutputField", Value::Int(1)),
+                ("m_InputValue", Value::Float(1.)),
+            ],
+        )
+        .with("m_Operators", "C_OP_Decay", &[]);
+    let points = points(&[(1, Vec3::X * 100.), (2, Vec3::X * 500.)]);
+    let mut sim = system.start(&points);
+    let mut seen = Vec::new();
+    for milliseconds in [0, 250, 500, 750, 1500, 1750] {
+        advance_to(&mut sim, milliseconds, &points);
+        let point = CpIndex::new(3).unwrap();
+        seen.push(sim.root().control_points()[point].pos.x);
+    }
+    assert_eq!(seen, [100., 200., 300., 400., 500., 500.]);
+}
+
+/// Spray is born between where its parent was and where it is. One that a path carries was on the
+/// path as well: the engine puts both of its places there.
+#[test]
+fn what_a_path_carries_lets_its_spray_go_where_the_path_is_now() {
+    let ends = [
+        ("m_nStartControlPointNumber", Value::Int(1)),
+        ("m_nEndControlPointNumber", Value::Int(2)),
+    ];
+    let front = Authored::new(4).with(
+        "m_Operators",
+        "C_OP_MaintainSequentialPath",
+        &[
+            ("m_flNumToAssign", Value::Float(4.)),
+            ("m_PathParams", Object::from(ends).into()),
+        ],
+    );
+    let mut spray = Authored::new(1);
+    let burst = Object::from([
+        ("_class", Value::from("C_OP_InstantaneousEmitter")),
+        ("m_nParticlesToEmit", Value::Int(16)),
+        ("m_flStartTime", Value::Float(0.4)),
+    ]);
+    spray
+        .0
+        .insert("m_Emitters", Value::Array(vec![burst.into()]));
+    let spray = spray.with(
+        "m_Initializers",
+        "C_INIT_CreateFromParentParticles",
+        &[("m_bRandomDistribution", Value::Bool(true))],
+    );
+    let across = |x: f32| points(&[(1, Vec3::X * x), (2, Vec3::new(x, 300., 0.))]);
+    let mut sim = started(&Family::new(front, spray), &across(0.));
+    advance_to(&mut sim, 250, &across(0.));
+    // The spray comes on the way there.
+    advance_to(&mut sim, 500, &across(100.));
+    let [spray] = sim.root().children() else {
+        panic!("one system below it");
+    };
+    let places = spray.particles().pos();
+    assert_eq!(places.len(), 16);
+    assert!(
+        places.iter().all(|at| (at.x - 100.).abs() < 1e-3),
+        "{places:?}"
+    );
+}
