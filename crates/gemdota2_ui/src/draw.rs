@@ -1005,7 +1005,15 @@ fn emit_blur_composite(
             }
             None
         }
-        Some(Brush::Gradient(grad)) => Some(grad.on(panel)),
+        Some(Brush::Gradient(grad)) => {
+            // The blur reaches past the panel, and the brush does not.
+            let whole = scissor(viewport, g.transform.bounds(g.rect));
+            let [whole, blurred] = [whole, bounds_q6].map(|[x0, y0, x1, y1]| Rect {
+                origin: [x0, y0].map(U::from_raw),
+                size: [x1 - x0, y1 - y0].map(U::from_raw),
+            });
+            Some(grad.on_part(panel, whole, blurred))
+        }
         None => None,
     };
     tint[3] = div_round(i64::from(tint[3]) * i64::from(g.opacity.raw()), 65536) as u8;
@@ -1616,7 +1624,9 @@ fn emit(
         let is_scene_panel = matches!(
             panel.kind.as_str(),
             "DOTAPortrait" | "DOTALargeModelLoadout"
-        ) || (panel.kind == "DOTAScenePanel" && !is_particle_scene);
+        ) || (panel.kind == "DOTAScenePanel" && !is_particle_scene)
+            // The game draws the units of the strip on one canvas under their frames.
+            || (panel.kind == "DOTAMultiUnitFrame" && panel.attr("unit").is_some());
         if (is_scene_panel || is_particle_scene)
             && g.content_box.size[0] > U::ZERO
             && g.content_box.size[1] > U::ZERO
@@ -2111,7 +2121,12 @@ impl Writer<'_> {
                     }
                     text_gradient
                 }
-                Some(Brush::Gradient(g)) => Some(g.on(self.panel)),
+                // The renderer spreads the brush of a text over all of its glyphs by itself.
+                Some(Brush::Gradient(g)) if is_glyph => Some(g.on(self.panel)),
+                Some(Brush::Gradient(g)) => {
+                    let whole = self.panel.geometry.rect;
+                    Some(g.on_part(self.panel, whole, spec.mask_rect))
+                }
                 None => text_gradient,
             }
         };

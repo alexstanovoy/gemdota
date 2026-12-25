@@ -1,6 +1,6 @@
 //! Fixed-point parser for Valve Panorama CSS `gradient(linear, ...)` and `gradient(radial, ...)`.
 use crate::{
-    Color, LayoutUnit as U, Length, Panel,
+    Color, LayoutUnit as U, Length, Panel, Rect,
     geometry::div_round,
     style::{Ratio, color},
 };
@@ -38,6 +38,31 @@ impl Gradient {
             let pixels = i64::from(panel.style.scale[axis].apply(*pixels).raw());
             let side = i64::from(panel.geometry.rect.size[axis].raw()).max(1);
             *share = share.saturating_add(div_round(pixels << 16, side));
+        }
+        shares
+    }
+
+    /// The same in shares of a `part` that is drawn by itself, where the panel takes up `whole`.
+    pub(crate) fn on_part(&self, panel: &Panel, whole: Rect, part: Rect) -> OverlayGradient {
+        let mut shares = self.on(panel);
+        let of_part = |axis: usize, share: i32, from: U| {
+            let place = i64::from(share) * i64::from(whole.size[axis].raw());
+            let from = i64::from(from.raw()) << 16;
+            div_round(place - from, i64::from(part.size[axis].raw()).max(1))
+        };
+        for (index, point) in shares.points_q16.iter_mut().enumerate() {
+            let axis = index % 2;
+            // The second point of a radial one is told from its first.
+            let is_told_from_corner = !shares.radial || index < 2;
+            let from = if is_told_from_corner {
+                part.origin[axis] - whole.origin[axis]
+            } else {
+                U::ZERO
+            };
+            *point = of_part(axis, *point, from);
+        }
+        for (axis, radius) in shares.radii_q16.iter_mut().enumerate() {
+            *radius = of_part(axis, *radius, U::ZERO);
         }
         shares
     }

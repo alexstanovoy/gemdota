@@ -699,3 +699,82 @@ fn a_button_that_is_seen_through_is_drawn_as_one_picture() {
     ];
     assert_eq!(seen.map(|css| layers(&css)), [1, 0, 0]);
 }
+
+/// The gear of the stock menu is 27 pixels wide in a button of 32 by 57, and in build 7029 it shows no
+/// more than the middle of the brush.
+#[test]
+fn a_brush_is_spread_over_the_whole_panel_however_small_its_picture_is() {
+    let brush = |gradient: &str| {
+        let css = format!(
+            "#Gear{{width:32px;height:57px;background-repeat:no-repeat;
+            background-image:url(\"s2r://panorama/images/gear_png.vtex\");
+            background-position:50% 50%;background-size:27px;
+            opacity-brush:gradient({gradient},from(#697078),to(#383c40));}}"
+        );
+        let ui = mount_at(1080, &css, vec![styled("Gear", "", Vec::new())]);
+        let drawn = ui.draw_list();
+        let mut quads = drawn.quads().iter();
+        let picture = quads.find(|quad| matches!(quad.source, Source::Image(_)));
+        let brush = picture.expect("the gear is drawn").opacity_brush;
+        brush.expect("under its brush")
+    };
+    // In pixels down from the top of the picture, which is 15 below that of the button.
+    let pixels = |share: i32| (f64::from(share) / 65536.0 * 27.0).round();
+    let [_, begins, _, ends] = brush("linear,0% 0%,0% 100%").points_q16.map(pixels);
+    assert_eq!([begins, ends], [-15.0, 42.0]);
+    let radial = brush("radial,50% 50%,0% 0%,50% 100%");
+    let middle = radial.points_q16.map(|share| f64::from(share) / 65536.0);
+    assert!((middle[1] - 0.5).abs() < 0.001, "{middle:?}");
+    assert_eq!(middle[2..], [0.0, 0.0]);
+    assert_eq!(radial.radii_q16.map(pixels), [16.0, 57.0]);
+}
+
+/// Stock blurs pictures that a brush lets fade out, and the blur reaches past the edges of the panel.
+#[test]
+fn a_blurred_panel_has_its_brush_where_the_panel_is() {
+    let css = "#Glow{width:200px;height:40px;margin-left:100px;background-color:white;
+        blur:gaussian(4px);opacity-brush:gradient(linear,0% 0%,100% 0%,from(#fff),to(#fff0));}";
+    let ui = mount_at(1080, css, vec![styled("Glow", "", Vec::new())]);
+    let drawn = ui.draw_list();
+    let mut quads = drawn.quads().iter();
+    let glow = quads.find(|quad| matches!(quad.source, Source::Offscreen(_)));
+    let glow = glow.expect("the blurred panel is drawn");
+    let brush = glow.opacity_brush.expect("under its brush");
+    let [[left, _], [right, _], ..] = glow
+        .corners
+        .map(|corner| corner.map(|v| f64::from(v) / 64.0));
+    assert!(left < 100.0 && right > 300.0, "{left} {right}");
+    let pixels = |share: i32| (left + f64::from(share) / 65536.0 * (right - left)).round();
+    let [begins, _, ends, _] = brush.points_q16.map(pixels);
+    assert_eq!([begins, ends], [100.0, 300.0]);
+}
+
+/// The renderer spreads the brush of a text over all of its letters, so each has that of the panel.
+#[test]
+fn the_letters_of_a_text_share_the_brush_of_their_panel() {
+    let word = Panel {
+        kind: "Label".into(),
+        id: Some("Word".into()),
+        attributes: vec![Attribute {
+            name: "text".into(),
+            value: "VIDEO".into(),
+        }],
+        ..Panel::default()
+    };
+    let css = "#Word{width:240px;height:40px;font-size:28px;
+        opacity-brush:gradient(linear,0% 0%,100% 0%,from(#fff),to(#fff0));}";
+    let mut ui = mount_at(1080, css, vec![word]);
+    let mut fonts = Fonts::default();
+    let game = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    let font = std::fs::read(game.join("panorama/fonts/radiancem-regular.otf")).unwrap();
+    fonts.add_opentype(font.into()).unwrap();
+    ui.set_fonts(Arc::new(fonts));
+    ui.flush();
+    let drawn = ui.draw_list();
+    let letters = drawn.quads().iter();
+    let letters = letters.filter(|quad| matches!(quad.source, Source::Glyph { .. }));
+    let brushes: Vec<_> = letters
+        .map(|letter| letter.opacity_brush.expect("a brush").points_q16)
+        .collect();
+    assert_eq!(brushes, [[0, 0, 65536, 0]; 5]);
+}
