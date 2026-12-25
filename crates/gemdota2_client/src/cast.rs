@@ -2684,10 +2684,7 @@ impl Cast {
                 {
                     *pose_errors = pose_errors.saturating_add(1);
                 }
-                if picker
-                    .consider(obs.id, mesh, sampler.local(), z, 0)
-                    .is_err()
-                {
+                if picker.consider(obs.id, mesh, sampler.local(), z).is_err() {
                     *pick_errors = pick_errors.saturating_add(1);
                 } else {
                     picked_with_mesh = true;
@@ -2711,7 +2708,7 @@ impl Cast {
                     .and_then(|m| m.bounds_height.or(m.health_bar_offset))
                     .map(i32::from)
                     .unwrap_or_else(|| (radius.raw >> 16).saturating_mul(2).max(1));
-                picker.consider_bounds(obs.id, z, radius, Fixed::from_int(cooked_h), 0);
+                picker.consider_bounds(obs.id, z, radius, Fixed::from_int(cooked_h));
             }
         }
     }

@@ -86,6 +86,8 @@ mod scenarios {
     mod pack_cache;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod panorama_hud;
+    #[cfg(feature = "cook")]
+    mod picking;
     mod playout;
     mod pointer;
     mod presentation_streams;

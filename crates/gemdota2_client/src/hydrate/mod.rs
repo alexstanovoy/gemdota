@@ -10,9 +10,10 @@ use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::learn_face;
 use gemdota2_anim::{BonePose, Rotation, SequenceGraph};
 use gemdota2_assets::{
-    Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor,
-    MinimapIcon, Model, NamedParticle, Pack, Scale, SourceModel, SourcePanorama, SourceParticle,
-    SourceSound, Texture, World,
+    Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame,
+    MatchDescriptor, MinimapIcon, Model, NamedParticle, Pack, Scale, SourceModel, SourcePanorama,
+    SourceParticle, SourceSound, Texture, World,
+    dota_7029_constants::SELECTION_HITBOX_SETS,
     model::Lod,
     texture::{Class, Role},
     world::WorldLighting,
@@ -327,7 +328,7 @@ pub fn sequence_graph(
     parsed
 }
 
-/// The hitboxes particles and clicks land on, by the name stock models give them.
+/// The hitboxes particles land on, by the name stock models give them. Clicks have sets of their own.
 const HITBOX_SET: &str = "default";
 
 /// The boxes particles cover a body with, each in the space of its bone, at the size the model
@@ -370,27 +371,10 @@ pub fn pick_mesh(
     {
         return cached.clone();
     }
-    let built = PickMesh::from_model(
-        template,
-        scale_q16,
-        model,
-        graph,
-        lod,
-        model.default_mask,
-        HITBOX_SET,
-    )
-    .or_else(|_| {
-        PickMesh::from_model(
-            template,
-            scale_q16,
-            model,
-            graph,
-            lod,
-            model.default_mask,
-            "select_low",
-        )
-    })
-    .ok();
+    let mask = model.default_mask;
+    let built = SELECTION_HITBOX_SETS.iter().find_map(|set| {
+        PickMesh::from_model(template, scale_q16, model, graph, lod, mask, set).ok()
+    });
     if let Some(cache) = hydrated.cache_for(pack)
         && let Ok(mut state) = cache.state.lock()
     {

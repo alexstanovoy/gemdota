@@ -130,15 +130,19 @@ impl Player {
     }
 
     fn nearest_creep(&mut self) -> UnitView {
+        self.nearest(UnitKind::CreepMelee)
+    }
+
+    /// The enemy of a kind that is closest to the hero.
+    pub fn nearest(&mut self, kind: UnitKind) -> UnitView {
         let hero = self.hero();
         let at = self.ear.now();
         let snap = self.ear.client.match_snapshot(at);
         let frame = snap.frame.as_ref().expect("a match in view");
         let units = frame.units().map(|unit| unit.observation());
-        let creeps =
-            units.filter(|unit| unit.team == Team::Dire && unit.kind == UnitKind::CreepMelee);
-        let nearest = creeps.min_by_key(|unit| unit.pos.distance_squared(hero.pos));
-        nearest.expect("a creep").clone()
+        let enemies = units.filter(|unit| unit.team == Team::Dire && unit.kind == kind);
+        let nearest = enemies.min_by_key(|unit| unit.pos.distance_squared(hero.pos));
+        nearest.expect("an enemy").clone()
     }
 
     /// An enemy creep beside the hero that the next blow kills.

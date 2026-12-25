@@ -150,16 +150,6 @@ impl Camera {
         let sy = i32::try_from(py).ok()?;
         Some(([sx, sy], depth))
     }
-
-    fn project(&self, point: Vector) -> Option<[i64; 2]> {
-        let [x, y, depth] = local(self.axes, sub(point, self.eye.0));
-        if depth <= 0 {
-            return None;
-        }
-        let pixel =
-            |v: i64| i64::try_from(i128::from(v) * i128::from(self.focal) / i128::from(depth)).ok();
-        Some([pixel(x)?, pixel(-y)?])
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -334,35 +324,13 @@ fn entry(start: Vector, end: Vector, bounds: [Vector; 2]) -> Option<u64> {
     Some(near as u64)
 }
 
-struct Bounds {
-    min: [i64; 2],
-    max: [i64; 2],
-}
-
-impl Bounds {
-    fn include(&mut self, p: [i64; 2]) {
-        for (i, value) in p.into_iter().enumerate() {
-            self.min[i] = self.min[i].min(value);
-            self.max[i] = self.max[i].max(value);
-        }
-    }
-    fn distance(&self, point: [i64; 2]) -> u128 {
-        let squared = |i: usize| {
-            let d = i128::from(self.min[i]) + i128::from(self.max[i]) - 2 * i128::from(point[i]);
-            d.unsigned_abs().saturating_pow(2)
-        };
-        squared(0).saturating_add(squared(1))
-    }
-}
-
-type BodyRank = (u128, bool, u8, EntityId);
 pub struct Picker<'f, 'w> {
     frame: &'f WorldFrame<'w>,
     camera: &'f Camera,
     point: [i64; 2],
     end: Vector,
-    body: Option<(BodyRank, u64)>,
-    building: Option<(u64, EntityId)>,
+    /// How far off the nearest unit under the cursor is, and which it is.
+    nearest: Option<(u64, EntityId)>,
     active_unit: Option<EntityId>,
 }
 
@@ -390,8 +358,7 @@ impl<'w> WorldFrame<'w> {
             camera,
             point,
             end,
-            body: None,
-            building: None,
+            nearest: None,
             active_unit: None,
         })
     }
@@ -518,13 +485,14 @@ impl Picker<'_, '_> {
         ))
     }
 
+    /// Whether the cursor is on the boxes of a unit in this pose. Of all that it is on, the one whose
+    /// box begins nearest to the eye is picked, whoever that is.
     pub fn consider(
         &mut self,
         id: EntityId,
         mesh: &mut PickMesh,
         pose: &[BonePose],
         height: Fixed,
-        preference: u8,
     ) -> Result<(), PickError> {
         let Some(sample) = self.frame.unit(id) else {
             return Ok(());
@@ -540,11 +508,6 @@ impl Picker<'_, '_> {
         });
         let yaw = [[x, y, 0], [-y, x, 0], [0, 0, ONE]];
         let root = [transform.xy[0], transform.xy[1], height.raw].map(i64::from);
-        let mut best = None;
-        let mut screen = Bounds {
-            min: [i64::MAX; 2],
-            max: [i64::MIN; 2],
-        };
         for hit in &mesh.volumes {
             let joint = mesh.joints[hit.bone];
             if joint.scale <= 0 {
@@ -561,17 +524,9 @@ impl Picker<'_, '_> {
                 .map(|corner| corner.map(|c| (i64::from(c) * i64::from(joint.scale)) >> 16));
             let unproject = |p| local(basis, sub(p, origin));
             if let Some(depth) = entry(unproject(self.camera.eye.0), unproject(self.end), corners) {
-                best = Some(best.map_or(depth, |old: u64| old.min(depth)));
-            }
-            for bits in 0usize..8 {
-                let vertex = from_fn(|i| corners[(bits >> i) & 1][i]);
-                if let Some(p) = self.camera.project(add(origin, world(basis, vertex))) {
-                    screen.include(p);
-                }
+                self.record_hit(id, depth);
             }
         }
-        let Some(depth) = best else { return Ok(()) };
-        self.record_hit(unit, id, depth, screen, preference);
         Ok(())
     }
 
@@ -583,13 +538,11 @@ impl Picker<'_, '_> {
         height: Fixed,
         radius: Fixed,
         vertical_extent: Fixed,
-        preference: u8,
     ) {
         let Some(sample) = self.frame.unit(id) else {
             return;
         };
-        let unit = sample.observation();
-        if unit.hp <= 0 {
+        if sample.observation().hp <= 0 {
             return;
         }
         let transform = sample.transform();
@@ -599,54 +552,20 @@ impl Picker<'_, '_> {
         let corners = [[-r, -r, 0], [r, r, h]];
         let local_eye = sub(self.camera.eye.0, origin);
         let local_end = sub(self.end, origin);
-        let Some(depth) = entry(local_eye, local_end, corners) else {
-            return;
-        };
-        let mut screen = Bounds {
-            min: [i64::MAX; 2],
-            max: [i64::MIN; 2],
-        };
-        for bits in 0usize..8 {
-            let vertex = from_fn(|i| corners[(bits >> i) & 1][i]);
-            if let Some(p) = self.camera.project(add(origin, vertex)) {
-                screen.include(p);
-            }
+        if let Some(depth) = entry(local_eye, local_end, corners) {
+            self.record_hit(id, depth);
         }
-        self.record_hit(unit, id, depth, screen, preference);
     }
 
-    fn record_hit(
-        &mut self,
-        unit: &dotaoss_proto::UnitView,
-        id: EntityId,
-        depth: u64,
-        screen: Bounds,
-        preference: u8,
-    ) {
-        if dotaoss_core::kind_def(unit.kind).structure {
-            let rank = (depth, id);
-            if self.building.is_none_or(|prior| rank < prior) {
-                self.building = Some(rank);
-            }
-        } else if screen.min[0] <= screen.max[0] {
-            let rank = (
-                screen.distance(self.point),
-                unit.hero.is_none(),
-                preference,
-                id,
-            );
-            if self.body.is_none_or(|(prior, _)| rank < prior) {
-                self.body = Some((rank, depth));
-            }
+    fn record_hit(&mut self, id: EntityId, depth: u64) {
+        let hit = (depth, id);
+        if self.nearest.is_none_or(|nearest| hit < nearest) {
+            self.nearest = Some(hit);
         }
     }
 
     pub fn hit(&self) -> Option<Picked> {
-        let id = match (self.body, self.building) {
-            (Some((_, body)), Some((front, id))) if front < body => id,
-            (Some(((_, _, _, id), _)), _) | (_, Some((_, id))) => id,
-            _ => return None,
-        };
+        let (_, id) = self.nearest?;
         Some(Picked {
             stamp: self.frame.presented(),
             id,

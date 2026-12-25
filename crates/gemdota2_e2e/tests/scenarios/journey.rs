@@ -126,7 +126,7 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
     let mut ray = frame
         .picker(&camera, [960, 540], Fixed::from_int(512))
         .unwrap();
-    ray.consider(id, &mut boxes, graph.bind_pose(), Fixed::ZERO, 0)
+    ray.consider(id, &mut boxes, graph.bind_pose(), Fixed::ZERO)
         .unwrap();
     let attack = ray.context(LOCAL, AllyClick::Follow).unwrap();
     let sent = player.act(attack);

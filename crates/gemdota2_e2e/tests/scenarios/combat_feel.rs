@@ -6,4 +6,5 @@ mod duel;
 mod floaters;
 mod items;
 mod live;
+mod picks;
 mod ring;

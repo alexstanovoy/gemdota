@@ -101,7 +101,7 @@ fn picking_the_stock_tower_box_selects_the_displayed_tower_before_the_ground() {
         let mut pick = frame
             .picker(&camera, pixels, Fixed::from_int(depth))
             .unwrap();
-        pick.consider(id, &mut hitboxes, graph.bind_pose(), Fixed::ZERO, 0)
+        pick.consider(id, &mut hitboxes, graph.bind_pose(), Fixed::ZERO)
             .unwrap();
         pick.hit()
     };
@@ -365,7 +365,7 @@ fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
     let mut pick = frame
         .picker(&camera, [960, 540], Fixed::from_int(512))
         .unwrap();
-    pick.consider(id, &mut shape, graph.bind_pose(), Fixed::ZERO, 0)
+    pick.consider(id, &mut shape, graph.bind_pose(), Fixed::ZERO)
         .unwrap();
     let hit = pick.hit().expect("hero under cursor");
     let sent = player.act(hit.cast(slot));
@@ -469,7 +469,6 @@ fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() 
                 &mut mesh,
                 graph.bind_pose(),
                 Fixed::ZERO,
-                0,
             )
             .unwrap();
         }

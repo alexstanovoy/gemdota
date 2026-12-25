@@ -193,7 +193,7 @@ impl Bench {
         let mut ray = ray.expect("a ray to the ground");
         for &body in bodies {
             let [radius, height] = [48, 200].map(Fixed::from_int);
-            ray.consider_bounds(body, Fixed::ZERO, radius, height, 0);
+            ray.consider_bounds(body, Fixed::ZERO, radius, height);
         }
         match self.router.release(&ray) {
             Ok(Some(input)) => input.into(),

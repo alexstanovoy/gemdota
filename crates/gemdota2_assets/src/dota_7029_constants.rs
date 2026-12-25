@@ -23,6 +23,13 @@ pub const FOW_FADE_IN_RATE: i64 = 4;
 /// [source: convar:fow_degree_fade_out_rate1=4.0]
 pub const FOW_FADE_OUT_RATE: i64 = 4;
 
+// --- Unit selection (Dota 2 7.42a build 7029) ---
+
+/// The hitboxes a unit is pointed at by, and those of a model without them, such as a building.
+/// They are on its root, so what moves on the body does not move them.
+/// [source: binary:select_low]
+pub const SELECTION_HITBOX_SETS: [&str; 2] = ["select_low", "default"];
+
 // --- Camera ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
 
 /// Camera pan speed (`3000.0` world units/sec). [source: convar:dota_camera_speed=3000.0]
