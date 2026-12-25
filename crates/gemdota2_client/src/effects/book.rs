@@ -62,8 +62,10 @@ pub(super) struct Entry {
     pub tree: ParticleTree,
     /// The ability or item whose values its control points are made of.
     pub of: Option<Inflictor>,
-    /// Tells it from every other.
+    /// Tells it from every other in pack order.
     pub number: u64,
+    /// Stable causal identity independent of unrelated rows in the binding table.
+    pub seed_key: u64,
 }
 
 impl Entry {
@@ -99,6 +101,8 @@ pub(super) struct Book {
     arrived: Entries,
     /// What each binding of the descriptor is of.
     acts: Vec<Option<Inflictor>>,
+    /// Stable causal seed key for each binding of the descriptor.
+    seed_keys: Vec<u64>,
     /// Bindings of the descriptor, by their place in it, that are in `entries` or never will be.
     read: BTreeSet<usize>,
     trees: BTreeMap<String, ParticleTree>,
@@ -155,6 +159,7 @@ impl Book {
                 .iter()
                 .map(|binding| act(&binding.ability))
                 .collect();
+            self.seed_keys = causal_seed_keys(bindings);
         }
         let mut waits = false;
         for (number, binding) in bindings.iter().enumerate() {
@@ -175,6 +180,7 @@ impl Book {
                     tree,
                     of,
                     number: number as u64,
+                    seed_key: self.seed_keys[number],
                 });
                 let fact = (binding.cue.on, subject);
                 self.arrived
@@ -251,4 +257,112 @@ pub(super) fn is_area(of: Inflictor, name: &str) -> bool {
     let data = ability.key().and_then(dotaoss_core::ability_data);
     data.and_then(|data| data.find(name))
         .is_some_and(|value| value.aoe)
+}
+
+/// Stable causal seed keys for `bindings`, derived solely from each binding's causal identity
+/// `(trigger, subject, ability, path, level, bearers, duplicate ordinal within that tuple)` so
+/// inserting, deleting, or reordering unrelated rows never shifts any untouched binding's RNG seed.
+fn causal_seed_keys(bindings: &[ParticleBinding]) -> Vec<u64> {
+    let mut seen: BTreeMap<(u8, &str, &str, &str, Option<u8>, u8), u32> = BTreeMap::new();
+    bindings
+        .iter()
+        .map(|binding| {
+            let tuple = (
+                binding.cue.on as u8,
+                binding.cue.subject.as_str(),
+                binding.ability.as_str(),
+                binding.path.as_str(),
+                binding.cue.level,
+                binding.cue.bearers as u8,
+            );
+            let ordinal = seen.entry(tuple).or_insert(0);
+            let key = causal_seed_key(binding, *ordinal);
+            *ordinal = ordinal.saturating_add(1);
+            key
+        })
+        .collect()
+}
+
+fn causal_seed_key(binding: &ParticleBinding, dup_ordinal: u32) -> u64 {
+    let mut hasher = blake3::Hasher::new();
+    let feed = |hasher: &mut blake3::Hasher, text: &str| {
+        hasher.update(&(text.len() as u32).to_le_bytes());
+        hasher.update(text.as_bytes());
+    };
+    hasher.update(&[binding.cue.on as u8]);
+    feed(&mut hasher, &binding.cue.subject);
+    feed(&mut hasher, &binding.ability);
+    feed(&mut hasher, &binding.path);
+    hasher.update(&[binding.cue.level.unwrap_or(0), binding.cue.bearers as u8]);
+    hasher.update(&dup_ordinal.to_le_bytes());
+    let hash = hasher.finalize();
+    let low = hash.as_bytes()[..8].try_into();
+    u64::from_le_bytes(low.expect("eight bytes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gemdota2_assets::{Bearers, Until};
+
+    fn binding(on: Trigger, subject: &str, ability: &str, path: &str) -> ParticleBinding {
+        ParticleBinding {
+            ability: ability.to_owned(),
+            path: path.to_owned(),
+            set: gemdota2_assets::Link::particle(path, Class::Hero).expect("link"),
+            cue: Cue {
+                on,
+                subject: subject.to_owned(),
+                level: None,
+                bearers: Bearers::All,
+                delay: None,
+                until: Until::Itself,
+                is_cut: false,
+                points: Vec::new(),
+                caught: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn causal_seed_key_is_invariant_to_inserting_removing_or_reordering_unrelated_rows() {
+        let target = binding(
+            Trigger::Cast,
+            "zuus_arc_lightning",
+            "zuus_arc_lightning",
+            "particles/units/heroes/hero_zuus/zuus_arc_lightning.vpcf",
+        );
+        let extra_a = binding(
+            Trigger::Cast,
+            "invoker_emp",
+            "invoker_emp",
+            "particles/units/heroes/hero_invoker/invoker_emp.vpcf",
+        );
+        let extra_b = binding(
+            Trigger::Effect,
+            "modifier_dark_seer_ion_shell",
+            "dark_seer_ion_shell",
+            "particles/units/heroes/hero_dark_seer/dark_seer_ion_shell.vpcf",
+        );
+
+        let alone = causal_seed_keys(std::slice::from_ref(&target))[0];
+        let after_insert = causal_seed_keys(&[extra_a.clone(), extra_b.clone(), target.clone()])[2];
+        let after_reorder = causal_seed_keys(&[extra_b, target.clone(), extra_a])[1];
+
+        assert_eq!(alone, after_insert);
+        assert_eq!(alone, after_reorder);
+    }
+
+    #[test]
+    fn duplicate_bindings_for_same_tuple_receive_distinct_causal_seed_keys() {
+        let first = binding(
+            Trigger::Cast,
+            "invoker_ice_wall",
+            "invoker_ice_wall",
+            "particles/units/heroes/hero_invoker/invoker_ice_wall.vpcf",
+        );
+        let second = first.clone();
+        let keys = causal_seed_keys(&[first, second]);
+        assert_ne!(keys[0], keys[1]);
+    }
 }

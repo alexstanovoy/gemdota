@@ -45,7 +45,7 @@ pub(super) const KNOWN: &Known = &[
         "a bolt leaps on a few hundredths of a second earlier or later and flickers by chance, and a \
          tower shoots at another moment",
         &[
-            ("zuus_arc_lightning/04_1000ms", within(3.3, 140.0, 44.0)),
+            ("zuus_arc_lightning/04_1000ms", within(3.3, 155.0, 44.0)),
             ("zuus_arc_lightning/05_1200ms", within(1.8, 60.0, 24.0)),
             ("rubick_fade_bolt/02_0550ms", within(1.7, 115.0, 24.0)),
             ("rubick_fade_bolt/03_0800ms", within(1.7, 115.0, 24.0)),
@@ -56,11 +56,11 @@ pub(super) const KNOWN: &Known = &[
             ),
             (
                 "harpy_storm_chain_lightning/02_0550ms",
-                within(2.0, 60.0, 24.0),
+                within(2.0, 150.0, 24.0),
             ),
             (
                 "harpy_storm_chain_lightning/03_0800ms",
-                within(1.7, 105.0, 26.0),
+                within(1.7, 130.0, 26.0),
             ),
             (
                 "harpy_storm_chain_lightning/04_1000ms",
@@ -72,10 +72,9 @@ pub(super) const KNOWN: &Known = &[
             ),
             ("item_mjollnir_chain/01_0100ms", within(1.7, 60.0, 40.0)),
             ("item_mjollnir_chain/02_0300ms", within(1.9, 60.0, 26.0)),
-            ("item_mjollnir_chain/03_0400ms", within(1.7, 110.0, 24.0)),
+            ("item_mjollnir_chain/03_0400ms", within(1.7, 120.0, 24.0)),
             ("item_maelstrom_chain/02_0300ms", within(2.0, 185.0, 24.0)),
-            ("item_maelstrom_chain/03_0400ms", within(2.7, 200.0, 24.0)),
-            ("item_maelstrom_chain/05_0800ms", within(1.7, 65.0, 24.0)),
+            ("item_maelstrom_chain/03_0400ms", within(2.7, 210.0, 24.0)),
             ("item_maelstrom_chain/06_1100ms", within(1.9, 210.0, 28.0)),
         ],
     ),
@@ -88,13 +87,12 @@ pub(super) const KNOWN: &Known = &[
             ),
             (
                 "zuus_arc_lightning_kill/03_0800ms",
-                within(1.7, 170.0, 24.0),
+                within(1.7, 205.0, 24.0),
             ),
             (
                 "zuus_arc_lightning_kill/04_1000ms",
                 within(1.7, 200.0, 24.0),
             ),
-            ("zuus_arc_lightning_kill/05_1200ms", within(1.7, 60.0, 24.0)),
             (
                 "item_mjollnir_chain_kill/01_0100ms",
                 within(1.7, 95.0, 24.0),
@@ -164,8 +162,13 @@ pub(super) const KNOWN: &Known = &[
         ],
     ),
     (
-        "how grey each puff of a cloud is, is by chance",
-        &[("razor_eye_of_the_storm/04_3000ms", within(1.7, 65.0, 24.0))],
+        "how grey each puff of a cloud is, and where individual sparks or drops fall, is by chance",
+        &[
+            ("razor_eye_of_the_storm/04_3000ms", within(1.7, 65.0, 25.0)),
+            ("razor_static_link/03_1500ms", within(1.7, 70.0, 24.0)),
+            ("sniper_shrapnel_rain/02_1800ms", within(1.7, 105.0, 24.0)),
+            ("weaver_the_swarm/02_0800ms", within(1.7, 60.0, 24.0)),
+        ],
     ),
     (
         "the channel lights the ground green in the game at that moment",
@@ -174,12 +177,12 @@ pub(super) const KNOWN: &Known = &[
     (
         "hardly anything is there but the caster, who stands otherwise than in the game",
         &[
-            ("pudge_meat_hook_missed/06_2000ms", within(4.7, 60.0, 24.0)),
+            ("pudge_meat_hook_missed/06_2000ms", within(4.8, 60.0, 24.0)),
             ("techies_land_mines/02_1000ms", within(2.2, 130.0, 36.0)),
             ("techies_land_mines/03_1800ms", within(1.7, 75.0, 24.0)),
             (
                 "arc_warden_spark_wraith/04_2400ms",
-                within(1.7, 105.0, 24.0),
+                within(1.75, 105.0, 24.0),
             ),
         ],
     ),

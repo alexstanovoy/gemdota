@@ -32,8 +32,9 @@ use std::{
     sync::OnceLock,
 };
 
-/// The pack of these stages. The random numbers of an effect start from its place in a pack, so what
-/// is compared with the film of a spell must not share one that grows with them.
+/// The pack of these stages. Each binding derives its particle RNG seed from its own causal
+/// identity rather than its index in the pack, so adding or removing unrelated bindings leaves
+/// every other stage bit-identical.
 fn combat_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
@@ -952,6 +953,53 @@ fn the_glow_of_a_cast_that_the_game_takes_away_at_once_is_gone_once_it_is_over()
         Expected::contract(
             "it is there 0.6 seconds after the order and not at 1.3, a tenth after the cast",
             vec![true, false],
+        ),
+    );
+}
+
+/// Adding unrelated heroes and bindings to a pack must not shift any existing effect's RNG seed or
+/// rendered pixels.
+#[test]
+fn unrelated_bindings_do_not_change_a_fights_picture() {
+    let native = native_harness();
+    let stage = COMBAT_STAGES
+        .iter()
+        .find(|own| own.id == "zuus_arc_lightning")
+        .expect("zuus_arc_lightning stage");
+    let info = summary(stage.id, &stage.recording().replay);
+    let mut base_opts = options_from_replay(resolve_dota_dir(), &info);
+    base_opts.include_audio = false;
+    base_opts.tier = native.asset_tier();
+
+    let mut extra_opts = base_opts.clone();
+    if let HeroSelection::List(ref mut heroes) = extra_opts.heroes {
+        heroes.extend(
+            [
+                "npc_dota_hero_abyssal_underlord",
+                "npc_dota_hero_invoker",
+                "npc_dota_hero_warlock",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        heroes.sort();
+        heroes.dedup();
+    }
+
+    let base_pack = ensure_dual_pack(&base_opts);
+    let extra_pack = ensure_dual_pack(&extra_opts);
+    let _gpu = super::gpu_permit();
+    let base_frame = native
+        .capture_batch(&[stage.spec_after(stage.listed(), &base_pack)])
+        .expect("capture base fight");
+    let extra_frame = native
+        .capture_batch(&[stage.spec_after(stage.listed(), &extra_pack)])
+        .expect("capture fight with extra bindings");
+    expect(
+        base_frame[0].rgba8 == extra_frame[0].rgba8,
+        Expected::contract(
+            "unrelated bindings ahead in the pack leave the rendered frame bit-identical",
+            true,
         ),
     );
 }

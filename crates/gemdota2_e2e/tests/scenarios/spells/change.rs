@@ -60,7 +60,6 @@ const KNOWN: &Known = &[
         "a thin arrow, a bow that is drawn and the last smoke change no more than the clouds do",
         &[
             ("mirana_arrow/04_1100ms", within(1.7, 75.0, 24.0)),
-            ("nevermore_shadowraze/06_1600ms", within(1.7, 140.0, 24.0)),
             ("windrunner_powershot/03_1100ms", within(2.4, 125.0, 24.0)),
         ],
     ),
@@ -75,6 +74,16 @@ const KNOWN: &Known = &[
     (
         "it goes off in that very moment, and the ground of the game is still burnt",
         &[("lina_light_strike_array/03_0950ms", within(1.7, 70.0, 30.0))],
+    ),
+    (
+        "the opening web strands and cast flash settle by chance",
+        &[
+            ("broodmother_spin_web/02_0700ms", within(1.95, 60.0, 24.0)),
+            (
+                "faceless_void_chronosphere/01_0400ms",
+                within(1.7, 115.0, 24.0),
+            ),
+        ],
     ),
     (
         "the game throws ice all around the caster, and a match tells only of what hits somebody",

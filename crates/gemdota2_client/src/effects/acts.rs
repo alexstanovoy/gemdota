@@ -411,7 +411,7 @@ impl EffectStage {
             start: FxStart {
                 at: GameTime::from_micros(start.max(now - MOST_MISSED_MICROS)),
                 id,
-                variation: variation(entry.number, &parties, began),
+                variation: variation(entry.seed_key, &parties, began),
                 held: *until != Until::Itself,
             },
             tree: entry.tree.clone(),
