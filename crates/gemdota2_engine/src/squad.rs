@@ -29,12 +29,15 @@ impl Default for SquadRules {
     }
 }
 
-/// One of the player's own units, dead heroes among them.
+/// One unit controllable by the player, dead heroes among them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Own<'a> {
     pub id: EntityId,
     /// The group its script puts it in.
     pub kind: Option<&'a str>,
+    /// Strictly owned by this seat on its own team (own hero, clones, Spirit Bear, own summons/illusions/courier),
+    /// as opposed to units controllable only via shared-control or Hero Demo cheats.
+    pub is_owned: bool,
     pub is_own_hero: bool,
     pub is_alive: bool,
     pub is_courier: bool,
@@ -236,7 +239,7 @@ impl Squad {
                 unit.is_alive
                     && group.iter().any(|member| match member {
                         Member::Unit(id) => *id == unit.id,
-                        Member::Kind(kind) => Some(kind.as_str()) == unit.kind,
+                        Member::Kind(kind) => unit.is_owned && Some(kind.as_str()) == unit.kind,
                     })
             };
             let units: Vec<_> = own.iter().filter(is_member).map(|unit| unit.id).collect();
@@ -245,10 +248,12 @@ impl Squad {
         }
         let in_hand = own.iter().filter(|unit| self.units.contains(&unit.id));
         let in_hand: Vec<_> = in_hand
-            .map(|unit| match unit.kind.filter(|_| self.rules.by_kind) {
-                Some(kind) => Member::Kind(kind.to_string()),
-                None => Member::Unit(unit.id),
-            })
+            .map(
+                |unit| match unit.kind.filter(|_| self.rules.by_kind && unit.is_owned) {
+                    Some(kind) => Member::Kind(kind.to_string()),
+                    None => Member::Unit(unit.id),
+                },
+            )
             .collect();
         if in_hand.is_empty() {
             return;
@@ -278,7 +283,9 @@ impl Squad {
         units.retain(|&id| is_seen(id));
         if self.rules.adds_summoned
             && let Some(known) = &self.known
-            && units.iter().any(|&id| own.iter().any(|unit| unit.id == id))
+            && units
+                .iter()
+                .any(|&id| own.iter().any(|unit| unit.is_owned && unit.id == id))
         {
             let is_new = |unit: &&Own<'_>| {
                 !known.contains(&unit.id) && !unit.is_left_out && !unit.is_own_hero
@@ -286,7 +293,12 @@ impl Squad {
             let new = ready(own).filter(is_new).map(|unit| unit.id);
             units.extend(new.take(MOST.saturating_sub(units.len())));
         }
-        self.known = Some(own.iter().map(|unit| unit.id).collect());
+        self.known = Some(
+            own.iter()
+                .filter(|unit| unit.is_owned)
+                .map(|unit| unit.id)
+                .collect(),
+        );
         self.keep(units, own);
         if self.units.is_empty()
             && let Some(hero) = hero
@@ -304,7 +316,8 @@ impl Squad {
                 continue;
             }
             // A dead hero is out of sight and keeps its place.
-            let is_gone = |id| Some(id) != hero && !own.iter().any(|unit| unit.id == id);
+            let is_gone =
+                |id| Some(id) != hero && !own.iter().any(|unit| unit.is_owned && unit.id == id);
             let mut bodies = self.bodies.iter_mut();
             let former = bodies.find(|(id, former)| *former == kind && is_gone(*id));
             let Some(former) = former else {
@@ -381,7 +394,96 @@ impl SquadRules {
     }
 }
 
-/// The units that a key steps to: those that live and are no couriers.
+/// The player's own units that a key steps to: those owned by the player that live and are no couriers.
 fn ready<'a, 'b>(own: &'a [Own<'b>]) -> impl Iterator<Item = &'a Own<'b>> {
-    own.iter().filter(|unit| unit.is_alive && !unit.is_courier)
+    own.iter()
+        .filter(|unit| unit.is_owned && unit.is_alive && !unit.is_courier)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn eid(idx: u32) -> EntityId {
+        EntityId::new(idx, 1)
+    }
+
+    fn own_unit<'a>(
+        id: u32,
+        is_owned: bool,
+        is_own_hero: bool,
+        kind: Option<&'a str>,
+        body: Option<BodyKind>,
+    ) -> Own<'a> {
+        Own {
+            id: eid(id),
+            kind,
+            is_owned,
+            is_own_hero,
+            is_alive: true,
+            is_courier: false,
+            is_left_out: false,
+            body,
+        }
+    }
+
+    #[test]
+    fn non_owned_controllable_units_never_pollute_own_squad_or_kind_groups() {
+        let hero_body = Some(BodyKind {
+            hero: Some(HeroId::AXE),
+            template: None,
+        });
+        let own_hero = own_unit(1, true, true, None, hero_body);
+        let own_treant = own_unit(2, true, false, Some("furion_treants"), None);
+        let demo_enemy = own_unit(10, false, false, None, None);
+        let demo_enemy_treant = own_unit(11, false, false, Some("furion_treants"), None);
+        let all = [own_hero, own_treant, demo_enemy, demo_enemy_treant];
+
+        let mut squad = Squad::default();
+        squad.enter(1);
+        squad.set_rules(SquadRules {
+            by_kind: true,
+            adds_summoned: true,
+        });
+
+        // Initial watch: only own hero exists.
+        squad.watch(&[own_hero], Some(eid(1)), |_| true);
+        assert_eq!(squad.units(), &[eid(1)]);
+        assert_eq!(squad.bodies().collect::<Vec<_>>(), vec![eid(1)]);
+
+        // Demo enemy & enemy treant appear: auto-select summoned ignores them.
+        squad.watch(
+            &[own_hero, demo_enemy, demo_enemy_treant],
+            Some(eid(1)),
+            |_| true,
+        );
+        assert_eq!(squad.units(), &[eid(1)]);
+
+        // SelectAll / SelectAllOthers / Tab ignore non-owned units.
+        squad.take_all(&[own_hero, demo_enemy, demo_enemy_treant], true);
+        assert_eq!(squad.units(), &[eid(1)]);
+        squad.take_all(&[own_hero, demo_enemy, demo_enemy_treant], false);
+        assert_eq!(squad.units(), &[eid(1)]);
+        squad.step(&[own_hero, demo_enemy, demo_enemy_treant], true);
+        assert_eq!(squad.units(), &[eid(1)]);
+
+        // Own summon appears: auto-select adds ONLY own_treant.
+        squad.watch(&all, Some(eid(1)), |_| true);
+        assert_eq!(squad.units(), &[eid(1), eid(2)]);
+
+        // Binding own treant to group 0 stores Member::Kind scoped to owned units only.
+        squad.select(eid(2), &all);
+        squad.group(0, GroupAct::Assign, &all);
+        squad.select(eid(1), &all);
+        squad.group(0, GroupAct::Select, &all);
+        assert_eq!(squad.units(), &[eid(2)]);
+
+        // Explicitly selecting demo enemy and binding group 1 recalls demo enemy only.
+        squad.select(eid(10), &all);
+        squad.group(1, GroupAct::Assign, &all);
+        squad.select(eid(1), &all);
+        squad.group(1, GroupAct::Select, &all);
+        assert_eq!(squad.units(), &[eid(10)]);
+    }
 }

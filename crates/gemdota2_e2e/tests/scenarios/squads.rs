@@ -1077,3 +1077,332 @@ fn more_units_than_a_page_holds_have_a_button_for_each_page() {
         Expected::contract("its button shows the rest and leaves the hand", (rest, all)),
     );
 }
+
+/// Spawned Hero Demo ally heroes, enemy heroes, and target dummies are controllable on direct
+/// click/explicit control group, but must never pollute the top-left multi-unit bodies list,
+/// Select All / Select All Others, Tab cycling, Auto-select summoned units, unified Ctrl+orders,
+/// or owned summon control groups.
+#[test]
+fn hero_demo_spawned_heroes_and_dummy_stay_out_of_bodies_and_own_squad() {
+    let _gpu = super::gpu_permit();
+    let mut screen = filmed_demo("npc_dota_hero_furion");
+    let own = own_hero(&screen);
+    let hero_pos = |screen: &Screen, id: EntityId| -> Vec2 {
+        let seen = screen.presenter.match_snapshot(at(screen.now));
+        seen.frame
+            .as_ref()
+            .unwrap()
+            .unit(id)
+            .expect("unit lives")
+            .observation()
+            .pos
+    };
+    let origin = hero_pos(&screen, own);
+    let beside = |dx: i32, dy: i32| Vec2::from_ints(origin.x.to_int() + dx, origin.y.to_int() + dy);
+
+    // Enable auto-select summoned units BEFORE spawning Demo ally, enemy, and dummy.
+    screen
+        .presenter
+        .client_mut()
+        .set_setting("dota_player_add_summoned_to_selection", true);
+    wait(&mut screen, 4);
+    tap(&mut screen, "F1", BARE);
+
+    let invoker = dotaoss_core::HEROES
+        .iter()
+        .find(|h| h.key == "npc_dota_hero_invoker")
+        .unwrap()
+        .id;
+    let jugg = dotaoss_core::HEROES
+        .iter()
+        .find(|h| h.key == "npc_dota_hero_juggernaut")
+        .unwrap()
+        .id;
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: invoker,
+        enemy: false,
+        at: beside(220, 0),
+    }));
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: jugg,
+        enemy: true,
+        at: beside(420, 0),
+    }));
+    screen.act(Action::Setup(Cheat::DemoDummy));
+    wait(&mut screen, 20);
+    screen.save("demo_spawned_heroes_no_bodies");
+
+    let (ally_id, enemy_id) = {
+        let seen = screen.presenter.match_snapshot(at(screen.now));
+        let frame = seen.frame.as_ref().unwrap();
+        let ally = frame
+            .units()
+            .map(|u| u.observation())
+            .find(|u| u.hero == Some(invoker))
+            .expect("spawned ally hero")
+            .id;
+        let enemy = frame
+            .units()
+            .map(|u| u.observation())
+            .find(|u| u.hero == Some(jugg))
+            .expect("spawned enemy hero")
+            .id;
+        (ally, enemy)
+    };
+
+    // 1. Top-left multi-unit bodies list stays hidden; squad.bodies() holds ONLY own hero.
+    let bodies_count = count(&screen, row, 6);
+    let squad_bodies: Vec<EntityId> = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .squad
+        .bodies()
+        .collect();
+    // 2. Auto-select summoned units did NOT add spawned ally, enemy, or dummy to hand.
+    let hand_after_spawn = hand(&screen);
+
+    // 3. SelectAll and SelectAllOthers ignore spawned Demo ally, enemy, and dummy.
+    take_all(&mut screen);
+    let hand_select_all = hand(&screen);
+    give(&mut screen, Input::SelectAll { with_hero: false });
+    let hand_select_others = hand(&screen);
+
+    // 4. Tab cycling from own hero does NOT jump to spawned Demo heroes or dummy.
+    tap(&mut screen, "F1", BARE);
+    tap(&mut screen, "Tab", BARE);
+    let hand_after_tab = hand(&screen);
+
+    expect(
+        (
+            bodies_count,
+            squad_bodies,
+            hand_after_spawn,
+            hand_select_all,
+            hand_select_others,
+            hand_after_tab,
+        ),
+        Expected::contract(
+            "spawned Demo ally/enemy/dummy never enter bodies, auto-select, SelectAll, SelectAllOthers, or Tab",
+            (
+                0,
+                vec![own],
+                (vec![own], Some(own)),
+                (vec![own], Some(own)),
+                (vec![own], Some(own)),
+                (vec![own], Some(own)),
+            ),
+        ),
+    );
+
+    // 5. Direct selection & ordering of the spawned enemy Demo hero still works cleanly.
+    //    Make the spawned enemy invulnerable so our level-30 hero's auto-attacks cannot kill it.
+    let stamp = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .unwrap()
+        .presented();
+    give(&mut screen, Input::Select(stamp, enemy_id));
+    screen.act(Action::UnitCheat {
+        cheat: Cheat::Invulnerable { on: true },
+        skip_own_hero: false,
+    });
+    let enemy_before = hero_pos(&screen, enemy_id);
+    give_order(&mut screen, enemy_id, beside(420, -220));
+    wait(&mut screen, 40);
+    let enemy_moved = distance(hero_pos(&screen, enemy_id), enemy_before) > 80;
+
+    // 6. Explicit Ctrl+2 on the spawned enemy recalls it (matching live Dota 7029), while Ctrl+1
+    //    on own hero recalls ONLY own hero.
+    tap(&mut screen, "Digit2", CTRL);
+    tap(&mut screen, "F1", BARE);
+    tap(&mut screen, "Digit1", CTRL);
+    tap(&mut screen, "Digit2", BARE);
+    let recalled_enemy = hand(&screen);
+    tap(&mut screen, "Digit1", BARE);
+    let recalled_own = hand(&screen);
+
+    expect(
+        (enemy_moved, recalled_enemy, recalled_own),
+        Expected::contract(
+            "spawned enemy can still be commanded and explicitly bound without polluting own group",
+            (
+                true,
+                (vec![enemy_id], Some(enemy_id)),
+                (vec![own], Some(own)),
+            ),
+        ),
+    );
+
+    // 6b. LMB marquee box over own hero + spawned enemy matches live Dota 7029: selects both
+    //     controllable Demo heroes into the strip while keeping top-left bodies hidden, and F1
+    //     or SelectAll immediately returns to own hero only.
+    let box_corners = [[300, 180], [1650, 900]];
+    for (gesture, corner) in [
+        (Gesture::Move, 0),
+        (Gesture::Down, 0),
+        (Gesture::Move, 1),
+        (Gesture::Up, 1),
+    ] {
+        screen.hand(gesture, box_corners[corner]);
+        screen.settle();
+    }
+    wait(&mut screen, 6);
+    let boxed_hand = hand(&screen).0;
+    let bodies_after_box = count(&screen, row, 6);
+    expect(
+        (
+            boxed_hand.contains(&own),
+            boxed_hand.contains(&enemy_id),
+            bodies_after_box,
+        ),
+        Expected::contract(
+            "marquee box over controllable Demo heroes selects them into hand without creating bodies rows",
+            (true, true, 0),
+        ),
+    );
+
+    // 7. Real own summons (Treants) still auto-join selection, appear in SelectAll / SelectAllOthers,
+    //    and respond to unified Ctrl+orders WITHOUT ever pulling in spawned ally/enemy/dummy.
+    tap(&mut screen, "F1", BARE);
+    call_treants(&mut screen);
+    let treants = named(&screen, "treant");
+    let mut own_all = treants.clone();
+    own_all.push(own);
+    own_all.sort();
+    let hand_with_auto_treants = hand(&screen).0;
+
+    take_all(&mut screen);
+    let all_with_treants = hand(&screen).0;
+    give(&mut screen, Input::SelectAll { with_hero: false });
+    let others_with_treants = hand(&screen).0;
+
+    // Unified orders (PlayByAll) move own hero & Treants without moving spawned ally or enemy.
+    let ally_before = hero_pos(&screen, ally_id);
+    let enemy_before2 = hero_pos(&screen, enemy_id);
+    let treant_before = hero_pos(&screen, treants[0]);
+    let stamp = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .unwrap()
+        .presented();
+    give(
+        &mut screen,
+        Input::PlayByAll(stamp, Action::Move(beside(-260, -260))),
+    );
+    wait(&mut screen, 45);
+    let treant_moved_by_all = distance(hero_pos(&screen, treants[0]), treant_before) > 60;
+    let ally_untouched_by_all = distance(hero_pos(&screen, ally_id), ally_before) < 10;
+    let enemy_untouched_by_all = distance(hero_pos(&screen, enemy_id), enemy_before2) < 10;
+    let bodies_still_hidden = count(&screen, row, 6) == 0;
+
+    expect(
+        (
+            hand_with_auto_treants == own_all,
+            all_with_treants == own_all,
+            others_with_treants == treants,
+            treant_moved_by_all,
+            ally_untouched_by_all,
+            enemy_untouched_by_all,
+            bodies_still_hidden,
+        ),
+        Expected::contract(
+            "own summons work normally while spawned Demo ally/enemy stay excluded from own squad and unified orders",
+            (true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::super::{hud_heroes::demo_pack_dir, screen::look_at_page};
+    use super::*;
+    use dotaoss_proto::HeroId;
+    use gemdota2_testkit::capture::PlayedPage;
+
+    const SCREEN: [u32; 2] = [1920, 1080];
+    const ASIDE: [u32; 2] = [960, 700];
+
+    fn mean_diff(a: &[[u8; 3]], b: &[[u8; 3]]) -> f32 {
+        let total: usize = a
+            .iter()
+            .zip(b)
+            .flat_map(|(x, y)| (0..3).map(move |n| usize::from(x[n].abs_diff(y[n]))))
+            .sum();
+        total as f32 / (3 * a.len().max(1)) as f32
+    }
+
+    #[test]
+    fn hero_demo_spawned_heroes_stay_clean_with_smooth_minimap_fow_in_a_browser() {
+        let _gpu = super::super::gpu_permit();
+        let pack = demo_pack_dir();
+        let mut twin = Screen::with_menu(pack, SCREEN);
+        twin.play_demo(HeroId::AXE);
+        twin.hand(Gesture::Move, ASIDE);
+        wait(&mut twin, 30);
+
+        let mut page = PlayedPage::open(pack, "&mode=demo&hero=axe", SCREEN)
+            .expect("open Hero Demo in browser");
+        page.point(ASIDE).expect("park pointer");
+        page.frames(30).expect("let Hero Demo settle");
+
+        // Spawn +ALLY and +ENEMY using the live Hero Demo panel buttons on both Native and WebGPU.
+        for button in ["SpawnAllyButton", "SpawnEnemyButton"] {
+            let px = twin.middle_of(&["HudHeroDemoRoot", button]);
+            twin.hand(Gesture::Move, px);
+            twin.hand(Gesture::Down, px);
+            twin.hand(Gesture::Up, px);
+            wait(&mut twin, 20);
+            page.click(px).expect("click demo spawn button in browser");
+            page.frames(20).expect("let spawned hero settle in browser");
+        }
+        twin.hand(Gesture::Move, ASIDE);
+        wait(&mut twin, 20);
+        page.point(ASIDE).expect("park pointer after spawn");
+        page.frames(20).expect("settle after spawn");
+
+        // Native twin confirms bodies stayed empty and SelectAll keeps only own hero.
+        let bodies_count = count(&twin, row, 6);
+        take_all(&mut twin);
+        let own = own_hero(&twin);
+        expect(
+            (bodies_count, hand(&twin).0),
+            Expected::contract(
+                "no stray bodies rows or squad pollution after clicking +ALLY and +ENEMY",
+                (0, vec![own]),
+            ),
+        );
+
+        // Compare smooth GPU minimap FoW and portrait/bodies regions pixel-by-pixel Native vs WebGPU.
+        let ui = twin.ui();
+        let clamped_rect = |panel: PanelId| {
+            let bounds = ui.panel(panel).expect("panel").geometry.bounds();
+            let px = |u: gemdota2_ui::LayoutUnit| (u.raw() + 32).div_euclid(64);
+            let [across, down] = SCREEN.map(|s| s as i32);
+            let x0 = px(bounds.origin[0]).clamp(0, across);
+            let y0 = px(bounds.origin[1]).clamp(0, down);
+            let x1 = px(bounds.origin[0] + bounds.size[0]).clamp(x0, across);
+            let y1 = px(bounds.origin[1] + bounds.size[1]).clamp(y0, down);
+            [x0, y0, x1 - x0, y1 - y0].map(|n| n as usize)
+        };
+        let minimap_rect = clamped_rect(ui.resolve(ui.root(), "minimap").expect("minimap"));
+        let stats_rect = clamped_rect(
+            ui.resolve(ui.root(), "stats_tooltip_region")
+                .expect("stats_tooltip_region"),
+        );
+        let top_left_bodies = [22, 134, 89, 152];
+        let browser = look_at_page(&mut page, "demo_spawned_clean_fow", SCREEN);
+        let diffs = [minimap_rect, stats_rect, top_left_bodies]
+            .map(|part| mean_diff(&browser(part), &twin.colours(part)));
+        expect_that(
+            diffs,
+            diffs[0] < 4.0 && diffs[1] < 8.0 && diffs[2] < 8.0,
+            "Chromium WebGPU smooth minimap FoW, single-hero portrait stats, and clean top-left match Native Vulkan",
+        );
+        expect(
+            page.errors().expect("read browser console"),
+            Expected::contract("zero browser console errors", Vec::<String>::new()),
+        );
+    }
+}

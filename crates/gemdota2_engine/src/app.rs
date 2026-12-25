@@ -1221,7 +1221,9 @@ impl<S: SessionPort> ClientApp<S> {
                     alloc::vec![None]
                 } else if by_all && is_group_order {
                     let own = world.own_units(slot, &[]);
-                    let own = own.iter().filter(|unit| unit.is_alive && !unit.is_courier);
+                    let own = own
+                        .iter()
+                        .filter(|unit| unit.is_owned && unit.is_alive && !unit.is_courier);
                     own.map(|unit| Some(unit.id)).collect()
                 } else if skip_own_hero {
                     self.squad

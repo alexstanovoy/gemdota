@@ -1091,7 +1091,11 @@ impl World {
         let Some(view) = self.records.back().map(|record| &record.view) else {
             return Vec::new();
         };
-        let hero = view.player(seat).and_then(|player| player.unit);
+        let Some(player) = view.player(seat) else {
+            return Vec::new();
+        };
+        let hero = player.unit;
+        let player_team = player.team;
         let Some(facts) = facts_of(view, self.map, seat) else {
             return Vec::new();
         };
@@ -1102,12 +1106,14 @@ impl World {
                 let at = scripts.binary_search_by(|script| script.name.as_str().cmp(key));
                 at.ok().map(|at| &scripts[at])
             });
+            let is_owned = unit.team == player_team && unit.owner == Some(seat);
             // A hero's second body, or a companion that the game counts as a hero and gives a bag.
             let is_companion = script.is_some_and(|row| row.considered_hero && row.has_inventory);
-            let is_body = (unit.hero.is_some() && !unit.is_illusion) || is_companion;
+            let is_body = is_owned && ((unit.hero.is_some() && !unit.is_illusion) || is_companion);
             Own {
                 id: unit.id,
                 kind: script.and_then(|row| row.selection_group.as_deref()),
+                is_owned,
                 is_own_hero: Some(unit.id) == hero,
                 is_alive: unit.hp > 0,
                 is_courier: unit.kind == dotaoss_proto::UnitKind::Courier,
@@ -1119,7 +1125,7 @@ impl World {
             }
         });
         let mut own: Vec<_> = own.collect();
-        own.sort_by_key(|unit| (!unit.is_own_hero, unit.id));
+        own.sort_by_key(|unit| (!unit.is_own_hero, !unit.is_owned, unit.id));
         own
     }
 
