@@ -256,3 +256,100 @@ fn an_aim_that_is_called_off_leaves_nothing_on_the_ground() {
         Expected::owner("the ground as it was before the key", [true; 3]),
     );
 }
+
+/// Ground-targeted AoE items (such as Starforge, 400-unit radius) project their blue ring cleanly
+/// across both flat ground and sloped ramps without clipping, and clear on Escape.
+#[test]
+fn a_ground_targeted_item_shows_its_blue_circle_on_flat_and_sloped_ground() {
+    let _gpu = gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_obsidian_destroyer");
+    screen.act(Action::Setup(Cheat::AllVision { on: true }));
+    let starforge = dotaoss_core::item_by_key("item_starforge").expect("item_starforge");
+    screen.act(Action::Setup(Cheat::Item { item: starforge }));
+    let settle = |screen: &mut Screen, name: &str| {
+        for _ in 0..30 {
+            screen.settle();
+        }
+        screen.save(name);
+        screen.picture()
+    };
+    let check_spot = |screen: &mut Screen,
+                      tag: &str,
+                      focus: Vec2,
+                      caster: Vec2,
+                      cursor_at: Vec2,
+                      angles: [f32; 4]| {
+        screen.act(Action::Setup(Cheat::Teleport { at: caster }));
+        screen.presenter.focus_point(at(screen.now), focus);
+        screen.hand(Gesture::Move, ASIDE);
+        let before = settle(screen, &format!("aim_item_starforge_{tag}_before"));
+        press(screen, "KeyZ");
+        let cursor_px = pixel(screen, cursor_at, 0);
+        screen.hand(Gesture::Move, cursor_px);
+        let aimed = settle(screen, &format!("aim_item_starforge_{tag}_aimed"));
+        press(screen, "Escape");
+        let cleared = settle(screen, &format!("aim_item_starforge_{tag}_cleared"));
+
+        let before_ref = before.as_slice();
+        let max_blue_gain = |picture: &[u8], [x, y]: [u32; 2], reach: u32| -> i32 {
+            let mut best = i32::MIN;
+            for row in y.saturating_sub(reach)..(y + reach + 1).min(SIZE[1]) {
+                for col in x.saturating_sub(reach)..(x + reach + 1).min(SIZE[0]) {
+                    let first = ((row * SIZE[0] + col) * 4) as usize;
+                    best =
+                        best.max(i32::from(picture[first + 2]) - i32::from(before_ref[first + 2]));
+                }
+            }
+            best
+        };
+        let mean_blue_gain = |picture: &[u8], [x, y]: [u32; 2], reach: u32| -> i32 {
+            let (mut sum, mut count) = (0_i32, 0_i32);
+            for row in y.saturating_sub(reach)..(y + reach + 1).min(SIZE[1]) {
+                for col in x.saturating_sub(reach)..(x + reach + 1).min(SIZE[0]) {
+                    let first = ((row * SIZE[0] + col) * 4) as usize;
+                    sum += i32::from(picture[first + 2]) - i32::from(before_ref[first + 2]);
+                    count += 1;
+                }
+            }
+            sum / count.max(1)
+        };
+        let ring_at = |angle: f32, dist: f32| {
+            let [dx, dy] = [
+                (angle.to_radians().cos() * dist).round() as i32,
+                (angle.to_radians().sin() * dist).round() as i32,
+            ];
+            pixel(screen, cursor_at + Vec2::from_ints(dx, dy), 0)
+        };
+        let ring = angles.map(|angle| max_blue_gain(&aimed, ring_at(angle, 400.0), 10) > 25);
+        let outside =
+            [210.0, 240.0].map(|angle| mean_blue_gain(&aimed, ring_at(angle, 560.0), 4).abs() < 8);
+        let gone = angles.map(|angle| mean_blue_gain(&cleared, ring_at(angle, 400.0), 4).abs() < 8);
+        expect(
+            (tag, ring, outside, gone),
+            Expected::contract(
+                "a 400-unit blue ring on flat and sloped ground, nothing outside, and cleared on Escape",
+                (tag, [true; 4], [true; 2], [true; 4]),
+            ),
+        );
+    };
+
+    let [flat_focus, flat_caster] = aim_places();
+    check_spot(
+        &mut screen,
+        "flat",
+        flat_focus,
+        flat_caster,
+        flat_caster + Vec2::from_ints(360, 40),
+        [45.0, 135.0, 225.0, 315.0],
+    );
+    let [rx, ry] = gemdota2_testkit::capture::world_actors::on_map([-550, -550]);
+    let ramp = Vec2::from_ints(rx, ry);
+    check_spot(
+        &mut screen,
+        "ramp",
+        ramp,
+        ramp + Vec2::from_ints(-280, -80),
+        ramp,
+        [45.0, 135.0, 225.0, 315.0],
+    );
+}

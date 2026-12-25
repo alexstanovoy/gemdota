@@ -301,6 +301,16 @@ fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option
         return None;
     }
     let aimed = target.as_deref().and_then(|&target| view.unit(target));
+    let is_point_only = script.is_some_and(|s| {
+        s.behavior.has(dotaoss_core::Behavior::POINT)
+            && !s.behavior.has(dotaoss_core::Behavior::NO_TARGET)
+            && !s.behavior.has(dotaoss_core::Behavior::UNIT_TARGET)
+    });
+    let at = match point.or(aimed.map(|unit| unit.pos)) {
+        Some(at) => at,
+        None if is_point_only => return None,
+        None => caster.pos,
+    };
     let level = level.or_else(|| level_of(caster, *ability));
     let radius = units(*ability, &OF_STRIKE, level);
     let lasts = millis(*ability, &FOR_STRIKE, level)?;
@@ -309,7 +319,7 @@ fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option
         team: caster.team,
         ability: *ability,
         is_aim: true,
-        at: point.or(aimed.map(|unit| unit.pos)).unwrap_or(caster.pos),
+        at,
         radius: radius.or_else(|| units(*ability, &["radius"], level))?,
         until: now.after(delay + lasts),
     })

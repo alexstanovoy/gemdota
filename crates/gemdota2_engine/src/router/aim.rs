@@ -5,9 +5,9 @@ use super::{
     Vec2, WorldFrame,
     preview::{Figures, Hand},
 };
-use crate::ui::HeroBonusContext;
+use crate::{input::item_at, ui::HeroBonusContext};
 use alloc::{vec, vec::Vec};
-use dotaoss_core::{AbilityData, Dec, ability_data, clamp_to_map};
+use dotaoss_core::{AbilityData, Dec, ItemDef, ability_data, clamp_to_map, item_def};
 use dotaoss_proto::{EntityId, Fixed};
 
 /// A drag that aims a cast, from the press on.
@@ -87,6 +87,8 @@ pub struct CastAim {
     pub caster: Vec2,
     /// Where the drag began, or the caster without one.
     pub start: Vec2,
+    /// Whether the aimed spot is within cast range (or the cast has no fixed cast range).
+    pub in_range: bool,
     pub shape: AimShape,
 }
 
@@ -226,23 +228,33 @@ impl InputRouter {
         })
     }
 
-    /// The ability whose cast waits for its aim.
+    /// The ability or item whose cast waits for its aim.
     fn aimed(&self, frame: &WorldFrame<'_>) -> Option<(Binding, Aimed)> {
         let Intent::Spell(binding) = self.pending.as_ref()?.intent else {
             return None;
         };
-        let CastSlot::Ability(slot) = binding.slot else {
-            return None;
-        };
         let actor = frame.unit(binding.actor)?.observation();
-        let ability = actor.abilities.get(usize::from(slot.0))?;
-        let key = dotaoss_core::ability_def(ability.id)?.key;
+        let (key, source, range) = match binding.slot {
+            CastSlot::Ability(slot) => {
+                let ability = actor.abilities.get(usize::from(slot.0))?;
+                let key = dotaoss_core::ability_def(ability.id)?.key;
+                let source = AimedSource::Ability {
+                    data: ability_data(key)?,
+                    level: usize::from(ability.level?.max(1) - 1),
+                    bonuses: HeroBonusContext::of_unit(frame, actor),
+                };
+                (key, source, ability.range.unwrap_or_default())
+            }
+            CastSlot::Item(slot) => {
+                let item = item_at(actor, binding.seat, slot)?;
+                let data = item_def(item.id)?;
+                (data.key, AimedSource::Item(data), item.range)
+            }
+        };
         let aimed = Aimed {
             key,
-            data: ability_data(key)?,
-            level: usize::from(ability.level?.max(1) - 1),
-            bonuses: HeroBonusContext::of_unit(frame, actor),
-            range: ability.range.unwrap_or_default(),
+            source,
+            range,
             attack: actor.attack_range.to_int(),
         };
         Some((binding, aimed))
@@ -254,6 +266,13 @@ impl InputRouter {
         let unit = frame.unit(binding.actor)?;
         let (caster, cursor) = (unit.position(), ray.ground().ok()?);
         let figures = aimed.figures();
+        let reaches = |target: Vec2| {
+            if aimed.range <= 0 {
+                return true;
+            }
+            let max = i64::from(aimed.range) << Fixed::FRAC_BITS;
+            (target - caster).length_squared() <= max * max
+        };
         if binding.aim == Some(Aim::Vector) {
             let drag = self.pending.as_ref()?.drag?;
             let [start, end] = drag.ends(frame, caster, cursor)?;
@@ -261,6 +280,7 @@ impl InputRouter {
             return Some(vec![CastAim {
                 caster,
                 start,
+                in_range: reaches(start),
                 shape,
             }]);
         }
@@ -274,21 +294,37 @@ impl InputRouter {
         };
         let shapes = figures.shapes(aimed.key, hand).into_iter();
         let start = caster;
-        let aim = |shape| CastAim {
-            caster,
-            start,
-            shape,
+        let aim = |shape| {
+            let spot = match shape {
+                AimShape::Area { at, .. }
+                | AimShape::Around { at, .. }
+                | AimShape::Landing { at, .. } => at,
+                _ => cursor,
+            };
+            CastAim {
+                caster,
+                start,
+                in_range: reaches(spot),
+                shape,
+            }
         };
         Some(shapes.map(aim).collect())
     }
 }
 
-/// What an ability that waits for its aim has by its script and its caster.
+enum AimedSource {
+    Ability {
+        data: &'static AbilityData,
+        level: usize,
+        bonuses: HeroBonusContext,
+    },
+    Item(&'static ItemDef),
+}
+
+/// What an ability or item that waits for its aim has by its script and its caster.
 struct Aimed {
     key: &'static str,
-    data: &'static AbilityData,
-    level: usize,
-    bonuses: HeroBonusContext,
+    source: AimedSource,
     range: i32,
     attack: i32,
 }
@@ -298,7 +334,14 @@ impl Aimed {
         Figures {
             range: self.range,
             attack: self.attack,
-            value: |key: &str| Some(self.bonuses.value(self.data.find(key)?, self.level)),
+            value: move |key: &str| match &self.source {
+                AimedSource::Ability {
+                    data,
+                    level,
+                    bonuses,
+                } => Some(bonuses.value(data.find(key)?, *level)),
+                AimedSource::Item(data) => data.value(key)?.first().copied(),
+            },
         }
     }
 }

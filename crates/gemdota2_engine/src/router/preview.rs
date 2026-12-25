@@ -149,13 +149,19 @@ mod tests {
 
     /// With `more` than each value of its script says.
     fn shown_with(more: i32, key: &str, range: i32, cursor: i32) -> Vec<AimShape> {
-        let data = ability_data(key).expect(key);
         let bonuses = HeroBonusContext::default();
+        let ability = ability_data(key);
+        let item = dotaoss_core::item_by_key(key).and_then(dotaoss_core::item_def);
+        assert!(ability.is_some() || item.is_some(), "{key}");
         let figures = Figures {
             range,
             attack: 625,
-            value: |key: &str| {
-                let value = bonuses.value(data.find(key)?, 3);
+            value: |name: &str| {
+                let value = if let Some(data) = ability {
+                    bonuses.value(data.find(name)?, 3)
+                } else {
+                    *item?.value(name)?.first()?
+                };
                 Some(Dec(value.0 + more * DEC_ONE as i32))
             },
         };
@@ -283,6 +289,27 @@ mod tests {
         };
         let [x, y] = [end.x, end.y].map(Fixed::to_int);
         assert_eq!([x, y], [FROM[0], FROM[1] + 1_300]);
+    }
+
+    #[test]
+    fn ground_targeted_aoe_items_show_their_live_7029_circles() {
+        let at = Vec2::from_ints(FROM[0] + 500, FROM[1]);
+        assert_eq!(
+            shown("item_starforge", 600, 500),
+            [AimShape::Area { at, radius: 400 }]
+        );
+        assert_eq!(
+            shown("item_meteor_hammer", 600, 500),
+            [AimShape::Area { at, radius: 400 }]
+        );
+        assert_eq!(
+            shown("item_gungir", 1100, 500),
+            [AimShape::Area { at, radius: 400 }]
+        );
+        assert_eq!(
+            shown("item_blood_grenade", 900, 500),
+            [AimShape::Area { at, radius: 300 }]
+        );
     }
 
     #[test]

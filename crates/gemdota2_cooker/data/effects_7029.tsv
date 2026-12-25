@@ -1927,7 +1927,8 @@ cast	dark_seer_normal_punch	dark_seer_normal_punch	particles/units/heroes/hero_d
 cast	dark_willow_bramble_maze	dark_willow_bramble_maze	particles/units/heroes/hero_dark_willow/dark_willow_bramble_wraith.vpcf	zone delay:$latch_creation_interval	1=$latch_range,$latch_range,$latch_range	39
 cast	eimermole_miners_slam	eimermole_miners_slam	particles/neutral_fx/ogre_bruiser_smash.vpcf	out delay:0.6	0=ahead:300 1=300,300,300	117
 cast	gyrocopter_homing_missile	gyrocopter_homing_missile	particles/units/heroes/hero_gyrocopter/gyro_guided_missile_explosion.vpcf	out delay:4.9	0=target@attach_hitloc	20
-cast	invoker_sun_strike	invoker_sun_strike	particles/units/heroes/hero_invoker/invoker_sun_strike.vpcf	out delay:$delay	0=point 1=$damage,1,1	508
+cast	invoker_sun_strike	invoker_sun_strike	particles/units/heroes/hero_invoker/invoker_sun_strike_team.vpcf	after:$delay	0=point 1=$area_of_effect,1,1	code
+ground	invoker_sun_strike	invoker_sun_strike	particles/units/heroes/hero_invoker/invoker_sun_strike.vpcf	out	0=point 1=$area_of_effect,1,1	code
 cast	item_demonicon	item_demonicon	particles/items_fx/necronomicon_warrior_last_will.vpcf	out delay:16	0=target 1=caster@attach_hitloc 2=target 3=caster	72
 cast	leshrac_split_earth	leshrac_split_earth	particles/units/heroes/hero_leshrac/leshrac_split_earth.vpcf	out delay:$delay	0=point	32
 cast	lina_light_strike_array	lina_light_strike_array	particles/units/heroes/hero_lina/lina_spell_light_strike_array.vpcf	out delay:$AbilityCastPoint	0=point 1=$light_strike_array_aoe,1,1	72

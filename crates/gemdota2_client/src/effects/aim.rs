@@ -41,7 +41,12 @@ fn preview(aim: CastAim, terrain: &TerrainGrid) -> (&'static str, Vec<(u8, FxVec
                 _ => AIM_AREA_PARTICLE,
             };
             let radius = FxVec3::new(radius as f32, 0.0, 0.0);
-            (system, vec![(2, ground(at)), (3, radius)])
+            let reach_tint = if aim.in_range {
+                FxVec3::ONE
+            } else {
+                FxVec3::ZERO
+            };
+            (system, vec![(2, ground(at)), (3, radius), (6, reach_tint)])
         }
         AimShape::Cone { end, length, radii } => {
             let is_long = length >= AIM_CONE_LONG_FROM;
