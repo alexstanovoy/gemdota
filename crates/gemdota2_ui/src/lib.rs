@@ -165,12 +165,13 @@ pub struct HealthTicks {
     pub pip_sheet: Option<HealthTickSheet>,
 }
 
-/// Health that is counted in hits, as a row of equal parts: each the stock picture of one, bright
-/// while it is left. Parts lie as far apart as the border of their panel is wide.
+/// Health that is counted in hits, as a row of equal parts, each with the same stock picture. Parts lie
+/// as far apart as the border of their panel is wide.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HealthPips {
-    pub full: Image,
-    pub empty: Image,
+    pub picture: Image,
+    /// It shows the parts that are not whole any more, and not what is left of them.
+    pub is_lost: bool,
     pub count: u16,
     /// How much of the whole row is left.
     pub left: Ratio,

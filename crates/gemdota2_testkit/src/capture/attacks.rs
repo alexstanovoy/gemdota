@@ -655,7 +655,7 @@ pub(super) fn order(client: &mut Client, action: Action) {
     client.act(Input::Play(stamp, action));
 }
 
-pub(super) fn teleport([x, y]: [i32; 2]) -> Cheat {
+pub(super) const fn teleport([x, y]: [i32; 2]) -> Cheat {
     Cheat::Teleport {
         at: Vec2::from_ints(x, y),
     }

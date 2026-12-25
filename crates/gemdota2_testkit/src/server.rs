@@ -75,6 +75,17 @@ impl Server {
         })
     }
 
+    /// The same, where both sides may have the same hero.
+    pub fn same_heroes_recording(replay: std::path::PathBuf) -> Self {
+        Self::start(ServerOpts {
+            cheats: true,
+            same_heroes: true,
+            rules: RulePreset::Default,
+            replay: Some(replay),
+            ..solo_options()
+        })
+    }
+
     pub fn solo_with_spectators() -> Self {
         Self::start(ServerOpts {
             spectators: Spectators::Open,

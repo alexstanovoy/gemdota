@@ -1528,12 +1528,12 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             mana_ratio: None,
             status: None,
             ticks: None,
-            pips: Some(HealthPips {
-                full: fake_icon.clone(),
-                empty: fake_icon.clone(),
+            pips: Some([true, false].map(|is_lost| HealthPips {
+                picture: fake_icon.clone(),
+                is_lost,
                 count: 2,
                 left: Ratio::ONE,
-            }),
+            })),
             barrier: None,
         },
     ];

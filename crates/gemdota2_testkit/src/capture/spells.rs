@@ -671,7 +671,7 @@ fn own_hero<'a>(player: &'a mut Client, key: &str) -> &'a UnitView {
     own.expect("the hero of the player")
 }
 
-fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
+pub(super) fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
     let mut abilities = hero.abilities.iter();
     let slot = abilities
         .position(|own| dotaoss_core::ability_def(own.id).is_some_and(|def| def.key == key))

@@ -2212,7 +2212,7 @@ impl Writer<'_> {
         self.part(rect, source, PaintRegion::FULL_UV, tint, radii);
     }
 
-    /// Health that is counted in hits: the empty parts, and over them what is left.
+    /// Health that is counted in hits: either what is left, or the parts that are not whole any more.
     fn health_pips(&mut self, panel: &Panel, pips: &HealthPips) {
         let geometry = &panel.geometry;
         let (inside, tint) = (geometry.content_box, panel.style.text.color);
@@ -2228,15 +2228,15 @@ impl Writer<'_> {
             };
             let share = (left - (i64::from(n) << 16)).clamp(0, 1 << 16);
             let share = Ratio::from_raw(share as i32);
-            let full = pips.full.with_cropped_width(share);
-            if share < Ratio::ONE {
-                let uv = pips.empty.uv_q16().unwrap_or(PaintRegion::FULL_UV);
-                self.picture(part, pips.empty.source().clone(), uv, tint);
-            }
-            if let Some(full) = full {
-                let size = [share.apply(part.size[0]), part.size[1]];
-                let uv = full.uv_q16().unwrap_or(PaintRegion::FULL_UV);
-                self.picture(Rect { size, ..part }, full.source().clone(), uv, tint);
+            let shown = match pips.is_lost {
+                true if share == Ratio::ONE => continue,
+                true => Ratio::ONE,
+                false => share,
+            };
+            if let Some(picture) = pips.picture.with_cropped_width(shown) {
+                let size = [shown.apply(part.size[0]), part.size[1]];
+                let uv = picture.uv_q16().unwrap_or(PaintRegion::FULL_UV);
+                self.picture(Rect { size, ..part }, picture.source().clone(), uv, tint);
             }
         }
     }

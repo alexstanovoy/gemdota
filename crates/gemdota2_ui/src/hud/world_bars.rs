@@ -161,7 +161,8 @@ pub struct WorldPlate {
     pub mana_ratio: Option<Ratio>,
     pub status: Option<(UiText, Ratio)>,
     pub ticks: Option<HealthTicks>,
-    pub pips: Option<HealthPips>,
+    /// The parts that are lost, and what is left over them.
+    pub pips: Option<[HealthPips; 2]>,
     /// How much is left of the barrier it wears against all damage, and its marks.
     pub barrier: Option<(Ratio, HealthTicks)>,
 }
@@ -202,7 +203,9 @@ pub struct WorldOverlayView<'a> {
 
 #[derive(Clone, Copy, Default)]
 struct PlateMetrics {
-    anchor_x: LayoutUnit,
+    /// How large the bar is, and how far it starts from the left edge of all of the plate.
+    bar: [LayoutUnit; 2],
+    bar_left: LayoutUnit,
     bar_bottom_plain: LayoutUnit,
     bar_bottom_named: LayoutUnit,
     status_extra_y: LayoutUnit,
@@ -219,7 +222,7 @@ struct PlateSlot {
     hp_bar: PanelId,
     hp_bar_left: PanelId,
     ticks: PanelId,
-    pips: PanelId,
+    pips: [PanelId; 2],
     foreground: PanelId,
     barrier: PanelId,
     barrier_ticks: PanelId,
@@ -295,7 +298,9 @@ impl WorldBars {
             let hp_bar = ui.resolve(root_id, "HPBar")?;
             let hp_bar_left = ui.resolve(hp_bar, "HPBar_Left")?;
             let ticks = ui.resolve(root_id, "HPTicks")?;
-            let pips = ui.resolve(root_id, "HPPips")?;
+            let pips = ["HPPipsLost", "HPPips"].map(|id| ui.resolve(root_id, id));
+            let [lost, left] = pips;
+            let pips = [lost?, left?];
             let foreground = ui.resolve(root_id, "HealthBarFG")?;
             let barrier = ui.resolve(root_id, "BarrierBar")?;
             let barrier_ticks = ui.resolve(root_id, "BarrierTicks")?;
@@ -350,7 +355,7 @@ impl WorldBars {
             ui.flush();
             let root_rect = ui.panel(probe.root)?.geometry.rect;
             let fg_rect = ui.panel(probe_fg)?.geometry.rect;
-            let anchor_x = (fg_rect.origin[0] - root_rect.origin[0]) + fg_rect.size[0].scaled(1, 2);
+            let bar_left = fg_rect.origin[0] - root_rect.origin[0];
             let bar_bottom_plain = fg_rect.end(1) - root_rect.origin[1];
 
             let bar_bottom_named = if kind.is_named() {
@@ -384,7 +389,8 @@ impl WorldBars {
             ui.toggle(probe.root, "HasBarrier", false)?;
 
             metrics[kind as usize] = PlateMetrics {
-                anchor_x,
+                bar: fg_rect.size,
+                bar_left,
                 bar_bottom_plain,
                 bar_bottom_named,
                 status_extra_y,
@@ -497,7 +503,7 @@ impl WorldBars {
                 .set_health_ticks(slot.barrier_ticks, plate.barrier.map(|(_, marks)| marks))?;
 
             let m = self.metrics[plate.kind as usize];
-            let row = plate.pips.as_ref().map(|pips| {
+            let row = plate.pips.as_ref().map(|[pips, _]| {
                 let count = i32::from(pips.count.max(1));
                 LayoutUnit::px(count * PIP_PITCH.min(PIP_ROW / count).max(1) + 2)
             });
@@ -508,7 +514,10 @@ impl WorldBars {
                     ..PanelPlacement::default()
                 },
             )?;
-            self.ui.set_health_pips(slot.pips, plate.pips.clone())?;
+            let pips = plate.pips.clone();
+            let [lost, left] = pips.map_or([None, None], |pips| pips.map(Some));
+            self.ui.set_health_pips(slot.pips[0], lost)?;
+            self.ui.set_health_pips(slot.pips[1], left)?;
 
             let [ax, ay] = viewport.point_q6(plate.anchor_q6[0], plate.anchor_q6[1]);
             let mut bottom = if show_name {
@@ -522,12 +531,16 @@ impl WorldBars {
             if plate.barrier.is_some() {
                 bottom += m.barrier_extra_y;
             }
-            let anchor_x = row.map_or(m.anchor_x, |row| row.scaled(1, 2));
+            // The game puts the corner of every bar on a whole pixel, so that its edges are sharp
+            // and no part of it shimmers as the unit walks.
+            let [width, height] = m.bar;
+            let left = viewport.nearest_pixels(ax - row.unwrap_or(width).scaled(1, 2));
+            let top = viewport.nearest_pixels(ay - height);
             self.ui.set_panel_placement(
                 slot.root,
                 PanelPlacement {
-                    margin_left: Some(ax - anchor_x),
-                    margin_top: Some(ay - bottom),
+                    margin_left: Some(left - m.bar_left),
+                    margin_top: Some(top + height - bottom),
                     ..PanelPlacement::default()
                 },
             )?;
@@ -626,6 +639,7 @@ fn plate_xml(idx: usize) -> Xml {
             tower_empty,
             node("ProgressBar", "HPBar", &[], Vec::new()),
             node("DOTAHeroHealthBarTicks", "HPTicks", &[], Vec::new()),
+            node("Panel", "HPPipsLost", &[], Vec::new()),
             node("Panel", "HPPips", &[], Vec::new()),
         ],
     );

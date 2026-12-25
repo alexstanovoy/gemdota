@@ -9,25 +9,29 @@ use gemdota2_testkit::{
         CaptureBackend, FrameCapture, FrameSpec, NativeHarness, ParityPolicy, WebHarness,
         compare_captures,
         hud_match::{self, HudStage},
+        pips::{self, PIP_STAGES, PipStage},
         save_capture_pair, save_comparison_artifacts,
     },
     expect,
 };
 use std::{fs, path::PathBuf, sync::OnceLock};
 
+/// A pack with what a recording has in it.
+pub(super) fn pack_of(native: &NativeHarness, name: &str, replay: &[u8]) -> PathBuf {
+    let scratch = Scratch::new(&format!("{name}_inspect"));
+    let path = scratch.join("match.drp");
+    fs::write(&path, replay).expect("write the recording");
+    let summary = inspect_replay(&path).expect("inspect the recording");
+    let mut options = options_from_replay(gemdota2_testkit::resolve_dota_dir(), &summary);
+    options.tier = native.asset_tier();
+    options.skip_mips = 0;
+    options.include_all_units = false;
+    super::pack_cache::ensure_dual_pack(&options)
+}
+
 fn pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
-    PACK.get_or_init(|| {
-        let scratch = Scratch::new("hud_match_inspect");
-        let path = scratch.join("match.drp");
-        fs::write(&path, hud_match::replay()).expect("write the recording");
-        let summary = inspect_replay(&path).expect("inspect the recording");
-        let mut options = options_from_replay(gemdota2_testkit::resolve_dota_dir(), &summary);
-        options.tier = native.asset_tier();
-        options.skip_mips = 0;
-        options.include_all_units = false;
-        super::pack_cache::ensure_dual_pack(&options)
-    })
+    PACK.get_or_init(|| pack_of(native, "hud_match", hud_match::replay()))
 }
 
 fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
@@ -552,5 +556,150 @@ mod chromium {
                 Vec::<String>::new(),
             ),
         );
+    }
+}
+
+/// The three rows of a pip in build 7029 from left to right, by whether it is full.
+fn pip_rows(is_ally: bool) -> [[[u32; 12]; 2]; 3] {
+    if is_ally {
+        return [
+            [
+                [
+                    0x1f3f14, 0x244618, 0x284d1b, 0x2b521d, 0x2f5c20, 0x336024, 0x325e23, 0x2f5920,
+                    0x29501c, 0x264a1a, 0x234417, 0x1e3d14,
+                ],
+                [
+                    0x59a141, 0x62b347, 0x6dc450, 0x78d558, 0x81e65f, 0x8df968, 0x8af266, 0x81e35f,
+                    0x75d156, 0x69c04d, 0x61ab47, 0x579b3f,
+                ],
+            ],
+            [
+                [
+                    0x1e3e14, 0x244518, 0x284c1b, 0x2d551f, 0x2f5920, 0x336224, 0x325e22, 0x2e5720,
+                    0x294e1c, 0x264a19, 0x224216, 0x1e3c13,
+                ],
+                [
+                    0x589e40, 0x65b149, 0x6ec350, 0x78d458, 0x82e760, 0x8df968, 0x8af266, 0x81e05f,
+                    0x74cd55, 0x68bd4c, 0x60a946, 0x55993d,
+                ],
+            ],
+            [
+                [
+                    0x1f3e14, 0x244518, 0x284c1b, 0x2c551e, 0x305b21, 0x346224, 0x325d22, 0x2e5720,
+                    0x294f1c, 0x254919, 0x214416, 0x1d3912,
+                ],
+                [
+                    0x589e40, 0x65b149, 0x6ec350, 0x77d557, 0x81e85f, 0x8dfa68, 0x8af264, 0x80df5c,
+                    0x75ce55, 0x69bb4c, 0x60aa46, 0x53983c,
+                ],
+            ],
+        ];
+    }
+    [
+        [
+            [
+                0x371c12, 0x3f1f16, 0x442319, 0x49261b, 0x4f2b1e, 0x562d21, 0x542c20, 0x4f291d,
+                0x47251a, 0x422117, 0x3c1e15, 0x361a12,
+            ],
+            [
+                0x973925, 0xa5402a, 0xb7472f, 0xc84e35, 0xd75539, 0xea5c3f, 0xe55a3e, 0xd75439,
+                0xc34c33, 0xb1452d, 0xa33d29, 0x943724,
+            ],
+        ],
+        [
+            [
+                0x361b12, 0x3e1f16, 0x442319, 0x4b271c, 0x502a1e, 0x562e21, 0x532c20, 0x4e291d,
+                0x46241a, 0x412117, 0x3b1d14, 0x351a11,
+            ],
+            [
+                0x953825, 0xa93f2b, 0xb7472f, 0xc84e35, 0xd8553a, 0xea5d3f, 0xe55a3d, 0xd65239,
+                0xc24b33, 0xaf442d, 0xa23c29, 0x903623,
+            ],
+        ],
+        [
+            [
+                0x361b12, 0x3e1f16, 0x442218, 0x4b271c, 0x512b1e, 0x562e21, 0x532c20, 0x4e281d,
+                0x47241a, 0x402117, 0x3a1e14, 0x331811,
+            ],
+            [
+                0x953825, 0xa93f2b, 0xb7472f, 0xc74e34, 0xd65639, 0xea5d3f, 0xe45a3d, 0xd65237,
+                0xc34b33, 0xaf432d, 0xa23c29, 0x8d3522,
+            ],
+        ],
+    ]
+}
+
+/// The pixel of build 7029 at a place in a bar of two pips: they are 12 by 3 with 2 between them, in
+/// an edge of 2 that is black as all that is no pip.
+fn pip_pixel(is_ally: bool, quarters: u32, [x, y]: [usize; 2]) -> u32 {
+    let (Some(x), Some(y @ 0..3)) = (x.checked_sub(2), y.checked_sub(2)) else {
+        return 0;
+    };
+    let (pip, column) = (x / 14, x % 14);
+    if pip > 1 || column > 11 {
+        return 0;
+    }
+    let is_full = pip * 4 + column / 3 < quarters as usize;
+    pip_rows(is_ally)[y][usize::from(is_full)][column]
+}
+
+fn pip_frames() -> &'static [FrameCapture] {
+    static FRAMES: OnceLock<Vec<FrameCapture>> = OnceLock::new();
+    FRAMES.get_or_init(|| {
+        let native = native_harness();
+        let pack = pack_of(native, "pips", pips::replay());
+        let specs = PIP_STAGES.map(|stage| stage.spec(&pack));
+        let _gpu = super::gpu_permit();
+        let frames = native.capture_batch(&specs).expect("capture the pips");
+        if let Some(out) = capture_out_dir() {
+            for (stage, frame) in PIP_STAGES.iter().zip(&frames) {
+                save_capture_pair(&out.join("single"), stage.id, frame).expect("write the picture");
+            }
+        }
+        frames
+    })
+}
+
+/// The most a channel is off from the game anywhere in a bar.
+fn off_from_the_game(frame: &FrameCapture, plate: [i32; 4], stage: PipStage, is_ally: bool) -> i32 {
+    let [left, top, width, height] = plate.map(|side| (side / 64) as usize);
+    let places = (0..height).flat_map(|y| (0..width).map(move |x| [x, y]));
+    let off = places.map(|[x, y]| {
+        let at = ((top + y) * frame.image.width as usize + left + x) * 4;
+        let [_, wanted @ ..] = pip_pixel(is_ally, stage.quarters, [x, y]).to_be_bytes();
+        let drawn = frame.rgba8[at..].iter().zip(wanted);
+        let off = drawn.map(|(drawn, wanted)| i32::from(*drawn) - i32::from(wanted));
+        off.map(i32::abs).max().unwrap_or(0)
+    });
+    off.max().expect("a bar")
+}
+
+/// A courier has the bar of a ward, whether it walks or flies and whoever looks at it.
+#[test]
+fn couriers_and_wards_have_the_pips_of_the_game_pixel_by_pixel() {
+    for (stage, frame) in PIP_STAGES.into_iter().zip(pip_frames()) {
+        for (kind, is_ally) in [("PlatePipsAlly", true), ("PlatePipsEnemy", false)] {
+            let plates = frame.ui.world_plates.iter();
+            let plates: Vec<_> = plates.filter(|plate| plate.class == kind).collect();
+            let sizes: Vec<_> = plates
+                .iter()
+                .map(|plate| plate.frame_q6)
+                .map(|[x, y, width, height]| [x % 64, y % 64, width, height])
+                .collect();
+            expect(
+                (stage.id, kind, sizes),
+                Expected::contract(
+                    "a courier and two wards have bars of 30 by 7 on whole pixels",
+                    (stage.id, kind, vec![[0, 0, 30 * 64, 7 * 64]; 3]),
+                ),
+            );
+            for plate in plates {
+                let off = off_from_the_game(frame, plate.frame_q6, stage, is_ally);
+                expect(
+                    (stage.id, kind, (off > 4).then_some(off)),
+                    Expected::contract("within 4 of 255 of the game", (stage.id, kind, None)),
+                );
+            }
+        }
     }
 }

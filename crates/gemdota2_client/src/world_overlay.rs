@@ -472,18 +472,19 @@ fn barrier(unit: &UnitView, sheet: Option<HealthTickSheet>) -> Option<(Ratio, He
 }
 
 /// Health counted in hits, of which each holds a few points.
-fn pips(unit: &UnitView, art: &WorldOverlayArt) -> Option<HealthPips> {
+fn pips(unit: &UnitView, art: &WorldOverlayArt) -> Option<[HealthPips; 2]> {
     let left = unit.hit_health?;
     let (full, empty) = art.pips.clone()?;
     let count = (unit.max_hp.max(1) as u32).div_ceil(dotaoss_core::QUARTERS_A_PIP as u32);
     let whole = i64::from(count) * i64::from(dotaoss_core::QUARTERS_A_PIP);
     let share = i64::from(left.raw.max(0)) / whole;
-    Some(HealthPips {
-        full,
-        empty,
+    let row = |picture, is_lost| HealthPips {
+        picture,
+        is_lost,
         count: u16::try_from(count).unwrap_or(u16::MAX),
         left: Ratio::ONE.min(Ratio::from_raw(share.min(1 << 16) as i32)),
-    })
+    };
+    Some([row(empty, true), row(full, false)])
 }
 
 /// Priority-ordered `(StatusFlags bit, Dota 7029 resource/localization/dota_english.txt token)` table.

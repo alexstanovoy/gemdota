@@ -16,6 +16,7 @@ pub mod looks;
 pub mod menus;
 pub mod native;
 mod page;
+pub mod pips;
 mod process_group;
 pub mod spells;
 pub mod transitions;
