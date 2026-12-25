@@ -825,6 +825,45 @@ fn attack_recovery_continues_without_rewind_for_lane_creeps_and_heroes() {
             "{hero_name}: recovery regressed ({after:?} -> {end_recovery:?})"
         );
     }
+
+    // Attack recovery with `backswing_duration = None` preserves the attack-speed-scaled windup
+    // rate so long flourish tails (e.g. Muerta's ~2.5s attack clips) never fast-forward at 8x+.
+    for hero_name in ["muerta", "axe", "lina"] {
+        let file = install().hero(hero_name);
+        let unit = hero(&file, hero_name);
+        let g = graph(unit);
+        let binding =
+            AttackBinding::read(&g, unit, None, g.activity("ACT_DOTA_ATTACK").unwrap()).unwrap();
+        let point = binding.point().unwrap();
+        for speed_scale in [1u32, 2, 4] {
+            let windup_us = (point.0 / speed_scale).max(1_000);
+            let expected_rate = Rate::fit(point, Span(windup_us)).unwrap();
+            let mut actor = Animator::new(&g);
+            let active = binding
+                .start(
+                    &mut actor,
+                    attack(Some(150), Some((100 * speed_scale) << 16)),
+                    &[],
+                    occurrence(),
+                    ActionTime::Elapsed(Timing {
+                        at: GameTime(0),
+                        age: Age::ZERO,
+                        rate: expected_rate,
+                    }),
+                )
+                .unwrap();
+            let at_release = GameTime(i64::from(windup_us));
+            drain_due_markers(&mut actor, at_release);
+            active
+                .enter_recovery(&mut actor, at_release, Span(0), None)
+                .unwrap();
+            let seg = actor.current(active.handle.slot()).unwrap();
+            assert_eq!(
+                seg.timing.rate, expected_rate,
+                "{hero_name} at {speed_scale}x AS must keep windup rate during recovery"
+            );
+        }
+    }
 }
 
 #[test]

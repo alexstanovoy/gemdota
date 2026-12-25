@@ -1139,18 +1139,11 @@ impl ActorAnim {
             return false;
         };
         if recovery && !prev_rec {
-            match active.enter_recovery(
-                &mut self.animator,
-                at,
-                progress.backswing,
-                attack_backswing_span(step.map_id, obs),
-            ) {
+            match active.enter_recovery(&mut self.animator, at, progress.backswing, None) {
                 Ok(()) => self.bump_program(),
                 Err(_) => *pose_errors = pose_errors.saturating_add(1),
             }
-        } else if !recovery
-            && !prev_rec
-            && let Some(current) = self.animator.current(active.handle.slot())
+        } else if let Some(current) = self.animator.current(active.handle.slot())
             && current.handle == active.handle
             && current.timing.rate != attack_rate
             && let Some(retimed) = current.timing.retime(at, attack_rate)
@@ -1779,7 +1772,8 @@ impl SwingProgress {
     }
 }
 
-/// How fast a windup plays for its authored point to fall where the unit's does.
+/// How fast a swing plays for its authored point to fall where the unit's does, falling back
+/// to the unit's authoritative attack-speed gain when `AttackAnimationPoint` is absent.
 fn attack_rate(rig: &ActorRig, obs: &dotaoss_proto::UnitView, otherwise: Rate) -> Rate {
     let authored = rig.attack_binding.as_ref().and_then(AttackBinding::point);
     authored
@@ -1787,6 +1781,12 @@ fn attack_rate(rig: &ActorRig, obs: &dotaoss_proto::UnitView, otherwise: Rate) -
         .and_then(|point| {
             let own = Span(obs.attack_point.millis().saturating_mul(1_000));
             Rate::fit(point, own)
+        })
+        .or_else(|| {
+            let speed = dotaoss_core::exact_attack_speed(obs);
+            let gain = u64::from(dotaoss_core::attack_gain(speed));
+            let base = u64::from(dotaoss_core::BEATS_PER_TICK);
+            (gain > 0).then(|| Rate::ratio(gain, base)).flatten()
         })
         .unwrap_or(otherwise)
 }
@@ -1818,27 +1818,6 @@ fn draw_key(entity: EntityId, role: u32, occurrence: u64) -> AnimDrawKey {
         path: 0,
         ordinal: 0,
     }
-}
-
-fn attack_backswing_span(
-    map_id: dotaoss_proto::MapId,
-    obs: &dotaoss_proto::UnitView,
-) -> Option<Span> {
-    let exact_as = dotaoss_core::exact_attack_speed(obs);
-    let raw_ms = dotaoss_core::unit_definition_of_view(dotaoss_core::map_of(map_id), obs)
-        .map(|def| dotaoss_core::attack_duration(def.attack_backswing, exact_as))
-        .unwrap_or(0);
-    let remaining_ms = obs
-        .attack_time
-        .millis()
-        .saturating_sub(obs.attack_point.millis());
-    let ms = match (raw_ms, remaining_ms) {
-        (0, 0) => return None,
-        (0, rem) => rem,
-        (raw, 0) => raw,
-        (raw, rem) => raw.min(rem),
-    };
-    Some(Span(ms.saturating_mul(1_000)))
 }
 
 fn cast_backswing_span(ab: AbilityId) -> Option<Span> {

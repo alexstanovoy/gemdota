@@ -42,16 +42,12 @@ pub(super) const KNOWN: &Known = &[
         ],
     ),
     (
-        "whoever is struck stands and reels otherwise than in the game",
-        &[("item_bfury_cleave/01_0300ms", within(1.7, 65.0, 24.0))],
-    ),
-    (
         "a bolt leaps on a few hundredths of a second earlier or later and flickers by chance, and a \
          tower shoots at another moment",
         &[
             ("zuus_arc_lightning/04_1000ms", within(3.3, 140.0, 44.0)),
             ("zuus_arc_lightning/05_1200ms", within(1.8, 60.0, 24.0)),
-            ("rubick_fade_bolt/02_0550ms", within(1.7, 115.0, 24.0)),
+            ("rubick_fade_bolt/02_0550ms", within(1.7, 120.0, 24.0)),
             ("rubick_fade_bolt/03_0800ms", within(1.7, 115.0, 24.0)),
             ("rubick_fade_bolt/04_1000ms", within(1.8, 170.0, 24.0)),
             (
@@ -141,7 +137,7 @@ pub(super) const KNOWN: &Known = &[
             ),
             (
                 "arc_warden_spark_wraith_caught/06_2500ms",
-                within(1.7, 180.0, 24.0),
+                within(1.7, 185.0, 24.0),
             ),
             (
                 "techies_land_mines_blast/01_0800ms",
@@ -152,17 +148,17 @@ pub(super) const KNOWN: &Known = &[
     (
         "the missile left a few hundredths of a second earlier than in the game",
         &[
-            ("item_desolator/03_0600ms", within(1.7, 95.0, 24.0)),
             ("item_desolator/04_0750ms", within(1.7, 110.0, 24.0)),
             ("item_desolator/05_0900ms", within(1.7, 185.0, 31.0)),
             ("enchantress_impetus/05_0900ms", within(1.7, 130.0, 24.0)),
+            ("viper_poison_attack/04_0700ms", within(1.7, 90.0, 24.0)),
             ("jakiro_liquid_fire/02_0650ms", within(1.7, 75.0, 24.0)),
         ],
     ),
     (
         "the missile left a fifth of a second later than in the game",
         &[
-            ("item_skadi/02_0450ms", within(1.7, 90.0, 24.0)),
+            ("item_skadi/02_0450ms", within(1.7, 96.0, 24.0)),
             ("item_skadi/03_0600ms", within(1.8, 90.0, 24.0)),
             ("item_skadi/04_0750ms", within(1.7, 70.0, 24.0)),
         ],

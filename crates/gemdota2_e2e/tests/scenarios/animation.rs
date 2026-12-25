@@ -1260,3 +1260,283 @@ fn death_animation_corpse_live_replay_parity_unpickable_decay_and_respawn() {
         ),
     );
 }
+
+#[cfg(feature = "render")]
+#[test]
+fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for_muerta() {
+    use dotaoss_proto::{Cheat, HeroId, ItemId, MapId, Target, UnitActionPhase, Vec2};
+    use gemdota2_client::Client;
+    use gemdota2_cooker::{CookOptions, HeroSelection};
+    use gemdota2_engine::api::{Action, Input};
+    use gemdota2_feed::{LocalConfig, Match};
+    use gemdota2_testkit::resolve_dota_dir;
+
+    let native = super::deterministic_capture::native_harness();
+    let mut opts = CookOptions::for_map(
+        resolve_dota_dir(),
+        gemdota2_cooker::MapChoice::Demo,
+        HeroSelection::List(
+            ["npc_dota_hero_muerta", "npc_dota_hero_axe"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        ),
+    );
+    opts.include_audio = false;
+    opts.tier = native.asset_tier();
+    let pack_dir = super::pack_cache::ensure_dual_pack(&opts);
+    let cache = gemdota2_assets::Cache::new(&pack_dir);
+    let pack = std::sync::Arc::new(cache.open_current().expect("open muerta pack"));
+
+    let at = |nanos: u64| {
+        let mut c = Clock::new(Manual { nanos });
+        c.now().expect("manual clock")
+    };
+
+    let _gpu = super::gpu_permit();
+    let mut nanos = 1_000_000_000_u64;
+    let viewport = [1280, 720];
+    let mut presenter = gemdota2_present::Presenter::new(
+        Match::local(
+            LocalConfig::hero_demo(MapId::DEMO, HeroId::MUERTA, "Tester"),
+            at(nanos),
+        )
+        .expect("start local demo"),
+        at(nanos),
+        viewport,
+    );
+    native
+        .mount_pack_cached(presenter.client_mut(), at(nanos), &pack_dir)
+        .expect("mount");
+    presenter
+        .attach_render_device(
+            native.render_device(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            viewport,
+            gemdota2_render::Batching::Indirect,
+        )
+        .expect("attach");
+    let screen = native.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("muerta_attack_screen"),
+        size: wgpu::Extent3d {
+            width: viewport[0],
+            height: viewport[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let screen_view = screen.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut step = |presenter: &mut gemdota2_present::Presenter, nanos: &mut u64| {
+        *nanos += 33_333_333;
+        let t = at(*nanos);
+        super::pack_cache::pump_client_needed(presenter.client_mut(), &cache, &pack, t);
+        presenter.hydrate_pack(t);
+        presenter.present(t, &screen_view).expect("present");
+        t
+    };
+    let read_screen = || {
+        let row = viewport[0] * 4;
+        let bytes = u64::from(row * viewport[1]);
+        let buf = native.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("muerta_readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut enc = native
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_texture_to_buffer(
+            screen.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(viewport[1]),
+                },
+            },
+            screen.size(),
+        );
+        native.queue().submit([enc.finish()]);
+        super::effects::device::read(native.device(), native.queue(), &buf, bytes)
+    };
+    for _ in 0..16 {
+        step(&mut presenter, &mut nanos);
+    }
+
+    let play = |presenter: &mut gemdota2_present::Presenter, nanos: &mut u64, action: Action| {
+        let t = at(*nanos);
+        let stamp = presenter
+            .client()
+            .session()
+            .snapshot(t)
+            .frame
+            .expect("frame")
+            .presented();
+        presenter
+            .input(t, Input::Play(stamp, action))
+            .expect("order");
+    };
+    let muerta_pos = presenter
+        .client()
+        .world_view(at(nanos))
+        .expect("view")
+        .units
+        .iter()
+        .find(|u| u.hero == Some(HeroId::MUERTA))
+        .expect("muerta")
+        .pos;
+    let enemy_spot = Vec2::from_ints((muerta_pos.x.raw >> 16) + 320, muerta_pos.y.raw >> 16);
+    presenter.focus_point(
+        at(nanos),
+        Vec2::from_ints((muerta_pos.x.raw >> 16) + 120, muerta_pos.y.raw >> 16),
+    );
+    play(
+        &mut presenter,
+        &mut nanos,
+        Action::Cheat(Cheat::CreepSpawning { on: false }),
+    );
+    play(
+        &mut presenter,
+        &mut nanos,
+        Action::Cheat(Cheat::CreateHero {
+            hero: HeroId::AXE,
+            enemy: true,
+            at: enemy_spot,
+        }),
+    );
+    play(
+        &mut presenter,
+        &mut nanos,
+        Action::Cheat(Cheat::Levels { count: 10 }),
+    );
+    play(
+        &mut presenter,
+        &mut nanos,
+        Action::Cheat(Cheat::MaxAbilities),
+    );
+    for _ in 0..15 {
+        step(&mut presenter, &mut nanos);
+    }
+
+    let t = at(nanos);
+    let view = presenter.client().world_view(t).expect("view");
+    let muerta_id = view
+        .units
+        .iter()
+        .find(|u| u.hero == Some(HeroId::MUERTA))
+        .expect("muerta")
+        .id;
+    let axe_id = view
+        .units
+        .iter()
+        .find(|u| u.hero == Some(HeroId::AXE))
+        .expect("axe")
+        .id;
+    let capture_dir = super::deterministic_capture::capture_out_dir();
+
+    let mut sample_attack_rates = |presenter: &mut gemdota2_present::Presenter,
+                                   nanos: &mut u64,
+                                   tag: &str|
+     -> (Vec<f32>, Vec<f32>) {
+        play(presenter, nanos, Action::Attack(Target::Unit(axe_id)));
+        let mut windup_rates = Vec::new();
+        let mut backswing_rates = Vec::new();
+        let mut saved_windup = false;
+        let mut saved_backswing = false;
+        for _ in 0..90 {
+            let now = step(presenter, nanos);
+            let Some(v) = presenter.client().world_view(now) else {
+                continue;
+            };
+            let Some(u) = v.unit(muerta_id) else {
+                continue;
+            };
+            let Some(rate) = presenter.client().cast().sequence_rate(muerta_id) else {
+                continue;
+            };
+            let speed = rate.clip as f32 / rate.game.get() as f32;
+            match u.action_phase.map(|p| p.phase) {
+                Some(UnitActionPhase::AttackWindup) => {
+                    windup_rates.push(speed);
+                    if !saved_windup && windup_rates.len() == 4 {
+                        saved_windup = true;
+                        if let Some(out) = &capture_dir {
+                            let _ = std::fs::create_dir_all(out.join("muerta_attack"));
+                            let px = read_screen();
+                            gemdota2_testkit::capture::save_png(
+                                &out.join("muerta_attack").join(format!("{tag}_windup.png")),
+                                viewport[0],
+                                viewport[1],
+                                &px,
+                            )
+                            .expect("save windup png");
+                        }
+                    }
+                }
+                Some(UnitActionPhase::AttackBackswing) => {
+                    backswing_rates.push(speed);
+                    if !saved_backswing && backswing_rates.len() == 4 {
+                        saved_backswing = true;
+                        if let Some(out) = &capture_dir {
+                            let _ = std::fs::create_dir_all(out.join("muerta_attack"));
+                            let px = read_screen();
+                            gemdota2_testkit::capture::save_png(
+                                &out.join("muerta_attack")
+                                    .join(format!("{tag}_backswing.png")),
+                                viewport[0],
+                                viewport[1],
+                                &px,
+                            )
+                            .expect("save backswing png");
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        (windup_rates, backswing_rates)
+    };
+
+    // 1. Base attack speed (~100-140 AS) with Gunslinger active.
+    let (base_windup, base_backswing) = sample_attack_rates(&mut presenter, &mut nanos, "base");
+    let base_w = base_windup.first().copied().expect("base windup rate");
+    let base_b_max = base_backswing.iter().copied().fold(0.0_f32, f32::max);
+    let base_b_min = base_backswing.iter().copied().fold(f32::INFINITY, f32::min);
+
+    // 2. Boost attack speed dramatically with 4 Moon Shards (+560 AS -> ~4x+ rate).
+    let moon_shard = ItemId::from_key("item_moon_shard").expect("moon shard");
+    for _ in 0..4 {
+        play(
+            &mut presenter,
+            &mut nanos,
+            Action::Cheat(Cheat::Item { item: moon_shard }),
+        );
+    }
+    for _ in 0..8 {
+        step(&mut presenter, &mut nanos);
+    }
+    let (fast_windup, fast_backswing) = sample_attack_rates(&mut presenter, &mut nanos, "fast");
+    let fast_w = fast_windup.first().copied().expect("fast windup rate");
+    let fast_b_max = fast_backswing.iter().copied().fold(0.0_f32, f32::max);
+
+    expect(
+        (
+            !base_backswing.is_empty(),
+            (base_b_max - base_w).abs() < 0.05 && (base_b_min - base_w).abs() < 0.05,
+            base_b_max < 2.5,
+            fast_w > base_w * 2.0,
+            !fast_backswing.is_empty() && (fast_b_max - fast_w).abs() < 0.05,
+        ),
+        Expected::contract(
+            "Muerta attack backswing stays at the AS-scaled windup rate (no 8x flourish speed-up) and scales up cleanly with Moon Shards",
+            (true, true, true, true, true),
+        ),
+    );
+}
