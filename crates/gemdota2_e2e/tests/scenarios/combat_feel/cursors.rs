@@ -73,6 +73,9 @@ fn a_spell_is_aimed_with_a_cursor_that_tells_what_stops_it() {
 #[test]
 fn a_cast_that_a_drag_aims_is_judged_by_where_the_drag_begins() {
     let mut player = Player::of(HeroId::PANGOLIER, &[]);
+    // The panel of the demo stands on the side of the minimap, and would lie over what is out of
+    // reach.
+    player.ear.client.set_up_as_filmed();
     player.ear.order(Action::Learn(AbilitySlot(0)));
     player.ear.frames(10);
     let enemy = player.enemy(300, 200);

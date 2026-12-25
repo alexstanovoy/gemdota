@@ -209,8 +209,12 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
                     w > 0 && h > 0 && (w * nat_h - h * nat_w).abs() * 20 <= h * nat_w
                 })
         };
-        let hp_left = named(ui, "HealthProgress_Left").expect("HealthProgress_Left");
-        let mp_left = named(ui, "ManaProgress_Left").expect("ManaProgress_Left");
+        let bars = named(ui, "health_mana").expect("health_mana");
+        let hp_left = ui.resolve(bars, "HealthProgress_Left");
+        let hp_left = hp_left.expect("HealthProgress_Left");
+        let mp_left = ui
+            .resolve(bars, "ManaProgress_Left")
+            .expect("ManaProgress_Left");
         let has_grad = |panel: PanelId| {
             list.quads().iter().any(|q| {
                 q.panel == panel

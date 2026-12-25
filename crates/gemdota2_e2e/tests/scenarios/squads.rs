@@ -1,0 +1,804 @@
+//! Several units in one hand: the bodies of a hero down the left edge, the strip in place of the
+//! portrait, and the keys that step, select and group. All of it as build 7029 was filmed.
+use super::{
+    deterministic_capture::native_harness,
+    hud_demo::{press, wait},
+    hud_heroes::{expect_that, place_of},
+    screen::Screen,
+};
+use dotaoss_proto::{AbilitySlot, Cheat, EntityId, Target, UnitView, Vec2};
+use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
+use gemdota2_engine::api::{Action, Gesture, Input};
+use gemdota2_present::Modifiers;
+use gemdota2_testkit::{Expected, expect};
+use gemdota2_ui::PanelId;
+use std::{path::PathBuf, sync::OnceLock};
+
+pub(super) const CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    alt: false,
+    shift: false,
+};
+pub(super) const SHIFT: Modifiers = Modifiers {
+    ctrl: false,
+    alt: false,
+    shift: true,
+};
+pub(super) const BARE: Modifiers = Modifiers {
+    ctrl: false,
+    alt: false,
+    shift: false,
+};
+
+/// A pack of the demo with heroes that have more bodies than one, and with one that calls treants.
+pub(super) fn pack_dir() -> &'static PathBuf {
+    static PACK: OnceLock<PathBuf> = OnceLock::new();
+    PACK.get_or_init(|| {
+        let heroes = ["meepo", "arc_warden", "lone_druid", "furion"];
+        let heroes = heroes.map(|hero| format!("npc_dota_hero_{hero}")).to_vec();
+        let mut options = CookOptions::for_map(
+            gemdota2_testkit::resolve_dota_dir(),
+            MapChoice::Demo,
+            HeroSelection::List(heroes),
+        );
+        options.tier = native_harness().asset_tier();
+        options.include_all_units = false;
+        // Those that they call have to be there to be seen and pressed.
+        let called = ["npc_dota_furion_treant", "npc_dota_furion_treant_large"];
+        let called = called.into_iter().map(str::to_owned);
+        options.extra_templates.extend(called);
+        super::pack_cache::ensure_dual_pack(&options)
+    })
+}
+
+/// A demo of a hero with all it can learn, which casts what it likes.
+pub(super) fn demo_of(key: &str) -> Screen {
+    let hero = dotaoss_core::HEROES.iter().find(|hero| hero.key == key);
+    let mut screen = Screen::with_menu(pack_dir(), [1920, 1080]);
+    screen.play_demo(hero.expect("a known hero").id);
+    screen.act(Action::Setup(Cheat::Levels { count: 29 }));
+    screen.act(Action::Setup(Cheat::MaxAbilities));
+    screen.act(Action::Setup(Cheat::Wtf { on: true }));
+    wait(&mut screen, 30);
+    screen
+}
+
+pub(super) fn units(screen: &Screen) -> Vec<UnitView> {
+    let seen = screen
+        .presenter
+        .match_snapshot(super::screen::at(screen.now));
+    let frame = seen.frame.as_ref().expect("a match is on");
+    let seat = seen.authority.seat.expect("a seat");
+    let own = frame
+        .units()
+        .filter(|unit| unit.observation().owner == Some(seat));
+    own.map(|unit| unit.observation().clone()).collect()
+}
+
+pub(super) fn named(screen: &Screen, part: &str) -> Vec<EntityId> {
+    let has_name = |unit: &UnitView| {
+        let hero = unit
+            .hero
+            .and_then(dotaoss_core::hero_def)
+            .map(|hero| hero.key);
+        let name = hero.or_else(|| unit.template.and_then(|template| template.key()));
+        name.is_some_and(|name| name.contains(part))
+    };
+    let units = units(screen).into_iter().filter(has_name);
+    let mut ids: Vec<_> = units
+        .filter(|unit| unit.hp > 0)
+        .map(|unit| unit.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+pub(super) fn own_hero(screen: &Screen) -> EntityId {
+    let seen = screen
+        .presenter
+        .match_snapshot(super::screen::at(screen.now));
+    let seat = seen.authority.seat.expect("a seat");
+    let frame = seen.frame.as_ref().expect("a match is on");
+    frame.own_hero_entity(seat).expect("a hero")
+}
+
+/// The units in hand, sorted, and the active one.
+pub(super) fn hand(screen: &Screen) -> (Vec<EntityId>, Option<EntityId>) {
+    let seen = screen
+        .presenter
+        .match_snapshot(super::screen::at(screen.now));
+    let mut units = seen.selected_units.to_vec();
+    units.sort();
+    (units, seen.selected_unit)
+}
+
+pub(super) fn tap(screen: &mut Screen, code: &str, modifiers: Modifiers) {
+    screen.key(code, modifiers, true);
+    screen.settle();
+    screen.key(code, modifiers, false);
+    wait(screen, 3);
+}
+
+pub(super) fn give(screen: &mut Screen, input: Input) {
+    let given = screen.presenter.input(super::screen::at(screen.now), input);
+    given.expect("take units in hand");
+    wait(screen, 3);
+}
+
+pub(super) fn take_all(screen: &mut Screen) {
+    give(screen, Input::SelectAll { with_hero: true });
+}
+
+/// Casts the ability of this name of the player's own hero.
+fn cast(screen: &mut Screen, key: &str, target: impl Fn(&UnitView) -> Target) {
+    tap(screen, "F1", BARE);
+    let own = own_hero(screen);
+    let hero = units(screen).into_iter().find(|unit| unit.id == own);
+    let hero = hero.expect("the hero is there");
+    let id = dotaoss_proto::AbilityId::from_key(key);
+    let slot = hero
+        .abilities
+        .iter()
+        .position(|ability| Some(ability.id) == id);
+    let slot = slot.unwrap_or_else(|| panic!("no {key} on the hero"));
+    screen.act(Action::Cast(AbilitySlot(slot as u8), target(&hero)));
+    wait(screen, 90);
+}
+
+/// Plants a ring of trees beside the hero and makes treants of them.
+pub(super) fn call_treants(screen: &mut Screen) {
+    let beside = |hero: &UnitView| {
+        let [x, y] = [hero.pos.x.to_int() + 350, hero.pos.y.to_int()];
+        Target::Pos(Vec2::from_ints(x, y))
+    };
+    cast(screen, "furion_sprout", beside);
+    cast(screen, "furion_force_of_nature", beside);
+}
+
+fn call_double(screen: &mut Screen) {
+    let beside = |hero: &UnitView| {
+        let [x, y] = [hero.pos.x.to_int() + 200, hero.pos.y.to_int()];
+        Target::Pos(Vec2::from_ints(x, y))
+    };
+    cast(screen, "arc_warden_tempest_double", beside);
+}
+
+fn row(screen: &Screen, at: usize) -> PanelId {
+    let hud = screen.presenter.client().match_hud().unwrap();
+    hud.hud().body_row(at).expect("a row")
+}
+
+fn cell(screen: &Screen, at: usize) -> PanelId {
+    let hud = screen.presenter.client().match_hud().unwrap();
+    hud.hud().strip_cell(at).expect("a cell")
+}
+
+/// How many rows or cells are shown.
+fn count(screen: &Screen, of: fn(&Screen, usize) -> PanelId, most: usize) -> usize {
+    let is_shown = |&at: &usize| {
+        let row = screen.ui().panel(of(screen, at)).unwrap();
+        row.geometry.visible && !row.classes.iter().any(|class| class == "Hidden")
+    };
+    (0..most).filter(is_shown).count()
+}
+
+/// The mean colours of a part of the screen, in two rows of four.
+fn grid(screen: &Screen, [x, y, width, height]: [usize; 4]) -> Vec<[i32; 3]> {
+    let cell = |at: usize| {
+        let (column, line) = (at % 4, at / 4);
+        let [left, right] = [column, column + 1].map(|at| width * at / 4);
+        let [top, bottom] = [line, line + 1].map(|at| height * at / 2);
+        let colours = screen.colours([x + left, y + top, right - left, bottom - top]);
+        [0, 1, 2].map(|n| {
+            let sum: i32 = colours.iter().map(|colour| i32::from(colour[n])).sum();
+            sum / colours.len() as i32
+        })
+    };
+    (0..8).map(cell).collect()
+}
+
+fn expect_near(seen: &[[i32; 3]], filmed: &[[i32; 3]], within: i32, what: &'static str) {
+    let pairs = seen.iter().zip(filmed);
+    let far = pairs.map(|(a, b)| (0..3).map(|n| (a[n] - b[n]).abs()).max().unwrap());
+    let far = far.max().unwrap();
+    expect_that((far, seen, filmed), far <= within, what);
+}
+
+/// A row of the list with the picture of Meepo: selected, and not.
+const FILMED_BRIGHT: [[i32; 3]; 8] = [
+    [61, 64, 66],
+    [130, 120, 132],
+    [160, 140, 145],
+    [100, 116, 119],
+    [45, 41, 34],
+    [70, 75, 83],
+    [190, 154, 142],
+    [141, 142, 125],
+];
+/// The same in hand without the line of the active one, which takes a pixel off each side of it.
+const FILMED_IN_HAND: [[i32; 3]; 8] = [
+    [64, 66, 68],
+    [129, 120, 133],
+    [157, 135, 140],
+    [108, 121, 123],
+    [48, 43, 34],
+    [70, 75, 84],
+    [192, 154, 141],
+    [143, 142, 125],
+];
+const FILMED_DIM: [[i32; 3]; 8] = [
+    [27, 27, 28],
+    [60, 55, 62],
+    [77, 63, 68],
+    [52, 56, 57],
+    [19, 16, 12],
+    [29, 31, 36],
+    [97, 72, 65],
+    [67, 66, 57],
+];
+
+#[test]
+fn the_bodies_of_a_hero_stand_down_the_left_edge_as_the_game_has_them() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    tap(&mut screen, "F1", BARE);
+    screen.save("meepo_list");
+    let bodies = named(&screen, "meepo");
+    expect(
+        (bodies.len(), count(&screen, row, 6)),
+        Expected::contract("the hero and its four clones have a row each", (5, 5)),
+    );
+    let places: Vec<_> = (0..5)
+        .map(|at| place_of(screen.ui(), row(&screen, at)))
+        .collect();
+    let filmed: Vec<_> = (0..5).map(|at| [22, 134 + 76 * at, 89, 72]).collect();
+    expect(
+        places,
+        Expected::contract(
+            "rows of 89 by 72 pixels, one each 76, with the pictures in their middles",
+            filmed,
+        ),
+    );
+    // The active one has a white line around it, and the bars under it are full.
+    let white = [
+        [22, 145, 89, 1],
+        [22, 194, 89, 1],
+        [22, 146, 1, 48],
+        [110, 146, 1, 48],
+    ];
+    let is_white = white.map(|part| screen.colours(part).iter().all(|&c| c == [255; 3]));
+    expect(
+        is_white,
+        Expected::contract(
+            "the line of the active body is white on each side",
+            [true; 4],
+        ),
+    );
+    let bars = screen.colours([23, 197, 87, 1]);
+    let mana = screen.colours([23, 203, 87, 1]);
+    let near = |colour: [u8; 3], filmed: [i32; 3]| {
+        (0..3).all(|n| (i32::from(colour[n]) - filmed[n]).abs() <= 3)
+    };
+    expect_that(
+        (bars[0], bars[86], mana[0]),
+        near(bars[0], [154, 216, 90]) && near(bars[86], [154, 216, 90]),
+        "a full bar of health is as green as in the film from end to end",
+    );
+    expect_that(
+        mana[0],
+        near(mana[0], [99, 152, 255]),
+        "the bar of mana is as blue as in the film",
+    );
+    let picture = |at: usize| grid(&screen, [23, 147 + 76 * at, 85, 46]);
+    expect_near(
+        &picture(0),
+        &FILMED_BRIGHT,
+        6,
+        "the active body is as bright as in the film",
+    );
+    expect_near(
+        &picture(2),
+        &FILMED_DIM,
+        6,
+        "a body that is not in hand is as dim as in the film",
+    );
+
+    // In hand without being the active one: as bright, and without the line.
+    take_all(&mut screen);
+    screen.save("meepo_list_all");
+    expect_near(
+        &grid(&screen, [23, 147 + 76 * 4, 85, 46]),
+        &FILMED_IN_HAND,
+        6,
+        "a body in hand is as bright as the active one",
+    );
+    let edge = screen.colours([22, 145 + 76 * 4 + 10, 1, 20]);
+    expect_that(
+        &edge,
+        edge.iter().all(|&c| c == [0; 3]),
+        "and has a black edge",
+    );
+}
+
+#[test]
+fn a_press_on_a_row_takes_the_body_and_the_second_looks_at_it() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    let clone = *named(&screen, "meepo").last().expect("a clone");
+    let away = Vec2::from_ints(1500, 1500);
+    give_order(&mut screen, clone, away);
+    wait(&mut screen, 400);
+    tap(&mut screen, "F1", BARE);
+    let shown = (0..5).find(|&at| {
+        let row = row(&screen, at);
+        press(&mut screen, row);
+        hand(&screen).1 == Some(clone)
+    });
+    let shown = shown.expect("a row of the clone");
+    expect(
+        hand(&screen),
+        Expected::contract(
+            "one press takes the clone alone",
+            (vec![clone], Some(clone)),
+        ),
+    );
+    let before = looked_at(&screen);
+    let pixel = middle(&screen, row(&screen, shown));
+    for _ in 0..2 {
+        screen.hand(Gesture::Down, pixel);
+        screen.hand(Gesture::Up, pixel);
+        screen.settle();
+    }
+    wait(&mut screen, 40);
+    let place = units(&screen).into_iter().find(|unit| unit.id == clone);
+    let place = place.expect("the clone lives").pos;
+    expect_that(
+        (before, looked_at(&screen), place),
+        distance(looked_at(&screen), place) < 400 && distance(before, place) > 600,
+        "the second press puts the camera over the clone",
+    );
+}
+
+pub(super) fn give_order(screen: &mut Screen, unit: EntityId, to: Vec2) {
+    let now = super::screen::at(screen.now);
+    let stamp = {
+        let seen = screen.presenter.match_snapshot(now);
+        seen.frame.as_ref().unwrap().presented()
+    };
+    give(screen, Input::Select(stamp, unit));
+    screen.act(Action::Move(to));
+}
+
+fn middle(screen: &Screen, id: PanelId) -> [u32; 2] {
+    let [x, y, width, height] = place_of(screen.ui(), id);
+    [(x + width / 2) as u32, (y + height / 2) as u32]
+}
+
+pub(super) fn looked_at(screen: &Screen) -> Vec2 {
+    let camera = screen.presenter.client().camera();
+    camera.focus_at(super::screen::at(screen.now))
+}
+
+pub(super) fn distance(a: Vec2, b: Vec2) -> i64 {
+    let [x, y] = [a.x.to_int() - b.x.to_int(), a.y.to_int() - b.y.to_int()].map(i64::from);
+    (x * x + y * y).isqrt()
+}
+
+#[test]
+fn units_in_hand_take_the_place_of_the_portrait_as_the_game_has_them() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    take_all(&mut screen);
+    wait(&mut screen, 20);
+    screen.save("meepo_strip");
+    expect(
+        count(&screen, cell, 12),
+        Expected::contract("each of the five has a cell", 5),
+    );
+    let places: Vec<_> = (0..5)
+        .map(|at| place_of(screen.ui(), cell(&screen, at)))
+        .collect();
+    let filmed: Vec<_> = (0..5)
+        .map(|at| [545 + 50 * (at % 3), 943 + 59 * (at / 3), 50, 59])
+        .collect();
+    expect(
+        places,
+        Expected::contract(
+            "cells of 50 by 59 pixels at 545, 943, three in a line",
+            filmed,
+        ),
+    );
+    let is_framed = |screen: &Screen, at: usize| {
+        let [x, y, width, height] = place_of(screen.ui(), cell(screen, at));
+        let lines = [
+            [x, y, width, 1],
+            [x, y + height - 1, width, 1],
+            [x, y, 1, height],
+            [x + width - 1, y, 1, height],
+        ];
+        lines.map(|line| screen.colours(line).iter().all(|&c| c == [255; 3])) == [true; 4]
+    };
+    let framed = |screen: &Screen| [0, 1, 2, 3, 4].map(|at| is_framed(screen, at));
+    expect(
+        framed(&screen),
+        Expected::contract(
+            "the active unit alone has a white line",
+            [true, false, false, false, false],
+        ),
+    );
+    let health = screen.colours([548, 991, 44, 1]);
+    let filmed = |colour: [u8; 3]| {
+        let filmed = [112, 158, 64];
+        (0..3).all(|n| (i32::from(colour[n]) - filmed[n]).abs() <= 3)
+    };
+    expect_that(
+        health[0],
+        health.iter().all(|&c| filmed(c)),
+        "its bar of health is green as filmed",
+    );
+    // Each cell has the face of a unit, not the same flat colour all over.
+    let face = grid(&screen, [548, 946, 44, 42]);
+    let spread = |n: usize| {
+        let values = face.iter().map(|colour| colour[n]);
+        values.clone().max().unwrap() - values.min().unwrap()
+    };
+    expect_that(&face, spread(0) > 25, "there is a face in the cell");
+    tap(&mut screen, "Tab", BARE);
+    expect(
+        framed(&screen),
+        Expected::contract(
+            "Tab gives the line to the next",
+            [false, true, false, false, false],
+        ),
+    );
+    screen.save("meepo_strip_tab");
+}
+
+#[test]
+fn tab_steps_through_those_in_hand_and_with_ctrl_goes_back() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    take_all(&mut screen);
+    let own = own_hero(&screen);
+    let (all, first) = hand(&screen);
+    let mut order = vec![own];
+    order.extend(all.iter().copied().filter(|&id| id != own));
+    expect(
+        first,
+        Expected::contract("the hero is the first", Some(own)),
+    );
+    let mut stepped = Vec::new();
+    for _ in 0..5 {
+        tap(&mut screen, "Tab", BARE);
+        stepped.push(hand(&screen).1.unwrap());
+    }
+    let mut wanted = order[1..].to_vec();
+    wanted.push(own);
+    expect(
+        stepped,
+        Expected::contract("Tab goes by the order of the strip and around", wanted),
+    );
+    tap(&mut screen, "Tab", CTRL);
+    expect(
+        hand(&screen),
+        Expected::contract(
+            "Ctrl+Tab goes back, and all stay in hand",
+            (all, order.last().copied()),
+        ),
+    );
+}
+
+#[test]
+fn presses_on_the_strip_take_one_drop_one_and_keep_one_kind() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_furion");
+    call_treants(&mut screen);
+    let treants = named(&screen, "treant");
+    expect_that(&treants, treants.len() >= 4, "the treants have come");
+    let own = own_hero(&screen);
+    take_all(&mut screen);
+    let (all, _) = hand(&screen);
+    let mut everyone = treants.clone();
+    everyone.push(own);
+    everyone.sort();
+    expect(
+        &all,
+        Expected::contract(
+            "all are the hero and the treants, and no courier",
+            &everyone,
+        ),
+    );
+
+    let third = middle(&screen, cell(&screen, 2));
+    screen.click_with_shift(third);
+    wait(&mut screen, 3);
+    let left: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|id| hand(&screen).0.contains(id))
+        .collect();
+    expect(
+        (hand(&screen).0.len(), left.len(), hand(&screen).1),
+        Expected::contract(
+            "SHIFT drops the third",
+            (all.len() - 1, all.len() - 1, Some(own)),
+        ),
+    );
+
+    take_all(&mut screen);
+    screen.key("ControlLeft", CTRL, true);
+    let third = cell(&screen, 2);
+    press(&mut screen, third);
+    screen.key("ControlLeft", BARE, false);
+    expect(
+        hand(&screen).0,
+        Expected::contract("CTRL keeps all of the kind of the third", treants.clone()),
+    );
+
+    take_all(&mut screen);
+    wait(&mut screen, 40);
+    let third = cell(&screen, 2);
+    press(&mut screen, third);
+    let (units, active) = hand(&screen);
+    expect_that(
+        (&units, active),
+        units.len() == 1 && treants.contains(&units[0]) && active == Some(units[0]),
+        "a press alone takes the third alone",
+    );
+}
+
+#[test]
+fn a_summon_group_is_stepped_to_as_one_and_its_key_finds_those_that_come_later() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_furion");
+    call_treants(&mut screen);
+    let own = own_hero(&screen);
+    tap(&mut screen, "F1", BARE);
+    tap(&mut screen, "Tab", BARE);
+    let first = named(&screen, "treant");
+    expect(
+        hand(&screen).0,
+        Expected::contract("Tab goes from the hero to all treants", first.clone()),
+    );
+    tap(&mut screen, "Digit1", CTRL);
+    tap(&mut screen, "Tab", BARE);
+    expect(
+        hand(&screen),
+        Expected::contract(
+            "and back to the hero, past the courier",
+            (vec![own], Some(own)),
+        ),
+    );
+    call_treants(&mut screen);
+    let now = named(&screen, "treant");
+    expect_that(
+        (&first, &now),
+        now.len() > first.len(),
+        "more treants have come",
+    );
+    tap(&mut screen, "Digit1", BARE);
+    expect(
+        hand(&screen).0,
+        Expected::contract("key 1 takes the new ones too", now.clone()),
+    );
+    // All act as one: the strip has a line around each of them and none around the hero.
+    take_all(&mut screen);
+    tap(&mut screen, "Tab", BARE);
+    let has_line = |at: usize| {
+        let row = screen.ui().panel(cell(&screen, at)).unwrap();
+        row.classes.iter().any(|class| class == "ActiveGroup")
+    };
+    let lines: Vec<_> = (0..now.len() + 1).map(has_line).collect();
+    let mut wanted = vec![true; now.len() + 1];
+    wanted[0] = false;
+    expect(
+        lines,
+        Expected::contract("each treant has a line, the hero none", wanted),
+    );
+}
+
+#[test]
+fn a_key_of_a_group_assigns_adds_and_selects() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    let own = own_hero(&screen);
+    let clones = named(&screen, "meepo");
+    let clones: Vec<_> = clones.into_iter().filter(|&id| id != own).collect();
+    let take = |screen: &mut Screen, id: EntityId| {
+        let stamp = {
+            let seen = screen
+                .presenter
+                .match_snapshot(super::screen::at(screen.now));
+            seen.frame.as_ref().unwrap().presented()
+        };
+        give(screen, Input::Select(stamp, id));
+    };
+    take(&mut screen, clones[0]);
+    tap(&mut screen, "Digit2", CTRL);
+    take(&mut screen, clones[1]);
+    let both = Modifiers {
+        ctrl: true,
+        ..SHIFT
+    };
+    tap(&mut screen, "Digit2", both);
+    expect(
+        hand(&screen).0,
+        Expected::contract("adding leaves what is in hand", vec![clones[1]]),
+    );
+    take(&mut screen, clones[2]);
+    tap(&mut screen, "Digit2", SHIFT);
+    tap(&mut screen, "F1", BARE);
+    tap(&mut screen, "Digit2", BARE);
+    expect(
+        hand(&screen),
+        Expected::contract(
+            "the key takes the one that was assigned and those added with either chord",
+            (clones[..3].to_vec(), Some(clones[0])),
+        ),
+    );
+    tap(&mut screen, "F1", BARE);
+    tap(&mut screen, "Digit7", BARE);
+    expect(
+        hand(&screen).0,
+        Expected::contract("the key of an empty group changes nothing", vec![own]),
+    );
+    // The tenth is the key 0.
+    tap(&mut screen, "Digit0", CTRL);
+    take(&mut screen, clones[3]);
+    tap(&mut screen, "Digit0", BARE);
+    expect(
+        hand(&screen).0,
+        Expected::contract("the tenth group is on the key 0", vec![own]),
+    );
+}
+
+#[test]
+fn the_second_press_of_a_key_of_a_group_looks_at_it() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    let own = own_hero(&screen);
+    let clone = named(&screen, "meepo").into_iter().find(|&id| id != own);
+    let clone = clone.expect("a clone");
+    give_order(&mut screen, clone, Vec2::from_ints(1500, 1500));
+    tap(&mut screen, "Digit3", CTRL);
+    wait(&mut screen, 400);
+    for _ in 0..2 {
+        tap(&mut screen, "F1", BARE);
+    }
+    wait(&mut screen, 40);
+    tap(&mut screen, "Digit3", BARE);
+    wait(&mut screen, 40);
+    let place = |screen: &Screen| {
+        let mut units = units(screen).into_iter();
+        units.rfind(|unit| unit.id == clone).unwrap().pos
+    };
+    let once = distance(looked_at(&screen), place(&screen));
+    for _ in 0..2 {
+        tap(&mut screen, "Digit3", BARE);
+    }
+    wait(&mut screen, 40);
+    let twice = distance(looked_at(&screen), place(&screen));
+    expect_that(
+        (once, twice),
+        once > 600 && twice < 400,
+        "one press leaves the camera, the second puts it over the group",
+    );
+}
+
+#[test]
+fn a_group_finds_the_second_body_of_a_hero_when_it_comes_back() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_arc_warden");
+    call_double(&mut screen);
+    let own = own_hero(&screen);
+    expect(
+        (named(&screen, "arc_warden").len(), count(&screen, row, 6)),
+        Expected::contract("the double has a row beside its hero", (2, 2)),
+    );
+    take_all(&mut screen);
+    tap(&mut screen, "Digit1", CTRL);
+    tap(&mut screen, "F1", BARE);
+    screen.save("double");
+    // It lasts for some seconds.
+    for _ in 0..1800 {
+        screen.settle();
+        if named(&screen, "arc_warden").len() == 1 {
+            break;
+        }
+    }
+    wait(&mut screen, 5);
+    screen.save("double_gone");
+    expect(
+        (named(&screen, "arc_warden"), count(&screen, row, 6)),
+        Expected::contract("its row stays when it is gone", (vec![own], 2)),
+    );
+    let bar = screen.colours([23, 197 + 76, 87, 1]);
+    let is_empty = bar.iter().all(|c| c[1] < 90);
+    expect_that(bar[0], is_empty, "with an empty bar");
+    tap(&mut screen, "Digit1", BARE);
+    expect(
+        hand(&screen).0,
+        Expected::contract("the group has the hero alone meanwhile", vec![own]),
+    );
+    call_double(&mut screen);
+    tap(&mut screen, "F1", BARE);
+    tap(&mut screen, "Digit1", BARE);
+    let both = named(&screen, "arc_warden");
+    expect(
+        (both.len(), count(&screen, row, 6), hand(&screen).0),
+        Expected::contract(
+            "the new double is in the group and in the old row",
+            (2, 2, both.clone()),
+        ),
+    );
+}
+
+#[test]
+fn the_bear_of_lone_druid_has_a_row_and_its_picture() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_lone_druid");
+    if named(&screen, "bear").is_empty() {
+        cast(&mut screen, "lone_druid_spirit_bear", |_| Target::None);
+    }
+    tap(&mut screen, "F1", BARE);
+    screen.save("bear");
+    expect(
+        (named(&screen, "bear").len(), count(&screen, row, 6)),
+        Expected::contract("the bear has a row beside its hero", (1, 2)),
+    );
+    let picture = grid(&screen, [23, 223, 85, 46]);
+    let mean: i32 = picture.iter().map(|c| c[0]).sum::<i32>() / 8;
+    expect_that(&picture, mean > 15, "with a picture in it");
+    tap(&mut screen, "Tab", BARE);
+    expect(
+        hand(&screen).0,
+        Expected::contract(
+            "Tab goes from the druid to the bear",
+            named(&screen, "bear"),
+        ),
+    );
+}
+
+#[test]
+fn more_units_than_a_page_holds_have_a_button_for_each_page() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_furion");
+    for _ in 0..3 {
+        call_treants(&mut screen);
+    }
+    take_all(&mut screen);
+    let (all, _) = hand(&screen);
+    expect_that(
+        all.len(),
+        all.len() > 12,
+        "there are more than twelve in hand",
+    );
+    wait(&mut screen, 10);
+    screen.save("strip_pages");
+    let buttons = |screen: &Screen| {
+        let ui = screen.ui();
+        let strip = ui.resolve(ui.root(), "multiunit").unwrap();
+        let shown = |at: &usize| {
+            let button = ui.resolve(strip, &format!("PageButton{at}")).unwrap();
+            ui.panel(button).unwrap().geometry.visible
+        };
+        (0..5).filter(shown).count()
+    };
+    let pages = all.len().div_ceil(12);
+    expect(
+        (count(&screen, cell, 12), buttons(&screen)),
+        Expected::contract("a full page and a button for each", (12, pages)),
+    );
+    let strip = screen
+        .ui()
+        .resolve(screen.ui().root(), "multiunit")
+        .unwrap();
+    let second = screen.ui().resolve(strip, "PageButton1").unwrap();
+    press(&mut screen, second);
+    screen.save("strip_second_page");
+    let rest = (all.len() - 12).min(12);
+    expect(
+        (count(&screen, cell, 12), hand(&screen).0),
+        Expected::contract("its button shows the rest and leaves the hand", (rest, all)),
+    );
+}

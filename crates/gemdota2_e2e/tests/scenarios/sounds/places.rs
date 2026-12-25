@@ -615,6 +615,7 @@ fn a_quiet_seat_hears_the_map_and_nothing_else() {
 #[test]
 fn a_word_and_a_ping_ring_for_whom_they_are_meant_and_never_for_whoever_spoke() {
     let mut stage = Stage::open();
+    stage.ear.client.set_setting("chat_sound", true);
     let at = PingAt::Spot(stage.hero.pos);
     let ping = Body::Ping(Ping {
         kind: PingKind::Danger,

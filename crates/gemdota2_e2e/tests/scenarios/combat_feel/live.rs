@@ -278,6 +278,9 @@ fn an_item_without_a_target_works_at_once_and_says_when_it_rests() {
 #[test]
 fn a_dagger_jumps_where_the_player_clicks_and_not_after_a_right_click() {
     let mut player = Player::with(&["blink"]);
+    // As the game comes, the click that calls off an aim is an order to go there as well.
+    let steps = "dota_continue_click_movement_after_cast_cancel";
+    player.ear.client.set_setting(steps, false);
     let before = player.hero();
     let ahead = Vec2::from_ints(before.pos.x.to_int() + 400, before.pos.y.to_int() + 300);
     player.point(ahead, 0);

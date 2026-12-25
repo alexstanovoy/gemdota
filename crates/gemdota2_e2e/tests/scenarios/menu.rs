@@ -208,7 +208,7 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
         keys,
     };
 
-    // 1. Open DisplayDropDown on GraphicsSection and verify DropDownMenu opens.
+    // 1. Open DisplayModeDropDown on GraphicsSection and verify DropDownMenu opens.
     rig.menu
         .select_settings_section("GraphicsSection")
         .expect("select GraphicsSection");
@@ -217,7 +217,7 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
         .expect("present graphics settings");
     let dd_px = panel_center_px(
         rig.menu.settings_ui().expect("settings ui"),
-        "DisplayDropDown",
+        "DisplayModeDropDown",
     );
     rig.click(dd_px);
     rig.clock.port_mut().nanos += 200_000_000;
@@ -226,14 +226,14 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
         .expect("present open dropdown");
     let dd_open = {
         let ui = rig.menu.settings_ui().expect("settings ui");
-        ui.resolve(ui.root(), "DisplayDropDownDropDownMenu")
+        ui.resolve(ui.root(), "DisplayModeDropDownDropDownMenu")
             .ok()
             .and_then(|id| ui.panel(id).ok())
             .is_some_and(|p| p.geometry.visible)
     };
     expect(
         dd_open,
-        Expected::contract("Settings DisplayDropDown opens its DropDownMenu", true),
+        Expected::contract("Settings DisplayModeDropDown opens its DropDownMenu", true),
     );
 
     // 2. Synthesized VerticalScrollBar #ScrollThumb on SettingsBody: proportional sizing + pointer drag.
@@ -319,6 +319,16 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
         Expected::contract("audio gains mutated before reset", true),
     );
     for (scope, section, btn) in reset_targets {
+        if scope == ResetScope::PingWheel {
+            // There are no wheels here to set up, so the section is not offered at all.
+            let ui = rig.menu.settings_ui().expect("settings ui");
+            let is_shown = ui.panel(btn).expect("btn").geometry.visible;
+            expect(
+                is_shown,
+                Expected::contract("no button for what does nothing", false),
+            );
+            continue;
+        }
         rig.menu
             .select_settings_section(section)
             .expect("select section");

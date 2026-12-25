@@ -8,7 +8,8 @@ use gemdota2_testkit::{Expected, expect};
 const SIZE: [u32; 2] = [1920, 1080];
 
 fn demo_of_axe() -> Screen {
-    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
+    let mut screen =
+        Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
     screen.play_demo(HeroId::AXE);
     screen
 }
@@ -246,7 +247,8 @@ fn first_ability(screen: &Screen) -> dotaoss_proto::AbilityView {
 }
 
 fn demo_that_knows(hero: HeroId) -> Screen {
-    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
+    let mut screen =
+        Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
     screen.play_demo(hero);
     screen.act(Action::Learn(AbilitySlot(0)));
     screen
@@ -557,7 +559,8 @@ fn preview(screen: &Screen, places: &[(usize, [i32; 2])]) -> Option<(String, Vec
 fn a_drag_shows_on_the_ground_what_the_cast_will_cover() {
     let _gpu = super::gpu_permit();
     for drag in &DRAGS {
-        let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
+        let mut screen =
+            Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
         screen.play_demo(drag.hero);
         screen.act(Action::Setup(Cheat::Levels { count: 24 }));
         screen.act(Action::Setup(Cheat::MaxAbilities));
@@ -1225,7 +1228,10 @@ fn a_drag_over_the_minimap_takes_the_camera_along_and_holds_it_at_the_edge() {
     let mut screen = demo_of_axe();
     let [x, y] = screen.middle_of(&["minimap"]);
     screen.hand(Gesture::Move, [x, y]);
-    screen.settle();
+    // For the first fifth of a second the minimap takes no press.
+    for _ in 0..15 {
+        screen.settle();
+    }
     screen.hand(Gesture::Down, [x, y]);
     screen.settle();
     let mut seen = vec![looks_at(&screen)];
@@ -1432,7 +1438,8 @@ fn bars(screen: &Screen) -> Vec<(&'static str, Option<String>, [i32; 2])> {
 #[test]
 fn a_spirit_bear_has_the_bar_of_a_hero_and_a_tower_a_notched_one() {
     let _gpu = super::gpu_permit();
-    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
+    let mut screen =
+        Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
     screen.play_demo(HeroId::LONE_DRUID);
     screen.act(Action::Setup(Cheat::Levels { count: 11 }));
     screen.act(Action::Setup(Cheat::MaxAbilities));
@@ -1573,6 +1580,8 @@ fn an_item_is_carried_to_another_slot_and_out_onto_the_ground() {
 fn at_home_an_item_is_carried_into_the_stash_and_sold_over_the_shop() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of_axe();
+    // The courier would take it out of the stash.
+    screen.keep_the_courier_waiting();
     let is_courier = |unit: &dotaoss_proto::UnitView| {
         unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0))
     };

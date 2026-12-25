@@ -98,6 +98,19 @@ impl Screen {
         screen
     }
 
+    /// With the settings of the films that a test compares with.
+    pub fn with_filmed_settings(mut self) -> Self {
+        self.presenter.client_mut().set_up_as_filmed();
+        self
+    }
+
+    /// The courier brings nothing until it is told to.
+    pub fn keep_the_courier_waiting(&mut self) {
+        let client = self.presenter.client_mut();
+        client.set_setting("dota_courier_autodeliver", false);
+        self.settle();
+    }
+
     fn present(&mut self) {
         self.now += FRAME_NANOS;
         self.frame += 1;

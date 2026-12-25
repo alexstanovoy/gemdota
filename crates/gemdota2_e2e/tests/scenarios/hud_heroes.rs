@@ -25,6 +25,7 @@ pub(super) fn demo_pack_dir() -> &'static PathBuf {
             "axe",
             "lina",
             "sniper",
+            "meepo",
         ];
         let heroes = heroes.map(|hero| format!("npc_dota_hero_{hero}")).to_vec();
         let mut options = CookOptions::for_map(
@@ -39,7 +40,7 @@ pub(super) fn demo_pack_dir() -> &'static PathBuf {
 }
 
 pub(super) fn demo_of(hero: HeroId) -> Screen {
-    let mut screen = Screen::with_menu(demo_pack_dir(), SIZE);
+    let mut screen = Screen::with_menu(demo_pack_dir(), SIZE).with_filmed_settings();
     screen.play_demo(hero);
     screen
 }
@@ -591,8 +592,9 @@ fn the_buttons_beside_the_minimap_have_their_tooltips_beside_them() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
     for (side, is_right) in [("left", false), ("right", true)] {
-        let hud = screen.presenter.client_mut().match_hud_mut();
-        hud.unwrap().flip(is_right);
+        let choice = if is_right { "1" } else { "0" };
+        let client = screen.presenter.client_mut();
+        client.choose_setting("dota_minimap_position_option", choice);
         for _ in 0..4 {
             screen.settle();
         }

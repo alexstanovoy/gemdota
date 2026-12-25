@@ -93,6 +93,8 @@ fn the_slots_of_the_stash_stand_in_its_frame_beside_the_open_shop() {
 fn items_in_the_stash_are_drawn_in_its_slots_alone() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
+    // The courier would take them out of the stash.
+    screen.keep_the_courier_waiting();
     let courier = {
         let seen = screen
             .presenter
@@ -648,7 +650,7 @@ fn nothing_hangs_out_under_the_heroes_of_the_top_bar() {
     ];
     for (scale, wanted) in cases {
         let size = [1920, 1080].map(|side| side * scale as u32);
-        let mut screen = Screen::with_menu(demo_pack_dir(), size);
+        let mut screen = Screen::with_menu(demo_pack_dir(), size).with_filmed_settings();
         screen.play_demo(HeroId::AXE);
         wait(&mut screen, 20);
         screen.save(&format!("topbar_{}p", size[1]));
