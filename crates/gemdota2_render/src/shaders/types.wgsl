@@ -65,13 +65,15 @@ struct GpuStatusLook {
     // Along X and Y how the picture is turned and scaled, then how much of the color of the shine is
     // not the body's own at least, and the most of the picture one look at it may take in.
     detail: vec4f,
-    // Linear, and how much shines at least.
+    // The color of the rims, and how much shines at least.
     rim: vec4f,
-    // Linear, and how strongly.
+    // The color of the shine, and how strong it is.
     specular: vec4f,
-    // The exponent and its least share, how much of all of it shows, and how much gives light of its
-    // own at least.
+    // The exponent and its least share, how strong the rims are, and how much gives light of its own at
+    // least.
     shine: vec4f,
+    // Of the cube map, and how much shows at least of the table that the light goes through.
+    surroundings: vec4f,
 }
 
 struct GpuBone {

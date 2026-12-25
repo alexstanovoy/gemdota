@@ -110,6 +110,15 @@ impl Decoded {
                         .unwrap_or(false)
                 })
         };
+        for stage in &mut decoded.system.operators {
+            if let source::Operator::RemapCpToScalar(remap) = &mut stage.class
+                && remap.interpolation > 0.0
+                && stage.timing.fade_in == [0.0; 2]
+            {
+                // For as long as the point holds one value, it comes to that as evenly as a fade.
+                stage.timing.fade_in = [0.0, std::mem::take(&mut remap.interpolation)];
+            }
+        }
         for (ordinal, (stage, item)) in decoded
             .system
             .pre_emission
@@ -166,9 +175,14 @@ impl Decoded {
             {
                 decoded.initializers.insert(ordinal, init);
             }
+            if matches!(stage.class, source::Initializer::StatusEffect(_))
+                && let Some(look) = undecoded::status_look(item)
+            {
+                let init = Initializer::StatusEffect(Box::new(look));
+                decoded.initializers.insert(ordinal, init);
+            }
             if includes_water(item)
-                && let Some(Initializer::Ground(mut ground)) =
-                    attributes::initializer(&stage.class, false)
+                && let Some(Initializer::Ground(mut ground)) = attributes::initializer(&stage.class)
             {
                 ground.stops_at_water = true;
                 let init = Initializer::Ground(ground);
@@ -215,8 +229,7 @@ impl Decoded {
                 }
             }
             if includes_water(item)
-                && let Some(Operator::Ground(mut ground)) =
-                    attributes::operator(&stage.class, false)
+                && let Some(Operator::Ground(mut ground)) = attributes::operator(&stage.class)
             {
                 ground.stops_at_water = true;
                 decoded.operators.insert(ordinal, Operator::Ground(ground));
@@ -740,7 +753,7 @@ pub(super) fn vector(item: &Value, key: &str, absent: Vec3) -> Option<Vec3> {
 }
 
 /// A colour of 0..255 a channel.
-fn color(item: &Value, key: &str) -> Option<Vec3> {
+pub(super) fn color(item: &Value, key: &str) -> Option<Vec3> {
     let [r, g, b, ..] = item.get(key)?.as_array()? else {
         return None;
     };

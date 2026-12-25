@@ -229,15 +229,19 @@ impl StatusLooks {
             .and_then(|key| self.held(StatusPicture::Detail, key));
         let coarsest = detail.map_or(0.0, |(_, held)| held.coarsest);
         let layer = |picture: Option<(usize, Held)>| picture.map_or(0, |(layer, _)| layer as u32);
-        let weight = |there: bool, weight: f32| if there { weight } else { 0.0 };
+        let weight = |there: bool, weight: f32| if there { weight.max(0.0) } else { 0.0 };
         let (sin, cos) = libm::sincosf(look.detail_turn);
-        let scale = look.detail_scale;
+        let scale = if look.detail_scale < 0.0 {
+            1.0
+        } else {
+            look.detail_scale
+        };
         let with = |[x, y, z]: [f32; 3], w: f32| [x, y, z, w];
         GpuStatusLook {
             layers: [layer(warp), layer(detail), look.detail_mode as u32, 0],
             weights: [
-                weight(warp.is_some(), look.warp_weight * look.strength),
-                weight(detail.is_some(), look.detail_weight * look.strength),
+                weight(warp.is_some(), look.warp_weight),
+                weight(detail.is_some(), look.detail_weight),
                 look.ambient,
                 look.least_metal,
             ],
@@ -247,9 +251,10 @@ impl StatusLooks {
             shine: [
                 look.specular_exponent,
                 look.least_exponent,
-                look.strength,
+                look.rim_scale,
                 look.least_self_illum,
             ],
+            surroundings: [look.environment, look.least_diffuse_warp, 0.0, 0.0],
         }
     }
 }

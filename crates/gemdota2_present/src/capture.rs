@@ -700,6 +700,9 @@ pub struct UnitSnapshot {
     /// The modifier or the ability whose form its body is drawn in, with the level of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<String>,
+    /// The status effect that its body is painted by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<String>,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -2125,6 +2128,7 @@ async fn execute_capture_from_prepared(
         .map(|at| [at.x.raw, at.y.raw, terrain.height_at(at).raw])
         .collect();
     let around = surroundings(presenter);
+    let paints = presenter.paints();
     let world = match presenter.world_view(at) {
         Some(view) => snapshot_world(
             &view,
@@ -2141,6 +2145,7 @@ async fn execute_capture_from_prepared(
                         .unwrap_or(0.0),
                     sequence: presenter.client().cast().sequence(unit.id),
                     form: drawn_form(presenter, unit),
+                    paint: paints.get(&sample.key()).map(|&effect| effect.to_owned()),
                 })
             },
             auto_attack_projectile_sources,
@@ -2425,6 +2430,7 @@ struct Standing<'a> {
     scale: f32,
     sequence: Option<&'a str>,
     form: Option<String>,
+    paint: Option<String>,
 }
 
 fn drawn_form(presenter: &Presenter, unit: &UnitView) -> Option<String> {
@@ -2530,6 +2536,7 @@ fn snapshot_world<'a>(
                 scale,
                 sequence,
                 form,
+                paint,
             } = standing(u).unwrap_or_default();
             UnitSnapshot {
                 id: u.id.index(),
@@ -2552,6 +2559,7 @@ fn snapshot_world<'a>(
                 scale_q16: (scale * 65536.0).round() as i32,
                 sequence: sequence.map(str::to_owned),
                 form,
+                paint,
             }
         })
         .collect();

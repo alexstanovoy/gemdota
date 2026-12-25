@@ -180,17 +180,16 @@ macro_rules! columns {
 columns!(
     id: ParticleId, draw_key:u64, pos: Vec3, prev_pos: Vec3, vel: Vec3, color_rgb: Vec3,glow:Vec3,
     alpha: f32, alpha2: f32, radius: f32, rotation: f32, rot_speed: f32, yaw: f32, pitch: f32,
-    spec_exp: f32,
     age: f32, lifetime: f32, sequence: u32, second_sequence:u32, trail_length: f32, scratch: [f32; SCRATCH_FIELDS],
     parent_index: Option<ParticleId>, snapshot_index: Option<usize>, normal: Vec3;
     path_position:Vec3,path_fraction:Option<f32>,birth: f64, missing_input: bool, dead: bool, fade:f32, step_time: f32, snapshot_cp: Option<CpIndex>, normal_offset: f32,
     bone_cp: Option<CpIndex>, bone_index: Option<u16>, bone_local_pos: Vec3, bone_local_normal: Vec3,
     start_radius: f32, start_alpha: f32, start_rotation: f32, start_rot_speed: f32,
-    start_yaw: f32, start_pitch: f32, start_spec_exp: f32,
+    start_yaw: f32, start_pitch: f32,
     start_lifetime: f32, start_trail_length: f32, start_color: Vec3, unfaded_alpha: f32, faded_alpha: f32,
     start_alpha2: f32, previous_given: bool, previous_offset: Vec3, start_scratch: [f32; SCRATCH_FIELDS],
     birth_place: Place, second_number: f32, start_second_number: f32,
-    scratch_vectors: [Vec3; 2], start_scratch_vectors: [Vec3; 2], start_pos: Vec3,
+    scratch_vectors: [Vec3; crate::SCRATCH_VECTORS], start_scratch_vectors: [Vec3; crate::SCRATCH_VECTORS], start_pos: Vec3,
 );
 
 impl Particle {
@@ -225,7 +224,6 @@ impl Particle {
             rot_speed: self.rot_speed,
             yaw: self.yaw,
             pitch: self.pitch,
-            spec_exp: self.spec_exp,
             lifetime: self.lifetime,
             trail_length: self.trail_length,
             scratch: self.scratch,
@@ -255,7 +253,6 @@ impl Particle {
             ScalarField::RotationSpeed => self.rot_speed = value,
             ScalarField::Yaw => self.yaw = value,
             ScalarField::Pitch => self.pitch = value,
-            ScalarField::StatusSpecExp => self.spec_exp = value.max(0.0),
             ScalarField::Lifetime => self.lifetime = value,
             ScalarField::TrailLength => self.trail_length = value.max(0.0),
             ScalarField::Scratch(slot) => self.scratch[slot.index()] = value,
@@ -297,7 +294,6 @@ impl Particle {
         self.start_rot_speed = self.rot_speed;
         self.start_yaw = self.yaw;
         self.start_pitch = self.pitch;
-        self.start_spec_exp = self.spec_exp;
         self.start_lifetime = self.lifetime;
         self.start_trail_length = self.trail_length;
         self.start_scratch = self.scratch;

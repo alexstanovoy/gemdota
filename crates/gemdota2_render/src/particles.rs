@@ -12,7 +12,7 @@ pub use gemdota2_draw::{
 };
 pub use gemdota2_particles::{
     Action as ParticleAction, ControlPoints as ParticleControlPoints, EffectId as ParticleEffectId,
-    GameTime as ParticleGameTime, Start as ParticleStart,
+    GameTime as ParticleGameTime, Start as ParticleStart, StatusLook,
     bridge::{AssetId as ParticleAssetId, SystemDefinition as ParticleSystemDefinition},
     gpu::Particle,
 };
@@ -119,12 +119,7 @@ pub struct LiveModel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LivePaint {
     pub key: ParticleKey,
-    pub strength: f32,
-    /// In radians.
-    pub turn: f32,
-    /// Linear.
-    pub color: [f32; 3],
-    pub glow: [f32; 3],
+    pub look: StatusLook,
 }
 
 /// Outcome of one `LiveParticleEngine::dispatch` frame, isolating per-effect failures cleanly.
@@ -418,13 +413,7 @@ impl LiveParticleEngine {
                         lights.extend(light_of(&sample, start_falloff, lights.len()));
                     }
                     Primitive::Model { .. } => models.extend(model_of(&sample, key)),
-                    Primitive::Status { .. } => paints.push(LivePaint {
-                        key,
-                        strength: sample.alpha.clamp(0.0, 1.0),
-                        turn: sample.roll,
-                        color: linear(sample.color),
-                        glow: linear(sample.glow),
-                    }),
+                    Primitive::Status(look) => paints.push(LivePaint { key, look }),
                     _ => {}
                 }
             }
@@ -1400,7 +1389,7 @@ fn particle_from_row(r: &ParticleRow) -> Particle {
         sequence: r.sequence,
         second_sequence: r.second_sequence,
         lifetime: r.lifetime,
-        specular: r.specular,
+        unused: 0.0,
     }
 }
 

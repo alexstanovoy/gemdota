@@ -53,7 +53,7 @@ pub struct System {
     pub first_stage: u32,
     pub stage_count: u32,
     pub snapshot: u32,
-    pub status: u32,
+    pub unused: u32,
     pub snapshot_cp: u32,
     pub runnable: u32,
     pub subtree_end: u32,
@@ -125,11 +125,6 @@ impl Program {
         } else {
             (ABSENT, ABSENT)
         };
-        let status = if let Some(status) = &definition.status {
-            self.argument(status)?
-        } else {
-            ABSENT
-        };
         self.list(StageKind::Pre, &definition.pre_emission)?;
         self.list(StageKind::Emit, &definition.emitters)?;
         self.list(StageKind::Initialize, &definition.initializers)?;
@@ -152,7 +147,7 @@ impl Program {
             first_stage: first,
             stage_count: self.stages.len() as u32 - first,
             snapshot,
-            status,
+            unused: 0,
             snapshot_cp,
             runnable: definition.runnable.into(),
             subtree_end: 0,
@@ -270,7 +265,7 @@ pub struct Particle {
     pub sequence: u32,
     pub second_sequence: u32,
     pub lifetime: f32,
-    pub specular: f32,
+    pub unused: f32,
 }
 
 /// Emitter counters have their own persistent rows. The fractional credit is
@@ -302,7 +297,7 @@ pub struct History {
     pub roll_speed: f32,
     pub yaw: f32,
     pub pitch: f32,
-    pub specular: f32,
+    pub unused: f32,
     pub slot: u32,
     pub count: u32,
     pub unfaded_alpha: f32,
@@ -391,7 +386,7 @@ impl State {
             roll_speed: p.start_rot_speed[i],
             yaw: p.start_yaw[i],
             pitch: p.start_pitch[i],
-            specular: p.start_spec_exp[i],
+            unused: 0.0,
             slot: p.birth_place[i].slot,
             count: p.birth_place[i].count,
             unfaded_alpha: p.unfaded_alpha[i],
@@ -443,7 +438,7 @@ impl Particle {
             sequence: p.sequence[i],
             second_sequence: p.second_sequence[i],
             lifetime: p.lifetime[i],
-            specular: p.spec_exp[i],
+            unused: 0.0,
         }
     }
 }

@@ -228,9 +228,8 @@ pub enum Primitive {
         /// The share of the reach past which it starts to fade out.
         start_falloff: f32,
     },
-    Status {
-        specular_exponent: f32,
-    },
+    /// Paints who has it about them, and is nowhere itself.
+    Status(crate::StatusLook),
 }
 
 /// The moment of an animation a particle's model shows.
@@ -465,9 +464,7 @@ impl Batch<'_> {
                     }),
                 }
             }
-            (Geometry::Status, _) if i == 0 => Primitive::Status {
-                specular_exponent: pool.spec_exp[i],
-            },
+            (Geometry::Status, _) if i == 0 => Primitive::Status(crate::StatusLook::read(pool, i)),
             _ => return None,
         };
         Some(Sample {

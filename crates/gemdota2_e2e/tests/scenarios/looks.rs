@@ -15,7 +15,7 @@ use gemdota2_testkit::{
         looks::{
             self, BODY_STAGES, FACE_STAGES, FORM_STAGES, GROUND_STAGES, LookMoment, LookStage,
             NEWS_STAGES,
-            copies::{COPY_STAGES, SIDES, copy_spec},
+            copies::{COAT_STAGES, COPY_STAGES, SIDES, copy_spec},
             face_spec, ground_spec, news_spec,
             rows::{CORPSE_STAGES, ROW_STAGES},
             worn::{WORN_STAGES, worn_spec},
@@ -106,7 +106,9 @@ impl Group {
                 let moments = [LookMoment::Before, LookMoment::During];
                 let stages = COPY_STAGES.iter();
                 let stages = stages.flat_map(|stage| moments.map(|moment| (stage, moment)));
-                stages.flat_map(sides).collect()
+                let coats = COAT_STAGES.iter();
+                let coats = coats.flat_map(|stage| moments.map(|moment| stage.spec(moment, pack)));
+                stages.flat_map(sides).chain(coats).collect()
             }
             Self::Worn => {
                 let stages = WORN_STAGES.iter();

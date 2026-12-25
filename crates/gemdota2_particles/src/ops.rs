@@ -1011,15 +1011,13 @@ pub enum Initializer {
         set_normal: bool,
         rigid: bool,
     },
-    /// Packs `C_INIT_StatusEffect` parameters into particle attributes matching Source 2's layout:
-    /// `pos = (specular_scale, 0, diffuse_warp_blend_to_full)` (`-1` when omitted),
-    /// `radius = rim_light_scale`, `rotation = color_warp_intensity`, `spec_exp = specular_exponent`.
-    StatusEffect {
-        specular_scale: f32,
-        diffuse_warp_blend_to_full: f32,
-        rim_light_scale: f32,
-        color_warp_intensity: f32,
-        specular_exponent: f32,
+    /// All that a status effect paints its bearer with (`C_INIT_StatusEffect`).
+    StatusEffect(Box<crate::StatusLook>),
+    /// One component of a vector, drawn between two numbers (`C_INIT_RandomVectorComponent`).
+    RandomComponent {
+        field: VectorField,
+        component: usize,
+        range: [f32; 2],
     },
     /// Orients an angle attribute (`ROLL` or `YAW`) to face `cp` on the ground plane.
     Orient2dRelToCp {
@@ -1265,7 +1263,8 @@ impl Initializer {
             | Self::NamedSequence { .. }
             | Self::RandomSequence { .. }
             | Self::SequenceLifeTime { .. }
-            | Self::StatusEffect { .. } => CpMask::EMPTY,
+            | Self::StatusEffect(_)
+            | Self::RandomComponent { .. } => CpMask::EMPTY,
         }
     }
 
@@ -1799,29 +1798,15 @@ impl Initializer {
                 };
                 bind_snapshot(particle, points, rng, cp, pick);
             }
-            Self::StatusEffect {
-                specular_scale,
-                diffuse_warp_blend_to_full,
-                rim_light_scale,
-                color_warp_intensity,
-                specular_exponent,
+            Self::StatusEffect(ref look) => look.write(particle),
+            Self::RandomComponent {
+                field,
+                component,
+                range: [min, max],
             } => {
-                particle.pos = Vec3::new(
-                    if specular_scale > 0.0 {
-                        specular_scale
-                    } else {
-                        -1.0
-                    },
-                    0.0,
-                    if diffuse_warp_blend_to_full > 0.0 {
-                        diffuse_warp_blend_to_full
-                    } else {
-                        -1.0
-                    },
-                );
-                particle.radius = rim_light_scale.max(0.0);
-                particle.rotation = color_warp_intensity;
-                particle.spec_exp = specular_exponent.max(0.0);
+                let mut value = particle.vector_attributes().get(field);
+                value[component] = min + (max - min) * rng.unit();
+                particle.write_vector(field, value);
             }
             Self::Orient2dRelToCp {
                 cp,
@@ -2451,8 +2436,6 @@ pub enum ScalarField {
     Yaw,
     /// Model pitch angle in radians (Field 20).
     Pitch,
-    /// Status-effect specular exponent packed into Field 13 (`CREATION_TIME`).
-    StatusSpecExp,
     Lifetime,
     TrailLength,
     /// A number functions pass between each other through the particle.
@@ -2722,7 +2705,12 @@ pub enum VectorField {
 pub enum ScratchVector {
     First,
     Second,
+    /// How far a particle is from its hitbox, which none of ours reads.
+    HitboxOffset,
 }
+
+/// How many [`ScratchVector`]s a particle has.
+pub const SCRATCH_VECTORS: usize = 3;
 
 impl ScratchVector {
     pub(crate) const fn index(self) -> usize {
@@ -2879,6 +2867,12 @@ pub enum Operator {
     LerpScalar {
         field: ScalarField,
         target: f32,
+        time: TimeRange,
+    },
+    /// The same of a vector (`C_OP_LerpVector`).
+    LerpVector {
+        field: VectorField,
+        target: Vec3,
         time: TimeRange,
     },
     /// An attribute held within bounds each step (`C_OP_ClampScalar`).
@@ -3486,7 +3480,6 @@ impl<'a> ParticleStep<'a> {
             ScalarField::RotationSpeed => pool.rot_speed[index] = value,
             ScalarField::Yaw => pool.yaw[index] = value,
             ScalarField::Pitch => pool.pitch[index] = value,
-            ScalarField::StatusSpecExp => pool.spec_exp[index] = value.max(0.0),
             ScalarField::Lifetime => pool.lifetime[index] = value,
             ScalarField::TrailLength => pool.trail_length[index] = value.max(0.0),
             ScalarField::Scratch(slot) => pool.scratch[index][slot.index()] = value,
@@ -3552,7 +3545,6 @@ impl<'a> ParticleStep<'a> {
             ScalarField::RotationSpeed => self.pool.start_rot_speed[index],
             ScalarField::Yaw => self.pool.start_yaw[index],
             ScalarField::Pitch => self.pool.start_pitch[index],
-            ScalarField::StatusSpecExp => self.pool.start_spec_exp[index],
             ScalarField::Lifetime => self.pool.start_lifetime[index],
             ScalarField::TrailLength => self.pool.start_trail_length[index],
             ScalarField::Scratch(slot) => self.pool.start_scratch[index][slot.index()],
@@ -3621,6 +3613,7 @@ impl Operator {
                 | Self::DampenToCp { .. }
                 | Self::LerpToInEndCap { .. }
                 | Self::LerpScalar { .. }
+                | Self::LerpVector { .. }
                 | Self::OscillateScalarSimple { .. }
                 | Self::Direction { .. }
                 | Self::Ground(_)
@@ -3644,6 +3637,7 @@ impl Operator {
             Self::ColorFade { field, .. }
             | Self::SetVector { field, .. }
             | Self::ClampVector { field, .. }
+            | Self::LerpVector { field, .. }
             | Self::LerpToVectorInEndCap { field, .. }
             | Self::RemapPointToVector { field, .. }
             | Self::Direction { field, .. }
@@ -3797,6 +3791,7 @@ impl Operator {
             | Self::ColorFade { .. }
             | Self::OscillateScalar { .. }
             | Self::LerpScalar { .. }
+            | Self::LerpVector { .. }
             | Self::ClampScalar { .. }
             | Self::ClampVector { .. }
             | Self::OscillateScalarSimple { .. }
@@ -4561,6 +4556,7 @@ impl Operator {
             | Self::ColorFade { .. }
             | Self::SetVector { .. }
             | Self::LerpScalar { .. }
+            | Self::LerpVector { .. }
             | Self::ClampScalar { .. }
             | Self::ClampVector { .. }
             | Self::OscillateScalar { .. }
@@ -4745,6 +4741,16 @@ impl Operator {
                 let current = particle.attributes().get(field);
                 let next = lerp([birth, target], particle.progress(time));
                 particle.set_scalar(field, lerp([current, next], context.strength));
+            }
+            Self::LerpVector {
+                field,
+                target,
+                time,
+            } => {
+                let birth = particle.pool.initial_vectors(index).get(field);
+                let next = birth.lerp(target, particle.progress(time));
+                let held = particle.vector(field).lerp(next, context.strength);
+                particle.set_vector(field, held);
             }
             Self::ClampScalar { field, min, max } => {
                 let current = particle.attributes().get(field);
@@ -5294,7 +5300,6 @@ fn inherit(
                 ScalarField::RotationSpeed => parent.rot_speed[source],
                 ScalarField::Yaw => parent.yaw[source],
                 ScalarField::Pitch => parent.pitch[source],
-                ScalarField::StatusSpecExp => parent.spec_exp[source],
                 ScalarField::Lifetime => parent.lifetime[source],
                 ScalarField::TrailLength => parent.trail_length[source],
                 ScalarField::Scratch(slot) => parent.scratch[source][slot.index()],
@@ -5318,7 +5323,6 @@ impl ParticlePool {
             rot_speed: pool.rot_speed[index],
             yaw: pool.yaw[index],
             pitch: pool.pitch[index],
-            spec_exp: pool.spec_exp[index],
             lifetime: pool.lifetime[index],
             trail_length: pool.trail_length[index],
             scratch: pool.scratch[index],
@@ -5337,7 +5341,6 @@ impl ParticlePool {
             rot_speed: pool.start_rot_speed[index],
             yaw: pool.start_yaw[index],
             pitch: pool.start_pitch[index],
-            spec_exp: pool.start_spec_exp[index],
             lifetime: pool.start_lifetime[index],
             trail_length: pool.start_trail_length[index],
             scratch: pool.start_scratch[index],

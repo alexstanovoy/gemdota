@@ -878,12 +878,10 @@ pub enum StatusDetail {
     Crossfade,
 }
 
-/// What a status effect paints a body with, by the parameters its material has in the game. Colours
-/// are linear.
+/// What a status effect paints a body with, by the parameters its material has in the game. Where a
+/// number is below nothing, the material keeps its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StatusDraw {
-    /// How much of all of it shows, from none to all.
-    pub strength: f32,
     /// The table that its colours go through, and how much of that shows.
     pub warp: Option<ResidencyKey>,
     pub warp_weight: f32,
@@ -894,17 +892,21 @@ pub struct StatusDraw {
     pub detail_scale: f32,
     /// In radians, about the middle of the picture.
     pub detail_turn: f32,
+    /// As the script has them, which is how the light takes them.
     pub rim: [f32; 3],
+    pub rim_scale: f32,
     pub specular: [f32; 3],
-    /// Where one of the next three is nothing, the material keeps its own.
     pub specular_scale: f32,
     pub specular_exponent: f32,
     pub ambient: f32,
+    /// Of what a body with a cube map mirrors.
+    pub environment: f32,
     /// The least of what the masks of its material say, from none to all of it.
     pub least_specular: f32,
     pub least_exponent: f32,
     pub least_metal: f32,
     pub least_self_illum: f32,
+    pub least_diffuse_warp: f32,
     /// How little the shine has of the body's own color. Beyond all of it that is taken away.
     pub least_untinted: f32,
 }
@@ -1306,5 +1308,4 @@ pub struct ParticleRow {
     pub sequence: u32,
     pub second_sequence: u32,
     pub lifetime: f32,
-    pub specular: f32,
 }

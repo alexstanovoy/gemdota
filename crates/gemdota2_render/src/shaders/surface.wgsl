@@ -200,9 +200,9 @@ fn warp_color(color: vec3f, layer: u32) -> vec3f {
     );
 }
 
-// A value of a material that a status effect has another for, unless that is nothing.
-fn replaced(own: f32, other: f32, strength: f32) -> f32 {
-    return select(own, mix(own, other, strength), other > 0.0);
+// A value of a material that a status effect may have another for. None is below nothing.
+fn replaced(own: f32, other: f32) -> f32 {
+    return select(own, other, other >= 0.0);
 }
 
 struct Painted {
@@ -323,24 +323,27 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
         var untinted = b.b;
         var own = vec3f(0.0);
         var own_share = 0.0;
+        var least_warp = m.factors.x;
+        var environment = m.env_params.x;
         let look_index = look_of(i.owner);
         if look_index != NO_LOOK {
             let look = status_looks[look_index];
             let painted = paint_status(base_rgb, i.uv, look, du, dv);
             base_rgb = painted.color;
             glow += painted.self_illum;
-            let strength = look.shine.z;
             own = base.rgb;
-            own_share = strength;
-            untinted = max(untinted, look.detail.z * strength);
-            least_exponent = 1.0 - strength;
-            let least = vec4f(look.weights.w, look.shine.w, look.rim.w, look.shine.y);
-            floors = max(floors, least * strength);
-            specular = mix(specular, look.specular.rgb, strength);
-            rim = mix(rim, look.rim.rgb, strength);
-            shine = replaced(shine, look.specular.w, strength);
-            exponent = replaced(exponent, look.shine.x, strength);
-            ambient = replaced(ambient, look.weights.z, strength);
+            own_share = 1.0;
+            untinted = max(untinted, look.detail.z);
+            least_exponent = 0.0;
+            floors = max(floors, vec4f(look.weights.w, look.shine.w, look.rim.w, look.shine.y));
+            specular = look.specular.rgb;
+            // The rims of nearly every material are white, so its brightest channel is their strength.
+            rim = look.rim.rgb * replaced(max(rim.r, max(rim.g, rim.b)), look.shine.z);
+            shine = replaced(shine, look.specular.w);
+            exponent = replaced(exponent, look.shine.x);
+            ambient = replaced(ambient, look.weights.z);
+            environment = replaced(environment, look.surroundings.x);
+            least_warp = max(least_warp, look.surroundings.y);
         }
         let paint = base_rgb * tint;
         let metal = max(a.b, floors.x);
@@ -354,7 +357,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
             let incidence = select(nl * reach, nl, m.hero.w != 0.0);
             let lookup = vec2f(saturate(incidence * 0.5 + 0.5), row);
             let warp = textureSampleLevel(diffuse_warp, clamp_sampler, lookup * m.uv_warps.zw, m.lookups.y, 0.0).rgb;
-            diffuse = mix(diffuse, warp, select(max(a.g, m.factors.x), 1.0, m.hero.z != 0.0));
+            diffuse = mix(diffuse, warp, select(max(a.g, least_warp), 1.0, m.hero.z != 0.0));
         }
         let spec_tint = max(vec3f(0.0), mix(mix(paint, own, own_share), specular, untinted));
         specular = spec_tint * shine * max(b.r, floors.z) * max(fresnel.b, metal);
@@ -364,9 +367,9 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
         }
         rim *= f32(1u - frame.is_unlit);
         rim *= max(b.g, m.hero.y) * max(0.0, n.z) * fresnel.r * (1.0 - metal);
-        if (m.extra_flags.x & 8u) != 0u && m.env_params.x > 0.0 {
+        if (m.extra_flags.x & 8u) != 0u && environment > 0.0 {
             let env_mask = max(select(b.r, metal, m.env_params.z > 0.5), m.env_params.y);
-            env_spec = spec_tint * (m.env_params.x * env_mask * max(fresnel.b, metal));
+            env_spec = spec_tint * (environment * env_mask * max(fresnel.b, metal));
         }
         self_illum = saturate(max(a.a, floors.y) + glow);
         emission = select(paint, paint * m.emission.rgb, any(m.emission.rgb > vec3f(0.0)));

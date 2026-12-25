@@ -8,7 +8,7 @@ struct Particle {
     color:vec3<f32>, alpha:f32,
     normal:vec3<f32>, alpha2:f32,
     roll:f32, speed:f32, yaw:f32, pitch:f32,
-    sequence:vec2<u32>, lifetime:f32, specular:f32,
+    sequence:vec2<u32>, lifetime:f32, unused:f32,
 }
 struct Work {
     source:u32, first:u32, count:u32, total:u32,
@@ -434,7 +434,6 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     case 4u:{current=p.pitch;}
                     case 5u:{current=p.alpha2;}
                     case 6u:{current=p.length;}
-                    case 7u:{current=p.specular;}
                     case 8u:{current=unfaded;}
                     default:{}
                 }
@@ -459,7 +458,6 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     case 4u:{p.pitch=next;}
                     case 5u:{p.alpha2=clamp(next,0.,1.);}
                     case 6u:{p.length=max(next,0.);}
-                    case 7u:{p.specular=max(next,0.);}
                     case 8u:{
                         unfaded=clamp(next,0.,1.);
                         p.alpha=product(unfaded,fade);

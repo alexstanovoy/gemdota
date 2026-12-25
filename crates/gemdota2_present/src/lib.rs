@@ -47,10 +47,10 @@ use gemdota2_render::{
     MAX_ANIM_BONES, MAX_STATUS_LOOKS, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
     OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
     ParticleAction, ParticleEffectId, Projection, RefusedPose, RenderDevice, Renderer, Scene,
-    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, StatusDraw, StatusPicture,
-    TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec, WorldUploadBudget,
-    WorldUploadCursor, WorldUploadStats, from_wgpu_format, pack_texture_residency_key, status_page,
-    texture_page, texture_page_meta,
+    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, StatusDetail, StatusDraw,
+    StatusLook, StatusPicture, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec,
+    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
+    pack_texture_residency_key, status_page, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use refusals::{MORE_ROOM, Refusals};
@@ -263,6 +263,44 @@ struct BlobReleaseWatermark {
     pending_match_overlays: usize,
     ready_match_buckets: usize,
 }
+
+/// How a body is painted by the particle of a status effect, but for the pictures.
+fn status_draw(look: &StatusLook) -> StatusDraw {
+    const DETAIL_MODES: [StatusDetail; 6] = [
+        StatusDetail::None,
+        StatusDetail::Add,
+        StatusDetail::AddSelfIllum,
+        StatusDetail::Mod2x,
+        StatusDetail::Multiply,
+        StatusDetail::Crossfade,
+    ];
+    let mode = DETAIL_MODES.get(look.detail_mode as usize);
+    StatusDraw {
+        warp: None,
+        warp_weight: look.warp_weight,
+        detail: None,
+        detail_mode: mode.copied().unwrap_or_default(),
+        detail_weight: look.detail_weight,
+        detail_scale: look.detail_scale,
+        detail_turn: look.detail_turn.max(0.0).to_radians(),
+        rim: look.rim.to_array(),
+        rim_scale: look.rim_scale,
+        specular: look.specular.to_array(),
+        specular_scale: look.specular_scale,
+        specular_exponent: look.specular_exponent,
+        ambient: look.ambient,
+        environment: look.environment,
+        least_specular: look.least_specular,
+        least_exponent: look.least_exponent,
+        least_metal: look.least_metal,
+        least_self_illum: look.least_self_illum,
+        least_diffuse_warp: look.least_diffuse_warp,
+        least_untinted: look.least_untinted,
+    }
+}
+
+/// A body, the status effect that paints it, and how.
+type Paint<'a> = (InstanceKey, &'a str, SystemPaint, StatusDraw);
 
 pub(crate) struct GpuScene {
     epoch: u64,
@@ -1336,6 +1374,15 @@ impl Presenter {
         let scene = self.scene.as_ref()?;
         let id = scene.projection.instance_id_for_part(false, key, 0)?;
         scene.renderer.instance_slot(id)
+    }
+
+    /// The status effects that the bodies of units are painted by.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn paints(&self) -> BTreeMap<InstanceKey, &str> {
+        let paints = self.scene.iter();
+        let paints = paints.flat_map(|scene| scene.find_paints(&self.client));
+        paints.map(|(unit, effect, ..)| (unit, effect)).collect()
     }
 
     #[cfg(feature = "snapshot")]
@@ -4282,7 +4329,7 @@ impl GpuScene {
         };
         let mut looks = Vec::new();
         let mut numbers = BTreeMap::new();
-        for (bearer, paint, mut draw) in self.find_paints(client) {
+        for (bearer, _, paint, mut draw) in self.find_paints(client) {
             let pictures = [
                 (StatusPicture::Warp, paint.warp, &mut draw.warp),
                 (StatusPicture::Detail, paint.detail, &mut draw.detail),
@@ -4299,10 +4346,11 @@ impl GpuScene {
         Ok(numbers)
     }
 
-    /// What paints each unit, without its pictures. Of all that does only the foremost shows.
-    fn find_paints(&self, client: &Client) -> Vec<(InstanceKey, SystemPaint, StatusDraw)> {
-        type Foremost = ((bool, bool, i64), SystemPaint, StatusDraw);
-        let mut foremost: BTreeMap<InstanceKey, Foremost> = BTreeMap::new();
+    /// What paints each unit, without its pictures: the effect, and how. Of all that does only the
+    /// foremost shows.
+    fn find_paints<'a>(&self, client: &'a Client) -> Vec<Paint<'a>> {
+        type Foremost<'a> = ((bool, bool, i64), &'a str, SystemPaint, StatusDraw);
+        let mut foremost: BTreeMap<InstanceKey, Foremost<'_>> = BTreeMap::new();
         for live in self.live_particles.paints() {
             let mut effects = client.live_effects();
             let effect = effects.find(|effect| effect.start.id == live.key.effect);
@@ -4313,20 +4361,10 @@ impl GpuScene {
             let place = (live.key.system, live.key.renderer);
             let mut paints = effect.tree.paints.iter();
             let paint = paints.find(|paint| (paint.system, paint.renderer) == place);
-            let (Some(paint), true) = (paint, live.strength > 0.0) else {
+            let Some(paint) = paint else {
                 continue;
             };
-            let tinted = |is_tinted: bool, color: [f32; 3], tint: [f32; 3]| match is_tinted {
-                true => [0, 1, 2].map(|part| color[part] * tint[part]),
-                false => color,
-            };
-            let draw = StatusDraw {
-                strength: live.strength,
-                detail_turn: live.turn,
-                rim: tinted(paint.takes_glow, paint.draw.rim, live.glow),
-                specular: tinted(paint.takes_color, paint.draw.specular, live.color),
-                ..paint.draw
-            };
+            let draw = status_draw(&live.look);
             let key = InstanceKey {
                 slot: bearer.index(),
                 generation: bearer.generation(),
@@ -4335,11 +4373,11 @@ impl GpuScene {
                 .get(&key)
                 .is_none_or(|(before, ..)| *before <= rank)
             {
-                foremost.insert(key, (rank, *paint, draw));
+                foremost.insert(key, (rank, &effect.tree.definition.path, *paint, draw));
             }
         }
         let shown = foremost.into_iter().take(MAX_STATUS_LOOKS);
-        let shown = shown.map(|(key, (_, paint, draw))| (key, paint, draw));
+        let shown = shown.map(|(key, (_, effect, paint, draw))| (key, effect, paint, draw));
         shown.collect()
     }
 

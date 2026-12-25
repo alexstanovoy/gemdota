@@ -71,7 +71,7 @@ fn missing_descendant_is_reported_and_a_cycle_is_rejected() {
 
 use gemdota2_particles::{
     Action, AdvanceError, BonePose, ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId,
-    GameTime, Hitbox, Hitboxes, Quat, Start, Vec3,
+    GameTime, Hitbox, Hitboxes, Primitive, Quat, Start, StatusLook, Vec3,
 };
 
 #[test]
@@ -782,6 +782,51 @@ fn no_system_has_more_particles_than_it_has_room_for() {
     assert!(kept * 3 < declared * 2, "{kept} of {declared}");
 }
 
+/// The two that draw nothing at all in build 7029.
+const PAINT_NOTHING: [&str; 2] = [
+    "particles/units/heroes/hero_nyx_assassin/status_effect_nyx_assassin_spiked_carapace.vpcf",
+    "particles/units/heroes/hero_visage/status_effect_visage_chill_slow.vpcf",
+];
+
+/// What a status effect paints with after so many seconds, a step after another.
+fn paint_after(path: &str, seconds: i64) -> Option<StatusLook> {
+    let effect = bridge::compile(path, install()).unwrap();
+    let coverage = &effect.coverage;
+    assert!(coverage.program_complete(), "{path}: {coverage:?}");
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 7,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &attack_points(0));
+    for micros in (1..=seconds * 30).map(|frame| frame * 33_333) {
+        let points = attack_points(micros);
+        sim.advance(GameTime::from_micros(micros), &points).unwrap();
+    }
+    let mut look = None;
+    sim.root().render(|batch| {
+        look = look.or(batch.samples().find_map(|sample| match sample.primitive {
+            Primitive::Status(look) => Some(look),
+            _ => None,
+        }));
+    });
+    look
+}
+
+/// Each paints for as long as nothing ends it, and is not over by itself.
+#[test]
+fn every_status_effect_of_a_match_paints_its_bearer() {
+    let effects = bound_effects();
+    let paints = |path: &&str| path.contains("status_effect") && !PAINT_NOTHING.contains(path);
+    let effects: Vec<_> = effects.into_iter().filter(paints).collect();
+    let unpainted: Vec<_> = effects
+        .iter()
+        .filter(|path| paint_after(path, 2).is_none())
+        .collect();
+    assert_eq!((effects.len(), unpainted), (126, Vec::<&&str>::new()));
+}
+
 /// Systems still there a minute after they are told to end, and what of them is.
 fn left_over<'a>(
     paths: impl IntoIterator<Item = &'a str>,
@@ -838,8 +883,6 @@ fn every_effect_is_gone_after_it_is_told_to_end() {
     left.append(&mut left_over(bound_effects(), points));
     let left: Vec<_> = left.into_keys().collect();
     let endless = [
-        // Its fade ends half way.
-        "particles/status_fx/status_effect_thirst_vision.vpcf",
         // Its particles are to live for eleven days.
         "particles/units/heroes/hero_grimstroke/grimstroke_ink_footsteps.vpcf",
     ];

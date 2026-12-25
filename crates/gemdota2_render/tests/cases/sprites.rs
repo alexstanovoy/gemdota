@@ -141,7 +141,7 @@ fn particle([x, y]: [f32; 2], radius: f32) -> Particle {
         sequence: 0,
         second_sequence: 0,
         lifetime: 1.0,
-        specular: 0.0,
+        unused: 0.0,
     }
 }
 

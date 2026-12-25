@@ -252,7 +252,7 @@ fn sprite_shader_resolves_per_particle_sheet_sequences_in_one_draw() {
         sequence: seq,
         second_sequence: 0,
         lifetime: 1.0,
-        specular: 0.0,
+        unused: 0.0,
     };
     let rows = [make_row(-0.5, 0), make_row(0.5, 1)];
     let draws = [SpriteDraw {

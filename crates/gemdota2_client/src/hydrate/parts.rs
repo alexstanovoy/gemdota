@@ -3,13 +3,13 @@
 use super::{
     ParticleModel, particle_texture, projected_renderer_sprite, renderer_models, renderer_sprite,
 };
-use gemdota2_assets::{AssetState, Assets, Link, Pack, SourceParticle, Texture, texture::Class};
-use gemdota2_draw::{SpriteDraw, StatusDetail, StatusDraw, overlay::srgb_to_linear};
+use gemdota2_assets::{Assets, Link, Pack, Texture, texture::Class};
+use gemdota2_draw::SpriteDraw;
 use gemdota2_particles::{
     Renderer,
     bridge::{AssetId, SystemDefinition},
 };
-use heatel::{kv3::Value, particle as source};
+use heatel::particle as source;
 use std::{iter, sync::Arc};
 
 /// A compiled particle tree and everything it draws.
@@ -24,7 +24,7 @@ pub struct ParticleTree {
     pub paints: Arc<[SystemPaint]>,
 }
 
-/// A status effect of a tree and the pictures it paints with.
+/// A status effect of a tree and the pictures it paints with. How it does is up to its particle.
 #[derive(Clone, Copy, Debug)]
 pub struct SystemPaint {
     /// The system's place in the tree's preorder.
@@ -35,12 +35,6 @@ pub struct SystemPaint {
     pub warp: Option<Link<Texture>>,
     /// Laid over the body.
     pub detail: Option<Link<Texture>>,
-    /// Whether the script has no colour for the shine, which then is that of the particle, and none
-    /// for the rim, which is that of its glow.
-    pub takes_color: bool,
-    pub takes_glow: bool,
-    /// The pictures are the presenter's to resolve, what its particle has the evaluator's.
-    pub draw: StatusDraw,
 }
 
 /// One renderer of a tree and the textures it draws with.
@@ -94,41 +88,6 @@ impl ParticleTree {
     }
 }
 
-fn status_draw(look: &source::StatusEffectInit, least_untinted: f32) -> StatusDraw {
-    use source::Detail2Combo as Mode;
-    let color = |color: Option<[f32; 3]>, scale| {
-        let color = color.unwrap_or([1.0; 3]).map(srgb_to_linear);
-        color.map(|part| part * scale)
-    };
-    StatusDraw {
-        strength: 1.0,
-        warp: None,
-        warp_weight: look.color_warp_intensity,
-        detail: None,
-        detail_mode: match look.detail2_combo {
-            Mode::Add => StatusDetail::Add,
-            Mode::AddSelfIllum => StatusDetail::AddSelfIllum,
-            Mode::Mod2x => StatusDetail::Mod2x,
-            Mode::Mul => StatusDetail::Multiply,
-            Mode::Crossfade => StatusDetail::Crossfade,
-            _ => StatusDetail::None,
-        },
-        detail_weight: look.detail2_blend_factor,
-        detail_scale: look.detail2_scale,
-        detail_turn: 0.0,
-        rim: color(look.rim_light_color, look.rim_light_scale),
-        specular: color(look.specular_color, 1.0),
-        specular_scale: look.specular_scale,
-        specular_exponent: look.specular_exponent,
-        least_specular: look.specular_blend_to_full,
-        least_exponent: look.specular_exponent_blend_to_full,
-        least_metal: look.metalness_blend_to_full,
-        least_self_illum: look.self_illum_blend_to_full,
-        ambient: look.ambient_scale,
-        least_untinted,
-    }
-}
-
 struct Parts<'a> {
     class: Class,
     pack: &'a Pack,
@@ -160,7 +119,7 @@ impl Parts<'_> {
                 });
             }
             let ordinal = stage.ordinal as u32;
-            let paint = self.paint(definition, &stage.function);
+            let paint = self.paint(&stage.function);
             self.paints.extend(paint.map(|paint| SystemPaint {
                 system,
                 renderer: ordinal,
@@ -172,38 +131,16 @@ impl Parts<'_> {
         }
     }
 
-    /// What a status effect says of the color of its shine, which nothing but its file has.
-    fn least_untinted(&self, path: &str) -> f32 {
-        const CLASS: &str = "C_INIT_StatusEffect";
-        let read = || {
-            let link = Link::<SourceParticle>::source_particle(path).ok()?;
-            let AssetState::Ready(file) = self.assets.get(self.pack.key(link)?) else {
-                return None;
-            };
-            let resource = heatel::Resource::parse(&file.bytes).ok()?;
-            let data = resource.kv3(b"DATA")?.ok()?.root;
-            let mut initializers = data.get("m_Initializers")?.as_array()?.iter();
-            let class = |part: &Value| part.get("_class").and_then(Value::as_str) == Some(CLASS);
-            let look = initializers.find(|part| class(part))?;
-            look.get("m_flReflectionsTintByBaseBlendToNone")?.as_f64()
-        };
-        read().map_or(0.0, |share| share as f32)
-    }
-
-    fn paint(&self, definition: &SystemDefinition, renderer: &Renderer) -> Option<SystemPaint> {
+    fn paint(&self, renderer: &Renderer) -> Option<SystemPaint> {
         let source::Renderer::StatusEffect(pictures) = &renderer.class else {
             return None;
         };
-        let look = definition.status.as_deref()?;
         let texture = |path: &Option<String>| particle_texture(path.as_deref()?, self.class);
         Some(SystemPaint {
             system: 0,
             renderer: 0,
             warp: texture(&pictures.texture_color_warp),
             detail: texture(&pictures.texture_detail2),
-            takes_color: look.specular_color.is_none(),
-            takes_glow: look.rim_light_color.is_none(),
-            draw: status_draw(look, self.least_untinted(&definition.path)),
         })
     }
 
@@ -236,7 +173,7 @@ mod tests {
         ControlPoints, CpuParticleSim, EffectId, GameTime, Start,
         bridge::{self, AssetKind, Decoded, Resources},
     };
-    use heatel::kv3::{Document, Object};
+    use heatel::kv3::{Document, Object, Value};
     use std::collections::BTreeSet;
 
     const BEAM: &str = "materials/particle/beam.vtex";

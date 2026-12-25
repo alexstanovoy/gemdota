@@ -37,7 +37,7 @@ fn systems(stage: &LookStage) -> &'static [&'static str] {
 }
 
 /// The name of a system without its folder and its ending.
-fn name_of(system: &str) -> &str {
+pub(super) fn name_of(system: &str) -> &str {
     let file = system.rsplit('/').next().unwrap_or(system);
     file.strip_suffix(".vpcf").unwrap_or(file)
 }

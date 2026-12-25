@@ -1,7 +1,7 @@
 //! Illusions of every kind that build 7029 paints in a way of its own, as their own side sees them
 //! and as the other one does.
 use super::super::spells::{Aim, SpellStage};
-use super::{LookMoment, LookStage, aimed, change};
+use super::{LookMoment, LookStage, aimed, change, change_of_victim};
 use crate::capture::{CapturePerspective, FrameSpec};
 use std::path::Path;
 
@@ -42,6 +42,26 @@ const REFLECTION: LookStage = {
         ..stage
     }
 };
+
+const fn coat(id: &'static str, caster: &'static str) -> LookStage {
+    copies(id, caster, 1300)
+}
+
+const fn coat_of_victim(id: &'static str, caster: &'static str) -> LookStage {
+    LookStage {
+        stays: true,
+        ..change_of_victim(coat(id, caster), [250, 0])
+    }
+}
+
+/// Other status effects that a body is painted by, of the caster or of the victim.
+pub const COAT_STAGES: [LookStage; 5] = [
+    coat_of_victim("pugna_decrepify", "npc_dota_hero_pugna"),
+    coat_of_victim("slardar_amplify_damage", "npc_dota_hero_slardar"),
+    coat("necrolyte_ghost_shroud", "npc_dota_hero_necrolyte"),
+    coat("abaddon_borrowed_time", "npc_dota_hero_abaddon"),
+    coat("life_stealer_rage", "npc_dota_hero_life_stealer"),
+];
 
 /// Whose eyes the illusions are seen with.
 pub const SIDES: [(&str, CapturePerspective); 2] = [

@@ -364,6 +364,7 @@ pub fn last_hit_tick() -> u32 {
 pub fn staged_heroes() -> Vec<String> {
     let spells = FORM_STAGES.iter().chain(&BODY_STAGES);
     let spells = spells.chain(&copies::COPY_STAGES);
+    let spells = spells.chain(&copies::COAT_STAGES);
     let spells = spells.chain(&worn::WORN_STAGES);
     let rows = rows::ROW_STAGES.iter().map(|row| &row.look);
     let casters = spells.chain(rows).map(|look| look.spell.caster);

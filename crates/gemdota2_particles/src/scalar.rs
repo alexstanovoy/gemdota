@@ -401,7 +401,6 @@ pub(crate) struct Attributes {
     pub(crate) rot_speed: f32,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
-    pub(crate) spec_exp: f32,
     pub(crate) lifetime: f32,
     pub(crate) trail_length: f32,
     pub(crate) scratch: [f32; SCRATCH_FIELDS],
@@ -419,7 +418,6 @@ impl Attributes {
             ScalarField::RotationSpeed => self.rot_speed,
             ScalarField::Yaw => self.yaw,
             ScalarField::Pitch => self.pitch,
-            ScalarField::StatusSpecExp => self.spec_exp,
             ScalarField::Lifetime => self.lifetime,
             ScalarField::TrailLength => self.trail_length,
             ScalarField::Scratch(slot) => self.scratch[slot.index()],
@@ -438,7 +436,6 @@ impl Attributes {
         rot_speed: 0.0,
         yaw: 0.0,
         pitch: 0.0,
-        spec_exp: 0.0,
         lifetime: 0.0,
         trail_length: 0.0,
         scratch: [0.0; SCRATCH_FIELDS],
@@ -456,7 +453,7 @@ pub(crate) struct VectorAttributes {
     pub(crate) normal: Vec3,
     pub(crate) velocity: Vec3,
     pub(crate) glow: Vec3,
-    pub(crate) scratch: [Vec3; 2],
+    pub(crate) scratch: [Vec3; crate::SCRATCH_VECTORS],
 }
 
 impl VectorAttributes {
@@ -467,7 +464,7 @@ impl VectorAttributes {
         normal: Vec3::ZERO,
         velocity: Vec3::ZERO,
         glow: Vec3::ZERO,
-        scratch: [Vec3::ZERO; 2],
+        scratch: [Vec3::ZERO; crate::SCRATCH_VECTORS],
     };
 
     pub(crate) fn get(self, field: VectorField) -> Vec3 {

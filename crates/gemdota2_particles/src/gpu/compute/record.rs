@@ -47,7 +47,6 @@ fn channel(field: ScalarField) -> Option<u8> {
         ScalarField::Pitch => 4,
         ScalarField::AlphaAlternate => 5,
         ScalarField::TrailLength => 6,
-        ScalarField::StatusSpecExp => 7,
         ScalarField::Alpha => 8,
         _ => return None,
     })

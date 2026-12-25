@@ -16,6 +16,7 @@ mod relation;
 mod render;
 pub mod scalar;
 mod sim;
+mod status;
 pub mod vector;
 
 pub use cp::*;
@@ -29,4 +30,5 @@ pub use relation::*;
 pub use render::*;
 pub use scalar::*;
 pub use sim::*;
+pub use status::StatusLook;
 pub use vector::*;

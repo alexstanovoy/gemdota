@@ -571,7 +571,6 @@ impl CanonicalHasher {
         self.u32(row.sequence);
         self.u32(row.second_sequence);
         self.f32("particle.lifetime", row.lifetime)?;
-        self.f32("particle.specular", row.specular)?;
         Ok(())
     }
 

@@ -1416,7 +1416,6 @@ fn to_particle_row(p: Particle) -> ParticleRow {
         sequence: p.sequence,
         second_sequence: p.second_sequence,
         lifetime: p.lifetime,
-        specular: p.specular,
     }
 }
 

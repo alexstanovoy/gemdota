@@ -159,7 +159,6 @@ pub struct SystemDefinition {
     pub constraints: Vec<Stage<crate::geometry::Constraint>>,
     pub renderers: Vec<Stage<Renderer>>,
     pub snapshot: Option<(CpIndex, Arc<CpSnapshot>)>,
-    pub status: Option<Box<source::StatusEffectInit>>,
     /// Counts for this declaration alone. Coverage includes all descendants.
     pub unsupported: usize,
     pub unbound_renderers: usize,
@@ -366,7 +365,6 @@ impl<R: Resources> Compiler<'_, R> {
             }
             None
         };
-        let status_only = is_status_effect_only(system);
         let pre_emission = lower_list(
             &system.pre_emission,
             &mut missing,
@@ -401,20 +399,9 @@ impl<R: Resources> Compiler<'_, R> {
             };
             Some((emitter.reads(), emitter.continuous(), emitter))
         });
-        let mut status = None;
         let mut initializers = Vec::new();
         for (ordinal, init) in system.initializers.iter().enumerate() {
             let op = match &init.class {
-                source::Initializer::StatusEffect(value) => {
-                    status = Some(value.clone());
-                    Some(Initializer::StatusEffect {
-                        specular_scale: value.specular_scale,
-                        diffuse_warp_blend_to_full: value.diffuse_warp_blend_to_full,
-                        rim_light_scale: value.rim_light_scale,
-                        color_warp_intensity: value.color_warp_intensity,
-                        specular_exponent: value.specular_exponent,
-                    })
-                }
                 source::Initializer::RandomNamedModelSequence(named) => {
                     self.named_sequence(system, named)
                 }
@@ -425,7 +412,7 @@ impl<R: Resources> Compiler<'_, R> {
                     .initializers
                     .get(&ordinal)
                     .cloned()
-                    .or_else(|| attributes::initializer(&init.class, status_only)),
+                    .or_else(|| attributes::initializer(&init.class)),
             };
             let Some(op) = op else {
                 record(&mut missing, &init.class);
@@ -478,7 +465,7 @@ impl<R: Resources> Compiler<'_, R> {
                     Update::OrientToGround { input, output },
                 ));
             }
-            update(class, status_only)
+            update(class)
         });
         settle_color_shifts(&mut operators);
         let forces = lower_list(&system.forces, &mut missing, |ordinal, class, _| {
@@ -532,6 +519,21 @@ impl<R: Resources> Compiler<'_, R> {
                 Some((renderer.needs, true, renderer))
             },
         );
+        let reads_no_point = children.is_empty()
+            && emitters
+                .iter()
+                .all(|stage| stage.function.reads().is_empty())
+            && initializers
+                .iter()
+                .all(|stage| stage.function.reads().is_empty())
+            && operators.iter().all(|stage| match &stage.function {
+                Update::Particle(op) => op.reads().is_empty(),
+                _ => false,
+            });
+        if reads_no_point {
+            // It only says where a point is.
+            missing.remove("C_OP_SetControlPointToPlayer");
+        }
         let unsupported = missing.values().sum();
         let unbound_renderers = system.renderers.len() - renderers.len();
         let runnable = missing.is_empty() && (system.snapshot_file.is_none() || snapshot.is_some());
@@ -562,7 +564,6 @@ impl<R: Resources> Compiler<'_, R> {
             forces,
             constraints,
             renderers,
-            status,
             snapshot,
             runnable,
             unsupported,
@@ -655,7 +656,7 @@ impl<R: Resources> Compiler<'_, R> {
     }
 }
 
-fn update(class: &source::Operator, status_only: bool) -> Option<(CpMask, bool, Update)> {
+fn update(class: &source::Operator) -> Option<(CpMask, bool, Update)> {
     if let Some(writer) = stages::cp_writer(class) {
         return Some((CpMask::EMPTY, false, Update::Write(writer)));
     }
@@ -700,7 +701,7 @@ fn update(class: &source::Operator, status_only: bool) -> Option<(CpMask, bool, 
         };
         return Some((CpMask::EMPTY, false, restart));
     }
-    let op = attributes::operator(class, status_only)?;
+    let op = attributes::operator(class)?;
     Some((
         op.reads(),
         op.scales_with_strength(),
@@ -955,16 +956,6 @@ fn drawn_model(system: &source::System) -> Option<&str> {
         return None;
     };
     Some(path)
-}
-
-/// Whether every renderer of the system is a status effect, whose tint reads the particle's
-/// alpha and the constants of its initializer.
-fn is_status_effect_only(system: &source::System) -> bool {
-    !system.renderers.is_empty()
-        && system
-            .renderers
-            .iter()
-            .all(|renderer| matches!(renderer.class, source::Renderer::StatusEffect(_)))
 }
 
 macro_rules! classes {

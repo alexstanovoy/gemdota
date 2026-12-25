@@ -8,24 +8,20 @@ use crate::{
 };
 
 /// Angle input providers and their mappings are authored in degrees. A
-/// multiplier stays unitless. The status tint reuses roll for a shader scalar.
+/// multiplier stays unitless.
 fn value_input(
     field: source::Field,
     value: &source::FloatInput,
     method: source::SetMethod,
-    status: bool,
 ) -> Option<ScalarInput> {
     let mut input = scalar_input(value)?;
-    if field.is_angle() && method.takes_degrees() && !(status && field == source::Field::ROLL) {
+    if field.is_angle() && method.takes_degrees() {
         input.mapping = ScalarMapping::Radians(Box::new(input.mapping));
     }
     Some(input)
 }
 
-pub(super) fn initializer(
-    input: &source::Initializer,
-    status_effect_only: bool,
-) -> Option<Initializer> {
+pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
     use source::Initializer as S;
     match input {
         S::InitFloat {
@@ -34,9 +30,9 @@ pub(super) fn initializer(
             set_method,
             strength,
         } => Some(Initializer::Set {
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             method: set_method_of(*set_method),
-            input: value_input(*field, value, *set_method, status_effect_only)?,
+            input: value_input(*field, value, *set_method)?,
             share: scalar(strength)?,
         }),
         S::RadiusFromCpObject { control_point } => {
@@ -54,7 +50,7 @@ pub(super) fn initializer(
                     .all(|scale| scale.is_finite()) =>
         {
             Some(Initializer::DistanceToCp {
-                field: set_field(distance.field, status_effect_only)?,
+                field: set_field(distance.field)?,
                 cp: cp(distance.control_point),
                 input: [
                     scalar_input(&distance.input[0])?,
@@ -85,6 +81,16 @@ pub(super) fn initializer(
                 write_previous: *write_previous,
             })
         }
+        S::RandomVectorComponent {
+            field,
+            component,
+            min,
+            max,
+        } if min.is_finite() && max.is_finite() => Some(Initializer::RandomComponent {
+            field: vector_field(*field)?,
+            component: usize::from(*component).min(2),
+            range: [*min, *max],
+        }),
         S::RandomColor { min, max, field }
             if matches!(*field, source::Field::COLOR | source::Field::GLOW_RGB) =>
         {
@@ -201,7 +207,7 @@ pub(super) fn initializer(
             set_method,
         } if bias.is_finite() && output.iter().all(|value| value.is_finite()) => {
             Some(Initializer::ParticleNumberToScalar {
-                field: ramp_field(*field, status_effect_only)?,
+                field: scalar_field(*field)?,
                 input: *input,
                 output: *output,
                 active_range: *active_range,
@@ -246,9 +252,8 @@ pub(super) fn initializer(
             unit: *normalize,
         }),
         S::CreationNoise(n) if n.world_time_scale == 0. => Some(Initializer::Noise {
-            field: ramp_field(n.field, status_effect_only)?,
+            field: scalar_field(n.field)?,
             output: [n.output_min, n.output_max].map(|value| match n.field {
-                source::Field::ROLL if status_effect_only => value,
                 field if field.is_angle() => value.to_radians(),
                 _ => value,
             }),
@@ -631,7 +636,7 @@ fn fade_time_unmodified(modifiers: &source::FadeTimeModifiers) -> bool {
         && !modifiers.normalize_to_stop_time
 }
 
-pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Option<Operator> {
+pub(super) fn operator(input: &source::Operator) -> Option<Operator> {
     use source::Operator as S;
     Some(match input {
         S::BasicMovement {
@@ -751,14 +756,14 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             set_method,
             lerp,
         } => Operator::Set {
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             method: set_method_of(*set_method),
-            input: value_input(*field, value, *set_method, status_effect_only)?,
+            input: value_input(*field, value, *set_method)?,
             share: scalar(lerp)?,
         },
-        // A component of a point remapped onto an attribute each step. The remap's timing (a
-        // window of the system's age to read in, a rate to ease toward the value) is a gap: only
-        // a remap read at every age and set at once is taken.
+        // A component of a point remapped onto an attribute each step. A window of the system's age
+        // to read in is a gap. The time it takes to come to the value is one that the function fades
+        // in: see `Decoded::read`.
         S::RemapCpToScalar(remap)
             if remap.time == [-1.0, -1.0]
                 && remap.interpolation == 0.0
@@ -774,7 +779,8 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
                 remap.output_range
             };
             Operator::Set {
-                field: scaled_field(remap.field, remap.set_method, status_effect_only)?,
+                // Build 7029 has an angle here in radians.
+                field: scalar_field(remap.field)?,
                 method: set_method_of(remap.set_method),
                 input: ScalarInput {
                     source: ScalarSource::ControlPointComponent {
@@ -797,7 +803,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
         }
         S::RampScalarLinearSimple { rate, time, field } => Operator::RampScalar {
             spline: None,
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             rate: [*rate; 2],
             start: [time[0]; 2],
             end: [time[1]; 2],
@@ -810,7 +816,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             ease_out,
         } => Operator::RampScalar {
             spline: Some((0.5, *ease_out)),
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             rate: [*rate; 2],
             start: [time[0]; 2],
             end: [time[1]; 2],
@@ -825,7 +831,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             bias,
             ease_out,
         } => Operator::RampScalar {
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             rate: *rate,
             start: *start,
             end: *end,
@@ -843,7 +849,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             let is_endless = *proportional && *start == [0.0; 2] && *end == [1.0; 2];
             Operator::RampScalar {
                 spline: None,
-                field: ramp_field(*field, status_effect_only)?,
+                field: scalar_field(*field)?,
                 rate: *rate,
                 start: *start,
                 end: if is_endless { [f32::MAX; 2] } else { *end },
@@ -856,12 +862,12 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             lerp_time,
         } => Operator::LerpToInEndCap {
             // Its target is in attribute units, as that of LerpScalar.
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             value: *output,
             time: *lerp_time,
         },
         S::DistanceToTransform(distance) if !distance.additive => Operator::DistanceToCp {
-            field: scaled_field(distance.field, distance.set_method, status_effect_only)?,
+            field: scaled_field(distance.field, distance.set_method)?,
             cp: transform(distance.transform)?,
             input: [
                 scalar_input(&distance.input[0])?,
@@ -887,7 +893,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             local: *local,
         },
         S::ClampScalar { field, min, max } => Operator::ClampScalar {
-            field: set_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             min: scalar(min)?,
             max: scalar(max)?,
         },
@@ -897,8 +903,17 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             time,
         } => Operator::LerpScalar {
             // LerpScalar targets are already stored in attribute units, including radians.
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             target: scalar(target)?,
+            time: TimeRange::Seconds(*time),
+        },
+        S::LerpVector {
+            field,
+            target,
+            time,
+        } => Operator::LerpVector {
+            field: vector_field(*field)?,
+            target: Vec3::from_array(*target),
             time: TimeRange::Seconds(*time),
         },
         S::OscillateScalarSimple {
@@ -908,7 +923,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             multiplier,
             offset,
         } => Operator::OscillateScalarSimple {
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             rate: *rate,
             frequency: *frequency,
             multiplier: *multiplier,
@@ -947,7 +962,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             value: Vec3::from_array(*output),
             time: *lerp_time,
         },
-        _ => return operator_motion(input, status_effect_only),
+        _ => return operator_motion(input),
     })
 }
 
@@ -976,6 +991,9 @@ pub(super) fn vector_field(field: source::Field) -> Option<VectorField> {
         source::Field::GLOW_RGB => Some(VectorField::Glow),
         source::Field::SCRATCH_VECTOR => Some(VectorField::Scratch(ScratchVector::First)),
         source::Field::SCRATCH_VECTOR_2 => Some(VectorField::Scratch(ScratchVector::Second)),
+        source::Field::HITBOX_OFFSET_POSITION => {
+            Some(VectorField::Scratch(ScratchVector::HitboxOffset))
+        }
         _ => None,
     }
 }
@@ -1016,7 +1034,7 @@ fn spin_rate(degrees: i32) -> f32 {
     (degrees as f32).to_radians() * core::f32::consts::TAU
 }
 
-fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option<Operator> {
+fn operator_motion(input: &source::Operator) -> Option<Operator> {
     use source::Operator as S;
     Some(match input {
         S::SpinUpdate => Operator::SpinUpdate,
@@ -1143,15 +1161,15 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             time_scale,
             additive,
         } => Operator::Noise {
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             range: [scalar_input(min)?, scalar_input(max)?],
             scale: *scale,
             time_scale: *time_scale,
             additive: *additive,
-            angle: field.is_angle() && !(status_effect_only && *field == source::Field::ROLL),
+            angle: field.is_angle(),
         },
         S::PercentageBetweenTransforms(value) => Operator::Percentage {
-            field: ramp_field(value.field, status_effect_only)?,
+            field: scalar_field(value.field)?,
             input: value.input,
             output: value.output.map(ScalarInput::literal),
             start: transform(value.start)?,
@@ -1226,7 +1244,7 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             backwards,
             set_method,
         } => Operator::CountAtEndCap {
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             input: *input,
             output: *output,
             backwards: *backwards,
@@ -1261,7 +1279,7 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             input,
             output,
         } => Operator::RemapSpeed {
-            field: ramp_field(*field, status_effect_only)?,
+            field: scalar_field(*field)?,
             input: *input,
             output: *output,
         },
@@ -1391,45 +1409,20 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
     })
 }
 
-/// The attributes that set operators write. Angles are left out for ordinary systems because they
-/// are authored in degrees and held in radians; in status-effect systems `ROLL` carries raw
-/// `color_warp_intensity` (`0..1`) and `CREATION_TIME` carries `specular_exponent`.
-fn set_field(field: source::Field, status_effect_only: bool) -> Option<ScalarField> {
-    if status_effect_only {
-        if field == source::Field::ROLL {
-            return Some(ScalarField::Rotation);
-        }
-        if field == source::Field::CREATION_TIME {
-            return Some(ScalarField::StatusSpecExp);
-        }
-    }
-    if field.is_angle() {
-        return None;
-    }
-    scalar_field(field)
+/// The attributes that set operators write. Angles are left out, for they are authored in degrees
+/// and held in radians.
+fn set_field(field: source::Field) -> Option<ScalarField> {
+    scalar_field(field).filter(|_| !field.is_angle())
 }
 
 /// The attributes a function that measures something may write by `method`. What scales an angle
 /// has no unit.
-fn scaled_field(
-    field: source::Field,
-    method: source::SetMethod,
-    status_effect_only: bool,
-) -> Option<ScalarField> {
+fn scaled_field(field: source::Field, method: source::SetMethod) -> Option<ScalarField> {
     if method.takes_degrees() {
-        set_field(field, status_effect_only)
+        set_field(field)
     } else {
-        ramp_field(field, status_effect_only)
+        scalar_field(field)
     }
-}
-
-/// What an operator that ramps, swings or remaps may change. An angle is one more attribute to it,
-/// in radians throughout.
-fn ramp_field(field: source::Field, status_effect_only: bool) -> Option<ScalarField> {
-    if status_effect_only && field == source::Field::CREATION_TIME {
-        return Some(ScalarField::StatusSpecExp);
-    }
-    scalar_field(field)
 }
 
 fn set_method_of(method: source::SetMethod) -> SetMethod {

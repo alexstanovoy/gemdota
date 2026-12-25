@@ -3876,7 +3876,6 @@ fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alp
         sequence: 0,
         second_sequence: 0,
         lifetime: 1.0,
-        specular: 0.0,
     };
     renderer.set_offscreen(plan.clone());
     renderer.set_offscreen_particles(vec![OffscreenParticleBatch {
@@ -4777,7 +4776,6 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         sequence: 0,
         second_sequence: 0,
         lifetime: 1.0,
-        specular: 0.0,
     };
     renderer.set_offscreen(plan.clone());
     renderer.set_offscreen_particles(vec![OffscreenParticleBatch {

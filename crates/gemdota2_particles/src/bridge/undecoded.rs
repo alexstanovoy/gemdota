@@ -395,6 +395,47 @@ fn pin(item: &Value) -> Option<Operator> {
 }
 
 /// `version` is that of the system's behaviour, which some functions go by.
+/// The names of the ways a status effect lays its picture over a body, by their places.
+const DETAIL_MODES: [&str; 6] = [
+    "DETAIL_2_COMBO_OFF",
+    "DETAIL_2_COMBO_ADD",
+    "DETAIL_2_COMBO_ADD_SELF_ILLUM",
+    "DETAIL_2_COMBO_MOD2X",
+    "DETAIL_2_COMBO_MUL",
+    "DETAIL_2_COMBO_CROSSFADE",
+];
+
+/// The format reader takes what a status effect leaves out for nothing, which is not the same.
+pub(super) fn status_look(item: &Value) -> Option<crate::StatusLook> {
+    let number = |key| literal(item, key, -1.0);
+    let color = |key| match item.get(key) {
+        Some(_) => decode::color(item, key),
+        None => Some(Vec3::ZERO),
+    };
+    let mode = item.get("m_nDetail2Combo").and_then(Value::as_str);
+    let mode = mode.and_then(|name| DETAIL_MODES.iter().position(|own| *own == name));
+    Some(crate::StatusLook {
+        detail_mode: mode.unwrap_or_default() as u32,
+        detail_scale: number("m_flDetail2Scale")?,
+        detail_turn: number("m_flDetail2Rotation")?,
+        detail_weight: number("m_flDetail2BlendFactor")?,
+        warp_weight: number("m_flColorWarpIntensity")?,
+        environment: number("m_flEnvMapIntensity")?,
+        ambient: number("m_flAmbientScale")?,
+        specular_scale: number("m_flSpecularScale")?,
+        specular_exponent: number("m_flSpecularExponent")?,
+        rim_scale: number("m_flRimLightScale")?,
+        least_diffuse_warp: number("m_flDiffuseWarpBlendToFull")?,
+        least_exponent: number("m_flSpecularExponentBlendToFull")?,
+        least_specular: number("m_flSpecularBlendToFull")?,
+        least_untinted: number("m_flReflectionsTintByBaseBlendToNone")?,
+        least_metal: number("m_flMetalnessBlendToFull")?,
+        least_self_illum: number("m_flSelfIllumBlendToFull")?,
+        specular: color("m_specularColor")?,
+        rim: color("m_rimLightColor")?,
+    })
+}
+
 pub(super) fn initializer(name: &str, item: &Value, version: i32) -> Option<Initializer> {
     let at_birth = || method(item).filter(|method| *method != SetMethod::RampCurrent);
     Some(match name {
