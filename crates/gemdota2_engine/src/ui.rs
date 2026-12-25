@@ -2552,11 +2552,36 @@ fn whole(unit: &UnitView) -> StatParts {
     }
 }
 
+fn unit_barriers(unit: &UnitView) -> hud::Barriers {
+    let mut sum = [(0u32, 0u32); 3];
+    for b in &unit.barriers {
+        if b.remaining == 0 || b.maximum == 0 {
+            continue;
+        }
+        let idx = match b.kind {
+            dotaoss_proto::BarrierKind::All => 0,
+            dotaoss_proto::BarrierKind::Physical => 1,
+            dotaoss_proto::BarrierKind::Magical => 2,
+        };
+        sum[idx].0 = sum[idx].0.saturating_add(b.remaining.min(b.maximum));
+        sum[idx].1 = sum[idx].1.saturating_add(b.maximum);
+    }
+    let part = |(remaining, maximum)| {
+        (remaining > 0 && maximum > 0).then_some(hud::Barrier { remaining, maximum })
+    };
+    hud::Barriers {
+        all: part(sum[0]),
+        physical: part(sum[1]),
+        magical: part(sum[2]),
+    }
+}
+
 fn stats(unit: &UnitView, player: &PlayerView, stats: hud::Stats) -> hud::HeroStats {
     hud::HeroStats {
         hero: crate::selection::hero_key(player.hero),
         health: Some(resource(unit.hp, unit.max_hp, unit.hp_regen)),
         mana: Some(resource(unit.mana, unit.max_mana, unit.mana_regen)),
+        barriers: unit_barriers(unit),
         level: u16::from(unit.level),
         experience: experience(player),
         dead: false,
@@ -2576,6 +2601,7 @@ fn unit_stats(unit: &UnitView, stats: hud::Stats, level: Option<i16>) -> hud::He
         hero,
         health: (unit.max_hp > 0).then(|| resource(unit.hp, unit.max_hp, unit.hp_regen)),
         mana: (unit.max_mana > 0).then(|| resource(unit.mana, unit.max_mana, unit.mana_regen)),
+        barriers: unit_barriers(unit),
         level: own.or(script).unwrap_or_default(),
         experience: None,
         dead: unit.hp <= 0,
@@ -2604,6 +2630,7 @@ fn dead_stats(player: &PlayerView) -> hud::HeroStats {
         hero: crate::selection::hero_key(player.hero),
         health,
         mana,
+        barriers: hud::Barriers::default(),
         level: u16::from(player.level),
         experience: kit.and_then(|_| experience(player)),
         dead: true,

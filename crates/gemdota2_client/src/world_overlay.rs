@@ -16,7 +16,10 @@ use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, WorldFrame
 use gemdota2_ui::{
     HealthPips, HealthTickSheet, HealthTicks, Image as UiImage, Locale, Ratio, UiText, UiTime,
     Viewport,
-    hud::{BarArt, Floater, MAX_WORLD_PLATES, PlateKind, WorldBars, WorldOverlayView, WorldPlate},
+    hud::{
+        BarArt, Floater, MAX_WORLD_PLATES, PlateBarriers, PlateKind, WorldBars, WorldOverlayView,
+        WorldPlate,
+    },
 };
 use std::{collections::BTreeMap, slice};
 
@@ -485,17 +488,52 @@ fn marks(max_hp: u32, pip_sheet: Option<HealthTickSheet>) -> HealthTicks {
     }
 }
 
-/// How much is left of what a unit wears against damage of every kind.
-fn barrier(unit: &UnitView, sheet: Option<HealthTickSheet>) -> Option<(Ratio, HealthTicks)> {
-    let whole = (unit.barriers.iter()).filter(|barrier| barrier.kind == BarrierKind::All);
-    let (left, most) = whole.fold((0_u32, 0_u32), |(left, most), barrier| {
-        (
-            left.saturating_add(barrier.remaining),
-            most.saturating_add(barrier.maximum),
-        )
-    });
-    let share = ratio_from_fraction(i32::try_from(left).ok()?, i32::try_from(most).ok()?);
-    (left > 0).then(|| (share, marks(most, sheet)))
+/// Active All, Physical, and Magical damage barriers for an overhead plate, matching Dota 7029.
+fn barrier(
+    unit: &UnitView,
+    is_boss: bool,
+    sheet: Option<HealthTickSheet>,
+) -> Option<PlateBarriers> {
+    let mut all_rem = 0u32;
+    let mut phys_rem = 0u32;
+    let mut mag_rem = 0u32;
+    let mut total_max = 0u32;
+    for b in &unit.barriers {
+        if b.remaining == 0 || b.maximum == 0 {
+            continue;
+        }
+        let rem = b.remaining.min(b.maximum);
+        total_max = total_max.saturating_add(b.maximum);
+        match b.kind {
+            BarrierKind::All => all_rem = all_rem.saturating_add(rem),
+            BarrierKind::Physical => phys_rem = phys_rem.saturating_add(rem),
+            BarrierKind::Magical => mag_rem = mag_rem.saturating_add(rem),
+        }
+    }
+    let total_rem = all_rem
+        .saturating_add(phys_rem)
+        .saturating_add(mag_rem);
+    if total_rem == 0 || total_max == 0 {
+        return None;
+    }
+    let most = i32::try_from(total_max).ok()?;
+    let ticks = if is_boss {
+        marks(total_max, sheet)
+    } else {
+        // Measured on Dota 7029 hero overhead barrier bars: minor tick per 100, major tick per 400.
+        HealthTicks {
+            max_hp: total_max,
+            minor_step: 100,
+            major_step: 400,
+            pip_sheet: sheet,
+        }
+    };
+    Some(PlateBarriers {
+        all: ratio_from_fraction(i32::try_from(all_rem).ok()?, most),
+        physical: ratio_from_fraction(i32::try_from(phys_rem).ok()?, most),
+        magical: ratio_from_fraction(i32::try_from(mag_rem).ok()?, most),
+        ticks,
+    })
 }
 
 /// Health counted in hits, of which each holds a few points.
@@ -696,7 +734,7 @@ fn world_plate(
         ticks: (style.marks && max_hp > HEALTH_PER_VERTICAL_MARKER)
             .then(|| marks(max_hp, art.tick_sheet)),
         pips: pips(unit, art),
-        barrier: barrier(unit, art.tick_sheet).filter(|_| style.barrier),
+        barrier: barrier(unit, kind == PlateKind::Boss, art.tick_sheet).filter(|_| style.barrier),
         spent: spent(unit).filter(|_| kind == PlateKind::CreepAlly),
     }
 }

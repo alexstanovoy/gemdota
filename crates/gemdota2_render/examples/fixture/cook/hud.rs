@@ -170,6 +170,7 @@ impl Display {
                     maximum: 395,
                     regen_tenths: 18,
                 }),
+                barriers: Default::default(),
                 experience: None,
                 stats: Default::default(),
             }),

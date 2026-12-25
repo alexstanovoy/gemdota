@@ -1752,6 +1752,165 @@ fn hovering_inventory_context_menu_entry_shows_opaque_highlight() {
     );
 }
 
+/// Verified against Dota 7029 (`barrier_physical.png`, `barrier_magical.png`, `barrier_all.png`,
+/// `barrier_all_three_true.png`): Physical (`#ae2f28`), Magical (`#5b93d1`), and All-damage
+/// (`#d8ae53`) barriers render both individually and combined on BOTH the HUD health bar
+/// (`#AllBarrierContainer`, `#PhysicalBarrierContainer`, `#MagicBarrierContainer`) AND the
+/// overhead hero healthbar (`#BarrierContainer`).
+#[test]
+fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
+    use crate::scenarios::hud_heroes::{expect_that, panel, place_of};
+    let item = |key: &str| {
+        dotaoss_core::ITEMS
+            .iter()
+            .find(|it| it.key == key)
+            .expect(key)
+            .id
+    };
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    screen.act(Action::Setup(Cheat::Levels { count: 24 }));
+    screen.act(Action::Setup(Cheat::Item {
+        item: item("item_pavise"),
+    }));
+    screen.act(Action::Setup(Cheat::Item {
+        item: item("item_pipe"),
+    }));
+    for _ in 0..10 {
+        screen.settle();
+    }
+    let (own, _) = find(&screen, |u| u.hero == Some(HeroId::AXE)).expect("own Axe");
+
+    let count_colors = |screen: &Screen, rect: [usize; 4]| -> (usize, usize, usize) {
+        let mut gold = 0usize;
+        let mut red = 0usize;
+        let mut blue = 0usize;
+        for [r, g, b] in screen.colours(rect) {
+            // Dota 7029 Pure/All (#d8ae53..#ffe39b)
+            if r > 170 && g > 130 && b < 130 && r > g.saturating_add(15) {
+                gold += 1;
+            }
+            // Dota 7029 Physical (#ae2f28..#fc6a62)
+            if r > 140 && g < 110 && b < 110 && r > g.saturating_add(60) {
+                red += 1;
+            }
+            // Dota 7029 Magical (#5b93d1..#80bdff)
+            if b > 150 && g > 100 && r < 145 && b > r.saturating_add(40) {
+                blue += 1;
+            }
+        }
+        (gold, red, blue)
+    };
+
+    // 1. Cast Pavise -> Physical barrier alone on HUD + overhead plate.
+    screen.act(Action::Use(
+        dotaoss_proto::ItemSlot(0),
+        dotaoss_proto::Target::Unit(own),
+    ));
+    for _ in 0..15 {
+        screen.settle();
+    }
+    let phys_hud_shown = is_shown(&screen, &["health_mana", "PhysicalBarrierContainer"]);
+    let phys_hud_rect = place_of(
+        screen.ui(),
+        panel(screen.ui(), &["health_mana", "BarrierContainer"]),
+    );
+    let (_, hud_red_alone, _) = count_colors(&screen, phys_hud_rect);
+
+    // 2. Cast Pipe of Insight -> Magical barrier added alongside Physical.
+    screen.act(Action::Use(
+        dotaoss_proto::ItemSlot(1),
+        dotaoss_proto::Target::None,
+    ));
+    for _ in 0..15 {
+        screen.settle();
+    }
+    // 3. Equip Safety Bubble (Tier 2 neutral artifact -> BarrierKind::All) -> ALL THREE active!
+    screen.act(Action::Setup(Cheat::EquipNeutral {
+        tier: 2,
+        artifact: item("item_safety_bubble"),
+        enchantment: None,
+        curio_boost: false,
+    }));
+    // Wait until Safety Bubble finishes its initial restore_time (5s = 150 ticks) while refreshing Pavise/Pipe.
+    for step in 0..180 {
+        if step == 150 {
+            screen.act(Action::Setup(Cheat::Refresh));
+            screen.act(Action::Use(
+                dotaoss_proto::ItemSlot(0),
+                dotaoss_proto::Target::Unit(own),
+            ));
+            screen.act(Action::Use(
+                dotaoss_proto::ItemSlot(1),
+                dotaoss_proto::Target::None,
+            ));
+        }
+        screen.settle();
+    }
+    screen.save("barriers_phys_mag_all");
+
+    let seen = screen.presenter.match_snapshot(now(&screen));
+    let axe = seen
+        .frame
+        .as_ref()
+        .expect("frame")
+        .units()
+        .find(|u| u.observation().id == own)
+        .expect("axe")
+        .observation();
+    let has_all_three_sim = [
+        dotaoss_proto::BarrierKind::All,
+        dotaoss_proto::BarrierKind::Physical,
+        dotaoss_proto::BarrierKind::Magical,
+    ]
+    .into_iter()
+    .all(|k| axe.barriers.iter().any(|b| b.kind == k && b.remaining > 0));
+    expect(
+        has_all_three_sim,
+        Expected::self_check(
+            "simulator reports active All, Physical, and Magical barriers on Axe",
+            true,
+        ),
+    );
+
+    let ui = screen.ui();
+    let all_bar = place_of(ui, panel(ui, &["health_mana", "AllBarrierContainer"]));
+    let phys_bar = place_of(ui, panel(ui, &["health_mana", "PhysicalBarrierContainer"]));
+    let mag_bar = place_of(ui, panel(ui, &["health_mana", "MagicBarrierContainer"]));
+    let hud_container = place_of(ui, panel(ui, &["health_mana", "BarrierContainer"]));
+    let (hud_gold, hud_red, hud_blue) = count_colors(&screen, hud_container);
+
+    // Overhead plate barrier region directly above Axe's overhead health bar (center of screen).
+    let plate_box = [860, 420, 220, 160];
+    let (plate_gold, plate_red, plate_blue) = count_colors(&screen, plate_box);
+
+    expect_that(
+        (
+            phys_hud_shown,
+            hud_red_alone,
+            all_bar[2],
+            phys_bar[2],
+            mag_bar[2],
+            (hud_gold, hud_red, hud_blue),
+            (plate_gold, plate_red, plate_blue),
+        ),
+        phys_hud_shown
+            && hud_red_alone > 100
+            && all_bar[2] > 20
+            && phys_bar[2] > 20
+            && mag_bar[2] > 20
+            && all_bar[0] < phys_bar[0]
+            && phys_bar[0] < mag_bar[0]
+            && hud_gold > 40
+            && hud_red > 40
+            && hud_blue > 40
+            && plate_gold > 20
+            && plate_red > 20
+            && plate_blue > 20,
+        "Physical, Magical, and All-damage barriers all render side-by-side in gold/red/blue on both HUD health bar and overhead unit plate",
+    );
+}
+
 /// The buttons of the courier stand beside the shop from the start: those it has yet to learn are
 /// dim. One selects it, and the menu of the one that sends it takes it home.
 #[test]

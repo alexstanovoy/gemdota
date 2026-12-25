@@ -1,6 +1,6 @@
 use super::{HUD_CSS_INCLUDE, HeroId};
 use crate::{
-    ActionId, Document, Error, Image, PanelId, Ratio, Stock, Ui, UiText,
+    ActionId, Document, Error, Image, PanelId, PanelPlacement, Ratio, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
 use heatel::panorama::StyleInclude;
@@ -45,11 +45,40 @@ pub struct Stats {
     pub bonus_intelligence: Option<i32>,
 }
 
+/// Remaining and maximum capacity of one damage-barrier kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Barrier {
+    pub remaining: u32,
+    pub maximum: u32,
+}
+
+impl Barrier {
+    pub(super) fn share(self) -> Option<Ratio> {
+        Ratio::fraction(self.remaining, self.maximum)
+    }
+}
+
+/// Active damage barriers on the inspected unit's HUD health bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Barriers {
+    pub all: Option<Barrier>,
+    pub physical: Option<Barrier>,
+    pub magical: Option<Barrier>,
+}
+
+impl Barriers {
+    #[must_use]
+    pub const fn is_any(self) -> bool {
+        self.all.is_some() || self.physical.is_some() || self.magical.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeroStats {
     pub hero: HeroId,
     pub health: Option<Resource>,
     pub mana: Option<Resource>,
+    pub barriers: Barriers,
     pub level: u16,
     pub experience: Option<Ratio>,
     pub dead: bool,
@@ -353,13 +382,24 @@ impl Status {
         ui.set_visible(self.xp, hero.is_some())?;
         let show_xp = hero.is_some_and(|h| h.experience.is_some());
         ui.toggle(self.xp, "ShowXPBar", show_xp)?;
-        let Some(hero) = hero else { return Ok(()) };
+        let Some(hero) = hero else {
+            for class in [
+                "AnyBarrier",
+                "AllBarrier",
+                "PhysicalBarrier",
+                "MagicBarrier",
+            ] {
+                ui.toggle(self.health, class, false)?;
+            }
+            return Ok(());
+        };
         ui.toggle(
             self.health,
             "ShowMana",
             hero.mana.is_some_and(|m| m.maximum > 0),
         )?;
         ui.toggle(self.health, "Dead", hero.dead)?;
+        self.bind_barriers(ui, hero.barriers)?;
         ui.number(
             ui.resolve(self.xp, "LevelLabel")?,
             "level",
@@ -470,6 +510,54 @@ impl Status {
             let mod_lbl = ui.resolve(self.stats, label_id)?;
             ui.toggle(mod_lbl, "StatPositive", shown_bonus.is_some_and(|b| b > 0))?;
             ui.toggle(mod_lbl, "StatNegative", shown_bonus.is_some_and(|b| b < 0))?;
+        }
+        Ok(())
+    }
+
+    fn bind_barriers(&self, ui: &mut Ui, barriers: Barriers) -> Result<(), Error> {
+        ui.toggle(self.health, "AnyBarrier", barriers.is_any())?;
+        let total_max = [barriers.all, barriers.physical, barriers.magical]
+            .into_iter()
+            .flatten()
+            .fold(0u32, |sum, b| sum.saturating_add(b.maximum.max(1)));
+        for (barrier, class, container, progress, var) in [
+            (
+                barriers.all,
+                "AllBarrier",
+                "AllBarrierContainer",
+                "AllBarrierProgress",
+                "all_barrier",
+            ),
+            (
+                barriers.physical,
+                "PhysicalBarrier",
+                "PhysicalBarrierContainer",
+                "PhysicalBarrierProgress",
+                "physical_barrier",
+            ),
+            (
+                barriers.magical,
+                "MagicBarrier",
+                "MagicBarrierContainer",
+                "MagicBarrierProgress",
+                "magic_barrier",
+            ),
+        ] {
+            ui.toggle(self.health, class, barrier.is_some())?;
+            let Some(b) = barrier else {
+                continue;
+            };
+            let amount = i32::try_from(b.remaining).unwrap_or(i32::MAX);
+            ui.number(self.health, var, amount)?;
+            ui.set_progress(ui.resolve(self.health, progress)?, b.share())?;
+            let weight = Ratio::fraction(b.maximum.max(1), total_max.max(1)).unwrap_or(Ratio::ONE);
+            ui.set_panel_placement(
+                ui.resolve(self.health, container)?,
+                PanelPlacement {
+                    width_fill: Some(weight),
+                    ..PanelPlacement::default()
+                },
+            )?;
         }
         Ok(())
     }

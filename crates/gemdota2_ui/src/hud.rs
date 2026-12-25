@@ -61,8 +61,8 @@ use heatel::panorama::StyleInclude;
 pub use items::{CarriedItem, ItemEntry, ItemHandling, ItemMenu, StashView};
 use slots::Slots;
 pub use world_bars::{
-    BarArt, BarSprites, MAX_WORLD_PLATES, PlateKind, ShownPlate, WorldBars, WorldOverlayView,
-    WorldPlate,
+    BarArt, BarSprites, MAX_WORLD_PLATES, PlateBarriers, PlateKind, ShownPlate, WorldBars,
+    WorldOverlayView, WorldPlate,
 };
 
 /// The class of a root by which the sheets of the game show it for Colorblind Mode.
@@ -73,8 +73,8 @@ const HUD_CSS_PATH: &str = "panorama/styles/gemdota/hud.vcss_c";
 pub use slots::{AbilitySlot, Automatic, Cooldown, Inventory, ItemSlot, Slot};
 pub use squad::{Body, Cell, Hold, MAX_BODIES, STRIP_CELLS, STRIP_PAGES, SquadView, Strip};
 pub use status::{
-    BuffSlot, HeroStats, PrimaryAttribute, QuickStats, Resource, Stats, TopBar, TopPlayer,
-    UltStatus,
+    Barrier, Barriers, BuffSlot, HeroStats, PrimaryAttribute, QuickStats, Resource, Stats, TopBar,
+    TopPlayer, UltStatus,
 };
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{

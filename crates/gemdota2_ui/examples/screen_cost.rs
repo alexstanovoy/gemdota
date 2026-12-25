@@ -95,6 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 maximum: 327,
                 regen_tenths: 11,
             }),
+            barriers: Default::default(),
             stats: Default::default(),
         }),
         gold: 1080,

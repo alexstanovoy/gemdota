@@ -501,7 +501,7 @@
     background-color: gradient( linear, 0% 0%, 0% 100%, from( #b32900 ), to( #831c00 ) );
 }
 
-/* --- A barrier against all damage: over the health of a hero, over the bar of a Tormentor --- */
+/* --- Damage barriers (All | Physical | Magical): over hero healthbars and Tormentor --- */
 #BarrierContainer {
     width: 100%;
     height: 5.5px;
@@ -513,18 +513,34 @@
     visibility: visible;
 }
 
-#BarrierBar,
+#BarrierSegments,
 #BarrierTicks {
     width: 100%;
     height: 100%;
 }
 
-#BarrierBar .ProgressBarLeft {
+#BarrierSegments {
+    flow-children: right;
+    background-color: #000000;
+}
+
+#BarrierAll,
+#BarrierPhysical,
+#BarrierMagical {
+    height: 100%;
+    width: 0px;
+}
+
+#BarrierAll {
     background-color: #d8ae53;
 }
 
-#BarrierBar .ProgressBarRight {
-    background-color: #000000;
+#BarrierPhysical {
+    background-color: #ae2f28;
+}
+
+#BarrierMagical {
+    background-color: #5b93d1;
 }
 
 #BarrierTicks {

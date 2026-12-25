@@ -20,6 +20,7 @@ pub struct PanelPlacement {
     pub margin_left: Option<LayoutUnit>,
     pub margin_top: Option<LayoutUnit>,
     pub width: Option<LayoutUnit>,
+    pub width_fill: Option<crate::Ratio>,
     pub height: Option<LayoutUnit>,
     /// Planar Z rotation in binary angles (65536 = 1 full turn).
     pub rotate_z: Option<i32>,
@@ -44,6 +45,9 @@ impl PanelPlacement {
         }
         if let Some(width) = self.width {
             style.layout.size[0] = Length::Px(width);
+        }
+        if let Some(weight) = self.width_fill {
+            style.layout.size[0] = Length::Fill(weight);
         }
         if let Some(height) = self.height {
             style.layout.size[1] = Length::Px(height);

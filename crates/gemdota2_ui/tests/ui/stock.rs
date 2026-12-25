@@ -64,6 +64,7 @@ fn axe() -> HeroStats {
             maximum: 327,
             regen_tenths: 11,
         }),
+        barriers: Default::default(),
         level: 3,
         dead: false,
         experience: None,
@@ -4959,4 +4960,53 @@ fn inventory_context_menu_contents_has_opaque_backdrop_behind_translucent_hover(
         panel.style.background.is_some() || panel.style.background_gradient.is_some(),
         "ContextMenuBase #Contents provides the opaque backdrop behind translucent Button:hover"
     );
+}
+
+#[test]
+fn hud_health_bar_renders_all_physical_and_magical_barriers_proportionally() {
+    use gemdota2_ui::hud::{Barrier, Barriers};
+    let mut hud = Hud::mount(mount(29), 6).unwrap();
+    let mut hero = axe();
+    hero.barriers = Barriers {
+        all: Some(Barrier {
+            remaining: 130,
+            maximum: 210,
+        }),
+        physical: Some(Barrier {
+            remaining: 194,
+            maximum: 250,
+        }),
+        magical: Some(Barrier {
+            remaining: 340,
+            maximum: 425,
+        }),
+    };
+    let facts = HudFacts {
+        hero: Some(hero),
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.flush();
+    let health = hud.ui.resolve(hud.ui.root(), "health_mana").unwrap();
+    let width = |name: &str| {
+        let id = hud.ui.resolve(health, name).unwrap();
+        let p = hud.ui.panel(id).unwrap();
+        assert!(p.geometry.visible, "{name} should be visible");
+        p.geometry.rect.size[0].raw()
+    };
+    let w_all = width("AllBarrierContainer");
+    let w_phys = width("PhysicalBarrierContainer");
+    let w_mag = width("MagicBarrierContainer");
+    assert!(
+        w_all > 0 && w_phys > w_all && w_mag > w_phys,
+        "barrier containers scale monotonically with max capacity (210 < 250 < 425): {w_all}, {w_phys}, {w_mag}"
+    );
+    for (label_id, expected) in [
+        ("AllBarrierLabel", "130"),
+        ("PhysicalBarrierLabel", "194"),
+        ("MagicBarrierLabel", "340"),
+    ] {
+        let id = hud.ui.resolve(health, label_id).unwrap();
+        assert_eq!(hud.ui.panel(id).unwrap().text.as_deref(), Some(expected));
+    }
 }

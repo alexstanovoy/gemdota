@@ -146,6 +146,16 @@ impl PlateKind {
     }
 }
 
+/// Active damage barriers on an overhead unit plate, drawn left-to-right as All | Physical | Magical
+/// over total combined capacity, matching Dota 7029.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlateBarriers {
+    pub all: Ratio,
+    pub physical: Ratio,
+    pub magical: Ratio,
+    pub ticks: HealthTicks,
+}
+
 /// One projected world-space unit plate bound into a pooled native Dota 7029 healthbar slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldPlate {
@@ -163,8 +173,8 @@ pub struct WorldPlate {
     pub ticks: Option<HealthTicks>,
     /// The parts that are lost, and what is left over them.
     pub pips: Option<[HealthPips; 2]>,
-    /// How much is left of the barrier it wears against all damage, and its marks.
-    pub barrier: Option<(Ratio, HealthTicks)>,
+    /// Active All, Physical, and Magical damage barriers and their tick dividers.
+    pub barrier: Option<PlateBarriers>,
     /// How much is over of the time it has, on the dial beside the bar.
     pub spent: Option<Ratio>,
 }
@@ -212,6 +222,7 @@ struct PlateMetrics {
     bar_bottom_named: LayoutUnit,
     status_extra_y: LayoutUnit,
     barrier_extra_y: LayoutUnit,
+    barrier_width: LayoutUnit,
     /// How far the dial moves the bar.
     dial_extra: [LayoutUnit; 2],
 }
@@ -228,7 +239,10 @@ struct PlateSlot {
     ticks: PanelId,
     pips: [PanelId; 2],
     foreground: PanelId,
-    barrier: PanelId,
+    barrier_segments: PanelId,
+    barrier_all: PanelId,
+    barrier_physical: PanelId,
+    barrier_magical: PanelId,
     barrier_ticks: PanelId,
     tower_frame: PanelId,
     mana_bar: PanelId,
@@ -307,7 +321,10 @@ impl WorldBars {
             let [lost, left] = pips;
             let pips = [lost?, left?];
             let foreground = ui.resolve(root_id, "HealthBarFG")?;
-            let barrier = ui.resolve(root_id, "BarrierBar")?;
+            let barrier_segments = ui.resolve(root_id, "BarrierSegments")?;
+            let barrier_all = ui.resolve(root_id, "BarrierAll")?;
+            let barrier_physical = ui.resolve(root_id, "BarrierPhysical")?;
+            let barrier_magical = ui.resolve(root_id, "BarrierMagical")?;
             let barrier_ticks = ui.resolve(root_id, "BarrierTicks")?;
             let tower_frame = ui.resolve(root_id, "TowerFrame")?;
             let mana_bar = ui.resolve(root_id, "ManaBar")?;
@@ -328,7 +345,10 @@ impl WorldBars {
                 ticks,
                 pips,
                 foreground,
-                barrier,
+                barrier_segments,
+                barrier_all,
+                barrier_physical,
+                barrier_magical,
                 barrier_ticks,
                 tower_frame,
                 mana_bar,
@@ -393,6 +413,7 @@ impl WorldBars {
             let r_ba = ui.panel(probe.root)?.geometry.rect;
             let fg_ba = ui.panel(probe_fg)?.geometry.rect;
             let barrier_extra_y = (fg_ba.end(1) - r_ba.origin[1]) - bar_bottom_plain;
+            let barrier_width = ui.panel(probe.barrier_segments)?.geometry.rect.size[0];
             ui.toggle(probe.root, "HasBarrier", false)?;
 
             ui.toggle(probe.root, "HasDial", true)?;
@@ -412,6 +433,7 @@ impl WorldBars {
                 bar_bottom_named,
                 status_extra_y,
                 barrier_extra_y,
+                barrier_width,
                 dial_extra,
             };
         }
@@ -519,18 +541,53 @@ impl WorldBars {
                 self.ui.set_synth_native_text(slot.status_label, None)?;
             }
 
+            let m = self.metrics[plate.kind as usize];
             self.ui
                 .toggle(slot.root, "HasBarrier", plate.barrier.is_some())?;
-            self.ui
-                .set_progress(slot.barrier, plate.barrier.map(|(left, _)| left))?;
-            self.ui
-                .set_health_ticks(slot.barrier_ticks, plate.barrier.map(|(_, marks)| marks))?;
+            if let Some(barriers) = plate.barrier {
+                let total = m.barrier_width;
+                let unit = Ratio::ONE.raw();
+                let x1 = total.scaled(barriers.all.raw().clamp(0, unit), unit);
+                let x2 = total.scaled(
+                    barriers
+                        .all
+                        .raw()
+                        .saturating_add(barriers.physical.raw())
+                        .clamp(0, unit),
+                    unit,
+                );
+                let x3 = total.scaled(
+                    barriers
+                        .all
+                        .raw()
+                        .saturating_add(barriers.physical.raw())
+                        .saturating_add(barriers.magical.raw())
+                        .clamp(0, unit),
+                    unit,
+                );
+                for (panel, width) in [
+                    (slot.barrier_all, x1),
+                    (slot.barrier_physical, (x2 - x1).max(LayoutUnit::ZERO)),
+                    (slot.barrier_magical, (x3 - x2).max(LayoutUnit::ZERO)),
+                ] {
+                    self.ui.set_visible(panel, width > LayoutUnit::ZERO)?;
+                    self.ui.set_panel_placement(
+                        panel,
+                        PanelPlacement {
+                            width: Some(width),
+                            ..PanelPlacement::default()
+                        },
+                    )?;
+                }
+                self.ui
+                    .set_health_ticks(slot.barrier_ticks, Some(barriers.ticks))?;
+            } else {
+                self.ui.set_health_ticks(slot.barrier_ticks, None)?;
+            }
 
             self.ui
                 .toggle(slot.root, "HasDial", plate.spent.is_some())?;
             self.ui.set_progress(slot.dial_spent, plate.spent)?;
-
-            let m = self.metrics[plate.kind as usize];
             let row = plate.pips.as_ref().map(|[pips, _]| {
                 let count = i32::from(pips.count.max(1));
                 LayoutUnit::px(count * PIP_PITCH.min(PIP_ROW / count).max(1) + 2)
@@ -676,12 +733,22 @@ fn plate_xml(idx: usize) -> Xml {
             node("Panel", "HPPips", &[], Vec::new()),
         ],
     );
+    let barrier_segments = node(
+        "Panel",
+        "BarrierSegments",
+        &[],
+        vec![
+            node("Panel", "BarrierAll", &[], Vec::new()),
+            node("Panel", "BarrierPhysical", &[], Vec::new()),
+            node("Panel", "BarrierMagical", &[], Vec::new()),
+        ],
+    );
     let barrier = node(
         "Panel",
         "BarrierContainer",
         &[],
         vec![
-            node("ProgressBar", "BarrierBar", &[], Vec::new()),
+            barrier_segments,
             node("DOTAHeroHealthBarTicks", "BarrierTicks", &[], Vec::new()),
         ],
     );
