@@ -1,8 +1,8 @@
 //! Incremental 3D GPU residency (`Resident`, `GeometryArena`, `MaterialTable`, and
 //! resize-only `ViewState`) decoupled from `RenderDevice` pipeline lifetime.
 //!
-//! All pages, materials, models, and cooked world chunks are admitted append-only
-//! by content-addressed BLAKE3 `ResidencyKey`. Geometry is partitioned into
+//! All pages, materials, models, and cooked world chunks are admitted by content-addressed
+//! BLAKE3 `ResidencyKey`, and their rows go to others once they are let go of. Geometry is partitioned into
 //! multi-buffer `<= 64 MiB` chunks per `VertexFamily` (`Skinned` 144 B, `Static` 32 B,
 //! `Terrain` 40 B), staying strictly below WebGPU core `maxStorageBufferBindingSize`
 //! (128 MiB) and `maxBufferSize` (256 MiB). Draw buckets are ordered strictly by
@@ -18,6 +18,7 @@ use crate::{
     },
     gpu::*,
     pipeline::{AtmospherePass, BloomPass, Composite, SkyPass, SurfacePass, Targets},
+    ranges::Ranges,
     texture,
 };
 use gemdota2_assets::{StaticVertex, TerrainVertex};
@@ -107,100 +108,100 @@ pub(crate) struct DrawEntry {
     pub draw: GpuDraw,
 }
 
-/// One `<= 64 MiB` vertex + index buffer pair for a single `VertexFamily`.
-pub(crate) struct GeometryChunk<V: bytemuck::Pod> {
-    pub vertices: Vec<V>,
-    pub indices: Vec<u32>,
-    pub vertex_buffer: Buffer,
-    pub index_buffer: Buffer,
-    vertex_cap: usize,
-    index_cap: usize,
-    vertices_dirty_from: usize,
-    indices_dirty_from: usize,
+/// Rows of a table on the CPU, their copy on the GPU, and which of them are still to go there.
+struct Column<T: bytemuck::Pod> {
+    rows: Vec<T>,
+    ranges: Ranges,
+    buffer: Buffer,
+    label: &'static str,
+    usage: U,
+    dirty: Vec<Range<u32>>,
 }
 
-impl<V: bytemuck::Pod> GeometryChunk<V> {
-    fn new(device: &Device, label_v: &'static str, label_i: &'static str, vertex_usage: U) -> Self {
-        let vertex_cap = 64usize;
-        let index_cap = 64usize;
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label_v),
-            size: (vertex_cap * size_of::<V>()) as u64,
-            usage: vertex_usage,
-            mapped_at_creation: false,
-        });
-        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label_i),
-            size: (index_cap * size_of::<u32>()) as u64,
-            usage: U::INDEX | U::COPY_DST,
-            mapped_at_creation: false,
-        });
+impl<T: bytemuck::Pod> Column<T> {
+    const LEAST_ROWS: usize = 64;
+
+    fn new(device: &Device, label: &'static str, usage: U) -> Self {
         Self {
-            vertices: Vec::new(),
-            indices: Vec::new(),
-            vertex_buffer,
-            index_buffer,
-            vertex_cap,
-            index_cap,
-            vertices_dirty_from: 0,
-            indices_dirty_from: 0,
+            rows: Vec::new(),
+            ranges: Ranges::default(),
+            buffer: Self::buffer(device, label, usage, Self::LEAST_ROWS),
+            label,
+            usage,
+            dirty: Vec::new(),
         }
     }
 
-    fn flush(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        max_chunk_bytes: u64,
-        label_v: &'static str,
-        label_i: &'static str,
-        vertex_usage: U,
-    ) {
-        if !self.vertices.is_empty() {
-            if self.vertices.len() > self.vertex_cap {
-                let max_cap = (max_chunk_bytes as usize / size_of::<V>()).max(64);
-                self.vertex_cap = self.vertices.len().next_power_of_two().max(64).min(max_cap);
-                self.vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label_v),
-                    size: (self.vertex_cap * size_of::<V>()) as u64,
-                    usage: vertex_usage,
-                    mapped_at_creation: false,
-                });
-                queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&self.vertices));
-                self.vertices_dirty_from = self.vertices.len();
-            } else if self.vertices_dirty_from < self.vertices.len() {
-                let start = self.vertices_dirty_from;
-                queue.write_buffer(
-                    &self.vertex_buffer,
-                    (start * size_of::<V>()) as u64,
-                    bytemuck::cast_slice(&self.vertices[start..]),
-                );
-                self.vertices_dirty_from = self.vertices.len();
-            }
+    fn buffer(device: &Device, label: &'static str, usage: U, rows: usize) -> Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (rows * size_of::<T>()) as u64,
+            usage,
+            mapped_at_creation: false,
+        })
+    }
+
+    const fn most(chunk_bytes: u64) -> u64 {
+        chunk_bytes / size_of::<T>() as u64
+    }
+
+    fn fits(&self, count: usize, chunk_bytes: u64) -> bool {
+        u32::try_from(count).is_ok_and(|n| self.ranges.end_with(n) <= Self::most(chunk_bytes))
+    }
+
+    /// Room for `count` rows in a row, which [`Self::fits`].
+    fn take(&mut self, count: usize) -> Range<u32> {
+        let taken = self.ranges.take(count as u32).expect("rows that fit");
+        let end = self.ranges.end() as usize;
+        if end > self.rows.len() {
+            self.rows.resize(end, T::zeroed());
         }
-        if !self.indices.is_empty() {
-            if self.indices.len() > self.index_cap {
-                let max_cap = (max_chunk_bytes as usize / size_of::<u32>()).max(64);
-                self.index_cap = self.indices.len().next_power_of_two().max(64).min(max_cap);
-                self.index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label_i),
-                    size: (self.index_cap * size_of::<u32>()) as u64,
-                    usage: U::INDEX | U::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&self.indices));
-                self.indices_dirty_from = self.indices.len();
-            } else if self.indices_dirty_from < self.indices.len() {
-                let start = self.indices_dirty_from;
-                queue.write_buffer(
-                    &self.index_buffer,
-                    (start * size_of::<u32>()) as u64,
-                    bytemuck::cast_slice(&self.indices[start..]),
-                );
-                self.indices_dirty_from = self.indices.len();
-            }
+        self.dirty.push(taken.clone());
+        taken
+    }
+
+    fn give(&mut self, rows: Range<u32>) {
+        self.ranges.give(rows);
+        let end = self.ranges.end();
+        self.rows.truncate(end as usize);
+        for dirty in &mut self.dirty {
+            dirty.end = dirty.end.min(end);
         }
     }
+
+    fn bytes(&self) -> u64 {
+        u64::from(self.ranges.taken()) * size_of::<T>() as u64
+    }
+
+    fn flush(&mut self, device: &Device, queue: &Queue, chunk_bytes: u64) {
+        if self.rows.len() * size_of::<T>() > self.buffer.size() as usize {
+            let most = (Self::most(chunk_bytes) as usize).max(Self::LEAST_ROWS);
+            let rows = self.rows.len().next_power_of_two().max(Self::LEAST_ROWS);
+            self.buffer = Self::buffer(device, self.label, self.usage, rows.min(most));
+            self.dirty.clear();
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.rows));
+            return;
+        }
+        for rows in self.dirty.drain(..).filter(|rows| !rows.is_empty()) {
+            let offset = u64::from(rows.start) * size_of::<T>() as u64;
+            let rows = &self.rows[rows.start as usize..rows.end as usize];
+            queue.write_buffer(&self.buffer, offset, bytemuck::cast_slice(rows));
+        }
+    }
+}
+
+/// One `<= 64 MiB` vertex + index buffer pair for a single `VertexFamily`.
+pub(crate) struct GeometryChunk<V: bytemuck::Pod> {
+    vertices: Column<V>,
+    indices: Column<u32>,
+}
+
+/// The rows a part of something takes in a chunk of an arena.
+#[derive(Clone, Debug)]
+pub(crate) struct GeometrySpan {
+    chunk: u16,
+    vertices: Range<u32>,
+    indices: Range<u32>,
 }
 
 /// Multi-buffer `<= 64 MiB` geometry chunk arena for one `VertexFamily`.
@@ -209,6 +210,17 @@ pub(crate) struct GeometryArena<V: bytemuck::Pod> {
     label_v: &'static str,
     label_i: &'static str,
     vertex_usage: U,
+}
+
+impl GeometrySpan {
+    /// Draws all of it.
+    fn draw(&self) -> GpuDraw {
+        GpuDraw {
+            first_index: self.indices.start,
+            index_count: self.indices.len() as u32,
+            ..Default::default()
+        }
+    }
 }
 
 impl<V: bytemuck::Pod> GeometryArena<V> {
@@ -234,43 +246,66 @@ impl<V: bytemuck::Pod> GeometryArena<V> {
         limits: &Limits,
     ) -> Result<(), Error> {
         let cap = Self::chunk_cap(limits);
-        let max_v = (cap / size_of::<V>() as u64) as usize;
-        let max_i = (cap / size_of::<u32>() as u64) as usize;
-        if vertex_count > max_v || index_count > max_i {
+        if vertex_count as u64 > Column::<V>::most(cap)
+            || index_count as u64 > Column::<u32>::most(cap)
+        {
             return Err(Error::Limit("geometry chunk exceeds 64 MiB"));
         }
         Ok(())
     }
 
-    /// Select or allocate a `<= 64 MiB` chunk able to hold `vertex_count` vertices and
-    /// `index_count` indices contiguously.
-    pub(crate) fn ensure_chunk(
+    fn new_chunk(&self, device: &Device) -> GeometryChunk<V> {
+        GeometryChunk {
+            vertices: Column::new(device, self.label_v, self.vertex_usage),
+            indices: Column::new(device, self.label_i, U::INDEX | U::COPY_DST),
+        }
+    }
+
+    /// Room for so many vertices and indices in one chunk, in a new one if no other has it.
+    pub(crate) fn take(
         &mut self,
         device: &Device,
         vertex_count: usize,
         index_count: usize,
         limits: &Limits,
-    ) -> Result<u16, Error> {
+    ) -> Result<GeometrySpan, Error> {
         Self::validate_fit(vertex_count, index_count, limits)?;
         let cap = Self::chunk_cap(limits);
-        let max_v = (cap / size_of::<V>() as u64) as usize;
-        let max_i = (cap / size_of::<u32>() as u64) as usize;
-        if let Some(last) = self.chunks.last()
-            && last.vertices.len().saturating_add(vertex_count) <= max_v
-            && last.indices.len().saturating_add(index_count) <= max_i
-        {
-            return Ok((self.chunks.len() - 1) as u16);
+        let has_room = |chunk: &GeometryChunk<V>| {
+            chunk.vertices.fits(vertex_count, cap) && chunk.indices.fits(index_count, cap)
+        };
+        let index = match self.chunks.iter().position(has_room) {
+            Some(index) => index,
+            None if self.chunks.len() >= usize::from(u16::MAX) => {
+                return Err(Error::Limit("geometry chunk count"));
+            }
+            None => {
+                self.chunks.push(self.new_chunk(device));
+                self.chunks.len() - 1
+            }
+        };
+        let chunk = &mut self.chunks[index];
+        Ok(GeometrySpan {
+            chunk: index as u16,
+            vertices: chunk.vertices.take(vertex_count),
+            indices: chunk.indices.take(index_count),
+        })
+    }
+
+    /// Give back what was taken. A chunk that nothing is in any more gives its buffers back as well.
+    pub(crate) fn give(&mut self, device: &Device, span: &GeometrySpan) {
+        let chunk = &mut self.chunks[usize::from(span.chunk)];
+        chunk.vertices.give(span.vertices.clone());
+        chunk.indices.give(span.indices.clone());
+        if chunk.vertices.ranges.end() == 0 {
+            let empty = self.new_chunk(device);
+            self.chunks[usize::from(span.chunk)] = empty;
         }
-        if self.chunks.len() >= usize::from(u16::MAX) {
-            return Err(Error::Limit("geometry chunk count"));
-        }
-        self.chunks.push(GeometryChunk::new(
-            device,
-            self.label_v,
-            self.label_i,
-            self.vertex_usage,
-        ));
-        Ok((self.chunks.len() - 1) as u16)
+        while self
+            .chunks
+            .pop_if(|last| last.vertices.ranges.end() == 0)
+            .is_some()
+        {}
     }
 
     pub(crate) fn append_part(
@@ -279,71 +314,70 @@ impl<V: bytemuck::Pod> GeometryArena<V> {
         verts: &[V],
         indices: &[u32],
         limits: &Limits,
-    ) -> Result<(u16, u32, u32), Error> {
-        let cidx = self.ensure_chunk(device, verts.len(), indices.len(), limits)?;
-        let chunk = self.chunk_mut(cidx);
-        let base = chunk.vertices.len() as u32;
-        let first_index = chunk.indices.len() as u32;
-        chunk.vertices.extend_from_slice(verts);
-        chunk.indices.extend(indices.iter().map(|i| i + base));
-        Ok((cidx, first_index, indices.len() as u32))
+    ) -> Result<GeometrySpan, Error> {
+        let span = self.take(device, verts.len(), indices.len(), limits)?;
+        self.write(&span, [0, 0], verts, indices);
+        Ok(span)
     }
 
-    pub(crate) fn chunk(&self, index: u16) -> &GeometryChunk<V> {
-        &self.chunks[usize::from(index)]
+    /// Put a part into `span`, from this vertex and this index of it on. Returns the first index.
+    fn write(
+        &mut self,
+        span: &GeometrySpan,
+        [vertex, index]: [usize; 2],
+        verts: &[V],
+        indices: &[u32],
+    ) -> u32 {
+        let chunk = &mut self.chunks[usize::from(span.chunk)];
+        let base = span.vertices.start as usize + vertex;
+        let first = span.indices.start as usize + index;
+        chunk.vertices.rows[base..base + verts.len()].copy_from_slice(verts);
+        let rows = &mut chunk.indices.rows[first..first + indices.len()];
+        for (row, index) in rows.iter_mut().zip(indices) {
+            *row = index + base as u32;
+        }
+        first as u32
     }
 
-    pub(crate) fn chunk_mut(&mut self, index: u16) -> &mut GeometryChunk<V> {
-        &mut self.chunks[usize::from(index)]
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.chunks.clear();
+    pub(crate) fn buffers(&self, chunk: u16) -> (&Buffer, &Buffer) {
+        let chunk = &self.chunks[usize::from(chunk)];
+        (&chunk.vertices.buffer, &chunk.indices.buffer)
     }
 
     pub(crate) fn vertex_used_bytes(&self) -> u64 {
-        self.chunks.iter().fold(0_u64, |acc, c| {
-            acc.saturating_add((c.vertices.len() * size_of::<V>()) as u64)
-        })
+        self.chunks.iter().map(|chunk| chunk.vertices.bytes()).sum()
     }
 
     pub(crate) fn index_used_bytes(&self) -> u64 {
-        self.chunks.iter().fold(0_u64, |acc, c| {
-            acc.saturating_add((c.indices.len() * size_of::<u32>()) as u64)
-        })
+        self.chunks.iter().map(|chunk| chunk.indices.bytes()).sum()
     }
 
     pub(crate) fn max_buffer_bytes(&self) -> u64 {
-        self.chunks
-            .iter()
-            .flat_map(|c| [c.vertex_buffer.size(), c.index_buffer.size()])
-            .max()
-            .unwrap_or(0)
+        let chunks = self.chunks.iter();
+        let sizes = chunks.flat_map(|c| [c.vertices.buffer.size(), c.indices.buffer.size()]);
+        sizes.max().unwrap_or(0)
     }
 
     pub(crate) fn flush(&mut self, device: &Device, queue: &Queue, limits: &Limits) {
         let cap = Self::chunk_cap(limits);
         for chunk in &mut self.chunks {
-            chunk.flush(
-                device,
-                queue,
-                cap,
-                self.label_v,
-                self.label_i,
-                self.vertex_usage,
-            );
+            chunk.vertices.flush(device, queue, cap);
+            chunk.indices.flush(device, queue, cap);
         }
     }
 }
 
-/// Append-only content-addressed GPU material storage table and per-material `Surface1` bind groups.
+/// Content-addressed GPU material storage table and per-material `Surface1` bind groups.
 pub(crate) struct MaterialTable {
     index: BTreeMap<ResidencyKey, MaterialId>,
+    /// The rows of those that are gone.
+    free: Vec<MaterialId>,
     pub(crate) materials: Vec<Material>,
     /// Where each is among the others drawn.
     pub(crate) orders: Vec<ResidencyKey>,
     pub(crate) gpu: Vec<GpuMaterial>,
-    pub(crate) bind_groups: Vec<wgpu::BindGroup>,
+    /// None of those that are gone.
+    pub(crate) bind_groups: Vec<Option<wgpu::BindGroup>>,
     pub(crate) buffer: Buffer,
     capacity: usize,
     dirty_from: usize,
@@ -367,6 +401,7 @@ impl MaterialTable {
         });
         Self {
             index: BTreeMap::new(),
+            free: Vec::new(),
             materials: Vec::new(),
             orders: Vec::new(),
             gpu: Vec::new(),
@@ -407,7 +442,6 @@ impl MaterialTable {
         )?;
         let gpu_mat = pack_material_meta(material, pages.metas)?;
         let bind_group = SurfacePass::bind_material(rd, pages.views, pages.cubes, &material);
-        let id = MaterialId::new(self.materials.len() as u32);
         if material
             .terrain
             .iter()
@@ -418,12 +452,46 @@ impl MaterialTable {
         {
             self.scrolling = true;
         }
+        let id = match self.free.pop() {
+            Some(id) => {
+                let row = id.get() as usize;
+                self.materials[row] = material;
+                self.orders[row] = identity.order;
+                self.gpu[row] = gpu_mat;
+                self.bind_groups[row] = Some(bind_group);
+                self.dirty_from = self.dirty_from.min(row);
+                id
+            }
+            None => {
+                self.materials.push(material);
+                self.orders.push(identity.order);
+                self.gpu.push(gpu_mat);
+                self.bind_groups.push(Some(bind_group));
+                MaterialId::new(self.materials.len() as u32 - 1)
+            }
+        };
         self.index.insert(key, id);
-        self.materials.push(material);
-        self.orders.push(identity.order);
-        self.gpu.push(gpu_mat);
-        self.bind_groups.push(bind_group);
         Ok((id, true))
+    }
+
+    /// Let go of all but those `kept`. Returns how many went.
+    fn retain(&mut self, kept: &BTreeSet<u32>) -> usize {
+        let before = self.index.len();
+        let Self {
+            index,
+            free,
+            bind_groups,
+            ..
+        } = self;
+        index.retain(|_, id| {
+            let stays = kept.contains(&id.get());
+            if !stays {
+                bind_groups[id.get() as usize] = None;
+                free.push(*id);
+            }
+            stays
+        });
+        before - self.index.len()
     }
 
     /// Flush appended materials into GPU storage buffer, growing power-of-two only when needed.
@@ -537,6 +605,20 @@ impl ViewState {
         }
     }
 
+    /// Whether the world of the match is lit or veiled by this picture.
+    pub fn uses(&self, view: &TextureView) -> bool {
+        let used = [
+            &self.sky_cube,
+            &self.cloud_texture,
+            &self.hf_tex0,
+            &self.hf_tex1,
+            &self.fog_opacity,
+            &self.hf_flow,
+            &self.fow_clouds,
+        ];
+        used.contains(&view)
+    }
+
     pub fn rebind_passes(
         &mut self,
         device: &Device,
@@ -607,23 +689,43 @@ pub(crate) struct WorldPartInput<'a> {
     pub part_idx: u32,
 }
 
-/// Monotonic, content-addressed 3D GPU residency arena owned per active match/viewer session.
+/// The rows of a model or a piece of the world, for whoever comes once it is gone.
+struct Holding {
+    slots: Range<u32>,
+    palettes: Range<u32>,
+    geometry: Vec<(VertexFamily, bool, GeometrySpan)>,
+}
+
+/// What has to stay when the rest is let go of. The world and what is drawn with it stay by themselves.
+#[derive(Clone, Debug, Default)]
+pub struct Kept {
+    pub models: BTreeSet<ModelId>,
+    /// The pages that something else than materials draws with, such as particles.
+    pub pages: BTreeSet<PageId>,
+}
+
+/// Content-addressed 3D GPU residency arena owned per active match/viewer session. It grows as things
+/// are asked for, and gives back the room of what is let go of.
 pub(crate) struct Resident {
     page_index: BTreeMap<ResidencyKey, PageId>,
+    free_pages: Vec<PageId>,
     pub(crate) page_views: Vec<TextureView>,
     pub(crate) page_metas: Vec<PageMeta>,
     pub(crate) page_sheets: Vec<Option<(Buffer, u32)>>,
+    /// What each page takes, with its sheet.
+    page_sizes: Vec<u64>,
     pub(crate) default_sheet_rects: Buffer,
     cube_index: BTreeMap<ResidencyKey, CubePageId>,
+    free_cubes: Vec<CubePageId>,
     pub(crate) cube_views: Vec<TextureView>,
-    pub(crate) page_bytes: u64,
+    cube_sizes: Vec<u64>,
     pub(crate) materials: MaterialTable,
     model_index: BTreeMap<ResidencyKey, ModelId>,
-    world_group_index: BTreeMap<ResidencyKey, Range<u32>>,
-    free_slot_ranges: Vec<Range<u32>>,
+    free_models: Vec<ModelId>,
+    holdings: BTreeMap<ResidencyKey, Holding>,
     pub(crate) pools: Vec<Pool>,
-    pub(crate) slots_count: u32,
-    pub(crate) bones_count: u32,
+    slots: Ranges,
+    palettes: Ranges,
     pub(crate) skinned: GeometryArena<GpuVertex>,
     pub(crate) static_geom: GeometryArena<StaticVertex>,
     pub(crate) terrain_geom: GeometryArena<TerrainVertex>,
@@ -658,20 +760,23 @@ impl Resident {
         });
         Self {
             page_index: BTreeMap::new(),
+            free_pages: Vec::new(),
             page_views: Vec::new(),
             page_metas: Vec::new(),
             page_sheets: Vec::new(),
+            page_sizes: Vec::new(),
             default_sheet_rects,
             cube_index: BTreeMap::new(),
+            free_cubes: Vec::new(),
             cube_views: Vec::new(),
-            page_bytes: 0,
+            cube_sizes: Vec::new(),
             materials: MaterialTable::new(device, 16),
             model_index: BTreeMap::new(),
-            world_group_index: BTreeMap::new(),
-            free_slot_ranges: Vec::new(),
+            free_models: Vec::new(),
+            holdings: BTreeMap::new(),
             pools: Vec::new(),
-            slots_count: 0,
-            bones_count: 0,
+            slots: Ranges::default(),
+            palettes: Ranges::default(),
             skinned: GeometryArena::new(
                 "skinned-geometry",
                 "skinned-indices",
@@ -718,9 +823,10 @@ impl Resident {
         &self.page_index
     }
 
+    /// How many pieces of a world there are.
     #[must_use]
     pub fn world_group_count(&self) -> usize {
-        self.world_group_index.len()
+        self.holdings.len() - self.model_index.len()
     }
 
     #[must_use]
@@ -743,12 +849,12 @@ impl Resident {
 
     #[must_use]
     pub fn has_world_group(&self, key: ResidencyKey) -> bool {
-        self.world_group_index.contains_key(&key)
+        self.holdings.contains_key(&key)
     }
 
     #[must_use]
     pub fn model_count(&self) -> usize {
-        self.pools.len()
+        self.model_index.len()
     }
 
     #[must_use]
@@ -764,15 +870,26 @@ impl Resident {
         limits: &Limits,
     ) -> Result<(), Error> {
         let storage = limits.storage_cap();
-        let next_tail =
-            simulate_static_slot_tail(self.slots_count, &self.free_slot_ranges, added_group_slots);
-        let _ = bounded::<GpuSlot>(next_tail, storage, "instance table")?;
+        let mut slots = self.slots.clone();
+        let fits = added_group_slots
+            .iter()
+            .all(|&count| slots.take(count).is_some());
+        if !fits {
+            return Err(Error::Limit("instance table"));
+        }
+        let _ = bounded::<GpuSlot>(u64::from(slots.end()), storage, "instance table")?;
         self.check_budget_counts(added_buckets, added_visible, storage)
     }
 
     #[must_use]
     pub fn slot_count(&self) -> u32 {
-        self.slots_count
+        self.slots.end()
+    }
+
+    /// How many rows the bone table has to have.
+    #[must_use]
+    pub fn bone_count(&self) -> u32 {
+        self.palettes.end()
     }
 
     #[must_use]
@@ -821,11 +938,13 @@ impl Resident {
             .saturating_add(self.main_world_terrain.index_used_bytes())
     }
 
+    /// What all geometry and the rows of all instances and palettes take.
     #[must_use]
-    pub fn geometry_and_slot_bytes(&self) -> u64 {
+    pub fn table_bytes(&self) -> u64 {
         self.vertex_used_bytes()
             .saturating_add(self.index_used_bytes())
-            .saturating_add(u64::from(self.slots_count).saturating_mul(size_of::<GpuSlot>() as u64))
+            .saturating_add(u64::from(self.slots.taken()) * size_of::<GpuSlot>() as u64)
+            .saturating_add(u64::from(self.palettes.taken()) * size_of::<GpuBone>() as u64)
     }
 
     #[must_use]
@@ -845,64 +964,18 @@ impl Resident {
         chunk: u16,
     ) -> (&Buffer, &Buffer) {
         match (family, main_world) {
-            (VertexFamily::Skinned, _) => {
-                let c = self.skinned.chunk(chunk);
-                (&c.vertex_buffer, &c.index_buffer)
-            }
-            (VertexFamily::Static, false) => {
-                let c = self.static_geom.chunk(chunk);
-                (&c.vertex_buffer, &c.index_buffer)
-            }
-            (VertexFamily::Static, true) => {
-                let c = self.main_world_static.chunk(chunk);
-                (&c.vertex_buffer, &c.index_buffer)
-            }
-            (VertexFamily::Terrain, false) => {
-                let c = self.terrain_geom.chunk(chunk);
-                (&c.vertex_buffer, &c.index_buffer)
-            }
-            (VertexFamily::Terrain, true) => {
-                let c = self.main_world_terrain.chunk(chunk);
-                (&c.vertex_buffer, &c.index_buffer)
-            }
+            (VertexFamily::Skinned, _) => self.skinned.buffers(chunk),
+            (VertexFamily::Static, false) => self.static_geom.buffers(chunk),
+            (VertexFamily::Static, true) => self.main_world_static.buffers(chunk),
+            (VertexFamily::Terrain, false) => self.terrain_geom.buffers(chunk),
+            (VertexFamily::Terrain, true) => self.main_world_terrain.buffers(chunk),
         }
     }
 
-    pub(crate) fn peek_new_slots_needed(&self, count: u32) -> u32 {
-        if self
-            .free_slot_ranges
-            .iter()
-            .any(|r| r.end.saturating_sub(r.start) >= count)
-        {
-            0
-        } else {
-            count
-        }
-    }
-
-    fn allocate_static_slots(&mut self, count: u32, storage: u64) -> Result<Range<u32>, Error> {
-        if let Some(idx) = self
-            .free_slot_ranges
-            .iter()
-            .position(|r| r.end.saturating_sub(r.start) >= count)
-        {
-            let first = self.free_slot_ranges[idx].start;
-            let end = first + count;
-            if end == self.free_slot_ranges[idx].end {
-                self.free_slot_ranges.remove(idx);
-            } else {
-                self.free_slot_ranges[idx].start = end;
-            }
-            return Ok(first..end);
-        }
-        let next_slots = bounded::<GpuSlot>(
-            u64::from(self.slots_count) + u64::from(count),
-            storage,
-            "instance table",
-        )?;
-        let first = self.slots_count;
-        self.slots_count = next_slots;
-        Ok(first..next_slots)
+    /// Rows for `count` instances in a row.
+    fn take_slots(&mut self, count: u32, storage: u64) -> Result<Range<u32>, Error> {
+        let _ = bounded::<GpuSlot>(self.slots.end_with(count), storage, "instance table")?;
+        self.slots.take(count).ok_or(Error::Limit("instance table"))
     }
 
     pub(crate) fn admit_page(
@@ -916,14 +989,23 @@ impl Resident {
         if let Some(&id) = self.page_index.get(&key) {
             return Ok(id);
         }
-        let id = PageId::new(self.page_views.len() as u32);
+        let reused = self.free_pages.last().copied();
+        let id = reused.unwrap_or(PageId::new(self.page_views.len() as u32));
         texture::validate_page(page, id, rd.device(), limits)?;
         let view = rd.upload_cached_world_page(cache_key.or(Some(key)), page);
+        let (meta, bytes) = (PageMeta::from_page(page), page.data.len() as u64);
+        if self.free_pages.pop().is_some() {
+            let row = id.get() as usize;
+            self.page_views[row] = view;
+            self.page_metas[row] = meta;
+            self.page_sizes[row] = bytes;
+        } else {
+            self.page_views.push(view);
+            self.page_metas.push(meta);
+            self.page_sheets.push(None);
+            self.page_sizes.push(bytes);
+        }
         self.page_index.insert(key, id);
-        self.page_views.push(view);
-        self.page_metas.push(PageMeta::from_page(page));
-        self.page_sheets.push(None);
-        self.page_bytes = self.page_bytes.saturating_add(page.data.len() as u64);
         Ok(id)
     }
 
@@ -949,7 +1031,7 @@ impl Resident {
         });
         *slot = Some((buf, sequences));
         let added = bytes.len() as u64;
-        self.page_bytes = self.page_bytes.saturating_add(added);
+        self.page_sizes[page.get() as usize] += added;
         added
     }
 
@@ -972,11 +1054,21 @@ impl Resident {
             return Ok(id);
         }
         texture::validate_cube_page(page, rd.device(), limits)?;
-        let id = CubePageId::new(self.cube_views.len() as u32);
         let view = rd.upload_cached_cube_page(cache_key.or(Some(key)), page);
+        let bytes = page.data.len() as u64;
+        let id = match self.free_cubes.pop() {
+            Some(id) => {
+                self.cube_views[id.get() as usize] = view;
+                self.cube_sizes[id.get() as usize] = bytes;
+                id
+            }
+            None => {
+                self.cube_views.push(view);
+                self.cube_sizes.push(bytes);
+                CubePageId::new(self.cube_views.len() as u32 - 1)
+            }
+        };
         self.cube_index.insert(key, id);
-        self.cube_views.push(view);
-        self.page_bytes = self.page_bytes.saturating_add(page.data.len() as u64);
         Ok(id)
     }
 
@@ -1000,8 +1092,8 @@ impl Resident {
         )
     }
 
-    /// Admit one skinned actor/wearable model append-only by canonical `ResidencyKey`
-    /// into a `<= 64 MiB` `Skinned` geometry chunk.
+    /// Admit one skinned actor/wearable model by canonical `ResidencyKey` into a `<= 64 MiB`
+    /// `Skinned` geometry chunk.
     pub(crate) fn admit_model(
         &mut self,
         device: &Device,
@@ -1017,8 +1109,8 @@ impl Resident {
             return Err(Error::Invalid("model pool or joint count"));
         }
         let storage = limits.storage_cap();
-        let next_slots = bounded::<GpuSlot>(
-            u64::from(self.slots_count) + u64::from(model.capacity),
+        let _ = bounded::<GpuSlot>(
+            self.slots.end_with(model.capacity),
             storage,
             "instance table",
         )?;
@@ -1031,11 +1123,8 @@ impl Resident {
         }
         let faces = face_rows(model.faces);
         let rows = u64::from(model.bones) + u64::from(faces);
-        let next_bones = bounded::<GpuBone>(
-            u64::from(self.bones_count) + rows * u64::from(model.capacity),
-            storage,
-            "bone table",
-        )?;
+        let rows = bounded::<GpuBone>(rows * u64::from(model.capacity), storage, "bone table")?;
+        let _ = bounded::<GpuBone>(self.palettes.end_with(rows), storage, "bone table")?;
 
         let mut skinned_verts = 0usize;
         let mut skinned_indices = 0usize;
@@ -1083,16 +1172,10 @@ impl Resident {
         GeometryArena::<TerrainVertex>::validate_fit(terrain_verts, terrain_indices, limits)?;
 
         let mut pool = Pool {
-            first: self.slots_count,
             count: model.capacity,
-            palette: self.bones_count,
             bones: model.bones,
             faces,
-            extent: [0; 3],
-            #[cfg(feature = "snapshot")]
-            vertex_chunk: 0,
-            #[cfg(feature = "snapshot")]
-            vertices: [0, 0],
+            ..Pool::GONE
         };
 
         let mut packed_skinned = Vec::with_capacity(skinned_verts);
@@ -1128,13 +1211,14 @@ impl Resident {
         self.check_budget_counts(added_buckets, added_visible, storage)?;
 
         let mut added_entries = Vec::with_capacity(added_buckets);
+        let mut geometry = Vec::new();
+        pool.first = self.slots.take(model.capacity).expect("checked").start;
+        pool.palette = self.palettes.take(rows).expect("checked").start;
         if skinned_verts > 0 {
-            let chunk_idx =
-                self.skinned
-                    .ensure_chunk(device, skinned_verts, skinned_indices, limits)?;
-            let chunk = self.skinned.chunk_mut(chunk_idx);
-            #[cfg(feature = "snapshot")]
-            let start_vertices = chunk.vertices.len();
+            let span = self
+                .skinned
+                .take(device, skinned_verts, skinned_indices, limits)?;
+            let mut index_cursor = 0usize;
             let mut model_buckets: Vec<(GpuBucket, GpuDraw, u32, u16, u16)> = Vec::new();
             let mut vert_cursor = 0usize;
             for (part_idx, part) in model.parts.iter().enumerate() {
@@ -1142,16 +1226,15 @@ impl Resident {
                 if matches!(mat.surface, Surface::MultiBlend | Surface::Water) {
                     continue;
                 }
-                let base = chunk.vertices.len() as u32;
-                let first_index = chunk.indices.len() as u32;
                 let next_cursor = vert_cursor + part.vertices.len();
-                chunk
-                    .vertices
-                    .extend_from_slice(&packed_skinned[vert_cursor..next_cursor]);
+                let first_index = self.skinned.write(
+                    &span,
+                    [vert_cursor, index_cursor],
+                    &packed_skinned[vert_cursor..next_cursor],
+                    part.indices,
+                );
                 vert_cursor = next_cursor;
-                chunk
-                    .indices
-                    .extend(part.indices.iter().map(|index| index + base));
+                index_cursor += part.indices.len();
                 let bucket = GpuBucket {
                     first: pool.first,
                     count: pool.count,
@@ -1187,24 +1270,25 @@ impl Resident {
             }
             #[cfg(feature = "snapshot")]
             {
-                pool.vertex_chunk = chunk_idx;
-                pool.vertices = [start_vertices as u32, skinned_verts as u32];
+                pool.vertex_chunk = span.chunk;
+                pool.vertices = [span.vertices.start, skinned_verts as u32];
             }
             added_entries.extend(self.expand_entries(
                 identity,
                 0,
                 VertexFamily::Skinned,
                 false,
-                chunk_idx,
+                span.chunk,
                 model_buckets.into_iter(),
             ));
+            geometry.push((VertexFamily::Skinned, false, span));
         }
 
         for (part_idx, verts) in packed_static {
             let part = &model.parts[part_idx];
-            let (chunk_idx, first_index, index_count) =
-                self.static_geom
-                    .append_part(device, &verts, part.indices, limits)?;
+            let span = self
+                .static_geom
+                .append_part(device, &verts, part.indices, limits)?;
             let bucket = GpuBucket {
                 first: pool.first,
                 count: pool.count,
@@ -1218,25 +1302,22 @@ impl Resident {
                 0,
                 VertexFamily::Static,
                 false,
-                chunk_idx,
+                span.chunk,
                 std::iter::once((
                     bucket,
-                    GpuDraw {
-                        first_index,
-                        index_count,
-                        ..Default::default()
-                    },
+                    span.draw(),
                     part_idx as u32,
                     part.near,
                     part.far.unwrap_or(u16::MAX),
                 )),
             ));
+            geometry.push((VertexFamily::Static, false, span));
         }
         for (part_idx, verts) in packed_terrain {
             let part = &model.parts[part_idx];
-            let (chunk_idx, first_index, index_count) =
-                self.terrain_geom
-                    .append_part(device, &verts, part.indices, limits)?;
+            let span = self
+                .terrain_geom
+                .append_part(device, &verts, part.indices, limits)?;
             let bucket = GpuBucket {
                 first: pool.first,
                 count: pool.count,
@@ -1250,26 +1331,35 @@ impl Resident {
                 0,
                 VertexFamily::Terrain,
                 false,
-                chunk_idx,
+                span.chunk,
                 std::iter::once((
                     bucket,
-                    GpuDraw {
-                        first_index,
-                        index_count,
-                        ..Default::default()
-                    },
+                    span.draw(),
                     part_idx as u32,
                     part.near,
                     part.far.unwrap_or(u16::MAX),
                 )),
             ));
+            geometry.push((VertexFamily::Terrain, false, span));
         }
 
-        let id = ModelId::new(self.pools.len() as u32);
+        let id = match self.free_models.pop() {
+            Some(id) => {
+                self.pools[id.get() as usize] = pool;
+                id
+            }
+            None => {
+                self.pools.push(pool);
+                ModelId::new(self.pools.len() as u32 - 1)
+            }
+        };
         self.model_index.insert(key, id);
-        self.pools.push(pool);
-        self.slots_count = next_slots;
-        self.bones_count = next_bones;
+        let holding = Holding {
+            slots: pool.slots(),
+            palettes: pool.palettes(),
+            geometry,
+        };
+        self.holdings.insert(key, holding);
         self.entries.extend(added_entries);
         self.draws_dirty = true;
         Ok((id, Some(pool)))
@@ -1299,16 +1389,15 @@ impl Resident {
         limits: &Limits,
     ) -> Result<(Range<u32>, bool), Error> {
         let group_key = identity.key;
-        if let Some(existing) = self.world_group_index.get(&group_key) {
-            return Ok((existing.clone(), false));
+        if let Some(existing) = self.holdings.get(&group_key) {
+            return Ok((existing.slots.clone(), false));
         }
         if parts.is_empty() || instance_count == 0 {
             return Err(Error::Invalid("empty world group"));
         }
         let storage = limits.storage_cap();
-        let new_slots_needed = self.peek_new_slots_needed(instance_count);
         let _ = bounded::<GpuSlot>(
-            u64::from(self.slots_count) + u64::from(new_slots_needed),
+            self.slots.end_with(instance_count),
             storage,
             "instance table",
         )?;
@@ -1352,34 +1441,29 @@ impl Resident {
         let added_visible = (added_buckets as u64).saturating_mul(u64::from(instance_count));
         self.check_budget_counts(added_buckets, added_visible, storage)?;
 
-        let slot_range = self.allocate_static_slots(instance_count, storage)?;
+        let slot_range = self.take_slots(instance_count, storage)?;
         let first = slot_range.start;
         let mut added_entries = Vec::with_capacity(added_buckets);
+        let mut geometry = Vec::with_capacity(parts.len());
         for part in parts {
-            let (chunk_idx, first_index, index_count) = match (part.family, main_world) {
-                (VertexFamily::Static, false) => {
-                    self.static_geom
-                        .append_part(device, part.static_verts, part.indices, limits)?
+            let span = match part.family {
+                VertexFamily::Static => {
+                    let arena = if main_world {
+                        &mut self.main_world_static
+                    } else {
+                        &mut self.static_geom
+                    };
+                    arena.append_part(device, part.static_verts, part.indices, limits)?
                 }
-                (VertexFamily::Static, true) => self.main_world_static.append_part(
-                    device,
-                    part.static_verts,
-                    part.indices,
-                    limits,
-                )?,
-                (VertexFamily::Terrain, false) => self.terrain_geom.append_part(
-                    device,
-                    part.terrain_verts,
-                    part.indices,
-                    limits,
-                )?,
-                (VertexFamily::Terrain, true) => self.main_world_terrain.append_part(
-                    device,
-                    part.terrain_verts,
-                    part.indices,
-                    limits,
-                )?,
-                (VertexFamily::Skinned, _) => unreachable!(),
+                VertexFamily::Terrain => {
+                    let arena = if main_world {
+                        &mut self.main_world_terrain
+                    } else {
+                        &mut self.terrain_geom
+                    };
+                    arena.append_part(device, part.terrain_verts, part.indices, limits)?
+                }
+                VertexFamily::Skinned => unreachable!(),
             };
             let bucket = GpuBucket {
                 first,
@@ -1389,99 +1473,141 @@ impl Resident {
                 far_squared: u32::MAX,
                 ..Default::default()
             };
-            let draw = GpuDraw {
-                first_index,
-                index_count,
-                ..Default::default()
-            };
             added_entries.extend(self.expand_entries(
                 identity,
                 part.layer,
                 part.family,
                 main_world,
-                chunk_idx,
-                std::iter::once((bucket, draw, part.part_idx, 0, u16::MAX)),
+                span.chunk,
+                std::iter::once((bucket, span.draw(), part.part_idx, 0, u16::MAX)),
             ));
+            geometry.push((part.family, main_world, span));
         }
 
-        self.world_group_index.insert(group_key, slot_range.clone());
+        let holding = Holding {
+            slots: slot_range.clone(),
+            palettes: 0..0,
+            geometry,
+        };
+        self.holdings.insert(group_key, holding);
         self.entries.extend(added_entries);
         self.draws_dirty = true;
         Ok((slot_range, true))
     }
 
+    /// Let go of models or pieces of a world, and give back the rows of the instance table they had.
+    fn release(&mut self, device: &Device, owners: &BTreeSet<ResidencyKey>) -> Vec<Range<u32>> {
+        let mut slots = Vec::new();
+        for owner in owners {
+            let Some(holding) = self.holdings.remove(owner) else {
+                continue;
+            };
+            for (family, main_world, span) in &holding.geometry {
+                match (family, main_world) {
+                    (VertexFamily::Skinned, _) => self.skinned.give(device, span),
+                    (VertexFamily::Static, false) => self.static_geom.give(device, span),
+                    (VertexFamily::Static, true) => self.main_world_static.give(device, span),
+                    (VertexFamily::Terrain, false) => self.terrain_geom.give(device, span),
+                    (VertexFamily::Terrain, true) => self.main_world_terrain.give(device, span),
+                }
+            }
+            self.slots.give(holding.slots.clone());
+            self.palettes.give(holding.palettes);
+            slots.push(holding.slots);
+        }
+        if !slots.is_empty() {
+            self.entries.retain(|entry| !owners.contains(&entry.owner));
+            self.draws_dirty = true;
+        }
+        slots
+    }
+
     /// Release a previously admitted set of static world groups (e.g. on retarget, cancel,
     /// budget failure, or map switch) without tearing down the `Renderer`, overlay pages,
-    /// or offscreen scene-panel worlds. Frees dedicated main-world geometry arenas and
-    /// returns reclaimed slot ranges to the coalesced free-list / tail.
+    /// or offscreen scene-panel worlds. Returns the rows of the instance table they had.
     pub(crate) fn release_world_groups(
         &mut self,
+        device: &Device,
         groups: &[ResidencyKey],
-    ) -> (Vec<Range<u32>>, u32) {
-        let mut removed_keys = BTreeSet::new();
-        let mut removed_ranges = Vec::new();
-        for &key in groups {
-            if let Some(range) = self.world_group_index.remove(&key) {
-                removed_keys.insert(key);
-                removed_ranges.push(range);
+    ) -> Vec<Range<u32>> {
+        self.release(device, &groups.iter().copied().collect())
+    }
+
+    /// Let go of every model that is not among those `kept`. Returns them with the pools they had.
+    pub(crate) fn release_models(
+        &mut self,
+        device: &Device,
+        kept: &BTreeSet<ModelId>,
+    ) -> Vec<(ModelId, Pool)> {
+        let gone = self.model_index.iter().filter(|(_, id)| !kept.contains(id));
+        let gone: BTreeMap<ResidencyKey, ModelId> = gone.map(|(&key, &id)| (key, id)).collect();
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        let _ = self.release(device, &gone.keys().copied().collect());
+        self.model_index.retain(|key, _| !gone.contains_key(key));
+        let pools = gone.into_values().map(|id| {
+            self.free_models.push(id);
+            let pool = &mut self.pools[id.get() as usize];
+            (id, std::mem::replace(pool, Pool::GONE))
+        });
+        pools.collect()
+    }
+
+    /// Let go of the materials that nothing is made of any more, and then of the pictures that neither
+    /// they nor `kept` nor the light of the world need. Returns the keys of those with their sizes.
+    pub(crate) fn release_unused(
+        &mut self,
+        rd: &RenderDevice,
+        kept: &BTreeSet<PageId>,
+        view: &ViewState,
+    ) -> Released {
+        let used = self.entries.iter().map(|entry| entry.bucket.material);
+        let materials = self.materials.retain(&used.collect());
+        let mut pages: BTreeSet<u32> = kept.iter().map(|page| page.get()).collect();
+        let mut cubes = BTreeSet::new();
+        for id in self.materials.index.values() {
+            let mut material = self.materials.materials[id.get() as usize];
+            for_each_page(
+                &mut material,
+                |image| {
+                    pages.insert(image.page.get());
+                },
+                |cube| {
+                    cubes.insert(cube.get());
+                },
+            );
+        }
+        let mut released = Released {
+            materials,
+            ..Released::default()
+        };
+        let views = &mut self.page_views;
+        self.page_index.retain(|&key, id| {
+            let row = id.get() as usize;
+            if pages.contains(&id.get()) || view.uses(&views[row]) {
+                return true;
             }
-        }
-        if removed_keys.is_empty() {
-            return (Vec::new(), self.slots_count);
-        }
-        self.entries
-            .retain(|entry| !removed_keys.contains(&entry.owner));
-        self.draws_dirty = true;
-        if !self
-            .entries
-            .iter()
-            .any(|e| e.main_world && e.vertex_family == VertexFamily::Terrain)
-        {
-            self.main_world_terrain.clear();
-        }
-        if !self
-            .entries
-            .iter()
-            .any(|e| e.main_world && e.vertex_family == VertexFamily::Static)
-        {
-            self.main_world_static.clear();
-        }
-        if !self
-            .entries
-            .iter()
-            .any(|e| !e.main_world && e.vertex_family == VertexFamily::Terrain)
-        {
-            self.terrain_geom.clear();
-        }
-        if !self
-            .entries
-            .iter()
-            .any(|e| !e.main_world && e.vertex_family == VertexFamily::Static)
-        {
-            self.static_geom.clear();
-        }
-        self.free_slot_ranges.extend(removed_ranges.iter().cloned());
-        self.free_slot_ranges.sort_by_key(|r| r.start);
-        let mut merged: Vec<Range<u32>> = Vec::with_capacity(self.free_slot_ranges.len());
-        for range in self.free_slot_ranges.drain(..) {
-            if let Some(last) = merged.last_mut()
-                && last.end >= range.start
-            {
-                last.end = last.end.max(range.end);
-            } else if range.start < range.end {
-                merged.push(range);
+            views[row] = rd.white_2d_array.clone();
+            self.page_sheets[row] = None;
+            released.pages.push(key);
+            released.bytes += std::mem::take(&mut self.page_sizes[row]);
+            self.free_pages.push(*id);
+            false
+        });
+        let views = &mut self.cube_views;
+        self.cube_index.retain(|&key, id| {
+            let row = id.get() as usize;
+            if cubes.contains(&id.get()) || view.uses(&views[row]) {
+                return true;
             }
-        }
-        while let Some(last) = merged.last() {
-            if last.end == self.slots_count {
-                self.slots_count = last.start;
-                merged.pop();
-            } else {
-                break;
-            }
-        }
-        self.free_slot_ranges = merged;
-        (removed_ranges, self.slots_count)
+            views[row] = rd.white_cube.clone();
+            released.pages.push(key);
+            released.bytes += std::mem::take(&mut self.cube_sizes[row]);
+            self.free_cubes.push(*id);
+            false
+        });
+        released
     }
 
     fn expand_entries(
@@ -1556,6 +1682,11 @@ impl Resident {
             });
         }
         added
+    }
+
+    /// What all pictures and their sheets take.
+    pub(crate) fn page_bytes(&self) -> u64 {
+        self.page_sizes.iter().chain(&self.cube_sizes).sum()
     }
 
     fn check_budget_counts(
@@ -1642,6 +1773,46 @@ impl Resident {
     }
 }
 
+/// What was let go of for want of anything that uses it.
+#[derive(Debug, Default)]
+pub(crate) struct Released {
+    pub materials: usize,
+    pub pages: Vec<ResidencyKey>,
+    /// Of the pages.
+    pub bytes: u64,
+}
+
+/// Every picture a material is painted with.
+fn for_each_page(
+    material: &mut Material,
+    mut image: impl FnMut(&mut Image),
+    mut cube: impl FnMut(&mut CubePageId),
+) {
+    image(&mut material.color);
+    let masks = material.masks.iter_mut().flatten();
+    let single = [
+        &mut material.scroll_mask,
+        &mut material.fresnel,
+        &mut material.diffuse_warp,
+        &mut material.detail,
+    ];
+    masks
+        .chain(single.into_iter().flatten())
+        .for_each(&mut image);
+    if let Some((normal, _)) = &mut material.normal {
+        image(normal);
+    }
+    for layer in material.terrain.iter_mut().flatten() {
+        image(&mut layer.color);
+        if let Some((normal, _)) = &mut layer.normal {
+            image(normal);
+        }
+        layer.specular.iter_mut().for_each(&mut image);
+    }
+    material.cube_map_exterior.iter_mut().for_each(&mut cube);
+    material.cube_map_interior.iter_mut().for_each(&mut cube);
+}
+
 /// Remap every local `PageId` and `CubePageId` inside `material` into resident IDs.
 #[must_use]
 pub(crate) fn remap_material_pages(
@@ -1649,78 +1820,10 @@ pub(crate) fn remap_material_pages(
     page_map: &[PageId],
     cube_map: &[CubePageId],
 ) -> Material {
-    let map_img = |img: Image| Image {
-        page: page_map[img.page.get() as usize],
-        layer: img.layer,
-    };
-    let map_cube = |id: CubePageId| cube_map[id.get() as usize];
-    material.color = map_img(material.color);
-    material.normal = material.normal.map(|(img, pack)| (map_img(img), pack));
-    material.masks = material.masks.map(|m| m.map(map_img));
-    material.scroll_mask = material.scroll_mask.map(map_img);
-    material.fresnel = material.fresnel.map(map_img);
-    material.diffuse_warp = material.diffuse_warp.map(map_img);
-    material.detail = material.detail.map(map_img);
-    material.cube_map_exterior = material.cube_map_exterior.map(map_cube);
-    material.cube_map_interior = material.cube_map_interior.map(map_cube);
-    if let Some(ref mut layers) = material.terrain {
-        for layer in layers.iter_mut() {
-            layer.color = map_img(layer.color);
-            layer.normal = layer.normal.map(|(img, pack)| (map_img(img), pack));
-            layer.specular = layer.specular.map(map_img);
-        }
-    }
+    for_each_page(
+        &mut material,
+        |image| image.page = page_map[image.page.get() as usize],
+        |cube| *cube = cube_map[cube.get() as usize],
+    );
     material
-}
-
-/// Simulate exact first-fit contiguous static-slot placement across `free_ranges` so the
-/// world-admission precheck never under-estimates slot demand under fragmentation.
-fn simulate_static_slot_tail(
-    slots_count: u32,
-    free_ranges: &[Range<u32>],
-    group_slots: &[u32],
-) -> u64 {
-    let mut free = free_ranges.to_vec();
-    let mut tail = u64::from(slots_count);
-    for &count in group_slots {
-        if count == 0 {
-            continue;
-        }
-        if let Some(pos) = free
-            .iter()
-            .position(|r| r.end.saturating_sub(r.start) >= count)
-        {
-            free[pos].start += count;
-            if free[pos].start == free[pos].end {
-                free.remove(pos);
-            }
-        } else {
-            tail = tail.saturating_add(u64::from(count));
-        }
-    }
-    tail
-}
-
-#[cfg(test)]
-mod tests {
-    use super::simulate_static_slot_tail;
-
-    #[test]
-    fn contiguous_slot_precheck_accounts_for_fragmentation() {
-        // Two non-adjacent 1-slot holes cannot satisfy a single 2-slot contiguous group.
-        let free = [2..3, 5..6];
-        assert_eq!(simulate_static_slot_tail(10, &free, &[2]), 12);
-        // Two separate 1-slot groups DO fit into the two 1-slot holes with zero tail growth.
-        assert_eq!(simulate_static_slot_tail(10, &free, &[1, 1]), 10);
-        // One 2-slot group fits inside a 3-slot hole, leaving 1 slot for a subsequent 1-slot group.
-        let bigger = 2..5;
-        assert_eq!(
-            simulate_static_slot_tail(10, std::slice::from_ref(&bigger), &[2, 1]),
-            10
-        );
-        assert_eq!(
-            simulate_static_slot_tail(10, std::slice::from_ref(&bigger), &[2, 2]),
-            12
-        );
-    }
 }

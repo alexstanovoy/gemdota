@@ -1847,6 +1847,15 @@ impl Cast {
         self.pick_errors = 0;
     }
 
+    /// Forget the rigs of units that `is_needed` does not know, but for those of who is on the stage.
+    pub(crate) fn retain_rigs(&mut self, is_needed: impl Fn(UnitTemplateId) -> bool) {
+        let fallen = self.corpses.values().filter_map(|c| c.anim.as_ref());
+        let staged: BTreeSet<_> = self.anims.values().chain(fallen).map(|a| a.look).collect();
+        self.rigs
+            .retain(|look, _| is_needed(look.template) || staged.contains(look));
+        self.attempted.clear();
+    }
+
     /// Observe one authoritative tick (shared identically by Live and Replay) to track
     /// non-illusion/non-structure unit templates and schedule deterministic `ACT_DOTA_DIE`
     /// corpses strictly from audience-scoped `EventKind::UnitDeathPose`, retiring immediately

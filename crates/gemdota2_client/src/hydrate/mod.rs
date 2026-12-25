@@ -222,10 +222,19 @@ pub struct Hydrated {
     pub hud_ui_particles: BTreeSet<String>,
     pub hud_links_rev: u64,
     pub particle_textures: BTreeSet<Link<Texture>>,
+    /// Those of them that the interface draws with, whatever match is on.
+    pub(crate) interface_textures: BTreeSet<Link<Texture>>,
     pub particle_models: BTreeSet<ParticleModel>,
 }
 
 impl Hydrated {
+    /// Take the pictures of an effect that the interface plays for its own.
+    pub(crate) fn keep_for_interface(&mut self, tree: &ParticleTree) {
+        let textures = tree.textures();
+        let textures = textures.filter(|link| self.particle_textures.contains(link));
+        self.interface_textures.extend(textures);
+    }
+
     /// Requests the textures that a screen has turned out to need, until they are there.
     pub fn await_ui_textures(&mut self, pack: &Pack, assets: &Assets) {
         let Some(shared) = self.panorama_shared.clone() else {
@@ -3091,29 +3100,13 @@ pub fn compile_particle_set(
     if bridge_res.saw_pending.get() {
         return (None, true);
     }
-    let resolved_paths = bridge_res.table.into_inner();
     let Ok(program) = program else {
         return (None, false);
     };
-    let pages = set.textures.iter().copied();
-    let pages = pages.filter(|&link| is_page(pack, assets, link));
-    hydrated.particle_textures.extend(pages);
-    for &mat_link in &set.materials {
-        if let Some(key) = pack.key(mat_link)
-            && let AssetState::Ready(material) = assets.surface(pack, key)
-            && let Some(tex_link) = material.texture("g_tColor")
-        {
-            hydrated.particle_textures.insert(tex_link);
-        }
-    }
-    for tex_path in &resolved_paths {
-        if let Ok(link) = Link::<Texture>::texture(tex_path, class, Role::Colour)
-            && is_page(pack, assets, link)
-        {
-            hydrated.particle_textures.insert(link);
-        }
-    }
     let tree = ParticleTree::new(program.definition, class, pack, assets);
+    // No more than it draws with, for that is all it asks for once it is compiled.
+    let pages = tree.textures().filter(|&link| is_page(pack, assets, link));
+    hydrated.particle_textures.extend(pages);
     (Some(tree), false)
 }
 

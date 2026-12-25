@@ -145,6 +145,7 @@ impl Client {
         }
         self.touch_buckets(at, target_buckets);
         self.menu_idle_frames = 0;
+        self.is_turnover_due = true;
         self.transition_committed = false;
         self.last_load_error = None;
         self.load_error_from_loader = false;
@@ -241,6 +242,50 @@ impl Client {
             pending.rigs_prewarmed = all_done;
         }
         all_done
+    }
+
+    /// Every unit that may be seen in the match to come, or in the one that has just begun. None until
+    /// that is known.
+    fn templates_of_match(&self, at: Instant) -> Option<BTreeSet<String>> {
+        if let Some(pending) = &self.pending_transition {
+            let planned = &pending.all_planned_templates;
+            return pending.templates_planned.then(|| planned.clone());
+        }
+        let app = self.session.app();
+        let (pack, map) = (app.pack()?, self.target_match_map_id()?);
+        self.session.snapshot(at).frame.as_ref()?;
+        let (heroes, _) = self.active_heroes_and_abilities();
+        let heroes: Vec<_> = heroes.into_iter().collect();
+        let mut templates =
+            plan::planned_templates_for_map(pack, app.boot_descriptor(), map, &heroes);
+        templates.extend(self.needed_template_names());
+        Some(templates)
+    }
+
+    /// Forget what only earlier matches had, as soon as it is known what this one needs. Until then it
+    /// stays, for whoever plays the same again. Returns whether that was now.
+    pub fn turn_over(&mut self, at: Instant) -> bool {
+        if !self.is_turnover_due {
+            return false;
+        }
+        let Some(templates) = self.templates_of_match(at) else {
+            return false;
+        };
+        self.is_turnover_due = false;
+        let needed = templates.iter();
+        let needed = needed.filter_map(|name| dotaoss_proto::UnitTemplateId::of_key(name));
+        let needed: BTreeSet<_> = needed.collect();
+        self.cast.retain_rigs(|template| needed.contains(&template));
+        let hydrated = &mut self.hydrated;
+        hydrated
+            .particle_textures
+            .clone_from(&hydrated.interface_textures);
+        hydrated.particle_models.clear();
+        hydrated.compiled_fx_rev = 0;
+        hydrated.particles_hydrated = false;
+        self.hydrate_pack_inner(at);
+        self.bump_scene_revision();
+        true
     }
 
     /// Commit the pending local-match transition once shards, CPU hydration, planned rigs, and

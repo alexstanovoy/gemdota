@@ -311,6 +311,17 @@ macro_rules! assets {
                 }
             }
 
+            /// Whether this page had such a payload and has it no more.
+            pub(crate) fn is_gpu_blob_released(&self) -> bool {
+                match self {
+                    Self::Texture(v) => v.is_blob_released(),
+                    Self::WorldChunk(v) => !v.has_unreleased_blob(),
+                    Self::Model(v) => v.is_blob_released(),
+                    Self::SourceModel(v) => v.is_blob_released(),
+                    _ => false,
+                }
+            }
+
             /// Clear large GPU/rig bulk payloads (`Texture`, `WorldChunk`, `Model`, `SourceModel`)
             /// while keeping metadata, audio, particles, and Panorama payloads intact.
             pub(crate) fn release_gpu_blobs(&mut self) -> usize {

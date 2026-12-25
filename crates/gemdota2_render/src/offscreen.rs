@@ -290,7 +290,8 @@ pub(crate) struct Offscreen {
     portrait_bg_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     portrait_bg_uniforms: Vec<Buffer>,
-    portrait_bg_binds: Vec<Option<([PageId; 2], BindGroup)>>,
+    /// By the pictures they show, for a page may have another by the next frame.
+    portrait_bg_binds: Vec<Option<([TextureView; 2], BindGroup)>>,
     params_table: Buffer,
     blur: BlurTargets,
     portrait_frames: Vec<Buffer>,
@@ -966,7 +967,7 @@ impl Offscreen {
                     cost.uploaded += bytes.len() as u64;
                     let cached_matches = self.portrait_bg_binds[panel_idx]
                         .as_ref()
-                        .is_some_and(|(bound, _)| *bound == pages);
+                        .is_some_and(|(bound, _)| bound.each_ref() == [view, second_view]);
                     if !cached_matches {
                         let bind = PortraitBg0 {
                             bg: &self.portrait_bg_uniforms[panel_idx],
@@ -975,7 +976,8 @@ impl Offscreen {
                             bg_tex2: second_view,
                         }
                         .bind(ctx.device, &self.portrait_bg_layout);
-                        self.portrait_bg_binds[panel_idx] = Some((pages, bind));
+                        let shown = [view, second_view].map(Clone::clone);
+                        self.portrait_bg_binds[panel_idx] = Some((shown, bind));
                     }
                     true
                 } else {

@@ -383,6 +383,11 @@ impl Model {
         }
     }
 
+    /// Whether the vertices and indices were released. A model without any never had them.
+    pub(crate) fn is_blob_released(&self) -> bool {
+        self.meshes.iter().any(|mesh| !mesh.buffers.is_empty()) && !self.has_unreleased_blob()
+    }
+
     /// Release CPU vertex and index bulk spans across all meshes while preserving bones,
     /// attachments, skins, hitboxes, cloth, and morph metadata.
     pub fn release_blobs(&mut self) -> usize {

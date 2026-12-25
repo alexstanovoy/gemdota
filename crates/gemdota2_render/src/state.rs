@@ -1,5 +1,5 @@
 use crate::{
-    Bone, Delta, Epoch, Error, FACE_REACH, FaceOffset, Instance, InstanceId, cull::with_w,
+    Bone, Delta, Epoch, Error, FACE_REACH, FaceOffset, Instance, InstanceId, ModelId, cull::with_w,
     geometry::Pool, gpu::*, texture::Patch,
 };
 
@@ -64,26 +64,8 @@ impl State {
         }
     }
 
-    pub(crate) fn append_pool(&mut self, pool: Pool) {
-        self.pools.push(pool);
-        let new_slots = (pool.first + pool.count) as usize;
-        if new_slots > self.slots.len() {
-            self.life.resize(new_slots, Life::default());
-            self.pending.resize(new_slots, None);
-            self.slots.resize(new_slots, GpuSlot::default());
-            self.is_static.resize(new_slots, false);
-            self.dirty_slots.resize(new_slots, false);
-            self.dirty_palettes.resize(new_slots, false);
-        }
-        let new_bones = (pool.palette + pool.rows() * pool.count) as usize;
-        if new_bones > self.bones.len() {
-            self.bones.resize(new_bones, GpuBone::default());
-        }
-    }
-
-    pub(crate) fn append_static_slots(&mut self, first: u32, static_slots: &[GpuSlot]) {
-        let start = first as usize;
-        let end = start + static_slots.len();
+    /// Make room for the slots up to `end`.
+    fn grow_slots(&mut self, end: usize) {
         if end > self.slots.len() {
             self.life.resize(end, Life::default());
             self.pending.resize(end, None);
@@ -92,6 +74,47 @@ impl State {
             self.dirty_slots.resize(end, false);
             self.dirty_palettes.resize(end, false);
         }
+    }
+
+    /// Take in a model with rows of its own, which others may have had before.
+    pub(crate) fn insert_pool(&mut self, id: ModelId, pool: Pool) {
+        let index = id.get() as usize;
+        if index == self.pools.len() {
+            self.pools.push(pool);
+        } else {
+            self.pools[index] = pool;
+        }
+        self.grow_slots(pool.slots().end as usize);
+        let bones = pool.palettes().end as usize;
+        if bones > self.bones.len() {
+            self.bones.resize(bones, GpuBone::default());
+        }
+    }
+
+    /// Let go of a model of which there is no instance any more.
+    pub(crate) fn remove_pool(&mut self, id: ModelId, pool: Pool) {
+        self.pools[id.get() as usize] = Pool::GONE;
+        let slots = pool.slots().start as usize..pool.slots().end as usize;
+        self.life[slots.clone()].fill(Life::default());
+        self.pending[slots.clone()].fill(None);
+        self.dirty_palettes[slots].fill(false);
+        let palettes = pool.palettes();
+        self.bones[palettes.start as usize..palettes.end as usize].fill(GpuBone::default());
+        self.moved_faces
+            .retain(|rows| !palettes.contains(&(rows.start as u32)));
+    }
+
+    /// Whether any instance of a model is there.
+    pub(crate) fn has_instances(&self, id: ModelId) -> bool {
+        let slots = self.pools[id.get() as usize].slots();
+        let mut lives = self.life[slots.start as usize..slots.end as usize].iter();
+        lives.any(|life| life.live)
+    }
+
+    pub(crate) fn append_static_slots(&mut self, first: u32, static_slots: &[GpuSlot]) {
+        let start = first as usize;
+        let end = start + static_slots.len();
+        self.grow_slots(end);
         self.slots[start..end].copy_from_slice(static_slots);
         self.is_static[start..end].fill(true);
         self.dirty_slots[start..end].fill(true);
@@ -109,12 +132,11 @@ impl State {
         self.dirty = true;
     }
 
-    pub(crate) fn release_static_slots(
+    pub(crate) fn release_slots(
         &mut self,
         queue: &wgpu::Queue,
         slots_buf: &wgpu::Buffer,
         ranges: &[std::ops::Range<u32>],
-        new_len: u32,
     ) {
         let len = self.slots.len();
         let gpu_cap = (slots_buf.size() / size_of::<GpuSlot>() as u64) as usize;
@@ -123,8 +145,8 @@ impl State {
             let end = (range.end as usize).min(len);
             if start < end {
                 self.slots[start..end].fill(GpuSlot::default());
-                // Zero the GPU slot buffer before truncating so future `append_pool` allocations
-                // reusing tail buffer capacity never observe stale static world slots.
+                self.is_static[start..end].fill(false);
+                // Whoever has these rows next must not find the world of another match in them.
                 let gpu_end = end.min(gpu_cap);
                 if start < gpu_end {
                     queue.write_buffer(
@@ -139,15 +161,37 @@ impl State {
                 }
             }
         }
-        let target_len = new_len as usize;
-        if target_len < self.slots.len() {
-            self.life.truncate(target_len);
-            self.pending.truncate(target_len);
-            self.slots.truncate(target_len);
-            self.is_static.truncate(target_len);
-            self.dirty_slots.truncate(target_len);
-            self.dirty_palettes.truncate(target_len);
+    }
+
+    /// Clear the palettes of models that are gone. A pose program may have written into them on the
+    /// GPU, which the CPU knows nothing of, and whoever has these rows next must not find that there.
+    pub(crate) fn release_palettes(
+        &self,
+        queue: &wgpu::Queue,
+        bones: &wgpu::Buffer,
+        ranges: &[std::ops::Range<u32>],
+    ) {
+        const ROW: u64 = size_of::<GpuBone>() as u64;
+        let there = bones.size() / ROW;
+        for range in ranges {
+            let [start, end] = [range.start, range.end].map(|row| u64::from(row).min(there));
+            if start < end {
+                let clear = vec![0_u8; ((end - start) * ROW) as usize];
+                queue.write_buffer(bones, start * ROW, &clear);
+            }
         }
+    }
+
+    /// Drop the rows after the last that anything has.
+    pub(crate) fn truncate(&mut self, slots: u32, bones: u32) {
+        let slots = slots as usize;
+        self.life.truncate(slots);
+        self.pending.truncate(slots);
+        self.slots.truncate(slots);
+        self.is_static.truncate(slots);
+        self.dirty_slots.truncate(slots);
+        self.dirty_palettes.truncate(slots);
+        self.bones.truncate(bones as usize);
     }
 
     /// Flush dirty static world slots directly to GPU during `Renderer::prepare`

@@ -18,8 +18,8 @@ pub use gemdota2_client::{
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
 use gemdota2_assets::{
-    AssetState, Assets, BootDescriptor, Census, Completion, CursorImage, CursorKind,
-    Epoch as AssetEpoch, Link, Model, Pack, Request, Texture, World,
+    AssetState, Assets, BootDescriptor, BucketId, Census, Completion, CursorImage, CursorKind,
+    Epoch as AssetEpoch, Kind, Link, Model, Pack, Request, Texture, World,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
@@ -43,7 +43,7 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{HeldSeat, Match, MatchError};
 use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, Identity, InstanceId,
-    LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
+    Kept, LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
     MAX_ANIM_BONES, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
     OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
     ParticleAction, ParticleEffectId, Projection, RefusedPose, RenderDevice, Renderer, Scene,
@@ -52,7 +52,7 @@ use gemdota2_render::{
     from_wgpu_format, pack_texture_residency_key, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
-use refusals::Refusals;
+use refusals::{MORE_ROOM, Refusals};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -63,6 +63,8 @@ pub const PRODUCT_SAFE: bool = gemdota2_client::PRODUCT_SAFE && gemdota2_render:
 /// Default GPU payload budget per active `Renderer`. A recorded match of ten heroes, 55 minutes
 /// long, takes 1.3 GiB of it at the largest screens, and others may have more in them.
 const DEFAULT_GPU_MAX_BYTES: u64 = 2048 << 20;
+/// How long to go on before another look for what may be let go of, where there is still no room.
+const SWEEP_PAUSE: Duration = Duration::from_nanos(1_000_000_000);
 /// Maximum host staging bytes per incremental `Upload` batch.
 const UPLOAD_STAGING_BYTES: usize = 768 << 20;
 /// Shared static identity bone palette passed only when spawning a new animated body.
@@ -322,7 +324,8 @@ pub(crate) struct GpuScene {
     /// Slots drawn as nothing because their picture could not be taken in.
     refused_overlay_slots: Refusals<usize>,
     material_texture_slots: Option<([u8; 32], BTreeSet<usize>)>,
-    released_consumed_slots: BTreeSet<usize>,
+    /// What the panels of the last frame were drawn with, backdrops and particles.
+    panel_textures: BTreeSet<Link<Texture>>,
     last_release_watermark: Option<BlobReleaseWatermark>,
     #[cfg(feature = "snapshot")]
     signature: Option<capture::SceneSignature>,
@@ -359,6 +362,9 @@ pub struct Presenter {
     faces_refused: u64,
     last_logged_unplanned_templates: u64,
     match_steady_frames: u32,
+    /// When all that nothing needs was let go of last, and the failures there had been by then.
+    swept_at: Option<Instant>,
+    failures_before_sweep: u64,
     incremental_shader_precompile: bool,
     shader_precompile_batch: usize,
     shader_precompiled_at: Option<Instant>,
@@ -396,6 +402,8 @@ impl Presenter {
             faces_refused: 0,
             last_logged_unplanned_templates: 0,
             match_steady_frames: 0,
+            swept_at: None,
+            failures_before_sweep: 0,
             incremental_shader_precompile: false,
             shader_precompile_batch: DEFAULT_SHADER_PRECOMPILE_BATCH,
             shader_precompiled_at: None,
@@ -1818,11 +1826,13 @@ impl Presenter {
                 let _ = self.client.evict_blob_released_buckets(at, false);
                 let _ = self.client.enforce_residency_budget(at);
             }
+            self.make_room(at)?;
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
                 particle_upload_failures: &mut self.particle_upload_failures,
                 residency_failures: &mut self.residency_failures,
             };
+            let scene = self.scene.as_mut().expect("it was there before");
             let outcome = scene.sync_residency(&self.client, &mut frame_budget, &mut counters)?;
             if outcome.overlay_enabled {
                 reset_client_gpu_state = true;
@@ -1843,6 +1853,7 @@ impl Presenter {
         // Main Menu entry, so transitions incur zero lazy shader compile stalls.
         if let Some(target) = self.client.pending_transition_target() {
             let rigs_done = self.client.prewarm_transition_rigs(64);
+            self.make_room(at)?;
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
                 particle_upload_failures: &mut self.particle_upload_failures,
@@ -1868,10 +1879,13 @@ impl Presenter {
                 (done, scene.is_world_refused())
             };
             if world_failed {
-                let scene = self.scene.as_mut().expect("scene built above");
-                let _ = scene.release_main_world()?;
-                self.client
-                    .abort_pending_transition("Target map exceeded GPU residency budget");
+                // Whatever else is there may be let go of for it. Once nothing is, that was all.
+                if self.let_go(at)? < MORE_ROOM {
+                    let scene = self.scene.as_mut().expect("scene built above");
+                    let _ = scene.release_main_world()?;
+                    self.client
+                        .abort_pending_transition("Target map exceeded GPU residency budget");
+                }
             } else if target.shards_ready
                 && rigs_done
                 && gpu_done
@@ -2443,6 +2457,38 @@ impl Presenter {
         let _ = stats;
     }
 
+    /// Let go of what only earlier matches had once the next one is known, and of what is not on the
+    /// screen when there was no room for something.
+    fn make_room(&mut self, at: Instant) -> Result<(), PresentError> {
+        let is_short = self.residency_failures > self.failures_before_sweep;
+        let was_just_done = self
+            .swept_at
+            .and_then(|then| at.since(then).ok())
+            .is_some_and(|since| since < SWEEP_PAUSE);
+        if self.client.turn_over(at) {
+            if let Some(scene) = &mut self.scene {
+                scene.forget_refusals();
+            }
+        } else if !is_short || was_just_done {
+            return Ok(());
+        }
+        self.let_go(at).map(|_| ())
+    }
+
+    /// Let go of all on the GPU that neither the screen nor the match needs. Returns how many bytes
+    /// that were.
+    fn let_go(&mut self, at: Instant) -> Result<u64, PresentError> {
+        self.swept_at = Some(at);
+        self.failures_before_sweep = self.residency_failures;
+        let Some(scene) = &mut self.scene else {
+            return Ok(0);
+        };
+        let (bytes, lost) = scene.let_go(&self.client)?;
+        tracing::debug!(bytes, buckets = lost.len(), "let go of what nothing needs");
+        let _ = self.client.evict_buckets(at, lost);
+        Ok(bytes)
+    }
+
     fn drain_deferred_match_overlays(&mut self) -> usize {
         use gemdota2_assets::BucketRole;
 
@@ -2504,7 +2550,7 @@ impl Presenter {
     fn collect_consumed_texture_slots(
         client: &Client,
         scene: &GpuScene,
-        pack: &Pack,
+        (pack, assets): (&Pack, &Assets),
         ready_match_buckets: &[gemdota2_assets::BucketId],
         mat_tex_slots: &BTreeSet<usize>,
         newly_consumed: &mut BTreeSet<usize>,
@@ -2532,7 +2578,7 @@ impl Presenter {
         for &bid in ready_match_buckets {
             let spec = &pack.buckets()[bid.index()];
             for slot in spec.slot_start as usize..spec.slot_end as usize {
-                if scene.released_consumed_slots.contains(&slot) {
+                if !assets.has_blob(slot) {
                     continue;
                 }
                 let Some(id) = pack.entry_id(slot) else {
@@ -2564,7 +2610,7 @@ impl Presenter {
     fn collect_consumed_model_slots(
         client: &Client,
         scene: &GpuScene,
-        pack: &Pack,
+        (pack, assets): (&Pack, &Assets),
         ready_match_set: &BTreeSet<gemdota2_assets::BucketId>,
         newly_consumed: &mut BTreeSet<usize>,
     ) {
@@ -2623,7 +2669,7 @@ impl Presenter {
         for &(model_link, _) in scene.actor_models.keys() {
             if let Some(slot) = pack.lookup(model_link.id())
                 && !unbuilt_model_slots.contains(&slot)
-                && !scene.released_consumed_slots.contains(&slot)
+                && assets.has_blob(slot)
                 && let Some(bid) = pack.entry_bucket(slot)
                 && ready_match_set.contains(&bid)
             {
@@ -2719,8 +2765,8 @@ impl Presenter {
             .1;
         let ready_match_set: BTreeSet<BucketId> = ready_match_buckets.iter().copied().collect();
         let mut newly_consumed: BTreeSet<usize> = BTreeSet::new();
-        let try_mark = |slot: usize, released: &BTreeSet<usize>, out: &mut BTreeSet<usize>| {
-            if !released.contains(&slot)
+        let try_mark = |slot: usize, out: &mut BTreeSet<usize>| {
+            if assets.has_blob(slot)
                 && let Some(bid) = pack.entry_bucket(slot)
                 && ready_match_set.contains(&bid)
             {
@@ -2729,34 +2775,15 @@ impl Presenter {
         };
 
         // (a) WorldChunks & prop parts of admitted Worlds.
-        let world_links = scene
-            .world_admitted
-            .then_some(scene.admitted_world_link)
-            .flatten()
-            .into_iter()
-            .chain(scene.scene_worlds.keys().copied());
-        for world_link in world_links {
-            if let Some(wkey) = pack.key(world_link)
-                && let AssetState::Ready(world) = assets.get(wkey)
-            {
-                for chunk_link in &world.chunks {
-                    if let Some(slot) = pack.lookup(chunk_link.id()) {
-                        try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
-                    }
-                }
-                for part in world.instanced_parts() {
-                    if let Some(slot) = pack.lookup(part.id()) {
-                        try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
-                    }
-                }
-            }
+        for slot in scene.world_part_slots(pack, assets) {
+            try_mark(slot, &mut newly_consumed);
         }
 
         // (b) GPU-resident Textures not pending in overlay/particle queues.
         Self::collect_consumed_texture_slots(
             &self.client,
             scene,
-            pack,
+            (pack, assets),
             &ready_match_buckets,
             mat_tex_slots,
             &mut newly_consumed,
@@ -2765,7 +2792,7 @@ impl Presenter {
         // (c) SourceModels whose SequenceGraph is already cached.
         for source_link in self.client.cached_sequence_graph_sources() {
             if let Some(slot) = pack.lookup(source_link.id()) {
-                try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
+                try_mark(slot, &mut newly_consumed);
             }
         }
 
@@ -2773,7 +2800,7 @@ impl Presenter {
         Self::collect_consumed_model_slots(
             &self.client,
             scene,
-            pack,
+            (pack, assets),
             &ready_match_set,
             &mut newly_consumed,
         );
@@ -2787,9 +2814,6 @@ impl Presenter {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        scene
-            .released_consumed_slots
-            .extend(newly_consumed.iter().copied());
         Some((
             newly_consumed.into_iter().collect::<Vec<_>>(),
             touched,
@@ -3101,7 +3125,7 @@ impl GpuScene {
             awaited_overlay_slots: BTreeSet::new(),
             refused_overlay_slots: Refusals::default(),
             material_texture_slots: None,
-            released_consumed_slots: BTreeSet::new(),
+            panel_textures: BTreeSet::new(),
             last_release_watermark: None,
             #[cfg(feature = "snapshot")]
             signature: None,
@@ -3330,9 +3354,172 @@ impl GpuScene {
         self.admitted_world_link = None;
         self.refused_world.forget_all();
         self.last_world_stats = None;
-        self.released_consumed_slots.clear();
         self.last_release_watermark = None;
         Ok(had_any)
+    }
+
+    /// The entries that the worlds on the GPU are made of.
+    fn world_part_slots(&self, pack: &Pack, assets: &Assets) -> BTreeSet<usize> {
+        let of_match = self.world_admitted.then_some(self.admitted_world_link);
+        let links = of_match.flatten().into_iter();
+        let mut slots = BTreeSet::new();
+        for link in links.chain(self.scene_worlds.keys().copied()) {
+            if let Some(key) = pack.key(link)
+                && let AssetState::Ready(world) = assets.get(key)
+            {
+                let chunks = world.chunks.iter().map(|chunk| chunk.id());
+                let parts = world.instanced_parts().map(|part| part.id());
+                slots.extend(chunks.chain(parts).filter_map(|id| pack.lookup(id)));
+            }
+        }
+        slots
+    }
+
+    /// Everything is worth another try, for much has changed.
+    fn forget_refusals(&mut self) {
+        self.refused_world.forget_all();
+        self.refused_actors.forget_all();
+        self.refused_particle_models.forget_all();
+        self.refused_scene_worlds.forget_all();
+        self.refused_backdrops.forget_all();
+        self.refused_particles.forget_all();
+        self.refused_overlay_slots.forget_all();
+    }
+
+    /// What the match or the screen needs of all that is on the GPU. What is on the screen as a body
+    /// stays by itself.
+    fn find_kept(&self, client: &Client, pack: &Pack, assets: &Assets) -> Kept {
+        let mut kept = Kept::default();
+        // What the screen may ask for again at any time stays where it could not be read again.
+        let pinned = client.pinned_buckets();
+        let is_pinned = |id| {
+            let slot = pack.lookup(id);
+            slot.is_some_and(|slot| {
+                let bucket = pack.entry_bucket(slot);
+                assets.is_blob_released(slot) && bucket.is_some_and(|own| pinned.contains(&own))
+            })
+        };
+        let bodies = client.cast().every_rig().flat_map(|(_, rig)| {
+            let worn = rig.wearables.iter().map(|worn| (worn.model, worn.skin));
+            worn.chain([(rig.model, rig.skin)])
+        });
+        let bodies = bodies.filter_map(|body| self.actor_models.get(&body));
+        kept.models.extend(bodies);
+        let actors = self.actor_models.iter();
+        let actors = actors.filter(|((link, _), _)| is_pinned(link.id()));
+        kept.models.extend(actors.map(|(_, model)| *model));
+        let of_match: BTreeSet<_> = client.particle_models().iter().map(|m| m.link).collect();
+        let drawn: BTreeSet<_> = self.drawn_models.iter().map(|drawn| drawn.key).collect();
+        let pools = self.particle_models.iter().filter(|(key, _)| {
+            of_match.contains(&key.link) || drawn.contains(key) || is_pinned(key.link.id())
+        });
+        kept.models.extend(pools.map(|(_, pool)| pool.model));
+
+        let effects = client.particle_texture_links();
+        let pages = self.particle_pages.iter().chain(&self.portrait_bg_pages);
+        let pages = pages.filter(|(link, _)| {
+            effects.contains(link) || self.panel_textures.contains(link) || is_pinned(link.id())
+        });
+        kept.pages.extend(pages.map(|(_, page)| *page));
+        // The interface finds its pictures by the same keys.
+        let pictures = uploaded_pictures(client, &self.uploaded_overlay_slots);
+        let pictures = pictures.map(|link| pack_texture_residency_key(pack.graph(), link));
+        let pages = pictures.filter_map(|key| self.renderer.resident_page_id(key));
+        kept.pages.extend(pages);
+        kept
+    }
+
+    /// Let go of all that nothing needs. Returns how many bytes that were, and the buckets that have to
+    /// be loaded again before what went with them can come back.
+    fn let_go(&mut self, client: &Client) -> Result<(u64, Vec<BucketId>), PresentError> {
+        let app = client.session().app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return Ok((0, Vec::new()));
+        };
+        let kept = self.find_kept(client, pack, assets);
+        let bytes = self.renderer.release_unused(&mut self.projection, &kept);
+        let mut gone = BTreeSet::new();
+        let renderer = &self.renderer;
+        self.actor_models.retain(|&(link, _), model| {
+            let stays = renderer.is_model_resident(*model);
+            if !stays {
+                gone.insert(link);
+            }
+            stays
+        });
+        self.actor_pool_caps
+            .retain(|&model, _| renderer.is_model_resident(model));
+        self.particle_models.retain(|key, pool| {
+            let stays = renderer.is_model_resident(pool.model);
+            if !stays {
+                gone.insert(key.link);
+            }
+            stays
+        });
+        for pages in [&mut self.particle_pages, &mut self.portrait_bg_pages] {
+            pages.retain(|&link, page| {
+                let key = pack_texture_residency_key(pack.graph(), link);
+                renderer.resident_page_id(key) == Some(*page)
+            });
+        }
+        self.last_release_watermark = None;
+        self.last_synced_revision = u64::MAX;
+        // Another model may have the numbers of one that the poses were computed for.
+        self.last_anim_program_key = None;
+        self.last_failed_anim_key = None;
+        #[cfg(feature = "snapshot")]
+        {
+            self.signature = None;
+        }
+        self.renderer.prepare()?;
+        let lost = self.find_lost_buckets(client, pack, assets, &gone);
+        Ok((bytes, lost))
+    }
+
+    /// The buckets of what neither the GPU nor the memory has any more. `gone` are the models that were
+    /// let go of in one shape at least.
+    fn find_lost_buckets(
+        &self,
+        client: &Client,
+        pack: &Pack,
+        assets: &Assets,
+        gone: &BTreeSet<Link<Model>>,
+    ) -> Vec<BucketId> {
+        let graph = pack.graph();
+        let of_worlds = self.world_part_slots(pack, assets);
+        let pictures: BTreeSet<_> =
+            uploaded_pictures(client, &self.uploaded_overlay_slots).collect();
+        let actors = self.actor_models.keys().map(|&(link, _)| link);
+        let of_effects = self.particle_models.keys().map(|key| key.link);
+        let models: BTreeSet<_> = actors.chain(of_effects).collect();
+        let is_held = |slot: usize| {
+            let Some(id) = pack.entry_id(slot) else {
+                return true;
+            };
+            match id.kind() {
+                Kind::Texture => {
+                    let link = Link::<Texture>::from_digest(id.digest());
+                    self.renderer.has_pack_texture_resident(graph, link)
+                        || self.renderer.has_pack_env_or_sky_resident(graph, link)
+                        || pictures.contains(&link)
+                }
+                Kind::Model => {
+                    let link = Link::<Model>::from_digest(id.digest());
+                    of_worlds.contains(&slot) || models.contains(&link) && !gone.contains(&link)
+                }
+                Kind::WorldChunk => of_worlds.contains(&slot),
+                // Rigs keep the clips they have read.
+                _ => true,
+            }
+        };
+        let buckets = pack.buckets().iter().enumerate();
+        let buckets = buckets.map(|(index, spec)| (BucketId(index as u16), spec));
+        let released = buckets.filter(|(bucket, _)| assets.is_bucket_blob_released(*bucket));
+        let lost = released.filter(|(_, spec)| {
+            let mut slots = spec.slot_start as usize..spec.slot_end as usize;
+            slots.any(|slot| assets.is_blob_released(slot) && !is_held(slot))
+        });
+        lost.map(|(bucket, _)| bucket).collect()
     }
 
     /// Enable primary overlay and world-bar underlay surfaces once mounted.
@@ -4348,6 +4535,7 @@ impl GpuScene {
         let mut mutated_buckets = false;
         let mut admitted_any = false;
 
+        self.panel_textures = offscreen_textures(offscreen).collect();
         for sp in &offscreen.scene_panels {
             for actor in &sp.actors {
                 if self.admit_actor_model(
@@ -4404,24 +4592,15 @@ impl GpuScene {
             }
         }
 
-        let on_bodies = offscreen.scene_panels.iter().map(|panel| &panel.effect);
-        let alone = offscreen
-            .particle_scenes
-            .iter()
-            .map(|scene| &scene.particles);
-        for particles in on_bodies.chain(alone) {
-            for draw in &particles.draws {
-                if self.admit_particle_texture(
-                    pack,
-                    assets,
-                    graph,
-                    draw.texture,
-                    particle_upload_failures,
-                    residency_failures,
-                )? {
-                    admitted_any = true;
-                }
-            }
+        for texture in particle_textures_of(offscreen) {
+            admitted_any |= self.admit_particle_texture(
+                pack,
+                assets,
+                graph,
+                texture,
+                particle_upload_failures,
+                residency_failures,
+            )?;
         }
 
         if admitted_any {
@@ -4429,6 +4608,36 @@ impl GpuScene {
         }
         Ok(mutated_buckets)
     }
+}
+
+/// The pictures of the pack that the interface has on the GPU.
+fn uploaded_pictures<'a>(
+    client: &'a Client,
+    uploaded: &'a BTreeSet<usize>,
+) -> impl Iterator<Item = Link<Texture>> + 'a {
+    let entries = client.overlay_page_entries();
+    let uploaded = uploaded.iter().filter_map(|&slot| entries.get(slot));
+    uploaded.filter_map(|entry| match entry {
+        OverlayPageSource::Pack(link) => Some(*link),
+        _ => None,
+    })
+}
+
+/// What the particles of the panels are drawn with.
+fn particle_textures_of(offscreen: &OffscreenPasses) -> impl Iterator<Item = Link<Texture>> {
+    let on_bodies = offscreen.scene_panels.iter().map(|panel| &panel.effect);
+    let alone = offscreen.particle_scenes.iter();
+    let particles = on_bodies.chain(alone.map(|scene| &scene.particles));
+    particles.flat_map(|particles| particles.draws.iter().map(|draw| draw.texture))
+}
+
+/// Everything that the panels are drawn with, but for the bodies in them.
+fn offscreen_textures(offscreen: &OffscreenPasses) -> impl Iterator<Item = Link<Texture>> {
+    let panels = offscreen.scene_panels.iter();
+    let backdrops = panels.flat_map(|panel| panel.background.iter());
+    let backdrops = backdrops.flat_map(PortraitBackground::layers);
+    let backdrops = backdrops.map(|layer| layer.texture);
+    backdrops.chain(particle_textures_of(offscreen))
 }
 
 /// Revision-based streaming key for the GPU animation program: intentionally omits

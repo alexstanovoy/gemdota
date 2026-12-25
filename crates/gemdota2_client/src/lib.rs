@@ -385,6 +385,8 @@ pub struct Client {
     requested_templates_rev: u64,
     active_match_plan: BTreeSet<String>,
     unplanned_reactive_templates: u64,
+    /// Another match is to come, for which what only earlier ones had is still held.
+    is_turnover_due: bool,
     shard_plan_cache: RefCell<Option<(plan::ShardPlanKey, plan::CachedShardPlan)>>,
     portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
     portrait_animators: BTreeMap<u32, PortraitAnim>,
@@ -484,6 +486,7 @@ impl Client {
             requested_templates_rev: 0,
             active_match_plan: BTreeSet::new(),
             unplanned_reactive_templates: 0,
+            is_turnover_due: false,
             shard_plan_cache: RefCell::new(None),
             portrait_graphs: BTreeMap::new(),
             portrait_animators: BTreeMap::new(),
@@ -650,6 +653,7 @@ impl Client {
             // Dashboard stays held with zero overlay desync and zero HUD/Dashboard re-parse.
             self.audio.clear();
             self.reset_session_state(at, false);
+            self.is_turnover_due = true;
             self.pending_transition = None;
             self.transition_committed = false;
             self.live_match_gpu_ready = false;
@@ -696,6 +700,7 @@ impl Client {
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
         self.cast.reset_match_entities();
+        self.is_turnover_due = true;
         self.clear_requested_templates();
         self.invalidate_shard_plan_cache();
     }
@@ -6970,7 +6975,10 @@ fn compile_ui_particle_def(
     if pending {
         return None;
     }
-    let def = tree.map(|tree| tree.definition);
+    let def = tree.map(|tree| {
+        state.hydrated.keep_for_interface(&tree);
+        tree.definition
+    });
     state.defs.insert(set, def.clone());
     def
 }

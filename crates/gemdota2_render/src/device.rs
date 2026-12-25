@@ -12,7 +12,7 @@ use crate::{
     particles::ParticlePipelines,
     pipeline, texture,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type DeviceShared<T> = std::sync::Arc<T>;
@@ -301,6 +301,18 @@ struct DeviceCaches {
 }
 
 impl DeviceCaches {
+    /// Drop the pictures of these keys, in whatever way they were uploaded.
+    fn forget_textures(&mut self, keys: &BTreeSet<ResidencyKey>) {
+        self.texture_order.retain(|key| !keys.contains(&key.key));
+        self.textures.retain(|key, (_, bytes)| {
+            let stays = !keys.contains(&key.key);
+            if !stays {
+                self.texture_bytes -= *bytes;
+            }
+            stays
+        });
+    }
+
     fn insert_texture(&mut self, key: TextureCacheKey, view: wgpu::TextureView, bytes: u64) {
         if self.textures.contains_key(&key) {
             return;
@@ -1323,6 +1335,14 @@ impl RenderDevice {
             .with(|caches| caches.pipeline_compiles)
             .unwrap_or(0);
         base.saturating_add(self.particle_pipeline_compiles())
+    }
+
+    /// Keep these pictures no longer for whoever may upload them again.
+    pub(crate) fn forget_textures(&self, keys: &[ResidencyKey]) {
+        if !keys.is_empty() {
+            let keys = keys.iter().copied().collect();
+            self.caches.with_mut(|caches| caches.forget_textures(&keys));
+        }
     }
 
     pub(crate) fn upload_cached_world_page(

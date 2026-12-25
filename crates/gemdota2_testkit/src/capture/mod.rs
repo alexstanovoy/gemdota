@@ -247,7 +247,9 @@ pub fn assert_repeat_deterministic(
     let cmp = compare_captures(&first, &second, &ParityPolicy::bitwise_identical());
     if !cmp.passed || first.rgba8 != second.rgba8 || first != second {
         let detail = format!(
-            "structural_mismatches={} equal_pixels={}/{} max_channel_diff={} rgba_blake3=({} vs {})",
+            "differing={:?} structural_mismatches={} equal_pixels={}/{} max_channel_diff={} \
+             rgba_blake3=({} vs {})",
+            differing(&first, &second),
             cmp.structural_mismatches.len(),
             cmp.pixels.equal_pixels,
             cmp.pixels.total_pixels,
@@ -262,6 +264,24 @@ pub fn assert_repeat_deterministic(
         });
     }
     Ok(first)
+}
+
+/// The parts in which two frames are not the same.
+fn differing(a: &FrameCapture, b: &FrameCapture) -> Vec<&'static str> {
+    let parts = [
+        ("digest", a.frame_digest_blake3 == b.frame_digest_blake3),
+        ("meta", a.meta == b.meta),
+        ("camera", a.camera == b.camera),
+        ("view", a.view == b.view),
+        ("world", a.world == b.world),
+        ("ui", a.ui == b.ui),
+        ("gpu", a.gpu == b.gpu),
+        ("effects", a.effects == b.effects),
+        ("sound", a.sound == b.sound),
+        ("image", a.image == b.image),
+    ];
+    let differing = parts.into_iter().filter(|(_, is_same)| !is_same);
+    differing.map(|(part, _)| part).collect()
 }
 
 /// Render one frame via `presenter` onto an offscreen texture and read back tight row-major RGBA8 pixels.

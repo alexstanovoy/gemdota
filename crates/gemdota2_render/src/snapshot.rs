@@ -238,7 +238,7 @@ impl Renderer {
         let bytes = (u64::from(request[2]) + 1) * 16;
         let limits = crate::device::Limits::portable();
         let groups = request[2].div_ceil(64);
-        let vertex_buffer = &self.resident.skinned.chunk(chunk_idx).vertex_buffer;
+        let vertex_buffer = self.resident.skinned.buffers(chunk_idx).0;
         if bytes.max(vertex_buffer.size()) > limits.max_storage_binding()
             || groups > limits.max_workgroups_per_dim()
         {

@@ -796,10 +796,7 @@ impl<'a> Upload<'a> {
             };
             let (id, added) = renderer.admit_model(known[idx], &model)?;
             if added {
-                let proj_id = projection.append_pool(pool.capacity, limits)?;
-                if proj_id != id {
-                    return Err(Error::Invalid("projection model pool mismatch"));
-                }
+                projection.insert_pool(id, pool.capacity, limits)?;
             }
             model_map.push(id);
         }

@@ -1,5 +1,6 @@
 //! Map authorized presented bodies to model pools. Receipt order and the
 //! renderer's submission sequence are distinct when multiple frames sample a cut.
+use crate::ranges::Ranges;
 use crate::{Batch, Bone, Delta, Epoch, Error, Instance, InstanceId, ModelId, Sample, Scene};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
 
@@ -45,6 +46,7 @@ pub struct Projection {
     next: u64,
     last: Option<u64>,
     pools: Vec<std::ops::Range<usize>>,
+    slots: Ranges,
     live: Vec<Option<Resident>>,
     staged: Vec<Option<Resident>>,
     /// Sorted by `Key = (InstanceKey, part)` -> global slot index in `live`.
@@ -60,24 +62,31 @@ pub struct Projection {
     generations: Vec<Option<u32>>,
 }
 
+fn take_slots(
+    slots: &mut Ranges,
+    capacity: u32,
+    caps: &crate::device::Limits,
+) -> Result<std::ops::Range<usize>, Error> {
+    const FIELD: &str = "projection slots";
+    crate::geometry::bounded::<crate::gpu::GpuSlot>(
+        slots.end_with(capacity),
+        caps.storage_cap(),
+        FIELD,
+    )?;
+    let taken = slots.take(capacity).ok_or(Error::Limit(FIELD))?;
+    Ok(taken.start as usize..taken.end as usize)
+}
+
 impl Projection {
     pub fn new(scene: &Scene<'_>, limits: &wgpu::Limits) -> Result<Self, Error> {
         let caps = crate::device::Limits::from_wgpu(limits);
-        let mut size = 0usize;
+        let mut slots = Ranges::default();
         let mut pools = Vec::new();
         let mut live = Vec::new();
         for model in scene.models {
-            let end = size
-                .checked_add(model.capacity as usize)
-                .ok_or(Error::Limit("projection slots"))?;
-            crate::geometry::bounded::<crate::gpu::GpuSlot>(
-                end as u64,
-                caps.storage_cap(),
-                "projection slots",
-            )?;
-            pools.push(size..end);
-            size = end;
+            pools.push(take_slots(&mut slots, model.capacity, &caps)?);
         }
+        let size = slots.end() as usize;
         live.try_reserve_exact(size)
             .map_err(|_| Error::Limit("projection slots"))?;
         live.resize(size, None);
@@ -87,6 +96,7 @@ impl Projection {
             next: scene.first_sequence,
             last: None,
             pools,
+            slots,
             staged: live.clone(),
             live,
             live_by_key: Vec::new(),
@@ -98,27 +108,45 @@ impl Projection {
         })
     }
 
-    /// Append a new resident model pool in place without disturbing live instances or generations.
-    pub fn append_pool(&mut self, capacity: u32, limits: &wgpu::Limits) -> Result<ModelId, Error> {
+    /// Take in the instances of a resident model, in the rows of ones that are gone if there are any,
+    /// without disturbing live instances or generations.
+    pub fn insert_pool(
+        &mut self,
+        model: ModelId,
+        capacity: u32,
+        limits: &wgpu::Limits,
+    ) -> Result<(), Error> {
+        let index = model.get() as usize;
+        if index > self.pools.len() || self.pools.get(index).is_some_and(|pool| !pool.is_empty()) {
+            return Err(Error::Invalid("projection model pool mismatch"));
+        }
         let caps = crate::device::Limits::from_wgpu(limits);
-        let start = self.live.len();
-        let end = start
-            .checked_add(capacity as usize)
-            .ok_or(Error::Limit("projection slots"))?;
-        crate::geometry::bounded::<crate::gpu::GpuSlot>(
-            end as u64,
-            caps.storage_cap(),
-            "projection slots",
-        )?;
-        self.live
-            .try_reserve(capacity as usize)
-            .map_err(|_| Error::Limit("projection slots"))?;
-        self.live.resize(end, None);
-        self.staged.resize(end, None);
-        self.generations.resize(end, None);
-        self.pools.push(start..end);
-        self.pool_free_cursor.push(start);
-        Ok(ModelId::new((self.pools.len() - 1) as u32))
+        let pool = take_slots(&mut self.slots, capacity, &caps)?;
+        if pool.end > self.live.len() {
+            self.live.resize(pool.end, None);
+            self.staged.resize(pool.end, None);
+            self.generations.resize(pool.end, None);
+        }
+        if index == self.pools.len() {
+            self.pool_free_cursor.push(pool.start);
+            self.pools.push(pool);
+        } else {
+            self.pool_free_cursor[index] = pool.start;
+            self.pools[index] = pool;
+        }
+        Ok(())
+    }
+
+    /// Let go of a model that has no live instance.
+    pub(crate) fn remove_pool(&mut self, model: ModelId) {
+        let pool = std::mem::take(&mut self.pools[model.get() as usize]);
+        debug_assert!(self.live[pool.clone()].iter().all(Option::is_none));
+        self.generations[pool.clone()].fill(None);
+        self.slots.give(pool.start as u32..pool.end as u32);
+        let end = self.slots.end() as usize;
+        self.live.truncate(end);
+        self.staged.truncate(end);
+        self.generations.truncate(end);
     }
 
     /// Re-anchor projection to a new viewer epoch and sequence without rebuilding GPU geometry.

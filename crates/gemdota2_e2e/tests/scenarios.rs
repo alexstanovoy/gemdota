@@ -96,6 +96,8 @@ mod scenarios {
     mod reconnect;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod recorded_match;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod rematches;
     mod replay;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod residency;

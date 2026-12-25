@@ -33,6 +33,7 @@ mod overlay;
 pub mod particles;
 mod pipeline;
 mod projection;
+mod ranges;
 mod renderer;
 mod resident;
 #[cfg(feature = "snapshot")]
@@ -70,7 +71,7 @@ pub use particles::{
 };
 pub use projection::{Body, Projection};
 pub use renderer::{Renderer, SheetFrame, SheetSequence};
-pub use resident::{Identity, ResidencyBudget, StaticWorldHandle};
+pub use resident::{Identity, Kept, ResidencyBudget, StaticWorldHandle};
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
 pub use upload::{

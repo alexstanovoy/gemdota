@@ -9,13 +9,14 @@ use crate::{
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
     pipeline::{self, Bindings, SurfacePass},
-    resident::{Identity, ResidencyBudget, Resident, ViewState, WorldPartInput},
+    projection::Projection,
+    resident::{Identity, Kept, ResidencyBudget, Resident, ViewState, WorldPartInput},
     state::State,
     texture,
     timer::Timer,
 };
 use gemdota2_assets::{StaticVertex, TerrainVertex};
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 use wgpu::{
     Buffer, BufferUsages as U, Device, Queue, TextureUsages as Usage, TextureView, util::DeviceExt,
 };
@@ -557,8 +558,8 @@ impl Renderer {
         );
         let buffers = Buffers::new(
             device,
-            resident.slots_count,
-            resident.bones_count,
+            resident.slot_count(),
+            resident.bone_count(),
             resident.visible_count,
             &resident.draws,
             &limits,
@@ -619,8 +620,8 @@ impl Renderer {
             scene.epoch,
             scene.first_sequence,
             init_pools,
-            resident.slots_count,
-            resident.bones_count,
+            resident.slot_count(),
+            resident.bone_count(),
             fog,
             paint,
         );
@@ -920,12 +921,13 @@ impl Renderer {
             return Err(Error::Limit("GPU payload"));
         }
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let before = self.resident.table_bytes();
         let (id, pool) = self
             .resident
             .admit_model(&self.device, identity, model, &limits)?;
         if let Some(pool) = pool {
-            self.state.append_pool(pool);
-            self.resident_bytes = self.resident_bytes.saturating_add(added_bytes);
+            self.state.insert_pool(id, pool);
+            self.resident_bytes += self.resident.table_bytes() - before;
             Ok((id, true))
         } else {
             Ok((id, false))
@@ -956,16 +958,12 @@ impl Renderer {
             let i = (p.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
             acc.saturating_add(v).saturating_add(i)
         });
-        let new_slots = self
-            .resident
-            .peek_new_slots_needed(static_slots.len() as u32);
-        let slot_bytes = u64::from(new_slots).saturating_mul(size_of::<GpuSlot>() as u64);
-        let projected_added = geom_bytes.saturating_add(slot_bytes);
+        let projected_added = geom_bytes.saturating_add(size_of_val(static_slots) as u64);
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         if projected_added > self.spare_bytes() {
             return Err(Error::Limit("GPU payload"));
         }
-        let before_bytes = self.resident.geometry_and_slot_bytes();
+        let before_bytes = self.resident.table_bytes();
         let (slot_range, added) = self.resident.admit_world_group(
             &self.device,
             identity,
@@ -977,7 +975,7 @@ impl Renderer {
         if added {
             self.state
                 .append_static_slots(slot_range.start, static_slots);
-            let after_bytes = self.resident.geometry_and_slot_bytes();
+            let after_bytes = self.resident.table_bytes();
             self.resident_bytes = self
                 .resident_bytes
                 .saturating_add(after_bytes.saturating_sub(before_bytes));
@@ -989,18 +987,61 @@ impl Renderer {
     /// `Renderer`, overlay pages, or unrelated offscreen scene-panel worlds.
     /// `resident_bytes` is decremented strictly by actual freed arena + slot bytes.
     pub fn release_world_groups(&mut self, groups: &[ResidencyKey]) -> u64 {
-        let before_bytes = self.resident.geometry_and_slot_bytes();
-        let (ranges, new_slots) = self.resident.release_world_groups(groups);
+        let before_bytes = self.resident.table_bytes();
+        let ranges = self.resident.release_world_groups(&self.device, groups);
         if ranges.is_empty() {
             return 0;
         }
         self.state
-            .release_static_slots(&self.queue, &self.buffers.slots, &ranges, new_slots);
-        let after_bytes = self.resident.geometry_and_slot_bytes();
+            .release_slots(&self.queue, &self.buffers.slots, &ranges);
+        self.state
+            .truncate(self.resident.slot_count(), self.resident.bone_count());
+        let after_bytes = self.resident.table_bytes();
         let freed_bytes = before_bytes.saturating_sub(after_bytes);
         self.resident_bytes = self.resident_bytes.saturating_sub(freed_bytes);
         self.previous = None;
         freed_bytes
+    }
+
+    /// Let go of every model that is not `kept`, and of the materials and pictures that nothing left is
+    /// drawn with. Nothing goes that an instance on the screen or the world of the match needs. Returns
+    /// how many bytes there are for something else now. Follow it by [`Self::prepare`].
+    pub fn release_unused(&mut self, projection: &mut Projection, kept: &Kept) -> u64 {
+        let before = self.resident_bytes;
+        let tables = self.resident.table_bytes();
+        let pools = 0..self.resident.pools.len() as u32;
+        let shown = pools.map(ModelId::new);
+        let shown = shown.filter(|&id| self.state.has_instances(id));
+        let models: BTreeSet<_> = shown.chain(kept.models.iter().copied()).collect();
+        let (mut slots, mut palettes) = (Vec::new(), Vec::new());
+        for (id, pool) in self.resident.release_models(&self.device, &models) {
+            self.state.remove_pool(id, pool);
+            projection.remove_pool(id);
+            slots.push(pool.slots());
+            palettes.push(pool.palettes());
+        }
+        self.state
+            .release_slots(&self.queue, &self.buffers.slots, &slots);
+        self.state
+            .release_palettes(&self.queue, &self.buffers.bones, &palettes);
+        self.state
+            .truncate(self.resident.slot_count(), self.resident.bone_count());
+        let gone = self
+            .resident
+            .release_unused(&self.render_device, &kept.pages, &self.view_state);
+        self.render_device.forget_textures(&gone.pages);
+        let materials = (gone.materials * size_of::<GpuMaterial>()) as u64;
+        let tables = tables - self.resident.table_bytes();
+        self.resident_bytes -= gone.bytes + materials + tables;
+        self.previous = None;
+        before - self.resident_bytes
+    }
+
+    /// Whether `model` is still here. Another may have its number once it has gone.
+    #[must_use]
+    pub fn is_model_resident(&self, model: ModelId) -> bool {
+        let pool = self.resident.pools.get(model.get() as usize);
+        pool.is_some_and(|pool| *pool != crate::geometry::Pool::GONE)
     }
 
     /// Restore neutral main-world environment assets (LUT, atmosphere, cloud, sky, sim offset).
@@ -1135,10 +1176,10 @@ impl Renderer {
     fn grow_tables(&mut self, limits: &Limits) -> Result<(bool, bool), Error> {
         let slots_grew =
             self.buffers
-                .grow_slots(&self.device, self.resident.slots_count, limits)?;
+                .grow_slots(&self.device, self.resident.slot_count(), limits)?;
         let bones_grew =
             self.buffers
-                .grow_bones(&self.device, self.resident.bones_count, limits)?;
+                .grow_bones(&self.device, self.resident.bone_count(), limits)?;
         if slots_grew && !self.state.slots.is_empty() {
             self.queue.write_buffer(
                 &self.buffers.slots,
@@ -2853,11 +2894,8 @@ pub(crate) fn draw_bucket_list<'a>(
             pipeline = Some(call.variant);
         }
         if material != Some(bucket.material) {
-            pass.set_bind_group(
-                1,
-                &resident.materials.bind_groups[bucket.material as usize],
-                &[],
-            );
+            let pages = resident.materials.bind_groups[bucket.material as usize].as_ref();
+            pass.set_bind_group(1, pages, &[]);
             material = Some(bucket.material);
         }
         // Portable bucket base. A nonzero first_instance requires an optional WebGPU feature.
@@ -2926,32 +2964,30 @@ fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
 /// their creeps, summons and buildings.
 const POSE_BYTES: u64 = 64 << 20;
 
-fn payload_base(config: Config, scene: &Scene<'_>) -> u64 {
+/// What a renderer takes whatever it draws.
+fn payload_fixed(config: Config, scene: &Scene<'_>, has_water: bool) -> u64 {
     let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
-    let fixed = viewport_bytes(config.size, false)
-        + area([config.shadow_size; 2]) * 4
-        + area(scene.fog_size)
-        + size_of::<GpuFrame>() as u64
-        + scene
-            .overlay
-            .map_or(0, |o| overlay::overlay_bytes(&o) + offscreen::total_bytes());
-    scene.pages.iter().fold(fixed, |bytes, page| {
-        bytes.saturating_add(page.data.len() as u64)
-    })
-}
-
-fn payload_resident(config: Config, scene: &Scene<'_>, r: &Resident) -> u64 {
-    let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
-    let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
-    viewport_bytes(config.size, r.water.is_some())
+    viewport_bytes(config.size, has_water)
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64
         + scene
             .overlay
             .map_or(0, |o| overlay::overlay_bytes(&o) + offscreen::total_bytes())
-        + table(r.slots_count, size_of::<GpuSlot>())
-        + table(r.bones_count, size_of::<GpuBone>())
+}
+
+fn payload_base(config: Config, scene: &Scene<'_>) -> u64 {
+    let fixed = payload_fixed(config, scene, false);
+    scene.pages.iter().fold(fixed, |bytes, page| {
+        bytes.saturating_add(page.data.len() as u64)
+    })
+}
+
+fn payload_resident(config: Config, scene: &Scene<'_>, r: &Resident) -> u64 {
+    let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
+    payload_fixed(config, scene, r.water.is_some())
+        + table(r.slot_count(), size_of::<GpuSlot>())
+        + table(r.bone_count(), size_of::<GpuBone>())
         + r.vertex_used_bytes()
         + r.index_used_bytes()
         + table(r.materials.len() as u32, size_of::<GpuMaterial>())
@@ -2962,7 +2998,7 @@ fn payload_resident(config: Config, scene: &Scene<'_>, r: &Resident) -> u64 {
         } else {
             table(r.buckets.len() as u32, size_of::<GpuBucket>())
         }
-        + r.page_bytes
+        + r.page_bytes()
 }
 
 #[cfg(test)]

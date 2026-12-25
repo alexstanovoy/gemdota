@@ -261,6 +261,29 @@ impl Assets {
         )
     }
 
+    fn page_of(&self, slot: usize) -> Option<&Page> {
+        let Slot::Ready { bucket, index } = self.slots.get(slot)? else {
+            return None;
+        };
+        match self.buckets.get(*bucket)? {
+            BucketResidency::Ready { pages, .. } => pages.get(*index),
+            _ => None,
+        }
+    }
+
+    /// Whether the entry in `slot` still has the pixels, vertices or clips that a GPU or a rig takes.
+    #[must_use]
+    pub fn has_blob(&self, slot: usize) -> bool {
+        self.page_of(slot)
+            .is_some_and(Page::has_unreleased_gpu_blob)
+    }
+
+    /// Whether the entry in `slot` had them, and gave them up to whoever took them.
+    #[must_use]
+    pub fn is_blob_released(&self, slot: usize) -> bool {
+        self.page_of(slot).is_some_and(Page::is_gpu_blob_released)
+    }
+
     /// Borrow the hydrated `BootDescriptor` once the `boot` bucket is published.
     #[must_use]
     pub fn boot_descriptor(&self, pack: &Pack) -> Option<&BootDescriptor> {

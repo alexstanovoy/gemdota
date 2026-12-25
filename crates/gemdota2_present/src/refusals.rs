@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 /// A try reads all of a model or a picture again, so there has to be this much more room than there
 /// was. That also bounds how many tries there can be, whatever the room does from frame to frame.
-const MORE_ROOM: u64 = 1 << 20;
+pub(crate) const MORE_ROOM: u64 = 1 << 20;
 
 /// Each is refused for want of room, or for good.
 #[derive(Debug)]

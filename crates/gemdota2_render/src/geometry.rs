@@ -29,7 +29,7 @@ impl PageMeta {
 
 pub(crate) const MAX_DRAWS: usize = gemdota2_draw::MAX_SURFACE_BUCKETS;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pool {
     pub first: u32,
     pub count: u32,
@@ -45,6 +45,30 @@ pub(crate) struct Pool {
 }
 
 impl Pool {
+    /// What is left of a model that is gone: no instance is one of its.
+    pub const GONE: Self = Self {
+        first: 0,
+        count: 0,
+        palette: 0,
+        bones: 0,
+        faces: 0,
+        extent: [0; 3],
+        #[cfg(feature = "snapshot")]
+        vertex_chunk: 0,
+        #[cfg(feature = "snapshot")]
+        vertices: [0; 2],
+    };
+
+    /// The rows of its instances in the instance table.
+    pub fn slots(&self) -> std::ops::Range<u32> {
+        self.first..self.first + self.count
+    }
+
+    /// The rows of their palettes in the bone table.
+    pub fn palettes(&self) -> std::ops::Range<u32> {
+        self.palette..self.palette + self.rows() * self.count
+    }
+
     /// Palette rows of one instance.
     pub fn rows(&self) -> u32 {
         self.bones + self.faces
