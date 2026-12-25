@@ -1,5 +1,5 @@
 //! Pure, `wgpu`-free scene, surface, overlay, and particle draw records.
-use crate::DrawError;
+use crate::{DrawError, ResidencyKey};
 use gemdota2_assets::texture::Format as AssetTextureFormat;
 
 macro_rules! id {
@@ -324,6 +324,9 @@ pub enum Delta<'a> {
     Palette(InstanceId, &'a [Bone]),
     Despawn(InstanceId),
     Style(InstanceId, Style),
+    /// Paint a live instance with one of the looks of status effects, by its number, or with none. It
+    /// takes the place of a finish.
+    Paint(InstanceId, Option<u16>),
     /// Mark a live instance as offscreen-only (`true`: drawn only by ScenePanel offscreen passes,
     /// skipped by main world & shadow culling) or normal (`false`).
     Offscreen(InstanceId, bool),
@@ -860,6 +863,50 @@ pub struct Style {
     pub exponent: f32,
     /// Linear outline colour and strength. Zero alpha clears selection.
     pub outline: [f32; 4],
+}
+
+/// How the second detail of a body is laid over its paint, by the numbers of `hero.vfx`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum StatusDetail {
+    #[default]
+    None,
+    Add,
+    AddSelfIllum,
+    Mod2x,
+    Multiply,
+    Crossfade,
+}
+
+/// What a status effect paints a body with, by the parameters its material has in the game. Colours
+/// are linear.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StatusDraw {
+    /// How much of all of it shows, from none to all.
+    pub strength: f32,
+    /// The table that its colours go through, and how much of that shows.
+    pub warp: Option<ResidencyKey>,
+    pub warp_weight: f32,
+    /// The picture laid over it.
+    pub detail: Option<ResidencyKey>,
+    pub detail_mode: StatusDetail,
+    pub detail_weight: f32,
+    pub detail_scale: f32,
+    /// In radians, about the middle of the picture.
+    pub detail_turn: f32,
+    pub rim: [f32; 3],
+    pub specular: [f32; 3],
+    /// Where one of the next three is nothing, the material keeps its own.
+    pub specular_scale: f32,
+    pub specular_exponent: f32,
+    pub ambient: f32,
+    /// The least of what the masks of its material say, from none to all of it.
+    pub least_specular: f32,
+    pub least_exponent: f32,
+    pub least_metal: f32,
+    pub least_self_illum: f32,
+    /// How little the shine has of the body's own color. Beyond all of it that is taken away.
+    pub least_untinted: f32,
 }
 
 /// Verified Dota 2 `7.42a` (`build 7029`, `libclient.so`) stock camera distance baseline

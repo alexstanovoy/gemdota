@@ -39,6 +39,7 @@ mod resident;
 #[cfg(feature = "snapshot")]
 pub mod snapshot;
 mod state;
+mod status;
 mod texture;
 mod timer;
 mod upload;
@@ -56,10 +57,12 @@ pub use gemdota2_draw::{
     OverlayBlend, OverlayFrame, OverlayImage, OverlayPageId, OverlayShadow, OwnedPage,
     PORTABLE_MAX_BUFFER_BYTES, Page, PageFormat, PageId, Part, ParticleDraw, ParticleFrame,
     ParticleRow, ParticleScenePass, PointLightDraw, Quad, QuadIndex, RadialClip, ResidencyKey,
-    Sample, Scene, ScenePanelPass, SpriteDraw, SpriteOrientation, Style, Surface, Transform,
-    Vertex, VertexFamily, View, Water, overlay as panorama,
+    Sample, Scene, ScenePanelPass, SpriteDraw, SpriteOrientation, StatusDetail, StatusDraw, Style,
+    Surface, Transform, Vertex, VertexFamily, View, Water, overlay as panorama,
 };
-pub use material::{TexturePageMeta, pack_texture_residency_key, texture_page, texture_page_meta};
+pub use material::{
+    TexturePageMeta, pack_texture_residency_key, status_page, texture_page, texture_page_meta,
+};
 pub use offscreen::{
     OffscreenBackdropLayer, OffscreenBlur, OffscreenParticleBatch, OffscreenParticleScene,
     OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel,
@@ -72,6 +75,7 @@ pub use particles::{
 pub use projection::{Body, Projection};
 pub use renderer::{Renderer, SheetFrame, SheetSequence};
 pub use resident::{Identity, Kept, ResidencyBudget, StaticWorldHandle};
+pub use status::{MAX_STATUS_LOOKS, StatusPicture};
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
 pub use upload::{

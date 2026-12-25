@@ -14,7 +14,9 @@ use gemdota2_testkit::{
         UnitSnapshot, WebHarness, compare_captures,
         looks::{
             self, BODY_STAGES, FACE_STAGES, FORM_STAGES, GROUND_STAGES, LookMoment, LookStage,
-            NEWS_STAGES, face_spec, ground_spec, news_spec,
+            NEWS_STAGES,
+            copies::{COPY_STAGES, SIDES, copy_spec},
+            face_spec, ground_spec, news_spec,
             rows::{CORPSE_STAGES, ROW_STAGES},
         },
         save_comparison_artifacts, save_json, save_png,
@@ -23,6 +25,7 @@ use gemdota2_testkit::{
 };
 use std::{collections::BTreeMap, fmt::Debug, path::PathBuf, sync::OnceLock};
 
+mod copies;
 mod rows;
 
 /// Stages that are drawn together, once for every test that looks at them.
@@ -35,10 +38,11 @@ enum Group {
     Faces,
     News,
     Ground,
+    Copies,
 }
 
 impl Group {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Forms,
         Self::Rows,
         Self::Corpses,
@@ -46,6 +50,7 @@ impl Group {
         Self::Faces,
         Self::News,
         Self::Ground,
+        Self::Copies,
     ];
 
     fn specs(self, native: &NativeHarness) -> Vec<FrameSpec> {
@@ -89,6 +94,15 @@ impl Group {
             Self::Ground => {
                 let stages = GROUND_STAGES.iter();
                 stages.map(|(id, _)| ground_spec(id, pack)).collect()
+            }
+            Self::Copies => {
+                let sides = |(stage, moment)| {
+                    (0..SIDES.len()).map(move |side| copy_spec(stage, moment, side, pack))
+                };
+                let moments = [LookMoment::Before, LookMoment::During];
+                let stages = COPY_STAGES.iter();
+                let stages = stages.flat_map(|stage| moments.map(|moment| (stage, moment)));
+                stages.flat_map(sides).collect()
             }
         }
     }

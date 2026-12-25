@@ -3,6 +3,7 @@ use crate::{
     device::RenderDevice,
     gpu::*,
     resident::DrawEntry,
+    status::{StatusLooks, StatusPicture},
     texture::{self, DEPTH, HDR},
 };
 use gemdota2_assets::{StaticVertex, TerrainVertex};
@@ -119,6 +120,8 @@ pub(crate) struct SurfacePass {
     pub terrain_scene: BindGroup,
     pub terrain_scene_reflect: BindGroup,
     pub water_scene: BindGroup,
+    /// What status effects paint its bodies with.
+    pub status: StatusLooks,
     pub scene_layout: BindGroupLayout,
     pub terrain_scene_layout: BindGroupLayout,
     water_scene_layout: BindGroupLayout,
@@ -166,6 +169,7 @@ impl SurfacePass {
         water_layout: &BindGroupLayout,
         repeat_sampler: &wgpu::Sampler,
         b: SceneBuffers<'_>,
+        status: &StatusLooks,
     ) -> (BindGroup, BindGroup, BindGroup, BindGroup, BindGroup) {
         let surf = |frame| {
             Surface0 {
@@ -175,6 +179,9 @@ impl SurfacePass {
                 materials: b.parameters,
                 point_lights: b.point_lights,
                 repeat_sampler,
+                status_looks: &status.looks,
+                status_warps: status.view(StatusPicture::Warp),
+                status_details: status.view(StatusPicture::Detail),
             }
             .bind(device, scene_layout)
         };
@@ -247,6 +254,7 @@ impl SurfacePass {
         fixed: bool,
     ) -> Self {
         let device = rd.device();
+        let status = StatusLooks::new(rd);
         let (scene, scene_reflect, terrain_scene, terrain_scene_reflect, water_scene) =
             Self::build_scene_groups(
                 device,
@@ -262,6 +270,7 @@ impl SurfacePass {
                     parameters: inputs.parameters,
                     point_lights: inputs.point_lights,
                 },
+                &status,
             );
         let (lighting, terrain_lighting, water_lighting) = Self::build_light_groups(
             device,
@@ -276,6 +285,7 @@ impl SurfacePass {
             inputs.targets,
         );
         let mut pass = Self {
+            status,
             scene,
             scene_reflect,
             terrain_scene,
@@ -366,6 +376,7 @@ impl SurfacePass {
                 &self.water_scene_layout,
                 &self.repeat_sampler,
                 buffers,
+                &self.status,
             );
         self.scene = scene;
         self.scene_reflect = scene_reflect;

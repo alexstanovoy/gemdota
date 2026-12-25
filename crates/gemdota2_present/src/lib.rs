@@ -27,7 +27,7 @@ use gemdota2_audio::{
 use gemdota2_client::{
     cast::{HERO_MODEL_POOL_CAPACITY, UNIT_MODEL_POOL_CAPACITY},
     effects::LiveEffect,
-    hydrate::mesh_groups,
+    hydrate::{SystemPaint, mesh_groups},
     overlay_pages::OverlayPageSource,
 };
 use gemdota2_draw::{
@@ -44,12 +44,13 @@ use gemdota2_feed::{HeldSeat, Match, MatchError};
 use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, Identity, InstanceId,
     Kept, LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
-    MAX_ANIM_BONES, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
+    MAX_ANIM_BONES, MAX_STATUS_LOOKS, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
     OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
     ParticleAction, ParticleEffectId, Projection, RefusedPose, RenderDevice, Renderer, Scene,
-    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, TexturePageMeta, Upload,
-    WearableMerge, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
-    from_wgpu_format, pack_texture_residency_key, texture_page, texture_page_meta,
+    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, StatusDraw, StatusPicture,
+    TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec, WorldUploadBudget,
+    WorldUploadCursor, WorldUploadStats, from_wgpu_format, pack_texture_residency_key, status_page,
+    texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use refusals::{MORE_ROOM, Refusals};
@@ -2053,6 +2054,8 @@ impl Presenter {
             .live_particle_global_wipes
             .saturating_add(dispatch_outcome.global_wipes);
 
+        let looks = scene.show_paints(&self.client)?;
+
         let offscreen = &prepared.draw.overlay.offscreen;
         let offscreen_actor_count: usize = offscreen
             .scene_panels
@@ -2091,6 +2094,7 @@ impl Presenter {
                 bracket: actor.bracket,
                 instance: actor.instance,
                 palette,
+                look: looks.get(&actor.draw_key.instance_key).copied(),
             });
         };
         for actor in &prepared.draw.actors {
@@ -2589,7 +2593,10 @@ impl Presenter {
                     continue;
                 }
                 let link = Link::<Texture>::from_digest(id.digest());
-                if pending_overlay_tex.contains(&link) || pending_particle_tex.contains(&link) {
+                if pending_overlay_tex.contains(&link)
+                    || pending_particle_tex.contains(&link)
+                    || client.status_pictures().contains(&link)
+                {
                     continue;
                 }
                 let gpu_ready = if mat_tex_slots.contains(&slot) {
@@ -2922,6 +2929,7 @@ fn particle_body<'a>(
             tint: drawn.tint,
         },
         palette,
+        look: None,
     }
 }
 
@@ -4263,6 +4271,97 @@ impl GpuScene {
             })
         });
         drawn.collect()
+    }
+
+    /// Has the bodies of units painted as the status effects of the last dispatch paint them. Returns
+    /// the number of the look of each unit that has one.
+    fn show_paints(&mut self, client: &Client) -> Result<BTreeMap<InstanceKey, u16>, PresentError> {
+        let app = client.session().app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut looks = Vec::new();
+        let mut numbers = BTreeMap::new();
+        for (bearer, paint, mut draw) in self.find_paints(client) {
+            let pictures = [
+                (StatusPicture::Warp, paint.warp, &mut draw.warp),
+                (StatusPicture::Detail, paint.detail, &mut draw.detail),
+            ];
+            for (of, link, shown) in pictures {
+                if let Some(link) = link {
+                    *shown = self.admit_status_picture(pack, assets, of, link)?;
+                }
+            }
+            numbers.insert(bearer, looks.len() as u16);
+            looks.push(draw);
+        }
+        self.renderer.set_status_looks(&looks);
+        Ok(numbers)
+    }
+
+    /// What paints each unit, without its pictures. Of all that does only the foremost shows.
+    fn find_paints(&self, client: &Client) -> Vec<(InstanceKey, SystemPaint, StatusDraw)> {
+        type Foremost = ((bool, bool, i64), SystemPaint, StatusDraw);
+        let mut foremost: BTreeMap<InstanceKey, Foremost> = BTreeMap::new();
+        for live in self.live_particles.paints() {
+            let mut effects = client.live_effects();
+            let effect = effects.find(|effect| effect.start.id == live.key.effect);
+            let Some((effect, (bearer, rank))) = effect.and_then(|one| Some((one, one.worn_by()?)))
+            else {
+                continue;
+            };
+            let place = (live.key.system, live.key.renderer);
+            let mut paints = effect.tree.paints.iter();
+            let paint = paints.find(|paint| (paint.system, paint.renderer) == place);
+            let (Some(paint), true) = (paint, live.strength > 0.0) else {
+                continue;
+            };
+            let tinted = |is_tinted: bool, color: [f32; 3], tint: [f32; 3]| match is_tinted {
+                true => [0, 1, 2].map(|part| color[part] * tint[part]),
+                false => color,
+            };
+            let draw = StatusDraw {
+                strength: live.strength,
+                detail_turn: live.turn,
+                rim: tinted(paint.takes_glow, paint.draw.rim, live.glow),
+                specular: tinted(paint.takes_color, paint.draw.specular, live.color),
+                ..paint.draw
+            };
+            let key = InstanceKey {
+                slot: bearer.index(),
+                generation: bearer.generation(),
+            };
+            if foremost
+                .get(&key)
+                .is_none_or(|(before, ..)| *before <= rank)
+            {
+                foremost.insert(key, (rank, *paint, draw));
+            }
+        }
+        let shown = foremost.into_iter().take(MAX_STATUS_LOOKS);
+        let shown = shown.map(|(key, (_, paint, draw))| (key, paint, draw));
+        shown.collect()
+    }
+
+    /// The key of a picture of a status effect, once it is on the GPU.
+    fn admit_status_picture(
+        &mut self,
+        pack: &Pack,
+        assets: &Assets,
+        of: StatusPicture,
+        link: Link<Texture>,
+    ) -> Result<Option<ResidencyKey>, PresentError> {
+        let key = pack_texture_residency_key(pack.graph(), link);
+        if self.renderer.has_status_picture(of, key) {
+            return Ok(Some(key));
+        }
+        // One that is still on its way is asked for again in the next frame.
+        let Ok((page, is_packed)) = status_page(pack, assets, link) else {
+            return Ok(None);
+        };
+        let page = (&page, is_packed);
+        let is_there = self.renderer.admit_status_picture(of, key, page)?;
+        Ok(is_there.then_some(key))
     }
 
     /// Admit what the last dispatch draws and nothing announced, such as a skin a particle picks.

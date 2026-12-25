@@ -459,6 +459,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
             tint: [1.0; 4],
         },
         palette: &[],
+        look: None,
     };
     projection
         .publish(f1.header(), &[body1], &mut Vec::new(), |batch| {
@@ -547,6 +548,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
             tint: [1.0; 4],
         },
         palette: &[],
+        look: None,
     };
     projection
         .publish(f3.header(), &[body3], &mut Vec::new(), |batch| {

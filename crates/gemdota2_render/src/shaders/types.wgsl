@@ -53,6 +53,27 @@ struct GpuSlot {
     tint: vec4f,
 }
 
+// The side of a table of colours by which a status effect changes those of a body.
+const WARP_SIDE: u32 = 16u;
+
+// What a status effect paints a body with, by the parameters of `hero.vfx`.
+struct GpuStatusLook {
+    // The layers of its table of colours and of its picture, and how that is blended in.
+    layers: vec4u,
+    // Of the table and of the picture, then the ambient light and how much is metal at least.
+    weights: vec4f,
+    // Along X and Y how the picture is turned and scaled, then how much of the color of the shine is
+    // not the body's own at least, and the most of the picture one look at it may take in.
+    detail: vec4f,
+    // Linear, and how much shines at least.
+    rim: vec4f,
+    // Linear, and how strongly.
+    specular: vec4f,
+    // The exponent and its least share, how much of all of it shows, and how much gives light of its
+    // own at least.
+    shine: vec4f,
+}
+
 struct GpuBone {
     x: vec4i,
     y: vec4i,

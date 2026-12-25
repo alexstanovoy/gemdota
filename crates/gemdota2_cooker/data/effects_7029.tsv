@@ -9,6 +9,7 @@
 #   end     out: over by itself. effect, zone, flight, unit: with what started it, be it a modifier, a channel or a windup.
 #           after:X seconds. there:$speed once it has flown to where it was aimed as fast as that.
 #           delay:X begins so many seconds after the fact. level:N only for an ability of that level.
+#           A modifier that several abilities put on starts a row that names one of them for that one alone.
 #           own, others, foes: only on whose ability it is, on all but them, on foes.
 #           radiant_ground, dire_ground: only on that side of the map.
 #   points  caster, target, bearer or point (where it is aimed), then @attachment or @overhead, then +units above it.
@@ -884,6 +885,11 @@ effect	modifier_ice_vortex	ancient_apparition_ice_vortex	particles/status_fx/sta
 effect	modifier_idol_of_screeauk	item_idol_of_screeauk	particles/items_fx/idol_of_screeauk.vpcf	effect	0=bearer	code
 effect	modifier_illusion	-	particles/generic_gameplay/illusion_created.vpcf	out	0=bearer	401
 effect	modifier_illusion	-	particles/status_fx/status_effect_illusion.vpcf	effect	0=bearer	code
+effect	modifier_illusion	chaos_knight_phantasm	particles/status_fx/chaos_knight_armageddon_illusion_status_effect.vpcf	effect	0=bearer	code
+effect	modifier_illusion	dark_seer_wall_of_replica	particles/status_fx/status_effect_dark_seer_illusion.vpcf	effect	0=bearer	code
+effect	modifier_illusion	phantom_lancer_doppelwalk	particles/status_fx/status_effect_phantom_lancer_illusion.vpcf	effect	0=bearer	code
+effect	modifier_illusion	phantom_lancer_juxtapose	particles/status_fx/status_effect_phantom_lancer_illusion.vpcf	effect	0=bearer	code
+effect	modifier_illusion	terrorblade_conjure_image	particles/status_fx/status_effect_terrorblade_reflection.vpcf	effect	0=bearer	code
 effect	modifier_invoker_alacrity	invoker_alacrity	particles/status_fx/status_effect_alacrity.vpcf	effect	0=bearer	code
 effect	modifier_invoker_alacrity	invoker_alacrity	particles/units/heroes/hero_invoker/invoker_alacrity.vpcf	effect	0=bearer 1=bearer@attach_hitloc	code
 effect	modifier_invoker_alacrity	invoker_alacrity	particles/units/heroes/hero_invoker/invoker_alacrity_buff.vpcf	effect	0=bearer@overhead	code

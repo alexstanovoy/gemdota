@@ -4,6 +4,9 @@
 @group(0) @binding(3) var<storage, read> materials: array<GpuMaterial>;
 @group(0) @binding(4) var<storage, read> point_lights: array<GpuPointLight>;
 @group(0) @binding(5) var repeat_sampler: sampler;
+@group(0) @binding(6) var<storage, read> status_looks: array<GpuStatusLook>;
+@group(0) @binding(7) var status_warps: texture_2d_array<f32>;
+@group(0) @binding(8) var status_details: texture_2d_array<f32>;
 @group(1) @binding(0) var colors: texture_2d_array<f32>;
 @group(1) @binding(1) var normals: texture_2d_array<f32>;
 @group(1) @binding(2) var mask_one: texture_2d_array<f32>;
@@ -172,6 +175,71 @@ fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
 const DETAIL_ADD_SELF_ILLUM = 2u;
 const DETAIL_MOD2X = 3u;
 
+// The finish of a body that a status effect paints, whose look is numbered beside it.
+const FINISH_PAINTED = 5.0;
+const NO_LOOK = 0xffffffffu;
+
+fn look_of(owner: u32) -> u32 {
+    let response = slots[owner].response;
+    return select(NO_LOOK, u32(response.y), response.x == FINISH_PAINTED);
+}
+
+// What a table of colours makes of one. Its slices lie side by side, by blue.
+fn warp_color(color: vec3f, layer: u32) -> vec3f {
+    let side = f32(WARP_SIDE);
+    let most = side - 1.0;
+    let place = clamp(pow(max(color, vec3f(0.0)), vec3f(0.4545)) * side - 0.5, vec3f(0.0), vec3f(most));
+    let slice = floor(place.z);
+    let at = (vec2f(place.x, place.y) + 0.5) / vec2f(side * side, side);
+    let nearer = vec2f(at.x + slice / side, at.y);
+    let farther = vec2f(at.x + min(slice + 1.0, most) / side, at.y);
+    return mix(
+        textureSampleLevel(status_warps, clamp_sampler, nearer, layer, 0.0).rgb,
+        textureSampleLevel(status_warps, clamp_sampler, farther, layer, 0.0).rgb,
+        place.z - slice,
+    );
+}
+
+// A value of a material that a status effect has another for, unless that is nothing.
+fn replaced(own: f32, other: f32, strength: f32) -> f32 {
+    return select(own, mix(own, other, strength), other > 0.0);
+}
+
+struct Painted {
+    color: vec3f,
+    self_illum: f32,
+}
+
+// The paint of a body under a status effect, by the modes of its second detail.
+fn paint_status(base: vec3f, uv: vec2f, look: GpuStatusLook, dx: vec2f, dy: vec2f) -> Painted {
+    let color = mix(base, warp_color(base, look.layers.x), look.weights.x);
+    let turn = mat2x2f(look.detail.xy, vec2f(-look.detail.y, look.detail.x));
+    let across = turn * dx;
+    let down = turn * dy;
+    // No smaller level is there to be read than the picture came with.
+    let widest = max(length(across), length(down));
+    let narrowed = min(1.0, look.detail.w / max(widest, 1e-6));
+    let texel = textureSampleGrad(
+        status_details,
+        repeat_sampler,
+        turn * (uv - 0.5) + 0.5,
+        look.layers.y,
+        across * narrowed,
+        down * narrowed,
+    );
+    let detail = texel.rgb;
+    let weight = look.weights.y;
+    let share = weight * texel.a;
+    switch look.layers.z {
+        case 1u: { return Painted(color + detail * share, 0.0); }
+        case 2u: { return Painted(color + detail * weight, share); }
+        case 3u: { return Painted(color * mix(vec3f(1.0), detail * 2.0, share), 0.0); }
+        case 4u: { return Painted(color * saturate(1.0 - share + detail), 0.0); }
+        case 5u: { return Painted(mix(color, detail, share), 0.0); }
+        default: { return Painted(color, 0.0); }
+    }
+}
+
 struct Surface {
     color: vec3f,
     normal: vec3f,
@@ -183,6 +251,7 @@ struct Surface {
     bloom_mask: f32,
     diffuse: vec3f,
     env_spec: vec3f,
+    ambient: f32,
 }
 
 fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3f, reach: f32) -> Surface {
@@ -216,6 +285,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
     var tint = m.tint.rgb * i.tint.rgb;
     var specular = m.specular_exponent.rgb;
     var exponent = m.specular_exponent.w;
+    var least_exponent = 1.0;
     var emission = vec3f(0.0);
     var self_illum = 0.0;
     var bloom_mask = 0.0;
@@ -224,6 +294,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
     let nl = dot(n, frame.light.xyz);
     var diffuse = vec3f(select(saturate(nl), nl * 0.5 + 0.5, m.flags.x == 1u));
     var bloom_rgb = vec3f(0.0);
+    var ambient = m.factors.y;
     if m.flags.x == 1u {
         // The light of its own a detail gives the surface.
         var glow = 0.0;
@@ -246,8 +317,33 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
                 glow = select(0.0, texel.a * weight, mode == DETAIL_ADD_SELF_ILLUM);
             }
         }
+        // The least of metal, light of its own, shine and exponent.
+        var floors = m.floors;
+        var shine = m.hero.x;
+        var untinted = b.b;
+        var own = vec3f(0.0);
+        var own_share = 0.0;
+        let look_index = look_of(i.owner);
+        if look_index != NO_LOOK {
+            let look = status_looks[look_index];
+            let painted = paint_status(base_rgb, i.uv, look, du, dv);
+            base_rgb = painted.color;
+            glow += painted.self_illum;
+            let strength = look.shine.z;
+            own = base.rgb;
+            own_share = strength;
+            untinted = max(untinted, look.detail.z * strength);
+            least_exponent = 1.0 - strength;
+            let least = vec4f(look.weights.w, look.shine.w, look.rim.w, look.shine.y);
+            floors = max(floors, least * strength);
+            specular = mix(specular, look.specular.rgb, strength);
+            rim = mix(rim, look.rim.rgb, strength);
+            shine = replaced(shine, look.specular.w, strength);
+            exponent = replaced(exponent, look.shine.x, strength);
+            ambient = replaced(ambient, look.weights.z, strength);
+        }
         let paint = base_rgb * tint;
-        let metal = max(a.b, m.floors.x);
+        let metal = max(a.b, floors.x);
         let nv = saturate(dot(n, eye));
         var fresnel = vec3f(1.0 - nv, 1.0, 1.0);
         if m.lookups.x != 0xffffffffu {
@@ -260,9 +356,9 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
             let warp = textureSampleLevel(diffuse_warp, clamp_sampler, lookup * m.uv_warps.zw, m.lookups.y, 0.0).rgb;
             diffuse = mix(diffuse, warp, select(max(a.g, m.factors.x), 1.0, m.hero.z != 0.0));
         }
-        let spec_tint = mix(paint, specular, b.b);
-        specular = spec_tint * m.hero.x * max(b.r, m.floors.z) * max(fresnel.b, metal);
-        exponent *= max(b.a, m.floors.w);
+        let spec_tint = max(vec3f(0.0), mix(mix(paint, own, own_share), specular, untinted));
+        specular = spec_tint * shine * max(b.r, floors.z) * max(fresnel.b, metal);
+        exponent *= max(b.a, floors.w);
         if frame.shade.w > 0.0 && any(frame.ambient_unscaled.rgb > vec3f(0.0)) {
             rim *= frame.ambient_unscaled.rgb;
         }
@@ -272,7 +368,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
             let env_mask = max(select(b.r, metal, m.env_params.z > 0.5), m.env_params.y);
             env_spec = spec_tint * (m.env_params.x * env_mask * max(fresnel.b, metal));
         }
-        self_illum = saturate(max(a.a, m.floors.y) + glow);
+        self_illum = saturate(max(a.a, floors.y) + glow);
         emission = select(paint, paint * m.emission.rgb, any(m.emission.rgb > vec3f(0.0)));
         tint *= 1.0 - metal;
     } else if m.flags.x == 2u {
@@ -298,13 +394,14 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
         base_rgb * tint,
         n,
         specular,
-        select(0.0, max(1.0, exponent), exponent > 0.0),
+        select(0.0, max(least_exponent, exponent), exponent > 0.0),
         rim,
         emission,
         self_illum,
         bloom_mask,
         diffuse,
         env_spec,
+        ambient,
     );
 }
 
@@ -376,7 +473,7 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
             let env_col = textureSampleLevel(cube_ext, clamp_sampler, reflect(-eye, s.normal), 0.0).rgb;
             env_add = env_col * s.env_spec;
         }
-        let lit = s.color * (indirect * m.factors.y + direct + local_light)
+        let lit = s.color * (indirect * s.ambient + direct + local_light)
             + spec_light * spec * s.specular
             + env_add
             + s.rim;

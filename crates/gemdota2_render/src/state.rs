@@ -3,6 +3,9 @@ use crate::{
     geometry::Pool, gpu::*, texture::Patch,
 };
 
+/// The finish of a body that a status effect paints, as `surface.wgsl` has it.
+const FINISH_PAINTED: f32 = 5.0;
+
 #[derive(Default, Clone, Copy)]
 struct Life {
     generation: Option<u32>,
@@ -460,6 +463,12 @@ impl State {
                 }
                 id
             }
+            Delta::Paint(id, look) => {
+                if look.is_some_and(|look| usize::from(look) >= crate::MAX_STATUS_LOOKS) {
+                    return Err(Error::Invalid("status look"));
+                }
+                id
+            }
             Delta::Palette(id, _) | Delta::Despawn(id) | Delta::Offscreen(id, _) => id,
         };
         let pool = self
@@ -508,6 +517,9 @@ impl State {
                 self.queued_bytes += apply_paint_delta(paint, queue, change);
             }
             Delta::Spawn(id, instance, palette) => {
+                // The slot may have belonged to someone who was painted.
+                let index = self.pools[id.model.get() as usize].first + id.slot;
+                self.slots[index as usize].response = Default::default();
                 self.set_slot(id, instance);
                 self.set_palette(id, palette);
                 // The slot may have belonged to someone who was speaking.
@@ -519,6 +531,13 @@ impl State {
                 slot.outline = s.outline;
                 slot.status = s.tint;
                 slot.response = [s.finish as u32 as f32, s.opacity, s.rim, s.exponent];
+                self.dirty_slots[index] = true;
+                self.dirty = true;
+            }
+            Delta::Paint(id, look) => {
+                let index = (self.pools[id.model.get() as usize].first + id.slot) as usize;
+                let painted = look.map(|look| [FINISH_PAINTED, f32::from(look), 0.0, 0.0]);
+                self.slots[index].response = painted.unwrap_or_default();
                 self.dirty_slots[index] = true;
                 self.dirty = true;
             }

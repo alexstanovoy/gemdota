@@ -115,6 +115,18 @@ pub struct LiveModel {
     pub playing: Option<Playing>,
 }
 
+/// What the particle of a status effect paints its bearer with at the dispatched instant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LivePaint {
+    pub key: ParticleKey,
+    pub strength: f32,
+    /// In radians.
+    pub turn: f32,
+    /// Linear.
+    pub color: [f32; 3],
+    pub glow: [f32; 3],
+}
+
 /// Outcome of one `LiveParticleEngine::dispatch` frame, isolating per-effect failures cleanly.
 #[derive(Debug, Default)]
 pub struct LiveDispatchOutcome {
@@ -134,6 +146,7 @@ pub struct LiveParticleEngine {
     sprites: Vec<LiveSprite>,
     models: Vec<LiveModel>,
     lights: Vec<PointLightDraw>,
+    paints: Vec<LivePaint>,
 }
 
 impl LiveParticleEngine {
@@ -147,6 +160,12 @@ impl LiveParticleEngine {
     #[must_use]
     pub fn models(&self) -> &[LiveModel] {
         &self.models
+    }
+
+    /// What the last dispatch's status effects paint with.
+    #[must_use]
+    pub fn paints(&self) -> &[LivePaint] {
+        &self.paints
     }
 
     /// The lights the last dispatch's particles cast.
@@ -180,6 +199,7 @@ impl LiveParticleEngine {
         self.sprites.clear();
         self.models.clear();
         self.lights.clear();
+        self.paints.clear();
     }
 
     /// Synchronize active effects, dispatch GPU particle evaluation at `time` within `max_bytes`,
@@ -384,22 +404,27 @@ impl LiveParticleEngine {
         }
         // What lies on the ground lies under all that is in the air, whichever began first.
         self.sprites.sort_by_key(|sprite| !is_decal(&sprite.draw));
-        let (models, lights) = (&mut self.models, &mut self.lights);
+        let (models, lights, paints) = (&mut self.models, &mut self.lights, &mut self.paints);
         eval.render_objects(|effect, system, batch| {
             for sample in batch.samples() {
+                let key = ParticleKey {
+                    effect,
+                    system,
+                    renderer: batch.ordinal as u32,
+                    birth: sample.birth,
+                };
                 match sample.primitive {
                     Primitive::Light { start_falloff } => {
                         lights.extend(light_of(&sample, start_falloff, lights.len()));
                     }
-                    Primitive::Model { .. } => models.extend(model_of(
-                        &sample,
-                        ParticleKey {
-                            effect,
-                            system,
-                            renderer: batch.ordinal as u32,
-                            birth: sample.birth,
-                        },
-                    )),
+                    Primitive::Model { .. } => models.extend(model_of(&sample, key)),
+                    Primitive::Status { .. } => paints.push(LivePaint {
+                        key,
+                        strength: sample.alpha.clamp(0.0, 1.0),
+                        turn: sample.roll,
+                        color: linear(sample.color),
+                        glow: linear(sample.glow),
+                    }),
                     _ => {}
                 }
             }

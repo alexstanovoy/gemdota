@@ -121,6 +121,7 @@ pub(super) fn verify_actor(
             radius: 256,
             tint: [1.; 4],
         },
+        look: None,
     };
     let sample = projection
         .publish(header, &[body], &mut Vec::new(), |batch| {

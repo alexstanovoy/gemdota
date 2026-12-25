@@ -11,6 +11,7 @@ use crate::{
     pipeline::{self, SurfacePass},
     resident::Resident,
     state::State,
+    status::StatusPicture,
     texture::{self, DEPTH, HDR},
 };
 use gemdota2_draw::{
@@ -496,6 +497,9 @@ impl Offscreen {
                     materials: parameters,
                     point_lights: &rd.empty_point_lights,
                     repeat_sampler: &surface.repeat_sampler,
+                    status_looks: &surface.status.looks,
+                    status_warps: surface.status.view(StatusPicture::Warp),
+                    status_details: surface.status.view(StatusPicture::Detail),
                 }
                 .bind(device, &surface.scene_layout),
             );
@@ -546,6 +550,9 @@ impl Offscreen {
                 materials: parameters,
                 point_lights: &rd.empty_point_lights,
                 repeat_sampler: &surface.repeat_sampler,
+                status_looks: &surface.status.looks,
+                status_warps: surface.status.view(StatusPicture::Warp),
+                status_details: surface.status.view(StatusPicture::Detail),
             }
             .bind(device, &surface.scene_layout);
             let terrain_bind = Terrain0 {

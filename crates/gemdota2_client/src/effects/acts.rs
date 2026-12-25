@@ -87,6 +87,10 @@ pub(super) struct Parties {
     /// The way over the ground from the caster to what it is aimed at.
     pub way: Option<FxVec3>,
     pub level: Option<u8>,
+    /// The ability or item a modifier came from.
+    pub of: Option<Inflictor>,
+    /// Whether the modifier is what makes its bearer an illusion.
+    pub marks_illusion: bool,
     /// How long the modifier lasts, in seconds.
     pub duration: Option<f32>,
     /// How far the ground that is covered reaches.
@@ -190,9 +194,22 @@ impl EffectStage {
         cause: Option<Cause>,
         times: [i64; 2],
     ) {
-        if entry.is_at(parties.level) && parties.suit(entry.cue.bearers) {
+        if entry.is_at(parties.level)
+            && parties.suit(entry.cue.bearers)
+            && self.is_doing_of(&entry, cause, parties.of)
+        {
             self.start_cue(entry, parties, cause, times);
         }
+    }
+
+    /// Whether a modifier that came from `of` has an entry. Where several abilities put the same one
+    /// on, each has systems of its own.
+    fn is_doing_of(&self, entry: &Entry, cause: Option<Cause>, of: Option<Inflictor>) -> bool {
+        let Some(Cause::Worn { effect, .. }) = cause else {
+            return true;
+        };
+        let all = self.book.of(entry.cue.on, Subject::Effect(effect));
+        entry.of.is_none() || entry.of == of || all.iter().all(|other| other.of == entry.of)
     }
 
     fn start_cue(
@@ -492,6 +509,8 @@ impl Seen<'_> {
             on_dire_ground: is_dire_ground(self.figures, unit.pos),
             point: aim(worn.caster).and_then(|aim| aim.point),
             level: level_of(caster, of),
+            of,
+            marks_illusion: dotaoss_core::disclosure::shown_illusion(std::slice::from_ref(worn)),
             duration: worn.ticks_total.map(seconds),
             ..Parties::default()
         };
@@ -570,6 +589,22 @@ impl LiveEffect {
     /// Whether it goes on with something that lasts.
     pub(super) fn is_lasting(&self) -> bool {
         matches!(&self.binding, EffectBinding::Act(tie) if tie.cause.is_some())
+    }
+
+    /// Whose modifier it goes on with, and how far it comes before others in who paints them. An
+    /// illusion stays the colour of one whatever else befalls it, that of its own ability if it has
+    /// one. Of the rest the last one shows.
+    #[must_use]
+    pub fn worn_by(&self) -> Option<(EntityId, (bool, bool, i64))> {
+        let EffectBinding::Act(tie) = &self.binding else {
+            return None;
+        };
+        let Some(Cause::Worn { bearer, .. }) = tie.cause else {
+            return None;
+        };
+        let is_illusion = tie.parties.marks_illusion;
+        let is_own = tie.entry.of.is_some() && tie.entry.of == tie.parties.of;
+        Some((bearer, (is_illusion, is_own, self.start.at.micros())))
     }
 
     /// Whether it goes on with something of the match or the map, which need not tell since when.

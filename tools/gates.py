@@ -157,6 +157,7 @@ ALLOWED_SHADERS = {
     "crates/gemdota2_render/src/shaders/skin.wgsl": "Render pipeline stage: GPU skeletal bone-palette skinning compute",
     "crates/gemdota2_render/src/shaders/sky.wgsl": "shaders/vfx/sky_vulkan_50_ps.vcs (6-face dota_reflection_skybox cubemap pass)",
     "crates/gemdota2_render/src/shaders/sprite.wgsl": "shaders/vfx/spritecard_vulkan_50_ps.vcs + shaders/vfx/projected_dota_vulkan_50_ps.vcs (billboard, ribbon, and ground-projected .vpcf particles)",
+    "crates/gemdota2_render/src/shaders/status.wgsl": "Render pipeline stage: lays the pictures of status effects out side by side for surface.wgsl to paint bodies with",
     "crates/gemdota2_render/src/shaders/surface.wgsl": "shaders/vfx/hero_vulkan_50_ps.vcs + shaders/vfx/global_lit_simple_vulkan_50_ps.vcs + shaders/vfx/crystal_vulkan_50_ps.vcs",
     "crates/gemdota2_render/src/shaders/terrain.wgsl": "shaders/vfx/multiblend_vulkan_50_ps.vcs (4-layer F_WORLDSPACE_UVS triplanar terrain blend)",
     "crates/gemdota2_render/src/shaders/types.wgsl": "shaders/vfx/deferred_global_light_vulkan_50_ps.vcs (shared WGSL structs and dota_filmic lighting functions)",

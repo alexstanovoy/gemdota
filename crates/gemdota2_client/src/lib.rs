@@ -2724,6 +2724,12 @@ impl Client {
         &self.hydrated.particle_textures
     }
 
+    /// The pictures that status effects paint bodies with, whose data must stay.
+    #[must_use]
+    pub fn status_pictures(&self) -> &BTreeSet<Link<Texture>> {
+        &self.hydrated.status_pictures
+    }
+
     /// Every loaded model the match's compiled effects may draw.
     #[must_use]
     pub fn particle_models(&self) -> &BTreeSet<hydrate::ParticleModel> {

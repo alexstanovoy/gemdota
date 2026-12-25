@@ -13,6 +13,7 @@ use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
 use std::{fs, path::Path, sync::OnceLock};
 
+pub mod copies;
 pub mod rows;
 
 const VIEWPORT: [u32; 2] = [1920, 1080];
@@ -361,6 +362,7 @@ pub fn last_hit_tick() -> u32 {
 #[must_use]
 pub fn staged_heroes() -> Vec<String> {
     let spells = FORM_STAGES.iter().chain(&BODY_STAGES);
+    let spells = spells.chain(&copies::COPY_STAGES);
     let rows = rows::ROW_STAGES.iter().map(|row| &row.look);
     let casters = spells.chain(rows).map(|look| look.spell.caster);
     let faces = FACES.iter().map(|&(hero, _)| hero);

@@ -426,6 +426,10 @@ fn plate_class(unit: &UnitView, script: Option<&UnitCombatMeta>, has_face: bool)
     if unit.hit_health.is_some() {
         return PlateClass::Pips;
     }
+    // To whoever is told that it is one, an illusion is worth no more than a creep.
+    if unit.is_illusion {
+        return PlateClass::Creep;
+    }
     match unit.kind {
         UnitKind::Hero => PlateClass::Hero,
         UnitKind::Tower => PlateClass::Tower,
@@ -447,6 +451,13 @@ fn plate_class(unit: &UnitView, script: Option<&UnitCombatMeta>, has_face: bool)
 fn is_protected(unit: &UnitView) -> bool {
     dotaoss_core::kind_def(unit.kind).structure
         && unit.statuses.bits & StatusFlags::INVULNERABLE != 0
+}
+
+/// An illusion that can neither be hurt nor stood in the way of, as that of a Reflection, has no bar
+/// for anybody either.
+fn is_untouchable(unit: &UnitView) -> bool {
+    const UNTOUCHABLE: u32 = StatusFlags::INVULNERABLE | StatusFlags::PHASED;
+    unit.is_illusion && unit.statuses.bits & UNTOUCHABLE == UNTOUCHABLE
 }
 
 fn marks(max_hp: u32, pip_sheet: Option<HealthTickSheet>) -> HealthTicks {
@@ -579,6 +590,7 @@ pub fn build_world_plates(
             || obs.max_hp <= 0
             || matches!(obs.kind, UnitKind::Fountain)
             || is_protected(obs)
+            || is_untouchable(obs)
         {
             continue;
         }
@@ -612,8 +624,8 @@ pub fn build_world_plates(
         .collect()
 }
 
-/// `own_hero` is the player's assigned hero. Other heroes under the player's control, such as
-/// illusions and Hero Demo spawns, keep the bar of their team, as in Dota 7029.
+/// `own_hero` is the player's assigned hero. Other heroes under the player's control, such as Hero
+/// Demo spawns, keep the bar of their team, as in Dota 7029.
 fn world_plate(
     ctx: &WorldOverlayContext<'_>,
     locale: &Locale,

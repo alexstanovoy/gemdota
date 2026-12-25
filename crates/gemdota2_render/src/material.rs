@@ -172,13 +172,40 @@ pub fn texture_page<'a>(
     assets: &'a assets::Assets,
     link: Link<Texture>,
 ) -> Result<Page<'a>, Error> {
+    let texture = ready_texture(pack, assets, link)?;
+    if texture.volume() {
+        return Err(Error::Invalid("expected a 2D texture"));
+    }
+    page_of(texture)
+}
+
+/// The same for a picture of a status effect, and whether its colours are packed. Each slice of a
+/// volume is a layer.
+pub fn status_page<'a>(
+    pack: &assets::Pack,
+    assets: &'a assets::Assets,
+    link: Link<Texture>,
+) -> Result<(Page<'a>, bool), Error> {
+    let texture = ready_texture(pack, assets, link)?;
+    Ok((page_of(texture)?, texture.packing() == Packing::YCoCg))
+}
+
+fn ready_texture<'a>(
+    pack: &assets::Pack,
+    assets: &'a assets::Assets,
+    link: Link<Texture>,
+) -> Result<&'a Texture, Error> {
     let key = pack
         .key(link)
         .ok_or(Error::Invalid("unknown texture link"))?;
-    let AssetState::Ready(t) = assets.get(key) else {
-        return Err(Error::Invalid("texture unavailable"));
-    };
-    if t.cube() || t.volume() {
+    match assets.get(key) {
+        AssetState::Ready(texture) => Ok(texture),
+        _ => Err(Error::Invalid("texture unavailable")),
+    }
+}
+
+fn page_of(t: &Texture) -> Result<Page<'_>, Error> {
+    if t.cube() {
         return Err(Error::Invalid("expected a 2D texture"));
     }
     if t.is_blob_released() {

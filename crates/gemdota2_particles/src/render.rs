@@ -201,7 +201,9 @@ impl Renderer {
         !self.extras.bloom_only
             && matches!(
                 self.class,
-                source::Renderer::Models(_) | source::Renderer::DeferredLight(_)
+                source::Renderer::Models(_)
+                    | source::Renderer::DeferredLight(_)
+                    | source::Renderer::StatusEffect(_)
             )
     }
 

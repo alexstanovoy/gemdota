@@ -15,6 +15,8 @@ pub struct Body<'a> {
     pub bracket: [Transform; 2],
     pub instance: Instance,
     pub palette: &'a [Bone],
+    /// By its number, the look of the status effect that paints it.
+    pub look: Option<u16>,
 }
 
 type Key = (bool, InstanceKey, u32);
@@ -39,6 +41,7 @@ impl Body<'_> {
 struct Resident {
     id: InstanceId,
     instance: Instance,
+    look: Option<u16>,
 }
 
 pub struct Projection {
@@ -353,6 +356,10 @@ impl Projection {
             if !body.palette.is_empty() {
                 out.push(Delta::Palette(current.id, body.palette));
             }
+            if current.look != body.look {
+                out.push(Delta::Paint(current.id, body.look));
+                current.look = body.look;
+            }
             return Ok(global_slot);
         }
         let mut cursor = self.pool_free_cursor[model_idx];
@@ -373,8 +380,15 @@ impl Projection {
             slot: slot as u32,
             generation,
         };
-        self.staged[cursor] = Some(Resident { id, instance });
+        self.staged[cursor] = Some(Resident {
+            id,
+            instance,
+            look: body.look,
+        });
         out.push(Delta::Spawn(id, instance, body.palette));
+        if body.look.is_some() {
+            out.push(Delta::Paint(id, body.look));
+        }
         if offscreen_only {
             out.push(Delta::Offscreen(id, true));
         }

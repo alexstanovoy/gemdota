@@ -4,13 +4,15 @@ use crate::{
     Batching, Blend, Error, Material, Page, PageFormat, ResidencyKey, Surface, VertexFamily,
     gpu::{
         Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuPointLight,
-        GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1, Surface2,
-        Terrain0, Terrain1, Terrain2, Water0, Water1, Water2, WearableMerge0,
+        GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Status0, Surface0, Surface1,
+        Surface2, Terrain0, Terrain1, Terrain2, Water0, Water1, Water2, WearableMerge0,
     },
     offscreen,
     overlay::OverlayPipelines,
     particles::ParticlePipelines,
-    pipeline, texture,
+    pipeline,
+    status::{self, StatusPicture},
+    texture,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -222,6 +224,7 @@ enum PrecompileOp {
     Composite,
     Blur,
     PortraitBg,
+    Status,
     Sky,
     Atmosphere,
     Bloom,
@@ -234,7 +237,7 @@ enum PrecompileOp {
     ParticleEval,
 }
 
-const PRECOMPILE_OP_COUNT: usize = 7 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT + 6;
+const PRECOMPILE_OP_COUNT: usize = 8 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT + 6;
 
 const fn build_precompile_ops() -> [PrecompileOp; PRECOMPILE_OP_COUNT] {
     let mut out = [PrecompileOp::Overlay; PRECOMPILE_OP_COUNT];
@@ -245,12 +248,13 @@ const fn build_precompile_ops() -> [PrecompileOp; PRECOMPILE_OP_COUNT] {
     out[4] = PrecompileOp::Sky;
     out[5] = PrecompileOp::Atmosphere;
     out[6] = PrecompileOp::Bloom;
+    out[7] = PrecompileOp::Status;
     let mut k = 0usize;
     while k < pipeline::REACHABLE_GEOMETRY_KEY_COUNT {
-        out[7 + k] = PrecompileOp::Geometry(pipeline::REACHABLE_GEOMETRY_KEYS[k]);
+        out[8 + k] = PrecompileOp::Geometry(pipeline::REACHABLE_GEOMETRY_KEYS[k]);
         k += 1;
     }
-    let tail = 7 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT;
+    let tail = 8 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT;
     out[tail] = PrecompileOp::Particles;
     out[tail + 1] = PrecompileOp::BloomEffects;
     out[tail + 2] = PrecompileOp::Cull;
@@ -282,6 +286,7 @@ struct DeviceCaches {
     bloom_effects_pipeline: Option<wgpu::RenderPipeline>,
     blur_pipeline: Option<wgpu::RenderPipeline>,
     portrait_bg_pipeline: Option<wgpu::RenderPipeline>,
+    status_pipelines: Option<[wgpu::RenderPipeline; 2]>,
     particle_pipelines: Option<DeviceShared<ParticlePipelines>>,
     surface: BTreeMap<SurfacePipelineKey, wgpu::RenderPipeline>,
     terrain: BTreeMap<(bool, bool, bool), wgpu::RenderPipeline>,
@@ -376,6 +381,7 @@ pub struct RenderDevice {
     pub(crate) overlay_blur_pipelines: OverlayPipelines,
     pub(crate) blur_layout: wgpu::BindGroupLayout,
     pub(crate) portrait_bg_layout: wgpu::BindGroupLayout,
+    status_layout: wgpu::BindGroupLayout,
     pub(crate) unfogged_sight: wgpu::TextureView,
     pub(crate) empty_point_lights: wgpu::Buffer,
     pub(crate) offscreen_lighting: wgpu::BindGroup,
@@ -523,6 +529,7 @@ impl RenderDevice {
 
         let blur_layout = Blur0::layout(&device);
         let portrait_bg_layout = PortraitBg0::layout(&device);
+        let status_layout = Status0::layout(&device);
 
         let unfogged_tex = texture::texture(
             &device,
@@ -611,6 +618,7 @@ impl RenderDevice {
             overlay_blur_pipelines,
             blur_layout,
             portrait_bg_layout,
+            status_layout,
             unfogged_sight,
             empty_point_lights,
             offscreen_lighting,
@@ -686,6 +694,9 @@ impl RenderDevice {
                 }
                 PrecompileOp::PortraitBg => {
                     let _ = self.portrait_bg_pipeline();
+                }
+                PrecompileOp::Status => {
+                    let _ = self.status_pipelines();
                 }
                 PrecompileOp::Sky => {
                     let _ = self.sky_pipeline();
@@ -1085,6 +1096,56 @@ impl RenderDevice {
                 )
             },
         )
+    }
+
+    /// For the tables of colours, then for the pictures laid over bodies.
+    fn status_pipelines(&self) -> [wgpu::RenderPipeline; 2] {
+        self.cached_slot_counted(
+            "status",
+            |c| c.status_pipelines.clone(),
+            |c, p| c.status_pipelines = Some(p),
+            2,
+            || {
+                let source = include_str!(concat!(env!("OUT_DIR"), "/status.wgsl"));
+                let module = pipeline::shader(&self.device, "status", source);
+                let layout = pipeline::layout(&self.device, &[Some(&self.status_layout)]);
+                ["warp_fragment", "detail_fragment"]
+                    .map(|entry| status::create_pipeline(&self.device, &module, &layout, entry))
+            },
+        )
+    }
+
+    /// Draw a picture of a status effect over all of `target`. For `reading` see `status.wgsl`.
+    pub(crate) fn lay_status_picture(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        of: StatusPicture,
+        picture: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        reading: u32,
+    ) {
+        let [warps, details] = self.status_pipelines();
+        let bind = Status0 {
+            status_picture: picture,
+            status_sampler: &self.clamp_sampler,
+        };
+        let bind = bind.bind(&self.device, &self.status_layout);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("status picture"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations::default(),
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(match of {
+            StatusPicture::Warp => &warps,
+            StatusPicture::Detail => &details,
+        });
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, reading..reading + 1);
     }
 
     pub(crate) fn particle_pipelines(&self) -> DeviceShared<ParticlePipelines> {

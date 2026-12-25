@@ -1,7 +1,8 @@
 use crate::{
     Batch, Batching, Config, CubePageId, Epoch, Error, FaceOffset, FrameStats, InstanceId,
     MAX_VISIBLE_POINT_LIGHTS, Material, MaterialId, Model, ModelId, Overlay, OverlayPageId, Page,
-    PageId, PointLightDraw, ResidencyKey, Scene, Surface, Timing, VertexFamily, View, cull,
+    PageId, PointLightDraw, ResidencyKey, Scene, StatusDraw, StatusPicture, Surface, Timing,
+    VertexFamily, View, cull,
     device::{Limits, RenderDevice},
     films::{Change, FilmSlot},
     geometry::face_rows,
@@ -12,7 +13,7 @@ use crate::{
     projection::Projection,
     resident::{Identity, Kept, ResidencyBudget, Resident, ViewState, WorldPartInput},
     state::State,
-    texture,
+    status, texture,
     timer::Timer,
 };
 use gemdota2_assets::{StaticVertex, TerrainVertex};
@@ -1035,6 +1036,39 @@ impl Renderer {
         self.resident_bytes -= gone.bytes + materials + tables;
         self.previous = None;
         before - self.resident_bytes
+    }
+
+    /// Whether the picture of a status effect is there, which it then stays for this frame.
+    pub fn has_status_picture(&mut self, of: StatusPicture, key: ResidencyKey) -> bool {
+        self.surface.status.has(of, key)
+    }
+
+    /// Take in a picture of a status effect, whose colours may be packed. False when so many others
+    /// are asked for in this frame that there is no place for it, or the budget has none for any.
+    pub fn admit_status_picture(
+        &mut self,
+        of: StatusPicture,
+        key: ResidencyKey,
+        page: (&Page<'_>, bool),
+    ) -> Result<bool, Error> {
+        if !self.surface.status.has_shelves() {
+            let resident_bytes = self.resident_bytes.saturating_add(status::SHELF_BYTES);
+            if resident_bytes > self.config.max_bytes {
+                return Ok(false);
+            }
+            self.resident_bytes = resident_bytes;
+            self.surface.status.set_up_shelves(&self.device);
+            self.rebind_tables(false);
+        }
+        let rd = &self.render_device;
+        self.surface.status.admit(rd, of, key, page)
+    }
+
+    /// The looks [`Delta::Paint`] numbers from now on. Follows the pictures of a frame.
+    pub fn set_status_looks(&mut self, looks: &[StatusDraw]) {
+        if self.surface.status.show(&self.queue, looks) {
+            self.previous = None;
+        }
     }
 
     /// Whether `model` is still here. Another may have its number once it has gone.
@@ -2971,6 +3005,7 @@ fn payload_fixed(config: Config, scene: &Scene<'_>, has_water: bool) -> u64 {
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64
+        + status::LOOK_BYTES
         + scene
             .overlay
             .map_or(0, |o| overlay::overlay_bytes(&o) + offscreen::total_bytes())

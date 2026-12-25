@@ -51,7 +51,7 @@ use std::{
 };
 
 mod parts;
-pub use parts::{ParticleTree, SystemSprite};
+pub use parts::{ParticleTree, SystemPaint, SystemSprite};
 
 /// Assertable hydration/parse failure counters surfaced through `MountStats`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -224,6 +224,8 @@ pub struct Hydrated {
     pub particle_textures: BTreeSet<Link<Texture>>,
     /// Those of them that the interface draws with, whatever match is on.
     pub(crate) interface_textures: BTreeSet<Link<Texture>>,
+    /// What status effects paint bodies with, which is read anew whenever one does.
+    pub(crate) status_pictures: BTreeSet<Link<Texture>>,
     pub particle_models: BTreeSet<ParticleModel>,
 }
 
@@ -3107,6 +3109,7 @@ pub fn compile_particle_set(
     // No more than it draws with, for that is all it asks for once it is compiled.
     let pages = tree.textures().filter(|&link| is_page(pack, assets, link));
     hydrated.particle_textures.extend(pages);
+    hydrated.status_pictures.extend(tree.status_pictures());
     (Some(tree), false)
 }
 
