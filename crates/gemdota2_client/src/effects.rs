@@ -405,6 +405,9 @@ pub struct EffectStage {
     /// The units of the last frame, by which one that comes into view differs from a new one, and
     /// where each stood. A unit that is struck dead is gone by the time its bolt is drawn.
     known_units: BTreeMap<EntityId, Stance>,
+    /// Per-seat permanent upgrade state `(has_scepter, has_shard)` seen so far, to trigger
+    /// `Trigger::Bought` acquisition cues on upgrade transitions without re-firing on join/seek.
+    known_upgrades: BTreeMap<SlotId, (bool, bool)>,
     aims: Aims,
     arms: Arms,
     /// The timeline all of it belongs to.
@@ -509,6 +512,7 @@ impl EffectStage {
         self.repeats.clear();
         self.pending_spreads.clear();
         self.known_units.clear();
+        self.known_upgrades.clear();
         self.worn_units.clear();
         self.aims.clear();
         self.arms = Arms::default();

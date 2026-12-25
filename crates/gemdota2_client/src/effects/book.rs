@@ -347,8 +347,8 @@ mod tests {
 
     #[test]
     fn orb_keyed_ability_values_read_matching_orb_rank() {
-        let meteor = Inflictor::Ability(AbilityId::CHAOS_METEOR);
-        let ice_wall = Inflictor::Ability(AbilityId::ICE_WALL);
+        let meteor = Inflictor::Ability(AbilityId::from_key("invoker_chaos_meteor").unwrap());
+        let ice_wall = Inflictor::Ability(AbilityId::from_key("invoker_ice_wall").unwrap());
         // Wex rank 1 -> 465, rank 7 -> 1410.
         assert_eq!(
             value(
@@ -383,21 +383,21 @@ mod tests {
     fn causal_seed_key_is_invariant_to_inserting_removing_or_reordering_unrelated_rows() {
         let target = binding(
             Trigger::Cast,
-            "zuus_arc_lightning",
-            "zuus_arc_lightning",
-            "particles/units/heroes/hero_zuus/zuus_arc_lightning.vpcf",
+            "subject_alpha",
+            "ability_alpha",
+            "particles/test/alpha.vpcf",
         );
         let extra_a = binding(
             Trigger::Cast,
-            "invoker_emp",
-            "invoker_emp",
-            "particles/units/heroes/hero_invoker/invoker_emp.vpcf",
+            "subject_beta",
+            "ability_beta",
+            "particles/test/beta.vpcf",
         );
         let extra_b = binding(
             Trigger::Effect,
-            "modifier_dark_seer_ion_shell",
-            "dark_seer_ion_shell",
-            "particles/units/heroes/hero_dark_seer/dark_seer_ion_shell.vpcf",
+            "effect_gamma",
+            "ability_gamma",
+            "particles/test/gamma.vpcf",
         );
 
         let alone = causal_seed_keys(std::slice::from_ref(&target))[0];
@@ -412,9 +412,9 @@ mod tests {
     fn duplicate_bindings_for_same_tuple_receive_distinct_causal_seed_keys() {
         let first = binding(
             Trigger::Cast,
-            "invoker_ice_wall",
-            "invoker_ice_wall",
-            "particles/units/heroes/hero_invoker/invoker_ice_wall.vpcf",
+            "subject_delta",
+            "ability_delta",
+            "particles/test/delta.vpcf",
         );
         let second = first.clone();
         let keys = causal_seed_keys(&[first, second]);

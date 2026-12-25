@@ -226,6 +226,8 @@ cast	item_fallen_sky	item_fallen_sky	particles/items5_fx/fallen_sky.vpcf	out	0=p
 cast	item_famango	item_famango	particles/items3_fx/mango_active.vpcf	out	0=caster	405
 cast	item_foragers_mana	item_foragers_mana	particles/items8_fx/foragers_kit_buff_mana.vpcf	out	0=caster	84
 cast	item_foragers_stats	item_foragers_stats	particles/items8_fx/foragers_kit_buff_stats.vpcf	out	0=caster	93
+cast	item_force_staff	item_force_staff	particles/items_fx/force_staff.vpcf	after:$push_time	0=target	code
+cast	item_force_staff	item_force_staff	particles/status_fx/status_effect_forcestaff.vpcf	after:$push_time	0=target	code
 cast	item_gem	item_gem	particles/items4_fx/seer_stone.vpcf	out	0=point 1=$duration,$active_radius,0	329
 cast	item_glimmer_cape	item_glimmer_cape	particles/items3_fx/glimmer_cape_initial_flash.vpcf	out	0=still:target	608
 cast	item_guardian_greaves	item_guardian_greaves	particles/items3_fx/warmage.vpcf	out	0=caster	199
@@ -234,6 +236,10 @@ cast	item_guardian_greaves	item_guardian_greaves	particles/items3_fx/warmage_rec
 cast	item_hand_of_midas	item_hand_of_midas	particles/items2_fx/hand_of_midas.vpcf	out	0=target 1=caster@attach_hitloc	500
 cast	item_heavy_blade	item_heavy_blade	particles/units/heroes/hero_brewmaster/brewmaster_dispel_magic.vpcf	out	0=point 1=$radius,0,0	29
 cast	item_holy_locket	item_holy_locket	particles/items2_fx/holy_locket_cast.vpcf	out	0=caster@attach_attack1 1=target@attach_hitloc	249
+cast	item_hurricane_pike	item_hurricane_pike	particles/items_fx/force_staff.vpcf	after:$push_time	0=target	code
+cast	item_hurricane_pike	item_hurricane_pike	particles/status_fx/status_effect_forcestaff.vpcf	after:$push_time	0=target	code
+cast	item_hurricane_pike	item_hurricane_pike	particles/items_fx/force_staff.vpcf	after:$push_time foes	0=caster	code
+cast	item_hurricane_pike	item_hurricane_pike	particles/status_fx/status_effect_forcestaff.vpcf	after:$push_time foes	0=caster	code
 cast	item_jidi_pollen_bag	item_jidi_pollen_bag	particles/items5_fx/jidi_pollen_bag.vpcf	out	0=caster 2=2700,3600,0.2	326
 cast	item_kobold_cup	item_kobold_cup	particles/items5_fx/kobold_cup_caster_aoe.vpcf	out	0=caster 1=$buff_radius,$buff_duration,0	606
 cast	item_magic_stick	item_magic_stick	particles/items2_fx/magic_stick.vpcf	out	0=caster	534
@@ -587,7 +593,7 @@ cast	zuus_lightning_bolt	zuus_lightning_bolt	particles/units/heroes/hero_zuus/zu
 cast	zuus_lightning_bolt	zuus_lightning_bolt	particles/units/heroes/hero_zuus/zuus_static_field.vpcf	out	0=target	8
 cast	zuus_thundergods_wrath	zuus_thundergods_wrath	particles/units/heroes/hero_zeus/zues_kill_empty.vpcf	out	1=target 2=target@attach_hitloc	14
 cast	zuus_thundergods_wrath	zuus_thundergods_wrath	particles/units/heroes/hero_zuus/zuus_thundergods_wrath.vpcf	out	1=target@attach_hitloc	113
-effect	modifier_abaddon_aphotic_shield	abaddon_aphotic_shield	particles/units/heroes/hero_abaddon/abaddon_aphotic_shield.vpcf	effect	0=bearer@attach_hitloc	code
+effect	modifier_abaddon_aphotic_shield	abaddon_aphotic_shield	particles/units/heroes/hero_abaddon/abaddon_aphotic_shield.vpcf	effect	0=bearer@attach_hitloc 1=75,0,0	code
 effect	modifier_abaddon_borrowed_time	abaddon_borrowed_time	particles/status_fx/status_effect_abaddon_borrowed_time.vpcf	effect	0=bearer	code
 effect	modifier_abaddon_borrowed_time	abaddon_borrowed_time	particles/units/heroes/hero_abaddon/abaddon_borrowed_time.vpcf	effect	0=bearer	code
 effect	modifier_abaddon_frostmourne_buff	abaddon_frostmourne	particles/units/heroes/hero_abaddon/abaddon_frost_buff.vpcf	effect	0=bearer	code
@@ -938,7 +944,7 @@ effect	modifier_item_diffusal_blade_slow	item_diffusal_blade	particles/items_fx/
 effect	modifier_item_dustofappearance	item_dust	particles/items2_fx/true_sight_debuff.vpcf	effect	0=bearer@overhead	code
 effect	modifier_item_essence_distiller_damage	item_essence_distiller	particles/items6_fx/essence_distiller_damage.vpcf	effect	0=bearer	code
 effect	modifier_item_essence_distiller_heal	item_essence_distiller	particles/items6_fx/essence_distiller_heal.vpcf	effect	0=bearer	code
-effect	modifier_item_glimmer_cape_fade	item_glimmer_cape	particles/items3_fx/glimmer_cape_initial.vpcf	effect	0=bearer	code
+effect	modifier_item_glimmer_cape_fade	item_glimmer_cape	particles/items3_fx/glimmer_cape_initial.vpcf	effect	0=bearer 1=bearer	code
 effect	modifier_item_hydras_breath_poison	item_hydras_breath	particles/items4_fx/hydras_breath_burn_debuff.vpcf	effect	0=bearer	code
 effect	modifier_item_invisibility_edge_windwalk	item_invis_sword	particles/generic_hero_status/status_invisibility_start.vpcf	effect	0=bearer	code
 effect	modifier_item_jidi_pollen_bag	item_jidi_pollen_bag	particles/items5_fx/jidi_pollen_bag_debuff.vpcf	effect	0=bearer 1=bearer@attach_head 2=bearer@attach_hitloc	code
@@ -956,10 +962,10 @@ effect	modifier_item_nullifier_mute	item_nullifier	particles/status_fx/status_ef
 effect	modifier_item_orb_of_venom_slow	item_orb_of_venom	particles/items2_fx/orb_of_venom.vpcf	effect	0=bearer	code
 effect	modifier_item_overwhelming_blink_debuff	item_overwhelming_blink	particles/status_fx/status_effect_brewmaster_thunder_clap.vpcf	effect	0=bearer	code
 effect	modifier_item_overwhelming_blink_debuff	item_overwhelming_blink	particles/units/heroes/hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf	effect	0=bearer	code
-effect	modifier_item_pavise_shield	item_solar_crest	particles/items2_fx/pavise_friend.vpcf	effect	0=bearer@overhead 1=bearer	code
+effect	modifier_item_pavise_shield	-	particles/items2_fx/pavise_friend.vpcf	effect	0=bearer@overhead 1=bearer	code
 effect	modifier_item_phase_boots_active	item_phase_boots	particles/items2_fx/phase_boots.vpcf	effect	0=bearer	code
 effect	modifier_item_phylactery_slow	item_phylactery	particles/generic_gameplay/generic_slowed_cold.vpcf	effect	0=bearer	code
-effect	modifier_item_pipe_barrier	item_pipe	particles/items2_fx/pipe_of_insight_v2.vpcf	effect	0=bearer@overhead 1=bearer	225
+effect	modifier_item_pipe_barrier	item_pipe	particles/items2_fx/pipe_of_insight_v2.vpcf	effect	0=bearer@overhead 1=bearer 2=125,0,0	225
 effect	modifier_item_radiance_debuff	item_radiance	particles/items2_fx/radiance.vpcf	effect	0=bearer 1=caster	code
 effect	modifier_item_rattlecage_slow	item_rattlecage	particles/units/heroes/hero_sniper/sniper_headshot_slow_caster.vpcf	effect	0=bearer 1=caster@attach_hitloc	code
 effect	modifier_item_satanic_unholy	item_satanic	particles/items2_fx/satanic_buff.vpcf	effect	0=bearer	code
@@ -2057,3 +2063,6 @@ orb	item_devastator	item_devastator	particles/items_fx/parasma/parasma_base.vpcf
 orb	item_skadi	item_skadi	particles/items2_fx/skadi_projectile.vpcf	flight	-	code
 orb	item_witch_blade	item_witch_blade	particles/items_fx/witch_blade/witch_blade_base.vpcf	flight	-	code
 ready	kunkka_tidebringer	kunkka_tidebringer	particles/units/heroes/hero_kunkka/kunkka_weapon_tidebringer.vpcf	effect	0=caster@attach_tidebringer 2=caster@attach_sword	code
+bought	item_ultimate_scepter	-	particles/items4_fx/scepter_aura.vpcf	after:3	0=bearer	code
+bought	item_ultimate_scepter_2	-	particles/items4_fx/scepter_aura.vpcf	after:3	0=bearer	code
+bought	item_aghanims_shard	-	particles/items_fx/aghanims_shard.vpcf	after:3	0=bearer	code

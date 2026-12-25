@@ -287,6 +287,9 @@ impl EffectStage {
             let Some((on, inflictor, mut parties)) = act_of(fact.event(), view, terrain) else {
                 continue;
             };
+            if let EventKind::ItemBought { slot, item } = fact.event() {
+                self.note_bought_upgrade(*slot, *item);
+            }
             let struck = parties.target.and_then(|unit| self.known_units.get(&unit));
             parties.target_stood = struck.copied();
             if on == Trigger::Hit {
@@ -729,6 +732,8 @@ impl EffectStage {
         let units = units.map(|unit| (unit.observation().id, figures.stance(&unit)));
         self.known_units = units.collect();
         let known: Causes = present.keys().copied().collect();
+        let joins = self.causes.is_none();
+        self.sync_upgrades(figures, micros, joins);
         let before = self.causes.replace(known).unwrap_or_default();
         for (&cause, &(parties, since)) in &present {
             let (on, subject) = cause.fact(figures);
@@ -780,6 +785,68 @@ impl EffectStage {
         for &cause in before.iter().filter(|cause| !present.contains_key(cause)) {
             self.end_cause(cause, figures, micros);
             self.leave_behind(cause, figures, micros);
+        }
+    }
+
+    /// Records a permanent Scepter/Shard purchase so the frame-level upgrade sync does not
+    /// re-trigger its acquisition cue on the same tick.
+    fn note_bought_upgrade(&mut self, slot: dotaoss_proto::SlotId, item: dotaoss_proto::ItemId) {
+        let upgrade = dotaoss_core::item_def(item)
+            .and_then(|def| def.permanent)
+            .map(|perm| perm.upgrade);
+        let is_scepter = item == dotaoss_core::SCEPTER_ITEM
+            || upgrade == Some(dotaoss_core::HeroUpgrade::Scepter);
+        let is_shard =
+            item == dotaoss_core::SHARD_ITEM || upgrade == Some(dotaoss_core::HeroUpgrade::Shard);
+        if is_scepter || is_shard {
+            let entry = self.known_upgrades.entry(slot).or_default();
+            entry.0 |= is_scepter;
+            entry.1 |= is_shard;
+        }
+    }
+
+    /// Fires `Trigger::Bought` cues when a hero acquires Aghanim's Scepter or Shard through any
+    /// state transition (component assembly, consumed blessing, Roshan drop, or demo toggle).
+    fn sync_upgrades(&mut self, figures: Figures<'_>, micros: i64, joins: bool) {
+        let mut acquired = Vec::new();
+        for player in figures.around.frame.players() {
+            let has_scepter = player.scepter_active == Some(true)
+                || player.upgrades.is_some_and(|u| u.scepter_blessing);
+            let has_shard = player.upgrades.is_some_and(|u| u.shard);
+            let prev = self
+                .known_upgrades
+                .insert(player.slot, (has_scepter, has_shard));
+            if joins {
+                continue;
+            }
+            let (prev_scepter, prev_shard) = prev.unwrap_or((false, false));
+            let Some(unit_id) = player.unit else {
+                continue;
+            };
+            if !prev_scepter && has_scepter {
+                acquired.push((unit_id, dotaoss_core::SCEPTER_ITEM));
+            }
+            if !prev_shard && has_shard {
+                acquired.push((unit_id, dotaoss_core::SHARD_ITEM));
+            }
+        }
+        for (unit_id, item) in acquired {
+            let unit = figures.unit(Some(unit_id));
+            let parties = Parties {
+                caster: Some(unit_id),
+                bearer: Some(unit_id),
+                is_copy: unit.is_some_and(is_copy),
+                orbs: orbs_of(unit),
+                has_shard: has_shard_in_frame(figures, Some(unit_id)),
+                ..Parties::default()
+            };
+            self.start_cues(
+                Trigger::Bought,
+                Subject::Item(item),
+                parties,
+                None,
+                [micros; 2],
+            );
         }
     }
 
@@ -2009,7 +2076,7 @@ mod tests {
 
     #[test]
     fn scaled_amount_scales_ability_and_ground_radius_values() {
-        let dark_seer = Some(Inflictor::Ability(AbilityId::WALL_OF_REPLICA));
+        let dark_seer = AbilityId::from_key("dark_seer_wall_of_replica").map(Inflictor::Ability);
         let half = Amount::Scaled(Scaled {
             name: "width".to_owned(),
             factor: 0.5,
@@ -2065,28 +2132,24 @@ mod tests {
         };
         assert!(lacks_withheld_point(
             &orbit_cue,
-            Some(Inflictor::Ability(AbilityId::THE_CALLING)),
+            AbilityId::from_key("muerta_the_calling").map(Inflictor::Ability),
             &withheld,
         ));
         assert!(lacks_withheld_point(
             &wall_cue,
-            Some(Inflictor::Ability(AbilityId::WALL_OF_REPLICA)),
+            AbilityId::from_key("dark_seer_wall_of_replica").map(Inflictor::Ability),
             &withheld,
         ));
 
-        // Unit-orbiting modifier (e.g. Luna Lunar Orbit) orbits `bearer`, so it does not require `point`.
-        let unit_orbit = cue_with(
-            Trigger::Effect,
-            "modifier_luna_moon_glaive_shield",
-            orbit_cue.points,
-        );
+        // Unit-orbiting effect orbits `bearer`, so it does not require `point`.
+        let unit_orbit = cue_with(Trigger::Effect, "unit_orbit_effect", orbit_cue.points);
         let worn = Parties {
             bearer: Some(EntityId::new(3, 0)),
             ..Parties::default()
         };
         assert!(!lacks_withheld_point(
             &unit_orbit,
-            Some(Inflictor::Ability(AbilityId::LUNAR_ORBIT)),
+            AbilityId::from_key("luna_lunar_orbit").map(Inflictor::Ability),
             &worn,
         ));
     }
@@ -2116,7 +2179,7 @@ mod tests {
         };
         assert!(lacks_withheld_point(
             &sun_strike,
-            Some(Inflictor::Ability(AbilityId::SUN_STRIKE)),
+            AbilityId::from_key("invoker_sun_strike").map(Inflictor::Ability),
             &withheld,
         ));
 
@@ -2126,7 +2189,7 @@ mod tests {
         };
         assert!(!lacks_withheld_point(
             &sun_strike,
-            Some(Inflictor::Ability(AbilityId::SUN_STRIKE)),
+            AbilityId::from_key("invoker_sun_strike").map(Inflictor::Ability),
             &with_point,
         ));
 
@@ -2134,7 +2197,7 @@ mod tests {
         let implicit_point = cue_with(Trigger::Cast, "snapfire_mortimer_kisses", vec![]);
         assert!(lacks_withheld_point(
             &implicit_point,
-            Some(Inflictor::Ability(AbilityId::MORTIMER_KISSES)),
+            AbilityId::from_key("snapfire_mortimer_kisses").map(Inflictor::Ability),
             &withheld,
         ));
     }

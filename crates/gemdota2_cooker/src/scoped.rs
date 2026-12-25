@@ -1323,6 +1323,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         Ok((model, facts))
     })?;
     let model_facts: BTreeMap<String, ModelFacts> = model_facts.into_iter().collect();
+    let orb_projectiles: BTreeMap<String, String> = cues::rows()?
+        .into_iter()
+        .filter(|row| row.cue.on == gemdota2_assets::Trigger::Orb)
+        .map(|row| (row.cue.subject, row.system))
+        .collect();
     let mut unit_combat_meta: Vec<UnitCombatMeta> = Vec::new();
     for template in catalog.iter() {
         let facts = cooked_models
@@ -1345,9 +1350,18 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
         let mut projectile_path = None;
         let mut projectile_set = None;
+        let innate_orb = template.hero.is_none().then(|| {
+            template
+                .innate_abilities
+                .iter()
+                .find_map(|ab| orb_projectiles.get(ab).map(String::as_str))
+        });
+        let raw_proj = innate_orb
+            .flatten()
+            .or(template.projectile_model.as_deref());
         if options.include_particles
             && cooked_appearances.contains(&template.name)
-            && let Some(raw_proj) = template.projectile_model.as_deref()
+            && let Some(raw_proj) = raw_proj
         {
             let norm = normalize_asset_path(raw_proj);
             if install.contains_resource(&norm) {

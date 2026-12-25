@@ -50,6 +50,8 @@ pub struct UnitTemplate {
     pub idle_expression: Option<String>,
     /// Auto-attack `.vpcf` projectile path from Dota KV `ProjectileModel`.
     pub projectile_model: Option<String>,
+    /// Slotted `Ability1..N` keys declared on non-hero unit scripts (`npc_units.txt`).
+    pub innate_abilities: Vec<String>,
 }
 
 #[derive(Default)]
@@ -148,6 +150,21 @@ impl Catalog {
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && *s != "0")
                 .map(str::to_owned);
+            let innate_abilities = if is_hero {
+                Vec::new()
+            } else {
+                let mut slots: Vec<(u8, String)> = entry
+                    .children()
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let slot = k.strip_prefix("Ability")?.parse::<u8>().ok()?;
+                        let ab = v.as_str()?.trim();
+                        (!ab.is_empty()).then(|| (slot, ab.to_owned()))
+                    })
+                    .collect();
+                slots.sort_unstable_by_key(|(slot, _)| *slot);
+                slots.into_iter().map(|(_, ab)| ab).collect()
+            };
             catalog.templates.push(UnitTemplate {
                 id: TemplateId::named(name),
                 name: name.to_owned(),
@@ -182,6 +199,7 @@ impl Catalog {
                     .filter(|scene| !scene.is_empty())
                     .map(str::to_owned),
                 projectile_model,
+                innate_abilities,
             });
         }
         Ok(catalog)
@@ -259,6 +277,7 @@ impl Catalog {
                     windup_particles: Vec::new(),
                     objective_poses: Vec::new(),
                     projectile_model: None,
+                    innate_abilities: Vec::new(),
                 });
             }
         }
