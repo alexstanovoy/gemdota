@@ -5,6 +5,9 @@ use dotaoss_proto::{EntityId, HeroId, UnitTemplateId};
 
 /// How many groups the keys call.
 pub const GROUPS: usize = 10;
+/// Two presses of one key, or on one unit, within this time look at what they took in hand. In build 7029
+/// 0.45 s from press to press were seen to do it and 0.58 s not to, so the limit is between them.
+pub const DOUBLE_PRESS_NANOS: u64 = 500_000_000;
 /// How many units can be in hand at once.
 const MOST: usize = 64;
 

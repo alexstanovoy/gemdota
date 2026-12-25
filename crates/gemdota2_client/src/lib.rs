@@ -61,10 +61,11 @@ use gemdota2_draw::{
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, CourierCommand,
-    FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input, InputError, InputRouter, Instant,
-    KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion, PanoramaError, Phase,
-    PickError, Picker, PointerError, PointerInput, SelectionScreen, Soundtrack, Speed, TerrainGrid,
-    Tick, TickContext, TickRate, WHEEL_DOWN, WHEEL_UP, WorldError, WorldFrame,
+    DOUBLE_PRESS_NANOS, FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input, InputError,
+    InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion,
+    PanoramaError, Phase, PickError, Picker, PointerError, PointerInput, SelectionScreen,
+    Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WHEEL_DOWN, WHEEL_UP, WorldError,
+    WorldFrame,
 };
 use gemdota2_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -4207,7 +4208,7 @@ impl Client {
     fn look_at_selected(&mut self, at: Instant, key: SelectKey) {
         let last = self.last_select_key_tap.replace((key, at));
         let is_double = last.is_some_and(|(last, since)| {
-            last == key && at.nanos().saturating_sub(since.nanos()) <= 400_000_000
+            last == key && at.nanos().saturating_sub(since.nanos()) <= DOUBLE_PRESS_NANOS
         });
         if !is_double {
             return;

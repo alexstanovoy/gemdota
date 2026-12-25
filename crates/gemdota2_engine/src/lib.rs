@@ -56,7 +56,7 @@ pub mod api {
     pub use super::sound::{
         Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage, UnitSpeech,
     };
-    pub use super::squad::{GROUPS, GroupAct, Squad, SquadRules};
+    pub use super::squad::{DOUBLE_PRESS_NANOS, GROUPS, GroupAct, Squad, SquadRules};
     pub use super::ui::{
         AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, Gift, HeroBonusContext,
         HeroDemoArt, HeroMark, HeroMarks, HudPress, ItemFaces, MatchHud, MinimapIcons, Purchase,

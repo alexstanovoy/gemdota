@@ -1,7 +1,7 @@
 //! What the list of bodies and the strip of units in hand show, and what a press on them does.
 use super::HudPress;
 use crate::api::{Input, Instant, Presented, WorldFrame};
-use crate::squad::Squad;
+use crate::squad::{DOUBLE_PRESS_NANOS, Squad};
 use alloc::{sync::Arc, vec::Vec};
 use dotaoss_proto::{EntityId, UnitView, Vec2};
 use gemdota2_ui::{ActionId, hud};
@@ -9,8 +9,6 @@ use gemdota2_ui::{ActionId, hud};
 const BODY_BASE: u32 = (1 << 21) + 16;
 const CELL_BASE: u32 = (1 << 21) + 64;
 const PAGE_BASE: u32 = (1 << 21) + 128;
-/// Two presses on one unit within this time look at it.
-const DOUBLE_PRESS_NANOS: u64 = 400_000_000;
 
 #[derive(Clone)]
 struct Shown {

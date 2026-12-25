@@ -884,6 +884,56 @@ fn the_second_press_of_a_key_of_a_group_looks_at_it() {
     );
 }
 
+/// Filmed for the key: 0.45 s from press to press look at the group, and 0.58 s do not.
+#[test]
+fn a_second_press_counts_for_as_long_as_in_the_game() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    let own = own_hero(&screen);
+    let clone = named(&screen, "meepo").into_iter().find(|&id| id != own);
+    let clone = clone.expect("a clone");
+    give_order(&mut screen, clone, Vec2::from_ints(1500, 1500));
+    tap(&mut screen, "Digit3", CTRL);
+    wait(&mut screen, 400);
+    let key = |screen: &mut Screen| {
+        screen.key("Digit3", BARE, true);
+        screen.key("Digit3", BARE, false);
+    };
+    let row = (0..5).find(|&at| {
+        let row = row(&screen, at);
+        press(&mut screen, row);
+        hand(&screen).1 == Some(clone)
+    });
+    let pixel = middle(
+        &screen,
+        self::row(&screen, row.expect("a row of the clone")),
+    );
+    let row = |screen: &mut Screen| {
+        screen.hand(Gesture::Down, pixel);
+        screen.hand(Gesture::Up, pixel);
+    };
+    let presses: [&dyn Fn(&mut Screen); 2] = [&key, &row];
+    for (what, press) in ["the key", "the row"].into_iter().zip(presses) {
+        for (frames, looks) in [(27, true), (35, false)] {
+            for _ in 0..2 {
+                tap(&mut screen, "F1", BARE);
+            }
+            wait(&mut screen, 60);
+            press(&mut screen);
+            wait(&mut screen, frames);
+            press(&mut screen);
+            wait(&mut screen, 40);
+            let place = units(&screen).into_iter().find(|unit| unit.id == clone);
+            let away = distance(looked_at(&screen), place.expect("the clone lives").pos);
+            expect_that(
+                (what, frames, away, hand(&screen).1),
+                hand(&screen).1 == Some(clone) && (away < 400) == looks,
+                "0.45 s look at the clone and 0.58 s only take it",
+            );
+        }
+    }
+}
+
 #[test]
 fn a_group_finds_the_second_body_of_a_hero_when_it_comes_back() {
     let _gpu = super::gpu_permit();
