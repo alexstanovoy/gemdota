@@ -206,7 +206,6 @@ impl NativeHarness {
             Match::network()
         };
         let mut presenter = Presenter::new(session, base, spec.viewport);
-        presenter.client_mut().set_up_as_filmed();
         let fresh = decode_pack_any(&spec.pack_dir, current_hash(&spec.pack_dir)?)?;
         mount_loaded_pack(presenter.client_mut(), base, &fresh)?;
         let cap_spec = spec.to_capture_spec();
@@ -241,7 +240,6 @@ impl CaptureBackend for NativeHarness {
             Match::network()
         };
         let mut presenter = Presenter::new(session, base, spec.viewport);
-        presenter.client_mut().set_up_as_filmed();
         let loaded = load_pack_cached(&spec.pack_dir)?;
         mount_loaded_pack(presenter.client_mut(), base, &loaded)?;
         let cap_spec = spec.to_capture_spec();
@@ -303,7 +301,6 @@ impl CaptureBackend for NativeHarness {
                 Match::network()
             };
             let mut presenter = Presenter::new(match_session, base, spec.viewport);
-            presenter.client_mut().set_up_as_filmed();
             mount_loaded_pack(presenter.client_mut(), base, &loaded_packs[idx])?;
             presenter.set_hydration_cache(Arc::clone(&hyd_caches[idx]));
             prepare_capture_cpu(presenter, base, spec.to_capture_spec())

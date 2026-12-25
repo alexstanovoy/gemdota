@@ -786,10 +786,18 @@ fn the_settings_of_several_units_change_who_is_in_hand_and_who_obeys() {
     expect_toggle(&mut screen, HANDS[2], joins, [false, true]);
 }
 
+/// The part of the minimap that lies on the screen, in whole pixels.
 fn minimap(screen: &Screen) -> [usize; 4] {
     let ui = screen.ui();
     let id = ui.resolve(ui.root(), "minimap").expect("a minimap");
-    place_of(ui, id)
+    let bounds = ui.panel(id).unwrap().geometry.bounds();
+    let px = |unit: gemdota2_ui::LayoutUnit| (unit.raw() + 32).div_euclid(64);
+    let [across, down] = screen.size.map(|side| side as i32);
+    let x0 = px(bounds.origin[0]).clamp(0, across);
+    let y0 = px(bounds.origin[1]).clamp(0, down);
+    let x1 = px(bounds.origin[0] + bounds.size[0]).clamp(x0, across);
+    let y1 = px(bounds.origin[1] + bounds.size[1]).clamp(y0, down);
+    [x0, y0, x1 - x0, y1 - y0].map(|n| n as usize)
 }
 
 /// The pictures on the minimap with their widths, back to front, of what stands where the hero does.
@@ -819,14 +827,43 @@ fn marks_of_hero(screen: &Screen) -> Vec<(String, i32)> {
 fn the_settings_of_the_minimap_change_its_place_size_and_marks() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of("npc_dota_hero_furion");
-    let there_and_back = [To::Choice("0"), To::Choice("1")];
-    let is_on_the_right = |screen: &mut Screen| (960..1920).contains(&minimap(screen)[0]);
+    let there_and_back = [To::Choice("1"), To::Choice("0")];
+    let layout = |screen: &mut Screen| {
+        let ui = screen.ui();
+        let on_right = |panel: PanelId| {
+            let row = ui.panel(panel).expect("panel exists");
+            expect_that(&row.name, row.geometry.visible, "the panel is shown");
+            let bounds = row.geometry.bounds();
+            let center_q6 = bounds.origin[0].raw() + bounds.size[0].raw() / 2;
+            center_q6 > 960 * 64
+        };
+        let minimap_panel = ui.resolve(ui.root(), "minimap").expect("a minimap");
+        let demo_root = ui
+            .resolve(ui.root(), "HudHeroDemoRoot")
+            .expect("the demo panel");
+        let demo_panel = ui
+            .resolve(demo_root, "SpawnUnitsCategory")
+            .expect("the spawn section of the demo panel");
+        let shop_panel = ui.resolve(ui.root(), "quickbuy").expect("the shop dock");
+        let flipped = ui
+            .panel(ui.root())
+            .expect("hud root")
+            .classes
+            .iter()
+            .any(|class| class == "HUDFlipped");
+        (
+            flipped,
+            on_right(minimap_panel),
+            on_right(demo_panel),
+            on_right(shop_panel),
+        )
+    };
     expect_change(
         &mut screen,
         MINIMAP[0],
         there_and_back,
-        is_on_the_right,
-        [true, false],
+        layout,
+        [(false, false, false, true), (true, true, true, false)],
     );
     let width = |screen: &mut Screen| minimap(screen)[2];
     let usual = width(&mut screen);
@@ -1628,7 +1665,9 @@ const FRESH: [(&str, &str); 117] = [
     ("dota_minimap_primary_option", "1"),
     ("dota_minimap_secondary_option", "0"),
     ("dota_minimap_background_option", "1"),
-    ("dota_minimap_position_option", "1"),
+    // Standard Dota 2 defaults to the minimap and Hero Demo panel on the left ("0") and the shop
+    // on the right, unlike the raw offline console default of "1".
+    ("dota_minimap_position_option", "0"),
     ("dota_hud_extra_large_minimap", "false"),
     ("dota_minimap_hero_size", "100%"),
     ("dota_minimap_misclick_time", "0.20"),
@@ -1834,4 +1873,242 @@ fn nothing_is_offered_that_no_test_here_changes() {
         shown,
         Expected::contract("the settings of the tests above", tested),
     );
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::super::{hud_heroes::demo_pack_dir, screen::look_at_page};
+    use super::*;
+    use gemdota2_testkit::capture::PlayedPage;
+
+    const SCREEN: [u32; 2] = [1920, 1080];
+    const ASIDE: [u32; 2] = [960, 700];
+
+    fn mean_diff(a: &[[u8; 3]], b: &[[u8; 3]]) -> f32 {
+        let total: usize = a
+            .iter()
+            .zip(b)
+            .flat_map(|(x, y)| (0..3).map(move |n| usize::from(x[n].abs_diff(y[n]))))
+            .sum();
+        total as f32 / (3 * a.len().max(1)) as f32
+    }
+
+    fn hud_layout(screen: &Screen) -> (bool, bool, bool, bool, [[usize; 4]; 3]) {
+        let ui = screen.ui();
+        let on_right = |panel: PanelId| {
+            let row = ui.panel(panel).expect("panel exists");
+            expect_that(&row.name, row.geometry.visible, "the panel is shown");
+            let bounds = row.geometry.bounds();
+            let center_q6 = bounds.origin[0].raw() + bounds.size[0].raw() / 2;
+            center_q6 > 960 * 64
+        };
+        let minimap_panel = ui.resolve(ui.root(), "minimap").expect("a minimap");
+        let demo_root = ui
+            .resolve(ui.root(), "HudHeroDemoRoot")
+            .expect("the demo panel");
+        let demo_panel = ui
+            .resolve(demo_root, "SpawnUnitsCategory")
+            .expect("the spawn section of the demo panel");
+        let quickbuy = ui.resolve(ui.root(), "quickbuy").expect("the shop dock");
+        let shop_button = ui.resolve(quickbuy, "ShopButton").expect("the shop button");
+        let flipped = ui
+            .panel(ui.root())
+            .expect("hud root")
+            .classes
+            .iter()
+            .any(|class| class == "HUDFlipped");
+        let regions = [
+            minimap(screen),
+            place_of(ui, demo_panel),
+            place_of(ui, shop_button),
+        ];
+        (
+            flipped,
+            on_right(minimap_panel),
+            on_right(demo_panel),
+            on_right(quickbuy),
+            regions,
+        )
+    }
+
+    /// Clicks the HUD settings gear, navigates to `dota_minimap_position_option` via the settings
+    /// sidebar, chooses `choice`, and closes Settings with Escape on both native twin and browser.
+    fn choose_minimap_side(twin: &mut Screen, page: &mut PlayedPage, choice: &str) {
+        let gear = twin.middle_of(&["MenuButtons", "SettingsButton"]);
+        press_at(twin, gear);
+        wait(twin, 30);
+        page.click(gear).expect("open settings in browser");
+        page.frames(30).expect("let settings open");
+
+        let (sec_btn, sub_btn) = {
+            let ui = twin.ui();
+            let body = ui.resolve(ui.root(), "SettingsBody").expect("SettingsBody");
+            let target = field(twin, MINIMAP[0]).panel;
+            let chain: Vec<PanelId> =
+                std::iter::successors(Some(target), |&id| ui.panel(id).unwrap().parent).collect();
+            let sec_pos = chain
+                .iter()
+                .position(|&id| ui.panel(id).unwrap().parent == Some(body))
+                .expect("setting inside a section");
+            let section = chain[sec_pos];
+            let sections: Vec<PanelId> = ui
+                .descendants(body)
+                .unwrap()
+                .iter()
+                .filter(|p| p.parent == Some(body) && p.attr("section").is_some())
+                .map(|p| p.id)
+                .collect();
+            let n = sections
+                .iter()
+                .position(|&id| id == section)
+                .expect("section index");
+            let subs: Vec<PanelId> = ui
+                .descendants(section)
+                .unwrap()
+                .iter()
+                .filter(|p| {
+                    p.parent == Some(section)
+                        && p.attr("subsection").is_some()
+                        && p.attr("exclude_navigation") != Some("true")
+                })
+                .map(|p| p.id)
+                .collect();
+            let m = chain
+                .iter()
+                .find_map(|id| subs.iter().position(|sub| sub == id));
+            (
+                format!("Section{n}"),
+                m.map(|m| format!("SubSection{n}_{m}")),
+            )
+        };
+
+        let sec_px = twin.middle_of(&[&sec_btn, "SectionButton"]);
+        press_at(twin, sec_px);
+        wait(twin, 15);
+        page.click(sec_px).expect("select settings section");
+        page.frames(15).expect("let section open");
+
+        if let Some(sub_btn) = sub_btn {
+            let sub_px = twin.middle_of(&[&sub_btn, "SubSectionButton"]);
+            press_at(twin, sub_px);
+            wait(twin, 15);
+            page.click(sub_px).expect("select minimap subsection");
+            page.frames(15).expect("let subsection scroll");
+        }
+
+        let radio = {
+            let setting = field(twin, MINIMAP[0]);
+            let FieldKind::Choice(choices) = setting.kind else {
+                panic!("dota_minimap_position_option must be a choice");
+            };
+            let id = choices
+                .iter()
+                .find(|(_, value)| value == choice)
+                .unwrap_or_else(|| panic!("missing minimap choice {choice}"))
+                .0;
+            let [x, y, _, height] = place_of(twin.ui(), id);
+            [(x + 12) as u32, (y + height / 2) as u32]
+        };
+        press_at(twin, radio);
+        wait(twin, 15);
+        page.click(radio).expect("choose minimap side in browser");
+        page.frames(15).expect("let minimap choice apply");
+
+        tap(twin, "Escape", BARE);
+        wait(twin, 30);
+        page.key("Escape", "Escape")
+            .expect("close settings in browser");
+        page.frames(30).expect("let settings close");
+        twin.hand(Gesture::Move, ASIDE);
+        wait(twin, 20);
+        page.point(ASIDE).expect("park pointer away");
+        page.frames(20).expect("let HUD settle");
+    }
+
+    /// A fresh browser opens Hero Demo with the minimap and demo panel on the left and the shop
+    /// on the right, flips all three cleanly when `dota_minimap_position_option` is set to `"1"`,
+    /// and restores them cleanly on `"0"`.
+    #[test]
+    fn the_minimap_and_demo_panel_start_on_the_left_and_flip_in_a_browser() {
+        let _gpu = super::super::gpu_permit();
+        let pack = demo_pack_dir();
+        let mut twin = Screen::with_menu(pack, SCREEN);
+        twin.play_demo(HeroId::AXE);
+        twin.hand(Gesture::Move, ASIDE);
+        wait(&mut twin, 30);
+
+        let mut page = PlayedPage::open(pack, "&mode=demo&hero=axe", SCREEN)
+            .expect("open fresh Hero Demo in a browser");
+        page.point(ASIDE).expect("park pointer away");
+        page.frames(30).expect("let fresh Hero Demo settle");
+
+        let (fl0, mm0, dm0, sh0, left_regions) = hud_layout(&twin);
+        expect(
+            (fl0, mm0, dm0, sh0),
+            Expected::contract(
+                "fresh client: HUDFlipped off, minimap left, demo panel left, shop right",
+                (false, false, false, true),
+            ),
+        );
+        let page_left = look_at_page(&mut page, "minimap_default_left", SCREEN);
+        let left_diffs = left_regions.map(|part| mean_diff(&page_left(part), &twin.colours(part)));
+        expect_that(
+            left_diffs,
+            left_diffs.iter().all(|&d| d < 12.0),
+            "browser fresh left layout matches native minimap, demo panel, and shop",
+        );
+
+        choose_minimap_side(&mut twin, &mut page, "1");
+        let (fl1, mm1, dm1, sh1, right_regions) = hud_layout(&twin);
+        expect(
+            (fl1, mm1, dm1, sh1),
+            Expected::contract(
+                "choice 1: HUDFlipped on, minimap right, demo panel right, shop left",
+                (true, true, true, false),
+            ),
+        );
+        let page_right = look_at_page(&mut page, "minimap_flipped_right", SCREEN);
+        let right_diffs =
+            right_regions.map(|part| mean_diff(&page_right(part), &twin.colours(part)));
+        expect_that(
+            right_diffs,
+            right_diffs.iter().all(|&d| d < 12.0),
+            "browser flipped right layout matches native minimap, demo panel, and shop",
+        );
+
+        // Verify the browser canvas itself visibly swapped both sides (minimap, demo panel, shop).
+        let swap_deltas = [
+            mean_diff(&page_left(left_regions[0]), &page_right(left_regions[0])),
+            mean_diff(&page_left(left_regions[1]), &page_right(left_regions[1])),
+            mean_diff(&page_left(right_regions[1]), &page_right(right_regions[1])),
+            mean_diff(&page_left(left_regions[2]), &page_right(left_regions[2])),
+        ];
+        expect_that(
+            swap_deltas,
+            swap_deltas.iter().all(|&d| d > 20.0),
+            "flipping to right visibly moves minimap, demo panel, and shop on the browser canvas",
+        );
+
+        choose_minimap_side(&mut twin, &mut page, "0");
+        let (fl2, mm2, dm2, sh2, restored_regions) = hud_layout(&twin);
+        expect(
+            (fl2, mm2, dm2, sh2, restored_regions),
+            Expected::contract(
+                "choice 0 restores left layout cleanly",
+                (false, false, false, true, left_regions),
+            ),
+        );
+        let page_restored = look_at_page(&mut page, "minimap_restored_left", SCREEN);
+        let restored_diffs =
+            restored_regions.map(|part| mean_diff(&page_restored(part), &twin.colours(part)));
+        expect_that(
+            restored_diffs,
+            restored_diffs.iter().all(|&d| d < 12.0),
+            "browser restored left layout matches native minimap, demo panel, and shop",
+        );
+        expect(
+            page.errors().expect("read browser console"),
+            Expected::contract("zero browser console or page errors", Vec::<String>::new()),
+        );
+    }
 }

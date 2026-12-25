@@ -299,7 +299,6 @@ impl WebCaptureRunner {
             Match::network()
         };
         let mut presenter = Presenter::new(session, base, spec.viewport);
-        presenter.client_mut().set_up_as_filmed();
         let epoch = presenter
             .mount_pack(base, Arc::clone(&rp.pack))
             .map_err(|e| JsValue::from_str(&format!("mount pack: {e}")))?;

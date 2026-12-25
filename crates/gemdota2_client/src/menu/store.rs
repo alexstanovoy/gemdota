@@ -1,7 +1,8 @@
 //! What the settings hold, which of them do something here, and what they say to the rest.
 //!
-//! The values to begin with are those that a fresh client of build 7029 has in force. For some that is
-//! not what its script declares.
+//! The values to begin with are those that a fresh client of build 7029 has in force (some differ
+//! from what its script declares), with `dota_minimap_position_option` set to `"0"` so the minimap
+//! and Hero Demo panel default to the left and the shop to the right as in standard Dota 2 UX.
 use gemdota2_engine::api::{
     CastPreferences, Duration, HeroMark, HeroMarks, OnAlly, OrderRules, SquadRules, UnitSpeech,
     action_hotkey,
@@ -176,7 +177,9 @@ impl SettingsStore {
         self.set_choice("dota_minimap_primary_option", "1");
         self.set_choice("dota_minimap_secondary_option", "0");
         self.set_choice("dota_minimap_background_option", "1");
-        self.set_choice("dota_minimap_position_option", "1");
+        // Standard Dota 2 UX defaults to minimap + Hero Demo panel on the left ("0") and shop on
+        // the right (.HUDFlipped off), whereas the raw offline console default is "1".
+        self.set_choice("dota_minimap_position_option", "0");
         self.set_slider("dota_ability_self_cast_timeout", 600);
         self.set_slider("dota_minimap_hero_size", 600_000);
         self.set_slider("dota_minimap_misclick_time", 200);

@@ -427,7 +427,7 @@ fn no_other_hero_has_a_card_of_spells() {
 fn the_letters_of_the_menu_and_of_a_match_have_room_from_the_start() {
     let _gpu = super::gpu_permit();
     for size in [[1920, 1080], [3840, 2160]] {
-        let mut screen = Screen::with_menu(demo_pack_dir(), size).with_filmed_settings();
+        let mut screen = Screen::with_menu(demo_pack_dir(), size);
         let mut seen = Vec::new();
         let mut look = |screen: &Screen, what: &'static str| {
             let client = screen.presenter.client();

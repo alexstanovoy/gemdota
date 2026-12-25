@@ -2903,8 +2903,8 @@ pub fn run_end_user_web_edge_pan_check(
         // The camera moves with time, not with frames, so on a slow host one pan can run off the
         // map. Start the next one from mid-lane again, with a click on the minimap.
         let recenter = |cdp: &mut CdpClient| -> Result<(), CaptureError> {
-            // The minimap is on the right.
-            let [x, y] = [rw * 0.95, rh * 0.89];
+            // The minimap is on the left.
+            let [x, y] = [rw * 0.05, rh * 0.89];
             cdp.dispatch_mouse("mouseMoved", x, y, "none", 0, 0)?;
             cdp.dispatch_mouse("mousePressed", x, y, "left", 1, 1)?;
             cdp.dispatch_mouse("mouseReleased", x, y, "left", 0, 1)?;
@@ -2922,7 +2922,7 @@ pub fn run_end_user_web_edge_pan_check(
             .map_err(|e| CaptureError::Web(format!("poll hud_border_exit_diff: {e}")))?;
 
         // 4. Active minimap drag onto the right screen border must keep edge-pan suppressed.
-        let mm_x = rw * 0.91;
+        let mm_x = rw * 0.09;
         let mm_y = rh * 0.82;
         cdp.dispatch_mouse("mouseMoved", mm_x, mm_y, "none", 0, 0)?;
         cdp.dispatch_mouse("mousePressed", mm_x, mm_y, "left", 1, 1)?;

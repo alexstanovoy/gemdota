@@ -8,8 +8,7 @@ use gemdota2_testkit::{Expected, expect};
 const SIZE: [u32; 2] = [1920, 1080];
 
 fn demo_of_axe() -> Screen {
-    let mut screen =
-        Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
+    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
     screen.play_demo(HeroId::AXE);
     screen
 }
@@ -247,8 +246,7 @@ fn first_ability(screen: &Screen) -> dotaoss_proto::AbilityView {
 }
 
 fn demo_that_knows(hero: HeroId) -> Screen {
-    let mut screen =
-        Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
+    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
     screen.play_demo(hero);
     screen.act(Action::Learn(AbilitySlot(0)));
     screen
@@ -559,8 +557,7 @@ fn preview(screen: &Screen, places: &[(usize, [i32; 2])]) -> Option<(String, Vec
 fn a_drag_shows_on_the_ground_what_the_cast_will_cover() {
     let _gpu = super::gpu_permit();
     for drag in &DRAGS {
-        let mut screen =
-            Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
+        let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
         screen.play_demo(drag.hero);
         screen.act(Action::Setup(Cheat::Levels { count: 24 }));
         screen.act(Action::Setup(Cheat::MaxAbilities));
@@ -1435,8 +1432,7 @@ fn bars(screen: &Screen) -> Vec<(&'static str, Option<String>, [i32; 2])> {
 #[test]
 fn a_spirit_bear_has_the_bar_of_a_hero_and_a_tower_a_notched_one() {
     let _gpu = super::gpu_permit();
-    let mut screen =
-        Screen::with_menu(menu_pack_dir(native_harness()), SIZE).with_filmed_settings();
+    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
     screen.play_demo(HeroId::LONE_DRUID);
     screen.act(Action::Setup(Cheat::Levels { count: 11 }));
     screen.act(Action::Setup(Cheat::MaxAbilities));

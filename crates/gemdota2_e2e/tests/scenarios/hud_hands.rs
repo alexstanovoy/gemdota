@@ -12,8 +12,7 @@ use gemdota2_present::Modifiers;
 use gemdota2_testkit::{Expected, expect};
 
 fn demo_of_axe() -> Screen {
-    let mut screen =
-        Screen::with_menu(menu_pack_dir(native_harness()), [1920, 1080]).with_filmed_settings();
+    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), [1920, 1080]);
     screen.play_demo(HeroId::AXE);
     screen
 }

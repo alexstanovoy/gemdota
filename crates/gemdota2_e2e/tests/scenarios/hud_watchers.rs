@@ -133,7 +133,7 @@ fn spoil(stretch: &mut [u8]) {
 
 /// A recording that stands still, with the first hero on the HUD.
 fn watch(bytes: Vec<u8>) -> Screen {
-    let mut screen = Screen::with_menu(demo_pack_dir(), [1920, 1080]).with_filmed_settings();
+    let mut screen = Screen::with_menu(demo_pack_dir(), [1920, 1080]);
     let now = at(screen.now);
     let session = Match::recording(bytes, now, Perspective::Spectator).expect("a recording");
     screen.presenter.install_recording_session(now, session);

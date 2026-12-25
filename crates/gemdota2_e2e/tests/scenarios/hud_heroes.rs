@@ -40,7 +40,7 @@ pub(super) fn demo_pack_dir() -> &'static PathBuf {
 }
 
 pub(super) fn demo_of(hero: HeroId) -> Screen {
-    let mut screen = Screen::with_menu(demo_pack_dir(), SIZE).with_filmed_settings();
+    let mut screen = Screen::with_menu(demo_pack_dir(), SIZE);
     screen.play_demo(hero);
     screen
 }

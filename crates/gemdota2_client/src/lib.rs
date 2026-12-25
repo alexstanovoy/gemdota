@@ -2678,14 +2678,6 @@ impl Client {
         self.menu.set_setting(name, on);
     }
 
-    /// The settings of the films that pictures are compared with: they had the minimap put on the
-    /// left, and the game comes with it on the right.
-    #[cfg(feature = "snapshot")]
-    pub fn set_up_as_filmed(&mut self) {
-        self.menu
-            .choose_setting("dota_minimap_position_option", "0");
-    }
-
     /// Choose one of the values of a setting by its stock name, as its row of buttons does.
     #[cfg(feature = "snapshot")]
     pub fn choose_setting(&mut self, name: &str, value: &str) {

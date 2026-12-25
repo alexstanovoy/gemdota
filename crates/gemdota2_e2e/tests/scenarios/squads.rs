@@ -70,6 +70,19 @@ pub(super) fn demo_of(key: &str) -> Screen {
     screen
 }
 
+/// The control-groups films in build 7029 had the minimap and Hero Demo panel on the right (`"1"`),
+/// leaving the `HeroDisplay` rows down the left edge unobstructed and matching the filmed 1px
+/// double-mirror offset of the multi-unit strip.
+fn filmed_demo(key: &str) -> Screen {
+    let mut screen = demo_of(key);
+    screen
+        .presenter
+        .client_mut()
+        .choose_setting("dota_minimap_position_option", "1");
+    wait(&mut screen, 4);
+    screen
+}
+
 pub(super) fn units(screen: &Screen) -> Vec<UnitView> {
     let seen = screen
         .presenter
@@ -247,7 +260,7 @@ const FILMED_DIM: [[i32; 3]; 8] = [
 #[test]
 fn the_bodies_of_a_hero_stand_down_the_left_edge_as_the_game_has_them() {
     let _gpu = super::gpu_permit();
-    let mut screen = demo_of("npc_dota_hero_meepo");
+    let mut screen = filmed_demo("npc_dota_hero_meepo");
     tap(&mut screen, "F1", BARE);
     screen.save("meepo_list");
     let bodies = named(&screen, "meepo");
@@ -330,7 +343,7 @@ fn the_bodies_of_a_hero_stand_down_the_left_edge_as_the_game_has_them() {
 #[test]
 fn a_press_on_a_row_takes_the_body_and_the_second_looks_at_it() {
     let _gpu = super::gpu_permit();
-    let mut screen = demo_of("npc_dota_hero_meepo");
+    let mut screen = filmed_demo("npc_dota_hero_meepo");
     let clone = *named(&screen, "meepo").last().expect("a clone");
     let away = Vec2::from_ints(1500, 1500);
     give_order(&mut screen, clone, away);
@@ -394,7 +407,7 @@ pub(super) fn distance(a: Vec2, b: Vec2) -> i64 {
 #[test]
 fn units_in_hand_take_the_place_of_the_portrait_as_the_game_has_them() {
     let _gpu = super::gpu_permit();
-    let mut screen = demo_of("npc_dota_hero_meepo");
+    let mut screen = filmed_demo("npc_dota_hero_meepo");
     take_all(&mut screen);
     wait(&mut screen, 20);
     screen.save("meepo_strip");
@@ -888,7 +901,7 @@ fn the_second_press_of_a_key_of_a_group_looks_at_it() {
 #[test]
 fn a_second_press_counts_for_as_long_as_in_the_game() {
     let _gpu = super::gpu_permit();
-    let mut screen = demo_of("npc_dota_hero_meepo");
+    let mut screen = filmed_demo("npc_dota_hero_meepo");
     let own = own_hero(&screen);
     let clone = named(&screen, "meepo").into_iter().find(|&id| id != own);
     let clone = clone.expect("a clone");
@@ -937,7 +950,7 @@ fn a_second_press_counts_for_as_long_as_in_the_game() {
 #[test]
 fn a_group_finds_the_second_body_of_a_hero_when_it_comes_back() {
     let _gpu = super::gpu_permit();
-    let mut screen = demo_of("npc_dota_hero_arc_warden");
+    let mut screen = filmed_demo("npc_dota_hero_arc_warden");
     call_double(&mut screen);
     let own = own_hero(&screen);
     expect(
@@ -998,7 +1011,7 @@ fn a_group_finds_the_second_body_of_a_hero_when_it_comes_back() {
 #[test]
 fn the_bear_of_lone_druid_has_a_row_and_its_picture() {
     let _gpu = super::gpu_permit();
-    let mut screen = demo_of("npc_dota_hero_lone_druid");
+    let mut screen = filmed_demo("npc_dota_hero_lone_druid");
     if named(&screen, "bear").is_empty() {
         cast(&mut screen, "lone_druid_spirit_bear", |_| Target::None);
     }

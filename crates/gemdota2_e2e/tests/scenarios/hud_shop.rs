@@ -826,7 +826,7 @@ fn nothing_hangs_out_under_the_heroes_of_the_top_bar() {
     ];
     for (scale, wanted) in cases {
         let size = [1920, 1080].map(|side| side * scale as u32);
-        let mut screen = Screen::with_menu(demo_pack_dir(), size).with_filmed_settings();
+        let mut screen = Screen::with_menu(demo_pack_dir(), size);
         screen.play_demo(HeroId::AXE);
         wait(&mut screen, 20);
         screen.save(&format!("topbar_{}p", size[1]));
@@ -965,8 +965,8 @@ mod chromium {
     use crate::scenarios::screen::look_at_page;
     use gemdota2_testkit::capture::PlayedPage;
 
-    /// The demo as a page opens it, which has the settings of a fresh client: its minimap is on the right,
-    /// and its shop on the left.
+    /// The demo as a page opens it, which has the settings of a fresh client: its minimap is on the left,
+    /// and its shop on the right.
     fn twin_of_page() -> Screen {
         let mut twin = Screen::with_menu(demo_pack_dir(), [1920, 1080]);
         twin.play_demo(HeroId::AXE);
