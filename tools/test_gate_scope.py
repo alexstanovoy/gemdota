@@ -9,16 +9,24 @@ import unittest
 import test_gate_flow as flow
 import gate_scope
 import gate_steps
-from test_gate_flow import COST, EXTENDED, FULL, STANDARD, WASM_CHECK
+from test_gate_flow import (
+    BROWSER_SCENARIO_CALLS,
+    CRATES,
+    EXTENDED,
+    FULL,
+    NATIVE_SCENARIO_CALLS,
+    STANDARD,
+    WASM_CHECK,
+    crate_binary_calls,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OF_CRATES = ("scenarios", "tests", "doc-tests", "clippy")
-STATIC = {name: call for name, call in STANDARD.items() if name not in OF_CRATES}
+STATIC = {name: call for name, call in STANDARD.items() if name not in ("scenarios-build", "scenarios", "tests-build", "tests", "doc-tests", "clippy")}
 AUDIO_PROBE = {name: EXTENDED[name] for name in ("probe-media", "probe-page", "audio-probe")}
-BROWSER = "--test scenarios -- --test-threads=2 --include-ignored ::chromium::"
 BROWSER_UNITS = "--lib -- --test-threads=2 --include-ignored ::chromium::"
-SCENARIOS = "--test scenarios -- --test-threads=12 --include-ignored --skip ::chromium::"
-SKIPPED = f"-- --include-ignored --skip ::chromium:: --skip {COST}"
+SCENARIOS_BUILD = "--test scenarios --no-run --message-format=json-render-diagnostics"
+NO_RUN = "--no-run --message-format=json-render-diagnostics"
 CONSUMERS = ("gemdota2_client", "gemdota2_e2e", "gemdota2_native", "gemdota2_testkit", "gemdota2_web")  # of gemdota2_ui
 WITH_UI = tuple(sorted((*CONSUMERS, "gemdota2_ui")))
 
@@ -35,16 +43,33 @@ def clippy(*names: str) -> str:
     return f"cargo clippy --locked {packages(*names)} --all-targets --all-features --profile test-release -- --no-deps -D warnings"
 
 
-def alone(name: str, targets: str) -> dict[str, str]:
+def binary_calls_for(*names: str) -> tuple[str, ...]:
+    return crate_binary_calls({name: CRATES[name] for name in names})
+
+
+def alone(name: str, targets: str) -> dict[str, str | tuple[str, ...]]:
     """What is checked of one crate."""
-    return {"tests": tests((name,), f"{targets} {SKIPPED}"), "doc-tests": tests((name,), "--doc"), "clippy": clippy(name)}
+    return {
+        "tests-build": tests((name,), f"{targets} {NO_RUN}"),
+        "tests": binary_calls_for(name),
+        "doc-tests": tests((name,), "--doc"),
+        "clippy": clippy(name),
+    }
 
 
 OF_UI = alone("gemdota2_ui", "--lib --test ui")
-OF_CONSUMERS = {
-    "scenarios": tests(WITH_UI, SCENARIOS), "tests": tests(CONSUMERS, f"--lib --bins {SKIPPED}"),
-    "doc-tests": tests(CONSUMERS, "--doc"), "clippy": clippy(*CONSUMERS), "provenance": EXTENDED["provenance"], "capture-build": EXTENDED["capture-build"],
-    "browser-tests": tests(WITH_UI, BROWSER), "browser-units": tests(WITH_UI, BROWSER_UNITS), **AUDIO_PROBE,
+OF_CONSUMERS: dict[str, str | tuple[str, ...]] = {
+    "scenarios-build": tests(WITH_UI, SCENARIOS_BUILD),
+    "scenarios": NATIVE_SCENARIO_CALLS,
+    "tests-build": tests(CONSUMERS, f"--lib --bins {NO_RUN}"),
+    "tests": binary_calls_for(*CONSUMERS),
+    "doc-tests": tests(CONSUMERS, "--doc"),
+    "clippy": clippy(*CONSUMERS),
+    "provenance": EXTENDED["provenance"],
+    "capture-build": EXTENDED["capture-build"],
+    "browser-tests": BROWSER_SCENARIO_CALLS,
+    "browser-units": tests(WITH_UI, BROWSER_UNITS),
+    **AUDIO_PROBE,
 }
 
 
@@ -93,19 +118,33 @@ class ChangeOfACrate(flow.GateRepository):
     def test_standard_runs_the_scenarios_when_they_changed_and_the_tests_of_no_other_crate(self):
         self.back()
         self.write("crates/gemdota2_e2e/tests/scenarios.rs", "fn changed() {}\n")
-        self.assertEqual(self.passes(), self.calls(STATIC, {"scenarios": tests(("gemdota2_e2e",), SCENARIOS), "clippy": clippy("gemdota2_e2e")}))
+        self.assertEqual(self.passes(), self.calls(STATIC, {
+            "scenarios-build": tests(("gemdota2_e2e",), SCENARIOS_BUILD),
+            "scenarios": NATIVE_SCENARIO_CALLS,
+            "clippy": clippy("gemdota2_e2e"),
+        }))
 
     def test_a_crate_that_changed_with_the_scenarios_is_built_once_for_both(self):
         self.write("crates/gemdota2_e2e/tests/scenarios.rs", "fn changed() {}\n")
         both = ("gemdota2_e2e", "gemdota2_ui")
         self.assertEqual(self.passes(), self.calls(STATIC, {
-            "scenarios": tests(both, SCENARIOS), "tests": tests(both, f"--lib --test ui {SKIPPED}"), "doc-tests": tests(both, "--doc"), "clippy": clippy(*both)}))
+            "scenarios-build": tests(both, SCENARIOS_BUILD),
+            "scenarios": NATIVE_SCENARIO_CALLS,
+            "tests-build": tests(both, f"--lib --test ui {NO_RUN}"),
+            "tests": binary_calls_for("gemdota2_ui"),
+            "doc-tests": tests(both, "--doc"),
+            "clippy": clippy(*both),
+        }))
 
     # --- extended
 
     def test_extended_checks_every_crate_that_builds_on_the_one_that_changed_however_far(self):
         self.assertEqual(self.passes("extended"), self.calls(STATIC, OF_CONSUMERS | {
-            "tests": tests(WITH_UI, f"--lib --bins --test ui {SKIPPED}"), "doc-tests": tests(WITH_UI, "--doc"), "clippy": clippy(*WITH_UI)}))
+            "tests-build": tests(WITH_UI, f"--lib --bins --test ui {NO_RUN}"),
+            "tests": binary_calls_for(*WITH_UI),
+            "doc-tests": tests(WITH_UI, "--doc"),
+            "clippy": clippy(*WITH_UI),
+        }))
         self.assertIn("gemdota2_ui changed since main (", self.told)
         self.assertIn("; built on that: gemdota2_client, gemdota2_e2e, gemdota2_native, gemdota2_testkit, gemdota2_web\n", self.told)
         self.assertIn("GATE-OK extended (6 crates): ", self.told)
@@ -125,7 +164,9 @@ class ChangeOfACrate(flow.GateRepository):
         self.write("crates/gemdota2_web/src/lib.rs", "fn changed() {}\n")
         both = ("gemdota2_e2e", "gemdota2_web")
         calls = self.passes("extended")
-        self.assertIn(tests(both, BROWSER), calls)
+        self.assertIn(tests(both, SCENARIOS_BUILD), calls)
+        for browser_call in BROWSER_SCENARIO_CALLS:
+            self.assertIn(browser_call, calls)
         self.assertNotIn(tests(both, BROWSER_UNITS), calls)
         due = self.due_of("full")
         self.assertIn("browser-units", due)
@@ -167,8 +208,9 @@ class ChangeOfACrate(flow.GateRepository):
 
     def test_consumers_that_failed_have_not_passed_and_the_crate_that_did_has(self):
         self.passes()
-        self.refused(1, "GATE-FAIL tests", "extended", "--only", "tests", FLOW_FAILS="--lib --bins")
-        self.assertEqual(self.of_crates("extended")["tests"], set(CONSUMERS))
+        self.refused(1, "GATE-FAIL tests", "extended", "--only", "tests", FLOW_FAILS="gemdota2_web_lib_gemdota2_web")
+        self.assertIn("gemdota2_web", self.of_crates("extended")["tests"])
+        self.assertNotIn("gemdota2_ui", self.of_crates("extended")["tests"])
         self.assertEqual(self.passes(), [])
 
     def test_again_checks_all_crates_again(self):
@@ -178,7 +220,7 @@ class ChangeOfACrate(flow.GateRepository):
     # --- every crate
 
     def test_a_change_of_what_every_crate_is_built_or_checked_with_checks_them_all(self):
-        for name in ("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "clippy.toml", "rust-toolchain.toml", "tools/gate_more.py", "tools/gates.py"):
+        for name in ("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "clippy.toml", "rust-toolchain.toml", "tools/gate_more.py", "tools/gates.py", "tools/run_scenarios.py"):
             with self.subTest(name=name):
                 self.back()
                 self.write(name, "# changed\n")
@@ -445,10 +487,11 @@ class ThisRepository(unittest.TestCase):
         self.assertEqual(never_run(ROOT), [])
 
     def test_the_tests_ask_for_the_memory_of_the_cooker_only_with_the_cooker(self):
-        for name, memory in (("gemdota2_ui", "4G"), ("gemdota2_cooker", "12G")):
+        for name, expected in (("gemdota2_ui", ("2G", None)), ("gemdota2_cooker", ("6G", "0"))):
             with self.subTest(name=name):
+                self.assertEqual(gate_steps.crate_test_resources(name), expected)
                 scope = gate_scope.Scope(tuple(crate for crate in self.crates if crate.name == name), self.crates, "")
-                self.assertEqual({step.memory for step in gate_steps.crate_steps(scope) if step.name == "tests"}, {memory})
+                self.assertEqual({step.memory for step in gate_steps.crate_steps(scope) if step.name == "tests"}, {expected[0]})
 
 
 if __name__ == "__main__":

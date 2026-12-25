@@ -18,7 +18,7 @@ import gate_machine
 from gate_machine import ROOT, Refusal, git
 
 # What every crate is built or checked with. A change of it touches them all.
-SHARED = re.compile(r"Cargo\.(?:toml|lock)|\.cargo/.+|clippy\.toml|rust-toolchain(?:\.toml)?|tools/gate[^/]*")
+SHARED = re.compile(r"Cargo\.(?:toml|lock)|\.cargo/.+|clippy\.toml|rust-toolchain(?:\.toml)?|tools/(?:gate[^/]*|run_scenarios\.py)")
 LIBRARIES = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 FILE_NAME = re.compile(r'"([^"\s\\]+\.\w+)"')
 IMPORT = re.compile(r"^\s*(?:from|import)\s+(.+)", re.MULTILINE)

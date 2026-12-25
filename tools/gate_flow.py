@@ -29,10 +29,11 @@ import time
 import tomllib
 
 import gate_machine
-from gate_machine import ROOT, Refusal, git
+from gate_machine import Queue, ROOT, Refusal, git
 import gate_scope
 import gate_steps
 from gate_steps import LANES, MEASURED, STATIC, Step
+import run_scenarios
 
 SCRATCH = gate_steps.target_directory(ROOT) / "gate"
 # Repositories beside this one that count even where no manifest here names them.
@@ -231,35 +232,6 @@ class Tally:
 # --- running -----------------------------------------------------------------------------------------------------------------
 
 
-class Queue:
-    """How long a step waits for the governor: from its start to the first line in its log that is not of the governor."""
-
-    def __init__(self, log: Path, clock: Callable[[], float] = time.monotonic):
-        self.log = log
-        self.clock = clock
-        self.began = clock()
-        self.waited: float | None = None
-
-    def said(self) -> str:
-        """The log so far: nothing if somebody has cleaned the target directory. The step still has to be waited for."""
-        try:
-            return self.log.read_text(errors="replace")
-        except FileNotFoundError:
-            return ""
-
-    def is_over(self) -> bool:
-        if self.waited is None:
-            lines = self.said().splitlines(keepends=True)
-            if any(line.endswith("\n") and not line.startswith("heavy: ") for line in lines):
-                self.waited = self.clock() - self.began
-        return self.waited is not None
-
-    def __str__(self) -> str:
-        """What part of the seconds of the step that was, and for what it waited last, if it had to."""
-        reasons = re.findall(r"^heavy: queued \(#\S+\): (.+)", self.said(), re.MULTILINE)
-        return f", of that {self.waited:.1f} s in the queue ({reasons[-1]})" if reasons and self.is_over() else ""
-
-
 class Runner:
     """Runs the steps of one gate; the first failure stops the others."""
 
@@ -303,7 +275,13 @@ class Runner:
     def due(self, step: Step) -> Step | None:
         """What of `step` has still to run with this tree: a step for the crates that have not passed, or none."""
         if step.builds_for:
-            return step if any(self.due(self.steps[name]) for name in step.builds_for) else None
+            needed = [self.due(self.steps[name]) for name in step.builds_for]
+            if not any(needed):
+                return None
+            if step.command_for is not None:
+                left = tuple(sorted({crate for target in needed if target for crate in target.crates}))
+                return step.for_only(left)
+            return step
         if self.again or not step.remembered:
             return step
         if not step.crates:
@@ -325,8 +303,20 @@ class Runner:
         if self.governor is None or step.lane == STATIC or gate_machine.is_governed():
             return [*step.command]
         alone = ["--bench"] if step.judges_time else []
+        vram = ["--vram", step.gpu_memory] if step.gpu_memory is not None else []
         # `env -v` tells when the command starts: cargo itself says nothing while it compiles. The governor looks past it for what it has learned.
-        return [str(self.governor), *alone, "--mem", step.memory, "--vram", step.gpu_memory, "--", "env", "-v", *step.command]
+        return [str(self.governor), *alone, "--mem", step.memory, *vram, "--", "env", "-v", *step.command]
+
+    def step_environment(self, step: Step) -> dict[str, str]:
+        return gate_machine.environment() | ({"HEAVY": str(self.governor)} if self.governor else {}) | step.environment
+
+    def verify_unchanged(self, step: Step) -> str | None:
+        if tree_key() != self.tree:
+            others = ", ".join(source.name for source in sources()[1:])
+            return f"the tree changed while it ran, so what it checked is not known (git status --short{f', here and in {others}' if others else ''})"
+        if not gate_machine.is_the_same_for(step, self.machine):
+            return f"{', '.join(('the compiler', 'the game', *step.takes))}: one of them changed while it ran, so what it checked is not known"
+        return None
 
     def take(self, step: Step) -> None:
         if self.failure is not None or self.signalled is not None:
@@ -336,12 +326,15 @@ class Runner:
             self.count(self.tally.reused, step)
             self.say(f"  passed  {step.name}: earlier, with this very tree")
             return
-        if done := sorted(set(step.crates) - set(due.crates)):
+        if not step.builds_for and (done := sorted(set(step.crates) - set(due.crates))):
             self.say(f"  passed  {step.name} of {', '.join(done)}: earlier, with this very tree")
         step = due
         if self.dry_run:
             self.count(self.tally.ran, step)
             self.say(f"  would   {step.name}: {shlex.join(step.command)}")
+            return
+        if step.per_unit_from:
+            self.take_per_unit(step)
             return
         queue, began = Queue(self.log(step)), time.monotonic()
         problem = self.execute(step, queue)
@@ -358,9 +351,128 @@ class Runner:
                 self.passed.add(gate_machine.remembered_as(step, crate))
         self.say(f"  ok      {step.name} {seconds:.1f} s{self.counted(step)}{queue}")
 
+    def take_per_unit(self, step: Step) -> None:
+        """Runs each compiled scenario module, browser test, or crate test binary in its own process and governor lease."""
+        began = time.monotonic()
+        environment = self.step_environment(step)
+        summary_log = self.log(step)
+        unit_logs = self.logs / step.name
+        unit_logs.mkdir(parents=True, exist_ok=True)
+        try:
+            units = self.discover_units(step, environment)
+        except (OSError, RuntimeError) as error:
+            seconds = time.monotonic() - began
+            summary_log.write_text(f"{error}\n")
+            self.time_step(step, seconds, str(error))
+            if self.signalled is not None or self.failure is not None:
+                return
+            self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({error}; full output: {summary_log})", summary_log)
+            return
+
+        def unit_pass_key(unit: run_scenarios.Unit) -> str:
+            return gate_machine.remembered_as(step, f"unit:{unit.key}")
+
+        def is_passed(unit: run_scenarios.Unit) -> bool:
+            return not self.again and step.remembered and unit_pass_key(unit) in self.passed
+
+        remaining_by_crate: dict[str, set[str]] = {crate: set() for crate in step.crates}
+        for unit in units:
+            if unit.crate in remaining_by_crate and not is_passed(unit):
+                remaining_by_crate[unit.crate].add(unit.key)
+
+        summary_lines: list[str] = []
+        ran_logs: list[Path] = []
+        state_lock = threading.Lock()
+
+        def on_reuse_summary(reused: tuple[str, ...], total: int) -> None:
+            self.say(f"  passed  {step.name}: {len(reused)} of {total} units earlier, with this very tree")
+            with state_lock:
+                summary_lines.extend(f"reused\t{name}" for name in reused)
+
+        def on_pass(unit: run_scenarios.Unit, unit_seconds: float, waited: str, log_path: Path) -> None:
+            if step.remembered:
+                self.passed.add(unit_pass_key(unit))
+            with state_lock:
+                ran_logs.append(log_path)
+                summary_lines.append(f"ok\t{unit.key}\t{unit_seconds:.1f}s\t{log_path}")
+                if step.remembered and step.per_unit_mode == "tests" and unit.crate in remaining_by_crate:
+                    remaining_by_crate[unit.crate].discard(unit.key)
+                    if not remaining_by_crate[unit.crate]:
+                        self.passed.add(gate_machine.remembered_as(step, unit.crate))
+            self.say(f"  ok      {step.name} {unit.key} {unit_seconds:.1f} s{waited}")
+
+        result = run_scenarios.run_units(
+            units, unit_logs, env=environment, cwd=ROOT, governor=self.governor,
+            mode=step.per_unit_mode, stop_fds=(self.stopped,), is_passed=is_passed,
+            verify_unit=lambda _unit: self.verify_unchanged(step),
+            on_reuse_summary=on_reuse_summary, on_pass=on_pass,
+            step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
+        )
+        seconds = time.monotonic() - began
+        if result.failure is not None:
+            failed = result.failure
+            summary_lines.append(f"FAIL\t{failed.unit}\t{failed.seconds:.1f}s\t{failed.problem}\t{failed.log}")
+            summary_log.write_text("\n".join(summary_lines) + "\n")
+            self.time_step(step, seconds, f"{failed.unit}: {failed.problem}")
+            if self.signalled is not None:
+                return
+            self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({failed.unit}: {failed.problem}; full output: {failed.log})", failed.log)
+            return
+        if result.stopped:
+            summary_log.write_text("\n".join(summary_lines) + ("\n" if summary_lines else ""))
+            self.time_step(step, seconds, "stopped")
+            return
+        if problem := self.verify_unchanged(step):
+            summary_lines.append(f"FAIL\t{problem}")
+            summary_log.write_text("\n".join(summary_lines) + "\n")
+            self.time_step(step, seconds, problem)
+            self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({problem}; full output: {summary_log})", summary_log)
+            return
+        summary_log.write_text("\n".join(summary_lines) + ("\n" if summary_lines else ""))
+        self.time_step(step, seconds, None)
+        self.count(self.tally.ran, step)
+        if step.remembered:
+            for crate in step.crates or ("",):
+                self.passed.add(gate_machine.remembered_as(step, crate))
+        self.say(f"  ok      {step.name} {seconds:.1f} s{self.counted_units(ran_logs, result)}")
+
+    def discover_units(self, step: Step, environment: dict[str, str]) -> list[run_scenarios.Unit]:
+        build_output = self.log(self.steps[step.per_unit_from]).read_text(errors="replace")
+        if step.per_unit_mode == "browser":
+            binary = run_scenarios.parse_scenarios_binary(build_output, root=ROOT)
+            if bindgen_error := run_scenarios.ensure_capture_pkg(ROOT, environment, stop_fds=(self.stopped,)):
+                raise RuntimeError(bindgen_error)
+            return run_scenarios.browser_units(
+                binary, cwd=ROOT, env=environment, memory=step.memory, gpu_memory=step.gpu_memory,
+                stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
+            )
+        if step.per_unit_mode == "native":
+            binary = run_scenarios.parse_scenarios_binary(build_output, root=ROOT)
+            return run_scenarios.native_units(
+                binary, cwd=ROOT, env=environment, memory=step.memory, gpu_memory=step.gpu_memory,
+                stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
+            )
+        if step.per_unit_mode == "tests":
+            return run_scenarios.crate_test_units(
+                build_output, crates=step.crates, root=ROOT, env=environment,
+                stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
+            )
+        raise RuntimeError(f"unknown per-unit mode {step.per_unit_mode!r} for {step.name}")
+
+    def counted_units(self, logs: list[Path], result: run_scenarios.RunResult) -> str:
+        outputs = "\n".join(path.read_text(errors="replace") for path in logs if path.is_file())
+        results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", outputs, re.MULTILINE)
+        if results:
+            passed, failed, ignored = (sum(int(row[column]) for row in results) for column in range(3))
+            extra = f"; {len(result.ran)} ran, {len(result.reused)} passed earlier" if result.reused else ""
+            return f" ({passed} passed, {failed} failed, {ignored} ignored{extra})"
+        if result.reused:
+            return f" ({len(result.ran)} ran, {len(result.reused)} passed earlier)"
+        return f" ({len(result.ran)} unit{'' if len(result.ran) == 1 else 's'} passed)"
+
     def execute(self, step: Step, queue: Queue) -> str | None:
         """Runs one step to its end; what is wrong, if anything."""
-        environment = gate_machine.environment() | ({"HEAVY": str(self.governor)} if self.governor else {}) | step.environment
+        environment = self.step_environment(step)
         with open(self.log(step), "wb") as log:
             try:
                 process = subprocess.Popen(self.governed(step), cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=log,
@@ -372,34 +484,12 @@ class Runner:
             return "stopped" if self.failure is not None or self.signalled is not None else f"no end after {STEP_SECONDS} s"
         if status != 0 and not (status == 2 and self.was_idle(step)):
             return f"exit status {status}"
-        if tree_key() != self.tree:
-            others = ", ".join(source.name for source in sources()[1:])
-            return f"the tree changed while it ran, so what it checked is not known (git status --short{f', here and in {others}' if others else ''})"
-        if not gate_machine.is_the_same_for(step, self.machine):
-            return f"{', '.join(('the compiler', 'the game', *step.takes))}: one of them changed while it ran, so what it checked is not known"
-        return None
+        return self.verify_unchanged(step)
 
     def wait(self, process: subprocess.Popen, queue: Queue | None = None) -> int | None:
         """The exit status of a step, or none when it was stopped: by a failure elsewhere or after STEP_SECONDS. Nothing of
         its process group outlives it. The group is signalled before its leader is reaped: until then its number is its own."""
-        ending, last, ready = os.pidfd_open(process.pid), time.monotonic() + STEP_SECONDS, []
-        try:
-            while not ready and (left := last - time.monotonic()) > 0:
-                started = queue is None or queue.is_over()
-                ready, _, _ = select.select([ending, self.stopped], [], [], left if started else min(left, QUEUE_SECONDS))
-            ended = ending in ready
-            if queue is not None:
-                queue.is_over()  # as of now: what follows is not of the step
-            if not ended:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
-                select.select([ending], [], [], STOP_SECONDS)
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-        finally:
-            os.close(ending)
-        status = process.wait()
-        return status if ended else None
+        return run_scenarios.wait_process(process, (self.stopped,), queue, step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS)
 
     def log(self, step: Step) -> Path:
         return self.logs / f"{step.name}.log"

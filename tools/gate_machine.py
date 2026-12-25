@@ -5,6 +5,7 @@ Each of them is either kept from the steps or part of what a pass is remembered 
 another.
 """
 
+from collections.abc import Callable
 import functools
 import hashlib
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 import browser
 import gate_steps
@@ -161,3 +163,32 @@ def governor() -> Path | None:
         return path.absolute()
     homes = (os.environ.get("HEAVY_HOME"), ROOT.parent / "heavy")
     return next((path for home in homes if home and (path := Path(home).absolute() / "heavy.py").is_file()), None)
+
+
+class Queue:
+    """How long a governed process waits for the governor: from its start to the first line in its log that is not of the governor."""
+
+    def __init__(self, log: Path, clock: Callable[[], float] = time.monotonic):
+        self.log = log
+        self.clock = clock
+        self.began = clock()
+        self.waited: float | None = None
+
+    def said(self) -> str:
+        """The log so far: nothing if somebody has cleaned the target directory. The process still has to be waited for."""
+        try:
+            return self.log.read_text(errors="replace")
+        except FileNotFoundError:
+            return ""
+
+    def is_over(self) -> bool:
+        if self.waited is None:
+            lines = self.said().splitlines(keepends=True)
+            if any(line.endswith("\n") and not line.startswith("heavy: ") for line in lines):
+                self.waited = self.clock() - self.began
+        return self.waited is not None
+
+    def __str__(self) -> str:
+        """What part of the seconds that was, and for what it waited last, if it had to."""
+        reasons = re.findall(r"^heavy: queued \(#\S+\): (.+)", self.said(), re.MULTILINE)
+        return f", of that {self.waited:.1f} s in the queue ({reasons[-1]})" if reasons and self.is_over() else ""

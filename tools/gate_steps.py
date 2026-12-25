@@ -30,12 +30,30 @@ IN_A_BROWSER = "::chromium::"
 BROWSER, BINDGEN, PICTURES = "browser", "wasm-bindgen", "pictures"
 SOUND_COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
 SCENARIOS = "scenarios"  # the test target of gemdota2_e2e
-# Each scenario holds a world, and many a scene on the GPU: memory grows with how many run at once.
-SCENARIOS_AT_ONCE = "--test-threads=12"
-BROWSER_SCENARIOS_AT_ONCE = "--test-threads=2"  # as many as there may be browsers: more would only wait and take memory
+# Each native scenario module runs in its own process with bounded threads so intra-module OnceLock caches stay warm
+# while RAM and Vulkan VRAM are reclaimed as each module exits.
+NATIVE_SCENARIO_THREADS = 4
+BROWSER_SCENARIOS_AT_ONCE = "--test-threads=2"  # for browser-units in gemdota2_testkit
+# Cold-start memory lower bounds (and explicit VRAM where known) per child test process under heavy.py.
+# Omitting --vram (None) lets heavy use cold_vram_gib on run #1 and learn exact peak VRAM per module/crate afterwards.
+BROWSER_SCENE_MEMORY = "5G"
+BROWSER_SCENE_GPU_MEMORY = "4G"
+NATIVE_SCENE_MEMORY = "4G"
+NATIVE_SCENE_GPU_MEMORY: str | None = None
+COOKER_TEST_MEMORY = "6G"
+COOKER_TEST_GPU_MEMORY = "0"
+CRATE_TEST_MEMORY = "2G"
+CRATE_TEST_GPU_MEMORY: str | None = None
 NO_BROWSER = {"GEMDOTA_NO_BROWSER": "1"}
 # Without these glibc keeps most of what a scenario has freed until the process ends.
 FREED_IS_GIVEN_BACK = {"MALLOC_MMAP_THRESHOLD_": str(1 << 20), "MALLOC_TRIM_THRESHOLD_": str(64 << 20)}
+
+
+def crate_test_resources(crate: str) -> tuple[str, str | None]:
+    """Cold-start memory and VRAM policy for one crate's unit/integration test executable."""
+    if crate == COOKER:
+        return COOKER_TEST_MEMORY, COOKER_TEST_GPU_MEMORY
+    return CRATE_TEST_MEMORY, CRATE_TEST_GPU_MEMORY
 
 
 @dataclass(frozen=True)
@@ -54,14 +72,19 @@ class Step:
     takes: tuple[str, ...] = ()  # of BROWSER, BINDGEN, PICTURES: with another one it has to pass again
     # What the resource governor sets aside for a first run, in memory and on the GPU. For what takes the most it is what three in
     # four runs were measured to stay under, by which the governor itself goes later: a step may take more while there is any.
+    # None for `gpu_memory` omits `--vram` so the governor learns exact per-unit peak VRAM.
     memory: str = "4G"
-    gpu_memory: str = "0"
+    gpu_memory: str | None = "0"
     # Whether it fails for taking too long. Then it waits for the processors that the machine keeps for one benchmark at a time,
     # however long another one holds them.
     judges_time: bool = False
     remembered: bool = True
     idle: str = ""  # with exit status 2, output that says that there was nothing to do
     summary: str = ""  # finds what to tell about a pass in its output; otherwise the results of cargo's tests are told
+    # When set, this step discovers and executes child test processes (each in its own governor lease) from the Cargo JSON log
+    # written by the named build step.
+    per_unit_from: str = ""
+    per_unit_mode: str = ""  # "native", "browser", or "tests"
 
     def for_only(self, crates: tuple[str, ...]) -> "Step":
         """The same step for some of its crates."""
@@ -113,16 +136,27 @@ def static_steps(root: Path) -> list[Step]:
     ]
 
 
-def crate_steps(scope: "Scope") -> list[Step]:
-    """What is built and tested of each crate, without a browser."""
+def crate_steps(scope: "Scope", *, with_browser: bool = False) -> list[Step]:
+    """What is built and tested of each crate, without a browser.
+
+    `scenarios` and `tests` compile once with unified features (`--no-run --message-format=json-render-diagnostics`),
+    then run each native scenario module and each crate test executable in its own process and resource-governor lease.
+    """
     crates = {crate.name: crate for crate in scope.crates}
-    skipped = ("--include-ignored", "--skip", IN_A_BROWSER)
+    everything = tuple(crates)
+    beside = (END_TO_END,) if END_TO_END in scope else ()
 
-    def scenarios(_names: tuple[str, ...]) -> tuple[str, ...]:
-        return (*cargo_test(scope, tuple(crates)), "--test", SCENARIOS, "--", SCENARIOS_AT_ONCE, *skipped)
+    def scenarios_build_cmd() -> tuple[str, ...]:
+        return (*cargo_test(scope, everything), "--test", SCENARIOS, "--no-run", "--message-format=json-render-diagnostics")
 
-    def tests(names: tuple[str, ...]) -> tuple[str, ...]:
-        return (*cargo_test(scope, names), *test_targets([crates[name] for name in names]), "--", *skipped, "--skip", SOUND_COST)
+    def scenarios_cmd(_names: tuple[str, ...]) -> tuple[str, ...]:
+        return ("python3", "-B", "tools/run_scenarios.py", "--mode", "native", *scope.packages(everything))
+
+    def tests_build_cmd(names: tuple[str, ...]) -> tuple[str, ...]:
+        return (*cargo_test(scope, names), *test_targets([crates[name] for name in names]), "--no-run", "--message-format=json-render-diagnostics")
+
+    def tests_cmd(names: tuple[str, ...]) -> tuple[str, ...]:
+        return ("python3", "-B", "tools/run_scenarios.py", "--mode", "tests", *scope.packages((*names, *beside)))
 
     def doc_tests(names: tuple[str, ...]) -> tuple[str, ...]:
         return (*cargo_test(scope, names), "--doc")
@@ -133,24 +167,48 @@ def crate_steps(scope: "Scope") -> list[Step]:
 
     tested = tuple(name for name, crate in crates.items() if test_targets([crate]))
     documented = tuple(name for name, crate in crates.items() if crate.has_doc_tests)
+    scenario_targets = ("scenarios", "browser-tests") if with_browser else ("scenarios",)
+    scenarios_steps = (
+        [
+            Step("scenarios-build", "scenarios", scenarios_build_cmd(), builds_for=scenario_targets, memory="4G", gpu_memory="0"),
+            *per_crate("scenarios", "scenarios", (END_TO_END,), scenarios_cmd, environment=NO_BROWSER | FREED_IS_GIVEN_BACK,
+                       needs_install=True, takes=(PICTURES,), memory=NATIVE_SCENE_MEMORY, gpu_memory=NATIVE_SCENE_GPU_MEMORY,
+                       per_unit_from="scenarios-build", per_unit_mode="native"),
+        ]
+        if END_TO_END in scope
+        else []
+    )
+    unit_test_steps = (
+        [
+            Step("tests-build", "tests", tests_build_cmd(tested), crates=tested, command_for=tests_build_cmd,
+                 builds_for=("tests",), memory="4G", gpu_memory="0"),
+            *per_crate("tests", "tests", tested, tests_cmd, environment=NO_BROWSER | FREED_IS_GIVEN_BACK, needs_install=True,
+                       memory=COOKER_TEST_MEMORY if COOKER in scope else CRATE_TEST_MEMORY,
+                       gpu_memory=COOKER_TEST_GPU_MEMORY if COOKER in scope else CRATE_TEST_GPU_MEMORY,
+                       per_unit_from="tests-build", per_unit_mode="tests"),
+        ]
+        if tested
+        else []
+    )
     return [
-        *per_crate("scenarios", "scenarios", (END_TO_END,) if END_TO_END in scope else (), scenarios, environment=NO_BROWSER | FREED_IS_GIVEN_BACK,
-                   needs_install=True, takes=(PICTURES,), memory="16G", gpu_memory="9G"),
-        # The tests of the cooker hold whole packs. Those of no other crate take more than 3 GiB.
-        *per_crate("tests", "tests", tested, tests, environment=NO_BROWSER, needs_install=True, memory="12G" if COOKER in scope else "4G",
-                   gpu_memory="1G"),
+        *scenarios_steps,
+        *unit_test_steps,
         *per_crate("doc-tests", "tests", documented, doc_tests),
         *per_crate("clippy", "lint", tuple(crates), clippy, memory="2G"),
     ]
 
 
 def browser_steps(scope: "Scope") -> list[Step]:
-    """The scenarios in a headless Chromium, with the page that they open, and the tests of what starts and ends it."""
+    """The scenarios in a headless Chromium, with the page that they open, and the tests of what starts and ends it.
+
+    Each `::chromium::` test runs in its own process (and its own governor lease) from the `scenarios` binary built by
+    `scenarios-build`, so module caches and Vulkan/Chromium resources are reclaimed after every scene.
+    """
     capture = ("cargo", "build", "--locked", "--profile", "test-release", "-p", WEB, "--target", WASM, *CAPTURE)
     everything = tuple(crate.name for crate in scope.crates)
 
-    def scenarios(_names: tuple[str, ...]) -> tuple[str, ...]:
-        return (*cargo_test(scope, everything), "--test", SCENARIOS, "--", BROWSER_SCENARIOS_AT_ONCE, "--include-ignored", IN_A_BROWSER)
+    def browser_scenarios(_names: tuple[str, ...]) -> tuple[str, ...]:
+        return ("python3", "-B", "tools/run_scenarios.py", "--mode", "browser", *scope.packages(everything))
 
     def units(_names: tuple[str, ...]) -> tuple[str, ...]:
         # With all crates, as the `tests` step has built these libraries: another choice has other features and compiles most of them again.
@@ -159,8 +217,9 @@ def browser_steps(scope: "Scope") -> list[Step]:
     return [
         # After the other scenarios, not beside them: that would take twice the memory.
         Step("capture-build", "scenarios", capture, builds_for=("browser-tests",)),
-        *per_crate("browser-tests", "scenarios", (END_TO_END,), scenarios, environment=FREED_IS_GIVEN_BACK, needs_install=True,
-                   takes=(BROWSER, BINDGEN, PICTURES), memory="20G", gpu_memory="14G"),
+        *per_crate("browser-tests", "scenarios", (END_TO_END,), browser_scenarios, environment=FREED_IS_GIVEN_BACK, needs_install=True,
+                   takes=(BROWSER, BINDGEN, PICTURES), memory=BROWSER_SCENE_MEMORY, gpu_memory=BROWSER_SCENE_GPU_MEMORY,
+                   per_unit_from="scenarios-build", per_unit_mode="browser"),
         # A step of its own: a pass of the scenarios says nothing about the test kit where that was not checked.
         *per_crate("browser-units", "scenarios", (TESTKIT,) if TESTKIT in scope else (), units, takes=(BROWSER,), memory="1G", gpu_memory="1G"),
     ]
@@ -204,7 +263,7 @@ def full_steps(scope: "Scope", target: Path) -> list[Step]:
 
 
 def steps(root: Path, tier: str, dota_directory: str, scope: "Scope", wasm: bool = False) -> list[Step]:
-    chosen = static_steps(root) + crate_steps(scope)
+    chosen = static_steps(root) + crate_steps(scope, with_browser=tier != "standard")
     if wasm or tier == "full":
         chosen.append(Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", WEB, "--target", WASM), memory="2G"))
     if tier != "standard":
@@ -215,4 +274,5 @@ def steps(root: Path, tier: str, dota_directory: str, scope: "Scope", wasm: bool
     assert len(names) == len(set(names)), "a step is remembered by its name"
     assert all(step.lane in (STATIC, *LANES, MEASURED) for step in chosen)
     assert all(set(step.builds_for) <= set(names) for step in chosen)
+    assert all(not step.per_unit_from or step.per_unit_from in names for step in chosen)
     return chosen

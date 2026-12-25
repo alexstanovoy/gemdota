@@ -21,7 +21,7 @@ import gate_machine
 import gate_steps
 from gate_steps import MEASURED, STATIC as STATIC_LANE, Step
 
-OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_scope.py", "gate_steps.py", "precheck")
+OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_scope.py", "gate_steps.py", "precheck", "run_scenarios.py")
 STAND_INS = ("tools/bench_transitions.py", "tools/check-product", "tools/gates.py", "tools/no_wall_clock_tests.py", "tools/product",
              "tools/test_gates.py", "tools/test_other.py", "crates/gemdota2_web/audio/probe/check.py")
 # The crates of the scratch workspace: the manifest of each, and its sources.
@@ -35,12 +35,21 @@ CRATES = {
     "gemdota2_testkit": ('[dependencies]\ngemdota2_ui = { path = "../gemdota2_ui" }\n', ("src/lib.rs", "src/capture/chromium_tests.rs")),
     "gemdota2_e2e": ('[dev-dependencies]\ngemdota2_web = { path = "../gemdota2_web" }\ngemdota2_testkit = { path = "../gemdota2_testkit" }\n', ("tests/scenarios.rs",)),
 }
+BUILD_HASH = "0123456789abcdef"
 # Each stand-in tells its name and arguments, or its version. FLOW_FAILS names the calls that fail, by any part of them, and
 # FLOW_KEPT_OUT the variables that must reach none.
 STAND_IN = r'''#!/usr/bin/env python3
-import json, os, signal, subprocess, sys, tomllib
+import json, os, shutil, signal, subprocess, sys, tomllib
 from pathlib import Path
 name, arguments = Path(sys.argv[0]).name, sys.argv[1:]
+BUILD_HASH = "0123456789abcdef"
+DEFAULT_SCENES = (
+    "scenarios::clock::ticks",
+    "scenarios::menu::opens",
+    "scenarios::menu_screens::title",
+    "scenarios::menu_screens::chromium::title",
+    "scenarios::hud::chromium::draws",
+)
 
 def package(manifest):
     """What `cargo metadata` tells of a crate."""
@@ -48,13 +57,25 @@ def package(manifest):
     tables = [table, *table.get("target", {}).values()]
     needs = {name: need["path"] for one in tables for kind in ("dependencies", "dev-dependencies", "build-dependencies") for name, need in one.get(kind, {}).items()}
     found = [("lib", "src/lib.rs"), ("bin", "src/main.rs"), *(("test", str(path.relative_to(crate))) for path in sorted(crate.glob("tests/*.rs")) + sorted(crate.glob("tests/*/main.rs")))]
-    targets = [{"kind": [kind], "doctest": kind == "lib", "name": Path(file).parent.name if file.endswith("/main.rs") else Path(file).stem}
+    targets = [{"kind": [kind], "doctest": kind == "lib",
+                "name": crate.name if kind in ("lib", "bin") else (Path(file).parent.name if file.endswith("/main.rs") else Path(file).stem)}
                for kind, file in found if (crate / file).is_file()]
     return {"name": crate.name, "manifest_path": str(manifest.resolve()), "targets": targets,
             "dependencies": [{"name": name, "path": str((crate / path).resolve())} for name, path in needs.items()]}
 
+def ensure_binary(stem):
+    bins = Path(os.environ["FLOW_BINS"])
+    bins.mkdir(parents=True, exist_ok=True)
+    path = bins / f"{stem}-{BUILD_HASH}"
+    if not path.exists():
+        tmp = bins / f".{stem}.{os.getpid()}"
+        shutil.copy2(Path(sys.argv[0]), tmp)
+        tmp.chmod(0o755)
+        tmp.replace(path)
+    return path
+
 called = " ".join([name, *arguments])
-leaked = [name for name in os.environ.get("FLOW_KEPT_OUT", "").split() if name in os.environ]
+leaked = [var for var in os.environ.get("FLOW_KEPT_OUT", "").split() if var in os.environ]
 if leaked:
     sys.exit(f"leaked: {leaked}")
 if arguments[:1] == ["--version"]:
@@ -63,16 +84,40 @@ if arguments[:1] == ["--version"]:
 if name == "cargo" and arguments[:1] == ["metadata"]:
     print(json.dumps({"packages": [package(manifest) for manifest in sorted(Path("crates").glob("*/Cargo.toml"))]}))
     sys.exit(0)
+if name.endswith(f"-{BUILD_HASH}") and "--list" in arguments:
+    if name == f"scenarios-{BUILD_HASH}":
+        scenes = [s for s in os.environ.get("FLOW_SCENES", ";".join(DEFAULT_SCENES)).split(";") if s]
+        filters = [arg for arg in arguments if not arg.startswith("-")]
+        for scene in scenes:
+            if not filters or any(part in scene for part in filters):
+                print(f"{scene}: test")
+    elif name.startswith("gemdota2_testkit_lib_"):
+        print("capture::local: test")
+        print("capture::chromium::opens: test")
+    elif name.startswith("gemdota2_audio_lib_"):
+        print("mixer::plays: test")
+        print("cost_of_projected_fight_and_full_vmix_at_240_hz: test")
+    else:
+        print("unit::works: test")
+    print("\n1 test, 0 benchmarks")
+    sys.exit(0)
 with open(os.environ["FLOW_TRACE"], "a") as file:
     file.write(called + "\n")
 if os.environ.get("FLOW_KEPT") and "GEMDOTA_PACK_CACHE" not in os.environ:
     sys.exit("the place of the packs is lost")
+if name.endswith(f"-{BUILD_HASH}"):
+    for var in ("MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_"):
+        if var not in os.environ:
+            sys.exit(f"missing {var}")
+    is_browser_scene = "--exact" in arguments and "::chromium::" in called
+    if not is_browser_scene and os.environ.get("GEMDOTA_NO_BROWSER") != "1":
+        sys.exit("a browser may start")
 if "--skip ::chromium::" in called and os.environ.get("GEMDOTA_NO_BROWSER") != "1":
     sys.exit("a browser may start")
 if name == "product" and "FLOW_GOVERNED" in os.environ and "HEAVY" not in os.environ:
     sys.exit("source the unit environment first")
-if os.environ.get("FLOW_UPDATES") and os.environ["FLOW_UPDATES"].split(":")[0] in called:
-    Path(os.environ["FLOW_UPDATES"].split(":")[1]).write_text("another one")
+if os.environ.get("FLOW_UPDATES") and os.environ["FLOW_UPDATES"].rsplit(":", 1)[0] in called:
+    Path(os.environ["FLOW_UPDATES"].rsplit(":", 1)[1]).write_text("another one")
 if os.environ.get("FLOW_WAITS") and os.environ["FLOW_WAITS"] in called:
     Path(os.environ["FLOW_TELL"]).write_text(str(os.getpid()))
     signal.pause()
@@ -82,8 +127,34 @@ if os.environ.get("FLOW_NESTS") and os.environ["FLOW_NESTS"] in called:
     sys.exit(subprocess.run([sys.executable, "tools/gate", "extended"]).returncode)
 if any(part in called for part in os.environ.get("FLOW_FAILS", "").split(";") if part):
     sys.exit(f"{name}: told to fail")
-if called.startswith("cargo test"):
-    print("test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out")
+if name == "cargo" and arguments[:1] == ["test"] and "--no-run" in arguments:
+    all_manifests = sorted(Path("crates").glob("*/Cargo.toml"))
+    if "--workspace" in arguments:
+        selected = [package(manifest) for manifest in all_manifests]
+    else:
+        wanted = {arguments[i + 1] for i, word in enumerate(arguments) if word == "-p" and i + 1 < len(arguments)}
+        selected = [package(manifest) for manifest in all_manifests if manifest.parent.name in wanted]
+    want_lib = "--lib" in arguments
+    want_bins = "--bins" in arguments
+    want_tests = {arguments[i + 1] for i, word in enumerate(arguments) if word == "--test" and i + 1 < len(arguments)}
+    for pkg in selected:
+        for target in pkg["targets"]:
+            kind, tname = target["kind"][0], target["name"]
+            if kind == "bin":
+                # Production binary artifact (`profile.test == False`) must be ignored by test runners.
+                print(json.dumps({"reason": "compiler-artifact", "package_id": f"path+file:///crates/{pkg['name']}#0.1.0",
+                                  "manifest_path": pkg["manifest_path"], "target": {"name": tname, "kind": ["bin"]},
+                                  "profile": {"test": False}, "executable": str(Path(os.environ["FLOW_BINS"]) / f"prod-{tname}")}))
+            matches = (kind == "lib" and want_lib) or (kind == "bin" and want_bins) or (kind == "test" and tname in want_tests)
+            if matches:
+                stem = "scenarios" if (kind == "test" and tname == "scenarios") else f"{pkg['name']}_{kind}_{tname}"
+                binary = ensure_binary(stem)
+                print(json.dumps({"reason": "compiler-artifact", "package_id": f"path+file:///crates/{pkg['name']}#0.1.0",
+                                  "manifest_path": pkg["manifest_path"], "target": {"name": tname, "kind": [kind]},
+                                  "profile": {"test": True}, "executable": str(binary)}))
+    sys.exit(0)
+if called.startswith("cargo test") or name.endswith(f"-{BUILD_HASH}"):
+    print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
 '''
 # The gate asks these for their versions after every step, so they start quicker than Python does.
 VERSIONED = r'''#!/bin/sh
@@ -95,25 +166,62 @@ echo "NAME ${FLOW_VERSION_OF_NAME:-1.0.0}"
 TESTS = "cargo test --locked --no-fail-fast --workspace --all-features --profile test-release --quiet"
 COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
 WASM = "wasm32-unknown-unknown"
-STANDARD = {
+SCENARIOS_BIN = f"scenarios-{BUILD_HASH}"
+
+
+def crate_binary_call(crate: str, kind: str, target: str) -> str:
+    base = f"{crate}_{kind}_{target}-{BUILD_HASH} --include-ignored"
+    if crate == "gemdota2_testkit" and kind == "lib":
+        return f"{base} --skip ::chromium::"
+    if crate == "gemdota2_audio" and kind == "lib":
+        return f"{base} --skip {COST}"
+    return base
+
+
+def crate_binary_calls(crates: dict[str, tuple[str, tuple[str, ...]]] = CRATES) -> tuple[str, ...]:
+    calls = []
+    for name, (_needs, files) in sorted(crates.items()):
+        if "src/lib.rs" in files:
+            calls.append(crate_binary_call(name, "lib", name))
+        if "src/main.rs" in files:
+            calls.append(crate_binary_call(name, "bin", name))
+        for file in sorted(files):
+            if file.startswith("tests/") and file != "tests/scenarios.rs":
+                target = Path(file).parent.name if file.endswith("/main.rs") else Path(file).stem
+                calls.append(crate_binary_call(name, "test", target))
+    return tuple(sorted(calls))
+
+
+NATIVE_SCENARIO_CALLS = (
+    f"{SCENARIOS_BIN} scenarios::clock:: --include-ignored --test-threads=4",
+    f"{SCENARIOS_BIN} scenarios::menu:: --include-ignored --test-threads=4",
+    f"{SCENARIOS_BIN} scenarios::menu_screens:: --include-ignored --skip ::chromium:: --test-threads=4",
+)
+BROWSER_SCENARIO_CALLS = (
+    f"{SCENARIOS_BIN} --exact scenarios::hud::chromium::draws --test-threads=1 --include-ignored",
+    f"{SCENARIOS_BIN} --exact scenarios::menu_screens::chromium::title --test-threads=1 --include-ignored",
+)
+STANDARD: dict[str, str | tuple[str, ...]] = {
     "test-gates": "test_gates.py", "test-other": "test_other.py", "gates": "gates.py", "no-wall-clock-tests": "no_wall_clock_tests.py",
     "check-product": "check-product", "deny": "cargo deny check", "fmt": "cargo fmt --all -- --check",
-    "scenarios": f"{TESTS} --test scenarios -- --test-threads=12 --include-ignored --skip ::chromium::",
-    "tests": f"{TESTS} --lib --bins --test sample --test ui -- --include-ignored --skip ::chromium:: --skip {COST}",
+    "scenarios-build": f"{TESTS} --test scenarios --no-run --message-format=json-render-diagnostics",
+    "scenarios": NATIVE_SCENARIO_CALLS,
+    "tests-build": f"{TESTS} --lib --bins --test sample --test ui --no-run --message-format=json-render-diagnostics",
+    "tests": crate_binary_calls(),
     "doc-tests": f"{TESTS} --doc",
     "clippy": "cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- --no-deps -D warnings",
 }
-WASM_CHECK = {"wasm-check": f"cargo check --locked -p gemdota2_web --target {WASM}"}
-EXTENDED = {
+WASM_CHECK: dict[str, str | tuple[str, ...]] = {"wasm-check": f"cargo check --locked -p gemdota2_web --target {WASM}"}
+EXTENDED: dict[str, str | tuple[str, ...]] = {
     "provenance": "gates.py --provenance --dota-dir {game}",
     "capture-build": f"cargo build --locked --profile test-release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render",
-    "browser-tests": f"{TESTS} --test scenarios -- --test-threads=2 --include-ignored ::chromium::",
+    "browser-tests": BROWSER_SCENARIO_CALLS,
     "browser-units": f"{TESTS} --lib -- --test-threads=2 --include-ignored ::chromium::",
     "probe-media": "cargo build --locked --release -p gemdota2_audio --example probe_media",
     "probe-page": f"cargo build --locked --release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render --example browser_probe",
     "audio-probe": "check.py",
 }
-FULL = WASM_CHECK | {
+FULL: dict[str, str | tuple[str, ...]] = WASM_CHECK | {
     "product-native": "product native", "product-web": "product web",
     "product-page": f"wasm-bindgen --target web --out-dir {{target}}/web-pkg {{target}}/{WASM}/release/gemdota2_web.wasm",
     "transitions": "bench_transitions.py --runs 3 --assert-budgets",
@@ -160,10 +268,12 @@ class GateRepository(unittest.TestCase):
         self.write("../game/steam.inf", "ClientVersion=1\n")
         self.trace = self.root / "trace"
         self.trace.touch()
+        self.test_bins = self.root / "test-bins"
         clean = {name: value for name, value in os.environ.items()
                  if not name.startswith(("GEMDOTA", "DOTA", "GATE_", "FLOW_", "HEAVY", "CARGO", "RUST", "GIT_", "PYTHON"))}
         self.environment = clean | {
-            "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", "FLOW_TRACE": str(self.trace), "GIT_CONFIG_GLOBAL": os.devnull,
+            "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", "FLOW_TRACE": str(self.trace),
+            "FLOW_BINS": str(self.test_bins), "GIT_CONFIG_GLOBAL": os.devnull,
             "DOTA_DIR": str(self.game), "HOME": str(self.root / "home"), "GEMDOTA_CHROMIUM": str(self.root / "bin/chromium"),
         }
         self.git("init", "-q", "-b", "work")
@@ -180,9 +290,10 @@ class GateRepository(unittest.TestCase):
         for file in files:
             self.write(f"crates/{name}/{file}", "")
 
-    def calls(self, *tables: dict[str, str]) -> list[str]:
+    def calls(self, *tables: dict[str, str | tuple[str, ...]]) -> list[str]:
         places = {"game": self.game, "target": self.repo.resolve() / "target"}
-        return sorted(call.format(**places) if "{" in call else call for table in tables for call in table.values())
+        expanded = [item for table in tables for value in table.values() for item in ((value,) if isinstance(value, str) else value)]
+        return sorted(call.format(**places) if "{" in call else call for call in expanded)
 
     def write(self, name, text, executable=False):
         path = self.repo / name
@@ -245,8 +356,8 @@ class GateFlow(GateRepository):
 
     def test_a_standard_gate_runs_all_that_needs_no_browser(self):
         self.assertEqual(self.passes(), self.calls(STANDARD))
-        self.assertIn(f"GATE-OK standard (all {len(CRATES)} crates): 11 steps ran, 0 had passed", self.told)
-        self.assertRegex(self.told, r"ok      tests \S+ s \(3 passed, 0 failed, 1 ignored\)")
+        self.assertIn(f"GATE-OK standard (all {len(CRATES)} crates): {ALL} steps ran, 0 had passed", self.told)
+        self.assertRegex(self.told, rf"ok      tests \S+ s \({len(crate_binary_calls())} passed, 0 failed, 0 ignored\)")
 
     def test_each_tier_holds_the_ones_before_it(self):
         self.assertEqual(self.passes("extended"), self.calls(STANDARD, EXTENDED))
@@ -254,7 +365,8 @@ class GateFlow(GateRepository):
 
     def test_each_check_that_fails_stops_the_gate_by_its_name(self):
         for name, call in (STANDARD | EXTENDED | FULL).items():
-            told = call.format(game=self.game, target=self.repo.resolve() / "target")
+            sample = call[0] if isinstance(call, tuple) else call
+            told = sample.format(game=self.game, target=self.repo.resolve() / "target")
             with self.subTest(step=name):
                 self.refused(1, f"GATE-FAIL {name} after", "full", "--only", name, "--again", FLOW_FAILS=told)
 
@@ -266,7 +378,10 @@ class GateFlow(GateRepository):
 
     def test_every_test_target_of_the_crates_runs(self):
         self.crate("other", "tests/more.rs", "tests/large/main.rs", "tests/large/part.rs")
-        self.assertIn("--lib --bins --test large --test more --test sample --test ui --", "\n".join(self.passes()))
+        ran = self.passes()
+        self.assertIn("--lib --bins --test large --test more --test sample --test ui --no-run", "\n".join(ran))
+        self.assertIn(f"other_test_more-{BUILD_HASH} --include-ignored", ran)
+        self.assertIn(f"other_test_large-{BUILD_HASH} --include-ignored", ran)
 
     # --- what reaches a step
 
@@ -307,23 +422,68 @@ class GateFlow(GateRepository):
     def test_nothing_that_passed_runs_again_with_the_same_tree(self):
         self.passes()
         self.assertEqual(self.passes(), [])
-        self.assertIn(f"GATE-OK standard (all {len(CRATES)} crates): 0 steps ran, 11 had passed", self.told)
+        self.assertIn(f"GATE-OK standard (all {len(CRATES)} crates): 0 steps ran, {ALL} had passed", self.told)
         self.assertEqual(self.passes("--again"), self.calls(STANDARD))
 
     def test_a_run_after_a_failure_goes_on_where_it_stopped(self):
         # `deny` still runs when the gate fails, and is stopped. Which other steps have ended by then depends on the load.
         told = self.refused(1, "GATE-FAIL doc-tests", FLOW_FAILS="--doc", FLOW_WAITS="cargo deny", FLOW_TELL=os.devnull)
-        passed = set(re.findall(r"^  ok +(\S+)", told, re.MULTILINE))
+        passed = set(re.findall(r"^  ok +(\S+) \S+ s", told, re.MULTILINE))
         self.assertIn("tests", passed)
         calls = self.passes()
         reused = set(re.findall(r"^  passed  (\S+):", self.told, re.MULTILINE))
         self.assertLessEqual(passed, reused)
         self.assertLessEqual({STANDARD["deny"], STANDARD["doc-tests"]}, set(calls))
-        self.assertEqual(len(calls) + len(reused), len(STANDARD))
+
+    def test_per_unit_passes_are_cached_across_reruns_after_a_browser_scene_failure(self):
+        # Fail the second browser scene while letting the first pass (single-worker ordering via deterministic pass caching).
+        self.passes()
+        self.refused(1, "GATE-FAIL browser-tests", "extended", "--only", "browser-tests",
+                     FLOW_FAILS="scenarios::menu_screens::chromium::title")
+        # Re-running `extended --only browser-tests` re-runs the build steps and ONLY the failed scene (skipping any cached one).
+        self.trace.write_text("")
+        done = self.gate("extended", "--only", "browser-tests")
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        rerun_calls = self.trace.read_text().splitlines()
+        self.assertIn(STANDARD["scenarios-build"], rerun_calls)
+        self.assertIn(EXTENDED["capture-build"], rerun_calls)
+        self.assertIn(BROWSER_SCENARIO_CALLS[1], rerun_calls)
+        # Once all scenes have passed, neither build nor browser-tests runs again.
+        self.assertNotIn("browser-tests", self.due_of("extended"))
+        self.assertNotIn("capture-build", self.due_of("extended"))
+        self.assertNotIn("scenarios-build", self.due_of("extended"))
+
+    def test_per_module_and_per_crate_passes_are_cached_after_partial_failure(self):
+        # Fail one native scenario module after another module can pass, then verify rerun skips already-passed modules.
+        told = self.refused(1, "GATE-FAIL scenarios", "--only", "scenarios", FLOW_FAILS="scenarios::menu_screens::")
+        cached_modules = set(re.findall(r"^  ok      scenarios (\S+)", told, re.MULTILINE))
+        self.trace.write_text("")
+        done = self.gate("--only", "scenarios")
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        rerun_trace = self.trace.read_text().splitlines()
+        self.assertIn(NATIVE_SCENARIO_CALLS[2], rerun_trace)
+        for module in cached_modules:
+            self.assertFalse(any(f" {module} " in line for line in rerun_trace), f"cached module {module} re-ran")
+        self.assertNotIn("scenarios", self.due_of("standard"))
+
+        # Fail one crate binary in `tests`; already-completed crates must be remembered and omitted from the next `tests-build`.
+        told_tests = self.refused(1, "GATE-FAIL tests", "--only", "tests", FLOW_FAILS="sample_test_sample")
+        passed_binaries = set(re.findall(r"^  ok      tests (\S+)", told_tests, re.MULTILINE))
+        self.trace.write_text("")
+        done_tests = self.gate("--only", "tests")
+        self.assertEqual(done_tests.returncode, 3, done_tests.stdout + done_tests.stderr)
+        rerun_tests = self.trace.read_text().splitlines()
+        self.assertIn(crate_binary_call("sample", "test", "sample"), rerun_tests)
+        for unit_key in passed_binaries:
+            crate, rest = unit_key.split("/", 1)
+            kind, target = rest.split(":", 1)
+            self.assertNotIn(crate_binary_call(crate, kind, target), rerun_tests, f"cached binary {unit_key} re-ran")
+        self.assertNotIn("tests", self.due_of("standard"))
 
     def test_extended_and_full_run_only_what_no_earlier_tier_did(self):
         self.passes()
-        self.assertEqual(self.passes("extended"), self.calls(EXTENDED))
+        # `scenarios-build` runs again for `browser-tests` because build steps are never remembered across trees.
+        self.assertEqual(self.passes("extended"), self.calls({"scenarios-build": STANDARD["scenarios-build"]}, EXTENDED))
         self.assertEqual(self.passes("full"), self.calls(FULL))
         for tier in ("standard", "extended", "full"):
             self.assertEqual(self.passes(tier), [], tier)
@@ -331,11 +491,18 @@ class GateFlow(GateRepository):
     def test_a_step_alone_runs_with_all_the_builds_it_needs(self):
         self.refused(3, "GATE-PARTIAL", "full", "--only", "product-page")
         self.assertEqual(sorted(self.trace.read_text().splitlines()), self.calls({name: FULL[name] for name in ("product-web", "product-page")}))
+        self.trace.write_text("")
+        self.refused(3, "GATE-PARTIAL", "extended", "--only", "browser-tests")
+        self.assertEqual(sorted(self.trace.read_text().splitlines()),
+                         self.calls({"scenarios-build": STANDARD["scenarios-build"], "capture-build": EXTENDED["capture-build"],
+                                     "browser-tests": EXTENDED["browser-tests"]}))
 
     def test_a_build_runs_again_for_the_step_that_takes_it_and_only_then(self):
         """Another tree may have written over what it had built, so its own pass says nothing."""
-        self.refused(1, "GATE-FAIL browser-tests", "extended", FLOW_FAILS="--include-ignored ::chromium::")
-        self.assertIn(EXTENDED["capture-build"], self.passes("extended"))
+        self.refused(1, "GATE-FAIL browser-tests", "extended", FLOW_FAILS="scenarios::hud::chromium::draws")
+        rerun = self.passes("extended")
+        self.assertIn(EXTENDED["capture-build"], rerun)
+        self.assertIn(STANDARD["scenarios-build"], rerun)
         self.assertEqual(self.passes("extended"), [])
         self.refused(3, "GATE-PARTIAL", "extended", "--only", "audio-probe", "--again")
         builds = {name: EXTENDED[name] for name in ("probe-media", "probe-page", "audio-probe")}
@@ -366,7 +533,7 @@ class GateFlow(GateRepository):
         self.passes("full")
         other = self.root / "bin/chromium-of-somebody"
         self.write("../bin/chromium-of-somebody", (self.root / "bin/chromium").read_text(), executable=True)
-        builds = {"capture-build", "probe-media", "probe-page", "product-web", "product-page"}
+        builds = {"scenarios-build", "capture-build", "probe-media", "probe-page", "product-web", "product-page"}
         of_a_page = IN_A_BROWSER - {"browser-units"}  # those open pages that no wasm-bindgen has made
         for what, environment, due in (("another path", {"GEMDOTA_CHROMIUM": str(other)}, IN_A_BROWSER),
                                        ("another version", {"FLOW_VERSION_OF_CHROMIUM": "2.0.0"}, IN_A_BROWSER),
@@ -384,7 +551,7 @@ class GateFlow(GateRepository):
     def test_the_pictures_of_the_game_run_again_the_scenarios_that_look_for_them(self):
         self.passes("extended")
         self.write("../pictures/tower.png", "a tower")
-        looking = {"scenarios", "browser-tests", "capture-build"}
+        looking = {"scenarios-build", "scenarios", "browser-tests", "capture-build"}
         for name in gate_machine.PICTURES:
             with self.subTest(name=name):
                 named = {name: str(self.root / "pictures")}
@@ -398,10 +565,16 @@ class GateFlow(GateRepository):
 
     def test_a_machine_that_changes_while_a_step_runs_gives_no_pass(self):
         for part, step, call, file in (("the compiler, the game: one", "check-product", "check-product", "game/steam.inf"),
-                                       ("browser, wasm-bindgen: one", "audio-probe", "check.py", "bin/chromium")):
-            with self.subTest(file=file):
-                self.refused(1, f"{part} of them changed while it ran", "extended", "--only", step, FLOW_UPDATES=f"{call}:{self.root / file}")
-                self.assertIn(step, self.due_of("extended"))
+                                       ("browser, wasm-bindgen: one", "audio-probe", "check.py", "bin/chromium"),
+                                       ("browser, wasm-bindgen, pictures: one", "browser-tests", "scenarios::hud::chromium::draws", "bin/chromium")):
+            with self.subTest(file=file, step=step):
+                target = self.root / file
+                original = target.read_bytes()
+                try:
+                    self.refused(1, f"{part} of them changed while it ran", "extended", "--only", step, FLOW_UPDATES=f"{call}:{target}")
+                    self.assertIn(step, self.due_of("extended"))
+                finally:
+                    target.write_bytes(original)
 
     def test_a_change_in_a_repository_beside_this_one_checks_everything_anew(self):
         for name in gate_flow.BESIDE:
@@ -447,12 +620,12 @@ class GateFlow(GateRepository):
         self.assertEqual(self.due(), ALL)
 
     def test_a_tree_that_changes_while_it_is_checked_does_not_pass(self):
-        self.refused(1, "the tree changed while it ran", FLOW_CHANGES="--test scenarios")
+        self.refused(1, "the tree changed while it ran", FLOW_CHANGES="scenarios::clock::")
         (self.repo / "written-meanwhile.txt").unlink()
-        self.assertIn(STANDARD["scenarios"], self.passes())
+        self.assertIn(NATIVE_SCENARIO_CALLS[0], self.passes())
         self.neighbour("dotaoss")
         self.refused(1, "the tree changed while it ran, so what it checked is not known (git status --short, here and in ",
-                     FLOW_CHANGES="--test scenarios", FLOW_CHANGED="../dotaoss/src/lib.rs")
+                     FLOW_CHANGES="scenarios::clock::", FLOW_CHANGED="../dotaoss/src/lib.rs")
 
     def test_one_step_alone_is_no_pass(self):
         self.refused(3, "GATE-PARTIAL standard: only deny", "--only", "deny")
@@ -464,6 +637,7 @@ class GateFlow(GateRepository):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.trace.read_text(), "")
         self.assertIn("  would   audio-probe: python3 -B crates/gemdota2_web/audio/probe/check.py\n", done.stdout)
+        self.assertIn("  would   browser-tests: python3 -B tools/run_scenarios.py --mode browser --workspace\n", done.stdout)
         self.assertNotIn("GATE-OK", done.stdout)
         self.assertEqual(self.passes(), self.calls(STANDARD))
 
@@ -487,17 +661,18 @@ class GateFlow(GateRepository):
         self.passes()
 
     def test_a_gate_within_a_gate_is_refused(self):
-        self.refused(1, "GATE-FAIL scenarios after", FLOW_NESTS="--test scenarios")
-        self.assertRegex((self.repo / "target/gate/standard/scenarios.log").read_text(), r"a gate already runs in this worktree \(PID \d+, tier standard\)")
+        self.refused(1, "GATE-FAIL scenarios after", FLOW_NESTS="scenarios::clock::")
+        self.assertRegex((self.repo / "target/gate/standard/scenarios/scenarios.clock.log").read_text(),
+                         r"a gate already runs in this worktree \(PID \d+, tier standard\)")
 
-    def stopped(self, waits: str, number: signal.Signals, **environment) -> str:
+    def stopped(self, waits: str, number: signal.Signals, *gate_args: str, **environment) -> str:
         """Sends the gate a signal while the call `waits` runs. What it said, once neither it nor that call runs any more."""
         told = self.root / "told"
         os.mkfifo(told)
         telling = os.open(told, os.O_RDONLY | os.O_NONBLOCK)
         self.addCleanup(os.close, telling)
         flow = {"FLOW_WAITS": waits, "FLOW_TELL": str(told)}
-        gate = subprocess.Popen([sys.executable, "tools/gate"], cwd=self.repo, env=self.environment | flow | environment, stdout=subprocess.PIPE, text=True)
+        gate = subprocess.Popen([sys.executable, "tools/gate", *gate_args], cwd=self.repo, env=self.environment | flow | environment, stdout=subprocess.PIPE, text=True)
         ending = os.pidfd_open(gate.pid)
         self.addCleanup(os.close, ending)
         self.assertIn(telling, select.select([telling, ending], [], [])[0], "the gate ended before that call")
@@ -512,8 +687,12 @@ class GateFlow(GateRepository):
         return said
 
     def test_a_gate_that_is_stopped_stops_its_steps(self):
-        self.stopped("--test scenarios", signal.SIGTERM)
-        self.assertIn(STANDARD["scenarios"], self.passes())
+        self.stopped("scenarios::clock::", signal.SIGTERM)
+        self.assertIn(NATIVE_SCENARIO_CALLS[0], self.passes())
+
+    def test_a_gate_that_is_stopped_during_browser_scene_reaps_it(self):
+        self.stopped("scenarios::hud::chromium::draws", signal.SIGTERM, "extended", "--only", "browser-tests")
+        self.assertIn("browser-tests", self.due_of("extended"))
 
     # --- the governor and the audit of the builds
 
@@ -528,9 +707,23 @@ class GateFlow(GateRepository):
         calls = self.passes("full", HEAVY=heavy)
         # `env -v` says when it starts the command, which may say nothing for minutes. The governor looks past it.
         asked = {call.split(" -- env -v ", 1)[1]: call.split(" -- ")[0] for call in calls if call.startswith("heavy.py")}
-        static = [name for name in STANDARD | EXTENDED if name.startswith(("test-", "gates", "no-", "check-", "deny", "fmt", "provenance"))]
-        self.assertEqual(len(asked), len(STANDARD | EXTENDED | FULL) - len(static))
-        self.assertEqual(asked[STANDARD["scenarios"]], "heavy.py --mem 16G --vram 9G")
+        static = {name for name in STANDARD | EXTENDED if name.startswith(("test-", "gates", "no-", "check-", "deny", "fmt", "provenance"))}
+        non_static_calls = self.calls(
+            {k: v for k, v in STANDARD.items() if k not in static},
+            {k: v for k, v in EXTENDED.items() if k not in static},
+            FULL,
+        )
+        self.assertEqual(len(asked), len(non_static_calls))
+        # Each native module, browser scene, and crate test binary gets its own governor lease (never wrapped in one outer runner).
+        self.assertFalse([cmd for cmd in asked if "run_scenarios.py" in cmd])
+        self.assertEqual(asked[STANDARD["scenarios-build"]], "heavy.py --mem 4G --vram 0")
+        self.assertEqual(asked[STANDARD["tests-build"]], "heavy.py --mem 4G --vram 0")
+        scenarios_bin = str(self.test_bins / SCENARIOS_BIN)
+        self.assertEqual(asked[f"{scenarios_bin} scenarios::clock:: --include-ignored --test-threads=4"], "heavy.py --mem 4G")
+        self.assertEqual(asked[f"{scenarios_bin} scenarios::menu_screens:: --include-ignored --skip ::chromium:: --test-threads=4"], "heavy.py --mem 4G")
+        self.assertEqual(asked[f"{scenarios_bin} --exact scenarios::hud::chromium::draws --test-threads=1 --include-ignored"],
+                         "heavy.py --mem 5G --vram 4G")
+        self.assertEqual(asked[f"{self.test_bins}/gemdota2_ui_lib_gemdota2_ui-{BUILD_HASH} --include-ignored"], "heavy.py --mem 2G")
         self.assertEqual([call for call, how in asked.items() if "--bench" in how], [f"python3 -B tools/{FULL['transitions']}"], "nothing else judges time")
         self.assertEqual(asked[FULL["sound-cost"]], "heavy.py --mem 1G --vram 0")
         self.assertEqual([call for call in calls if not call.startswith(("heavy.py", "build_audit.py"))], self.calls(STANDARD, EXTENDED, FULL))
@@ -540,7 +733,7 @@ class GateFlow(GateRepository):
         waits = 'if "--bench" in arguments:\n    print("heavy: queued (#1): bench: another benchmark is running")\n'
         self.passes("full", HEAVY=str(self.governor(before=waits)))
         self.assertRegex(self.told, r"ok      transitions \S+ s, of that \d+\.\d s in the queue \(bench: another benchmark is running\)\n")
-        self.assertRegex(self.told, r"ok      sound-cost \S+ s \(3 passed, 0 failed, 1 ignored\)\n")
+        self.assertRegex(self.told, r"ok      sound-cost \S+ s \(1 passed, 0 failed, 0 ignored\)\n")
 
     def test_the_governor_is_found_where_its_home_is_named_and_beside_the_repository(self):
         self.governor()
@@ -591,7 +784,7 @@ class GateFlow(GateRepository):
     def test_precheck_is_the_standard_gate(self):
         done = subprocess.run(["tools/precheck", "--dry-run"], cwd=self.repo, env=self.environment, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("gate: a dry run of standard: 11 steps would run", done.stdout)
+        self.assertIn(f"gate: a dry run of standard: {ALL} steps would run", done.stdout)
 
 
 class WatchedPassed(gate_flow.Passed):
