@@ -3080,6 +3080,11 @@ fn only_adds_light(material: &Material) -> bool {
     material.shader == "hero.vfx" && material.int("F_ADDITIVE_BLEND") == Some(1)
 }
 
+/// Whether a material shows only what is behind it, bent. Cards are drawn with such, models not yet.
+fn only_bends_the_view(material: &Material) -> bool {
+    material.shader == "refract.vfx"
+}
+
 /// The distance from a model's origin to the farthest vertex of the meshes `mask` shows.
 fn model_reach(model: &Model, mask: u64) -> f32 {
     let farthest = model
@@ -4602,6 +4607,15 @@ impl GpuScene {
         let Some(AssetState::Ready(model)) = pack.key(key.link).map(|key| assets.get(key)) else {
             return Ok(false);
         };
+        let materials = materials_shown(pack, assets, model, &key);
+        if materials
+            .iter()
+            .flatten()
+            .any(|own| only_bends_the_view(own))
+        {
+            self.refused_particle_models.give_up(key);
+            return Ok(false);
+        }
         let spec = ModelPoolSpec {
             identity: key.identity(pack.graph()),
             link: key.link,
@@ -4635,7 +4649,6 @@ impl GpuScene {
                 if key.is_laid {
                     self.renderer.lay_under_decals(spec.identity.key);
                 }
-                let materials = materials_shown(pack, assets, model, &key);
                 let mut each = materials.iter();
                 let is_all_light = each.all(|own| own.is_some_and(only_adds_light));
                 let pool = ParticleModelPool {
