@@ -5,6 +5,7 @@
 //! Mounted on its OWN dedicated Panorama underlay surface (`WorldOverlayStage`) composited
 //! underneath `MatchHud` so `MatchHud` stays strictly incremental every frame.
 use crate::{ClientError, hud};
+use dotaoss_core::disclosure::shown_illusion;
 use dotaoss_proto::{BarrierKind, EntityId, HeroId, SlotId, StatusFlags, Team, UnitKind, UnitView};
 use gemdota2_assets::{
     Link, Texture, UnitCombatMeta,
@@ -17,7 +18,7 @@ use gemdota2_ui::{
     Viewport,
     hud::{BarArt, Floater, MAX_WORLD_PLATES, PlateKind, WorldBars, WorldOverlayView, WorldPlate},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, slice};
 
 /// Resident stock art bound into `WorldOverlayStage`.
 #[derive(Default)]
@@ -460,6 +461,14 @@ fn is_untouchable(unit: &UnitView) -> bool {
     unit.is_illusion && unit.statuses.bits & UNTOUCHABLE == UNTOUCHABLE
 }
 
+/// How much is over of the time an illusion has. Only its own side is told of that.
+fn spent(unit: &UnitView) -> Option<Ratio> {
+    let mut effects = unit.effects.iter();
+    let own = effects.find(|own| shown_illusion(slice::from_ref(own)))?;
+    let total = own.ticks_total?.count();
+    Ratio::fraction(total.saturating_sub(own.ticks_left?.count()), total)
+}
+
 fn marks(max_hp: u32, pip_sheet: Option<HealthTickSheet>) -> HealthTicks {
     HealthTicks {
         max_hp,
@@ -681,5 +690,6 @@ fn world_plate(
             .then(|| marks(max_hp, art.tick_sheet)),
         pips: pips(unit, art),
         barrier: barrier(unit, art.tick_sheet).filter(|_| style.barrier),
+        spent: spent(unit).filter(|_| kind == PlateKind::CreepAlly),
     }
 }

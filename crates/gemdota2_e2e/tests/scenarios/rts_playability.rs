@@ -1455,6 +1455,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             ticks: hero_ticks,
             pips: None,
             barrier: None,
+            spent: None,
         },
         WorldPlate {
             anchor_q6: [600 * 64, 300 * 64],
@@ -1470,6 +1471,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             ticks: hero_ticks,
             pips: None,
             barrier: None,
+            spent: None,
         },
         WorldPlate {
             anchor_q6: [900 * 64, 300 * 64],
@@ -1485,6 +1487,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             ticks: hero_ticks,
             pips: None,
             barrier: None,
+            spent: None,
         },
         WorldPlate {
             anchor_q6: [1200 * 64, 300 * 64],
@@ -1500,6 +1503,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             ticks: None,
             pips: None,
             barrier: None,
+            spent: None,
         },
         WorldPlate {
             anchor_q6: [1400 * 64, 300 * 64],
@@ -1515,6 +1519,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             ticks: None,
             pips: None,
             barrier: None,
+            spent: None,
         },
         WorldPlate {
             anchor_q6: [1600 * 64, 300 * 64],
@@ -1535,6 +1540,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
                 left: Ratio::ONE,
             })),
             barrier: None,
+            spent: None,
         },
     ];
     let sheet_tex = TextureId::new(2).expect("sheet tex id");

@@ -301,6 +301,32 @@
     wash-color: #e67f5f;
 }
 
+/* --- The time an own illusion has: a dial of 15 x 15 left of its bar, dark where it is over --- */
+#Dial {
+    width: 15px;
+    height: 15px;
+    margin: 1px 1px 0px 0px;
+    border: 1px solid #000000;
+    border-radius: 50%;
+    background-color: #53963c;
+    visibility: collapse;
+}
+
+#DialSpent {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background-color: #1b3611;
+}
+
+.HasDial #Dial {
+    visibility: visible;
+}
+
+.HasDial #PlateBody {
+    vertical-align: top;
+}
+
 /* --- Notched bars of the stock sheet (`healthbar_sheet.vtex`), each in the colour of its side --- */
 .HasSheet #HealthBarFG {
     border-width: 0px;

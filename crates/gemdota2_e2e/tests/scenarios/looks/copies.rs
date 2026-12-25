@@ -286,3 +286,56 @@ fn an_illusion_has_the_bar_of_a_creep_for_its_side_and_that_of_a_hero_for_the_ot
         hold("as in build 7029", told == wanted, (id, told, wanted));
     }
 }
+
+/// What is on the dial beside a bar of a creep in build 7029, from the corner of the bar's panel.
+const DIAL: [(&str, [u32; 2], [i32; 3]); 7] = [
+    ("the middle", [16, 8], LEFT),
+    ("the left of its ring", [9, 8], RING),
+    ("the right of its ring", [23, 8], RING),
+    ("the top of its ring", [16, 1], RING),
+    ("the bottom of its ring", [16, 15], RING),
+    ("what is over, on from the top", [17, 4], OVER),
+    ("what is left, up to the top", [14, 4], LEFT),
+];
+const LEFT: [i32; 3] = [83, 150, 60];
+const OVER: [i32; 3] = [27, 54, 17];
+const RING: [i32; 3] = [4, 4, 4];
+/// How far left of the bar's panel the places of the dial are counted from.
+const DIAL_LEFT: i32 = 25;
+
+/// The corners of the bars of own creeps whose dials no other bar lies over.
+fn free_bars(frame: &FrameCapture) -> Vec<[i32; 2]> {
+    let plates = &frame.ui.world_plates;
+    let sides = |at: usize| plates[at].frame_q6.map(|side| side / 64);
+    let is_free = |at: usize| {
+        let [x, y, ..] = sides(at);
+        // With the face and the level beside a bar, and the name over it.
+        (at + 1..plates.len()).all(|other| {
+            let [left, top, width, height] = sides(other);
+            let is_beside = x < left - 30 || x - DIAL_LEFT > left + width + 30;
+            is_beside || y + 16 < top - 20 || y > top + height
+        })
+    };
+    let bars = (0..plates.len()).filter(|&at| plates[at].class == "PlateCreepAlly" && is_free(at));
+    bars.map(sides).map(|[x, y, ..]| [x, y]).collect()
+}
+
+/// It is all light at first and goes dark clockwise from its top. The first of the illusions are a few
+/// seconds old here.
+#[test]
+fn a_dial_beside_the_bar_of_an_own_illusion_tells_the_time_it_has() {
+    let mut told = 0;
+    for stage in &COPY_STAGES {
+        let [_, during] = seen(stage, 0);
+        for [x, y] in free_bars(during) {
+            told += 1;
+            for (what, [dx, dy], filmed) in DIAL {
+                let at = [(x - DIAL_LEFT) as u32 + dx, y as u32 + dy, 1, 1];
+                let own = pixels(during, at).next().expect("a pixel");
+                let is_as_filmed = (0..3).all(|part| (own[part] - filmed[part]).abs() <= 6);
+                hold(what, is_as_filmed, (stage.spell.id, own, filmed));
+            }
+        }
+    }
+    hold("those of three spells are free", told >= 7, told);
+}

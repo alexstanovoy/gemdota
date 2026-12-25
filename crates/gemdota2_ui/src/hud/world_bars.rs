@@ -165,6 +165,8 @@ pub struct WorldPlate {
     pub pips: Option<[HealthPips; 2]>,
     /// How much is left of the barrier it wears against all damage, and its marks.
     pub barrier: Option<(Ratio, HealthTicks)>,
+    /// How much is over of the time it has, on the dial beside the bar.
+    pub spent: Option<Ratio>,
 }
 
 /// The pictures of one notched bar, parts of the stock `healthbar_sheet.vtex`.
@@ -210,6 +212,8 @@ struct PlateMetrics {
     bar_bottom_named: LayoutUnit,
     status_extra_y: LayoutUnit,
     barrier_extra_y: LayoutUnit,
+    /// How far the dial moves the bar.
+    dial_extra: [LayoutUnit; 2],
 }
 
 struct PlateSlot {
@@ -229,6 +233,7 @@ struct PlateSlot {
     tower_frame: PanelId,
     mana_bar: PanelId,
     level_label: PanelId,
+    dial_spent: PanelId,
     active_kind: Option<PlateKind>,
 }
 
@@ -307,6 +312,7 @@ impl WorldBars {
             let tower_frame = ui.resolve(root_id, "TowerFrame")?;
             let mana_bar = ui.resolve(root_id, "ManaBar")?;
             let level_label = ui.resolve(root_id, "LevelLabel")?;
+            let dial_spent = ui.resolve(root_id, "DialSpent")?;
             ui.set_synth_native_text(name_label, None)?;
             ui.set_synth_native_text(status_label, None)?;
             ui.set_synth_native_text(level_label, None)?;
@@ -327,6 +333,7 @@ impl WorldBars {
                 tower_frame,
                 mana_bar,
                 level_label,
+                dial_spent,
                 active_kind: None,
             });
         }
@@ -388,6 +395,16 @@ impl WorldBars {
             let barrier_extra_y = (fg_ba.end(1) - r_ba.origin[1]) - bar_bottom_plain;
             ui.toggle(probe.root, "HasBarrier", false)?;
 
+            ui.toggle(probe.root, "HasDial", true)?;
+            ui.flush();
+            let r_di = ui.panel(probe.root)?.geometry.rect;
+            let fg_di = ui.panel(probe_fg)?.geometry.rect;
+            let dial_extra = [
+                fg_di.origin[0] - r_di.origin[0] - bar_left,
+                fg_di.end(1) - r_di.origin[1] - bar_bottom_plain,
+            ];
+            ui.toggle(probe.root, "HasDial", false)?;
+
             metrics[kind as usize] = PlateMetrics {
                 bar: fg_rect.size,
                 bar_left,
@@ -395,6 +412,7 @@ impl WorldBars {
                 bar_bottom_named,
                 status_extra_y,
                 barrier_extra_y,
+                dial_extra,
             };
         }
         for kind in PlateKind::ALL {
@@ -502,6 +520,10 @@ impl WorldBars {
             self.ui
                 .set_health_ticks(slot.barrier_ticks, plate.barrier.map(|(_, marks)| marks))?;
 
+            self.ui
+                .toggle(slot.root, "HasDial", plate.spent.is_some())?;
+            self.ui.set_progress(slot.dial_spent, plate.spent)?;
+
             let m = self.metrics[plate.kind as usize];
             let row = plate.pips.as_ref().map(|[pips, _]| {
                 let count = i32::from(pips.count.max(1));
@@ -531,6 +553,11 @@ impl WorldBars {
             if plate.barrier.is_some() {
                 bottom += m.barrier_extra_y;
             }
+            let mut bar_left = m.bar_left;
+            if plate.spent.is_some() {
+                bar_left += m.dial_extra[0];
+                bottom += m.dial_extra[1];
+            }
             // The game puts the corner of every bar on a whole pixel, so that its edges are sharp
             // and no part of it shimmers as the unit walks.
             let [width, height] = m.bar;
@@ -539,7 +566,7 @@ impl WorldBars {
             self.ui.set_panel_placement(
                 slot.root,
                 PanelPlacement {
-                    margin_left: Some(left - m.bar_left),
+                    margin_left: Some(left - bar_left),
                     margin_top: Some(top + height - bottom),
                     ..PanelPlacement::default()
                 },
@@ -669,7 +696,9 @@ fn plate_xml(idx: usize) -> Xml {
         vec![node("Label", "LevelLabel", &[], Vec::new())],
     );
     let body = node("Panel", "PlateBody", &[], vec![fg, level_badge]);
-    let row = node("Panel", "PlateRow", &[], vec![icon, body]);
+    let spent = node("Panel", "DialSpent", &[], Vec::new());
+    let dial = node("Panel", "Dial", &[], vec![spent]);
+    let row = node("Panel", "PlateRow", &[], vec![icon, dial, body]);
     let status = node(
         "Panel",
         "StatusContainer",
