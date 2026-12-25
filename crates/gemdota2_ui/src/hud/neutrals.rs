@@ -257,6 +257,10 @@ impl Counter {
 /// How many heroes of a side craft at most.
 const MAX_CRAFTERS: usize = 5;
 const TIMELINES: [&str; 2] = ["Team0TimelineHolder", "Team1TimelineHolder"];
+const FILTER_GROUPS: [&str; 2] = [
+    "NeutralItemsPlayerButtonsTeam0",
+    "NeutralItemsPlayerButtonsTeam1",
+];
 
 /// A hero on its way through the tiers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +272,8 @@ pub struct Crafter {
     pub craftable: Option<u8>,
     /// The tier of the item the hero has crafted, and that item.
     pub crafted: Option<(u8, Option<Image>)>,
+    /// Action bound to this hero's filter button in `View All Neutral Items`.
+    pub filter_action: Option<ActionId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -276,24 +282,40 @@ pub struct NeutralsView<'a> {
     pub all: bool,
     pub view_all_action: Option<ActionId>,
     pub view_team_action: Option<ActionId>,
+    pub filter_all_action: Option<ActionId>,
+    /// Which `(team, crafter_index)` filter button is active in `View All` (`None` = `ALL`).
+    pub selected_crafter: Option<(usize, usize)>,
     /// When each tier opens, in seconds of the match.
     pub opens: [u32; NEUTRAL_TIERS],
     /// The heroes of each side. None of a side that does not tell.
     pub crafters: [&'a [Crafter]; 2],
 }
 
-/// Lays out the lines of the heroes in the layout of the shop.
+/// Lays out the lines of the heroes and player filter buttons in the layout of the shop.
 pub(super) fn compose_crafters(shop: &mut heatel::panorama::Layout) -> Result<(), Error> {
-    let named = |snippet: &&heatel::panorama::Snippet| snippet.name == "HeroMadstoneTimeline";
-    let line = shop.snippets.iter().find(named);
-    let line = line.ok_or_else(|| Error::MissingSnippet("HeroMadstoneTimeline".into()))?;
-    let line = line.panel.clone();
+    let named = |name: &str| {
+        shop.snippets
+            .iter()
+            .find(|snippet| snippet.name == name)
+            .map(|snippet| snippet.panel.clone())
+            .ok_or_else(|| Error::MissingSnippet(name.into()))
+    };
+    let line = named("HeroMadstoneTimeline")?;
+    let filter_btn = named("NeutralItemsPlayerButton")?;
     for holder in TIMELINES {
         let holder = element(root(shop)?, holder)?;
         for index in 0..MAX_CRAFTERS {
             let mut line = line.clone();
             line.id = Some(format!("Crafter{index}"));
             holder.children.push(line);
+        }
+    }
+    for group in FILTER_GROUPS {
+        let group = element(root(shop)?, group)?;
+        for index in 0..MAX_CRAFTERS {
+            let mut btn = filter_btn.clone();
+            btn.id = Some(format!("PlayerFilter{index}"));
+            group.children.push(btn);
         }
     }
     Ok(())
@@ -305,8 +327,11 @@ pub(super) struct Crafting {
     status: PanelId,
     view_all: PanelId,
     view_team: PanelId,
+    selector: PanelId,
+    select_all: PanelId,
     lines: [Vec<PanelId>; 2],
-    last: Option<[Vec<Crafter>; 2]>,
+    filters: [Vec<PanelId>; 2],
+    last: Option<([Vec<Crafter>; 2], Option<(usize, usize)>)>,
 }
 
 impl Crafting {
@@ -315,6 +340,8 @@ impl Crafting {
         let view_all = ui.resolve(tab, "ViewAllButton")?;
         let label = UiText::Token(ui.token("DOTA_TeamNeutralItems_ViewAll")?);
         ui.string(view_all, "view_all_neutral_items_label", label)?;
+        let selector = ui.resolve(tab, "NeutralItemsPlayerSelector")?;
+        let select_all = ui.resolve(selector, "NeutralItemsSelectAllButton")?;
         let mut lines = [Vec::new(), Vec::new()];
         for (lines, holder) in lines.iter_mut().zip(TIMELINES) {
             let holder = ui.resolve(tab, holder)?;
@@ -322,24 +349,43 @@ impl Crafting {
                 lines.push(ui.resolve(holder, &format!("Crafter{index}"))?);
             }
         }
+        let mut filters = [Vec::new(), Vec::new()];
+        for (buttons, group) in filters.iter_mut().zip(FILTER_GROUPS) {
+            let group = ui.resolve(selector, group)?;
+            for index in 0..MAX_CRAFTERS {
+                buttons.push(ui.resolve(group, &format!("PlayerFilter{index}"))?);
+            }
+        }
         Ok(Self {
             tab,
             status: ui.resolve(tab, "CraftingStatusHolder")?,
             view_all,
             view_team: ui.resolve(tab, "ViewTeamButton")?,
+            selector,
+            select_all,
             lines,
+            filters,
             last: None,
         })
     }
 
     pub fn bind(&mut self, ui: &mut Ui, view: &NeutralsView<'_>) -> Result<(), Error> {
         ui.toggle(self.tab, "ShowAllNeutralItems", view.all)?;
+        ui.toggle(
+            self.tab,
+            "HideUndiscoveredNeutralItems",
+            view.selected_crafter.is_some(),
+        )?;
         ui.bind_action(self.view_all, view.view_all_action)?;
         ui.bind_action(self.view_team, view.view_team_action)?;
+        ui.bind_action(self.select_all, view.filter_all_action)?;
+        ui.toggle(self.select_all, "Active", view.selected_crafter.is_none())?;
         let crafters = view.crafters.map(<[Crafter]>::to_vec);
-        if self.last.as_ref() == Some(&crafters) {
+        let state = (crafters, view.selected_crafter);
+        if self.last.as_ref() == Some(&state) {
             return Ok(());
         }
+        let (crafters, selected_crafter) = &state;
         for (opens, number) in view.opens.into_iter().zip(1..) {
             ui.string(
                 self.tab,
@@ -349,7 +395,9 @@ impl Crafting {
         }
         let alone = crafters.iter().any(Vec::is_empty);
         ui.toggle(self.status, "SingleTeam", alone)?;
-        for (lines, crafters) in self.lines.iter().zip(&crafters) {
+        let both = !crafters[0].is_empty() && !crafters[1].is_empty();
+        ui.toggle(self.selector, "ShowBothTeamGroups", both)?;
+        for (lines, crafters) in self.lines.iter().zip(crafters) {
             for (index, &line) in lines.iter().enumerate() {
                 let crafter = crafters.get(index);
                 ui.set_visible(line, crafter.is_some())?;
@@ -358,7 +406,28 @@ impl Crafting {
                 }
             }
         }
-        self.last = Some(crafters);
+        let groups: [(usize, &[Crafter]); 2] = if crafters[0].is_empty() && !crafters[1].is_empty()
+        {
+            [(1, crafters[1].as_slice()), (0, &[])]
+        } else {
+            [(0, crafters[0].as_slice()), (1, crafters[1].as_slice())]
+        };
+        for (buttons, (team_idx, team_crafters)) in self.filters.iter().zip(groups) {
+            for (index, &button) in buttons.iter().enumerate() {
+                let crafter = team_crafters.get(index);
+                ui.set_visible(button, crafter.is_some())?;
+                ui.bind_action(button, crafter.and_then(|c| c.filter_action))?;
+                ui.toggle(
+                    button,
+                    "Active",
+                    crafter.is_some() && *selected_crafter == Some((team_idx, index)),
+                )?;
+                if let Some(crafter) = crafter {
+                    ui.bind_image(ui.resolve(button, "HeroImage")?, crafter.hero.clone())?;
+                }
+            }
+        }
+        self.last = Some(state);
         Ok(())
     }
 }

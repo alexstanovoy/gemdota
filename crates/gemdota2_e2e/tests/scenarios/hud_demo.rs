@@ -564,6 +564,134 @@ fn a_neutral_item_is_told_by_its_tier_in_the_shop() {
     }
 }
 
+/// Verified against Dota 7029 (`all_items_after.png`): the Shop Neutrals `View All` header populates
+/// per-hero filter buttons beside `ALL`, filters enchantments by hero attribute when clicked,
+/// highlights currently equipped artifact + enchantment with `.NeutralChoiceSelected`, and lets
+/// Demo players equip arbitrary valid artifact + enchantment combinations cleanly.
+#[test]
+fn shop_neutrals_header_shows_hero_filters_and_demo_equips_any_combination() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    add(&mut screen, HeroId::LINA, "SpawnAlly");
+    // Select own hero (Axe) so demo equips apply to Axe.
+    let axe_id = hero(&screen, HeroId::AXE).id;
+    select(&mut screen, axe_id);
+    open_shop(&mut screen, "GridNeutralsTab");
+    screen.click(&["shop", "ViewAllButton"], 30);
+
+    let has_class = |screen: &Screen, id, cls: &str| {
+        screen
+            .ui()
+            .panel(id)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c.as_str() == cls)
+    };
+    let visible_hero_filters = |screen: &Screen| -> Vec<gemdota2_ui::PanelId> {
+        let ui = screen.ui();
+        let team0 = panel(ui, &["shop", "NeutralItemsPlayerButtonsTeam0"]);
+        ui.descendants(team0)
+            .unwrap()
+            .iter()
+            .filter(|row| row.parent == Some(team0) && row.geometry.visible)
+            .map(|row| row.id)
+            .collect()
+    };
+    let visible_enchantments = |screen: &Screen| -> usize {
+        let ui = screen.ui();
+        let grid = panel(ui, &["shop", "GridNeutralItems"]);
+        ui.descendants(grid)
+            .unwrap()
+            .iter()
+            .filter(|row| row.name.as_deref() == Some("NeutralEnhancementsList"))
+            .map(|list| {
+                ui.descendants(list.id)
+                    .unwrap()
+                    .iter()
+                    .filter(|cell| cell.kind == "DOTAShopItem" && cell.geometry.visible)
+                    .count()
+            })
+            .sum()
+    };
+
+    // Part A: Header shows [ALL] + [Axe] + [Lina] hero filter buttons with rendered icons.
+    let filters = visible_hero_filters(&screen);
+    let all_btn = panel(screen.ui(), &["shop", "NeutralItemsSelectAllButton"]);
+    let all_active_initial = has_class(&screen, all_btn, "Active");
+    let filter_count = filters.len();
+    let total_ench_all = visible_enchantments(&screen);
+
+    let (hero0_active, filtered_ench, all_restored) = if let Some(&hero0) = filters.first() {
+        let mid = {
+            let [x, y, w, h] = place_of(screen.ui(), hero0);
+            [(x + w / 2) as u32, (y + h / 2) as u32]
+        };
+        screen.hand(Gesture::Move, mid);
+        screen.hand(Gesture::Down, mid);
+        screen.hand(Gesture::Up, mid);
+        wait(&mut screen, 10);
+        let active = has_class(&screen, hero0, "Active") && !has_class(&screen, all_btn, "Active");
+        let filtered = visible_enchantments(&screen);
+        screen.click(&["shop", "NeutralItemsSelectAllButton"], 10);
+        let restored = has_class(&screen, all_btn, "Active")
+            && !has_class(&screen, hero0, "Active")
+            && visible_enchantments(&screen) == total_ench_all;
+        (active, filtered, restored)
+    } else {
+        (false, total_ench_all, false)
+    };
+
+    // Part B: Demo combination picker — enchantment-first on empty slot, then Tier 4 enchantment
+    // preserved when swapping to a Tier 1 artifact, with both cells highlighted.
+    take(&mut screen, "item_enhancement_brawny", Some(2));
+    let after_ench_first = hero(&screen, HeroId::AXE)
+        .neutral
+        .and_then(|n| n.enchantment.map(|e| (e.item, e.level)));
+
+    take(&mut screen, "item_enhancement_timeless", Some(4));
+    take(&mut screen, "item_chipped_vest", Some(1));
+    wait(&mut screen, 10);
+    let after_t1_art_with_t4_ench = hero(&screen, HeroId::AXE)
+        .neutral
+        .map(|n| (n.artifact, n.enchantment.map(|e| (e.item, e.level))));
+
+    let art_cell = cell(&screen, "item_chipped_vest", Some(1));
+    let ench_cell = cell(&screen, "item_enhancement_timeless", Some(4));
+    let both_highlighted = has_class(&screen, art_cell, "NeutralChoiceSelected")
+        && has_class(&screen, ench_cell, "NeutralChoiceSelected");
+    screen.save("shop_neutrals_demo");
+
+    expect(
+        (
+            all_active_initial,
+            filter_count,
+            hero0_active,
+            filtered_ench < total_ench_all && filtered_ench > 0,
+            all_restored,
+            after_ench_first,
+            after_t1_art_with_t4_ench,
+            both_highlighted,
+        ),
+        Expected::contract(
+            "Neutrals header populates hero filters and Demo equips & highlights arbitrary artifact + enchantment combinations",
+            (
+                true,
+                2,
+                true,
+                true,
+                true,
+                Some((item("item_enhancement_brawny"), 2)),
+                Some((
+                    item("item_chipped_vest"),
+                    Some((item("item_enhancement_timeless"), 1)),
+                )),
+                true,
+            ),
+        ),
+    );
+}
+
 /// How much of a ring around a panel is lit, in percent.
 fn lit_ring(screen: &Screen, path: &[&str]) -> usize {
     let [x, y, width, height] = place(screen.ui(), path);

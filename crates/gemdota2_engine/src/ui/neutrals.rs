@@ -2,8 +2,8 @@
 use crate::api::WorldFrame;
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use dotaoss_core::NEUTRAL_CRAFTING;
-use dotaoss_proto::{Cheat, HeroId, ItemId, NeutralEquipmentView, PlayerView, Team};
-use gemdota2_ui::{Image, Ratio, hud};
+use dotaoss_proto::{Attribute, Cheat, HeroId, ItemId, NeutralEquipmentView, PlayerView, Team};
+use gemdota2_ui::{ActionId, Image, Ratio, hud};
 
 const _: () = assert!(hud::NEUTRAL_TIERS == NEUTRAL_CRAFTING.tiers.len());
 
@@ -85,33 +85,87 @@ pub(super) fn shelves() -> impl Iterator<Item = (hud::NeutralShelf, ItemId)> {
         })
 }
 
+/// First artifact listed in `tier` (1-indexed), used when equipping an enchantment alone in Demo.
+fn first_artifact(tier: u8) -> Option<ItemId> {
+    let tier = NEUTRAL_CRAFTING.tiers.get(usize::from(tier).checked_sub(1)?)?;
+    tier.artifact_pools
+        .iter()
+        .flat_map(|pool| pool.artifacts)
+        .next()
+        .map(|entry| entry.item)
+}
+
+/// Whether `item` is offered in `tier` for `hero` (`None` matches every hero, i.e. `ALL`).
+pub(super) fn enchantment_for_hero(tier: u8, item: ItemId, hero: Option<HeroId>) -> bool {
+    let Some(hero) = hero else {
+        return true;
+    };
+    let Some(tier) = NEUTRAL_CRAFTING
+        .tiers
+        .get(usize::from(tier).saturating_sub(1))
+    else {
+        return false;
+    };
+    let all = &tier.enchantments;
+    if all.global.iter().any(|entry| entry.item == item) {
+        return true;
+    }
+    let Some(def) = dotaoss_core::hero_def(hero) else {
+        return true;
+    };
+    let specific = match def.unit.primary {
+        Some(Attribute::Strength) => all.strength,
+        Some(Attribute::Agility) => all.agility,
+        Some(Attribute::Intelligence) => all.intelligence,
+        None => all.universal,
+    };
+    specific.iter().any(|entry| entry.item == item)
+}
+
 /// How to have a hero hold an item of the shop, beside the half of a neutral item that it has.
-/// An enchantment does nothing by itself.
+/// Preserves higher-tier enchantments when swapping to a lower-tier artifact, and pairs a default
+/// artifact when an enchantment is picked first or cannot legally combine with a higher-tier one.
 pub(super) fn equip(
     held: Option<&NeutralEquipmentView>,
     shelf: hud::NeutralShelf,
     item: ItemId,
 ) -> Option<Cheat> {
+    let max_tier = NEUTRAL_CRAFTING.tiers.len() as u8;
+    let has_at = |tier: u8, ench: ItemId| dotaoss_core::neutral_enchantment_level(tier, ench).is_some();
     let (tier, artifact, enchantment) = match shelf.part {
         hud::NeutralPart::Enchantment => {
-            let artifact = held?.artifact;
-            let first = dotaoss_core::neutral_artifact_tier(artifact)?;
-            (shelf.tier.max(first), artifact, Some(item))
+            if let Some(held) = held {
+                let art_tier = dotaoss_core::neutral_artifact_tier(held.artifact)?;
+                if art_tier <= shelf.tier && has_at(shelf.tier, item) {
+                    (shelf.tier, held.artifact, Some(item))
+                } else if let Some(tier) = (art_tier..=max_tier).find(|&t| has_at(t, item)) {
+                    (tier, held.artifact, Some(item))
+                } else if has_at(shelf.tier, item) {
+                    (shelf.tier, first_artifact(shelf.tier)?, Some(item))
+                } else {
+                    return None;
+                }
+            } else if has_at(shelf.tier, item) {
+                (shelf.tier, first_artifact(shelf.tier)?, Some(item))
+            } else {
+                return None;
+            }
         }
         _ => {
-            let enchantment = held.and_then(|held| held.enchantment.as_ref());
-            (shelf.tier, item, enchantment.map(|held| held.item))
+            let old_tier = held.and_then(tier_of).unwrap_or(0);
+            let old_ench = held.and_then(|h| h.enchantment.as_ref()).map(|e| e.item);
+            if old_tier >= shelf.tier && old_ench.is_some_and(|e| has_at(old_tier, e)) {
+                (old_tier, item, old_ench)
+            } else {
+                let fitting = old_ench.filter(|&e| has_at(shelf.tier, e));
+                (shelf.tier, item, fitting)
+            }
         }
     };
-    let goes = |item: &ItemId| dotaoss_core::neutral_enchantment_level(tier, *item).is_some();
-    let fitting = enchantment.filter(goes);
-    if shelf.part == hud::NeutralPart::Enchantment && fitting.is_none() {
-        return None;
-    }
     Some(Cheat::EquipNeutral {
         tier,
         artifact,
-        enchantment: fitting,
+        enchantment,
         curio_boost: false,
     })
 }
@@ -133,14 +187,20 @@ pub(super) fn at_level(item: &mut hud::Details, level: u8) {
         .retain(|special| special.levels.iter().any(gives));
 }
 
-/// How the heroes of a side come along with their neutral items.
+/// How the heroes of a side come along with their neutral items, along with their hero id and
+/// current neutral equipment for `View All` filtering and selection highlighting.
 pub(super) fn crafters<'a>(
-    players: &'a [PlayerView],
+    frame: &'a WorldFrame<'a>,
     team: Team,
     faces: &'a BTreeMap<HeroId, Image>,
     items: &'a BTreeMap<ItemId, Image>,
-) -> impl Iterator<Item = hud::Crafter> + 'a {
-    let own = players.iter().filter(move |player| player.team == team);
+    filter_base: u32,
+    revision: u64,
+) -> impl Iterator<Item = (hud::Crafter, HeroId, Option<NeutralEquipmentView>)> + 'a {
+    let own = frame
+        .players()
+        .iter()
+        .filter(move |player| player.team == team);
     own.filter_map(move |player| {
         let offer = player.neutral_offer.as_ref()?;
         let gathered = offer
@@ -156,13 +216,27 @@ pub(super) fn crafters<'a>(
                 Ratio::ZERO
             }
         });
-        let held = player.kit.as_ref().and_then(|kit| kit.neutral.as_ref());
+        let held = player
+            .unit
+            .and_then(|id| frame.unit(id))
+            .and_then(|unit| unit.observation().neutral)
+            .or_else(|| player.kit.as_ref().and_then(|kit| kit.neutral));
         let crafted = held.filter(|_| offer.crafted_tier > 0);
-        Some(hud::Crafter {
-            hero: faces.get(&player.hero).cloned(),
-            progress,
-            craftable: offer.offer_tier.filter(|_| !offer.artifacts.is_empty()),
-            crafted: crafted.map(|held| (offer.crafted_tier, items.get(&held.artifact).cloned())),
-        })
+        Some((
+            hud::Crafter {
+                hero: faces.get(&player.hero).cloned(),
+                progress,
+                craftable: offer.offer_tier.filter(|_| !offer.artifacts.is_empty()),
+                crafted: crafted.map(|held| (offer.crafted_tier, items.get(&held.artifact).cloned())),
+                filter_action: None,
+            },
+            player.hero,
+            held,
+        ))
+    })
+    .enumerate()
+    .map(move |(index, (mut crafter, hero, held))| {
+        crafter.filter_action = Some(ActionId::new(filter_base + index as u32, revision));
+        (crafter, hero, held)
     })
 }

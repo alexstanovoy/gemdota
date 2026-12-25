@@ -1060,6 +1060,8 @@ impl MatchHud {
             served.map(|(unit, _)| shop::Recipient::new(unit, Some(unit.id) == own_hero));
         let purse = served.map(|(_, buyer)| buyer).or(player);
         let gold = purse.and_then(|p| p.gold).unwrap_or(0);
+        self.shop
+            .watch_crafters(frame, &self.minimap_icons, &self.item_icons);
         self.shop.sync(
             frame,
             shop_seat,
@@ -1068,8 +1070,6 @@ impl MatchHud {
             &self.item_icons,
             recipient,
         )?;
-        self.shop
-            .watch_crafters(frame, &self.minimap_icons, &self.item_icons);
         let shop_toggle = self.shop.toggle_action();
         if self.hotkeys_dirty || self.last_hotkey_commandable != Some(can_command) {
             let keys = self.keys.as_ref();

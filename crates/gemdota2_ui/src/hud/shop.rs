@@ -483,8 +483,6 @@ impl Shop {
         if self.catalog_bound {
             return Ok(());
         }
-        let everyone = ui.resolve(self.grid, "NeutralItemsSelectAllButton")?;
-        ui.toggle(everyone, "Active", true)?;
         let mut grid_columns: std::collections::BTreeMap<usize, PanelId> =
             std::collections::BTreeMap::new();
         let mut grid_products: std::collections::BTreeMap<usize, PanelId> =
@@ -880,6 +878,10 @@ fn bind_offer(ui: &mut Ui, cell: PanelId, product: &Product, offer: Offer) -> Re
     // Nobody buys a neutral item, so that no frame tells whether it can be bought.
     let sold = product.neutral.is_none();
     ui.bind_action(cell, Some(offer.action))?;
+    if !sold {
+        ui.toggle(cell, "NeutralChoiceSelected", offer.owned)?;
+        ui.toggle(cell, "NeutralItemFound", offer.can_purchase)?;
+    }
     let state = ShopItemState {
         can_purchase: offer.can_purchase && sold,
         secret_shop: offer.secret_shop,

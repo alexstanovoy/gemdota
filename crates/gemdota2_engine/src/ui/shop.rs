@@ -21,6 +21,9 @@ const SHOP_CLEAR_QB_KEY: u32 = (1 << 17) + 5;
 const SHOP_CLEAR_SEARCH_KEY: u32 = (1 << 17) + 6;
 const SHOP_VIEW_ALL_NEUTRALS_KEY: u32 = (1 << 17) + 8;
 const SHOP_VIEW_CRAFTING_KEY: u32 = (1 << 17) + 9;
+const SHOP_NEUTRAL_FILTER_ALL_KEY: u32 = (1 << 17) + 10;
+const SHOP_NEUTRAL_FILTER_TEAM0_BASE: u32 = (1 << 17) + 16;
+const SHOP_NEUTRAL_FILTER_TEAM1_BASE: u32 = (1 << 17) + 24;
 const SHOP_COMBINE_SELECTED: u32 = (1 << 17) + 32;
 const SHOP_COMBINE_PART_BASE: u32 = (1 << 17) + 40;
 const SHOP_COMBINE_INTO_BASE: u32 = (1 << 17) + 48;
@@ -190,6 +193,9 @@ pub(super) struct Shop {
     /// Whether the Neutrals tab lists all the items.
     all_neutrals: bool,
     crafters: [Vec<hud::Crafter>; 2],
+    crafter_meta: [Vec<(HeroId, Option<NeutralEquipmentView>)>; 2],
+    /// Active hero filter `(team_idx, crafter_idx)` in `View All Neutral Items` (`None` = `ALL`).
+    neutral_filter: Option<(usize, usize)>,
     offers: Vec<hud::Offer>,
     open: bool,
     tab: hud::ShopTab,
@@ -218,6 +224,8 @@ impl Default for Shop {
             recipient: None,
             all_neutrals: false,
             crafters: [Vec::new(), Vec::new()],
+            crafter_meta: [Vec::new(), Vec::new()],
+            neutral_filter: None,
             offers: Vec::new(),
             open: false,
             tab: hud::ShopTab::Basics,
@@ -416,6 +424,7 @@ fn handle(item: ItemId) -> hud::ItemId {
 impl Shop {
     pub(super) fn clear_pending_sound(&mut self) {
         self.pending_sound = None;
+        self.neutral_filter = None;
     }
 
     fn close(&mut self) {
@@ -636,11 +645,52 @@ impl Shop {
                 if quotes.is_none() && can_command {
                     return Err(Error::InvalidBinding("missing buyer"));
                 }
+                if let Some((team_idx, idx)) = self.neutral_filter
+                    && self
+                        .crafter_meta
+                        .get(team_idx)
+                        .and_then(|team| team.get(idx))
+                        .is_none()
+                {
+                    self.neutral_filter = None;
+                }
+                let filtered = self
+                    .neutral_filter
+                    .and_then(|(team_idx, idx)| self.crafter_meta[team_idx].get(idx));
+                let focused_neutral = filtered
+                    .map(|&(_, neutral)| neutral)
+                    .unwrap_or_else(|| self.recipient.as_ref().and_then(|r| r.neutral));
+                let focused_hero = filtered.map(|&(hero, _)| hero);
                 for index in 0..self.stock.len() {
                     let id = self.stock[index].item;
                     let mut terms = eval_quote(id);
-                    if self.stock[index].neutral.is_some() && self.recipient.is_some() {
-                        terms.availability = PurchaseAvailability::Available;
+                    let mut neutral_match = None;
+                    let mut neutral_selected = None;
+                    if let Some(shelf) = self.stock[index].neutral {
+                        if self.recipient.is_some() {
+                            terms.availability = PurchaseAvailability::Available;
+                        }
+                        neutral_match = Some(match shelf.part {
+                            hud::NeutralPart::Enchantment => {
+                                neutrals::enchantment_for_hero(shelf.tier, id, focused_hero)
+                            }
+                            _ => true,
+                        });
+                        neutral_selected = Some(focused_neutral.is_some_and(|held| {
+                            match shelf.part {
+                                hud::NeutralPart::Artifact => held.artifact == id,
+                                hud::NeutralPart::Enchantment => held.enchantment.is_some_and(
+                                    |ench| {
+                                        ench.item == id
+                                            && neutrals::tier_of(&held) == Some(shelf.tier)
+                                            && dotaoss_core::neutral_enchantment_level(
+                                                shelf.tier, id,
+                                            ) == Some(ench.level)
+                                    },
+                                ),
+                                hud::NeutralPart::Whole => false,
+                            }
+                        }));
                     }
                     let item = handle(id);
                     let secret_shop = self.stock[index].secret || is_secret_item(id);
@@ -649,8 +699,9 @@ impl Shop {
                         item,
                         cost: terms.display_cost(),
                         stock: terms.stock.map(u16::from),
-                        owned: terms.owned,
-                        can_purchase: can_command && terms.available(),
+                        owned: neutral_selected.unwrap_or(terms.owned),
+                        can_purchase: neutral_match
+                            .unwrap_or_else(|| can_command && terms.available()),
                         secret_shop,
                         at_other_shop,
                         action: ActionId::new(FIRST_PRODUCT + index as u32, self.revision),
@@ -795,6 +846,8 @@ impl Shop {
                 all: self.all_neutrals,
                 view_all_action: Some(ActionId::new(SHOP_VIEW_ALL_NEUTRALS_KEY, self.revision)),
                 view_team_action: Some(ActionId::new(SHOP_VIEW_CRAFTING_KEY, self.revision)),
+                filter_all_action: Some(ActionId::new(SHOP_NEUTRAL_FILTER_ALL_KEY, self.revision)),
+                selected_crafter: self.neutral_filter,
                 opens: neutrals::tier_times(None).map(|tier| tier.opens),
                 crafters: self.crafters.each_ref().map(Vec::as_slice),
             },
@@ -813,12 +866,23 @@ impl Shop {
             return;
         }
         let viewer = frame.perspective().viewer();
-        self.crafters = [Team::Radiant, Team::Dire].map(|team| {
+        let bases = [
+            (Team::Radiant, SHOP_NEUTRAL_FILTER_TEAM0_BASE),
+            (Team::Dire, SHOP_NEUTRAL_FILTER_TEAM1_BASE),
+        ];
+        for (team_idx, (team, base)) in bases.into_iter().enumerate() {
+            self.crafters[team_idx].clear();
+            self.crafter_meta[team_idx].clear();
             if viewer.is_some_and(|viewer| viewer != team) {
-                return Vec::new();
+                continue;
             }
-            neutrals::crafters(frame.players(), team, faces, items).collect()
-        });
+            for (crafter, hero, held) in
+                neutrals::crafters(frame, team, faces, items, base, self.revision)
+            {
+                self.crafters[team_idx].push(crafter);
+                self.crafter_meta[team_idx].push((hero, held));
+            }
+        }
     }
 
     /// What a left click does. As in the game it buys nothing: on an item it shows what the item is
@@ -850,6 +914,23 @@ impl Shop {
             SHOP_TAB_NEUTRALS_KEY => self.turn_to(hud::ShopTab::Neutrals),
             SHOP_VIEW_ALL_NEUTRALS_KEY | SHOP_VIEW_CRAFTING_KEY => {
                 self.all_neutrals = key == SHOP_VIEW_ALL_NEUTRALS_KEY;
+                self.last = None;
+            }
+            SHOP_NEUTRAL_FILTER_ALL_KEY => {
+                self.neutral_filter = None;
+                self.last = None;
+            }
+            key if (SHOP_NEUTRAL_FILTER_TEAM0_BASE..SHOP_NEUTRAL_FILTER_TEAM0_BASE + 5)
+                .contains(&key) =>
+            {
+                self.neutral_filter = Some((0, (key - SHOP_NEUTRAL_FILTER_TEAM0_BASE) as usize));
+                self.last = None;
+            }
+            key if (SHOP_NEUTRAL_FILTER_TEAM1_BASE..SHOP_NEUTRAL_FILTER_TEAM1_BASE + 5)
+                .contains(&key) =>
+            {
+                self.neutral_filter = Some((1, (key - SHOP_NEUTRAL_FILTER_TEAM1_BASE) as usize));
+                self.last = None;
             }
             SHOP_SEARCH_KEY => self.search_focused = true,
             SHOP_CLEAR_SEARCH_KEY => self.clear_search(),
