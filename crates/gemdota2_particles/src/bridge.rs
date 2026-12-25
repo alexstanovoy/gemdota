@@ -9,6 +9,7 @@ use heatel::particle as source;
 
 mod attributes;
 mod decode;
+mod overridden;
 mod room;
 mod undecoded;
 mod unread;

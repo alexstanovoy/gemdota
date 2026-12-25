@@ -1798,3 +1798,77 @@ fn a_restart_has_the_emitters_begin_again_and_leaves_what_lives() {
     let births = sim.root().particles().age().iter().map(|age| 7. - age);
     assert_eq!(births.collect::<Vec<_>>(), [0., 0., 2.5, 2.5, 5., 5.]);
 }
+
+/// Two numbers for the radius of a particle, as rope `_e` of Shadow Wave has them.
+fn two_radii(version: i64, first_that_overrides: Option<i64>) -> Authored {
+    let radius = |value| [("m_InputValue", Value::Float(value))];
+    let mut system = Authored::new(1)
+        .with("m_Initializers", "C_INIT_InitFloat", &radius(3.))
+        .with("m_Initializers", "C_INIT_InitFloat", &radius(100.));
+    let place = first_that_overrides.map(|place| {
+        let key = "m_nFirstMultipleOverride_BackwardCompat";
+        (key, Value::Int(place))
+    });
+    let version = ("m_nBehaviorVersion", Value::Int(version));
+    for (key, value) in place.into_iter().chain([version]) {
+        system.0.insert(key, value);
+    }
+    system
+}
+
+fn radius_of(system: &Authored) -> f32 {
+    let sim = system.run(&ControlPoints::default());
+    sim.root().particles().radius()[0]
+}
+
+#[test]
+fn the_first_to_give_a_field_wins_in_an_old_system_and_the_last_in_a_new_one() {
+    assert_close(radius_of(&two_radii(5, None)), 3.);
+    assert_close(radius_of(&two_radii(5, Some(-1))), 3.);
+    assert_close(radius_of(&two_radii(5, Some(2))), 3.);
+    assert_close(radius_of(&two_radii(6, None)), 100.);
+}
+
+#[test]
+fn an_old_system_names_the_place_from_which_its_initializers_override() {
+    assert_close(radius_of(&two_radii(5, Some(1))), 100.);
+    assert_close(radius_of(&two_radii(5, Some(0))), 100.);
+}
+
+/// One that is off gives nothing, and the place counts it.
+#[test]
+fn an_initializer_that_is_off_leaves_its_field_to_the_next() {
+    let mut system = two_radii(5, Some(2));
+    let held = system.0.get("m_Initializers").and_then(Value::as_array);
+    let mut functions = held.unwrap().to_vec();
+    let Value::Object(first) = &mut functions[0] else {
+        panic!("a function");
+    };
+    first.insert("m_bDisableOperator", Value::Bool(true));
+    system.0.insert("m_Initializers", Value::Array(functions));
+    assert_close(radius_of(&system), 100.);
+}
+
+/// A ring gives a place and a speed, after which the speed is given but a radius is not.
+#[test]
+fn an_initializer_of_an_old_system_runs_if_one_of_its_fields_is_not_given_yet() {
+    let ring: Keys<'_> = &[("m_flInitialRadius", Value::Float(50.))];
+    let away: Keys<'_> = &[
+        ("m_vecOutputMin", vector([0., 0., 600.])),
+        ("m_vecOutputMax", vector([0., 0., 600.])),
+    ];
+    let place = |ahead: &str, keys, behind: &str, others| {
+        let mut system = Authored::new(1)
+            .with("m_Initializers", ahead, keys)
+            .with("m_Initializers", behind, others)
+            .with("m_Operators", "C_OP_BasicMovement", &[]);
+        system.0.insert("m_nBehaviorVersion", Value::Int(5));
+        let sim = system.run(&points(&[]));
+        sim.root().particles().pos()[0]
+    };
+    let speed_last = place("C_INIT_RingWave", ring, "C_INIT_InitialVelocityNoise", away);
+    assert_close(speed_last.z, 0.);
+    assert_close(speed_last.length(), 50.);
+    let speed_first = place("C_INIT_InitialVelocityNoise", away, "C_INIT_RingWave", ring);
+    assert_close(speed_first.with_z(0.).length(), 50.);
+}

@@ -1,7 +1,7 @@
 //! Keep values the format reader would otherwise reduce to a class name.
 //! Normalization is confined to the cook. Runtime instructions never see KV3.
 
-use super::{Operator, PreEmission, attributes, undecoded, unread};
+use super::{Operator, PreEmission, attributes, overridden, undecoded, unread};
 use crate::{
     CpIndex, Force, Initializer, ModelAnimation, ModelParts, Pick, RendererExtras, ScalarInput,
     ScalarMapping, ScalarSource, SequenceOrder, SetMethod, TimeRange, Vec3, VectorInput,
@@ -128,6 +128,8 @@ impl Decoded {
     }
 
     pub fn from_document(mut document: Document) -> Result<Self> {
+        // By their places in the file, so ahead of all that takes functions away.
+        overridden::drop_overridden(&mut document);
         drop_previews(&mut document);
         let is_numbered = is_numbered(&document.root);
         for key in ["m_PreEmissionOperators", "m_Operators"] {
@@ -542,7 +544,7 @@ fn drop_previews(document: &mut Document) {
     }
 }
 
-fn is_tools_only(item: &Value) -> bool {
+pub(super) fn is_tools_only(item: &Value) -> bool {
     let state = item.get("m_nToolsState").and_then(Value::as_str);
     state == Some("PARTICLE_TOOLS_STATE_TOOLS_ONLY")
 }
