@@ -309,7 +309,8 @@ struct GpuSpriteStyle {
     sight: vec4f,
     // Alpha and radius with nothing of it in sight, then those it goes to.
     sight_scales: vec4f,
-    // How far it bends the view, as a share of the picture.
+    // How far it bends the view, as a share of the picture, and how near to what is behind it a card
+    // is gone and how far from that it is whole.
     bend: vec4f,
 }
 
@@ -331,6 +332,7 @@ const SPRITE_LAYER = 1024u;
 const SPRITE_PROJECTED = 2048u;
 const SPRITE_LIT = 4096u;
 const SPRITE_BENDS = 8192u;
+const SPRITE_FEATHERS = 16384u;
 
 // `GpuSpriteStyle::sheet`: the last of stock's numbers for channel mixes, and for layer blends.
 const LAST_TEXTURE_CHANNELS = 14u;

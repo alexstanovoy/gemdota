@@ -605,6 +605,7 @@ fn sprite_style(
     set(look.projected, SPRITE_PROJECTED);
     set(look.lit, SPRITE_LIT);
     set(look.bend.is_some(), SPRITE_BENDS);
+    set(look.feather.is_some() && has_depth, SPRITE_FEATHERS);
     let rate = match look.playback.rate {
         SheetRate::Sequences(rate) => rate,
         SheetRate::Frames(rate) => {
@@ -649,6 +650,7 @@ fn sprite_style(
         (u32::from(layer.mix.channels) << 8) | (u32::from(layer.blend) << 16)
     });
     let [r, g, b] = look.color_scale;
+    let [near, far] = look.feather.unwrap_or_default();
     let mut sight = [[0.0; 4]; 3];
     // Nothing stands before a proxy in a scene of particles alone.
     let mut unseen = [1.0; 2];
@@ -690,7 +692,7 @@ fn sprite_style(
         proxy: sight[0],
         sight: sight[1],
         sight_scales: sight[2],
-        bend: [look.bend.unwrap_or(0.0), 0.0, 0.0, 0.0],
+        bend: [look.bend.unwrap_or(0.0), near, far, 0.0],
     }
 }
 
@@ -1544,6 +1546,7 @@ fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
         && finite(&look.color_scale)
         && finite(&[look.add_self, look.depth_bias, rate])
         && look.bend.is_none_or(f32::is_finite)
+        && look.feather.is_none_or(|ends| finite(&ends))
         && look.size_limits.is_none_or(|limits| finite(&limits))
         && look.visibility.is_none_or(|proxy| {
             let ranges = [

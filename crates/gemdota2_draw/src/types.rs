@@ -1129,6 +1129,10 @@ pub struct SpriteLook {
     /// the picture's width and height.
     #[cfg_attr(feature = "fixture", serde(default))]
     pub bend: Option<f32>,
+    /// How near, along the view, it is to what is behind it where nothing of it is left, and how far
+    /// where all of it is.
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub feather: Option<[f32; 2]>,
     /// World units a card is moved toward the camera when it is depth-tested.
     pub depth_bias: f32,
     pub playback: SheetPlayback,
@@ -1155,6 +1159,7 @@ impl Default for SpriteLook {
             ignore_depth: false,
             bloom_only: false,
             bend: None,
+            feather: None,
             depth_bias: 0.0,
             playback: SheetPlayback::default(),
             size_limits: None,

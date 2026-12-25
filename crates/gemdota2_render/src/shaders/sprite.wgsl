@@ -560,6 +560,17 @@ fn rim_share(opacity: f32, middle: f32) -> f32 {
     return select(share, 1.0, style.ends.x == 0.0);
 }
 
+// How much is left of a card at `world` where it comes near to what `pixel` of the scene shows.
+fn feather_share(world: vec3f, pixel: vec2u) -> f32 {
+    if !has(SPRITE_FEATHERS) {
+        return 1.0;
+    }
+    let near = style.bend.y;
+    let width = style.bend.z - near;
+    let apart = distance(world, scene_place(pixel));
+    return saturate((apart - near) / select(width, 1e-6, width == 0.0));
+}
+
 // What is behind a card that bends the view, at the place its `texture` sends `pixel` to. The
 // numbers of the texture are those of a normal, and its alpha scales them.
 // The stock build has no light above white there, so a card tints what shines the most as well.
@@ -616,7 +627,7 @@ fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
         surface = saturate(layered(blend, surface, part));
     }
     var color = surface.rgb * i.tint.rgb * style.scales.x;
-    let alpha = surface.a * i.tint.a * share;
+    let alpha = surface.a * i.tint.a * share * feather_share(i.world, pixel);
     if has(SPRITE_SATURATE) {
         color = saturate(color);
     }

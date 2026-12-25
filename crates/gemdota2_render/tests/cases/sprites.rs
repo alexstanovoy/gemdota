@@ -683,6 +683,32 @@ fn a_wall_hides_what_feeds_the_bloom_behind_it() {
 const EVERYWHERE: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
 const RIGHT_HALF: [f32; 4] = [0.0, -1.0, 1.0, 1.0];
 
+/// The water of a sweep lies flat a few units above the ground. In build 7029 such a card fades by how
+/// far that is along the view, and it was as bright as ever down to the ground.
+#[test]
+fn a_card_fades_as_it_comes_near_to_what_is_behind_it() {
+    let white = Strip::plain(WHITE);
+    let all = [particle([0.0; 2], 1.0)];
+    let drawn = |walls: &[Wall], feather, alpha_scale| {
+        let mut draw = SpriteDraw {
+            alpha_scale,
+            ..SpriteDraw::default()
+        };
+        draw.look.feather = feather;
+        paint_among(walls, &[(&white, &all, draw)]).at([0.0; 2])
+    };
+    // The card is at 0 and the wall half a unit behind it.
+    let behind = [(EVERYWHERE, -0.5)];
+    let faded = |feather| drawn(&behind, Some(feather), 1.0);
+    let as_faint_as = |share| drawn(&behind, None, share);
+    assert_color(faded([0.0, 0.25]), as_faint_as(1.0));
+    assert_color(faded([0.0, 1.0]), as_faint_as(0.5));
+    assert_color(faded([0.25, 1.25]), as_faint_as(0.25));
+    assert_color(faded([0.75, 1.0]), as_faint_as(0.0));
+    // There is nothing to be near to.
+    assert_color(drawn(&[], Some([0.75, 1.0]), 1.0), [255; 3]);
+}
+
 /// Build 7029 draws an impact flash over the unit it hits, yet only as far as the point it
 /// flashes from is in sight.
 #[test]

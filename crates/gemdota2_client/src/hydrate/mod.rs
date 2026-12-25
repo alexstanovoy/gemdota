@@ -639,6 +639,10 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                 ignore_depth: look.no_depth_test,
                 bloom_only: renderer.extras.bloom_only,
                 bend: renderer.extras.refraction,
+                feather: feather(
+                    look.feathering,
+                    [&look.feathering_min_distance, &look.feathering_max_distance],
+                ),
                 depth_bias: settled(&look.depth_bias, 0.0) + renderer.extras.camera_bias,
                 playback: SheetPlayback {
                     rate: if look.animate_in_fps {
@@ -666,6 +670,11 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
             ..SpriteDraw::default()
         },
     })
+}
+
+/// Depth is always at hand here, so it is all one whether an author asks for it only then.
+fn feather(mode: source::DepthFeathering, ends: [&source::FloatInput; 2]) -> Option<[f32; 2]> {
+    (mode != source::DepthFeathering::Off).then(|| ends.map(|end| settled(end, 0.0)))
 }
 
 fn trail_shape(renderer: &gemdota2_particles::Renderer, trails: &source::Trails) -> TrailShape {
@@ -3477,6 +3486,16 @@ mod tests {
             .filter(|key| is_madstone(key))
             .collect();
         assert_eq!(madstone, ["item_madstone_bundle"]);
+    }
+
+    /// Every renderer has the two distances, and most of them do not fade.
+    #[test]
+    fn a_card_fades_near_what_is_behind_it_only_if_its_author_wants_that() {
+        use source::DepthFeathering::{Off, Optional, Required};
+        let ends = [3.0, 15.0].map(source::FloatInput::Literal);
+        let ends = ends.each_ref();
+        let fades = [Off, Optional, Required].map(|mode| feather(mode, ends));
+        assert_eq!(fades, [None, Some([3.0, 15.0]), Some([3.0, 15.0])]);
     }
 
     /// What particles that pick their parts so may show of a model with the mesh groups, of which
