@@ -53,6 +53,9 @@ const FOR_STRIKE: [&str; 4] = [
     "sight_duration",
     "fow_duration",
 ];
+/// A spell with this name that is aimed at nothing sees from whom it strikes, and any other from who
+/// casts it.
+const FROM_THE_STRUCK: &str = "sight_radius_day";
 /// A missile that sees less while it flies than where it lands has a name of its own for that. The
 /// area it hits is in sight for as long as the spell lasts.
 const SEES_MORE_AT_ITS_END: &str = "projectile_vision_radius";
@@ -122,7 +125,9 @@ impl Sights {
             .retain(|light| light.until > view.game_tick().index());
         for event in events {
             match event {
-                EventKind::AbilityCast { .. } => self.lights.extend(cast_light(now, events, event)),
+                EventKind::AbilityCast { .. } => {
+                    self.lights.extend(cast_lights(now, events, event))
+                }
                 EventKind::ProjectileEnded { missile, at, .. } => {
                     if let Some(missile) = self.missiles.get_mut(missile) {
                         missile.at = *at;
@@ -238,6 +243,38 @@ fn catch_light(now: Moment<'_>, ability: AbilityId, catch: &UnitView) -> Option<
 }
 
 /// What a cast lights up at once. One that lets a missile go lights up where that lands.
+fn cast_lights(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Vec<Light> {
+    let Some(light) = cast_light(now, events, cast) else {
+        return Vec::new();
+    };
+    let level = level_in(now.view, light.team, light.ability);
+    let is_from_struck = units(light.ability, &[FROM_THE_STRUCK], level).is_some();
+    let is_aimed = !matches!(
+        cast,
+        EventKind::AbilityCast {
+            point: None,
+            target: None,
+            ..
+        }
+    );
+    if is_aimed || !is_from_struck {
+        return [light].into();
+    }
+    let struck = events.iter().filter_map(|event| match event {
+        EventKind::Damaged {
+            target, inflictor, ..
+        } if *inflictor == Some(Inflictor::Ability(light.ability)) => now.view.unit(*target),
+        _ => None,
+    });
+    struck
+        .map(|unit| Light {
+            at: unit.pos,
+            ..light
+        })
+        .collect()
+}
+
+/// The same for a single place.
 fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option<Light> {
     let view = now.view;
     let EventKind::AbilityCast {

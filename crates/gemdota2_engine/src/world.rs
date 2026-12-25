@@ -444,6 +444,8 @@ impl World {
             return Err(WorldError::WrongViewer);
         };
         *finished = false;
+        // What flies has another number for each side, so all of it would seem to have landed.
+        self.sights = Arc::default();
         self.scope.viewer = perspective.viewer();
         self.reset()
     }

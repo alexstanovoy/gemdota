@@ -37,6 +37,8 @@ enum Aim {
     Spot,
     Foe,
     Nothing,
+    /// At nothing, and it strikes a foe at the dark place.
+    Struck,
 }
 
 /// A spell cast at the dark place by who stands so far to the west of it.
@@ -70,7 +72,7 @@ const fn untold(untold: usize, spell: Spell) -> Spell {
     Spell { untold, ..spell }
 }
 
-const SPELLS: [Spell; 26] = [
+const SPELLS: [Spell; 31] = [
     // The game keeps the place in sight for a while after the blast.
     Spell {
         first: &[
@@ -168,6 +170,34 @@ const SPELLS: [Spell; 26] = [
         5,
         spell("npc_dota_hero_puck", "puck_illusory_orb", Aim::Spot, 1500),
     ),
+    untold(
+        2300,
+        spell("npc_dota_hero_enigma", "enigma_black_hole", Aim::Spot, 400),
+    ),
+    // The simulator lights where it lands, and not the way there.
+    Spell {
+        untold: 1300,
+        beyond: 300,
+        ..spell("npc_dota_hero_lich", "lich_chain_frost", Aim::Foe, 700)
+    },
+    untold(
+        900,
+        spell(
+            "npc_dota_hero_spectre",
+            "spectre_spectral_dagger",
+            Aim::Spot,
+            1500,
+        ),
+    ),
+    untold(
+        450,
+        spell(
+            "npc_dota_hero_grimstroke",
+            "grimstroke_dark_artistry",
+            Aim::Spot,
+            1000,
+        ),
+    ),
     spell(
         "npc_dota_hero_crystal_maiden",
         "crystal_maiden_crystal_nova",
@@ -221,6 +251,13 @@ const SPELLS: [Spell; 26] = [
     ),
     spell("npc_dota_hero_sven", "sven_storm_bolt", Aim::Foe, 500),
     spell("npc_dota_hero_zuus", "zuus_heavenly_jump", Aim::Nothing, 0),
+    // It strikes far from who casts it, and there is what it lights.
+    spell(
+        "npc_dota_hero_zuus",
+        "zuus_thundergods_wrath",
+        Aim::Struck,
+        2500,
+    ),
     spell("npc_dota_hero_pudge", "pudge_meat_hook", Aim::Spot, 1200),
 ];
 
@@ -458,7 +495,7 @@ fn try_out(spell: &Spell) -> [usize; 3] {
         }
     }
     night.wait(2);
-    if matches!(spell.aim, Aim::Foe) {
+    if matches!(spell.aim, Aim::Foe | Aim::Struck) {
         night.put(1, at(DARK), 0);
         night.wait(2);
     }
@@ -475,7 +512,7 @@ fn try_out(spell: &Spell) -> [usize; 3] {
     }
     night.wait(8);
     let aim = match spell.aim {
-        Aim::Nothing => Target::None,
+        Aim::Nothing | Aim::Struck => Target::None,
         Aim::Spot => Target::Pos(at(DARK)),
         Aim::Foe => Target::Unit(night.foe()),
     };
