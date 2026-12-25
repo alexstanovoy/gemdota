@@ -493,6 +493,31 @@ fn a_seat_that_is_abandoned_is_given_up_on_the_server_too() {
     );
 }
 
+/// The courier is told whether it brings by itself what the player buys. Nobody takes that order once the match
+/// is over, and the player can still open the settings then.
+#[test]
+fn a_setting_that_is_changed_after_the_end_of_a_match_costs_no_frame() {
+    let scratch = Scratch::new("reconnect_setting");
+    let server = Server::solo();
+    let mut host = Host::start(server.address(), &seat_path(&scratch), 1_168);
+    let mut right = play(&server, &mut host);
+    let frame_with = |host: &mut Host, brings: bool| {
+        let at = host.pass(17_000_000);
+        let client = host.presenter.client_mut();
+        client.set_setting("dota_courier_autodeliver", brings);
+        client.advance_frame(at).map_err(|error| error.to_string())
+    };
+    let before = frame_with(&mut host, true);
+    right.act(Input::Leave);
+    host.input(Input::EndTurn);
+    host.until("the end", |it| matches!(it.phase(), Phase::Ended(_)));
+    let after = [false, true].map(|brings| frame_with(&mut host, brings));
+    expect(
+        (before, after),
+        Expected::contract("a frame each time", (Ok(()), [Ok(()), Ok(())])),
+    );
+}
+
 /// The one who stayed pauses for the one who is gone. In a pause no tick comes, so whoever waited for one
 /// would look at nothing until it ends.
 #[test]

@@ -5195,7 +5195,8 @@ impl Client {
         let stands_up = std::mem::replace(&mut self.hero_was_dead, is_dead) && !is_dead;
         let hero = frame.hero(seat).map(|hero| hero.position());
         let place = hero.filter(|_| stands_up);
-        // It is told once, and is the player's to switch until the setting changes.
+        // It is told once, and is the player's to switch until the setting changes. A match that is over takes
+        // no orders.
         let told = CourierCommand::AutoDeliver;
         let wanted = (
             snap.match_id,
@@ -5203,7 +5204,7 @@ impl Client {
         );
         let courier = frame
             .courier(seat)
-            .filter(|_| self.told_courier != Some(wanted));
+            .filter(|_| self.phase() == Phase::Playing && self.told_courier != Some(wanted));
         let state = courier.and_then(|courier| told.is_on(courier.observation()));
         let stamp = frame.presented();
         if let Some(place) = place
