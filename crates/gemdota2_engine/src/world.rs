@@ -1125,7 +1125,7 @@ impl World {
             }
         });
         let mut own: Vec<_> = own.collect();
-        own.sort_by_key(|unit| (!unit.is_own_hero, !unit.is_owned, unit.id));
+        own.sort_by_key(|unit| (!unit.is_own_hero, unit.id));
         own
     }
 

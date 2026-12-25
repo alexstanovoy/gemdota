@@ -1220,10 +1220,15 @@ impl<S: SessionPort> ClientApp<S> {
                 let mut targets: Vec<Option<EntityId>> = if is_global {
                     alloc::vec![None]
                 } else if by_all && is_group_order {
+                    // Measured on live Dota 7029 (`dota_player_multipler_orders 1` in Hero Demo):
+                    // Ctrl+order moves all living owned non-courier units PLUS any controllable
+                    // units currently in hand (e.g. a directly selected or boxed Demo enemy/ally).
+                    let selected = self.squad.units();
                     let own = world.own_units(slot, &[]);
-                    let own = own
-                        .iter()
-                        .filter(|unit| unit.is_owned && unit.is_alive && !unit.is_courier);
+                    let own = own.iter().filter(|unit| {
+                        unit.is_alive
+                            && ((unit.is_owned && !unit.is_courier) || selected.contains(&unit.id))
+                    });
                     own.map(|unit| Some(unit.id)).collect()
                 } else if skip_own_hero {
                     self.squad

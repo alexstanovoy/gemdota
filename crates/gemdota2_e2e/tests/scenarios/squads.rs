@@ -1263,7 +1263,10 @@ fn hero_demo_spawned_heroes_and_dummy_stay_out_of_bodies_and_own_squad() {
     );
 
     // 7. Real own summons (Treants) still auto-join selection, appear in SelectAll / SelectAllOthers,
-    //    and respond to unified Ctrl+orders WITHOUT ever pulling in spawned ally/enemy/dummy.
+    //    and respond to unified Ctrl+orders (PlayByAll) matching live Dota 7029 across all 3 cases:
+    //    (a) own hero selected -> own + Treants move; ally & enemy stay still,
+    //    (b) only spawned enemy selected -> own + Treants + selected enemy move; ally stays still,
+    //    (c) mixed box (own + spawned enemy) -> own + Treants + boxed enemy move; ally stays still.
     tap(&mut screen, "F1", BARE);
     call_treants(&mut screen);
     let treants = named(&screen, "treant");
@@ -1277,24 +1280,70 @@ fn hero_demo_spawned_heroes_and_dummy_stay_out_of_bodies_and_own_squad() {
     give(&mut screen, Input::SelectAll { with_hero: false });
     let others_with_treants = hand(&screen).0;
 
-    // Unified orders (PlayByAll) move own hero & Treants without moving spawned ally or enemy.
-    let ally_before = hero_pos(&screen, ally_id);
-    let enemy_before2 = hero_pos(&screen, enemy_id);
-    let treant_before = hero_pos(&screen, treants[0]);
-    let stamp = screen
-        .presenter
-        .match_snapshot(at(screen.now))
-        .frame
-        .unwrap()
-        .presented();
+    let stamp_of = |screen: &Screen| {
+        screen
+            .presenter
+            .match_snapshot(at(screen.now))
+            .frame
+            .unwrap()
+            .presented()
+    };
+
+    // Case 3: Only own hero selected -> PlayByAll moves own hero & Treants only.
+    tap(&mut screen, "F1", BARE);
+    let own_before_c3 = hero_pos(&screen, own);
+    let ally_before_c3 = hero_pos(&screen, ally_id);
+    let enemy_before_c3 = hero_pos(&screen, enemy_id);
+    let treant_before_c3 = hero_pos(&screen, treants[0]);
+    let stamp = stamp_of(&screen);
     give(
         &mut screen,
         Input::PlayByAll(stamp, Action::Move(beside(-260, -260))),
     );
     wait(&mut screen, 45);
-    let treant_moved_by_all = distance(hero_pos(&screen, treants[0]), treant_before) > 60;
-    let ally_untouched_by_all = distance(hero_pos(&screen, ally_id), ally_before) < 10;
-    let enemy_untouched_by_all = distance(hero_pos(&screen, enemy_id), enemy_before2) < 10;
+    let c3_own_moved = distance(hero_pos(&screen, own), own_before_c3) > 60;
+    let c3_treant_moved = distance(hero_pos(&screen, treants[0]), treant_before_c3) > 60;
+    let c3_ally_still = distance(hero_pos(&screen, ally_id), ally_before_c3) < 10;
+    let c3_enemy_still = distance(hero_pos(&screen, enemy_id), enemy_before_c3) < 10;
+
+    // Case 1: Only spawned Demo enemy selected -> PlayByAll moves own + Treants + selected enemy.
+    let stamp = stamp_of(&screen);
+    give(&mut screen, Input::Select(stamp, enemy_id));
+    let own_before_c1 = hero_pos(&screen, own);
+    let ally_before_c1 = hero_pos(&screen, ally_id);
+    let enemy_before_c1 = hero_pos(&screen, enemy_id);
+    let treant_before_c1 = hero_pos(&screen, treants[0]);
+    let stamp = stamp_of(&screen);
+    give(
+        &mut screen,
+        Input::PlayByAll(stamp, Action::Move(beside(320, -320))),
+    );
+    wait(&mut screen, 45);
+    let c1_own_moved = distance(hero_pos(&screen, own), own_before_c1) > 60;
+    let c1_treant_moved = distance(hero_pos(&screen, treants[0]), treant_before_c1) > 60;
+    let c1_enemy_moved = distance(hero_pos(&screen, enemy_id), enemy_before_c1) > 60;
+    let c1_ally_still = distance(hero_pos(&screen, ally_id), ally_before_c1) < 10;
+
+    // Case 2: Mixed selection (own hero + spawned Demo enemy) -> PlayByAll moves own + Treants + enemy.
+    let stamp = stamp_of(&screen);
+    give(&mut screen, Input::Select(stamp, own));
+    let stamp = stamp_of(&screen);
+    give(&mut screen, Input::ToggleSelect(stamp, enemy_id));
+    let mixed_hand = hand(&screen).0;
+    let own_before_c2 = hero_pos(&screen, own);
+    let ally_before_c2 = hero_pos(&screen, ally_id);
+    let enemy_before_c2 = hero_pos(&screen, enemy_id);
+    let treant_before_c2 = hero_pos(&screen, treants[0]);
+    let stamp = stamp_of(&screen);
+    give(
+        &mut screen,
+        Input::PlayByAll(stamp, Action::Move(beside(-320, 320))),
+    );
+    wait(&mut screen, 45);
+    let c2_own_moved = distance(hero_pos(&screen, own), own_before_c2) > 60;
+    let c2_treant_moved = distance(hero_pos(&screen, treants[0]), treant_before_c2) > 60;
+    let c2_enemy_moved = distance(hero_pos(&screen, enemy_id), enemy_before_c2) > 60;
+    let c2_ally_still = distance(hero_pos(&screen, ally_id), ally_before_c2) < 10;
     let bodies_still_hidden = count(&screen, row, 6) == 0;
 
     expect(
@@ -1302,14 +1351,28 @@ fn hero_demo_spawned_heroes_and_dummy_stay_out_of_bodies_and_own_squad() {
             hand_with_auto_treants == own_all,
             all_with_treants == own_all,
             others_with_treants == treants,
-            treant_moved_by_all,
-            ally_untouched_by_all,
-            enemy_untouched_by_all,
+            (c3_own_moved, c3_treant_moved, c3_ally_still, c3_enemy_still),
+            (c1_own_moved, c1_treant_moved, c1_enemy_moved, c1_ally_still),
+            (
+                mixed_hand.contains(&own) && mixed_hand.contains(&enemy_id),
+                c2_own_moved,
+                c2_treant_moved,
+                c2_enemy_moved,
+                c2_ally_still,
+            ),
             bodies_still_hidden,
         ),
         Expected::contract(
-            "own summons work normally while spawned Demo ally/enemy stay excluded from own squad and unified orders",
-            (true, true, true, true, true, true, true),
+            "own summons work normally and PlayByAll matches live Dota 7029 across own-only, enemy-only, and mixed selection",
+            (
+                true,
+                true,
+                true,
+                (true, true, true, true),
+                (true, true, true, true),
+                (true, true, true, true, true),
+                true,
+            ),
         ),
     );
 }
