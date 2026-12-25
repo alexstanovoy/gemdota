@@ -154,7 +154,8 @@ fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
             scroll_speed = s.g;
             scroll_alpha = s.a;
         }
-        sample_uv = place + m.hero.xy * scroll_speed * frame.time.x;
+        // Hundreds of turns into a match the few bits left for a place round otherwise in a browser.
+        sample_uv = place + fract(m.hero.xy * scroll_speed * frame.time.x);
     }
     let uv = fract(sample_uv) * m.uv_main.xy;
     let first = decode_color(textureSampleGrad(colors, repeat_sampler, uv, layer, du, dv), packed);
