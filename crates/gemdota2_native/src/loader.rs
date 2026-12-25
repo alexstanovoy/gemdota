@@ -10,8 +10,9 @@ use gemdota2_assets::{
     LoadJob, Loader, Pack, Priority, Request,
 };
 use gemdota2_present::api::{
-    Instant as EngineInstant, LocalRecording, MAX_PICTURE_BYTES, MAX_RECORDING_BYTES, Match,
-    Perspective, RecordingCompatibility, check_recording_size, inspect_recording_preamble,
+    Instant as EngineInstant, LocalRecording, LocalRecordings, MAX_PICTURE_BYTES,
+    MAX_RECORDING_BYTES, MAX_RECORDINGS, Match, Perspective, RecordingCompatibility,
+    check_recording_size, inspect_recording_preamble,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,7 +25,6 @@ use std::{
     time::Duration,
 };
 
-const MAX_SCANNED_RECORDINGS: usize = 64;
 /// Default byte ceiling for `NativePackLoader`'s in-memory decoded bucket LRU cache.
 pub const DEFAULT_DECODED_CACHE_BYTES: u64 = 256 << 20;
 
@@ -132,14 +132,15 @@ pub fn default_worker_count() -> usize {
         .clamp(2, 8)
 }
 
-/// Scan `dir` for local `.drp` recordings (header-validated, newest first).
+/// Scan `dir` for local `.drp` recordings (header-validated, newest first). All are counted, but only
+/// the headers of those are read that the menu has room for.
 #[must_use]
-pub fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
+pub fn scan_recordings_dir(dir: &Path) -> LocalRecordings {
     let entries = match fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(err) => {
             tracing::warn!(dir = %dir.display(), error = %err, "scan recordings dir failed");
-            return Vec::new();
+            return LocalRecordings::default();
         }
     };
     let mut paths: Vec<(std::time::SystemTime, PathBuf)> = entries
@@ -158,8 +159,9 @@ pub fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
         })
         .collect();
     paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    paths.truncate(MAX_SCANNED_RECORDINGS);
-    let mut out = Vec::with_capacity(paths.len());
+    let on_disk = paths.len();
+    paths.truncate(MAX_RECORDINGS);
+    let mut newest = Vec::with_capacity(paths.len());
     for (_, path) in paths {
         let label = path
             .file_name()
@@ -180,7 +182,7 @@ pub fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
                 (false, Some("Invalid recording header".to_owned()))
             }
         };
-        out.push(LocalRecording {
+        newest.push(LocalRecording {
             label,
             path: path.to_string_lossy().into_owned(),
             players: 0,
@@ -189,7 +191,7 @@ pub fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
             status_note,
         });
     }
-    out
+    LocalRecordings { newest, on_disk }
 }
 
 /// Synchronously read and parse one `.drp` recording for CLI `--replay` startup before the
@@ -225,7 +227,7 @@ fn read_up_to_one_past(limit: u64, source: impl Read) -> io::Result<Vec<u8>> {
 /// Scan local `.drp` recordings on a background thread so `WindowHost` never runs `read_dir`
 /// or `File::open` on the event thread.
 #[must_use]
-pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<Vec<LocalRecording>> {
+pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<LocalRecordings> {
     let (tx, rx) = mpsc::channel();
     let spawn = thread::Builder::new()
         .name("gemdota-replay-scan".to_owned())
@@ -240,7 +242,7 @@ pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<Vec<LocalRe
                 Ok(list) => list,
                 Err(_) => {
                     tracing::warn!("recordings scan thread panicked");
-                    Vec::new()
+                    LocalRecordings::default()
                 }
             };
             if tx.send(entries).is_err() {
@@ -803,7 +805,7 @@ impl Drop for NativePackLoader {
 mod tests {
     use super::*;
     use gemdota2_assets::{Identity, Link, SourcePanorama, Tier, Writer};
-    use gemdota2_scratch::hang_guard;
+    use gemdota2_scratch::{Scratch, hang_guard};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -812,6 +814,23 @@ mod tests {
         assert_eq!(endless.len(), 1001);
         let short = read_up_to_one_past(1000, [1, 2, 3].as_slice()).expect("it can be read");
         assert_eq!(short, [1, 2, 3]);
+    }
+
+    #[test]
+    fn every_replay_of_a_folder_is_counted_and_the_newest_are_listed() {
+        let scratch = Scratch::new("many_replays");
+        let count = MAX_RECORDINGS + 7;
+        for n in 0..count {
+            let file = File::create(scratch.join(format!("{n}.drp"))).expect("create a file");
+            let written = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000 + n as u64);
+            file.set_modified(written).expect("give it an age");
+        }
+        fs::write(scratch.join("notes.txt"), "no replay").expect("write a file");
+        let found = scan_recordings_dir(scratch.path());
+        assert_eq!(found.on_disk, count);
+        let labels: Vec<_> = found.newest.iter().map(|one| one.label.clone()).collect();
+        let newest = (7..count).rev().map(|n| format!("{n}.drp"));
+        assert_eq!(labels, newest.collect::<Vec<_>>());
     }
 
     fn make_test_pack(count: usize) -> (Arc<Pack>, Vec<Vec<u8>>) {

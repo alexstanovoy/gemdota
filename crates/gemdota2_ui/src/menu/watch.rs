@@ -17,6 +17,7 @@ pub const MAX_RECORDINGS: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordingRow {
     pub label: PlayerText,
+    /// How many played, or none if it is not known.
     pub players: u16,
     pub capacity: u16,
     /// Whether this build can play it.
@@ -57,6 +58,7 @@ pub(super) fn register(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), 
     doc.register(page)?;
 
     let mut row = stock.layout("DOTAWatchDownloadsElement")?;
+    row.styles.push(include("gemdota/pages.vcss"));
     let tree = root(&mut row)?;
     tree.classes.push("NoMatchData".into());
     // A file has a name and players here. The game also knows its match, and how large it is.
@@ -80,6 +82,8 @@ pub(super) fn register(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), 
         let label = element(tree, id)?;
         *label = text_panel("Label", Some(id), &[], text);
     }
+    let note = element(tree, "NoMatchDetailsBlock")?;
+    note.classes.push("VerticalCenter".into());
     doc.register(row)
 }
 
@@ -115,10 +119,12 @@ impl WatchPanels {
         ui: &mut Ui,
         controls: &mut Controls<MenuAction>,
         recordings: &[RecordingRow],
+        on_disk: usize,
         notice: Option<&PlayerText>,
         revision: u64,
     ) -> Result<(), Error> {
-        ui.number(self.count, "replay_count", recordings.len() as i32)?;
+        let on_disk = i32::try_from(on_disk).unwrap_or(i32::MAX);
+        ui.number(self.count, "replay_count", on_disk)?;
         let empty = (recordings.is_empty() && notice.is_none())
             .then(|| ui.token("DotaOSS_Watch_Empty"))
             .transpose()?
@@ -149,6 +155,8 @@ fn bind_row(
     ui.string(row, "name", UiText::Player(recording.label.clone()))?;
     ui.number(row, "players", recording.players.into())?;
     ui.number(row, "seats", recording.capacity.into())?;
+    let players = ui.resolve(row, "MatchID")?;
+    ui.set_visible(players, recording.players > 0)?;
     let why_not = (!recording.compatible).then(|| match &recording.note {
         Some(note) => UiText::Player(note.clone()),
         None => UiText::Token(other_build.clone()),

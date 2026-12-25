@@ -17,7 +17,7 @@ use gemdota2_native::{
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeldSeat,
     HeroId, HostCommand, HostEvent, HostTime, Input, Instant as EngineInstant, LocalMoment,
-    LocalRecording, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer,
+    LocalRecordings, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer,
     Presenter, Role, TransitionState,
     gpu::{self, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
@@ -117,7 +117,7 @@ struct WindowHost {
     pack_loader: Option<NativePackLoader>,
     pending_pack_open: Option<PackOpenReceiver>,
     recording: RecordingLoad,
-    pending_recordings_scan: Option<mpsc::Receiver<Vec<LocalRecording>>>,
+    pending_recordings_scan: Option<mpsc::Receiver<LocalRecordings>>,
     file_dialog: Option<FileDialog>,
     pending_picture: Option<mpsc::Receiver<Vec<u8>>>,
     has_presented_ready: bool,

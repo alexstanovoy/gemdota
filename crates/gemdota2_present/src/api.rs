@@ -4,9 +4,9 @@
 
 pub use crate::{
     AudioGains, Client, ClientError, DEFAULT_SHADER_PRECOMPILE_BATCH, DashboardView, DrawFrame,
-    FrameDigest, HostCommand, HostEvent, LocalRecording, MenuCapabilities, Modifiers, MountStats,
-    OwnedPage, PRODUCT_SAFE, PageFormat, PresentError, PresentModeSetting, Presenter,
-    ScreenReadiness, TransitionState, TransportStatus, feed_all_shards,
+    FrameDigest, HostCommand, HostEvent, LocalRecording, LocalRecordings, MenuCapabilities,
+    Modifiers, MountStats, OwnedPage, PRODUCT_SAFE, PageFormat, PresentError, PresentModeSetting,
+    Presenter, ScreenReadiness, TransitionState, TransportStatus, feed_all_shards,
     gpu::{self, GpuContext, GpuError, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu,
 };
@@ -36,7 +36,7 @@ pub use gemdota2_feed::{
 pub use gemdota2_render::{Batching, RenderDevice, ShaderWarmProgress};
 pub use gemdota2_ui::{
     LocalMoment, Pointer,
-    menu::{MenuPage, ProfileTab, QueueCard},
+    menu::{MAX_RECORDINGS, MenuPage, ProfileTab, QueueCard},
 };
 
 pub mod audio {

@@ -216,6 +216,8 @@ pub struct DashboardState<'a> {
     pub room: Option<&'a Lobby>,
     pub profile: ProfileView<'a>,
     pub recordings: &'a [RecordingRow],
+    /// How many replays there are on this computer, also those with no row.
+    pub recordings_on_disk: usize,
     pub ladder_mode_all_pick: bool,
     pub ladder_filter: LadderFilter,
     /// What is typed to look for a player.
@@ -1727,8 +1729,14 @@ impl Dashboard {
             .bind(ui, &state.profile, &state.player_name, hero)?;
         let notice = state.status_message.as_ref();
         let notice = notice.filter(|_| state.page == MenuPage::Watch);
-        self.watch
-            .bind(ui, controls, state.recordings, notice, revision)?;
+        self.watch.bind(
+            ui,
+            controls,
+            state.recordings,
+            state.recordings_on_disk,
+            notice,
+            revision,
+        )?;
 
         // 7. Ladder page.
         for (id, sel) in [

@@ -32,8 +32,8 @@ pub mod world_overlay;
 pub use gemdota2_audio::AudioGains;
 pub use input::{HostEvent, Modifiers, TransportStatus};
 pub use menu::{
-    DashboardView, HostCommand, LocalRecording, MAX_HOST_COMMANDS, MenuCapabilities,
-    PresentModeSetting, Search,
+    DashboardView, HostCommand, LocalRecording, LocalRecordings, MAX_HOST_COMMANDS,
+    MenuCapabilities, PresentModeSetting, Search,
     accounts::{Accounts, MAX_KEPT_BYTES, ServiceType},
     avatar::{Avatar, MAX_PICTURE_BYTES},
     profile::AccountRequest,
@@ -3047,8 +3047,8 @@ impl Client {
         self.menu.set_connect_target(&address, &name);
     }
 
-    pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
-        self.menu.set_local_recordings(items);
+    pub fn set_local_recordings(&mut self, recordings: impl Into<LocalRecordings>) {
+        self.menu.set_local_recordings(recordings);
     }
 
     pub fn set_recording_perspective(&mut self, perspective: gemdota2_engine::api::Perspective) {

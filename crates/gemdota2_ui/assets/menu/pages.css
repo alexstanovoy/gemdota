@@ -363,6 +363,10 @@
     width: fit-children;
 }
 
+/* The game writes the date under this, and has the two in the middle of the row together. */
+DOTAWatchDownloadsElement #NoMatchDetailsText {
+    margin-top: 0px;
+}
 /* A replay on disk has no match to tell of. The buttons over the list stand where the game says how much of the
    disk it takes. */
 .ReplayActions {

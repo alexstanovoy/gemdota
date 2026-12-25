@@ -3,12 +3,13 @@
 use super::{
     deterministic_capture::{native_harness, playable_showcase_pack_dir},
     gpu_permit,
+    hud_heroes::{expect_that, place},
     screen::{Screen, at},
 };
 use dotaoss_proto::HeroId;
-use gemdota2_engine::api::Phase;
+use gemdota2_engine::api::{Gesture, Phase};
 use gemdota2_native::recording::RecordingLoad;
-use gemdota2_present::api::{HostCommand, LocalRecording};
+use gemdota2_present::api::{HostCommand, LocalRecording, LocalRecordings, MAX_RECORDINGS};
 use gemdota2_scratch::{Scratch, hang_guard};
 use gemdota2_testkit::{Expected, capture::cases::playable_combat_replay, expect};
 use std::{
@@ -188,6 +189,73 @@ fn the_page_behind_watch_lists_the_replays_of_this_computer() {
         Expected::contract(
             "only the good one is opened, and the list is read again when asked for",
             (vec!["replays/friday.drp".to_owned()], true),
+        ),
+    );
+}
+
+/// The game writes the date under such a note and has the two in the middle of the row together.
+#[test]
+fn why_a_replay_cannot_be_played_stands_in_the_middle_of_its_row() {
+    let _gpu = gpu_permit();
+    let mut screen = replays();
+    let mut old = LocalRecording::compatible("old.drp".into(), "replays/old.drp".into(), 0, 10);
+    old.compatible = false;
+    screen.presenter.set_local_recordings(vec![old]);
+    screen.hand(Gesture::Move, [960, 1070]);
+    for _ in 0..30 {
+        screen.settle();
+    }
+    let at = |path: &[&str]| place(screen.ui(), path);
+    let row = at(&["Replay0"]);
+    // The line under the letters is that of the row.
+    let middle = |[_, top, _, height]: [usize; 4]| 2 * top + height;
+    let parts = [
+        at(&["Replay0", "NoMatchDetailsText"]),
+        at(&["Replay0", "Watch"]),
+    ];
+    let off = parts.map(|part| middle(part).abs_diff(middle(row)));
+    expect_that(
+        (row, parts, off),
+        off.iter().all(|&off| off <= 2),
+        "the note and the button are no more than a pixel off the middle",
+    );
+    expect(
+        screen.says(&["Replay0"]),
+        Expected::contract(
+            "nothing is said of players whom nobody has counted",
+            ["old.drp", "Recorded with a different build", "WATCH"]
+                .map(str::to_owned)
+                .to_vec(),
+        ),
+    );
+}
+
+/// The list has room for the newest ones. How many there are is said of all.
+#[test]
+fn replays_with_no_room_in_the_list_are_counted() {
+    let _gpu = gpu_permit();
+    let mut screen = replays();
+    let newest = (0..MAX_RECORDINGS).map(|n| {
+        let name = format!("{n}.drp");
+        LocalRecording::compatible(name.clone(), format!("replays/{name}"), 10, 10)
+    });
+    screen.presenter.set_local_recordings(LocalRecordings {
+        newest: newest.collect(),
+        on_disk: 1207,
+    });
+    for _ in 0..5 {
+        screen.settle();
+    }
+    let count = screen.says(&["ReplayCount"]);
+    let last = format!("Replay{}", MAX_RECORDINGS - 1);
+    expect(
+        (count, screen.says(&[&last])[0].clone()),
+        Expected::contract(
+            "all are counted, and the list is full",
+            (
+                vec!["Replays on disk: 1207".to_owned()],
+                "63.drp".to_owned(),
+            ),
         ),
     );
 }

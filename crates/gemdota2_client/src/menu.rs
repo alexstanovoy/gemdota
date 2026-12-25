@@ -150,6 +150,24 @@ impl LocalRecording {
     }
 }
 
+/// The replays on this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalRecordings {
+    /// Those that the menu lists.
+    pub newest: Vec<LocalRecording>,
+    /// How many there are, listed or not.
+    pub on_disk: usize,
+}
+
+impl From<Vec<LocalRecording>> for LocalRecordings {
+    fn from(all: Vec<LocalRecording>) -> Self {
+        Self {
+            on_disk: all.len(),
+            newest: all,
+        }
+    }
+}
+
 /// Host-level command emitted by Dashboard or Settings controls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand {
@@ -356,7 +374,7 @@ pub struct MenuStage {
     dashboard_abilities_populated: bool,
     dashboard_ability_icons: BTreeMap<AbilityId, UiImage>,
     recording_perspective: Perspective,
-    recordings: Vec<LocalRecording>,
+    recordings: LocalRecordings,
     shader_loading: Option<(u32, u32)>,
     commands: VecDeque<HostCommand>,
     /// The cursor the host was last told to show.
@@ -408,7 +426,7 @@ impl Default for MenuStage {
             dashboard_abilities_populated: false,
             dashboard_ability_icons: BTreeMap::new(),
             recording_perspective: Perspective::Spectator,
-            recordings: Vec::new(),
+            recordings: LocalRecordings::default(),
             shader_loading: None,
             commands: VecDeque::new(),
             told_cursor: ToldCursor::default(),
@@ -812,8 +830,8 @@ impl MenuStage {
         self.dialed.as_deref().unwrap_or_else(service)
     }
 
-    pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
-        self.recordings = items;
+    pub fn set_local_recordings(&mut self, recordings: impl Into<LocalRecordings>) {
+        self.recordings = recordings.into();
         self.bump_dashboard_revision();
     }
 
@@ -1636,7 +1654,7 @@ impl MenuStage {
         };
         dash.set_popup_blur(blurs)?;
         let ui_time = UiTime::from_micros(at.nanos() / 1000);
-        let recordings = self.recordings.iter().take(MAX_RECORDINGS);
+        let recordings = self.recordings.newest.iter().take(MAX_RECORDINGS);
         let recording_rows: Vec<RecordingRow> = recordings
             .filter_map(|rec| {
                 let note = rec.status_note.as_deref();
@@ -1722,6 +1740,7 @@ impl MenuStage {
             room: room.as_ref(),
             profile: shown_accounts.view(&self.forms, profile_tab, &self.accounts),
             recordings: &recording_rows,
+            recordings_on_disk: self.recordings.on_disk,
             ladder_mode_all_pick: self.ladder_mode_all_pick,
             ladder_filter: self.ladder_filter,
             ladder_search: &self.ladder_search,
@@ -2484,7 +2503,7 @@ impl MenuStage {
             }
             MenuAction::Accounts(action) => return Ok(self.on_accounts_action(action)),
             MenuAction::WatchRecording(idx) => {
-                if let Some(rec) = self.recordings.get(usize::from(idx)).cloned() {
+                if let Some(rec) = self.recordings.newest.get(usize::from(idx)).cloned() {
                     if !rec.compatible {
                         self.set_notice(
                             rec.status_note

@@ -12,8 +12,8 @@ mod refusals;
 
 pub use gemdota2_client::{
     AudioGains, Client, ClientError, DashboardView, HostCommand, HostEvent, LocalRecording,
-    MenuCapabilities, Modifiers, MountStats, PreparedFrame, PresentModeSetting, ScreenReadiness,
-    TransitionState, TransportStatus, feed_all_shards, fog, view,
+    LocalRecordings, MenuCapabilities, Modifiers, MountStats, PreparedFrame, PresentModeSetting,
+    ScreenReadiness, TransitionState, TransportStatus, feed_all_shards, fog, view,
 };
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
@@ -1071,8 +1071,8 @@ impl Presenter {
         self.client.set_connect_target(address, name);
     }
 
-    pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
-        self.client.set_local_recordings(items);
+    pub fn set_local_recordings(&mut self, recordings: impl Into<LocalRecordings>) {
+        self.client.set_local_recordings(recordings);
     }
 
     pub fn set_recording_perspective(&mut self, perspective: gemdota2_engine::api::Perspective) {
