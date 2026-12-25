@@ -3162,6 +3162,8 @@ pub enum AnchorPlace {
     World,
     /// The unit's origin.
     Origin,
+    /// The unit's origin as well, for the system to put it elsewhere. The unit's model is not there.
+    Loose,
     /// An attachment of the unit's model.
     Attachment(String),
     /// A bone of the unit's model.
@@ -3185,6 +3187,7 @@ impl Anchor {
         let place = match &point.place {
             BodyPlace::World => AnchorPlace::World,
             BodyPlace::Origin => AnchorPlace::Origin,
+            BodyPlace::Loose => AnchorPlace::Loose,
             BodyPlace::Attachment(name) => AnchorPlace::Attachment(name.clone()),
             BodyPlace::Bone(name) => AnchorPlace::Bone(name.clone()),
         };
@@ -3207,6 +3210,7 @@ impl Anchor {
         let kind = kind.trim_start_matches("pattach_");
         let place = match attachment {
             _ if kind.starts_with("worldorigin") => AnchorPlace::World,
+            _ if kind.starts_with("customorigin") => AnchorPlace::Loose,
             Some(name) if kind.starts_with("point") => AnchorPlace::Attachment(name.to_owned()),
             _ => AnchorPlace::Origin,
         };
@@ -3560,6 +3564,7 @@ mod tests {
             (Some("PATTACH_POINT_FOLLOW"), on_hand(), true),
             (Some("point_follow"), on_hand(), true),
             (Some("PATTACH_WORLDORIGIN"), AnchorPlace::World, false),
+            (Some("PATTACH_CUSTOMORIGIN"), AnchorPlace::Loose, false),
         ] {
             assert_eq!(
                 placed(attach_type, Some(hand)),

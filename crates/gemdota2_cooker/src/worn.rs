@@ -139,39 +139,47 @@ impl Wearer<'_> {
                 path: system.to_owned(),
                 set: plan.distant_particle(system, Class::Hero)?,
             },
-            points: points.iter().map(|point| self.place(point)).collect(),
+            points: points
+                .iter()
+                .map(|point| place(point, self.rig, self.worn))
+                .collect(),
         })
     }
+}
 
-    fn place(&self, point: &Point) -> BodyPoint {
-        let own = Hold {
-            place: BodyPlace::Origin,
-            offset: [0.0; 3],
-            turn: UNTURNED,
-        };
-        let hold = match &point.attachment {
-            _ if point.kind.starts_with("worldorigin") => Hold {
-                place: BodyPlace::World,
+/// Where a point is on a body, or on what that wears.
+fn place(point: &Point, wearer: &ModelRig, worn: &[ModelRig]) -> BodyPoint {
+    let own = Hold {
+        place: BodyPlace::Origin,
+        offset: [0.0; 3],
+        turn: UNTURNED,
+    };
+    let hold = match &point.attachment {
+        _ if point.kind.starts_with("worldorigin") => Hold {
+            place: BodyPlace::World,
+            ..own
+        },
+        _ if point.kind.starts_with("customorigin") => Hold {
+            place: BodyPlace::Loose,
+            ..own
+        },
+        Some(name) if point.kind.starts_with("point") => {
+            let worn = worn.iter().filter(|_| point.of == Owner::Item);
+            let mut held = worn.filter_map(|rig| hold(rig, name, wearer));
+            held.next().unwrap_or_else(|| Hold {
+                place: BodyPlace::Attachment(name.clone()),
                 ..own
-            },
-            Some(name) if point.kind.starts_with("point") => {
-                let worn = self.worn.iter().filter(|_| point.of == Owner::Item);
-                let mut held = worn.filter_map(|rig| hold(rig, name, self.rig));
-                held.next().unwrap_or_else(|| Hold {
-                    place: BodyPlace::Attachment(name.clone()),
-                    ..own
-                })
-            }
-            _ => own,
-        };
-        let hold = hold.then(point.offset, point.turn);
-        BodyPoint {
-            index: point.index,
-            place: hold.place,
-            follows: point.kind.ends_with("_follow"),
-            offset: hold.offset,
-            turn: hold.turn,
+            })
         }
+        _ => own,
+    };
+    let hold = hold.then(point.offset, point.turn);
+    BodyPoint {
+        index: point.index,
+        place: hold.place,
+        follows: point.kind.ends_with("_follow"),
+        offset: hold.offset,
+        turn: hold.turn,
     }
 }
 
@@ -325,6 +333,40 @@ mod tests {
         assert_eq!(held.place, BodyPlace::Bone("Hand".to_owned()));
         assert!(is_near(&held.offset, &[10.0, 1.0, 0.0]), "{held:?}");
         assert!(is_near(&held.turn, &LEFT), "{held:?}");
+    }
+
+    /// As the one that the arcs about Razor leap from, for build 7029 has none between it and him.
+    #[test]
+    fn a_point_with_an_origin_of_its_own_is_of_no_body() {
+        let wearer = rig(Vec::new(), None);
+        let place_of = |kind: &str| {
+            let point = Point {
+                index: 0,
+                kind: kind.to_owned(),
+                attachment: None,
+                of: Owner::Wearer,
+                offset: [0.0; 3],
+                turn: UNTURNED,
+            };
+            place(&point, &wearer, &[]).place
+        };
+        assert_eq!(
+            [
+                "customorigin",
+                "customorigin_follow",
+                "worldorigin",
+                "absorigin",
+                "absorigin_follow"
+            ]
+            .map(place_of),
+            [
+                BodyPlace::Loose,
+                BodyPlace::Loose,
+                BodyPlace::World,
+                BodyPlace::Origin,
+                BodyPlace::Origin
+            ],
+        );
     }
 
     #[test]

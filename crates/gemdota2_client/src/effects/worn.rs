@@ -36,7 +36,7 @@ pub(super) struct Worn {
     /// Which of the systems of the body it is.
     ordinal: usize,
     anchors: Arc<[Anchor]>,
-    /// The points that stand for all of the body.
+    /// The points that stand for all of the body. None that is loose does.
     covers: Vec<CpIndex>,
 }
 
@@ -112,7 +112,9 @@ impl EffectStage {
 }
 
 fn points_of(worn: &WornSystem, is_one: impl Fn(CpIndex) -> bool) -> Vec<CpIndex> {
-    let points = worn.anchors.iter().map(|anchor| anchor.point);
+    let anchors = worn.anchors.iter();
+    let of_body = anchors.filter(|anchor| anchor.place != AnchorPlace::Loose);
+    let points = of_body.map(|anchor| anchor.point);
     points.filter(|point| is_one(*point)).collect()
 }
 
@@ -133,12 +135,6 @@ impl LiveEffect {
     #[must_use]
     pub fn is_worn(&self) -> bool {
         self.worn().is_some()
-    }
-
-    /// The unit whose body has it.
-    #[must_use]
-    pub fn is_about(&self) -> Option<EntityId> {
-        self.worn().map(|worn| worn.unit)
     }
 }
 
@@ -189,5 +185,35 @@ impl Worn {
                 figures.cover(point, unit, points);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gemdota2_particles::{Quat, Vec3};
+
+    /// Else what a system scatters over the model at its point would lie on that of the unit.
+    #[test]
+    fn a_loose_point_does_not_stand_for_the_body() {
+        let point = |index| CpIndex::new(index).expect("a point");
+        let anchor = |index, place| Anchor {
+            point: point(index),
+            place,
+            follows: false,
+            upright: false,
+            offset: Vec3::ZERO,
+            turn: Quat::IDENTITY,
+        };
+        let worn = WornSystem {
+            system: String::new(),
+            anchors: [
+                anchor(0, AnchorPlace::Loose),
+                anchor(1, AnchorPlace::Origin),
+                anchor(2, AnchorPlace::Attachment("hand".to_owned())),
+            ]
+            .into(),
+        };
+        assert_eq!(points_of(&worn, |_| true), [1, 2].map(point));
     }
 }

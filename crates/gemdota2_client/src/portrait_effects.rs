@@ -172,7 +172,7 @@ fn attach(anchors: &[Anchor], body: &Body<'_>, points: &mut ControlPoints) {
     let bones = cast::pose_bones(graph, &body.anim.animator, body.at);
     let place_of = |anchor: &Anchor| match &anchor.place {
         AnchorPlace::World => Mat4::IDENTITY,
-        AnchorPlace::Origin => body.place,
+        AnchorPlace::Origin | AnchorPlace::Loose => body.place,
         AnchorPlace::Attachment(name) => {
             let attachment = graph.attachment(name).zip(bones.as_ref());
             let place = attachment

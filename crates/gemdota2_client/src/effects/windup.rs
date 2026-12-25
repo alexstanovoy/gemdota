@@ -175,7 +175,7 @@ impl Anchor {
                 position: FxVec3::ZERO,
                 rotation: Quat::IDENTITY,
             },
-            AnchorPlace::Origin => root_of(unit, terrain),
+            AnchorPlace::Origin | AnchorPlace::Loose => root_of(unit, terrain),
             AnchorPlace::Attachment(name) => around
                 .poses
                 .attachment(unit, terrain, name)

@@ -172,6 +172,9 @@ pub enum BodyPlace {
     World,
     /// Where the body stands.
     Origin,
+    /// Where the body stands for as long as the system does not put it elsewhere. It is of no body, so
+    /// nothing can lie on one there.
+    Loose,
     /// An attachment of its model.
     Attachment(String),
     /// A bone of its model, which an attachment of something it wears hangs on.
@@ -182,13 +185,14 @@ wire_enum!(BodyPlace {
     1 => Origin,
     2 => Attachment(name),
     3 => Bone(name),
+    4 => Loose,
 });
 
 impl WornEffect {
     fn validate(&self) -> Result<Id> {
         let is_sound = |point: &BodyPoint| {
             let name = match &point.place {
-                BodyPlace::World | BodyPlace::Origin => None,
+                BodyPlace::World | BodyPlace::Origin | BodyPlace::Loose => None,
                 BodyPlace::Attachment(name) | BodyPlace::Bone(name) => Some(name),
             };
             point.index < 64

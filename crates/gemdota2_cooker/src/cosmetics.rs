@@ -1143,7 +1143,7 @@ mod tests {
                             .iter()
                             .any(|own| own.name.eq_ignore_ascii_case(name)),
                         BodyPlace::Bone(name) => rig.bones.iter().any(|own| own.name == *name),
-                        BodyPlace::World | BodyPlace::Origin => true,
+                        BodyPlace::World | BodyPlace::Origin | BodyPlace::Loose => true,
                     };
                     if !is_there {
                         let (_, name) = unit.name.split_once("dota_").expect("a unit");
