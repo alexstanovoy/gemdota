@@ -82,18 +82,18 @@ impl Chord {
         Some(chord)
     }
 
-    /// Render a human-readable keybind label (e.g. `"Q"`, `"ALT+Q"`, `"SPACE"`).
+    /// The name of the key as the game writes it in its window of settings: `Q`, `UP`, `SHIFT-RETURN`.
     #[must_use]
     pub fn display(&self) -> String {
         let mut out = String::new();
         if self.ctrl {
-            out.push_str("CTRL+");
+            out.push_str("CTRL-");
         }
         if self.alt {
-            out.push_str("ALT+");
+            out.push_str("ALT-");
         }
         if self.shift {
-            out.push_str("SHIFT+");
+            out.push_str("SHIFT-");
         }
         let len = self
             .name
@@ -101,7 +101,11 @@ impl Chord {
             .position(|&b| b == 0)
             .unwrap_or(self.name.len());
         if let Ok(key) = core::str::from_utf8(&self.name[..len]) {
-            out.push_str(key);
+            let arrow = key.strip_suffix("ARROW").filter(|side| !side.is_empty());
+            out.push_str(match arrow.unwrap_or(key) {
+                "ENTER" => "RETURN",
+                key => key,
+            });
         }
         out
     }
@@ -130,6 +134,10 @@ impl Chord {
     }
 }
 
+/// The wheel among the codes of keys, which can be bound like one of them.
+pub const WHEEL_UP: &str = "WheelUp";
+pub const WHEEL_DOWN: &str = "WheelDown";
+
 fn w3c_code_token(code: &str) -> Option<&str> {
     if let Some(letter) = code.strip_prefix("Key")
         && letter.len() == 1
@@ -150,6 +158,8 @@ fn w3c_code_token(code: &str) -> Option<&str> {
         return Some(code);
     }
     Some(match code {
+        WHEEL_UP => "MWHEELUP",
+        WHEEL_DOWN => "MWHEELDOWN",
         "ArrowLeft" => "LEFT",
         "ArrowRight" => "RIGHT",
         "ArrowUp" => "UP",
@@ -213,6 +223,7 @@ pub enum PlaybackKey {
     Perspective(Perspective),
     FocusSeat(u8),
     CenterHero,
+    Scoreboard,
 }
 
 /// What a key with CTRL or SHIFT does with what is in hand.
@@ -263,6 +274,12 @@ pub enum Hotkey {
     /// Another hero of one's side, by its place among them.
     SelectAlly(u8),
     Courier(crate::api::CourierCommand),
+    /// Move the camera left, right, up or down, counted from zero.
+    Pan(u8),
+    /// Bring the camera one step nearer, or take it one away.
+    Zoom {
+        is_nearer: bool,
+    },
     TeamChat,
     AllChat,
     Cancel,
@@ -288,6 +305,12 @@ fn action(name: &str) -> Option<Hotkey> {
         "CourierDeliver" => Some(Courier(crate::api::CourierCommand::Deliver)),
         "CourierBurst" | "CourierHaste" => Some(Courier(crate::api::CourierCommand::SpeedBurst)),
         "CourierShield" => Some(Courier(crate::api::CourierCommand::Shield)),
+        "CameraLeft" => Some(Pan(0)),
+        "CameraRight" => Some(Pan(1)),
+        "CameraUp" => Some(Pan(2)),
+        "CameraDown" => Some(Pan(3)),
+        "CameraZoomIn" => Some(Zoom { is_nearer: true }),
+        "CameraZoomOut" => Some(Zoom { is_nearer: false }),
         "ActivateGlyph" => Some(Glyph),
         "ActivateRadar" | "ActivateScan" => Some(Scan),
         "HeroAttack" => Some(Attack),
@@ -301,12 +324,13 @@ fn action(name: &str) -> Option<Hotkey> {
         "TalentUpgradeStatLeft" => Some(Talent(TalentPick::Left)),
         "TalentUpgradeStatRight" => Some(Talent(TalentPick::Right)),
         "TalentUpgradeAttribute" => Some(Talent(TalentPick::Attributes)),
-        "ScoreboardToggle" | "SpectatorScoreboard" => Some(Scoreboard),
+        "ScoreboardToggle" => Some(Scoreboard),
         "ShopToggle" => Some(ShopToggle),
         "PurchaseQuickbuy" => Some(PurchaseQuickbuy),
         "PurchaseSticky" => Some(PurchaseSticky),
         "ChatTeam" | "ChatTeam2" => Some(TeamChat),
         "ChatGlobal" | "ChatGlobal2" => Some(AllChat),
+        "SpectatorScoreboard" => Some(Playback(PlaybackKey::Scoreboard)),
         "SpectatorPause" => Some(Playback(PlaybackKey::TogglePause)),
         "SpectatorIncreaseReplaySpeed" => Some(Playback(PlaybackKey::Faster)),
         "SpectatorDecreaseReplaySpeed" => Some(Playback(PlaybackKey::Slower)),
@@ -454,8 +478,17 @@ impl Keys {
                 }
             }
         };
-        bind("TAB", Hotkey::Scoreboard);
+        for (arrow, way) in [
+            ("LEFTARROW", 0),
+            ("RIGHTARROW", 1),
+            ("UPARROW", 2),
+            ("DOWNARROW", 3),
+        ] {
+            bind(arrow, Hotkey::Pan(way));
+        }
+        bind("TAB", Hotkey::CycleSelected);
         bind("`", Hotkey::Scoreboard);
+        bind("`", Hotkey::Playback(PlaybackKey::Scoreboard));
         bind("ESCAPE", Hotkey::Cancel);
         bind("F9", Hotkey::Pause);
         bind("HOME", Hotkey::Playback(PlaybackKey::CenterHero));
@@ -468,6 +501,8 @@ impl Keys {
         bind("LEFTARROW", Hotkey::Playback(PlaybackKey::SeekBack));
         bind("RIGHT", Hotkey::Playback(PlaybackKey::SeekForward));
         bind("RIGHTARROW", Hotkey::Playback(PlaybackKey::SeekForward));
+        bind("MWHEELUP", Hotkey::Zoom { is_nearer: true });
+        bind("MWHEELDOWN", Hotkey::Zoom { is_nearer: false });
         bind("F1", Hotkey::SelectHero);
         bind("F2", Hotkey::SelectCourier);
         bind(
@@ -500,16 +535,6 @@ impl Keys {
         ] {
             if let Ok(chord) = name.parse::<Chord>() {
                 self.playback.entry(chord).or_insert(pb);
-            }
-        }
-        for (camera, arrow) in [
-            ("CameraLeft", "LEFTARROW"),
-            ("CameraRight", "RIGHTARROW"),
-            ("CameraUp", "UPARROW"),
-            ("CameraDown", "DOWNARROW"),
-        ] {
-            if let Ok(chord) = arrow.parse::<Chord>() {
-                self.extra_actions.entry(camera.into()).or_insert(chord);
             }
         }
         self.default_bindings = self.bindings.clone();
@@ -567,13 +592,16 @@ impl Keys {
     }
 
     /// Rebind a stock Panorama bind action to `chord`, replacing any prior chord for that action
-    /// and clearing any conflicting owner of `chord`.
+    /// and clearing any conflicting owner of `chord`. A player, a watcher and the open talent tree
+    /// have keys of their own each, so that they may share a chord.
     pub fn rebind_action(&mut self, name: &str, chord: Chord) -> Result<Hotkey, KeyError> {
         let target = action(name).ok_or(KeyError::Syntax)?;
         if let Hotkey::Playback(pb) = target {
             self.playback.retain(|_, entry| *entry != pb);
             self.playback.insert(chord, pb);
-            self.bindings.retain(|_, hk| *hk != target);
+            self.bindings.retain(|at, key| {
+                *key != target && (*at != chord || !matches!(key, Hotkey::Playback(_)))
+            });
             self.bindings.entry(chord).or_insert(target);
         } else if let Hotkey::Talent(pick) = target {
             self.talents.retain(|_, entry| *entry != pick);
@@ -664,15 +692,20 @@ impl Keys {
         self.bindings.get(&chord).copied()
     }
 
+    /// Which way a key moves the camera, whatever is held with it.
+    pub fn pan_of_code(&self, code: &str) -> Option<u8> {
+        self.bindings.iter().find_map(|(chord, key)| match key {
+            Hotkey::Pan(way) if chord.is_of_code(code) => Some(*way),
+            _ => None,
+        })
+    }
+
     /// What a key learns while the talent tree is open.
     pub fn lookup_talent(&self, chord: Chord) -> Option<TalentPick> {
         self.talents.get(&chord).copied()
     }
 
     pub fn lookup_playback(&self, chord: Chord) -> Option<PlaybackKey> {
-        if let Some(Hotkey::Playback(pb)) = self.bindings.get(&chord).copied() {
-            return Some(pb);
-        }
         self.playback.get(&chord).copied()
     }
 }
@@ -713,7 +746,7 @@ mod tests {
 
         // Rebind HeroAttack to ALT+X and verify lookup & display.
         let alt_x = Chord::from_w3c_code("KeyX", true, false, false).unwrap();
-        assert_eq!(alt_x.display(), "ALT+X");
+        assert_eq!(alt_x.display(), "ALT-X");
         keys.rebind_action("HeroAttack", alt_x).unwrap();
         assert_eq!(keys.chord_for_action("HeroAttack"), Some(alt_x));
         assert_eq!(keys.lookup("A".parse().unwrap()), None);
@@ -724,6 +757,26 @@ mod tests {
         keys.rebind_action("ShopToggle", key_s).unwrap();
         assert_eq!(keys.lookup(key_s), Some(Hotkey::ShopToggle));
         assert_eq!(keys.chord_for_action("HeroStop"), None);
+
+        // What moves the camera, and what a watcher does, gives way like all else.
+        let free = Chord::from_w3c_code("F7", false, false, false).unwrap();
+        for name in ["CameraLeft", "CameraRight", "HeroAttack"] {
+            keys.rebind_action(name, free).unwrap();
+        }
+        assert_eq!(keys.chord_for_action("CameraLeft"), None);
+        assert_eq!(keys.chord_for_action("CameraRight"), None);
+        assert_eq!(keys.lookup(free), Some(Hotkey::Attack));
+        for name in ["SpectatorScoreboard", "SpectatorPause"] {
+            keys.rebind_action(name, free).unwrap();
+        }
+        assert_eq!(keys.chord_for_action("SpectatorScoreboard"), None);
+        assert_eq!(keys.lookup_playback(free), Some(PlaybackKey::TogglePause));
+        // A player and a watcher have keys of their own.
+        assert_eq!(keys.lookup(free), Some(Hotkey::Attack));
+        assert_eq!(
+            keys.chord_for_action("ScoreboardToggle").unwrap().display(),
+            "`"
+        );
 
         // Reset restores cooked DefaultKeymap baseline.
         keys.reset_defaults();

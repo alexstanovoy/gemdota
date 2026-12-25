@@ -3,8 +3,8 @@
 //! The values to begin with are those that a fresh client of build 7029 has in force. For some that is
 //! not what its script declares.
 use gemdota2_engine::api::{
-    CastPreferences, Chord, Duration, HeroMark, HeroMarks, OnAlly, OrderRules, SquadRules,
-    UnitSpeech, action_hotkey,
+    CastPreferences, Duration, HeroMark, HeroMarks, OnAlly, OrderRules, SquadRules, UnitSpeech,
+    action_hotkey,
 };
 use gemdota2_ui::menu::Amount;
 use std::collections::BTreeMap;
@@ -77,13 +77,10 @@ pub(crate) const FULLSCREEN: &str = "coop_fullscreen";
 /// The settings of a window of one's own, which a page in a browser has not.
 pub(crate) const OF_THE_WINDOW: [&str; 1] = ["DisplayModeDropDown"];
 
-/// The keys that move the camera: left, right, up and down.
-pub(crate) const PAN_ACTIONS: [&str; 4] = ["CameraLeft", "CameraRight", "CameraUp", "CameraDown"];
-
 /// Whether a setting, or a key by the name it is bound under, does something here.
 #[must_use]
 pub fn has_effect(name: &str) -> bool {
-    WITH_EFFECT.contains(&name) || PAN_ACTIONS.contains(&name) || action_hotkey(name).is_some()
+    WITH_EFFECT.contains(&name) || action_hotkey(name).is_some()
 }
 
 /// How the minimap is shown.
@@ -106,7 +103,6 @@ pub(crate) struct SettingsStore {
     pub choices: BTreeMap<String, String>,
     pub sliders: BTreeMap<String, Amount>,
     pub dropdowns: BTreeMap<String, String>,
-    pub custom_keys: BTreeMap<String, Option<Chord>>,
 }
 
 impl Default for SettingsStore {
@@ -116,7 +112,6 @@ impl Default for SettingsStore {
             choices: BTreeMap::new(),
             sliders: BTreeMap::new(),
             dropdowns: BTreeMap::new(),
-            custom_keys: BTreeMap::new(),
         };
         store.reset_hotkeys();
         store.reset_options();
@@ -148,14 +143,6 @@ impl SettingsStore {
         self.set_bool("dota_quickcast_onkeydown", true);
         self.set_bool("DefaultAbilityQuickcastCheckBox", false);
         self.set_bool("DefaultItemQuickcastCheckBox", false);
-        self.set_bool("LegacyKeysCheckBox", false);
-        self.set_bool("AllowGuiKeyToBindCheckbox", false);
-        self.set_bool("ButtonCodeIsScanCodeCheckbox", true);
-        self.set_bool("MirrorSpectatorButton", true);
-        self.set_choice("hotkey_unit", "#dota_settings_abilitybar_default");
-        self.set_choice("cast", "#dota_settings_cast");
-        self.set_choice("itemcast", "#dota_settings_cast");
-        self.custom_keys.clear();
     }
 
     fn reset_options(&mut self) {

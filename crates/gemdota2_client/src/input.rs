@@ -1,6 +1,6 @@
 //! Unified platform-neutral W3C input event vocabulary and transport status projection.
 use dotaoss_proto::{EntityId, SlotId};
-use gemdota2_engine::api::{Authority, Chord, Gesture, Perspective};
+use gemdota2_engine::api::{Authority, Gesture, Keys, Perspective};
 use gemdota2_ui::Pointer;
 
 /// Modifier keys held during a physical keyboard edge.
@@ -64,7 +64,7 @@ pub(crate) fn pan_key_slot(
     code: &str,
     modifiers: Modifiers,
     auth: Authority,
-    bound: [Option<Chord>; 4],
+    keys: &Keys,
 ) -> Option<usize> {
     if modifiers.ctrl || modifiers.alt {
         return None;
@@ -80,7 +80,6 @@ pub(crate) fn pan_key_slot(
             _ => None,
         }
     } else {
-        let is_bound = |chord: &Option<Chord>| chord.is_some_and(|chord| chord.is_of_code(code));
-        bound.iter().position(is_bound)
+        keys.pan_of_code(code).map(usize::from)
     }
 }

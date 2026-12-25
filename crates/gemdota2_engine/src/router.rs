@@ -11,7 +11,6 @@ use crate::api::{
 };
 use crate::input::{Binding, item_at};
 use crate::keys::SquadCommand;
-use crate::squad::GroupAct;
 use aim::Drag;
 pub use aim::{AimShape, CastAim};
 use dotaoss_core::{ability_aimed_right, admission::TargetingContext};
@@ -34,6 +33,10 @@ pub enum KeyRoute {
     PurchaseSticky,
     TalentTree,
     CenterHero,
+    /// The camera goes one step nearer, or one away.
+    Zoom {
+        is_nearer: bool,
+    },
     FocusWorld(Vec2),
     MinimapPing(Vec2),
     /// The portrait of the selected unit is held, or was let go.
@@ -309,14 +312,14 @@ impl InputRouter {
         if repeat {
             return Ok(KeyRoute::Consumed);
         }
+        // Whoever watches has keys of their own, and those of a player only where these leave room.
+        if snap.authority.seat.is_none()
+            && let Some(key) = self.keys.lookup_playback(chord)
+        {
+            return Ok(self.route_playback(key, snap));
+        }
         match key {
-            Hotkey::Scoreboard => {
-                if snap.authority.seat.is_some()
-                    && snap.selected_units.len() > 1
-                    && chord == "TAB".parse::<Chord>().expect("TAB chord")
-                {
-                    return Ok(KeyRoute::Issue(Input::CycleSelected));
-                }
+            Hotkey::Scoreboard if snap.authority.seat.is_some() => {
                 return Ok(KeyRoute::Scoreboard(true));
             }
             Hotkey::CycleSelected | Hotkey::CycleSelectedPrev => {
@@ -347,16 +350,12 @@ impl InputRouter {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);
             }
+            Hotkey::Zoom { is_nearer } => return Ok(KeyRoute::Zoom { is_nearer }),
             Hotkey::Pause => return Ok(self.route_pause(snap)),
             Hotkey::Playback(pb) => return Ok(self.route_playback(pb, snap)),
             _ => {}
         }
         let Some(seat) = snap.authority.seat else {
-            // Observer / recording: if an imported profile shadowed a playback key (e.g. F1),
-            // allow the fallback playback keybinding when unseated.
-            if let Some(pb) = self.keys.lookup_playback(chord) {
-                return Ok(self.route_playback(pb, snap));
-            }
             return Ok(KeyRoute::Ignored);
         };
         let Some(frame) = snap.frame.as_ref() else {
@@ -403,6 +402,7 @@ impl InputRouter {
         let auth = snap.authority;
         match key {
             PlaybackKey::CenterHero => KeyRoute::CenterHero,
+            PlaybackKey::Scoreboard => KeyRoute::Scoreboard(true),
             // A player with a seat looks through it alone. The same keys pick control groups there.
             PlaybackKey::FocusSeat(idx) => {
                 if snap.frame.is_some() && auth.seat.is_none() {
@@ -482,7 +482,15 @@ impl InputRouter {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);
             }
-            Hotkey::Pause | Hotkey::Playback(_) | Hotkey::Talent(_) => {
+            // Taken before a seat is asked for, by whoever watches as well.
+            Hotkey::Pause
+            | Hotkey::Playback(_)
+            | Hotkey::Talent(_)
+            | Hotkey::Pan(_)
+            | Hotkey::Zoom { .. }
+            | Hotkey::Group(_)
+            | Hotkey::CycleSelected
+            | Hotkey::CycleSelectedPrev => {
                 return Ok(KeyRoute::Ignored);
             }
             Hotkey::TeamChat | Hotkey::AllChat => {
@@ -531,23 +539,6 @@ impl InputRouter {
                 let ally = frame.hero(ally.slot).ok_or(InputError::NoHero)?;
                 let ally = ally.observation().id;
                 return Ok(KeyRoute::Issue(Input::Select(frame.presented(), ally)));
-            }
-            Hotkey::Group(number) => {
-                self.cancel();
-                let act = if shift {
-                    GroupAct::Add
-                } else {
-                    GroupAct::Select
-                };
-                return Ok(KeyRoute::Issue(Input::Group { number, act }));
-            }
-            Hotkey::CycleSelected => {
-                self.cancel();
-                return Ok(KeyRoute::Issue(Input::CycleSelected));
-            }
-            Hotkey::CycleSelectedPrev => {
-                self.cancel();
-                return Ok(KeyRoute::Issue(Input::CycleSelectedPrev));
             }
             Hotkey::Learn => {
                 self.cancel();
@@ -632,10 +623,13 @@ impl InputRouter {
             self.held = None;
             return KeyRoute::Quick(Aim::Vector);
         }
-        if matches!(
-            self.keys.lookup(chord),
-            Some(Hotkey::Scoreboard | Hotkey::CycleSelected | Hotkey::CycleSelectedPrev)
-        ) {
+        let of_a_watcher = self.keys.lookup_playback(chord);
+        if of_a_watcher == Some(PlaybackKey::Scoreboard)
+            || matches!(
+                self.keys.lookup(chord),
+                Some(Hotkey::Scoreboard | Hotkey::CycleSelected | Hotkey::CycleSelectedPrev)
+            )
+        {
             KeyRoute::Scoreboard(false)
         } else {
             KeyRoute::Ignored

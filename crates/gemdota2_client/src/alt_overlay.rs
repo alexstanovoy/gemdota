@@ -42,6 +42,10 @@ pub struct AltOverlay {
 }
 
 impl AltOverlay {
+    pub fn is_held(&self) -> bool {
+        self.is_held
+    }
+
     pub fn hold(&mut self, is_held: bool) {
         self.is_held = is_held;
     }

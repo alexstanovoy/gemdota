@@ -14,7 +14,7 @@ use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
     CameraRig, ChatLine, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective,
-    Phase, SelectionAction, SelectionScreen, action_hotkey,
+    Phase, SelectionAction, SelectionScreen,
 };
 use gemdota2_feed::{HeldSeat, LobbySettings};
 use gemdota2_ui::{
@@ -30,8 +30,8 @@ use std::{
     sync::Arc,
 };
 
+pub(crate) use store::SettingsStore;
 pub use store::has_effect;
-pub(crate) use store::{PAN_ACTIONS, SettingsStore};
 
 /// Upper bound on host commands buffered between frames so unhandled commands never grow unbounded.
 pub const MAX_HOST_COMMANDS: usize = 64;
@@ -417,14 +417,6 @@ impl MenuStage {
     /// What the settings say.
     pub(crate) fn settings(&self) -> &SettingsStore {
         &self.settings_store
-    }
-
-    /// The keys that move the camera left, right, up and down.
-    pub(crate) fn pan_keys(&self, keys: &Keys) -> [Option<Chord>; 4] {
-        PAN_ACTIONS.map(|action| {
-            let changed = self.settings_store.custom_keys.get(action).copied();
-            changed.unwrap_or_else(|| keys.chord_for_action(action))
-        })
     }
 
     pub(crate) fn shows_damage_numbers(&self) -> bool {
@@ -884,6 +876,10 @@ impl MenuStage {
         if !self.settings_open() {
             return Ok(false);
         }
+        // A key that waits for what to be bound to takes the wheel as well.
+        if self.listening_key.is_some() {
+            return Ok(false);
+        }
         let Some((settings, _)) = &mut self.settings else {
             return Ok(false);
         };
@@ -1215,13 +1211,7 @@ impl MenuStage {
                 }
                 other => match &field.kind {
                     FieldKind::Key => {
-                        let chord = if action_hotkey(other).is_some() {
-                            keys.chord_for_action(other)
-                        } else if let Some(custom) = self.settings_store.custom_keys.get(other) {
-                            *custom
-                        } else {
-                            keys.chord_for_action(other)
-                        };
+                        let chord = keys.chord_for_action(other);
                         let text = chord.and_then(|c| PlayerText::new(&c.display()).ok());
                         Some(SettingValue::Key(text))
                     }
@@ -1840,14 +1830,10 @@ impl MenuStage {
             else {
                 return Ok(true);
             };
-            if let Some((_, name)) = self.listening_key.take() {
-                if action_hotkey(&name).is_some() {
-                    if keys.rebind_action(&name, chord).is_err() {
-                        self.rebind_errors = self.rebind_errors.saturating_add(1);
-                    }
-                } else {
-                    self.settings_store.custom_keys.insert(name, Some(chord));
-                }
+            if let Some((_, name)) = self.listening_key.take()
+                && keys.rebind_action(&name, chord).is_err()
+            {
+                self.rebind_errors = self.rebind_errors.saturating_add(1);
             }
             if let Some((settings, _)) = &mut self.settings {
                 settings.set_listening(None)?;
@@ -1938,11 +1924,7 @@ impl MenuStage {
             }
             SettingAction::ClearKey(panel) => {
                 if let Some(field) = settings.fields().iter().find(|f| f.panel == panel).cloned() {
-                    if action_hotkey(&field.name).is_some() {
-                        keys.unbind_action(&field.name);
-                    } else {
-                        self.settings_store.custom_keys.insert(field.name, None);
-                    }
+                    keys.unbind_action(&field.name);
                     self.sync_settings_values(camera, audio, keys)?;
                 }
             }

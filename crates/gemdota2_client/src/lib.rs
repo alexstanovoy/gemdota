@@ -64,7 +64,7 @@ use gemdota2_engine::api::{
     FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input, InputError, InputRouter, Instant,
     KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion, PanoramaError, Phase,
     PickError, Picker, PointerError, PointerInput, SelectionScreen, Soundtrack, Speed, TerrainGrid,
-    Tick, TickContext, TickRate, WorldError, WorldFrame,
+    Tick, TickContext, TickRate, WHEEL_DOWN, WHEEL_UP, WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -452,6 +452,8 @@ pub struct Client {
     scene_revision: u64,
     #[cfg(feature = "snapshot")]
     last_digest: Option<FrameDigest>,
+    #[cfg(feature = "snapshot")]
+    ordered: Vec<String>,
     input_errors: u64,
     /// What the last order that cast something cast it from.
     asked: Option<CastSlot>,
@@ -553,6 +555,8 @@ impl Client {
             scene_revision: 1,
             #[cfg(feature = "snapshot")]
             last_digest: None,
+            #[cfg(feature = "snapshot")]
+            ordered: Vec::new(),
             input_errors: 0,
             asked: None,
             pending_scrub_seek: None,
@@ -3610,6 +3614,13 @@ impl Client {
         self.audio.sounded.replace(Vec::new()).unwrap_or_default()
     }
 
+    /// Every input that was taken since the last call, as it is written for debugging, and of a long
+    /// time without a call the first of them.
+    #[cfg(feature = "snapshot")]
+    pub fn take_ordered(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ordered)
+    }
+
     /// The path of every clip that is decoded, none for one whose number means nothing any more.
     #[cfg(any(test, feature = "snapshot"))]
     pub fn decoded_sounds(&self) -> impl Iterator<Item = Option<&str>> {
@@ -3928,7 +3939,13 @@ impl Client {
         if let Some(Some(slot)) = order {
             self.asked = Some(slot);
         }
+        #[cfg(feature = "snapshot")]
+        let asked = format!("{input:?}");
         let given = self.observe_session(|session, obs| session.input_with(at, input, obs));
+        #[cfg(feature = "snapshot")]
+        if given.is_ok() && self.ordered.len() < 256 {
+            self.ordered.push(asked);
+        }
         match (&given, spoken) {
             (Ok(()), Some(spoken)) => self.audio.answer(&spoken),
             (Err(error), _) => self.deny(at, order.flatten(), error),
@@ -4056,11 +4073,18 @@ impl Client {
             .map(|f| f.snapshot().clone())
     }
 
-    pub fn on_wheel(&mut self, _at: Instant, steps: i32) {
+    pub fn on_wheel(&mut self, at: Instant, steps: i32) {
+        if self.wheel(at, steps).is_err() {
+            self.input_errors = self.input_errors.saturating_add(1);
+        }
+    }
+
+    fn wheel(&mut self, at: Instant, steps: i32) -> Result<(), ClientError> {
         if self.menu.settings_open() {
-            let res = self.menu.on_settings_wheel(steps);
-            debug_assert!(res.is_ok(), "settings scroll failed: {res:?}");
-            return;
+            if !self.menu.on_settings_wheel(steps)? {
+                self.turn_wheel(at, steps)?;
+            }
+            return Ok(());
         }
         let phase = self.phase();
         // No world is behind the menu whose camera it could move.
@@ -4068,12 +4092,37 @@ impl Client {
         let menu = is_in_menu.then(|| self.menu.active_ui_mut(phase)).flatten();
         if let Some(ui) = menu {
             ui.wheel(steps);
-            return;
+            return Ok(());
         }
         let hud = self.hud.match_hud_mut();
         if !hud.is_some_and(|hud| hud.ui_mut().wheel(steps)) {
-            self.camera.zoom(steps);
+            self.turn_wheel(at, steps)?;
         }
+        Ok(())
+    }
+
+    /// The wheel is a key of its own for each way that it turns, and does what that is bound to.
+    fn turn_wheel(&mut self, at: Instant, steps: i32) -> Result<(), ClientError> {
+        let code = if steps > 0 { WHEEL_UP } else { WHEEL_DOWN };
+        let chord = Chord::from_w3c_code(code, false, false, false);
+        let bound = chord.and_then(|chord| self.router.keys().lookup(chord));
+        // Several notches at once are one movement, whatever is held with it.
+        if let Some(Hotkey::Zoom { is_nearer }) = bound
+            && !self.menu.settings_open()
+        {
+            let far = steps.saturating_abs();
+            self.camera.zoom(if is_nearer { far } else { -far });
+            return Ok(());
+        }
+        let modifiers = Modifiers {
+            ctrl: self.ctrl_held,
+            alt: self.alt_overlay.is_held(),
+            shift: false,
+        };
+        for down in [true, false] {
+            self.on_key(at, code, modifiers, down, false)?;
+        }
+        Ok(())
     }
 
     pub fn on_pointer_lost(&mut self, at: Instant, source: Pointer) -> Result<(), ClientError> {
@@ -4135,7 +4184,7 @@ impl Client {
                 Ok(None)
             }
             HostEvent::Wheel { steps } => {
-                self.on_wheel(at, steps);
+                self.wheel(at, steps)?;
                 Ok(None)
             }
             HostEvent::Resize { size } => {
@@ -4400,11 +4449,10 @@ impl Client {
         }
 
         let had_pending = self.router.has_pending_or_learn();
-        let pan_keys = self.menu.pan_keys(self.router.keys());
         let (auth, route) = {
             let snap = self.session.snapshot(at);
             let auth = snap.authority;
-            if let Some(slot) = input::pan_key_slot(code, modifiers, auth, pan_keys) {
+            if let Some(slot) = input::pan_key_slot(code, modifiers, auth, self.router.keys()) {
                 self.pan_keys[slot] = down;
                 self.initial_camera_framed = true;
                 let dx = i8::from(self.pan_keys[1]) - i8::from(self.pan_keys[0]);
@@ -4523,6 +4571,7 @@ impl Client {
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
             }
             KeyRoute::CenterHero => self.center_on_hero(at),
+            KeyRoute::Zoom { is_nearer } => self.camera.zoom(if is_nearer { 1 } else { -1 }),
             KeyRoute::FocusWorld(pos) => self.focus_point(at, pos),
             KeyRoute::Issue(input) => {
                 let recenter_focus = matches!(input, Input::Focus(Some(_)));

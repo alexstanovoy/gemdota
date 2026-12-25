@@ -36,7 +36,8 @@ pub mod api {
     pub use super::glyph::{GlyphAtlas, GlyphError};
     pub use super::input::{Action, CastSlot, InputError, Presented, RoutedOrder};
     pub use super::keys::{
-        AbilityKeybind, Chord, Hotkey, KeyError, Keys, PlaybackKey, TalentPick, action_hotkey,
+        AbilityKeybind, Chord, Hotkey, KeyError, Keys, PlaybackKey, TalentPick, WHEEL_DOWN,
+        WHEEL_UP, action_hotkey,
     };
     pub use super::picking::{AllyClick, Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{
