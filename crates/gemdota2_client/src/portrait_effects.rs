@@ -137,6 +137,11 @@ impl PortraitEffects {
     }
 }
 
+/// Where the random numbers of what glows on a portrait start. Any number would do, and this is the one
+/// that the faces were compared with films by. It is not that of the panel, which tells how many were
+/// made before it: a face would glow in another way with every panel that the interface gains.
+const VARIATION: u64 = 22_724;
+
 impl Played {
     fn new(
         compiled: &AttachedEffect,
@@ -156,7 +161,7 @@ impl Played {
         let start = Start {
             at: gemdota2_particles::GameTime::from_micros(now),
             id,
-            variation: id.get(),
+            variation: VARIATION,
             held: true,
         };
         Self {
