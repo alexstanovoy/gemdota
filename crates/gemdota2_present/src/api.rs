@@ -16,7 +16,7 @@ pub use crate::capture::{
     self, CaptureSession, CaptureSpec, FrameCapture, execute_capture, execute_capture_cached,
 };
 
-pub use dotaoss_proto::{HeroId, Role, SlotId, Team, WEBSOCKET_IDLE_CLOSE};
+pub use dotaoss_proto::{HeroId, Role, SeatKey, SlotId, Team, WEBSOCKET_IDLE_CLOSE};
 pub use gemdota2_assets::{CursorImage, CursorKind};
 
 pub use gemdota2_engine::api::{

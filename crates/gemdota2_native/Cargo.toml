@@ -25,6 +25,9 @@ tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
 wgpu = { workspace = true, features = ["std"] }
 winit = { workspace = true, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["std", "fs"] }
+
 [dev-dependencies]
 gemdota2_audio.workspace = true
 gemdota2_scratch.workspace = true

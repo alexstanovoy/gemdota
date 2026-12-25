@@ -3,10 +3,14 @@
 use gemdota2_present::api::HeldSeat;
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
+    process,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -82,19 +86,40 @@ impl Drop for SeatFile {
 }
 
 fn read(path: &Path) -> io::Result<Option<HeldSeat>> {
-    // To open a pipe would wait for someone who writes into it.
-    match fs::metadata(path) {
-        Ok(found) if found.is_file() => {}
-        Ok(_) => return Err(io::Error::other("it is not a file")),
+    let file = match open_kept(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err),
+        opened => opened?,
+    };
+    // Asked of what is open, so that nothing else can take its place in between.
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("it is not a file"));
     }
     let mut text = String::new();
     let limit = HeldSeat::MAX_TEXT_BYTES as u64 + 1;
-    File::open(path)?.take(limit).read_to_string(&mut text)?;
+    file.take(limit).read_to_string(&mut text)?;
     let seat = HeldSeat::from_text(&text);
     seat.map(Some)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it is damaged"))
+}
+
+/// Open the file itself and not one that a link leads to, and without waiting for whoever would write
+/// into a pipe.
+#[cfg(unix)]
+fn open_kept(path: &Path) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(flags.bits().cast_signed());
+    options.open(path)
+}
+
+#[cfg(not(unix))]
+fn open_kept(path: &Path) -> io::Result<File> {
+    if fs::symlink_metadata(path)?.is_symlink() {
+        return Err(io::Error::other("it is a link"));
+    }
+    File::open(path)
 }
 
 /// The file is there as a whole or as it was before, whenever the process or the machine ends.
@@ -103,20 +128,36 @@ fn write(path: &Path, seat: Option<&HeldSeat>) -> io::Result<()> {
         return gone(fs::remove_file(path));
     };
     if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)?;
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(true).create(directory)?;
     }
-    let draft = path.with_extension("draft");
-    // One that a process left which ended as it wrote.
+    let draft = draft_of(path);
+    // One that a process of the same number left which ended as it wrote.
     gone(fs::remove_file(&draft))?;
+    let written = write_draft(&draft, seat).and_then(|()| fs::rename(&draft, path));
+    if written.is_err() {
+        gone(fs::remove_file(&draft))?;
+    }
+    written
+}
+
+/// A name that no other window of the user writes to, and this one only once.
+fn draft_of(path: &Path) -> PathBuf {
+    static DRAFTS: AtomicU64 = AtomicU64::new(0);
+    let number = DRAFTS.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("{}-{number}.draft", process::id()))
+}
+
+fn write_draft(draft: &Path, seat: &HeldSeat) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&draft)?;
+    let mut file = options.open(draft)?;
     file.write_all(seat.to_text().as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&draft, path)
+    file.sync_all()
 }
 
 fn gone(removed: io::Result<()>) -> io::Result<()> {
@@ -129,7 +170,7 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dotaoss_proto::SeatKey;
+    use gemdota2_present::api::SeatKey;
     use gemdota2_scratch::Scratch;
 
     fn seat(key: u8) -> HeldSeat {
@@ -163,10 +204,60 @@ mod tests {
     fn nobody_else_can_read_the_key() {
         use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("seat_private");
-        let path = scratch.join("seat");
+        let path = scratch.join("gemdota2/seat");
         write(&path, Some(&seat(1))).expect("write");
-        let mode = fs::metadata(&path).expect("metadata").permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let modes = [path.parent().expect("a directory"), &path].map(|path| {
+            let permissions = fs::metadata(path).expect("metadata").permissions();
+            permissions.mode() & 0o777
+        });
+        assert_eq!(modes, [0o700, 0o600]);
+    }
+
+    /// Whoever can put a link there would have the game read a file of their choice.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_no_seat_and_the_next_one_takes_its_place() {
+        let scratch = Scratch::new("seat_link");
+        let (path, other) = (scratch.join("seat"), scratch.join("other"));
+        write(&other, Some(&seat(1))).expect("write");
+        std::os::unix::fs::symlink(&other, &path).expect("a link");
+        assert_eq!(reopen(&path), None);
+        write(&path, Some(&seat(2))).expect("write");
+        assert_eq!(reopen(&path), Some(seat(2)));
+        assert_eq!(reopen(&other), Some(seat(1)), "the other file is untouched");
+    }
+
+    /// To open one for reading waits for somebody who writes into it, and the game would never start.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_no_seat_and_nobody_waits_for_it() {
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        let scratch = Scratch::new("seat_pipe");
+        let path = scratch.join("seat");
+        let made = mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0);
+        made.expect("a pipe");
+        assert_eq!(reopen(&path), None);
+    }
+
+    #[test]
+    fn two_windows_never_write_the_same_draft() {
+        let path = Path::new("state/seat");
+        let drafts = [draft_of(path), draft_of(path)];
+        assert_ne!(drafts[0], drafts[1]);
+        assert!(drafts.iter().all(|draft| draft.parent() == path.parent()));
+        let process = process::id().to_string();
+        assert!(drafts[0].to_string_lossy().contains(&process));
+    }
+
+    #[test]
+    fn nothing_but_the_seat_is_left_after_it_was_written() {
+        let scratch = Scratch::new("seat_alone");
+        let path = scratch.join("state/seat");
+        for key in 1..=3 {
+            write(&path, Some(&seat(key))).expect("write");
+        }
+        let left = fs::read_dir(scratch.join("state")).expect("the directory");
+        assert_eq!(left.count(), 1);
     }
 
     #[test]
@@ -190,7 +281,7 @@ mod tests {
     fn a_draft_that_was_left_is_no_seat_and_stands_in_nobodys_way() {
         let scratch = Scratch::new("seat_draft");
         let path = scratch.join("seat");
-        fs::write(path.with_extension("draft"), "half a se").expect("leave a draft");
+        fs::write(path.with_extension("7-0.draft"), "half a se").expect("leave a draft");
         assert_eq!(reopen(&path), None);
         write(&path, Some(&seat(4))).expect("write");
         assert_eq!(reopen(&path), Some(seat(4)));
