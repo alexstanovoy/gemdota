@@ -169,7 +169,7 @@ ALLOWED_SHADERS = {
 # reviewed. Stock VPK layouts/styles are preferred everywhere.
 ALLOWED_CUSTOM_UI_ASSETS = {
     "crates/gemdota2_ui/assets/hud/floaters.css": "Floating damage, gold, heal & mana numbers over units: Radiance with four dark edge copies and the colour of each kind",
-    "crates/gemdota2_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, tooltips, replay transport, courier and item menus, carried item, gold in the feed, empty top bar places)",
+    "crates/gemdota2_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, shelves of the shop in the place of its pinned items, tooltips, replay transport, courier and item menus, carried item, gold in the feed, empty top bar places)",
     "crates/gemdota2_ui/assets/hud/world_bars.css": "Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette (plate_6997.tsv + dota_hud_new_healthbar_* + stock creep SVGs), the green marquee that build 7029 draws without a sheet, and the blue bars of friends in Colorblind Mode",
     "crates/gemdota2_ui/assets/hud/world_bars.xml": "World-space overhead healthbar overlay root shell hosting pooled native Dota 7029 healthbar plates & the marquee of a drag",
     "crates/gemdota2_ui/assets/menu/boot_loading.css": "Loading overlay & progress bar CSS, for shader precompilation at boot and for the files of a match the client starts with",
@@ -191,7 +191,7 @@ ALLOWED_CUSTOM_UI_ASSETS = {
 # existing allowlisted files (such as hud.css).
 ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
     "crates/gemdota2_ui/assets/hud/floaters.css": 17,
-    "crates/gemdota2_ui/assets/hud/hud.css": 20,
+    "crates/gemdota2_ui/assets/hud/hud.css": 23,
     "crates/gemdota2_ui/assets/hud/world_bars.css": 109,
     "crates/gemdota2_ui/assets/menu/boot_loading.css": 7,
     "crates/gemdota2_ui/assets/menu/dock.css": 15,

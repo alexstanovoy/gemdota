@@ -240,6 +240,59 @@ fn the_shop_stays_where_it_is_as_a_tree_comes_and_goes() {
     );
 }
 
+/// The game has 84 pixels of pinned items between the shelves and the tree of an item. The shelves reach
+/// down to the tree here: on their right margin, where no item is, one ground goes all the way down.
+#[test]
+fn the_shelves_of_the_shop_reach_down_to_the_tree_with_no_items_pinned_between() {
+    const SHELVES: [usize; 4] = [1520, 36, 400, 740];
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    open_shop(&mut screen, "GridBasicsTab");
+    look_away(&mut screen);
+    screen.save("shop_no_pinned");
+    let at = |name: &str| place(screen.ui(), &["shop", name]);
+    let [shelves, tree, stash] = [
+        at("HeightLimiter"),
+        at("ItemCombines"),
+        place(screen.ui(), &["stash", "stash_bg"]),
+    ];
+    expect(
+        (is_shown(&screen, &["shop", "PinnedItems"]), shelves, tree),
+        Expected::contract(
+            "nothing is pinned, and the shelves end where the tree starts",
+            (false, SHELVES, [1520, 776, 400, 98]),
+        ),
+    );
+    expect(
+        stash[1] - (tree[1] + tree[3]),
+        Expected::contract("the stash hangs a pixel under the tree, as in the game", 1),
+    );
+    let ui = screen.ui();
+    let mut within = ui.descendants(panel(ui, &["shop"])).unwrap().iter();
+    let hint = within.find(|row| {
+        row.classes
+            .iter()
+            .any(|class| class == "ItemContextMenuInstructionsContainer")
+    });
+    let [_, y, _, high] = place_of(ui, hint.expect("how to get the options of an item").id);
+    expect_that(
+        (y, high),
+        (tree[1] - y - high).abs_diff(8) <= 1,
+        "the hint is at the lower edge of the shelves, 8 pixels from it as in the game",
+    );
+    let [left, top, width, height] = SHELVES;
+    let margin = screen.colours([left + width - 6, 640, 1, top + height - 641]);
+    let step = margin
+        .windows(2)
+        .map(|pair| (light(pair[0]) - light(pair[1])).abs());
+    let step = step.max().expect("a margin");
+    expect_that(
+        step,
+        step <= 6,
+        "no edge of another shelf crosses the margin",
+    );
+}
+
 /// As a player does who looks at an item and then takes two of it: the mouse rests all the time.
 #[test]
 fn a_mouse_that_rests_takes_the_same_item_each_time() {
