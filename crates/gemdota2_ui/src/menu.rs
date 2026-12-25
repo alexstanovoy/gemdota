@@ -7,7 +7,7 @@ pub(crate) mod markup;
 mod pick;
 mod settings;
 use crate::{ActionId, Error, PanelId, Target, Ui};
-pub use boot_loading::BootLoading;
+pub use boot_loading::{BootLoading, Progress as LoadingProgress};
 pub use dashboard::{
     ActiveMatchDock, Dashboard, DashboardState, HERO_ABILITY_SLOTS, HeroShowcaseTab, LadderFilter,
     LadderRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,

@@ -1418,6 +1418,15 @@ fn prepare_capture_scene_cpu(
     ear: &mut Option<Ear>,
 ) -> Result<Instant, PresentError> {
     let auth = presenter.match_snapshot(base).authority;
+    if matches!(
+        spec.scene,
+        CaptureScene::Match
+            | CaptureScene::Playback { .. }
+            | CaptureScene::Settings { over_hud: true, .. }
+    ) {
+        // All of it is at hand, so the match shows from the first frame on, whenever a GPU comes.
+        presenter.client_mut().set_gpu_upload_barrier(false);
+    }
     let at = match &spec.scene {
         CaptureScene::Match
         | CaptureScene::Playback { .. }

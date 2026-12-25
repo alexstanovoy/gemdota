@@ -18,7 +18,16 @@ pub struct BootLoading {
     ui: Ui,
     progress_bar: PanelId,
     progress_label: PanelId,
-    last_progress: Option<(u32, u32)>,
+    files_label: PanelId,
+    last_progress: Option<Progress>,
+}
+
+/// How many are ready of all that a screen waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Shaders(u32, u32),
+    /// The files of a match that nothing else is shown before.
+    Files(u32, u32),
 }
 
 impl BootLoading {
@@ -28,10 +37,12 @@ impl BootLoading {
         let ui = stock.mount_with_styles(doc, embedded_css)?;
         let progress_bar = ui.named("BootShaderProgressBar")?;
         let progress_label = ui.named("BootShaderProgressLabel")?;
+        let files_label = ui.named("MatchLoadingProgressLabel")?;
         Ok(Self {
             ui,
             progress_bar,
             progress_label,
+            files_label,
             last_progress: None,
         })
     }
@@ -48,22 +59,27 @@ impl BootLoading {
         self.ui.resize(viewport);
     }
 
-    pub fn sync(&mut self, compiled: u32, total: u32) -> Result<(), Error> {
-        let next = (compiled, total);
+    /// Whether anything on the screen changed.
+    pub fn sync(&mut self, next: Progress) -> Result<bool, Error> {
         if self.last_progress == Some(next) {
-            return Ok(());
+            return Ok(false);
         }
+        let (label, name, ready, total) = match next {
+            Progress::Shaders(ready, total) => (self.progress_label, "compiled", ready, total),
+            Progress::Files(ready, total) => (self.files_label, "loaded", ready, total),
+        };
+        let is_match = matches!(next, Progress::Files(..));
+        self.ui.toggle(self.ui.root(), "LoadsMatch", is_match)?;
         let ratio_raw = if total == 0 {
             1 << 16
         } else {
-            ((i64::from(compiled.min(total)) << 16) / i64::from(total)).clamp(0, 1 << 16)
+            ((i64::from(ready.min(total)) << 16) / i64::from(total)).clamp(0, 1 << 16)
         };
         self.ui
             .set_progress(self.progress_bar, Some(Ratio::from_raw(ratio_raw as i32)))?;
-        self.ui
-            .number(self.progress_label, "compiled", compiled as i32)?;
-        self.ui.number(self.progress_label, "total", total as i32)?;
+        self.ui.number(label, name, ready as i32)?;
+        self.ui.number(label, "total", total as i32)?;
         self.last_progress = Some(next);
-        Ok(())
+        Ok(true)
     }
 }

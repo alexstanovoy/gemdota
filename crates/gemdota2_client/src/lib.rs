@@ -73,7 +73,7 @@ use gemdota2_particles::{
     Quat as FxQuat, Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition,
     gpu::State as FxGpuState,
 };
-use gemdota2_ui::{Pointer, Viewport};
+use gemdota2_ui::{Pointer, Viewport, menu::LoadingProgress};
 use glam::Mat4;
 use portrait_effects::PortraitEffects;
 use std::{
@@ -1567,7 +1567,7 @@ impl Client {
         let need_world_overlay = want_hud
             && !self.world_overlay.is_mounted()
             && self.hydrated.world_bars_attempt_version != Some(version);
-        let need_boot_loading = !self.shaders_ready()
+        let need_boot_loading = (!self.shaders_ready() || self.is_match_first_to_show())
             && !self.hydrated.boot_loading_hydrated
             && !self.menu.has_boot_loading()
             && self.hydrated.boot_loading_attempt_version != Some(version);
@@ -2850,7 +2850,7 @@ impl Client {
 
     #[must_use]
     pub fn active_ui(&self) -> Option<&gemdota2_ui::Ui> {
-        if self.boot_shader_loading_active()
+        if self.is_on_loading_screen()
             && let Some(ui) = self.menu.boot_loading_ui()
         {
             return Some(ui);
@@ -2878,15 +2878,33 @@ impl Client {
         )
     }
 
+    /// Whether the match waits for all that is in it, and what was shown before stays.
     #[must_use]
     pub fn holding_live_match_surface(&self) -> bool {
-        matches!(
-            self.last_ready_surface,
+        let is_on_its_way = self.gpu_upload_barrier && !self.live_match_gpu_ready;
+        match self.last_ready_surface {
             ActiveSurface::Dashboard
-                | ActiveSurface::ModalOverDashboard
-                | ActiveSurface::Selection
-                | ActiveSurface::ModalOverSelection
-        ) && (!self.hud.is_mounted() || (self.gpu_upload_barrier && !self.live_match_gpu_ready))
+            | ActiveSurface::ModalOverDashboard
+            | ActiveSurface::Selection
+            | ActiveSurface::ModalOverSelection => !self.hud.is_mounted() || is_on_its_way,
+            ActiveSurface::None => is_on_its_way,
+            _ => false,
+        }
+    }
+
+    /// Whether a match is on its way that the client was started with, so that no menu is there to
+    /// stay until all of it has come.
+    fn is_match_first_to_show(&self) -> bool {
+        matches!(
+            self.phase(),
+            Phase::Starting | Phase::Playing | Phase::Ended(_)
+        ) && self.last_ready_surface == ActiveSurface::None
+            && self.holding_live_match_surface()
+    }
+
+    fn is_on_loading_screen(&self) -> bool {
+        self.menu.has_boot_loading()
+            && (self.boot_shader_loading_active() || self.is_match_first_to_show())
     }
 
     fn held_menu_ui(&self) -> Option<&gemdota2_ui::Ui> {
@@ -5390,7 +5408,12 @@ impl Client {
         } else {
             None
         };
-        let target_surface = if self.boot_shader_loading_active() && self.menu.has_boot_loading() {
+        let target_surface = if self.is_on_loading_screen() {
+            if !self.boot_shader_loading_active() {
+                let (loaded, total) = self.desired_shard_progress();
+                self.menu
+                    .show_loading(LoadingProgress::Files(loaded, total))?;
+            }
             ActiveSurface::BootLoading
         } else if let Some(modal) = modal_surface {
             modal
@@ -5433,6 +5456,7 @@ impl Client {
             ActiveSurface::Dashboard | ActiveSurface::Selection | ActiveSurface::Hud
         ) {
             self.last_ready_surface = target_surface;
+            self.menu.drop_loading();
         }
 
         let map_frame = {

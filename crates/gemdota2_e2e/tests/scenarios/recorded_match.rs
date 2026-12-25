@@ -3,7 +3,7 @@
 use super::{
     attack_projectiles::attack_pack_dir,
     combat_feel::coins::coins_in_the_air,
-    deterministic_capture::native_harness,
+    deterministic_capture::{five_v_five_pack_dir, native_harness},
     gpu_permit,
     looks::{hold, looks_pack_dir},
     pack_cache::ensure_dual_pack,
@@ -16,6 +16,7 @@ use gemdota2_feed::Match;
 use gemdota2_testkit::{
     Expected,
     capture::{
+        cases::five_v_five_replay,
         looks,
         world_actors::{self, WORLD_STAGES},
     },
@@ -71,6 +72,94 @@ fn is_lane_creep(kind: UnitKind) -> bool {
 fn play(recording: Vec<u8>, pack: &std::path::Path, size: [u32; 2]) -> Screen {
     let session = Match::recording(recording, at(0), Perspective::Spectator);
     Screen::of(session.expect("open the recording"), pack, size)
+}
+
+/// Of the players in the top bar, how many there are and how many show the face of their hero, which
+/// is of more colours than an empty box.
+fn faces(screen: &Screen) -> [usize; 2] {
+    let ui = screen.ui();
+    let sides = ["RadiantPlayer", "DirePlayer"].into_iter();
+    let places = sides.flat_map(|side| (0..5).map(move |place| format!("{side}{place}")));
+    let shown = places.filter_map(|place| {
+        let player = ui.resolve(ui.root(), &place).ok()?;
+        let image = ui.panel(ui.resolve(player, "HeroImage").ok()?).ok()?;
+        let [x, y] = image.geometry.rect.origin.map(|at| at.raw() as usize / 64);
+        let [width, height] = image
+            .geometry
+            .rect
+            .size
+            .map(|side| side.raw() as usize / 64);
+        let is_there = image.geometry.visible && width > 8 && height > 8;
+        is_there.then(|| {
+            let inside = [x + 4, y + 4, width - 8, height - 8];
+            let colours: BTreeSet<_> = screen.colours(inside).into_iter().collect();
+            usize::from(colours.len() > 60)
+        })
+    });
+    shown.fold([0; 2], |[all, seen], is_seen| [all + 1, seen + is_seen])
+}
+
+/// Plays on until the recording is on the screen, and tells how all of it looks there.
+fn first_look(screen: &mut Screen, go_on: fn(&mut Screen)) -> (Bodies, [usize; 2]) {
+    /// Longer than all of it takes to load.
+    const FRAMES: usize = 1200;
+    for _ in 0..FRAMES {
+        go_on(screen);
+        if screen.presenter.client().is_presenting_match_hud() {
+            // The map itself draws its fountains and its pools.
+            let of_map = |kind| matches!(kind, UnitKind::Fountain | UnitKind::LotusPool);
+            return (Bodies::of(screen, |kind| !of_map(kind)), faces(screen));
+        }
+    }
+    panic!("the recording never shows");
+}
+
+/// What a host is called, and how it goes on by a frame.
+type Host = (&'static str, fn(&mut Screen));
+
+/// Whoever starts the client with a recording once saw it at once, with ten grey boxes for the heroes
+/// of the top bar and a map without a soul, who then came one by one with their arms out.
+#[test]
+fn a_recording_shows_once_all_who_are_in_it_have_come() {
+    const SIZE: [u32; 2] = [1920, 1080];
+    let native = native_harness();
+    let pack = five_v_five_pack_dir(native);
+    let recording = &five_v_five_replay().0;
+    let _gpu = gpu_permit();
+    let session = |now| {
+        let session = Match::recording(recording.clone(), at(now), Perspective::Spectator);
+        session.expect("open the recording")
+    };
+    let hosts: [Host; 2] = [
+        ("a quick host", Screen::stream),
+        ("a slow host", Screen::starve),
+    ];
+    for (host, go_on) in hosts {
+        let mut started = Screen::of(session(0), pack, SIZE);
+        let mut chosen = Screen::with_menu(pack, SIZE);
+        let now = chosen.now;
+        chosen
+            .presenter
+            .install_recording_session(at(now), session(now));
+        chosen.mount_again();
+        for (way, screen) in [
+            ("started with", &mut started),
+            ("chosen in the menu", &mut chosen),
+        ] {
+            let (bodies, faces) = first_look(screen, go_on);
+            screen.save(&format!("recording_{}", way.replace(' ', "_")));
+            hold(
+                "everybody is there and moves",
+                bodies.are_all_moving(),
+                (host, way, bodies),
+            );
+            hold(
+                "all ten faces are in the top bar",
+                faces == [10; 2],
+                (host, way, faces),
+            );
+        }
+    }
 }
 
 /// Models once took all the memory there was, and left none for the poses of a single one: all

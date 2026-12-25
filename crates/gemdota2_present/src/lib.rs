@@ -1916,8 +1916,9 @@ impl Presenter {
             let scene = self.scene.as_ref().expect("scene built above");
             let has_frame = self.client.session().snapshot(at).frame.is_some();
             let shards_ready = self.client.live_match_shards_ready();
-            let overlays_ready =
-                scene.overlay_page_generation == self.client.overlay_page_generation();
+            // A pack without an interface has none to wait for once all of it has come.
+            let overlays_ready = !self.client.has_overlay()
+                || scene.overlay_page_generation == self.client.overlay_page_generation();
             let world_ready =
                 scene.world_admitted || scene.is_world_refused() || target_match_world.is_none();
             let mut actors_ready = true;

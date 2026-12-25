@@ -60,3 +60,5 @@
 "DotaOSS_Ladder_Next" "Next"
 "DotaOSS_Boot_Title" "Preparing Shaders"
 "DotaOSS_Boot_CompilingShaders" "Compiling shaders ({d:compiled} / {d:total})"
+"DotaOSS_Boot_MatchTitle" "Loading Match"
+"DotaOSS_Boot_LoadingFiles" "Loading files ({d:loaded} / {d:total})"

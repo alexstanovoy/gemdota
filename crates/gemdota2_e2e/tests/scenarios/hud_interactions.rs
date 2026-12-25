@@ -84,6 +84,8 @@ struct LiveRig {
     clock: Clock<Manual>,
 }
 
+const MOST_FRAMES_TO_SHOW: u32 = 64;
+
 impl LiveRig {
     fn start(server: &Server) -> Self {
         let native = native_harness();
@@ -166,7 +168,7 @@ impl LiveRig {
             Expected::contract("live Presenter reached Phase::Playing", Phase::Playing),
         );
         presenter.client_mut().hydrate_pack(clock.now().unwrap());
-        Self {
+        let mut rig = Self {
             native,
             _gpu,
             presenter,
@@ -174,7 +176,15 @@ impl LiveRig {
             dire,
             dire_link,
             clock,
+        };
+        // Nobody clicks at a match before it shows.
+        for _ in 0..MOST_FRAMES_TO_SHOW {
+            if !rig.presenter.client().holding_live_match_surface() {
+                return rig;
+            }
+            rig.settle_render(16_000_000, None);
         }
+        panic!("the match never shows");
     }
 
     fn step(&mut self, ticks: u32) {

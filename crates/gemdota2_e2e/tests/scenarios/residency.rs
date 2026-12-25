@@ -124,6 +124,8 @@ fn lcg_shuffle(mut indices: Vec<usize>, mut state: u64) -> Vec<usize> {
     indices
 }
 
+const MOST_FRAMES_TO_SHOW: u32 = 64;
+
 #[test]
 fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
     let native = super::deterministic_capture::native_harness();
@@ -197,6 +199,20 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
         }
         presenter.hydrate_pack(stream_at);
         presenter.center_on_hero(stream_at);
+        // The match shows once all of it is on the GPU, which takes as many frames as the order asks
+        // for. Bodies begin to move with that, so time stands still until then.
+        for _ in 0..MOST_FRAMES_TO_SHOW {
+            if !presenter.client().holding_live_match_surface() {
+                break;
+            }
+            presenter
+                .present(stream_at, &view)
+                .expect("present until the match shows");
+        }
+        expect(
+            presenter.client().holding_live_match_surface(),
+            Expected::contract("a match that shows with all of it there", false),
+        );
         // Present at one shared canonical timestamp so animations & UI clock match identically.
         let final_at = at(500_000_000);
         presenter.center_on_hero(final_at);

@@ -58,6 +58,26 @@ fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
     (bytes, action_tick)
 }
 
+/// Draws a moment until the match shows, which it does once all of it is on the GPU. Returns the first
+/// picture of it.
+fn show_match(
+    ctx: &gpu::GpuContext,
+    presenter: &mut Presenter,
+    now: Instant,
+    format: wgpu::TextureFormat,
+) -> Vec<u8> {
+    const MOST_FRAMES: u32 = 64;
+    for _ in 0..MOST_FRAMES {
+        let (device, queue) = (&ctx.device, &ctx.queue);
+        let picture = render_and_readback(device, queue, presenter, now, [640, 360], format);
+        let picture = picture.expect("draw a frame");
+        if !presenter.client().holding_live_match_surface() {
+            return picture;
+        }
+    }
+    panic!("the match never shows");
+}
+
 #[test]
 fn resize_preserves_hud_and_scene() {
     let _gpu = super::gpu_permit();
@@ -249,15 +269,7 @@ fn entity_id_keyed_actors_do_not_clobber() {
             Batching::Direct,
         )
         .unwrap();
-    let _rgba = render_and_readback(
-        &ctx.device,
-        &ctx.queue,
-        &mut presenter,
-        at(3_000_000),
-        [640, 360],
-        format,
-    )
-    .unwrap();
+    show_match(&ctx, &mut presenter, at(3_000_000), format);
 
     let palette_a = presenter
         .actor_pose_palette(id_a)
@@ -514,15 +526,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         )
         .unwrap();
     let present_at = last_at.after(Duration::from_nanos(16_666_667)).unwrap();
-    let pixels = render_and_readback(
-        &ctx.device,
-        &ctx.queue,
-        &mut presenter,
-        present_at,
-        [640, 360],
-        format,
-    )
-    .unwrap();
+    let pixels = show_match(&ctx, &mut presenter, present_at, format);
 
     let base_actor_draws = presenter
         .client_mut()

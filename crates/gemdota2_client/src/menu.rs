@@ -21,8 +21,8 @@ use gemdota2_ui::{
     Image as UiImage, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
     menu::{
         ActiveMatchDock, Amount, BootLoading, Dashboard, DashboardState, FieldKind, HeroFilter,
-        HeroShowcaseTab, LadderFilter, LadderRow, MenuAction, MenuPage, ProfileTab, QueueCard,
-        RecordingRow, ResetScope, SettingAction, SettingValue, Settings,
+        HeroShowcaseTab, LadderFilter, LadderRow, LoadingProgress, MenuAction, MenuPage,
+        ProfileTab, QueueCard, RecordingRow, ResetScope, SettingAction, SettingValue, Settings,
     },
 };
 use std::{
@@ -579,22 +579,32 @@ impl MenuStage {
         self.dashboard.is_some()
     }
 
-    /// Show shader compilation progress, or drop the loading screen once nothing is left to compile.
+    /// Show shader compilation progress. Once nothing is left to compile the loading screen stays
+    /// until something else is shown.
     pub fn set_shader_loading(&mut self, progress: Option<(u32, u32)>) -> bool {
         if self.shader_loading == progress {
             return false;
         }
         self.shader_loading = progress;
-        let Some((compiled, total)) = progress else {
-            self.boot_loading = None;
-            return true;
-        };
+        progress.is_none_or(|(compiled, total)| {
+            let shown = self.show_loading(LoadingProgress::Shaders(compiled, total));
+            shown.is_ok()
+        })
+    }
+
+    /// Tells on the loading screen, if there is one, how far something is.
+    pub fn show_loading(&mut self, progress: LoadingProgress) -> Result<(), ClientError> {
         if let Some((screen, surface)) = &mut self.boot_loading
-            && screen.sync(compiled, total).is_ok()
+            && screen.sync(progress)?
         {
-            return surface.invalidate(screen.ui()).is_ok();
+            screen.ui_mut().flush();
+            surface.invalidate(screen.ui())?;
         }
-        true
+        Ok(())
+    }
+
+    pub fn drop_loading(&mut self) {
+        self.boot_loading = None;
     }
 
     #[must_use]
@@ -1260,7 +1270,7 @@ impl MenuStage {
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
         if let Some((compiled, total)) = self.shader_loading {
-            screen.sync(compiled, total)?;
+            screen.sync(LoadingProgress::Shaders(compiled, total))?;
             screen.ui_mut().flush();
         }
         let surface = UiSurface::new(screen.ui(), Vec::new(), regions)?;
@@ -2782,7 +2792,7 @@ impl MenuStage {
                     return Ok(false);
                 };
                 if let Some((compiled, total)) = self.shader_loading {
-                    screen.sync(compiled, total)?;
+                    screen.sync(LoadingProgress::Shaders(compiled, total))?;
                 }
                 screen
                     .ui_mut()
