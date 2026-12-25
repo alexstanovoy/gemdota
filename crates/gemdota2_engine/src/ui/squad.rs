@@ -103,6 +103,17 @@ impl SquadPanels {
         }
     }
 
+    /// Those in hand that the page has room for.
+    pub fn on_page(&self) -> impl Iterator<Item = EntityId> {
+        let count = if self.hand.len() > 1 {
+            hud::STRIP_CELLS
+        } else {
+            0
+        };
+        let hand = self.hand.iter().skip(self.page * hud::STRIP_CELLS);
+        hand.take(count).map(|unit| unit.id)
+    }
+
     /// What a press does, if it was on one of these panels.
     pub fn press(
         &mut self,

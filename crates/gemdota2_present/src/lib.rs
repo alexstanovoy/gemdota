@@ -264,6 +264,13 @@ struct BlobReleaseWatermark {
     ready_match_buckets: usize,
 }
 
+fn key_of(unit: dotaoss_proto::EntityId) -> InstanceKey {
+    InstanceKey {
+        slot: unit.index(),
+        generation: unit.generation(),
+    }
+}
+
 /// How a body is painted by the particle of a status effect, but for the pictures.
 fn status_draw(look: &StatusLook) -> StatusDraw {
     const DETAIL_MODES: [StatusDetail; 6] = [
@@ -2133,15 +2140,23 @@ impl Presenter {
             } else {
                 &IDENTITY_PALETTE[..bone_count]
             };
+            // An illusion is as blue in its portrait as on the map. Nothing else that paints a body
+            // does so there.
+            let key = actor.draw_key.instance_key;
+            let painted = if offscreen_flag {
+                self.client.illusion_in_portrait(key).map(key_of)
+            } else {
+                Some(key)
+            };
             bodies.push(Body {
-                key: actor.draw_key.instance_key,
+                key,
                 part: actor.draw_key.part,
                 model,
                 offscreen: offscreen_flag,
                 bracket: actor.bracket,
                 instance: actor.instance,
                 palette,
-                look: looks.get(&actor.draw_key.instance_key).copied(),
+                look: painted.and_then(|key| looks.get(&key)).copied(),
             });
         };
         for actor in &prepared.draw.actors {
@@ -4365,10 +4380,7 @@ impl GpuScene {
                 continue;
             };
             let draw = status_draw(&live.look);
-            let key = InstanceKey {
-                slot: bearer.index(),
-                generation: bearer.generation(),
-            };
+            let key = key_of(bearer);
             if foremost
                 .get(&key)
                 .is_none_or(|(before, ..)| *before <= rank)

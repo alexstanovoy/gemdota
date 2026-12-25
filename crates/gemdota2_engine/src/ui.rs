@@ -437,6 +437,12 @@ impl MatchHud {
         self.squad.ctrl_held = held;
     }
 
+    /// The units that the strip shows, each with its panel.
+    pub fn units_in_strip(&self) -> impl Iterator<Item = (PanelId, EntityId)> {
+        let shown = self.squad.on_page().enumerate();
+        shown.filter_map(|(at, unit)| Some((self.hud.strip_cell(at)?, unit)))
+    }
+
     #[must_use]
     pub fn is_alt_held(&self) -> bool {
         self.alt_held

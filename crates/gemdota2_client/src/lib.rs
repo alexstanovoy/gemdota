@@ -396,6 +396,8 @@ pub struct Client {
     is_turnover_due: bool,
     shard_plan_cache: RefCell<Option<(plan::ShardPlanKey, plan::CachedShardPlan)>>,
     portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
+    /// The portraits that show an illusion, and which.
+    illusion_portraits: BTreeMap<InstanceKey, EntityId>,
     portrait_animators: BTreeMap<u32, PortraitAnim>,
     faces: face::Faces,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
@@ -507,6 +509,7 @@ impl Client {
             is_turnover_due: false,
             shard_plan_cache: RefCell::new(None),
             portrait_graphs: BTreeMap::new(),
+            illusion_portraits: BTreeMap::new(),
             portrait_animators: BTreeMap::new(),
             faces: face::Faces::default(),
             ui_particle_defs: BTreeMap::new(),
@@ -3706,6 +3709,11 @@ impl Client {
         self.portrait_animators.values()
     }
 
+    /// The illusion that a portrait shows, if it shows one.
+    pub fn illusion_in_portrait(&self, portrait: InstanceKey) -> Option<EntityId> {
+        self.illusion_portraits.get(&portrait).copied()
+    }
+
     /// Iterate all currently active live GPU-evaluated spell/projectile effects.
     pub fn live_effects(&self) -> impl Iterator<Item = &effects::LiveEffect> {
         self.effects.live_effects()
@@ -4194,13 +4202,16 @@ impl Client {
         }
     }
 
-    /// The second press of a key that selects looks at what it selected.
+    /// The second press of a key that selects looks at what it selected. A group without anyone in it
+    /// selects nothing, and leaves the camera where it is.
     fn look_at_selected(&mut self, at: Instant, key: SelectKey) {
         let last = self.last_select_key_tap.replace((key, at));
         let is_double = last.is_some_and(|(last, since)| {
             last == key && at.nanos().saturating_sub(since.nanos()) <= 400_000_000
         });
-        if !is_double {
+        let is_empty =
+            matches!(key, SelectKey::Group(_)) && !self.session.app().has_called_anyone();
+        if !is_double || is_empty {
             return;
         }
         let snap = self.session.snapshot(at);
@@ -6012,12 +6023,17 @@ impl Client {
             self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
         }
         let mut active_portrait_panels = BTreeSet::new();
+        self.illusion_portraits.clear();
         if ui_ready {
             let _span = tracing::trace_span!("portraits").entered();
             let app = self.session.app();
             let (pack_opt, assets_opt, desc_opt) =
                 (app.pack(), app.assets(), app.boot_descriptor());
             let default_portrait = desc_opt.and_then(|d| d.default_portrait.as_ref());
+            let hud = self.hud.match_hud();
+            let in_strip = hud.into_iter().flat_map(|hud| hud.units_in_strip());
+            let in_strip: BTreeMap<_, _> =
+                in_strip.map(|(panel, unit)| (panel.slot(), unit)).collect();
             let anim_time = GameTime(game_micros);
             const PRE_HORN_BIAS_MICROS: i64 = 3_600_000_000;
             let ui_fx_micros = if snap.frame.is_some() {
@@ -6139,6 +6155,18 @@ impl Client {
                         slot: panel.panel_id,
                         generation: PORTRAIT_INSTANCE_GENERATION,
                     };
+                    let shown = match &*panel.kind {
+                        "DOTAPortrait" if is_inspected => inspected_match_unit.map(|unit| unit.id),
+                        "DOTAMultiUnitFrame" => in_strip.get(&panel.panel_id).copied(),
+                        _ => None,
+                    };
+                    let shown = shown.zip(snap.frame.as_ref());
+                    let shown = shown.and_then(|(id, frame)| frame.unit(id));
+                    if let Some(unit) = shown.map(|unit| unit.observation())
+                        && unit.is_illusion
+                    {
+                        self.illusion_portraits.insert(isolated_key, unit.id);
+                    }
                     let activity = portrait.map_or("", |p| p.activity.as_str());
                     let fallback_activity =
                         portrait.map_or("", |portrait| portrait.fallback_activity.as_str());

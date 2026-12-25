@@ -157,7 +157,11 @@ impl Squad {
             };
             ui.bind_hero_image(row.image, Some(&body.unit), None)?;
             ui.set_progress(row.health, share(body.health))?;
-            ui.set_progress(row.mana, share(body.mana))?;
+            // The game keeps the mana of one that is gone as a full bar, and empties its health alone.
+            let mana = body
+                .mana
+                .map_or(Some(crate::Ratio::ONE), |mana| share(Some(mana)));
+            ui.set_progress(row.mana, mana)?;
             ui.toggle(row.panel, "Selected", body.hold == Hold::InHand)?;
             ui.toggle(row.panel, "MainSelected", body.hold == Hold::Active)?;
         }
