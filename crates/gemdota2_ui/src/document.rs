@@ -294,6 +294,7 @@ impl Ui {
             scope,
             action: None,
             value: initial_value,
+            radial_countdown: false,
             map: None,
             health_ticks: None,
             health_pips: None,

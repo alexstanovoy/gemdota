@@ -510,9 +510,7 @@ fn barrier(
             BarrierKind::Magical => mag_rem = mag_rem.saturating_add(rem),
         }
     }
-    let total_rem = all_rem
-        .saturating_add(phys_rem)
-        .saturating_add(mag_rem);
+    let total_rem = all_rem.saturating_add(phys_rem).saturating_add(mag_rem);
     if total_rem == 0 || total_max == 0 {
         return None;
     }

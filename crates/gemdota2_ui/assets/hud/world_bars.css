@@ -524,22 +524,21 @@
     background-color: #000000;
 }
 
-#BarrierAll,
-#BarrierPhysical,
-#BarrierMagical {
+#BarrierAll {
     height: 100%;
     width: 0px;
-}
-
-#BarrierAll {
     background-color: #d8ae53;
 }
 
 #BarrierPhysical {
+    height: 100%;
+    width: 0px;
     background-color: #ae2f28;
 }
 
 #BarrierMagical {
+    height: 100%;
+    width: 0px;
     background-color: #5b93d1;
 }
 

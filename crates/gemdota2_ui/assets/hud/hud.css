@@ -103,20 +103,15 @@ DOTAQuickBuy:not(.HasBuybackCost) #BuybackHeader {
     margin-left: 5px;
 }
 
-/* Buff and debuff duration rings empty clockwise from 12 o'clock (counter-clockwise sweep). */
-DOTABuff #CircularDuration {
-    clip: radial( 50% 50%, 0deg, -360deg );
-}
-
 /* The menu of an item stands where it is put, over all else; stock `context_menu_base` `#Contents`
    supplies its opaque backdrop and outer border. */
-DOTACourierContextMenu {
+DOTACourierContextMenu.ContextMenu {
     width: fit-children;
     height: fit-children;
     z-index: 100;
 }
 
-DOTAContextMenuInventoryItem {
+DOTAContextMenuInventoryItem.ContextMenu {
     width: fit-children;
     height: fit-children;
     z-index: 100;

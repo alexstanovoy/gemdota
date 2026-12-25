@@ -1299,7 +1299,7 @@ fn resolve_radial_clip(panel: &Panel) -> Option<RadialClip> {
             }
         });
         let sweep_turn = match swept {
-            Some(amount) if sweep_turn < 0 => -amount,
+            Some(amount) if sweep_turn < 0 || panel.radial_countdown => -amount,
             Some(amount) => amount,
             None => sweep_turn,
         };
@@ -1309,10 +1309,14 @@ fn resolve_radial_clip(panel: &Panel) -> Option<RadialClip> {
             sweep_turn,
         });
     }
-    swept.map(|sweep_turn| RadialClip {
+    swept.map(|amount| RadialClip {
         center_q16: [32768, 32768],
         start_turn: 0,
-        sweep_turn,
+        sweep_turn: if panel.radial_countdown {
+            -amount
+        } else {
+            amount
+        },
     })
 }
 

@@ -191,6 +191,8 @@ pub struct Panel {
     pub state: State,
     pub action: Option<ActionId>,
     pub value: Option<Ratio>,
+    /// Whether radial progress clips sweep counter-clockwise from 12 o'clock (clockwise-emptying).
+    pub radial_countdown: bool,
     pub map: Option<Arc<hud::Minimap>>,
     pub health_ticks: Option<HealthTicks>,
     pub health_pips: Option<HealthPips>,

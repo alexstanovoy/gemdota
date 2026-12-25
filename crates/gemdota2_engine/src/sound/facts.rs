@@ -1102,15 +1102,10 @@ impl Tick<'_> {
                 return self.own(Trigger::Interface, "combine", made, Part::Purse);
             }
         }
-        if !any_gained
-            && let Some((prev_gold, now_gold)) = prev_gold.zip(player.gold)
-        {
+        if !any_gained && let Some((prev_gold, now_gold)) = prev_gold.zip(player.gold) {
             let sold = before.iter().any(|(id, &(old_count, sell_price))| {
                 let now_count = self.scene.bag.get(id).map_or(0, |&(now, _)| now);
-                if now_count >= old_count
-                    || dropped.contains(id)
-                    || self.digest.used.contains(id)
-                {
+                if now_count >= old_count || dropped.contains(id) || self.digest.used.contains(id) {
                     return false;
                 }
                 let Some(price) = sell_price else {

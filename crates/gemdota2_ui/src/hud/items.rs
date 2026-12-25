@@ -116,9 +116,6 @@ pub(super) fn frame_context_menu(
     });
     let outer = root(&mut framed)?;
     outer.kind = kind.into();
-    // `ContextMenu` in `dotastyles` forces 100%x100% for the full-screen modal backdrop layer;
-    // the anchored menu box itself sizes to fit `#Contents`.
-    outer.classes.retain(|class| class != "ContextMenu");
     let contents = element(outer, "Contents")?;
     contents.classes.extend(content.classes);
     contents.children.extend(content.children);

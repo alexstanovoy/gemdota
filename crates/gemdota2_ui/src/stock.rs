@@ -342,14 +342,30 @@ impl Ui {
     /// Semantic fill of a native progress bar, cooldown sweep or slider.
     pub fn set_progress(&mut self, id: PanelId, value: Option<Ratio>) -> Result<(), Error> {
         let i = self.check(id)?;
-        if self.rows[i].value != value {
+        if self.rows[i].value != value || self.rows[i].radial_countdown {
             self.rows[i].value = value;
+            self.rows[i].radial_countdown = false;
             if matches!(
                 self.rows[i].kind.as_str(),
                 "ProgressBar" | "CircularProgressBar" | "Slider" | "SlottedSlider"
             ) {
                 self.invalidate(i, false);
             }
+            self.pending.push(id);
+        }
+        Ok(())
+    }
+
+    /// Radial countdown ring that empties clockwise from 12 o'clock as `value` decreases toward 0.
+    pub fn set_countdown_progress(
+        &mut self,
+        id: PanelId,
+        value: Option<Ratio>,
+    ) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.rows[i].value != value || !self.rows[i].radial_countdown {
+            self.rows[i].value = value;
+            self.rows[i].radial_countdown = true;
             self.pending.push(id);
         }
         Ok(())

@@ -87,7 +87,9 @@ pub(super) fn shelves() -> impl Iterator<Item = (hud::NeutralShelf, ItemId)> {
 
 /// First artifact listed in `tier` (1-indexed), used when equipping an enchantment alone in Demo.
 fn first_artifact(tier: u8) -> Option<ItemId> {
-    let tier = NEUTRAL_CRAFTING.tiers.get(usize::from(tier).checked_sub(1)?)?;
+    let tier = NEUTRAL_CRAFTING
+        .tiers
+        .get(usize::from(tier).checked_sub(1)?)?;
     tier.artifact_pools
         .iter()
         .flat_map(|pool| pool.artifacts)
@@ -131,7 +133,8 @@ pub(super) fn equip(
     item: ItemId,
 ) -> Option<Cheat> {
     let max_tier = NEUTRAL_CRAFTING.tiers.len() as u8;
-    let has_at = |tier: u8, ench: ItemId| dotaoss_core::neutral_enchantment_level(tier, ench).is_some();
+    let has_at =
+        |tier: u8, ench: ItemId| dotaoss_core::neutral_enchantment_level(tier, ench).is_some();
     let (tier, artifact, enchantment) = match shelf.part {
         hud::NeutralPart::Enchantment => {
             if let Some(held) = held {
@@ -227,7 +230,8 @@ pub(super) fn crafters<'a>(
                 hero: faces.get(&player.hero).cloned(),
                 progress,
                 craftable: offer.offer_tier.filter(|_| !offer.artifacts.is_empty()),
-                crafted: crafted.map(|held| (offer.crafted_tier, items.get(&held.artifact).cloned())),
+                crafted: crafted
+                    .map(|held| (offer.crafted_tier, items.get(&held.artifact).cloned())),
                 filter_action: None,
             },
             player.hero,

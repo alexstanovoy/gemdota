@@ -579,7 +579,7 @@ impl Status {
                         ui.bind_image(img, buff.icon.clone())?;
                     }
                     if let Ok(ring) = ui.resolve(id, "CircularDuration") {
-                        ui.set_progress(ring, buff.duration)?;
+                        ui.set_countdown_progress(ring, buff.duration)?;
                     }
                     if let Some(stacks) = buff.stacks {
                         ui.number(id, "stack_count", stacks as i32)?;
