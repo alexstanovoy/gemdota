@@ -3012,20 +3012,25 @@ fn hidpi_4k_menu_and_match_hud_captures() {
 
     let mut clock = gemdota2_engine::api::Clock::new(gemdota2_testkit::Manual::default());
     let mut at = clock.now().expect("t0");
-    let mut presenter =
-        gemdota2_present::Presenter::new(gemdota2_feed::Match::network(), at, [1280, 720]);
-    native
-        .mount_pack_cached(presenter.client_mut(), at, &fx.pack_dir)
-        .expect("mount pack on live-resize Presenter");
-    presenter.hydrate_pack(at);
-    presenter
-        .attach_render_device(
-            native.render_device(),
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            [1280, 720],
-            gemdota2_render::Batching::Indirect,
-        )
-        .expect("attach Vulkan GPU for live-resize capture");
+    let start = at;
+    let started_with = |size: [u32; 2]| {
+        let mut presenter =
+            gemdota2_present::Presenter::new(gemdota2_feed::Match::network(), start, size);
+        native
+            .mount_pack_cached(presenter.client_mut(), start, &fx.pack_dir)
+            .expect("mount pack on live-resize Presenter");
+        presenter.hydrate_pack(start);
+        presenter
+            .attach_render_device(
+                native.render_device(),
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                size,
+                gemdota2_render::Batching::Indirect,
+            )
+            .expect("attach Vulkan GPU for live-resize capture");
+        presenter
+    };
+    let mut presenter = started_with([1280, 720]);
 
     // Stage 1: 720p (1024px glyph atlas).
     let target_720 = make_target([1280, 720], "live-resize-720p");
@@ -3087,13 +3092,35 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         );
     }
 
-    // Masked pixel equality against canonical `menu_dashboard_4k` across every TopBar nav tab
-    // and all 4 queue cards (proving live GPU atlas resize renders identical 4K text/UI, excluding
-    // only the animated logo particles, the state-dependent `◀ ▶` nav arrows at 100 ms after boot,
-    // and the replay-count dock subtitle).
+    // A client that has had 4K from the start, at the same moments.
+    let same_moment_4k = {
+        let mut fresh = started_with([3840, 2160]);
+        let target = make_target([3840, 2160], "fresh-4k");
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        for moment in [start, at] {
+            fresh
+                .present(moment, &view)
+                .expect("present 4K from the start");
+        }
+        let picture = pollster::block_on(fresh.snapshot(&target)).expect("readback fresh 4K");
+        picture.color
+    };
+    let resized = snap_4k.color.as_chunks::<4>().0.iter();
+    let both = resized.zip(same_moment_4k.as_chunks::<4>().0);
+    expect(
+        both.filter(|(resized, fresh)| resized != fresh).count(),
+        Expected::contract(
+            "a resized client shows what one does that has had the size from the start",
+            0,
+        ),
+    );
+
+    // Masked pixel equality against canonical `menu_dashboard_4k`, which is of another moment, across the
+    // TopBar nav tabs and all 4 queue cards (proving live GPU atlas resize renders identical 4K text/UI,
+    // excluding only the animated logo particles, the state-dependent `◀ ▶` nav arrows at 100 ms after
+    // boot, and the replay-count dock subtitle). The particles fly as far as the first tab, `TopBarHeroes`.
     let canon_4k = canonical_dashboard_4k.expect("canonical menu_dashboard_4k captured");
     for panel_name in [
-        "TopBarHeroes",
         "TopBarCollection",
         "TopBarLearn",
         "QueueCard0",
