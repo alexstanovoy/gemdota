@@ -131,7 +131,7 @@ macro_rules! columns {
             pub fn emitted(&self) -> u64 { self.next_id }
 
             /// The longest step a live particle last took. Those born within it took less.
-            pub(crate) fn longest_step(&self) -> f32 {
+            pub fn longest_step(&self) -> f32 {
                 self.step_time.iter().copied().fold(0., f32::max)
             }
 

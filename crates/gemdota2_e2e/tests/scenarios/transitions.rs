@@ -468,8 +468,8 @@ fn portrait_corner(frame: &FrameCapture) -> [usize; 2] {
 const BACKDROPS: [(&str, [usize; 2], [u8; 3]); 16] = [
     ("backdrop_enigma", [78, 8], [35, 8, 37]),
     ("backdrop_enigma", [1, 2], [21, 4, 23]),
-    ("backdrop_enigma", [23, 43], [2, 1, 3]),
-    ("backdrop_enigma", [22, 30], [0, 0, 0]),
+    ("backdrop_enigma", [9, 49], [4, 1, 4]),
+    ("backdrop_enigma", [4, 52], [11, 3, 11]),
     ("backdrop_enigma_later", [13, 47], [86, 40, 92]),
     ("backdrop_enigma_later", [79, 4], [28, 6, 25]),
     ("backdrop_enigma_later", [1, 21], [22, 5, 22]),

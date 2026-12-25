@@ -242,7 +242,9 @@ impl Decoded {
             .zip(raw("m_Renderers"))
             .enumerate()
         {
-            decoded.renderer_extras.insert(ordinal, extras(item));
+            decoded
+                .renderer_extras
+                .insert(ordinal, extras(item, version));
             if let source::Renderer::Unsupported(name) = &stage.class
                 && name == "C_OP_RenderScreenShake"
                 && let Some(frequency) = literal(item, "m_flFrequencyScale", 1.)
@@ -269,7 +271,7 @@ fn includes_water(item: &Value) -> bool {
     item.get("m_bIncludeWater").and_then(Value::as_bool) == Some(true)
 }
 
-fn extras(item: &Value) -> RendererExtras {
+fn extras(item: &Value, version: i32) -> RendererExtras {
     let flag = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
     let scale = |key: &str| literal_vector(item, key).unwrap_or(Vec3::ONE);
     let inputs = item.get("VisibilityInputs");
@@ -282,7 +284,7 @@ fn extras(item: &Value) -> RendererExtras {
         tail_color: scale("m_vecTailColorScale"),
         parts: model_parts(item),
         animation: flag("m_bAnimated").then(|| animation(item)).flatten(),
-        visibility: visibility(item),
+        visibility: visibility(item).filter(|_| version >= 11 || !is_long(item)),
         camera_bias: camera_bias.unwrap_or(0.0),
         shadeless: flag("m_bDisableShadows"),
     }
@@ -348,23 +350,42 @@ fn animation(item: &Value) -> Option<ModelAnimation> {
     })
 }
 
+/// Trails and ropes. In effects older than version 11 of the format the game passes over what they say
+/// about being in sight.
+fn is_long(item: &Value) -> bool {
+    let class = item.get("_class").and_then(Value::as_str);
+    matches!(class, Some("C_OP_RenderTrails" | "C_OP_RenderRopes"))
+}
+
 /// None unless a control point is named, which is off by default.
 fn visibility(item: &Value) -> Option<VisibilityInputs> {
     let inputs = item.get("VisibilityInputs")?;
     let point = inputs.get("m_nCPin").and_then(Value::as_i64)?;
     let value = |key: &str, default: f32| number(inputs, key).unwrap_or(default);
+    let radius = value("m_flProxyRadius", 1.0);
+    let [least, most] = [value("m_flInputMin", 0.0), value("m_flInputMax", 1.0)];
+    // Build 7029 looks for the radius between these two, and not for the share that is in sight. So an
+    // eye with a radius of 0.5 and bounds of 0.25 and 1 has a third of its glow at most. Between two
+    // that are the same it does not look at all, and there is all of it.
+    let is_looked_at = least != most;
+    let strength = if is_looked_at {
+        ((radius - least) / (most - least)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let scales = |first: f32, second: f32| [if is_looked_at { first } else { second }, second];
     Some(VisibilityInputs {
         point: usize::try_from(point).ok().and_then(CpIndex::new)?,
-        radius: value("m_flProxyRadius", 1.0),
-        share: [value("m_flInputMin", 0.0), value("m_flInputMax", 1.0)],
-        alpha: [
+        radius,
+        strength,
+        alpha: scales(
             value("m_flAlphaScaleMin", 0.0),
             value("m_flAlphaScaleMax", 1.0),
-        ],
-        size: [
+        ),
+        size: scales(
             value("m_flRadiusScaleMin", 1.0),
             value("m_flRadiusScaleMax", 1.0),
-        ],
+        ),
     })
 }
 

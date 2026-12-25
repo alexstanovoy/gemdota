@@ -638,7 +638,7 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                 visibility: renderer.extras.visibility.map(|inputs| VisibilityProxy {
                     center: [0.0; 3],
                     radius: inputs.radius,
-                    share: inputs.share,
+                    strength: inputs.strength,
                     alpha: inputs.alpha,
                     size: inputs.size,
                 }),

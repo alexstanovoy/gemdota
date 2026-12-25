@@ -190,12 +190,19 @@ fn size_of(outline: &[bool]) -> usize {
 fn every_form_takes_the_place_of_the_body_in_the_world_and_on_the_portrait() {
     /// Around who the camera is on, and clear of what is over their head.
     const BODY: Area = [780, 430, 360, 330];
+    /// Both faces of Terrorblade are dark before a dark ground. On film so many pixels of them differ.
+    const DARK_FACES: (&str, usize) = ("form_terrorblade", 2767);
     for row in &ROW_STAGES {
         let [before, during] = frames_of(row);
         let id = row.look.spell.id;
-        // The least of them is 3330.
+        // The least of the others is 3330.
         let portrait = changed(during, before, PORTRAIT);
-        hold("the portrait changes", portrait > 2500, (id, portrait));
+        let is_changed = if id == DARK_FACES.0 {
+            portrait.abs_diff(DARK_FACES.1) * 7 < DARK_FACES.1
+        } else {
+            portrait > 2500
+        };
+        hold("the portrait changes", is_changed, (id, portrait));
         let drawn = [before, during].map(|frame| subject(&row.look, frame).form.clone());
         let form = Some(format!("{}/{}", row.cause, row.level));
         expect(
@@ -228,14 +235,9 @@ fn every_form_looks_on_its_portrait_as_in_the_game() {
     for (id, filmed) in FILMED {
         let row = ROW_STAGES.iter().find(|row| row.look.spell.id == id);
         let frames = frames_of(row.expect("a stage that was filmed"));
-        let [before, during] = frames.map(quarters);
-        let apart = distance(&during, &filmed);
+        let [before, during] = frames.map(|frame| distance(&quarters(frame), &filmed));
         // At the most 22, for the light on a mound, and 18 of 25, for the head of a red dragon.
-        hold("as on film", apart <= 24, (id, apart));
-        // The eyes of Terrorblade light up all but the first quarter with his form and without it, on
-        // film as well.
-        let told = if id == "form_terrorblade" { 1 } else { 4 };
-        let [before, during] = [before, during].map(|own| distance(&own[..told], &filmed[..told]));
+        hold("as on film", during <= 24, (id, during));
         let is_nearer = during * 5 < before * 4;
         hold("unlike without the form", is_nearer, (id, before, during));
     }

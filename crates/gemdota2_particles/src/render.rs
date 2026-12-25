@@ -154,8 +154,8 @@ impl ModelAnimation {
 pub struct VisibilityInputs {
     pub point: CpIndex,
     pub radius: f32,
-    /// The shares in sight that give the scales their first and their second value.
-    pub share: [f32; 2],
+    /// How far from their first to their second value the scales are when all of it is in sight.
+    pub strength: f32,
     pub alpha: [f32; 2],
     pub size: [f32; 2],
 }

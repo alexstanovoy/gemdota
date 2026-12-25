@@ -1,12 +1,18 @@
 //! What heroes have about them for as long as they are drawn, by the items they wear from the start.
 use super::{
+    super::{deterministic_capture::native_harness, gpu_permit, pack_cache, screen::Screen},
     Area, Group, PORTRAIT, around, count, hold,
     rows::{distance, quarters},
     subject,
 };
-use gemdota2_testkit::capture::{
-    FrameCapture,
-    looks::{LookMoment, LookStage, worn::WORN_STAGES},
+use dotaoss_proto::HeroId;
+use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
+use gemdota2_testkit::{
+    capture::{
+        FrameCapture,
+        looks::{LookMoment, LookStage, worn::WORN_STAGES},
+    },
+    hero_card, resolve_dota_dir,
 };
 
 fn seen(stage: &LookStage) -> &'static FrameCapture {
@@ -110,10 +116,11 @@ const GLOWS: [Glow; 7] = [
         is_red: true,
         ..glow("shadow_fiend_ambient_eyes", 1, 20, 28)
     },
-    glow("razor_whip", 0, 16, 190),
+    glow("razor_whip", 0, 16, 90),
     glow("razor_whip", 3, 16, 90),
     glow("terrorblade_ambient_sword_l", 0, 40, 350),
-    glow("terrorblade_ambient_eyes", 0, 16, 12),
+    // Two slits of 2 pixels. On film, 2.6 times as large, they have 10 to 14.
+    glow("terrorblade_ambient_eyes", 0, 16, 3),
 ];
 
 /// How many pixels of an area glow in the colour of fire, or else in that of lightning.
@@ -143,7 +150,7 @@ fn eyes_and_weapons_glow_where_the_model_has_them() {
     }
 }
 
-/// The portrait of a stage.
+/// The hero of a stage, in the world and on the portrait.
 fn face(id: &str) -> &'static FrameCapture {
     let mut stages = WORN_STAGES.iter();
     seen(stages.find(|stage| stage.spell.id == id).expect("a stage"))
@@ -153,26 +160,81 @@ fn face(id: &str) -> &'static FrameCapture {
 fn eyes_glow_on_the_portrait_as_well() {
     // Those of Spectre are painted on, and Razor turns away. Abaddon has two sparks under his hood.
     let faces = [
-        ("abaddon_borrowed_time", [570, 960, 30, 14], false, 12),
-        ("arc_warden_tempest_double", [580, 980, 30, 10], false, 40),
-        ("nevermore_shadowraze1", PORTRAIT, true, 60),
-        ("terrorblade_conjure_image", [588, 1000, 30, 24], false, 200),
+        ("abaddon_borrowed_time", [570, 960, 30, 14], 12),
+        ("arc_warden_tempest_double", [580, 980, 30, 10], 40),
     ];
-    for (id, area, is_red, least) in faces {
-        let lit = glowing(face(id), area, is_red);
+    for (id, area, least) in faces {
+        let lit = glowing(face(id), area, false);
         hold("the face glows", lit > least, (id, lit));
     }
 }
 
-/// A glow is as strong as what it comes from is in sight. The eyes of Terrorblade lie deep under his
-/// brow, so in the game they hardly shine.
+/// How many pixels of a face glow in build 7029, and how many may here: the heads sway a little.
+#[test]
+fn as_much_of_a_face_glows_as_in_the_game() {
+    let filmed = [
+        // 95 on film.
+        ("nevermore_shadowraze1", PORTRAIT, true, 70..=120),
+        // 32 on film: two slits deep under his brow, and next to nothing around them.
+        (
+            "terrorblade_conjure_image",
+            [588, 1000, 30, 24],
+            false,
+            20..=45,
+        ),
+    ];
+    for (id, area, is_red, glows) in filmed {
+        let lit = glowing(face(id), area, is_red);
+        hold("as on film", glows.contains(&lit), (id, lit));
+    }
+}
+
+/// His lightning is at his whip and at his feet. A system of his scatters more of it over the body of a
+/// point that is of no body, which the game draws nothing for.
+#[test]
+fn no_lightning_strikes_beside_the_head_of_razor_or_over_his_chest() {
+    // In percent. Build 7029 has 0.0 beside the head by noon and by night, and 2 to 13 on the chest,
+    // where the arms glow.
+    let parts = [
+        ("left of the head", [890, 301, 44, 46], 1),
+        ("right of the head", [985, 301, 44, 46], 1),
+        ("the chest", [935, 349, 51, 56], 16),
+    ];
+    let frame = face("razor_plasma_field");
+    for (what, area, most) in parts {
+        let [_, _, width, height] = area;
+        let lit = count(frame, area, |[_, g, b]| b > 200 && g > 150);
+        let share = lit * 100 / (width * height) as usize;
+        hold(what, share <= most, share);
+    }
+}
+
+/// The light in the fist of Razor is deep in there, so in the game the fist has a faint shine on it.
+#[test]
+fn the_fist_of_razor_shines_as_faintly_as_in_the_game() {
+    let frame = face("razor_plasma_field");
+    let whip = frame.effects.iter();
+    let whip = whip.map(|effect| (name_of(&effect.root), effect.points[0]));
+    let (_, fist) = whip
+        .into_iter()
+        .find(|(name, _)| *name == "razor_whip")
+        .expect("his whip");
+    let white = count(frame, around(frame, fist, 0, 16), |colour| {
+        colour.into_iter().min() > Some(225)
+    });
+    // 27 to 30 on film, as large as here. With all of the light there are 85.
+    hold("as on film", (15..=45).contains(&white), white);
+}
+
+/// A glow is as strong as what it comes from is in sight, and less for a small one. The eyes of
+/// Terrorblade have a third of theirs at most, so in the game they hardly shine.
 #[test]
 fn a_portrait_glows_no_more_than_in_the_game() {
     let filmed = [
         (
             "terrorblade_conjure_image",
             [[26, 48, 75], [45, 41, 59], [41, 49, 83], [59, 73, 85]],
-            25,
+            8,
         ),
         (
             "nevermore_shadowraze1",
@@ -181,8 +243,70 @@ fn a_portrait_glows_no_more_than_in_the_game() {
         ),
     ];
     for (id, filmed, most) in filmed {
-        // They are 22 and 3 apart. With all of the glow at all times Terrorblade is 33.
+        // They are 6 and 3 apart. With all of the glow at all times Terrorblade is 33.
         let apart = distance(&quarters(face(id)), &filmed);
         hold("as on film", apart <= most, (id, apart));
+    }
+}
+
+/// Of a part of a hero's page, how many pixels are as bright as `is_lit` wants them.
+struct Lit {
+    what: &'static str,
+    area: [usize; 4],
+    is_lit: fn([u8; 3]) -> bool,
+    filmed: usize,
+}
+
+/// The page of a hero in the menu, with whom it is about standing there.
+fn page_of(hero: HeroId) -> Screen {
+    let heroes = ["npc_dota_hero_enigma", "npc_dota_hero_lina"];
+    let heroes = HeroSelection::List(heroes.map(str::to_owned).to_vec());
+    let mut options = CookOptions::for_map(resolve_dota_dir(), MapChoice::Demo, heroes);
+    options.tier = native_harness().asset_tier();
+    options.include_all_units = false;
+    options.include_audio = false;
+    let pack = pack_cache::ensure_dual_pack(&options);
+    let mut screen = Screen::with_menu(&pack, [1920, 1080]);
+    screen.click(&["TopBarHeroes"], 30);
+    screen.click(&["HeroGrid", &hero_card(hero)], 240);
+    screen
+}
+
+/// The eyes of Enigma once were cut off by his brow there, for his body was drawn over their glow.
+#[test]
+fn heroes_glow_on_their_pages_as_in_the_game() {
+    let is_white = |[r, g, b]: [u8; 3]| r.min(g).min(b) > 240;
+    let is_fire = |[r, g, b]: [u8; 3]| r > 235 && g > 130 && b < 110;
+    let fire = |what, area, filmed| Lit {
+        what,
+        area,
+        is_lit: is_fire,
+        filmed,
+    };
+    let eyes = Lit {
+        what: "the eyes",
+        area: [800, 150, 300, 300],
+        is_lit: is_white,
+        filmed: 729,
+    };
+    let hands = [
+        fire("the right hand", [600, 250, 220, 310], 2469),
+        fire("the left hand", [1090, 230, 150, 230], 3999),
+    ];
+    let _gpu = gpu_permit();
+    for (name, hero, parts) in [
+        ("enigma", HeroId::ENIGMA, vec![eyes]),
+        ("lina", HeroId::LINA, hands.into()),
+    ] {
+        let screen = page_of(hero);
+        screen.save(&format!("page_{name}"));
+        for part in parts {
+            let colours = screen.colours(part.area).into_iter();
+            let lit = colours.filter(|&colour| (part.is_lit)(colour)).count();
+            println!("{name}, {}: {lit} for {}", part.what, part.filmed);
+            // Flames flicker, and heads sway.
+            let is_alike = (part.filmed / 2..=part.filmed * 2).contains(&lit);
+            hold("as on film", is_alike, (name, part.what, lit));
+        }
     }
 }

@@ -184,21 +184,14 @@ fn count(frame: &FrameCapture, area: Area, is_it: impl Fn([i32; 3]) -> bool) -> 
     pixels(frame, area).filter(|&pixel| is_it(pixel)).count()
 }
 
-/// So few that a body may sway.
-const SHADES: i32 = 8;
-/// So many that a face differs from another with the same light in its eyes.
-const FACE_SHADES: i32 = 16;
-
-/// How many pixels of an area have a colour that is all but gone from it in another frame, by so many
-/// shades of red, of green and of blue.
-fn lost(from: &FrameCapture, to: &FrameCapture, area: Area, shades: i32) -> usize {
-    let step = 256 / shades;
+/// How many pixels of an area have a colour that is all but gone from it in another frame.
+fn lost(from: &FrameCapture, to: &FrameCapture, area: Area) -> usize {
     let shades = |frame| {
-        let mut counts = vec![0_usize; shades.pow(3) as usize];
+        let mut shades = [0_usize; 512];
         for [r, g, b] in pixels(frame, area) {
-            counts[((r / step * shades + g / step) * shades + b / step) as usize] += 1;
+            shades[(r / 32 * 64 + g / 32 * 8 + b / 32) as usize] += 1;
         }
-        counts
+        shades
     };
     let shades = shades(from).into_iter().zip(shades(to));
     let lost = shades.filter(|(before, after)| after * 8 < *before);
@@ -255,14 +248,14 @@ fn a_form_takes_the_place_of_the_body_in_the_world_and_on_the_portrait_until_it_
     for stage in &FORM_STAGES {
         let [before, during, after] = moments(Group::Forms, stage);
         let id = stage.spell.id;
-        let [taken, back] = [during, after].map(|frame| lost(before, frame, PORTRAIT, FACE_SHADES));
+        let [taken, back] = [during, after].map(|frame| lost(before, frame, PORTRAIT));
         hold("the portrait changes", taken > 2000, (id, taken));
         hold("the portrait comes back", back < 40, (id, back));
-        let shown = lost(during, before, STAGE, SHADES);
-        let taken = lost(before, during, STAGE, SHADES);
+        let shown = lost(during, before, STAGE);
+        let taken = lost(before, during, STAGE);
         // Who rolls away comes to other ground.
         if before.camera.eye_q16 == after.camera.eye_q16 {
-            let back = lost(before, after, STAGE, SHADES);
+            let back = lost(before, after, STAGE);
             hold("the body comes back", taken > 2 * back, (id, taken, back));
         } else {
             hold("the form is there", shown > 5000, (id, shown));
@@ -480,14 +473,14 @@ fn a_banished_body_is_gone_until_it_returns_while_its_portrait_stays() {
         let drawn = frames.map(|frame| subject(stage, frame).drawn);
         let [before, during, after] = frames;
         let id = stage.spell.id;
-        let [away, back] = [during, after].map(|frame| lost(before, frame, PORTRAIT, SHADES));
+        let [away, back] = [during, after].map(|frame| lost(before, frame, PORTRAIT));
         hold("the portrait stays", away < 300, (id, away));
         hold("the portrait is as before", back < 40, (id, back));
-        let gone = lost(before, during, STAGE, SHADES);
+        let gone = lost(before, during, STAGE);
         if drawn[1] {
             hold("the body stays", gone < 300, (id, gone));
         } else {
-            let missing = lost(before, after, STAGE, SHADES);
+            let missing = lost(before, after, STAGE);
             hold("the body is gone", gone > 2500, (id, gone));
             hold("the body is back", missing < 100, (id, missing));
         }

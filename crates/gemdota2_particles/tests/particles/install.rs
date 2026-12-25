@@ -1803,7 +1803,7 @@ fn coverage_hero_roots_resolve_named_skin_shake_ground_parent_time_and_force() {
 }
 
 /// Of all Lina's missile draws, only the flash it lands with asks to be in sight. It is measured
-/// where the missile ends, and a tenth of its square is enough to show it whole.
+/// where the missile ends, and shows whole once all of its square is in sight.
 #[test]
 fn an_impact_flash_is_measured_where_the_missile_lands() {
     let landing = Vec3::new(500., 0., 120.);
@@ -1832,8 +1832,39 @@ fn an_impact_flash_is_measured_where_the_missile_lands() {
     assert_eq!(flashes.len(), 1);
     let (at, inputs) = flashes[0];
     assert!(at.distance(landing) < 1., "measured at {at}");
-    assert_eq!((inputs.radius, inputs.share), (4., [0., 0.1]));
+    assert_eq!((inputs.radius, inputs.strength), (4., 1.));
     assert_eq!((inputs.alpha, inputs.size), ([0., 1.], [1., 1.]));
+}
+
+/// How much of its glow a renderer has at most is told by the radius of its square, which lies a third
+/// of the way between its bounds for the eyes of Terrorblade's form and far beyond them for its mouth.
+#[test]
+fn small_squares_have_less_of_their_glow_than_large_ones() {
+    let strength = |name: &str| {
+        let effect = bridge::compile(&install().hero(name), install()).unwrap();
+        let drawn = effect.definition.renderers.iter();
+        let inputs = drawn.filter_map(|renderer| renderer.function.extras.visibility);
+        inputs.map(|inputs| inputs.strength).collect::<Vec<_>>()
+    };
+    let near = |[found, wanted]: [f32; 2]| (found - wanted).abs() < 1e-3;
+    let eyes = strength("terrorblade_ambient_eye_demon");
+    assert!(eyes.len() == 1 && near([eyes[0], 1.0 / 3.0]), "{eyes:?}");
+    assert_eq!(strength("terrorblade_ambient_mouth"), [1.0]);
+}
+
+/// The smoke of his eyes is of trails that say how they are scaled, and are from before the game did it.
+#[test]
+fn trails_of_old_effects_are_not_scaled_by_what_is_in_sight() {
+    for name in [
+        "terrorblade_ambient_eye_c_demon",
+        "terrorblade_ambient_eye_c",
+    ] {
+        let effect = bridge::compile(&install().hero(name), install()).unwrap();
+        let [smoke] = effect.definition.renderers.as_slice() else {
+            panic!("one renderer in {name}");
+        };
+        assert_eq!(smoke.function.extras.visibility, None, "{name}");
+    }
 }
 
 /// The light of the ring is born sixty units above a unit, which need not move for it to come down:

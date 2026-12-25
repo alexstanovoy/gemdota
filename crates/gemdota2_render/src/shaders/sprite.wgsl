@@ -359,7 +359,7 @@ fn span(place: vec4f, corner: vec2f) -> vec4f {
         layer_cells = cells_of(i, true);
     }
     if style.proxy.w > 0.0 {
-        dimming = mix(style.sight_scales.xy, style.sight_scales.zw, style.sight_range.w);
+        dimming = mix(style.sight_scales.xy, style.sight_scales.zw, style.sight.y);
     }
     var at: Corner;
     var decal = vec4f(0.0);

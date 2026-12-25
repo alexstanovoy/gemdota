@@ -179,8 +179,12 @@ mod tests {
     const BEAM: &str = "materials/particle/beam.vtex";
     const NOISE: &str = "materials/particle/noise.vtex";
 
-    /// A system of one particle, whose card adds a noise to a beam.
-    struct NoisyBeam;
+    const CARDS: &str = "C_OP_RenderSprites";
+
+    /// A system of one particle, whose renderer adds a noise to a beam.
+    struct NoisyBeam {
+        renderer: &'static str,
+    }
 
     impl Resources for NoisyBeam {
         fn system(&self, _: &str) -> Result<Decoded, String> {
@@ -198,7 +202,7 @@ mod tests {
                 .into(),
             ]);
             let renderer = Object::from([
-                ("_class", Value::from("C_OP_RenderSprites")),
+                ("_class", Value::from(self.renderer)),
                 ("m_vecTexturesInput", textures),
             ]);
             let root = Object::from([
@@ -219,9 +223,13 @@ mod tests {
         }
     }
 
-    /// The textures of the cards a panel draws of it when its pack has those of `loaded`.
-    fn panel_cards(loaded: &[&str]) -> Vec<(Link<Texture>, Option<Link<Texture>>)> {
-        let definition = bridge::compile("beam.vpcf", &NoisyBeam).unwrap().definition;
+    /// The textures of what a panel draws of it when its pack has those of `loaded`.
+    fn drawn_on_a_panel(
+        renderer: &'static str,
+        loaded: &[&str],
+    ) -> Vec<(Link<Texture>, Option<Link<Texture>>)> {
+        let beam = bridge::compile("beam.vpcf", &NoisyBeam { renderer });
+        let definition = beam.unwrap().definition;
         let start = Start {
             at: GameTime::from_micros(0),
             id: EffectId::new(1).unwrap(),
@@ -248,14 +256,25 @@ mod tests {
                 draws_dropped: &mut 0,
             },
         );
-        let cards = draws.iter().map(|draw| (draw.texture, draw.layer));
-        cards.collect()
+        let textures = draws.iter().map(|draw| (draw.texture, draw.layer));
+        textures.collect()
     }
 
     #[test]
     fn a_panel_draws_a_card_that_has_a_second_texture() {
         let [beam, noise] = [BEAM, NOISE].map(|path| particle_texture(path, Class::Hero).unwrap());
-        assert_eq!(panel_cards(&[BEAM, NOISE]), [(beam, Some(noise))]);
-        assert_eq!(panel_cards(&[BEAM]), [(beam, None)]);
+        let drawn = |loaded| drawn_on_a_panel(CARDS, loaded);
+        assert_eq!(drawn(&[BEAM, NOISE]), [(beam, Some(noise))]);
+        assert_eq!(drawn(&[BEAM]), [(beam, None)]);
+    }
+
+    /// The smoke at the eyes of Terrorblade is of trails. A decal needs ground to lie on.
+    #[test]
+    fn a_panel_draws_trails_and_ropes_but_no_decals() {
+        let beam = particle_texture(BEAM, Class::Hero).unwrap();
+        let drawn = |renderer| drawn_on_a_panel(renderer, &[BEAM]);
+        assert_eq!(drawn("C_OP_RenderTrails"), [(beam, None)]);
+        assert_eq!(drawn("C_OP_RenderRopes"), [(beam, None)]);
+        assert_eq!(drawn("C_OP_RenderProjected"), []);
     }
 }

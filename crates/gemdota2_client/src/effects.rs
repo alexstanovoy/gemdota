@@ -22,11 +22,12 @@ use gemdota2_assets::{
     texture::Class,
 };
 use gemdota2_draw::{
-    MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteShape,
+    MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteClock,
+    SpriteShape,
 };
 use gemdota2_engine::api::{CastAim, GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint};
 use gemdota2_particles::{
-    Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpuParticleSim,
+    Action as FxAction, Batch, ControlPoint, ControlPoints, CpIndex, CpuParticleSim,
     EffectId as FxEffectId, Quat, Start as FxStart, Vec3 as FxVec3, Visibility,
     bridge::SystemDefinition,
     geometry::{Terrain as FxTerrain, Trace as FxTrace},
@@ -1326,8 +1327,8 @@ pub(crate) fn render_sim_into(
         let Some(sprite) = hydrate::renderer_sprite(batch.renderer) else {
             return;
         };
-        // A panel's particles are drawn on their own, so only plain cards have a place in it.
-        if sprite.draw.look.shape != SpriteShape::Card {
+        // A panel has no ground for a decal to lie on.
+        if matches!(sprite.draw.look.shape, SpriteShape::Decal(_)) {
             return;
         }
         let tracked = |path| {
@@ -1337,51 +1338,30 @@ pub(crate) fn render_sim_into(
         let Some(link) = tracked(sprite.texture) else {
             return;
         };
-        sink.state.capture(batch.system);
-        let captured =
-            &sink.state.particles[..batch.particles.len().min(sink.state.particles.len())];
-        sink.birth_index.clear();
-        sink.birth_index.extend(
-            captured
-                .iter()
-                .enumerate()
-                .map(|(i, p)| (u64::from(p.id[0]) | (u64::from(p.id[1]) << 32), i)),
-        );
-        sink.birth_index.sort_unstable_by_key(|&(birth, _)| birth);
         let start = sink.rows.len();
-        for sample in batch.samples() {
-            let Ok(pos) = sink
-                .birth_index
-                .binary_search_by_key(&sample.birth, |&(b, _)| b)
-            else {
-                continue;
-            };
-            let mut row = captured[sink.birth_index[pos].1];
-            row.position = sample.position.to_array();
-            row.radius = sample.radius.clamp(0.0, 16384.0);
-            row.color = sample.color.to_array();
-            row.alpha = sample.alpha;
-            row.alpha2 = 1.0;
-            row.rotation = sample.roll;
-            row.sequence = sample.sequence;
-            row.second_sequence = sample.second_sequence;
-            if row
-                .position
-                .iter()
-                .chain(&row.previous)
-                .all(|x| (-32768.0..32768.0).contains(x))
-            {
-                sink.rows.push(to_particle_row(row));
-            }
-        }
-        let count = (sink.rows.len() - start) as u32;
-        if count > 0 {
+        let mut draw = sprite.draw;
+        let scales = batch.common_scales();
+        if draw.look.shape == SpriteShape::Card {
             // The rows already carry the renderer's scales.
-            let mut draw = sprite.draw;
-            draw.count = count;
+            push_cards(&batch, sink);
             draw.radius_scale = 1.0;
             draw.alpha_scale = 1.0;
             draw.look.color_scale = [1.0; 3];
+        } else {
+            // The shader lays out trails and ropes from their particles as they are, as in the world.
+            sink.state.capture(batch.system);
+            let own = sink.state.particles.iter().take(batch.particles.len());
+            push_rows(own.copied(), sink.rows);
+            draw.radius_scale *= scales.radius;
+            draw.alpha_scale *= batch.strength * scales.alpha;
+            draw.tint(scales.tint.to_array());
+        }
+        draw.count = (sink.rows.len() - start) as u32;
+        if draw.count > 0 {
+            draw.clock = SpriteClock {
+                age: batch.system.age_micros() as f32 / 1e6,
+                step: batch.particles.longest_step(),
+            };
             if let (Some(proxy), Some(at)) = (&mut draw.look.visibility, batch.sighted_at()) {
                 proxy.center = at.to_array();
             }
@@ -1393,6 +1373,44 @@ pub(crate) fn render_sim_into(
             });
         }
     });
+}
+
+/// The rows of a batch of cards, with all that its renderer makes of them.
+fn push_cards(batch: &Batch<'_>, sink: &mut ParticleRenderSink<'_>) {
+    sink.state.capture(batch.system);
+    let captured = &sink.state.particles[..batch.particles.len().min(sink.state.particles.len())];
+    let births = captured.iter().enumerate();
+    let births = births.map(|(i, p)| (u64::from(p.id[0]) | (u64::from(p.id[1]) << 32), i));
+    sink.birth_index.clear();
+    sink.birth_index.extend(births);
+    sink.birth_index.sort_unstable_by_key(|&(birth, _)| birth);
+    let cards = batch.samples().filter_map(|sample| {
+        let of_birth = sink
+            .birth_index
+            .binary_search_by_key(&sample.birth, |&(birth, _)| birth);
+        let own = captured[sink.birth_index[of_birth.ok()?].1];
+        Some(Particle {
+            position: sample.position.to_array(),
+            radius: sample.radius.clamp(0.0, 16384.0),
+            color: sample.color.to_array(),
+            alpha: sample.alpha,
+            alpha2: 1.0,
+            rotation: sample.roll,
+            sequence: sample.sequence,
+            second_sequence: sample.second_sequence,
+            ..own
+        })
+    });
+    push_rows(cards, sink.rows);
+}
+
+/// Those that are on the map.
+fn push_rows(particles: impl Iterator<Item = Particle>, rows: &mut Vec<ParticleRow>) {
+    let is_near = |particle: &Particle| {
+        let mut places = particle.position.iter().chain(&particle.previous);
+        places.all(|axis| (-32768.0..32768.0).contains(axis))
+    };
+    rows.extend(particles.filter(is_near).map(to_particle_row));
 }
 
 fn to_particle_row(p: Particle) -> ParticleRow {

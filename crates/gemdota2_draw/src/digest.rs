@@ -826,8 +826,9 @@ impl CanonicalHasher {
             }
         };
         let proxy = look.visibility.map(|proxy| {
-            let ranges = [proxy.share, proxy.alpha, proxy.size].concat();
-            [&proxy.center[..], &[proxy.radius], &ranges].concat()
+            let scales = [proxy.alpha, proxy.size].concat();
+            let square = [proxy.radius, proxy.strength];
+            [&proxy.center[..], &square, &scales].concat()
         });
         self.u32(draw.count);
         let codes = [

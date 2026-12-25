@@ -299,10 +299,10 @@ struct GpuSpriteStyle {
     tail: vec4f,
     // The point whose sight scales the draw, and the radius of the square about it, 0 for none.
     proxy: vec4f,
-    // The shares in sight the scales run between, and how much further forward the square is. Then
-    // how far between the scales the draw is, which the GPU fills in.
-    sight_range: vec4f,
-    // Alpha and radius at the first share, then at the second.
+    // How far between the scales the draw is with all of the square in sight. Then how far it is, which
+    // the GPU fills in.
+    sight: vec4f,
+    // Alpha and radius with nothing of it in sight, then those it goes to.
     sight_scales: vec4f,
 }
 

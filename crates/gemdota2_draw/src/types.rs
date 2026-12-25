@@ -1069,6 +1069,21 @@ impl Default for SpriteDraw {
     }
 }
 
+impl SpriteDraw {
+    /// Multiplies the colour of all it draws, from the head of a trail to its tail.
+    pub fn tint(&mut self, tint: [f32; 3]) {
+        let paint = |color: &mut [f32; 3]| {
+            for (part, scale) in color.iter_mut().zip(tint) {
+                *part *= scale;
+            }
+        };
+        paint(&mut self.look.color_scale);
+        if let SpriteShape::Trail(trail) = &mut self.look.shape {
+            paint(&mut trail.tail_color);
+        }
+    }
+}
+
 /// The age and the last step of the system a renderer draws, in seconds. They scroll a rope's
 /// texture and turn a trail's travel into a speed.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
@@ -1145,8 +1160,8 @@ pub struct VisibilityProxy {
     pub center: [f32; 3],
     /// Half its diagonal, and how far it stands before its point.
     pub radius: f32,
-    /// The shares in sight that give the scales their first and their second value.
-    pub share: [f32; 2],
+    /// How far from their first to their second value the scales are when all of it is in sight.
+    pub strength: f32,
     pub alpha: [f32; 2],
     pub size: [f32; 2],
 }
@@ -1155,8 +1170,7 @@ impl VisibilityProxy {
     /// The alpha and size scales when `share` of it is in sight.
     #[must_use]
     pub fn scales(&self, share: f32) -> [f32; 2] {
-        let [first, second] = self.share;
-        let along = ((share - first) / (second - first).max(1e-6)).clamp(0.0, 1.0);
+        let along = self.strength * share;
         [self.alpha, self.size].map(|[from, to]| from + (to - from) * along)
     }
 }

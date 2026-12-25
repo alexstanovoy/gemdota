@@ -11,8 +11,9 @@ fn gauge() {
         measure_rope(style.flags.z, style.flags.w);
     }
     if style.proxy.w > 0.0 {
-        let range = style.sight_range.xy;
-        style.sight_range.w = saturate((share_in_sight() - range.x) / max(range.y - range.x, 1e-6));
+        // Almost all of it counts for all of it.
+        let share = share_in_sight();
+        style.sight.y = style.sight.x * select(share, 1.0, share >= 0.95);
     }
 }
 

@@ -587,7 +587,7 @@ fn glow(center: [f32; 3], change: impl FnOnce(&mut VisibilityProxy)) -> SpriteDr
     let mut proxy = VisibilityProxy {
         center,
         radius: 0.25,
-        share: [0.0, 1.0],
+        strength: 1.0,
         alpha: [0.0, 1.0],
         size: [1.0, 1.0],
     };
@@ -691,7 +691,8 @@ fn a_glow_just_under_a_surface_is_in_sight() {
     assert_color(shown(0.2, 0.5), [0; 3]);
 }
 
-/// The scales run between the two shares its asset names and hold beyond them.
+/// The scales go from their first to their second value as more of the square is in sight, and only as
+/// far as its strength has them.
 #[test]
 fn a_share_in_sight_maps_onto_the_alpha_and_size_an_asset_gives() {
     let all = [particle([0.0; 2], 0.8)];
@@ -700,9 +701,10 @@ fn a_share_in_sight_maps_onto_the_alpha_and_size_an_asset_gives() {
         paint_among(walls, &[(&Strip::plain(WHITE), &all, draw)])
     };
     let half = [(RIGHT_HALF, 0.5)];
+    let weak: fn(&mut VisibilityProxy) = |proxy| proxy.strength = 0.5;
     assert_color(
-        shown(&half, |proxy| proxy.share = [0.0, 0.1]).at([0.0; 2]),
-        [255; 3],
+        shown(&[], weak).at([0.0; 2]),
+        shown(&half, |_| {}).at([0.0; 2]),
     );
     let sized: fn(&mut VisibilityProxy) = |proxy| {
         proxy.alpha = [1.0, 1.0];

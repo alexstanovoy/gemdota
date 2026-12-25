@@ -374,16 +374,7 @@ impl LiveParticleEngine {
             draw.count = span.count;
             draw.alpha_scale *= run.strength * run.scales.alpha;
             draw.radius_scale *= run.scales.radius;
-            let tint = run.scales.tint.to_array();
-            let paint = |color: &mut [f32; 3]| {
-                for (part, scale) in color.iter_mut().zip(tint) {
-                    *part *= scale;
-                }
-            };
-            paint(&mut draw.look.color_scale);
-            if let SpriteShape::Trail(trail) = &mut draw.look.shape {
-                paint(&mut trail.tail_color);
-            }
+            draw.tint(run.scales.tint.to_array());
             draw.clock = SpriteClock {
                 age: run.age,
                 step: run.step,
@@ -628,7 +619,7 @@ fn sprite_style(
         let radius = if has_depth { proxy.radius } else { 0.0 };
         sight = [
             [x, y, z, radius],
-            [proxy.share[0], proxy.share[1], 0.0, 0.0],
+            [proxy.strength, 0.0, 0.0, 0.0],
             [proxy.alpha[0], proxy.size[0], proxy.alpha[1], proxy.size[1]],
         ];
         if !has_depth {
@@ -659,7 +650,7 @@ fn sprite_style(
         ends,
         tail,
         proxy: sight[0],
-        sight_range: sight[1],
+        sight: sight[1],
         sight_scales: sight[2],
     }
 }
@@ -1466,7 +1457,7 @@ fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
         && look.visibility.is_none_or(|proxy| {
             let ranges = [
                 proxy.center.as_slice(),
-                &proxy.share,
+                &[proxy.strength],
                 &proxy.alpha,
                 &proxy.size,
             ];
