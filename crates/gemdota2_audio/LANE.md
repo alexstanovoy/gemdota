@@ -54,8 +54,8 @@ the same ticks, and Native and Web pull the same samples from it.
   client that fell more than three seconds behind a match has caught up, a recording was taken back,
   or it is watched from the same side again. What one viewer was told is never given to another:
   neither to the other side nor to or from whoever watches both. A session that is left takes all of
-  it along. The Reconnect button opens a new one, which knows of no cast. A match under way has no
-  seat for it anyway, for the client says hello without the key of its own.
+  it along. The Reconnect button opens a new one, which takes the seat back and knows of no cast. A
+  connection that broke and was made again by itself goes on with the same session.
 - **Where it is.** Stock puts some sounds of a cast on the ground. The aim of an enemy is
   withheld, and a spell without one, such as a Shadowraze, tells no spot. Such a sound is heard
   where the aimed unit stands, or else the caster.

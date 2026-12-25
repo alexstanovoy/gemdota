@@ -44,7 +44,7 @@
 
 - Offline mix driver passed a new live case with O, Q to learn and Q to cast, and no render callback. Both stereo channels were silent before the release, produced a signal within 100 ms and matched bit-for-bit for a single pull and 127/512-frame blocks. The same check now follows the integrated path’s command assertions.
 
-- Blocked writes lost the second opening frame. Two checks now pass for ordered retry on the same stream, no duplicate greeting and the original enqueue stamp after a one-second delay. Reconnection still needs an authoritative command cursor.
+- Blocked writes lost the second opening frame. Two checks now pass for ordered retry on the same stream, no duplicate greeting and the original enqueue stamp after a one-second delay. A connection that breaks is dialed again and takes its seat back by its key. Orders that were under way are not sent again, for that still needs an authoritative command cursor.
 
 - Live stock shop tests passed. The HEX alias led to Scythe of Vyse at 5,200 and item 260 reached inventory. Receiving Mystic Staff invalidated a held quote before presentation caught up. The updated 2,400 price issued without losing a sequence number.
 
