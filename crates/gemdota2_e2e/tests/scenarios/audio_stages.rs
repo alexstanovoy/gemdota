@@ -1,10 +1,6 @@
 //! Spells that are heard more than once: the warning, the blast, and what rolls on from there. When
 //! each is heard, where, and by which side.
-use super::{
-    audio_casts::{Aim, Duel, STOP, stock},
-    audio_sessions::{Taped, leap, mount, tape},
-    sounds::ear::Ear,
-};
+use super::audio_casts::{Aim, Duel, STOP, stock};
 use dotaoss_proto::{
     AbilityId, Angle, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, ItemId,
     TalentSlot, Team, Tick,
@@ -12,7 +8,7 @@ use dotaoss_proto::{
 use gemdota2_audio::{
     Action, Audience, Epoch, Follow, Listener, Perspective, Point, Sample, Seed, Source, VoiceId,
 };
-use gemdota2_engine::api::{Clock, Perspective as Side, Soundtrack, TerrainGrid};
+use gemdota2_engine::api::{Clock, Soundtrack, TerrainGrid};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, Server, expect};
 use std::collections::{BTreeMap, BTreeSet};
@@ -778,34 +774,6 @@ fn an_enemy_is_told_no_more_of_a_meteor_by_a_new_connection() {
     expect(
         (times, theirs.times("Hero_Invoker.ChaosMeteor.Damage") > 0),
         Expected::contract("it hears itself burn, and nothing else", ([0, 0], true)),
-    );
-}
-
-/// The client itself, with a recording that is played, taken back to a moment within the roll, and
-/// then to one before the cast.
-#[test]
-fn a_recording_taken_back_into_the_roll_of_a_meteor_lets_it_be_heard_on() {
-    let Taped {
-        recording, cast, ..
-    } = tape(HeroId::INVOKER, &meteor());
-    let mut ear = Ear::at_menu();
-    ear.open(recording.clone(), Side::Team(Team::Radiant));
-    mount(&mut ear, &meteor());
-    expect(
-        leap(&mut ear, cast - 30, 240),
-        Expected::contract("it is heard to roll as it is cast", 1),
-    );
-    expect(
-        leap(&mut ear, cast + 70, 20),
-        Expected::contract("and again after a leap into its roll", 1),
-    );
-    expect(
-        leap(&mut ear, cast - 30, 20),
-        Expected::contract("but not before it is cast", 0),
-    );
-    expect(
-        leap(&mut ear, cast - 30, 100),
-        Expected::contract("and only once as it is cast again", 1),
     );
 }
 

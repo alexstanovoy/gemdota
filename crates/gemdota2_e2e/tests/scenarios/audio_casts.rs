@@ -129,10 +129,7 @@ pub(super) struct Duel {
 impl Duel {
     /// Both know all their spells, and the hero holds those of `keys` that are items.
     pub(super) fn new(hero: HeroId, keys: &[&str]) -> Self {
-        Self::on(Server::solo_cheats(), hero, keys)
-    }
-
-    pub(super) fn on(server: Server, hero: HeroId, keys: &[&str]) -> Self {
+        let server = Server::solo_cheats();
         let clients = server.playing([hero, HeroId::PUDGE]);
         Self::between(clients, server, keys)
     }

@@ -27,14 +27,14 @@ const A_WHILE: usize = 20;
 const TAPED_TICKS: u64 = 330;
 
 /// A match in which a hero casts one spell, as it was recorded and as its player was told it.
-pub(super) struct Taped {
-    pub recording: Vec<u8>,
+struct Taped {
+    recording: Vec<u8>,
     seat: ScriptedNetwork,
     /// The tick of the cast.
-    pub cast: u32,
+    cast: u32,
 }
 
-pub(super) fn tape(hero: HeroId, orders: Orders<'_>) -> Taped {
+fn tape(hero: HeroId, orders: Orders<'_>) -> Taped {
     let scratch = Scratch::new("audio_taped");
     let path = scratch.join("match.drp");
     let server = Server::solo_cheats_recording(path.clone());
@@ -66,7 +66,7 @@ fn taped() -> &'static Taped {
 }
 
 /// Have a client play the sounds of what `orders` use.
-pub(super) fn mount(ear: &mut Ear, orders: Orders<'_>) {
+fn mount(ear: &mut Ear, orders: Orders<'_>) {
     let (bank, media) = stock().bank(&keys(orders));
     let mut track = Soundtrack::new(
         bank.catalog.clone(),
@@ -86,7 +86,7 @@ pub(super) fn mount(ear: &mut Ear, orders: Orders<'_>) {
 
 /// Take a recording to a tick, and tell how often a meteor was heard to set out within so many
 /// frames.
-pub(super) fn leap(ear: &mut Ear, tick: u32, frames: usize) -> usize {
+fn leap(ear: &mut Ear, tick: u32, frames: usize) -> usize {
     let at = ear.now();
     let seek = Input::Transport(Control::Seek(Tick::new(tick)));
     ear.client.input(at, seek).expect("go to that moment");
@@ -123,6 +123,31 @@ fn watched_by(side: Side) -> Ear {
         Expected::contract("this side hears it roll", 1),
     );
     ear
+}
+
+/// Taken back to a moment within the roll, and then to one before the cast.
+#[test]
+fn a_recording_taken_back_into_the_roll_of_a_meteor_lets_it_be_heard_on() {
+    let cast = taped().cast;
+    let mut ear = Ear::at_menu();
+    ear.open(taped().recording.clone(), RADIANT);
+    mount(&mut ear, &meteor());
+    expect(
+        leap(&mut ear, cast - 30, 240),
+        Expected::contract("it is heard to roll as it is cast", 1),
+    );
+    expect(
+        leap(&mut ear, cast + ROLLING, A_WHILE),
+        Expected::contract("and again after a leap into its roll", 1),
+    );
+    expect(
+        leap(&mut ear, cast - 30, A_WHILE),
+        Expected::contract("but not before it is cast", 0),
+    );
+    expect(
+        leap(&mut ear, cast - 30, 100),
+        Expected::contract("and only once as it is cast again", 1),
+    );
 }
 
 #[test]
