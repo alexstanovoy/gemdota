@@ -1,6 +1,7 @@
 use crate::gpu;
 
 use gemdota2_render::*;
+use gemdota2_ui::{LayoutUnit, Viewport};
 
 fn device_and_queue() -> (crate::GpuPermit, wgpu::Device, wgpu::Queue) {
     crate::shared_device()
@@ -2031,16 +2032,16 @@ fn an_inner_shadow_is_as_round_in_4k_as_in_1080p() {
     }
 }
 
-/// Shows a panel of 16 by 16 with a border of one pixel on some of its sides, `[top, right, bottom,
-/// left]`, and nothing within. It starts so many 64ths of a pixel after the eighth.
-fn show_bordered(renderer: &mut Renderer, sequence: u64, offset: i32, sides: [bool; 4]) {
+/// Shows a panel of 16 by 16 with a border on some of its sides, `[top, right, bottom, left]`, and
+/// nothing within. It starts so many 64ths of a pixel after the eighth.
+fn show_bordered(renderer: &mut Renderer, sequence: u64, offset: i32, border: [i32; 4]) {
     let [near, far] = [8, 24].map(|pixel| pixel * 64 + offset);
     let quad = Quad {
         corners: [[near, near], [far, near], [far, far], [near, far]],
         clip: [0, 0, 32 * 64, 32 * 64],
         tint: [1.; 4],
         mask: true,
-        border: sides.map(|has_border| if has_border { 64 } else { 0 }),
+        border,
         ..Quad::default()
     };
     let quads = Delta::Quads {
@@ -2050,8 +2051,25 @@ fn show_bordered(renderer: &mut Renderer, sequence: u64, offset: i32, sides: [bo
     apply(renderer, sequence, &[quads]).unwrap();
 }
 
+/// Borders on a display that has so many 64ths of a pixel for them: one pixel of a style sheet at 1080p and
+/// at 1440p, and the pixel and a half of the golden button of the shop.
+fn drawn_borders() -> [i32; 3] {
+    let style = |height: i32, width: i32, wanted: i32| {
+        let display = Viewport::new(height * 16 / 9, height).unwrap();
+        let width = LayoutUnit::from_raw(width);
+        assert_eq!(display.scale(width).raw(), wanted);
+        display.stroke(width).raw()
+    };
+    [
+        style(1080, 64, 64),
+        style(1440, 64, 85),
+        style(1080, 96, 96),
+    ]
+}
+
 /// In a window the edge of a panel can fall right on the middle of a pixel. A side without a border has
-/// none there either, and one with a border is no wider and no thinner for it.
+/// none there either, and one with a border is no wider and no thinner for it. The game draws a pixel and a
+/// part of one as one on every side.
 #[test]
 fn a_border_is_on_its_own_sides_and_a_pixel_wide_wherever_the_panel_starts() {
     let (_gpu, device, queue) = device_and_queue();
@@ -2080,12 +2098,16 @@ fn a_border_is_on_its_own_sides_and_a_pixel_wide_wherever_the_panel_starts() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let mut sequence = 0;
-    for offset in [0, 1, 16, 31, 32, 33, 48, 63] {
+    let offsets = [0, 1, 16, 31, 32, 33, 48, 63];
+    for (width, offset) in drawn_borders()
+        .into_iter()
+        .flat_map(|w| offsets.map(|at| (w, at)))
+    {
         // The first pixel whose middle is in the panel, and the first one behind it.
         let [first, end] = if offset <= 32 { [8, 24] } else { [9, 25] };
         for side in 0..4 {
-            let sides = std::array::from_fn(|n| n == side);
-            show_bordered(&mut renderer, sequence, offset, sides);
+            let border = std::array::from_fn(|n| if n == side { width } else { 0 });
+            show_bordered(&mut renderer, sequence, offset, border);
             sequence += 1;
             renderer.draw(camera(), &target).unwrap();
             let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
@@ -2096,7 +2118,7 @@ fn a_border_is_on_its_own_sides_and_a_pixel_wide_wherever_the_panel_starts() {
                 assert_eq!(
                     is_painted(x, y),
                     within(x) && within(y) && on_side,
-                    "{x}, {y} of a panel that starts at 8 + {offset}/64 with side {side}"
+                    "{x}, {y} of a panel that starts at 8 + {offset}/64 with side {side} of {width}/64"
                 );
             }
         }

@@ -11,6 +11,7 @@ use dotaoss_proto::{
 };
 use gemdota2_engine::api::{Action, AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
+use gemdota2_ui::Ui;
 
 /// Where nothing of the HUD is, so that no tooltip covers what is looked at.
 const ASIDE: [u32; 2] = [960, 700];
@@ -290,6 +291,46 @@ fn the_shelves_of_the_shop_reach_down_to_the_tree_with_no_items_pinned_between()
         step,
         step <= 6,
         "no edge of another shelf crosses the margin",
+    );
+}
+
+/// The lines at the top and at the bottom of the golden button, from the ground above it to the button and
+/// from the button to the ground under it, in three columns of a picture of the shop.
+fn golden_frame(
+    colours: &dyn Fn([usize; 4]) -> Vec<[u8; 3]>,
+    ui: &Ui,
+) -> [[[&'static str; 5]; 3]; 2] {
+    const TOP: usize = 1029;
+    const BOTTOM: usize = 1070;
+    let kind = |[red, green, blue]: [u8; 3]| match (red, blue) {
+        (120.., ..=70) => "gold",
+        _ if red.max(green).max(blue) < 12 => "black",
+        _ => "ground",
+    };
+    let [left, _, width, _] = place(ui, &["quickbuy", "ShopButton"]);
+    let columns = [1, 2, 3].map(|quarters| left + width * quarters / 4);
+    [TOP - 1, BOTTOM - 3].map(|from| {
+        let lines = columns.map(|column| colours([column, from, 1, 5]));
+        lines.map(|line| std::array::from_fn(|row| kind(line[row])))
+    })
+}
+
+/// What build 7029 has there. The style sheet gives the frame a pixel and a half.
+const GOLDEN_FRAME: [[[&str; 5]; 3]; 2] = [
+    [["ground", "gold", "black", "black", "gold"]; 3],
+    [["gold", "black", "black", "gold", "ground"]; 3],
+];
+
+#[test]
+fn the_golden_button_has_one_line_over_it_and_one_under_it() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    open_shop(&mut screen, "GridBasicsTab");
+    look_away(&mut screen);
+    screen.save("shop_golden_button");
+    expect(
+        golden_frame(&|part| screen.colours(part), screen.ui()),
+        Expected::contract("build 7029: the same above and below", GOLDEN_FRAME),
     );
 }
 
@@ -834,4 +875,48 @@ fn an_item_that_gets_charges_back_has_a_ring_around_their_number() {
         matches!(full, (Some(2), Some([from, to])) if from < 12 && to > 348),
         "with both charges the ring is whole",
     );
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+    use crate::scenarios::screen::look_at_page;
+    use gemdota2_testkit::capture::PlayedPage;
+
+    /// The demo as a page opens it, which has the settings of a fresh client: its minimap is on the right,
+    /// and its shop on the left.
+    fn twin_of_page() -> Screen {
+        let mut twin = Screen::with_menu(demo_pack_dir(), [1920, 1080]);
+        twin.play_demo(HeroId::AXE);
+        twin
+    }
+
+    #[test]
+    fn the_golden_button_of_a_page_has_the_same_frame() {
+        const SCREEN: [u32; 2] = [1920, 1080];
+        let _gpu = super::super::gpu_permit();
+        let mut twin = twin_of_page();
+        let query = "&mode=demo&hero=axe";
+        let mut page = PlayedPage::open(demo_pack_dir(), query, SCREEN).expect("open the demo");
+        for path in [["quickbuy", "ShopButton"], ["shop", "GridBasicsTab"]] {
+            page.click(twin.middle_of(&path)).expect("click");
+            page.frames(30).expect("let the shop open");
+            twin.click(&path, 30);
+        }
+        page.point(ASIDE).expect("move the pointer away");
+        page.frames(30).expect("let the shop rest");
+        look_away(&mut twin);
+        twin.save("beside_shop");
+        let colours = look_at_page(&mut page, "shop", SCREEN);
+        expect(
+            (
+                golden_frame(&colours, twin.ui()),
+                page.errors().expect("read the console"),
+            ),
+            Expected::contract(
+                "build 7029: the same above and below",
+                (GOLDEN_FRAME, vec![]),
+            ),
+        );
+    }
 }

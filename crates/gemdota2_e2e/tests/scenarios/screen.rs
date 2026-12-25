@@ -15,7 +15,11 @@ use gemdota2_engine::api::{Action, Clock, Gesture, Input, Instant, Phase};
 use gemdota2_feed::Match;
 use gemdota2_present::{HostEvent, Modifiers, Presenter};
 use gemdota2_render::Batching;
-use gemdota2_testkit::{Expected, Manual, capture::save_png, expect};
+use gemdota2_testkit::{
+    Expected, Manual,
+    capture::{PlayedPage, decode_png, save_png},
+    expect,
+};
 use gemdota2_ui::{Pointer, Ui, draw::Source};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -443,5 +447,26 @@ impl Screen {
         let shown = &self.presenter;
         let screens = [shown.base_ui(), shown.active_ui(), shown.fading_ui()];
         screens.into_iter().flatten().map(boxed).sum()
+    }
+}
+
+/// The colours of any part of what a page in a browser shows, row by row. The picture is written where those
+/// of a run are asked for.
+pub(super) fn look_at_page(
+    page: &mut PlayedPage,
+    name: &str,
+    [across, _]: [u32; 2],
+) -> impl Fn([usize; 4]) -> Vec<[u8; 3]> + use<> {
+    let file = page.picture().expect("a picture of the page");
+    if let Some(out) = capture_out_dir() {
+        let out = out.join("chromium");
+        std::fs::create_dir_all(&out).expect("a directory for pictures");
+        std::fs::write(out.join(format!("{name}.png")), &file).expect("write the picture");
+    }
+    let picture = decode_png(&file).expect("a sound picture");
+    move |[x, y, width, height]| {
+        let row = |y: usize| &picture[4 * (y * across as usize + x)..][..4 * width];
+        let pixels = (y..y + height).flat_map(|y| row(y).as_chunks::<4>().0);
+        pixels.map(|&[r, g, b, _]| [r, g, b]).collect()
     }
 }
