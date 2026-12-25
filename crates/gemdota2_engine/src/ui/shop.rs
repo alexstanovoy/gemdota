@@ -2,7 +2,12 @@
 //! never a search row index. Costs come from the displayed seat's inventory.
 use super::{HudPress, MatchHud, neutrals};
 use crate::api::{Input, Presented, WorldFrame};
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec::Vec,
+};
 use dotaoss_core::ShopAccess;
 use dotaoss_proto::{
     Cheat, EntityId, HeroId, ItemId, NeutralEquipmentView, SlotId, Team, UnitView,
@@ -258,7 +263,9 @@ impl MatchHud {
     ) -> Result<Self, Error> {
         let mut products = Vec::new();
         let mut stocked = Vec::new();
+        let mut stocked_ids = BTreeSet::new();
         let mut numbers = BTreeMap::new();
+        let mut upgrade_category = None;
         let locale = stock.locale();
         for column in &catalog.categories {
             let tab = match column.tab {
@@ -268,6 +275,9 @@ impl MatchHud {
                 _ => continue,
             };
             let category = locale.token(&format!("DOTA_SUBSHOP_{}", column.name))?;
+            if tab == hud::ShopTab::Upgrades || upgrade_category.is_none() {
+                upgrade_category = Some(category.clone());
+            }
             for entry in &column.items {
                 let item = ItemId(entry.item_id);
                 if dotaoss_core::item_def(item).is_none() {
@@ -282,11 +292,38 @@ impl MatchHud {
                     icon(item),
                 )?);
                 numbers.insert(entry.game_number, item);
+                stocked_ids.insert(item);
                 stocked.push(Stocked {
                     item,
                     secret: entry.secret_shop,
                     neutral: None,
                 });
+            }
+        }
+        let neutral_ids: BTreeSet<ItemId> = neutrals::shelves().map(|(_, item)| item).collect();
+        let mut extra_numbered = Vec::new();
+        if let Some(category) = upgrade_category {
+            for item in craftable_catalog_upgrades(&stocked_ids, &neutral_ids) {
+                let Some(def) = dotaoss_core::item_def(item) else {
+                    continue;
+                };
+                let Ok(product) = hud::Product::from_key(
+                    locale,
+                    handle(item),
+                    def.key,
+                    category.clone(),
+                    hud::ShopTab::Upgrades,
+                    icon(item),
+                ) else {
+                    continue;
+                };
+                products.push(product.search_only());
+                stocked.push(Stocked {
+                    item,
+                    secret: def.secret_shop,
+                    neutral: None,
+                });
+                extra_numbered.push(item);
             }
         }
         for (shelf, item) in neutrals::shelves() {
@@ -313,7 +350,7 @@ impl MatchHud {
         )?);
         result.shop.offers = Vec::with_capacity(stocked.len());
         result.shop.stock = stocked;
-        result.shop.numbered = numbers.into_values().collect();
+        result.shop.numbered = numbers.into_values().chain(extra_numbered).collect();
         Ok(result)
     }
 
@@ -676,21 +713,20 @@ impl Shop {
                             }
                             _ => true,
                         });
-                        neutral_selected = Some(focused_neutral.is_some_and(|held| {
-                            match shelf.part {
+                        neutral_selected =
+                            Some(focused_neutral.is_some_and(|held| match shelf.part {
                                 hud::NeutralPart::Artifact => held.artifact == id,
-                                hud::NeutralPart::Enchantment => held.enchantment.is_some_and(
-                                    |ench| {
+                                hud::NeutralPart::Enchantment => {
+                                    held.enchantment.is_some_and(|ench| {
                                         ench.item == id
                                             && neutrals::tier_of(&held) == Some(shelf.tier)
                                             && dotaoss_core::neutral_enchantment_level(
                                                 shelf.tier, id,
                                             ) == Some(ench.level)
-                                    },
-                                ),
+                                    })
+                                }
                                 hud::NeutralPart::Whole => false,
-                            }
-                        }));
+                            }));
                     }
                     let item = handle(id);
                     let secret_shop = self.stock[index].secret || is_secret_item(id);
@@ -1124,6 +1160,48 @@ fn select_recipe_for_quote(
     best.map(|(_, _, _, recipe)| recipe)
 }
 
+/// Fixed-point closure of sold craftable upgrades whose parts are all in the shop catalog
+/// (or sold recipe scrolls), such as multi-level item tiers absent from `scripts/shops.txt`.
+fn craftable_catalog_upgrades(
+    base_stocked: &BTreeSet<ItemId>,
+    neutrals: &BTreeSet<ItemId>,
+) -> Vec<ItemId> {
+    let mut known = base_stocked.clone();
+    let mut discovered = Vec::new();
+    for _ in 0..8 {
+        let mut added = false;
+        for item in dotaoss_core::sold_items() {
+            if known.contains(&item) || neutrals.contains(&item) {
+                continue;
+            }
+            let Some(def) = dotaoss_core::item_def(item) else {
+                continue;
+            };
+            if def.cost <= 0 || def.key.starts_with("item_recipe_") {
+                continue;
+            }
+            let craftable = def.recipes().any(|recipe| {
+                !recipe.by_charges
+                    && !recipe.parts.is_empty()
+                    && recipe.parts.iter().all(|&part| {
+                        known.contains(&part)
+                            || dotaoss_core::sold(part)
+                                .is_some_and(|pd| pd.key.starts_with("item_recipe_"))
+                    })
+            });
+            if craftable {
+                known.insert(item);
+                discovered.push(item);
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    discovered
+}
+
 /// Consume all leaves of `part_id` (or `part_id` itself) present in `remaining`.
 /// Returns `true` if at least one leaf of `part_id` was still missing.
 fn consume_part_leaves(part_id: ItemId, remaining: &mut Vec<ItemId>) -> bool {
@@ -1141,4 +1219,32 @@ fn consume_part_leaves(part_id: ItemId, remaining: &mut Vec<ItemId>) -> bool {
         }
     }
     any_missing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn craftable_catalog_upgrades_discovers_multilevel_chains_generically() {
+        let base: BTreeSet<ItemId> = ["item_dagon", "item_travel_boots", "item_boots"]
+            .into_iter()
+            .map(|k| dotaoss_core::item_by_key(k).expect(k))
+            .collect();
+        let neutrals = BTreeSet::new();
+        let found: Vec<&'static str> = craftable_catalog_upgrades(&base, &neutrals)
+            .into_iter()
+            .filter_map(|id| dotaoss_core::item_def(id).map(|d| d.key))
+            .collect();
+        assert_eq!(
+            found.as_slice(),
+            &[
+                "item_dagon_2",
+                "item_dagon_3",
+                "item_dagon_4",
+                "item_dagon_5",
+                "item_travel_boots_2",
+            ]
+        );
+    }
 }

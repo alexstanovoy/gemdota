@@ -739,6 +739,201 @@ fn the_cross_of_the_search_empties_it_and_brings_the_whole_shop_back() {
     );
 }
 
+#[test]
+fn shop_search_and_combine_tree_expose_multilevel_upgrades_dagon_and_travel_boots_2() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    open_shop(&mut screen, "GridUpgradesTab");
+    look_away(&mut screen);
+
+    let upgrades_grid_items = |screen: &Screen| -> Vec<ItemId> {
+        let hud = screen.presenter.client().match_hud().unwrap().hud();
+        let grid = panel(&hud.ui, &["shop", "GridUpgradeItems"]);
+        hud.ui
+            .descendants(grid)
+            .unwrap()
+            .iter()
+            .filter(|row| row.kind == "DOTAShopItem")
+            .filter_map(|row| hud.shop_product_at_panel(row.id))
+            .map(|p| ItemId((p.id.get() - 1) as u16))
+            .collect()
+    };
+    let grid_before = upgrades_grid_items(&screen);
+    expect_that(
+        grid_before.contains(&item("item_dagon"))
+            && grid_before.contains(&item("item_travel_boots")),
+        grid_before.contains(&item("item_dagon"))
+            && grid_before.contains(&item("item_travel_boots"))
+            && !grid_before.contains(&item("item_dagon_2"))
+            && !grid_before.contains(&item("item_travel_boots_2")),
+        "the upgrades grid keeps only stock level-1 cells without duplicating multi-level tiers",
+    );
+
+    let visible_results = |screen: &Screen| -> Vec<(ItemId, String)> {
+        let hud = screen.presenter.client().match_hud().unwrap().hud();
+        let results = panel(&hud.ui, &["shop", "SearchResults", "SearchResultsContents"]);
+        let mut rows: Vec<(usize, ItemId, String)> = hud
+            .ui
+            .descendants(results)
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row.parent == Some(results)
+                    && row.geometry.visible
+                    && row.name.as_deref().is_some_and(|n| n.starts_with("Result"))
+            })
+            .filter_map(|row| {
+                let idx: usize = row.name.as_deref()?.strip_prefix("Result")?.parse().ok()?;
+                let prod = hud.shop_product_at_panel(row.id)?;
+                let cost = hud
+                    .ui
+                    .resolve(row.id, "ItemCost")
+                    .ok()
+                    .and_then(|id| hud.ui.panel(id).ok())
+                    .and_then(|p| p.text.clone())
+                    .unwrap_or_default();
+                Some((idx, ItemId((prod.id.get() - 1) as u16), cost))
+            })
+            .collect();
+        rows.sort_by_key(|(idx, _, _)| *idx);
+        rows.into_iter().map(|(_, id, cost)| (id, cost)).collect()
+    };
+
+    let combine_row = |screen: &Screen, prefix: &str| -> Vec<ItemId> {
+        let hud = screen.presenter.client().match_hud().unwrap().hud();
+        let tree = panel(&hud.ui, &["shop", "ItemCombines"]);
+        let mut nodes: Vec<(usize, ItemId)> = hud
+            .ui
+            .descendants(tree)
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row.geometry.visible && row.name.as_deref().is_some_and(|n| n.starts_with(prefix))
+            })
+            .filter_map(|row| {
+                let idx: usize = row.name.as_deref()?.strip_prefix(prefix)?.parse().ok()?;
+                let id = hud.shop_item_at_panel(row.id)?;
+                Some((idx, ItemId((id.get() - 1) as u16)))
+            })
+            .collect();
+        nodes.sort_by_key(|(idx, _)| *idx);
+        nodes.into_iter().map(|(_, id)| id).collect()
+    };
+
+    // 1. Search "dagon": all 5 tiers appear in ascending cost order and chain in the combine tree.
+    screen.click(&["shop", "SearchTextEntry"], 4);
+    type_in(&mut screen, "dagon");
+    look_away(&mut screen);
+    let dagon_rows = visible_results(&screen);
+    let expected_dagons = vec![
+        (item("item_dagon"), "3000".to_owned()),
+        (item("item_dagon_2"), "4100".to_owned()),
+        (item("item_dagon_3"), "5200".to_owned()),
+        (item("item_dagon_4"), "6300".to_owned()),
+        (item("item_dagon_5"), "7400".to_owned()),
+    ];
+    let top5: Vec<_> = dagon_rows.into_iter().take(5).collect();
+    expect(
+        top5,
+        Expected::contract(
+            "searching 'dagon' lists all 5 Dagon levels in ascending cost order",
+            expected_dagons,
+        ),
+    );
+    let dagon1_cell = cell(&screen, "item_dagon", None);
+    press(&mut screen, dagon1_cell);
+    look_away(&mut screen);
+    screen.save("shop_dagon_search");
+    expect(
+        combine_row(&screen, "CombineInto"),
+        Expected::contract("Dagon 1 builds into Dagon 2", vec![item("item_dagon_2")]),
+    );
+    let into0 = panel(screen.ui(), &["shop", "ItemCombines", "CombineInto0"]);
+    press(&mut screen, into0);
+    look_away(&mut screen);
+    expect(
+        (
+            combine_row(&screen, "CombineInto"),
+            combine_row(&screen, "CombinePart"),
+        ),
+        Expected::contract(
+            "Dagon 2 builds into Dagon 3 from Dagon 1 and its recipe",
+            (
+                vec![item("item_dagon_3")],
+                vec![item("item_dagon"), item("item_recipe_dagon")],
+            ),
+        ),
+    );
+
+    // 2. Search "travel": both Boots of Travel tiers appear, chain in the tree, and buy directly.
+    screen.click(&["shop", "ClearSearchButton"], 4);
+    screen.click(&["shop", "SearchTextEntry"], 4);
+    type_in(&mut screen, "travel");
+    look_away(&mut screen);
+    let travel_rows = visible_results(&screen);
+    let expected_travel = vec![
+        (item("item_travel_boots"), "2500".to_owned()),
+        (item("item_travel_boots_2"), "4500".to_owned()),
+    ];
+    expect(
+        travel_rows.into_iter().take(2).collect::<Vec<_>>(),
+        Expected::contract(
+            "searching 'travel' lists Boots of Travel and Boots of Travel 2",
+            expected_travel,
+        ),
+    );
+    let bot1_cell = cell(&screen, "item_travel_boots", None);
+    press(&mut screen, bot1_cell);
+    look_away(&mut screen);
+    screen.save("shop_dagon_bot2");
+    expect(
+        combine_row(&screen, "CombineInto"),
+        Expected::contract(
+            "Boots of Travel builds into Boots of Travel 2",
+            vec![item("item_travel_boots_2")],
+        ),
+    );
+    // Verify Boots of Travel 2 icon in search result has real rendered artwork (non-uniform pixels).
+    let bot2_icon = place_of(screen.ui(), cell(&screen, "item_travel_boots_2", None));
+    let bot2_px = screen.colours(bot2_icon);
+    let bot2_unique: std::collections::BTreeSet<[u8; 3]> = bot2_px.into_iter().collect();
+    expect_that(
+        bot2_unique.len(),
+        bot2_unique.len() > 30,
+        "Boots of Travel 2 renders its cooked item icon",
+    );
+
+    // 3. Purchase Boots of Travel 2 and Dagon 2 directly from shop search, then upgrade to Dagon 3.
+    take(&mut screen, "item_travel_boots_2", None);
+    expect(
+        has(&screen, HeroId::AXE, item("item_travel_boots_2")),
+        Expected::contract(
+            "Boots of Travel 2 is purchased directly from the shop",
+            true,
+        ),
+    );
+    screen.click(&["shop", "ClearSearchButton"], 4);
+    screen.click(&["shop", "SearchTextEntry"], 4);
+    type_in(&mut screen, "dagon");
+    look_away(&mut screen);
+    take(&mut screen, "item_dagon_2", None);
+    expect(
+        has(&screen, HeroId::AXE, item("item_dagon_2")),
+        Expected::contract("Dagon 2 is purchased directly from the shop", true),
+    );
+    take(&mut screen, "item_dagon_3", None);
+    expect(
+        (
+            has(&screen, HeroId::AXE, item("item_dagon_3")),
+            has(&screen, HeroId::AXE, item("item_dagon_2")),
+        ),
+        Expected::contract(
+            "Dagon 2 upgrades directly into Dagon 3 from the shop",
+            (true, false),
+        ),
+    );
+}
+
 // ---- the marks of the Attribute Bonus ----
 
 /// The middles of the seven marks, from the left.

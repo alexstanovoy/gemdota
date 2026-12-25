@@ -43,6 +43,8 @@ pub struct Product {
     pub icon: Option<Image>,
     /// Of what the Neutrals tab has. An enchantment is there once for each tier that has it.
     pub neutral: Option<NeutralShelf>,
+    /// Present in search results and combine trees, without adding a cell to the tab grid.
+    pub search_only: bool,
 }
 
 impl Product {
@@ -64,6 +66,7 @@ impl Product {
             tab,
             icon,
             neutral: None,
+            search_only: false,
         })
     }
 
@@ -71,6 +74,14 @@ impl Product {
     pub fn on_shelf(self, shelf: NeutralShelf) -> Self {
         Self {
             neutral: Some(shelf),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn search_only(self) -> Self {
+        Self {
+            search_only: true,
             ..self
         }
     }
@@ -207,43 +218,45 @@ pub(super) fn compose(
         if !seen.insert((p.id, p.neutral.map(|shelf| shelf.tier))) {
             return Err(Error::InvalidBinding("duplicate catalog item"));
         }
-        let cell = widget("DOTAShopItem", format!("Product{index}"));
-        match p.tab {
-            ShopTab::Basics | ShopTab::Upgrades => {
-                let rows = if p.tab == ShopTab::Basics {
-                    &mut basic_cols
-                } else {
-                    &mut upgrade_cols
-                };
-                if previous != Some((&p.category, p.tab)) {
-                    previous = Some((&p.category, p.tab));
-                    let col_in_tab = rows.len();
-                    let mut row = column.clone();
-                    row.id = Some(format!("ShopColumn{index}"));
-                    if col_in_tab.is_multiple_of(2) {
-                        row.classes.push("LeftRow".into());
+        if !p.search_only {
+            let cell = widget("DOTAShopItem", format!("Product{index}"));
+            match p.tab {
+                ShopTab::Basics | ShopTab::Upgrades => {
+                    let rows = if p.tab == ShopTab::Basics {
+                        &mut basic_cols
+                    } else {
+                        &mut upgrade_cols
+                    };
+                    if previous != Some((&p.category, p.tab)) {
+                        previous = Some((&p.category, p.tab));
+                        let col_in_tab = rows.len();
+                        let mut row = column.clone();
+                        row.id = Some(format!("ShopColumn{index}"));
+                        if col_in_tab.is_multiple_of(2) {
+                            row.classes.push("LeftRow".into());
+                        }
+                        rows.push(row);
                     }
-                    rows.push(row);
+                    let row = rows.last_mut().ok_or(Error::NoRoot)?;
+                    element(row, "ShopItemsContainer")?.children.push(cell);
                 }
-                let row = rows.last_mut().ok_or(Error::NoRoot)?;
-                element(row, "ShopItemsContainer")?.children.push(cell);
-            }
-            ShopTab::Neutrals => {
-                if previous != Some((&p.category, p.tab)) {
-                    previous = Some((&p.category, p.tab));
-                    let mut tier = neutral_tier_snippet.clone();
-                    tier.id = Some(format!("ShopColumn{index}"));
-                    tier.classes
-                        .push(format!("NeutralTier{}", neutral_tiers.len() + 1));
-                    neutral_tiers.push(tier);
+                ShopTab::Neutrals => {
+                    if previous != Some((&p.category, p.tab)) {
+                        previous = Some((&p.category, p.tab));
+                        let mut tier = neutral_tier_snippet.clone();
+                        tier.id = Some(format!("ShopColumn{index}"));
+                        tier.classes
+                            .push(format!("NeutralTier{}", neutral_tiers.len() + 1));
+                        neutral_tiers.push(tier);
+                    }
+                    let tier = neutral_tiers.last_mut().ok_or(Error::NoRoot)?;
+                    let list = if p.is_enchantment() {
+                        "NeutralEnhancementsList"
+                    } else {
+                        "NeutralItemsList"
+                    };
+                    element(tier, list)?.children.push(cell);
                 }
-                let tier = neutral_tiers.last_mut().ok_or(Error::NoRoot)?;
-                let list = if p.is_enchantment() {
-                    "NeutralEnhancementsList"
-                } else {
-                    "NeutralItemsList"
-                };
-                element(tier, list)?.children.push(cell);
             }
         }
         if p.is_enchantment() {
@@ -301,7 +314,7 @@ pub(super) fn compose(
 }
 
 struct Listing {
-    grid: PanelId,
+    grid: Option<PanelId>,
     /// Absent for what no search finds.
     entry: Option<shop_search::Entry>,
     last: Option<Offer>,
@@ -451,7 +464,7 @@ impl Shop {
                 .iter()
                 .find(|row| row.row == id || row.purchase == id);
             let found = row.and_then(|row| Some(row.shown?.0));
-            let index = found.or_else(|| self.listings.iter().position(|row| row.grid == id));
+            let index = found.or_else(|| self.listings.iter().position(|row| row.grid == Some(id)));
             if let Some(index) = index {
                 return self.catalog.get(index);
             }
@@ -515,34 +528,39 @@ impl Shop {
         let mut listings = Vec::with_capacity(self.catalog.len());
         let mut previous = None;
         for (index, item) in self.catalog.iter().enumerate() {
-            if previous != Some((&item.category, item.tab)) {
-                previous = Some((&item.category, item.tab));
-                let column = grid_columns
+            let grid = if item.search_only {
+                None
+            } else {
+                if previous != Some((&item.category, item.tab)) {
+                    previous = Some((&item.category, item.tab));
+                    let column = grid_columns
+                        .get(&index)
+                        .copied()
+                        .ok_or_else(|| Error::MissingPanel(format!("ShopColumn{index}")))?;
+                    if let Some(shelf) = item.neutral {
+                        let opens = usize::from(shelf.tier).checked_sub(1);
+                        let opens = opens.and_then(|tier| view.neutrals.opens.get(tier));
+                        let opens = opens.ok_or(Error::InvalidBinding("no such neutral tier"))?;
+                        ui.number(column, "tier_number", i32::from(shelf.tier))?;
+                        ui.string(column, "tier_times", neutrals::opening(*opens)?)?;
+                    } else {
+                        ui.string(
+                            column,
+                            "shop_row_title",
+                            UiText::Token(item.category.clone()),
+                        )?;
+                    }
+                }
+                let cell = grid_products
                     .get(&index)
                     .copied()
-                    .ok_or_else(|| Error::MissingPanel(format!("ShopColumn{index}")))?;
-                if let Some(shelf) = item.neutral {
-                    let opens = usize::from(shelf.tier).checked_sub(1);
-                    let opens = opens.and_then(|tier| view.neutrals.opens.get(tier));
-                    let opens = opens.ok_or(Error::InvalidBinding("no such neutral tier"))?;
-                    ui.number(column, "tier_number", i32::from(shelf.tier))?;
-                    ui.string(column, "tier_times", neutrals::opening(*opens)?)?;
-                } else {
-                    ui.string(
-                        column,
-                        "shop_row_title",
-                        UiText::Token(item.category.clone()),
-                    )?;
-                }
-            }
-            let cell = grid_products
-                .get(&index)
-                .copied()
-                .ok_or_else(|| Error::MissingPanel(format!("Product{index}")))?;
-            ui.bind_image(ui.resolve(cell, "ItemImage")?, item.icon.clone())?;
+                    .ok_or_else(|| Error::MissingPanel(format!("Product{index}")))?;
+                ui.bind_image(ui.resolve(cell, "ItemImage")?, item.icon.clone())?;
+                Some(cell)
+            };
             let is_found = !item.is_enchantment();
             listings.push(Listing {
-                grid: cell,
+                grid,
                 entry: is_found.then(|| shop_search::Entry::new(&ui.locale, item)),
                 last: None,
             });
@@ -612,7 +630,9 @@ impl Shop {
             if row.last == Some(fact) {
                 continue;
             }
-            bind_offer(ui, row.grid, product, fact)?;
+            if let Some(cell) = row.grid {
+                bind_offer(ui, cell, product, fact)?;
+            }
             row.last = Some(fact);
         }
         self.bind_results(ui, view)?;
