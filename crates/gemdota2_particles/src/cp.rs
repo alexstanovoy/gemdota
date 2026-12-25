@@ -97,29 +97,36 @@ pub struct Hitbox {
     pub max: Vec3,
 }
 
+/// The boxes of a model by the sets its author put them in: one for its whole body, others for its
+/// hands, its feet or its head. A system names the set its particles land on.
 #[derive(Debug)]
-pub struct Hitboxes {
-    pub(crate) name: Arc<str>,
-    pub(crate) boxes: Box<[Hitbox]>,
-}
+pub struct Hitboxes(Box<[(Box<str>, Vec<Hitbox>)]>);
 
 impl Hitboxes {
-    pub fn new(name: &str, boxes: Vec<Hitbox>) -> Option<Arc<Self>> {
-        if boxes.is_empty()
-            || boxes.len() > MAX_BONES
-            || boxes.iter().any(|b| {
-                usize::from(b.bone) >= MAX_BONES
-                    || !b.min.is_finite()
-                    || !b.max.is_finite()
-                    || !b.min.cmple(b.max).all()
-            })
-        {
-            return None;
+    /// Boxes with the name of the set each is in.
+    pub fn new<'a>(boxes: impl IntoIterator<Item = (&'a str, Hitbox)>) -> Option<Arc<Self>> {
+        let mut sets: Vec<(Box<str>, Vec<Hitbox>)> = Vec::new();
+        for (count, (name, hitbox)) in boxes.into_iter().enumerate() {
+            let bone = usize::from(hitbox.bone);
+            let sound = hitbox.min.is_finite() && hitbox.max.is_finite();
+            if count >= MAX_BONES || bone >= MAX_BONES || !sound {
+                return None;
+            }
+            if !hitbox.min.cmple(hitbox.max).all() {
+                return None;
+            }
+            match sets.iter_mut().find(|(set, _)| **set == *name) {
+                Some((_, boxes)) => boxes.push(hitbox),
+                None => sets.push((name.into(), vec![hitbox])),
+            }
         }
-        Some(Arc::new(Self {
-            name: name.into(),
-            boxes: boxes.into(),
-        }))
+        (!sets.is_empty()).then(|| Arc::new(Self(sets.into())))
+    }
+
+    /// The boxes of one set, never none of them. None when the model has no set of that name.
+    pub(crate) fn set(&self, name: &str) -> Option<&[Hitbox]> {
+        let (_, boxes) = self.0.iter().find(|(set, _)| **set == *name)?;
+        Some(boxes)
     }
 }
 

@@ -705,15 +705,12 @@ fn absent_model_drops_birth_and_a_bound_hitbox_uses_its_bone_pose() {
     let missing = f.start(&points);
     assert_eq!(missing.metrics().live, 0);
     assert_eq!(missing.metrics().counts.skipped, 1);
-    let bounds = Hitboxes::new(
-        "exact",
-        vec![Hitbox {
-            bone: 0,
-            min: Vec3::X,
-            max: Vec3::X,
-        }],
-    )
-    .unwrap();
+    let hitbox = Hitbox {
+        bone: 0,
+        min: Vec3::X,
+        max: Vec3::X,
+    };
+    let bounds = Hitboxes::new([("exact", hitbox)]).unwrap();
     points.set(
         cp,
         ControlPoint {

@@ -2373,8 +2373,8 @@ impl ModelPlacement {
                         Vec3::ZERO,
                     ),
                     ModelSurface::Hitboxes(name) => {
-                        let set = surface.hitboxes.as_ref().filter(|s| s.name == *name)?;
-                        let bounds = set.boxes[pick(set.boxes.len())?];
+                        let boxes = surface.hitboxes.as_ref()?.set(name)?;
+                        let bounds = boxes[pick(boxes.len())?];
                         let mut unit = sample_box(rng, -Vec3::ONE, Vec3::ONE);
                         if shell > 0. && shell < 1. {
                             let span = unit.abs().max_element();
@@ -2414,10 +2414,8 @@ fn tie_to_nearest(
     name: &str,
     scale: Vec3,
 ) -> Option<()> {
-    let set = points[cp].hitboxes.as_ref();
-    let set = set.filter(|set| *set.name == *name)?;
     let mut nearest: Option<(f32, u16, Vec3)> = None;
-    for bounds in &set.boxes {
+    for bounds in points[cp].hitboxes.as_ref()?.set(name)? {
         let (origin, _, turn) = points.sample_bone(cp, bounds.bone, Vec3::ZERO, Vec3::Z)?;
         let local = rotate(turn.conjugate(), particle.pos - origin);
         let centre = (bounds.min + bounds.max) * 0.5;

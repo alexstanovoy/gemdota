@@ -7,6 +7,7 @@ use gemdota2_particles::{
 };
 use heatel::kv3::{Document, Object, Value};
 use std::{
+    collections::BTreeSet,
     f32::consts::{FRAC_PI_2, PI, TAU},
     sync::Arc,
 };
@@ -314,7 +315,7 @@ fn a_random_fade_ends_on_a_colour_of_each_particles_own() {
     let faded = sim.root().particles().color_rgb().to_vec();
     assert!(faded.iter().all(|color| (color.x - 0.2).abs() < 1e-4));
     assert!(faded.iter().all(|color| color.z.abs() < 1e-4));
-    let greens: std::collections::BTreeSet<_> = faded
+    let greens: BTreeSet<_> = faded
         .iter()
         .map(|color| (color.y * 1_000.) as i32)
         .collect();
@@ -530,8 +531,7 @@ fn a_particle_picks_a_mesh_group_by_the_number_in_its_name() {
         ],
     );
     let sim = system.run(&ControlPoints::default());
-    let groups: std::collections::BTreeSet<_> =
-        sim.root().particles().sequence().iter().copied().collect();
+    let groups: BTreeSet<_> = sim.root().particles().sequence().iter().copied().collect();
     assert_eq!(groups.into_iter().collect::<Vec<_>>(), [3, 7]);
 }
 
@@ -1694,7 +1694,7 @@ fn a_particle_follows_the_nearest_box_of_a_model() {
     let posed = |second: f32| {
         let mut points = ControlPoints::default();
         let model = ControlPoint {
-            hitboxes: Hitboxes::new("default", boxes.to_vec()),
+            hitboxes: Hitboxes::new(boxes.map(|hitbox| ("default", hitbox))),
             ..ControlPoint::default()
         };
         points.set(CpIndex::ORIGIN, model);
@@ -1707,6 +1707,41 @@ fn a_particle_follows_the_nearest_box_of_a_model() {
     sim.advance(GameTime::from_micros(1_000_000), &posed(16.))
         .unwrap();
     assert_close(sim.root().particles().pos()[0].x, 6.);
+}
+
+/// Most heroes have sets of boxes for the hands, the feet and the head beside the one for all of
+/// them, and hundreds of systems burn at the hands alone.
+#[test]
+fn a_particle_lands_only_on_the_boxes_of_the_set_that_is_named() {
+    use gemdota2_particles::{BonePose, Hitbox, Hitboxes};
+    let boxes = ["default", "hands", "default", "hands"]
+        .into_iter()
+        .zip(0..);
+    let boxes = boxes.map(|(set, bone)| {
+        let [min, max] = [Vec3::ZERO; 2];
+        (set, Hitbox { bone, min, max })
+    });
+    let model = ControlPoint {
+        hitboxes: Hitboxes::new(boxes),
+        ..ControlPoint::default()
+    };
+    let mut points = ControlPoints::default();
+    points.set(CpIndex::ORIGIN, model);
+    let bones = [0., 1., 2., 3.].map(|x| BonePose {
+        translation: Vec3::X * x,
+        ..BonePose::default()
+    });
+    points.set_bone_transforms(CpIndex::ORIGIN, bones.into());
+    let landed = |set: &str| {
+        let name = [("m_HitboxSetName", Value::from(set))];
+        let system = Authored::new(40).with("m_Initializers", "C_INIT_CreateOnModel", &name);
+        let sim = system.run(&points);
+        let along = sim.root().particles().pos().iter().map(|at| at.x as u32);
+        along.collect::<BTreeSet<_>>()
+    };
+    assert_eq!(landed("default"), BTreeSet::from([0, 2]));
+    assert_eq!(landed("hands"), BTreeSet::from([1, 3]));
+    assert_eq!(landed("tail"), BTreeSet::new());
 }
 
 #[test]

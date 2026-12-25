@@ -339,11 +339,8 @@ pub fn sequence_graph(
     parsed
 }
 
-/// The hitboxes particles land on, by the name stock models give them. Clicks have sets of their own.
-const HITBOX_SET: &str = "default";
-
 /// The boxes particles cover a body with, each in the space of its bone, at the size the model
-/// is drawn. None when it has none.
+/// is drawn, with the set it is in: the whole body, the hands or the feet. None when it has none.
 #[must_use]
 pub fn hitboxes(
     model: &Model,
@@ -354,15 +351,14 @@ pub fn hitboxes(
     let boxes = model
         .visible(lod, model.default_mask)
         .flat_map(|mesh| &mesh.hitboxes)
-        .filter(|hit| hit.set == HITBOX_SET)
         .filter_map(|hit| {
             let [min, max] = hit
                 .ordered_corners()
                 .map(|corner| Vec3::from_array(corner.map(|v| v as f32 / 65536.0)) * scale);
             let bone = u16::try_from(graph.bone(&hit.bone)?.index()).ok()?;
-            Some(Hitbox { bone, min, max })
+            Some((hit.set.as_str(), Hitbox { bone, min, max }))
         });
-    Hitboxes::new(HITBOX_SET, boxes.collect())
+    Hitboxes::new(boxes)
 }
 
 /// Build or fetch a cached `PickMesh` for `(template, appearance.base.model, scale_q16)`.

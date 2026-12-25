@@ -1112,7 +1112,7 @@ fn attack_points(micros: i64) -> ControlPoints {
     };
     let body = CpIndex::new(1).unwrap();
     let covered = ControlPoint {
-        hitboxes: Hitboxes::new("default", vec![hitbox]),
+        hitboxes: Hitboxes::new([("default", hitbox)]),
         ..points[body].clone()
     };
     points.set(body, covered);
