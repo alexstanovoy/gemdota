@@ -7,7 +7,7 @@ pub use aghanim::{
     AghanimItem, AghanimStatus, Choice, MAX_OPTIONS, MAX_UPGRADES, Upgrade, UpgradeSet,
 };
 pub use chat::{Channel, ChatView, Message};
-pub use minimap::{FogBlock, Marker, Minimap, MinimapFog, MinimapPing};
+pub use minimap::{MINIMAP_FOG_LIVE, Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
 mod cursor_cooldown;
 pub use controls::{

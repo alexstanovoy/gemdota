@@ -1135,16 +1135,17 @@ fn fog_on_the_minimap_is_as_fine_as_sight() {
     let panel = ui.panel(id).expect("the minimap");
     let map = panel.map.as_ref().expect("a map").clone();
     let fog = map.fog.as_ref().expect("fog, as not all is seen");
-    let blocks = fog.blocks();
-    let narrow = blocks
-        .iter()
-        .filter(|block| block.to[0] - block.from[0] < 16)
+    let cols = usize::from(fog.size()[0]);
+    let transitions = fog
+        .alpha()
+        .chunks_exact(cols)
+        .filter(|row| row.windows(2).any(|w| w[0] != w[1]))
         .count();
     let dark = fog.alpha().iter().filter(|&&alpha| alpha > 0).count();
     expect(
         (
             fog.size(),
-            narrow > 20,
+            transitions > 20,
             dark > 0 && dark < fog.alpha().len(),
         ),
         Expected::contract(
@@ -1204,6 +1205,111 @@ fn fog_on_the_minimap_is_as_fine_as_sight() {
     expect(
         halved > 1500,
         Expected::contract("fog leaves half of a bright place", true),
+    );
+}
+
+/// Fog on the minimap transitions smoothly across vision boundaries via a single GPU-filtered
+/// overlay texture, without harsh binary staircase edges or per-cell solid quad explosions.
+#[test]
+fn minimap_fog_has_smooth_graduated_edges_without_blocky_staircases() {
+    use gemdota2_ui::ImageSource;
+    use gemdota2_ui::draw::Source;
+    use std::collections::BTreeSet;
+
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    let ui = screen.ui();
+    let id = ui.resolve(ui.root(), "minimap").expect("the minimap");
+    let panel = ui.panel(id).expect("the minimap");
+    let map = panel.map.as_ref().expect("a map").clone();
+    let fog = map.fog.as_ref().expect("fog, as not all is seen");
+
+    // 1. The minimap FoW mask itself must have smooth graduated intermediate opacity levels.
+    let darkest = fog.alpha().iter().copied().max().unwrap_or(0);
+    let mid_cells: Vec<u8> = fog
+        .alpha()
+        .iter()
+        .copied()
+        .filter(|&a| a > 0 && a < darkest)
+        .collect();
+    let distinct_mid: BTreeSet<u8> = mid_cells.iter().copied().collect();
+
+    // 2. The UI DrawList for `#minimap` must emit a single live-texture FoW quad instead of
+    //    dozens/hundreds of axis-aligned `Source::Solid` fog rectangles.
+    let draw_list = ui.draw_list();
+    let solid_fog_quads = draw_list
+        .quads()
+        .iter()
+        .filter(|q| q.panel == id && matches!(q.source, Source::Solid) && q.tint[0..3] == [0, 0, 0])
+        .count();
+    let live_fog_quads = draw_list
+        .quads()
+        .iter()
+        .filter(|q| {
+            q.panel == id
+                && matches!(&q.source, Source::Image(ImageSource::Live(name)) if name.as_ref() == "minimap_fog")
+        })
+        .count();
+
+    // 3. Compare rendered GPU pixels with FoW vs AllVision: bright terrain pixels along the vision
+    //    boundary must show a smooth graduated transition band (ratios between 0.62 and 0.90), not
+    //    purely binary lit (~1.0) vs fogged (~0.50).
+    let bounds = ui.viewport().physical(panel.geometry.bounds());
+    let [x, y, ..] = bounds.map(|edge| edge.raw().max(0) as usize / 64);
+    let side = 220;
+    let foggy = screen.brightness([x, y, side, side]);
+    screen.save("minimap_smooth_fow");
+
+    screen.act(Action::Setup(Cheat::AllVision { on: true }));
+    for _ in 0..30 {
+        screen.settle();
+    }
+    let clear = screen.brightness([x, y, side, side]);
+
+    let mut fogged_px = 0usize;
+    let mut hard_cliffs = 0usize;
+    let mut grad_edges = 0usize;
+    for row in 0..side {
+        for col in 0..(side - 1) {
+            let i0 = row * side + col;
+            let i1 = i0 + 1;
+            let (c0, c1) = (clear[i0], clear[i1]);
+            let (f0, f1) = (foggy[i0], foggy[i1]);
+            if c0 > 80.0 {
+                let r0 = f0 / c0;
+                if (0.40..=0.58).contains(&r0) {
+                    fogged_px += 1;
+                }
+                if c1 > 80.0 {
+                    let r1 = f1 / c1;
+                    let (lo, hi) = if r0 < r1 { (r0, r1) } else { (r1, r0) };
+                    if lo < 0.58 && hi > 0.92 {
+                        hard_cliffs += 1;
+                    } else if (hi - lo) > 0.04 && (0.58..=0.92).contains(&((lo + hi) * 0.5)) {
+                        grad_edges += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "minimap_smooth: darkest={darkest} mid_cells={} distinct_mid={} solid_quads={solid_fog_quads} live_quads={live_fog_quads} fogged_px={fogged_px} grad_edges={grad_edges} hard_cliffs={hard_cliffs}",
+        mid_cells.len(),
+        distinct_mid.len(),
+    );
+    expect(
+        (
+            mid_cells.len() > 200,
+            distinct_mid.len() >= 16,
+            solid_fog_quads == 0,
+            live_fog_quads == 1,
+            fogged_px > 1000,
+            grad_edges > hard_cliffs * 4 && grad_edges > 100,
+        ),
+        Expected::contract(
+            "smooth graduated minimap FoW texture without staircase blocks",
+            (true, true, true, true, true, true),
+        ),
     );
 }
 

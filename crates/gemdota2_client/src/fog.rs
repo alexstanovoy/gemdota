@@ -6,6 +6,7 @@ use dotaoss_proto::{Fixed, MapId, Vec2};
 use gemdota2_assets::dota_7029_constants::{
     FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE, MINIMAP_FOG_ALPHA,
 };
+use gemdota2_draw::{FilmPicture, ResidencyKey};
 use gemdota2_engine::api::{
     GameTime, SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight,
 };
@@ -16,8 +17,6 @@ use std::sync::Arc;
 pub const FOG_GRID_SIZE: u32 = 256;
 
 const Q16_INV: f32 = 1.0 / 65536.0;
-/// Shades between seen and not seen on the minimap, while a cell goes from one to the other.
-const MINIMAP_SHADES: u32 = 15;
 
 /// Dirty sub-rectangle patch ready for `gemdota2_draw::Delta::Fog`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +84,10 @@ pub struct FogGrid {
     sight: SightEvaluator,
     last_key: Option<CacheKey>,
     /// The fog as the minimap has it, until a cell changes.
-    minimap: Option<(MinimapBounds, Arc<MinimapFog>)>,
+    minimap: Option<(MinimapBounds, Arc<MinimapFog>, FilmPicture)>,
+    /// Reusable scratch buffers for separable minimap FoW smoothing.
+    minimap_a: Vec<f32>,
+    minimap_b: Vec<f32>,
 }
 
 /// The bounds of the map and of the grid the minimap has the fog in.
@@ -106,6 +108,8 @@ impl FogGrid {
             sight: SightEvaluator::new(),
             last_key: None,
             minimap: None,
+            minimap_a: Vec::new(),
+            minimap_b: Vec::new(),
         }
     }
 
@@ -113,6 +117,7 @@ impl FogGrid {
     pub fn invalidate(&mut self) {
         self.initialized = false;
         self.last_key = None;
+        self.minimap = None;
     }
 
     #[must_use]
@@ -274,42 +279,113 @@ impl FogGrid {
         let map_size = [map_bounds[2], map_bounds[3]].map(|side| side as f32);
         let has_none = is_clear || self.size == 0;
         if has_none || is_flat([fog_bounds[2], fog_bounds[3]]) || is_flat(map_size) {
+            self.minimap = None;
             return None;
         }
         let bounds = (map_bounds, fog_bounds);
-        if let Some((made_for, fog)) = &self.minimap
+        if let Some((made_for, fog, _)) = &self.minimap
             && *made_for == bounds
         {
             return Some(fog.clone());
         }
-        let fog = Arc::new(self.copy_for_minimap(bounds));
-        self.minimap = Some((bounds, fog.clone()));
+        let (fog, picture) = self.copy_for_minimap(bounds);
+        let fog = Arc::new(fog);
+        self.minimap = Some((bounds, fog.clone(), picture));
         Some(fog)
     }
 
-    fn copy_for_minimap(&self, (map_bounds, fog_bounds): MinimapBounds) -> MinimapFog {
+    /// Cached RGBA GPU texture corresponding to the last [`Self::minimap_fog`] result.
+    /// Returns the exact same `ResidencyKey` while fog is unchanged so GPU uploads are skipped.
+    #[must_use]
+    pub fn minimap_picture(&self) -> Option<FilmPicture> {
+        self.minimap.as_ref().map(|(_, _, picture)| picture.clone())
+    }
+
+    fn copy_for_minimap(
+        &mut self,
+        (map_bounds, fog_bounds): MinimapBounds,
+    ) -> (MinimapFog, FilmPicture) {
         let side = self.size as usize;
+        let len = side * side;
         let [left, bottom, width, height] = map_bounds.map(|edge| edge as f32);
-        // The cell of the world's grid under the middle of each cell of the map's, along an axis.
-        let under = |axis: usize, start: f32, step: f32| -> Vec<usize> {
-            let cell = |at: usize| {
-                let place = start + step * (at as f32 + 0.5) / side as f32;
-                let share = (place - fog_bounds[axis]) / fog_bounds[axis + 2];
-                (libm::floorf(share * side as f32) as isize).clamp(0, side as isize - 1) as usize
-            };
-            (0..side).map(cell).collect()
+        let side_f = side as f32;
+        let last = (side - 1) as f32;
+
+        // Precompute bilinear sampling taps mapping minimap cell centers into `self.seen.current`.
+        let taps = |axis: usize, start: f32, step: f32| -> Vec<(usize, usize, f32)> {
+            (0..side)
+                .map(|at| {
+                    let place = start + step * (at as f32 + 0.5) / side_f;
+                    let share = (place - fog_bounds[axis]) / fog_bounds[axis + 2];
+                    let coord = (share * side_f - 0.5).clamp(0.0, last);
+                    let lo = libm::floorf(coord) as usize;
+                    let hi = (lo + 1).min(side - 1);
+                    (lo, hi, coord - lo as f32)
+                })
+                .collect()
         };
-        let columns = under(0, left, width);
-        let rows = under(1, bottom + height, -height);
-        let dark = |sight: u8| {
-            let shade = (u32::from(255 - sight) * MINIMAP_SHADES + 127) / 255;
-            (shade * u32::from(MINIMAP_FOG_ALPHA) / MINIMAP_SHADES) as u8
+        let cols = taps(0, left, width);
+        let rows = taps(1, bottom + height, -height);
+
+        self.minimap_a.resize(len, 0.0);
+        self.minimap_b.resize(len, 0.0);
+        let seen = &self.seen.current;
+        for (y, &(y0, y1, ty)) in rows.iter().enumerate() {
+            let row0 = &seen[y0 * side..(y0 + 1) * side];
+            let row1 = &seen[y1 * side..(y1 + 1) * side];
+            let dst = &mut self.minimap_a[y * side..(y + 1) * side];
+            let wy0 = 1.0 - ty;
+            for (dst_cell, &(x0, x1, tx)) in dst.iter_mut().zip(&cols) {
+                let top = f32::from(row0[x0]) * (1.0 - tx) + f32::from(row0[x1]) * tx;
+                let bot = f32::from(row1[x0]) * (1.0 - tx) + f32::from(row1[x1]) * tx;
+                *dst_cell = (top * wy0 + bot * ty) * (1.0 / 255.0);
+            }
+        }
+
+        // Separable `[0.25, 0.50, 0.25]` smoothing matching build 7029's soft minimap FoW edges.
+        // On full-size maps (~72u/cell) 1 pass gives the measured ~2.5px ramp; on smaller maps
+        // like Hero Demo (~24u/cell) scaling passes to the 64u sight-cell span prevents staircasing.
+        let cell_world = width.min(height) / side_f;
+        let passes = libm::roundf(GAME_CELL / cell_world).clamp(1.0, 3.0) as usize;
+        for _ in 0..passes {
+            for y in 0..side {
+                let src = &self.minimap_a[y * side..(y + 1) * side];
+                let dst = &mut self.minimap_b[y * side..(y + 1) * side];
+                for x in 0..side {
+                    let l = src[x.saturating_sub(1)];
+                    let c = src[x];
+                    let r = src[(x + 1).min(side - 1)];
+                    dst[x] = 0.25 * l + 0.5 * c + 0.25 * r;
+                }
+            }
+            for y in 0..side {
+                let y_up = y.saturating_sub(1) * side;
+                let y_mid = y * side;
+                let y_dn = (y + 1).min(side - 1) * side;
+                let dst = &mut self.minimap_a[y_mid..y_mid + side];
+                for x in 0..side {
+                    dst[x] = 0.25 * self.minimap_b[y_up + x]
+                        + 0.5 * self.minimap_b[y_mid + x]
+                        + 0.25 * self.minimap_b[y_dn + x];
+                }
+            }
+        }
+
+        let max_alpha = f32::from(MINIMAP_FOG_ALPHA);
+        let mut alpha = Vec::with_capacity(len);
+        let mut pixels = vec![0u8; len * 4];
+        for (i, &vis) in self.minimap_a.iter().enumerate() {
+            let dark = ((1.0 - vis.clamp(0.0, 1.0)) * max_alpha + 0.5) as u8;
+            alpha.push(dark);
+            pixels[i * 4 + 3] = dark;
+        }
+        let key = ResidencyKey::from_tagged(b"minimap.fog.", &alpha);
+        let picture = FilmPicture {
+            size: [self.size; 2],
+            key,
+            pixels: pixels.into(),
         };
-        let cells = rows
-            .iter()
-            .flat_map(|row| columns.iter().map(move |column| row * side + column));
-        let alpha = cells.map(|cell| dark(self.seen.current[cell])).collect();
-        MinimapFog::new([side as u16; 2], alpha)
+        (MinimapFog::new([side as u16; 2], alpha), picture)
     }
 }
 
@@ -878,8 +954,32 @@ mod tests {
         let other = grid.minimap_fog(moved, DOTA_BOUNDS).expect("fog");
         assert!(last != other, "of other bounds");
 
+        let pic_before = grid.minimap_picture().expect("minimap picture");
+        assert_eq!(pic_before.size, [32, 32]);
+        assert_eq!(pic_before.pixels.len(), 32 * 32 * 4);
+        // Smooth edge: interior lit, interior fogged, and graduated mid-levels along the boundary.
+        let darkest = other.alpha().iter().copied().max().unwrap_or(0);
+        let mid_count = other
+            .alpha()
+            .iter()
+            .filter(|&&a| a > 0 && a < darkest)
+            .count();
+        assert!(
+            mid_count > 10,
+            "expected smooth boundary cells, got {mid_count}"
+        );
+
+        // Unchanged query returns identical picture ResidencyKey without rebuilding.
+        let _ = grid.minimap_fog(moved, DOTA_BOUNDS).expect("fog");
+        let pic_same = grid.minimap_picture().expect("cached minimap picture");
+        assert_eq!(pic_before.key, pic_same.key);
+
         grid.turn(CacheKey::Clear, [700_000; 2]);
         assert!(grid.minimap_fog(moved, DOTA_BOUNDS).is_none(), "all seen");
+        assert!(
+            grid.minimap_picture().is_none(),
+            "picture cleared when all seen"
+        );
     }
 
     #[test]

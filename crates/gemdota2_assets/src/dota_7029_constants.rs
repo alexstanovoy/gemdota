@@ -393,8 +393,8 @@ pub const MINIMAP_DIRE_RGBA: [u8; 4] = [255, 0, 0, 255];
 /// Default minimap neutral marker RGBA (`255, 255, 255, 255`). [source: convar:dota_neutral_color=255,255,255,255]
 pub const MINIMAP_NEUTRAL_RGBA: [u8; 4] = [255, 255, 255, 255];
 
-/// How dark the fog of war is on the minimap: it leaves 0.27 of the light. [source: UNVERIFIED:measured on pictures of the same place seen and not seen]
-pub const MINIMAP_FOG_ALPHA: u8 = 186;
+/// How dark the fog of war is on the minimap: it leaves ~0.24 of linear light (~0.49 sRGB). [source: UNVERIFIED:measured on build 7029 minimap captures]
+pub const MINIMAP_FOG_ALPHA: u8 = 194;
 
 /// How much larger a power rune is, as a fraction (`1.5`). [source: convar:dota_minimap_power_rune_scale=1.5]
 pub const MINIMAP_POWER_RUNE_SCALE: (i32, i32) = (3, 2);

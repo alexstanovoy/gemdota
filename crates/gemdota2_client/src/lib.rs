@@ -6092,6 +6092,10 @@ impl Client {
             overlay.offscreen.scene_atlas_size = detected_offscreen.scene_atlas_size;
             self.films
                 .set_still(menu::avatar::SHEET, self.menu.avatars());
+            self.films.set_still(
+                gemdota2_ui::hud::MINIMAP_FOG_LIVE,
+                self.fog.minimap_picture(),
+            );
             overlay.offscreen.films = self.films.show(
                 &detected_offscreen.films,
                 at.nanos() / 1000,

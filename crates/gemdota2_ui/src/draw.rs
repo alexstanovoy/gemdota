@@ -1749,23 +1749,13 @@ fn emit(
                 );
             }
             w.clip = scissor(viewport, g.clip.intersect(g.bounds()));
-            if let Some(fog) = &map.fog {
-                let map_box = g.content_box;
-                let cells = fog.size().map(i32::from);
-                let edge = |axis: usize, cell: u16| {
-                    map_box.origin[axis] + map_box.size[axis].scaled(i32::from(cell), cells[axis])
-                };
-                for block in fog.blocks() {
-                    let [left, top] = [edge(0, block.from[0]), edge(1, block.from[1])];
-                    let size = [edge(0, block.to[0]) - left, edge(1, block.to[1]) - top];
-                    let origin = [left, top];
-                    w.rect(
-                        Rect { origin, size },
-                        Source::Solid,
-                        [0, 0, 0, block.alpha],
-                        [0; 4],
-                    );
-                }
+            if map.fog.is_some() {
+                w.rect(
+                    g.content_box,
+                    Source::Image(ImageSource::Live(Arc::from(crate::hud::MINIMAP_FOG_LIVE))),
+                    [255; 4],
+                    [0; 4],
+                );
             }
             // Under the marks: nothing of theirs is lit by it.
             if let (Some(frustum), Some(picture)) = (map.frustum, &map.frustum_image) {
