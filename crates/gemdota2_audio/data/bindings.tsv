@@ -165,6 +165,8 @@ ui	cancel	General.Cancel	game_sounds_ui_imported
 ui	select_unit	General.SelectUnit	game_sounds_ui_imported
 ui	select_ui	General.SelectUI	game_sounds_ui_imported
 ui	sell	General.Sell	game_sounds_ui_imported
+ui	quickbuy_add	Quickbuy.Confirmation	game_sounds_ui_imported
+ui	quickbuy_clear	ui.shortwhoosh	game_sounds_ui_imported
 ui	combine	General.Combine	game_sounds_ui_imported
 ui	hero_dead	General.Dead	game_sounds_ui_imported
 ui	not_learned	General.CastFail_AbilityNotLearned	game_sounds_ui_imported

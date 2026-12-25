@@ -596,6 +596,7 @@ impl MatchHud {
         self.rune_memory = minimap::RuneMemory::default();
         self.close_chat();
         self.close_shop();
+        self.shop.clear_pending_sound();
         self.set_talents_open(false);
         self.pings.clear();
         self.notice = None;

@@ -305,6 +305,13 @@ impl Client {
         for cue in self.menu.drain_cues().iter().chain(&self.hud.drain_cues()) {
             audio.sound(|track| track.panel(&cue.0));
         }
+        if let Some(action) = self
+            .hud
+            .match_hud_mut()
+            .and_then(gemdota2_engine::api::MatchHud::take_interface_sound)
+        {
+            audio.press(action);
+        }
         audio.follow_input(busy);
         audio.follow_chat(&snap);
         audio.follow_page(self.menu.shown_hero_page(snap.phase));

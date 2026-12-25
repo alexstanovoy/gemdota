@@ -299,8 +299,13 @@ pub(super) struct Scene {
     pub game_tick: Option<i64>,
     /// What lies on the ground, once the first tick has shown it.
     pub loot: Option<BTreeMap<EntityId, (ItemId, Vec2)>>,
-    /// How many of each item the own seat holds anywhere.
-    pub bag: BTreeMap<ItemId, u32>,
+    /// How many of each item the own seat holds anywhere, and the lowest nonzero sale refund
+    /// across those stacks.
+    pub bag: BTreeMap<ItemId, (u32, Option<i32>)>,
+    /// Unspent gold of the own seat on the prior tick.
+    pub bag_gold: Option<i32>,
+    /// Whether the own seat had an observable hero bag (live unit or dead kit) on the prior tick.
+    pub bag_has_hero: Option<bool>,
     /// Which sounds a table started for a unit, and on which game tick.
     pub claims: BTreeMap<(EntityId, audio::EventId), i64>,
 }
@@ -510,6 +515,7 @@ pub(super) struct Digest {
     /// Units an attack missile reached.
     pub shot: BTreeSet<EntityId>,
     pub bought: BTreeSet<ItemId>,
+    pub used: BTreeSet<ItemId>,
     /// Public loot and who picked it up.
     pub taken: BTreeMap<ItemId, SlotId>,
     /// Seats that paid for their return.
@@ -569,6 +575,9 @@ impl Digest {
                 }
                 EventKind::ItemBought { item, .. } => {
                     out.bought.insert(*item);
+                }
+                EventKind::ItemUsed { item, .. } => {
+                    out.used.insert(*item);
                 }
                 EventKind::ItemTaken { item, by, .. } => {
                     out.taken.insert(*item, *by);

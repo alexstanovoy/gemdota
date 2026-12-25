@@ -7,7 +7,10 @@ use super::{
     scene::{CAST_SECONDS, Digest, Loop, Missile, Scene, Sequel, Windup, name},
 };
 use crate::api::{Fact, TickContext, gold_earned};
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use dotaoss_proto::{
     AbilityId, EntityId, EventKind, Fixed, FlightEnd, Inflictor, ItemId, ObjectiveKind, SlotId,
     Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
@@ -25,6 +28,7 @@ const HAND_REACH: i32 = 400;
 #[repr(u32)]
 enum Change {
     Combine,
+    Sell,
     LevelUp,
     Daylight,
     RadiantHorn,
@@ -51,6 +55,7 @@ pub(super) struct Tick<'a> {
     pub seat: Option<SlotId>,
     /// The side this viewer is on. Whoever watches both is on neither.
     pub side: Option<Team>,
+    pub paid_gold: i32,
     pub elevation: Elevation<'a>,
 }
 
@@ -95,6 +100,7 @@ impl Soundtrack {
                 attachment,
                 seat,
                 side,
+                paid_gold: 0,
                 elevation: &mut elevation,
             };
             if tick.scene.game_tick.is_none() {
@@ -202,7 +208,9 @@ impl Tick<'_> {
     }
 
     fn fact(&mut self, fact: &Fact<'_>) -> Result<(), Error> {
-        let paid = self.pays(fact.event());
+        let earned = self.earned(fact.event());
+        self.paid_gold = self.paid_gold.saturating_add(earned);
+        let paid = earned > 0;
         self.happened(fact, paid)?;
         if paid {
             self.own(Trigger::GoldAward, "", fact.occurrence().id(), Part::Purse)?;
@@ -288,18 +296,18 @@ impl Tick<'_> {
         }
     }
 
-    /// Whether `event` filled the player's own purse.
-    fn pays(&self, event: &EventKind) -> bool {
+    /// Gold `event` added to the player's own purse on this tick.
+    fn earned(&self, event: &EventKind) -> i32 {
         let Some(seat) = self.seat else {
-            return false;
+            return 0;
         };
         let player = self.view.player(seat);
-        player.is_some_and(|player| {
+        player.map_or(0, |player| {
             let payee = |unit| {
                 let seen = self.scene.seen(self.view, unit)?;
                 Some((seen.owner, seen.team))
             };
-            gold_earned(event, (seat, player.team), payee) > 0
+            gold_earned(event, (seat, player.team), payee)
         })
     }
 
@@ -822,8 +830,8 @@ impl Tick<'_> {
         self.loops()?;
         self.clock()?;
         self.radars()?;
-        self.ground()?;
-        self.bag()
+        let dropped = self.ground()?;
+        self.bag(&dropped)
     }
 
     fn moment(&self, index: u32) -> u64 {
@@ -1001,7 +1009,7 @@ impl Tick<'_> {
     }
 
     /// Things put down or picked up by a hero in view. One that only came into sight lay there.
-    fn ground(&mut self) -> Result<(), Error> {
+    fn ground(&mut self) -> Result<BTreeSet<ItemId>, Error> {
         let view = self.view;
         let reach = Fixed::from_int(HAND_REACH);
         let heroes = || view.units.iter().filter(|unit| unit.hero.is_some());
@@ -1012,9 +1020,11 @@ impl Tick<'_> {
             .collect();
         let before = self.scene.loot.replace(loot);
         let (Some(before), Some(now)) = (before, self.scene.loot.clone()) else {
-            return Ok(());
+            return Ok(BTreeSet::new());
         };
+        let mut dropped = BTreeSet::new();
         for (&id, &(item, at)) in now.iter().filter(|(id, _)| !before.contains_key(id)) {
+            dropped.insert(item);
             if heroes().any(|unit| unit.pos.within(at, reach)) {
                 let origins = self.spot(at);
                 let own = self.desk.item(item, Trigger::WorldDrop);
@@ -1034,32 +1044,50 @@ impl Tick<'_> {
                 self.world("ItemTaken", self.moment_of(id), origins)?;
             }
         }
-        Ok(())
+        Ok(dropped)
     }
 
-    /// Finished recipes, from the seat's own bag.
-    fn bag(&mut self) -> Result<(), Error> {
+    /// Finished recipes and item sales, from the seat's own bag.
+    fn bag(&mut self, dropped: &BTreeSet<ItemId>) -> Result<(), Error> {
         let Some(player) = self.seat.and_then(|seat| self.view.player(seat)) else {
             return Ok(());
         };
         let hero = player.unit.and_then(|id| self.view.unit(id));
-        let mut bag: BTreeMap<ItemId, u32> = BTreeMap::new();
-        let held = hero.into_iter().flat_map(|unit| &unit.items);
+        let mut bag: BTreeMap<ItemId, (u32, Option<i32>)> = BTreeMap::new();
+        let held = hero
+            .into_iter()
+            .flat_map(|unit| unit.items.iter().chain(core::iter::once(&unit.town_portal)));
+        let dead_held = player
+            .kit
+            .iter()
+            .flat_map(|kit| kit.items.iter().chain(core::iter::once(&kit.town_portal)));
         let stash = player.stash.iter().flatten();
         let courier = player.courier_bag.iter().flatten();
-        for item in held.chain(stash).chain(courier).flatten() {
-            *bag.entry(item.id).or_default() += 1;
+        for item in held.chain(dead_held).chain(stash).chain(courier).flatten() {
+            let entry = bag.entry(item.id).or_insert((0, None));
+            entry.0 += 1;
+            if let Some(price) = item.sell_price.filter(|&price| price > 0) {
+                entry.1 = Some(entry.1.map_or(price, |cur| cur.min(price)));
+            }
         }
+        let has_bag = hero.is_some() || player.kit.is_some();
         let before = core::mem::replace(&mut self.scene.bag, bag);
-        // The first look has nothing to compare with, and a fallen hero shows no bag.
-        if before.is_empty() || hero.is_none() {
+        let prev_gold = core::mem::replace(&mut self.scene.bag_gold, player.gold);
+        let prev_has_bag = core::mem::replace(&mut self.scene.bag_has_hero, Some(has_bag));
+        // The first look has nothing to compare with, and a missing bag cannot be diffed.
+        if prev_has_bag != Some(true) || !has_bag {
             return Ok(());
         }
+        let any_gained = self
+            .scene
+            .bag
+            .iter()
+            .any(|(id, &(count, _))| before.get(id).map_or(0, |&(old, _)| old) < count);
         let gained: Vec<ItemId> = self
             .scene
             .bag
             .iter()
-            .filter(|(id, count)| before.get(id).copied().unwrap_or(0) < **count)
+            .filter(|(id, (count, _))| before.get(id).map_or(0, |&(old, _)| old) < *count)
             .map(|(id, _)| *id)
             .filter(|id| !self.digest.bought.contains(id))
             .collect();
@@ -1068,10 +1096,36 @@ impl Tick<'_> {
                 dotaoss_core::item_def(id).is_some_and(|def| def.recipes().next().is_some());
             let spent = before
                 .iter()
-                .any(|(id, count)| self.scene.bag.get(id).copied().unwrap_or(0) < *count);
+                .any(|(id, &(count, _))| self.scene.bag.get(id).map_or(0, |&(now, _)| now) < count);
             if composite && spent {
                 let made = self.moment(Change::Combine as u32);
                 return self.own(Trigger::Interface, "combine", made, Part::Purse);
+            }
+        }
+        if !any_gained
+            && let Some((prev_gold, now_gold)) = prev_gold.zip(player.gold)
+        {
+            let sold = before.iter().any(|(id, &(old_count, sell_price))| {
+                let now_count = self.scene.bag.get(id).map_or(0, |&(now, _)| now);
+                if now_count >= old_count
+                    || dropped.contains(id)
+                    || self.digest.used.contains(id)
+                {
+                    return false;
+                }
+                let Some(price) = sell_price else {
+                    return false;
+                };
+                let capped = dotaoss_core::rules::MAX_HELD_GOLD;
+                if now_gold >= capped && prev_gold.saturating_add(price) >= capped {
+                    true
+                } else {
+                    now_gold.saturating_sub(self.paid_gold) >= prev_gold.saturating_add(price)
+                }
+            });
+            if sold {
+                let sold = self.moment(Change::Sell as u32);
+                return self.own(Trigger::Interface, "sell", sold, Part::Purse);
             }
         }
         Ok(())

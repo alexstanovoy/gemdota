@@ -205,6 +205,7 @@ pub(super) struct Shop {
     sticky_slot: Option<hud::QuickBuySlot>,
     sticky_cost: u32,
     in_shop_range: bool,
+    pending_sound: Option<&'static str>,
     revision: u64,
     last: Option<(Presented, SlotId, bool, Option<EntityId>)>,
 }
@@ -232,6 +233,7 @@ impl Default for Shop {
             sticky_slot: None,
             sticky_cost: 0,
             in_shop_range: false,
+            pending_sound: None,
             revision: 1,
             last: None,
         }
@@ -400,6 +402,11 @@ impl MatchHud {
     pub fn close_shop(&mut self) {
         self.shop.close();
     }
+
+    /// Take the interface sound raised by the latest shop or quickbuy action, if any.
+    pub fn take_interface_sound(&mut self) -> Option<&'static str> {
+        self.shop.pending_sound.take()
+    }
 }
 
 fn handle(item: ItemId) -> hud::ItemId {
@@ -407,6 +414,10 @@ fn handle(item: ItemId) -> hud::ItemId {
 }
 
 impl Shop {
+    pub(super) fn clear_pending_sound(&mut self) {
+        self.pending_sound = None;
+    }
+
     fn close(&mut self) {
         self.open = false;
         self.last = None;
@@ -824,7 +835,9 @@ impl Shop {
             return Some(HudPress::HudStateChanged);
         }
         if key == SHOP_CLEAR_QB_KEY {
-            self.quick_buy = None;
+            if self.quick_buy.take().is_some() {
+                self.pending_sound = Some("quickbuy_clear");
+            }
             self.last = None;
             return Some(HudPress::HudStateChanged);
         }
@@ -845,6 +858,7 @@ impl Shop {
                 self.selected = Some(item);
                 if shift && self.is_for_gold(item) {
                     self.quick_buy = Some(item);
+                    self.pending_sound = Some("quickbuy_add");
                 }
                 self.last = None;
             }

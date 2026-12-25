@@ -461,6 +461,64 @@ fn every_press_in_a_match_is_answered_by_its_stock_cue() {
 }
 
 #[test]
+fn selling_items_and_managing_quickbuy_play_stock_cues() {
+    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    ear.click(&["quickbuy", "ShopButton"]);
+    ear.frames(5);
+
+    let add_quickbuy = answer(&mut ear, |ear| ear.shift_click(&["shop", "Product1"]));
+    let clear_quickbuy = answer(&mut ear, |ear| ear.click(&["quickbuy", "ClearQuickBuy"]));
+    let clear_empty = answer(&mut ear, |ear| ear.click(&["quickbuy", "ClearQuickBuy"]));
+
+    // Buy a basic item, drop it on the ground (must NOT play General.Sell), then buy another
+    // and sell it through the inventory RMB context menu (MUST play General.Sell).
+    ear.right_click(&["shop", "Product1"]);
+    ear.frames(5);
+    let home = ear.hero().pos;
+    ear.forget();
+    ear.order(Action::Put(dotaoss_proto::ItemSlot(0), Target::Pos(home)));
+    ear.frames(6);
+    let drop_sells = times(&ear.heard, "General.Sell");
+
+    ear.right_click(&["shop", "Product1"]);
+    ear.frames(5);
+    ear.forget();
+    ear.right_click(&["inventory_slot_0"]);
+    ear.frames(3);
+    ear.click(&["ItemMenu", "Sell"]);
+    ear.frames(6);
+    let menu_sells = times(&ear.heard, "General.Sell");
+
+    // Trying to sell an already-empty slot must NOT play General.Sell.
+    ear.forget();
+    let _ = ear.give(Action::Sell(dotaoss_proto::ItemSlot(0)));
+    ear.frames(6);
+    let empty_sells = times(&ear.heard, "General.Sell");
+
+    expect(
+        (
+            add_quickbuy,
+            clear_quickbuy,
+            clear_empty,
+            drop_sells,
+            menu_sells,
+            empty_sells,
+        ),
+        Expected::contract(
+            "quickbuy add/clear and item sell play their stock Dota 7029 cues, never on empty or drop",
+            (
+                vec!["Quickbuy.Confirmation".to_owned()],
+                vec!["ui.shortwhoosh".to_owned()],
+                Vec::new(),
+                0,
+                1,
+                0,
+            ),
+        ),
+    );
+}
+
+#[test]
 fn a_hero_ordered_about_without_pause_answers_only_as_often_as_stock_lets_it() {
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
     ear.seconds(12);

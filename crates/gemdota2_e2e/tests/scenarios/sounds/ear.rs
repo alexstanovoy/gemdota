@@ -233,10 +233,14 @@ impl Ear {
     }
 
     pub fn pointer(&mut self, gesture: Gesture, pixel: [u32; 2]) {
+        self.pointer_shift(gesture, pixel, false);
+    }
+
+    pub fn pointer_shift(&mut self, gesture: Gesture, pixel: [u32; 2], shift: bool) {
         let at = self.now();
         let moved = self
             .client
-            .on_pointer(at, Pointer::Mouse, gesture, pixel, false);
+            .on_pointer(at, Pointer::Mouse, gesture, pixel, shift);
         moved.expect("move the pointer");
         self.frame();
     }
@@ -246,6 +250,22 @@ impl Ear {
         for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
             self.pointer(gesture, pixel);
         }
+    }
+
+    pub fn shift_click(&mut self, path: &[&str]) {
+        let pixel = self.panel(path);
+        for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+            self.pointer_shift(gesture, pixel, true);
+        }
+    }
+
+    pub fn right_click(&mut self, path: &[&str]) {
+        let pixel = self.panel(path);
+        self.pointer(Gesture::Move, pixel);
+        self.pointer(
+            Gesture::Context(gemdota2_engine::api::AllyClick::Move),
+            pixel,
+        );
     }
 
     /// Press a key as a person does. The client may turn the order it stands for down.
