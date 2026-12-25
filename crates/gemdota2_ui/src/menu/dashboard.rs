@@ -1826,7 +1826,7 @@ impl Dashboard {
         for (map, is_there) in DemoMap::ALL.into_iter().zip(menu.has_map) {
             let button = self.ui.resolve(self.demo_menu, map.button())?;
             self.ui.set_selected(button, map == menu.map)?;
-            self.ui.set_enabled(button, is_there)?;
+            self.ui.set_visible(button, is_there)?;
         }
         self.ui.flush();
         let body = self.ui.resolve(self.demo_menu, "ContextMenuBody")?;

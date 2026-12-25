@@ -358,16 +358,27 @@
     color: white;
 }
 
-/* The stock dialog that asks for the password of a lobby asks for the address of a server here. */
+/* The stock dialog that asks for the password of a lobby asks for the address of a server here. It gets higher
+   for the button of a local server, and its buttons begin and end where the field does, which has all of its
+   width. */
+#DirectConnect {
+    height: fit-children;
+    min-height: 250px;
+}
 #DirectConnect #ServerAddress,
+#DirectConnect #JoinLocalServer,
+#DirectConnect .ButtonFooter,
 #DirectConnectStatus {
     width: 418px;
 }
 #DirectConnect #ServerAddress {
     margin-bottom: 8px;
 }
-#DirectConnect #JoinLocalServer {
-    width: fit-children;
+#DirectConnect .ButtonFooter {
+    flow-children: none;
+}
+#DirectConnect .PopupButton {
+    margin: 12px 0px 0px 0px;
 }
 
 /* The game writes the date under this, and has the two in the middle of the row together. */

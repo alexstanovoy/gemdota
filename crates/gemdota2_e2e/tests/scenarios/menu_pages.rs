@@ -393,6 +393,7 @@ mod chromium {
             }
             page.frames(60).expect("let the page change");
             let shown = picture(&mut page, name);
+            twin.save(&format!("beside_{name}"));
             let [x, y, width, height] = part;
             let across = SIZE[0] as usize;
             let rows = (y..y + height).flat_map(|y| &shown[y * across + x..][..width]);

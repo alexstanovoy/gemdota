@@ -326,11 +326,6 @@ pub(super) fn direct_connect(
     entry.id = Some("ServerAddress".into());
     entry.attributes = vec![attr("placeholder", "127.0.0.1:7420")];
     let status = text_panel("Label", Some("DirectConnectStatus"), &["Hint"], None);
-    by_class(tree, "TopBottomFlow")?.children.push(status);
-    // There is a third button beside the two, and room for three of the small kind.
-    for button in &mut by_class(tree, "ButtonFooter")?.children {
-        button.classes.push("Small".into());
-    }
     let join = element(tree, "OKButton")?;
     join.id = Some("JoinServer".into());
     set_text(only_label(join)?, "#DotaOSS_Lobbies_Join");
@@ -339,10 +334,11 @@ pub(super) fn direct_connect(
     set_text(only_label(&mut join_local)?, "#DotaOSS_Lobbies_JoinLocal");
     let close = element(tree, "CancelButton")?;
     close.id = Some("CloseDirectConnect".into());
+    close.classes.push("RightAlign".into());
     set_text(only_label(close)?, "#DOTA_Close");
-    by_class(tree, "ButtonFooter")?
-        .children
-        .insert(0, join_local);
+    // The footer has room for the two buttons of the game. The third is another way to say where to go.
+    let ways = &mut by_class(tree, "TopBottomFlow")?.children;
+    ways.extend([status, join_local]);
     let host = popup_host("DirectConnectHost", "PopupLobbyPassword", "DirectConnect");
     Ok((host, layout))
 }

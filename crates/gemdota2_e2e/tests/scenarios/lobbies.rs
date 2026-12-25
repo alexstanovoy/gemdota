@@ -396,18 +396,46 @@ fn a_server_on_this_computer_is_joined_without_an_address() {
     rest(&mut screen);
     screen.save("lobbies_direct_local");
     let dialog = hud_heroes::place(screen.ui(), &["DirectConnect"]);
-    let buttons = ["JoinLocalServer", "JoinServer", "CloseDirectConnect"];
-    let buttons = buttons.map(|button| hud_heroes::place(screen.ui(), &["DirectConnect", button]));
+    let parts = [
+        "ServerAddress",
+        "JoinLocalServer",
+        "JoinServer",
+        "CloseDirectConnect",
+    ];
+    let parts = parts.map(|part| hud_heroes::place(screen.ui(), &["DirectConnect", part]));
+    let [field, buttons @ ..] = parts;
     let end = |[left, _, width, _]: [usize; 4]| left + width;
+    let bottom = |[_, top, _, height]: [usize; 4]| top + height;
+    let [local, join, close] = buttons;
+    let is_seen = |part: [usize; 4]| {
+        let light = screen.brightness(part);
+        light.iter().copied().fold(0.0, f32::max) > 600.0
+    };
+    expect(
+        buttons.map(is_seen),
+        Expected::contract("one can read all three of them", [true; 3]),
+    );
     expect_that(
-        (dialog, buttons),
-        buttons.windows(2).all(|pair| end(pair[0]) <= pair[1][0])
-            && dialog[0] <= buttons[0][0]
-            && end(buttons[2]) <= end(dialog),
-        "the three buttons stand beside each other within the dialog",
+        (dialog, field, buttons),
+        bottom(field) <= local[1]
+            && bottom(local) <= join[1]
+            && join[1] == close[1]
+            && end(join) <= close[0]
+            && dialog[1] < field[1]
+            && bottom(close) <= bottom(dialog),
+        "the local server has a row of its own under the field, and the two of the game are under it",
+    );
+    // Letters and edges end where the field does, and nothing hangs out into the margin of the dialog.
+    let edges = [local, [join[0], join[1], end(close) - join[0], join[3]]];
+    let edges = edges.map(|row| [row[0].abs_diff(field[0]), end(row).abs_diff(end(field))]);
+    let margins = [field[0] - dialog[0], end(dialog) - end(field)];
+    expect_that(
+        (edges, margins),
+        edges.iter().flatten().all(|&off| off <= 1) && margins[0].abs_diff(margins[1]) <= 1,
+        "both rows are as wide as the field, in the middle of the dialog",
     );
     // The letters of a button that is too narrow for them shrink, and it with them.
-    let heights = buttons.map(|[_, top, _, height]| [top, height]);
+    let heights = buttons.map(|[_, _, _, height]| height);
     expect(
         heights,
         Expected::contract("each has room for its letters", [heights[1]; 3]),

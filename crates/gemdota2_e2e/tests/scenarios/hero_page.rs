@@ -36,13 +36,13 @@ fn is_shown(screen: &Screen, name: &str) -> bool {
     ui.panel(panel(ui, &[name])).unwrap().geometry.visible
 }
 
-/// Which of the maps is chosen, and which can be.
+/// Which of the maps is chosen, and which can be: one that is seen and not off.
 fn maps(screen: &Screen) -> [[bool; 2]; 2] {
     let ui = screen.ui();
-    let state = MAPS.map(|map| ui.panel(panel(ui, &["DemoMapMenu", map])).unwrap().state);
+    let maps = MAPS.map(|map| ui.panel(panel(ui, &["DemoMapMenu", map])).unwrap());
     [
-        state.map(|state| state.selected),
-        state.map(|state| !state.disabled),
+        maps.map(|map| map.state.selected),
+        maps.map(|map| map.geometry.visible && !map.state.disabled),
     ]
 }
 
@@ -130,16 +130,31 @@ fn the_arrow_beside_the_demo_button_opens_the_menu_of_the_maps_where_the_game_ha
     );
 }
 
-/// A pack without the full map has nothing to choose, and says so.
+/// A pack without the full map has nothing to choose, and does not offer it.
 #[test]
 fn a_map_that_is_not_in_the_pack_cannot_be_chosen() {
     let _gpu = super::gpu_permit();
     let mut screen = page_of(menu_pack_dir(native_harness()), HeroId::AXE);
     screen.click(&["DemoMapButton"], 5);
-    screen.click(&["DemoMapMenu", "FullMap"], 5);
+    let under_the_demo = {
+        let [left, top, width, height] = place(screen.ui(), &["DemoMapMenu", "DemoMap"]);
+        [(left + width / 2) as u32, (top + height * 3 / 2) as u32]
+    };
+    // Where the full map would be there is nothing.
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+        screen.hand(gesture, under_the_demo);
+        screen.settle();
+    }
+    screen.save("hero_demo_selector_one_map");
     expect(
-        maps(&screen),
-        Expected::contract("the demo alone", [[true, false], [true, false]]),
+        (maps(&screen), screen.says(&["DemoMapMenu"])),
+        Expected::contract(
+            "the demo alone, and no word of another",
+            (
+                [[true, false], [true, false]],
+                ["MAP", "Demo"].map(str::to_owned).to_vec(),
+            ),
+        ),
     );
 }
 
