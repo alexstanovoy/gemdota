@@ -1118,11 +1118,10 @@ impl World {
         let Some(unit) = view.unit(id) else {
             return false;
         };
-        let is_of = |slot| view.player(slot).and_then(|player| player.unit) == Some(id);
         let ability = unit.channel.map(|channel| channel.ability);
         let mut kinds = dotaoss_core::UNIT_KINDS.iter();
         unit.statuses.bits & dotaoss_proto::StatusFlags::CHANNELLING != 0
-            && if view.teleports.iter().any(|teleport| is_of(teleport.slot)) {
+            && if unit.active_item == Some(dotaoss_proto::ItemSlot::TOWN_PORTAL) {
                 rules.keeps_teleport
             } else if ability.is_some() && kinds.any(|kind| kind.interact == ability) {
                 rules.keeps_interaction
