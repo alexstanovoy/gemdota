@@ -246,13 +246,14 @@ const fn others(shown: u32) -> Portrait {
     }
 }
 
-pub const FACE_STAGES: [(&str, Portrait); 9] = [
+pub const FACE_STAGES: [(&str, Portrait); 10] = [
     ("marci", Portrait::Selected(FACES[0].0)),
     ("templar_assassin", Portrait::Selected(FACES[1].0)),
     ("windrunner", Portrait::Selected(FACES[2].0)),
     ("vengefulspirit", Portrait::Selected(FACES[3].0)),
     ("bex", others(110)),
     ("bex_blinks", others(118)),
+    ("bex_between_blinks", others(145)),
     ("monkey_king", own(170)),
     ("monkey_king_blinks", own(178)),
     ("monkey_king_looks_again", own(190)),

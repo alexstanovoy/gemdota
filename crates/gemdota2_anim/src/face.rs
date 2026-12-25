@@ -106,7 +106,7 @@ impl Scene {
     /// What it asks of each control so many seconds after it began.
     pub fn play(&self, seconds: f32, apply: &mut dyn FnMut(Flex)) {
         let millionths = |number: f32| (f64::from(number) * 1e6) as i64;
-        self.0.sample_flex(seconds, |control, value, weight| {
+        sample_scene_monotone(&self.0, seconds, |control, value, weight| {
             apply(Flex {
                 channel: Channel::Expression,
                 controller: token(control),
@@ -115,6 +115,139 @@ impl Scene {
             });
         });
     }
+}
+
+/// Evaluate a VCD facial expression scene using Fritsch-Carlson monotone cubic Hermite (PCHIP)
+/// interpolation so rapid 30 fps blinks adjacent to multi-second flat holds never overshoot into
+/// unnatural eyelid/flex extremes.
+fn sample_scene_monotone(
+    scene: &heatel::face::Scene,
+    mut time: f32,
+    mut apply: impl FnMut(&str, f32, f32),
+) {
+    if let Some((start, end)) = scene.looping
+        && time >= end
+        && end > start
+    {
+        time = start + (time - end).rem_euclid(end - start);
+    }
+    for event in &scene.events {
+        if !(event.start..=event.end).contains(&time) {
+            continue;
+        }
+        let position = time - event.start;
+        let blend = ramp_weight(&event.ramp, position);
+        for track in &event.tracks {
+            if let Some(value) = track_value_monotone(&track.samples, position) {
+                apply(
+                    &track.name,
+                    track.min + value.clamp(0.0, 1.0) * (track.max - track.min),
+                    blend,
+                );
+            }
+        }
+    }
+}
+
+fn ramp_weight(keys: &[RampKey], time: f32) -> f32 {
+    let upper = keys.partition_point(|key| key.x <= time);
+    let previous = upper.checked_sub(1).and_then(|index| keys.get(index));
+    let weight = match (previous, keys.get(upper)) {
+        (Some(a), Some(b)) => {
+            let span = b.x - a.x;
+            if span <= 0.0 {
+                a.y
+            } else {
+                cubic_hermite(
+                    a.y,
+                    b.y,
+                    a.slope_out * span,
+                    b.slope_in * span,
+                    (time - a.x) / span,
+                )
+            }
+        }
+        (Some(a), None) | (None, Some(a)) => a.y,
+        (None, None) => 1.0,
+    };
+    weight.clamp(0.0, 1.0)
+}
+
+/// Monotone piecewise cubic Hermite (PCHIP) evaluation for non-uniformly spaced VCD keys.
+/// Guarantees zero overshoot on flat holds and local extrema while keeping C1 smooth ramps/blinks.
+fn track_value_monotone(keys: &[(f32, f32)], time: f32) -> Option<f32> {
+    if keys.is_empty() {
+        return None;
+    }
+    let upper = keys.partition_point(|&(at, _)| at <= time);
+    if upper == 0 {
+        return Some(keys[0].1);
+    }
+    if upper >= keys.len() {
+        return Some(keys[keys.len() - 1].1);
+    }
+    let i = upper - 1;
+    let (x0, y0) = keys[i];
+    let (x1, y1) = keys[upper];
+    let h = x1 - x0;
+    if h <= 0.0 || y0 == y1 {
+        return Some(y0);
+    }
+    let secant = (y1 - y0) / h;
+
+    let slope_at = |idx: usize| -> f32 {
+        let prev_sec = if idx > 0 {
+            let (xp, yp) = keys[idx - 1];
+            let hp = keys[idx].0 - xp;
+            (hp > 0.0).then_some((hp, (keys[idx].1 - yp) / hp))
+        } else {
+            None
+        };
+        let next_sec = if idx + 1 < keys.len() {
+            let (xn, yn) = keys[idx + 1];
+            let hn = xn - keys[idx].0;
+            (hn > 0.0).then_some((hn, (yn - keys[idx].1) / hn))
+        } else {
+            None
+        };
+        match (prev_sec, next_sec) {
+            (Some((h0, d0)), Some((h1, d1))) => {
+                if d0 * d1 <= 0.0 {
+                    0.0
+                } else {
+                    let w1 = 2.0 * h1 + h0;
+                    let w2 = h1 + 2.0 * h0;
+                    (w1 + w2) / (w1 / d0 + w2 / d1)
+                }
+            }
+            (None, Some((_, d))) | (Some((_, d)), None) => d,
+            (None, None) => 0.0,
+        }
+    };
+
+    let m0 = slope_at(i);
+    let m1 = slope_at(upper);
+    // Guarantee Fritsch-Carlson monotonicity condition even at endpoints: |m/secant| <= 3.
+    let clamp_slope = |m: f32| {
+        if m * secant <= 0.0 {
+            0.0
+        } else if m.abs() > 3.0 * secant.abs() {
+            3.0 * secant
+        } else {
+            m
+        }
+    };
+    let outgoing = clamp_slope(m0) * h;
+    let incoming = clamp_slope(m1) * h;
+    let u = ((time - x0) / h).clamp(0.0, 1.0);
+    let value = cubic_hermite(y0, y1, outgoing, incoming, u);
+    Some(value.clamp(y0.min(y1), y0.max(y1)))
+}
+
+fn cubic_hermite(a: f32, b: f32, outgoing: f32, incoming: f32, u: f32) -> f32 {
+    let u2 = u * u;
+    let u3 = u2 * u;
+    a + (b - a) * (3.0 * u2 - 2.0 * u3) + outgoing * (u3 - 2.0 * u2 + u) + incoming * (u3 - u2)
 }
 
 const ONE: i32 = 1 << 16;
@@ -163,6 +296,9 @@ struct Rule {
 pub struct FaceRig {
     controllers: Vec<Controller>,
     indices: BTreeMap<u32, usize>,
+    /// Stereo controller pairs (`left_<name>` + `right_<name>`) keyed by `token("<name>")`
+    /// when a model exposes split stereo controllers instead of a single mono controller.
+    stereo_pairs: BTreeMap<u32, [usize; 2]>,
     descriptions: Vec<String>,
     rules: Vec<Rule>,
 
@@ -214,6 +350,18 @@ impl FaceRig {
                 high: fixed(c.max)?,
             });
         }
+        let mut stereo_pairs = BTreeMap::new();
+        for (idx, c) in flex.controllers.iter().enumerate() {
+            if let Some(stem) = c.name.strip_prefix("left_") {
+                let right_name = format!("right_{stem}");
+                let stem_tok = token(stem);
+                if !indices.contains_key(&stem_tok)
+                    && let Some(&right_idx) = indices.get(&token(&right_name))
+                {
+                    stereo_pairs.insert(stem_tok, [idx, right_idx]);
+                }
+            }
+        }
         let mut depth = 0;
         let rules = flex
             .rules
@@ -223,6 +371,7 @@ impl FaceRig {
         Ok(Self {
             controllers,
             indices,
+            stereo_pairs,
             descriptions: flex.descs.clone(),
             rules,
 
@@ -498,20 +647,26 @@ impl<'a> FacePose<'a> {
             self.values.fill(PoseValue(0))
         }
         stream(&mut |input| {
-            let Some(&i) = self.rig.indices.get(&input.controller) else {
-                return;
-            };
             let value = convert(input.value_millionths);
             let weight = convert(input.weight_millionths);
-            let ctrl = &self.rig.controllers[i];
-            let old = self.values[i].0;
-            self.values[i].0 = match input.channel {
-                Channel::Expression => blend(old, value, weight.clamp(0, ONE)),
-                Channel::Viseme => old.saturating_add(mul(value, weight)),
-                Channel::Morph => {
-                    old.saturating_add(mul(blend(ctrl.low, ctrl.high, value.clamp(0, ONE)), weight))
-                }
+            let apply_one = |values: &mut [PoseValue], i: usize| {
+                let ctrl = &self.rig.controllers[i];
+                let old = values[i].0;
+                values[i].0 = match input.channel {
+                    Channel::Expression => blend(old, value, weight.clamp(0, ONE)),
+                    Channel::Viseme => old.saturating_add(mul(value, weight)),
+                    Channel::Morph => old.saturating_add(mul(
+                        blend(ctrl.low, ctrl.high, value.clamp(0, ONE)),
+                        weight,
+                    )),
+                };
             };
+            if let Some(&i) = self.rig.indices.get(&input.controller) {
+                apply_one(&mut self.values, i);
+            } else if let Some(&[left, right]) = self.rig.stereo_pairs.get(&input.controller) {
+                apply_one(&mut self.values, left);
+                apply_one(&mut self.values, right);
+            }
         });
         for (value, ctrl) in self.values.iter_mut().zip(&self.rig.controllers) {
             value.0 = value.0.clamp(ctrl.low, ctrl.high)
@@ -566,5 +721,90 @@ mod tests {
     fn a_scene_with_a_number_that_is_none_is_refused() {
         assert!(blinks(f32::NAN).is_none());
         assert!(blinks(f32::INFINITY).is_none());
+    }
+
+    #[test]
+    fn rapid_blink_adjacent_to_flat_hold_never_overshoots_eyelids() {
+        // Mirrors Dota 7029 hero idle VCDs (e.g. Marci & Bex): 30fps blink keys between
+        // multi-second neutral holds on a [-1, 1] eyeClosedAndLidRaiser track (0.5 == neutral 0.0).
+        let keys = [
+            [0.0, 0.5],
+            [2.0, 0.5],
+            [2.033, 0.45],
+            [2.067, 0.0],
+            [2.133, 0.0],
+            [2.167, 0.45],
+            [2.200, 0.5],
+            [6.0, 0.5],
+        ];
+        let lids = SceneControl {
+            name: "eyeClosedAndLidRaiser",
+            range: [-1.0, 1.0],
+            keys: &keys,
+        };
+        let idle = SceneMove {
+            span: [0.0, 6.0],
+            ramp: &[],
+            controls: [lids],
+        };
+        let scene = Scene::new(Some([0.0, 6.0]), [idle]).expect("scene");
+        for step in 0..=600 {
+            let t = step as f32 * 0.01;
+            let mut val = 0i64;
+            scene.play(t, &mut |flex| {
+                val = flex.value_millionths;
+            });
+            // Never exceeds neutral 0.0 (upperLidRaiser == 0%) anywhere in the loop!
+            assert!(
+                val <= 0,
+                "eyelid overshot neutral at t={t:.2}s: value_millionths={val}"
+            );
+            assert!(
+                val >= -1_000_000,
+                "eyelid below closed bound at t={t:.2}s: value_millionths={val}"
+            );
+            if t <= 2.0 || t >= 2.2 {
+                assert_eq!(val, 0, "flat hold must stay exactly neutral at t={t:.2}s");
+            }
+        }
+        // Mid-blink must still close fully.
+        let mut mid = 0i64;
+        scene.play(2.10, &mut |flex| mid = flex.value_millionths);
+        assert_eq!(mid, -1_000_000);
+    }
+
+    #[test]
+    fn stereo_vcd_tracks_drive_left_and_right_model_controllers() {
+        let rules = Rules {
+            controllers: vec![
+                heatel::face::Controller {
+                    name: "left_squint_stereo".into(),
+                    min: 0.0,
+                    max: 1.0,
+                },
+                heatel::face::Controller {
+                    name: "right_squint_stereo".into(),
+                    min: 0.0,
+                    max: 1.0,
+                },
+            ],
+            descs: vec!["left_squint".into(), "right_squint".into()],
+            rules: vec![(0, vec![Op::Fetch1(0)]), (1, vec![Op::Fetch1(1)])],
+        };
+        let rig = FaceRig::compile(&rules).expect("compile stereo rig");
+        let mut pose = FacePose::new(&rig);
+        pose.sample(None, |apply| {
+            apply(Flex {
+                controller: token("squint_stereo"),
+                channel: Channel::Expression,
+                value_millionths: 400_000,
+                weight_millionths: 1_000_000,
+            });
+        })
+        .expect("sample");
+        let left = pose.controller("left_squint_stereo").unwrap().0;
+        let right = pose.controller("right_squint_stereo").unwrap().0;
+        assert_eq!(left, right);
+        assert!((left - ((400_000_i64 * 65536 / 1_000_000) as i32)).abs() <= 2);
     }
 }

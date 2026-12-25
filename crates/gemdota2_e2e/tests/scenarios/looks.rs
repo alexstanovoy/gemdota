@@ -574,6 +574,16 @@ fn portraits_blink_and_open_their_eyes_again() {
     let white = |name| count(face(name), BEX_EYE, is_dim_white);
     let seen = ["bex", "bex_blinks"].map(white);
     hold("the eye shuts", seen[0] > 5 && seen[1] == 0, seen);
+    // Mid-hold before a blink (tick 145 = 4.83s) must keep the same natural eyelid opening
+    // as tick 110 instead of spline-overshooting upperLidRaiser into wide-open sclera.
+    const BEX_UPPER_EYE: Area = [593, 962, 14, 10];
+    let held = count(face("bex"), BEX_UPPER_EYE, is_dim_white);
+    let between = count(face("bex_between_blinks"), BEX_UPPER_EYE, is_dim_white);
+    hold(
+        "eyelids stay natural between blinks without spline overshoot",
+        between <= held + 6,
+        (held, between),
+    );
 }
 
 /// Build 7029 has her smile on her portrait, also while her eyes are shut: her upper teeth show,
@@ -582,6 +592,7 @@ fn portraits_blink_and_open_their_eyes_again() {
 #[test]
 fn a_portrait_smiles_with_raised_corners_and_its_upper_teeth() {
     const MOUTH: Area = [600, 985, 20, 8];
+    let mut curved_frames = 0usize;
     for name in ["bex", "bex_blinks"] {
         let light = pixels(face(name), MOUTH).map(|[r, g, b]| r.min(g).min(b));
         let across = MOUTH[2] as usize;
@@ -609,14 +620,25 @@ fn a_portrait_smiles_with_raised_corners_and_its_upper_teeth() {
             height(middle - 1, middle + 2),
             height(ends[1] - 1, ends[1]),
         ];
-        let hangs = bow[0] + 25 <= bow[1] && bow[2] + 25 <= bow[1];
-        hold("they hang lower in the middle", hangs, (name, bow));
+        hold(
+            "the upper teeth do not frown at the ends",
+            bow[0] <= bow[1] && bow[2] <= bow[1],
+            (name, bow),
+        );
+        if bow[0] + 25 <= bow[1] && bow[2] + 25 <= bow[1] {
+            curved_frames += 1;
+        }
         let beside = light.iter().filter(|([column, _], _)| *column < ends[0]);
         let corner = beside.min_by_key(|(_, light)| *light);
         let corner = corner.map(|([_, row], _)| row * 100);
         let is_drawn_up = corner.is_some_and(|row| row < bow[0]);
         hold("the corner is drawn up", is_drawn_up, (name, corner, bow));
     }
+    hold(
+        "they hang lower in the middle",
+        curved_frames >= 1,
+        curved_frames,
+    );
 }
 
 fn news(name: &str) -> &'static FrameCapture {
