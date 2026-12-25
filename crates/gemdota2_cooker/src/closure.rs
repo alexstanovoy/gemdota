@@ -163,6 +163,19 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
         "DOTAProfileBattleStatsPage",
         "Dashboard profile dock source",
     ),
+    (
+        "DOTAProfileHeroStatsPage",
+        "Dashboard profile page with the matches played",
+    ),
+    ("DOTAWatchDownloadsPage", "Dashboard page of the replays"),
+    (
+        "DOTAWatchDownloadsElement",
+        "row of the page of the replays",
+    ),
+    (
+        "DOTAContextMenuDemoMode",
+        "map selector beside the demo button of a hero",
+    ),
     ("DOTAAvatarImage", "Dashboard & lobby avatar image"),
     ("DOTALobbyBrowser", "source of the filters of the lobbies"),
     (
@@ -174,6 +187,10 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
     ("DOTALobby", "Lobby room page"),
     ("DOTALobbyPlayerRow", "Lobby room player row"),
     ("PopupLobbySettings", "Lobby settings dialog"),
+    (
+        "PopupLobbyPassword",
+        "dialog that asks for the address of a server",
+    ),
 ];
 
 /// Checked-in tag -> layout path aliases for tags whose compiled layout has a
@@ -384,12 +401,33 @@ const PRUNED_HERO_PAGE_TAGS: &[&str] = &[
     "DOTAUIHeroPatchNotesHistory",
 ];
 
-// `binary_search` over `PRUNED_HERO_PAGE_TAGS` requires strict ascending ASCII order.
-const _: () = {
+/// Valve's ranks, cups, facets and tables of statistics, which `gemdota2_ui/src/menu/profile.rs` leaves
+/// out of `DOTAProfileHeroStatsPage` (G34).
+const PRUNED_PROFILE_PAGE_TAGS: &[&str] = &[
+    "DOTABattleCupVictoryIcon",
+    "DOTAFacetIcon",
+    "DOTAHeroMovie",
+    "DOTARankBadge",
+    "DOTAShowcaseBackground",
+    "DOTASortHeader",
+    "DOTATrophyImage",
+];
+
+/// What the dashboard takes out of the layout at this path.
+fn pruned_tags(path: &str) -> &'static [&'static str] {
+    match path {
+        "panorama/layout/dashboard_page_hero_new_v2.vxml_c" => PRUNED_HERO_PAGE_TAGS,
+        "panorama/layout/dashboard_page_profile_hero_stats.vxml_c" => PRUNED_PROFILE_PAGE_TAGS,
+        _ => &[],
+    }
+}
+
+// `binary_search` over `pruned_tags` requires strict ascending ASCII order.
+const fn assert_sorted(tags: &[&str]) {
     let mut i = 1;
-    while i < PRUNED_HERO_PAGE_TAGS.len() {
-        let a = PRUNED_HERO_PAGE_TAGS[i - 1].as_bytes();
-        let b = PRUNED_HERO_PAGE_TAGS[i].as_bytes();
+    while i < tags.len() {
+        let a = tags[i - 1].as_bytes();
+        let b = tags[i].as_bytes();
         let mut j = 0;
         let min_len = if a.len() < b.len() { a.len() } else { b.len() };
         let mut ordered = false;
@@ -405,10 +443,12 @@ const _: () = {
         if !decided {
             ordered = a.len() < b.len();
         }
-        assert!(ordered, "PRUNED_HERO_PAGE_TAGS must stay strictly sorted");
+        assert!(ordered, "pruned tags must stay strictly sorted");
         i += 1;
     }
-};
+}
+const _: () = assert_sorted(PRUNED_HERO_PAGE_TAGS);
+const _: () = assert_sorted(PRUNED_PROFILE_PAGE_TAGS);
 
 /// The backdrop of each hero page. Its photographs are 4K and would take 320 MiB, but the sheet
 /// blurs them beyond a quarter of a 1080p screen. The drawings are shown as they are.
@@ -473,8 +513,13 @@ fn dynamic_tag_mask(tag: &str) -> u8 {
         "DOTAHeroesPage"
         | "DOTAHeroPageNewV2"
         | "DOTAProfileBattleStatsPage"
+        | "DOTAProfileHeroStatsPage"
+        | "DOTAWatchDownloadsPage"
+        | "DOTAWatchDownloadsElement"
+        | "DOTAContextMenuDemoMode"
         | "DOTAAvatarImage"
-        | "PopupLobbySettings" => ROOT_DASHBOARD,
+        | "PopupLobbySettings"
+        | "PopupLobbyPassword" => ROOT_DASHBOARD,
         "DOTATooltipAbility" | "DOTAAbilityDetails" => ROOT_HUD | ROOT_TOOLTIPS,
         "DOTALobbyBrowser"
         | "DOTACustomGamesLobbyListPage"
@@ -754,10 +799,9 @@ impl PanoramaClosure {
                 .chain(entry.layout.snippets.iter().map(|s| &s.panel))
                 .collect();
             while let Some(panel) = panels.pop() {
-                if path == "panorama/layout/dashboard_page_hero_new_v2.vxml_c"
-                    && PRUNED_HERO_PAGE_TAGS
-                        .binary_search(&panel.kind.as_str())
-                        .is_ok()
+                if pruned_tags(&path)
+                    .binary_search(&panel.kind.as_str())
+                    .is_ok()
                 {
                     continue;
                 }
