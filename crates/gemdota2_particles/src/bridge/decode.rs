@@ -259,6 +259,8 @@ fn includes_water(item: &Value) -> bool {
 fn extras(item: &Value) -> RendererExtras {
     let flag = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
     let scale = |key: &str| literal_vector(item, key).unwrap_or(Vec3::ONE);
+    let inputs = item.get("VisibilityInputs");
+    let camera_bias = inputs.and_then(|inputs| number(inputs, "m_flCameraBias"));
     RendererExtras {
         closed_loop: flag("m_bClosedLoop"),
         bloom_only: flag("m_bOnlyRenderInEffectsBloomPass"),
@@ -268,6 +270,7 @@ fn extras(item: &Value) -> RendererExtras {
         parts: model_parts(item),
         animation: flag("m_bAnimated").then(|| animation(item)).flatten(),
         visibility: visibility(item),
+        camera_bias: camera_bias.unwrap_or(0.0),
         shadeless: flag("m_bDisableShadows"),
     }
 }
@@ -340,7 +343,6 @@ fn visibility(item: &Value) -> Option<VisibilityInputs> {
     Some(VisibilityInputs {
         point: usize::try_from(point).ok().and_then(CpIndex::new)?,
         radius: value("m_flProxyRadius", 1.0),
-        bias: value("m_flCameraBias", 0.0),
         share: [value("m_flInputMin", 0.0), value("m_flInputMax", 1.0)],
         alpha: [
             value("m_flAlphaScaleMin", 0.0),

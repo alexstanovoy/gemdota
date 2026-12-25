@@ -587,7 +587,6 @@ fn glow(center: [f32; 3], change: impl FnOnce(&mut VisibilityProxy)) -> SpriteDr
     let mut proxy = VisibilityProxy {
         center,
         radius: 0.25,
-        bias: 0.0,
         share: [0.0, 1.0],
         alpha: [0.0, 1.0],
         size: [1.0, 1.0],
@@ -674,20 +673,22 @@ fn a_glow_over_everything_dims_as_a_wall_hides_the_point_it_comes_from() {
     assert_color(shown(&half), drawn(&half, faint));
 }
 
-/// The square stands its radius before its point, so the surface a glow sits in does not hide it.
+/// The square stands its radius before its point, so the surface a glow sits in does not hide it. How
+/// far before that surface the glow itself is drawn makes no difference to it.
 #[test]
 fn a_glow_just_under_a_surface_is_in_sight() {
     let all = [particle([0.0; 2], 1.0)];
-    let shown = |change: fn(&mut VisibilityProxy)| {
-        let draw = glow([0.0; 3], change);
+    let shown = |radius, depth_bias| {
+        let mut draw = glow([0.0; 3], |proxy| proxy.radius = radius);
+        draw.look.ignore_depth = depth_bias == 0.0;
+        draw.look.depth_bias = depth_bias;
         paint_among(&[(EVERYWHERE, 0.3)], &[(&Strip::plain(WHITE), &all, draw)]).at([0.0; 2])
     };
-    assert_color(shown(|proxy| proxy.radius = 0.4), [255; 3]);
-    assert_color(shown(|proxy| proxy.radius = 0.2), [0; 3]);
-    assert_color(
-        shown(|proxy| [proxy.radius, proxy.bias] = [0.2, 0.2]),
-        [255; 3],
-    );
+    assert_color(shown(0.4, 0.0), [255; 3]);
+    assert_color(shown(0.2, 0.0), [0; 3]);
+    assert_color(shown(0.4, 0.5), [255; 3]);
+    assert_color(shown(0.4, 0.1), [0; 3]);
+    assert_color(shown(0.2, 0.5), [0; 3]);
 }
 
 /// The scales run between the two shares its asset names and hold beyond them.

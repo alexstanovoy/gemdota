@@ -36,7 +36,7 @@ const PROXY_LEAST_PIXELS = 1.77;
 fn share_in_sight() -> f32 {
     let eye = vec3f(frame.eye.xyz) / 65536.0;
     let toward_eye = unit(eye - style.proxy.xyz, vec3f(0.0));
-    let middle = frame.camera * vec4f(style.proxy.xyz + toward_eye * (style.proxy.w + style.sight_range.z), 1.0);
+    let middle = frame.camera * vec4f(style.proxy.xyz + toward_eye * style.proxy.w, 1.0);
     if middle.w <= 0.0 {
         return 0.0;
     }

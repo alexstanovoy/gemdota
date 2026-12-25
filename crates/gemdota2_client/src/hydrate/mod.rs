@@ -625,7 +625,7 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                 lit: renderer.extras.lit,
                 ignore_depth: look.no_depth_test,
                 bloom_only: renderer.extras.bloom_only,
-                depth_bias: settled(&look.depth_bias, 0.0),
+                depth_bias: settled(&look.depth_bias, 0.0) + renderer.extras.camera_bias,
                 playback: SheetPlayback {
                     rate: if look.animate_in_fps {
                         SheetRate::Frames(look.animation_rate)
@@ -638,7 +638,6 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                 visibility: renderer.extras.visibility.map(|inputs| VisibilityProxy {
                     center: [0.0; 3],
                     radius: inputs.radius,
-                    bias: inputs.bias,
                     share: inputs.share,
                     alpha: inputs.alpha,
                     size: inputs.size,

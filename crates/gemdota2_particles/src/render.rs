@@ -53,6 +53,9 @@ pub struct RendererExtras {
     /// Its models cast no shadow.
     pub shadeless: bool,
     pub visibility: Option<VisibilityInputs>,
+    /// World units it is drawn nearer to the camera than it is, so that the body it glows on does not
+    /// cut into it. Below nothing it is drawn behind that.
+    pub camera_bias: f32,
 }
 
 /// Which mesh groups of its model a particle shows. A number the model has nothing for leaves it
@@ -151,8 +154,6 @@ impl ModelAnimation {
 pub struct VisibilityInputs {
     pub point: CpIndex,
     pub radius: f32,
-    /// World units the square is moved toward the camera.
-    pub bias: f32,
     /// The shares in sight that give the scales their first and their second value.
     pub share: [f32; 2],
     pub alpha: [f32; 2],
@@ -174,6 +175,7 @@ impl Default for RendererExtras {
             animation: None,
             shadeless: false,
             visibility: None,
+            camera_bias: 0.0,
         }
     }
 }

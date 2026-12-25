@@ -1143,8 +1143,6 @@ pub struct VisibilityProxy {
     pub center: [f32; 3],
     /// Half its diagonal, and how far it stands before its point.
     pub radius: f32,
-    /// World units it is moved further toward the camera.
-    pub bias: f32,
     /// The shares in sight that give the scales their first and their second value.
     pub share: [f32; 2],
     pub alpha: [f32; 2],

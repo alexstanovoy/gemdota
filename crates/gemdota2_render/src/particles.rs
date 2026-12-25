@@ -639,7 +639,7 @@ fn sprite_style(
         let radius = if has_depth { proxy.radius } else { 0.0 };
         sight = [
             [x, y, z, radius],
-            [proxy.share[0], proxy.share[1], proxy.bias, 0.0],
+            [proxy.share[0], proxy.share[1], 0.0, 0.0],
             [proxy.alpha[0], proxy.size[0], proxy.alpha[1], proxy.size[1]],
         ];
         if !has_depth {
@@ -1470,9 +1470,7 @@ fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
                 &proxy.alpha,
                 &proxy.size,
             ];
-            proxy.radius > 0.0
-                && finite(&[proxy.radius, proxy.bias])
-                && ranges.into_iter().all(finite)
+            proxy.radius > 0.0 && proxy.radius.is_finite() && ranges.into_iter().all(finite)
         })
         && mix(&look.base)
         && look.layer.is_none_or(|l| {
