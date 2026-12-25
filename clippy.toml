@@ -5,7 +5,6 @@ disallowed-methods = [
     "std::time::SystemTime::elapsed",
     "rustix::time::clock_gettime",
     "std::hash::RandomState::new",
-    "rand::thread_rng",
     "rand::rng",
     "rand::random",
     "getrandom::fill",
