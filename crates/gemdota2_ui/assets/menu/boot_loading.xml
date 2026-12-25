@@ -9,10 +9,8 @@
         <Panel id="DotaPreLoadingRootVignette" />
         <Panel id="BootLoadingCard" class="BootLoadingCard">
             <Label id="BootLoadingTitle" class="BootLoadingTitle" text="#DotaOSS_Boot_Title" />
-            <Label id="MatchLoadingTitle" class="BootLoadingTitle" text="#DotaOSS_Boot_MatchTitle" />
             <ProgressBar id="BootShaderProgressBar" class="BootShaderProgressBar" min="0" max="100" value="0" />
             <Label id="BootShaderProgressLabel" class="BootShaderProgressLabel" text="#DotaOSS_Boot_CompilingShaders" />
-            <Label id="MatchLoadingProgressLabel" class="BootShaderProgressLabel" text="#DotaOSS_Boot_LoadingFiles" />
         </Panel>
     </Panel>
 </root>

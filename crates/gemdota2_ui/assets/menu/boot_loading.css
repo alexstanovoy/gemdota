@@ -49,13 +49,3 @@
     letter-spacing: 1px;
     text-shadow: 0px 0px 6px 1.0 #29354155;
 }
-#MatchLoadingTitle,
-#MatchLoadingProgressLabel,
-.LoadsMatch #BootLoadingTitle,
-.LoadsMatch #BootShaderProgressLabel {
-    visibility: collapse;
-}
-.LoadsMatch #MatchLoadingTitle,
-.LoadsMatch #MatchLoadingProgressLabel {
-    visibility: visible;
-}

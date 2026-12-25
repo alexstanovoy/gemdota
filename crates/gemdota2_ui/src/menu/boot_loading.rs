@@ -17,8 +17,8 @@ fn embedded_css(path: &str) -> Option<&'static str> {
 pub struct BootLoading {
     ui: Ui,
     progress_bar: PanelId,
+    title: PanelId,
     progress_label: PanelId,
-    files_label: PanelId,
     last_progress: Option<Progress>,
 }
 
@@ -37,12 +37,12 @@ impl BootLoading {
         let ui = stock.mount_with_styles(doc, embedded_css)?;
         let progress_bar = ui.named("BootShaderProgressBar")?;
         let progress_label = ui.named("BootShaderProgressLabel")?;
-        let files_label = ui.named("MatchLoadingProgressLabel")?;
+        let title = ui.named("BootLoadingTitle")?;
         Ok(Self {
             ui,
             progress_bar,
+            title,
             progress_label,
-            files_label,
             last_progress: None,
         })
     }
@@ -64,12 +64,18 @@ impl BootLoading {
         if self.last_progress == Some(next) {
             return Ok(false);
         }
-        let (label, name, ready, total) = match next {
-            Progress::Shaders(ready, total) => (self.progress_label, "compiled", ready, total),
-            Progress::Files(ready, total) => (self.files_label, "loaded", ready, total),
+        // The layout has the words for shaders.
+        let (words, ready, total) = match next {
+            Progress::Shaders(ready, total) => ([None; 2], ready, total),
+            Progress::Files(ready, total) => {
+                let words = ["DotaOSS_Boot_MatchTitle", "DotaOSS_Boot_LoadingFiles"];
+                (words.map(Some), ready, total)
+            }
         };
-        let is_match = matches!(next, Progress::Files(..));
-        self.ui.toggle(self.ui.root(), "LoadsMatch", is_match)?;
+        for (label, words) in [self.title, self.progress_label].into_iter().zip(words) {
+            let words = words.map(|words| self.ui.token(words)).transpose()?;
+            self.ui.set_token(label, words)?;
+        }
         let ratio_raw = if total == 0 {
             1 << 16
         } else {
@@ -77,7 +83,8 @@ impl BootLoading {
         };
         self.ui
             .set_progress(self.progress_bar, Some(Ratio::from_raw(ratio_raw as i32)))?;
-        self.ui.number(label, name, ready as i32)?;
+        let label = self.progress_label;
+        self.ui.number(label, "ready", ready as i32)?;
         self.ui.number(label, "total", total as i32)?;
         self.last_progress = Some(next);
         Ok(true)
