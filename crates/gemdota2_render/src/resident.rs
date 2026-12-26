@@ -1680,8 +1680,13 @@ impl Resident {
             added.push(DrawEntry {
                 key: ResidentDrawKey {
                     stage: stage as u8,
+                    // Draw opaque terrain and static props (layer 0) before opaque skinned units
+                    // (layer 1) so translucent unit finishes (e.g. Finish::Invisible via unit_color
+                    // alpha blending) composite over the rendered ground instead of empty HDR clear.
                     layer: if stage == Stage::Transparent {
                         layer
+                    } else if stage == Stage::Opaque {
+                        u16::from(family == VertexFamily::Skinned)
                     } else {
                         0
                     },
