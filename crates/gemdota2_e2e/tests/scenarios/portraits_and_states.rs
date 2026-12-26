@@ -261,7 +261,12 @@ fn recording() -> &'static PortraitRecording {
                 let frame = bh.frame();
                 let obs = frame.hero(SlotId(0)).expect("bh").observation();
                 if (obs.statuses.bits & StatusFlags::INVISIBLE) != 0 {
-                    bh_invis_tick = Some(frame.header().tick);
+                    // Advance 45 ticks (1.5s) past fade-in so the Shadow Walk smoke burst has
+                    // completely dissipated and Bounty Hunter's clear-glass translucency is unobstructed.
+                    for _ in 0..45 {
+                        Client::step(&mut bh, &mut np);
+                    }
+                    bh_invis_tick = Some(bh.frame().header().tick);
                     break;
                 }
             }
@@ -679,6 +684,35 @@ fn dead_selected_unit_portrait_flashes_desaturates_and_keeps_frozen_3d_portrait(
     let flash_green_pulse = (flash_rgb[1] - flash_rgb[0]) - (settled_rgb[1] - settled_rgb[0]);
     let hud_flash_diff = rect_mean_diff(flash, settled, [700, 910, 1220, 1060]);
 
+    // Tight band around live Dota 7029 dead portrait brightness (~29.5 mean left of respawn
+    // digits): dim enough that #DeathGradient crimson dominates the lower dead portrait, never
+    // bright teal (~80) and never pitch black.
+    let settled_luma = luma(settled_rgb);
+    let enemy_luma = luma(enemy_rgb);
+    let settled_in_dota_band = (15.0..=45.0).contains(&settled_luma);
+    let enemy_in_dota_band = (15.0..=45.0).contains(&enemy_luma);
+    // Verify `#DeathGradient` crimson wash is visible across the lower third of the dead portrait.
+    let lower_dead_red_tint = {
+        let p = find_panel(settled, "portraitHUD").expect("visible portraitHUD");
+        let [w, h] = settled.meta.viewport;
+        let x0 = ((p.rect_q6[0] >> 6).max(0) as u32).min(w);
+        let y0 = ((p.rect_q6[1] >> 6).max(0) as u32).min(h);
+        let pw = ((p.rect_q6[2] >> 6).max(0) as u32).min(w - x0);
+        let ph = ((p.rect_q6[3] >> 6).max(0) as u32).min(h - y0);
+        let mut r_sum = 0.0f64;
+        let mut g_sum = 0.0f64;
+        let mut n = 0.0f64;
+        for y in (y0 + (ph * 3) / 4)..(y0 + ph.saturating_sub(2)) {
+            for x in (x0 + pw / 8)..(x0 + (pw * 7) / 8) {
+                let idx = ((y * w + x) * 4) as usize;
+                r_sum += f64::from(settled.rgba8[idx]);
+                g_sum += f64::from(settled.rgba8[idx + 1]);
+                n += 1.0;
+            }
+        }
+        (r_sum - g_sum) / n.max(1.0) > 8.0
+    };
+
     expect(
         (
             has_class(flash, "center_block", "UnitDead"),
@@ -688,13 +722,16 @@ fn dead_selected_unit_portrait_flashes_desaturates_and_keeps_frozen_3d_portrait(
             has_class(enemy, "center_block", "UnitDead"),
             !has_class(enemy, "center_block", "LocalHeroDead"),
             settled_red_bias < alive_red_bias - 8.0,
-            luma(settled_rgb) > 15.0,
-            luma(enemy_rgb) > 15.0,
+            settled_in_dota_band,
+            enemy_in_dota_band,
+            lower_dead_red_tint,
             flash_green_pulse > 12.0 && hud_flash_diff > 6.0,
         ),
         Expected::contract(
-            "dead own hero sets .UnitDead + .LocalHeroDead (visible DeathHUDPulse emerald flash then desaturated frozen 3D portrait), while dead enemy sets .UnitDead without .LocalHeroDead",
-            (true, true, true, true, true, true, true, true, true, true),
+            "dead own hero sets .UnitDead + .LocalHeroDead with emerald flash then dimmed desaturated 3D portrait matching build 7029 brightness (~29.5) and #DeathGradient crimson wash, while dead enemy sets .UnitDead without .LocalHeroDead",
+            (
+                true, true, true, true, true, true, true, true, true, true, true,
+            ),
         ),
     );
 }

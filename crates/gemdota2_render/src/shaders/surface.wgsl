@@ -441,7 +441,13 @@ fn finish(slot: GpuSlot, color: vec4f, n: vec3f, eye: vec3f, light: vec3f) -> ve
     var rgb = color.rgb;
     var opacity = 1.0;
     switch mode {
-        case 1u: { rgb = gray * tint + rim * tint; opacity = slot.response.y; }
+        case 1u: {
+            let ndoth = saturate(dot(n, normalize(light + eye)));
+            let glass = pow(max(ndoth, 1e-6), 16.0) * 0.45;
+            let vis = select(0.0, 1.0, slot.response.y > 0.0);
+            rgb = vec3f(gray * 0.65 + 0.38) * tint + (rim + glass) * tint;
+            opacity = saturate(slot.response.y + (rim * 0.45 + glass * 0.35) * vis);
+        }
         case 2u: { rgb = (color.rgb + rim) * tint; opacity = slot.response.y; }
         case 3u: { rgb = gray * tint; }
         case 4u: {

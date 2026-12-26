@@ -5644,7 +5644,8 @@ impl Client {
             .and_then(|(frame, unit)| self.cast.form_of(unit, frame));
         let inspected_match_unit_name: Option<String> = inspected_match_unit
             .and_then(|obs| {
-                obs.template
+                let players = snap.frame.as_ref().map_or(&[][..], |f| f.players());
+                cast::displayed_template_of(obs, players)
                     .and_then(|t| t.key())
                     .or_else(|| obs.hero.and_then(dotaoss_core::hero_def).map(|d| d.key))
                     .map(str::to_owned)
@@ -6336,11 +6337,11 @@ impl Client {
                     };
                     let window = part.unwrap_or([[1.0; 2], [0.0; 2]]);
                     let seconds = portrait_anim_time.0 as f64 / 1_000_000.0;
-                    let background = portrait.and_then(|p| {
+                    let mut background = portrait.and_then(|p| {
                         resolve_portrait_background(pack, assets, p, window, seconds)
                     });
                     let opaque_bg = background.is_some();
-                    let (pview, clear_color) = if let Some(p) = portrait {
+                    let (mut pview, clear_color) = if let Some(p) = portrait {
                         if let Some(part) = part {
                             view::square_portrait_view(p, part, sample, opaque_bg)
                         } else {
@@ -6356,6 +6357,15 @@ impl Client {
                             opaque_bg,
                         )
                     };
+                    if portrait_dead {
+                        // Build 7029 dims dead 3D portraits before Panorama applies `.UnitDead`
+                        // (`brightness: 2; saturation: .5; wash-color: #5Bddcc`) and `#DeathGradient`.
+                        const DEAD_PORTRAIT_EXPOSURE: f32 = 0.23;
+                        pview.exposure *= DEAD_PORTRAIT_EXPOSURE;
+                        if let Some(bg) = &mut background {
+                            bg.intensity *= DEAD_PORTRAIT_EXPOSURE;
+                        }
+                    }
                     if !isolated_actors.is_empty() {
                         active_portrait_panels.insert(panel.panel_id);
                     }

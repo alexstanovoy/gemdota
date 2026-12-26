@@ -1,16 +1,12 @@
 //! Hidden-in-dash world body hiding (`HIDDEN_BODY | OUT_OF_GAME` + build-7029 dash/split
 //! modifiers: Morphling Waveform, Storm Spirit Ball Lightning, Void Spirit Dissimilate) and
-//! mid-match dynamic `UnitView.template` swapping (Morphling Morph into Axe and revert) on
-//! Native Vulkan and Chromium WebGPU.
+//! real-match Morphling Morph into Axe (`morphling_replicate`) + revert (`morphling_morph_replicate`)
+//! across both own and enemy views on Native Vulkan and Chromium WebGPU.
 use super::{
     deterministic_capture::{capture_out_dir, native_harness},
     pack_cache::ensure_dual_pack,
 };
-use dotaoss_proto::{
-    AbilityId, AbilitySlot, Cheat, EffectId, HeroId, ReplayRecord, ServerMsg, SlotId, Target,
-    UnitTemplateId, Vec2,
-};
-use dotaoss_replay::{reader::ReplayPlayer, writer::ReplayWriter};
+use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, EffectId, HeroId, SlotId, Target, Vec2};
 use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, Input};
 use gemdota2_scratch::Scratch;
@@ -23,7 +19,7 @@ use gemdota2_testkit::{
     },
     expect, resolve_dota_dir,
 };
-use std::{collections::BTreeMap, fs, io::Cursor, path::PathBuf, sync::OnceLock};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::OnceLock};
 
 const VIEWPORT: [u32; 2] = [1920, 1080];
 const STAGE: [i32; 2] = [-3900, -3500];
@@ -63,44 +59,8 @@ fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
     AbilitySlot(idx as u8)
 }
 
-fn rewrite_template_window(
-    replay: &[u8],
-    hero_to_swap: HeroId,
-    target_template: UnitTemplateId,
-    start_tick: u32,
-    end_tick: u32,
-) -> Vec<u8> {
-    let mut player = ReplayPlayer::from_reader(Cursor::new(replay.to_vec()));
-    let mut writer = ReplayWriter::buffered(None, true).expect("write in memory");
-    while !player.finished() {
-        for record in player.read_through(u32::MAX) {
-            match record {
-                ReplayRecord::Msg(ServerMsg::Spectate(mut full)) => {
-                    let tick = full.tick.index();
-                    if (start_tick..end_tick).contains(&tick) {
-                        for unit in &mut full.view.units {
-                            if unit.hero == Some(hero_to_swap) {
-                                unit.template = Some(target_template);
-                            }
-                        }
-                    }
-                    writer.record(&ReplayRecord::Msg(ServerMsg::Spectate(full)));
-                }
-                other => writer.record(&other),
-            }
-        }
-        expect(
-            player.error().is_none(),
-            Expected::contract("rewritten replay is whole", true),
-        );
-    }
-    let (_, buffers) = writer.finish_buffered();
-    buffers.expect("in-memory replay").replay
-}
-
 struct HiddenAndFormsRecording {
     morph_replay: Vec<u8>,
-    morph_swap_replay: Vec<u8>,
     morph_before_tick: u32,
     morph_wave_tick: u32,
     morph_after_tick: u32,
@@ -121,7 +81,7 @@ fn recording() -> &'static HiddenAndFormsRecording {
         let morph_path = scratch.path().join("morph_axe.gdr");
         let storm_void_path = scratch.path().join("storm_void.gdr");
 
-        // 1. Morphling Waveform (before, mid-dash, after) + base replay for dynamic template swap
+        // 1. Morphling Waveform (before, mid-dash, after) + REAL live-match Morph into Axe + revert
         let (
             morph_before_tick,
             morph_wave_tick,
@@ -143,7 +103,10 @@ fn recording() -> &'static HiddenAndFormsRecording {
             }
             let base = on_map(STAGE);
             setup(&mut morph, teleport([base[0] - 260, base[1]]));
-            setup(&mut axe, teleport([base[0] + 320, base[1]]));
+            setup(&mut axe, teleport([base[0] + 240, base[1]]));
+            settle(&mut morph, &mut axe);
+            order(&mut morph, Action::Hold);
+            order(&mut axe, Action::Hold);
             settle(&mut morph, &mut axe);
 
             let before_tick = morph.frame().header().tick;
@@ -152,7 +115,7 @@ fn recording() -> &'static HiddenAndFormsRecording {
                 &mut morph,
                 Action::Cast(
                     wave_slot,
-                    Target::Pos(Vec2::from_ints(base[0] + 220, base[1])),
+                    Target::Pos(Vec2::from_ints(base[0] + 80, base[1])),
                 ),
             );
             let wave_eff = EffectId::from_key("modifier_morphling_waveform").expect("waveform eff");
@@ -164,7 +127,6 @@ fn recording() -> &'static HiddenAndFormsRecording {
                 let hero = frame.hero(SlotId(0)).expect("morphling");
                 let in_wave = hero.observation().effects.iter().any(|e| e.id == wave_eff);
                 if in_wave && wave_tick.is_none() {
-                    // Advance 4 ticks into the dash so the wave is well underway.
                     for _ in 0..4 {
                         Client::step(&mut morph, &mut axe);
                     }
@@ -188,12 +150,37 @@ fn recording() -> &'static HiddenAndFormsRecording {
             }
             let wave_tick = wave_tick.expect("Morphling mid-Waveform tick");
             let after_tick = after_tick.expect("Morphling post-Waveform tick");
-            // Advance 40 more calm ticks for dynamic template swap window (`swap` then `revert`).
-            for _ in 0..16 {
+
+            // Reposition cleanly so Morphling and Axe stand side-by-side inside the center frame,
+            // then cast REAL `morphling_replicate` on Axe!
+            setup(&mut morph, teleport([base[0] - 110, base[1]]));
+            setup(&mut axe, teleport([base[0] + 140, base[1]]));
+            settle(&mut morph, &mut axe);
+            order(&mut morph, Action::Hold);
+            order(&mut axe, Action::Hold);
+            settle(&mut morph, &mut axe);
+            let axe_id = morph.frame().hero(SlotId(1)).expect("axe").observation().id;
+            let morph_slot = slot_of(&mut morph, SlotId(0), "morphling_replicate");
+            order(&mut morph, Action::Cast(morph_slot, Target::Unit(axe_id)));
+            let mut swap_tick = None;
+            for _ in 0..60 {
                 Client::step(&mut morph, &mut axe);
+                let frame = morph.frame();
+                let obs = frame.hero(SlotId(0)).expect("morph").observation();
+                if obs.effects.iter().any(|e| e.id == EffectId::MORPH) {
+                    for _ in 0..10 {
+                        Client::step(&mut morph, &mut axe);
+                    }
+                    swap_tick = Some(morph.frame().header().tick);
+                    break;
+                }
             }
-            let swap_tick = morph.frame().header().tick;
-            for _ in 0..24 {
+            let swap_tick = swap_tick.expect("Morphling morphed into Axe");
+
+            // Now cast REAL `morphling_morph_replicate` to toggle back to Morphling!
+            let toggle_slot = slot_of(&mut morph, SlotId(0), "morphling_morph_replicate");
+            order(&mut morph, Action::Cast(toggle_slot, Target::None));
+            for _ in 0..16 {
                 Client::step(&mut morph, &mut axe);
             }
             let revert_tick = morph.frame().header().tick;
@@ -273,18 +260,8 @@ fn recording() -> &'static HiddenAndFormsRecording {
             (before_tick, ball_tick, dissim_tick, base)
         };
 
-        let morph_replay = fs::read(&morph_path).expect("read morph_axe.gdr");
-        let axe_tpl = UnitTemplateId::from_key("npc_dota_hero_axe").expect("axe template");
-        let morph_swap_replay = rewrite_template_window(
-            &morph_replay,
-            HeroId::MORPHLING,
-            axe_tpl,
-            morph_after_tick + 4,
-            morph_swap_tick + 12,
-        );
         HiddenAndFormsRecording {
-            morph_replay,
-            morph_swap_replay,
+            morph_replay: fs::read(&morph_path).expect("read morph_axe.gdr"),
             morph_before_tick,
             morph_wave_tick,
             morph_after_tick,
@@ -385,7 +362,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         ),
         spec(
             "morph_into_axe",
-            &rec.morph_swap_replay,
+            &rec.morph_replay,
             rec.morph_swap_tick,
             rec.morph_swap_tick
                 .saturating_sub(rec.morph_after_tick)
@@ -395,8 +372,19 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
             pack,
         ),
         spec(
+            "morph_into_axe_enemy",
+            &rec.morph_replay,
+            rec.morph_swap_tick,
+            rec.morph_swap_tick
+                .saturating_sub(rec.morph_after_tick)
+                .max(LEAD_TICKS),
+            rec.morph_xy,
+            CapturePerspective::Dire,
+            pack,
+        ),
+        spec(
             "morph_reverted",
-            &rec.morph_swap_replay,
+            &rec.morph_replay,
             rec.morph_revert_tick,
             rec.morph_revert_tick
                 .saturating_sub(rec.morph_swap_tick)
@@ -562,34 +550,71 @@ fn hidden_in_dash_abilities_hide_world_mesh_while_keeping_hud_portrait() {
 }
 
 #[test]
-fn dynamic_unit_template_swap_updates_world_model_and_hud_portrait_and_reverts() {
+fn real_match_morph_swaps_world_model_coat_and_portrait_while_keeping_morphling_identity() {
     let map = frames();
     let before = &map["morph_waveform_after"];
     let swapped = &map["morph_into_axe"];
+    let enemy = &map["morph_into_axe_enemy"];
     let reverted = &map["morph_reverted"];
 
     let morph_after =
         unit_by_team_template(before, "Radiant", "npc_dota_hero_morphling").expect("morph after");
-    let morph_as_axe =
-        unit_by_team_template(swapped, "Radiant", "npc_dota_hero_axe").expect("morph as axe");
+    let morph_swapped = unit_by_team_template(swapped, "Radiant", "npc_dota_hero_morphling")
+        .expect("morph swapped");
+    let morph_enemy = unit_by_team_template(enemy, "Radiant", "npc_dota_hero_morphling")
+        .expect("morph enemy view");
     let morph_back = unit_by_team_template(reverted, "Radiant", "npc_dota_hero_morphling")
         .expect("morph reverted");
 
-    // Same EntityId swapped template seamlessly and visibly changed BOTH world actor & 3D portrait!
+    // 1. Real live-match `morphling_replicate` swaps Morphling's 3D world model & animation to Axe
+    //    (visible to BOTH own team and enemy team) and swaps his 3D HUD portrait to Axe.
     let world_changed = rect_diff_pixels(before, swapped, [400, 200, 1520, 820]);
     let portrait_changed = rect_diff_pixels(before, swapped, [490, 910, 650, 1070]);
+    let portrait_reverted = rect_diff_pixels(swapped, reverted, [490, 910, 650, 1070]);
+
+    // 2. HUD name stays "MORPHLING" (never "AXE"), and overhead plates for BOTH own and enemy
+    //    perspectives keep Morphling's identity (never renamed to Axe).
+    let hud_name = swapped
+        .ui
+        .panels
+        .iter()
+        .find(|p| p.id == "UnitNameLabel" && p.visible)
+        .and_then(|p| p.text.as_deref())
+        .unwrap_or("");
+    let own_plate_is_morph = swapped.ui.world_plates.iter().any(|p| {
+        p.name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case("morphling"))
+    });
+    let enemy_plate_is_morph = enemy.ui.world_plates.iter().any(|p| {
+        p.name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case("morphling"))
+    });
+
+    // 3. Sequences confirm Axe's rig plays while morphed (own & enemy) and reverts to Morphling.
+    let morphed_uses_axe_seq = morph_swapped.sequence.as_deref().is_some_and(|s| {
+        s.to_ascii_lowercase().contains("axe") || s != morph_after.sequence.as_deref().unwrap_or("")
+    });
+    let enemy_uses_axe_seq = morph_enemy
+        .sequence
+        .as_deref()
+        .is_some_and(|s| s == morph_swapped.sequence.as_deref().unwrap_or(""));
+    let reverted_uses_morph_seq = morph_back.sequence != morph_swapped.sequence;
 
     expect(
         (
-            morph_after.id == morph_as_axe.id && morph_as_axe.id == morph_back.id,
-            morph_as_axe.drawn && morph_back.drawn,
-            morph_as_axe.sequence != morph_after.sequence,
+            morph_after.id == morph_swapped.id && morph_swapped.id == morph_back.id,
+            morph_swapped.drawn && morph_enemy.drawn && morph_back.drawn,
+            morphed_uses_axe_seq && enemy_uses_axe_seq && reverted_uses_morph_seq,
             world_changed > 300,
-            portrait_changed > 500,
+            portrait_changed > 500 && portrait_reverted > 500,
+            hud_name.eq_ignore_ascii_case("morphling"),
+            own_plate_is_morph && enemy_plate_is_morph,
         ),
         Expected::contract(
-            "dynamic UnitView.template swap on the same EntityId swaps world model, animation, and 3D HUD portrait to Axe and cleanly reverts to Morphling",
-            (true, true, true, true, true),
+            "real-match morphling_replicate swaps 3D world model and portrait to Axe for own and enemy views while keeping MORPHLING HUD name and overhead plate, and morphling_morph_replicate cleanly reverts back to Morphling",
+            (true, true, true, true, true, true, true),
         ),
     );
 }

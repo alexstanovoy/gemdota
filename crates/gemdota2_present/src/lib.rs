@@ -2199,10 +2199,10 @@ impl Presenter {
             let style = if !offscreen_flag && self.client.unit_is_invisible(key) {
                 gemdota2_render::Style {
                     finish: gemdota2_render::Finish::Invisible,
-                    tint: [0.85, 0.92, 1.0, 1.0],
-                    opacity: 0.38,
-                    rim: 0.65,
-                    exponent: 2.2,
+                    tint: [0.88, 0.96, 1.0, 1.0],
+                    opacity: 0.16,
+                    rim: 0.95,
+                    exponent: 2.0,
                     outline: [0.0; 4],
                 }
             } else {
