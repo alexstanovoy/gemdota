@@ -1,0 +1,3 @@
+# Build 7029 finite unit-lifetime modifiers driving #xp.ShowLifetimeBar (priority order).
+modifier_kill
+modifier_illusion

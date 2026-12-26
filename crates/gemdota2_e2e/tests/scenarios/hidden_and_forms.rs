@@ -89,7 +89,10 @@ fn rewrite_template_window(
                 other => writer.record(&other),
             }
         }
-        assert!(player.error().is_none(), "rewritten replay is whole");
+        expect(
+            player.error().is_none(),
+            Expected::contract("rewritten replay is whole", true),
+        );
     }
     let (_, buffers) = writer.finish_buffered();
     buffers.expect("in-memory replay").replay

@@ -1265,7 +1265,6 @@ fn death_animation_corpse_live_replay_parity_unpickable_decay_and_respawn() {
 #[test]
 fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for_muerta() {
     use dotaoss_proto::{Cheat, HeroId, ItemId, MapId, Target, UnitActionPhase, Vec2};
-    use gemdota2_client::Client;
     use gemdota2_cooker::{CookOptions, HeroSelection};
     use gemdota2_engine::api::{Action, Input};
     use gemdota2_feed::{LocalConfig, Match};
@@ -1331,7 +1330,7 @@ fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for
         view_formats: &[],
     });
     let screen_view = screen.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut step = |presenter: &mut gemdota2_present::Presenter, nanos: &mut u64| {
+    let step = |presenter: &mut gemdota2_present::Presenter, nanos: &mut u64| {
         *nanos += 33_333_333;
         let t = at(*nanos);
         super::pack_cache::pump_client_needed(presenter.client_mut(), &cache, &pack, t);
@@ -1441,9 +1440,9 @@ fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for
         .id;
     let capture_dir = super::deterministic_capture::capture_out_dir();
 
-    let mut sample_attack_rates = |presenter: &mut gemdota2_present::Presenter,
-                                   nanos: &mut u64,
-                                   tag: &str|
+    let sample_attack_rates = |presenter: &mut gemdota2_present::Presenter,
+                               nanos: &mut u64,
+                               tag: &str|
      -> (Vec<f32>, Vec<f32>) {
         play(presenter, nanos, Action::Attack(Target::Unit(axe_id)));
         let mut windup_rates = Vec::new();

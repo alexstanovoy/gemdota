@@ -348,30 +348,41 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
 
     // 1. Without spell aim, hovered_unit picks the foreground ally blocker.
     let ray_normal = make_ray(overlap_pixel);
-    assert_eq!(router.hovered_unit(&ray_normal), Some(ally_blocker.id));
+    expect(
+        router.hovered_unit(&ray_normal),
+        Expected::contract(
+            "unarmed hover picks the foreground ally blocker",
+            Some(ally_blocker.id),
+        ),
+    );
 
     // 2. Arm Lion W (Hex — enemy unit target): hovered_unit AND release pierce through the allied
     //    blocker to target enemy Sven directly behind it!
     let aim = router
         .press("W".parse().unwrap(), &frame, SlotId(0))
         .expect("arm Lion W");
-    assert!(matches!(aim, KeyRoute::Aim(_)));
+    expect(
+        matches!(aim, KeyRoute::Aim(_)),
+        Expected::contract("pressing W arms spell aim", true),
+    );
     let ray_aim = make_ray(overlap_pixel);
-    assert_eq!(
+    expect(
         router.hovered_unit(&ray_aim),
-        Some(sven_unit.id),
-        "enemy-targeted spell aim must highlight valid enemy behind foreground ally"
+        Expected::contract(
+            "enemy-targeted spell aim highlights valid enemy behind foreground ally",
+            Some(sven_unit.id),
+        ),
     );
     let issued = router
         .release(&ray_aim)
         .expect("release spell on overlap pixel")
         .expect("spell command");
-    assert!(
+    expect(
         matches!(
             issued,
             Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))) if id == sven_unit.id
         ),
-        "expected cast on Sven behind foreground ally"
+        Expected::contract("spell release casts on Sven behind foreground ally", true),
     );
 
     // 3. Find a near-edge pixel just 4px outside small hero Puck's exact select_low silhouette:
@@ -400,17 +411,20 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
         .press("W".parse().unwrap(), &frame, SlotId(0))
         .expect("re-arm Lion W");
     let ray_edge = make_ray(edge_px);
-    assert_eq!(ray_edge.hit(), None);
+    expect(
+        ray_edge.hit(),
+        Expected::contract("near-edge pixel is outside exact hover hitbox", None),
+    );
     let issued_edge = router
         .release(&ray_edge)
         .expect("near-edge spell cast must land")
         .expect("cast on Puck");
-    assert!(
+    expect(
         matches!(
             issued_edge,
             Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))) if id == puck_unit.id
         ),
-        "expected near-edge cast on Puck"
+        Expected::contract("near-edge spell release lands on Puck", true),
     );
 
     // Clearly empty ground must still be rejected as InvalidTarget.
@@ -418,5 +432,8 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
         .press("W".parse().unwrap(), &frame, SlotId(0))
         .expect("re-arm Lion W for bare ground");
     let ray_empty = make_ray([200, 200]);
-    assert!(router.release(&ray_empty).is_err());
+    expect(
+        router.release(&ray_empty).is_err(),
+        Expected::contract("clearly empty ground rejects unit-targeted spell", true),
+    );
 }

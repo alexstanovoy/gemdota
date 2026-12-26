@@ -1050,19 +1050,27 @@ impl<'a> UnitSample<'a> {
     }
 }
 
-/// Visual height delta above ground for sustained airborne effects where the server keeps
+/// Visual height deltas above ground for sustained airborne effects where the server keeps
 /// origin Z on terrain (tree perch and visual flying-height buffs).
-const FLYING_BUFF_VISUAL_HEIGHT: i32 = 128;
+const VISUAL_LIFT_TABLE: &str = include_str!("../data/visual_lift_7029.tsv");
 
 fn effect_visual_lift(id: EffectId) -> Fixed {
-    match id {
-        EffectId::TREE_DANCE_PERCH => Fixed::from_int(dotaoss_core::MONKEY_KING_LEAP_HEIGHT),
-        EffectId::FIREFLY
-        | EffectId::ARCTIC_BURN_FLIGHT
-        | EffectId::DARK_ASCENSION
-        | EffectId::JETPACK => Fixed::from_int(FLYING_BUFF_VISUAL_HEIGHT),
-        _ => Fixed::ZERO,
+    let Some(key) = id.key() else {
+        return Fixed::ZERO;
+    };
+    for line in VISUAL_LIFT_TABLE
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        if let Some((row_key, height)) = line.split_once('\t')
+            && row_key == key
+            && let Ok(units) = height.trim().parse::<i32>()
+        {
+            return Fixed::from_int(units);
+        }
     }
+    Fixed::ZERO
 }
 
 /// Total visual Z lift above standing ground for a unit snapshot.
@@ -1743,8 +1751,17 @@ mod tests {
         );
         assert_eq!(unit_visual_lift(&unit), Fixed::ZERO);
 
+        let perch_key = VISUAL_LIFT_TABLE
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .and_then(|line| line.split_once('\t'))
+            .expect("first visual lift row")
+            .0;
+        let perch_id = EffectId::from_key(perch_key).expect("perch effect key");
+
         unit.forced = Some(ForcedView {
-            ability: AbilityId::ENCHANT_TOTEM,
+            ability: AbilityId(0),
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(520),
             inflictor: None,
@@ -1753,7 +1770,7 @@ mod tests {
 
         unit.forced = None;
         unit.effects.push(EffectView {
-            id: EffectId::TREE_DANCE_PERCH,
+            id: perch_id,
             caster: Some(unit.id),
             inflictor: None,
             stacks: None,
@@ -1768,7 +1785,7 @@ mod tests {
 
         // Forced height takes max with effect lift without double-stacking.
         unit.forced = Some(ForcedView {
-            ability: AbilityId::TREE_DANCE,
+            ability: AbilityId(0),
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(100),
             inflictor: None,

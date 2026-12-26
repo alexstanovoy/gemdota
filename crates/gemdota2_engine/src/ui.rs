@@ -2642,21 +2642,24 @@ fn displayed_hero_of(unit: &UnitView) -> Option<HeroId> {
         .or(unit.hero)
 }
 
-/// Finite remaining lifetime of a summon or illusion (`modifier_kill` / `modifier_illusion`).
+/// Data-driven finite unit-lifetime modifiers driving `#xp.ShowLifetimeBar`.
+const LIFETIME_EFFECTS_TABLE: &str = include_str!("../data/lifetime_effects_7029.tsv");
+
+/// Finite remaining lifetime of a summon or illusion from `lifetime_effects_7029.tsv`.
 fn unit_lifetime(unit: &UnitView, hz: u32) -> Option<hud::Lifetime> {
     let finite = |e: &dotaoss_proto::EffectView| -> Option<(u32, u32)> {
         let rem = e.ticks_left?.count();
         let total = e.ticks_total?.count();
         (rem > 0 && total > 0).then_some((rem, total))
     };
-    let (rem, total) = unit
-        .effects
-        .iter()
-        .find_map(|e| (e.id == dotaoss_proto::EffectId::TIMED_LIFE).then(|| finite(e))?)
-        .or_else(|| {
+    let (rem, total) = LIFETIME_EFFECTS_TABLE
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .find_map(|key| {
             unit.effects
                 .iter()
-                .find_map(|e| (e.id == dotaoss_proto::EffectId::ILLUSION).then(|| finite(e))?)
+                .find_map(|e| (e.id.key() == Some(key)).then(|| finite(e))?)
         })?;
     let remaining_seconds = rem.div_ceil(hz.max(1)).min(u32::from(u16::MAX)) as u16;
     let progress = Ratio::fraction(rem.min(total), total)?;

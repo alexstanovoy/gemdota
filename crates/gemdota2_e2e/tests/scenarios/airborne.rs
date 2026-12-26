@@ -116,10 +116,12 @@ fn record(path: &std::path::Path) -> AirborneRecording {
             }
         }
     }
-    assert!(
+    expect(
         best_es.0 >= (250 << 16),
-        "Earthshaker Aghs Enchant Totem must project airborne height in 250..=600u, got {}",
-        best_es.0
+        Expected::contract(
+            "Earthshaker Aghs Enchant Totem projects airborne height in 250..=600u",
+            true,
+        ),
     );
 
     // Move Earthshaker aside and self-cast Eul's Cyclone on Axe.
@@ -146,10 +148,12 @@ fn record(path: &std::path::Path) -> AirborneRecording {
             }
         }
     }
-    assert!(
+    expect(
         cyc_ticks.len() >= 10,
-        "Axe Eul's Cyclone must sustain airborne lift, got {} plateau ticks",
-        cyc_ticks.len()
+        Expected::contract(
+            "Axe Eul's Cyclone sustains at least 10 airborne plateau ticks",
+            true,
+        ),
     );
     let cyclone_tick_1 = cyc_ticks[2];
     let cyclone_tick_2 = cyc_ticks[6];
@@ -312,9 +316,9 @@ fn earthshaker_aghs_totem_lifts_mesh_hp_bar_and_plays_leap_pose_without_flail() 
     );
 
     let peak_seq = es_peak.sequence.as_deref().unwrap_or("");
-    assert!(
+    expect(
         !peak_seq.to_ascii_lowercase().contains("flail"),
-        "voluntary ES Aghs leap must not play flail, got sequence {peak_seq:?}"
+        Expected::contract("voluntary ES Aghs leap does not play flail", true),
     );
 
     // Overhead HP bar must lift vertically (smaller screen Y) when Earthshaker is airborne.
@@ -335,11 +339,12 @@ fn earthshaker_aghs_totem_lifts_mesh_hp_bar_and_plays_leap_pose_without_flail() 
     };
     let y_before = bar_y(before).expect("ES HP bar grounded");
     let y_peak = bar_y(peak).expect("ES HP bar airborne");
-    assert!(
+    expect(
         y_peak < y_before - (100 << 6),
-        "airborne ES overhead HP bar must lift >100px up on screen: before={}px peak={}px",
-        y_before >> 6,
-        y_peak >> 6
+        Expected::contract(
+            "airborne ES overhead HP bar lifts >100px up on screen",
+            true,
+        ),
     );
 }
 
@@ -364,16 +369,19 @@ fn euls_cyclone_lifts_flails_and_spins_continuously_in_yaw() {
         ),
     );
     let seq1 = axe1.sequence.as_deref().unwrap_or("");
-    assert!(
+    expect(
         seq1.to_ascii_lowercase().contains("flail"),
-        "Cycloned Axe must play flail sequence, got {seq1:?}"
+        Expected::contract("Cycloned Axe plays flail sequence", true),
     );
     // Because Axe continuously spins in yaw (~720 deg/s), the lifted hero region must change
     // visibly between tick_1 and tick_2 even at identical XY & plateau height.
     let diff = mean_luma_diff(f1, f2, [820, 260, 1100, 560]);
-    assert!(
+    expect(
         diff > 0.5,
-        "Cycloned Axe must visibly rotate between frames, mean luma diff was {diff:.3}"
+        Expected::contract(
+            "Cycloned Axe visibly rotates between frames (mean luma diff > 0.5)",
+            true,
+        ),
     );
 }
 
@@ -417,7 +425,10 @@ fn elevated_unit_hitbox_tracks_airborne_height_and_leaves_ground_unpicked() {
     let elevated_z = Fixed {
         raw: ground_z.raw + unit.lift().raw,
     };
-    assert_eq!(unit.lift(), Fixed::from_int(520));
+    expect(
+        unit.lift(),
+        Expected::contract("airborne unit lift equals 520u", Fixed::from_int(520)),
+    );
 
     let (packed, _, _, _) = mount(template);
     let looks = packed.appearance(&unit).expect("es looks");
@@ -482,13 +493,12 @@ fn elevated_unit_hitbox_tracks_airborne_height_and_leaves_ground_unpicked() {
         .0
         .map(|v| (v >> 6) as u32);
 
-    assert!(
-        pick_at(elevated_px),
-        "airborne ES hitbox must be picked at elevated screen pixel {elevated_px:?}"
-    );
-    assert!(
-        !pick_at(ground_px),
-        "airborne ES hitbox must NOT remain pickable at empty ground pixel {ground_px:?}"
+    expect(
+        (pick_at(elevated_px), pick_at(ground_px)),
+        Expected::contract(
+            "airborne ES hitbox is picked at elevated screen pixel and not at empty ground",
+            (true, false),
+        ),
     );
 }
 

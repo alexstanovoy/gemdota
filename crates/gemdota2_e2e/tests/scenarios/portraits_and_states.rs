@@ -358,12 +358,10 @@ fn click_center() -> Vec<PointerStep> {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
 fn spec(
     id: &str,
     replay: &[u8],
-    tick: u32,
-    play_from: u32,
+    (tick, play_from): (u32, u32),
     camera: CameraTarget,
     perspective: CapturePerspective,
     pointer_steps: Vec<PointerStep>,
@@ -395,8 +393,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "sven_plain",
             &rec.sven_aba_replay,
-            rec.plain_tick,
-            rec.plain_tick.saturating_sub(LEAD_TICKS),
+            (rec.plain_tick, rec.plain_tick.saturating_sub(LEAD_TICKS)),
             CameraTarget::FocusPoint(rec.sven_xy),
             CapturePerspective::Radiant,
             Vec::new(),
@@ -405,8 +402,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "abaddon_plain",
             &rec.sven_aba_replay,
-            rec.plain_tick,
-            rec.plain_tick.saturating_sub(LEAD_TICKS),
+            (rec.plain_tick, rec.plain_tick.saturating_sub(LEAD_TICKS)),
             CameraTarget::FocusSeat(1),
             CapturePerspective::Dire,
             Vec::new(),
@@ -415,8 +411,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "abaddon_borrowed_time",
             &rec.sven_aba_replay,
-            rec.aba_coat_tick,
-            rec.plain_tick,
+            (rec.aba_coat_tick, rec.plain_tick),
             CameraTarget::FocusSeat(1),
             CapturePerspective::Dire,
             Vec::new(),
@@ -425,8 +420,10 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "sven_manta_illusion",
             &rec.sven_aba_replay,
-            rec.sven_manta_tick,
-            rec.sven_manta_tick.saturating_sub(LEAD_TICKS),
+            (
+                rec.sven_manta_tick,
+                rec.sven_manta_tick.saturating_sub(LEAD_TICKS),
+            ),
             CameraTarget::FocusPoint(rec.sven_manta_ill_xy),
             CapturePerspective::Radiant,
             click_center(),
@@ -435,8 +432,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "sven_dead_flash",
             &rec.sven_aba_replay,
-            rec.sven_flash_tick,
-            rec.sven_death_tick.saturating_sub(6),
+            (rec.sven_flash_tick, rec.sven_death_tick.saturating_sub(6)),
             CameraTarget::FocusPoint(rec.sven_xy),
             CapturePerspective::Radiant,
             Vec::new(),
@@ -445,8 +441,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "sven_dead_settled",
             &rec.sven_aba_replay,
-            rec.sven_settled_tick,
-            rec.sven_death_tick.saturating_sub(6),
+            (rec.sven_settled_tick, rec.sven_death_tick.saturating_sub(6)),
             CameraTarget::FocusPoint(rec.sven_xy),
             CapturePerspective::Radiant,
             Vec::new(),
@@ -455,8 +450,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "sven_dead_enemy",
             &rec.sven_aba_replay,
-            rec.sven_settled_tick,
-            rec.sven_death_tick.saturating_sub(6),
+            (rec.sven_settled_tick, rec.sven_death_tick.saturating_sub(6)),
             CameraTarget::FocusSeat(0),
             CapturePerspective::Dire,
             Vec::new(),
@@ -465,8 +459,10 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "bh_visible",
             &rec.bh_np_replay,
-            rec.bh_visible_tick,
-            rec.bh_visible_tick.saturating_sub(LEAD_TICKS),
+            (
+                rec.bh_visible_tick,
+                rec.bh_visible_tick.saturating_sub(LEAD_TICKS),
+            ),
             CameraTarget::FocusPoint(rec.bh_xy),
             CapturePerspective::Radiant,
             Vec::new(),
@@ -475,8 +471,7 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "bh_invisible",
             &rec.bh_np_replay,
-            rec.bh_invis_tick,
-            rec.bh_visible_tick,
+            (rec.bh_invis_tick, rec.bh_visible_tick),
             CameraTarget::FocusPoint(rec.bh_xy),
             CapturePerspective::Radiant,
             Vec::new(),
@@ -485,8 +480,10 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
         spec(
             "np_treant_lifetime",
             &rec.bh_np_replay,
-            rec.np_treant_tick,
-            rec.np_treant_tick.saturating_sub(LEAD_TICKS),
+            (
+                rec.np_treant_tick,
+                rec.np_treant_tick.saturating_sub(LEAD_TICKS),
+            ),
             CameraTarget::FocusPoint(rec.np_treant_xy),
             CapturePerspective::Dire,
             click_center(),

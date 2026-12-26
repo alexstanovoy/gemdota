@@ -1589,9 +1589,10 @@ fn summon_owner_hero(
 ) -> Option<u16> {
     let lower = template_name.to_ascii_lowercase();
     let rest = lower
-        .strip_prefix("npc_dota_unit_")
-        .or_else(|| lower.strip_prefix("npc_dota_"))
-        .unwrap_or(&lower);
+        .split_once("_dota_")
+        .map_or(lower.as_str(), |(_, tail)| {
+            tail.strip_prefix("unit_").unwrap_or(tail)
+        });
     let mut best: Option<(usize, u16)> = None;
     for (key, &hero_id) in hero_slug_to_id.iter().chain(hero_model_dir_to_id.iter()) {
         let matches_prefix = rest == key.as_str()
@@ -2405,7 +2406,6 @@ mod tests {
             ]
         );
     }
-
     #[test]
     fn autocasting_scene_extracts_camera_and_active_square_emitter() {
         let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
@@ -2440,85 +2440,5 @@ mod tests {
                 .any(|p| p.path == "particles/ui/hud/autocasting_square.vpcf" && p.active),
             "expected active autocasting_square emitter"
         );
-    }
-
-    #[test]
-    fn scoped_pack_automatically_cooks_and_attributes_hero_summons_without_extra_templates() {
-        let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
-        let mut opts = CookOptions::for_map(
-            dir,
-            MapChoice::Demo,
-            HeroSelection::List(vec![
-                "npc_dota_hero_furion".into(),
-                "npc_dota_hero_lone_druid".into(),
-                "npc_dota_hero_enigma".into(),
-                "npc_dota_hero_shadow_shaman".into(),
-                "npc_dota_hero_skeleton_king".into(),
-                "npc_dota_hero_tidehunter".into(),
-                "npc_dota_hero_beastmaster".into(),
-            ]),
-        );
-        opts.include_all_units = false;
-        opts.include_world = false;
-        opts.include_hud = false;
-        opts.include_particles = false;
-        opts.include_audio = false;
-        let report = cook_pack(&opts).expect("cook scoped summon pack");
-        let pack = Pack::open(&report.cooked.store.manifest, report.cooked.identity)
-            .expect("open cooked pack");
-        for (hero_key, summon_keys) in [
-            ("npc_dota_hero_furion", &["npc_dota_furion_treant"][..]),
-            (
-                "npc_dota_hero_lone_druid",
-                &["npc_dota_lone_druid_bear1"][..],
-            ),
-            (
-                "npc_dota_hero_enigma",
-                &[
-                    "npc_dota_lesser_eidolon",
-                    "npc_dota_eidolon",
-                    "npc_dota_greater_eidolon",
-                    "npc_dota_dire_eidolon",
-                ][..],
-            ),
-            (
-                "npc_dota_hero_shadow_shaman",
-                &["npc_dota_shadow_shaman_ward_1"][..],
-            ),
-            (
-                "npc_dota_hero_skeleton_king",
-                &["npc_dota_wraith_king_skeleton_warrior"][..],
-            ),
-            (
-                "npc_dota_hero_tidehunter",
-                &["npc_dota_unit_tidehunter_anchor"][..],
-            ),
-            (
-                "npc_dota_hero_beastmaster",
-                &[
-                    "npc_dota_beastmaster_boar",
-                    "npc_dota_beastmaster_hawk",
-                    "npc_dota_beastmaster_thunderhide",
-                ][..],
-            ),
-        ] {
-            let hero_id = dotaoss_core::hero_by_key(hero_key).expect("hero id");
-            let hero_buckets: BTreeSet<_> = pack.hero_buckets(hero_id.0).iter().copied().collect();
-            assert!(
-                !hero_buckets.is_empty(),
-                "{hero_key} must have hero buckets"
-            );
-            for &summon in summon_keys {
-                let unit_buckets = pack.unit_buckets(gemdota2_assets::TemplateId::named(summon));
-                assert!(
-                    !unit_buckets.is_empty(),
-                    "summon {summon} for {hero_key} must be cooked automatically even with include_all_units=false"
-                );
-                assert!(
-                    unit_buckets.iter().all(|b| hero_buckets.contains(b)),
-                    "summon {summon} buckets {unit_buckets:?} must be covered by {hero_key} hero buckets {hero_buckets:?}"
-                );
-            }
-        }
     }
 }

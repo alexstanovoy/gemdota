@@ -7,9 +7,9 @@ use crate::{
 };
 use dotaoss_core::Behavior;
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, Angle, EffectId, EntityId, EventKind, Fixed, ForcedPhase, ForcedView,
-    GameSpan, Inflictor, PlayerView, SlotId, StatusFlags, Team, TetherView, TickRate,
-    UnitActionPhase, UnitKind, UnitTemplateId, UnitView, Vec2,
+    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, ForcedPhase, ForcedView, GameSpan,
+    Inflictor, PlayerView, SlotId, StatusFlags, Team, TetherView, TickRate, UnitActionPhase,
+    UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
@@ -1429,10 +1429,7 @@ impl ActorAnim {
                 return;
             }
         }
-        if obs
-            .effects
-            .iter()
-            .any(|e| e.id == EffectId::TREE_DANCE_PERCH)
+        if is_perched_effect(obs)
             && let Some(perch) = rig.activities.perch.or(rig.activities.idle)
         {
             self.force_base(
@@ -3405,6 +3402,81 @@ fn return_of(graph: &SequenceGraph, over: &str) -> Option<String> {
     graph.activity(&returning).is_some().then_some(returning)
 }
 
+const AIRBORNE_POSES_TABLE: &str = include_str!("../data/airborne_poses_7029.tsv");
+
+struct AirbornePoses {
+    perch_effects: Vec<dotaoss_proto::EffectId>,
+    leaps: Vec<AbilityId>,
+    self_leaps: Vec<AbilityId>,
+    leap_activities: BTreeMap<AbilityId, &'static str>,
+}
+
+fn airborne_poses() -> &'static AirbornePoses {
+    static POSES: std::sync::OnceLock<AirbornePoses> = std::sync::OnceLock::new();
+    POSES.get_or_init(|| {
+        let mut perch_effects = Vec::new();
+        let mut leaps = Vec::new();
+        let mut self_leaps = Vec::new();
+        let mut leap_activities = BTreeMap::new();
+        for line in AIRBORNE_POSES_TABLE
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let mut cols = line.split('\t');
+            let (Some(kind), Some(key), Some(act)) = (cols.next(), cols.next(), cols.next()) else {
+                continue;
+            };
+            match kind {
+                "perch_effect" => {
+                    if let Some(id) = dotaoss_proto::EffectId::from_key(key) {
+                        perch_effects.push(id);
+                    }
+                }
+                "leap" => {
+                    if let Some(id) = AbilityId::from_key(key) {
+                        leaps.push(id);
+                        if act != "-" {
+                            leap_activities.insert(id, act);
+                        }
+                    }
+                }
+                "self_leap" => {
+                    if let Some(id) = AbilityId::from_key(key) {
+                        self_leaps.push(id);
+                        if act != "-" {
+                            leap_activities.insert(id, act);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        perch_effects.sort_unstable();
+        leaps.sort_unstable();
+        self_leaps.sort_unstable();
+        AirbornePoses {
+            perch_effects,
+            leaps,
+            self_leaps,
+            leap_activities,
+        }
+    })
+}
+
+fn is_perched_effect(obs: &UnitView) -> bool {
+    let effects = &airborne_poses().perch_effects;
+    obs.effects
+        .iter()
+        .any(|e| effects.binary_search(&e.id).is_ok())
+}
+
+fn hero_slug_of(unit_template: Option<&str>) -> Option<&str> {
+    let key = unit_template?;
+    dotaoss_core::hero_by_key(key)?;
+    key.splitn(4, '_').nth(3)
+}
+
 /// Whether `forced` represents a voluntary self-leap (which plays the hero's leap/cast pose
 /// rather than involuntary `ACT_DOTA_FLAIL`).
 fn is_voluntary_leap(obs: &UnitView, forced: ForcedView) -> bool {
@@ -3418,25 +3490,11 @@ fn is_voluntary_leap(obs: &UnitView, forced: ForcedView) -> bool {
     {
         return false;
     }
-    if matches!(
-        forced.ability,
-        AbilityId::ENCHANT_TOTEM
-            | AbilityId::POUNCE
-            | AbilityId::TREE_DANCE
-            | AbilityId::PRIMAL_SPRING
-            | AbilityId::BOUNDLESS_STRIKE
-            | AbilityId::LEAP
-            | AbilityId::CRYSTAL_CLONE
-            | AbilityId::MARCI_REBOUND
-            | AbilityId::BUNNY_HOP
-            | AbilityId::BLAST_OFF
-            | AbilityId::SHIELD_CRASH
-            | AbilityId::NOSE_DIVE
-            | AbilityId::SOLAR_GUARDIAN
-    ) {
+    let poses = airborne_poses();
+    if poses.leaps.binary_search(&forced.ability).is_ok() {
         return true;
     }
-    if forced.ability == AbilityId::FIRESNAP_COOKIE
+    if poses.self_leaps.binary_search(&forced.ability).is_ok()
         && (obs.statuses.bits & StatusFlags::STUNNED) == 0
     {
         return true;
@@ -3450,7 +3508,7 @@ fn is_voluntary_leap(obs: &UnitView, forced: ForcedView) -> bool {
 /// Resolve the best animation activity for a voluntary airborne leap:
 /// 1. Ability's cooked `ACT_DOTA_OVERRIDE_ABILITY_<N>` leap override (e.g. Aghanim Enchant Totem),
 /// 2. Named ability activity in the model's `SequenceGraph` (`ACT_DOTA_<ABILITY>`,
-///    `ACT_DOTA_CAST_<SUFFIX>`, `ACT_DOTA_<SUFFIX>`, or soaring leap activity),
+///    `ACT_DOTA_CAST_<SUFFIX>`, `ACT_DOTA_<SUFFIX>`, or table-authored soaring activity),
 /// 3. The ability's cooked cast activity from `CastBindings`.
 fn resolve_leap_activity(rig: &ActorRig, ability: AbilityId) -> Option<ActivityId> {
     if let Some(&act) = rig.leap_activities.get(&ability) {
@@ -3471,14 +3529,10 @@ fn resolve_leap_activity(rig: &ActorRig, ability: AbilityId) -> Option<ActivityI
             }
         }
     }
-    if ability == AbilityId::TREE_DANCE {
-        if let Some(act) = rig.graph.activity("ACT_DOTA_MK_TREE_SOAR") {
-            return Some(act);
-        }
-    } else if ability == AbilityId::PRIMAL_SPRING {
-        if let Some(act) = rig.graph.activity("ACT_DOTA_MK_SPRING_SOAR") {
-            return Some(act);
-        }
+    if let Some(&named) = airborne_poses().leap_activities.get(&ability)
+        && let Some(act) = rig.graph.activity(named)
+    {
+        return Some(act);
     }
     if let Some(bound) = rig.cast_bindings.get(ability_key(ability))
         && let ActivityLink::Model(act) = bound.cast
@@ -3515,7 +3569,7 @@ fn resolve_named_cast_activity(
     if is_passive_only || is_autocast_attack {
         return None;
     }
-    let hero_slug = unit_template.and_then(|k| k.strip_prefix("npc_dota_hero_"));
+    let hero_slug = hero_slug_of(unit_template);
     let clean = ability.strip_suffix("_ad").unwrap_or(ability);
     let suffix = hero_slug
         .and_then(|slug| clean.strip_prefix(slug))
@@ -3619,7 +3673,7 @@ fn resolve_channel_activity(
             return Some(chan);
         }
     }
-    let hero_slug = unit_template.and_then(|k| k.strip_prefix("npc_dota_hero_"));
+    let hero_slug = hero_slug_of(unit_template);
     let clean = row.ability.strip_suffix("_ad").unwrap_or(&row.ability);
     let suffix = hero_slug
         .and_then(|slug| clean.strip_prefix(slug))
@@ -4113,11 +4167,11 @@ mod bonemerge_tests {
         assert!(!has_body(&unit));
         unit.statuses.bits = StatusFlags::OUT_OF_GAME;
         assert!(!has_body(&unit));
-        // Invulnerable Waveform hides world body; plain invulnerability without a dash modifier does not.
+        // Invulnerable dash/split hides world body; plain invulnerability without one does not.
         unit.statuses.bits = StatusFlags::INVULNERABLE;
         assert!(has_body(&unit));
         unit.effects.push(dotaoss_proto::EffectView {
-            id: dotaoss_proto::EffectId::from_key("modifier_morphling_waveform").unwrap(),
+            id: hidden_body_effects()[0],
             caster: None,
             inflictor: None,
             stacks: None,
@@ -4126,6 +4180,30 @@ mod bonemerge_tests {
             effective_controls: 0,
         });
         assert!(!has_body(&unit));
+        // Every entry in airborne_poses_7029.tsv must resolve to a live simulator ID.
+        for line in AIRBORNE_POSES_TABLE
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let mut cols = line.split('\t');
+            let (kind, key, _) = (
+                cols.next().unwrap(),
+                cols.next().unwrap(),
+                cols.next().unwrap(),
+            );
+            match kind {
+                "perch_effect" => assert!(
+                    dotaoss_proto::EffectId::from_key(key).is_some(),
+                    "unknown effect key in airborne_poses_7029.tsv: {key}"
+                ),
+                "leap" | "self_leap" => assert!(
+                    AbilityId::from_key(key).is_some(),
+                    "unknown ability key in airborne_poses_7029.tsv: {key}"
+                ),
+                other => panic!("unknown airborne_poses_7029.tsv kind: {other}"),
+            }
+        }
     }
 
     #[test]
@@ -4140,9 +4218,21 @@ mod bonemerge_tests {
             ("pounce", "ACT_DOTA_SLARK_POUNCE", 30, false),
             ("perch", "ACT_DOTA_MK_TREE_SOAR", 30, true),
         ]));
+        let mut leap_keys = AIRBORNE_POSES_TABLE
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| {
+                let mut cols = line.split('\t');
+                let kind = cols.next()?;
+                let key = cols.next()?;
+                (kind == "leap").then_some(key)
+            });
+        let totem_key = leap_keys.next().expect("first leap entry");
+        let pounce_key = leap_keys.next().expect("second leap entry");
         let anim = gemdota2_assets::AnimBindings {
             casts: vec![gemdota2_assets::CastAnimData {
-                ability: "earthshaker_enchant_totem".into(),
+                ability: totem_key.into(),
                 cast: Some("ACT_DOTA_CAST_ABILITY_2".into()),
                 behavior: None,
                 channel: None,
@@ -4178,20 +4268,27 @@ mod bonemerge_tests {
         };
 
         let mut es = crate::forms::tests::unit(1, Vec::new(), Vec::new());
+        let totem_id = AbilityId::from_key(totem_key).expect("totem key");
+        let pounce_id = AbilityId::from_key(pounce_key).expect("pounce key");
+        let cyclone_id = dotaoss_core::EFFECTS
+            .iter()
+            .find(|e| dotaoss_core::lifts_as_cyclone(e.id))
+            .expect("cyclone effect")
+            .id;
         let totem_forced = ForcedView {
-            ability: AbilityId::ENCHANT_TOTEM,
+            ability: totem_id,
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(520),
-            inflictor: Some(Inflictor::Ability(AbilityId::ENCHANT_TOTEM)),
+            inflictor: Some(Inflictor::Ability(totem_id)),
         };
         es.statuses.bits |= StatusFlags::STUNNED;
         assert!(is_voluntary_leap(&es, totem_forced));
         assert_eq!(
-            resolve_leap_activity(&rig, AbilityId::ENCHANT_TOTEM),
+            resolve_leap_activity(&rig, totem_id),
             graph.activity("ACT_DOTA_OVERRIDE_ABILITY_2")
         );
         assert_eq!(
-            resolve_leap_activity(&rig, AbilityId::POUNCE),
+            resolve_leap_activity(&rig, pounce_id),
             graph.activity("ACT_DOTA_SLARK_POUNCE")
         );
 
@@ -4202,7 +4299,7 @@ mod bonemerge_tests {
             inflictor: None,
         };
         es.effects.push(EffectView {
-            id: EffectId::CYCLONE,
+            id: cyclone_id,
             caster: None,
             inflictor: None,
             stacks: None,
