@@ -122,13 +122,6 @@ pub(super) fn enchantments_for_hero(tier: u8, hero: Option<HeroId>) -> Vec<ItemI
     out
 }
 
-/// Whether `item` is offered in `tier` for `hero` (`None` matches every hero, i.e. `ALL`).
-/// In Dota 7.42a, every tier's `enchantment_options` equals `global.len() + primary_attr.len()`,
-/// so a hero's per-tier enchantment pool is deterministic.
-pub(super) fn enchantment_for_hero(tier: u8, item: ItemId, hero: Option<HeroId>) -> bool {
-    enchantments_for_hero(tier, hero).contains(&item)
-}
-
 /// How to have a hero hold an item of the shop, beside the half of a neutral item that it has.
 /// Preserves higher-tier enchantments when swapping to a lower-tier artifact, and never swaps or
 /// invents an artifact the player did not click when `Cheat::EquipNeutral` cannot express the pair.
@@ -290,18 +283,46 @@ mod tests {
         assert_eq!(positions_in_all(3, HeroId::AXE), vec![8, 9, 0, 1, 2]);
         assert_eq!(positions_in_all(4, HeroId::AXE), vec![4, 5, 6, 7, 0]);
 
-        // Agility (Sniper) and Intelligence (Lina): global enchantments always precede primary attribute.
-        for hero in [HeroId::SNIPER, HeroId::LINA] {
-            for tier in 1..=NEUTRAL_CRAFTING.tiers.len() as u8 {
-                let globals = NEUTRAL_CRAFTING.tiers[usize::from(tier - 1)]
-                    .enchantments
-                    .global;
-                let ordered = enchantments_for_hero(tier, Some(hero));
-                let expected_prefix: Vec<ItemId> = globals.iter().map(|e| e.item).collect();
-                assert_eq!(
-                    &ordered[..expected_prefix.len()],
-                    expected_prefix.as_slice()
-                );
+        // Agility hero (Sniper): global enchantments first, then Agility enchantments.
+        assert_eq!(positions_in_all(1, HeroId::SNIPER), vec![4, 5, 2, 0]);
+        assert_eq!(positions_in_all(2, HeroId::SNIPER), vec![8, 9, 3, 0, 4]);
+        assert_eq!(positions_in_all(3, HeroId::SNIPER), vec![8, 9, 3, 0, 4]);
+        assert_eq!(positions_in_all(4, HeroId::SNIPER), vec![4, 5, 6, 7, 1]);
+
+        // Intelligence hero (Lina): global enchantments first, then Intelligence enchantments.
+        assert_eq!(positions_in_all(1, HeroId::LINA), vec![4, 5, 3, 1]);
+        assert_eq!(positions_in_all(2, HeroId::LINA), vec![8, 9, 5, 1, 6]);
+        assert_eq!(positions_in_all(3, HeroId::LINA), vec![8, 9, 5, 1, 6]);
+        assert_eq!(positions_in_all(4, HeroId::LINA), vec![4, 5, 6, 7, 2]);
+
+        // Verify ALL shelf order preserves [strength, agility, intelligence, universal, global]
+        // deduplicated, and every primary attribute matches [global, own] exactly across all tiers.
+        for tier in 1..=NEUTRAL_CRAFTING.tiers.len() as u8 {
+            let e = &NEUTRAL_CRAFTING.tiers[usize::from(tier - 1)].enchantments;
+            let mut expected_all = Vec::new();
+            for slice in [e.strength, e.agility, e.intelligence, e.universal, e.global] {
+                for entry in slice {
+                    if !expected_all.contains(&entry.item) {
+                        expected_all.push(entry.item);
+                    }
+                }
+            }
+            assert_eq!(enchantments_for_hero(tier, None), expected_all);
+            for (hero, own) in [
+                (HeroId::AXE, e.strength),
+                (HeroId::SNIPER, e.agility),
+                (HeroId::LINA, e.intelligence),
+                (HeroId::ABADDON, e.universal),
+            ] {
+                let mut expected = Vec::new();
+                for slice in [e.global, own] {
+                    for entry in slice {
+                        if !expected.contains(&entry.item) {
+                            expected.push(entry.item);
+                        }
+                    }
+                }
+                assert_eq!(enchantments_for_hero(tier, Some(hero)), expected);
             }
         }
     }

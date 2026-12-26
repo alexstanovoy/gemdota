@@ -56,6 +56,11 @@ pub struct Details {
     pub mana: Vec<u16>,
     /// Cooldown values per level in tenths of a second (`5` -> `"0.5"`, `150` -> `"15"`).
     pub cooldown_tenths: Vec<u32>,
+    /// Current learned-level mana cost for `#CurrentAbilityCosts` (omitted when unlearned or zero).
+    pub current_mana: Option<u16>,
+    /// Current learned-level cast cooldown in tenths for `#CurrentAbilityCosts` (omitted when
+    /// unlearned, zero, or charge-restored rather than cast-cooldown gated).
+    pub current_cooldown_tenths: Option<u32>,
     pub cost: Option<i32>,
     pub available_main_shop: bool,
     pub available_secret_shop: bool,
@@ -996,17 +1001,41 @@ impl Tooltips {
             });
             bind_cost(ui, cd_panel, d.level, seconds.collect())?;
         }
-        ui.optional(
-            id,
-            "current_cooldown",
-            (item && !d.cooldown_tenths.is_empty())
-                .then(|| UiText::TenthsLevels(d.cooldown_tenths.clone().into())),
-        )?;
-        ui.optional(
-            id,
-            "current_manacost",
-            (item && !d.mana.is_empty()).then(|| UiText::Levels(d.mana.clone().into())),
-        )?;
+        let ability_learned = subject == Subject::Ability && d.level.is_some_and(|n| n > 0);
+        let ability_cd = ability_learned
+            .then_some(d.current_cooldown_tenths)
+            .flatten()
+            .filter(|&c| c > 0);
+        let ability_mana = ability_learned
+            .then_some(d.current_mana)
+            .flatten()
+            .filter(|&m| m > 0);
+        let current_cd = if item {
+            (!d.cooldown_tenths.is_empty())
+                .then(|| UiText::TenthsLevels(d.cooldown_tenths.clone().into()))
+        } else {
+            ability_cd.map(|c| UiText::TenthsLevels([c].into()))
+        };
+        let current_mana = if item {
+            (!d.mana.is_empty()).then(|| UiText::Levels(d.mana.clone().into()))
+        } else {
+            ability_mana.map(|m| UiText::Levels([m].into()))
+        };
+        ui.optional(id, "current_cooldown", current_cd)?;
+        ui.optional(id, "current_manacost", current_mana)?;
+        if let Ok(costs) = ui.resolve(id, "CurrentAbilityCosts") {
+            let show_costs = ability_mana.is_some() || ability_cd.is_some();
+            ui.set_visible(costs, show_costs)?;
+            if let Ok(mana_lbl) = ui.resolve(costs, "CurrentAbilityManaCost") {
+                ui.set_visible(mana_lbl, ability_mana.is_some())?;
+            }
+            if let Ok(cd_lbl) = ui.resolve(costs, "CurrentAbilityCooldown") {
+                ui.set_visible(cd_lbl, ability_cd.is_some())?;
+            }
+            if let Ok(hp_lbl) = ui.resolve(costs, "CurrentAbilityHealthCost") {
+                ui.set_visible(hp_lbl, false)?;
+            }
+        }
         ui.optional(id, "buy_cost", d.cost.map(UiText::Number))?;
         Ok(())
     }

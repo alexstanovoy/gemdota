@@ -707,6 +707,7 @@ impl Shop {
                 };
                 for index in 0..self.stock.len() {
                     let id = self.stock[index].item;
+                    let item = handle(id);
                     let mut terms = eval_quote(id);
                     let mut neutral_match = None;
                     let mut neutral_selected = None;
@@ -730,11 +731,9 @@ impl Shop {
                                     if is_offer_tier && !meta.offered_enchantments.is_empty() {
                                         meta.offered_enchantments.contains(&id)
                                     } else {
-                                        neutrals::enchantment_for_hero(
-                                            shelf.tier,
-                                            id,
-                                            Some(meta.hero),
-                                        )
+                                        self.neutral_enchantment_order
+                                            .get(usize::from(shelf.tier).saturating_sub(1))
+                                            .is_some_and(|list| list.contains(&item))
                                     }
                                 }
                                 hud::NeutralPart::Whole => true,
@@ -763,7 +762,6 @@ impl Shop {
                             neutral_selected = Some(false);
                         }
                     }
-                    let item = handle(id);
                     let secret_shop = self.stock[index].secret || is_secret_item(id);
                     let at_other_shop = terms.availability == PurchaseAvailability::NoShop;
                     let mut offer = hud::Offer {

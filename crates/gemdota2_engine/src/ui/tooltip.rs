@@ -1304,6 +1304,20 @@ fn ability_details(
     {
         mana.push(cost.min(i32::from(u16::MAX)) as u16);
     }
+    let learned_idx = q.level.and_then(|n| usize::from(n).checked_sub(1));
+    let uses_charges = !ability_charge_restore_ms(def, bonus_ctx).is_empty();
+    let current_mana = learned_idx
+        .and_then(|idx| mana.get(idx).or_else(|| mana.last()).copied())
+        .filter(|&m| m > 0);
+    let current_cooldown_tenths = learned_idx
+        .filter(|_| !uses_charges)
+        .and_then(|idx| {
+            cooldown_tenths
+                .get(idx)
+                .or_else(|| cooldown_tenths.last())
+                .copied()
+        })
+        .filter(|&c| c > 0);
     let specials = ability_specials_from_core(def.key, bonus_ctx, &mana, &cooldown_tenths);
     let scepter_specials = if scepter_description.is_some() {
         upgrade_specials_from_core(def.key, bonus_ctx, true)
@@ -1337,6 +1351,8 @@ fn ability_details(
         shows_notes: false,
         mana,
         cooldown_tenths,
+        current_mana,
+        current_cooldown_tenths,
         cost: None,
         available_main_shop: false,
         available_secret_shop: false,
@@ -1344,6 +1360,29 @@ fn ability_details(
         specials,
         upgrades: Vec::new(),
     })
+}
+
+/// Active charge-restore intervals in milliseconds for charge-based abilities (empty when the
+/// ability currently has no replenishing charge pool).
+fn ability_charge_restore_ms(
+    def: &dotaoss_core::AbilityDef,
+    bonus_ctx: &HeroBonusContext,
+) -> Vec<u32> {
+    dotaoss_core::ability_charges::ability_charge_spec(def.id)
+        .filter(|spec| {
+            eval_ability_value_decs(spec.capacity.value, bonus_ctx)
+                .iter()
+                .any(|d| d.0 > 0)
+        })
+        .and_then(|spec| spec.restore)
+        .map(|restore| {
+            eval_ability_value_decs(restore.value, bonus_ctx)
+                .into_iter()
+                .filter(|d| d.0 > 0)
+                .map(|d| d.0 as u32)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The mana that an ability costs at each level, and the tenths of a second it rests after a cast
@@ -1380,21 +1419,7 @@ pub(super) fn ability_costs(
         mana.truncate(1);
     }
     let cd_rate_bp = bonus_ctx.cooldown_rate_bp();
-    let charge_restore_ms: Vec<u32> = dotaoss_core::ability_charges::ability_charge_spec(def.id)
-        .filter(|spec| {
-            eval_ability_value_decs(spec.capacity.value, bonus_ctx)
-                .iter()
-                .any(|d| d.0 > 0)
-        })
-        .and_then(|spec| spec.restore)
-        .map(|restore| {
-            eval_ability_value_decs(restore.value, bonus_ctx)
-                .into_iter()
-                .filter(|d| d.0 > 0)
-                .map(|d| d.0 as u32)
-                .collect()
-        })
-        .unwrap_or_default();
+    let charge_restore_ms = ability_charge_restore_ms(def, bonus_ctx);
     let base_cooldown_ms: Vec<u32> = if !charge_restore_ms.is_empty() {
         charge_restore_ms
     } else if let Some(val) = core_data.and_then(|d| {
@@ -1573,6 +1598,17 @@ fn affected_units(team: Option<TargetTeam>, types: UnitTargets) -> Option<&'stat
     Some(units)
 }
 
+/// Whether an item displays a header cooldown in `CurrentItemCosts`.
+/// Charge-restoring items and toggle items whose cooldown comes solely from `toggle_cooldown`
+/// carry no `AbilityCooldown` in Dota 7029 and omit the header cooldown, while toggle items with
+/// a real `AbilityCooldown` keep it.
+fn item_has_header_cooldown(def: &dotaoss_core::ItemDef) -> bool {
+    def.cooldown > 0
+        && def.charge_restore_ticks == 0
+        && !(def.behavior.has(Behavior::TOGGLE)
+            && def.values.iter().any(|&(k, _)| k == "toggle_cooldown"))
+}
+
 fn item_details(
     ui: &Ui,
     q: ItemQuery,
@@ -1594,7 +1630,7 @@ fn item_details(
         mana.push(cost_mana.min(i32::from(u16::MAX)) as u16);
     }
     let mut cooldown_tenths = Vec::new();
-    if def.cooldown > 0 {
+    if item_has_header_cooldown(def) {
         let cd_rate_bp = q.cast_rates.map_or(rules::NOMINAL_BP, |(cd, _)| cd);
         cooldown_tenths.push(scaled_ms_to_tenths(
             ticks_to_ms(def.cooldown, rate),
@@ -1642,6 +1678,8 @@ fn item_details(
         shows_notes: art.alt_held,
         mana,
         cooldown_tenths,
+        current_mana: None,
+        current_cooldown_tenths: None,
         cost,
         available_main_shop: q.from_shop && cost.is_some() && !def.secret_shop,
         available_secret_shop: q.from_shop && cost.is_some() && def.secret_shop,
@@ -2869,7 +2907,7 @@ mod tests {
         let scaled = |key: &str, cd_bp: i32| -> Option<String> {
             let id = dotaoss_core::item_by_key(key)?;
             let def = dotaoss_core::item_def(id)?;
-            (def.cooldown > 0)
+            item_has_header_cooldown(def)
                 .then(|| format_tenths(scaled_ms_to_tenths(ticks_to_ms(def.cooldown, rate), cd_bp)))
         };
         assert_eq!(scaled("item_blink", 10_000).as_deref(), Some("15"));
@@ -2887,7 +2925,17 @@ mod tests {
             scaled("item_psychic_headband", 5_100).as_deref(),
             Some("7.1")
         );
+        // Toggle item with real AbilityCooldown (Divine Rapier) keeps its scaled header cooldown.
+        assert_eq!(scaled("item_rapier", 10_000).as_deref(), Some("6"));
+        assert_eq!(scaled("item_rapier", 8_000).as_deref(), Some("4.8"));
+        // Charge-restoring items and toggle_cooldown-only items omit header cooldowns in build 7029.
+        assert_eq!(scaled("item_holy_locket", 10_000), None);
+        assert_eq!(scaled("item_holy_locket", 8_000), None);
         assert_eq!(scaled("item_hand_of_midas", 6_000), None);
         assert_eq!(scaled("item_consecrated_wraps", 6_000), None);
+        assert_eq!(scaled("item_armlet", 10_000), None);
+        assert_eq!(scaled("item_armlet", 8_000), None);
+        assert_eq!(scaled("item_berserkers_sabatons", 10_000), None);
+        assert_eq!(scaled("item_berserkers_sabatons", 8_000), None);
     }
 }
