@@ -258,6 +258,8 @@ ui	chat_all	Chat.All.Received	game_sounds_ui
 ui	match_ready	Stinger.MatchReady	game_sounds_ui
 ui	hero_inspect	ui.hero_picker_select	game_sounds_ui
 ui	hero_pick	ui.pick_play	game_sounds_ui
+ui	agh_scepter	hud.equip.agh_scepter	game_sounds_ui
+ui	agh_shard	hud.equip.agh_shard	game_sounds_ui
 # The default music set, named by the director's own econ_replacement events.
 music	director	DOTAMusic.MainLoop	game_sounds_music
 music	menu	valve_dota_001.music.ui_main	soundevents_music

@@ -29,6 +29,8 @@ const HAND_REACH: i32 = 400;
 enum Change {
     Combine,
     Sell,
+    AghScepter,
+    AghShard,
     LevelUp,
     Daylight,
     RadiantHorn,
@@ -232,9 +234,15 @@ impl Tick<'_> {
             } => {
                 let attacker = source.as_deref().copied();
                 let seen = attacker.and_then(|id| self.scene.seen(self.view, id));
+                let buff_attack = if inflictor.is_none() {
+                    attacker.and_then(|who| self.buff_attack_inflictor(who).map(|(inf, _)| inf))
+                } else {
+                    None
+                };
                 let missile_of = Missile {
                     attacker: seen.and_then(|seen| seen.name),
                     inflictor: *inflictor,
+                    buff_attack,
                 };
                 self.scene.missiles.insert(*missile, missile_of);
                 let origins = self.between(attacker, None);
@@ -541,6 +549,25 @@ impl Tick<'_> {
         })
     }
 
+    /// Active buff effect on `attacker` that overrides its attack sound, checking the current
+    /// tick's effects first and falling back to the previous tick's buff for single-shot / final-
+    /// stack buffs consumed on the same tick `AttackLaunched` fires.
+    fn buff_attack_inflictor(&self, attacker: EntityId) -> Option<(Inflictor, HookId)> {
+        let role = self.desk.hooks.result(Trigger::BUFF_ATTACK_RESULT)?;
+        if let Some(unit) = self.view.unit(attacker) {
+            for effect in &unit.effects {
+                if let Some(inflictor) = effect.inflictor
+                    && let Some(hook) = self.desk.inflictor(inflictor, role)
+                {
+                    return Some((inflictor, hook));
+                }
+            }
+        }
+        let prev = *self.scene.buff_attacks.get(&attacker)?;
+        let hook = self.desk.inflictor(prev, role)?;
+        Some((prev, hook))
+    }
+
     /// A strike or a launch. A melee swing that was evaded lands no blow to hear.
     fn launch(
         &mut self,
@@ -553,6 +580,23 @@ impl Tick<'_> {
             return Ok(());
         }
         let origins = self.between(Some(attacker), target);
+        if let Some((inflictor, hook)) = self.buff_attack_inflictor(attacker) {
+            let claims = self
+                .desk
+                .hooks
+                .events(hook)
+                .map(|event| ((attacker, event), self.game_tick));
+            self.scene.claims.extend(claims);
+            self.fire(Some(hook), id, Part::Launch, origins)?;
+            if !self.digest.throwers.contains(&attacker)
+                && target.is_some()
+                && let Some(impact_role) = self.desk.hooks.result(Trigger::BUFF_IMPACT_RESULT)
+                && let Some(impact_hook) = self.desk.inflictor(inflictor, impact_role)
+            {
+                self.fire(Some(impact_hook), id, Part::Impact, origins)?;
+            }
+            return Ok(());
+        }
         self.unit_role(id, attacker, Trigger::AttackLaunched, Part::Launch, origins)
     }
 
@@ -593,6 +637,12 @@ impl Tick<'_> {
         origins.point = self.point(at);
         match missile.inflictor {
             None => {
+                if let Some(buff) = missile.buff_attack
+                    && let Some(role) = self.desk.hooks.result(Trigger::BUFF_IMPACT_RESULT)
+                    && let Some(hook) = self.desk.inflictor(buff, role)
+                {
+                    return self.fire(Some(hook), id, Part::Impact, origins);
+                }
                 let hook = missile
                     .attacker
                     .and_then(|name| self.desk.hooks.unit(Trigger::ProjectileImpact, name, false));
@@ -831,7 +881,76 @@ impl Tick<'_> {
         self.clock()?;
         self.radars()?;
         let dropped = self.ground()?;
-        self.bag(&dropped)
+        self.bag(&dropped)?;
+        self.upgrades()?;
+        self.remember_buff_attacks();
+        Ok(())
+    }
+
+    fn remember_buff_attacks(&mut self) {
+        self.scene.buff_attacks.clear();
+        let Some(role) = self.desk.hooks.result(Trigger::BUFF_ATTACK_RESULT) else {
+            return;
+        };
+        for unit in &self.view.units {
+            for effect in &unit.effects {
+                if let Some(inflictor) = effect.inflictor
+                    && self.desk.inflictor(inflictor, role).is_some()
+                {
+                    self.scene.buff_attacks.insert(unit.id, inflictor);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Aghanim's Scepter and Shard acquisition / consumption cues for the local seat.
+    fn upgrades(&mut self) -> Result<(), Error> {
+        let Some(player) = self.seat.and_then(|seat| self.view.player(seat)) else {
+            return Ok(());
+        };
+        let now = (
+            player.scepter_active.unwrap_or(false),
+            player.upgrades.is_some_and(|u| u.scepter_blessing),
+            player.upgrades.is_some_and(|u| u.shard),
+        );
+        let Some(before) = self.scene.upgrades.replace(now) else {
+            return Ok(());
+        };
+        let own_role = self.desk.hooks.result(Trigger::OWN_RESULT);
+        let already_fired_by_item = |subject: &str| {
+            let Some(iface_hook) = self.desk.hooks.lookup(Trigger::Interface, subject) else {
+                return false;
+            };
+            let Some(own_role) = own_role else {
+                return false;
+            };
+            self.digest.used.iter().any(|&item| {
+                self.desk.item(item, own_role).is_some_and(|item_hook| {
+                    self.desk
+                        .hooks
+                        .events(item_hook)
+                        .any(|ev| self.desk.hooks.events(iface_hook).any(|ie| ie == ev))
+                })
+            })
+        };
+        if ((!before.0 && now.0) || (!before.1 && now.1)) && !already_fired_by_item("agh_scepter") {
+            self.own(
+                Trigger::Interface,
+                "agh_scepter",
+                self.moment(Change::AghScepter as u32),
+                Part::Purse,
+            )?;
+        }
+        if !before.2 && now.2 && !already_fired_by_item("agh_shard") {
+            self.own(
+                Trigger::Interface,
+                "agh_shard",
+                self.moment(Change::AghShard as u32),
+                Part::Purse,
+            )?;
+        }
+        Ok(())
     }
 
     fn moment(&self, index: u32) -> u64 {

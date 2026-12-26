@@ -400,3 +400,121 @@ fn every_effect_with_a_sound_is_one_that_a_client_is_shown() {
     let unseen: Vec<&String> = labels.iter().filter(|label| !shown(label)).collect();
     assert!(unseen.is_empty(), "{unseen:?}");
 }
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn delayed_impact_buff_attack_and_aghanim_bindings_are_audible_in_stock() {
+    let s = stock();
+    let buff_attack = s
+        .bindings
+        .results()
+        .find(|&r| s.bindings.describe(r) == "Result(buff_attack)")
+        .expect("buff_attack result trigger");
+    let buff_impact = s
+        .bindings
+        .results()
+        .find(|&r| s.bindings.describe(r) == "Result(buff_impact)")
+        .expect("buff_impact result trigger");
+
+    let cookie_jump = s
+        .bindings
+        .results()
+        .find(|&r| s.bindings.describe(r) == "Result(after:jump_duration)")
+        .expect("after:jump_duration result trigger");
+
+    for (role, subject, expected) in [
+        (
+            cookie_jump,
+            "snapfire_firesnap_cookie",
+            "Hero_Snapfire.FeedCookie.Impact",
+        ),
+        (
+            Trigger::Contact,
+            "snapfire_firesnap_cookie",
+            "Hero_Snapfire.FeedCookie.Consume",
+        ),
+        (
+            Trigger::PointStrike,
+            "snapfire_mortimer_kisses",
+            "Hero_Snapfire.MortimerBlob.Impact",
+        ),
+        (
+            Trigger::PointStrike,
+            "batrider_flamebreak",
+            "Hero_Batrider.Flamebreak.Impact",
+        ),
+        (
+            Trigger::PointStrike,
+            "marci_companion_run",
+            "Hero_Marci.Rebound.Impact",
+        ),
+        (Trigger::PointStrike, "tiny_toss", "Ability.TossImpact"),
+        (
+            buff_attack,
+            "snapfire_lil_shredder",
+            "Hero_Snapfire.ExplosiveShellsBuff.Attack",
+        ),
+        (
+            buff_impact,
+            "snapfire_lil_shredder",
+            "Hero_Snapfire.ExplosiveShellsBuff.Target",
+        ),
+        (
+            buff_attack,
+            "winter_wyvern_arctic_burn",
+            "Hero_Winter_Wyvern.ArcticBurn.attack",
+        ),
+        (
+            buff_impact,
+            "winter_wyvern_arctic_burn",
+            "Hero_Winter_Wyvern.ArcticBurn.projectileImpact",
+        ),
+        (
+            buff_attack,
+            "muerta_pierce_the_veil",
+            "Hero_Muerta.PierceTheVeil.Attack",
+        ),
+        (
+            buff_attack,
+            "earthshaker_enchant_totem",
+            "Hero_EarthShaker.Totem.Attack",
+        ),
+        (
+            buff_attack,
+            "gyrocopter_flak_cannon",
+            "Hero_Gyrocopter.FlackCannon",
+        ),
+        (buff_attack, "tiny_tree_grab", "Hero_Tiny_Tree.Attack"),
+    ] {
+        let bound: Vec<&str> = s.bindings.events(role, subject).collect();
+        assert!(
+            bound.iter().any(|e| e.eq_ignore_ascii_case(expected)),
+            "expected {expected} for ({role:?}, {subject}), got {bound:?}"
+        );
+        let ev = s
+            .catalog
+            .event(expected)
+            .unwrap_or_else(|| panic!("missing catalog event {expected}"));
+        assert!(
+            !s.catalog.silent(ev),
+            "expected {expected} to be audible in build 7029"
+        );
+    }
+
+    // Interface Aghanim's Scepter & Shard acquire/consume cues exist and compile audible.
+    let iface_events = ["hud.equip.agh_scepter", "hud.equip.agh_shard"];
+    let iface_catalog = Catalog::compile(&s.cook.graph, Routing::default(), iface_events)
+        .expect("compile Aghanim interface cues");
+    for (subject, expected) in [
+        ("agh_scepter", "hud.equip.agh_scepter"),
+        ("agh_shard", "hud.equip.agh_shard"),
+    ] {
+        let bound: Vec<&str> = s.bindings.events(Trigger::Interface, subject).collect();
+        assert!(
+            bound.contains(&expected),
+            "expected {expected} on Interface/{subject}, got {bound:?}"
+        );
+        let ev = iface_catalog.event(expected).expect(expected);
+        assert!(!iface_catalog.silent(ev), "{expected} must be audible");
+    }
+}

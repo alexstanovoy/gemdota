@@ -55,7 +55,12 @@ pub(super) fn stock() -> &'static Stock {
 impl Stock {
     /// A bank of all that these abilities and items may start, as a pack holds it, and its clips.
     pub(super) fn bank(&self, keys: &[&str]) -> (SoundBank, Media) {
-        let roles = || Trigger::ABILITY.into_iter().chain(Trigger::ITEM);
+        let roles = || {
+            Trigger::ABILITY
+                .into_iter()
+                .chain(Trigger::ITEM)
+                .chain([Trigger::Interface])
+        };
         let roles = || roles().chain(self.bindings.results());
         let events = keys.iter().flat_map(|key| {
             let named = roles().map(|role| self.bindings.events(role, key));
@@ -87,6 +92,8 @@ impl Stock {
 
 /// Given as an order in place of an ability, it calls off what the hero does.
 pub(super) const STOP: &str = "stop";
+/// Given as an order in place of an ability, it orders a basic attack at the aimed target.
+pub(super) const ATTACK: &str = "attack";
 
 /// Whom a use is aimed at.
 #[derive(Clone, Copy)]
@@ -216,7 +223,9 @@ impl Duel {
             Aim::Ground => Target::Pos(Vec2::from_ints(PLACE[0] + 150, PLACE[1])),
             Aim::Feet => Target::Pos(own.pos),
         };
-        let order = if let Some(item) = ItemId::from_key(key) {
+        let order = if key == ATTACK {
+            Order::Attack(target)
+        } else if let Some(item) = ItemId::from_key(key) {
             let mut held = own.items.iter();
             let slot = held.position(|held| held.is_some_and(|held| held.id == item));
             Order::Use(ItemSlot(slot.expect("the item in the bag") as u8), target)
@@ -708,6 +717,183 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         Expected::contract(
             "each starts its stock sounds and no other, aloud, and none without an end",
             Vec::new(),
+        ),
+    );
+}
+
+#[test]
+fn snapfire_cookie_landing_and_lil_shredder_buff_attacks_are_audible() {
+    let mut duel = Duel::new(
+        HeroId::SNAPFIRE,
+        &["snapfire_firesnap_cookie", "snapfire_lil_shredder"],
+    );
+    let ((cookie_started, cookie_audible), cookie_endless) =
+        duel.listen(0, 90, &[(1, "snapfire_firesnap_cookie", Aim::Own)]);
+    duel.refresh();
+    // Cast Lil' Shredder then auto-attack Pudge through all buffed shots (including final stack).
+    let ((shred_started, shred_audible), shred_endless) = duel.listen(
+        0,
+        150,
+        &[
+            (1, "snapfire_lil_shredder", Aim::Nobody),
+            (3, ATTACK, Aim::Foe),
+        ],
+    );
+    let buff_attacks = shred_started
+        .iter()
+        .filter(|s| s.as_str() == "Hero_Snapfire.ExplosiveShellsBuff.Attack")
+        .count();
+    let buff_targets = shred_started
+        .iter()
+        .filter(|s| s.as_str() == "Hero_Snapfire.ExplosiveShellsBuff.Target")
+        .count();
+    expect(
+        (
+            cookie_started
+                .iter()
+                .any(|s| s == "Hero_Snapfire.FeedCookie.Cast"),
+            cookie_started
+                .iter()
+                .any(|s| s == "Hero_Snapfire.FeedCookie.Impact"),
+            cookie_audible,
+            cookie_endless,
+            shred_started
+                .iter()
+                .any(|s| s == "Hero_Snapfire.ExplosiveShells.Cast"),
+            buff_attacks >= 6,
+            buff_targets >= 6,
+            shred_audible,
+            shred_endless,
+        ),
+        Expected::contract(
+            "Snapfire W plays Cast and Landed Impact, and Snapfire E plays Cast plus >=6 buffed Attack and Target cues (all audible, none endless)",
+            (
+                true,
+                true,
+                true,
+                Vec::<String>::new(),
+                true,
+                true,
+                true,
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn sibling_delayed_impacts_and_melee_buff_attacks_are_audible() {
+    let mut bat = Duel::new(HeroId::BATRIDER, &["batrider_flamebreak"]);
+    let ((bat_started, bat_audible), bat_endless) =
+        bat.listen(0, 90, &[(1, "batrider_flamebreak", Aim::Ground)]);
+
+    let mut es = Duel::new(HeroId::EARTHSHAKER, &["earthshaker_enchant_totem"]);
+    let ((es_started, es_audible), es_endless) = es.listen(
+        0,
+        90,
+        &[
+            (1, "earthshaker_enchant_totem", Aim::Nobody),
+            (8, ATTACK, Aim::Foe),
+        ],
+    );
+    expect(
+        (
+            bat_started
+                .iter()
+                .any(|s| s == "Hero_Batrider.Flamebreak.Impact"),
+            bat_audible,
+            bat_endless,
+            es_started.iter().any(|s| s == "Hero_EarthShaker.Totem"),
+            es_started
+                .iter()
+                .any(|s| s == "Hero_EarthShaker.Totem.Attack"),
+            es_audible,
+            es_endless,
+        ),
+        Expected::contract(
+            "Batrider Flamebreak plays its delayed landing impact and Earthshaker Enchant Totem plays its consumed melee buff attack cue",
+            (
+                true,
+                true,
+                Vec::<String>::new(),
+                true,
+                true,
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn aghanim_scepter_and_shard_acquisition_and_consumption_are_audible() {
+    let mut duel = Duel::new(HeroId::SNAPFIRE, &["agh_scepter", "agh_shard"]);
+    let scepter_item = ItemId::from_key("item_ultimate_scepter").expect("scepter item");
+    // Step 1: Acquire Aghanim's Scepter -> scepter_active flips false -> true -> hud.equip.agh_scepter.
+    let (track_scep, end_scep) = duel.follow(0, 20, &[], |tick, _, client| {
+        if tick == 4 {
+            let stamp = client.frame().presented();
+            client.act(Input::Play(
+                stamp,
+                Order::Setup(Cheat::Item { item: scepter_item }),
+            ));
+        }
+    });
+    let ((scep_started, scep_audible), scep_endless) =
+        take(&duel.bank, &duel.media, &track_scep, end_scep);
+
+    // Step 2: Consume Aghanim's Blessing -> scepter_blessing flips false -> true -> hud.equip.agh_scepter.
+    let (track_bless, end_bless) = duel.follow(0, 20, &[], |tick, _, client| {
+        if tick == 4 {
+            let stamp = client.frame().presented();
+            client.act(Input::Play(
+                stamp,
+                Order::Setup(Cheat::ToggleUpgrade { scepter: true }),
+            ));
+        }
+    });
+    let ((bless_started, bless_audible), bless_endless) =
+        take(&duel.bank, &duel.media, &track_bless, end_bless);
+
+    // Step 3: Acquire / consume Aghanim's Shard -> upgrades.shard flips false -> true -> hud.equip.agh_shard.
+    let (track_shard, end_shard) = duel.follow(0, 20, &[], |tick, _, client| {
+        if tick == 4 {
+            let stamp = client.frame().presented();
+            client.act(Input::Play(
+                stamp,
+                Order::Setup(Cheat::ToggleUpgrade { scepter: false }),
+            ));
+        }
+    });
+    let ((shard_started, shard_audible), shard_endless) =
+        take(&duel.bank, &duel.media, &track_shard, end_shard);
+
+    expect(
+        (
+            scep_started,
+            scep_audible,
+            scep_endless,
+            bless_started,
+            bless_audible,
+            bless_endless,
+            shard_started,
+            shard_audible,
+            shard_endless,
+        ),
+        Expected::contract(
+            "acquiring Aghanim's Scepter, consuming Blessing, and acquiring/consuming Shard each emit their exact audible interface cue once",
+            (
+                vec!["hud.equip.agh_scepter".to_owned()],
+                true,
+                Vec::<String>::new(),
+                vec!["hud.equip.agh_scepter".to_owned()],
+                true,
+                Vec::<String>::new(),
+                vec!["hud.equip.agh_shard".to_owned()],
+                true,
+                Vec::<String>::new(),
+            ),
         ),
     );
 }

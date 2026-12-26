@@ -69,6 +69,8 @@ pub(super) fn name(unit: &UnitView) -> Option<&'static str> {
 pub(super) struct Missile {
     pub attacker: Option<&'static str>,
     pub inflictor: Option<Inflictor>,
+    /// Active buff-attack inflictor on the attacker when an auto-attack missile launched.
+    pub buff_attack: Option<Inflictor>,
 }
 
 /// A marker this soon after a table started the same sound is that sound.
@@ -306,6 +308,11 @@ pub(super) struct Scene {
     pub bag_gold: Option<i32>,
     /// Whether the own seat had an observable hero bag (live unit or dead kit) on the prior tick.
     pub bag_has_hero: Option<bool>,
+    /// Own seat's last observed `(scepter_active, scepter_blessing, shard)` upgrade state.
+    pub upgrades: Option<(bool, bool, bool)>,
+    /// Last tick's active buff-attack inflictor per unit (covers single-shot / final-stack buffs
+    /// consumed on the same tick `AttackLaunched` fires).
+    pub buff_attacks: BTreeMap<EntityId, Inflictor>,
     /// Which sounds a table started for a unit, and on which game tick.
     pub claims: BTreeMap<(EntityId, audio::EventId), i64>,
 }

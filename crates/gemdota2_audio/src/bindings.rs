@@ -113,6 +113,10 @@ impl Trigger {
     pub const OWN_RESULT: &'static str = "own";
     /// Fired when a channelled ability loop finishes or is interrupted.
     pub const CHANNEL_END_RESULT: &'static str = "channel_end";
+    /// Fired when a unit launches an attack while carrying a buff that modifies its attack sound.
+    pub const BUFF_ATTACK_RESULT: &'static str = "buff_attack";
+    /// Fired when a buff-modified attack strikes its target.
+    pub const BUFF_IMPACT_RESULT: &'static str = "buff_impact";
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,
@@ -232,6 +236,8 @@ impl Trigger {
             Self::LAUNCHED_RESULT,
             Self::OWN_RESULT,
             Self::CHANNEL_END_RESULT,
+            Self::BUFF_ATTACK_RESULT,
+            Self::BUFF_IMPACT_RESULT,
         ];
         let mut told = told.into_iter().flatten().chain(own);
         let is_after = matches!(Sequel::parse(label), Some(Sequel::After { .. }));
