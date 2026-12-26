@@ -4,6 +4,7 @@
 use dotaoss_core::{PitZone, SightBlock, Terrain};
 use dotaoss_proto::{Fixed, MapId, Vec2};
 use gemdota2_assets::dota_7029_constants::{FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE, MINIMAP_FOG};
+use gemdota2_assets::world::linear_to_srgb_u8;
 use gemdota2_draw::{FilmPicture, ResidencyKey};
 use gemdota2_engine::api::{
     GameTime, SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight,
@@ -373,25 +374,21 @@ impl FogGrid {
             }
         }
 
-        let light_min = MINIMAP_FOG.light;
-        let cover_min = f32::from(MINIMAP_FOG.cover);
-        let encode_srgb = |light: f32| {
-            let number = if light <= 0.003_130_8 {
-                light * 12.92
-            } else {
-                1.055 * libm::powf(light, 1.0 / 2.4) - 0.055
-            };
-            (number.clamp(0.0, 1.0) * 255.0 + 0.5).min(255.0) as u8
-        };
+        // The key is made of `alpha`, so each of its levels has one texel, encoded once.
+        let texels: [[u8; 4]; 256] = std::array::from_fn(|dark| {
+            let seen = 1.0 - dark as f32 / 255.0;
+            let light = MINIMAP_FOG.light + (1.0 - MINIMAP_FOG.light) * seen;
+            let cover = f32::from(MINIMAP_FOG.cover);
+            let shade = linear_to_srgb_u8(f64::from(light));
+            let cover = (cover + (255.0 - cover) * seen + 0.5) as u8;
+            [shade, shade, shade, cover]
+        });
         let mut alpha = Vec::with_capacity(len);
-        let mut pixels = vec![0u8; len * 4];
-        for (i, &vis) in self.minimap_a.iter().enumerate() {
-            let v = vis.clamp(0.0, 1.0);
-            alpha.push(((1.0 - v) * 255.0 + 0.5).min(255.0) as u8);
-            let base = i * 4;
-            let shade = encode_srgb(light_min + (1.0 - light_min) * v);
-            pixels[base..base + 3].fill(shade);
-            pixels[base + 3] = (cover_min + (255.0 - cover_min) * v + 0.5).min(255.0) as u8;
+        let mut pixels = Vec::with_capacity(len * 4);
+        for &seen in &self.minimap_a {
+            let dark = ((1.0 - seen.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8;
+            alpha.push(dark);
+            pixels.extend_from_slice(&texels[usize::from(dark)]);
         }
         let key = ResidencyKey::from_tagged(b"minimap.fog.", &alpha);
         let picture = FilmPicture {
@@ -1009,6 +1006,17 @@ mod tests {
             mid_count > 10,
             "expected smooth boundary cells, got {mid_count}"
         );
+        // Encoded RGBA texels are strictly a pure function of the `alpha` cache-key byte.
+        let (chunks, rem) = pic_before.pixels.as_chunks::<4>();
+        assert!(rem.is_empty());
+        let mut by_dark: [Option<[u8; 4]>; 256] = [None; 256];
+        for (&dark, &px) in other.alpha().iter().zip(chunks) {
+            let expected = *by_dark[usize::from(dark)].get_or_insert(px);
+            assert_eq!(
+                px, expected,
+                "minimap fog picture must be a pure function of alpha byte {dark}"
+            );
+        }
 
         // Unchanged query returns identical picture ResidencyKey without rebuilding.
         let _ = grid.minimap_fog(moved, DOTA_BOUNDS).expect("fog");
