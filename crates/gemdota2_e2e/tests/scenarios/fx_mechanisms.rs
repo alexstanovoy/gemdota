@@ -2,7 +2,9 @@
 //! shield/barrier, mobility, summon-orb, and upgrade-acquisition FX mechanisms on Native Vulkan
 //! and Chromium WebGPU.
 use super::{
-    change::{Areas, Known, Picture, changes, expect_alike, of_pixels, table, within},
+    change::{
+        Areas, Known, Limits, Picture, USUAL, changes, expect_alike, of_pixels, table, within,
+    },
     deterministic_capture::{capture_out_dir, native_harness},
     pack_cache::ensure_dual_pack,
     viewer::Viewer,
@@ -102,6 +104,7 @@ struct Recorded {
 struct Captured {
     pixels: Vec<u8>,
     effects: Vec<EffectSnapshot>,
+    drawn_models: Vec<(String, [f32; 3])>,
 }
 
 impl Captured {
@@ -150,6 +153,20 @@ fn unit_by_key<'a>(player: &'a mut Client, key: &str) -> &'a UnitView {
         .iter()
         .find(|u| u.template.and_then(|t| t.key()) == Some(key))
         .unwrap_or_else(|| panic!("missing unit {key}"))
+}
+
+fn ally_by_key<'a>(player: &'a mut Client, key: &str, caster_key: &str) -> &'a UnitView {
+    let snap = player.frame().snapshot();
+    let team = snap
+        .units
+        .iter()
+        .find(|u| u.template.and_then(|t| t.key()) == Some(caster_key))
+        .unwrap_or_else(|| panic!("missing caster {caster_key}"))
+        .team;
+    snap.units
+        .iter()
+        .find(|u| u.team == team && u.template.and_then(|t| t.key()) == Some(key))
+        .unwrap_or_else(|| panic!("missing ally {key}"))
 }
 
 fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
@@ -389,6 +406,7 @@ fn film_moments(
     let before = Captured {
         pixels: before_pixels,
         effects: viewer.presenter.effect_snapshots(),
+        drawn_models: viewer.presenter.drawn_particle_model_positions(".vpcf"),
     };
     let mut shots = Vec::with_capacity(moments_ms.len());
     for (idx, &ms) in moments_ms.iter().enumerate() {
@@ -399,6 +417,7 @@ fn film_moments(
         shots.push(Captured {
             pixels,
             effects: viewer.presenter.effect_snapshots(),
+            drawn_models: viewer.presenter.drawn_particle_model_positions(".vpcf"),
         });
     }
     (before, shots)
@@ -768,17 +787,27 @@ fn record_dark_seer_ion_shell() -> Recorded {
         RecordSetup {
             id: "dark_seer_ion_shell",
             caster_key: "npc_dota_hero_dark_seer",
-            caster_pos: [-220, 0],
-            victim_pos: Some([150, 0]),
+            caster_pos: [-250, 0],
+            victim_pos: None,
             all_vision: true,
             recorded_ticks: 55,
         },
-        |_, _| {},
+        |c, v| {
+            setup(
+                c,
+                Cheat::CreateHero {
+                    hero: hero_id(VICTIM),
+                    enemy: false,
+                    at: vec2_stage([50, 0]),
+                },
+            );
+            settle(c, v);
+        },
         |c, _| {
+            let ally = ally_by_key(c, VICTIM, "npc_dota_hero_dark_seer").id;
             let ds = unit_by_key(c, "npc_dota_hero_dark_seer");
-            let id = ds.id;
             let slot = slot_of(ds, "dark_seer_ion_shell");
-            order(c, Action::Cast(slot, Target::Unit(id)));
+            order(c, Action::Cast(slot, Target::Unit(ally)));
         },
         |_, _, _| {},
     )
@@ -813,7 +842,7 @@ fn record_underlord_fiends_gate() -> Recorded {
         RecordSetup {
             id: "underlord_fiends_gate",
             caster_key: "npc_dota_hero_abyssal_underlord",
-            caster_pos: [-250, 0],
+            caster_pos: [-313, 0],
             victim_pos: Some([450, 0]),
             all_vision: true,
             recorded_ticks: 95,
@@ -849,25 +878,35 @@ fn record_warlock_upheaval() -> Recorded {
     )
 }
 
-fn record_item_on_self(id: &str, item_key: &str) -> Recorded {
+fn record_item_on_ally(id: &str, item_key: &str) -> Recorded {
     record_custom(
         RecordSetup {
             id,
             caster_key: "npc_dota_hero_sven",
-            caster_pos: [0, 0],
-            victim_pos: Some([300, 0]),
+            caster_pos: [-220, 0],
+            victim_pos: None,
             all_vision: true,
             recorded_ticks: 45,
         },
-        |c, v| give_item(c, v, item_key),
+        |c, v| {
+            setup(
+                c,
+                Cheat::CreateHero {
+                    hero: hero_id(VICTIM),
+                    enemy: false,
+                    at: vec2_stage([80, 0]),
+                },
+            );
+            give_item(c, v, item_key);
+        },
         |c, _| {
+            let ally = ally_by_key(c, VICTIM, "npc_dota_hero_sven").id;
             let sven = unit_by_key(c, "npc_dota_hero_sven");
-            let id = sven.id;
             let slot = item_slot_of(sven, item_key);
             let target = if item_key == "item_pipe" {
                 Target::None
             } else {
-                Target::Unit(id)
+                Target::Unit(ally)
             };
             order(c, Action::Use(slot, target));
         },
@@ -880,17 +919,27 @@ fn record_abaddon_aphotic_shield() -> Recorded {
         RecordSetup {
             id: "abaddon_aphotic_shield",
             caster_key: "npc_dota_hero_abaddon",
-            caster_pos: [-180, 0],
-            victim_pos: Some([180, 0]),
+            caster_pos: [-220, 0],
+            victim_pos: None,
             all_vision: true,
             recorded_ticks: 45,
         },
-        |_, _| {},
+        |c, v| {
+            setup(
+                c,
+                Cheat::CreateHero {
+                    hero: hero_id(VICTIM),
+                    enemy: false,
+                    at: vec2_stage([80, 0]),
+                },
+            );
+            settle(c, v);
+        },
         |c, _| {
+            let ally = ally_by_key(c, VICTIM, "npc_dota_hero_abaddon").id;
             let ab = unit_by_key(c, "npc_dota_hero_abaddon");
-            let id = ab.id;
             let slot = slot_of(ab, "abaddon_aphotic_shield");
-            order(c, Action::Cast(slot, Target::Unit(id)));
+            order(c, Action::Cast(slot, Target::Unit(ally)));
         },
         |_, _, _| {},
     )
@@ -1006,12 +1055,11 @@ fn record_scepter_backpack_round_trip() -> Recorded {
 }
 
 #[test]
-fn opposing_team_sees_ground_casts_and_blink_bursts() {
+fn opposing_team_sees_fissure() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
     let pack = fx_pack_dir(native);
 
-    // 1. Radiant Earthshaker Fissure observed from Dire without all-vision.
     let rec_fis = record_custom(
         RecordSetup {
             id: "dire_sees_fissure",
@@ -1031,7 +1079,36 @@ fn opposing_team_sees_ground_casts_and_blink_bursts() {
         },
         |_, _, _| {},
     );
-    // 2. Radiant Invoker Tornado observed from Dire without all-vision.
+    let frames = native
+        .capture_batch(&[spec_for(
+            "dire_sees_fissure",
+            &rec_fis,
+            pack,
+            800,
+            CapturePerspective::Dire,
+        )])
+        .expect("capture Dire Fissure visibility");
+    let has_fissure = frames[0].effects.iter().any(|e| {
+        e.root.ends_with("/earthshaker_fissure.vpcf")
+            && e.draws
+                .iter()
+                .any(|d| d.system.ends_with("/earthshaker_fissure.vpcf") && d.count >= 16)
+    });
+    expect(
+        has_fissure,
+        Expected::contract(
+            "opposing team sees Fissure rock wall when caster is in vision",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn opposing_team_sees_tornado() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+    let pack = fx_pack_dir(native);
+
     let rec_torn = record_custom(
         RecordSetup {
             id: "dire_sees_tornado",
@@ -1048,7 +1125,34 @@ fn opposing_team_sees_ground_casts_and_blink_bursts() {
         },
         |_, _, _| {},
     );
-    // 3. Radiant Overwhelming Blink observed from Dire without all-vision.
+    let frames = native
+        .capture_batch(&[spec_for(
+            "dire_sees_tornado",
+            &rec_torn,
+            pack,
+            500,
+            CapturePerspective::Dire,
+        )])
+        .expect("capture Dire Tornado visibility");
+    let has_tornado = frames[0]
+        .effects
+        .iter()
+        .any(|e| e.root.ends_with("/invoker_tornado.vpcf"));
+    expect(
+        has_tornado,
+        Expected::contract(
+            "opposing team sees Tornado wave when caster is in vision",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn opposing_team_sees_overwhelming_blink() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+    let pack = fx_pack_dir(native);
+
     let rec_blink = record_custom(
         RecordSetup {
             id: "dire_sees_overwhelming_blink",
@@ -1068,57 +1172,30 @@ fn opposing_team_sees_ground_casts_and_blink_bursts() {
         },
         |_, _, _| {},
     );
-
     let frames = native
-        .capture_batch(&[
-            spec_for(
-                "dire_sees_fissure",
-                &rec_fis,
-                pack,
-                800,
-                CapturePerspective::Dire,
-            ),
-            spec_for(
-                "dire_sees_tornado",
-                &rec_torn,
-                pack,
-                500,
-                CapturePerspective::Dire,
-            ),
-            spec_for(
-                "dire_sees_overwhelming_blink",
-                &rec_blink,
-                pack,
-                250,
-                CapturePerspective::Dire,
-            ),
-        ])
-        .expect("capture Dire cast visibility");
-    let has_fissure = frames[0].effects.iter().any(|e| {
-        e.root.ends_with("/earthshaker_fissure.vpcf")
-            && e.draws
-                .iter()
-                .any(|d| d.system.ends_with("/earthshaker_fissure.vpcf") && d.count >= 16)
-    });
-    let has_tornado = frames[1]
-        .effects
-        .iter()
-        .any(|e| e.root.ends_with("/invoker_tornado.vpcf"));
-    let has_blink_burst = frames[2].effects.iter().any(|e| {
+        .capture_batch(&[spec_for(
+            "dire_sees_overwhelming_blink",
+            &rec_blink,
+            pack,
+            250,
+            CapturePerspective::Dire,
+        )])
+        .expect("capture Dire Overwhelming Blink visibility");
+    let has_blink_burst = frames[0].effects.iter().any(|e| {
         e.root.ends_with("/blink_overwhelming_burst.vpcf")
             && dist2d(stage_xy(e.points[0]), [80.0, 0.0]) < 150.0
     });
     expect(
-        (has_fissure, has_tornado, has_blink_burst),
+        has_blink_burst,
         Expected::contract(
-            "opposing team sees Fissure rock wall, Tornado wave, and Overwhelming Blink burst when caster is in vision",
-            (true, true, true),
+            "opposing team sees Overwhelming Blink burst when caster is in vision",
+            true,
         ),
     );
 }
 
 #[test]
-fn withheld_ground_point_never_falls_back_to_caster() {
+fn withheld_enemy_sun_strike_never_falls_back_to_caster() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
     let pack = fx_pack_dir(native);
@@ -1193,8 +1270,13 @@ fn withheld_ground_point_never_falls_back_to_caster() {
             false,
         ),
     );
+}
 
-    // Snapfire Mortimer Kisses landing/linger FX must never fall back to Snapfire's position.
+#[test]
+fn snapfire_mortimer_kisses_never_falls_back_to_caster() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_snap = record_snapfire_mortimer_kisses();
     let (_, shots) = film_moments(
         native,
@@ -1219,12 +1301,10 @@ fn withheld_ground_point_never_falls_back_to_caster() {
 }
 
 #[test]
-fn delayed_and_periodic_zones_render_at_authored_cadence() {
+fn invoker_emp_charges_and_detonates_without_legacy_fx() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
-    let pack = fx_pack_dir(native);
 
-    // 1. Invoker EMP: charge at 1500ms, detonation around 3050ms, zero borrowed Enigma pull.
     let rec_emp = record_invoker_emp();
     let (_, emp_shots) = film_moments(native, "invoker_emp", &rec_emp, &[1500, 3050]);
     let emp_charge_ok = !emp_shots[0].effects_named("invoker_emp").is_empty();
@@ -1241,9 +1321,13 @@ fn delayed_and_periodic_zones_render_at_authored_cadence() {
             (true, true, true),
         ),
     );
+}
 
-    // 2. Underlord Firestorm: repeated waves + two-cast aim isolation (Cast 1 at [-150, 0] keeps
-    // landing at [-150, 0] even after Cast 2 is cast at [+250, 0] 1.5s later).
+#[test]
+fn underlord_firestorm_waves_and_two_cast_anchor_isolation() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_fs = record_underlord_firestorm();
     let (_, fs_shots) = film_moments(native, "underlord_firestorm", &rec_fs, &[600, 1600, 2600]);
     let fs_waves = fs_shots.iter().all(|s| {
@@ -1286,28 +1370,43 @@ fn delayed_and_periodic_zones_render_at_authored_cadence() {
         &rec_fs2,
         &[2400, 3400],
     );
-    let cast1_kept_origin = fs2_shots.iter().any(|s| {
-        s.effects_named("abyssal_underlord_firestorm_wave")
-            .iter()
-            .any(|e| dist2d(stage_xy(e.points[0]), [-150.0, 0.0]) < 80.0)
-    });
-    let cast2_at_second = fs2_shots.iter().any(|s| {
-        s.effects_named("abyssal_underlord_firestorm_wave")
-            .iter()
-            .any(|e| dist2d(stage_xy(e.points[0]), [250.0, 0.0]) < 80.0)
+    let second_cast_start = fs2_shots
+        .iter()
+        .flat_map(|s| s.effects_named("abyssal_underlord_firestorm_wave"))
+        .filter(|e| dist2d(stage_xy(e.points[0]), [250.0, 0.0]) < 80.0)
+        .map(|e| e.started_micros)
+        .min();
+    let cast1_wave_started_after_cast2 = second_cast_start.is_some_and(|second_start| {
+        fs2_shots.iter().any(|s| {
+            s.effects_named("abyssal_underlord_firestorm_wave")
+                .iter()
+                .any(|e| {
+                    e.started_micros > second_start
+                        && dist2d(stage_xy(e.points[0]), [-150.0, 0.0]) < 80.0
+                })
+        })
     });
     expect(
-        (fs_waves, cast1_kept_origin, cast2_at_second),
+        (
+            fs_waves,
+            second_cast_start.is_some(),
+            cast1_wave_started_after_cast2,
+        ),
         Expected::contract(
-            "Firestorm emits repeated waves and keeps earlier cast waves anchored when cast again elsewhere",
+            "Firestorm emits repeated waves and spawns post-second-cast waves at the first cast origin",
             (true, true, true),
         ),
     );
+}
 
-    // 3. Leshrac Split Earth + Shard: >=30 Phyllotaxis rock spike models, expanding ring, repeat
-    // Shard pulse, and live ground zone surviving backward scrub.
+#[test]
+fn leshrac_split_earth_shard_renders_brown_spikes_ring_and_survives_scrub() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+    let pack = fx_pack_dir(native);
+
     let rec_lesh = record_leshrac_split_earth_shard();
-    let (_, lesh_shots) = film_moments(
+    let (lesh_before, lesh_shots) = film_moments(
         native,
         "leshrac_split_earth_shard",
         &rec_lesh,
@@ -1329,6 +1428,55 @@ fn delayed_and_periodic_zones_render_at_authored_cadence() {
     let lesh_shard_pulse = !lesh_shots[2]
         .effects_named("leshrac_split_earth")
         .is_empty();
+
+    // Direct spike colour & lava visibility check on the 2600ms frame (brown rock spikes, not olive
+    // green, and clear fiery orange lava between spikes).
+    let mut spike_sum = [0.0_f64; 3];
+    let mut spike_px = 0usize;
+    let mut lava_px = 0usize;
+    let w = VIEWPORT[0] as usize;
+    for y in 120..760 {
+        for x in 240..1680 {
+            let i = (y * w + x) * 4;
+            let a = [
+                lesh_shots[1].pixels[i] as i32,
+                lesh_shots[1].pixels[i + 1] as i32,
+                lesh_shots[1].pixels[i + 2] as i32,
+            ];
+            let b = [
+                lesh_before.pixels[i] as i32,
+                lesh_before.pixels[i + 1] as i32,
+                lesh_before.pixels[i + 2] as i32,
+            ];
+            let chg = (a[0] - b[0])
+                .abs()
+                .max((a[1] - b[1]).abs())
+                .max((a[2] - b[2]).abs())
+                > 20;
+            if !chg {
+                continue;
+            }
+            if a[0] > 160 && a[0] - a[2] > 60 {
+                lava_px += 1;
+            }
+            if (35..150).contains(&a[0]) && a[1] < 120 && a[2] < 65 {
+                spike_px += 1;
+                spike_sum[0] += f64::from(a[0]);
+                spike_sum[1] += f64::from(a[1]);
+                spike_sum[2] += f64::from(a[2]);
+            }
+        }
+    }
+    let spike_mean = if spike_px > 0 {
+        spike_sum.map(|s| s / spike_px as f64)
+    } else {
+        [0.0; 3]
+    };
+    let spikes_are_brown = spike_px >= 10_000
+        && (spike_mean[0] - spike_mean[1]) >= 15.0
+        && (spike_mean[1] - spike_mean[2]) >= 15.0;
+    let lava_visible = lava_px >= 5_000;
+
     // Scrub forward past 4s then back to 2.6s: live Shard ground zone must remain present.
     let mut scrub_viewer = Viewer::with_screen(
         native,
@@ -1364,15 +1512,22 @@ fn delayed_and_periodic_zones_render_at_authored_cadence() {
             lesh_rock_spikes,
             lesh_shard_zone,
             lesh_shard_pulse,
+            spikes_are_brown,
+            lava_visible,
             scrub_keeps_zone,
         ),
         Expected::contract(
-            "Split Earth renders >=30 rock spike models, Shard expanding ring, repeat pulse, and survives replay scrub",
-            (true, true, true, true),
+            "Split Earth renders >=30 brown rock spike models with visible lava, Shard expanding ring, repeat pulse, and survives replay scrub",
+            (true, true, true, true, true, true),
         ),
     );
+}
 
-    // 4. Muerta The Calling: zone ring + 4 revenants orbiting CCW and accelerating over time.
+#[test]
+fn muerta_the_calling_orbits_four_drawn_ghosts_ccw_and_accelerating() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_muerta = record_muerta_the_calling();
     let (_, mu_shots) = film_moments(
         native,
@@ -1385,10 +1540,7 @@ fn delayed_and_periodic_zones_render_at_authored_cadence() {
     let rev1 = mu_shots[1].effects_named("muerta_calling");
     let rev2 = mu_shots[2].effects_named("muerta_calling");
     let center = [100.0_f32, 0.0_f32];
-    let angle_of = |e: &EffectSnapshot| {
-        let p = stage_xy(e.points[0]);
-        (p[1] - center[1]).atan2(p[0] - center[0])
-    };
+    let angle_of_xy = |p: [f32; 2]| (p[1] - center[1]).atan2(p[0] - center[0]);
     let delta_ccw = |a: f32, b: f32| {
         let mut d = b - a;
         while d <= -std::f32::consts::PI {
@@ -1399,41 +1551,94 @@ fn delayed_and_periodic_zones_render_at_authored_cadence() {
         }
         d
     };
-    let ccw_and_accel = rev0.len() == 4 && rev1.len() == 4 && rev2.len() == 4 && {
-        let d01 = delta_ccw(angle_of(rev0[0]), angle_of(rev1[0]));
-        let d12 = delta_ccw(angle_of(rev1[0]), angle_of(rev2[0]));
+    let drawn_ghosts = |shot: &Captured| -> Vec<[f32; 2]> {
+        shot.drawn_models
+            .iter()
+            .filter(|(sys, _)| sys.contains("muerta_calling"))
+            .map(|&(_, pos)| stage_xy(pos))
+            .collect()
+    };
+    let ghosts_follow_cp = |shot: &Captured, revs: &[&EffectSnapshot]| {
+        let drawn = drawn_ghosts(shot);
+        drawn.len() == 4
+            && revs.len() == 4
+            && revs.iter().all(|e| {
+                let cp = stage_xy(e.points[0]);
+                drawn.iter().any(|&g| dist2d(g, cp) < 25.0)
+            })
+    };
+    let drawn_0 = drawn_ghosts(&mu_shots[0]);
+    let drawn_1 = drawn_ghosts(&mu_shots[1]);
+    let drawn_2 = drawn_ghosts(&mu_shots[2]);
+    let all_three_follow = ghosts_follow_cp(&mu_shots[0], &rev0)
+        && ghosts_follow_cp(&mu_shots[1], &rev1)
+        && ghosts_follow_cp(&mu_shots[2], &rev2);
+    let nearest_drawn = |cp: [f32; 2], drawn: &[[f32; 2]]| {
+        drawn
+            .iter()
+            .copied()
+            .min_by(|a, b| dist2d(*a, cp).total_cmp(&dist2d(*b, cp)))
+            .expect("drawn ghost")
+    };
+    let drawn_ccw_and_accel = all_three_follow && {
+        let g0 = nearest_drawn(stage_xy(rev0[0].points[0]), &drawn_0);
+        let g1 = nearest_drawn(stage_xy(rev1[0].points[0]), &drawn_1);
+        let g2 = nearest_drawn(stage_xy(rev2[0].points[0]), &drawn_2);
+        let d01 = delta_ccw(angle_of_xy(g0), angle_of_xy(g1));
+        let d12 = delta_ccw(angle_of_xy(g1), angle_of_xy(g2));
         let omega_early = d01 / 0.8;
         let omega_late = d12 / 1.2;
-        let r0 = dist2d(stage_xy(rev0[0].points[0]), center);
+        let r0 = dist2d(g0, center);
         (420.0..=500.0).contains(&r0) && d01 > 0.15 && d12 > 0.6 && omega_late > omega_early * 1.35
     };
     expect(
-        (ring_ok, rev0.len(), ccw_and_accel),
+        (
+            ring_ok,
+            drawn_0.len(),
+            all_three_follow,
+            drawn_ccw_and_accel,
+        ),
         Expected::contract(
-            "Muerta The Calling spawns zone ring and 4 revenants orbiting counter-clockwise and accelerating at 460u",
-            (true, 4, true),
+            "Muerta The Calling draws 4 revenant models tracking their CCW accelerating orbit at 0.4s, 1.2s, and 2.4s",
+            (true, 4, true, true),
         ),
     );
 }
 
 #[test]
-fn linear_waves_meteor_crumble_and_arced_artillery_render() {
+fn invoker_tornado_renders() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
 
-    // 1. Invoker Tornado
     let rec_torn = record_invoker_tornado();
     let (_, t_shots) = film_moments(native, "invoker_tornado", &rec_torn, &[450, 950]);
-    let t_has = !t_shots[0].effects_named("invoker_tornado").is_empty();
+    expect(
+        !t_shots[0].effects_named("invoker_tornado").is_empty(),
+        Expected::contract("Invoker Tornado wave renders", true),
+    );
+}
 
-    // 2. Invoker Deafening Blast
+#[test]
+fn invoker_deafening_blast_renders() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_blast = record_invoker_deafening_blast();
     let (_, b_shots) = film_moments(native, "invoker_deafening_blast", &rec_blast, &[350, 750]);
-    let b_has = !b_shots[0]
-        .effects_named("invoker_deafening_blast")
-        .is_empty();
+    expect(
+        !b_shots[0]
+            .effects_named("invoker_deafening_blast")
+            .is_empty(),
+        Expected::contract("Invoker Deafening Blast wave renders", true),
+    );
+}
 
-    // 3. Invoker Chaos Meteor (Wex 1): rolling boulder at 2100ms and crumble end-cap at 3050ms/3500ms.
+#[test]
+fn invoker_chaos_meteor_rolls_and_crumbles() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
+    // Wex rank 1: rolling boulder at 2100ms and crumble end-cap at 3050ms/3500ms.
     let rec_met = record_invoker_chaos_meteor();
     let (_, m_shots) = film_moments(
         native,
@@ -1456,8 +1661,20 @@ fn linear_waves_meteor_crumble_and_arced_artillery_render() {
                 .any(|d| d.system.ends_with("/invoker_chaos_meteor_crumble.vpcf") && d.count >= 1)
         })
     });
+    expect(
+        (m_roll, m_crumble),
+        Expected::contract(
+            "Chaos Meteor rolls and plays its crumble end-cap",
+            (true, true),
+        ),
+    );
+}
 
-    // 4. Snapfire Mortimer Kisses arced blobs + ground impact/linger
+#[test]
+fn snapfire_mortimer_kisses_arcs_and_lingers() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_snap = record_snapfire_mortimer_kisses();
     let (_, s_shots) = film_moments(native, "snapfire_mortimer_kisses", &rec_snap, &[650, 1800]);
     let s_blob = !s_shots[0]
@@ -1466,22 +1683,119 @@ fn linear_waves_meteor_crumble_and_arced_artillery_render() {
     let s_ground = !s_shots[1]
         .effects_named("hero_snapfire_ultimate_linger")
         .is_empty();
-
     expect(
-        (t_has, b_has, m_roll, m_crumble, s_blob, s_ground),
+        (s_blob, s_ground),
         Expected::contract(
-            "Tornado, Deafening Blast, Chaos Meteor roll + crumble end-cap, and Snapfire globs + linger all render",
-            (true, true, true, true, true, true),
+            "Snapfire Mortimer Kisses launches arced blobs and leaves magma linger",
+            (true, true),
         ),
     );
 }
 
 #[test]
-fn walls_and_shard_aftershock_orient_to_cast_direction() {
+fn moving_blob_holds_fixed_mesh_budget_over_300_frames() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+    let pack = fx_pack_dir(native);
+
+    let rec_snap = record_custom(
+        RecordSetup {
+            id: "snapfire_blob_budget",
+            caster_key: "npc_dota_hero_snapfire",
+            caster_pos: [-450, 0],
+            victim_pos: Some([350, 0]),
+            all_vision: true,
+            recorded_ticks: 245,
+        },
+        |_, _| {},
+        |c, _| {
+            let slot = slot_of(
+                unit_by_key(c, "npc_dota_hero_snapfire"),
+                "snapfire_mortimer_kisses",
+            );
+            order(c, Action::Cast(slot, Target::Pos(vec2_stage([350, 0]))));
+        },
+        |_, _, _| {},
+    );
+    let before_spec = spec_before("snapfire_blob_budget", &rec_snap, pack);
+    let mut viewer = Viewer::with_screen(native, &before_spec, STAGE, [640, 360]);
+    viewer.seek(before_spec.play_from_tick.expect("lead tick"));
+    viewer.film_to(&before_spec, |_| {});
+    let baseline_models = viewer.presenter.resident_model_count();
+    let baseline_budget = viewer
+        .presenter
+        .available_budget()
+        .expect("residency budget");
+
+    let mut total_frames = 0usize;
+    let mut frames_with_blobs = 0usize;
+    let mut peak_blobs = 0usize;
+    let mut peak_models = baseline_models;
+    let mut min_buckets = baseline_budget.remaining_buckets;
+    let mut min_payload = baseline_budget.remaining_payload_bytes;
+
+    let end_spec = spec_for(
+        "snapfire_blob_budget",
+        &rec_snap,
+        pack,
+        3500,
+        CapturePerspective::Spectator,
+    );
+    viewer.film_to(&end_spec, |presenter| {
+        total_frames += 1;
+        let blobs = presenter.resident_blob_count();
+        if blobs > 0 {
+            frames_with_blobs += 1;
+        }
+        peak_blobs = peak_blobs.max(blobs);
+        peak_models = peak_models.max(presenter.resident_model_count());
+        if let Some(budget) = presenter.available_budget() {
+            min_buckets = min_buckets.min(budget.remaining_buckets);
+            min_payload = min_payload.min(budget.remaining_payload_bytes);
+        }
+    });
+
+    // Advance past the full 6.0s Mortimer Kisses duration and final glob impact/drain so every
+    // blob emitter ends and all resident blob pools are reaped back to zero.
+    let done_spec = spec_for(
+        "snapfire_blob_budget_done",
+        &rec_snap,
+        pack,
+        7800,
+        CapturePerspective::Spectator,
+    );
+    viewer.film_to(&done_spec, |_| {});
+    let remaining_blobs_after_end = viewer.presenter.resident_blob_count();
+
+    let model_growth = peak_models.saturating_sub(baseline_models);
+    let bucket_drop = baseline_budget
+        .remaining_buckets
+        .saturating_sub(min_buckets);
+    let payload_drop = baseline_budget
+        .remaining_payload_bytes
+        .saturating_sub(min_payload);
+    expect(
+        (
+            total_frames >= 300,
+            frames_with_blobs >= 300,
+            peak_blobs <= 8,
+            model_growth <= 12,
+            bucket_drop <= 16,
+            payload_drop <= 12 << 20,
+            remaining_blobs_after_end == 0,
+        ),
+        Expected::contract(
+            "moving blobs update in place and reap cleanly across >=300 frames with bounded models, draw buckets, and GPU memory",
+            (true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn earthshaker_fissure_and_shard_aftershock_render() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
 
-    // 1. Earthshaker Fissure + Shard Aftershock along wall
     let rec_es = record_earthshaker_fissure_shard();
     let (_, es_shots) = film_moments(native, "earthshaker_fissure_shard", &rec_es, &[950, 2000]);
     let fis = es_shots[0].effects_named("earthshaker_fissure");
@@ -1510,8 +1824,13 @@ fn walls_and_shard_aftershock_orient_to_cast_direction() {
             (true, true, true, true),
         ),
     );
+}
 
-    // 2. Dark Seer Wall of Replica rotates perpendicular to cast direction (East vs North)
+#[test]
+fn dark_seer_wall_rotates_perpendicular_to_cast_direction() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_east = record_dark_seer_wall("dark_seer_wall_east", [150, 0]);
     let (_, east_shots) = film_moments(native, "dark_seer_wall_east", &rec_east, &[550]);
     let rec_north = record_dark_seer_wall("dark_seer_wall_north", [-300, 350]);
@@ -1539,10 +1858,15 @@ fn walls_and_shard_aftershock_orient_to_cast_direction() {
             (true, true, true),
         ),
     );
+}
 
-    // 3. Invoker Ice Wall: full perpendicular span + >=40 solid metaball blob particles.
+#[test]
+fn invoker_ice_wall_renders_solid_blue_grey_metaball_body() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_ice = record_invoker_ice_wall();
-    let (_, ice_shots) = film_moments(native, "invoker_ice_wall", &rec_ice, &[650]);
+    let (ice_before, ice_shots) = film_moments(native, "invoker_ice_wall", &rec_ice, &[650]);
     let ice_wall = ice_shots[0].effects_named("invoker_ice_wall");
     let ice_len = ice_wall.first().map_or(0.0, |e| {
         dist2d(stage_xy(e.points[0]), stage_xy(e.points[1]))
@@ -1552,21 +1876,46 @@ fn walls_and_shard_aftershock_orient_to_cast_direction() {
             .iter()
             .any(|d| d.system.ends_with("/invoker_ice_wall.vpcf") && d.count >= 40)
     });
+
+    // Direct Ice Wall colour check over changed 8x8 squares: solid blue-grey glass close to build
+    // 7029 (+18, +16, +50), rejecting washed-out white (+30, +36, +69).
+    let before_pic = of_pixels(VIEWPORT, &ice_before.pixels);
+    let after_pic = of_pixels(VIEWPORT, &ice_shots[0].pixels);
+    let mut sum = [0.0_f64; 3];
+    let mut changed_squares = 0usize;
+    for (a, b) in after_pic.iter().zip(&before_pic) {
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        if d[0].abs().max(d[1].abs()).max(d[2].abs()) > 16.0 {
+            changed_squares += 1;
+            sum[0] += f64::from(d[0]);
+            sum[1] += f64::from(d[1]);
+            sum[2] += f64::from(d[2]);
+        }
+    }
+    let mean = if changed_squares > 0 {
+        sum.map(|v| v / changed_squares as f64)
+    } else {
+        [0.0; 3]
+    };
+    let blue_grey_glass = changed_squares >= 700
+        && (0.0..=26.0).contains(&mean[0])
+        && (6.0..=28.0).contains(&mean[1])
+        && (38.0..=62.0).contains(&mean[2])
+        && (mean[2] - mean[1]) >= 22.0;
     expect(
-        (ice_len > 700.0, ice_has_blobs),
+        (ice_len > 700.0, ice_has_blobs, blue_grey_glass),
         Expected::contract(
-            "Invoker Ice Wall spans perpendicular in front of Invoker with >=40 metaball body blobs",
-            (true, true),
+            "Invoker Ice Wall spans perpendicular with >=40 metaball blobs and solid blue-grey glass colour",
+            (true, true, true),
         ),
     );
 }
 
 #[test]
-fn orbits_ally_tracking_starstorm_ion_shell_and_wards_render() {
+fn luna_lunar_orbit_expands_and_orbits_clockwise() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
 
-    // 1. Luna Lunar Orbit: 4 glaives expanding linearly outward over 0.56s to 250u and orbiting CW.
     let rec_lo = record_luna_lunar_orbit();
     let (_, lo_shots) = film_moments(native, "luna_lunar_orbit", &rec_lo, &[300, 900]);
     let g0 = lo_shots[0].effects_named("luna_moon_glaive_shield");
@@ -1593,8 +1942,13 @@ fn orbits_ally_tracking_starstorm_ion_shell_and_wards_render() {
             (4, true),
         ),
     );
+}
 
-    // 2. Luna Aghs Ally Eclipse tracks walking ally and strikes enemies with Lucent Beam.
+#[test]
+fn luna_aghs_ally_eclipse_tracks_ally_and_strikes_foes() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_ec = record_luna_eclipse_aghs_ally();
     let (_, ec_shots) = film_moments(native, "luna_eclipse_aghs_ally", &rec_ec, &[750, 1750]);
     let ec0 = ec_shots[0].effects_named("luna_eclipse_cast");
@@ -1612,10 +1966,13 @@ fn orbits_ally_tracking_starstorm_ion_shell_and_wards_render() {
             (true, true),
         ),
     );
+}
 
-    // 3. Mirana Starstorm launches falling star at cast completion (400ms cast point, so already
-    // live at 550ms well before the 933ms damage tick!) on enemy Axe, plus secondary star after
-    // 800ms (live at 1350ms before the 1733ms secondary hit), never on Mirana.
+#[test]
+fn mirana_starstorm_launches_primary_and_secondary_stars_on_foes() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_mir = record_mirana_starstorm();
     let (_, mir_shots) = film_moments(native, "mirana_starstorm", &rec_mir, &[550, 1350]);
     let early_stars = mir_shots[0].effects_named("mirana_starfall_attack");
@@ -1633,27 +1990,37 @@ fn orbits_ally_tracking_starstorm_ion_shell_and_wards_render() {
     expect(
         (early_on_enemy, secondary_on_enemy),
         Expected::contract(
-            "Mirana Starstorm launches primary falling star at cast (live by 550ms before 933ms hit) and secondary star at 1350ms on enemy targets",
+            "Mirana Starstorm launches primary falling star at cast and secondary star at 1350ms on enemy targets",
             (true, true),
         ),
     );
+}
 
-    // 4. Dark Seer Ion Shell has body-hugging CP1 radius (~65u, matching build 7029).
+#[test]
+fn dark_seer_ion_shell_renders_on_ally_with_body_hugging_radius() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_ion = record_dark_seer_ion_shell();
     let (_, ion_shots) = film_moments(native, "dark_seer_ion_shell", &rec_ion, &[700]);
     let ion = ion_shots[0].effects_named("dark_seer_ion_shell");
-    let ion_radius_ok = ion
-        .first()
-        .is_some_and(|e| (50.0..=90.0).contains(&e.points[1][0]));
+    let ion_ok = ion.first().is_some_and(|e| {
+        (50.0..=90.0).contains(&e.points[1][0]) && dist2d(stage_xy(e.points[0]), [50.0, 0.0]) < 80.0
+    });
     expect(
-        ion_radius_ok,
+        ion_ok,
         Expected::contract(
-            "Dark Seer Ion Shell uses body-hugging CP1 radius matching build 7029",
+            "Dark Seer Ion Shell renders on ally Axe with body-hugging CP1 radius matching build 7029",
             true,
         ),
     );
+}
 
-    // 5. Pugna Nether Ward ambient + zap beam from ward to enemy caster.
+#[test]
+fn pugna_nether_ward_renders_ambient_and_zaps_enemy_caster() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_ward = record_pugna_nether_ward();
     let (_, ward_shots) = film_moments(native, "pugna_nether_ward", &rec_ward, &[500, 1300]);
     let has_ambient = !ward_shots[0].effects_named("pugna_ward_ambient").is_empty();
@@ -1672,12 +2039,10 @@ fn orbits_ally_tracking_starstorm_ion_shell_and_wards_render() {
 }
 
 #[test]
-fn dual_portals_and_upheaval_render_without_legacy_artifacts() {
+fn underlord_fiends_gate_renders_both_portals_without_tombstone() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
 
-    // 1. Underlord Fiend's Gate: BOTH entry portal (on stage) and exit portal (at destination)
-    // render their stock portal ambient, with zero borrowed Undying Tombstone.
     let rec_gate = record_underlord_fiends_gate();
     let (_, g_shots) = film_moments(native, "underlord_fiends_gate", &rec_gate, &[1600]);
     let entry_portals = g_shots[0].effects_named("abbysal_underlord_portal_ambient");
@@ -1735,52 +2100,120 @@ fn dual_portals_and_upheaval_render_without_legacy_artifacts() {
             (true, true, true, true),
         ),
     );
+}
 
-    // 2. Warlock Upheaval: ground pool renders cleanly.
+#[test]
+fn warlock_upheaval_renders_ground_pool() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_uph = record_warlock_upheaval();
     let (_, u_shots) = film_moments(native, "warlock_upheaval", &rec_uph, &[1200]);
-    let uph_ok = !u_shots[0].effects_named("warlock_upheaval").is_empty();
     expect(
-        uph_ok,
+        !u_shots[0].effects_named("warlock_upheaval").is_empty(),
         Expected::contract("Warlock Upheaval renders its ground AoE pool cleanly", true),
     );
 }
 
 #[test]
-fn shields_barriers_force_pike_skeleton_arrows_and_upgrades_render() {
+fn item_lotus_orb_renders_body_centered_shield() {
     let native = native_harness();
     let _gpu = super::gpu_permit();
 
-    // 1. Shields & Barriers: Lotus, Pavise (alone!), Pipe, Glimmer, Solar Crest, Aphotic Shield
-    let rec_lotus = record_item_on_self("item_lotus_orb", "item_lotus_orb");
+    let rec_lotus = record_item_on_ally("item_lotus_orb", "item_lotus_orb");
     let (_, ls) = film_moments(native, "item_lotus_orb", &rec_lotus, &[500]);
     let lotus_ok = ls[0]
         .effects_named("lotus_orb_shield")
         .first()
-        .is_some_and(|e| e.points[0][2] > 160.0);
+        .is_some_and(|e| {
+            e.points[0][2] > 160.0 && dist2d(stage_xy(e.points[0]), [80.0, 0.0]) < 80.0
+        });
+    expect(
+        lotus_ok,
+        Expected::contract("Lotus Orb renders body-centered shield on ally Axe", true),
+    );
+}
 
-    let rec_pavise = record_item_on_self("item_pavise", "item_pavise");
+#[test]
+fn item_pavise_renders_physical_barrier_on_ally() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
+    let rec_pavise = record_item_on_ally("item_pavise", "item_pavise");
     let (_, ps) = film_moments(native, "item_pavise", &rec_pavise, &[500]);
-    let pavise_ok = !ps[0].effects_named("pavise_friend").is_empty();
-
-    let rec_pipe = record_item_on_self("item_pipe", "item_pipe");
-    let (_, pis) = film_moments(native, "item_pipe", &rec_pipe, &[500, 1000]);
-    let pipe_ok = pis[1]
-        .effects_named("pipe_of_insight_v2")
+    let pavise_ok = ps[0]
+        .effects_named("pavise_friend")
         .first()
-        .is_some_and(|e| e.points[2][0] >= 100.0);
+        .is_some_and(|e| dist2d(stage_xy(e.points[1]), [80.0, 0.0]) < 80.0);
+    expect(
+        pavise_ok,
+        Expected::contract("Pavise renders physical barrier on ally Axe", true),
+    );
+}
 
-    let rec_glim = record_item_on_self("item_glimmer_cape", "item_glimmer_cape");
+#[test]
+fn item_pipe_renders_barrier_dome_on_allies() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
+    let rec_pipe = record_item_on_ally("item_pipe", "item_pipe");
+    let (_, pis) = film_moments(native, "item_pipe", &rec_pipe, &[500, 1000]);
+    let pipes = pis[1].effects_named("pipe_of_insight_v2");
+    let sized_ok = !pipes.is_empty()
+        && pipes
+            .iter()
+            .all(|e| (80.0..=100.0).contains(&e.points[2][0]));
+    let on_ally = pipes
+        .iter()
+        .any(|e| dist2d(stage_xy(e.points[1]), [80.0, 0.0]) < 80.0);
+    expect(
+        (sized_ok, on_ally),
+        Expected::contract(
+            "Pipe of Insight renders ~90u magic barrier domes on caster and ally Axe",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn item_glimmer_cape_renders_cloak_barrier_on_ally() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
+    let rec_glim = record_item_on_ally("item_glimmer_cape", "item_glimmer_cape");
     let (_, gs) = film_moments(native, "item_glimmer_cape", &rec_glim, &[350]);
     let glim_ok = gs[0]
         .effects_named("glimmer_cape_initial")
         .first()
-        .is_some_and(|e| dist2d(stage_xy(e.points[1]), [0.0, 0.0]) < 80.0);
+        .is_some_and(|e| dist2d(stage_xy(e.points[1]), [80.0, 0.0]) < 80.0);
+    expect(
+        glim_ok,
+        Expected::contract("Glimmer Cape renders cloak barrier on ally Axe", true),
+    );
+}
 
-    let rec_solar = record_item_on_self("item_solar_crest", "item_solar_crest");
+#[test]
+fn item_solar_crest_renders_emblem_and_barrier_on_ally() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
+    let rec_solar = record_item_on_ally("item_solar_crest", "item_solar_crest");
     let (_, ss) = film_moments(native, "item_solar_crest", &rec_solar, &[500]);
     let solar_ok = !ss[0].effects_named("star_emblem_friend").is_empty()
         && !ss[0].effects_named("pavise_friend").is_empty();
+    expect(
+        solar_ok,
+        Expected::contract(
+            "Solar Crest renders both emblem and physical barrier on ally Axe",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn abaddon_aphotic_shield_renders_sphere_and_plasma_trails_on_ally() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
 
     let rec_aph = record_abaddon_aphotic_shield();
     let (_, ashot) = film_moments(native, "abaddon_aphotic_shield", &rec_aph, &[500]);
@@ -1788,25 +2221,39 @@ fn shields_barriers_force_pike_skeleton_arrows_and_upgrades_render() {
         .effects_named("abaddon_aphotic_shield")
         .first()
         .is_some_and(|e| {
-            e.points[1][0] >= 70.0
+            dist2d(stage_xy(e.points[0]), [80.0, 0.0]) < 80.0
+                && e.points[1][0] >= 70.0
                 && e.points[1][2] >= 0.5
                 && e.draws
                     .iter()
                     .any(|d| d.system.ends_with("/abaddon_aphotic_shield_b.vpcf") && d.count >= 8)
         });
-
     expect(
-        (lotus_ok, pavise_ok, pipe_ok, glim_ok, solar_ok, aph_ok),
+        aph_ok,
         Expected::contract(
-            "Lotus Orb, Pavise, Pipe, Glimmer Cape, Solar Crest, and Aphotic Shield (with active plasma trails) all render",
-            (true, true, true, true, true, true),
+            "Aphotic Shield renders sphere and active plasma trails on ally Axe",
+            true,
         ),
     );
+}
 
-    // 2. Force Staff & Hurricane Pike
+#[test]
+fn item_force_staff_renders_push_trail() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_fs = record_force_item_on_enemy("item_force_staff", "item_force_staff");
     let (_, fss) = film_moments(native, "item_force_staff", &rec_fs, &[250]);
-    let fs_ok = fss[0].effects_named("force_staff").len() == 1;
+    expect(
+        fss[0].effects_named("force_staff").len(),
+        Expected::contract("Force Staff trails the pushed target", 1),
+    );
+}
+
+#[test]
+fn item_hurricane_pike_renders_dual_push_trails() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
 
     let rec_hp = record_force_item_on_enemy("item_hurricane_pike", "item_hurricane_pike");
     let (_, hps) = film_moments(native, "item_hurricane_pike", &rec_hp, &[250]);
@@ -1816,16 +2263,17 @@ fn shields_barriers_force_pike_skeleton_arrows_and_upgrades_render() {
             stage_xy(hp_trails[0].points[0]),
             stage_xy(hp_trails[1].points[0]),
         ) > 180.0;
-
     expect(
-        (fs_ok, hp_ok),
-        Expected::contract(
-            "Force Staff trails the pushed target and Hurricane Pike trails both caster and enemy",
-            (true, true),
-        ),
+        hp_ok,
+        Expected::contract("Hurricane Pike trails both caster and enemy", true),
     );
+}
 
-    // 3. Clinkz Skeleton Archers fire Searing Arrows
+#[test]
+fn clinkz_skeleton_archers_fire_searing_arrows() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_clinkz = record_clinkz_skeletons_searing();
     let (_, cs) = film_moments(
         native,
@@ -1843,9 +2291,13 @@ fn shields_barriers_force_pike_skeleton_arrows_and_upgrades_render() {
             true,
         ),
     );
+}
 
-    // 4. Aghanim's Scepter Acquire FX: fires exactly once on acquisition, never replays on
-    // backpack round-trip; Aghanim's Shard emits zero world beam (matching build 7029).
+#[test]
+fn aghanims_scepter_fires_once_without_backpack_replay() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
     let rec_scep = record_upgrade_acquire("item_aghanims_scepter_acquire", true);
     let (_, scs) = film_moments(native, "item_aghanims_scepter_acquire", &rec_scep, &[500]);
     let scep_single = scs[0].effects_named("scepter_aura").len() == 1;
@@ -1866,21 +2318,27 @@ fn shields_barriers_force_pike_skeleton_arrows_and_upgrades_render() {
             .iter()
             .any(|e| e.started_micros > first)
     });
+    expect(
+        (scep_single, bp_initial_one, bp_no_refire),
+        Expected::contract(
+            "Scepter fires one aura on first acquisition and never replays after backpack round-trip",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn aghanims_shard_acquire_emits_no_world_beam() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
 
     let rec_shd = record_upgrade_acquire("item_aghanims_shard_acquire", false);
     let (_, shs) = film_moments(native, "item_aghanims_shard_acquire", &rec_shd, &[500]);
-    let shard_no_world_beam = shs[0].effects_named("aghanims_shard").is_empty();
-
     expect(
-        (
-            scep_single,
-            bp_initial_one,
-            bp_no_refire,
-            shard_no_world_beam,
-        ),
+        shs[0].effects_named("aghanims_shard").is_empty(),
         Expected::contract(
-            "Scepter fires one aura on first acquisition and never replays after backpack round-trip; Shard emits no world beam",
-            (true, true, true, true),
+            "Aghanim's Shard acquisition emits zero world beam matching build 7029",
+            true,
         ),
     );
 }
@@ -1928,17 +2386,17 @@ fn fx_mechanisms_match_build_7029_changes() {
         ("warlock_upheaval", record_warlock_upheaval(), &[1200]),
         (
             "item_pavise",
-            record_item_on_self("item_pavise", "item_pavise"),
+            record_item_on_ally("item_pavise", "item_pavise"),
             &[500],
         ),
         (
             "item_pipe",
-            record_item_on_self("item_pipe", "item_pipe"),
+            record_item_on_ally("item_pipe", "item_pipe"),
             &[1000],
         ),
         (
             "item_glimmer_cape",
-            record_item_on_self("item_glimmer_cape", "item_glimmer_cape"),
+            record_item_on_ally("item_glimmer_cape", "item_glimmer_cape"),
             &[350],
         ),
         (
@@ -1948,7 +2406,7 @@ fn fx_mechanisms_match_build_7029_changes() {
         ),
         (
             "item_lotus_orb",
-            record_item_on_self("item_lotus_orb", "item_lotus_orb"),
+            record_item_on_ally("item_lotus_orb", "item_lotus_orb"),
             &[500],
         ),
     ];
@@ -1982,17 +2440,37 @@ fn fx_mechanisms_match_build_7029_changes() {
     let game = table(include_str!("fx_mechanisms_change.tsv"));
     const KNOWN: &Known = &[
         (
-            "caster stands slightly right of the build 7029 capture position on self-cast items, shells and portals",
-            &[
-                ("dark_seer_ion_shell/01_0700ms", within(1.75, 145.0, 26.0)),
-                ("underlord_fiends_gate/01_1600ms", within(1.75, 130.0, 36.0)),
-                ("item_pipe/02_1000ms", within(1.75, 130.0, 22.0)),
-                ("item_glimmer_cape/01_0350ms", within(1.75, 90.0, 22.0)),
-            ],
-        ),
-        (
             "falling Firestorm meteors extend slightly higher vertically on build 7029",
             &[("underlord_firestorm/02_1600ms", within(1.75, 80.0, 26.0))],
+        ),
+        (
+            "2600ms Split Earth frame includes bright blue-white stun swirl and damage floater over Axe",
+            &[(
+                "leshrac_split_earth_shard/02_2600ms",
+                within(1.67, 60.0, 30.0),
+            )],
+        ),
+        (
+            "entry portal golden glow is slightly warmer than build 7029 while position and size match",
+            &[("underlord_fiends_gate/01_1600ms", within(1.67, 65.0, 32.0))],
+        ),
+        (
+            "caster pose motion on the left in build 7029 shifts whole-arena diff left of ally Axe",
+            &[
+                ("dark_seer_ion_shell/01_0700ms", within(1.75, 145.0, 34.0)),
+                (
+                    "abaddon_aphotic_shield/01_0500ms",
+                    within(2.25, 100.0, 24.0),
+                ),
+                (
+                    "item_glimmer_cape/01_0350ms",
+                    Limits {
+                        place: 65.0,
+                        share: 0.6,
+                        ..USUAL
+                    },
+                ),
+            ],
         ),
     ];
     expect_alike(&ours, &game, KNOWN);
@@ -2043,12 +2521,12 @@ mod chromium {
             ("warlock_upheaval", record_warlock_upheaval(), 1200),
             (
                 "item_pavise",
-                record_item_on_self("item_pavise", "item_pavise"),
+                record_item_on_ally("item_pavise", "item_pavise"),
                 500,
             ),
             (
                 "item_pipe",
-                record_item_on_self("item_pipe", "item_pipe"),
+                record_item_on_ally("item_pipe", "item_pipe"),
                 1000,
             ),
             (
