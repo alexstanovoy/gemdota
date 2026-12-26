@@ -1,0 +1,20 @@
+# What each FX mechanism changes on the clean pictures of build 7029 (8x8 squares, sRGB).
+invoker_emp/02_3050ms	1657	1009	537	187	109	55	34	56
+underlord_firestorm/02_1600ms	4125	1059	489	194	172	-36	-24	-26
+leshrac_split_earth_shard/02_2600ms	1772	1055	561	139	93	-13	-52	-44
+muerta_the_calling/02_1200ms	5487	1060	533	227	142	-56	-40	-21
+invoker_tornado/01_0450ms	1517	928	478	161	74	4	-5	20
+invoker_deafening_blast/01_0350ms	1066	936	516	181	74	20	29	55
+invoker_chaos_meteor/01_2100ms	1939	929	490	168	91	-7	-35	-25
+invoker_chaos_meteor/02_3050ms	1387	1071	510	242	110	-13	-33	-20
+snapfire_mortimer_kisses/02_1800ms	2629	1074	542	207	102	54	7	-11
+invoker_ice_wall/01_0650ms	860	911	497	131	146	18	16	50
+luna_lunar_orbit/02_0900ms	1688	954	558	164	120	-22	-17	17
+dark_seer_ion_shell/01_0700ms	528	835	513	170	80	-15	-22	3
+underlord_fiends_gate/01_1600ms	1188	793	518	186	105	3	-14	-10
+warlock_upheaval/01_1200ms	6043	1034	528	237	143	-18	-45	-34
+item_pavise/01_0500ms	491	982	511	143	88	-6	1	6
+item_pipe/02_1000ms	544	963	508	147	82	-5	2	-5
+item_glimmer_cape/01_0350ms	487	964	504	194	105	-6	-7	15
+abaddon_aphotic_shield/01_0500ms	590	920	523	131	58	-9	-6	4
+item_lotus_orb/01_0500ms	392	973	532	136	57	8	-12	-6
