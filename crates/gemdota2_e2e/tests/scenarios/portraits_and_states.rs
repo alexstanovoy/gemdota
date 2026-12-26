@@ -689,8 +689,8 @@ fn dead_selected_unit_portrait_flashes_desaturates_and_keeps_frozen_3d_portrait(
     // bright teal (~80) and never pitch black.
     let settled_luma = luma(settled_rgb);
     let enemy_luma = luma(enemy_rgb);
-    let settled_in_dota_band = (15.0..=45.0).contains(&settled_luma);
-    let enemy_in_dota_band = (15.0..=45.0).contains(&enemy_luma);
+    let settled_in_dota_band = (22.0..=40.0).contains(&settled_luma);
+    let enemy_in_dota_band = (22.0..=40.0).contains(&enemy_luma);
     // Verify `#DeathGradient` crimson wash is visible across the lower third of the dead portrait.
     let lower_dead_red_tint = {
         let p = find_panel(settled, "portraitHUD").expect("visible portraitHUD");

@@ -339,8 +339,7 @@ pub struct Picker<'f, 'w> {
     camera: &'f Camera,
     point: [i64; 2],
     end: Vector,
-    /// Exact ray-vs-hitbox intersections, deduplicated per entity by nearest depth.
-    hits: Vec<(u64, EntityId)>,
+    nearest: Option<(u64, EntityId)>,
     active_unit: Option<EntityId>,
 }
 
@@ -368,7 +367,7 @@ impl<'w> WorldFrame<'w> {
             camera,
             point,
             end,
-            hits: Vec::new(),
+            nearest: None,
             active_unit: None,
         })
     }
@@ -504,14 +503,7 @@ impl Picker<'_, '_> {
         pose: &[BonePose],
         height: Fixed,
     ) -> Result<(), PickError> {
-        let Some(sample) = self.frame.unit(id) else {
-            return Ok(());
-        };
-        let unit = sample.observation();
-        if unit.template != Some(mesh.template) {
-            return Err(PickError::WrongTemplate);
-        }
-        self.consider_posed(id, sample, mesh, pose, height)
+        self.consider_posed(id, mesh, pose, height, true)
     }
 
     /// Like [`Self::consider`] for a unit currently displaying a copied hero form whose visual
@@ -523,20 +515,23 @@ impl Picker<'_, '_> {
         pose: &[BonePose],
         height: Fixed,
     ) -> Result<(), PickError> {
-        let Some(sample) = self.frame.unit(id) else {
-            return Ok(());
-        };
-        self.consider_posed(id, sample, mesh, pose, height)
+        self.consider_posed(id, mesh, pose, height, false)
     }
 
     fn consider_posed(
         &mut self,
         id: EntityId,
-        sample: crate::api::UnitSample<'_>,
         mesh: &mut PickMesh,
         pose: &[BonePose],
         height: Fixed,
+        check_template: bool,
     ) -> Result<(), PickError> {
+        let Some(sample) = self.frame.unit(id) else {
+            return Ok(());
+        };
+        if check_template && sample.observation().template != Some(mesh.template) {
+            return Err(PickError::WrongTemplate);
+        }
         mesh.pose(pose)?;
         let transform = sample.transform();
         let [x, y] = heading(Angle {
@@ -596,25 +591,18 @@ impl Picker<'_, '_> {
     }
 
     fn record_hit(&mut self, id: EntityId, depth: u64) {
-        record_min_depth(&mut self.hits, id, depth);
+        let hit = (depth, id);
+        if self.nearest.is_none_or(|nearest| hit < nearest) {
+            self.nearest = Some(hit);
+        }
     }
 
     pub fn hit(&self) -> Option<Picked> {
-        let (_, id) = self.hits.iter().copied().min()?;
+        let (_, id) = self.nearest?;
         Some(Picked {
             stamp: self.frame.presented(),
             id,
         })
-    }
-}
-
-fn record_min_depth(list: &mut Vec<(u64, EntityId)>, id: EntityId, depth: u64) {
-    if let Some(slot) = list.iter_mut().find(|(_, existing)| *existing == id) {
-        if depth < slot.0 {
-            slot.0 = depth;
-        }
-    } else {
-        list.push((depth, id));
     }
 }
 

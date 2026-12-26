@@ -829,9 +829,12 @@ fn instant_and_fast_cast_animations_are_seek_deterministic() {
                 .collect();
             let (watched_caster, watched_seq) = &watched_frames[&target_tick];
             // Base sequence must match across every offset (+3, +5, +8, +14, +22).
-            // Once any entry cross-fade completes (echo_slam: all offsets; sun_strike: +8, +14
-            // after its 0.05s cast-point windup + 0.15s cross-fade completes), the full ActorDraw
-            // and skeletal anim_digest must match bit-identically between continuous playback and
+            // During active cast after any entry cross-fade completes (echo_slam: all offsets,
+            // since its clip spans >22 ticks; sun_strike: +8 and +14, after its 0.05s cast-point
+            // windup + entry cross-fade at +3/+5 and before its finite clip finishes and returns
+            // to `idle_anim` by +22, where continuous playback and a fresh seek anchor the idle
+            // loop phase and exit cross-fade at different timestamps), full `ActorDraw` and
+            // skeletal `anim_digest` must match bit-identically between continuous playback and
             // direct replay seek.
             let require_bit_exact =
                 label == "echo_slam" || (label == "sun_strike" && matches!(offset, 8 | 14));

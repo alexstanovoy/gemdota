@@ -283,7 +283,7 @@ fn spell_aim_matches_exact_hover_hitboxes_measured_in_build_7029() {
         954,
         None,
         dotaoss_proto::UnitKind::CreepMelee,
-        "npc_dota_creep_goodguys_melee",
+        "npc_dota_creep_badguys_melee",
         -890,
         -1040,
     );
@@ -323,7 +323,7 @@ fn spell_aim_matches_exact_hover_hitboxes_measured_in_build_7029() {
         (
             creep.id,
             Fixed::from_int(128),
-            body(&app, now, "npc_dota_creep_goodguys_melee"),
+            body(&app, now, "npc_dota_creep_badguys_melee"),
         ),
     ];
 
@@ -440,11 +440,11 @@ fn spell_aim_matches_exact_hover_hitboxes_measured_in_build_7029() {
     }
 
     // Build 7029 measured counts summed across the 4 boxes on this exact 14px grid:
-    // Puck 102/102, Tidehunter 109/109, Melee Creep 92/92 (Sven uses the same select_low mesh).
-    let counts_match_7029 = (95..=110).contains(&hover_counts[0])
-        && hover_counts[1] >= 40
-        && (100..=118).contains(&hover_counts[2])
-        && (84..=100).contains(&hover_counts[3]);
+    // Puck 102/102, Tidehunter 109/109, Dire Melee Creep 92/92 (Sven uses the same select_low mesh).
+    let counts_match_7029 = (99..=105).contains(&hover_counts[0])
+        && (75..=85).contains(&hover_counts[1])
+        && (106..=112).contains(&hover_counts[2])
+        && (89..=95).contains(&hover_counts[3]);
 
     expect(
         (

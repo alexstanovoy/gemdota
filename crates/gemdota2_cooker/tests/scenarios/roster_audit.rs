@@ -170,6 +170,9 @@ fn all_128_heroes_and_core_units_pass_catalog_models_wearables_portraits_and_ico
 
 #[test]
 fn all_128_heroes_resolve_cast_and_channel_animations_in_cooked_graphs() {
+    use gemdota2_anim::{AbilityKey, ActivityLink};
+    use std::sync::Arc;
+
     let install = super::install();
     let catalog = super::catalog();
 
@@ -193,53 +196,40 @@ fn all_128_heroes_resolve_cast_and_channel_animations_in_cooked_graphs() {
             .read(&format!("{base_path}_c"))
             .unwrap_or_else(|e| panic!("missing compiled model {base_path}_c: {e:?}"));
         let res = heatel::Resource::parse(&bytes).expect("parse hero vmdl_c");
-        let graph = gemdota2_anim::SequenceGraph::read(&res)
-            .unwrap_or_else(|e| panic!("SequenceGraph::read failed for {key}: {e:?}"));
+        let graph = Arc::new(
+            gemdota2_anim::SequenceGraph::read(&res)
+                .unwrap_or_else(|e| panic!("SequenceGraph::read failed for {key}: {e:?}")),
+        );
 
-        let hero_short = key.strip_prefix("npc_dota_hero_").unwrap_or(key);
+        // Exercise the exact runtime client cast/channel binding pipeline (`gemdota2_client`).
+        let bindings = gemdota2_client::cast::build_cast_bindings(&graph, &tmpl.anim, Some(key));
+        let mut seen = std::collections::BTreeSet::new();
         let mut hero_cast_hits = 0usize;
         for row in &tmpl.anim.casts {
-            let behavior = row.behavior.as_deref().unwrap_or("");
-            let is_channel = behavior.contains("DOTA_ABILITY_BEHAVIOR_CHANNELLED");
-            let override_present = row
-                .cast
-                .as_deref()
-                .and_then(|c| c.strip_prefix("ACT_DOTA_CAST_ABILITY_"))
-                .and_then(|num| graph.activity(&format!("ACT_DOTA_OVERRIDE_ABILITY_{num}")))
-                .is_some();
-            let cast_present = row
-                .cast
-                .as_deref()
-                .is_some_and(|c| c != "ACT_INVALID" && graph.activity(c).is_some());
-            let named_present = row
-                .ability
-                .strip_prefix(hero_short)
-                .and_then(|rest| rest.strip_prefix('_'))
-                .map(|suffix| format!("ACT_DOTA_CAST_{}", suffix.to_ascii_uppercase()))
-                .is_some_and(|act| graph.activity(&act).is_some());
-            let has_cast = override_present || cast_present || named_present;
-            if has_cast {
+            let Some(ab_id) = dotaoss_core::ABILITIES
+                .iter()
+                .find(|def| !def.key.is_empty() && def.key.eq_ignore_ascii_case(&row.ability))
+                .map(|def| def.id)
+            else {
+                continue;
+            };
+            if !seen.insert(ab_id) {
+                continue;
+            }
+            let Some(bound) = bindings.get(AbilityKey(u32::from(ab_id.0))) else {
+                continue;
+            };
+            let is_channel = row.behavior.as_deref().is_some_and(|flags| {
+                flags
+                    .split('|')
+                    .any(|v| v.trim() == "DOTA_ABILITY_BEHAVIOR_CHANNELLED")
+            });
+            if matches!(bound.cast, ActivityLink::Model(_)) {
                 hero_cast_hits += 1;
                 resolved_casts += 1;
             }
             if is_channel {
-                let explicit_chan = row
-                    .channel
-                    .as_deref()
-                    .is_some_and(|c| c != "ACT_INVALID" && graph.activity(c).is_some());
-                let derived_chan = row
-                    .cast
-                    .as_deref()
-                    .and_then(|c| c.strip_prefix("ACT_DOTA_CAST_ABILITY_"))
-                    .and_then(|num| graph.activity(&format!("ACT_DOTA_CHANNEL_ABILITY_{num}")))
-                    .is_some();
-                let named_chan = row
-                    .ability
-                    .strip_prefix(hero_short)
-                    .and_then(|rest| rest.strip_prefix('_'))
-                    .map(|suffix| format!("ACT_DOTA_CHANNEL_{}", suffix.to_ascii_uppercase()))
-                    .is_some_and(|act| graph.activity(&act).is_some());
-                if explicit_chan || derived_chan || named_chan || has_cast {
+                if matches!(bound.channel, ActivityLink::Model(_)) {
                     resolved_channels += 1;
                 } else {
                     missing_channel_abilities.push(format!("{key}::{}", row.ability));
@@ -252,6 +242,9 @@ fn all_128_heroes_resolve_cast_and_channel_animations_in_cooked_graphs() {
         heroes_checked += 1;
     }
 
+    println!(
+        "128-hero client cast/channel animation audit: heroes={heroes_checked}, resolved_casts={resolved_casts}, resolved_channels={resolved_channels}, unresolved_channel_notes={missing_channel_abilities:?}"
+    );
     assert_eq!(heroes_checked, 128);
     // In Dota 7029, Io/Wisp is the sole orb hero with ACT_INVALID on all cast activities.
     assert_eq!(
@@ -260,20 +253,17 @@ fn all_128_heroes_resolve_cast_and_channel_animations_in_cooked_graphs() {
         "expected exact 127/128 heroes resolving cast animations in build 7029"
     );
     assert!(
-        resolved_casts >= 350,
-        "expected >=350 resolved hero cast bindings across 128 heroes, got {resolved_casts}"
+        resolved_casts >= 550,
+        "expected >=550 client-resolved active hero cast bindings across 128 heroes, got {resolved_casts}"
     );
     assert!(
-        resolved_channels >= 15,
-        "expected >=15 resolved channeled hero abilities across 128 heroes, got {resolved_channels}"
+        resolved_channels >= 29,
+        "expected >=29 client-resolved channeled hero abilities across 128 heroes, got {resolved_channels}"
     );
     assert!(
-        missing_channel_abilities.len() <= 5,
-        "too many unresolved channeled hero abilities ({}): {missing_channel_abilities:?}",
+        missing_channel_abilities.is_empty(),
+        "unresolved channeled hero abilities ({}): {missing_channel_abilities:?}",
         missing_channel_abilities.len()
-    );
-    println!(
-        "128-hero cast/channel animation audit OK: heroes={heroes_checked}, resolved_casts={resolved_casts}, resolved_channels={resolved_channels}, unresolved_channel_notes={missing_channel_abilities:?}"
     );
 }
 

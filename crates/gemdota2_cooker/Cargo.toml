@@ -37,6 +37,7 @@ zune-jpeg = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 dotadem.workspace = true
+gemdota2_client.workspace = true
 gemdota2_particles.workspace = true
 gemdota2_scratch.workspace = true
 proc-macro2.workspace = true

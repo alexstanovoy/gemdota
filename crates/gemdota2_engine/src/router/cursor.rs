@@ -6,9 +6,9 @@ use crate::{
     input::{Binding, CastSlot, item_at},
 };
 use dotaoss_core::{
-    Catalogue, TargetFlags, TargetTeam, UnitTargets, ability_data, ability_def,
+    Catalogue, TargetTeam,
     admission::{Facts, TargetQuery, Verdict},
-    item_def, kind_def, map_of, rules_for_rate,
+    item_def, map_of, rules_for_rate,
 };
 use dotaoss_proto::{Aim, Fixed, RejectReason, StatusFlags, Target, UnitView, Vec2};
 use gemdota2_assets::CursorKind;
@@ -17,7 +17,7 @@ impl InputRouter {
     #[must_use]
     pub fn cursor(&self, ray: &Picker<'_, '_>) -> CursorKind {
         let frame = ray.frame();
-        let under = self.hovered_unit(ray).and_then(|id| frame.unit(id));
+        let under = ray.hit().and_then(|hit| frame.unit(hit.id()));
         let under = under.map(|unit| unit.observation());
         let of_side = |own, enemy| match under {
             Some(unit) if frame.perspective().viewer() == Some(unit.team) => own,
@@ -85,59 +85,6 @@ impl Pending {
                 unit.id == actor.id || unit.statuses.bits & StatusFlags::INVULNERABLE != 0
             }
             Intent::Spell(Binding {
-                slot: CastSlot::Ability(slot),
-                ..
-            }) => {
-                let Some(def) = actor
-                    .abilities
-                    .get(usize::from(slot.0))
-                    .and_then(|ab| ability_def(ab.id))
-                else {
-                    return false;
-                };
-                let data = ability_data(def.key);
-                let team = def
-                    .target_team
-                    .or_else(|| data.and_then(|d| d.target_team))
-                    .or_else(|| def.at_an_enemy.then_some(TargetTeam::Enemy));
-                let wrong_team = match team {
-                    Some(TargetTeam::Enemy) => unit.team == actor.team,
-                    Some(TargetTeam::Friendly) => unit.team != actor.team,
-                    _ => false,
-                };
-                if wrong_team {
-                    return true;
-                }
-                let types = if !def.target_types.is(UnitTargets::NONE) {
-                    def.target_types
-                } else {
-                    data.map_or(UnitTargets::NONE, |d| d.target_types)
-                };
-                if !types.is(UnitTargets::NONE) {
-                    let wrong_type = if kind_def(unit.kind).structure {
-                        !types.has(UnitTargets::BUILDING)
-                    } else if unit.hero.is_some() {
-                        !types.has(UnitTargets::HERO)
-                    } else {
-                        !types.has(UnitTargets::CREEP)
-                            && !types.has(UnitTargets::BASIC)
-                            && !types.has(UnitTargets::CREEP_HERO)
-                            && !types.has(UnitTargets::OTHER)
-                    };
-                    if wrong_type {
-                        return true;
-                    }
-                }
-                let flags = if def.target_flags != TargetFlags::NONE {
-                    def.target_flags
-                } else {
-                    data.map_or(TargetFlags::NONE, |d| d.target_flags)
-                };
-                (unit.statuses.bits & StatusFlags::UNTARGETABLE != 0)
-                    || (unit.statuses.bits & StatusFlags::INVULNERABLE != 0
-                        && !flags.has(TargetFlags::INVULNERABLE))
-            }
-            Intent::Spell(Binding {
                 slot: CastSlot::Item(slot),
                 seat,
                 ..
@@ -155,7 +102,7 @@ impl Pending {
 
     /// Whether the server would refuse the order for what it is aimed at. That something else is in
     /// its way, such as a cooldown, is told when it is given.
-    pub(super) fn refuses(&self, frame: &WorldFrame<'_>, target: Target) -> bool {
+    fn refuses(&self, frame: &WorldFrame<'_>, target: Target) -> bool {
         let marked = match target {
             Target::Unit(id) => frame.unit(id),
             _ => None,

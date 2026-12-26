@@ -1048,6 +1048,7 @@ dependencies = [
  "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
+ "gemdota2_client",
  "gemdota2_particles",
  "gemdota2_scratch",
  "gemdota2_video",
