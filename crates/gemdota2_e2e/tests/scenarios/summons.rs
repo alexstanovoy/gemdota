@@ -1,12 +1,13 @@
 //! Summoned-unit roster coverage on Native Vulkan and Chromium WebGPU: verifies that scoped packs
 //! with `include_all_units = false` and ZERO manual `extra_templates` automatically cook, partition,
-//! hydrate, and render hero summons (Nature's Prophet Treants, Lone Druid Spirit Bear, Venomancer
-//! Plague Wards, and Warlock Golem).
+//! hydrate, and render hero summons across all major summoner heroes (Nature's Prophet Treants,
+//! Lone Druid Spirit Bear, Venomancer Plague Wards, Warlock Golem, Enigma Eidolons, Shadow Shaman
+//! Mass Serpent Wards, Wraith King Skeletons, Tidehunter Anchor, and Beastmaster Boar/Hawk/Thunderhide).
 use super::{
     deterministic_capture::{capture_out_dir, native_harness},
     pack_cache::ensure_dual_pack,
 };
-use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, HeroId, SlotId, Target, Vec2};
+use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, HeroId, SlotId, TalentSlot, Target, Vec2};
 use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, Input};
 use gemdota2_scratch::Scratch;
@@ -68,6 +69,18 @@ struct SummonsRecording {
     veno_before_tick: u32,
     veno_summon_tick: u32,
     veno_xy: [i32; 2],
+    enigma_ss_replay: Vec<u8>,
+    enigma_ss_before_tick: u32,
+    enigma_ss_summon_tick: u32,
+    enigma_ss_xy: [i32; 2],
+    wk_tide_replay: Vec<u8>,
+    wk_tide_before_tick: u32,
+    wk_tide_summon_tick: u32,
+    wk_tide_xy: [i32; 2],
+    bm_replay: Vec<u8>,
+    bm_before_tick: u32,
+    bm_summon_tick: u32,
+    bm_xy: [i32; 2],
 }
 
 fn recording() -> &'static SummonsRecording {
@@ -76,6 +89,9 @@ fn recording() -> &'static SummonsRecording {
         let scratch = Scratch::new("summons-recording");
         let furion_ld_path = scratch.path().join("furion_ld.gdr");
         let veno_warlock_path = scratch.path().join("veno_warlock.gdr");
+        let enigma_ss_path = scratch.path().join("enigma_ss.gdr");
+        let wk_tide_path = scratch.path().join("wk_tide.gdr");
+        let bm_path = scratch.path().join("bm.gdr");
 
         // 1. Nature's Prophet Treants (Sprout + Force of Nature) & Lone Druid Spirit Bear
         let (furion_before_tick, furion_summon_tick, furion_xy) = {
@@ -210,6 +226,210 @@ fn recording() -> &'static SummonsRecording {
             (before_tick, summon_tick, base)
         };
 
+        // 3. Enigma Eidolons & Shadow Shaman Mass Serpent Wards
+        let (enigma_ss_before_tick, enigma_ss_summon_tick, enigma_ss_xy) = {
+            let server = Server::match_cheats_recording(enigma_ss_path.clone());
+            let [mut enigma, mut shaman] = server.playing([HeroId::ENIGMA, HeroId::SHADOW_SHAMAN]);
+            setup(&mut enigma, Cheat::AllVision { on: true });
+            setup(&mut enigma, Cheat::StartGame);
+            setup(&mut enigma, Cheat::CreepSpawning { on: false });
+            setup(&mut enigma, Cheat::TimeOfDay { night: false });
+            setup(&mut enigma, Cheat::Wtf { on: true });
+            for p in [&mut enigma, &mut shaman] {
+                setup(p, Cheat::Levels { count: 24 });
+                setup(p, Cheat::MaxAbilities);
+            }
+            let base = on_map(STAGE);
+            setup(&mut enigma, teleport([base[0] - 200, base[1]]));
+            setup(&mut shaman, teleport([base[0] + 200, base[1]]));
+            settle(&mut enigma, &mut shaman);
+            order(&mut enigma, Action::Hold);
+            order(&mut shaman, Action::Hold);
+            settle(&mut enigma, &mut shaman);
+
+            let before_tick = enigma.frame().header().tick;
+            let eidolons = slot_of(&mut enigma, SlotId(0), "enigma_demonic_conversion");
+            let wards = slot_of(&mut shaman, SlotId(1), "shadow_shaman_mass_serpent_ward");
+            order(
+                &mut enigma,
+                Action::Cast(
+                    eidolons,
+                    Target::Pos(Vec2::from_ints(base[0] - 90, base[1])),
+                ),
+            );
+            order(
+                &mut shaman,
+                Action::Cast(wards, Target::Pos(Vec2::from_ints(base[0] + 90, base[1]))),
+            );
+            let mut summon_tick = None;
+            for _ in 0..90 {
+                Client::step(&mut enigma, &mut shaman);
+                let frame = enigma.frame();
+                let has_eidolon = frame.units().any(|u| {
+                    u.observation()
+                        .template
+                        .and_then(|t| t.key())
+                        .is_some_and(|k| k.contains("eidolon"))
+                });
+                let has_ward = frame.units().any(|u| {
+                    u.observation()
+                        .template
+                        .and_then(|t| t.key())
+                        .is_some_and(|k| k.starts_with("npc_dota_shadow_shaman_ward"))
+                });
+                if has_eidolon && has_ward {
+                    for _ in 0..10 {
+                        Client::step(&mut enigma, &mut shaman);
+                    }
+                    summon_tick = Some(enigma.frame().header().tick);
+                    break;
+                }
+            }
+            let summon_tick = summon_tick.expect("Enigma Eidolons and Serpent Wards spawned");
+            for _ in 0..6 {
+                Client::step(&mut enigma, &mut shaman);
+            }
+            drop(enigma);
+            drop(shaman);
+            drop(server);
+            (before_tick, summon_tick, base)
+        };
+
+        // 4. Wraith King Skeleton Warriors & Tidehunter Dead in the Water Anchor
+        let (wk_tide_before_tick, wk_tide_summon_tick, wk_tide_xy) = {
+            let server = Server::match_cheats_recording(wk_tide_path.clone());
+            let [mut wk, mut tide] = server.playing([HeroId::WRAITH_KING, HeroId::TIDEHUNTER]);
+            setup(&mut wk, Cheat::AllVision { on: true });
+            setup(&mut wk, Cheat::StartGame);
+            setup(&mut wk, Cheat::CreepSpawning { on: false });
+            setup(&mut wk, Cheat::TimeOfDay { night: false });
+            setup(&mut wk, Cheat::Wtf { on: true });
+            for p in [&mut wk, &mut tide] {
+                setup(p, Cheat::Levels { count: 29 });
+                setup(p, Cheat::MaxAbilities);
+            }
+            setup(&mut tide, Cheat::ToggleUpgrade { scepter: false });
+            let base = on_map(STAGE);
+            setup(&mut wk, teleport([base[0] - 180, base[1]]));
+            setup(&mut tide, teleport([base[0] + 180, base[1]]));
+            settle(&mut wk, &mut tide);
+            for slot in 0..8 {
+                order(&mut wk, Action::LearnTalent(TalentSlot(slot)));
+                Client::step(&mut wk, &mut tide);
+            }
+            order(&mut wk, Action::Hold);
+            order(&mut tide, Action::Hold);
+            settle(&mut wk, &mut tide);
+
+            let before_tick = wk.frame().header().tick;
+            let wk_id = tide.frame().hero(SlotId(0)).expect("wk").observation().id;
+            let bone_guard = slot_of(&mut wk, SlotId(0), "skeleton_king_bone_guard");
+            let anchor = slot_of(&mut tide, SlotId(1), "tidehunter_dead_in_the_water");
+            order(&mut wk, Action::Cast(bone_guard, Target::None));
+            order(&mut tide, Action::Cast(anchor, Target::Unit(wk_id)));
+            let mut summon_tick = None;
+            for _ in 0..90 {
+                Client::step(&mut wk, &mut tide);
+                let frame = wk.frame();
+                let has_skel = frame.units().any(|u| {
+                    u.observation()
+                        .template
+                        .and_then(|t| t.key())
+                        .is_some_and(|k| k.starts_with("npc_dota_wraith_king_skeleton"))
+                });
+                let has_anchor = frame.units().any(|u| {
+                    u.observation()
+                        .template
+                        .and_then(|t| t.key())
+                        .is_some_and(|k| k.contains("tidehunter_anchor"))
+                });
+                if has_skel && has_anchor {
+                    for _ in 0..8 {
+                        Client::step(&mut wk, &mut tide);
+                    }
+                    summon_tick = Some(wk.frame().header().tick);
+                    break;
+                }
+            }
+            let summon_tick = summon_tick.expect("WK Skeletons and Tidehunter Anchor spawned");
+            for _ in 0..6 {
+                Client::step(&mut wk, &mut tide);
+            }
+            drop(wk);
+            drop(tide);
+            drop(server);
+            (before_tick, summon_tick, base)
+        };
+
+        // 5. Beastmaster Boar, Hawk & Thunderhide
+        let (bm_before_tick, bm_summon_tick, bm_xy) = {
+            let server = Server::match_cheats_recording(bm_path.clone());
+            let [mut bm, mut axe] = server.playing([HeroId::BEASTMASTER, HeroId::AXE]);
+            setup(&mut bm, Cheat::AllVision { on: true });
+            setup(&mut bm, Cheat::StartGame);
+            setup(&mut bm, Cheat::CreepSpawning { on: false });
+            setup(&mut bm, Cheat::TimeOfDay { night: false });
+            setup(&mut bm, Cheat::Wtf { on: true });
+            for p in [&mut bm, &mut axe] {
+                setup(p, Cheat::Levels { count: 29 });
+                setup(p, Cheat::MaxAbilities);
+            }
+            setup(&mut bm, Cheat::ToggleUpgrade { scepter: true });
+            setup(&mut bm, Cheat::ToggleUpgrade { scepter: false });
+            let base = on_map(STAGE);
+            setup(&mut bm, teleport([base[0] - 80, base[1]]));
+            setup(&mut axe, teleport([base[0] + 420, base[1]]));
+            settle(&mut bm, &mut axe);
+            order(&mut bm, Action::Hold);
+            order(&mut axe, Action::Hold);
+            settle(&mut bm, &mut axe);
+
+            let before_tick = bm.frame().header().tick;
+            let boar = slot_of(&mut bm, SlotId(0), "beastmaster_summon_razorback");
+            let hawk = slot_of(&mut bm, SlotId(0), "beastmaster_summon_raptor");
+            let thunderhide = slot_of(&mut bm, SlotId(0), "beastmaster_summon_thunderhide");
+            order(&mut bm, Action::Cast(boar, Target::None));
+            for _ in 0..16 {
+                Client::step(&mut bm, &mut axe);
+            }
+            order(&mut bm, Action::Cast(hawk, Target::None));
+            for _ in 0..16 {
+                Client::step(&mut bm, &mut axe);
+            }
+            order(&mut bm, Action::Cast(thunderhide, Target::None));
+            let mut summon_tick = None;
+            for _ in 0..90 {
+                Client::step(&mut bm, &mut axe);
+                let frame = bm.frame();
+                let has = |key: &str| {
+                    frame.units().any(|u| {
+                        u.observation()
+                            .template
+                            .and_then(|t| t.key())
+                            .is_some_and(|k| k.starts_with(key))
+                    })
+                };
+                if has("npc_dota_beastmaster_boar")
+                    && has("npc_dota_beastmaster_hawk")
+                    && has("npc_dota_beastmaster_thunderhide")
+                {
+                    for _ in 0..10 {
+                        Client::step(&mut bm, &mut axe);
+                    }
+                    summon_tick = Some(bm.frame().header().tick);
+                    break;
+                }
+            }
+            let summon_tick = summon_tick.expect("Beastmaster Boar, Hawk, and Thunderhide spawned");
+            for _ in 0..6 {
+                Client::step(&mut bm, &mut axe);
+            }
+            drop(bm);
+            drop(axe);
+            drop(server);
+            (before_tick, summon_tick, base)
+        };
+
         SummonsRecording {
             furion_ld_replay: fs::read(&furion_ld_path).expect("read furion_ld.gdr"),
             furion_before_tick,
@@ -219,6 +439,18 @@ fn recording() -> &'static SummonsRecording {
             veno_before_tick,
             veno_summon_tick,
             veno_xy,
+            enigma_ss_replay: fs::read(&enigma_ss_path).expect("read enigma_ss.gdr"),
+            enigma_ss_before_tick,
+            enigma_ss_summon_tick,
+            enigma_ss_xy,
+            wk_tide_replay: fs::read(&wk_tide_path).expect("read wk_tide.gdr"),
+            wk_tide_before_tick,
+            wk_tide_summon_tick,
+            wk_tide_xy,
+            bm_replay: fs::read(&bm_path).expect("read bm.gdr"),
+            bm_before_tick,
+            bm_summon_tick,
+            bm_xy,
         }
     })
 }
@@ -236,6 +468,12 @@ fn summons_pack_dir(native: &NativeHarness) -> &'static PathBuf {
                 "npc_dota_hero_lone_druid".into(),
                 "npc_dota_hero_venomancer".into(),
                 "npc_dota_hero_warlock".into(),
+                "npc_dota_hero_enigma".into(),
+                "npc_dota_hero_shadow_shaman".into(),
+                "npc_dota_hero_skeleton_king".into(),
+                "npc_dota_hero_tidehunter".into(),
+                "npc_dota_hero_beastmaster".into(),
+                "npc_dota_hero_axe".into(),
             ]),
         );
         opts.include_all_units = false;
@@ -309,6 +547,54 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
             rec.veno_xy,
             pack,
         ),
+        spec(
+            "enigma_ss_before",
+            &rec.enigma_ss_replay,
+            rec.enigma_ss_before_tick,
+            LEAD_TICKS,
+            rec.enigma_ss_xy,
+            pack,
+        ),
+        spec(
+            "enigma_ss_summons",
+            &rec.enigma_ss_replay,
+            rec.enigma_ss_summon_tick,
+            LEAD_TICKS,
+            rec.enigma_ss_xy,
+            pack,
+        ),
+        spec(
+            "wk_tide_before",
+            &rec.wk_tide_replay,
+            rec.wk_tide_before_tick,
+            LEAD_TICKS,
+            rec.wk_tide_xy,
+            pack,
+        ),
+        spec(
+            "wk_tide_summons",
+            &rec.wk_tide_replay,
+            rec.wk_tide_summon_tick,
+            LEAD_TICKS,
+            rec.wk_tide_xy,
+            pack,
+        ),
+        spec(
+            "bm_before",
+            &rec.bm_replay,
+            rec.bm_before_tick,
+            LEAD_TICKS,
+            rec.bm_xy,
+            pack,
+        ),
+        spec(
+            "bm_summons",
+            &rec.bm_replay,
+            rec.bm_summon_tick,
+            LEAD_TICKS,
+            rec.bm_xy,
+            pack,
+        ),
     ]
 }
 
@@ -334,12 +620,12 @@ fn frames() -> &'static BTreeMap<String, FrameCapture> {
     })
 }
 
-fn find_unit_prefix<'a>(frame: &'a FrameCapture, prefix: &str) -> Option<&'a UnitSnapshot> {
+fn find_unit_match<'a>(frame: &'a FrameCapture, needle: &str) -> Option<&'a UnitSnapshot> {
     frame
         .world
         .units
         .iter()
-        .find(|u| u.template.as_deref().is_some_and(|t| t.starts_with(prefix)))
+        .find(|u| u.template.as_deref().is_some_and(|t| t.contains(needle)))
 }
 
 fn changed_pixels_center(a: &FrameCapture, b: &FrameCapture) -> usize {
@@ -370,8 +656,14 @@ fn hero_summons_cook_hydrate_and_render_visible_models_without_extra_templates()
     let fl_after = &map["furion_ld_summons"];
     let vw_before = &map["veno_warlock_before"];
     let vw_after = &map["veno_warlock_summons"];
+    let es_before = &map["enigma_ss_before"];
+    let es_after = &map["enigma_ss_summons"];
+    let wt_before = &map["wk_tide_before"];
+    let wt_after = &map["wk_tide_summons"];
+    let bm_before = &map["bm_before"];
+    let bm_after = &map["bm_summons"];
 
-    for (label, before, after, prefix) in [
+    for (label, before, after, needle) in [
         ("NP Treant", fl_before, fl_after, "npc_dota_furion_treant"),
         (
             "Lone Druid Spirit Bear",
@@ -391,9 +683,46 @@ fn hero_summons_cook_hydrate_and_render_visible_models_without_extra_templates()
             vw_after,
             "npc_dota_warlock_golem",
         ),
+        ("Enigma Eidolon", es_before, es_after, "eidolon"),
+        (
+            "Shadow Shaman Serpent Ward",
+            es_before,
+            es_after,
+            "npc_dota_shadow_shaman_ward",
+        ),
+        (
+            "Wraith King Skeleton",
+            wt_before,
+            wt_after,
+            "npc_dota_wraith_king_skeleton",
+        ),
+        (
+            "Tidehunter Anchor",
+            wt_before,
+            wt_after,
+            "tidehunter_anchor",
+        ),
+        (
+            "Beastmaster Boar",
+            bm_before,
+            bm_after,
+            "npc_dota_beastmaster_boar",
+        ),
+        (
+            "Beastmaster Hawk",
+            bm_before,
+            bm_after,
+            "npc_dota_beastmaster_hawk",
+        ),
+        (
+            "Beastmaster Thunderhide",
+            bm_before,
+            bm_after,
+            "npc_dota_beastmaster_thunderhide",
+        ),
     ] {
-        let u = find_unit_prefix(after, prefix)
-            .unwrap_or_else(|| panic!("{label} ({prefix}) missing from rendered scene"));
+        let u = find_unit_match(after, needle)
+            .unwrap_or_else(|| panic!("{label} ({needle}) missing from rendered scene"));
         let changed = changed_pixels_center(before, after);
         expect(
             (
