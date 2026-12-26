@@ -407,9 +407,13 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
         }
     }
     let edge_px = edge_px.expect("near-edge spell-aim pixel just outside Puck's exact box");
-    let _ = router
+    let rearmed = router
         .press("W".parse().unwrap(), &frame, SlotId(0))
         .expect("re-arm Lion W");
+    expect(
+        matches!(rearmed, KeyRoute::Aim(_)),
+        Expected::contract("re-arming Lion W enters Aim state", true),
+    );
     let ray_edge = make_ray(edge_px);
     expect(
         ray_edge.hit(),
@@ -428,9 +432,13 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
     );
 
     // Clearly empty ground must still be rejected as InvalidTarget.
-    let _ = router
+    let rearmed_empty = router
         .press("W".parse().unwrap(), &frame, SlotId(0))
         .expect("re-arm Lion W for bare ground");
+    expect(
+        matches!(rearmed_empty, KeyRoute::Aim(_)),
+        Expected::contract("re-arming Lion W for bare ground enters Aim state", true),
+    );
     let ray_empty = make_ray([200, 200]);
     expect(
         router.release(&ray_empty).is_err(),

@@ -737,12 +737,22 @@ impl ActorAnim {
         let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
         let timing = Timing { at, age, rate };
         let backswing_elapsed = Span(u32::try_from(elapsed_micros).unwrap_or(u32::MAX));
+        let is_instant_cast = |ab: AbilityId, level: u32| {
+            rig.cast_bindings
+                .get(ability_key(ab))
+                .and_then(|b| b.cast_point(level))
+                .is_none_or(|p| p.0 == 0)
+        };
         let fresh_recent = recent_cast.filter(|rc| {
             at.0 >= rc.cast_time.0 && at.0.saturating_sub(rc.cast_time.0) <= 1_500_000
         });
         let ability = obs.cast.and_then(|c| c.ability).or_else(|| {
             recovery
-                .then(|| fresh_recent.map(|rc| rc.ability))
+                .then(|| {
+                    fresh_recent
+                        .filter(|rc| is_instant_cast(rc.ability, rc.level))
+                        .map(|rc| rc.ability)
+                })
                 .flatten()
         });
         match (ability, self.action) {
@@ -1367,8 +1377,7 @@ impl ActorAnim {
 
     fn drive(
         &mut self,
-        rig: &ActorRig,
-        meta: Option<&UnitCombatMeta>,
+        (rig, meta): (&ActorRig, Option<&UnitCombatMeta>),
         unit: &UnitSample<'_>,
         frame: &WorldFrame<'_>,
         recent_cast: Option<RecentCast>,
@@ -1601,7 +1610,13 @@ impl ActorAnim {
                             self.stop_active_action(at, pose_errors);
                             false
                         }
-                    } else {
+                    } else if !is_moving
+                        && rig
+                            .cast_bindings
+                            .get(ability_key(rc.ability))
+                            .and_then(|b| b.cast_point(rc.level))
+                            .is_none_or(|p| p.0 == 0)
+                    {
                         let elapsed_us =
                             u64::try_from(at.0.saturating_sub(rc.cast_time.0)).unwrap_or(0);
                         let cast_timing = Timing {
@@ -1641,11 +1656,15 @@ impl ActorAnim {
                                 },
                                 active,
                             ));
-                            owns_base && !is_moving
+                            owns_base
                         } else {
                             self.stop_active_action(at, pose_errors);
                             false
                         }
+                    } else {
+                        self.instant_cast_until = None;
+                        self.stop_active_action(at, pose_errors);
+                        false
                     }
                 } else if !is_moving
                     && self.instant_cast_until.is_some_and(|until| at < until)
@@ -2910,8 +2929,7 @@ impl Cast {
             let meta = combat_meta_of(look.template, combat_meta);
             let recent_cast = self.recent_casts.get(&obs.id).copied();
             anim.drive(
-                rig,
-                meta,
+                (rig, meta),
                 &unit,
                 frame,
                 recent_cast,
@@ -3519,14 +3537,13 @@ fn resolve_leap_activity(rig: &ActorRig, ability: AbilityId) -> Option<ActivityI
         if let Some(act) = rig.graph.activity(&format!("ACT_DOTA_{upper}")) {
             return Some(act);
         }
-        if let Some((_, suffix)) = upper.split_once('_') {
-            if let Some(act) = rig
+        if let Some((_, suffix)) = upper.split_once('_')
+            && let Some(act) = rig
                 .graph
                 .activity(&format!("ACT_DOTA_CAST_{suffix}"))
                 .or_else(|| rig.graph.activity(&format!("ACT_DOTA_{suffix}")))
-            {
-                return Some(act);
-            }
+        {
+            return Some(act);
         }
     }
     if let Some(&named) = airborne_poses().leap_activities.get(&ability)
@@ -3769,7 +3786,7 @@ fn build_cooked_bindings(
         let resolved_cast_for_channel = over
             .as_deref()
             .or(named_cast.as_deref())
-            .or_else(|| declared_present.then(|| row.cast.as_deref()).flatten());
+            .or_else(|| declared_present.then_some(row.cast.as_deref()).flatten());
         let resolved_channel =
             resolve_channel_activity(graph, unit_template, row, resolved_cast_for_channel);
         let playback =

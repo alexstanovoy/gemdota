@@ -1467,7 +1467,8 @@ fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for
                     if !saved_windup && windup_rates.len() == 4 {
                         saved_windup = true;
                         if let Some(out) = &capture_dir {
-                            let _ = std::fs::create_dir_all(out.join("muerta_attack"));
+                            std::fs::create_dir_all(out.join("muerta_attack"))
+                                .expect("mkdir muerta_attack");
                             let px = read_screen();
                             gemdota2_testkit::capture::save_png(
                                 &out.join("muerta_attack").join(format!("{tag}_windup.png")),
@@ -1484,7 +1485,8 @@ fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for
                     if !saved_backswing && backswing_rates.len() == 4 {
                         saved_backswing = true;
                         if let Some(out) = &capture_dir {
-                            let _ = std::fs::create_dir_all(out.join("muerta_attack"));
+                            std::fs::create_dir_all(out.join("muerta_attack"))
+                                .expect("mkdir muerta_attack");
                             let px = read_screen();
                             gemdota2_testkit::capture::save_png(
                                 &out.join("muerta_attack")

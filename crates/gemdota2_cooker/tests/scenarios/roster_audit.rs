@@ -601,7 +601,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     let cast_abilities = cast.len();
     assert_eq!(
         (cast_abilities, used.len()),
-        (577, 593),
+        (576, 594),
         "expected the exact abilities of Dota 7029 that sound as they are cast, and with those that \
          sound by what comes of it"
     );

@@ -107,8 +107,7 @@ fn record(path: &std::path::Path) -> AirborneRecording {
         let frame = es.frame();
         if let Some(hero) = frame.hero(SlotId(0)) {
             let h = hero.observation().forced.map_or(0, |f| f.height.raw);
-            if h >= (250 << 16)
-                && h <= (600 << 16)
+            if ((250 << 16)..=(600 << 16)).contains(&h)
                 && (best_es.0 == 0 || (h - target_h).abs() < (best_es.0 - target_h).abs())
             {
                 let p = hero.position();
