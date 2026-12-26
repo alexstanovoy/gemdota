@@ -3071,6 +3071,7 @@ fn blob_bodies<'a>(
                 },
                 palette: &[],
                 look: None,
+                style: Default::default(),
             })
         })
         .collect()
