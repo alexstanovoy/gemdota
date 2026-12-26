@@ -632,9 +632,74 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
             })
             .collect()
     };
+    let visible_item_order_in_lists = |screen: &Screen, list_name: &str| -> Vec<Vec<ItemId>> {
+        let ui = screen.ui();
+        let hud = screen.presenter.client().match_hud().unwrap().hud();
+        let grid = panel(ui, &["shop", "GridNeutralItems"]);
+        ui.descendants(grid)
+            .unwrap()
+            .iter()
+            .filter(|row| row.name.as_deref() == Some(list_name))
+            .map(|list| {
+                let mut cells: Vec<(i32, i32, ItemId)> = ui
+                    .descendants(list.id)
+                    .unwrap()
+                    .iter()
+                    .filter(|cell| cell.kind == "DOTAShopItem" && cell.geometry.visible)
+                    .map(|cell| {
+                        let bounds = cell.geometry.bounds();
+                        let id =
+                            ItemId((hud.shop_item_at_panel(cell.id).unwrap().get() - 1) as u16);
+                        (bounds.origin[1].raw(), bounds.origin[0].raw(), id)
+                    })
+                    .collect();
+                cells.sort_unstable();
+                cells.into_iter().map(|(_, _, id)| id).collect()
+            })
+            .collect()
+    };
+    let expected_all_ench_order: Vec<Vec<ItemId>> = (0..4)
+        .map(|tier| {
+            let e = &dotaoss_core::NEUTRAL_CRAFTING.tiers[tier].enchantments;
+            let mut order = Vec::new();
+            for list in [e.strength, e.agility, e.intelligence, e.universal, e.global] {
+                for &entry in list {
+                    if !order.contains(&entry.item) {
+                        order.push(entry.item);
+                    }
+                }
+            }
+            order
+        })
+        .collect();
+    let expected_hero_ench_order = |hero_id: HeroId| -> Vec<Vec<ItemId>> {
+        let primary = dotaoss_core::hero_def(hero_id).and_then(|d| d.unit.primary);
+        (0..4)
+            .map(|tier| {
+                let e = &dotaoss_core::NEUTRAL_CRAFTING.tiers[tier].enchantments;
+                let own = match primary {
+                    Some(Attribute::Strength) => e.strength,
+                    Some(Attribute::Agility) => e.agility,
+                    Some(Attribute::Intelligence) => e.intelligence,
+                    None => e.universal,
+                };
+                let mut order = Vec::new();
+                for list in [e.global, own] {
+                    for &entry in list {
+                        if !order.contains(&entry.item) {
+                            order.push(entry.item);
+                        }
+                    }
+                }
+                order
+            })
+            .collect()
+    };
 
     // Part A: Header shows [ALL] + [Axe] + [Lina] + [Sven]. Clicking Axe narrows Tier 1 artifacts
-    // to Axe's 4 rolled choices and enchantments to Axe's Strength + Global pool (4+5+5+5 = 19).
+    // to Axe's 4 rolled choices, narrows enchantments to Axe's Strength + Global pool (4+5+5+5 =
+    // 19), and orders each tier's enchantments global-first then own primary attribute (matching
+    // Dota 7029), while `ALL` preserves the default attribute shelf order.
     let filters = visible_hero_filters(&screen);
     let all_btn = panel(screen.ui(), &["shop", "NeutralItemsSelectAllButton"]);
     let all_active_initial = has_class(&screen, all_btn, "Active");
@@ -643,12 +708,18 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
     let total_ench_all: usize = visible_in_lists(&screen, "NeutralEnhancementsList")
         .into_iter()
         .sum();
+    let all_ench_order_initial = visible_item_order_in_lists(&screen, "NeutralEnhancementsList");
 
     click_panel_id(&mut screen, filters[0]);
     let hero0_active =
         has_class(&screen, filters[0], "Active") && !has_class(&screen, all_btn, "Active");
     let hero0_t1_arts = visible_in_lists(&screen, "NeutralItemsList")[0];
     let hero0_ench_counts = visible_in_lists(&screen, "NeutralEnhancementsList");
+    let hero0_ench_order = visible_item_order_in_lists(&screen, "NeutralEnhancementsList");
+
+    click_panel_id(&mut screen, filters[1]);
+    let hero1_ench_order = visible_item_order_in_lists(&screen, "NeutralEnhancementsList");
+
     screen.click(&["shop", "NeutralItemsSelectAllButton"], 10);
     let all_restored = has_class(&screen, all_btn, "Active")
         && !has_class(&screen, filters[0], "Active")
@@ -657,6 +728,7 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
             .into_iter()
             .sum::<usize>()
             == total_ench_all;
+    let all_ench_order_restored = visible_item_order_in_lists(&screen, "NeutralEnhancementsList");
 
     // Part B: Hero filter tracks seat identity, not positional slot index.
     // Select Sven (index 2), remove Lina (index 1) -> Sven shifts to index 1 and stays Active;
@@ -742,9 +814,15 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
                 before_incompat_ench == Some(t4_art_id) && after_incompat_ench == Some(t4_art_id),
             ),
             (highlighted_in_all, highlighted_in_hero_filter),
+            (
+                all_ench_order_initial == expected_all_ench_order,
+                hero0_ench_order == expected_hero_ench_order(HeroId::AXE),
+                hero1_ench_order == expected_hero_ench_order(HeroId::LINA),
+                all_ench_order_restored == expected_all_ench_order,
+            ),
         ),
         Expected::contract(
-            "Neutrals View All hero filter matches Dota 7029 pools/highlights/seat-identity and Demo never silently swaps incompatible artifacts",
+            "Neutrals View All hero filter matches Dota 7029 pools/ordering/highlights/seat-identity and Demo never silently swaps incompatible artifacts",
             (
                 (true, 3, true, 4, vec![4, 5, 5, 5], true),
                 (true, true, true),
@@ -757,6 +835,7 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
                     true,
                 ),
                 (false, true),
+                (true, true, true, true),
             ),
         ),
     );
@@ -1715,6 +1794,380 @@ mod chromium {
             failures,
             Expected::contract(
                 "all 9 HUD/shop UX polish surfaces render cleanly and match between Native Vulkan and Chromium WebGPU",
+                Vec::<String>::new(),
+            ),
+        );
+    }
+
+    #[test]
+    fn hud_tooltips_cdr_charge_rings_and_neutrals_order_match_native_vulkan_and_chromium_webgpu() {
+        use dotaoss_proto::{Cheat, HeroId, ModifierSpec, Target, Ticks};
+        use gemdota2_present::capture::{
+            CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, DuelPlace, DuelStep,
+            FrameCapture, PointerGesture, PointerStep,
+        };
+        use gemdota2_testkit::capture::FrameSpec;
+
+        const VIEWPORT: [u32; 2] = [1920, 1080];
+        const SETTLED: u64 = 250_000_000;
+        const ASIDE: [u32; 2] = [960, 700];
+
+        let item = |key: &str| dotaoss_core::item_by_key(key).expect(key);
+        let pack = demo_pack_dir();
+        let make =
+            |id: &str, hero: HeroId, script: Vec<DuelStep>, pointer_steps: Vec<PointerStep>| {
+                FrameSpec {
+                    id: id.to_owned(),
+                    scene: CaptureScene::Duel {
+                        hero_id: hero.0,
+                        script,
+                    },
+                    replay_path: None,
+                    replay_bytes: None,
+                    pack_dir: pack.to_path_buf(),
+                    tick: 0,
+                    play_from_tick: None,
+                    fraction_q16: 0,
+                    perspective: CapturePerspective::Radiant,
+                    viewport: VIEWPORT,
+                    camera: CameraTarget::KeepInitial,
+                    zoom_steps: 0,
+                    key_steps: Vec::new(),
+                    pointer_steps,
+                    batching: CaptureBatching::Indirect,
+                }
+            };
+        let click_steps = |path: &[&str]| {
+            [
+                PointerStep::panel_gesture(path, PointerGesture::Down, 0),
+                PointerStep::panel_gesture(path, PointerGesture::Up, SETTLED),
+            ]
+        };
+
+        // 1. Axe Berserker's Call with Octarine Core (20% CDR -> 14.4 / 12.8 / 11.2 / 9.6).
+        let axe_oct_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::key("KeyO"),
+            DuelStep::key("KeyQ"),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_octarine_core"),
+            }),
+            DuelStep::Wait(10),
+        ];
+
+        // 2. Axe Berserker's Call with stacked 49% CDR + 30% mana cost reduction.
+        let axe_stacked_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::key("KeyO"),
+            DuelStep::key("KeyQ"),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_octarine_core"),
+            }),
+            DuelStep::Cheat(Cheat::EquipNeutral {
+                tier: 4,
+                artifact: item("item_psychic_headband"),
+                enchantment: Some(item("item_enhancement_feverish")),
+                curio_boost: false,
+            }),
+            DuelStep::Cheat(Cheat::ApplyModifier {
+                target: Target::None,
+                spec: ModifierSpec {
+                    cooldown_rate: 7_500,
+                    mana_cost_rate: 7_000,
+                    ..ModifierSpec::NOMINAL
+                },
+                ticks: Ticks::new(3600),
+            }),
+            DuelStep::Wait(10),
+        ];
+
+        // 3. Held Force Staff with Octarine Core (15.2s cooldown).
+        let force_oct_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_octarine_core"),
+            }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_force_staff"),
+            }),
+            DuelStep::Wait(10),
+        ];
+
+        // 4. Shop Blink Dagger while Axe holds Octarine Core (stays unscaled at 15).
+        let mut shop_blink_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_octarine_core"),
+            }),
+            DuelStep::Wait(6),
+            DuelStep::click_panel(&["quickbuy", "ShopButton"]),
+            DuelStep::Wait(6),
+            DuelStep::click_panel(&["shop", "SearchTextEntry"]),
+        ];
+        for code in ["KeyB", "KeyL", "KeyI", "KeyN", "KeyK"] {
+            shop_blink_script.push(DuelStep::key(code));
+        }
+        shop_blink_script.push(DuelStep::Wait(8));
+
+        // 5. Sniper Shrapnel with Octarine Core (charge restore 35 -> 28).
+        let sniper_oct_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::key("KeyO"),
+            DuelStep::key("KeyQ"),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_octarine_core"),
+            }),
+            DuelStep::Wait(10),
+        ];
+
+        // 6. All three charge-restoring items + three non-recharging controls after Refresh.
+        let item_rings_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_holy_locket"),
+            }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_hand_of_midas"),
+            }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_consecrated_wraps"),
+            }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_urn_of_shadows"),
+            }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_magic_wand"),
+            }),
+            DuelStep::Cheat(Cheat::Item {
+                item: item("item_bottle"),
+            }),
+            DuelStep::Wait(6),
+            DuelStep::Cheat(Cheat::Refresh),
+            DuelStep::Wait(10),
+        ];
+
+        // 7. Sniper Shrapnel mid-recharge clockwise green arc.
+        let shrapnel_ring_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Levels { count: 29 }),
+            DuelStep::key("KeyO"),
+            DuelStep::key("KeyQ"),
+            DuelStep::Wait(4),
+            DuelStep::key("KeyQ"),
+            DuelStep::Point(DuelPlace::Hero),
+            DuelStep::Click,
+            DuelStep::Wait(360),
+        ];
+
+        // 8. Neutrals View All filtered by Axe (global enchantments first, then Strength).
+        let neutrals_filtered_script = vec![
+            DuelStep::Wait(4),
+            DuelStep::Cheat(Cheat::Madstone { amount: 6 }),
+            DuelStep::Wait(10),
+            DuelStep::Cheat(Cheat::EquipNeutral {
+                tier: 4,
+                artifact: item("item_chipped_vest"),
+                enchantment: Some(item("item_enhancement_timeless")),
+                curio_boost: false,
+            }),
+            DuelStep::Wait(10),
+        ];
+        let mut neutrals_filtered_pointer = Vec::new();
+        neutrals_filtered_pointer.extend(click_steps(&["quickbuy", "ShopButton"]));
+        neutrals_filtered_pointer.extend(click_steps(&["shop", "GridNeutralsTab"]));
+        neutrals_filtered_pointer.extend(click_steps(&["shop", "ViewAllButton"]));
+        neutrals_filtered_pointer.extend(click_steps(&[
+            "shop",
+            "NeutralItemsPlayerButtonsTeam0",
+            "PlayerFilter0",
+        ]));
+        neutrals_filtered_pointer.push(PointerStep::move_pixel(ASIDE, SETTLED));
+
+        let specs = [
+            make(
+                "cdr_axe_q_octarine",
+                HeroId::AXE,
+                axe_oct_script,
+                vec![PointerStep::hover_panel(
+                    &["abilities", "Ability0", "AbilityButton"],
+                    SETTLED,
+                )],
+            ),
+            make(
+                "cdr_axe_q_stacked",
+                HeroId::AXE,
+                axe_stacked_script,
+                vec![PointerStep::hover_panel(
+                    &["abilities", "Ability0", "AbilityButton"],
+                    SETTLED,
+                )],
+            ),
+            make(
+                "cdr_item_force_octarine",
+                HeroId::AXE,
+                force_oct_script,
+                vec![PointerStep::hover_panel(
+                    &["inventory_slot_1", "AbilityButton"],
+                    SETTLED,
+                )],
+            ),
+            make(
+                "cdr_shop_blink_unscaled",
+                HeroId::AXE,
+                shop_blink_script,
+                vec![PointerStep::hover_panel(
+                    &[
+                        "shop",
+                        "SearchResults",
+                        "SearchResultsContents",
+                        "@first:DOTAShopItem",
+                    ],
+                    SETTLED,
+                )],
+            ),
+            make(
+                "cdr_sniper_shrapnel_octarine",
+                HeroId::SNIPER,
+                sniper_oct_script,
+                vec![PointerStep::hover_panel(
+                    &["abilities", "Ability0", "AbilityButton"],
+                    SETTLED,
+                )],
+            ),
+            make(
+                "item_charge_rings_live",
+                HeroId::AXE,
+                item_rings_script,
+                vec![PointerStep::move_pixel(ASIDE, 0)],
+            ),
+            make(
+                "shrapnel_charge_ring_partial",
+                HeroId::SNIPER,
+                shrapnel_ring_script,
+                vec![PointerStep::move_pixel(ASIDE, 0)],
+            ),
+            make(
+                "shop_neutrals_hero_filtered",
+                HeroId::AXE,
+                neutrals_filtered_script,
+                neutrals_filtered_pointer,
+            ),
+        ];
+
+        let _gpu = gpu_permit();
+        let native = native_harness()
+            .capture_batch(&specs)
+            .expect("capture HUD tooltips/rings/neutrals surfaces on Native Vulkan");
+        let web = WebHarness::discover()
+            .expect("Chromium WebGPU harness")
+            .capture_batch(&specs)
+            .expect("capture HUD tooltips/rings/neutrals surfaces on Chromium WebGPU");
+
+        let mut failures = Vec::new();
+        for ((spec, nat), wb) in specs.iter().zip(&native).zip(&web) {
+            let compared = compare_captures(nat, wb, &ParityPolicy::native_vs_web());
+            if let Some(out) = capture_out_dir() {
+                save_comparison_artifacts(&out, &spec.id, nat, wb, &compared)
+                    .expect("write Native vs Chromium comparison artifacts");
+            }
+            failures.extend(
+                compared
+                    .failures
+                    .iter()
+                    .map(|why| format!("{}: {why}", spec.id)),
+            );
+        }
+
+        let by_id = |id: &str| -> &FrameCapture {
+            let idx = specs.iter().position(|s| s.id == id).expect(id);
+            &web[idx]
+        };
+        let panel_text = |frame: &FrameCapture, id: &str| -> Option<String> {
+            frame
+                .ui
+                .panels
+                .iter()
+                .find(|p| p.id == id && p.visible)
+                .and_then(|p| p.text.as_deref())
+                .map(|s| s.trim().to_owned())
+        };
+        let has_visible_text = |frame: &FrameCapture, needle: &str| -> bool {
+            frame
+                .ui
+                .panels
+                .iter()
+                .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.trim() == needle))
+        };
+
+        if panel_text(by_id("cdr_axe_q_octarine"), "AbilityCooldown").as_deref()
+            != Some("14.4 / 12.8 / 11.2 / 9.6")
+        {
+            failures.push(format!(
+                "cdr_axe_q_octarine: unexpected web AbilityCooldown={:?}",
+                panel_text(by_id("cdr_axe_q_octarine"), "AbilityCooldown")
+            ));
+        }
+        let stacked = by_id("cdr_axe_q_stacked");
+        if panel_text(stacked, "AbilityCooldown").as_deref() != Some("9.2 / 8.2 / 7.1 / 6.1")
+            || panel_text(stacked, "AbilityManaCost").as_deref() != Some("63 / 70 / 77 / 84")
+        {
+            failures.push(format!(
+                "cdr_axe_q_stacked: unexpected web cd={:?} mana={:?}",
+                panel_text(stacked, "AbilityCooldown"),
+                panel_text(stacked, "AbilityManaCost")
+            ));
+        }
+        if !has_visible_text(by_id("cdr_item_force_octarine"), "15.2") {
+            failures.push("cdr_item_force_octarine: expected 15.2 on web".into());
+        }
+        let shop_blink = by_id("cdr_shop_blink_unscaled");
+        if !has_visible_text(shop_blink, "15") || has_visible_text(shop_blink, "12") {
+            failures.push("cdr_shop_blink_unscaled: expected unscaled 15 on web".into());
+        }
+        if panel_text(by_id("cdr_sniper_shrapnel_octarine"), "AbilityCooldown").as_deref()
+            != Some("28")
+        {
+            failures.push(format!(
+                "cdr_sniper_shrapnel_octarine: unexpected web AbilityCooldown={:?}",
+                panel_text(by_id("cdr_sniper_shrapnel_octarine"), "AbilityCooldown")
+            ));
+        }
+        let rings = by_id("item_charge_rings_live");
+        let visible_borders = rings
+            .ui
+            .panels
+            .iter()
+            .filter(|p| p.id == "ItemChargesBorder" && p.visible)
+            .count();
+        if visible_borders != 3 {
+            failures.push(format!(
+                "item_charge_rings_live: expected 3 visible ItemChargesBorder on web, got {visible_borders}"
+            ));
+        }
+        let shrapnel_ring = by_id("shrapnel_charge_ring_partial");
+        if !shrapnel_ring
+            .ui
+            .panels
+            .iter()
+            .any(|p| p.id == "AbilityChargesBorder" && p.visible)
+        {
+            failures
+                .push("shrapnel_charge_ring_partial: AbilityChargesBorder missing on web".into());
+        }
+        let filtered = by_id("shop_neutrals_hero_filtered");
+        if !filtered
+            .ui
+            .panels
+            .iter()
+            .any(|p| p.id == "PlayerFilter0" && p.visible)
+        {
+            failures.push("shop_neutrals_hero_filtered: PlayerFilter0 missing on web".into());
+        }
+
+        expect(
+            failures,
+            Expected::contract(
+                "CDR tooltips, item/ability charge-restore rings, and hero-filtered Neutrals ordering match between Native Vulkan and Chromium WebGPU",
                 Vec::<String>::new(),
             ),
         );

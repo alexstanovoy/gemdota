@@ -2,12 +2,12 @@
 //! and the bar at the top. Every number is measured in pictures of build 7029 of the same scene.
 use super::{
     hud_demo::{cell, has, hero, item, open_shop, press, press_control, take, type_in, wait},
-    hud_heroes::{demo_of, demo_pack_dir, expect_that, panel, place, place_of, texts},
+    hud_heroes::{demo_of, demo_pack_dir, expect_that, hover, panel, place, place_of, texts},
     screen::Screen,
 };
 use dotaoss_proto::{
-    AbilitySlot, AbilityView, Cheat, Fixed, HeroId, ItemId, ItemSlot, SlotId, Target, UnitKind,
-    Vec2,
+    AbilitySlot, AbilityView, Cheat, Fixed, HeroId, ItemId, ItemSlot, ModifierSpec, SlotId,
+    TalentSlot, Target, Ticks, UnitKind, Vec2,
 };
 use gemdota2_engine::api::{Action, AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
@@ -1151,6 +1151,663 @@ fn an_item_that_gets_charges_back_has_a_ring_around_their_number() {
         full,
         matches!(full, (Some(2), Some([from, to])) if from < 12 && to > 348),
         "with both charges the ring is whole",
+    );
+}
+
+/// Build 7029 scales ability cooldowns (including charge restore times and unlearned levels),
+/// ability mana costs, and held inventory/TP/neutral-artifact cooldowns and mana costs with the
+/// hero's cast rates, applying flat talent reductions before multiplicative CDR and formatting
+/// values with half-up tenths (stripping `.0`), while shop item tooltips remain unscaled.
+#[test]
+fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_while_shop_stays_unscaled()
+ {
+    let _gpu = super::gpu_permit();
+    let label_text = |screen: &Screen, path: &[&str]| -> String {
+        let ui = screen.ui();
+        ui.panel(panel(ui, path))
+            .unwrap()
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
+    let ability_cd =
+        |screen: &Screen| label_text(screen, &["DOTATooltipAbilityWindow", "AbilityCooldown"]);
+    let ability_mana =
+        |screen: &Screen| label_text(screen, &["DOTATooltipAbilityWindow", "AbilityManaCost"]);
+    let ability_texts = |screen: &Screen| {
+        texts(
+            screen.ui(),
+            &["Tooltips", "@first:DOTATooltipAbility", "Contents"],
+        )
+    };
+    let neutral_texts = |screen: &Screen| {
+        texts(
+            screen.ui(),
+            &["Tooltips", "@first:DOTATooltipNeutralItem", "Contents"],
+        )
+    };
+    let hover_id = |screen: &mut Screen, id: gemdota2_ui::PanelId| {
+        let [x, y, w, h] = place_of(screen.ui(), id);
+        screen.hand(Gesture::Move, [(x + w / 2) as u32, (y + h / 2) as u32]);
+        wait(screen, 30);
+    };
+
+    // Part A: Axe — baseline vs Octarine Core (20%) vs stacked 49% CDR + 30% mana cost reduction.
+    let mut screen = demo_of(HeroId::AXE);
+    screen.act(Action::Learn(AbilitySlot(0)));
+    for key in ["item_blink", "item_force_staff", "item_refresher"] {
+        screen.act(Action::Setup(Cheat::Item { item: item(key) }));
+    }
+    screen.act(Action::Setup(Cheat::EquipNeutral {
+        tier: 2,
+        artifact: item("item_psychic_headband"),
+        enchantment: None,
+        curio_boost: false,
+    }));
+    look_away(&mut screen);
+
+    // Stage 1: Baseline (no CDR).
+    let base_rates = hero(&screen, HeroId::AXE).cast_rates;
+    hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
+    let base_q = (ability_cd(&screen), ability_mana(&screen));
+    screen.save("cdr_axe_q_base");
+    hover(&mut screen, &["abilities", "Ability1", "AbilityButton"]);
+    let base_w_lv0 = ability_cd(&screen);
+    hover(&mut screen, &["inventory_slot_0", "AbilityButton"]);
+    let base_blink = ability_texts(&screen);
+    hover(&mut screen, &["inventory_slot_1", "AbilityButton"]);
+    let base_force = ability_texts(&screen);
+    screen.save("cdr_item_force_base");
+    hover(&mut screen, &["inventory_tpscroll_slot", "AbilityButton"]);
+    let base_tp = ability_texts(&screen);
+    hover(&mut screen, &["inventory_neutral_slot", "AbilityButton"]);
+    let base_headband = neutral_texts(&screen);
+
+    // Stage 2: Octarine Core (20% CDR -> 8000 bp).
+    screen.act(Action::Setup(Cheat::Item {
+        item: item("item_octarine_core"),
+    }));
+    look_away(&mut screen);
+    let oct_rates = hero(&screen, HeroId::AXE).cast_rates;
+    hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
+    let oct_q = (ability_cd(&screen), ability_mana(&screen));
+    screen.save("cdr_axe_q_octarine");
+    hover(&mut screen, &["abilities", "Ability1", "AbilityButton"]);
+    let oct_w_lv0 = ability_cd(&screen);
+    screen.save("cdr_axe_w_lv0_octarine");
+    hover(&mut screen, &["abilities", "Ability2", "AbilityButton"]);
+    let oct_e = ability_cd(&screen);
+    hover(&mut screen, &["abilities", "Ability3", "AbilityButton"]);
+    let oct_r = ability_cd(&screen);
+    hover(&mut screen, &["inventory_slot_0", "AbilityButton"]);
+    let oct_blink = ability_texts(&screen);
+    hover(&mut screen, &["inventory_slot_1", "AbilityButton"]);
+    let oct_force = ability_texts(&screen);
+    screen.save("cdr_item_force_octarine");
+    hover(&mut screen, &["inventory_slot_2", "AbilityButton"]);
+    let oct_refresher = ability_texts(&screen);
+    hover(&mut screen, &["inventory_tpscroll_slot", "AbilityButton"]);
+    let oct_tp = ability_texts(&screen);
+
+    // Shop Blink Dagger stays UNSCALED ("15", not "12") while Axe holds Octarine Core.
+    open_shop(&mut screen, "GridBasicsTab");
+    let shop_blink_cell = cell(&screen, "item_blink", None);
+    hover_id(&mut screen, shop_blink_cell);
+    let shop_blink_oct = ability_texts(&screen);
+    screen.save("cdr_shop_blink_unscaled");
+    screen.click(&["quickbuy", "ShopButton"], 20);
+    look_away(&mut screen);
+
+    // Stage 3: Stacked 49% CDR (Octarine 0.8 * Feverish 0.85 * 0.75 = 5100 bp) and 30% mana cost
+    // reduction (7000 bp), matching Octarine + Arcane Rune + Feverish in build 7029.
+    screen.act(Action::Setup(Cheat::EquipNeutral {
+        tier: 4,
+        artifact: item("item_psychic_headband"),
+        enchantment: Some(item("item_enhancement_feverish")),
+        curio_boost: false,
+    }));
+    look_away(&mut screen);
+    let oct_feverish_rates = hero(&screen, HeroId::AXE).cast_rates;
+    screen.act(Action::Setup(Cheat::ApplyModifier {
+        target: Target::None,
+        spec: ModifierSpec {
+            cooldown_rate: 7_500,
+            mana_cost_rate: 7_000,
+            ..ModifierSpec::NOMINAL
+        },
+        ticks: Ticks::new(3600),
+    }));
+    look_away(&mut screen);
+    let stacked_rates = hero(&screen, HeroId::AXE).cast_rates;
+    hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
+    let stacked_q = (ability_cd(&screen), ability_mana(&screen));
+    screen.save("cdr_axe_q_49");
+    hover(&mut screen, &["abilities", "Ability1", "AbilityButton"]);
+    let stacked_w = ability_cd(&screen);
+    hover(&mut screen, &["abilities", "Ability2", "AbilityButton"]);
+    let stacked_e = ability_cd(&screen);
+    hover(&mut screen, &["abilities", "Ability3", "AbilityButton"]);
+    let stacked_r = (ability_cd(&screen), ability_mana(&screen));
+    screen.save("cdr_axe_r_49");
+    hover(&mut screen, &["inventory_slot_0", "AbilityButton"]);
+    let stacked_blink = ability_texts(&screen);
+    hover(&mut screen, &["inventory_slot_1", "AbilityButton"]);
+    let stacked_force = ability_texts(&screen);
+    screen.save("cdr_item_force_49");
+    hover(&mut screen, &["inventory_slot_2", "AbilityButton"]);
+    let stacked_refresher = ability_texts(&screen);
+    hover(&mut screen, &["inventory_tpscroll_slot", "AbilityButton"]);
+    let stacked_tp = ability_texts(&screen);
+    hover(&mut screen, &["inventory_neutral_slot", "AbilityButton"]);
+    let stacked_headband = neutral_texts(&screen);
+    screen.save("cdr_item_neutral_headband_49");
+
+    // Part B: Sniper Shrapnel charge restore scales in #AbilityCooldown while BASE CHARGE RESTORE
+    // TIME in extra attributes remains unscaled at 35.
+    let mut sniper = demo_of(HeroId::SNIPER);
+    sniper.act(Action::Learn(AbilitySlot(0)));
+    look_away(&mut sniper);
+    hover(&mut sniper, &["abilities", "Ability0", "AbilityButton"]);
+    let shrapnel_base_cd = ability_cd(&sniper);
+    let shrapnel_base_has_35 = ability_texts(&sniper).iter().any(|t| t.contains("35"));
+    sniper.save("cdr_sniper_shrapnel_base");
+    sniper.act(Action::Setup(Cheat::Item {
+        item: item("item_octarine_core"),
+    }));
+    look_away(&mut sniper);
+    hover(&mut sniper, &["abilities", "Ability0", "AbilityButton"]);
+    let shrapnel_oct_cd = ability_cd(&sniper);
+    let shrapnel_oct_keeps_base_35 = ability_texts(&sniper)
+        .iter()
+        .any(|t| t.contains("restore every 35"));
+    sniper.save("cdr_sniper_shrapnel_octarine");
+    sniper.act(Action::Setup(Cheat::ApplyModifier {
+        target: Target::None,
+        spec: ModifierSpec {
+            cooldown_rate: 7_500,
+            ..ModifierSpec::NOMINAL
+        },
+        ticks: Ticks::new(3600),
+    }));
+    look_away(&mut sniper);
+    hover(&mut sniper, &["abilities", "Ability0", "AbilityButton"]);
+    let shrapnel_40_cd = ability_cd(&sniper);
+    sniper.save("cdr_sniper_shrapnel_40");
+
+    // Part C: Lina Dragon Slave flat -3s talent applies FIRST, then Octarine 20% CDR SECOND:
+    // (11/10/9/8 - 3) * 0.8 = 6.4 / 5.6 / 4.8 / 4.
+    let mut lina = demo_of(HeroId::LINA);
+    look_away(&mut lina);
+    hover(&mut lina, &["abilities", "Ability0", "AbilityButton"]);
+    let lina_base = ability_cd(&lina);
+    lina.act(Action::Setup(Cheat::Levels { count: 9 }));
+    wait(&mut lina, 10);
+    lina.act(Action::LearnTalent(TalentSlot(0)));
+    look_away(&mut lina);
+    hover(&mut lina, &["abilities", "Ability0", "AbilityButton"]);
+    let lina_talent = ability_cd(&lina);
+    lina.act(Action::Setup(Cheat::Item {
+        item: item("item_octarine_core"),
+    }));
+    look_away(&mut lina);
+    hover(&mut lina, &["abilities", "Ability0", "AbilityButton"]);
+    let lina_talent_oct = ability_cd(&lina);
+    lina.save("cdr_lina_talent_octarine");
+
+    let has_token = |lines: &[String], needle: &str| lines.iter().any(|s| s == needle);
+    expect(
+        (
+            (base_rates, oct_rates, oct_feverish_rates, stacked_rates),
+            (base_q, base_w_lv0),
+            (oct_q, oct_w_lv0, oct_e, oct_r),
+            (stacked_q, stacked_w, stacked_e, stacked_r),
+            (
+                has_token(&base_blink, "15"),
+                has_token(&base_force, "19") && has_token(&base_force, "150"),
+                has_token(&base_tp, "80"),
+                has_token(&base_headband, "14"),
+            ),
+            (
+                has_token(&oct_blink, "12"),
+                has_token(&oct_force, "15.2"),
+                has_token(&oct_refresher, "144"),
+                has_token(&oct_tp, "64"),
+                has_token(&shop_blink_oct, "15") && !has_token(&shop_blink_oct, "12"),
+            ),
+            (
+                has_token(&stacked_blink, "7.7"),
+                has_token(&stacked_force, "9.7") && has_token(&stacked_force, "105"),
+                has_token(&stacked_refresher, "91.8") && has_token(&stacked_refresher, "227"),
+                has_token(&stacked_tp, "40.8") && has_token(&stacked_tp, "52"),
+                has_token(&stacked_headband, "7.1"),
+            ),
+            (
+                shrapnel_base_cd,
+                shrapnel_base_has_35,
+                shrapnel_oct_cd,
+                shrapnel_oct_keeps_base_35,
+                shrapnel_40_cd,
+            ),
+            (lina_base, lina_talent, lina_talent_oct),
+        ),
+        Expected::contract(
+            "build 7029 CDR and mana reduction scaling across abilities, charge restore, flat talents, held items, neutral items, and unscaled shop tooltips",
+            (
+                (
+                    None,
+                    Some((8_000, 10_000)),
+                    Some((6_800, 10_000)),
+                    Some((5_100, 7_000)),
+                ),
+                (
+                    (
+                        "18 / 16 / 14 / 12".to_owned(),
+                        "90 / 100 / 110 / 120".to_owned(),
+                    ),
+                    "20 / 15 / 10 / 5".to_owned(),
+                ),
+                (
+                    (
+                        "14.4 / 12.8 / 11.2 / 9.6".to_owned(),
+                        "90 / 100 / 110 / 120".to_owned(),
+                    ),
+                    "16 / 12 / 8 / 4".to_owned(),
+                    "0.2".to_owned(),
+                    "64 / 60 / 56".to_owned(),
+                ),
+                (
+                    (
+                        "9.2 / 8.2 / 7.1 / 6.1".to_owned(),
+                        "63 / 70 / 77 / 84".to_owned(),
+                    ),
+                    "10.2 / 7.7 / 5.1 / 2.6".to_owned(),
+                    "0.2".to_owned(),
+                    ("40.8 / 38.3 / 35.7".to_owned(), "70 / 87 / 105".to_owned()),
+                ),
+                (true, true, true, true),
+                (true, true, true, true, true),
+                (true, true, true, true, true),
+                (
+                    "35".to_owned(),
+                    true,
+                    "28".to_owned(),
+                    true,
+                    "21".to_owned(),
+                ),
+                (
+                    "11 / 10 / 9 / 8".to_owned(),
+                    "8 / 7 / 6 / 5".to_owned(),
+                    "6.4 / 5.6 / 4.8 / 4".to_owned(),
+                ),
+            ),
+        ),
+    );
+}
+
+/// Holy Locket, Hand of Midas, and Consecrated Wraps all display the stock circular charge-restore
+/// border (`ItemChargesBorder`), while non-recharging charge items (Urn, Magic Wand, Bottle) hide
+/// the border and print plain digits.
+#[test]
+fn holy_locket_hand_of_midas_and_consecrated_wraps_show_stock_charge_restore_rings() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    for key in [
+        "item_holy_locket",
+        "item_hand_of_midas",
+        "item_consecrated_wraps",
+        "item_urn_of_shadows",
+        "item_magic_wand",
+        "item_bottle",
+    ] {
+        screen.act(Action::Setup(Cheat::Item { item: item(key) }));
+    }
+    look_away(&mut screen);
+    screen.save("item_rings_all_three_initial");
+    let border = |slot: usize| [format!("inventory_slot_{slot}"), "ItemChargesBorder".into()];
+    let is_ringed = |screen: &Screen, slot| {
+        let path = border(slot);
+        is_shown(screen, &[&path[0], &path[1]])
+    };
+    let ring_of = |screen: &Screen, slot| {
+        let path = border(slot);
+        let [x, y, width, height] = place(screen.ui(), &[&path[0], &path[1]]);
+        let picture = screen.colours([x, y, width, height]);
+        let is_green = |[r, g, b]: [u8; 3]| {
+            i32::from(g) > i32::from(r) + 40 && i32::from(g) > i32::from(b) + 70
+        };
+        let turns: Vec<_> = (0..picture.len())
+            .filter(|&at| is_green(picture[at]))
+            .filter_map(|at| {
+                let across = (at % width) as f32 + 0.5 - width as f32 / 2.0;
+                let up = height as f32 / 2.0 - (at / width) as f32 - 0.5;
+                let dist = across.hypot(up);
+                // Restrict to the circular border annulus so underlying item art outside the circle
+                // (such as Holy Locket's bright green corner gem) does not masquerade as a border arc.
+                (6.0..=9.2)
+                    .contains(&dist)
+                    .then(|| across.atan2(up).to_degrees().rem_euclid(360.0) as i32)
+            })
+            .collect();
+        (!turns.is_empty()).then(|| [*turns.iter().min().unwrap(), *turns.iter().max().unwrap()])
+    };
+    let sweep_of = |screen: &Screen, slot| -> Option<i32> {
+        let path = border(slot);
+        let id = panel(screen.ui(), &[&path[0], &path[1]]);
+        screen
+            .ui()
+            .draw_list()
+            .quads()
+            .iter()
+            .filter(|q| q.panel == id)
+            .find_map(|q| q.radial_clip.map(|c| c.sweep_turn))
+    };
+    let initial_visible = [0, 1, 2, 3, 4, 5].map(|slot| is_ringed(&screen, slot));
+    let initial_sweeps = [0, 1, 2].map(|slot| sweep_of(&screen, slot));
+    let initial_open = (ring_of(&screen, 0), ring_of(&screen, 1));
+    let initial_wraps = ring_of(&screen, 2);
+
+    screen.act(Action::Setup(Cheat::Refresh));
+    look_away(&mut screen);
+    screen.save("item_rings_all_three_refreshed");
+    let refreshed_visible = [0, 1, 2, 3, 4, 5].map(|slot| is_ringed(&screen, slot));
+    let refreshed_sweeps = [0, 1, 2].map(|slot| sweep_of(&screen, slot));
+    let refreshed_locket = ring_of(&screen, 0);
+    let refreshed_midas = ring_of(&screen, 1);
+    let refreshed_wraps = ring_of(&screen, 2);
+
+    expect(
+        (
+            initial_visible,
+            initial_sweeps,
+            initial_open,
+            refreshed_visible,
+            refreshed_sweeps,
+        ),
+        Expected::contract(
+            "only Holy Locket, Hand of Midas, and Consecrated Wraps show ItemChargesBorder",
+            (
+                [true, true, true, false, false, false],
+                [Some(0), Some(0), Some(65_536)],
+                (None, None),
+                [true, true, true, false, false, false],
+                [Some(65_536), Some(65_536), Some(65_536)],
+            ),
+        ),
+    );
+    expect_that(
+        (
+            initial_wraps,
+            refreshed_locket,
+            refreshed_midas,
+            refreshed_wraps,
+        ),
+        matches!(
+            (initial_wraps, refreshed_locket, refreshed_midas, refreshed_wraps),
+            (
+                Some([a0, a1]),
+                Some([l0, l1]),
+                Some([b0, b1]),
+                Some([c0, c1])
+            ) if a0 < 12 && a1 > 348 && l0 < 12 && l1 > 348 && b0 < 12 && b1 > 348 && c0 < 12 && c1 > 348
+        ),
+        "Consecrated Wraps (3/3) and refreshed Holy Locket (25/25) / Hand of Midas (2/2) close full 360-degree green rings",
+    );
+}
+
+/// Deterministic Vulkan GPU screenshot test exercising `ItemChargesBorder` at 0%, 35%, 75%, and
+/// 100% charge-restoration progress (including 0 charges and two-digit 25 charges) alongside a
+/// non-recharging control slot.
+#[test]
+fn item_charge_restore_ring_gpu_sweep_at_0_35_75_100_percent_matches_stock_border() {
+    use super::deterministic_capture::{capture_out_dir, native_harness};
+    use gemdota2_client::hud::{OffscreenAvailability, UiSurface};
+    use gemdota2_render::{
+        Batch, Batching, Config, Epoch, Overlay, Page, PageFormat, Renderer, Sample, Scene, View,
+        to_wgpu_format,
+    };
+    use gemdota2_testkit::{capture::save_png, panorama as real};
+    use gemdota2_ui::{
+        DocumentId, UiTime, Viewport,
+        hud::{
+            Cooldown, HeroId as UiHeroId, HeroStats, Hud, HudFacts, ItemId as UiItemId,
+            ItemSlot as HudItemSlot, Resource,
+        },
+    };
+    use std::collections::BTreeMap;
+
+    const SIZE: [u32; 2] = [1920, 1080];
+    const PERIOD: u32 = 10_000_000;
+    const IDENTITY: [[f32; 4]; 4] = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+
+    let _gpu = super::gpu_permit();
+    let stock = real::install().mount(
+        DocumentId::new(1).unwrap(),
+        Viewport::new(SIZE[0] as i32, SIZE[1] as i32).unwrap(),
+        UiTime::ZERO,
+    );
+    let mut hud = Hud::mount(stock, 4).unwrap();
+    let cases: [(usize, u16, u32, Option<i32>); 5] = [
+        (0, 0, PERIOD, None), // 0% restored, 0 charges -> open circle (no green arc)
+        (1, 1, 6_500_000, Some(126)), // 35% restored, 1 charge -> 0..126 deg clockwise
+        (2, 25, 2_500_000, Some(270)), // 75% restored, 25 (two-digit) -> 0..270 deg clockwise
+        (3, 3, 0, Some(360)), // 100% restored, 3 charges -> closed 360 deg ring
+        (4, 25, 0, Some(360)), // 100% restored, 25 charges -> closed 360 deg ring
+    ];
+    let mut facts = HudFacts {
+        hero: Some(HeroStats {
+            hero: UiHeroId::new(2).unwrap(),
+            health: Some(Resource {
+                current: 840,
+                maximum: 840,
+                regen_tenths: 52,
+            }),
+            mana: Some(Resource {
+                current: 327,
+                maximum: 327,
+                regen_tenths: 11,
+            }),
+            barriers: Default::default(),
+            level: 3,
+            dead: false,
+            experience: None,
+            stats: Default::default(),
+        }),
+        ..Default::default()
+    };
+    for (slot, charges, remaining_micros, _) in cases {
+        facts.inventory.items[slot] = HudItemSlot {
+            content: Some(UiItemId::new(slot as u32 + 10).unwrap()),
+            enabled: true,
+            learned: true,
+            charges: Some(charges),
+            recharge: Some(Cooldown {
+                remaining_micros,
+                duration_micros: PERIOD,
+            }),
+            ..Default::default()
+        };
+    }
+    facts.inventory.items[5] = HudItemSlot {
+        content: Some(UiItemId::new(15).unwrap()),
+        enabled: true,
+        learned: true,
+        charges: Some(4),
+        recharge: None,
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.flush();
+
+    let mut surface = UiSurface::new(&hud.ui, Vec::new(), BTreeMap::new()).unwrap();
+    surface
+        .refresh_with_offscreen(&hud.ui, OffscreenAvailability::default())
+        .unwrap();
+
+    let native = native_harness();
+    let device = native.device();
+    let queue = native.queue();
+    let config = Config {
+        size: SIZE,
+        format: PageFormat::Rgba8UnormSrgb,
+        shadow_size: 256,
+        batching: Batching::Direct,
+        timestamps: false,
+        max_bytes: 256 << 20,
+    };
+    let output = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("item_rings_sweep"),
+        size: wgpu::Extent3d {
+            width: SIZE[0],
+            height: SIZE[1],
+            depth_or_array_layers: 1,
+        },
+        format: to_wgpu_format(config.format),
+        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        dimension: wgpu::TextureDimension::D2,
+        sample_count: 1,
+        mip_level_count: 1,
+        view_formats: &[],
+    });
+    let target = output.create_view(&wgpu::TextureViewDescriptor::default());
+    let blank = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[0],
+    };
+    let overlay_pages = vec![blank; gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize];
+    let scene = Scene {
+        epoch: Epoch::new(1),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &overlay_pages,
+            capacity: 8192,
+        }),
+    };
+    let mut renderer = Renderer::new(device, queue, config, &scene).unwrap();
+    renderer
+        .resize_overlay_glyph_atlas(surface.glyph_atlas_side())
+        .unwrap();
+    let changes: Vec<_> = surface.publication.changes().collect();
+    renderer
+        .apply(Batch {
+            epoch: Epoch::new(1),
+            sequence: 0,
+            changes: &changes,
+        })
+        .unwrap();
+    let view = View {
+        environment: None,
+        view_projection: IDENTITY,
+        light_projection: IDENTITY,
+        sample: Sample::START,
+        eye: [0, 0, 131_072],
+        light_direction: [0., 0., 1.],
+        sun: [1.; 3],
+        ambient: [0.; 3],
+        fog_bounds: [-1., -1., 2., 2.],
+        fog_light: 0.,
+        exposure: 1.,
+    };
+    renderer.draw(view, &target).unwrap();
+    let snapshot = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    if let Some(out) = capture_out_dir() {
+        let dir = out.join("single");
+        std::fs::create_dir_all(&dir).expect("capture single dir");
+        save_png(
+            &dir.join("hands_item_rings_sweep_0_35_75_100.png"),
+            SIZE[0],
+            SIZE[1],
+            &snapshot.color,
+        )
+        .expect("save item ring sweep png");
+    }
+
+    let rgba_ring = |[x, y, width, height]: [usize; 4]| -> (Option<[i32; 2]>, [u8; 3]) {
+        let across = SIZE[0] as usize;
+        let is_green = |[r, g, b]: [u8; 3]| {
+            i32::from(g) > i32::from(r) + 40 && i32::from(g) > i32::from(b) + 70
+        };
+        let mut turns = Vec::new();
+        let mut peak = [0u8; 3];
+        for dy in 0..height {
+            for dx in 0..width {
+                let off = ((y + dy) * across + (x + dx)) * 4;
+                let rgb = [
+                    snapshot.color[off],
+                    snapshot.color[off + 1],
+                    snapshot.color[off + 2],
+                ];
+                if is_green(rgb) {
+                    if rgb[1] > peak[1] {
+                        peak = rgb;
+                    }
+                    let ax = dx as f32 + 0.5 - width as f32 / 2.0;
+                    let up = height as f32 / 2.0 - dy as f32 - 0.5;
+                    turns.push(ax.atan2(up).to_degrees().rem_euclid(360.0) as i32);
+                }
+            }
+        }
+        let span = (!turns.is_empty())
+            .then(|| [*turns.iter().min().unwrap(), *turns.iter().max().unwrap()]);
+        (span, peak)
+    };
+
+    for (slot, charges, _, expected_deg) in cases {
+        let slot_name = format!("inventory_slot_{slot}");
+        let rect = place(&hud.ui, &[&slot_name, "ItemChargesBorder"]);
+        let label = hud
+            .ui
+            .panel(panel(&hud.ui, &[&slot_name, "ItemCharges"]))
+            .unwrap()
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .to_owned();
+        let (arc, peak) = rgba_ring(rect);
+        expect_that(
+            (slot, rect, &label, arc, peak),
+            rect[2] == 18
+                && rect[3] == 18
+                && label == charges.to_string()
+                && match (expected_deg, arc) {
+                    (None, None) => true,
+                    (Some(360), Some([from, to])) => {
+                        from < 12
+                            && to > 348
+                            && (128..=144).contains(&peak[0])
+                            && (208..=222).contains(&peak[1])
+                            && (70..=86).contains(&peak[2])
+                    }
+                    (Some(deg), Some([from, to])) => {
+                        from < 12
+                            && (to - deg).abs() <= 14
+                            && (128..=144).contains(&peak[0])
+                            && (208..=222).contains(&peak[1])
+                            && (70..=86).contains(&peak[2])
+                    }
+                    _ => false,
+                },
+            "ItemChargesBorder renders an 18x18 clockwise #88d74f arc matching 0%, 35%, 75%, 100%",
+        );
+    }
+    let plain_border = panel(&hud.ui, &["inventory_slot_5", "ItemChargesBorder"]);
+    expect(
+        hud.ui.panel(plain_border).unwrap().geometry.visible,
+        Expected::contract("non-recharging charge item hides ItemChargesBorder", false),
     );
 }
 

@@ -5160,3 +5160,195 @@ fn autocast_enabled_emits_particle_scene_quad_with_nonzero_size() {
         "autocast ON must emit exactly one scenes/hud/autocasting ParticleScene quad"
     );
 }
+
+#[test]
+fn item_charge_restore_border_fills_clockwise_at_0_35_75_100_percent_including_zero_and_two_digit_charges()
+ {
+    use gemdota2_ui::hud::ItemSlot;
+    const PERIOD: u32 = 10_000_000;
+    let mut hud = Hud::mount(mount(62), 6).unwrap();
+    let cases = [
+        (0usize, Some(0u16), Some(PERIOD), 0i32), // 0% elapsed (Consecrated Wraps at 0 charges)
+        (1, Some(1), Some(PERIOD * 65 / 100), 22938), // 35% elapsed (Holy Locket / Midas)
+        (2, Some(1), Some(PERIOD * 25 / 100), 49152), // 75% elapsed
+        (3, Some(25), Some(0), 65536),            // 100% elapsed (Holy Locket at 25 charges)
+    ];
+    let mut facts = HudFacts {
+        hero: Some(axe()),
+        ..Default::default()
+    };
+    for (slot, charges, rem, _) in cases {
+        facts.inventory.items[slot] = ItemSlot {
+            content: ItemId::new(slot as u32 + 10),
+            enabled: true,
+            learned: true,
+            charges,
+            recharge: rem.map(|remaining_micros| Cooldown {
+                remaining_micros,
+                duration_micros: PERIOD,
+            }),
+            ..Default::default()
+        };
+    }
+    // Slot 4: non-recharging charge item (e.g. Bottle/Wand) -> border hidden.
+    facts.inventory.items[4] = ItemSlot {
+        content: ItemId::new(14),
+        enabled: true,
+        learned: true,
+        charges: Some(3),
+        recharge: None,
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.flush();
+    let list = hud.ui.draw_list();
+    for (slot, charges, _, expected_sweep) in cases {
+        let host = hud
+            .ui
+            .resolve(hud.ui.root(), &format!("inventory_slot_{slot}"))
+            .unwrap();
+        let border = hud.ui.resolve(host, "ItemChargesBorder").unwrap();
+        let label = hud.ui.resolve(host, "ItemCharges").unwrap();
+        let border_panel = hud.ui.panel(border).unwrap();
+        assert!(
+            border_panel.geometry.visible,
+            "slot {slot} ItemChargesBorder must be visible"
+        );
+        let size = border_panel
+            .geometry
+            .bounds()
+            .size
+            .map(|u| (u.raw() + 32) / 64);
+        assert_eq!(
+            size,
+            [18, 18],
+            "slot {slot} ItemChargesBorder must be 18x18 px as in build 7029"
+        );
+        assert_eq!(
+            hud.ui.panel(label).unwrap().text.as_deref(),
+            Some(charges.unwrap().to_string().as_str())
+        );
+        let clip = list
+            .quads()
+            .iter()
+            .filter(|q| q.panel == border)
+            .find_map(|q| q.radial_clip)
+            .expect("ItemChargesBorder emits radial clip");
+        assert_eq!(clip.start_turn, 0, "slot {slot} starts at 12 o'clock");
+        assert!(
+            (clip.sweep_turn - expected_sweep).abs() <= 2,
+            "slot {slot} clockwise sweep {} != expected {expected_sweep}",
+            clip.sweep_turn
+        );
+    }
+    let plain_host = hud.ui.resolve(hud.ui.root(), "inventory_slot_4").unwrap();
+    let plain_border = hud.ui.resolve(plain_host, "ItemChargesBorder").unwrap();
+    assert!(
+        !hud.ui.panel(plain_border).unwrap().geometry.visible,
+        "non-recharging charge item hides ItemChargesBorder"
+    );
+}
+
+#[test]
+fn reordering_neutral_enchantments_updates_flow_x_order_and_restores_all_order() {
+    use gemdota2_ui::hud::{NeutralPart, NeutralShelf, NeutralsView, Offer, Product, ShopTab};
+    let stock = mount(63);
+    let tier1 = stock.locale().token("DOTA_HUD_Shop_Neutral_Tier1").unwrap();
+    let ench_keys = [
+        ("item_enhancement_brawny", 101u32),
+        ("item_enhancement_alert", 102),
+        ("item_enhancement_mystical", 103),
+        ("item_enhancement_quickened", 104),
+        ("item_enhancement_tough", 105),
+        ("item_enhancement_vital", 106),
+    ];
+    let products: Vec<Product> = ench_keys
+        .iter()
+        .map(|&(key, id)| {
+            Product::from_key(
+                stock.locale(),
+                ItemId::new(id).unwrap(),
+                key,
+                tier1.clone(),
+                ShopTab::Neutrals,
+                None,
+            )
+            .unwrap()
+            .on_shelf(NeutralShelf {
+                part: NeutralPart::Enchantment,
+                tier: 1,
+            })
+        })
+        .collect();
+    let mut hud = Hud::with_shop(stock, 6, &products).unwrap();
+    let make_offers = |visible: Option<&[ItemId]>| -> Vec<Offer> {
+        products
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| Offer {
+                item: p.id,
+                cost: 0,
+                stock: None,
+                owned: false,
+                can_purchase: visible.is_none_or(|items| items.contains(&p.id)),
+                secret_shop: false,
+                at_other_shop: false,
+                action: ActionId::new(1000 + idx as u32, 1),
+            })
+            .collect()
+    };
+    let bind_order = |hud: &mut Hud, at: u64, order: &[ItemId]| {
+        let offers = make_offers((!order.is_empty()).then_some(order));
+        let mut facts = HudFacts {
+            hero: Some(axe()),
+            ..Default::default()
+        };
+        facts.shop.open = true;
+        facts.shop.tab = ShopTab::Neutrals;
+        facts.shop.offers = &offers;
+        facts.shop.neutrals = NeutralsView {
+            all: true,
+            selected_crafter: (!order.is_empty()).then_some((0, 0)),
+            enchantment_order: [order, &[], &[], &[]],
+            opens: [0, 900, 1800, 3000],
+            ..NeutralsView::default()
+        };
+        hud.bind(UiTime::from_micros(at), &facts).unwrap();
+        hud.ui.present(UiTime::from_micros(at + 250_000)).unwrap();
+    };
+    let panel_x_order = |hud: &Hud| -> Vec<ItemId> {
+        let grid = hud.ui.resolve(hud.ui.root(), "GridNeutralItems").unwrap();
+        let list = hud.ui.resolve(grid, "NeutralEnhancementsList").unwrap();
+        let mut cells: Vec<(i32, i32, ItemId)> = hud
+            .ui
+            .descendants(list)
+            .unwrap()
+            .iter()
+            .filter(|row| row.parent == Some(list) && row.geometry.visible)
+            .map(|row| {
+                let bounds = row.geometry.bounds();
+                let item = hud.shop_item_at_panel(row.id).unwrap();
+                (bounds.origin[1].raw(), bounds.origin[0].raw(), item)
+            })
+            .collect();
+        cells.sort_unstable();
+        cells.into_iter().map(|(_, _, id)| id).collect()
+    };
+
+    // 1. ALL view preserves catalog shelf order.
+    bind_order(&mut hud, 0, &[]);
+    let all_ids: Vec<ItemId> = ench_keys
+        .iter()
+        .map(|&(_, id)| ItemId::new(id).unwrap())
+        .collect();
+    assert_eq!(panel_x_order(&hud), all_ids);
+
+    // 2. Hero-filtered order places global items (105, 106) ahead of own-attribute items (101, 102).
+    let filtered_order = [105, 106, 101, 102].map(|id| ItemId::new(id).unwrap());
+    bind_order(&mut hud, 300_000, &filtered_order);
+    assert_eq!(panel_x_order(&hud), filtered_order);
+
+    // 3. Clearing back to ALL restores original catalog order.
+    bind_order(&mut hud, 600_000, &[]);
+    assert_eq!(panel_x_order(&hud), all_ids);
+}
