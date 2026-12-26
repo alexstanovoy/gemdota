@@ -953,6 +953,221 @@ fn elevated_unit_hitbox_tracks_airborne_height_and_leaves_ground_unpicked() {
     );
 }
 
+#[test]
+fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
+    use dotaoss_proto::{AbilityId, ForcedPhase};
+    use gemdota2_assets::Tier;
+    use gemdota2_client::{Client as PureCpuClient, feed_all_shards};
+    use gemdota2_cooker::inspect_replay;
+    use gemdota2_engine::api::{Clock, Control, Duration, Perspective, Tick};
+    use gemdota2_feed::Match;
+    use gemdota2_testkit::Manual;
+    use std::sync::Arc;
+
+    let scratch = Scratch::new("primal-spring-crystal-clone");
+    let replay_path = scratch.path().join("voluntary_hops.gdr");
+    let base = on_map(STAGE);
+
+    let (mk_airborne_ticks, cm_airborne_ticks) = {
+        let server = Server::match_cheats_recording(replay_path.clone());
+        let [mut mk, mut cm] = server.playing([HeroId::MONKEY_KING, HeroId::CRYSTAL_MAIDEN]);
+        setup(&mut mk, Cheat::AllVision { on: true });
+        setup(&mut mk, Cheat::StartGame);
+        setup(&mut mk, Cheat::CreepSpawning { on: false });
+        setup(&mut mk, Cheat::TimeOfDay { night: false });
+        setup(&mut mk, Cheat::Wtf { on: true });
+        for p in [&mut mk, &mut cm] {
+            setup(p, Cheat::Levels { count: 24 });
+            setup(p, Cheat::MaxAbilities);
+        }
+        setup(&mut cm, Cheat::ToggleUpgrade { scepter: false });
+        let branch = ItemId::from_key("item_branches").expect("iron branch");
+        setup(&mut mk, Cheat::Item { item: branch });
+
+        let mk_pos = [base[0] - 240, base[1]];
+        let tree_spot = [base[0] - 60, base[1]];
+        let spring_dest = [base[0] + 340, base[1]];
+        let cm_pos = [base[0] + 900, base[1]];
+        setup(&mut mk, teleport(mk_pos));
+        setup(&mut cm, teleport(cm_pos));
+        settle(&mut mk, &mut cm);
+        order(&mut mk, Action::Hold);
+        order(&mut cm, Action::Hold);
+        settle(&mut mk, &mut cm);
+
+        // Plant a tree and Tree Dance onto it, then channel & release Primal Spring.
+        order(
+            &mut mk,
+            Action::Use(
+                ItemSlot(0),
+                Target::Pos(Vec2::from_ints(tree_spot[0], tree_spot[1])),
+            ),
+        );
+        for _ in 0..8 {
+            Client::step(&mut mk, &mut cm);
+        }
+        let td_slot = slot_of(&mut mk, SlotId(0), "monkey_king_tree_dance");
+        order(
+            &mut mk,
+            Action::Cast(
+                td_slot,
+                Target::Pos(Vec2::from_ints(tree_spot[0], tree_spot[1])),
+            ),
+        );
+        let perch_eff = dotaoss_proto::EffectId::from_key("modifier_monkey_king_bounce_perch")
+            .expect("mk perch");
+        let mut perched = false;
+        for _ in 0..80 {
+            Client::step(&mut mk, &mut cm);
+            if mk
+                .frame()
+                .hero(SlotId(0))
+                .is_some_and(|h| h.observation().effects.iter().any(|e| e.id == perch_eff))
+            {
+                perched = true;
+                break;
+            }
+        }
+        expect(
+            perched,
+            Expected::self_check("Monkey King perches on planted tree", true),
+        );
+        for _ in 0..10 {
+            Client::step(&mut mk, &mut cm);
+        }
+        let ps_slot = slot_of(&mut mk, SlotId(0), "monkey_king_primal_spring");
+        order(
+            &mut mk,
+            Action::Cast(
+                ps_slot,
+                Target::Pos(Vec2::from_ints(spring_dest[0], spring_dest[1])),
+            ),
+        );
+        let mut mk_ticks = Vec::new();
+        for _ in 0..120 {
+            Client::step(&mut mk, &mut cm);
+            let f = mk.frame();
+            if let Some(h) = f.hero(SlotId(0))
+                && let Some(forced) = h.observation().forced
+                && forced.phase == ForcedPhase::Airborne
+                && forced.ability == AbilityId::PRIMAL_SPRING
+            {
+                mk_ticks.push(f.header().tick);
+            }
+        }
+
+        // Cast Crystal Maiden Crystal Clone (Shard).
+        let cc_slot = slot_of(&mut cm, SlotId(1), "crystal_maiden_crystal_clone");
+        order(
+            &mut cm,
+            Action::Cast(
+                cc_slot,
+                Target::Pos(Vec2::from_ints(cm_pos[0] + 200, cm_pos[1])),
+            ),
+        );
+        let mut cm_ticks = Vec::new();
+        for _ in 0..40 {
+            Client::step(&mut mk, &mut cm);
+            let f = cm.frame();
+            if let Some(h) = f.hero(SlotId(1))
+                && let Some(forced) = h.observation().forced
+                && forced.phase == ForcedPhase::Airborne
+                && forced.ability == AbilityId::CRYSTAL_CLONE
+            {
+                cm_ticks.push(f.header().tick);
+            }
+        }
+        for _ in 0..8 {
+            Client::step(&mut mk, &mut cm);
+        }
+
+        mk.act(Input::Leave);
+        cm.act(Input::EndTurn);
+        mk.until("voluntary_hops ended", |app| {
+            matches!(app.phase(), Phase::Ended(_))
+        });
+        (mk_ticks, cm_ticks)
+    };
+
+    expect(
+        (!mk_airborne_ticks.is_empty(), !cm_airborne_ticks.is_empty()),
+        Expected::contract(
+            "both Monkey King Primal Spring and Crystal Maiden Crystal Clone enter ForcedPhase::Airborne",
+            (true, true),
+        ),
+    );
+
+    let summary = inspect_replay(&replay_path).expect("inspect voluntary_hops replay");
+    let mut options = options_from_replay(resolve_dota_dir(), &summary);
+    options.tier = Tier::Bc;
+    options.skip_mips = 1;
+    options.include_all_units = false;
+    options.include_audio = false;
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
+    let replay_bytes = fs::read(&replay_path).expect("read voluntary_hops replay");
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().expect("t0");
+    let eval_at = t0.after(Duration::from_nanos(1_000_000_000)).expect("eval");
+    let check_airborne_seqs = |ticks: &[u32], hero: HeroId| -> Vec<String> {
+        let start_tick = ticks[0].saturating_sub(8);
+        let mut c = PureCpuClient::new(
+            Match::recording(replay_bytes.clone(), t0, Perspective::Spectator)
+                .expect("open recording"),
+            t0,
+            [1280, 720],
+        );
+        feed_all_shards(&mut c, eval_at, Arc::clone(&pack), |p, req| {
+            cache.load(p, req)
+        })
+        .expect("mount pack");
+        c.focus_point(eval_at, Vec2::from_ints(base[0], base[1]));
+        let mut at = eval_at;
+        let mut seqs = Vec::new();
+        for t in start_tick..=*ticks.last().unwrap() {
+            c.input(at, Input::Transport(Control::Seek(Tick::new(t))))
+                .expect("seek");
+            c.input(at, Input::Transport(Control::Pause))
+                .expect("pause");
+            c.prepare_frame(at).expect("prepare");
+            if ticks.contains(&t) {
+                let id = c
+                    .match_snapshot(at)
+                    .frame
+                    .and_then(|f| {
+                        f.units()
+                            .find(|u| u.observation().hero == Some(hero))
+                            .map(|u| u.observation().id)
+                    })
+                    .expect("hero in frame");
+                let seq = c.cast().sequence(id).unwrap_or("").to_owned();
+                seqs.push(seq);
+            }
+            at = at.after(Duration::from_nanos(33_333_333)).expect("advance");
+        }
+        seqs
+    };
+
+    let mk_seqs = check_airborne_seqs(&mk_airborne_ticks, HeroId::MONKEY_KING);
+    let cm_seqs = check_airborne_seqs(&cm_airborne_ticks, HeroId::CRYSTAL_MAIDEN);
+    let mk_no_flail = !mk_seqs.is_empty()
+        && mk_seqs
+            .iter()
+            .all(|s| !s.is_empty() && !s.to_ascii_lowercase().contains("flail"));
+    let cm_no_flail = !cm_seqs.is_empty()
+        && cm_seqs
+            .iter()
+            .all(|s| !s.is_empty() && !s.to_ascii_lowercase().contains("flail"));
+
+    expect(
+        (mk_no_flail, cm_no_flail),
+        Expected::contract(
+            "Monkey King Primal Spring and Crystal Maiden Crystal Clone never play flail sequences during airborne flight",
+            (true, true),
+        ),
+    );
+}
+
 mod chromium {
     use super::*;
 

@@ -3643,6 +3643,17 @@ fn resolve_channel_activity(
         .or_else(|| row.channel.clone())
 }
 
+/// Build runtime cast and channel animation bindings from cooked model data using the exact
+/// production resolution path (overrides, named cast activities, and channel fallbacks).
+#[must_use]
+pub fn build_cast_bindings(
+    graph: &Arc<SequenceGraph>,
+    anim: &gemdota2_assets::AnimBindings,
+    unit_template: Option<&str>,
+) -> CastBindings<'static> {
+    build_cooked_bindings(graph, anim, unit_template).0
+}
+
 fn build_cooked_bindings(
     graph: &Arc<SequenceGraph>,
     anim: &gemdota2_assets::AnimBindings,
@@ -4310,6 +4321,8 @@ mod bonemerge_tests {
             ("totem_leap", "ACT_DOTA_OVERRIDE_ABILITY_2", 30, false),
             ("pounce", "ACT_DOTA_SLARK_POUNCE", 30, false),
             ("perch", "ACT_DOTA_MK_TREE_SOAR", 30, true),
+            ("spring_soar", "ACT_DOTA_MK_SPRING_SOAR", 30, false),
+            ("crystal_clone", "ACT_DOTA_CAST_ABILITY_4", 30, false),
         ]));
         let mut leap_keys = AIRBORNE_POSES_TABLE
             .lines()
@@ -4323,17 +4336,31 @@ mod bonemerge_tests {
             });
         let totem_key = leap_keys.next().expect("first leap entry");
         let pounce_key = leap_keys.next().expect("second leap entry");
+        let primal_spring_key = "monkey_king_primal_spring";
+        let crystal_clone_key = "crystal_maiden_crystal_clone";
         let anim = gemdota2_assets::AnimBindings {
-            casts: vec![gemdota2_assets::CastAnimData {
-                ability: totem_key.into(),
-                cast: Some("ACT_DOTA_CAST_ABILITY_2".into()),
-                behavior: None,
-                channel: None,
-                gesture: None,
-                playback_millionths: 1_000_000,
-                ignores_model_scale: false,
-                points_us: vec![500_000],
-            }],
+            casts: vec![
+                gemdota2_assets::CastAnimData {
+                    ability: totem_key.into(),
+                    cast: Some("ACT_DOTA_CAST_ABILITY_2".into()),
+                    behavior: None,
+                    channel: None,
+                    gesture: None,
+                    playback_millionths: 1_000_000,
+                    ignores_model_scale: false,
+                    points_us: vec![500_000],
+                },
+                gemdota2_assets::CastAnimData {
+                    ability: crystal_clone_key.into(),
+                    cast: Some("ACT_DOTA_CAST_ABILITY_4".into()),
+                    behavior: None,
+                    channel: None,
+                    gesture: None,
+                    playback_millionths: 1_000_000,
+                    ignores_model_scale: false,
+                    points_us: vec![0],
+                },
+            ],
             attack: gemdota2_assets::AttackAnimData::default(),
         };
         let (cast_bindings, leap_activities, attack_binding) =
@@ -4363,11 +4390,14 @@ mod bonemerge_tests {
         let mut es = crate::forms::tests::unit(1, Vec::new(), Vec::new());
         let totem_id = AbilityId::from_key(totem_key).expect("totem key");
         let pounce_id = AbilityId::from_key(pounce_key).expect("pounce key");
+        let primal_spring_id = AbilityId::from_key(primal_spring_key).expect("primal spring key");
+        let crystal_clone_id = AbilityId::from_key(crystal_clone_key).expect("crystal clone key");
         let cyclone_id = dotaoss_core::EFFECTS
             .iter()
             .find(|e| dotaoss_core::lifts_as_cyclone(e.id))
             .expect("cyclone effect")
             .id;
+        let flail_act = graph.activity("ACT_DOTA_FLAIL");
         let totem_forced = ForcedView {
             ability: totem_id,
             phase: ForcedPhase::Airborne,
@@ -4384,6 +4414,38 @@ mod bonemerge_tests {
             resolve_leap_activity(&rig, pounce_id),
             graph.activity("ACT_DOTA_SLARK_POUNCE")
         );
+
+        // Primal Spring and Crystal Clone have no self-applied flight effect during their
+        // ForcedPhase::Airborne hop and must both be recognized as voluntary leaps without
+        // falling back to ACT_DOTA_FLAIL.
+        let primal_spring_forced = ForcedView {
+            ability: primal_spring_id,
+            phase: ForcedPhase::Airborne,
+            height: Fixed::from_int(180),
+            inflictor: Some(Inflictor::Ability(primal_spring_id)),
+        };
+        let crystal_clone_forced = ForcedView {
+            ability: crystal_clone_id,
+            phase: ForcedPhase::Airborne,
+            height: Fixed::from_int(50),
+            inflictor: Some(Inflictor::Ability(crystal_clone_id)),
+        };
+        assert!(
+            is_voluntary_leap(&es, primal_spring_forced),
+            "Primal Spring must be treated as a voluntary leap, not a flail"
+        );
+        let spring_act = resolve_leap_activity(&rig, primal_spring_id);
+        assert_eq!(spring_act, graph.activity("ACT_DOTA_MK_SPRING_SOAR"));
+        assert_ne!(spring_act, flail_act);
+
+        let cm = crate::forms::tests::unit(2, Vec::new(), Vec::new());
+        assert!(
+            is_voluntary_leap(&cm, crystal_clone_forced),
+            "Crystal Clone must be treated as a voluntary leap, not a flail"
+        );
+        let clone_act = resolve_leap_activity(&rig, crystal_clone_id);
+        assert_eq!(clone_act, graph.activity("ACT_DOTA_CAST_ABILITY_4"));
+        assert_ne!(clone_act, flail_act);
 
         let cyclone_forced = ForcedView {
             ability: AbilityId(0),

@@ -4,4 +4,6 @@ leap_effect	modifier_mirana_leap	mirana_leap
 leap	earthshaker_enchant_totem	-
 leap	slark_pounce	-
 leap	monkey_king_tree_dance	ACT_DOTA_MK_TREE_SOAR
+leap	monkey_king_primal_spring	ACT_DOTA_MK_SPRING_SOAR
+leap	crystal_maiden_crystal_clone	-
 leap	mirana_leap	-
