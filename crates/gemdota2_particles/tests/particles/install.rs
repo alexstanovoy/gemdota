@@ -2426,14 +2426,34 @@ fn phyllotaxis_scale_cp_places_split_earth_rock_spikes_across_radius() {
         sim.advance(GameTime::from_micros(100_000), &pts).unwrap();
         let mut count = 0usize;
         let mut farthest = 0.0_f32;
+        let mut inner_radius = 0.0_f32;
+        let mut outer_radius = f32::INFINITY;
         sim.root().render(|batch| {
             for s in batch.samples() {
                 if matches!(s.primitive, Primitive::Model { .. }) {
                     count += 1;
-                    farthest = farthest.max(Vec3::new(s.position.x, s.position.y, 0.0).length());
+                    let d = Vec3::new(s.position.x, s.position.y, 0.0).length();
+                    farthest = farthest.max(d);
+                    if d < radius * 0.35 {
+                        inner_radius = inner_radius.max(s.radius);
+                    }
+                    if d > radius * 0.75 {
+                        outer_radius = outer_radius.min(s.radius);
+                    }
+                    // Split Earth's empty [0, 0] ColorInterpolate must be a no-op, leaving spikes neutral.
+                    assert!(
+                        (s.color.x - s.color.y).abs() < 1e-3
+                            && (s.color.y - s.color.z).abs() < 1e-3,
+                        "expected neutral rock spike tint, got {:?}",
+                        s.color
+                    );
                 }
             }
         });
+        assert!(
+            outer_radius < inner_radius,
+            "expected phyllotaxis m_fRadPerPointTo=0.5 to shrink outer spikes ({outer_radius}) below inner ({inner_radius})"
+        );
         (count, farthest)
     };
     let (small_count, small_far) = max_dist_at(150.0);
@@ -2579,4 +2599,98 @@ fn chaos_meteor_end_cap_spawns_crumble_at_roll_endpoint() {
         "expected crumble near roll endpoint ~455u, got {pos:?}"
     );
     assert_eq!(crumble_seq, Some(1), "expected crumble sequence 1");
+}
+
+#[test]
+fn muerta_calling_model_particle_follows_driven_orbit_and_hands_off_to_run_child() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("muerta_calling"), archive).unwrap();
+    let radius = 340.0_f32;
+    let orbit_pos = |t: f32| {
+        // Accelerating CCW orbit matching Dota's Calling (~8° at 0.4s, ~45° at 1.2s, ~151° at 2.4s).
+        let deg = 26.2 * t * t;
+        let rad = deg.to_radians();
+        let (sin, cos) = libm::sincosf(rad);
+        Vec3::new(radius * cos, radius * sin, 0.0)
+    };
+    let make_pts = |t: f32| {
+        let mut pts = ControlPoints::default();
+        pts.set_terrain(Arc::new(Ground));
+        pts.set_transform(CpIndex::ORIGIN, orbit_pos(t), Quat::IDENTITY);
+        pts.set_transform(
+            CpIndex::new(1).unwrap(),
+            Vec3::new(340.0, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        pts.set_transform(CpIndex::new(2).unwrap(), Vec3::ZERO, Quat::IDENTITY);
+        pts.complete();
+        pts
+    };
+    let mut sim = CpuParticleSim::new(
+        effect.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(24).unwrap(),
+            variation: 0,
+            held: true,
+        },
+        &make_pts(0.0),
+    );
+    let mut observed = Vec::new();
+    let checkpoints = [12i64, 36, 48, 72]; // 0.4s, 1.2s, 1.6s, 2.4s at 30 Hz
+    for step in 1..=72 {
+        let t = step as f32 / 30.0;
+        let pts = make_pts(t);
+        sim.advance(GameTime::from_micros(step * 33_333), &pts)
+            .unwrap();
+        if checkpoints.contains(&step) {
+            let mut models = Vec::new();
+            sim.root().render(|batch| {
+                for s in batch.samples() {
+                    if matches!(s.primitive, Primitive::Model { .. }) {
+                        let ang = libm::atan2f(s.position.y, s.position.x)
+                            .to_degrees()
+                            .rem_euclid(360.0);
+                        models.push((batch.system.definition().path.clone(), ang, s.position));
+                    }
+                }
+            });
+            let expected = (26.2 * t * t).rem_euclid(360.0);
+            assert!(
+                !models.is_empty(),
+                "expected at least one rendered ghost model at t={t:.2}s"
+            );
+            for (path, ang, pos) in &models {
+                let diff = ((ang - expected + 540.0).rem_euclid(360.0) - 180.0).abs();
+                assert!(
+                    diff < 3.0,
+                    "ghost {path} at t={t:.2}s has angle {ang:.1}° (pos {pos:?}), expected {expected:.1}°"
+                );
+            }
+            observed.push((step, expected, models.len()));
+        }
+    }
+    assert_eq!(observed.len(), checkpoints.len());
+}
+
+#[test]
+fn aftershock_warp_decodes_structured_refract_amount() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("earthshaker_aftershock_warp"), archive).unwrap();
+    let refractions: Vec<f32> = effect
+        .definition
+        .renderers
+        .iter()
+        .filter_map(|stage| stage.function.extras.refraction)
+        .collect();
+    assert!(
+        !refractions.is_empty(),
+        "expected refractive renderer in earthshaker_aftershock_warp"
+    );
+    for amount in refractions {
+        assert!(
+            (amount - 0.05).abs() < 1e-4,
+            "expected literal PF_TYPE_LITERAL refract amount 0.05, got {amount}"
+        );
+    }
 }

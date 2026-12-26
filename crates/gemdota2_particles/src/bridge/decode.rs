@@ -364,7 +364,7 @@ fn extras(item: &Value, version: i32) -> RendererExtras {
         lit: flag("m_bTintByGlobalLight"),
         // The blur an author may ask for with it is in no variant of the stock shader.
         refraction: flag("m_bRefract")
-            .then(|| literal(item, "m_flRefractAmount", 1.0).unwrap_or(1.0)),
+            .then(|| literal_input(item, "m_flRefractAmount", 1.0).unwrap_or(1.0)),
         zoom: [0, 1].map(|layer| zoom(item, layer)),
         head_color: scale("m_vecHeadColorScale"),
         tail_color: scale("m_vecTailColorScale"),

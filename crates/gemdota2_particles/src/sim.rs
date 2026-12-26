@@ -484,7 +484,7 @@ impl SystemInstance {
         }
         if phase == Phase::EndCap {
             self.emit([0., 0.], true, parent);
-            self.step_children(0);
+            self.step_children(0, false);
         }
         self.finish(parent);
     }
@@ -638,7 +638,7 @@ impl SystemInstance {
         }
         self.update(first, seconds(step) as f32, parent);
         self.pool.exhausted = self.pool.is_empty() && !self.pending_emission(false);
-        self.step_children(step);
+        self.step_children(step, first);
         self.points.remember_positions();
         if step > 0 {
             self.previous_step = step;
@@ -892,11 +892,13 @@ impl SystemInstance {
                     self.points.write_facing(*output, ahead);
                 }
                 Update::Write(writer) => match writer.target {
-                    CpWriterTarget::Own => write_points(&self.pool, &mut self.points, writer),
+                    CpWriterTarget::Own => {
+                        write_points(&self.pool, &mut self.points, writer, writer.from_yaw);
+                    }
                     CpWriterTarget::Children { group } => {
                         for child in &mut self.children {
                             if child.definition.group == group {
-                                write_points(&self.pool, &mut child.points, writer);
+                                write_points(&self.pool, &mut child.points, writer, false);
                             }
                         }
                     }
@@ -1097,10 +1099,53 @@ impl SystemInstance {
         self.counts.culled += self.pool.retain_live() as u64;
     }
 
-    fn step_children(&mut self, step: u64) {
+    fn step_children(&mut self, step: u64, parent_first: bool) {
         let end = self.end_age();
         let age = seconds(self.elapsed) as f32;
         let at = ScalarContext::of_system(&self.points, age, end.unwrap_or_default());
+        let mut model_overrides = Vec::new();
+        for stage in &self.definition.operators {
+            let Update::Write(writer) = &stage.function else {
+                continue;
+            };
+            if !writer.from_yaw || !matches!(writer.target, CpWriterTarget::Own) {
+                continue;
+            }
+            if !stage.enabled(parent_first, age, end.is_some())
+                || stage.gate.strength_at(age, &self.points) <= 0.
+                || !stage.gate.is_fed(&self.points)
+            {
+                continue;
+            }
+            for offset in 0..usize::from(writer.count) {
+                let Some(index) = (writer.first_source as usize)
+                    .checked_add(offset)
+                    .filter(|&i| i < self.pool.len())
+                else {
+                    break;
+                };
+                let Some(cp) = CpIndex::new(writer.first_cp.get() + offset) else {
+                    break;
+                };
+                if !self.points.is_driven(cp) {
+                    continue;
+                }
+                let source = if writer.reverse {
+                    self.pool.len() - 1 - index
+                } else {
+                    index
+                };
+                if self.pool.dead[source] || self.pool.missing_input[source] {
+                    continue;
+                }
+                model_overrides.push((
+                    cp,
+                    self.pool.pos[source],
+                    self.pool.prev_pos[source],
+                    Quat::from_rotation_z(self.pool.yaw[source]),
+                ));
+            }
+        }
         for (index, (child, spec)) in self
             .children
             .iter_mut()
@@ -1129,7 +1174,21 @@ impl SystemInstance {
             } else if step == 0 {
                 continue;
             }
+            let prev_orientations: Vec<Quat> = if first || model_overrides.is_empty() {
+                Vec::new()
+            } else {
+                model_overrides
+                    .iter()
+                    .map(|&(cp, _, _, _)| child.points[cp].orientation)
+                    .collect()
+            };
             child.points.inherit(&self.points);
+            for (i, &(cp, pos, prev_pos, orient)) in model_overrides.iter().enumerate() {
+                let prev_orient = prev_orientations.get(i).copied().unwrap_or(orient);
+                child
+                    .points
+                    .override_inherited(cp, pos, prev_pos, Some((orient, prev_orient)));
+            }
             for stage in &self.definition.pre_emission {
                 if !stage.enabled(first, age, end.is_some()) {
                     continue;
@@ -1231,7 +1290,12 @@ impl SystemInstance {
     }
 }
 
-fn write_points(pool: &ParticlePool, points: &mut ControlPoints, writer: &CpWriter) {
+fn write_points(
+    pool: &ParticlePool,
+    points: &mut ControlPoints,
+    writer: &CpWriter,
+    skip_driven: bool,
+) {
     for offset in 0..usize::from(writer.count) {
         let Some(index) = (writer.first_source as usize)
             .checked_add(offset)
@@ -1242,6 +1306,9 @@ fn write_points(pool: &ParticlePool, points: &mut ControlPoints, writer: &CpWrit
         let Some(cp) = CpIndex::new(writer.first_cp.get() + offset) else {
             break;
         };
+        if skip_driven && points.is_driven(cp) {
+            continue;
+        }
         let source = if writer.reverse {
             pool.len() - 1 - index
         } else {

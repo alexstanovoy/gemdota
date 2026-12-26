@@ -1230,6 +1230,10 @@ impl Deferred {
             Op::ColorFade {
                 time, colors, ease, ..
             } => {
+                let [start, end] = time.bounds();
+                if start == end {
+                    return;
+                }
                 let color = p.draw_color(colors, ctx.seed, ordinal);
                 row.push(
                     9,

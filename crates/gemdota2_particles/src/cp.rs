@@ -429,6 +429,8 @@ pub struct ControlPoints {
     /// system above it. A point outside it holds no value Dota would have set, only the zero
     /// that fills it, so a function that reads one is a gap.
     written: CpMask,
+    /// The points supplied by the caller on the latest frame, propagated down to children.
+    driven: CpMask,
     /// The caller sets all the points there are. The rest is meant to stay at zero.
     complete: bool,
     /// The points this system, or the one that made it, has set itself: what it keeps when it
@@ -457,6 +459,7 @@ impl Default for ControlPoints {
             previous_model_origin: [None; MAX_CONTROL_POINTS],
             // The origin is the caller's: every system has one.
             written: CpMask::of(CpIndex::ORIGIN),
+            driven: CpMask::EMPTY,
             complete: false,
             own: CpMask::EMPTY,
             turned: CpMask::EMPTY,
@@ -634,9 +637,15 @@ impl ControlPoints {
         self.cuts = self.cuts.with(cp);
     }
 
+    /// Whether `cp` is supplied externally by the caller on the current frame.
+    pub(crate) fn is_driven(&self, cp: CpIndex) -> bool {
+        self.driven.contains_all(CpMask::of(cp))
+    }
+
     pub(crate) fn sample_frame(&mut self, frame: &Self, share: f32) {
         self.cuts = frame.cuts;
         self.complete = frame.complete;
+        self.driven = frame.written;
         self.terrain.clone_from(&frame.terrain);
         self.map_origin = frame.map_origin;
         self.visibility.clone_from(&frame.visibility);
@@ -676,6 +685,7 @@ impl ControlPoints {
     pub(crate) fn inherit(&mut self, parent: &Self) {
         self.cuts = CpMask(parent.cuts.0 & !self.own.0);
         self.complete = parent.complete;
+        self.driven = parent.driven;
         self.terrain.clone_from(&parent.terrain);
         self.map_origin = parent.map_origin;
         self.visibility.clone_from(&parent.visibility);
@@ -702,6 +712,29 @@ impl ControlPoints {
             self.previous_model_origin[index] = parent.previous_model_origin[index];
         }
         self.written = self.own.union(self.turned).union(parent.written);
+    }
+
+    /// Temporarily overrides an inherited control point for this step without marking it as
+    /// permanently owned, so once the overriding source expires the point resumes inheriting.
+    pub(crate) fn override_inherited(
+        &mut self,
+        cp: CpIndex,
+        position: Vec3,
+        previous: Vec3,
+        orientation: Option<(Quat, Quat)>,
+    ) {
+        let i = cp.get();
+        if !self.own.contains_all(CpMask::of(cp)) {
+            self.points[i].pos = position;
+            self.previous[i] = previous;
+        }
+        if let Some((current, prev)) = orientation
+            && !self.own.union(self.turned).contains_all(CpMask::of(cp))
+        {
+            self.points[i].set_orientation(current);
+            self.previous_orientation[i] = normalize_orientation(prev);
+        }
+        self.written = self.written.with(cp);
     }
 
     /// Sets a point's position as a function of the system does. Where it is first set it has not

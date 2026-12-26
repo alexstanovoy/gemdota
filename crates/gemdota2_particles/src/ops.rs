@@ -1428,12 +1428,11 @@ impl Initializer {
                 let scale = scale_cp.map_or(1.0, |scale_cp| points[scale_cp].pos.x);
                 let distance = (core + size * frac.sqrt()) * scale;
                 particle.pos = points[cp].pos + Vec3::new(cos, sin, 0.) * distance;
-                let rad_per_point = match growth_to {
-                    Some(to) => growth + (to - growth) * frac,
-                    None => growth,
+                let scale_radius = match growth_to {
+                    Some(to) => smallest + growth + (to - growth) * frac,
+                    None => smallest + growth * (std::f32::consts::TAU * 0.1 * number).sqrt(),
                 };
-                particle.radius *=
-                    smallest + rad_per_point * (std::f32::consts::TAU * 0.1 * number).sqrt();
+                particle.radius *= scale_radius;
             }
             Self::InitialDirection {
                 cp,
@@ -4838,6 +4837,10 @@ impl Operator {
                 ease,
                 field,
             } => {
+                let [start, end] = time.bounds();
+                if start == end {
+                    return;
+                }
                 let t = particle.progress(time);
                 let faded = lerp_vec(
                     particle.pool.initial_vectors(index).get(field),

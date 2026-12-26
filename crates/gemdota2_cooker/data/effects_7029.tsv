@@ -974,7 +974,7 @@ effect	modifier_item_pavise_shield	item_pavise	particles/items2_fx/pavise_friend
 effect	modifier_item_pavise_shield	item_solar_crest	particles/items2_fx/pavise_friend.vpcf	effect	0=bearer@overhead 1=bearer	code
 effect	modifier_item_phase_boots_active	item_phase_boots	particles/items2_fx/phase_boots.vpcf	effect	0=bearer	code
 effect	modifier_item_phylactery_slow	item_phylactery	particles/generic_gameplay/generic_slowed_cold.vpcf	effect	0=bearer	code
-effect	modifier_item_pipe_barrier	item_pipe	particles/items2_fx/pipe_of_insight_v2.vpcf	effect	0=bearer@overhead 1=bearer 2=125,0,0	225
+effect	modifier_item_pipe_barrier	item_pipe	particles/items2_fx/pipe_of_insight_v2.vpcf	effect	0=bearer@overhead 1=bearer 2=90,0,0	225
 effect	modifier_item_radiance_debuff	item_radiance	particles/items2_fx/radiance.vpcf	effect	0=bearer 1=caster	code
 effect	modifier_item_rattlecage_slow	item_rattlecage	particles/units/heroes/hero_sniper/sniper_headshot_slow_caster.vpcf	effect	0=bearer 1=caster@attach_hitloc	code
 effect	modifier_item_satanic_unholy	item_satanic	particles/items2_fx/satanic_buff.vpcf	effect	0=bearer	code

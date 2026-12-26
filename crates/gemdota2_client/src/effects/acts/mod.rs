@@ -962,7 +962,7 @@ impl LiveEffect {
     }
 
     /// Who wears this effect as a modifier, and how far in front of others its paint goes. What makes
-    /// its bearer an illusion goes behind all else, what is of a named ability goes ahead, and what
+    /// its bearer an illusion goes in front of all else, what is of a named ability goes ahead, and what
     /// started later goes ahead of what started earlier.
     #[must_use]
     pub fn worn_by(&self) -> Option<(EntityId, (bool, bool, i64))> {

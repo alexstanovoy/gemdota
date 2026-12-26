@@ -196,6 +196,19 @@ impl SystemDefinition {
         })
     }
 
+    /// Whether any initializer or operator writes particle alpha or alternate alpha.
+    #[must_use]
+    pub fn writes_alpha(&self) -> bool {
+        let alpha = crate::Pick::Scalar(crate::ScalarField::Alpha);
+        let alt = crate::Pick::Scalar(crate::ScalarField::AlphaAlternate);
+        self.initializers
+            .iter()
+            .any(|stage| stage.function.gives(alpha) || stage.function.gives(alt))
+            || self.operators.iter().any(|stage| {
+                matches!(&stage.function, Update::Particle(op) if op.gives(alpha) || op.gives(alt))
+            })
+    }
+
     /// Whether some of its particles, or of the systems below it, sit on the model at a point.
     #[must_use]
     pub fn covers_model(&self, point: CpIndex) -> bool {
