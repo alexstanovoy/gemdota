@@ -981,12 +981,22 @@ fn shown_films(list: &DrawList) -> Vec<Arc<str>> {
     let mut films: Vec<Arc<str>> = Vec::new();
     let layers = list.blur_layers().iter().flat_map(|layer| &layer.quads);
     for quad in list.quads().iter().chain(layers) {
-        if let Source::Offscreen(OffscreenSource::Film { hero: name })
-        | Source::Image(ImageSource::Live(name)) = &quad.source
-            && films.len() < MAX_FILMS
-            && !films.contains(name)
-        {
-            films.push(Arc::clone(name));
+        let painted = match &quad.source {
+            Source::Offscreen(OffscreenSource::Film { hero: name })
+            | Source::Image(ImageSource::Live(name)) => Some(name),
+            _ => None,
+        };
+        let mask = quad
+            .opacity_mask
+            .as_ref()
+            .and_then(|mask| match &mask.source {
+                ImageSource::Live(name) => Some(name),
+                _ => None,
+            });
+        for name in painted.into_iter().chain(mask) {
+            if films.len() < MAX_FILMS && !films.contains(name) {
+                films.push(Arc::clone(name));
+            }
         }
     }
     films
@@ -1333,7 +1343,7 @@ pub fn hash_draw_list(
             h.update(&[0]);
         }
         if let Some(mask) = &q.opacity_mask {
-            h.update(&[1, u8::from(mask.alpha_only)]);
+            h.update(&[1, u8::from(mask.modulate_rgba)]);
             match &mask.source {
                 ImageSource::Texture(id) => {
                     h.update(&[0]);

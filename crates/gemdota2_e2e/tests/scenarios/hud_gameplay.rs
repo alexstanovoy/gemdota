@@ -1235,20 +1235,39 @@ fn minimap_fog_has_smooth_graduated_edges_without_blocky_staircases() {
         .collect();
     let distinct_mid: BTreeSet<u8> = mid_cells.iter().copied().collect();
 
-    // 2. The UI DrawList for `#minimap` must emit a single live-texture FoW quad instead of
-    //    dozens/hundreds of axis-aligned `Source::Solid` fog rectangles.
+    // 2. The UI DrawList for `#minimap` must attach `MINIMAP_FOG_LIVE` directly as the map quad's
+    //    RGBA-modulating `opacity_mask`, with zero per-cell solid fog quads and zero separate fog quads.
     let draw_list = ui.draw_list();
     let solid_fog_quads = draw_list
         .quads()
         .iter()
         .filter(|q| q.panel == id && matches!(q.source, Source::Solid) && q.tint[0..3] == [0, 0, 0])
         .count();
-    let live_fog_quads = draw_list
+    let separate_fog_quads = draw_list
         .quads()
         .iter()
         .filter(|q| {
             q.panel == id
-                && matches!(&q.source, Source::Image(ImageSource::Live(name)) if name.as_ref() == "minimap_fog")
+                && matches!(
+                    &q.source,
+                    Source::Image(ImageSource::Live(name))
+                        if name.as_ref() == gemdota2_ui::hud::MINIMAP_FOG_LIVE
+                )
+        })
+        .count();
+    let masked_map_quads = draw_list
+        .quads()
+        .iter()
+        .filter(|q| {
+            q.panel == id
+                && q.opacity_mask.as_ref().is_some_and(|mask| {
+                    mask.modulate_rgba
+                        && matches!(
+                            &mask.source,
+                            ImageSource::Live(name)
+                                if name.as_ref() == gemdota2_ui::hud::MINIMAP_FOG_LIVE
+                        )
+                })
         })
         .count();
 
@@ -1294,7 +1313,7 @@ fn minimap_fog_has_smooth_graduated_edges_without_blocky_staircases() {
         }
     }
     println!(
-        "minimap_smooth: darkest={darkest} mid_cells={} distinct_mid={} solid_quads={solid_fog_quads} live_quads={live_fog_quads} fogged_px={fogged_px} grad_edges={grad_edges} hard_cliffs={hard_cliffs}",
+        "minimap_smooth: darkest={darkest} mid_cells={} distinct_mid={} solid_quads={solid_fog_quads} separate_fog_quads={separate_fog_quads} masked_map_quads={masked_map_quads} fogged_px={fogged_px} grad_edges={grad_edges} hard_cliffs={hard_cliffs}",
         mid_cells.len(),
         distinct_mid.len(),
     );
@@ -1303,13 +1322,140 @@ fn minimap_fog_has_smooth_graduated_edges_without_blocky_staircases() {
             mid_cells.len() > 200,
             distinct_mid.len() >= 16,
             solid_fog_quads == 0,
-            live_fog_quads == 1,
+            separate_fog_quads == 0,
+            masked_map_quads == 1,
             fogged_px > 1000,
             grad_edges > hard_cliffs * 4 && grad_edges > 100,
         ),
         Expected::contract(
-            "smooth graduated minimap FoW texture without staircase blocks",
-            (true, true, true, true, true, true),
+            "smooth graduated minimap FoW mask on the single map quad without staircase blocks",
+            (true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+/// In Hero Demo (default Simple mode), fogged empty ground around the island lets ~16% of
+/// `#minimap_block`'s panel texture show through, rendering dark slate matching build 7029
+/// (around `[15.6, 17.9, 19.2]` in the upper half and `[11.5, 13.0, 14.0]` across the full
+/// interior gradient) rather than solid black `[0, 0, 0]`.
+#[test]
+fn hero_demo_fogged_empty_minimap_ground_shows_dark_slate_panel() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of_axe();
+    let ui = screen.ui();
+    let block_id = ui
+        .resolve(ui.root(), "minimap_block")
+        .expect("minimap_block");
+    let map_id = ui.resolve(ui.root(), "minimap").expect("the minimap");
+    let block_bounds = ui
+        .viewport()
+        .physical(ui.panel(block_id).unwrap().geometry.bounds());
+    let map_box = ui
+        .viewport()
+        .physical(ui.panel(map_id).unwrap().geometry.content_box);
+    let fog = ui
+        .panel(map_id)
+        .unwrap()
+        .map
+        .as_ref()
+        .expect("a map")
+        .fog
+        .clone()
+        .expect("fog, as not all is seen");
+    let px = |p: gemdota2_ui::PhysicalPx| (p.raw() + 32).div_euclid(64);
+    let x0 = px(block_bounds[0]).clamp(0, SIZE[0] as i32) as usize;
+    let y0 = px(block_bounds[1]).clamp(0, SIZE[1] as i32) as usize;
+    let w = (px(block_bounds[2]).max(0) as usize).min(SIZE[0] as usize - x0);
+    let h = (px(block_bounds[3]).max(0) as usize).min(SIZE[1] as usize - y0);
+    let map_x0 = px(map_box[0]) as f32;
+    let map_y0 = px(map_box[1]) as f32;
+    let map_w = px(map_box[2]).max(1) as f32;
+    let map_h = px(map_box[3]).max(1) as f32;
+    let cols = usize::from(fog.size()[0]);
+    let rows = usize::from(fog.size()[1]);
+    let darkest = fog.alpha().iter().copied().max().unwrap_or(0);
+
+    let fow_px = screen.colours([x0, y0, w, h]);
+    screen.save("demo_minimap_fow_slate");
+    screen.act(Action::Setup(Cheat::AllVision { on: true }));
+    for _ in 0..30 {
+        screen.settle();
+    }
+    let allv_px = screen.colours([x0, y0, w, h]);
+
+    // Sample interior empty-void pixels whose 3x3 neighborhood is pure black under All-Vision
+    // (excluding 1px black marker outlines) and fully fogged under FoW, staying clear of
+    // `#minimap_block`'s outer stone frame (`12px` inset).
+    let is_void_interior = |lx: usize, ly: usize| -> bool {
+        for dy in -1isize..=1 {
+            for dx in -1isize..=1 {
+                let nx = (lx as isize + dx) as usize;
+                let ny = (ly as isize + dy) as usize;
+                if allv_px[ny * w + nx] != [0, 0, 0] {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let mut full_sum = [0u64; 3];
+    let mut full_count = 0usize;
+    let mut upper_sum = [0u64; 3];
+    let mut upper_count = 0usize;
+    let mut upper_black = 0usize;
+    for ly in 12..h.saturating_sub(12) {
+        for lx in 12..w.saturating_sub(12) {
+            if !is_void_interior(lx, ly) {
+                continue;
+            }
+            let idx = ly * w + lx;
+            let u = (((x0 + lx) as f32 + 0.5 - map_x0) / map_w).clamp(0.0, 0.9999);
+            let v = (((y0 + ly) as f32 + 0.5 - map_y0) / map_h).clamp(0.0, 0.9999);
+            let cx = (u * cols as f32) as usize;
+            let cy = (v * rows as f32) as usize;
+            if fog.alpha()[cy * cols + cx] != darkest {
+                continue;
+            }
+            let rgb = fow_px[idx];
+            for ch in 0..3 {
+                full_sum[ch] += u64::from(rgb[ch]);
+            }
+            full_count += 1;
+            if ly < h / 2 {
+                if rgb == [0, 0, 0] {
+                    upper_black += 1;
+                }
+                for ch in 0..3 {
+                    upper_sum[ch] += u64::from(rgb[ch]);
+                }
+                upper_count += 1;
+            }
+        }
+    }
+    let full_mean = full_sum.map(|s| s as f32 / full_count.max(1) as f32);
+    let upper_mean = upper_sum.map(|s| s as f32 / upper_count.max(1) as f32);
+    println!(
+        "demo_empty_ground ({w}x{h}): full(n={full_count}) mean={full_mean:.2?} | upper(n={upper_count}, black={upper_black}) mean={upper_mean:.2?}"
+    );
+    let full_is_slate = (9.5..=15.0).contains(&full_mean[0])
+        && (11.0..=17.0).contains(&full_mean[1])
+        && (12.0..=18.0).contains(&full_mean[2])
+        && full_mean[2] > full_mean[0];
+    let upper_is_slate = (14.0..=21.0).contains(&upper_mean[0])
+        && (16.0..=24.0).contains(&upper_mean[1])
+        && (17.5..=25.5).contains(&upper_mean[2])
+        && upper_mean[2] > upper_mean[0];
+    expect(
+        (
+            full_count > 10_000,
+            full_is_slate,
+            upper_count > 4_000,
+            upper_black == 0,
+            upper_is_slate,
+        ),
+        Expected::contract(
+            "Hero Demo fogged empty ground shows dark slate panel matching build 7029, not black",
+            (true, true, true, true, true),
         ),
     );
 }

@@ -1547,6 +1547,88 @@ fn no_background_minimap_renders_flat_lit_ground_over_dark_panel() {
     );
 }
 
+/// In Default mode (`dota_minimap_background_option = "2"`), fog scales the map's cover as well as
+/// its colour, so the dark top border lets ~16% of `#minimap_block`'s stone panel show through
+/// (`~[26.0, 28.9, 30.7]` in build 7029) instead of crushing to near-black `[2, 3, 4]`.
+#[test]
+fn default_minimap_fog_preserves_panel_sheen_on_dark_border() {
+    let _gpu = super::gpu_permit();
+    let mut screen = practice();
+    let moment = at(screen.now);
+    screen
+        .presenter
+        .focus_point(moment, Vec2::from_ints(14_000, 14_000));
+    change(&mut screen, &[(MAIN_MAP[0], To::Choice("2"))]);
+    wait(&mut screen, 30);
+
+    let block_rect = |screen: &Screen| {
+        let ui = screen.ui();
+        let block_id = ui
+            .resolve(ui.root(), "minimap_block")
+            .expect("minimap_block");
+        let bounds = ui.panel(block_id).unwrap().geometry.bounds();
+        let px = |unit: gemdota2_ui::LayoutUnit| (unit.raw() + 32).div_euclid(64);
+        let [across, down] = screen.size.map(|side| side as i32);
+        let x0 = px(bounds.origin[0]).clamp(0, across) as usize;
+        let y0 = px(bounds.origin[1]).clamp(0, down) as usize;
+        let w = (px(bounds.origin[0] + bounds.size[0]).clamp(0, across) as usize) - x0;
+        let h = (px(bounds.origin[1] + bounds.size[1]).clamp(0, down) as usize) - y0;
+        [x0, y0, w, h]
+    };
+    let top_border_mean = |px_buf: &[[u8; 3]], w: usize, h: usize| -> (usize, [f32; 3]) {
+        let mut sum = [0u64; 3];
+        let mut n = 0usize;
+        for y in 0..6.min(h) {
+            for x in 24..w.saturating_sub(24) {
+                let rgb = px_buf[y * w + x];
+                if rgb.iter().any(|&c| c > 45) {
+                    continue;
+                }
+                for ch in 0..3 {
+                    sum[ch] += u64::from(rgb[ch]);
+                }
+                n += 1;
+            }
+        }
+        (n, sum.map(|s| s as f32 / n.max(1) as f32))
+    };
+
+    let [x0, y0, w, h] = block_rect(&screen);
+    let fow_px = screen.colours([x0, y0, w, h]);
+    screen.save("minimap_bg2_fow");
+    let (n, mean) = top_border_mean(&fow_px, w, h);
+
+    // Extra-Large Default mode (`bg2`, 280x280).
+    change(&mut screen, &[(MINIMAP[1], To::Toggled)]);
+    wait(&mut screen, 30);
+    let [xx, xy, xw, xh] = block_rect(&screen);
+    let fow_xl = screen.colours([xx, xy, xw, xh]);
+    screen.save("minimap_bg2_xl_fow");
+    let (n_xl, mean_xl) = top_border_mean(&fow_xl, xw, xh);
+
+    println!(
+        "bg2_top_border: normal({w}x{h}, n={n}) mean={mean:.2?} | xl({xw}x{xh}, n={n_xl}) mean={mean_xl:.2?}"
+    );
+    let matches_dota = |m: [f32; 3]| {
+        (22.0..=30.0).contains(&m[0])
+            && (25.0..=33.0).contains(&m[1])
+            && (27.0..=35.0).contains(&m[2])
+    };
+    expect(
+        (
+            n > 800,
+            matches_dota(mean),
+            xw > w,
+            n_xl > 1000,
+            matches_dota(mean_xl),
+        ),
+        Expected::contract(
+            "Default-mode fogged top border preserves panel sheen near build 7029's [26.0, 28.9, 30.7] in normal and XL sizes",
+            (true, true, true, true, true),
+        ),
+    );
+}
+
 #[test]
 fn the_courier_brings_what_lies_in_the_stash_if_chosen() {
     let _gpu = super::gpu_permit();

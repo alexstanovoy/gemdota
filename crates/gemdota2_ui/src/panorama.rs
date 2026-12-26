@@ -603,7 +603,7 @@ impl Panorama {
                     Some(region) => Some(OverlayOpacityMask {
                         region: region.sub_uv(mask.uv_q16),
                         strength_q16: mask.strength.raw(),
-                        alpha_only: mask.alpha_only,
+                        modulate_rgba: mask.modulate_rgba,
                     }),
                     None => {
                         host_mask_missing = true;
@@ -803,7 +803,7 @@ impl Panorama {
                     Some(region) => Some(OverlayOpacityMask {
                         region: region.sub_uv(mask.uv_q16),
                         strength_q16: mask.strength.raw(),
-                        alpha_only: mask.alpha_only,
+                        modulate_rgba: mask.modulate_rgba,
                     }),
                     None => {
                         *missing = true;

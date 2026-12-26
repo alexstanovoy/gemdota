@@ -1170,7 +1170,7 @@ fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad, brush_rect: [f
             | (1 << 16)
             | (u32::from(m.ycocg) << 17)
             | (premul_bit << 18)
-            | (u32::from(m.alpha_only) << 19);
+            | (u32::from(m.modulate_rgba) << 19);
         (muv, z, m.strength)
     } else {
         ([0.0; 4], premul_bit << 18, 0.0)

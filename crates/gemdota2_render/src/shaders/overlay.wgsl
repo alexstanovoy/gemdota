@@ -312,14 +312,15 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
 
     if has_mask {
         let mask_ycocg = ((q.flags.z >> 17u) & 1u) != 0u;
-        let mask_alpha_only = ((q.flags.z >> 19u) & 1u) != 0u;
+        let mask_modulate_rgba = ((q.flags.z >> 19u) & 1u) != 0u;
         let m = decode_color(mask_texel, mask_ycocg);
         // A CSS opacity-mask covers by the number it holds, not by the light that number stands for;
-        // an alpha-only mask (e.g. minimap terrain coverage) gates directly on the mask texture's alpha.
+        // an RGBA mask scales both linear colour and alpha cover directly (e.g. minimap fog of war).
         let luma_mask = m.a * linear_to_srgb_rgb(vec3f(max(m.r, max(m.g, m.b)))).x;
-        let mask_val = select(luma_mask, m.a, mask_alpha_only);
+        let mask_val = select(luma_mask, m.a, mask_modulate_rgba);
         let mask_factor = mix(1.0, mask_val, q.shadow_mask.y);
-        color.a *= mask_factor;
+        let rgb_factor = mix(vec3f(1.0), m.rgb, select(0.0, q.shadow_mask.y, mask_modulate_rgba));
+        color = vec4f(color.rgb * rgb_factor, color.a * mask_factor);
         alpha_scale *= mask_factor;
     }
 

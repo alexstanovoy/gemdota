@@ -287,8 +287,9 @@ pub struct OverlayOpacityMask {
     pub region: PaintRegion,
     /// Strength in Q16.16 (`0..=65536`; `65536` = full mask).
     pub strength_q16: i32,
-    /// When true, mask by the texture's alpha channel only (ignoring RGB luminance).
-    pub alpha_only: bool,
+    /// When true, scale both linear RGB colour and alpha cover by the mask texel instead of
+    /// applying CSS luminance opacity masking.
+    pub modulate_rgba: bool,
 }
 
 /// Optional radial sector clip (`progress` sweep or CSS `clip: radial(...)`).

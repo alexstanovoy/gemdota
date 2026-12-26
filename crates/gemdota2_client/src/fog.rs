@@ -83,8 +83,6 @@ pub struct FogGrid {
     last_key: Option<CacheKey>,
     /// The fog as the minimap has it, until a cell changes.
     minimap: Option<(MinimapBounds, Arc<MinimapFog>, FilmPicture)>,
-    /// Whether `dota_minimap_background_option = 0` (No Background) is active.
-    minimap_is_bare: bool,
     /// Reusable scratch buffers for separable minimap FoW smoothing.
     minimap_a: Vec<f32>,
     minimap_b: Vec<f32>,
@@ -108,7 +106,6 @@ impl FogGrid {
             sight: SightEvaluator::new(),
             last_key: None,
             minimap: None,
-            minimap_is_bare: false,
             minimap_a: Vec::new(),
             minimap_b: Vec::new(),
         }
@@ -295,15 +292,6 @@ impl FogGrid {
         Some(fog)
     }
 
-    /// Select No-Background (`bg0`) minimap FoW compositing (flat lit ground over the dark panel)
-    /// vs terrain-overlay darkening (`bg1`/`bg2`). Invalidates the cached picture on change.
-    pub fn set_minimap_bare(&mut self, bare: bool) {
-        if self.minimap_is_bare != bare {
-            self.minimap_is_bare = bare;
-            self.minimap = None;
-        }
-    }
-
     /// Cached RGBA GPU texture corresponding to the last [`Self::minimap_fog`] result.
     /// Returns the exact same `ResidencyKey` while fog is unchanged so GPU uploads are skipped.
     #[must_use]
@@ -385,36 +373,27 @@ impl FogGrid {
             }
         }
 
-        let max_alpha = f32::from(MINIMAP_FOG.alpha);
+        let light_min = MINIMAP_FOG.light;
+        let cover_min = f32::from(MINIMAP_FOG.cover);
+        let encode_srgb = |light: f32| {
+            let number = if light <= 0.003_130_8 {
+                light * 12.92
+            } else {
+                1.055 * libm::powf(light, 1.0 / 2.4) - 0.055
+            };
+            (number.clamp(0.0, 1.0) * 255.0 + 0.5).min(255.0) as u8
+        };
         let mut alpha = Vec::with_capacity(len);
         let mut pixels = vec![0u8; len * 4];
-        if self.minimap_is_bare {
-            let lerp_u8 = |a: u8, b: u8, t: f32| {
-                (f32::from(a) + (f32::from(b) - f32::from(a)) * t + 0.5) as u8
-            };
-            for (i, &vis) in self.minimap_a.iter().enumerate() {
-                let v = vis.clamp(0.0, 1.0);
-                let dark = ((1.0 - v) * max_alpha + 0.5) as u8;
-                alpha.push(dark);
-                let base = i * 4;
-                for ch in 0..4 {
-                    pixels[base + ch] =
-                        lerp_u8(MINIMAP_FOG.bare_fog[ch], MINIMAP_FOG.bare_lit[ch], v);
-                }
-            }
-        } else {
-            for (i, &vis) in self.minimap_a.iter().enumerate() {
-                let dark = ((1.0 - vis.clamp(0.0, 1.0)) * max_alpha + 0.5) as u8;
-                alpha.push(dark);
-                pixels[i * 4 + 3] = dark;
-            }
+        for (i, &vis) in self.minimap_a.iter().enumerate() {
+            let v = vis.clamp(0.0, 1.0);
+            alpha.push(((1.0 - v) * 255.0 + 0.5).min(255.0) as u8);
+            let base = i * 4;
+            let shade = encode_srgb(light_min + (1.0 - light_min) * v);
+            pixels[base..base + 3].fill(shade);
+            pixels[base + 3] = (cover_min + (255.0 - cover_min) * v + 0.5).min(255.0) as u8;
         }
-        let tag: &[u8] = if self.minimap_is_bare {
-            b"minimap.fog.bare."
-        } else {
-            b"minimap.fog."
-        };
-        let key = ResidencyKey::from_tagged(tag, &alpha);
+        let key = ResidencyKey::from_tagged(b"minimap.fog.", &alpha);
         let picture = FilmPicture {
             size: [self.size; 2],
             key,
@@ -997,6 +976,30 @@ mod tests {
         assert_eq!(pic_before.pixels.len(), 32 * 32 * 4);
         // Smooth edge: interior lit, interior fogged, and graduated mid-levels along the boundary.
         let darkest = other.alpha().iter().copied().max().unwrap_or(0);
+        assert_eq!(darkest, 255);
+        let lit_idx = other
+            .alpha()
+            .iter()
+            .position(|&a| a == 0)
+            .expect("lit cell");
+        let fog_idx = other
+            .alpha()
+            .iter()
+            .position(|&a| a == darkest)
+            .expect("fogged cell");
+        assert_eq!(
+            &pic_before.pixels[lit_idx * 4..lit_idx * 4 + 4],
+            &[255, 255, 255, 255]
+        );
+        let fog_px = &pic_before.pixels[fog_idx * 4..fog_idx * 4 + 4];
+        assert_eq!(fog_px[3], MINIMAP_FOG.cover);
+        assert_eq!(fog_px[0], fog_px[1]);
+        assert_eq!(fog_px[1], fog_px[2]);
+        assert!(
+            (136..=140).contains(&fog_px[0]),
+            "expected sRGB-encoded fog light multiplier near 138, got {}",
+            fog_px[0]
+        );
         let mid_count = other
             .alpha()
             .iter()

@@ -1587,7 +1587,7 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
             ycocg: false,
             uv: [0., 0., 1., 1.],
             strength: 1.0,
-            alpha_only: false,
+            modulate_rgba: false,
         }),
         ..Quad::default()
     };
@@ -1664,7 +1664,7 @@ fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
         ycocg: false,
         uv: [0., 0., 1., 1.],
         strength: 1.0,
-        alpha_only: false,
+        modulate_rgba: false,
     };
     let mut stops = [GradientStop::default(); 8];
     for (stop, level) in stops.iter_mut().zip([0.0, 1.0, 1.0]) {
@@ -1751,6 +1751,113 @@ fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
             .zip(wanted)
             .all(|(&a, b): (&u8, u8)| a.abs_diff(b) <= 1);
         assert!(near, "{what}: {:?} is not {wanted:?}", [r, g, b]);
+    }
+}
+
+/// An RGBA-modulating opacity mask scales both the quad's linear colour and its alpha cover,
+/// letting the backdrop behind the quad show through proportionally to `1 - mask.a`.
+#[test]
+fn rgba_mask_scales_colour_and_lets_background_show_through() {
+    use gemdota2_render::OpacityMask;
+
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([1, 1], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let page = |data| Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data,
+    };
+    let glyphs = Page {
+        format: PageFormat::R8Unorm,
+        ..page(&[255])
+    };
+    let base = gemdota2_draw::OVERLAY_STATIC_PAGE_BASE;
+    let mask_page = OverlayPageId::new(base);
+    let mut pages = vec![glyphs; base as usize];
+    pages.push(page(&[138, 138, 138, 214]));
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &pages,
+            capacity: 2,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let unit_quad = Quad {
+        corners: [[0, 0], [64, 0], [64, 64], [0, 64]],
+        clip: [0, 0, 64, 64],
+        uv: [0., 0., 1., 1.],
+        mask: true,
+        ..Quad::default()
+    };
+    let srgb_to_lin = |c: u8| gemdota2_draw::overlay::srgb_to_linear(f32::from(c) / 255.0);
+    let bg_srgb = [68u8, 74, 78];
+    let fg_srgb = [32u8, 32, 36];
+    let bg_lin = bg_srgb.map(srgb_to_lin);
+    let fg_lin = fg_srgb.map(srgb_to_lin);
+    let m_rgb = srgb_to_lin(138);
+    let m_a = 214.0 / 255.0;
+
+    let mask = OpacityMask {
+        page: mask_page,
+        layer: 0,
+        ycocg: false,
+        uv: [0., 0., 1., 1.],
+        strength: 1.0,
+        modulate_rgba: true,
+    };
+    let bg_quad = Quad {
+        tint: [bg_lin[0], bg_lin[1], bg_lin[2], 1.0],
+        ..unit_quad
+    };
+    let fg_quad = Quad {
+        tint: [fg_lin[0], fg_lin[1], fg_lin[2], 1.0],
+        opacity_mask: Some(mask),
+        ..unit_quad
+    };
+    let void_quad = Quad {
+        tint: [0.0, 0.0, 0.0, 1.0],
+        opacity_mask: Some(mask),
+        ..unit_quad
+    };
+
+    for (seq, (label, top_lin, top_quad)) in [
+        ("lit slate over panel", fg_lin, fg_quad),
+        ("black void over panel", [0.0; 3], void_quad),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        apply(
+            &mut renderer,
+            seq as u64,
+            &[Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[bg_quad, top_quad],
+            }],
+        )
+        .unwrap();
+        renderer.draw(camera(), &target).unwrap();
+        let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let got = [picture.color[0], picture.color[1], picture.color[2]];
+        let want = [0, 1, 2].map(|ch| {
+            let lin = top_lin[ch] * m_rgb * m_a + bg_lin[ch] * (1.0 - m_a);
+            (shown_as(lin) + 0.5) as u8
+        });
+        assert!(
+            got.iter().zip(want).all(|(&a, b)| a.abs_diff(b) <= 1),
+            "{label}: got {got:?}, expected {want:?}"
+        );
     }
 }
 
