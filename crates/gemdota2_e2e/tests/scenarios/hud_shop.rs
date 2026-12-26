@@ -1953,6 +1953,7 @@ fn item_charge_restore_ring_gpu_sweep_at_0_35_75_100_percent_matches_stock_borde
             level: 3,
             dead: false,
             experience: None,
+            lifetime: None,
             stats: Default::default(),
         }),
         ..Default::default()
