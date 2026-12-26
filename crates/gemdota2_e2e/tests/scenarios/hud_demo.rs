@@ -1810,6 +1810,8 @@ mod chromium {
 
         const VIEWPORT: [u32; 2] = [1920, 1080];
         const SETTLED: u64 = 250_000_000;
+        // 150ms hover delay + 175ms opacity fade-in = 325ms; wait 500ms so tooltips settle at 100%.
+        const TOOLTIP_SETTLED: u64 = 500_000_000;
         const ASIDE: [u32; 2] = [960, 700];
 
         let item = |key: &str| dotaoss_core::item_by_key(key).expect(key);
@@ -1990,7 +1992,7 @@ mod chromium {
                 axe_oct_script,
                 vec![PointerStep::hover_panel(
                     &["abilities", "Ability0", "AbilityButton"],
-                    SETTLED,
+                    TOOLTIP_SETTLED,
                 )],
             ),
             make(
@@ -1999,7 +2001,7 @@ mod chromium {
                 axe_stacked_script,
                 vec![PointerStep::hover_panel(
                     &["abilities", "Ability0", "AbilityButton"],
-                    SETTLED,
+                    TOOLTIP_SETTLED,
                 )],
             ),
             make(
@@ -2008,7 +2010,7 @@ mod chromium {
                 force_oct_script,
                 vec![PointerStep::hover_panel(
                     &["inventory_slot_1", "AbilityButton"],
-                    SETTLED,
+                    TOOLTIP_SETTLED,
                 )],
             ),
             make(
@@ -2022,7 +2024,7 @@ mod chromium {
                         "SearchResultsContents",
                         "@first:DOTAShopItem",
                     ],
-                    SETTLED,
+                    TOOLTIP_SETTLED,
                 )],
             ),
             make(
@@ -2031,7 +2033,7 @@ mod chromium {
                 sniper_oct_script,
                 vec![PointerStep::hover_panel(
                     &["abilities", "Ability0", "AbilityButton"],
-                    SETTLED,
+                    TOOLTIP_SETTLED,
                 )],
             ),
             make(
@@ -2099,22 +2101,49 @@ mod chromium {
                 .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.trim() == needle))
         };
 
-        if panel_text(by_id("cdr_axe_q_octarine"), "AbilityCooldown").as_deref()
-            != Some("14.4 / 12.8 / 11.2 / 9.6")
+        for tip_id in [
+            "cdr_axe_q_octarine",
+            "cdr_axe_q_stacked",
+            "cdr_item_force_octarine",
+            "cdr_shop_blink_unscaled",
+            "cdr_sniper_shrapnel_octarine",
+        ] {
+            let tip_opacity = by_id(tip_id)
+                .ui
+                .panels
+                .iter()
+                .find(|p| p.id == "DOTATooltipAbilityWindow" && p.visible)
+                .map(|p| p.opacity_q16);
+            if tip_opacity != Some(65_536) {
+                failures.push(format!(
+                    "{tip_id}: expected full opacity (65536), got {tip_opacity:?}"
+                ));
+            }
+        }
+        let axe_oct = by_id("cdr_axe_q_octarine");
+        if panel_text(axe_oct, "AbilityCooldown").as_deref() != Some("14.4 / 12.8 / 11.2 / 9.6")
+            || panel_text(axe_oct, "CurrentAbilityCooldown").as_deref() != Some("14.4")
+            || panel_text(axe_oct, "CurrentAbilityManaCost").as_deref() != Some("90")
         {
             failures.push(format!(
-                "cdr_axe_q_octarine: unexpected web AbilityCooldown={:?}",
-                panel_text(by_id("cdr_axe_q_octarine"), "AbilityCooldown")
+                "cdr_axe_q_octarine: unexpected web cd={:?} top_cd={:?} top_mana={:?}",
+                panel_text(axe_oct, "AbilityCooldown"),
+                panel_text(axe_oct, "CurrentAbilityCooldown"),
+                panel_text(axe_oct, "CurrentAbilityManaCost"),
             ));
         }
         let stacked = by_id("cdr_axe_q_stacked");
         if panel_text(stacked, "AbilityCooldown").as_deref() != Some("9.2 / 8.2 / 7.1 / 6.1")
             || panel_text(stacked, "AbilityManaCost").as_deref() != Some("63 / 70 / 77 / 84")
+            || panel_text(stacked, "CurrentAbilityCooldown").as_deref() != Some("9.2")
+            || panel_text(stacked, "CurrentAbilityManaCost").as_deref() != Some("63")
         {
             failures.push(format!(
-                "cdr_axe_q_stacked: unexpected web cd={:?} mana={:?}",
+                "cdr_axe_q_stacked: unexpected web cd={:?} mana={:?} top_cd={:?} top_mana={:?}",
                 panel_text(stacked, "AbilityCooldown"),
-                panel_text(stacked, "AbilityManaCost")
+                panel_text(stacked, "AbilityManaCost"),
+                panel_text(stacked, "CurrentAbilityCooldown"),
+                panel_text(stacked, "CurrentAbilityManaCost"),
             ));
         }
         if !has_visible_text(by_id("cdr_item_force_octarine"), "15.2") {
@@ -2124,12 +2153,16 @@ mod chromium {
         if !has_visible_text(shop_blink, "15") || has_visible_text(shop_blink, "12") {
             failures.push("cdr_shop_blink_unscaled: expected unscaled 15 on web".into());
         }
-        if panel_text(by_id("cdr_sniper_shrapnel_octarine"), "AbilityCooldown").as_deref()
-            != Some("28")
+        let shrapnel_oct = by_id("cdr_sniper_shrapnel_octarine");
+        if panel_text(shrapnel_oct, "AbilityCooldown").as_deref() != Some("28")
+            || panel_text(shrapnel_oct, "CurrentAbilityManaCost").as_deref() != Some("75")
+            || panel_text(shrapnel_oct, "CurrentAbilityCooldown").is_some()
         {
             failures.push(format!(
-                "cdr_sniper_shrapnel_octarine: unexpected web AbilityCooldown={:?}",
-                panel_text(by_id("cdr_sniper_shrapnel_octarine"), "AbilityCooldown")
+                "cdr_sniper_shrapnel_octarine: unexpected web cd={:?} top_mana={:?} top_cd={:?}",
+                panel_text(shrapnel_oct, "AbilityCooldown"),
+                panel_text(shrapnel_oct, "CurrentAbilityManaCost"),
+                panel_text(shrapnel_oct, "CurrentAbilityCooldown"),
             ));
         }
         let rings = by_id("item_charge_rings_live");
@@ -2162,6 +2195,46 @@ mod chromium {
             .any(|p| p.id == "PlayerFilter0" && p.visible)
         {
             failures.push("shop_neutrals_hero_filtered: PlayerFilter0 missing on web".into());
+        }
+        let tier_visual_order: Vec<Vec<usize>> = filtered
+            .ui
+            .panels
+            .iter()
+            .filter(|p| p.id == "NeutralEnhancementsList" && p.visible)
+            .map(|list| {
+                let kids: Vec<_> = filtered
+                    .ui
+                    .panels
+                    .iter()
+                    .filter(|p| {
+                        p.parent_slot == Some(list.slot) && p.kind == "DOTAShopItem" && p.visible
+                    })
+                    .collect();
+                let mut by_slot: Vec<u32> = kids.iter().map(|p| p.slot).collect();
+                by_slot.sort_unstable();
+                let mut visual: Vec<(i32, i32, u32)> = kids
+                    .iter()
+                    .map(|p| (p.rect_q6[1], p.rect_q6[0], p.slot))
+                    .collect();
+                visual.sort_unstable();
+                visual
+                    .into_iter()
+                    .map(|(_, _, slot)| by_slot.iter().position(|&s| s == slot).unwrap())
+                    .collect()
+            })
+            .collect();
+        // Visible Axe enchantments are allocated in catalog ALL order (Strength first, Global
+        // last), so global-first visual display places the trailing Global slots ahead of Strength.
+        let expected_axe_visual = vec![
+            vec![2, 3, 0, 1],
+            vec![3, 4, 0, 1, 2],
+            vec![3, 4, 0, 1, 2],
+            vec![1, 2, 3, 4, 0],
+        ];
+        if tier_visual_order != expected_axe_visual {
+            failures.push(format!(
+                "shop_neutrals_hero_filtered: visual enchantment order {tier_visual_order:?} != expected {expected_axe_visual:?}"
+            ));
         }
 
         expect(

@@ -1176,6 +1176,39 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
         |screen: &Screen| label_text(screen, &["DOTATooltipAbilityWindow", "AbilityCooldown"]);
     let ability_mana =
         |screen: &Screen| label_text(screen, &["DOTATooltipAbilityWindow", "AbilityManaCost"]);
+    let current_ability_costs = |screen: &Screen| -> (Option<String>, Option<String>) {
+        let ui = screen.ui();
+        let costs = panel(ui, &["DOTATooltipAbilityWindow", "CurrentAbilityCosts"]);
+        if !ui.panel(costs).unwrap().geometry.visible {
+            return (None, None);
+        }
+        let vis = |name: &str| {
+            let id = ui.resolve(costs, name).unwrap();
+            let p = ui.panel(id).unwrap();
+            p.geometry
+                .visible
+                .then(|| p.text.as_deref().unwrap_or("").trim().to_owned())
+        };
+        (vis("CurrentAbilityManaCost"), vis("CurrentAbilityCooldown"))
+    };
+    let item_header_cd = |screen: &Screen| -> Option<String> {
+        let ui = screen.ui();
+        let win = panel(ui, &["DOTATooltipAbilityWindow"]);
+        if !ui
+            .panel(win)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "HasCooldown")
+        {
+            return None;
+        }
+        let costs = ui.resolve(win, "CurrentItemCosts").unwrap();
+        ui.descendants(costs).unwrap().iter().find_map(|p| {
+            (p.geometry.visible && p.classes.iter().any(|c| c == "Cooldown"))
+                .then(|| p.text.as_deref().unwrap_or("").trim().to_owned())
+        })
+    };
     let ability_texts = |screen: &Screen| {
         texts(
             screen.ui(),
@@ -1211,10 +1244,14 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     // Stage 1: Baseline (no CDR).
     let base_rates = hero(&screen, HeroId::AXE).cast_rates;
     hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
-    let base_q = (ability_cd(&screen), ability_mana(&screen));
+    let base_q = (
+        ability_cd(&screen),
+        ability_mana(&screen),
+        current_ability_costs(&screen),
+    );
     screen.save("cdr_axe_q_base");
     hover(&mut screen, &["abilities", "Ability1", "AbilityButton"]);
-    let base_w_lv0 = ability_cd(&screen);
+    let base_w_lv0 = (ability_cd(&screen), current_ability_costs(&screen));
     hover(&mut screen, &["inventory_slot_0", "AbilityButton"]);
     let base_blink = ability_texts(&screen);
     hover(&mut screen, &["inventory_slot_1", "AbilityButton"]);
@@ -1232,10 +1269,14 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     look_away(&mut screen);
     let oct_rates = hero(&screen, HeroId::AXE).cast_rates;
     hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
-    let oct_q = (ability_cd(&screen), ability_mana(&screen));
+    let oct_q = (
+        ability_cd(&screen),
+        ability_mana(&screen),
+        current_ability_costs(&screen),
+    );
     screen.save("cdr_axe_q_octarine");
     hover(&mut screen, &["abilities", "Ability1", "AbilityButton"]);
-    let oct_w_lv0 = ability_cd(&screen);
+    let oct_w_lv0 = (ability_cd(&screen), current_ability_costs(&screen));
     screen.save("cdr_axe_w_lv0_octarine");
     hover(&mut screen, &["abilities", "Ability2", "AbilityButton"]);
     let oct_e = ability_cd(&screen);
@@ -1282,7 +1323,11 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     look_away(&mut screen);
     let stacked_rates = hero(&screen, HeroId::AXE).cast_rates;
     hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
-    let stacked_q = (ability_cd(&screen), ability_mana(&screen));
+    let stacked_q = (
+        ability_cd(&screen),
+        ability_mana(&screen),
+        current_ability_costs(&screen),
+    );
     screen.save("cdr_axe_q_49");
     hover(&mut screen, &["abilities", "Ability1", "AbilityButton"]);
     let stacked_w = ability_cd(&screen);
@@ -1304,13 +1349,14 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     let stacked_headband = neutral_texts(&screen);
     screen.save("cdr_item_neutral_headband_49");
 
-    // Part B: Sniper Shrapnel charge restore scales in #AbilityCooldown while BASE CHARGE RESTORE
-    // TIME in extra attributes remains unscaled at 35.
+    // Part B: Sniper Shrapnel charge restore scales in #AbilityCooldown while top-right header
+    // displays mana only (no cast cooldown) and description text keeps base 35s restore time.
     let mut sniper = demo_of(HeroId::SNIPER);
     sniper.act(Action::Learn(AbilitySlot(0)));
     look_away(&mut sniper);
     hover(&mut sniper, &["abilities", "Ability0", "AbilityButton"]);
     let shrapnel_base_cd = ability_cd(&sniper);
+    let shrapnel_base_top = current_ability_costs(&sniper);
     let shrapnel_base_has_35 = ability_texts(&sniper).iter().any(|t| t.contains("35"));
     sniper.save("cdr_sniper_shrapnel_base");
     sniper.act(Action::Setup(Cheat::Item {
@@ -1319,6 +1365,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     look_away(&mut sniper);
     hover(&mut sniper, &["abilities", "Ability0", "AbilityButton"]);
     let shrapnel_oct_cd = ability_cd(&sniper);
+    let shrapnel_oct_top = current_ability_costs(&sniper);
     let shrapnel_oct_keeps_base_35 = ability_texts(&sniper)
         .iter()
         .any(|t| t.contains("restore every 35"));
@@ -1356,7 +1403,55 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     let lina_talent_oct = ability_cd(&lina);
     lina.save("cdr_lina_talent_octarine");
 
+    // Part D: Charge-restoring items (Holy Locket) and toggle_cooldown-only items (Armlet,
+    // Sabatons of Mordiggian) show NO header cooldown with or without CDR (while Holy Locket keeps
+    // its 600 range header and unscaled body `COOLDOWN: 13`), whereas Divine Rapier keeps its
+    // scaled 6 -> 4.8 header cooldown.
+    let mut item_headers = demo_of(HeroId::AXE);
+    for key in [
+        "item_holy_locket",
+        "item_armlet",
+        "item_berserkers_sabatons",
+        "item_rapier",
+    ] {
+        item_headers.act(Action::Setup(Cheat::Item { item: item(key) }));
+    }
+    look_away(&mut item_headers);
+    hover(&mut item_headers, &["inventory_slot_0", "AbilityButton"]);
+    let locket_base_cd = item_header_cd(&item_headers);
+    let locket_base_texts = ability_texts(&item_headers);
+    item_headers.save("cdr_item_holy_locket_base");
+    hover(&mut item_headers, &["inventory_slot_1", "AbilityButton"]);
+    let armlet_base_cd = item_header_cd(&item_headers);
+    hover(&mut item_headers, &["inventory_slot_2", "AbilityButton"]);
+    let sabatons_base_cd = item_header_cd(&item_headers);
+    hover(&mut item_headers, &["inventory_slot_3", "AbilityButton"]);
+    let rapier_base_cd = item_header_cd(&item_headers);
+
+    item_headers.act(Action::Setup(Cheat::Item {
+        item: item("item_octarine_core"),
+    }));
+    look_away(&mut item_headers);
+    hover(&mut item_headers, &["inventory_slot_0", "AbilityButton"]);
+    let locket_oct_cd = item_header_cd(&item_headers);
+    let locket_oct_texts = ability_texts(&item_headers);
+    item_headers.save("cdr_item_holy_locket_octarine");
+    hover(&mut item_headers, &["inventory_slot_1", "AbilityButton"]);
+    let armlet_oct_cd = item_header_cd(&item_headers);
+    item_headers.save("cdr_item_armlet_octarine");
+    hover(&mut item_headers, &["inventory_slot_2", "AbilityButton"]);
+    let sabatons_oct_cd = item_header_cd(&item_headers);
+    item_headers.save("cdr_item_sabatons_octarine");
+    hover(&mut item_headers, &["inventory_slot_3", "AbilityButton"]);
+    let rapier_oct_cd = item_header_cd(&item_headers);
+
     let has_token = |lines: &[String], needle: &str| lines.iter().any(|s| s == needle);
+    let has_locket_body_cd = |lines: &[String]| {
+        lines
+            .iter()
+            .any(|s| s.contains("COOLDOWN:") && s.contains("13"))
+            && !lines.iter().any(|s| s.contains("10.4"))
+    };
     expect(
         (
             (base_rates, oct_rates, oct_feverish_rates, stacked_rates),
@@ -1385,15 +1480,32 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
             ),
             (
                 shrapnel_base_cd,
+                shrapnel_base_top,
                 shrapnel_base_has_35,
                 shrapnel_oct_cd,
+                shrapnel_oct_top,
                 shrapnel_oct_keeps_base_35,
                 shrapnel_40_cd,
             ),
             (lina_base, lina_talent, lina_talent_oct),
+            (
+                (
+                    locket_base_cd,
+                    has_token(&locket_base_texts, "600"),
+                    has_locket_body_cd(&locket_base_texts),
+                ),
+                (
+                    locket_oct_cd,
+                    has_token(&locket_oct_texts, "600"),
+                    has_locket_body_cd(&locket_oct_texts),
+                ),
+                (armlet_base_cd, armlet_oct_cd),
+                (sabatons_base_cd, sabatons_oct_cd),
+                (rapier_base_cd, rapier_oct_cd),
+            ),
         ),
         Expected::contract(
-            "build 7029 CDR and mana reduction scaling across abilities, charge restore, flat talents, held items, neutral items, and unscaled shop tooltips",
+            "build 7029 CDR and mana reduction scaling across abilities, top-right current costs, charge restore, flat talents, held items, neutral items, and unscaled shop tooltips",
             (
                 (
                     None,
@@ -1405,15 +1517,17 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
                     (
                         "18 / 16 / 14 / 12".to_owned(),
                         "90 / 100 / 110 / 120".to_owned(),
+                        (Some("90".to_owned()), Some("18".to_owned())),
                     ),
-                    "20 / 15 / 10 / 5".to_owned(),
+                    ("20 / 15 / 10 / 5".to_owned(), (None, None)),
                 ),
                 (
                     (
                         "14.4 / 12.8 / 11.2 / 9.6".to_owned(),
                         "90 / 100 / 110 / 120".to_owned(),
+                        (Some("90".to_owned()), Some("14.4".to_owned())),
                     ),
-                    "16 / 12 / 8 / 4".to_owned(),
+                    ("16 / 12 / 8 / 4".to_owned(), (None, None)),
                     "0.2".to_owned(),
                     "64 / 60 / 56".to_owned(),
                 ),
@@ -1421,6 +1535,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
                     (
                         "9.2 / 8.2 / 7.1 / 6.1".to_owned(),
                         "63 / 70 / 77 / 84".to_owned(),
+                        (Some("63".to_owned()), Some("9.2".to_owned())),
                     ),
                     "10.2 / 7.7 / 5.1 / 2.6".to_owned(),
                     "0.2".to_owned(),
@@ -1431,8 +1546,10 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
                 (true, true, true, true, true),
                 (
                     "35".to_owned(),
+                    (Some("75".to_owned()), None),
                     true,
                     "28".to_owned(),
+                    (Some("75".to_owned()), None),
                     true,
                     "21".to_owned(),
                 ),
@@ -1440,6 +1557,13 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
                     "11 / 10 / 9 / 8".to_owned(),
                     "8 / 7 / 6 / 5".to_owned(),
                     "6.4 / 5.6 / 4.8 / 4".to_owned(),
+                ),
+                (
+                    (None, true, true),
+                    (None, true, true),
+                    (None, None),
+                    (None, None),
+                    (Some("6".to_owned()), Some("4.8".to_owned())),
                 ),
             ),
         ),

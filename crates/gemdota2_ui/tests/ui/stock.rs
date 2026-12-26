@@ -5335,20 +5335,202 @@ fn reordering_neutral_enchantments_updates_flow_x_order_and_restores_all_order()
         cells.into_iter().map(|(_, _, id)| id).collect()
     };
 
-    // 1. ALL view preserves catalog shelf order.
+    let panel_paint_order = |hud: &Hud| -> Vec<ItemId> {
+        let grid = hud.ui.resolve(hud.ui.root(), "GridNeutralItems").unwrap();
+        let list = hud.ui.resolve(grid, "NeutralEnhancementsList").unwrap();
+        hud.ui
+            .paint_order()
+            .iter()
+            .filter_map(|&pid| {
+                let row = hud.ui.panel(pid).ok()?;
+                (row.parent == Some(list) && row.geometry.visible)
+                    .then(|| hud.shop_item_at_panel(pid))
+                    .flatten()
+            })
+            .collect()
+    };
+
+    // 1. ALL view preserves catalog shelf order in both flow layout and paint order.
     bind_order(&mut hud, 0, &[]);
     let all_ids: Vec<ItemId> = ench_keys
         .iter()
         .map(|&(_, id)| ItemId::new(id).unwrap())
         .collect();
     assert_eq!(panel_x_order(&hud), all_ids);
+    assert_eq!(panel_paint_order(&hud), all_ids);
 
-    // 2. Hero-filtered order places global items (105, 106) ahead of own-attribute items (101, 102).
+    // 2. Hero-filtered order places global items (105, 106) ahead of own-attribute items (101, 102)
+    // in both flow layout and paint order.
     let filtered_order = [105, 106, 101, 102].map(|id| ItemId::new(id).unwrap());
     bind_order(&mut hud, 300_000, &filtered_order);
     assert_eq!(panel_x_order(&hud), filtered_order);
+    assert_eq!(panel_paint_order(&hud), filtered_order);
 
-    // 3. Clearing back to ALL restores original catalog order.
+    // 3. Clearing back to ALL restores original catalog order in both flow layout and paint order.
     bind_order(&mut hud, 600_000, &[]);
     assert_eq!(panel_x_order(&hud), all_ids);
+    assert_eq!(panel_paint_order(&hud), all_ids);
+}
+
+#[test]
+fn reorder_children_updates_paint_order_for_same_z_index_siblings() {
+    use gemdota2_ui::Ui;
+    use heatel::panorama::{Layout, Panel as Xml, StyleInclude, parse_css};
+
+    let layout = Layout {
+        styles: vec![StyleInclude {
+            path: "s2r://panorama/styles/test.css".into(),
+        }],
+        scripts: Vec::new(),
+        snippets: Vec::new(),
+        root: Some(Xml {
+            kind: "Panel".into(),
+            id: Some("Root".into()),
+            children: vec![Xml {
+                kind: "Panel".into(),
+                id: Some("Stack".into()),
+                children: ["A", "B", "C", "D"]
+                    .into_iter()
+                    .map(|id| Xml {
+                        kind: "Panel".into(),
+                        id: Some(id.into()),
+                        ..Xml::default()
+                    })
+                    .collect(),
+                ..Xml::default()
+            }],
+            ..Xml::default()
+        }),
+    };
+    let css = parse_css(
+        r#"
+        #Root { width: 400px; height: 200px; }
+        #Stack { width: 400px; height: 200px; }
+        #A, #B, #C { width: 100px; height: 100px; z-index: 0; }
+        #D { width: 100px; height: 100px; z-index: 1; }
+        "#,
+    )
+    .unwrap();
+    let mut ui = Ui::from_styles(
+        DocumentId::new(64).unwrap(),
+        Viewport::new(400, 200).unwrap(),
+        layout,
+        |_| Ok(css.clone()),
+    )
+    .unwrap();
+    let stack = ui.resolve(ui.root(), "Stack").unwrap();
+    let [a, b, c, d] = ["A", "B", "C", "D"].map(|name| ui.resolve(stack, name).unwrap());
+    let paint_of = |ui: &Ui| -> Vec<gemdota2_ui::PanelId> {
+        ui.paint_order()
+            .iter()
+            .copied()
+            .filter(|id| [a, b, c, d].contains(id))
+            .collect()
+    };
+
+    ui.flush();
+    assert_eq!(paint_of(&ui), vec![a, b, c, d]);
+
+    // Reordering siblings updates same-z-index paint order while keeping higher z-index on top.
+    ui.reorder_children(stack, &[c, a, d, b]).unwrap();
+    ui.flush();
+    assert_eq!(paint_of(&ui), vec![c, a, b, d]);
+
+    // Invalid permutations (duplicates, missing children, foreign panels) are rejected.
+    assert!(ui.reorder_children(stack, &[a, b, c]).is_err());
+    assert!(ui.reorder_children(stack, &[a, a, b, c]).is_err());
+    assert!(ui.reorder_children(stack, &[a, b, c, stack]).is_err());
+}
+
+#[test]
+fn learned_ability_tooltip_shows_top_right_current_costs_while_unlearned_and_charge_cooldown_stay_hidden()
+ {
+    use gemdota2_ui::{
+        Target,
+        hud::{Details, Edge, Tooltip, TooltipBody},
+    };
+    let mut hud = Hud::mount(mount(65), 6).unwrap();
+    let slot = hud.ability_buttons().next().unwrap();
+    let ability = AbilitySlot {
+        content: AbilityId::new(1),
+        enabled: true,
+        learned: true,
+        action: Some(ActionId::new(9, 1)),
+        ..Default::default()
+    };
+    let bar = vec![ability.clone(); 4];
+    let loc = &install().locale;
+    let base_details = |level, current_mana, current_cooldown_tenths| Details {
+        name: Some(
+            loc.token("DOTA_Tooltip_ability_axe_berserkers_call")
+                .unwrap(),
+        ),
+        cast_type: Some(loc.token("DOTA_ToolTip_Ability_NoTarget").unwrap()),
+        level,
+        mana: vec![90, 100, 110, 120],
+        cooldown_tenths: vec![144, 128, 112, 96],
+        current_mana,
+        current_cooldown_tenths,
+        ..Details::default()
+    };
+    let bind_tip = |hud: &mut Hud, at: u64, details: Details| {
+        let tip = Tooltip {
+            target: Target {
+                panel: slot,
+                action: ability.action,
+            },
+            side: Edge::Above,
+            body: TooltipBody::Ability(details),
+        };
+        let facts = HudFacts {
+            abilities: &bar,
+            hero: Some(axe()),
+            tooltip: Some(&tip),
+            ..Default::default()
+        };
+        hud.bind(UiTime::from_micros(at), &facts).unwrap();
+        hud.ui.present(UiTime::from_micros(at + 500_000)).unwrap();
+    };
+    let top_right = |hud: &Hud| -> (bool, Option<String>, Option<String>) {
+        let win = hud
+            .ui
+            .resolve(hud.ui.root(), "DOTATooltipAbilityWindow")
+            .unwrap();
+        let costs = hud.ui.resolve(win, "CurrentAbilityCosts").unwrap();
+        let mana = hud.ui.resolve(costs, "CurrentAbilityManaCost").unwrap();
+        let cd = hud.ui.resolve(costs, "CurrentAbilityCooldown").unwrap();
+        let vis_text = |id| {
+            let p = hud.ui.panel(id).unwrap();
+            p.geometry
+                .visible
+                .then(|| p.text.as_deref().unwrap_or("").trim().to_owned())
+        };
+        (
+            hud.ui.panel(costs).unwrap().geometry.visible,
+            vis_text(mana),
+            vis_text(cd),
+        )
+    };
+
+    // 1. Learned active ability (Level 1) shows top-right scaled mana and cooldown with tenths.
+    bind_tip(&mut hud, 0, base_details(Some(1), Some(90), Some(144)));
+    assert_eq!(
+        top_right(&hud),
+        (true, Some("90".into()), Some("14.4".into()))
+    );
+
+    // 2. Learned Level 4 updates top-right to active level values.
+    bind_tip(&mut hud, 600_000, base_details(Some(4), Some(84), Some(61)));
+    assert_eq!(
+        top_right(&hud),
+        (true, Some("84".into()), Some("6.1".into()))
+    );
+
+    // 3. Learned charge-based ability shows mana only in top-right (no cast cooldown).
+    bind_tip(&mut hud, 1_200_000, base_details(Some(4), Some(75), None));
+    assert_eq!(top_right(&hud), (true, Some("75".into()), None));
+
+    // 4. Unlearned ability hides #CurrentAbilityCosts completely.
+    bind_tip(&mut hud, 1_800_000, base_details(None, Some(90), Some(144)));
+    assert_eq!(top_right(&hud), (false, None, None));
 }
