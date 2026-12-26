@@ -646,6 +646,8 @@ pub struct Material {
     pub modulate_specular_by_alpha: bool,
     /// `grasstile_preview`: the map of what shines has it in green, where others have what glows.
     pub shines_by_green: bool,
+    /// `ice_surface_dota`: translucent ice/blob surface with interior lighting and masked specular.
+    pub is_ice: bool,
     /// How much smaller its textures are taken to be drawn than they are, to show a sharper level of
     /// them. 1 for the level that fits.
     pub mip_scale: f32,
@@ -698,6 +700,7 @@ impl Material {
             worldspace_uvs: false,
             modulate_specular_by_alpha: false,
             shines_by_green: false,
+            is_ice: false,
             mip_scale: 1.0,
             overlay_bias: false,
             texcoord: [[1., 0., 0.], [0., 1., 0.]],

@@ -2,18 +2,23 @@
 //!
 //! Uses a conformal 6-tetrahedra Kuhn decomposition per grid voxel (Marching Tetrahedra) with a
 //! smooth Wyvill cubic kernel `f(r) = (1 - (r / cutoff)^2)^3` and analytical gradient normals,
-//! yielding a watertight, outward-oriented triangle mesh with world-projected UVs ready for
-//! `gemdota2_render`'s existing surface material pipeline (including `ice_surface_dota.vfx`).
+//! yielding a watertight, outward-oriented triangle mesh with per-triangle box-projected UVs
+//! (zero seam-crossing triangles) ready for `gemdota2_render`'s existing surface material pipeline
+//! (including `ice_surface_dota.vfx`).
 
 use gemdota2_assets::{Link, Material};
 use gemdota2_render::{BlobPoint, LiveBlob, Vertex};
 use std::collections::BTreeMap;
 
-/// Maximum voxel grid cells evaluated for one blob batch so CPU/GPU cost stays strictly bounded.
-const MAX_GRID_CELLS: usize = 32_768;
-/// World units per UV repeat for box-projected blob coordinates.
-const UV_TILE_UNITS: f32 = 96.0;
-/// Quantization step (world units) used for content-addressed blob mesh caching.
+/// Maximum grid sample corners (`nx * ny * nz`) evaluated for one blob batch so CPU/GPU cost stays
+/// strictly bounded regardless of coordinate spread.
+const MAX_GRID_SAMPLES: usize = 32_768;
+/// Hard upper cap on contributing points per blob batch.
+const MAX_BLOB_POINTS: usize = 256;
+/// World units per UV repeat for box-projected blob coordinates (matches `ice_surface_dota`
+/// `g_flTexCoordScale = 0.005` -> 200 world units per tile).
+const UV_TILE_UNITS: f32 = 200.0;
+/// Quantization step (world units) used for content-addressed blob mesh change detection.
 const POS_QUANT_STEP: f32 = 2.0;
 
 /// Six positive-orientation Kuhn tetrahedra partitioning `[0,1]^3` along the `(0,0,0)-(1,1,1)` diagonal.
@@ -37,15 +42,17 @@ pub(crate) struct BlobMesh {
     pub indices: Vec<u32>,
 }
 
-/// Content-addressed signature of a blob batch so stationary walls reuse their resident GPU mesh.
+/// Content-addressed signature of a blob batch so stationary walls reuse their resident GPU mesh
+/// without rebuilding buffers on unchanged frames.
 pub(crate) fn signature(material: Link<Material>, blob: &LiveBlob) -> u64 {
+    let points = &blob.points[..blob.points.len().min(MAX_BLOB_POINTS)];
     let mut hasher = blake3::Hasher::new();
     hasher.update(&material.digest());
     hasher.update(&quant_i32(blob.cube_width, 0.5).to_le_bytes());
     hasher.update(&quant_i32(blob.cutoff_radius, 0.5).to_le_bytes());
     hasher.update(&quant_i32(blob.render_radius, 0.5).to_le_bytes());
-    hasher.update(&(blob.points.len() as u32).to_le_bytes());
-    for pt in &blob.points {
+    hasher.update(&(points.len() as u32).to_le_bytes());
+    for pt in points {
         for c in pt.position {
             hasher.update(&quant_i32(c, POS_QUANT_STEP).to_le_bytes());
         }
@@ -61,6 +68,74 @@ fn quant_i32(v: f32, step: f32) -> i32 {
         return 0;
     }
     (v / step).round().clamp(i32::MIN as f32, i32::MAX as f32) as i32
+}
+
+/// Choose `(step, cells)` so the grid sample count `(cells[0]+1)*(cells[1]+1)*(cells[2]+1)` is
+/// strictly `<= MAX_GRID_SAMPLES`, looping across degenerate 1D/2D/3D spans or cleanly refusing.
+fn grid_dimensions(span: [f32; 3], initial_step: f32) -> Option<(f32, [usize; 3])> {
+    if !initial_step.is_finite()
+        || initial_step <= 0.0
+        || !span.iter().all(|v| v.is_finite() && *v >= 0.0)
+    {
+        return None;
+    }
+    let cell_counts = |step: f32| -> Option<[usize; 3]> {
+        let mut out = [1usize; 3];
+        for a in 0..3 {
+            let raw = (span[a] / step).ceil();
+            if !raw.is_finite() {
+                return None;
+            }
+            let cap = (MAX_GRID_SAMPLES * 4) as f32;
+            out[a] = raw.clamp(1.0, cap) as usize;
+        }
+        Some(out)
+    };
+    let sample_count = |cells: [usize; 3]| -> usize {
+        cells[0]
+            .saturating_add(1)
+            .saturating_mul(cells[1].saturating_add(1))
+            .saturating_mul(cells[2].saturating_add(1))
+    };
+
+    let mut step = initial_step;
+    let mut cells = cell_counts(step)?;
+    for _ in 0..48 {
+        let samples = sample_count(cells);
+        if samples <= MAX_GRID_SAMPLES {
+            return Some((step, cells));
+        }
+        let active_axes = cells.iter().filter(|&&c| c > 1).count();
+        if active_axes == 0 {
+            return None;
+        }
+        let ratio = samples as f32 / MAX_GRID_SAMPLES as f32;
+        let root = match active_axes {
+            1 => ratio,
+            2 => ratio.sqrt(),
+            _ => {
+                // Deterministic cube root via Newton iterations (exact IEEE-754 arithmetic).
+                let mut x = ratio.sqrt().max(1.0);
+                for _ in 0..4 {
+                    x = (2.0 * x + ratio / (x * x)) / 3.0;
+                }
+                x
+            }
+        };
+        let scale = root.max(1.08);
+        let mut next = step * scale;
+        if active_axes == 1 {
+            let max_span = span[0].max(span[1]).max(span[2]);
+            let min_1d = max_span / ((MAX_GRID_SAMPLES / 4).saturating_sub(1) as f32);
+            next = next.max(min_1d);
+        }
+        if !(next > step && next.is_finite()) {
+            return None;
+        }
+        step = next;
+        cells = cell_counts(step)?;
+    }
+    (sample_count(cells) <= MAX_GRID_SAMPLES).then_some((step, cells))
 }
 
 /// Evaluate the Wyvill metaball scalar field and its analytical gradient at world point `p`.
@@ -104,9 +179,16 @@ fn field_only(p: [f32; 3], points: &[BlobPoint], inv_r2: f32) -> f32 {
 }
 
 /// Triangulate a `LiveBlob` batch into a centered, smooth, outward-oriented triangle mesh.
-/// Returns `None` when the isosurface is empty or degenerate.
+/// Returns `None` when the isosurface is empty, non-finite, or degenerate.
 pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
-    if blob.points.is_empty() {
+    let points = &blob.points[..blob.points.len().min(MAX_BLOB_POINTS)];
+    if points.is_empty() {
+        return None;
+    }
+    if !blob.cutoff_radius.is_finite()
+        || !blob.render_radius.is_finite()
+        || !blob.cube_width.is_finite()
+    {
         return None;
     }
     let cutoff = blob.cutoff_radius.max(4.0);
@@ -121,7 +203,7 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
     let mut bmax = [f32::NEG_INFINITY; 3];
     let mut mean_color = [0.0_f32; 3];
     let mut max_alpha = 0.0_f32;
-    for pt in &blob.points {
+    for pt in points {
         for a in 0..3 {
             bmin[a] = bmin[a].min(pt.position[a]);
             bmax[a] = bmax[a].max(pt.position[a]);
@@ -131,11 +213,13 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
     }
     if !bmin.iter().all(|v| v.is_finite())
         || !bmax.iter().all(|v| v.is_finite())
+        || !mean_color.iter().all(|v| v.is_finite())
+        || !max_alpha.is_finite()
         || max_alpha <= 0.0
     {
         return None;
     }
-    let inv_n = 1.0 / blob.points.len() as f32;
+    let inv_n = 1.0 / points.len() as f32;
     let tint = [
         (mean_color[0] * inv_n).clamp(0.0, 1.0),
         (mean_color[1] * inv_n).clamp(0.0, 1.0),
@@ -143,33 +227,12 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
         max_alpha.clamp(0.0, 1.0),
     ];
 
-    let mut step = blob.cube_width.clamp(6.0, cutoff * 0.8);
-    let pad = cutoff + step;
+    let initial_step = blob.cube_width.clamp(6.0, cutoff * 0.8);
+    let pad = cutoff + initial_step;
     let lo = [bmin[0] - pad, bmin[1] - pad, bmin[2] - pad];
     let hi = [bmax[0] + pad, bmax[1] + pad, bmax[2] + pad];
     let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-    let mut cells = [
-        (span[0] / step).ceil().max(1.0) as usize,
-        (span[1] / step).ceil().max(1.0) as usize,
-        (span[2] / step).ceil().max(1.0) as usize,
-    ];
-    let total = cells[0].saturating_mul(cells[1]).saturating_mul(cells[2]);
-    if total > MAX_GRID_CELLS {
-        let target = total as f32 / MAX_GRID_CELLS as f32;
-        let mut scale = 1.0_f32;
-        while scale * scale * scale < target {
-            scale *= 1.5;
-        }
-        for _ in 0..8 {
-            scale = (2.0 * scale + target / (scale * scale)) / 3.0;
-        }
-        step *= scale;
-        cells = [
-            (span[0] / step).ceil().max(1.0) as usize,
-            (span[1] / step).ceil().max(1.0) as usize,
-            (span[2] / step).ceil().max(1.0) as usize,
-        ];
-    }
+    let (step, cells) = grid_dimensions(span, initial_step)?;
 
     let nx = cells[0] + 1;
     let ny = cells[1] + 1;
@@ -184,7 +247,7 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
             let y = lo[1] + iy as f32 * step;
             for ix in 0..nx {
                 let x = lo[0] + ix as f32 * step;
-                field[corner_idx(ix, iy, iz)] = field_only([x, y, z], &blob.points, inv_r2);
+                field[corner_idx(ix, iy, iz)] = field_only([x, y, z], points, inv_r2);
             }
         }
     }
@@ -194,16 +257,28 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
         0.5 * (bmin[1] + bmax[1]),
         0.5 * (bmin[2] + bmax[2]),
     ];
+    if !centroid.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+
+    #[derive(Clone, Copy)]
+    struct GeomVertex {
+        wp: [f32; 3],
+        rel: [f32; 3],
+        qpos: [i32; 3],
+        normal: [f32; 3],
+    }
 
     struct MeshBuilder<'a> {
         points: &'a [BlobPoint],
         centroid: [f32; 3],
         iso: f32,
         inv_r2: f32,
-        vertices: Vec<Vertex>,
-        positions: Vec<[f32; 3]>,
-        indices: Vec<u32>,
+        geom: Vec<GeomVertex>,
         edge_cache: BTreeMap<(u32, u32), u32>,
+        vertices: Vec<Vertex>,
+        seam_cache: BTreeMap<(u32, u8), u32>,
+        indices: Vec<u32>,
         reach_sq: f32,
     }
 
@@ -238,13 +313,6 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
             ];
             let (_, grad) = field_and_grad(wp, self.points, self.inv_r2);
             let normal = normalize_or([-grad[0], -grad[1], -grad[2]], [0.0, 0.0, 1.0]);
-            let ref_up = if normal[2].abs() < 0.9 {
-                [0.0, 0.0, 1.0]
-            } else {
-                [1.0, 0.0, 0.0]
-            };
-            let tang = normalize_or(cross(ref_up, normal), [1.0, 0.0, 0.0]);
-            let uv = box_uv(wp, normal);
             let rel = [
                 wp[0] - self.centroid[0],
                 wp[1] - self.centroid[1],
@@ -258,12 +326,45 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
                 (rel[1] * 65536.0).round() as i32,
                 (rel[2] * 65536.0).round() as i32,
             ];
-            let idx = self.vertices.len() as u32;
-            self.positions.push(rel);
-            self.vertices.push(Vertex {
-                position: qpos,
+            let idx = self.geom.len() as u32;
+            self.geom.push(GeomVertex {
+                wp,
+                rel,
+                qpos,
                 normal,
-                tangent: [tang[0], tang[1], tang[2], 1.0],
+            });
+            self.edge_cache.insert(key, idx);
+            idx
+        }
+
+        /// Emit or reuse a vertex projected onto `axis` so no triangle ever crosses a UV seam.
+        fn projected_vertex(&mut self, geom_idx: u32, axis: u8) -> u32 {
+            if let Some(&idx) = self.seam_cache.get(&(geom_idx, axis)) {
+                return idx;
+            }
+            let gv = self.geom[geom_idx as usize];
+            let (uv, u_dir, v_dir) = project_uv_frame(gv.wp, axis);
+            // Orthogonalize tangent to vertex normal and compute consistent bitangent sign.
+            let n = gv.normal;
+            let d = dot(u_dir, n);
+            let tang = normalize_or(
+                [
+                    u_dir[0] - n[0] * d,
+                    u_dir[1] - n[1] * d,
+                    u_dir[2] - n[2] * d,
+                ],
+                [1.0, 0.0, 0.0],
+            );
+            let sign = if dot(cross(n, tang), v_dir) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let idx = self.vertices.len() as u32;
+            self.vertices.push(Vertex {
+                position: gv.qpos,
+                normal: n,
+                tangent: [tang[0], tang[1], tang[2], sign],
                 uv,
                 joints: [0; 8],
                 weights: [0; 8],
@@ -272,45 +373,50 @@ pub(crate) fn build_mesh(blob: &LiveBlob) -> Option<BlobMesh> {
                 paint: [1.0; 4],
                 face: 0,
             });
-            self.edge_cache.insert(key, idx);
+            self.seam_cache.insert((geom_idx, axis), idx);
             idx
         }
 
-        fn push_oriented_tri(&mut self, i0: u32, i1: u32, i2: u32) {
-            if i0 == i1 || i1 == i2 || i2 == i0 {
+        fn push_oriented_tri(&mut self, g0: u32, g1: u32, g2: u32) {
+            if g0 == g1 || g1 == g2 || g2 == g0 {
                 return;
             }
-            let a = self.positions[i0 as usize];
-            let b = self.positions[i1 as usize];
-            let c = self.positions[i2 as usize];
+            let a = self.geom[g0 as usize].rel;
+            let b = self.geom[g1 as usize].rel;
+            let c = self.geom[g2 as usize].rel;
             let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
             let face_n = cross(e1, e2);
-            let n0 = self.vertices[i0 as usize].normal;
-            let n1 = self.vertices[i1 as usize].normal;
-            let n2 = self.vertices[i2 as usize].normal;
+            let n0 = self.geom[g0 as usize].normal;
+            let n1 = self.geom[g1 as usize].normal;
+            let n2 = self.geom[g2 as usize].normal;
             let avg_n = [
                 n0[0] + n1[0] + n2[0],
                 n0[1] + n1[1] + n2[1],
                 n0[2] + n1[2] + n2[2],
             ];
+            let axis = dominant_axis(avg_n);
+            let v0 = self.projected_vertex(g0, axis);
+            let v1 = self.projected_vertex(g1, axis);
+            let v2 = self.projected_vertex(g2, axis);
             if dot(face_n, avg_n) >= 0.0 {
-                self.indices.extend_from_slice(&[i0, i1, i2]);
+                self.indices.extend_from_slice(&[v0, v1, v2]);
             } else {
-                self.indices.extend_from_slice(&[i0, i2, i1]);
+                self.indices.extend_from_slice(&[v0, v2, v1]);
             }
         }
     }
 
     let mut builder = MeshBuilder {
-        points: &blob.points,
+        points,
         centroid,
         iso,
         inv_r2,
-        vertices: Vec::new(),
-        positions: Vec::new(),
-        indices: Vec::new(),
+        geom: Vec::new(),
         edge_cache: BTreeMap::new(),
+        vertices: Vec::new(),
+        seam_cache: BTreeMap::new(),
+        indices: Vec::new(),
         reach_sq: 0.0,
     };
 
@@ -479,16 +585,24 @@ fn normalize_or(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn box_uv(wp: [f32; 3], normal: [f32; 3]) -> [f32; 2] {
+fn dominant_axis(normal: [f32; 3]) -> u8 {
     let (ax, ay, az) = (normal[0].abs(), normal[1].abs(), normal[2].abs());
-    let (u, v) = if az >= ax && az >= ay {
-        (wp[0], wp[1])
+    if az >= ax && az >= ay {
+        2
     } else if ax >= ay {
-        (wp[1], wp[2])
+        0
     } else {
-        (wp[0], wp[2])
+        1
+    }
+}
+
+fn project_uv_frame(wp: [f32; 3], axis: u8) -> ([f32; 2], [f32; 3], [f32; 3]) {
+    let (u, v, u_dir, v_dir) = match axis {
+        2 => (wp[0], wp[1], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        0 => (wp[1], wp[2], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        _ => (wp[0], wp[2], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
     };
-    [u / UV_TILE_UNITS, v / UV_TILE_UNITS]
+    ([u / UV_TILE_UNITS, v / UV_TILE_UNITS], u_dir, v_dir)
 }
 
 #[cfg(test)]
@@ -499,9 +613,9 @@ mod tests {
     #[test]
     fn metaball_line_fuses_into_watertight_outward_mesh() {
         let mut points = Vec::new();
-        for i in 0..12 {
+        for i in 0..46 {
             points.push(BlobPoint {
-                position: [i as f32 * 25.0, 0.0, 24.0],
+                position: [-3900.0 + i as f32 * 25.0, -3500.0, 128.0],
                 radius: 1.0,
                 color: [0.8, 0.9, 1.0],
                 alpha: 1.0,
@@ -518,10 +632,14 @@ mod tests {
             points,
         };
         let mesh = build_mesh(&blob).expect("non-empty metaball mesh");
-        assert!(mesh.vertices.len() > 60, "verts={}", mesh.vertices.len());
+        assert!(mesh.vertices.len() > 200, "verts={}", mesh.vertices.len());
         assert_eq!(mesh.indices.len() % 3, 0);
-        assert!(mesh.reach > 150.0, "reach={}", mesh.reach);
-        // Every triangle faces outward along the vertex normal average.
+        assert!(mesh.reach > 500.0, "reach={}", mesh.reach);
+
+        // 1. Every triangle faces outward along the vertex normal average and has zero UV seam jumps.
+        // 2. Every geometric edge is shared by exactly two triangles (watertight 2-manifold).
+        let mut edge_counts: BTreeMap<([i32; 3], [i32; 3]), usize> = BTreeMap::new();
+        let mut max_uv_span = 0.0_f32;
         for tri in mesh.indices.as_chunks::<3>().0 {
             let p = |i: u32| {
                 mesh.vertices[i as usize]
@@ -547,6 +665,77 @@ mod tests {
                     + mesh.vertices[tri[2] as usize].normal[2],
             ];
             assert!(dot(n, avg) >= 0.0);
+
+            for &(u, v) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                let du = (mesh.vertices[u as usize].uv[0] - mesh.vertices[v as usize].uv[0]).abs();
+                let dv = (mesh.vertices[u as usize].uv[1] - mesh.vertices[v as usize].uv[1]).abs();
+                max_uv_span = max_uv_span.max(du.max(dv));
+
+                let pu = mesh.vertices[u as usize].position;
+                let pv = mesh.vertices[v as usize].position;
+                let key = if pu < pv { (pu, pv) } else { (pv, pu) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+            }
         }
+        assert!(
+            max_uv_span < 0.5,
+            "expected zero seam-crossing triangles, got max UV edge span {max_uv_span}"
+        );
+        assert!(!edge_counts.is_empty());
+        let non_manifold = edge_counts.values().filter(|&&c| c != 2).count();
+        assert_eq!(
+            non_manifold,
+            0,
+            "expected watertight mesh with every edge shared by 2 triangles (edges={})",
+            edge_counts.len()
+        );
+    }
+
+    #[test]
+    fn grid_dimensions_strictly_bounded_on_extreme_spans_and_point_cap() {
+        for (span, step) in [
+            ([16_000.0, 150.0, 150.0], 10.0),
+            ([1e8, 150.0, 150.0], 10.0),
+            ([1e8, 1e8, 150.0], 10.0),
+            ([1e8, 1e8, 1e8], 10.0),
+        ] {
+            let (chosen, cells) = grid_dimensions(span, step).expect("bounded grid");
+            assert!(chosen.is_finite() && chosen >= step);
+            let samples = (cells[0] + 1) * (cells[1] + 1) * (cells[2] + 1);
+            assert!(
+                samples <= MAX_GRID_SAMPLES,
+                "span={span:?} produced {samples} > {MAX_GRID_SAMPLES} (cells={cells:?})"
+            );
+        }
+        assert!(grid_dimensions([f32::INFINITY, 10.0, 10.0], 10.0).is_none());
+        assert!(grid_dimensions([f32::NAN, 10.0, 10.0], 10.0).is_none());
+
+        // Extreme coordinate span + over-cap point count must stay bounded and never panic/OOM.
+        let mut pts = Vec::with_capacity(MAX_BLOB_POINTS + 100);
+        pts.push(BlobPoint {
+            position: [0.0, 0.0, 0.0],
+            radius: 1.0,
+            color: [1.0; 3],
+            alpha: 1.0,
+        });
+        for i in 1..(MAX_BLOB_POINTS + 100) {
+            pts.push(BlobPoint {
+                position: [if i == 1 { 1e8 } else { i as f32 * 5.0 }, 0.0, 0.0],
+                radius: 1.0,
+                color: [1.0; 3],
+                alpha: 1.0,
+            });
+        }
+        let blob = LiveBlob {
+            effect: ParticleEffectId::new(2).unwrap(),
+            system: 0,
+            renderer: 0,
+            material: AssetId::new(1).unwrap(),
+            cube_width: 10.0,
+            cutoff_radius: 68.0,
+            render_radius: 25.0,
+            points: pts,
+        };
+        let _ = build_mesh(&blob);
     }
 }

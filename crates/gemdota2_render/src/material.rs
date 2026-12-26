@@ -930,21 +930,46 @@ impl<'a> Surfaces<'a> {
             }
             Surface::Crystal => {
                 m.tint[3] *= p.scalar("g_flOpacityScale", 1.0).max(0.0);
-                let shine = p.scalar("g_flSpecularScale", 1.0);
-                m.specular = [p.scalar("g_flSpecularIntensity", shine); 3];
-                m.exponent = p.scalar("g_flSpecularExponent", 0.0);
-                pending_cube_ext = source
-                    .texture("g_tCubeMapExterior")
-                    .or_else(|| source.texture("g_tCubeMap"))
-                    .or_else(|| source.texture("g_tEnvironmentMap"));
-                pending_cube_int = source.texture("g_tCubeMapInterior");
-                let around = p.scalar("g_flEnvironmentMapBoost", 1.0);
-                m.env_params = [
-                    p.scalar("g_flCubeMapScalarExterior", around).max(0.0),
-                    p.scalar("g_flCubeMapScalarInterior", 1.0).max(0.0),
-                    p.scalar("g_flFresnelExponent", 2.0).max(0.1),
-                    p.scalar("g_flFresnelReflectance", 0.0).clamp(0.0, 1.0),
-                ];
+                if ice {
+                    m.is_ice = true;
+                    m.ambient_scale = p.scalar("g_flInteriorAmbientLightScale", 0.0).max(0.0);
+                    m.detail_tint = p.rgb("g_vInteriorLightTint", [1.0; 3]);
+                    m.rim = p.color("g_vEnvironmentMapTint");
+                    let shine = p.scalar("g_flSpecularScale", 1.0).max(0.0);
+                    m.specular = p.color("g_vSpecularColor").map(|c| c * shine);
+                    m.exponent = p.scalar("g_flSpecularExponent", 16.0).max(1.0);
+                    let mix_p = p.rgb("g_vInteriorMixParams", [0.0, 1.0, 0.65]);
+                    let direct_scale = p.scalar("g_flInteriorDirectLightScale", 0.5).max(0.0);
+                    m.detail_params = [direct_scale, mix_p[0], mix_p[1], mix_p[2]];
+                    let tex_scale = p.scalar("g_flTexCoordScale", 0.005).max(1e-5);
+                    m.detail_offset_rot_mode = [
+                        tex_scale * 200.0,
+                        p.scalar("g_flFresnelBumpStrength", 1.0).max(0.0),
+                        0.0,
+                        0.0,
+                    ];
+                    pending_cube_ext = source
+                        .texture("g_tEnvironmentMap")
+                        .or_else(|| source.texture("g_tCubeMap"));
+                    let around = p.scalar("g_flEnvironmentMapBoost", 1.0).max(0.0);
+                    m.env_params = [around, 0.0, 2.5, 0.08];
+                } else {
+                    let shine = p.scalar("g_flSpecularScale", 1.0);
+                    m.specular = [p.scalar("g_flSpecularIntensity", shine); 3];
+                    m.exponent = p.scalar("g_flSpecularExponent", 0.0);
+                    pending_cube_ext = source
+                        .texture("g_tCubeMapExterior")
+                        .or_else(|| source.texture("g_tCubeMap"))
+                        .or_else(|| source.texture("g_tEnvironmentMap"));
+                    pending_cube_int = source.texture("g_tCubeMapInterior");
+                    let around = p.scalar("g_flEnvironmentMapBoost", 1.0);
+                    m.env_params = [
+                        p.scalar("g_flCubeMapScalarExterior", around).max(0.0),
+                        p.scalar("g_flCubeMapScalarInterior", 1.0).max(0.0),
+                        p.scalar("g_flFresnelExponent", 2.0).max(0.1),
+                        p.scalar("g_flFresnelReflectance", 0.0).clamp(0.0, 1.0),
+                    ];
+                }
             }
             Surface::Water => {
                 m.masks[0] = texture("g_tNoise")?.map(|v| v.0);

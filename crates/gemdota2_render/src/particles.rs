@@ -117,6 +117,8 @@ pub struct LiveModel {
     pub is_laid: bool,
     /// The particle that draws it is not wholly there.
     pub is_faint: bool,
+    /// The particle system writes per-particle alpha or alternate alpha.
+    pub uses_alpha: bool,
     /// None for a model that stands still.
     pub playing: Option<Playing>,
     /// What it tells its material.
@@ -345,6 +347,7 @@ impl LiveParticleEngine {
             &mut self.paints,
         );
         eval.render_objects(|effect, system, batch| {
+            let uses_alpha = batch.system.definition().writes_alpha();
             let mut blob_batch: Option<LiveBlob> = None;
             for sample in batch.samples() {
                 let key = ParticleKey {
@@ -357,7 +360,7 @@ impl LiveParticleEngine {
                     Primitive::Light { start_falloff } => {
                         lights.extend(light_of(&sample, start_falloff, lights.len()));
                     }
-                    Primitive::Model { .. } => models.extend(model_of(&sample, key)),
+                    Primitive::Model { .. } => models.extend(model_of(&sample, key, uses_alpha)),
                     Primitive::Status(look) => paints.push(LivePaint { key, look }),
                     Primitive::Blob {
                         material,
@@ -562,7 +565,7 @@ fn light_of(sample: &Sample, start_falloff: f32, index: usize) -> Option<PointLi
     })
 }
 
-fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
+fn model_of(sample: &Sample, key: ParticleKey, uses_alpha: bool) -> Option<LiveModel> {
     let Primitive::Model {
         asset,
         material,
@@ -606,6 +609,7 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
         tint: [r, g, b, alpha],
         is_laid: among_siblings,
         is_faint: sample.alpha < SEE_THROUGH,
+        uses_alpha,
         playing,
         variables,
     })

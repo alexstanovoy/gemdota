@@ -2303,6 +2303,34 @@ impl Presenter {
             .map(|effect| snapshot_effect(effect, scene))
             .collect()
     }
+
+    /// World positions of every resident particle model drawn on the last frame whose root effect
+    /// path ends with `root_suffix`, paired with its drawing system path.
+    #[must_use]
+    pub fn drawn_particle_model_positions(&self, root_suffix: &str) -> Vec<(String, [f32; 3])> {
+        let Some(scene) = &self.scene else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for effect in self.client.live_effects() {
+            if !effect.tree.definition.path.ends_with(root_suffix) {
+                continue;
+            }
+            let mut systems = Vec::new();
+            name_systems(&effect.tree.definition, &mut systems);
+            let id = effect.start.id;
+            for drawn in &scene.drawn_models {
+                if drawn.live.key.effect == id && scene.particle_models.contains_key(&drawn.key) {
+                    let sys = systems
+                        .get(drawn.live.key.system as usize)
+                        .cloned()
+                        .unwrap_or_default();
+                    out.push((sys, drawn.live.position));
+                }
+            }
+        }
+        out
+    }
 }
 
 fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene) -> EffectSnapshot {
@@ -2351,14 +2379,14 @@ fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene) -> EffectSnapshot {
         .iter()
         .filter(|blob| blob.effect == id)
     {
-        if let Some(&(_, mat_link)) = effect
+        if effect
             .tree
             .blob_materials
             .iter()
-            .find(|(slot, _)| *slot == blob.material)
+            .any(|(slot, _)| *slot == blob.material)
         {
-            let sig = crate::blobs::signature(mat_link, blob);
-            if scene.blob_models.contains_key(&sig) {
+            let key = (blob.effect, blob.system, blob.renderer);
+            if scene.blob_models.contains_key(&key) {
                 draws.push((
                     blob.system,
                     EffectDraw {

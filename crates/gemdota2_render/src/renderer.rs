@@ -935,6 +935,72 @@ impl Renderer {
         }
     }
 
+    /// Replace the single skinned mesh of an already-resident procedural model in place without
+    /// consuming a new model ID, instance slot, or draw bucket. Follow with [`Self::prepare`].
+    pub fn update_model_mesh(
+        &mut self,
+        key: ResidencyKey,
+        vertices: &[crate::Vertex],
+        indices: &[u32],
+    ) -> Result<(), Error> {
+        let new_bytes = (vertices.len() as u64)
+            .saturating_mul(size_of::<GpuVertex>() as u64)
+            .saturating_add((indices.len() as u64).saturating_mul(size_of::<u32>() as u64));
+        let old_bytes = self.resident.model_geometry_bytes(key);
+        if new_bytes.saturating_sub(old_bytes) > self.spare_bytes() {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let before = self.resident.table_bytes();
+        let (id, pool) =
+            self.resident
+                .update_skinned_model(&self.device, key, vertices, indices, &limits)?;
+        self.state.update_pool(id, pool);
+        let after = self.resident.table_bytes();
+        if after >= before {
+            self.resident_bytes = self.resident_bytes.saturating_add(after - before);
+        } else {
+            self.resident_bytes = self.resident_bytes.saturating_sub(before - after);
+        }
+        self.previous = None;
+        Ok(())
+    }
+
+    /// Release specific resident models that currently have no live instances, immediately
+    /// reclaiming their geometry ranges, instance slots, and draw buckets. Follow with
+    /// [`Self::prepare`].
+    pub fn release_models(&mut self, projection: &mut Projection, models: &[ModelId]) -> u64 {
+        let removable: BTreeSet<ModelId> = models
+            .iter()
+            .copied()
+            .filter(|&id| self.is_model_resident(id) && !self.state.has_instances(id))
+            .collect();
+        if removable.is_empty() {
+            return 0;
+        }
+        let before = self.resident.table_bytes();
+        let (mut slots, mut palettes) = (Vec::new(), Vec::new());
+        for (id, pool) in self
+            .resident
+            .release_specific_models(&self.device, &removable)
+        {
+            self.state.remove_pool(id, pool);
+            projection.remove_pool(id);
+            slots.push(pool.slots());
+            palettes.push(pool.palettes());
+        }
+        self.state
+            .release_slots(&self.queue, &self.buffers.slots, &slots);
+        self.state
+            .release_palettes(&self.queue, &self.buffers.bones, &palettes);
+        self.state
+            .truncate(self.resident.slot_count(), self.resident.bone_count());
+        let freed = before.saturating_sub(self.resident.table_bytes());
+        self.resident_bytes = self.resident_bytes.saturating_sub(freed);
+        self.previous = None;
+        freed
+    }
+
     /// Leave a model out of the image the water mirrors, from the next [`Self::prepare`] on.
     pub fn hide_from_mirror(&mut self, key: ResidencyKey) {
         self.resident.hide_from_mirror(key);

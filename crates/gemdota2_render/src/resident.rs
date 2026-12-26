@@ -870,6 +870,25 @@ impl Resident {
         self.model_index.len()
     }
 
+    pub(crate) fn model_geometry_bytes(&self, key: ResidencyKey) -> u64 {
+        let Some(holding) = self.holdings.get(&key) else {
+            return 0;
+        };
+        holding
+            .geometry
+            .iter()
+            .fold(0_u64, |acc, (family, _, span)| {
+                let v_size = match family {
+                    VertexFamily::Skinned => size_of::<GpuVertex>() as u64,
+                    VertexFamily::Static => size_of::<StaticVertex>() as u64,
+                    VertexFamily::Terrain => size_of::<TerrainVertex>() as u64,
+                };
+                let v = (span.vertices.len() as u64).saturating_mul(v_size);
+                let i = (span.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
+                acc.saturating_add(v).saturating_add(i)
+            })
+    }
+
     #[must_use]
     pub fn remaining_buckets(&self) -> usize {
         MAX_DRAWS.saturating_sub(self.entries.len())
@@ -1563,6 +1582,113 @@ impl Resident {
         kept: &BTreeSet<ModelId>,
     ) -> Vec<(ModelId, Pool)> {
         let gone = self.model_index.iter().filter(|(_, id)| !kept.contains(id));
+        let gone: BTreeMap<ResidencyKey, ModelId> = gone.map(|(&key, &id)| (key, id)).collect();
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        let _ = self.release(device, &gone.keys().copied().collect());
+        self.model_index.retain(|key, _| !gone.contains_key(key));
+        let pools = gone.into_values().map(|id| {
+            self.free_models.push(id);
+            let pool = &mut self.pools[id.get() as usize];
+            (id, std::mem::replace(pool, Pool::GONE))
+        });
+        pools.collect()
+    }
+
+    /// Replace the single skinned geometry part of an already-resident model in place, giving back
+    /// its previous vertex/index ranges before allocating the new ones so moving procedural meshes
+    /// hold a fixed pool, draw bucket, and bounded GPU footprint.
+    pub(crate) fn update_skinned_model(
+        &mut self,
+        device: &Device,
+        key: ResidencyKey,
+        vertices: &[crate::Vertex],
+        indices: &[u32],
+        limits: &Limits,
+    ) -> Result<(ModelId, Pool), Error> {
+        let Some(&id) = self.model_index.get(&key) else {
+            return Err(Error::Invalid("unknown resident model"));
+        };
+        if vertices.is_empty()
+            || indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || indices.iter().any(|&i| i as usize >= vertices.len())
+        {
+            return Err(Error::Invalid("triangle indices"));
+        }
+        let Some(holding) = self.holdings.get(&key) else {
+            return Err(Error::Invalid("missing model holding"));
+        };
+        if holding.geometry.len() != 1 || holding.geometry[0].0 != VertexFamily::Skinned {
+            return Err(Error::Invalid("model is not a single skinned part"));
+        }
+        GeometryArena::<GpuVertex>::validate_fit(vertices.len(), indices.len(), limits)?;
+        let mut pool = self.pools[id.get() as usize];
+        let mut packed = Vec::with_capacity(vertices.len());
+        for &vertex in vertices {
+            if vertex.face > 0 {
+                return Err(Error::Invalid("face vertex number"));
+            }
+            packed.push(pack_vertex(vertex, &mut pool)?);
+        }
+        let old_span = self.holdings.get(&key).expect("checked").geometry[0]
+            .2
+            .clone();
+        let cap = GeometryArena::<GpuVertex>::chunk_cap(limits);
+        let fits_existing = self.skinned.chunks.iter().enumerate().any(|(i, chunk)| {
+            if i == usize::from(old_span.chunk) {
+                let mut vr = chunk.vertices.ranges.clone();
+                vr.give(old_span.vertices.clone());
+                let mut ir = chunk.indices.ranges.clone();
+                ir.give(old_span.indices.clone());
+                vr.end_with(packed.len() as u32) <= Column::<GpuVertex>::most(cap)
+                    && ir.end_with(indices.len() as u32) <= Column::<u32>::most(cap)
+            } else {
+                chunk.vertices.fits(packed.len(), cap) && chunk.indices.fits(indices.len(), cap)
+            }
+        });
+        if !fits_existing && self.skinned.chunks.len() >= usize::from(u16::MAX) {
+            return Err(Error::Limit("geometry chunk count"));
+        }
+        self.skinned.give(device, &old_span);
+        let span = self
+            .skinned
+            .take(device, packed.len(), indices.len(), limits)
+            .expect("checked fit before freeing previous span");
+        let first_index = self.skinned.write(&span, [0, 0], &packed, indices);
+        #[cfg(feature = "snapshot")]
+        {
+            pool.vertex_chunk = span.chunk;
+            pool.vertices = [span.vertices.start, packed.len() as u32];
+        }
+        self.pools[id.get() as usize] = pool;
+        self.holdings.get_mut(&key).expect("checked").geometry[0].2 = span.clone();
+        let draw = GpuDraw {
+            first_index,
+            index_count: indices.len() as u32,
+            ..Default::default()
+        };
+        for entry in &mut self.entries {
+            if entry.owner == key {
+                entry.chunk_index = span.chunk;
+                entry.draw = draw;
+            }
+        }
+        self.draws_dirty = true;
+        Ok((id, pool))
+    }
+
+    /// Let go of every model in `models`. Returns them with the pools they had.
+    pub(crate) fn release_specific_models(
+        &mut self,
+        device: &Device,
+        models: &BTreeSet<ModelId>,
+    ) -> Vec<(ModelId, Pool)> {
+        let gone = self
+            .model_index
+            .iter()
+            .filter(|(_, id)| models.contains(id));
         let gone: BTreeMap<ResidencyKey, ModelId> = gone.map(|(&key, &id)| (key, id)).collect();
         if gone.is_empty() {
             return Vec::new();

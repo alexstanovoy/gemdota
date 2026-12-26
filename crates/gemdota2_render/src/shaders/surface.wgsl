@@ -125,6 +125,7 @@ fn mip_scale(m: GpuMaterial) -> f32 {
 
 // Where on the textures of its material a place of a mesh lies.
 fn texcoord(i: Interpolants, m: GpuMaterial) -> vec2f {
+    if (m.extra_flags.x & 64u) != 0u { return i.uv * m.detail_uv.x; }
     if m.flags.x != 1u { return i.uv; }
     let place = vec3f(i.uv, 1.0);
     return vec2f(dot(m.uv_transform[0].xyz, place), dot(m.uv_transform[1].xyz, place));
@@ -277,10 +278,13 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
     let mesh_dv = dpdy(i.uv) * mip_scale(m);
     var n = normalize(select(-i.normal, i.normal, front));
     var ts = vec3f(0.0, 0.0, 1.0);
+    let is_ice = (m.extra_flags.x & 64u) != 0u;
+    var ice_spec_mask = 1.0;
     if m.flags.y != 0u {
         let raw = textureSampleGrad(normals, repeat_sampler, fract(place) * m.uv_main.zw, m.layers.y, du * m.uv_main.zw, dv * m.uv_main.zw);
         ts = decode_normal(raw, m.flags.y);
-        let bump = m.detail_tint_bump.w;
+        ice_spec_mask = raw.a;
+        let bump = select(m.detail_tint_bump.w, m.detail_tint_bump.w * 0.22, is_ice);
         if bump != 1.0 {
             ts = normalize(vec3f(ts.xy * bump, max(ts.z, 1e-4)));
         }
@@ -407,6 +411,9 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
             emission = base_rgb * tint;
         }
     } else if m.flags.x == 5u {
+        if is_ice {
+            specular *= ice_spec_mask;
+        }
         if exponent <= 0.0 && frame.shade.w > 0.0 {
             exponent = frame.specular.w;
         }
@@ -506,6 +513,35 @@ fn shade_surface(i: Interpolants, front: bool, is_ground: bool) -> Pixel {
             + env_add
             + s.rim;
         color = mix(lit * m.factors.z, s.emission, s.self_illum);
+    } else if m.flags.x == 5u && (m.extra_flags.x & 64u) != 0u {
+        let r_vec = reflect(-eye, s.normal);
+        let nv = saturate(dot(s.normal, eye));
+        let fres = saturate(
+            m.env_params.w + (1.0 - m.env_params.w) * pow(max(1.0 - nv, 1e-6), max(m.env_params.z, 0.1)),
+        );
+        let nl = saturate(dot(s.normal, frame.light.xyz));
+        let direct = frame.sun_exposure.rgb * (shadow_factor * nl * m.detail_params.x);
+        let hemi = select(
+            frame.ambient_fog.rgb,
+            mix(frame.ground.rgb, frame.shade.rgb, s.normal.z * 0.5 + 0.5),
+            frame.shade.w > 0.0,
+        );
+        let amb = hemi * (m.factors.y + 0.22 * (1.0 - saturate(m.factors.y)));
+        let interior = s.color * m.detail_tint_bump.rgb * (direct + amb + local_light);
+        let env_col = select(
+            vec3f(0.0),
+            textureSampleLevel(cube_ext, clamp_sampler, r_vec, 0.0).rgb * m.rim.rgb * m.env_params.x,
+            (m.extra_flags.x & 8u) != 0u,
+        );
+        let has_env = frame.shade.w > 0.0;
+        let spec_dir = select(frame.light.xyz, frame.specular_direction.xyz, has_env);
+        let spec_col = select(frame.sun_exposure.rgb, frame.specular.rgb, has_env);
+        let r_dot_l = saturate(dot(spec_dir, r_vec));
+        let spec_pow = select(0.0, pow(max(r_dot_l, 1e-6), s.exponent), r_dot_l > 0.0);
+        let spec_gain = s.specular / (vec3f(1.0) + s.specular * 0.12);
+        let spec = spec_col * spec_gain * (spec_pow * shadow_factor * 0.16);
+        let rim_dark = mix(0.38, 1.0, pow(nv, 0.35));
+        color = (interior + env_col * (0.34 + 0.36 * fres) + spec) * rim_dark;
     } else if m.flags.x != 0u {
         var extra_light = local_light;
         if m.flags.x == 5u {
@@ -575,6 +611,16 @@ fn shade_surface(i: Interpolants, front: bool, is_ground: bool) -> Pixel {
     let is_opaque = m.lookups.w == 1u;
     let is_additive = m.lookups.w == 2u;
     var alpha = select(base.a, 1.0, is_opaque);
+    if (m.extra_flags.x & 64u) != 0u && !is_opaque {
+        let tint_a = i.tint.a * m.tint.a;
+        let translucency = select(0.0, saturate(base.a / tint_a), tint_a > 1e-4);
+        let nv = saturate(dot(s.normal, eye));
+        let fres = saturate(
+            m.env_params.w + (1.0 - m.env_params.w) * pow(max(1.0 - nv, 1e-6), max(m.env_params.z, 0.1)),
+        );
+        let body = mix(m.detail_params.y, m.detail_params.z, 1.0 - translucency) * m.detail_params.w;
+        alpha = saturate(mix(body, 0.94, fres)) * tint_a;
+    }
     if (m.flags.x == 0u || m.flags.x == 2u) && !is_opaque && m.hero.w > 0.0 {
         alpha *= pow(max(abs(dot(s.normal, eye)), 1e-6), m.hero.w);
     }

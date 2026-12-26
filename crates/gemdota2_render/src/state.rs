@@ -99,6 +99,11 @@ impl State {
         }
     }
 
+    /// Update stored pool metadata after an in-place mesh replacement.
+    pub(crate) fn update_pool(&mut self, id: ModelId, pool: Pool) {
+        self.pools[id.get() as usize] = pool;
+    }
+
     /// Let go of a model of which there is no instance any more.
     pub(crate) fn remove_pool(&mut self, id: ModelId, pool: Pool) {
         self.pools[id.get() as usize] = Pool::GONE;

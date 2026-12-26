@@ -444,7 +444,8 @@ pub(crate) fn pack_material_meta(
         | (u32::from(material.detail.is_some()) << 2)
         | (u32::from(material.cube_map_exterior.is_some()) << 3)
         | (u32::from(material.cube_map_interior.is_some()) << 4)
-        | (u32::from(material.shines_by_green) << 5);
+        | (u32::from(material.shines_by_green) << 5)
+        | (u32::from(material.is_ice) << 6);
     Ok(GpuMaterial {
         hero,
         detail_params: material.detail_params,

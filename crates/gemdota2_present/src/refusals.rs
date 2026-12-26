@@ -61,6 +61,11 @@ impl<K: Copy + Ord> Refusals<K> {
         self.room_then.remove(key);
     }
 
+    /// Keep only refusals for keys matching `keep`.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.room_then.retain(|key, _| keep(key));
+    }
+
     /// There was not enough room for `key`. Whether that is news.
     pub(crate) fn refuse(&mut self, key: K, room: u64) -> bool {
         self.room_then.insert(key, Some(room)).is_none()
