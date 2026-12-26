@@ -1,8 +1,11 @@
 # Visual height deltas above standing terrain (world units) and profile (ramp speed in u/s,
-# or `arc` for parabolic jump arcs over modifier lifetime) measured on build 7029.
+# or `arc` for parabolic jump arcs over modifier lifetime) for build 7029:
+# - Perch (192), Arctic Burn (128), Dark Ascension (75), and Mirana Leap peak (187; audit 186.7)
+#   match build 7029 captures / measurements; Flame Cloak (100) and Jetpack (250) come from
+#   build 7029 ability KV (`visualzdelta` / `height`), with `zchangespeed` ramp rates.
 modifier_monkey_king_bounce_perch	192	350
 modifier_winter_wyvern_arctic_burn_flight	128	350
 modifier_lina_flame_cloak	100	350
 modifier_night_stalker_darkness	75	350
-modifier_rattletrap_jetpack	240	600
-modifier_mirana_leap	140	arc
+modifier_rattletrap_jetpack	250	600
+modifier_mirana_leap	187	arc

@@ -106,6 +106,7 @@ pub struct TickContext<'a> {
     events: &'a [EventKind],
     placed: &'a [PlacedUnit],
     visual_lifts: &'a [(EffectId, i32, LiftProfile)],
+    unit_lifts: &'a UnitLifts,
 }
 
 impl<'a> TickContext<'a> {
@@ -120,10 +121,9 @@ impl<'a> TickContext<'a> {
     /// Full visual world Z of `unit` on this tick: ground plus airborne/perch/flight lift.
     pub fn elevation(&self, unit: &UnitView, terrain: &TerrainGrid) -> Fixed {
         Fixed {
-            raw: self
-                .ground(unit, terrain)
-                .raw
-                .saturating_add(unit_visual_lift_in(unit, self.rate, self.visual_lifts).raw),
+            raw: self.ground(unit, terrain).raw.saturating_add(
+                unit_visual_lift_in(unit, self.rate, self.visual_lifts, Some(self.unit_lifts)).raw,
+            ),
         }
     }
     pub fn rate(&self) -> TickRate {
@@ -272,7 +272,7 @@ const RECENT_CAST_WINDOW_US: i64 = 2_000_000;
 const MAX_RECENT_CASTS: usize = 512;
 
 impl RecentCasts {
-    fn is_changed_by(&self, view: &WorldView, events: &[EventKind], now_us: i64) -> bool {
+    fn is_changed_by(&self, view: &WorldView, events: &[EventKind]) -> bool {
         if !self.active.is_empty() || !self.windups.is_empty() {
             return true;
         }
@@ -282,7 +282,6 @@ impl RecentCasts {
         {
             return true;
         }
-        let _ = now_us;
         view.units.iter().any(|u| {
             u.action_phase
                 .is_some_and(|p| p.phase == UnitActionPhase::CastPoint)
@@ -391,6 +390,7 @@ struct Record {
     orbs: Arc<Orbs>,
     sights: Arc<Sights>,
     recent_casts: Arc<RecentCasts>,
+    unit_lifts: Arc<UnitLifts>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -418,6 +418,7 @@ pub struct World {
     orbs: Arc<Orbs>,
     sights: Arc<Sights>,
     recent_casts: Arc<RecentCasts>,
+    unit_lifts: Arc<UnitLifts>,
     visual_lifts: Arc<[(EffectId, i32, LiftProfile)]>,
     playout: Playout,
     records: VecDeque<Record>,
@@ -459,6 +460,7 @@ impl World {
             orbs: Arc::default(),
             sights: Arc::default(),
             recent_casts: Arc::default(),
+            unit_lifts: Arc::default(),
             visual_lifts: parse_visual_lifts().into(),
             playout,
             records: VecDeque::with_capacity(history),
@@ -543,6 +545,7 @@ impl World {
         self.records.clear();
         self.visible_since.clear();
         self.recent_casts = Arc::default();
+        self.unit_lifts = Arc::default();
         Ok(())
     }
 
@@ -714,17 +717,43 @@ impl World {
                 events: &skipped.events,
                 placed: &[],
                 visual_lifts: &self.visual_lifts,
+                unit_lifts: &self.unit_lifts,
             });
         }
         let signed_game_tick = i64::from(view.game_tick().index()) - i64::from(self.pregame);
         let now_us = TickSpan::default().micros_after(signed_game_tick, self.rate);
-        if self.recent_casts.is_changed_by(&view, events, now_us) {
+        if self.recent_casts.is_changed_by(&view, events) {
             Arc::make_mut(&mut self.recent_casts).record(
                 &view,
                 events,
                 signed_game_tick,
                 now_us,
                 self.rate,
+            );
+        }
+        if self.unit_lifts.is_changed_by(&view, &self.visual_lifts) {
+            let prev_view = self.records.back().map(|r| &*r.view);
+            let step_ticks = prev_view
+                .and_then(|p| view.tick.since(p.tick))
+                .map_or(1, dotaoss_proto::Ticks::count)
+                .clamp(1, 60);
+            let respawned: BTreeSet<EntityId> = view
+                .skipped_ticks
+                .iter()
+                .flat_map(|t| &t.events)
+                .chain(events)
+                .filter_map(|event| match event {
+                    EventKind::UnitRespawned { unit, .. } => Some(*unit),
+                    _ => None,
+                })
+                .collect();
+            Arc::make_mut(&mut self.unit_lifts).record(
+                &view,
+                prev_view,
+                &respawned,
+                step_ticks,
+                self.rate,
+                &self.visual_lifts,
             );
         }
         self.bosses.record(view.game_tick().index(), events);
@@ -740,6 +769,7 @@ impl World {
             events,
             placed: &[],
             visual_lifts: &self.visual_lifts,
+            unit_lifts: &self.unit_lifts,
         });
 
         // Revoke immediately. A reappearing handle cannot resurrect a hidden sample.
@@ -773,6 +803,7 @@ impl World {
             orbs: Arc::clone(&self.orbs),
             sights: Arc::clone(&self.sights),
             recent_casts: Arc::clone(&self.recent_casts),
+            unit_lifts: Arc::clone(&self.unit_lifts),
             playout,
             sequence,
             view,
@@ -840,6 +871,7 @@ impl World {
             orbs: &earlier.orbs,
             sights: &earlier.sights,
             recent_casts: &earlier.recent_casts,
+            unit_lifts: &earlier.unit_lifts,
             visual_lifts: &self.visual_lifts,
             rate: self.rate,
             pregame: self.pregame,
@@ -881,6 +913,7 @@ pub struct WorldFrame<'a> {
     orbs: &'a Orbs,
     sights: &'a Sights,
     recent_casts: &'a RecentCasts,
+    unit_lifts: &'a UnitLifts,
     visual_lifts: &'a [(EffectId, i32, LiftProfile)],
     rate: TickRate,
     pregame: u32,
@@ -1091,8 +1124,8 @@ impl<'a> WorldFrame<'a> {
             return None;
         }
         let next = self.next.filter(|r| !r.jumps.contains(&unit.id));
-        let next = next.and_then(|r| Some((&*r.view, r.view.unit(unit.id)?)));
-        let (after, end) = next.unwrap_or((self.earlier, unit));
+        let next = next.and_then(|r| Some((&*r.view, r.view.unit(unit.id)?, &*r.unit_lifts)));
+        let (after, end, after_lifts) = next.unwrap_or((self.earlier, unit, self.unit_lifts));
         let placed = placed_as(self.placed, unit);
         let earlier_gt = self.earlier.game_tick().index();
         let after_gt = after.game_tick().index();
@@ -1118,8 +1151,13 @@ impl<'a> WorldFrame<'a> {
             unit,
             start: transform(self.earlier, unit, earlier_gt),
             finish: transform(after, end, after_gt),
-            start_lift: unit_visual_lift_in(unit, self.rate, self.visual_lifts),
-            finish_lift: unit_visual_lift_in(end, self.rate, self.visual_lifts),
+            start_lift: unit_visual_lift_in(
+                unit,
+                self.rate,
+                self.visual_lifts,
+                Some(self.unit_lifts),
+            ),
+            finish_lift: unit_visual_lift_in(end, self.rate, self.visual_lifts, Some(after_lifts)),
             fraction: self.header.fraction,
             placed,
             latched_run: latch::held(self.earlier, unit).and_then(|hold| hold.run),
@@ -1289,19 +1327,166 @@ fn effect_visual_lift(
     }
 }
 
+/// Per-unit rate-limited lift state for `LiftProfile::Ramp` flying buffs, snapshotted on each
+/// `Record` so recasts keep their current elevation and untimed toggles (e.g. Scepter Arctic Burn)
+/// ramp smoothly in both directions instead of snapping in a single tick.
+#[derive(Clone, Debug, Default)]
+struct UnitLifts {
+    entries: BTreeMap<EntityId, (Fixed, i32)>,
+}
+
+fn ramp_target(unit: &UnitView, table: &[(EffectId, i32, LiftProfile)]) -> Option<(Fixed, i32)> {
+    let mut best: Option<(i32, i32)> = None;
+    for effect in &unit.effects {
+        if let Some(&(_, units, LiftProfile::Ramp(speed))) =
+            table.iter().find(|&&(id, _, _)| id == effect.id)
+        {
+            best = Some(match best {
+                Some((cur_h, cur_s)) if cur_h > units => (cur_h, cur_s),
+                Some((cur_h, cur_s)) if cur_h == units => (cur_h, cur_s.max(speed)),
+                _ => (units, speed),
+            });
+        }
+    }
+    best.map(|(units, speed)| (Fixed::from_int(units), speed))
+}
+
+impl UnitLifts {
+    fn height(&self, id: EntityId) -> Option<Fixed> {
+        self.entries.get(&id).map(|&(h, _)| h)
+    }
+
+    fn is_changed_by(&self, view: &WorldView, table: &[(EffectId, i32, LiftProfile)]) -> bool {
+        !self.entries.is_empty()
+            || view
+                .units
+                .iter()
+                .any(|unit| ramp_target(unit, table).is_some())
+    }
+
+    fn record(
+        &mut self,
+        view: &WorldView,
+        prev_view: Option<&WorldView>,
+        respawned: &BTreeSet<EntityId>,
+        step_ticks: u32,
+        rate: TickRate,
+        table: &[(EffectId, i32, LiftProfile)],
+    ) {
+        self.entries.retain(|id, _| view.unit(*id).is_some());
+        let hz = i64::from(rate.per_second()).max(1);
+        for unit in &view.units {
+            if unit.hp <= 0 || respawned.contains(&unit.id) {
+                self.entries.remove(&unit.id);
+                continue;
+            }
+            let target = ramp_target(unit, table);
+            let prev_entry = self.entries.get(&unit.id).copied();
+            let prev_unit = prev_view.and_then(|p| p.unit(unit.id));
+            let Some(prev_unit) = prev_unit else {
+                // Newly visible unit (first tick or emerging from fog): initialize from its
+                // active ramp effect's elapsed duration so mid-buff units appear already elevated.
+                if let Some((_, speed)) = target {
+                    let initial = unit
+                        .effects
+                        .iter()
+                        .filter_map(|effect| {
+                            let &(_, units, LiftProfile::Ramp(s)) =
+                                table.iter().find(|&&(id, _, _)| id == effect.id)?
+                            else {
+                                return None;
+                            };
+                            let full = Fixed::from_int(units);
+                            let (Some(left), Some(total)) = (effect.ticks_left, effect.ticks_total)
+                            else {
+                                return Some(full);
+                            };
+                            let elapsed = total
+                                .count()
+                                .saturating_sub(left.count().min(total.count()));
+                            let raw = (i64::from(elapsed) * i64::from(s) * (1 << 16)) / hz;
+                            Some(Fixed {
+                                raw: raw.clamp(0, i64::from(full.raw)) as i32,
+                            })
+                        })
+                        .fold(Fixed::ZERO, Fixed::max);
+                    self.entries.insert(unit.id, (initial, speed));
+                } else {
+                    self.entries.remove(&unit.id);
+                }
+                continue;
+            };
+
+            let (cur_h, speed) = match prev_entry {
+                Some((h, prev_speed)) => (h, target.map_or(prev_speed, |(_, s)| s)),
+                None => {
+                    let Some((target_h, s)) = target else {
+                        continue;
+                    };
+                    // Seed from previous forced elevation when landing directly onto a perched/flying
+                    // buff (e.g. Tree Dance leap landing on a tree) so elevation never dips to 0.
+                    let prev_forced = prev_unit
+                        .forced
+                        .map_or(Fixed::ZERO, |f| f.height.max(Fixed::ZERO));
+                    let seed = Fixed {
+                        raw: prev_forced.raw.min(target_h.raw),
+                    };
+                    (seed, s)
+                }
+            };
+            let target_h = target.map_or(Fixed::ZERO, |(h, _)| h);
+            let max_step = (i64::from(step_ticks) * i64::from(speed.max(1)) * (1 << 16)) / hz;
+            let next_raw = if cur_h.raw < target_h.raw {
+                i64::from(cur_h.raw)
+                    .saturating_add(max_step)
+                    .min(i64::from(target_h.raw))
+            } else if cur_h.raw > target_h.raw {
+                i64::from(cur_h.raw)
+                    .saturating_sub(max_step)
+                    .max(i64::from(target_h.raw))
+            } else {
+                i64::from(cur_h.raw)
+            };
+            let next_h = Fixed {
+                raw: next_raw.clamp(0, i64::from(i32::MAX)) as i32,
+            };
+            if next_h == Fixed::ZERO && target.is_none() {
+                self.entries.remove(&unit.id);
+            } else {
+                self.entries.insert(unit.id, (next_h, speed));
+            }
+        }
+    }
+}
+
 fn unit_visual_lift_in(
     unit: &UnitView,
     rate: TickRate,
     table: &[(EffectId, i32, LiftProfile)],
+    unit_lifts: Option<&UnitLifts>,
 ) -> Fixed {
     let forced = unit
         .forced
         .map_or(Fixed::ZERO, |forced| forced.height.max(Fixed::ZERO));
-    let effect = unit
-        .effects
-        .iter()
-        .map(|effect| effect_visual_lift(effect, rate, table))
-        .fold(Fixed::ZERO, Fixed::max);
+    let effect = if let Some(lifts) = unit_lifts {
+        let ramp = lifts.height(unit.id).unwrap_or(Fixed::ZERO);
+        unit.effects
+            .iter()
+            .filter_map(|effect| {
+                let &(_, _, profile) = table.iter().find(|&&(id, _, _)| id == effect.id)?;
+                if matches!(profile, LiftProfile::Ramp(_)) {
+                    None
+                } else {
+                    Some(effect_visual_lift(effect, rate, table))
+                }
+            })
+            .fold(ramp, Fixed::max)
+    } else {
+        unit.effects
+            .iter()
+            .map(|effect| effect_visual_lift(effect, rate, table))
+            .fold(Fixed::ZERO, Fixed::max)
+    };
     forced.max(effect)
 }
 
@@ -1310,7 +1495,7 @@ fn unit_visual_lift_in(
 #[must_use]
 pub fn unit_visual_lift(unit: &UnitView, rate: TickRate) -> Fixed {
     let table = parse_visual_lifts();
-    unit_visual_lift_in(unit, rate, &table)
+    unit_visual_lift_in(unit, rate, &table, None)
 }
 
 /// True when `unit` carries a cyclone lift modifier (Eul's, Wind Waker, Invoker Tornado, etc.).
@@ -2093,6 +2278,175 @@ mod tests {
         assert!(spin1.wrapping_sub(spin0) as i16 > 4000);
         // Half a second at 2 rev/s is one full revolution (wraps cleanly back to 0).
         assert_eq!(spin15, 0);
+    }
+
+    #[test]
+    fn flying_buff_recast_preserves_height_and_untimed_flight_toggles_ramp_smoothly() {
+        use dotaoss_proto::{EffectView, Ticks, UnitKind};
+        let hz = 30_u16;
+        let rate = TickRate::new(hz).unwrap();
+        let table = parse_visual_lifts();
+        // Look up Flame Cloak (100u), Dark Ascension (75u), Jetpack (250u), Arctic Burn (128u)
+        // directly from the data table without hardcoding modifier keys.
+        let find_ramp = |height: i32| {
+            table
+                .iter()
+                .find(|&&(_, h, p)| h == height && matches!(p, LiftProfile::Ramp(_)))
+                .copied()
+                .unwrap_or_else(|| panic!("missing ramp row with height {height}"))
+        };
+        let timed_buffs = [find_ramp(100), find_ramp(75), find_ramp(250)];
+        let (arctic_id, arctic_h, _) = find_ramp(128);
+
+        let make_world = || {
+            let start = Start {
+                match_id: 42,
+                map: dotaoss_core::DOTA_ID,
+                preset: dotaoss_proto::RulePreset::Default,
+                objectives: dotaoss_proto::ObjectiveSet::ALL,
+                rate,
+                perspective: Perspective::Spectator,
+                pregame: 0,
+                timeline: Timeline::Recorded {
+                    first: Tick::new(1),
+                    last: Tick::new(200),
+                },
+            };
+            World::start(&start, at_ms(0))
+        };
+        let hero_id = EntityId::new(1, 1);
+        let push_lift = |world: &mut World, tick: u32, effects: Vec<EffectView>| -> Fixed {
+            let mut unit = test_unit(
+                hero_id,
+                UnitKind::Hero,
+                Team::Radiant,
+                None,
+                SlotId(0),
+                Vec::new(),
+                Vec::new(),
+            );
+            unit.effects = effects;
+            let view = Arc::new(WorldView {
+                tick: Tick::new(tick),
+                units: vec![unit],
+                ..WorldView::default()
+            });
+            world
+                .ingest(at_ms(0), view, &[], None, Perspectives::ALL, |_| {})
+                .unwrap();
+            let ms = u64::from(tick.saturating_sub(1)) * 1000 / u64::from(hz);
+            world
+                .sample(at_ms(ms))
+                .unwrap()
+                .unit(hero_id)
+                .unwrap()
+                .lift()
+        };
+
+        // 1. Timed flying buffs (Flame Cloak 100u, Dark Ascension 75u, Jetpack 250u):
+        //    - Ramp up smoothly from 0 on initial cast.
+        //    - Mid-ramp recast continues rising from current height (never drops).
+        //    - Full-height recast preserves full elevation (never drops to ~3u).
+        //    - Buff expiry ramps back down smoothly to 0.
+        for (effect_id, full_h, _) in timed_buffs {
+            let mut world = make_world();
+            assert_eq!(push_lift(&mut world, 1, vec![]), Fixed::ZERO);
+
+            let timed = |left: u32, total: u32| {
+                vec![EffectView {
+                    id: effect_id,
+                    caster: Some(hero_id),
+                    inflictor: None,
+                    stacks: None,
+                    ticks_left: Some(Ticks::new(left)),
+                    ticks_total: Some(Ticks::new(total)),
+                    effective_controls: 0,
+                }]
+            };
+
+            let mut prev = Fixed::ZERO;
+            // Tick 2..=4: smooth initial rise.
+            for t in 2..=4_u32 {
+                let lift = push_lift(&mut world, t, timed(200 - (t - 2), 200));
+                assert!(
+                    lift > prev && lift < Fixed::from_int(full_h),
+                    "initial rise tick {t} for {full_h}u: prev={prev:?} lift={lift:?}"
+                );
+                prev = lift;
+            }
+            // Tick 5: mid-ramp recast resets ticks_left = ticks_total; must keep rising!
+            let mid_recast = push_lift(&mut world, 5, timed(200, 200));
+            assert!(
+                mid_recast > prev,
+                "mid-ramp recast dropped height for {full_h}u: prev={prev:?} mid_recast={mid_recast:?}"
+            );
+
+            // Reach full height.
+            for t in 6..=24_u32 {
+                let _ = push_lift(&mut world, t, timed(200 - (t - 5), 200));
+            }
+            let before_recast = push_lift(&mut world, 25, timed(180, 200));
+            assert_eq!(before_recast, Fixed::from_int(full_h));
+
+            // Tick 26: recast while already at full height -> must stay at full height!
+            let on_recast = push_lift(&mut world, 26, timed(200, 200));
+            assert_eq!(
+                on_recast,
+                Fixed::from_int(full_h),
+                "recasting active {full_h}u flying buff must not drop hero to the ground"
+            );
+
+            // Tick 27: buff expires -> descends smoothly rather than snapping straight to 0.
+            let after_end_1 = push_lift(&mut world, 27, vec![]);
+            assert!(
+                after_end_1 > Fixed::ZERO && after_end_1 < Fixed::from_int(full_h),
+                "expiry should ramp down smoothly for {full_h}u: got {after_end_1:?}"
+            );
+            let mut landed = after_end_1;
+            for t in 28..=50_u32 {
+                landed = push_lift(&mut world, t, vec![]);
+            }
+            assert_eq!(landed, Fixed::ZERO);
+        }
+
+        // 2. Untimed flying toggle (Arctic Burn Scepter: ticks_left = None, ticks_total = None):
+        //    ramps smoothly up from 0 -> 128 on toggle ON and smoothly down 128 -> 0 on toggle OFF.
+        let mut world = make_world();
+        assert_eq!(push_lift(&mut world, 1, vec![]), Fixed::ZERO);
+        let untimed = || {
+            vec![EffectView {
+                id: arctic_id,
+                caster: Some(hero_id),
+                inflictor: None,
+                stacks: None,
+                ticks_left: None,
+                ticks_total: None,
+                effective_controls: 0,
+            }]
+        };
+        let on_t1 = push_lift(&mut world, 2, untimed());
+        let on_t2 = push_lift(&mut world, 3, untimed());
+        assert!(
+            on_t1 > Fixed::ZERO && on_t1 < on_t2 && on_t2 < Fixed::from_int(arctic_h),
+            "Arctic Burn Scepter toggle ON must ramp smoothly: t1={on_t1:?} t2={on_t2:?}"
+        );
+        let mut full = on_t2;
+        for t in 4..=20_u32 {
+            full = push_lift(&mut world, t, untimed());
+        }
+        assert_eq!(full, Fixed::from_int(arctic_h));
+
+        let off_t1 = push_lift(&mut world, 21, vec![]);
+        let off_t2 = push_lift(&mut world, 22, vec![]);
+        assert!(
+            off_t1 < Fixed::from_int(arctic_h) && off_t2 < off_t1 && off_t2 > Fixed::ZERO,
+            "Arctic Burn Scepter toggle OFF must ramp down smoothly: t1={off_t1:?} t2={off_t2:?}"
+        );
+        let mut ground = off_t2;
+        for t in 23..=40_u32 {
+            ground = push_lift(&mut world, t, vec![]);
+        }
+        assert_eq!(ground, Fixed::ZERO);
     }
 
     /// A match at 30 ticks a second that went from a snapshot of tick 10, where a unit stands at 0, to
