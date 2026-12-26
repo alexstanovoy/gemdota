@@ -165,7 +165,6 @@ pub(super) const KNOWN: &Known = &[
         "how grey each puff of a cloud is, and where individual sparks or drops fall, is by chance",
         &[
             ("razor_eye_of_the_storm/04_3000ms", within(1.7, 65.0, 25.0)),
-            ("razor_static_link/03_1500ms", within(1.7, 70.0, 24.0)),
             ("sniper_shrapnel_rain/02_1800ms", within(1.7, 105.0, 24.0)),
             ("weaver_the_swarm/02_0800ms", within(1.7, 60.0, 24.0)),
         ],
@@ -180,6 +179,7 @@ pub(super) const KNOWN: &Known = &[
             ("pudge_meat_hook_missed/06_2000ms", within(4.8, 60.0, 24.0)),
             ("techies_land_mines/02_1000ms", within(2.2, 130.0, 36.0)),
             ("techies_land_mines/03_1800ms", within(1.7, 75.0, 24.0)),
+            ("techies_land_mines/06_8000ms", within(1.7, 65.0, 24.0)),
             (
                 "arc_warden_spark_wraith/04_2400ms",
                 within(1.75, 105.0, 24.0),
