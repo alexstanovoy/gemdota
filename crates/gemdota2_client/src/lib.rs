@@ -6107,7 +6107,17 @@ impl Client {
         if let Some(frame) = snap.frame.as_ref() {
             for unit in frame.units() {
                 let obs = unit.observation();
-                if (obs.statuses.bits & dotaoss_proto::StatusFlags::INVISIBLE) != 0 {
+                // Wards, traps, and mines stay visually solid to allies/spectators in Dota 7029
+                // even while `StatusFlags::INVISIBLE` hides them from enemies; heroes, creeps,
+                // summons, and couriers render translucent via `Finish::Invisible`.
+                if (obs.statuses.bits & dotaoss_proto::StatusFlags::INVISIBLE) != 0
+                    && !matches!(
+                        obs.kind,
+                        dotaoss_proto::UnitKind::Ward
+                            | dotaoss_proto::UnitKind::WardSentry
+                            | dotaoss_proto::UnitKind::WardCombat
+                    )
+                {
                     self.invisible_units.insert(InstanceKey {
                         slot: obs.id.index(),
                         generation: obs.id.generation(),
