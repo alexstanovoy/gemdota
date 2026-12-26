@@ -2335,3 +2335,61 @@ fn autocasting_square_spawns_and_animates_golden_particles() {
     );
     assert_ne!(samples0, samples1, "expected particles to move across 0.5s");
 }
+
+#[test]
+fn named_model_sequence_switches_at_end_cap() {
+    #[derive(Debug)]
+    struct Flat;
+    impl gemdota2_particles::geometry::Terrain for Flat {
+        fn trace(&self, start: Vec3, end: Vec3) -> gemdota2_particles::geometry::Trace {
+            let t = if (end.z - start.z).abs() > 1e-6 {
+                (-start.z / (end.z - start.z)).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let hit = start + (end - start) * t;
+            gemdota2_particles::geometry::Trace::Hit {
+                position: Vec3::new(hit.x, hit.y, 0.),
+                normal: Vec3::Z,
+            }
+        }
+    }
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("earthshaker_fissure"), archive).unwrap();
+    assert!(
+        effect.coverage.unsupported.is_empty(),
+        "fissure unsupported: {:?}",
+        effect.coverage.unsupported
+    );
+    let mut points = ControlPoints::default();
+    points.set_terrain(Arc::new(Flat));
+    points.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+    points.set_transform(CpIndex::new(1).unwrap(), Vec3::X * 1200., Quat::IDENTITY);
+    points.set_transform(CpIndex::new(2).unwrap(), Vec3::X * 8., Quat::IDENTITY);
+    points.complete();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(6).unwrap(),
+        variation: 0,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    for frame in 1..=90 {
+        sim.advance(GameTime::from_micros(frame * 33_333), &points)
+            .unwrap();
+    }
+    let before: Vec<u32> = sim.root().particles().second_sequence().to_vec();
+    assert_eq!(before.len(), 24);
+    assert!(
+        before.iter().all(|&seq| seq == 4),
+        "halt sequence: {before:?}"
+    );
+    sim.apply(Action::EndCap);
+    sim.advance(GameTime::from_micros(91 * 33_333), &points)
+        .unwrap();
+    let after: Vec<u32> = sim.root().particles().second_sequence().to_vec();
+    assert!(
+        after.iter().all(|&seq| seq == 7),
+        "end-cap sequence: {after:?}"
+    );
+}

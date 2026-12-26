@@ -88,13 +88,14 @@ fn is_random(input: &Value) -> bool {
 const MOST_HEAD_START: f32 = 60.0;
 
 /// The sequences of the model a system draws that become others some seconds after a particle is
-/// born, by their names.
+/// born or once the end cap begins, by their names.
 #[derive(Clone, Debug)]
 pub(super) struct SequenceSwitch {
     pub(super) after: f32,
     pub(super) from: Vec<String>,
     pub(super) into: Vec<String>,
     pub(super) secondary: bool,
+    pub(super) end_cap: bool,
 }
 
 impl From<source::System> for Decoded {
@@ -265,8 +266,11 @@ impl Decoded {
                     && let Some((input, output)) = ground_normal_cps(item)
                 {
                     decoded.ground_orientations.insert(ordinal, (input, output));
-                } else if name == "C_OP_RemapNamedModelSequenceOnceTimed"
-                    && let Some(switch) = sequence_switch(item)
+                } else if matches!(
+                    name.as_str(),
+                    "C_OP_RemapNamedModelSequenceOnceTimed" | "C_OP_RemapNamedModelSequenceEndCap"
+                ) && let Some(switch) =
+                    sequence_switch(item, name == "C_OP_RemapNamedModelSequenceEndCap")
                 {
                     decoded.sequence_switches.insert(ordinal, switch);
                 } else if name == "C_OP_SetCPOrientationToDirection"
@@ -1111,7 +1115,7 @@ fn operator(name: &str, item: &Value) -> Option<Operator> {
 
 /// None for one that counts in lifetimes, reads another field than it writes or names another model
 /// than its system draws.
-fn sequence_switch(item: &Value) -> Option<SequenceSwitch> {
+fn sequence_switch(item: &Value, end_cap: bool) -> Option<SequenceSwitch> {
     let flag = |key: &str| item.get(key).and_then(Value::as_bool) == Some(true);
     let names = |key: &str| -> Option<Vec<String>> {
         let names = item.get(key)?.as_array()?.iter();
@@ -1123,11 +1127,17 @@ fn sequence_switch(item: &Value) -> Option<SequenceSwitch> {
     let (from, into) = (names("m_inNames")?, names("m_outNames")?);
     let plain = !flag("m_bProportional") && flag("m_bModelFromRenderer");
     let known = (secondary || written == source::Field::SEQUENCE_NUMBER) && read == written;
+    let after = if end_cap {
+        0.0
+    } else {
+        literal(item, "m_flRemapTime", 0.)?
+    };
     (plain && known && from.len() == into.len()).then_some(SequenceSwitch {
-        after: literal(item, "m_flRemapTime", 0.)?,
+        after,
         from,
         into,
         secondary,
+        end_cap,
     })
 }
 

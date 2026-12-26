@@ -374,7 +374,7 @@ cast	monkey_king_wukongs_command	monkey_king_wukongs_command	particles/units/her
 cast	morphling_replicate	morphling_replicate	particles/units/heroes/hero_morphling/morphling_replicate_finish.vpcf	out	-	35
 cast	mud_golem_hurl_big_boulder	mud_golem_hurl_big_boulder	particles/neutral_fx/troll_rock_throw_arc.vpcf	after:0.87	0=still:target 7=still:target	539
 cast	mud_golem_hurl_big_boulder	mud_golem_hurl_big_boulder	particles/neutral_fx/troll_rock_throw_preview.vpcf	after:0.87	2=0.9,0,0	592
-cast	muerta_the_calling	muerta_the_calling	particles/units/heroes/hero_muerta/muerta_calling.vpcf	after:$duration	0=orbit:$dead_zone_distance:$speed_max:$num_revenants 1=$hit_radius,$hit_radius,$hit_radius 2=$duration,$duration,$duration 3=2,0,0 4=point	72
+cast	muerta_the_calling	muerta_the_calling	particles/units/heroes/hero_muerta/muerta_calling.vpcf	after:$duration	0=orbit:460:$speed_max:$num_revenants 1=$hit_radius,$hit_radius,$hit_radius 2=$duration,$duration,$duration 3=2,0,0 4=orbit:460:$speed_max:$num_revenants	72
 cast	muerta_the_calling	muerta_the_calling	particles/units/heroes/hero_muerta/muerta_calling_aoe.vpcf	after:$duration	0=point 1=580,10,0 2=$duration,$duration,$duration	55
 cast	naga_siren_song_of_the_siren	naga_siren_song_of_the_siren	particles/units/heroes/hero_siren/naga_siren_siren_song_cast.vpcf	out	0=caster	6
 cast	necrolyte_reapers_scythe	necrolyte_reapers_scythe	particles/units/heroes/hero_necrolyte/necrolyte_scythe.vpcf	out	0=target@attach_hitloc 1=still:caster 6=caster@attach_attack1	97

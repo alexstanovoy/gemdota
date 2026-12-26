@@ -46,10 +46,11 @@ pub(super) fn read(
             .checked_sub(bytes.len() as u64)
             .ok_or(Error::Limit("particle closure bytes"))?;
         let resource = heatel::Resource::parse(&bytes)?;
-        let names_animations = names_animations(&resource)?;
+        let animates_models = uses_model_animations(&resource)?;
         for entry in resource.external_refs()? {
             let name = compiled(&entry.name);
-            if names_animations && name.ends_with(".vmdl_c") {
+            if animates_models && name.ends_with(".vmdl_c") && model_has_animations(install, &name)
+            {
                 plan.model(&name, class)?;
             }
             if name.ends_with(".vpcf_c") {
@@ -78,16 +79,42 @@ pub(super) fn read(
     Ok(files)
 }
 
-/// Whether a system picks animations of its models by name, which takes the models' own sources.
+/// Whether a system plays or picks animations on its models, which takes the models' own sources.
 /// Nothing else is asked of its data: `heatel` rejects a field, `m_nChildGroupID`, of twelve systems
 /// of build 7029, which has no bearing on this.
-fn names_animations(resource: &heatel::Resource<'_>) -> Result<bool> {
+fn uses_model_animations(resource: &heatel::Resource<'_>) -> Result<bool> {
     let data = data_of(resource)?;
-    let mut initializers = data.root.rows("m_Initializers").iter();
-    Ok(initializers.any(|stage| {
-        let disabled = stage.get("m_bDisableOperator").and_then(Value::as_bool);
-        disabled != Some(true) && stage.text("_class") == Some("C_INIT_RandomNamedModelSequence")
-    }))
+    let is_enabled =
+        |stage: &Value| stage.get("m_bDisableOperator").and_then(Value::as_bool) != Some(true);
+    let named_init = data.root.rows("m_Initializers").iter().any(|stage| {
+        is_enabled(stage) && stage.text("_class") == Some("C_INIT_RandomNamedModelSequence")
+    });
+    let named_op = data.root.rows("m_Operators").iter().any(|stage| {
+        is_enabled(stage)
+            && matches!(
+                stage.text("_class"),
+                Some(
+                    "C_OP_RemapNamedModelSequenceOnceTimed" | "C_OP_RemapNamedModelSequenceEndCap"
+                )
+            )
+    });
+    let animated_renderer = data.root.rows("m_Renderers").iter().any(|stage| {
+        is_enabled(stage)
+            && stage.text("_class") == Some("C_OP_RenderModels")
+            && stage.get("m_bAnimated").and_then(Value::as_bool) == Some(true)
+    });
+    Ok(named_init || named_op || animated_renderer)
+}
+
+/// Whether a cooked particle model actually defines animated sequences beyond a single static pose.
+fn model_has_animations(install: &Install, compiled_path: &str) -> bool {
+    let raw = compiled_path.strip_suffix("_c").unwrap_or(compiled_path);
+    install
+        .resource(raw, |resource| {
+            Ok(gemdota2_anim::SequenceGraph::read_lazy(resource)
+                .is_ok_and(|graph| graph.sequences().count() > 1))
+        })
+        .unwrap_or(false)
 }
 
 /// A missile stands still that is not told how fast it flies.
@@ -174,7 +201,7 @@ mod tests {
         // The data of a texture is of another kind.
         let texture = install.read(BASE_SPRITE).unwrap();
         let texture = heatel::Resource::parse(&texture).unwrap();
-        let error = names_animations(&texture).unwrap_err().to_string();
+        let error = uses_model_animations(&texture).unwrap_err().to_string();
         assert!(error.contains("DATA"), "{error}");
     }
 }

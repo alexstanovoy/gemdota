@@ -887,7 +887,11 @@ impl EffectStage {
             lasting.extend(seen.channelling(unit));
             lasting.extend(seen.ready(unit));
         }
-        let ground = frame.ground_zones().iter();
+        // Skip non-positional sentinel zones that carry no ground coordinate.
+        let ground = frame
+            .ground_zones()
+            .iter()
+            .filter(|zone| zone.center != Vec2::ZERO);
         lasting.extend(ground.map(|zone| seen.ground(zone)));
         lasting
     }

@@ -12,7 +12,7 @@ use dotaoss_proto::{
     Team, UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::{
-    Assets, Link, MatchDescriptor, Pack, PingLook, Texture, UnitCombatMeta,
+    AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, UnitCombatMeta,
     dota_7029_constants::{
         SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
         SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
@@ -69,6 +69,9 @@ pub use worn::WornSystem;
 use worn::{MAX_ACTIVE_WORN, Worn};
 
 const MAX_ACTIVE_ACT_EFFECTS: usize = 48;
+/// Held timed/flight act effects (walls, waves, delayed zones, orbits) isolated from transient
+/// one-shot bursts so attack hits or spread ripples never evict a live wall or zone.
+const MAX_ACTIVE_HELD_ACT_EFFECTS: usize = 64;
 /// What ten heroes and their creeps wear in a fight.
 const MAX_ACTIVE_LASTING_EFFECTS: usize = 128;
 /// What everything on a map may wear, most of it out of view: a glyph is on every building and creep
@@ -663,7 +666,31 @@ impl EffectStage {
                     .all(|link| hydrate::is_loaded(pack, assets, link))
         });
         hydrated.particle_models = models.collect();
-        saw_pending || proj_pending || attached_pending || named_pending
+        let mut model_anim_pending = false;
+        let ready_links: Vec<_> = hydrated
+            .particle_models
+            .iter()
+            .map(|model| model.link)
+            .collect();
+        for link in ready_links {
+            let Some(key) = pack.key(link) else {
+                continue;
+            };
+            let AssetState::Ready(model) = assets.get(key) else {
+                continue;
+            };
+            let Some(source) = model.source else {
+                continue;
+            };
+            if hydrate::sequence_graph(hydrated, pack, assets, model).is_none()
+                && pack
+                    .key(source)
+                    .is_some_and(|src_key| matches!(assets.get(src_key), AssetState::Pending))
+            {
+                model_anim_pending = true;
+            }
+        }
+        saw_pending || proj_pending || attached_pending || named_pending || model_anim_pending
     }
 
     /// The effects in `scope`, of all that were compiled for this and earlier matches.
@@ -704,8 +731,11 @@ impl EffectStage {
             EffectBinding::Act(_) if effect.is_lasting() => {
                 (MAX_FOLLOWED_LASTING_EFFECTS, LiveEffect::is_lasting)
             }
+            EffectBinding::Act(_) if effect.start.held => (MAX_ACTIVE_HELD_ACT_EFFECTS, |item| {
+                item.is_act() && !item.is_lasting() && item.start.held && !item.run.rests
+            }),
             EffectBinding::Act(_) => (MAX_ACTIVE_ACT_EFFECTS, |item| {
-                item.is_act() && !item.is_lasting() && !item.run.rests
+                item.is_act() && !item.is_lasting() && !item.start.held && !item.run.rests
             }),
             EffectBinding::Projectile { .. } => (MAX_ACTIVE_PROJECTILE_EFFECTS, |item| {
                 item.is_projectile() && !item.run.rests

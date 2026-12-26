@@ -3123,11 +3123,13 @@ pub enum Operator {
         strength: f32,
     },
     /// The first sequence of each of `pairs` becomes the second once its particle is `after` seconds
-    /// old (`C_OP_RemapNamedModelSequenceOnceTimed`).
+    /// old (`C_OP_RemapNamedModelSequenceOnceTimed`), or once the end cap begins when `end_cap` is
+    /// set (`C_OP_RemapNamedModelSequenceEndCap`).
     SwitchSequence {
         after: f32,
         pairs: Arc<[(u32, u32)]>,
         secondary: bool,
+        end_cap: bool,
     },
     /// Pitch, yaw and roll from a control point's own, each with its part of `offset` added
     /// (`C_OP_RemapCPOrientationToRotations`).
@@ -4849,16 +4851,20 @@ impl Operator {
                 after,
                 ref pairs,
                 secondary,
+                end_cap,
             } => {
+                let due = if end_cap {
+                    context.end_cap_age.is_some()
+                } else {
+                    particle.pool.age[index] >= after
+                };
                 let pool = &mut particle.pool;
                 let sequence = if secondary {
                     &mut pool.second_sequence[index]
                 } else {
                     &mut pool.sequence[index]
                 };
-                if pool.age[index] >= after
-                    && let Some((_, next)) = pairs.iter().find(|(from, _)| from == sequence)
-                {
+                if due && let Some((_, next)) = pairs.iter().find(|(from, _)| from == sequence) {
                     *sequence = *next;
                     if secondary {
                         pool.second_number[index] = *next as f32;

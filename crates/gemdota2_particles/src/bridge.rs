@@ -627,6 +627,7 @@ impl<R: Resources> Compiler<'_, R> {
             after: switch.after,
             pairs: from.into_iter().zip(into).collect(),
             secondary: switch.secondary,
+            end_cap: switch.end_cap,
         })
     }
 
