@@ -1,0 +1,3 @@
+# Modifiers measured in Dota 7.42a (build 7029) that grant `StatusFlags::INVISIBLE` while rendering
+# a solid opaque world form to allies and spectators instead of translucent `Finish::Invisible`.
+modifier_nyx_assassin_burrow

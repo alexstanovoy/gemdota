@@ -6115,10 +6115,17 @@ impl Client {
         if let Some(frame) = snap.frame.as_ref() {
             for unit in frame.units() {
                 let obs = unit.observation();
-                // Wards, traps, and mines stay visually solid to allies/spectators in Dota 7029
-                // even while `StatusFlags::INVISIBLE` hides them from enemies; heroes, creeps,
-                // summons, and couriers render translucent via `Finish::Invisible`.
+                // Wards, traps, mines, and data-listed solid-form modifiers stay visually opaque
+                // to allies/spectators in Dota 7029 even while `StatusFlags::INVISIBLE` hides them
+                // from enemies; other invisible heroes, creeps, summons, and couriers render
+                // translucent via `Finish::Invisible`.
+                let opaque_invis = opaque_invis_effects();
+                let keeps_opaque_form = obs
+                    .effects
+                    .iter()
+                    .any(|effect| opaque_invis.binary_search(&effect.id).is_ok());
                 if (obs.statuses.bits & dotaoss_proto::StatusFlags::INVISIBLE) != 0
+                    && !keeps_opaque_form
                     && !matches!(
                         obs.kind,
                         dotaoss_proto::UnitKind::Ward
@@ -7676,10 +7683,38 @@ fn link_hud_images<'a>(
     hud::ImageLinks::Changed(texture_regions, regions)
 }
 
+const OPAQUE_INVIS_7029: &str = include_str!("../data/opaque_invis_7029.tsv");
+
+fn opaque_invis_effects() -> &'static [dotaoss_proto::EffectId] {
+    static TABLE: std::sync::OnceLock<Vec<dotaoss_proto::EffectId>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut effects: Vec<_> = OPAQUE_INVIS_7029
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(dotaoss_proto::EffectId::from_key)
+            .collect();
+        effects.sort_unstable();
+        effects.dedup();
+        effects
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::any::TypeId;
+
+    #[test]
+    fn opaque_invis_table_resolves_every_row() {
+        let rows: Vec<_> = OPAQUE_INVIS_7029
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        assert!(!rows.is_empty());
+        assert_eq!(opaque_invis_effects().len(), rows.len());
+    }
 
     #[test]
     fn unified_time_types_share_single_canonical_definitions() {
