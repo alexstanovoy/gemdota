@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 33 — run gemdota2_cooker cook"
+        "pack schema 12 ≠ client 34 — run gemdota2_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,7 +63,25 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 33 — run gemdota2_cooker cook"
+        "pack schema 99 ≠ client 34 — run gemdota2_cooker cook"
+    );
+
+    // 2b. Previous schema 33 manifest fails immediately so stale packs never open silently.
+    let mut prior_schema = encoded.manifest.clone();
+    prior_schema[10..14].copy_from_slice(&33_u32.to_le_bytes());
+    let err = Pack::open_manifest(&prior_schema, None, None)
+        .err()
+        .expect("schema 33 must fail");
+    assert!(matches!(
+        err,
+        Error::Incompatible {
+            found: Abi { schema: 33, .. },
+            expected: CLIENT_ABI
+        }
+    ));
+    assert_eq!(
+        err.to_string(),
+        "pack schema 33 ≠ client 34 — run gemdota2_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -81,7 +99,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 33) — run gemdota2_cooker cook"
+        "pack format 14 ≠ client 13 (schema 34) — run gemdota2_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -93,7 +111,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 33 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 34 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota2_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
