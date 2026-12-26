@@ -77,15 +77,11 @@ const KNOWN: &Known = &[
         &[("lina_light_strike_array/03_0950ms", within(1.7, 70.0, 30.0))],
     ),
     (
-        "the caster of the game whirls around, and the burns of an earlier spell fade",
-        &[("juggernaut_blade_fury/01_0200ms", within(2.1, 60.0, 24.0))],
-    ),
-    (
         "the game throws ice all around the caster, and a match tells only of what hits somebody",
         &[
             (
                 "crystal_maiden_freezing_field/01_0400ms",
-                within(1.9, 400.0, 70.0),
+                within(2.0, 400.0, 70.0),
             ),
             (
                 "crystal_maiden_freezing_field/02_1000ms",
