@@ -29,6 +29,8 @@ pub struct HeroBonusContext {
     pub has_shard: bool,
     pub scepter_option: Option<u8>,
     pub shard_option: Option<u8>,
+    /// Disclosed `(cooldown_rate_bp, mana_cost_rate_bp)` of the inspected unit, when non-nominal.
+    pub cast_rates: Option<(i32, i32)>,
 }
 
 impl HeroBonusContext {
@@ -61,6 +63,7 @@ impl HeroBonusContext {
         let shard_option = owner_player
             .and_then(|p| p.upgrades)
             .and_then(|u| (u.shard_option > 0).then_some(u.shard_option));
+        let cast_rates = unit.and_then(|u| u.cast_rates);
         Self {
             hero,
             hero_level,
@@ -69,7 +72,17 @@ impl HeroBonusContext {
             has_shard,
             scepter_option,
             shard_option,
+            cast_rates,
         }
+    }
+
+    fn cooldown_rate_bp(&self) -> i32 {
+        self.cast_rates
+            .map_or(rules::NOMINAL_BP, |(cooldown, _)| cooldown)
+    }
+
+    fn mana_rate_bp(&self) -> i32 {
+        self.cast_rates.map_or(rules::NOMINAL_BP, |(_, mana)| mana)
     }
 
     /// A hero that has learned nothing and holds nothing.
@@ -224,7 +237,13 @@ pub(super) fn resolve(
                 return Some(hud::Tooltip {
                     target: target(ui, anchor)?,
                     side: edge(ui, cursor, anchor, hud::Edge::Right),
-                    body: hud::TooltipBody::Neutral(Box::new(neutral_item(ui, held, rate, art)?)),
+                    body: hud::TooltipBody::Neutral(Box::new(neutral_item(
+                        ui,
+                        held,
+                        actor.cast_rates,
+                        rate,
+                        art,
+                    )?)),
                 });
             }
             let (item_id, level, mana_cost, aim) = if index < 9 {
@@ -253,6 +272,7 @@ pub(super) fn resolve(
                     aim,
                     player_gold: None,
                     from_shop: false,
+                    cast_rates: actor.cast_rates,
                 },
                 rate,
                 art,
@@ -289,6 +309,7 @@ pub(super) fn resolve(
                     aim: None,
                     player_gold,
                     from_shop: true,
+                    cast_rates: None,
                 },
                 rate,
                 art,
@@ -706,6 +727,11 @@ fn ticks_to_secs(ticks: u32, rate: TickRate) -> u16 {
         .min(u32::from(u16::MAX)) as u16
 }
 
+fn ticks_to_ms(ticks: u32, rate: TickRate) -> u32 {
+    let hz = u64::from(rate.per_second());
+    ((u64::from(ticks) * 1000 + hz / 2) / hz).min(u64::from(u32::MAX)) as u32
+}
+
 fn ticks_to_tenths(ticks: u32, rate: TickRate) -> u32 {
     let hz = u64::from(rate.per_second());
     ((u64::from(ticks) * 10 + hz / 2) / hz)
@@ -715,6 +741,23 @@ fn ticks_to_tenths(ticks: u32, rate: TickRate) -> u32 {
 
 fn ms_to_tenths(ms: u32) -> u32 {
     (ms.saturating_add(50) / 100).max(1)
+}
+
+fn scaled_ms_to_tenths(ms: u32, cooldown_rate_bp: i32) -> u32 {
+    let scaled_ms = if cooldown_rate_bp == rules::NOMINAL_BP {
+        ms
+    } else {
+        dotaoss_core::cooldown_after(ms, cooldown_rate_bp)
+    };
+    ms_to_tenths(scaled_ms)
+}
+
+fn scaled_mana(base: i32, mana_rate_bp: i32) -> i32 {
+    if mana_rate_bp == rules::NOMINAL_BP {
+        base
+    } else {
+        dotaoss_core::cost_after(base, mana_rate_bp)
+    }
 }
 
 fn format_tenths(tenths: u32) -> String {
@@ -1303,13 +1346,15 @@ fn ability_details(
     })
 }
 
-/// The mana that an ability costs at each level, and the tenths of a second it rests after a cast.
+/// The mana that an ability costs at each level, and the tenths of a second it rests after a cast
+/// (or restores a charge for charge-based abilities), scaled by the inspected unit's cast rates.
 pub(super) fn ability_costs(
     def: &dotaoss_core::AbilityDef,
     bonus_ctx: &HeroBonusContext,
     rate: TickRate,
 ) -> (Vec<u16>, Vec<u32>) {
     let core_data = ability_data(def.key);
+    let mana_rate_bp = bonus_ctx.mana_rate_bp();
     let mut mana: Vec<u16> = if let Some(val) = core_data.and_then(|d| {
         d.values
             .iter()
@@ -1317,7 +1362,7 @@ pub(super) fn ability_costs(
     }) {
         eval_ability_value_decs(val, bonus_ctx)
             .into_iter()
-            .map(|d| d.int())
+            .map(|d| scaled_mana(d.int(), mana_rate_bp))
             .filter(|&v| v > 0)
             .map(|v| v.min(i32::from(u16::MAX)) as u16)
             .collect()
@@ -1326,13 +1371,33 @@ pub(super) fn ability_costs(
             .iter()
             .copied()
             .filter(|&v| v > 0)
+            .map(|v| scaled_mana(v, mana_rate_bp))
+            .filter(|&v| v > 0)
             .map(|v| v.min(i32::from(u16::MAX)) as u16)
             .collect()
     };
     if mana.len() > 1 && mana.iter().all(|&v| v == mana[0]) {
         mana.truncate(1);
     }
-    let mut cooldown_tenths: Vec<u32> = if let Some(val) = core_data.and_then(|d| {
+    let cd_rate_bp = bonus_ctx.cooldown_rate_bp();
+    let charge_restore_ms: Vec<u32> = dotaoss_core::ability_charges::ability_charge_spec(def.id)
+        .filter(|spec| {
+            eval_ability_value_decs(spec.capacity.value, bonus_ctx)
+                .iter()
+                .any(|d| d.0 > 0)
+        })
+        .and_then(|spec| spec.restore)
+        .map(|restore| {
+            eval_ability_value_decs(restore.value, bonus_ctx)
+                .into_iter()
+                .filter(|d| d.0 > 0)
+                .map(|d| d.0 as u32)
+                .collect()
+        })
+        .unwrap_or_default();
+    let base_cooldown_ms: Vec<u32> = if !charge_restore_ms.is_empty() {
+        charge_restore_ms
+    } else if let Some(val) = core_data.and_then(|d| {
         d.values
             .iter()
             .find(|v| v.name.eq_ignore_ascii_case("abilitycooldown"))
@@ -1340,22 +1405,26 @@ pub(super) fn ability_costs(
         eval_ability_value_decs(val, bonus_ctx)
             .into_iter()
             .filter(|d| d.0 > 0)
-            .map(|d| ms_to_tenths(d.0 as u32))
+            .map(|d| d.0 as u32)
             .collect()
     } else if !def.cooldown_ms.is_empty() {
         def.cooldown_ms
             .iter()
             .filter(|ms| ms.0 > 0)
-            .map(|ms| ms_to_tenths(ms.0))
+            .map(|ms| ms.0)
             .collect()
     } else {
         def.cooldown
             .iter()
             .copied()
             .filter(|&t| t > 0)
-            .map(|t| ticks_to_tenths(t, rate))
+            .map(|t| ticks_to_ms(t, rate))
             .collect()
     };
+    let mut cooldown_tenths: Vec<u32> = base_cooldown_ms
+        .into_iter()
+        .map(|ms| scaled_ms_to_tenths(ms, cd_rate_bp))
+        .collect();
     if cooldown_tenths.len() > 1 && cooldown_tenths.iter().all(|&v| v == cooldown_tenths[0]) {
         cooldown_tenths.truncate(1);
     }
@@ -1392,25 +1461,26 @@ pub(super) fn charge_period(
 fn neutral_item(
     ui: &Ui,
     held: &NeutralEquipmentView,
+    cast_rates: Option<(i32, i32)>,
     rate: TickRate,
     art: &TooltipArt<'_>,
 ) -> Option<hud::NeutralItem> {
     let tier = super::neutrals::tier_of(held)?;
     let first = dotaoss_core::neutral_artifact_tier(held.artifact)?;
-    let told = |id, level, mana| {
-        let mut item = item_details(ui, ItemQuery::held(id, mana), rate, art)?;
+    let told = |id, level, mana, rates| {
+        let mut item = item_details(ui, ItemQuery::held(id, mana, rates), rate, art)?;
         super::neutrals::at_level(&mut item, level);
         Some(item)
     };
     let enchantment = held.enchantment.as_ref();
-    let enchantment = enchantment.and_then(|it| told(it.item, it.level, None));
+    let enchantment = enchantment.and_then(|it| told(it.item, it.level, None, None));
     Some(hud::NeutralItem {
         part: match enchantment {
             Some(_) => hud::NeutralPart::Whole,
             None => hud::NeutralPart::Artifact,
         },
         tier,
-        item: told(held.artifact, tier - first + 1, held.mana_cost)?,
+        item: told(held.artifact, tier - first + 1, held.mana_cost, cast_rates)?,
         enchantment,
     })
 }
@@ -1424,7 +1494,7 @@ fn neutral_product(
     art: &TooltipArt<'_>,
 ) -> Option<hud::NeutralItem> {
     let level = dotaoss_core::neutral_enchantment_level(shelf.tier, item);
-    let mut item = item_details(ui, ItemQuery::held(item, None), rate, art)?;
+    let mut item = item_details(ui, ItemQuery::held(item, None, None), rate, art)?;
     super::neutrals::at_level(&mut item, level.unwrap_or(1));
     Some(hud::NeutralItem {
         part: shelf.part,
@@ -1441,11 +1511,12 @@ struct ItemQuery {
     aim: Option<Aim>,
     player_gold: Option<i32>,
     from_shop: bool,
+    cast_rates: Option<(i32, i32)>,
 }
 
 impl ItemQuery {
     /// An item that nobody would buy.
-    fn held(id: ItemId, current_mana: Option<i32>) -> Self {
+    fn held(id: ItemId, current_mana: Option<i32>, cast_rates: Option<(i32, i32)>) -> Self {
         Self {
             id,
             level: None,
@@ -1453,6 +1524,7 @@ impl ItemQuery {
             aim: None,
             player_gold: None,
             from_shop: false,
+            cast_rates,
         }
     }
 }
@@ -1514,15 +1586,30 @@ fn item_details(
     let lore = opt_token(ui, &format!("{prefix}_Lore"));
     let affected = affected_units(def.target_team, def.target_types);
     let mut mana = Vec::new();
-    let cost_mana = q.current_mana.unwrap_or(def.mana_cost);
+    let mana_rate_bp = q.cast_rates.map_or(rules::NOMINAL_BP, |(_, mana)| mana);
+    let cost_mana = q
+        .current_mana
+        .unwrap_or_else(|| scaled_mana(def.mana_cost, mana_rate_bp));
     if cost_mana > 0 {
         mana.push(cost_mana.min(i32::from(u16::MAX)) as u16);
     }
     let mut cooldown_tenths = Vec::new();
     if def.cooldown > 0 {
-        cooldown_tenths.push(ticks_to_tenths(def.cooldown, rate));
+        let cd_rate_bp = q.cast_rates.map_or(rules::NOMINAL_BP, |(cd, _)| cd);
+        cooldown_tenths.push(scaled_ms_to_tenths(
+            ticks_to_ms(def.cooldown, rate),
+            cd_rate_bp,
+        ));
     }
-    let specials = item_specials_from_core(q.id, rate, &mana, &cooldown_tenths);
+    let base_mana: Vec<u16> = (def.mana_cost > 0)
+        .then_some(def.mana_cost.min(i32::from(u16::MAX)) as u16)
+        .into_iter()
+        .collect();
+    let base_cooldown_tenths: Vec<u32> = (def.cooldown > 0)
+        .then_some(ticks_to_tenths(def.cooldown, rate))
+        .into_iter()
+        .collect();
+    let specials = item_specials_from_core(q.id, rate, &base_mana, &base_cooldown_tenths);
     let cost = (def.cost > 0).then_some(def.cost);
     let gold_deficit = if q.from_shop {
         cost.zip(q.player_gold)
@@ -2419,6 +2506,7 @@ mod tests {
                 has_shard: true,
                 scepter_option: None,
                 shard_option: None,
+                cast_rates: None,
             };
 
             for &ab_key in hdata.abilities.iter() {
@@ -2591,5 +2679,215 @@ mod tests {
             checked_scepter_shard >= 100,
             "expected >= 100 scepter/shard bonus specials verified, got {checked_scepter_shard}"
         );
+    }
+
+    #[test]
+    fn cooldown_and_mana_reduction_scale_ability_and_charge_tooltips_with_tenths() {
+        use alloc::vec;
+        let rate = TickRate::DOTA;
+        let fmt =
+            |tenths: &[u32]| -> Vec<String> { tenths.iter().copied().map(format_tenths).collect() };
+
+        // 1. Multi-level cooldowns scale every level with half-up tenths and strip trailing `.0`.
+        // Verified on build 7029: Octarine (20% -> 8000 bp), Octarine+Arcane (6000 bp),
+        // Octarine+Arcane+Feverish (5100 bp) on Berserker's Call, Battle Hunger, Culling Blade,
+        // and sub-second Counter Helix (0.3s).
+        let ability = |key: &str| {
+            dotaoss_core::ABILITIES
+                .iter()
+                .find(|def| def.key == key)
+                .expect(key)
+        };
+        let call = ability("axe_berserkers_call");
+        let hunger = ability("axe_battle_hunger");
+        let cull = ability("axe_culling_blade");
+        let helix = ability("axe_counter_helix");
+
+        let ctx_at = |cd_bp: i32, mana_bp: i32| HeroBonusContext {
+            hero: Some(HeroId::AXE),
+            hero_level: 18,
+            cast_rates: Some((cd_bp, mana_bp)),
+            ..HeroBonusContext::default()
+        };
+
+        let (mana_base, cd_base) =
+            ability_costs(call, &HeroBonusContext::of_hero(HeroId::AXE), rate);
+        assert_eq!(mana_base, vec![90, 100, 110, 120]);
+        assert_eq!(fmt(&cd_base), vec!["18", "16", "14", "12"]);
+
+        let (mana_oct, cd_oct) = ability_costs(call, &ctx_at(8_000, 10_000), rate);
+        assert_eq!(mana_oct, vec![90, 100, 110, 120]);
+        assert_eq!(fmt(&cd_oct), vec!["14.4", "12.8", "11.2", "9.6"]);
+
+        let (mana_arc, cd_arc) = ability_costs(call, &ctx_at(6_000, 7_000), rate);
+        assert_eq!(mana_arc, vec![63, 70, 77, 84]);
+        assert_eq!(fmt(&cd_arc), vec!["10.8", "9.6", "8.4", "7.2"]);
+
+        let (_, cd_fev_q) = ability_costs(call, &ctx_at(5_100, 7_000), rate);
+        assert_eq!(fmt(&cd_fev_q), vec!["9.2", "8.2", "7.1", "6.1"]);
+
+        let (_, cd_fev_w) = ability_costs(hunger, &ctx_at(5_100, 7_000), rate);
+        assert_eq!(fmt(&cd_fev_w), vec!["10.2", "7.7", "5.1", "2.6"]);
+
+        let (mana_fev_r, cd_fev_r) = ability_costs(cull, &ctx_at(5_100, 7_000), rate);
+        assert_eq!(mana_fev_r, vec![70, 87, 105]);
+        assert_eq!(fmt(&cd_fev_r), vec!["40.8", "38.3", "35.7"]);
+
+        for cd_bp in [8_000, 6_000, 5_100] {
+            let (_, cd_e) = ability_costs(helix, &ctx_at(cd_bp, 10_000), rate);
+            assert_eq!(fmt(&cd_e), vec!["0.2"]);
+        }
+
+        // 2. Flat talent cooldown reduction applies BEFORE multiplicative CDR.
+        let grave = ability("dazzle_shallow_grave");
+        let dazzle_talents = hero_data(HeroId::DAZZLE).unwrap().talents;
+        let talent_idx = dazzle_talents
+            .iter()
+            .position(|&k| k == "special_bonus_unique_dazzle_shallow_grave_cooldown")
+            .unwrap() as u8;
+        let learned = Talents {
+            bits: 1u8 << talent_idx,
+        };
+        let dazzle_ctx = |with_talent: bool, cd_bp: i32, mana_bp: i32| HeroBonusContext {
+            hero: Some(HeroId::DAZZLE),
+            hero_level: 25,
+            learned_talents: if with_talent {
+                learned
+            } else {
+                Talents::default()
+            },
+            cast_rates: Some((cd_bp, mana_bp)),
+            ..HeroBonusContext::default()
+        };
+        assert_eq!(
+            fmt(&ability_costs(grave, &dazzle_ctx(false, 10_000, 10_000), rate).1),
+            vec!["30", "26", "22", "18"]
+        );
+        assert_eq!(
+            fmt(&ability_costs(grave, &dazzle_ctx(false, 8_000, 10_000), rate).1),
+            vec!["24", "20.8", "17.6", "14.4"]
+        );
+        assert_eq!(
+            fmt(&ability_costs(grave, &dazzle_ctx(true, 10_000, 10_000), rate).1),
+            vec!["27", "23", "19", "15"]
+        );
+        assert_eq!(
+            fmt(&ability_costs(grave, &dazzle_ctx(true, 8_000, 10_000), rate).1),
+            vec!["21.6", "18.4", "15.2", "12"]
+        );
+        let (grave_mana, grave_cd) = ability_costs(grave, &dazzle_ctx(true, 6_000, 7_000), rate);
+        assert_eq!(grave_mana, vec![63, 70, 77, 84]);
+        assert_eq!(fmt(&grave_cd), vec!["16.2", "13.8", "11.4", "9"]);
+
+        // 3. Charge-based abilities show scaled charge restore time in the cooldown bar
+        // while keeping base KV `AbilityChargeRestoreTime` specials unscaled.
+        let shrapnel = ability("sniper_shrapnel");
+        let (shrap_mana, shrap_cd) = ability_costs(
+            shrapnel,
+            &HeroBonusContext {
+                hero: Some(HeroId::SNIPER),
+                cast_rates: Some((6_000, 7_000)),
+                ..HeroBonusContext::default()
+            },
+            rate,
+        );
+        assert_eq!(shrap_mana, vec![52]);
+        assert_eq!(fmt(&shrap_cd), vec!["21"]);
+        let shrap_specials = ability_specials_from_core(
+            shrapnel.key,
+            &HeroBonusContext {
+                hero: Some(HeroId::SNIPER),
+                cast_rates: Some((6_000, 7_000)),
+                ..HeroBonusContext::default()
+            },
+            &shrap_mana,
+            &shrap_cd,
+        );
+        let base_restore = shrap_specials
+            .iter()
+            .find(|s| s.name.as_ref() == "abilitychargerestoretime")
+            .unwrap();
+        assert_eq!(base_restore.levels.as_slice(), &[Arc::from("35")]);
+
+        let astral = ability("void_spirit_astral_step");
+        assert_eq!(
+            fmt(&ability_costs(
+                astral,
+                &HeroBonusContext::of_hero(HeroId::VOID_SPIRIT),
+                rate
+            )
+            .1),
+            vec!["25", "20", "15"]
+        );
+        assert_eq!(
+            fmt(&ability_costs(
+                astral,
+                &HeroBonusContext {
+                    hero: Some(HeroId::VOID_SPIRIT),
+                    cast_rates: Some((8_000, 10_000)),
+                    ..HeroBonusContext::default()
+                },
+                rate,
+            )
+            .1),
+            vec!["20", "16", "12"]
+        );
+        assert_eq!(
+            fmt(&ability_costs(
+                astral,
+                &HeroBonusContext {
+                    hero: Some(HeroId::VOID_SPIRIT),
+                    cast_rates: Some((6_000, 7_000)),
+                    ..HeroBonusContext::default()
+                },
+                rate,
+            )
+            .1),
+            vec!["15", "12", "9"]
+        );
+
+        let purge = ability("shadow_demon_demonic_purge");
+        assert_eq!(
+            fmt(&ability_costs(
+                purge,
+                &HeroBonusContext {
+                    hero: Some(HeroId::SHADOW_DEMON),
+                    has_scepter: true,
+                    cast_rates: Some((8_000, 10_000)),
+                    ..HeroBonusContext::default()
+                },
+                rate,
+            )
+            .1),
+            vec!["56", "52", "48"]
+        );
+    }
+
+    #[test]
+    fn item_cooldown_scaling_rounds_half_up_to_tenths_and_strips_trailing_zero() {
+        let rate = TickRate::DOTA;
+        let scaled = |key: &str, cd_bp: i32| -> Option<String> {
+            let id = dotaoss_core::item_by_key(key)?;
+            let def = dotaoss_core::item_def(id)?;
+            (def.cooldown > 0)
+                .then(|| format_tenths(scaled_ms_to_tenths(ticks_to_ms(def.cooldown, rate), cd_bp)))
+        };
+        assert_eq!(scaled("item_blink", 10_000).as_deref(), Some("15"));
+        assert_eq!(scaled("item_blink", 8_000).as_deref(), Some("12"));
+        assert_eq!(scaled("item_blink", 7_500).as_deref(), Some("11.3"));
+        assert_eq!(scaled("item_blink", 6_000).as_deref(), Some("9"));
+        assert_eq!(scaled("item_black_king_bar", 8_000).as_deref(), Some("76"));
+        assert_eq!(scaled("item_black_king_bar", 6_000).as_deref(), Some("57"));
+        assert_eq!(scaled("item_force_staff", 8_000).as_deref(), Some("15.2"));
+        assert_eq!(scaled("item_force_staff", 6_000).as_deref(), Some("11.4"));
+        assert_eq!(scaled("item_refresher", 6_000).as_deref(), Some("108"));
+        assert_eq!(scaled("item_tpscroll", 8_000).as_deref(), Some("64"));
+        assert_eq!(scaled("item_tpscroll", 6_000).as_deref(), Some("48"));
+        assert_eq!(
+            scaled("item_psychic_headband", 5_100).as_deref(),
+            Some("7.1")
+        );
+        assert_eq!(scaled("item_hand_of_midas", 6_000), None);
+        assert_eq!(scaled("item_consecrated_wraps", 6_000), None);
     }
 }
