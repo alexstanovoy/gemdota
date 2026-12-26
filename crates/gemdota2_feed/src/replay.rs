@@ -220,13 +220,25 @@ impl Recording {
         reposition: Reposition,
         on_tick: &mut impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
+        /// Look back slightly before `target_tick` when choosing the resume keyframe so recent
+        /// short-window cast facts (e.g. instant or fast casts still playing their clip) rebuild
+        /// identically on a direct seek as during continuous playback.
+        const SEEK_LOOKBACK_TICKS: u32 = 64;
         let target_tick = reposition.tick.index();
+        let lookback_tick = target_tick.saturating_sub(SEEK_LOOKBACK_TICKS);
         let keyframe = self
             .keyframes
             .iter()
             .copied()
-            .filter(|&(tick, _)| tick <= target_tick)
+            .filter(|&(tick, _)| tick <= lookback_tick)
             .max_by_key(|&(tick, _)| tick)
+            .or_else(|| {
+                self.keyframes
+                    .iter()
+                    .copied()
+                    .filter(|&(tick, _)| tick <= target_tick)
+                    .min_by_key(|&(tick, _)| tick)
+            })
             .map(|(_, offset)| offset);
         self.stream = StreamState::open(&self.bytes, keyframe, reposition.perspective)?;
         let finished = self.stream.drain_through(target_tick, |msg| {

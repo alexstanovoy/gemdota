@@ -70,9 +70,9 @@ pub mod api {
     };
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, LatchedRun,
-        Occurrence, Perspective, ScanState, SceneBatch, SceneReader, SightCircle, TickContext,
-        UnitSample, Windup, World, WorldError, WorldFrame, ability_key, collect_perspective_sight,
-        unit_controllable_by,
+        Occurrence, Perspective, RecentCast, ScanState, SceneBatch, SceneReader, SightCircle,
+        TickContext, UnitSample, Windup, World, WorldError, WorldFrame, ability_key,
+        collect_perspective_sight, is_cycloned, unit_controllable_by,
     };
     pub use dotaoss_core::ShopAccess;
     pub const PRODUCT_SAFE: bool =

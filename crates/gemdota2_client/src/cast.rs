@@ -35,7 +35,8 @@ use gemdota2_draw::{
     overlay::srgb_to_linear,
 };
 use gemdota2_engine::api::{
-    ClientApp, PickMesh, Picker, TerrainGrid, TickContext, UnitSample, WorldFrame, ability_key,
+    ClientApp, PickMesh, Picker, RecentCast, TerrainGrid, TickContext, UnitSample, WorldFrame,
+    ability_key,
 };
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -269,6 +270,7 @@ enum ActionKind {
     },
     Cast {
         ability: AbilityId,
+        began: i64,
         recovery: bool,
     },
     Channel {
@@ -454,21 +456,6 @@ pub struct ActorAnim {
     attack_attachment: &'static str,
     /// The animation of that swing as it is seen, once it has let go.
     throw: Option<Timing>,
-    /// Last `EventKind::AbilityCast` occurrence already consumed for instant/fast casts.
-    last_cast_occurrence: Option<u64>,
-    /// Last `(ability, time)` driven through `CastPoint`/`CastBackswing` so `IdleMove` never
-    /// restarts a spell that already played its cast windup.
-    last_cast_driven: Option<(AbilityId, GameTime)>,
-    /// End time for an already-started base-slot cast clip continuing while standing still.
-    instant_cast_until: Option<GameTime>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct RecentCast {
-    ability: AbilityId,
-    level: u32,
-    cast_time: GameTime,
-    occurrence: u64,
 }
 
 /// Reference to one live animated actor and its staged wearable merge links for GPU submission.
@@ -510,9 +497,6 @@ impl ActorAnim {
             cues: Vec::new(),
             attack_attachment: ATTACK_ATTACHMENT,
             throw: None,
-            last_cast_occurrence: None,
-            last_cast_driven: None,
-            instant_cast_until: None,
         }
     }
 
@@ -530,9 +514,6 @@ impl ActorAnim {
         self.action = None;
         self.constant_started = false;
         self.last_time = GameTime(i64::MIN);
-        self.last_cast_occurrence = None;
-        self.last_cast_driven = None;
-        self.instant_cast_until = None;
     }
 
     fn next_draw_key(&mut self, entity: EntityId, role: u32) -> AnimDrawKey {
@@ -730,6 +711,7 @@ impl ActorAnim {
             rate,
             elapsed_beats,
             beats_per_second,
+            tick,
             recovery,
             ..
         } = step;
@@ -737,15 +719,17 @@ impl ActorAnim {
         let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
         let timing = Timing { at, age, rate };
         let backswing_elapsed = Span(u32::try_from(elapsed_micros).unwrap_or(u32::MAX));
+        let beats_per_tick = u64::from(dotaoss_core::BEATS_PER_TICK).max(1);
+        let started_tick = tick
+            .saturating_sub(i64::try_from(u64::from(elapsed_beats) / beats_per_tick).unwrap_or(0));
         let is_instant_cast = |ab: AbilityId, level: u32| {
             rig.cast_bindings
                 .get(ability_key(ab))
                 .and_then(|b| b.cast_point(level))
                 .is_none_or(|p| p.0 == 0)
         };
-        let fresh_recent = recent_cast.filter(|rc| {
-            at.0 >= rc.cast_time.0 && at.0.saturating_sub(rc.cast_time.0) <= 1_500_000
-        });
+        let fresh_recent = recent_cast
+            .filter(|rc| at.0 >= rc.start_us && at.0.saturating_sub(rc.start_us) <= 1_500_000);
         let ability = obs.cast.and_then(|c| c.ability).or_else(|| {
             recovery
                 .then(|| {
@@ -761,15 +745,12 @@ impl ActorAnim {
                 Some((
                     ActionKind::Cast {
                         ability: prev,
+                        began,
                         recovery: prev_rec,
                     },
                     active,
                 )),
             ) if prev == ab && (recovery || !prev_rec) => {
-                self.last_cast_driven = Some((ab, at));
-                if let Some(rc) = fresh_recent.filter(|rc| rc.ability == ab) {
-                    self.last_cast_occurrence = Some(rc.occurrence);
-                }
                 if recovery && !prev_rec {
                     match active.enter_recovery(
                         &mut self.animator,
@@ -783,6 +764,7 @@ impl ActorAnim {
                     self.action = Some((
                         ActionKind::Cast {
                             ability: ab,
+                            began,
                             recovery: true,
                         },
                         active,
@@ -792,15 +774,25 @@ impl ActorAnim {
             }
             (Some(ab), _) => {
                 self.stop_active_action(timing.at, pose_errors);
-                self.last_cast_driven = Some((ab, at));
+                let matching_recent = fresh_recent.filter(|rc| rc.ability == ab);
                 let level = obs.abilities.iter().find(|slot| slot.id == ab).map_or_else(
-                    || fresh_recent.map_or(1, |rc| rc.level),
+                    || matching_recent.map_or(1, |rc| rc.level),
                     |slot| u32::from(slot.level.unwrap_or(1).max(1)),
                 );
-                if let Some(rc) = fresh_recent.filter(|rc| rc.ability == ab) {
-                    self.last_cast_occurrence = Some(rc.occurrence);
-                }
-                let key = self.next_draw_key(obs.id, 10);
+                let (began, start_timing) = if recovery && let Some(rc) = matching_recent {
+                    let elapsed = u64::try_from(at.0.saturating_sub(rc.start_us)).unwrap_or(0);
+                    (
+                        rc.start_tick,
+                        Timing {
+                            at,
+                            age: Age::from_micros(elapsed).unwrap_or(Age::ZERO),
+                            rate,
+                        },
+                    )
+                } else {
+                    (started_tick, timing)
+                };
+                let key = draw_key(obs.id, 10, began as u64);
                 if let Ok(active) = rig.cast_bindings.start(
                     &mut self.animator,
                     CastFact {
@@ -808,31 +800,18 @@ impl ActorAnim {
                         stage: CastStage::Windup(level),
                         modifiers: mods,
                         key,
-                        time: ActionTime::Elapsed(timing),
+                        time: ActionTime::Elapsed(start_timing),
                     },
                 ) {
                     self.bump_program();
                     let owns_base = active.handle.slot() == Slot::Base;
                     if owns_base {
                         self.base_mode = BaseMode::None;
-                        // A 0s-cast-point spell starts directly in CastBackswing; let its
-                        // full one-shot clip finish smoothly if the hero stands still.
-                        if recovery {
-                            let clip_dur = self
-                                .animator
-                                .current(Slot::Base)
-                                .map_or(500_000_i64, |seg| i64::from(seg.duration.0));
-                            let start_t = fresh_recent
-                                .filter(|rc| rc.ability == ab)
-                                .map_or(at.0, |rc| rc.cast_time.0);
-                            self.instant_cast_until = Some(GameTime(
-                                start_t.saturating_add(clip_dur.clamp(150_000, 1_500_000)),
-                            ));
-                        }
                     }
                     self.action = Some((
                         ActionKind::Cast {
                             ability: ab,
+                            began,
                             recovery,
                         },
                         active,
@@ -847,15 +826,12 @@ impl ActorAnim {
                 Some((
                     ActionKind::Cast {
                         ability: prev,
+                        began,
                         recovery: prev_rec,
                     },
                     active,
                 )),
             ) if recovery => {
-                self.last_cast_driven = Some((prev, at));
-                if let Some(rc) = fresh_recent.filter(|rc| rc.ability == prev) {
-                    self.last_cast_occurrence = Some(rc.occurrence);
-                }
                 if !prev_rec {
                     match active.enter_recovery(
                         &mut self.animator,
@@ -869,6 +845,7 @@ impl ActorAnim {
                     self.action = Some((
                         ActionKind::Cast {
                             ability: prev,
+                            began,
                             recovery: true,
                         },
                         active,
@@ -1438,6 +1415,19 @@ impl ActorAnim {
                 return;
             }
         }
+        if !voluntary_leap && let Some(leap_ability) = leap_effect_ability(obs) {
+            voluntary_leap = true;
+            if let Some(act) = resolve_leap_activity(rig, leap_ability) {
+                self.force_base(
+                    obs.id,
+                    (BaseMode::Leap(leap_ability), Some(act), Phase::Cast),
+                    mods,
+                    at,
+                    pose_errors,
+                );
+                return;
+            }
+        }
         if is_perched_effect(obs)
             && let Some(perch) = rig.activities.perch.or(rig.activities.idle)
         {
@@ -1483,50 +1473,41 @@ impl ActorAnim {
         let [from, to] = unit.bracket();
         let is_moving = latched.is_some() || from.xy != to.xy;
         let action_owns_base = match phase {
-            UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => {
-                if phase == UnitActionPhase::CastPoint {
-                    self.instant_cast_until = None;
-                }
-                self.drive_cast_phase(
-                    rig,
-                    obs,
-                    mods,
-                    ActionStep {
-                        at,
-                        rate,
-                        elapsed_beats,
-                        beats_per_second,
-                        tick,
-                        tick_rate,
-                        map_id,
-                        recovery: phase == UnitActionPhase::CastBackswing,
-                    },
-                    recent_cast,
-                    pose_errors,
-                )
-            }
-            UnitActionPhase::Channel => {
-                self.instant_cast_until = None;
-                self.drive_channel_phase(
-                    rig,
-                    obs,
-                    mods,
-                    ActionStep {
-                        at,
-                        rate,
-                        elapsed_beats,
-                        beats_per_second,
-                        tick,
-                        tick_rate,
-                        map_id,
-                        recovery: false,
-                    },
-                    pose_errors,
-                )
-            }
-            UnitActionPhase::AttackWindup | UnitActionPhase::AttackBackswing => {
-                self.instant_cast_until = None;
-                self.drive_attack_phase(
+            UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => self.drive_cast_phase(
+                rig,
+                obs,
+                mods,
+                ActionStep {
+                    at,
+                    rate,
+                    elapsed_beats,
+                    beats_per_second,
+                    tick,
+                    tick_rate,
+                    map_id,
+                    recovery: phase == UnitActionPhase::CastBackswing,
+                },
+                recent_cast,
+                pose_errors,
+            ),
+            UnitActionPhase::Channel => self.drive_channel_phase(
+                rig,
+                obs,
+                mods,
+                ActionStep {
+                    at,
+                    rate,
+                    elapsed_beats,
+                    beats_per_second,
+                    tick,
+                    tick_rate,
+                    map_id,
+                    recovery: false,
+                },
+                pose_errors,
+            ),
+            UnitActionPhase::AttackWindup | UnitActionPhase::AttackBackswing => self
+                .drive_attack_phase(
                     rig,
                     windups,
                     obs,
@@ -1542,8 +1523,7 @@ impl ActorAnim {
                         recovery: phase == UnitActionPhase::AttackBackswing,
                     },
                     pose_errors,
-                )
-            }
+                ),
             UnitActionPhase::IdleMove => {
                 let timing = Timing {
                     at,
@@ -1551,80 +1531,34 @@ impl ActorAnim {
                     rate,
                 };
                 if self.go_on_gesturing(rig, (obs.id, frame.tethers()), mods, timing) {
-                    self.instant_cast_until = None;
-                    if let Some(rc) = recent_cast
-                        && self.last_cast_driven.is_some_and(|(ab, t)| {
-                            ab == rc.ability && rc.cast_time.0.abs_diff(t.0) <= 500_000
-                        })
-                    {
-                        self.last_cast_occurrence = Some(rc.occurrence);
-                    }
                     false
-                } else if let Some(rc) = recent_cast.filter(|rc| {
-                    self.last_cast_occurrence != Some(rc.occurrence)
-                        && at.0 >= rc.cast_time.0
-                        && at.0.saturating_sub(rc.cast_time.0) <= 1_500_000
-                }) {
-                    self.last_cast_occurrence = Some(rc.occurrence);
-                    let already_driven = self.last_cast_driven.is_some_and(|(ab, t)| {
-                        ab == rc.ability && rc.cast_time.0.abs_diff(t.0) <= 500_000
-                    });
-                    if already_driven {
-                        // A cast that already played its CastPoint (e.g. an IGNORE_BACKSWING
-                        // ability like Invoker Sun Strike) must never restart from frame 0;
-                        // if its brief windup clip is still active on Slot::Base while the
-                        // unit stands still, let the active clip finish in-place.
-                        let is_fast_cast = rig
-                            .cast_bindings
-                            .get(ability_key(rc.ability))
-                            .and_then(|b| b.cast_point(rc.level))
-                            .is_none_or(|p| p.0 <= 100_000);
-                        let continue_active = !is_moving
-                            && is_fast_cast
-                            && matches!(
-                                self.action,
-                                Some((ActionKind::Cast { ability: prev, .. }, active))
-                                    if prev == rc.ability && active.handle.slot() == Slot::Base
-                            );
-                        if continue_active {
-                            let remaining_us = self
-                                .animator
-                                .current(Slot::Base)
-                                .map_or(0_i64, |seg| {
-                                    let age_us = seg.timing.age_at(at).map_or(0, |a| a.micros());
-                                    i64::from(seg.duration.0)
-                                        .saturating_sub(i64::try_from(age_us).unwrap_or(0))
-                                })
-                                .clamp(0, 1_500_000);
-                            if remaining_us > 0 {
-                                self.instant_cast_until =
-                                    Some(GameTime(at.0.saturating_add(remaining_us)));
-                                true
-                            } else {
-                                self.instant_cast_until = None;
-                                self.stop_active_action(at, pose_errors);
-                                false
-                            }
-                        } else {
-                            self.instant_cast_until = None;
-                            self.stop_active_action(at, pose_errors);
-                            false
-                        }
-                    } else if !is_moving
-                        && rig
-                            .cast_bindings
-                            .get(ability_key(rc.ability))
-                            .and_then(|b| b.cast_point(rc.level))
-                            .is_none_or(|p| p.0 == 0)
+                } else if let Some(rc) = recent_cast
+                    && !is_moving
+                    && obs.pos == rc.cast_pos
+                    && let key = draw_key(obs.id, 10, rc.start_tick as u64)
+                    && fast_cast_active(rig, self.animator.drivers(), rc, mods, key, at, rate)
+                {
+                    if let Some((
+                        ActionKind::Cast {
+                            ability: prev,
+                            began,
+                            ..
+                        },
+                        active,
+                    )) = self.action
+                        && prev == rc.ability
+                        && began == rc.start_tick
                     {
+                        active.handle.slot() == Slot::Base
+                    } else {
+                        self.stop_active_action(at, pose_errors);
                         let elapsed_us =
-                            u64::try_from(at.0.saturating_sub(rc.cast_time.0)).unwrap_or(0);
+                            u64::try_from(at.0.saturating_sub(rc.start_us)).unwrap_or(0);
                         let cast_timing = Timing {
                             at,
                             age: Age::from_micros(elapsed_us).unwrap_or(Age::ZERO),
                             rate,
                         };
-                        let key = self.next_draw_key(obs.id, 10);
                         if let Ok(active) = rig.cast_bindings.start(
                             &mut self.animator,
                             CastFact {
@@ -1639,40 +1573,21 @@ impl ActorAnim {
                             let owns_base = active.handle.slot() == Slot::Base;
                             if owns_base {
                                 self.base_mode = BaseMode::None;
-                                let clip_dur = self
-                                    .animator
-                                    .current(Slot::Base)
-                                    .map_or(500_000_i64, |seg| i64::from(seg.duration.0));
-                                self.instant_cast_until = Some(GameTime(
-                                    rc.cast_time
-                                        .0
-                                        .saturating_add(clip_dur.clamp(150_000, 1_500_000)),
-                                ));
                             }
                             self.action = Some((
                                 ActionKind::Cast {
                                     ability: rc.ability,
+                                    began: rc.start_tick,
                                     recovery: true,
                                 },
                                 active,
                             ));
                             owns_base
                         } else {
-                            self.stop_active_action(at, pose_errors);
                             false
                         }
-                    } else {
-                        self.instant_cast_until = None;
-                        self.stop_active_action(at, pose_errors);
-                        false
                     }
-                } else if !is_moving
-                    && self.instant_cast_until.is_some_and(|until| at < until)
-                    && matches!(self.action, Some((ActionKind::Cast { .. }, active)) if active.handle.slot() == Slot::Base)
-                {
-                    true
                 } else {
-                    self.instant_cast_until = None;
                     self.stop_active_action(at, pose_errors);
                     false
                 }
@@ -2188,7 +2103,6 @@ pub struct Cast {
     anims: BTreeMap<EntityId, ActorAnim>,
     unit_meta: BTreeMap<EntityId, CorpseUnitMeta>,
     corpses: BTreeMap<EntityId, CorpseState>,
-    recent_casts: BTreeMap<EntityId, RecentCast>,
     last_observed_epoch: Option<u64>,
     last_observed_time: Option<GameTime>,
     attempted: BTreeSet<Look>,
@@ -2211,7 +2125,6 @@ impl Cast {
         self.anims.clear();
         self.unit_meta.clear();
         self.corpses.clear();
-        self.recent_casts.clear();
         self.last_observed_epoch = None;
         self.last_observed_time = None;
         self.attempted.clear();
@@ -2227,7 +2140,6 @@ impl Cast {
         self.anims.clear();
         self.unit_meta.clear();
         self.corpses.clear();
-        self.recent_casts.clear();
         self.last_observed_epoch = None;
         self.last_observed_time = None;
         self.actors_capped = 0;
@@ -2256,7 +2168,6 @@ impl Cast {
         if self.last_observed_epoch.is_some_and(|prev| prev != epoch) || jumped_back {
             self.unit_meta.clear();
             self.corpses.clear();
-            self.recent_casts.clear();
         }
         self.last_observed_epoch = Some(epoch);
         if let Some(gt) = game_time {
@@ -2264,31 +2175,8 @@ impl Cast {
         }
 
         if let Some(death_time) = game_time {
-            self.recent_casts
-                .retain(|_, rc| death_time.0.saturating_sub(rc.cast_time.0) <= 2_000_000);
             for fact in ctx.facts() {
                 match fact.event() {
-                    EventKind::AbilityCast {
-                        caster,
-                        ability,
-                        level,
-                        ..
-                    } => {
-                        if !self.recent_casts.contains_key(caster)
-                            && self.recent_casts.len() >= MAX_TRACKED_UNIT_META
-                        {
-                            self.recent_casts.pop_first();
-                        }
-                        self.recent_casts.insert(
-                            *caster,
-                            RecentCast {
-                                ability: *ability,
-                                level: u32::from(level.unwrap_or(1).max(1)),
-                                cast_time: death_time,
-                                occurrence: fact.occurrence().id(),
-                            },
-                        );
-                    }
                     EventKind::UnitRespawned { unit, .. } => {
                         self.corpses.remove(unit);
                     }
@@ -2468,10 +2356,13 @@ impl Cast {
         self.forms.of(unit, known, has_scepter, frame.night())
     }
 
-    /// What `unit` is drawn as: its form as soon as that can be drawn.
+    /// What `unit` is drawn as: its copied form (e.g. Morphling wearing another hero's body) or
+    /// its own alternate form as soon as that can be drawn.
     fn look_of(&self, unit: &UnitView, frame: &WorldFrame<'_>) -> Option<Look> {
-        let template = unit.template?;
-        let form = self.form_of(unit, frame).map(|form| form.appearance);
+        let template = displayed_template_of(unit, frame.players())?;
+        let form = (Some(template) == unit.template)
+            .then(|| self.form_of(unit, frame).map(|form| form.appearance))
+            .flatten();
         let look = Look { template, form };
         if self.rigs.contains_key(&look) {
             return Some(look);
@@ -2781,7 +2672,8 @@ impl Cast {
                 if unit.observation().hero.is_some() != heroes_only {
                     continue;
                 }
-                let Some(template) = unit.observation().template else {
+                let Some(template) = displayed_template_of(unit.observation(), frame.players())
+                else {
                     continue;
                 };
                 let chosen_key = template
@@ -2927,7 +2819,7 @@ impl Cast {
                 *anim = ActorAnim::new(look, key, rig);
             }
             let meta = combat_meta_of(look.template, combat_meta);
-            let recent_cast = self.recent_casts.get(&obs.id).copied();
+            let recent_cast = frame.recent_cast(obs.id);
             anim.drive(
                 (rig, meta),
                 &unit,
@@ -3136,10 +3028,12 @@ impl Cast {
                     let mesh_z = Fixed {
                         raw: z.raw.saturating_add(lift_q16),
                     };
-                    if picker
-                        .consider(obs.id, mesh, sampler.local(), mesh_z)
-                        .is_err()
-                    {
+                    let pick_result = if Some(look.template) == obs.template {
+                        picker.consider(obs.id, mesh, sampler.local(), mesh_z)
+                    } else {
+                        picker.consider_form(obs.id, mesh, sampler.local(), mesh_z)
+                    };
+                    if pick_result.is_err() {
                         *pick_errors = pick_errors.saturating_add(1);
                     } else {
                         picked_with_mesh = true;
@@ -3147,8 +3041,7 @@ impl Cast {
                 }
             }
             if !picked_with_mesh {
-                let meta = obs
-                    .template
+                let meta = displayed_template_of(obs, frame.players())
                     .and_then(|t| t.key())
                     .and_then(|k| combat_meta.get(k));
                 let radius_i32 = meta
@@ -3424,6 +3317,7 @@ const AIRBORNE_POSES_TABLE: &str = include_str!("../data/airborne_poses_7029.tsv
 
 struct AirbornePoses {
     perch_effects: Vec<dotaoss_proto::EffectId>,
+    leap_effects: Vec<(dotaoss_proto::EffectId, AbilityId)>,
     leaps: Vec<AbilityId>,
     self_leaps: Vec<AbilityId>,
     leap_activities: BTreeMap<AbilityId, &'static str>,
@@ -3433,6 +3327,7 @@ fn airborne_poses() -> &'static AirbornePoses {
     static POSES: std::sync::OnceLock<AirbornePoses> = std::sync::OnceLock::new();
     POSES.get_or_init(|| {
         let mut perch_effects = Vec::new();
+        let mut leap_effects = Vec::new();
         let mut leaps = Vec::new();
         let mut self_leaps = Vec::new();
         let mut leap_activities = BTreeMap::new();
@@ -3449,6 +3344,14 @@ fn airborne_poses() -> &'static AirbornePoses {
                 "perch_effect" => {
                     if let Some(id) = dotaoss_proto::EffectId::from_key(key) {
                         perch_effects.push(id);
+                    }
+                }
+                "leap_effect" => {
+                    if let (Some(eid), Some(aid)) = (
+                        dotaoss_proto::EffectId::from_key(key),
+                        AbilityId::from_key(act),
+                    ) {
+                        leap_effects.push((eid, aid));
                     }
                 }
                 "leap" => {
@@ -3471,14 +3374,33 @@ fn airborne_poses() -> &'static AirbornePoses {
             }
         }
         perch_effects.sort_unstable();
+        leap_effects.sort_unstable_by_key(|&(eid, _)| eid);
         leaps.sort_unstable();
         self_leaps.sort_unstable();
         AirbornePoses {
             perch_effects,
+            leap_effects,
             leaps,
             self_leaps,
             leap_activities,
         }
+    })
+}
+
+fn leap_effect_ability(obs: &UnitView) -> Option<AbilityId> {
+    if obs
+        .effects
+        .iter()
+        .any(|e| dotaoss_core::lifts_as_cyclone(e.id))
+    {
+        return None;
+    }
+    let table = &airborne_poses().leap_effects;
+    obs.effects.iter().find_map(|e| {
+        table
+            .binary_search_by_key(&e.id, |&(eid, _)| eid)
+            .ok()
+            .map(|i| table[i].1)
     })
 }
 
@@ -3851,6 +3773,152 @@ fn hidden_body_effects() -> &'static [dotaoss_proto::EffectId] {
     })
 }
 
+/// Whether `rc` is an active instant/near-instant cast (`cast_point <= 50ms`) whose one-shot clip
+/// has not yet finished at `at`. Stateless so live playback and direct replay seeks agree identically.
+fn fast_cast_active(
+    rig: &ActorRig,
+    drivers: &gemdota2_anim::PoseInputs,
+    rc: RecentCast,
+    mods: &[ModifierId],
+    key: AnimDrawKey,
+    at: GameTime,
+    rate: Rate,
+) -> bool {
+    if at.0 < rc.start_us {
+        return false;
+    }
+    let Some(bound) = rig.cast_bindings.get(ability_key(rc.ability)) else {
+        return false;
+    };
+    if bound.cast_point(rc.level).is_some_and(|p| p.0 > 50_000) {
+        return false;
+    }
+    let ActivityLink::Model(act) = bound.cast else {
+        return false;
+    };
+    let Some(seq) = rig.graph.select(act, mods, key) else {
+        return false;
+    };
+    let Some(dur) = rig.graph.duration(seq, drivers) else {
+        return false;
+    };
+    let limit_us = u64::from(dur.0).clamp(150_000, 1_500_000);
+    let combined_rate = Rate::ratio(
+        u64::from(rate.clip) * u64::from(bound.playback.clip),
+        u64::from(rate.game.get()) * u64::from(bound.playback.game.get()),
+    )
+    .unwrap_or(rate);
+    Timing {
+        at: GameTime(rc.start_us),
+        age: Age::ZERO,
+        rate: combined_rate,
+    }
+    .age_at(at)
+    .is_some_and(|age| age.micros() < limit_us)
+}
+
+const HERO_MIMIC_7029: &str = include_str!("../data/hero_mimic_7029.tsv");
+
+struct HeroMimicTable {
+    effects: Vec<dotaoss_proto::EffectId>,
+    skip_abilities: Vec<AbilityId>,
+}
+
+fn hero_mimic_table() -> &'static HeroMimicTable {
+    static TABLE: std::sync::OnceLock<HeroMimicTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut effects = Vec::new();
+        let mut skip_abilities = Vec::new();
+        for line in HERO_MIMIC_7029.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut cols = line.split('\t');
+            let (Some(kind), Some(key)) = (cols.next(), cols.next()) else {
+                continue;
+            };
+            match kind.trim() {
+                "effect" => {
+                    if let Some(id) = dotaoss_proto::EffectId::from_key(key.trim()) {
+                        effects.push(id);
+                    }
+                }
+                "skip_ability" => {
+                    if let Some(id) = AbilityId::from_key(key.trim()) {
+                        skip_abilities.push(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        effects.sort_unstable();
+        effects.dedup();
+        skip_abilities.sort_unstable();
+        skip_abilities.dedup();
+        HeroMimicTable {
+            effects,
+            skip_abilities,
+        }
+    })
+}
+
+/// Visual `UnitTemplateId` for `unit`: when a unit carries a hero-mimic modifier and is currently
+/// wearing another hero's copied basic abilities in its HUD, resolves that copied hero's template
+/// so the 3D world body, hitbox, and 3D HUD portrait show the copied hero while HUD/overhead/minimap
+/// identity stays on the caster.
+#[must_use]
+pub(crate) fn displayed_template_of(
+    unit: &UnitView,
+    players: &[PlayerView],
+) -> Option<UnitTemplateId> {
+    let base = unit.template?;
+    let mimic = hero_mimic_table();
+    if !unit
+        .effects
+        .iter()
+        .any(|e| mimic.effects.binary_search(&e.id).is_ok())
+    {
+        return Some(base);
+    }
+    let own_hero = unit.hero;
+    let own_abilities = own_hero
+        .and_then(dotaoss_core::hero_def)
+        .map_or(&[][..], |def| def.abilities);
+    let mut copied_candidate: Option<AbilityId> = None;
+    for slot in unit.abilities.iter().take(3) {
+        let ab = slot.id;
+        if !slot.visible
+            || mimic.skip_abilities.binary_search(&ab).is_ok()
+            || dotaoss_core::ABILITIES
+                .get(usize::from(ab.0))
+                .is_none_or(|info| info.every_unit)
+            || dotaoss_core::ability_def(ab).is_none_or(|def| def.hidden || def.ultimate)
+        {
+            continue;
+        }
+        if own_abilities.contains(&ab) {
+            return Some(base);
+        }
+        copied_candidate.get_or_insert(ab);
+    }
+    let copied_ab = copied_candidate?;
+    let copied_hero = players
+        .iter()
+        .map(|p| p.hero)
+        .filter(|&h| Some(h) != own_hero)
+        .filter_map(dotaoss_core::hero_def)
+        .find(|def| def.abilities.contains(&copied_ab))
+        .or_else(|| {
+            dotaoss_core::HEROES
+                .iter()
+                .find(|def| Some(def.id) != own_hero && def.abilities.contains(&copied_ab))
+        });
+    copied_hero
+        .and_then(|def| UnitTemplateId::of_key(def.key))
+        .or(Some(base))
+}
+
 /// Whether anything of a unit stands in the world. One that is banished or hidden for a while has
 /// neither a model nor a shadow nor a ring there.
 #[must_use]
@@ -4204,7 +4272,7 @@ mod bonemerge_tests {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
         {
             let mut cols = line.split('\t');
-            let (kind, key, _) = (
+            let (kind, key, act) = (
                 cols.next().unwrap(),
                 cols.next().unwrap(),
                 cols.next().unwrap(),
@@ -4214,6 +4282,11 @@ mod bonemerge_tests {
                     dotaoss_proto::EffectId::from_key(key).is_some(),
                     "unknown effect key in airborne_poses_7029.tsv: {key}"
                 ),
+                "leap_effect" => assert!(
+                    dotaoss_proto::EffectId::from_key(key).is_some()
+                        && AbilityId::from_key(act).is_some(),
+                    "unknown leap_effect entry in airborne_poses_7029.tsv: {key} -> {act}"
+                ),
                 "leap" | "self_leap" => assert!(
                     AbilityId::from_key(key).is_some(),
                     "unknown ability key in airborne_poses_7029.tsv: {key}"
@@ -4221,6 +4294,9 @@ mod bonemerge_tests {
                 other => panic!("unknown airborne_poses_7029.tsv kind: {other}"),
             }
         }
+        let mimic = hero_mimic_table();
+        assert!(!mimic.effects.is_empty());
+        assert!(!mimic.skip_abilities.is_empty());
     }
 
     #[test]

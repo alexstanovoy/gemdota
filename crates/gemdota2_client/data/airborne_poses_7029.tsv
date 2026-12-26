@@ -1,16 +1,7 @@
-# Build 7029 airborne pose overrides: kind, key, optional activity name (- if none).
+# Build 7029 airborne pose overrides verified against live captures: kind, key, optional target (- if none).
 perch_effect	modifier_monkey_king_bounce_perch	ACT_DOTA_MK_TREE_SOAR
+leap_effect	modifier_mirana_leap	mirana_leap
 leap	earthshaker_enchant_totem	-
 leap	slark_pounce	-
 leap	monkey_king_tree_dance	ACT_DOTA_MK_TREE_SOAR
-leap	monkey_king_primal_spring	ACT_DOTA_MK_SPRING_SOAR
-leap	monkey_king_boundless_strike	-
 leap	mirana_leap	-
-leap	crystal_maiden_crystal_clone	-
-leap	marci_companion_run	-
-leap	enchantress_bunny_hop	-
-leap	techies_suicide	-
-leap	pangolier_shield_crash	-
-leap	viper_nose_dive	-
-leap	dawnbreaker_solar_guardian	-
-self_leap	snapfire_firesnap_cookie	-

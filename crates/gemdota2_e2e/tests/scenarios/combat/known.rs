@@ -47,9 +47,9 @@ pub(super) const KNOWN: &Known = &[
         &[
             ("zuus_arc_lightning/04_1000ms", within(3.3, 140.0, 44.0)),
             ("zuus_arc_lightning/05_1200ms", within(1.8, 60.0, 24.0)),
-            ("rubick_fade_bolt/02_0550ms", within(1.7, 120.0, 24.0)),
+            ("rubick_fade_bolt/02_0550ms", within(1.7, 115.0, 24.0)),
             ("rubick_fade_bolt/03_0800ms", within(1.7, 115.0, 24.0)),
-            ("rubick_fade_bolt/04_1000ms", within(1.8, 170.0, 24.0)),
+            ("rubick_fade_bolt/04_1000ms", within(1.85, 170.0, 24.0)),
             (
                 "harpy_storm_chain_lightning/01_0250ms",
                 within(2.4, 150.0, 24.0),

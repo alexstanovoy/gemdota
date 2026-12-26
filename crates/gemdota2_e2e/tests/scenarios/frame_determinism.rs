@@ -574,3 +574,303 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         ),
     );
 }
+
+#[test]
+fn instant_and_fast_cast_animations_are_seek_deterministic() {
+    use dotaoss_proto::{AbilityId, Cheat, EventKind};
+
+    let scratch = Scratch::new("fast_cast_seek_det");
+    let replay_path = scratch.join("invoker_es.drp");
+    let stage = Vec2::from_ints(-3900, -3500);
+
+    let (ss_cast_tick, es_cast_tick) = {
+        let server = Server::match_cheats_recording(replay_path.clone());
+        let [mut invoker, mut es] = server.playing([HeroId::INVOKER, HeroId::EARTHSHAKER]);
+        let setup = |c: &mut Client, ch: Cheat| {
+            let at = c.frame().presented();
+            c.act(Input::Play(at, Action::Setup(ch)));
+        };
+        setup(&mut invoker, Cheat::AllVision { on: true });
+        setup(&mut invoker, Cheat::StartGame);
+        setup(&mut invoker, Cheat::CreepSpawning { on: false });
+        setup(&mut invoker, Cheat::TimeOfDay { night: false });
+        setup(&mut invoker, Cheat::Wtf { on: true });
+        for p in [&mut invoker, &mut es] {
+            setup(p, Cheat::Levels { count: 24 });
+            setup(p, Cheat::MaxAbilities);
+        }
+        setup(
+            &mut invoker,
+            Cheat::Teleport {
+                at: Vec2::from_ints(stage.x.to_int() - 500, stage.y.to_int()),
+            },
+        );
+        setup(
+            &mut es,
+            Cheat::Teleport {
+                at: Vec2::from_ints(stage.x.to_int() + 500, stage.y.to_int()),
+            },
+        );
+        for _ in 0..8 {
+            Client::step(&mut invoker, &mut es);
+        }
+        let at = invoker.frame().presented();
+        invoker.act(Input::Play(at, Action::Hold));
+        let at = es.frame().presented();
+        es.act(Input::Play(at, Action::Hold));
+        for _ in 0..6 {
+            Client::step(&mut invoker, &mut es);
+        }
+
+        let slot_of = |c: &mut Client, seat: SlotId, ab: AbilityId| {
+            let f = c.frame();
+            let h = f.hero(seat).expect("hero");
+            let idx = h
+                .observation()
+                .abilities
+                .iter()
+                .position(|s| s.id == ab)
+                .expect("ability on hero");
+            AbilitySlot(idx as u8)
+        };
+
+        // Invoke Sun Strike (Exort x3 -> Invoke), then wait cleanly before casting.
+        let exort = slot_of(&mut invoker, SlotId(0), AbilityId::EXORT);
+        let invoke = slot_of(&mut invoker, SlotId(0), AbilityId::INVOKE);
+        for _ in 0..3 {
+            let at = invoker.frame().presented();
+            invoker.act(Input::Play(at, Action::Cast(exort, Target::None)));
+            Client::step(&mut invoker, &mut es);
+            Client::step(&mut invoker, &mut es);
+        }
+        let at = invoker.frame().presented();
+        invoker.act(Input::Play(at, Action::Cast(invoke, Target::None)));
+        for _ in 0..16 {
+            Client::step(&mut invoker, &mut es);
+        }
+
+        // Cast Invoker Sun Strike (0.05s cast point, IGNORE_BACKSWING).
+        let ss = slot_of(&mut invoker, SlotId(0), AbilityId::SUN_STRIKE);
+        let at = invoker.frame().presented();
+        invoker.act(Input::Play(
+            at,
+            Action::Cast(
+                ss,
+                Target::Pos(Vec2::from_ints(stage.x.to_int() - 300, stage.y.to_int())),
+            ),
+        ));
+        let mut ss_tick = None;
+        for _ in 0..36 {
+            let mut saw = false;
+            Client::step_observing(&mut invoker, &mut es, |t| {
+                saw |= t.facts().any(|f| {
+                    matches!(
+                        f.event(),
+                        EventKind::AbilityCast { ability, .. } if *ability == AbilityId::SUN_STRIKE
+                    )
+                });
+            });
+            if ss_tick.is_none() && saw {
+                ss_tick = Some(invoker.frame().header().tick);
+            }
+        }
+        let ss_tick = ss_tick.expect("Sun Strike cast tick");
+        for _ in 0..30 {
+            Client::step(&mut invoker, &mut es);
+        }
+
+        // Cast Earthshaker Echo Slam (0s cast point).
+        let echo = slot_of(&mut es, SlotId(1), AbilityId::ECHO_SLAM);
+        let at = es.frame().presented();
+        es.act(Input::Play(at, Action::Cast(echo, Target::None)));
+        let mut es_tick = None;
+        for _ in 0..36 {
+            let mut saw = false;
+            Client::step_observing(&mut es, &mut invoker, |t| {
+                saw |= t.facts().any(|f| {
+                    matches!(
+                        f.event(),
+                        EventKind::AbilityCast { ability, .. } if *ability == AbilityId::ECHO_SLAM
+                    )
+                });
+            });
+            if es_tick.is_none() && saw {
+                es_tick = Some(es.frame().header().tick);
+            }
+        }
+        let es_tick = es_tick.expect("Echo Slam cast tick");
+        for _ in 0..30 {
+            Client::step(&mut invoker, &mut es);
+        }
+
+        invoker.act(Input::Leave);
+        es.act(Input::EndTurn);
+        invoker.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        (ss_tick, es_tick)
+    };
+
+    let (cache, pack) = cook_full_scoped_pack(&replay_path);
+    let replay_bytes = fs::read(&replay_path).expect("read replay");
+    let viewport = [1280, 720];
+    let mut clock = Clock::new(Manual::default());
+    let base = clock.now().expect("base clock");
+    let eval_at = base
+        .after(Duration::from_nanos(1_000_000_000))
+        .expect("eval instant");
+
+    let open_at = |tick: u32| {
+        let mut c = PureCpuClient::new(
+            Match::recording(replay_bytes.clone(), base, Perspective::Spectator)
+                .expect("open recording"),
+            base,
+            viewport,
+        );
+        feed_all_shards(&mut c, eval_at, Arc::clone(&pack), |p, req| {
+            cache.load(p, req)
+        })
+        .expect("mount pack");
+        c.input(eval_at, Input::Transport(Control::Seek(Tick::new(tick))))
+            .expect("seek");
+        c.input(eval_at, Input::Transport(Control::Pause))
+            .expect("pause");
+        c.focus_point(eval_at, stage);
+        c
+    };
+
+    let mut mismatches = Vec::new();
+    let mut saw_ss_cast = false;
+    let mut saw_es_cast = false;
+
+    for (label, cast_tick, hero_id, expected_seq_hint) in [
+        ("sun_strike", ss_cast_tick, HeroId::INVOKER, "sun_strike"),
+        ("echo_slam", es_cast_tick, HeroId::EARTHSHAKER, "echo_slam"),
+    ] {
+        // Watch continuously from cast_tick - 6 through cast_tick + 22, calling prepare_frame on
+        // every single tick, and compare against a fresh client that seeks directly to each offset.
+        let mut watched = open_at(cast_tick.saturating_sub(6));
+        let mut step_at = eval_at;
+        let mut watched_frames = std::collections::BTreeMap::new();
+        for t in cast_tick.saturating_sub(6)..=cast_tick + 22 {
+            watched
+                .input(step_at, Input::Transport(Control::Seek(Tick::new(t))))
+                .expect("step watched");
+            watched
+                .input(step_at, Input::Transport(Control::Pause))
+                .expect("pause watched");
+            let frame = watched
+                .prepare_frame(step_at)
+                .expect("watched prepare_frame")
+                .expect("watched frame");
+            let hero_entity = watched
+                .match_snapshot(step_at)
+                .frame
+                .and_then(|f| {
+                    f.units()
+                        .find(|u| u.observation().hero == Some(hero_id))
+                        .map(|u| u.observation().id)
+                })
+                .expect("hero entity");
+            let seq = watched
+                .cast()
+                .sequence(hero_entity)
+                .unwrap_or("")
+                .to_owned();
+            if t == cast_tick + 3 {
+                if label == "sun_strike" {
+                    saw_ss_cast = seq.contains(expected_seq_hint);
+                } else {
+                    saw_es_cast = seq.contains(expected_seq_hint) || seq.contains("cast4");
+                }
+            }
+            let caster_actors: Vec<_> = frame
+                .draw
+                .actors
+                .into_iter()
+                .filter(|a| {
+                    dotaoss_proto::EntityId::new(
+                        a.draw_key.instance_key.slot,
+                        a.draw_key.instance_key.generation,
+                    ) == hero_entity
+                })
+                .collect();
+            watched_frames.insert(t, (caster_actors, seq));
+            step_at = step_at
+                .after(Duration::from_nanos(33_333_333))
+                .expect("advance instant");
+        }
+
+        for offset in [3_u32, 5, 8, 14, 22] {
+            let target_tick = cast_tick + offset;
+            let mut sought = open_at(target_tick);
+            let sought_frame = sought
+                .prepare_frame(eval_at)
+                .expect("sought prepare_frame")
+                .expect("sought frame");
+            let hero_entity = sought
+                .match_snapshot(eval_at)
+                .frame
+                .and_then(|f| {
+                    f.units()
+                        .find(|u| u.observation().hero == Some(hero_id))
+                        .map(|u| u.observation().id)
+                })
+                .expect("hero entity");
+            let sought_seq = sought.cast().sequence(hero_entity).unwrap_or("").to_owned();
+            let sought_caster: Vec<_> = sought_frame
+                .draw
+                .actors
+                .into_iter()
+                .filter(|a| {
+                    dotaoss_proto::EntityId::new(
+                        a.draw_key.instance_key.slot,
+                        a.draw_key.instance_key.generation,
+                    ) == hero_entity
+                })
+                .collect();
+            let (watched_caster, watched_seq) = &watched_frames[&target_tick];
+            // Base sequence must match across every offset (+3, +5, +8, +14, +22).
+            // Once any entry cross-fade completes (echo_slam: all offsets; sun_strike: +8, +14
+            // after its 0.05s cast-point windup + 0.15s cross-fade completes), the full ActorDraw
+            // and skeletal anim_digest must match bit-identically between continuous playback and
+            // direct replay seek.
+            let require_bit_exact =
+                label == "echo_slam" || (label == "sun_strike" && matches!(offset, 8 | 14));
+            if sought_seq != *watched_seq || (require_bit_exact && sought_caster != *watched_caster)
+            {
+                let first_diff = sought_caster
+                    .iter()
+                    .zip(watched_caster.iter())
+                    .enumerate()
+                    .find(|(_, (s, w))| s != w)
+                    .map(|(i, (s, w))| {
+                        format!(
+                            "part[{i}] digest_eq={} draw_key_eq={} bracket_eq={} face_eq={}",
+                            s.anim_digest == w.anim_digest,
+                            s.draw_key == w.draw_key,
+                            s.bracket == w.bracket,
+                            s.face == w.face,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        format!(
+                            "len sought={} watched={}",
+                            sought_caster.len(),
+                            watched_caster.len()
+                        )
+                    });
+                mismatches.push(format!(
+                    "{label}+{}t: watched_seq={watched_seq:?} sought_seq={sought_seq:?} {first_diff}",
+                    offset,
+                ));
+            }
+        }
+    }
+
+    expect(
+        (saw_ss_cast, saw_es_cast, mismatches),
+        Expected::contract(
+            "Sun Strike and Echo Slam play their cast sequences across +3/+5/+8/+14/+22 and match DrawFrame.actors bit-identically during active cast between continuous playback and direct seeks",
+            (true, true, Vec::<String>::new()),
+        ),
+    );
+}

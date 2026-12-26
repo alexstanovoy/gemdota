@@ -56,6 +56,20 @@ struct AirborneRecording {
     cyclone_tick_1: u32,
     cyclone_tick_2: u32,
     cyclone_xy: [i32; 2],
+    leaps_replay: Vec<u8>,
+    mirana_leap_tick: u32,
+    mirana_leap_xy: [i32; 2],
+    slark_pounce_tick: u32,
+    slark_pounce_xy: [i32; 2],
+    perch_lift_replay: Vec<u8>,
+    mk_perch_tick: u32,
+    mk_perch_xy: [i32; 2],
+    lina_ramp_tick: u32,
+    lina_full_tick: u32,
+    lina_xy: [i32; 2],
+    missile_replay: Vec<u8>,
+    missile_airborne_tick: u32,
+    missile_xy: [i32; 2],
 }
 
 fn recording() -> &'static AirborneRecording {
@@ -63,13 +77,39 @@ fn recording() -> &'static AirborneRecording {
     REC.get_or_init(|| {
         let scratch = Scratch::new("airborne-recording");
         let path = scratch.path().join("airborne.gdr");
-        let mut rec = record(&path);
+        let leaps_path = scratch.path().join("leaps.gdr");
+        let perch_lift_path = scratch.path().join("perch_lift.gdr");
+        let missile_path = scratch.path().join("missile.gdr");
+        let mut rec = record(&path, &leaps_path, &perch_lift_path, &missile_path);
         rec.replay = fs::read(&path).expect("read recorded airborne replay");
+        rec.leaps_replay = fs::read(&leaps_path).expect("read recorded leaps replay");
+        rec.perch_lift_replay =
+            fs::read(&perch_lift_path).expect("read recorded perch_lift replay");
+        rec.missile_replay = fs::read(&missile_path).expect("read recorded missile replay");
         rec
     })
 }
 
-fn record(path: &std::path::Path) -> AirborneRecording {
+fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
+    let ab =
+        dotaoss_proto::AbilityId::from_key(key).unwrap_or_else(|| panic!("unknown ability {key}"));
+    let frame = client.frame();
+    let hero = frame.hero(seat).expect("hero in view");
+    let idx = hero
+        .observation()
+        .abilities
+        .iter()
+        .position(|s| s.id == ab)
+        .unwrap_or_else(|| panic!("{key} not on hero"));
+    AbilitySlot(idx as u8)
+}
+
+fn record(
+    path: &std::path::Path,
+    leaps_path: &std::path::Path,
+    perch_lift_path: &std::path::Path,
+    missile_path: &std::path::Path,
+) -> AirborneRecording {
     let server = Server::match_cheats_recording(path.to_path_buf());
     let [mut es, mut axe] = server.playing([HeroId::EARTHSHAKER, HeroId::AXE]);
     setup(&mut es, Cheat::AllVision { on: true });
@@ -161,6 +201,261 @@ fn record(path: &std::path::Path) -> AirborneRecording {
     axe.act(Input::EndTurn);
     es.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
 
+    // 2. Paired live Dota 7029 leaps: Mirana Leap + Slark Pounce
+    let (mirana_leap_tick, mirana_leap_xy, slark_pounce_tick, slark_pounce_xy) = {
+        let server = Server::match_cheats_recording(leaps_path.to_path_buf());
+        let [mut mirana, mut slark] = server.playing([HeroId::MIRANA, HeroId::SLARK]);
+        setup(&mut mirana, Cheat::AllVision { on: true });
+        setup(&mut mirana, Cheat::StartGame);
+        setup(&mut mirana, Cheat::CreepSpawning { on: false });
+        setup(&mut mirana, Cheat::TimeOfDay { night: false });
+        setup(&mut mirana, Cheat::Wtf { on: true });
+        for p in [&mut mirana, &mut slark] {
+            setup(p, Cheat::Levels { count: 24 });
+            setup(p, Cheat::MaxAbilities);
+        }
+        setup(
+            &mut mirana,
+            teleport(on_map([STAGE[0] - 240, STAGE[1] + 240])),
+        );
+        setup(
+            &mut slark,
+            teleport(on_map([STAGE[0] - 240, STAGE[1] - 240])),
+        );
+        settle(&mut mirana, &mut slark);
+        order(&mut mirana, Action::Hold);
+        order(&mut slark, Action::Hold);
+        settle(&mut mirana, &mut slark);
+
+        let leap_slot = slot_of(&mut mirana, SlotId(0), "mirana_leap");
+        order(&mut mirana, Action::Cast(leap_slot, Target::None));
+        let mut best_mirana = (0_i32, 0_u32, on_map(STAGE));
+        for _ in 0..40 {
+            Client::step(&mut mirana, &mut slark);
+            let f = mirana.frame();
+            if let Some(h) = f.hero(SlotId(0)) {
+                let z = h.lift().raw;
+                if z > best_mirana.0 {
+                    let p = h.position();
+                    best_mirana = (z, f.header().tick, [p.x.to_int(), p.y.to_int()]);
+                }
+            }
+        }
+        expect(
+            best_mirana.0 >= (50 << 16),
+            Expected::contract("Mirana Leap reaches airborne height >= 50u", true),
+        );
+
+        let pounce_slot = slot_of(&mut slark, SlotId(1), "slark_pounce");
+        order(&mut slark, Action::Cast(pounce_slot, Target::None));
+        let mut best_slark = (0_i32, 0_u32, on_map(STAGE));
+        for _ in 0..40 {
+            Client::step(&mut mirana, &mut slark);
+            let f = slark.frame();
+            if let Some(h) = f.hero(SlotId(1)) {
+                let z = h
+                    .observation()
+                    .forced
+                    .map_or_else(|| h.lift().raw, |v| v.height.raw);
+                if z > best_slark.0 {
+                    let p = h.position();
+                    best_slark = (z, f.header().tick, [p.x.to_int(), p.y.to_int()]);
+                }
+            }
+        }
+        expect(
+            best_slark.0 >= (50 << 16),
+            Expected::contract("Slark Pounce reaches airborne height >= 50u", true),
+        );
+
+        mirana.act(Input::Leave);
+        slark.act(Input::EndTurn);
+        mirana.until("leaps match ended", |app| {
+            matches!(app.phase(), Phase::Ended(_))
+        });
+        (best_mirana.1, best_mirana.2, best_slark.1, best_slark.2)
+    };
+
+    // 3. Monkey King Tree Dance perch + Lina Flame Cloak smooth ~0.3s lift ramp
+    let (mk_perch_tick, mk_perch_xy, lina_ramp_tick, lina_full_tick, lina_xy) = {
+        let server = Server::match_cheats_recording(perch_lift_path.to_path_buf());
+        let [mut mk, mut lina] = server.playing([HeroId::MONKEY_KING, HeroId::LINA]);
+        setup(&mut mk, Cheat::AllVision { on: true });
+        setup(&mut mk, Cheat::StartGame);
+        setup(&mut mk, Cheat::CreepSpawning { on: false });
+        setup(&mut mk, Cheat::TimeOfDay { night: false });
+        setup(&mut mk, Cheat::Wtf { on: true });
+        for p in [&mut mk, &mut lina] {
+            setup(p, Cheat::Levels { count: 24 });
+            setup(p, Cheat::MaxAbilities);
+        }
+        setup(&mut lina, Cheat::Item { item: scepter });
+        let branch = ItemId::from_key("item_branches").expect("iron branch");
+        setup(&mut mk, Cheat::Item { item: branch });
+
+        let base = on_map(STAGE);
+        let mk_pos = [base[0] - 240, base[1]];
+        let tree_spot = [base[0] - 60, base[1]];
+        let lina_pos = [base[0] + 240, base[1]];
+        setup(&mut mk, teleport(mk_pos));
+        setup(&mut lina, teleport(lina_pos));
+        settle(&mut mk, &mut lina);
+        order(&mut mk, Action::Hold);
+        order(&mut lina, Action::Hold);
+        settle(&mut mk, &mut lina);
+
+        // Plant a Happy Little Tree at `tree_spot` and Tree Dance onto it.
+        order(
+            &mut mk,
+            Action::Use(
+                ItemSlot(0),
+                Target::Pos(Vec2::from_ints(tree_spot[0], tree_spot[1])),
+            ),
+        );
+        for _ in 0..8 {
+            Client::step(&mut mk, &mut lina);
+        }
+        let td_slot = slot_of(&mut mk, SlotId(0), "monkey_king_tree_dance");
+        order(
+            &mut mk,
+            Action::Cast(
+                td_slot,
+                Target::Pos(Vec2::from_ints(tree_spot[0], tree_spot[1])),
+            ),
+        );
+        let perch_eff = dotaoss_proto::EffectId::from_key("modifier_monkey_king_bounce_perch")
+            .expect("mk perch");
+        let mut mk_perch_tick = None;
+        let mut mk_perch_xy = tree_spot;
+        for _ in 0..80 {
+            Client::step(&mut mk, &mut lina);
+            let f = mk.frame();
+            if let Some(h) = f.hero(SlotId(0))
+                && h.observation().effects.iter().any(|e| e.id == perch_eff)
+            {
+                for _ in 0..18 {
+                    Client::step(&mut mk, &mut lina);
+                }
+                let f2 = mk.frame();
+                let h2 = f2.hero(SlotId(0)).expect("mk perched");
+                let p = h2.position();
+                mk_perch_xy = [p.x.to_int(), p.y.to_int()];
+                mk_perch_tick = Some(f2.header().tick);
+                break;
+            }
+        }
+        let mk_perch_tick = mk_perch_tick.expect("Monkey King perched on tree");
+
+        // Lina activates Flame Cloak (100u lift at 350 u/s -> ~0.286s ramp = ~9 ticks).
+        let cloak_slot = slot_of(&mut lina, SlotId(1), "lina_flame_cloak");
+        order(&mut lina, Action::Cast(cloak_slot, Target::None));
+        let cloak_eff =
+            dotaoss_proto::EffectId::from_key("modifier_lina_flame_cloak").expect("flame cloak");
+        let mut lina_ramp_tick = None;
+        let mut lina_full_tick = None;
+        for _ in 0..60 {
+            Client::step(&mut mk, &mut lina);
+            let f = lina.frame();
+            if let Some(h) = f.hero(SlotId(1))
+                && h.observation().effects.iter().any(|e| e.id == cloak_eff)
+            {
+                // Tick 3 into Flame Cloak (~100ms) is mid-ramp; tick 16 (~533ms) is full 100u.
+                for _ in 0..3 {
+                    Client::step(&mut mk, &mut lina);
+                }
+                lina_ramp_tick = Some(lina.frame().header().tick);
+                for _ in 0..13 {
+                    Client::step(&mut mk, &mut lina);
+                }
+                lina_full_tick = Some(lina.frame().header().tick);
+                break;
+            }
+        }
+        let lina_ramp_tick = lina_ramp_tick.expect("Lina Flame Cloak mid-ramp tick");
+        let lina_full_tick = lina_full_tick.expect("Lina Flame Cloak full-lift tick");
+
+        mk.act(Input::Leave);
+        lina.act(Input::EndTurn);
+        mk.until("perch_lift match ended", |app| {
+            matches!(app.phase(), Phase::Ended(_))
+        });
+        (
+            mk_perch_tick,
+            mk_perch_xy,
+            lina_ramp_tick,
+            lina_full_tick,
+            lina_pos,
+        )
+    };
+
+    // 4. Homing missile curving upward toward an airborne target (Venge Magic Missile vs Aghs-leaping ES)
+    let (missile_airborne_tick, missile_xy) = {
+        let server = Server::match_cheats_recording(missile_path.to_path_buf());
+        let [mut vs, mut es] = server.playing([HeroId::VENGEFUL_SPIRIT, HeroId::EARTHSHAKER]);
+        setup(&mut vs, Cheat::AllVision { on: true });
+        setup(&mut vs, Cheat::StartGame);
+        setup(&mut vs, Cheat::CreepSpawning { on: false });
+        setup(&mut vs, Cheat::TimeOfDay { night: false });
+        setup(&mut vs, Cheat::Wtf { on: true });
+        for p in [&mut vs, &mut es] {
+            setup(p, Cheat::Levels { count: 24 });
+            setup(p, Cheat::MaxAbilities);
+        }
+        setup(&mut es, Cheat::Item { item: scepter });
+        let base = on_map(STAGE);
+        setup(&mut vs, teleport([base[0] - 280, base[1]]));
+        setup(&mut es, teleport([base[0] + 140, base[1]]));
+        settle(&mut vs, &mut es);
+        order(&mut vs, Action::Hold);
+        order(&mut es, Action::Hold);
+        settle(&mut vs, &mut es);
+
+        let es_id = vs.frame().hero(SlotId(1)).expect("es").observation().id;
+        let mm_slot = slot_of(&mut vs, SlotId(0), "vengefulspirit_magic_missile");
+        let totem_slot = slot_of(&mut es, SlotId(1), "earthshaker_enchant_totem");
+        let leap_dest = [base[0] + 640, base[1] + 240];
+        // Start ES's 0.69s Enchant Totem windup first, then fire Venge's 0.3s Magic Missile 12
+        // ticks later so the missile launches right as ES rockets skyward!
+        order(
+            &mut es,
+            Action::Cast(
+                totem_slot,
+                Target::Pos(Vec2::from_ints(leap_dest[0], leap_dest[1])),
+            ),
+        );
+        for _ in 0..12 {
+            Client::step(&mut vs, &mut es);
+        }
+        order(&mut vs, Action::Cast(mm_slot, Target::Unit(es_id)));
+        let mut best_mid: Option<(i32, u32)> = None;
+        for _ in 0..55 {
+            Client::step(&mut vs, &mut es);
+            let f = vs.frame();
+            let es_z = f
+                .hero(SlotId(1))
+                .and_then(|h| h.observation().forced)
+                .map_or(0, |v| v.height.raw);
+            let has_missile = !f.snapshot().projectiles.is_empty();
+            if es_z >= (200 << 16) && has_missile && best_mid.is_none_or(|(z, _)| es_z >= z) {
+                best_mid = Some((es_z, f.header().tick));
+            }
+            if !has_missile && best_mid.is_some() {
+                break;
+            }
+        }
+        let (_, mid_tick) =
+            best_mid.expect("Venge Magic Missile flying toward Aghs-leaping Earthshaker");
+        for _ in 0..8 {
+            Client::step(&mut vs, &mut es);
+        }
+        vs.act(Input::Leave);
+        es.act(Input::EndTurn);
+        vs.until("missile match ended", |app| {
+            matches!(app.phase(), Phase::Ended(_))
+        });
+        (mid_tick, [base[0] + 60, base[1] + 80])
+    };
+
     AirborneRecording {
         replay: Vec::new(),
         es_before_tick,
@@ -169,6 +464,20 @@ fn record(path: &std::path::Path) -> AirborneRecording {
         cyclone_tick_1,
         cyclone_tick_2,
         cyclone_xy,
+        leaps_replay: Vec::new(),
+        mirana_leap_tick,
+        mirana_leap_xy,
+        slark_pounce_tick,
+        slark_pounce_xy,
+        perch_lift_replay: Vec::new(),
+        mk_perch_tick,
+        mk_perch_xy,
+        lina_ramp_tick,
+        lina_full_tick,
+        lina_xy,
+        missile_replay: Vec::new(),
+        missile_airborne_tick,
+        missile_xy,
     }
 }
 
@@ -182,6 +491,11 @@ fn airborne_pack_dir(native: &NativeHarness) -> &'static PathBuf {
             [
                 "npc_dota_hero_earthshaker".to_owned(),
                 "npc_dota_hero_axe".to_owned(),
+                "npc_dota_hero_mirana".to_owned(),
+                "npc_dota_hero_slark".to_owned(),
+                "npc_dota_hero_monkey_king".to_owned(),
+                "npc_dota_hero_lina".to_owned(),
+                "npc_dota_hero_vengefulspirit".to_owned(),
             ]
             .into_iter()
             .collect(),
@@ -192,15 +506,22 @@ fn airborne_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     })
 }
 
-fn stage_spec(id: &str, tick: u32, focus: [i32; 2], pack: &std::path::Path) -> FrameSpec {
+fn stage_spec_of(
+    id: &str,
+    replay: &[u8],
+    tick: u32,
+    lead: u32,
+    focus: [i32; 2],
+    pack: &std::path::Path,
+) -> FrameSpec {
     FrameSpec {
         id: id.to_owned(),
         scene: CaptureScene::Playback { frames_per_tick: 1 },
         replay_path: None,
-        replay_bytes: Some(recording().replay.clone()),
+        replay_bytes: Some(replay.to_vec()),
         pack_dir: pack.to_path_buf(),
         tick,
-        play_from_tick: Some(tick.saturating_sub(LEAD_TICKS)),
+        play_from_tick: Some(tick.saturating_sub(lead)),
         fraction_q16: 0,
         perspective: CapturePerspective::Spectator,
         viewport: VIEWPORT,
@@ -210,6 +531,10 @@ fn stage_spec(id: &str, tick: u32, focus: [i32; 2], pack: &std::path::Path) -> F
         pointer_steps: Vec::new(),
         batching: CaptureBatching::Indirect,
     }
+}
+
+fn stage_spec(id: &str, tick: u32, focus: [i32; 2], pack: &std::path::Path) -> FrameSpec {
+    stage_spec_of(id, &recording().replay, tick, LEAD_TICKS, focus, pack)
 }
 
 fn all_specs(native: &NativeHarness) -> Vec<FrameSpec> {
@@ -238,6 +563,54 @@ fn all_specs(native: &NativeHarness) -> Vec<FrameSpec> {
         es_peak_click,
         stage_spec("cyclone_spin_1", rec.cyclone_tick_1, rec.cyclone_xy, pack),
         stage_spec("cyclone_spin_2", rec.cyclone_tick_2, rec.cyclone_xy, pack),
+        stage_spec_of(
+            "mirana_leap_midair",
+            &rec.leaps_replay,
+            rec.mirana_leap_tick,
+            10,
+            rec.mirana_leap_xy,
+            pack,
+        ),
+        stage_spec_of(
+            "slark_pounce_midair",
+            &rec.leaps_replay,
+            rec.slark_pounce_tick,
+            10,
+            rec.slark_pounce_xy,
+            pack,
+        ),
+        stage_spec_of(
+            "mk_tree_dance_perch",
+            &rec.perch_lift_replay,
+            rec.mk_perch_tick,
+            24,
+            rec.mk_perch_xy,
+            pack,
+        ),
+        stage_spec_of(
+            "lina_flame_cloak_ramp",
+            &rec.perch_lift_replay,
+            rec.lina_ramp_tick,
+            12,
+            rec.lina_xy,
+            pack,
+        ),
+        stage_spec_of(
+            "lina_flame_cloak_full",
+            &rec.perch_lift_replay,
+            rec.lina_full_tick,
+            24,
+            rec.lina_xy,
+            pack,
+        ),
+        stage_spec_of(
+            "homing_missile_airborne",
+            &rec.missile_replay,
+            rec.missile_airborne_tick,
+            16,
+            rec.missile_xy,
+            pack,
+        ),
     ]
 }
 
@@ -348,23 +721,32 @@ fn earthshaker_aghs_totem_lifts_mesh_hp_bar_and_plays_leap_pose_without_flail() 
 }
 
 #[test]
-fn euls_cyclone_lifts_flails_and_spins_continuously_in_yaw() {
+fn euls_cyclone_lifts_flails_hides_overhead_plate_and_spins_continuously_in_yaw() {
     let frames = native_frames();
     let f1 = &frames["cyclone_spin_1"];
     let f2 = &frames["cyclone_spin_2"];
 
     let axe1 = hero_unit(f1, "npc_dota_hero_axe");
     let axe2 = hero_unit(f2, "npc_dota_hero_axe");
+    let has_axe_plate = |frame: &FrameCapture| {
+        frame.ui.world_plates.iter().any(|p| {
+            p.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case("axe"))
+        })
+    };
     expect(
         (
             axe1.drawn,
             axe1.lift_q16 >= (200 << 16),
             axe2.drawn,
             axe2.lift_q16 >= (200 << 16),
+            has_axe_plate(f1),
+            has_axe_plate(f2),
         ),
         Expected::contract(
-            "Cycloned Axe stays elevated on both frames",
-            (true, true, true, true),
+            "Cycloned Axe stays elevated and hides his overhead world plate on both frames",
+            (true, true, true, true, false, false),
         ),
     );
     let seq1 = axe1.sequence.as_deref().unwrap_or("");
@@ -380,6 +762,76 @@ fn euls_cyclone_lifts_flails_and_spins_continuously_in_yaw() {
         Expected::contract(
             "Cycloned Axe visibly rotates between frames (mean luma diff > 0.5)",
             true,
+        ),
+    );
+}
+
+#[test]
+fn leaps_tree_dance_flame_cloak_ramp_and_airborne_homing_missile_match_build_7029() {
+    let frames = native_frames();
+
+    // 1. Mirana Leap & Slark Pounce: lifted voluntary leap poses (not flail) WITH visible plates!
+    let mirana_frame = &frames["mirana_leap_midair"];
+    let mirana = hero_unit(mirana_frame, "npc_dota_hero_mirana");
+    let mirana_plate = mirana_frame.ui.world_plates.iter().any(|p| {
+        p.name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case("mirana"))
+    });
+    let mirana_not_flail = !mirana
+        .sequence
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .contains("flail");
+
+    let slark_frame = &frames["slark_pounce_midair"];
+    let slark = hero_unit(slark_frame, "npc_dota_hero_slark");
+    let slark_plate = slark_frame.ui.world_plates.iter().any(|p| {
+        p.name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case("slark"))
+    });
+    let slark_not_flail = !slark
+        .sequence
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .contains("flail");
+
+    // 2. Monkey King Tree Dance perch: ~192u lift, perch sequence, visible overhead plate.
+    let mk_frame = &frames["mk_tree_dance_perch"];
+    let mk = hero_unit(mk_frame, "npc_dota_hero_monkey_king");
+    let mk_plate = mk_frame.ui.world_plates.iter().any(|p| {
+        p.name
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().contains("monkey"))
+    });
+
+    // 3. Lina Flame Cloak smooth ~0.3s ramp (0u -> intermediate -> 100u, NOT 1-tick snap).
+    let lina_ramp = hero_unit(&frames["lina_flame_cloak_ramp"], "npc_dota_hero_lina");
+    let lina_full = hero_unit(&frames["lina_flame_cloak_full"], "npc_dota_hero_lina");
+
+    // 4. Homing Magic Missile tracks airborne Aghs-leaping Earthshaker (elevated missile Z).
+    let missile_frame = &frames["homing_missile_airborne"];
+    let es_air = hero_unit(missile_frame, "npc_dota_hero_earthshaker");
+    let missile_elevated = missile_frame.effects.iter().any(|fx| {
+        (fx.root.contains("magic_missle") || fx.root.contains("magic_missile"))
+            && fx.points.iter().any(|p| p[2] > 300.0)
+    });
+
+    expect(
+        (
+            mirana.drawn && mirana.lift_q16 >= (50 << 16) && mirana_not_flail && mirana_plate,
+            slark.drawn && slark.lift_q16 >= (50 << 16) && slark_not_flail && slark_plate,
+            mk.drawn && mk.lift_q16 >= (150 << 16) && mk_plate,
+            lina_ramp.lift_q16 > 0 && lina_ramp.lift_q16 < lina_full.lift_q16,
+            lina_full.lift_q16 == (100 << 16),
+            es_air.lift_q16 >= (200 << 16) && missile_elevated,
+        ),
+        Expected::contract(
+            "Mirana Leap and Slark Pounce keep plates and leap poses, MK Tree Dance perches at ~192u, Lina Flame Cloak smoothly ramps to 100u, and Magic Missile tracks upward toward airborne Earthshaker",
+            (true, true, true, true, true, true),
         ),
     );
 }

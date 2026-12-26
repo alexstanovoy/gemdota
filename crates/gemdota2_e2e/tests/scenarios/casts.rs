@@ -72,6 +72,10 @@ struct CastsRecording {
     es_before_tick: u32,
     es_echo_tick: u32,
     es_xy: [i32; 2],
+    mirana_replay: Vec<u8>,
+    mirana_before_tick: u32,
+    mirana_cast_tick: u32,
+    mirana_xy: [i32; 2],
 }
 
 fn recording() -> &'static CastsRecording {
@@ -80,6 +84,7 @@ fn recording() -> &'static CastsRecording {
         let scratch = Scratch::new("casts-recording");
         let enigma_path = scratch.path().join("enigma.gdr");
         let invoker_es_path = scratch.path().join("invoker_es.gdr");
+        let mirana_path = scratch.path().join("mirana.gdr");
 
         // 1. Enigma Black Hole windup + sustained channel
         let (enigma_before_tick, enigma_windup_tick, enigma_channel_tick, enigma_xy) = {
@@ -248,6 +253,58 @@ fn recording() -> &'static CastsRecording {
             )
         };
 
+        // 3. Mirana Moonlight Shadow (mirana_invis) cast animation
+        let (mirana_before_tick, mirana_cast_tick, mirana_xy) = {
+            let server = Server::match_cheats_recording(mirana_path.clone());
+            let [mut mirana, mut pudge] = server.playing([HeroId::MIRANA, HeroId::PUDGE]);
+            setup(&mut mirana, Cheat::AllVision { on: true });
+            setup(&mut mirana, Cheat::StartGame);
+            setup(&mut mirana, Cheat::CreepSpawning { on: false });
+            setup(&mut mirana, Cheat::TimeOfDay { night: false });
+            setup(&mut mirana, Cheat::Wtf { on: true });
+            for p in [&mut mirana, &mut pudge] {
+                setup(p, Cheat::Levels { count: 24 });
+                setup(p, Cheat::MaxAbilities);
+            }
+            let m_pos = on_map(STAGE);
+            setup(&mut mirana, teleport(m_pos));
+            setup(&mut pudge, teleport(on_map([STAGE[0] + 600, STAGE[1]])));
+            settle(&mut mirana, &mut pudge);
+            order(&mut mirana, Action::Hold);
+            order(&mut pudge, Action::Hold);
+            settle(&mut mirana, &mut pudge);
+            let before = mirana.frame().header().tick;
+            let r_slot = slot_of(&mut mirana, SlotId(0), "mirana_invis");
+            let ms_eff = dotaoss_proto::EffectId::from_key("modifier_mirana_moonlight_shadow")
+                .expect("moonlight shadow modifier");
+            order(&mut mirana, Action::Cast(r_slot, Target::None));
+            let mut cast_tick = None;
+            for _ in 0..60 {
+                Client::step(&mut mirana, &mut pudge);
+                let f = mirana.frame();
+                let obs = f.hero(SlotId(0)).expect("mirana").observation();
+                if cast_tick.is_none() && obs.effects.iter().any(|e| e.id == ms_eff) {
+                    // Capture a few ticks after Moonlight Shadow lands so the crescent moon
+                    // effect and moonlight shadow buff are active (matching build 7029).
+                    for _ in 0..6 {
+                        Client::step(&mut mirana, &mut pudge);
+                    }
+                    cast_tick = Some(mirana.frame().header().tick);
+                    break;
+                }
+            }
+            let cast_tick = cast_tick.expect("Mirana Moonlight Shadow active tick");
+            for _ in 0..6 {
+                Client::step(&mut mirana, &mut pudge);
+            }
+            mirana.act(Input::Leave);
+            pudge.act(Input::EndTurn);
+            mirana.until("mirana match ended", |app| {
+                matches!(app.phase(), Phase::Ended(_))
+            });
+            (before, cast_tick, m_pos)
+        };
+
         CastsRecording {
             enigma_replay: fs::read(&enigma_path).expect("read enigma replay"),
             enigma_before_tick,
@@ -261,6 +318,10 @@ fn recording() -> &'static CastsRecording {
             es_before_tick,
             es_echo_tick,
             es_xy,
+            mirana_replay: fs::read(&mirana_path).expect("read mirana replay"),
+            mirana_before_tick,
+            mirana_cast_tick,
+            mirana_xy,
         }
     })
 }
@@ -277,6 +338,7 @@ fn casts_pack_dir(native: &NativeHarness) -> &'static PathBuf {
                 "npc_dota_hero_pudge",
                 "npc_dota_hero_invoker",
                 "npc_dota_hero_earthshaker",
+                "npc_dota_hero_mirana",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -377,6 +439,22 @@ fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
             rec.es_xy,
             pack,
         ),
+        spec(
+            "mirana_before",
+            &rec.mirana_replay,
+            rec.mirana_before_tick,
+            LEAD_TICKS,
+            rec.mirana_xy,
+            pack,
+        ),
+        spec(
+            "mirana_moonlight_shadow",
+            &rec.mirana_replay,
+            rec.mirana_cast_tick,
+            LEAD_TICKS,
+            rec.mirana_xy,
+            pack,
+        ),
     ]
 }
 
@@ -446,11 +524,24 @@ fn invoker_sun_strike_and_earthshaker_echo_slam_play_their_cast_animations() {
         .sequence
         .as_deref()
         .is_some_and(|s| s.contains("echo_slam") || s.contains("cast4"));
+    // `mirana.vmdl` has no `cast4` clip in build 7029; Moonlight Shadow keeps her mounted pose
+    // while spawning the moonlight crescent/cast particles and applying `modifier_mirana_moonlight_shadow`.
+    let mirana_frame = &map["mirana_moonlight_shadow"];
+    let mirana_cast = unit(mirana_frame, "npc_dota_hero_mirana");
+    let mirana_has_buff = mirana_cast
+        .buffs
+        .iter()
+        .any(|b| b.key.as_deref() == Some("modifier_mirana_moonlight_shadow"));
+    let mirana_has_fx = mirana_frame
+        .effects
+        .iter()
+        .any(|fx| fx.root.contains("mirana_moonlight"));
+    let mirana_ok = mirana_cast.drawn && mirana_has_buff && mirana_has_fx;
     expect(
-        (inv_ok, es_ok),
+        (inv_ok, es_ok, mirana_ok),
         Expected::contract(
-            "Invoker Sun Strike resolves ACT_DOTA_CAST_SUN_STRIKE and 0s-cast-point Echo Slam plays cast4",
-            (true, true),
+            "Invoker Sun Strike resolves ACT_DOTA_CAST_SUN_STRIKE, 0s-cast-point Echo Slam plays cast4, and Mirana Moonlight Shadow activates its buff and moonlight particles",
+            (true, true, true),
         ),
     );
 }

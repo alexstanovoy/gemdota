@@ -313,6 +313,7 @@ pub struct MatchHud {
     hotkeys_dirty: bool,
     last_hotkey_commandable: Option<bool>,
     alt_held: bool,
+    lifetime_effects: Vec<dotaoss_proto::EffectId>,
     squad: squad::SquadPanels,
     learn_held: bool,
     flipped: bool,
@@ -403,6 +404,7 @@ impl MatchHud {
             hotkeys_dirty: true,
             last_hotkey_commandable: None,
             alt_held: false,
+            lifetime_effects: parse_lifetime_effects(),
             squad: squad::SquadPanels::default(),
             learn_held: false,
             flipped: false,
@@ -1030,7 +1032,7 @@ impl MatchHud {
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
         self.collect_buffs(frame, unit);
         let displayed_hero = match unit {
-            Some(actor) => displayed_hero_of(actor),
+            Some(actor) => actor.hero,
             None => unit_player.map(|p| p.hero),
         };
         let portrait = displayed_hero.and_then(|hero| {
@@ -1172,7 +1174,7 @@ impl MatchHud {
                 actor,
                 p,
                 sheet(actor, (self.stat_parts)(actor)),
-                unit_lifetime(actor, hz),
+                unit_lifetime(actor, hz, &self.lifetime_effects),
             )),
             (_, Some(actor)) => {
                 let script = self.minimap_marks.script(actor);
@@ -1181,7 +1183,7 @@ impl MatchHud {
                     actor,
                     sheet(actor, (self.stat_parts)(actor)),
                     level,
-                    unit_lifetime(actor, hz),
+                    unit_lifetime(actor, hz, &self.lifetime_effects),
                 ))
             }
             (Some(p), None) if !p.respawn_left.is_zero() => Some(dead_stats(p)),
@@ -1682,12 +1684,11 @@ impl MatchHud {
                     continue;
                 };
                 let unit = hero.observation();
-                let displayed = displayed_hero_of(unit).unwrap_or(player.hero);
                 let hero = minimap::ShownHero {
                     unit,
                     place,
                     is_own: is_own(player),
-                    face: self.minimap_icons.get(&displayed).cloned(),
+                    face: self.minimap_icons.get(&player.hero).cloned(),
                 };
                 if let Some(center) = project(unit.pos) {
                     markers.extend(marks.hero(hero, viewer, (mark, size), center));
@@ -2633,34 +2634,34 @@ fn unit_barriers(unit: &UnitView) -> hud::Barriers {
     }
 }
 
-/// The hero identity shown by a unit's current template (following dynamic template swaps such as
-/// Morphling's Morph) before falling back to its permanent `UnitView.hero`.
-fn displayed_hero_of(unit: &UnitView) -> Option<HeroId> {
-    unit.template
-        .and_then(|t| t.key())
-        .and_then(dotaoss_core::hero_by_key)
-        .or(unit.hero)
-}
-
 /// Data-driven finite unit-lifetime modifiers driving `#xp.ShowLifetimeBar`.
 const LIFETIME_EFFECTS_TABLE: &str = include_str!("../data/lifetime_effects_7029.tsv");
 
+fn parse_lifetime_effects() -> Vec<dotaoss_proto::EffectId> {
+    LIFETIME_EFFECTS_TABLE
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(dotaoss_proto::EffectId::from_key)
+        .collect()
+}
+
 /// Finite remaining lifetime of a summon or illusion from `lifetime_effects_7029.tsv`.
-fn unit_lifetime(unit: &UnitView, hz: u32) -> Option<hud::Lifetime> {
+fn unit_lifetime(
+    unit: &UnitView,
+    hz: u32,
+    effects: &[dotaoss_proto::EffectId],
+) -> Option<hud::Lifetime> {
     let finite = |e: &dotaoss_proto::EffectView| -> Option<(u32, u32)> {
         let rem = e.ticks_left?.count();
         let total = e.ticks_total?.count();
         (rem > 0 && total > 0).then_some((rem, total))
     };
-    let (rem, total) = LIFETIME_EFFECTS_TABLE
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .find_map(|key| {
-            unit.effects
-                .iter()
-                .find_map(|e| (e.id.key() == Some(key)).then(|| finite(e))?)
-        })?;
+    let (rem, total) = effects.iter().find_map(|&id| {
+        unit.effects
+            .iter()
+            .find_map(|e| (e.id == id).then(|| finite(e))?)
+    })?;
     let remaining_seconds = rem.div_ceil(hz.max(1)).min(u32::from(u16::MAX)) as u16;
     let progress = Ratio::fraction(rem.min(total), total)?;
     Some(hud::Lifetime {
@@ -2676,7 +2677,7 @@ fn stats(
     lifetime: Option<hud::Lifetime>,
 ) -> hud::HeroStats {
     hud::HeroStats {
-        hero: crate::selection::hero_key(displayed_hero_of(unit).unwrap_or(player.hero)),
+        hero: crate::selection::hero_key(player.hero),
         health: Some(resource(unit.hp, unit.max_hp, unit.hp_regen)),
         mana: Some(resource(unit.mana, unit.max_mana, unit.mana_regen)),
         barriers: unit_barriers(unit),
@@ -2697,7 +2698,8 @@ fn unit_stats(
 ) -> hud::HeroStats {
     let script = level.and_then(|level| u16::try_from(level).ok());
     let own = Some(u16::from(unit.level)).filter(|&level| level > 0);
-    let hero = displayed_hero_of(unit)
+    let hero = unit
+        .hero
         .map(crate::selection::hero_key)
         .unwrap_or_else(|| crate::selection::hero_key(dotaoss_proto::HeroId(0)));
     hud::HeroStats {

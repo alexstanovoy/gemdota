@@ -1,0 +1,6 @@
+# Build 7029 hero-mimic modifiers whose visual body, hitboxes, and 3D HUD portrait follow the
+# copied hero's template while HUD name, overhead plate, and minimap icon stay on the caster.
+# kind	key
+effect	modifier_morphling_replicate_manager
+skip_ability	morphling_replicate
+skip_ability	morphling_morph_replicate

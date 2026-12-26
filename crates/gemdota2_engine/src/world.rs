@@ -25,7 +25,8 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{
-    EffectId, EntityId, EventKind, Fixed, SlotId, Team, UnitView, Vec2, WorldView,
+    AbilityId, EffectId, EntityId, EventKind, Fixed, SlotId, Team, UnitActionPhase, UnitView, Vec2,
+    WorldView,
 };
 use gemdota2_assets::{PlacedUnit, UnitCombatMeta};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
@@ -104,6 +105,7 @@ pub struct TickContext<'a> {
     view: Option<&'a WorldView>,
     events: &'a [EventKind],
     placed: &'a [PlacedUnit],
+    visual_lifts: &'a [(EffectId, i32, LiftProfile)],
 }
 
 impl<'a> TickContext<'a> {
@@ -121,7 +123,7 @@ impl<'a> TickContext<'a> {
             raw: self
                 .ground(unit, terrain)
                 .raw
-                .saturating_add(unit_visual_lift(unit).raw),
+                .saturating_add(unit_visual_lift_in(unit, self.rate, self.visual_lifts).raw),
         }
     }
     pub fn rate(&self) -> TickRate {
@@ -248,12 +250,147 @@ impl BossFalls {
     }
 }
 
+/// Short-window cast record retained in `World` across both live play and replay seeks so
+/// instant (`0s`) and fast-cast animations stay deterministic when seeking directly past the cast tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecentCast {
+    pub ability: AbilityId,
+    pub level: u32,
+    pub start_tick: i64,
+    pub start_us: i64,
+    pub cast_us: i64,
+    pub cast_pos: Vec2,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RecentCasts {
+    active: BTreeMap<EntityId, RecentCast>,
+    windups: BTreeMap<EntityId, (AbilityId, i64, i64)>,
+}
+
+const RECENT_CAST_WINDOW_US: i64 = 2_000_000;
+const MAX_RECENT_CASTS: usize = 512;
+
+impl RecentCasts {
+    fn is_changed_by(&self, view: &WorldView, events: &[EventKind], now_us: i64) -> bool {
+        if !self.active.is_empty() || !self.windups.is_empty() {
+            return true;
+        }
+        if events
+            .iter()
+            .any(|e| matches!(e, EventKind::AbilityCast { .. }))
+        {
+            return true;
+        }
+        let _ = now_us;
+        view.units.iter().any(|u| {
+            u.action_phase
+                .is_some_and(|p| p.phase == UnitActionPhase::CastPoint)
+                && u.cast.and_then(|c| c.ability).is_some()
+        })
+    }
+
+    fn record(
+        &mut self,
+        view: &WorldView,
+        events: &[EventKind],
+        signed_game_tick: i64,
+        now_us: i64,
+        rate: TickRate,
+    ) {
+        self.active.retain(|_, rc| {
+            now_us >= rc.cast_us && now_us.saturating_sub(rc.cast_us) <= RECENT_CAST_WINDOW_US
+        });
+        self.windups.retain(|_, &mut (_, _, started_us)| {
+            now_us >= started_us && now_us.saturating_sub(started_us) <= RECENT_CAST_WINDOW_US
+        });
+
+        let beats_per_tick = u64::from(dotaoss_core::BEATS_PER_TICK).max(1);
+
+        for unit in &view.units {
+            let phase = unit
+                .action_phase
+                .map_or(UnitActionPhase::IdleMove, |p| p.phase);
+            if phase == UnitActionPhase::CastPoint
+                && let Some(ab) = unit.cast.and_then(|c| c.ability)
+            {
+                let elapsed_beats = unit.action_phase.map_or(0, |p| p.elapsed.count());
+                let elapsed_ticks = u64::from(elapsed_beats) / beats_per_tick;
+                let start_tick =
+                    signed_game_tick.saturating_sub(i64::try_from(elapsed_ticks).unwrap_or(0));
+                let start_us = TickSpan::default().micros_after(start_tick, rate);
+                let replace = self
+                    .windups
+                    .get(&unit.id)
+                    .is_none_or(|&(prev_ab, prev_tick, _)| {
+                        prev_ab != ab || start_tick.saturating_sub(prev_tick) > 3
+                    });
+                if replace {
+                    if self.windups.len() >= MAX_RECENT_CASTS
+                        && !self.windups.contains_key(&unit.id)
+                    {
+                        self.windups.pop_first();
+                    }
+                    self.windups.insert(unit.id, (ab, start_tick, start_us));
+                }
+            }
+            if let Some(&rc) = self.active.get(&unit.id) {
+                let interrupted = unit.hp <= 0
+                    || unit.pos != rc.cast_pos
+                    || matches!(
+                        phase,
+                        UnitActionPhase::AttackWindup
+                            | UnitActionPhase::AttackBackswing
+                            | UnitActionPhase::Channel
+                    )
+                    || (phase == UnitActionPhase::CastPoint
+                        && unit.cast.and_then(|c| c.ability) != Some(rc.ability));
+                if interrupted {
+                    self.active.remove(&unit.id);
+                }
+            }
+        }
+
+        for event in events {
+            if let EventKind::AbilityCast {
+                caster,
+                ability,
+                level,
+                ..
+            } = *event
+            {
+                let (start_tick, start_us) = self
+                    .windups
+                    .remove(&caster)
+                    .filter(|&(ab, _, _)| ab == ability)
+                    .map_or((signed_game_tick, now_us), |(_, tick, us)| (tick, us));
+                let cast_pos = view.unit(caster).map_or(Vec2::from_ints(0, 0), |u| u.pos);
+                if !self.active.contains_key(&caster) && self.active.len() >= MAX_RECENT_CASTS {
+                    self.active.pop_first();
+                }
+                self.active.insert(
+                    caster,
+                    RecentCast {
+                        ability,
+                        level: u32::from(level.unwrap_or(1)).max(1),
+                        start_tick,
+                        start_us,
+                        cast_us: now_us,
+                        cast_pos,
+                    },
+                );
+            }
+        }
+    }
+}
+
 struct Record {
     scan: Option<ScanState>,
     radars: Vec<dotaoss_proto::RadarView>,
     bosses: BossFalls,
     orbs: Arc<Orbs>,
     sights: Arc<Sights>,
+    recent_casts: Arc<RecentCasts>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -280,6 +417,8 @@ pub struct World {
     bosses: BossFalls,
     orbs: Arc<Orbs>,
     sights: Arc<Sights>,
+    recent_casts: Arc<RecentCasts>,
+    visual_lifts: Arc<[(EffectId, i32, LiftProfile)]>,
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
@@ -319,6 +458,8 @@ impl World {
             bosses: BossFalls::default(),
             orbs: Arc::default(),
             sights: Arc::default(),
+            recent_casts: Arc::default(),
+            visual_lifts: parse_visual_lifts().into(),
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
@@ -401,6 +542,7 @@ impl World {
         self.scope.epoch = self.scope.epoch.checked_add(1).ok_or(WorldError::Limit)?;
         self.records.clear();
         self.visible_since.clear();
+        self.recent_casts = Arc::default();
         Ok(())
     }
 
@@ -571,7 +713,19 @@ impl World {
                 view: None,
                 events: &skipped.events,
                 placed: &[],
+                visual_lifts: &self.visual_lifts,
             });
+        }
+        let signed_game_tick = i64::from(view.game_tick().index()) - i64::from(self.pregame);
+        let now_us = TickSpan::default().micros_after(signed_game_tick, self.rate);
+        if self.recent_casts.is_changed_by(&view, events, now_us) {
+            Arc::make_mut(&mut self.recent_casts).record(
+                &view,
+                events,
+                signed_game_tick,
+                now_us,
+                self.rate,
+            );
         }
         self.bosses.record(view.game_tick().index(), events);
         self.bosses.read(self.map, &view);
@@ -580,11 +734,12 @@ impl World {
             rate: self.rate,
             preset: self.preset,
             scope: self.scope,
-            game_tick: Some(i64::from(view.game_tick().index()) - i64::from(self.pregame)),
+            game_tick: Some(signed_game_tick),
             tick,
             view: Some(&view),
             events,
             placed: &[],
+            visual_lifts: &self.visual_lifts,
         });
 
         // Revoke immediately. A reappearing handle cannot resurrect a hidden sample.
@@ -617,6 +772,7 @@ impl World {
             bosses: self.bosses,
             orbs: Arc::clone(&self.orbs),
             sights: Arc::clone(&self.sights),
+            recent_casts: Arc::clone(&self.recent_casts),
             playout,
             sequence,
             view,
@@ -683,6 +839,8 @@ impl World {
             bosses: earlier.bosses,
             orbs: &earlier.orbs,
             sights: &earlier.sights,
+            recent_casts: &earlier.recent_casts,
+            visual_lifts: &self.visual_lifts,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -722,6 +880,8 @@ pub struct WorldFrame<'a> {
     bosses: BossFalls,
     orbs: &'a Orbs,
     sights: &'a Sights,
+    recent_casts: &'a RecentCasts,
+    visual_lifts: &'a [(EffectId, i32, LiftProfile)],
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -909,6 +1069,12 @@ impl<'a> WorldFrame<'a> {
         self.game_time
     }
 
+    /// Recent short-window cast for `id` (rebuilt identically on both live play and replay seeks).
+    #[must_use]
+    pub fn recent_cast(&self, id: EntityId) -> Option<RecentCast> {
+        self.recent_casts.active.get(&id).copied()
+    }
+
     pub fn unit(&self, id: EntityId) -> Option<UnitSample<'a>> {
         self.sample(self.earlier.unit(id)?)
     }
@@ -939,7 +1105,9 @@ impl<'a> WorldFrame<'a> {
                 };
             }
             let base_facing = placed.map_or(own.facing, |placed| placed.facing);
-            let facing = if is_cycloned(unit) {
+            let facing = if let Some(elapsed) = cyclone_elapsed_ticks(unit) {
+                base_facing.wrapping_add(cyclone_spin_brads(elapsed, self.rate))
+            } else if is_cycloned(unit) {
                 base_facing.wrapping_add(cyclone_spin_brads(game_tick, self.rate))
             } else {
                 base_facing
@@ -950,8 +1118,8 @@ impl<'a> WorldFrame<'a> {
             unit,
             start: transform(self.earlier, unit, earlier_gt),
             finish: transform(after, end, after_gt),
-            start_lift: unit_visual_lift(unit),
-            finish_lift: unit_visual_lift(end),
+            start_lift: unit_visual_lift_in(unit, self.rate, self.visual_lifts),
+            finish_lift: unit_visual_lift_in(end, self.rate, self.visual_lifts),
             fraction: self.header.fraction,
             placed,
             latched_run: latch::held(self.earlier, unit).and_then(|hold| hold.run),
@@ -1016,10 +1184,6 @@ impl<'a> UnitSample<'a> {
             raw: raw.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
         }
     }
-    /// Start and finish visual lift values across this snapshot bracket.
-    pub fn lift_bracket(&self) -> [Fixed; 2] {
-        [self.start_lift, self.finish_lift]
-    }
     /// How high its ground stands beneath it (shadows, selection rings, ground decals).
     pub fn ground(&self, terrain: &TerrainGrid) -> Fixed {
         standing_height(self.placed, self.position(), terrain)
@@ -1050,53 +1214,130 @@ impl<'a> UnitSample<'a> {
     }
 }
 
-/// Visual height deltas above ground for sustained airborne effects where the server keeps
-/// origin Z on terrain (tree perch and visual flying-height buffs).
+/// Visual height deltas above ground (world units) and ramp speeds (u/s) for sustained airborne
+/// effects where the server keeps origin Z on terrain (tree perch and visual flying-height buffs).
 const VISUAL_LIFT_TABLE: &str = include_str!("../data/visual_lift_7029.tsv");
 
-fn effect_visual_lift(id: EffectId) -> Fixed {
-    let Some(key) = id.key() else {
-        return Fixed::ZERO;
-    };
-    for line in VISUAL_LIFT_TABLE
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiftProfile {
+    Instant,
+    Ramp(i32),
+    ParabolicArc,
+}
+
+fn parse_visual_lifts() -> Vec<(EffectId, i32, LiftProfile)> {
+    VISUAL_LIFT_TABLE
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        if let Some((row_key, height)) = line.split_once('\t')
-            && row_key == key
-            && let Ok(units) = height.trim().parse::<i32>()
-        {
-            return Fixed::from_int(units);
-        }
-    }
-    Fixed::ZERO
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let key = cols.next()?.trim();
+            let height = cols.next()?.trim().parse::<i32>().ok()?;
+            let profile = match cols.next().map(str::trim) {
+                Some("arc") => LiftProfile::ParabolicArc,
+                Some(s) => match s.parse::<i32>().ok() {
+                    Some(speed) if speed > 0 => LiftProfile::Ramp(speed),
+                    _ => LiftProfile::Instant,
+                },
+                None => LiftProfile::Instant,
+            };
+            Some((EffectId::from_key(key)?, height, profile))
+        })
+        .collect()
 }
 
-/// Total visual Z lift above standing ground for a unit snapshot.
-#[must_use]
-pub fn unit_visual_lift(unit: &UnitView) -> Fixed {
+fn effect_visual_lift(
+    effect: &dotaoss_proto::EffectView,
+    rate: TickRate,
+    table: &[(EffectId, i32, LiftProfile)],
+) -> Fixed {
+    let Some(&(_, units, profile)) = table.iter().find(|&&(id, _, _)| id == effect.id) else {
+        return Fixed::ZERO;
+    };
+    let full = Fixed::from_int(units);
+    let (Some(left), Some(total)) = (effect.ticks_left, effect.ticks_total) else {
+        return match profile {
+            LiftProfile::ParabolicArc => Fixed::ZERO,
+            LiftProfile::Instant | LiftProfile::Ramp(_) => full,
+        };
+    };
+    let total_ticks = total.count();
+    let left_ticks = left.count().min(total_ticks);
+    let elapsed = total_ticks.saturating_sub(left_ticks);
+    match profile {
+        LiftProfile::Instant => full,
+        LiftProfile::Ramp(speed) => {
+            let edge_ticks = elapsed.min(left_ticks);
+            let hz = i64::from(rate.per_second()).max(1);
+            let ramped_raw = (i64::from(edge_ticks) * i64::from(speed) * (1 << 16)) / hz;
+            Fixed {
+                raw: ramped_raw.clamp(0, i64::from(full.raw)) as i32,
+            }
+        }
+        LiftProfile::ParabolicArc => {
+            if total_ticks == 0 {
+                return Fixed::ZERO;
+            }
+            let denom = i64::from(total_ticks) * i64::from(total_ticks);
+            let arc_raw =
+                (4 * i64::from(full.raw) * i64::from(elapsed) * i64::from(left_ticks)) / denom;
+            Fixed {
+                raw: arc_raw.clamp(0, i64::from(full.raw)) as i32,
+            }
+        }
+    }
+}
+
+fn unit_visual_lift_in(
+    unit: &UnitView,
+    rate: TickRate,
+    table: &[(EffectId, i32, LiftProfile)],
+) -> Fixed {
     let forced = unit
         .forced
         .map_or(Fixed::ZERO, |forced| forced.height.max(Fixed::ZERO));
     let effect = unit
         .effects
         .iter()
-        .map(|effect| effect_visual_lift(effect.id))
+        .map(|effect| effect_visual_lift(effect, rate, table))
         .fold(Fixed::ZERO, Fixed::max);
     forced.max(effect)
 }
 
-fn is_cycloned(unit: &UnitView) -> bool {
+/// Total visual Z lift above standing ground for a unit snapshot at `rate`.
+#[cfg(test)]
+#[must_use]
+pub fn unit_visual_lift(unit: &UnitView, rate: TickRate) -> Fixed {
+    let table = parse_visual_lifts();
+    unit_visual_lift_in(unit, rate, &table)
+}
+
+/// True when `unit` carries a cyclone lift modifier (Eul's, Wind Waker, Invoker Tornado, etc.).
+#[must_use]
+pub fn is_cycloned(unit: &UnitView) -> bool {
     unit.effects
         .iter()
         .any(|effect| dotaoss_core::lifts_as_cyclone(effect.id))
 }
 
+/// Elapsed ticks since `unit`'s cyclone modifier started, so yaw spin starts smoothly from the
+/// unit's facing at lift-off rather than jumping to an arbitrary angle from the absolute tick.
+fn cyclone_elapsed_ticks(unit: &UnitView) -> Option<u32> {
+    unit.effects.iter().find_map(|effect| {
+        if !dotaoss_core::lifts_as_cyclone(effect.id) {
+            return None;
+        }
+        let left = effect.ticks_left?.count();
+        let total = effect.ticks_total?.count();
+        Some(total.saturating_sub(left))
+    })
+}
+
 /// Continuous deterministic yaw spin for cycloned units (~720 deg/s = 2 rev/s).
-fn cyclone_spin_brads(game_tick: u32, rate: TickRate) -> u16 {
+fn cyclone_spin_brads(elapsed_ticks: u32, rate: TickRate) -> u16 {
     let hz = u64::from(rate.per_second()).max(1);
-    ((u64::from(game_tick) * 2 * 65_536) / hz) as u16
+    ((u64::from(elapsed_ticks) * 2 * 65_536) / hz) as u16
 }
 
 /// How high a unit at `position` stands: where its map has `placed` it, or on the ground.
@@ -1739,7 +1980,8 @@ mod tests {
 
     #[test]
     fn unit_visual_lift_and_cyclone_spin_cover_forced_perch_and_flight() {
-        use dotaoss_proto::{AbilityId, EffectView, ForcedPhase, ForcedView, UnitKind};
+        use dotaoss_proto::{AbilityId, EffectView, ForcedPhase, ForcedView, Ticks, UnitKind};
+        let rate = TickRate::new(30).unwrap();
         let mut unit = test_unit(
             EntityId::new(1, 1),
             UnitKind::Hero,
@@ -1749,16 +1991,23 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert_eq!(unit_visual_lift(&unit), Fixed::ZERO);
+        assert_eq!(unit_visual_lift(&unit, rate), Fixed::ZERO);
 
-        let perch_key = VISUAL_LIFT_TABLE
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty() && !line.starts_with('#'))
-            .and_then(|line| line.split_once('\t'))
-            .expect("first visual lift row")
-            .0;
-        let perch_id = EffectId::from_key(perch_key).expect("perch effect key");
+        let table = parse_visual_lifts();
+        let &(perch_id, perch_h, _) = table
+            .iter()
+            .find(|(_, h, p)| {
+                *h == dotaoss_core::MONKEY_KING_LEAP_HEIGHT && matches!(p, LiftProfile::Ramp(_))
+            })
+            .expect("perch lift row");
+        let &(ramp_id, ramp_h, _) = table
+            .iter()
+            .find(|(_, h, p)| *h == 100 && matches!(p, LiftProfile::Ramp(_)))
+            .expect("ramp lift row");
+        let &(arc_id, arc_h, _) = table
+            .iter()
+            .find(|(_, _, p)| matches!(p, LiftProfile::ParabolicArc))
+            .expect("arc lift row");
 
         unit.forced = Some(ForcedView {
             ability: AbilityId(0),
@@ -1766,7 +2015,7 @@ mod tests {
             height: Fixed::from_int(520),
             inflictor: None,
         });
-        assert_eq!(unit_visual_lift(&unit), Fixed::from_int(520));
+        assert_eq!(unit_visual_lift(&unit, rate), Fixed::from_int(520));
 
         unit.forced = None;
         unit.effects.push(EffectView {
@@ -1778,10 +2027,7 @@ mod tests {
             ticks_total: None,
             effective_controls: 0,
         });
-        assert_eq!(
-            unit_visual_lift(&unit),
-            Fixed::from_int(dotaoss_core::MONKEY_KING_LEAP_HEIGHT)
-        );
+        assert_eq!(unit_visual_lift(&unit, rate), Fixed::from_int(perch_h));
 
         // Forced height takes max with effect lift without double-stacking.
         unit.forced = Some(ForcedView {
@@ -1790,16 +2036,60 @@ mod tests {
             height: Fixed::from_int(100),
             inflictor: None,
         });
-        assert_eq!(
-            unit_visual_lift(&unit),
-            Fixed::from_int(dotaoss_core::MONKEY_KING_LEAP_HEIGHT)
-        );
+        assert_eq!(unit_visual_lift(&unit, rate), Fixed::from_int(perch_h));
 
-        let rate = TickRate::new(30).unwrap();
-        let spin0 = cyclone_spin_brads(0, rate);
+        // Timed flying buffs ramp smoothly (~0.3s at zchangespeed=350 u/s for Lina's 100u).
+        unit.forced = None;
+        unit.effects.clear();
+        unit.effects.push(EffectView {
+            id: ramp_id,
+            caster: Some(unit.id),
+            inflictor: None,
+            stacks: None,
+            ticks_left: Some(Ticks::new(240)),
+            ticks_total: Some(Ticks::new(240)),
+            effective_controls: 0,
+        });
+        let lift_t0 = unit_visual_lift(&unit, rate);
+        unit.effects[0].ticks_left = Some(Ticks::new(236)); // 4 ticks (~0.13s) elapsed
+        let lift_mid = unit_visual_lift(&unit, rate);
+        unit.effects[0].ticks_left = Some(Ticks::new(220)); // 20 ticks (>0.3s) elapsed
+        let lift_full = unit_visual_lift(&unit, rate);
+        assert_eq!(lift_t0, Fixed::ZERO);
+        assert!(lift_mid > Fixed::ZERO && lift_mid < Fixed::from_int(ramp_h));
+        assert_eq!(lift_full, Fixed::from_int(ramp_h));
+
+        // Parabolic arc leaps peak at midpoint and touch down cleanly at endpoints.
+        unit.effects[0].id = arc_id;
+        unit.effects[0].ticks_total = Some(Ticks::new(20));
+        unit.effects[0].ticks_left = Some(Ticks::new(20));
+        assert_eq!(unit_visual_lift(&unit, rate), Fixed::ZERO);
+        unit.effects[0].ticks_left = Some(Ticks::new(10));
+        assert_eq!(unit_visual_lift(&unit, rate), Fixed::from_int(arc_h));
+        unit.effects[0].ticks_left = Some(Ticks::new(0));
+        assert_eq!(unit_visual_lift(&unit, rate), Fixed::ZERO);
+
+        // Cyclone spin is anchored to cyclone elapsed time (0 offset at lift-off) and spins 2 rev/s.
+        let cyc_id = (0..dotaoss_core::EFFECTS.len())
+            .map(|i| EffectId(i as u16))
+            .find(|&id| dotaoss_core::lifts_as_cyclone(id))
+            .expect("cyclone effect");
+        unit.effects.clear();
+        unit.effects.push(EffectView {
+            id: cyc_id,
+            caster: Some(unit.id),
+            inflictor: None,
+            stacks: None,
+            ticks_left: Some(Ticks::new(75)),
+            ticks_total: Some(Ticks::new(75)),
+            effective_controls: 0,
+        });
+        assert!(is_cycloned(&unit));
+        assert_eq!(cyclone_elapsed_ticks(&unit), Some(0));
+        let spin0 = cyclone_spin_brads(cyclone_elapsed_ticks(&unit).unwrap(), rate);
+        assert_eq!(spin0, 0);
         let spin1 = cyclone_spin_brads(1, rate);
         let spin15 = cyclone_spin_brads(15, rate);
-        assert_eq!(spin0, 0);
         assert!(spin1.wrapping_sub(spin0) as i16 > 4000);
         // Half a second at 2 rev/s is one full revolution (wraps cleanly back to 0).
         assert_eq!(spin15, 0);
