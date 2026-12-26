@@ -580,8 +580,15 @@ impl EffectStage {
         if self.repeats.is_empty() {
             return;
         }
+        struct DueRepeat {
+            entry: Arc<Entry>,
+            parties: Parties,
+            cause: Option<Cause>,
+            at: i64,
+            seq: u32,
+        }
         let causes = self.causes.as_ref();
-        let mut due: Vec<(Arc<Entry>, Parties, Option<Cause>, i64, u32)> = Vec::new();
+        let mut due: Vec<DueRepeat> = Vec::new();
         self.repeats.retain_mut(|rep| {
             if let Some(cause) = rep.cause
                 && causes.is_some_and(|known| !known.contains(&cause))
@@ -600,13 +607,13 @@ impl EffectStage {
                         parties.way = aim.way;
                     }
                 }
-                due.push((
-                    Arc::clone(&rep.entry),
+                due.push(DueRepeat {
+                    entry: Arc::clone(&rep.entry),
                     parties,
-                    rep.cause,
-                    rep.next_at,
-                    rep.emitted,
-                ));
+                    cause: rep.cause,
+                    at: rep.next_at,
+                    seq: rep.emitted,
+                });
                 rep.emitted = rep.emitted.saturating_add(1);
                 rep.next_at += rep.step_micros;
                 if let Some(r) = &mut rep.remaining {
@@ -615,8 +622,14 @@ impl EffectStage {
             }
             rep.remaining.is_none_or(|r| r > 0)
         });
-        for (entry, parties, cause, at, seq) in due {
-            self.spawn_cue_instance(entry, parties, cause, [at, game_micros], seq);
+        for item in due {
+            self.spawn_cue_instance(
+                item.entry,
+                item.parties,
+                item.cause,
+                [item.at, game_micros],
+                item.seq,
+            );
         }
     }
 

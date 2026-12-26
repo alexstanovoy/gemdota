@@ -193,17 +193,29 @@ fn invoke_invoker_spell(caster: &mut Client, victim: &mut Client, orbs: [&str; 3
     settle(caster, victim);
 }
 
-fn record_custom(
-    id: &str,
-    caster_key: &str,
+struct RecordSetup<'a> {
+    id: &'a str,
+    caster_key: &'a str,
     caster_pos: [i32; 2],
     victim_pos: Option<[i32; 2]>,
     all_vision: bool,
     recorded_ticks: u32,
+}
+
+fn record_custom(
+    cfg: RecordSetup<'_>,
     prepare: impl FnOnce(&mut Client, &mut Client),
     act: impl FnOnce(&mut Client, &mut Client),
     during: impl FnMut(u32, &mut Client, &mut Client),
 ) -> Recorded {
+    let RecordSetup {
+        id,
+        caster_key,
+        caster_pos,
+        victim_pos,
+        all_vision,
+        recorded_ticks,
+    } = cfg;
     let scratch = Scratch::new(&format!("fxm_{id}"));
     let path = scratch.join("match.drp");
     let server = Server::solo_cheats_recording(path.clone());
@@ -403,12 +415,14 @@ fn dist2d(a: [f32; 2], b: [f32; 2]) -> f32 {
 
 fn record_invoker_emp() -> Recorded {
     record_custom(
-        "invoker_emp",
-        "npc_dota_hero_invoker",
-        [-300, 0],
-        Some([150, 0]),
-        true,
-        120,
+        RecordSetup {
+            id: "invoker_emp",
+            caster_key: "npc_dota_hero_invoker",
+            caster_pos: [-300, 0],
+            victim_pos: Some([150, 0]),
+            all_vision: true,
+            recorded_ticks: 120,
+        },
         |c, v| invoke_invoker_spell(c, v, ["invoker_wex", "invoker_wex", "invoker_wex"]),
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_invoker"), "invoker_emp");
@@ -420,12 +434,14 @@ fn record_invoker_emp() -> Recorded {
 
 fn record_underlord_firestorm() -> Recorded {
     record_custom(
-        "underlord_firestorm",
-        "npc_dota_hero_abyssal_underlord",
-        [-300, 0],
-        Some([150, 0]),
-        true,
-        110,
+        RecordSetup {
+            id: "underlord_firestorm",
+            caster_key: "npc_dota_hero_abyssal_underlord",
+            caster_pos: [-300, 0],
+            victim_pos: Some([150, 0]),
+            all_vision: true,
+            recorded_ticks: 110,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(
@@ -440,12 +456,14 @@ fn record_underlord_firestorm() -> Recorded {
 
 fn record_leshrac_split_earth_shard() -> Recorded {
     record_custom(
-        "leshrac_split_earth_shard",
-        "npc_dota_hero_leshrac",
-        [-300, 0],
-        Some([150, 0]),
-        true,
-        210,
+        RecordSetup {
+            id: "leshrac_split_earth_shard",
+            caster_key: "npc_dota_hero_leshrac",
+            caster_pos: [-300, 0],
+            victim_pos: Some([150, 0]),
+            all_vision: true,
+            recorded_ticks: 210,
+        },
         |c, v| {
             setup(c, Cheat::ToggleUpgrade { scepter: false });
             for _ in 0..35 {
@@ -465,12 +483,14 @@ fn record_leshrac_split_earth_shard() -> Recorded {
 
 fn record_muerta_the_calling() -> Recorded {
     record_custom(
-        "muerta_the_calling",
-        "npc_dota_hero_muerta",
-        [-350, 0],
-        Some([150, 0]),
-        true,
-        90,
+        RecordSetup {
+            id: "muerta_the_calling",
+            caster_key: "npc_dota_hero_muerta",
+            caster_pos: [-350, 0],
+            victim_pos: Some([150, 0]),
+            all_vision: true,
+            recorded_ticks: 90,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_muerta"), "muerta_the_calling");
@@ -482,12 +502,14 @@ fn record_muerta_the_calling() -> Recorded {
 
 fn record_invoker_tornado() -> Recorded {
     record_custom(
-        "invoker_tornado",
-        "npc_dota_hero_invoker",
-        [-350, 0],
-        Some([300, 0]),
-        true,
-        60,
+        RecordSetup {
+            id: "invoker_tornado",
+            caster_key: "npc_dota_hero_invoker",
+            caster_pos: [-350, 0],
+            victim_pos: Some([300, 0]),
+            all_vision: true,
+            recorded_ticks: 60,
+        },
         |c, v| invoke_invoker_spell(c, v, ["invoker_quas", "invoker_wex", "invoker_wex"]),
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_invoker"), "invoker_tornado");
@@ -499,12 +521,14 @@ fn record_invoker_tornado() -> Recorded {
 
 fn record_invoker_deafening_blast() -> Recorded {
     record_custom(
-        "invoker_deafening_blast",
-        "npc_dota_hero_invoker",
-        [-350, 0],
-        Some([250, 0]),
-        true,
-        55,
+        RecordSetup {
+            id: "invoker_deafening_blast",
+            caster_key: "npc_dota_hero_invoker",
+            caster_pos: [-350, 0],
+            victim_pos: Some([250, 0]),
+            all_vision: true,
+            recorded_ticks: 55,
+        },
         |c, v| invoke_invoker_spell(c, v, ["invoker_quas", "invoker_wex", "invoker_exort"]),
         |c, _| {
             let slot = slot_of(
@@ -519,12 +543,14 @@ fn record_invoker_deafening_blast() -> Recorded {
 
 fn record_invoker_chaos_meteor() -> Recorded {
     record_custom(
-        "invoker_chaos_meteor",
-        "npc_dota_hero_invoker",
-        [-400, 0],
-        Some([200, 0]),
-        true,
-        140,
+        RecordSetup {
+            id: "invoker_chaos_meteor",
+            caster_key: "npc_dota_hero_invoker",
+            caster_pos: [-400, 0],
+            victim_pos: Some([200, 0]),
+            all_vision: true,
+            recorded_ticks: 140,
+        },
         |c, v| invoke_invoker_spell(c, v, ["invoker_exort", "invoker_exort", "invoker_wex"]),
         |c, _| {
             let slot = slot_of(
@@ -539,12 +565,14 @@ fn record_invoker_chaos_meteor() -> Recorded {
 
 fn record_snapfire_mortimer_kisses() -> Recorded {
     record_custom(
-        "snapfire_mortimer_kisses",
-        "npc_dota_hero_snapfire",
-        [-450, 0],
-        Some([350, 0]),
-        true,
-        130,
+        RecordSetup {
+            id: "snapfire_mortimer_kisses",
+            caster_key: "npc_dota_hero_snapfire",
+            caster_pos: [-450, 0],
+            victim_pos: Some([350, 0]),
+            all_vision: true,
+            recorded_ticks: 130,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(
@@ -563,12 +591,14 @@ fn record_snapfire_mortimer_kisses() -> Recorded {
 
 fn record_earthshaker_fissure_shard() -> Recorded {
     record_custom(
-        "earthshaker_fissure_shard",
-        "npc_dota_hero_earthshaker",
-        [-400, 0],
-        Some([150, 0]),
-        true,
-        105,
+        RecordSetup {
+            id: "earthshaker_fissure_shard",
+            caster_key: "npc_dota_hero_earthshaker",
+            caster_pos: [-400, 0],
+            victim_pos: Some([150, 0]),
+            all_vision: true,
+            recorded_ticks: 105,
+        },
         |c, v| {
             setup(c, Cheat::ToggleUpgrade { scepter: false });
             for _ in 0..35 {
@@ -596,12 +626,14 @@ fn record_earthshaker_fissure_shard() -> Recorded {
 
 fn record_dark_seer_wall(id: &str, aim: [i32; 2]) -> Recorded {
     record_custom(
-        id,
-        "npc_dota_hero_dark_seer",
-        [-300, 0],
-        Some([250, 0]),
-        true,
-        45,
+        RecordSetup {
+            id,
+            caster_key: "npc_dota_hero_dark_seer",
+            caster_pos: [-300, 0],
+            victim_pos: Some([250, 0]),
+            all_vision: true,
+            recorded_ticks: 45,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(
@@ -616,12 +648,14 @@ fn record_dark_seer_wall(id: &str, aim: [i32; 2]) -> Recorded {
 
 fn record_invoker_ice_wall() -> Recorded {
     record_custom(
-        "invoker_ice_wall",
-        "npc_dota_hero_invoker",
-        [-200, 0],
-        Some([120, 0]),
-        true,
-        60,
+        RecordSetup {
+            id: "invoker_ice_wall",
+            caster_key: "npc_dota_hero_invoker",
+            caster_pos: [-200, 0],
+            victim_pos: Some([120, 0]),
+            all_vision: true,
+            recorded_ticks: 60,
+        },
         |c, v| invoke_invoker_spell(c, v, ["invoker_quas", "invoker_quas", "invoker_exort"]),
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_invoker"), "invoker_ice_wall");
@@ -633,12 +667,14 @@ fn record_invoker_ice_wall() -> Recorded {
 
 fn record_luna_lunar_orbit() -> Recorded {
     record_custom(
-        "luna_lunar_orbit",
-        "npc_dota_hero_luna",
-        [0, 0],
-        Some([180, 0]),
-        true,
-        55,
+        RecordSetup {
+            id: "luna_lunar_orbit",
+            caster_key: "npc_dota_hero_luna",
+            caster_pos: [0, 0],
+            victim_pos: Some([180, 0]),
+            all_vision: true,
+            recorded_ticks: 55,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_luna"), "luna_lunar_orbit");
@@ -650,12 +686,14 @@ fn record_luna_lunar_orbit() -> Recorded {
 
 fn record_luna_eclipse_aghs_ally() -> Recorded {
     record_custom(
-        "luna_eclipse_aghs_ally",
-        "npc_dota_hero_luna",
-        [-350, 0],
-        Some([250, 0]),
-        true,
-        95,
+        RecordSetup {
+            id: "luna_eclipse_aghs_ally",
+            caster_key: "npc_dota_hero_luna",
+            caster_pos: [-350, 0],
+            victim_pos: Some([250, 0]),
+            all_vision: true,
+            recorded_ticks: 95,
+        },
         |c, v| {
             setup(c, Cheat::ToggleUpgrade { scepter: true });
             setup(
@@ -690,12 +728,14 @@ fn record_luna_eclipse_aghs_ally() -> Recorded {
 
 fn record_mirana_starstorm() -> Recorded {
     record_custom(
-        "mirana_starstorm",
-        "npc_dota_hero_mirana",
-        [-180, 0],
-        Some([120, 0]),
-        true,
-        70,
+        RecordSetup {
+            id: "mirana_starstorm",
+            caster_key: "npc_dota_hero_mirana",
+            caster_pos: [-180, 0],
+            victim_pos: Some([120, 0]),
+            all_vision: true,
+            recorded_ticks: 70,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_mirana"), "mirana_starfall");
@@ -707,12 +747,14 @@ fn record_mirana_starstorm() -> Recorded {
 
 fn record_dark_seer_ion_shell() -> Recorded {
     record_custom(
-        "dark_seer_ion_shell",
-        "npc_dota_hero_dark_seer",
-        [-220, 0],
-        Some([150, 0]),
-        true,
-        55,
+        RecordSetup {
+            id: "dark_seer_ion_shell",
+            caster_key: "npc_dota_hero_dark_seer",
+            caster_pos: [-220, 0],
+            victim_pos: Some([150, 0]),
+            all_vision: true,
+            recorded_ticks: 55,
+        },
         |_, _| {},
         |c, _| {
             let ds = unit_by_key(c, "npc_dota_hero_dark_seer");
@@ -726,12 +768,14 @@ fn record_dark_seer_ion_shell() -> Recorded {
 
 fn record_pugna_nether_ward() -> Recorded {
     record_custom(
-        "pugna_nether_ward",
-        "npc_dota_hero_pugna",
-        [-250, 0],
-        Some([180, 0]),
-        true,
-        70,
+        RecordSetup {
+            id: "pugna_nether_ward",
+            caster_key: "npc_dota_hero_pugna",
+            caster_pos: [-250, 0],
+            victim_pos: Some([180, 0]),
+            all_vision: true,
+            recorded_ticks: 70,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_pugna"), "pugna_nether_ward");
@@ -748,12 +792,14 @@ fn record_pugna_nether_ward() -> Recorded {
 
 fn record_underlord_fiends_gate() -> Recorded {
     record_custom(
-        "underlord_fiends_gate",
-        "npc_dota_hero_abyssal_underlord",
-        [-250, 0],
-        Some([450, 0]),
-        true,
-        95,
+        RecordSetup {
+            id: "underlord_fiends_gate",
+            caster_key: "npc_dota_hero_abyssal_underlord",
+            caster_pos: [-250, 0],
+            victim_pos: Some([450, 0]),
+            all_vision: true,
+            recorded_ticks: 95,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(
@@ -768,12 +814,14 @@ fn record_underlord_fiends_gate() -> Recorded {
 
 fn record_warlock_upheaval() -> Recorded {
     record_custom(
-        "warlock_upheaval",
-        "npc_dota_hero_warlock",
-        [-350, 0],
-        Some([120, 0]),
-        true,
-        75,
+        RecordSetup {
+            id: "warlock_upheaval",
+            caster_key: "npc_dota_hero_warlock",
+            caster_pos: [-350, 0],
+            victim_pos: Some([120, 0]),
+            all_vision: true,
+            recorded_ticks: 75,
+        },
         |_, _| {},
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_warlock"), "warlock_upheaval");
@@ -785,12 +833,14 @@ fn record_warlock_upheaval() -> Recorded {
 
 fn record_item_on_self(id: &str, item_key: &str) -> Recorded {
     record_custom(
-        id,
-        "npc_dota_hero_sven",
-        [0, 0],
-        Some([300, 0]),
-        true,
-        45,
+        RecordSetup {
+            id,
+            caster_key: "npc_dota_hero_sven",
+            caster_pos: [0, 0],
+            victim_pos: Some([300, 0]),
+            all_vision: true,
+            recorded_ticks: 45,
+        },
         |c, v| give_item(c, v, item_key),
         |c, _| {
             let sven = unit_by_key(c, "npc_dota_hero_sven");
@@ -809,12 +859,14 @@ fn record_item_on_self(id: &str, item_key: &str) -> Recorded {
 
 fn record_abaddon_aphotic_shield() -> Recorded {
     record_custom(
-        "abaddon_aphotic_shield",
-        "npc_dota_hero_abaddon",
-        [0, 0],
-        Some([300, 0]),
-        true,
-        45,
+        RecordSetup {
+            id: "abaddon_aphotic_shield",
+            caster_key: "npc_dota_hero_abaddon",
+            caster_pos: [0, 0],
+            victim_pos: Some([300, 0]),
+            all_vision: true,
+            recorded_ticks: 45,
+        },
         |_, _| {},
         |c, _| {
             let ab = unit_by_key(c, "npc_dota_hero_abaddon");
@@ -828,12 +880,14 @@ fn record_abaddon_aphotic_shield() -> Recorded {
 
 fn record_force_item_on_enemy(id: &str, item_key: &str) -> Recorded {
     record_custom(
-        id,
-        "npc_dota_hero_sven",
-        [-120, 0],
-        Some([120, 0]),
-        true,
-        45,
+        RecordSetup {
+            id,
+            caster_key: "npc_dota_hero_sven",
+            caster_pos: [-120, 0],
+            victim_pos: Some([120, 0]),
+            all_vision: true,
+            recorded_ticks: 45,
+        },
         |c, v| {
             give_item(c, v, item_key);
             if item_key == "item_force_staff" {
@@ -858,12 +912,14 @@ fn record_force_item_on_enemy(id: &str, item_key: &str) -> Recorded {
 
 fn record_clinkz_skeletons_searing() -> Recorded {
     record_custom(
-        "clinkz_skeletons_searing",
-        "npc_dota_hero_clinkz",
-        [-250, 0],
-        Some([160, 0]),
-        true,
-        105,
+        RecordSetup {
+            id: "clinkz_skeletons_searing",
+            caster_key: "npc_dota_hero_clinkz",
+            caster_pos: [-250, 0],
+            victim_pos: Some([160, 0]),
+            all_vision: true,
+            recorded_ticks: 105,
+        },
         |c, v| {
             setup(c, Cheat::ToggleUpgrade { scepter: true });
             for _ in 0..35 {
@@ -883,12 +939,14 @@ fn record_clinkz_skeletons_searing() -> Recorded {
 
 fn record_upgrade_acquire(id: &str, scepter: bool) -> Recorded {
     record_custom(
-        id,
-        "npc_dota_hero_sven",
-        [0, 0],
-        None,
-        true,
-        45,
+        RecordSetup {
+            id,
+            caster_key: "npc_dota_hero_sven",
+            caster_pos: [0, 0],
+            victim_pos: None,
+            all_vision: true,
+            recorded_ticks: 45,
+        },
         |_, _| {},
         |c, _| {
             setup(c, Cheat::ToggleUpgrade { scepter });
@@ -906,12 +964,14 @@ fn withheld_ground_point_never_falls_back_to_caster() {
     // Enemy Invoker casts Sun Strike while Dire watches without all-vision: `point` is withheld,
     // so zero sun_strike effects may spawn on Invoker's position.
     let rec_ss = record_custom(
-        "enemy_sun_strike_withheld",
-        "npc_dota_hero_invoker",
-        [-250, 0],
-        Some([250, 0]),
-        false,
-        55,
+        RecordSetup {
+            id: "enemy_sun_strike_withheld",
+            caster_key: "npc_dota_hero_invoker",
+            caster_pos: [-250, 0],
+            victim_pos: Some([250, 0]),
+            all_vision: false,
+            recorded_ticks: 55,
+        },
         |c, v| invoke_invoker_spell(c, v, ["invoker_exort", "invoker_exort", "invoker_exort"]),
         |c, _| {
             let slot = slot_of(

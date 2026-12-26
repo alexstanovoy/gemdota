@@ -282,19 +282,28 @@ pub(super) fn is_area(of: Inflictor, name: &str) -> bool {
 /// `(trigger, subject, ability, path, level, bearers, duplicate ordinal within that tuple)` so
 /// inserting, deleting, or reordering unrelated rows never shifts any untouched binding's RNG seed.
 fn causal_seed_keys(bindings: &[ParticleBinding]) -> Vec<u64> {
-    let mut seen: BTreeMap<(u8, &str, &str, &str, Option<u8>, u8), u32> = BTreeMap::new();
+    #[derive(Eq, Ord, PartialEq, PartialOrd)]
+    struct Key<'a> {
+        on: u8,
+        subject: &'a str,
+        ability: &'a str,
+        path: &'a str,
+        level: Option<u8>,
+        bearers: u8,
+    }
+    let mut seen: BTreeMap<Key<'_>, u32> = BTreeMap::new();
     bindings
         .iter()
         .map(|binding| {
-            let tuple = (
-                binding.cue.on as u8,
-                binding.cue.subject.as_str(),
-                binding.ability.as_str(),
-                binding.path.as_str(),
-                binding.cue.level,
-                binding.cue.bearers as u8,
-            );
-            let ordinal = seen.entry(tuple).or_insert(0);
+            let key_id = Key {
+                on: binding.cue.on as u8,
+                subject: binding.cue.subject.as_str(),
+                ability: binding.ability.as_str(),
+                path: binding.path.as_str(),
+                level: binding.cue.level,
+                bearers: binding.cue.bearers as u8,
+            };
+            let ordinal = seen.entry(key_id).or_insert(0);
             let key = causal_seed_key(binding, *ordinal);
             *ordinal = ordinal.saturating_add(1);
             key

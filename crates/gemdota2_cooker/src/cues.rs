@@ -248,9 +248,7 @@ fn row(line: &str) -> Option<Row> {
         }
     }
     if spread_shard {
-        let Some(ref mut sp) = spread else {
-            return None;
-        };
+        let sp = spread.as_mut()?;
         sp.shard = true;
     }
     let (said, caught) = said.split_once(" | ").unwrap_or((said, "-"));
@@ -337,7 +335,7 @@ fn amount(text: &str) -> Option<Amount> {
         }
         return Some(Amount::Scaled(Scaled {
             name: of_name,
-            factor: sign / divisor,
+            factor: divisor.recip().copysign(sign),
         }));
     }
     if let Some(name) = text.strip_prefix("-$") {
