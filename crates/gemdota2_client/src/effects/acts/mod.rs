@@ -4,10 +4,18 @@
 //! What happens at an instant comes with the facts of a tick. What lasts is read off the frame
 //! that is shown, so that it is there however the viewer came to that frame, and gone with it.
 
+mod repeats;
+mod spreads;
+mod upgrades;
+
+pub(super) use repeats::PendingRepeat;
+pub(super) use spreads::{PendingFanOut, PendingSpread};
+use upgrades::has_shard_for;
+
 use super::{
     ControlPoints, CpIndex, EffectBinding, EffectStage, FxAction, FxEffectId, FxStart, FxVec3,
     LiveEffect, Quat, Run, arms,
-    book::{self, Book, Entries, Entry, Subject},
+    book::{self, AbilityLevels, Book, Entries, Entry, Subject},
     facing_quat,
     missile::{Figures, Stance},
     view::MapView,
@@ -22,10 +30,12 @@ use dotaoss_proto::{
     UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{
-    Amount, Bearers, Cue, CuePoint, Numbers, Orbit, Place, Quotient, Scaled, Source, Spot, Trigger,
+    Amount, Bearers, Cue, CuePoint, Numbers, Place, Quotient, Scaled, Source, Spot, Term, Trigger,
     Until, Who, dota_7029_constants::HIT_ATTACHMENT,
 };
-use gemdota2_engine::api::{GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint};
+use gemdota2_engine::api::{
+    GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint, is_point_only_act,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -177,8 +187,8 @@ pub(super) struct Parties {
     pub duration: Option<f32>,
     /// How far the ground that is covered reaches.
     pub radius: Option<f32>,
-    /// Levels of orb abilities (`Quas`, `Wex`, `Exort`) carried by the caster.
-    pub orbs: [Option<u8>; 3],
+    /// Learned ability ranks carried on the caster's ability bar.
+    pub levels: AbilityLevels,
     /// Whether the caster's seat owns Aghanim's Shard.
     pub has_shard: bool,
     /// Initial angular phase (radians) for an orbiting instance spawned by `Source::Orbit`.
@@ -225,12 +235,12 @@ impl Struck {
 /// What ties an effect to the match.
 #[derive(Clone, Debug)]
 pub(super) struct Tie {
-    entry: Arc<Entry>,
-    parties: Parties,
+    pub(super) entry: Arc<Entry>,
+    pub(super) parties: Parties,
     cause: Option<Cause>,
     /// When it is over at the latest.
     end: Option<i64>,
-    placed: bool,
+    pub(super) placed: bool,
     /// Its missile has turned back, by itself or with what it caught.
     returns: Option<Return>,
     /// It has done so since the last frame.
@@ -241,27 +251,6 @@ pub(super) struct Tie {
 enum Return {
     Empty,
     Caught,
-}
-
-/// Periodic re-emission schedule queued by `Cue.repeat`.
-#[derive(Clone, Debug)]
-pub(super) struct PendingRepeat {
-    entry: Arc<Entry>,
-    parties: Parties,
-    cause: Option<Cause>,
-    next_at: i64,
-    step_micros: i64,
-    remaining: Option<u32>,
-    emitted: u32,
-}
-
-/// Wall-spread emission queued by `Cue.spread` until newly cast walls are placed this frame.
-#[derive(Clone, Debug)]
-pub(super) struct PendingSpread {
-    entry: Arc<Entry>,
-    parties: Parties,
-    began: i64,
-    now: i64,
 }
 
 /// What lasts on a frame, and since when.
@@ -287,9 +276,6 @@ impl EffectStage {
             let Some((on, inflictor, mut parties)) = act_of(fact.event(), view, terrain) else {
                 continue;
             };
-            if let EventKind::ItemBought { slot, item } = fact.event() {
-                self.note_bought_upgrade(*slot, *item);
-            }
             let struck = parties.target.and_then(|unit| self.known_units.get(&unit));
             parties.target_stood = struck.copied();
             if on == Trigger::Hit {
@@ -298,9 +284,7 @@ impl EffectStage {
                     continue;
                 }
                 self.arms.leap(&mut parties, inflictor, at.micros());
-            } else if on != Trigger::Bought
-                && let Some(caster) = parties.caster
-            {
+            } else if let Some(caster) = parties.caster {
                 let Parties {
                     target, point, way, ..
                 } = parties;
@@ -348,7 +332,7 @@ impl EffectStage {
     }
 
     /// `began` and `now` are when the fact was and when it is seen, in microseconds of the match.
-    fn start_cues(
+    pub(super) fn start_cues(
         &mut self,
         on: Trigger,
         subject: Subject,
@@ -422,76 +406,48 @@ impl EffectStage {
             }
             return;
         }
-        if let Some(repeat) = &entry.cue.repeat {
-            if lacks_withheld_point(&entry.cue, entry.of, &parties) {
-                return;
-            }
-            let seconds = |amount: &Amount| amount_of(amount, entry.of, &parties);
-            let delay = entry.cue.delay.as_ref().and_then(seconds).unwrap_or(0.0);
-            let first_at = began + in_micros(delay);
-            let every = seconds(&repeat.every).unwrap_or(0.0);
-            let step_micros = in_micros(every).max(MIN_REPEAT_STEP_MICROS);
-            let total = repeat
-                .count
-                .as_ref()
-                .and_then(seconds)
-                .map(|count| (libm::roundf(count) as i32).clamp(1, 64) as u32);
-            self.spawn_cue_instance(Arc::clone(&entry), parties, cause, [began, now], 0);
-            if total.is_none_or(|n| n > 1) {
-                let mut next_at = first_at + step_micros;
-                let mut remaining = total.map(|n| n.saturating_sub(1));
-                let mut emitted = 1_u32;
-                let cutoff = now - MOST_MISSED_MICROS;
-                while next_at < cutoff && remaining.is_none_or(|r| r > 0) {
-                    next_at += step_micros;
-                    emitted = emitted.saturating_add(1);
-                    if let Some(r) = &mut remaining {
-                        *r = r.saturating_sub(1);
-                    }
-                }
-                if remaining.is_none_or(|r| r > 0) {
-                    if self.repeats.len() >= MAX_PENDING_REPEATS {
-                        self.repeats.remove(0);
-                    }
-                    self.repeats.push(PendingRepeat {
-                        entry,
-                        parties,
-                        cause,
-                        next_at,
-                        step_micros,
-                        remaining,
-                        emitted,
-                    });
-                }
-            }
+        if entry.cue.fan_out.is_some() {
+            self.pending_fan_outs.push(PendingFanOut {
+                entry,
+                parties,
+                began,
+                now,
+            });
             return;
         }
-        self.spawn_cue_instance(entry, parties, cause, [began, now], 0);
+        if entry.cue.repeat.is_some() {
+            self.schedule_repeat(entry, parties, cause, [began, now]);
+            return;
+        }
+        self.spawn_cue_instance(entry, parties, cause, [began, now], true, 0);
     }
 
-    fn spawn_cue_instance(
+    pub(super) fn spawn_cue_instance(
         &mut self,
         entry: Arc<Entry>,
         parties: Parties,
         cause: Option<Cause>,
         [began, now]: [i64; 2],
+        apply_delay: bool,
         seq: u32,
     ) {
         let seconds = |amount: &Amount| amount_of(amount, entry.of, &parties);
-        let delay = if seq == 0 {
+        let delay = if apply_delay {
             entry.cue.delay.as_ref().and_then(seconds).unwrap_or(0.0)
         } else {
             0.0
         };
         let start = began + in_micros(delay);
         let until = &entry.cue.until;
+        let is_live_ground = matches!(cause, Some(Cause::Ground { .. }));
         let lasts = match until {
             Until::After(amount) => seconds(amount).or(Some(0.0)),
+            Until::Zone if is_live_ground => None,
             Until::Zone => zone_seconds(entry.of, &parties),
             Until::Arrival(speed) => {
                 let most = entry
                     .of
-                    .and_then(|of| book::value(of, "range", parties.level, parties.orbs));
+                    .and_then(|of| book::value(of, "range", parties.level, parties.levels));
                 let way = parties.way.unwrap_or_default().length();
                 seconds(speed).map(|speed| way.min(most.unwrap_or(f32::MAX)) / speed.max(1.0))
             }
@@ -499,6 +455,7 @@ impl EffectStage {
         };
         let end = match until {
             Until::Effect | Until::Flight | Until::Unit => None,
+            Until::Zone if is_live_ground => None,
             _ => Some(start + lasts.map_or(LONGEST_MICROS, in_micros)),
         };
         let is_past = end.is_some_and(|end| end < now)
@@ -575,147 +532,6 @@ impl EffectStage {
         }
     }
 
-    /// Emits due periodic re-emissions scheduled by `Cue.repeat`, cancelling any whose owning cause ended.
-    pub(super) fn sync_repeats(&mut self, game_micros: i64) {
-        if self.repeats.is_empty() {
-            return;
-        }
-        struct DueRepeat {
-            entry: Arc<Entry>,
-            parties: Parties,
-            cause: Option<Cause>,
-            at: i64,
-            seq: u32,
-        }
-        let causes = self.causes.as_ref();
-        let mut due: Vec<DueRepeat> = Vec::new();
-        self.repeats.retain_mut(|rep| {
-            if let Some(cause) = rep.cause
-                && causes.is_some_and(|known| !known.contains(&cause))
-            {
-                return false;
-            }
-            while rep.next_at <= game_micros && rep.remaining.is_none_or(|r| r > 0) {
-                let mut parties = rep.parties;
-                if let (Some(caster), Some(of)) = (parties.caster, rep.entry.of)
-                    && let Some(aim) = self.aims.get(&(caster, of))
-                {
-                    if aim.point.is_some() {
-                        parties.point = aim.point;
-                    }
-                    if aim.way.is_some() {
-                        parties.way = aim.way;
-                    }
-                }
-                due.push(DueRepeat {
-                    entry: Arc::clone(&rep.entry),
-                    parties,
-                    cause: rep.cause,
-                    at: rep.next_at,
-                    seq: rep.emitted,
-                });
-                rep.emitted = rep.emitted.saturating_add(1);
-                rep.next_at += rep.step_micros;
-                if let Some(r) = &mut rep.remaining {
-                    *r = r.saturating_sub(1);
-                }
-            }
-            rep.remaining.is_none_or(|r| r > 0)
-        });
-        for item in due {
-            self.spawn_cue_instance(
-                item.entry,
-                item.parties,
-                item.cause,
-                [item.at, game_micros],
-                item.seq,
-            );
-        }
-    }
-
-    /// Resolves queued `Cue.spread` emissions along any active placed wall effects of the same caster.
-    pub(super) fn drain_spreads(&mut self, figures: Figures<'_>, micros: i64) {
-        if self.pending_spreads.is_empty() {
-            return;
-        }
-        let pending = std::mem::take(&mut self.pending_spreads);
-        let cp1 = CpIndex::new(1);
-        for PendingSpread {
-            entry,
-            parties,
-            began,
-            now,
-        } in pending
-        {
-            let Some(spread) = &entry.cue.spread else {
-                continue;
-            };
-            let Some(wall_ability) = AbilityId::from_key(&spread.of) else {
-                continue;
-            };
-            let wall_of = Some(Inflictor::Ability(wall_ability));
-            let Some(cp1) = cp1 else {
-                continue;
-            };
-            let segments: Vec<(FxVec3, FxVec3)> = self
-                .active
-                .iter()
-                .filter(|item| !item.is_let_go())
-                .filter_map(|item| {
-                    let EffectBinding::Act(tie) = &item.binding else {
-                        return None;
-                    };
-                    if tie.entry.of != wall_of
-                        || tie.parties.caster != parties.caster
-                        || !tie.placed
-                    {
-                        return None;
-                    }
-                    let p0 = item.points[CpIndex::ORIGIN].pos;
-                    let p1 = item.points[cp1].pos;
-                    ((p1 - p0).truncate().length() > 1.0).then_some((p0, p1))
-                })
-                .collect();
-            let mut seq = 1_u32;
-            for (p0, p1) in segments {
-                let delta = p1 - p0;
-                let len = delta.truncate().length();
-                let steps = (libm::floorf(len / spread.step) as usize).min(MAX_SPREAD_POINTS - 1);
-                for s in 0..=steps {
-                    let t = if steps == 0 {
-                        0.0
-                    } else {
-                        (s as f32 * spread.step).min(len) / len
-                    };
-                    let xy = p0 + delta * t;
-                    let z = figures.ground_under(xy);
-                    let pt = xy.truncate().extend(z);
-                    let before_len = self.active.len();
-                    self.spawn_cue_instance(
-                        Arc::clone(&entry),
-                        Parties {
-                            point: Some(pt),
-                            ..parties
-                        },
-                        None,
-                        [began, now],
-                        seq,
-                    );
-                    seq = seq.saturating_add(1);
-                    if self.active.len() > before_len
-                        && let Some(spawned) = self.active.back_mut()
-                        && spawned.start.at.micros() <= micros
-                    {
-                        spawned.last_sync_micros = Some(micros);
-                        if !spawned.follow_act(Some(figures), micros) {
-                            self.active.pop_back();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// Starts what goes on with something the frame shows and has not been going on yet, and lets
     /// go of what the frame does not show any more.
     pub(super) fn sync_lasting(&mut self, figures: Figures<'_>, look: MapView<'_>, micros: i64) {
@@ -775,6 +591,7 @@ impl EffectStage {
                                         parties,
                                         None,
                                         [micros; 2],
+                                        true,
                                         seq as u32,
                                     );
                                 }
@@ -798,68 +615,6 @@ impl EffectStage {
         for &cause in before.iter().filter(|cause| !present.contains_key(cause)) {
             self.end_cause(cause, figures, micros);
             self.leave_behind(cause, figures, micros);
-        }
-    }
-
-    /// Records a permanent Scepter/Shard purchase so the frame-level upgrade sync does not
-    /// re-trigger its acquisition cue on the same tick.
-    fn note_bought_upgrade(&mut self, slot: dotaoss_proto::SlotId, item: dotaoss_proto::ItemId) {
-        let upgrade = dotaoss_core::item_def(item)
-            .and_then(|def| def.permanent)
-            .map(|perm| perm.upgrade);
-        let is_scepter = item == dotaoss_core::SCEPTER_ITEM
-            || upgrade == Some(dotaoss_core::HeroUpgrade::Scepter);
-        let is_shard =
-            item == dotaoss_core::SHARD_ITEM || upgrade == Some(dotaoss_core::HeroUpgrade::Shard);
-        if is_scepter || is_shard {
-            let entry = self.known_upgrades.entry(slot).or_default();
-            entry.0 |= is_scepter;
-            entry.1 |= is_shard;
-        }
-    }
-
-    /// Fires `Trigger::Bought` cues when a hero acquires Aghanim's Scepter or Shard through any
-    /// state transition (component assembly, consumed blessing, Roshan drop, or demo toggle).
-    fn sync_upgrades(&mut self, figures: Figures<'_>, micros: i64, joins: bool) {
-        let mut acquired = Vec::new();
-        for player in figures.around.frame.players() {
-            let has_scepter = player.scepter_active == Some(true)
-                || player.upgrades.is_some_and(|u| u.scepter_blessing);
-            let has_shard = player.upgrades.is_some_and(|u| u.shard);
-            let prev = self
-                .known_upgrades
-                .insert(player.slot, (has_scepter, has_shard));
-            if joins {
-                continue;
-            }
-            let (prev_scepter, prev_shard) = prev.unwrap_or((false, false));
-            let Some(unit_id) = player.unit else {
-                continue;
-            };
-            if !prev_scepter && has_scepter {
-                acquired.push((unit_id, dotaoss_core::SCEPTER_ITEM));
-            }
-            if !prev_shard && has_shard {
-                acquired.push((unit_id, dotaoss_core::SHARD_ITEM));
-            }
-        }
-        for (unit_id, item) in acquired {
-            let unit = figures.unit(Some(unit_id));
-            let parties = Parties {
-                caster: Some(unit_id),
-                bearer: Some(unit_id),
-                is_copy: unit.is_some_and(is_copy),
-                orbs: orbs_of(unit),
-                has_shard: has_shard_in_frame(figures, Some(unit_id)),
-                ..Parties::default()
-            };
-            self.start_cues(
-                Trigger::Bought,
-                Subject::Item(item),
-                parties,
-                None,
-                [micros; 2],
-            );
         }
     }
 
@@ -1072,6 +827,7 @@ impl Seen<'_> {
         let aimed = || aim(Some(unit.id)).and_then(|aim| aim.target).or(partner);
         let seconds = |ticks: Ticks| (i64::from(ticks.count()) * self.tick) as f32 / 1_000_000.0;
         let caster = self.figures.unit(worn.caster);
+        let players = self.figures.around.frame.players();
         let parties = Parties {
             caster: worn.caster,
             target: worn.caster.filter(|id| *id != unit.id).or_else(aimed),
@@ -1087,8 +843,8 @@ impl Seen<'_> {
             of,
             marks_illusion: dotaoss_core::disclosure::shown_illusion(std::slice::from_ref(worn)),
             duration: worn.ticks_total.map(seconds),
-            orbs: orbs_of(caster),
-            has_shard: has_shard_in_frame(self.figures, worn.caster),
+            levels: AbilityLevels::of_unit(caster),
+            has_shard: has_shard_for(players, caster),
             ..Parties::default()
         };
         let gone = worn.ticks_total.zip(worn.ticks_left);
@@ -1120,7 +876,7 @@ impl Seen<'_> {
             Inflictor::Ability(ability),
             "AbilityCastPoint",
             parties.level,
-            parties.orbs,
+            parties.levels,
         );
         let left = i64::from(cast.goes_off_in.count()) * self.tick;
         let gone = takes.map_or(0, |takes| (in_micros(takes) - left).max(0));
@@ -1186,8 +942,8 @@ fn acting(figures: Figures<'_>, unit: &UnitView, ability: AbilityId, aims: &Aims
         point: aim.point,
         way: aim.way,
         level: level_of(Some(unit), Some(of)),
-        orbs: orbs_of(Some(unit)),
-        has_shard: has_shard_in_frame(figures, Some(unit.id)),
+        levels: AbilityLevels::of_unit(Some(unit)),
+        has_shard: has_shard_for(figures.around.frame.players(), Some(unit)),
         ..Parties::default()
     }
 }
@@ -1200,14 +956,14 @@ impl LiveEffect {
         }
     }
 
-    /// Whether it goes on with something that lasts.
+    /// Whether it goes on with something of the match, rather than fading by itself.
     pub(super) fn is_lasting(&self) -> bool {
         matches!(&self.binding, EffectBinding::Act(tie) if tie.cause.is_some())
     }
 
-    /// Whose modifier it goes on with, and how far it comes before others in who paints them. An
-    /// illusion stays the colour of one whatever else befalls it, that of its own ability if it has
-    /// one. Of the rest the last one shows.
+    /// Who wears this effect as a modifier, and how far in front of others its paint goes. What makes
+    /// its bearer an illusion goes behind all else, what is of a named ability goes ahead, and what
+    /// started later goes ahead of what started earlier.
     #[must_use]
     pub fn worn_by(&self) -> Option<(EntityId, (bool, bool, i64))> {
         let EffectBinding::Act(tie) = &self.binding else {
@@ -1339,18 +1095,32 @@ impl Tie {
         self.parties.size = figures.size(self.parties.bearer);
         let cue = &self.entry.cue;
         let usual = self.default_place();
-        if is_first
-            && !self.put(CpIndex::ORIGIN, &usual, points, figures, micros)
-            && !self.put_where_it_stood(CpIndex::ORIGIN, &usual, points)
-        {
-            return false;
-        }
         let returned: &[CuePoint] = if self.returns.is_some() {
             &cue.caught
         } else {
             &[]
         };
         let is_replaced = |index| returned.iter().any(|point| point.index == index);
+        let explicit_origin = returned
+            .iter()
+            .find(|point| point.index == 0)
+            .or_else(|| cue.points.iter().find(|point| point.index == 0))
+            .map(|point| self.source(point));
+        let origin = explicit_origin.unwrap_or(&usual);
+        if is_first {
+            let placed = self.put(CpIndex::ORIGIN, origin, points, figures, micros)
+                || self.put_where_it_stood(CpIndex::ORIGIN, origin, points)
+                || (explicit_origin.is_some()
+                    && !needs_point(origin)
+                    && (self.put(CpIndex::ORIGIN, &usual, points, figures, micros)
+                        || self.put_where_it_stood(CpIndex::ORIGIN, &usual, points)));
+            if !placed {
+                return false;
+            }
+        }
+        let fallback = explicit_origin
+            .filter(|source| matches!(source, Source::Place(_) | Source::Ahead(_)))
+            .unwrap_or(&usual);
         let own = cue.points.iter().filter(|point| !is_replaced(point.index));
         let own = own.map(|point| (point, is_first));
         let returned = returned.iter().map(|point| (point, is_first || is_turning));
@@ -1358,6 +1128,9 @@ impl Tie {
             let Some(index) = CpIndex::new(point.index.into()) else {
                 continue;
             };
+            if is_first && index == CpIndex::ORIGIN {
+                continue;
+            }
             let source = self.source(point);
             let is_due = is_new || follows(source);
             if is_due
@@ -1367,7 +1140,7 @@ impl Tie {
                 && !needs_point(source)
             {
                 // Whom it names is out of sight: together with the rest, not across the map.
-                self.put(index, &usual, points, figures, micros);
+                self.put(index, fallback, points, figures, micros);
             }
         }
         if is_first {
@@ -1448,12 +1221,7 @@ impl Tie {
                 let height = figures.ground_under(place) + ahead.lift;
                 points.set_transform(index, place.truncate().extend(height), basis);
             }
-            Source::Orbit(Orbit {
-                radius,
-                speed,
-                lift,
-                ..
-            }) => {
+            Source::Orbit(orbit) => {
                 let center = if let Some(point) = self.parties.point {
                     point
                 } else if let Some(unit) = self
@@ -1465,14 +1233,25 @@ impl Tie {
                 } else {
                     return false;
                 };
-                let radius = self.amount(radius).unwrap_or(0.0);
-                let speed = self.amount(speed).unwrap_or(0.0);
+                let full_radius = self.amount(&orbit.radius).unwrap_or(0.0);
+                let v0 = self.amount(&orbit.speed).unwrap_or(0.0);
+                let accel = orbit.accel.as_ref().and_then(|a| self.amount(a));
+                let vmax = orbit.max_speed.as_ref().and_then(|v| self.amount(v));
+                let expand = orbit.expand.as_ref().and_then(|e| self.amount(e));
                 let elapsed = ((micros - self.parties.started_at).max(0) as f32) / 1_000_000.0;
-                let phase = self.parties.orbit_phase.unwrap_or(0.0) - speed * elapsed;
+                let base_phase = self.parties.orbit_phase.unwrap_or(0.0);
+                let params = OrbitParams {
+                    full_radius,
+                    v0,
+                    accel,
+                    vmax,
+                    ccw: orbit.ccw,
+                    expand,
+                };
+                let (radius, phase, tangent_yaw) = orbit_kinematics(params, base_phase, elapsed);
                 let (sin, cos) = (libm::sinf(phase), libm::cosf(phase));
                 let pos = center + FxVec3::new(radius * cos, radius * sin, 0.0);
-                let height = figures.ground_under(pos) + *lift;
-                let tangent_yaw = phase - core::f32::consts::FRAC_PI_2;
+                let height = figures.ground_under(pos) + orbit.lift;
                 let rotation = super::turn_about(FxVec3::Z, tangent_yaw);
                 points.set_transform(index, pos.truncate().extend(height), rotation);
             }
@@ -1655,6 +1434,51 @@ impl Tie {
     }
 }
 
+/// Evaluated numeric parameters for an orbiting control point.
+#[derive(Clone, Copy)]
+struct OrbitParams {
+    full_radius: f32,
+    v0: f32,
+    accel: Option<f32>,
+    vmax: Option<f32>,
+    ccw: bool,
+    expand: Option<f32>,
+}
+
+/// Evaluates radius, angular phase, and tangent yaw for an orbiting point at `elapsed` seconds.
+fn orbit_kinematics(params: OrbitParams, base_phase: f32, elapsed: f32) -> (f32, f32, f32) {
+    let OrbitParams {
+        full_radius,
+        v0,
+        accel,
+        vmax,
+        ccw,
+        expand,
+    } = params;
+    let radius = match expand {
+        Some(dur) if dur > 0.0 => full_radius * (elapsed / dur).clamp(0.0, 1.0),
+        _ => full_radius,
+    };
+    let delta = match (accel, vmax) {
+        (Some(a), Some(top)) if a > 0.0 && top > v0 => {
+            let t_ramp = (top - v0) / a;
+            if elapsed <= t_ramp {
+                v0 * elapsed + 0.5 * a * elapsed * elapsed
+            } else {
+                v0 * t_ramp + 0.5 * a * t_ramp * t_ramp + top * (elapsed - t_ramp)
+            }
+        }
+        _ => v0 * elapsed,
+    };
+    if ccw {
+        let phase = base_phase + delta;
+        (radius, phase, phase + core::f32::consts::FRAC_PI_2)
+    } else {
+        let phase = base_phase - delta;
+        (radius, phase, phase - core::f32::consts::FRAC_PI_2)
+    }
+}
+
 impl Cause {
     /// The unit it is on.
     fn unit(self) -> Option<EntityId> {
@@ -1718,8 +1542,8 @@ fn act_of(
                 way: way(*caster, target, *point),
                 is_copy: caster_unit.is_some_and(is_copy),
                 level: level.or_else(|| level_of(caster_unit, Some(inflictor))),
-                orbs: orbs_of(caster_unit),
-                has_shard: has_shard_in_view(view, Some(*caster)),
+                levels: AbilityLevels::of_unit(caster_unit),
+                has_shard: has_shard_for(&view.players, caster_unit),
                 ..Parties::default()
             };
             Some((Trigger::Cast, inflictor, parties))
@@ -1740,28 +1564,11 @@ fn act_of(
                 foes,
                 point: at.map(ground),
                 way: caster.and_then(|caster| way(caster, *target, *at)),
-                orbs: orbs_of(caster_unit),
-                has_shard: has_shard_in_view(view, *caster),
+                levels: AbilityLevels::of_unit(caster_unit),
+                has_shard: has_shard_for(&view.players, caster_unit),
                 ..Parties::default()
             };
             Some((Trigger::Cast, Inflictor::Item(*item), parties))
-        }
-        EventKind::ItemBought { slot, item } => {
-            let buyer = view
-                .players
-                .iter()
-                .find(|p| p.slot == *slot)
-                .and_then(|p| p.unit);
-            let unit = buyer.and_then(|id| view.unit(id));
-            let parties = Parties {
-                caster: buyer,
-                bearer: buyer,
-                is_copy: unit.is_some_and(is_copy),
-                orbs: orbs_of(unit),
-                has_shard: has_shard_in_view(view, buyer),
-                ..Parties::default()
-            };
-            Some((Trigger::Bought, Inflictor::Item(*item), parties))
         }
         EventKind::Damaged {
             source,
@@ -1775,8 +1582,8 @@ fn act_of(
                 target: Some(*target),
                 bearer: Some(*target),
                 level: level_of(source_unit, Some(*inflictor)),
-                orbs: orbs_of(source_unit),
-                has_shard: has_shard_in_view(view, *source),
+                levels: AbilityLevels::of_unit(source_unit),
+                has_shard: has_shard_for(&view.players, source_unit),
                 ..Parties::default()
             };
             Some((Trigger::Hit, *inflictor, parties))
@@ -1799,7 +1606,7 @@ fn are_foes(bearer: &UnitView, caster: Option<&UnitView>) -> bool {
 }
 
 /// Whether a unit is one more of a hero that an ability has made, and does what that one can do.
-fn is_copy(unit: &UnitView) -> bool {
+pub(super) fn is_copy(unit: &UnitView) -> bool {
     unit.hero.is_some() && unit.summoned_by.is_some() && !unit.is_illusion
 }
 
@@ -1819,47 +1626,10 @@ pub(crate) fn level_of(caster: Option<&UnitView>, inflictor: Option<Inflictor>) 
     bar.find(|held| held.id == ability)?.level
 }
 
-/// Levels of orb abilities (`Quas`, `Wex`, `Exort`) carried by `caster`.
-fn orbs_of(caster: Option<&UnitView>) -> [Option<u8>; 3] {
-    let Some(unit) = caster else {
-        return [None; 3];
-    };
-    dotaoss_core::heroes::invoker::ORBS.map(|orb| {
-        unit.abilities
-            .iter()
-            .find(|held| held.id == orb)
-            .and_then(|held| held.level)
-    })
-}
-
-fn has_shard_in_view(view: &WorldView, caster: Option<EntityId>) -> bool {
-    let Some(owner) = caster.and_then(|id| view.unit(id)).and_then(|u| u.owner) else {
-        return false;
-    };
-    view.players
-        .iter()
-        .find(|p| p.slot == owner)
-        .and_then(|p| p.upgrades)
-        .is_some_and(|u| u.shard)
-}
-
-fn has_shard_in_frame(figures: Figures<'_>, caster: Option<EntityId>) -> bool {
-    let Some(owner) = figures.unit(caster).and_then(|u| u.owner) else {
-        return false;
-    };
-    figures
-        .around
-        .frame
-        .players()
-        .iter()
-        .find(|p| p.slot == owner)
-        .and_then(|p| p.upgrades)
-        .is_some_and(|u| u.shard)
-}
-
 /// By how many levels a Scepter of its caster raises what an ability does.
 pub(crate) fn levels_by_scepter(inflictor: Option<Inflictor>) -> u8 {
-    let levels = inflictor.and_then(|of| book::value(of, "scepter_bonus_levels", None, [None; 3]));
+    let levels = inflictor
+        .and_then(|of| book::value(of, "scepter_bonus_levels", None, AbilityLevels::default()));
     levels.map_or(0, |levels| levels as u8)
 }
 
@@ -1907,7 +1677,7 @@ pub(super) fn set_numbers(entry: &Entry, level: Option<u8>, points: &mut Control
     }
 }
 
-fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
+pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
     match amount {
         Amount::Number(number) => Some(*number),
         Amount::Struck => Some(f32::from(parties.struck.count)),
@@ -1917,21 +1687,52 @@ fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Optio
         // An act has no modifier to ask, and is told for how long it will last.
         Amount::Duration => parties.duration.or_else(|| own_duration(of?, parties)),
         Amount::Quotient(Quotient { of: name, by }) => {
-            let value = |name| book::value(of?, name, parties.level, parties.orbs);
+            let value = |name| book::value(of?, name, parties.level, parties.levels);
             Some(value(name)? / value(by).filter(|by| *by != 0.0)?)
         }
         Amount::Value(name) => {
             let of = of?;
             let radius = parties.radius.filter(|_| book::is_area(of, name));
-            radius.or_else(|| book::value(of, name, parties.level, parties.orbs))
+            radius.or_else(|| book::value(of, name, parties.level, parties.levels))
         }
         Amount::Scaled(Scaled { name, factor }) => {
             let of = of?;
             let base = parties
                 .radius
                 .filter(|_| book::is_area(of, name))
-                .or_else(|| book::value(of, name, parties.level, parties.orbs))?;
+                .or_else(|| book::value(of, name, parties.level, parties.levels))?;
             Some(base * factor)
+        }
+        Amount::Sum(parts) => {
+            let mut sum = 0.0_f32;
+            for part in parts {
+                sum += match part {
+                    Term::Number(value) => *value,
+                    Term::Value(name) => {
+                        let of = of?;
+                        let radius = parties.radius.filter(|_| book::is_area(of, name));
+                        radius.or_else(|| book::value(of, name, parties.level, parties.levels))?
+                    }
+                    Term::Quotient(Quotient { of: top, by }) => {
+                        let of = of?;
+                        let top = book::value(of, top, parties.level, parties.levels)?;
+                        let by = book::value(of, by, parties.level, parties.levels)?;
+                        if by <= 0.0 {
+                            return None;
+                        }
+                        top / by
+                    }
+                    Term::Scaled(Scaled { name, factor }) => {
+                        let of = of?;
+                        let base = parties
+                            .radius
+                            .filter(|_| book::is_area(of, name))
+                            .or_else(|| book::value(of, name, parties.level, parties.levels))?;
+                        base * factor
+                    }
+                };
+            }
+            Some(sum)
         }
     }
 }
@@ -1945,26 +1746,24 @@ fn stacks_of(bearer: &UnitView, effect: EffectId) -> u32 {
 
 /// How long what an ability does lasts, in seconds, by its own values.
 fn own_duration(of: Inflictor, parties: &Parties) -> Option<f32> {
-    let value = |name| book::value(of, name, parties.level, parties.orbs);
+    let value = |name| book::value(of, name, parties.level, parties.levels);
     value("duration").or_else(|| value("AbilityDuration"))
 }
 
 /// How long an ability covers ground when nothing tells of the ground itself.
 fn zone_seconds(of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
     let of = of?;
-    let channelled = || book::value(of, "AbilityChannelTime", parties.level, parties.orbs);
+    let channelled = || book::value(of, "AbilityChannelTime", parties.level, parties.levels);
     let said = own_duration(of, parties).or_else(channelled);
     said.filter(|seconds| *seconds > 0.0)
 }
 
-/// A place on a unit as it is drawn.
 fn spot_on(unit: &UnitSample<'_>, spot: &Spot, figures: Figures<'_>) -> AttachmentPose {
     let terrain = figures.around.terrain;
-    let root = || root_of(unit, terrain);
     match spot {
-        Spot::Origin => root(),
+        Spot::Origin => root_of(unit, terrain),
         Spot::Overhead => {
-            let root = root();
+            let root = root_of(unit, terrain);
             let unit = unit.observation();
             let bar = world_overlay::health_bar_z_offset(unit, figures.combat_meta) as f32;
             let over_it = if unit.hero.is_some() {
@@ -2002,32 +1801,13 @@ fn variation(number: u64, parties: &Parties, micros: i64) -> u64 {
     u64::from_le_bytes(low.expect("eight bytes"))
 }
 
-fn in_micros(seconds: f32) -> i64 {
+pub(super) fn in_micros(seconds: f32) -> i64 {
     libm::roundf(seconds * 1_000_000.0) as i64
-}
-
-/// Whether `of` is a purely ground-targeted ability or item (never `NO_TARGET` or `UNIT_TARGET`).
-fn is_point_only_act(of: Option<Inflictor>) -> bool {
-    let point_only = |behavior: dotaoss_core::Behavior| {
-        behavior.has(dotaoss_core::Behavior::POINT)
-            && !behavior.has(dotaoss_core::Behavior::NO_TARGET)
-            && !behavior.has(dotaoss_core::Behavior::UNIT_TARGET)
-    };
-    match of {
-        Some(Inflictor::Ability(ability)) => ability
-            .key()
-            .and_then(dotaoss_core::ability_data)
-            .is_some_and(|data| point_only(data.behavior)),
-        Some(Inflictor::Item(item)) => {
-            dotaoss_core::item_def(item).is_some_and(|data| point_only(data.behavior))
-        }
-        _ => false,
-    }
 }
 
 /// Whether `cue` requires a ground `Who::Point` that was withheld by visibility/disclosure rules.
 /// Returning `true` aborts placement rather than substituting the caster's position.
-fn lacks_withheld_point(cue: &Cue, of: Option<Inflictor>, parties: &Parties) -> bool {
+pub(super) fn lacks_withheld_point(cue: &Cue, of: Option<Inflictor>, parties: &Parties) -> bool {
     if parties.point.is_some() {
         return false;
     }
@@ -2073,7 +1853,7 @@ pub(super) struct Reading {
 mod tests {
     use super::*;
     use dotaoss_proto::AbilityId;
-    use gemdota2_assets::Bearers;
+    use gemdota2_assets::{Ahead, Bearers, Orbit};
 
     fn cue_with(on: Trigger, subject: &str, points: Vec<CuePoint>) -> Cue {
         Cue {
@@ -2088,11 +1868,12 @@ mod tests {
             caught: Vec::new(),
             repeat: None,
             spread: None,
+            fan_out: None,
         }
     }
 
     #[test]
-    fn scaled_amount_scales_ability_and_ground_radius_values() {
+    fn scaled_and_sum_amounts_evaluate_ability_and_ground_radius_values() {
         let dark_seer = AbilityId::from_key("dark_seer_wall_of_replica").map(Inflictor::Ability);
         let half = Amount::Scaled(Scaled {
             name: "width".to_owned(),
@@ -2110,6 +1891,62 @@ mod tests {
             ..base
         };
         assert_eq!(amount_of(&half, dark_seer, &widened), Some(1300.0));
+
+        let meteor = AbilityId::from_key("invoker_chaos_meteor").map(Inflictor::Ability);
+        let sum = Amount::Sum(vec![
+            Term::Value("land_time".to_owned()),
+            Term::Quotient(Quotient {
+                of: "travel_distance".to_owned(),
+                by: "travel_speed".to_owned(),
+            }),
+        ]);
+        let wex = AbilityId::from_key("invoker_wex").expect("wex ability");
+        let at_wex_1 = Parties {
+            levels: AbilityLevels::from_pairs(&[(wex, 1)]),
+            ..Parties::default()
+        };
+        let total = amount_of(&sum, meteor, &at_wex_1).expect("meteor land + roll");
+        assert!(
+            (total - (1.3 + 465.0 / 300.0)).abs() < 1e-3,
+            "total={total}"
+        );
+    }
+
+    #[test]
+    fn orbit_kinematics_supports_ccw_acceleration_and_cw_radius_expansion() {
+        // Counter-clockwise acceleration: v0=0.2, a=0.75, vmax=1.0 -> ramp finishes at 1.0667s.
+        let ccw = OrbitParams {
+            full_radius: 460.0,
+            v0: 0.2,
+            accel: Some(0.75),
+            vmax: Some(1.0),
+            ccw: true,
+            expand: None,
+        };
+        let (r0, p0, y0) = orbit_kinematics(ccw, 0.0, 0.4);
+        assert!((r0 - 460.0).abs() < 1e-4);
+        let expected_p0 = 0.2 * 0.4 + 0.5 * 0.75 * 0.16;
+        assert!((p0 - expected_p0).abs() < 1e-4);
+        assert!((y0 - (p0 + core::f32::consts::FRAC_PI_2)).abs() < 1e-4);
+
+        let (_, p1, _) = orbit_kinematics(ccw, 0.0, 2.0);
+        assert!(p1 > p0, "CCW phase increases with time: {p0} -> {p1}");
+
+        // Clockwise with outward radius expansion over 0.56s.
+        let cw = OrbitParams {
+            full_radius: 250.0,
+            v0: 2.18,
+            accel: None,
+            vmax: None,
+            ccw: false,
+            expand: Some(0.56),
+        };
+        let (re, pe, ye) = orbit_kinematics(cw, 0.0, 0.28);
+        assert!((re - 125.0).abs() < 1e-3, "half-expanded radius={re}");
+        assert!(pe < 0.0, "CW phase decreases: {pe}");
+        assert!((ye - (pe - core::f32::consts::FRAC_PI_2)).abs() < 1e-4);
+        let (rf, _, _) = orbit_kinematics(cw, 0.0, 1.0);
+        assert!((rf - 250.0).abs() < 1e-3, "full radius={rf}");
     }
 
     #[test]
@@ -2121,7 +1958,11 @@ mod tests {
                 index: 0,
                 source: Source::Orbit(Orbit {
                     radius: Amount::Value("dead_zone_distance".to_owned()),
-                    speed: Amount::Value("speed_max".to_owned()),
+                    speed: Amount::Value("speed_initial".to_owned()),
+                    accel: Some(Amount::Value("acceleration".to_owned())),
+                    max_speed: Some(Amount::Value("speed_max".to_owned())),
+                    ccw: true,
+                    expand: None,
                     count: Amount::Value("num_revenants".to_owned()),
                     lift: 0.0,
                 }),
@@ -2132,7 +1973,7 @@ mod tests {
             "dark_seer_wall_of_replica",
             vec![CuePoint {
                 index: 0,
-                source: Source::Ahead(gemdota2_assets::Ahead {
+                source: Source::Ahead(Ahead {
                     from_point: true,
                     distance: Amount::Number(0.0),
                     aside: Amount::Scaled(Scaled {
@@ -2181,6 +2022,54 @@ mod tests {
                 lift: 0.0,
             }),
         }
+    }
+
+    #[test]
+    fn explicit_caster_or_ahead_origin_survives_withheld_point() {
+        let fissure = cue_with(
+            Trigger::Cast,
+            "earthshaker_fissure",
+            vec![CuePoint {
+                index: 0,
+                source: Source::Ahead(Ahead {
+                    from_point: false,
+                    distance: Amount::Number(64.0),
+                    aside: Amount::Number(0.0),
+                    lift: 0.0,
+                }),
+            }],
+        );
+        let tornado = cue_with(
+            Trigger::Cast,
+            "invoker_tornado",
+            vec![
+                point_cp(0, Who::Caster),
+                CuePoint {
+                    index: 1,
+                    source: Source::Velocity(Amount::Value("travel_speed".to_owned())),
+                },
+            ],
+        );
+        let blink = cue_with(Trigger::Cast, "item_blink", vec![point_cp(0, Who::Caster)]);
+        let withheld = Parties {
+            caster: Some(EntityId::new(1, 0)),
+            ..Parties::default()
+        };
+        assert!(!lacks_withheld_point(
+            &fissure,
+            AbilityId::from_key("earthshaker_fissure").map(Inflictor::Ability),
+            &withheld,
+        ));
+        assert!(!lacks_withheld_point(
+            &tornado,
+            AbilityId::from_key("invoker_tornado").map(Inflictor::Ability),
+            &withheld,
+        ));
+        assert!(!lacks_withheld_point(
+            &blink,
+            dotaoss_core::item_by_key("item_blink").map(Inflictor::Item),
+            &withheld,
+        ));
     }
 
     #[test]

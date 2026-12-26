@@ -2,7 +2,7 @@
 
 use crate::hydrate::{self, Hydrated, ParticleTree};
 use dotaoss_core::Dec;
-use dotaoss_proto::{AbilityId, EffectId, Inflictor, ItemId, UnitTemplateId};
+use dotaoss_proto::{AbilityId, EffectId, Inflictor, ItemId, UnitTemplateId, UnitView};
 use gemdota2_assets::{
     Assets, Cue, MatchDescriptor, Pack, ParticleBinding, Source, Trigger, Who, texture::Class,
 };
@@ -218,21 +218,69 @@ impl Book {
     }
 }
 
+/// Learned ability ranks carried on a unit's ability bar, used to resolve script values
+/// whose [`LevelKey`] indexes a sibling ability rather than the cast ability's own rank.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AbilityLevels {
+    entries: [Option<(AbilityId, u8)>; 16],
+    len: u8,
+}
+
+impl AbilityLevels {
+    pub fn of_unit(unit: Option<&UnitView>) -> Self {
+        let mut out = Self::default();
+        let Some(unit) = unit else {
+            return out;
+        };
+        for held in &unit.abilities {
+            let Some(level) = held.level else {
+                continue;
+            };
+            let idx = usize::from(out.len);
+            if idx >= out.entries.len() {
+                break;
+            }
+            out.entries[idx] = Some((held.id, level));
+            out.len += 1;
+        }
+        out
+    }
+
+    pub fn level_of(self, ability: AbilityId) -> Option<u8> {
+        self.entries[..usize::from(self.len)]
+            .iter()
+            .flatten()
+            .find(|(id, _)| *id == ability)
+            .map(|&(_, level)| level)
+    }
+
+    #[cfg(test)]
+    pub fn from_pairs(pairs: &[(AbilityId, u8)]) -> Self {
+        let mut out = Self::default();
+        for &(id, level) in pairs.iter().take(out.entries.len()) {
+            let idx = usize::from(out.len);
+            out.entries[idx] = Some((id, level));
+            out.len += 1;
+        }
+        out
+    }
+}
+
 /// The value `name` of an ability or item at a level, which counts from one.
-/// Ability values keyed to an orb (`LevelKey`) read the caster's level of that orb instead.
+/// Values whose [`LevelKey`] references a sibling ability read that ability's rank from `levels`.
 pub(super) fn value(
     of: Inflictor,
     name: &str,
     level: Option<u8>,
-    orbs: [Option<u8>; 3],
+    levels: AbilityLevels,
 ) -> Option<f32> {
     let pick_at = |lv: Option<u8>, len: usize| {
         let last = len.checked_sub(1)?;
         Some(usize::from(lv.unwrap_or(1).max(1) - 1).min(last))
     };
-    let pick = |levels: &[Dec], lv: Option<u8>| levels.get(pick_at(lv, levels.len())?).copied();
-    let time = |levels: &[dotaoss_core::Ms]| {
-        let time = levels.get(pick_at(level, levels.len())?)?;
+    let pick = |values: &[Dec], lv: Option<u8>| values.get(pick_at(lv, values.len())?).copied();
+    let time = |values: &[dotaoss_core::Ms]| {
+        let time = values.get(pick_at(level, values.len())?)?;
         Some(time.0 as f32 / 1000.0)
     };
     let number = |dec: Dec| dec.0 as f32 / 1000.0;
@@ -249,14 +297,9 @@ pub(super) fn value(
                 "AbilityChannelTime" => time(data.channel),
                 _ => {
                     let val = data.find(name)?;
-                    let orb_level = dotaoss_core::heroes::invoker::orb_of(val.level_key)
-                        .and_then(|orb| {
-                            dotaoss_core::heroes::invoker::ORBS
-                                .iter()
-                                .position(|&id| id == orb)
-                        })
-                        .and_then(|idx| orbs[idx]);
-                    pick(val.levels, orb_level.or(level)).map(number)
+                    let keyed = dotaoss_core::heroes::invoker::orb_of(val.level_key)
+                        .and_then(|id| levels.level_of(id));
+                    pick(val.levels, keyed.or(level)).map(number)
                 }
             }
         }
@@ -350,6 +393,7 @@ mod tests {
                 caught: Vec::new(),
                 repeat: None,
                 spread: None,
+                fan_out: None,
             },
         }
     }
@@ -358,32 +402,27 @@ mod tests {
     fn orb_keyed_ability_values_read_matching_orb_rank() {
         let meteor = Inflictor::Ability(AbilityId::from_key("invoker_chaos_meteor").unwrap());
         let ice_wall = Inflictor::Ability(AbilityId::from_key("invoker_ice_wall").unwrap());
+        let quas = AbilityId::from_key("invoker_quas").unwrap();
+        let wex = AbilityId::from_key("invoker_wex").unwrap();
+        let exort = AbilityId::from_key("invoker_exort").unwrap();
+        let levels_of =
+            |q: u8, w: u8, e: u8| AbilityLevels::from_pairs(&[(quas, q), (wex, w), (exort, e)]);
         // Wex rank 1 -> 465, rank 7 -> 1410.
         assert_eq!(
-            value(
-                meteor,
-                "travel_distance",
-                Some(1),
-                [Some(1), Some(1), Some(1)]
-            ),
+            value(meteor, "travel_distance", Some(1), levels_of(1, 1, 1)),
             Some(465.0)
         );
         assert_eq!(
-            value(
-                meteor,
-                "travel_distance",
-                Some(1),
-                [Some(1), Some(7), Some(1)]
-            ),
+            value(meteor, "travel_distance", Some(1), levels_of(1, 7, 1)),
             Some(1410.0)
         );
         // Quas rank 1 -> 3s, rank 7 -> 9s.
         assert_eq!(
-            value(ice_wall, "duration", Some(1), [Some(1), Some(1), Some(1)]),
+            value(ice_wall, "duration", Some(1), levels_of(1, 1, 1)),
             Some(3.0)
         );
         assert_eq!(
-            value(ice_wall, "duration", Some(1), [Some(7), Some(1), Some(1)]),
+            value(ice_wall, "duration", Some(1), levels_of(7, 1, 1)),
             Some(9.0)
         );
     }

@@ -274,6 +274,26 @@ fn cast_lights(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Vec<L
         .collect()
 }
 
+/// Whether `of` is a purely ground-targeted ability or item (never `NO_TARGET` or `UNIT_TARGET`).
+#[must_use]
+pub fn is_point_only_act(of: Option<Inflictor>) -> bool {
+    let point_only = |behavior: dotaoss_core::Behavior| {
+        behavior.has(dotaoss_core::Behavior::POINT)
+            && !behavior.has(dotaoss_core::Behavior::NO_TARGET)
+            && !behavior.has(dotaoss_core::Behavior::UNIT_TARGET)
+    };
+    match of {
+        Some(Inflictor::Ability(ability)) => ability
+            .key()
+            .and_then(dotaoss_core::ability_data)
+            .is_some_and(|data| point_only(data.behavior)),
+        Some(Inflictor::Item(item)) => {
+            dotaoss_core::item_def(item).is_some_and(|data| point_only(data.behavior))
+        }
+        _ => false,
+    }
+}
+
 /// The same for a single place.
 fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option<Light> {
     let view = now.view;
@@ -301,14 +321,9 @@ fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option
         return None;
     }
     let aimed = target.as_deref().and_then(|&target| view.unit(target));
-    let is_point_only = script.is_some_and(|s| {
-        s.behavior.has(dotaoss_core::Behavior::POINT)
-            && !s.behavior.has(dotaoss_core::Behavior::NO_TARGET)
-            && !s.behavior.has(dotaoss_core::Behavior::UNIT_TARGET)
-    });
     let at = match point.or(aimed.map(|unit| unit.pos)) {
         Some(at) => at,
-        None if is_point_only => return None,
+        None if is_point_only_act(own) => return None,
         None => caster.pos,
     };
     let level = level.or_else(|| level_of(caster, *ability));

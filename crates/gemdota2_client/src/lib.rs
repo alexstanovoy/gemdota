@@ -5410,6 +5410,13 @@ impl Client {
                         changed |= self.requested_items.insert(item.id);
                     }
                 }
+                for player in frame.players() {
+                    if player.scepter_active == Some(true)
+                        || player.upgrades.is_some_and(|u| u.scepter_blessing)
+                    {
+                        changed |= self.requested_items.insert(dotaoss_core::SCEPTER_ITEM);
+                    }
+                }
                 if changed {
                     self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
                     templates_changed = true;

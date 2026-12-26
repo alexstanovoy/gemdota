@@ -4,9 +4,12 @@ use super::{
     ModelSlots, ParticleModel, particle_texture, projected_renderer_sprite, renderer_models,
     renderer_sprite,
 };
-use gemdota2_assets::{Assets, Link, Pack, Texture, texture::Class};
+use gemdota2_assets::{Assets, Link, Material, Pack, Texture, texture::Class};
 use gemdota2_draw::SpriteDraw;
-use gemdota2_particles::{Renderer, bridge::SystemDefinition};
+use gemdota2_particles::{
+    Renderer,
+    bridge::{AssetId, SystemDefinition},
+};
 use heatel::particle as source;
 use std::{iter, sync::Arc};
 
@@ -18,6 +21,8 @@ pub struct ParticleTree {
     pub sprites: Arc<[SystemSprite]>,
     /// The models its particles draw.
     pub models: Arc<[(ModelSlots, ParticleModel)]>,
+    /// Materials used by `C_OP_RenderBlobs` metaball renderers.
+    pub blob_materials: Arc<[(AssetId, Link<Material>)]>,
     /// What its status effects paint their bearer with.
     pub paints: Arc<[SystemPaint]>,
 }
@@ -62,6 +67,7 @@ impl ParticleTree {
             systems: 0,
             sprites: Vec::new(),
             models: Vec::new(),
+            blob_materials: Vec::new(),
             paints: Vec::new(),
         };
         parts.visit(&definition);
@@ -69,6 +75,7 @@ impl ParticleTree {
             definition,
             sprites: parts.sprites.into(),
             models: parts.models.into(),
+            blob_materials: parts.blob_materials.into(),
             paints: parts.paints.into(),
         }
     }
@@ -94,6 +101,7 @@ struct Parts<'a> {
     systems: u32,
     sprites: Vec<SystemSprite>,
     models: Vec<(ModelSlots, ParticleModel)>,
+    blob_materials: Vec<(AssetId, Link<Material>)>,
     paints: Vec<SystemPaint>,
 }
 
@@ -105,6 +113,15 @@ impl Parts<'_> {
             for model in renderer_models(&stage.function, self.class) {
                 if !self.models.contains(&model) {
                     self.models.push(model);
+                }
+            }
+            if let (Some(blob), Some(slot)) =
+                (&stage.function.blobs, stage.function.blob_material())
+                && let Ok(link) = Link::material(&blob.material, self.class)
+            {
+                let pair = (slot, link);
+                if !self.blob_materials.contains(&pair) {
+                    self.blob_materials.push(pair);
                 }
             }
             if let Some((texture, layer, draw)) = self.sprite(&stage.function) {

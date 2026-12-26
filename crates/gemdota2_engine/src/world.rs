@@ -11,6 +11,7 @@ mod orbs;
 pub(crate) use orbs::Orbs;
 mod sights;
 use sights::Sights;
+pub use sights::is_point_only_act;
 mod scene;
 use crate::api::{
     Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,

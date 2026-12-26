@@ -113,6 +113,8 @@ pub enum Amount {
     Size,
     /// A value of the ability multiplied by a constant factor (e.g. half-width or negated).
     Scaled(Scaled),
+    /// Sum of two or more non-recursive terms (e.g. landing delay plus roll duration).
+    Sum(Vec<Term>),
 }
 wire_enum!(Amount {
     0 => Number(value),
@@ -124,6 +126,22 @@ wire_enum!(Amount {
     6 => Stacks,
     7 => Size,
     8 => Scaled(scaled),
+    9 => Sum(parts),
+});
+
+/// One non-recursive addend inside [`Amount::Sum`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Term {
+    Number(f32),
+    Value(String),
+    Quotient(Quotient),
+    Scaled(Scaled),
+}
+wire_enum!(Term {
+    0 => Number(value),
+    1 => Value(name),
+    2 => Quotient(quotient),
+    3 => Scaled(scaled),
 });
 
 /// A value of the ability scaled by a constant factor.
@@ -190,12 +208,24 @@ wire!(Ahead {
     lift
 });
 
-/// A point orbiting around the aimed ground point.
+/// A point orbiting around the aimed ground point, or around the bearer when no ground point
+/// is set (for unit-attached orbital modifiers).
+///
+/// Supports optional angular acceleration (`speed` toward `max_speed` at `accel` rad/s^2),
+/// counter-clockwise sense (`ccw`), and outward radius expansion over `expand` seconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Orbit {
     pub radius: Amount,
-    /// Angular speed in radians per second.
+    /// Initial angular speed in radians per second (constant when `accel` is `None`).
     pub speed: Amount,
+    /// Optional angular acceleration in radians per second squared toward `max_speed`.
+    pub accel: Option<Amount>,
+    /// Optional maximum angular speed in radians per second (used with `accel`).
+    pub max_speed: Option<Amount>,
+    /// Counter-clockwise when true; clockwise when false.
+    pub ccw: bool,
+    /// Optional outward expansion duration in seconds from radius 0 to `radius`.
+    pub expand: Option<Amount>,
     /// How many evenly spaced orbiting instances to spawn.
     pub count: Amount,
     pub lift: f32,
@@ -203,6 +233,10 @@ pub struct Orbit {
 wire!(Orbit {
     radius,
     speed,
+    accel,
+    max_speed,
+    ccw,
+    expand,
     count,
     lift
 });
@@ -227,7 +261,7 @@ pub enum Source {
     /// How fast and which way something flies that the caster has let go: that fast to where it is
     /// aimed, or where the caster faces.
     Velocity(Amount),
-    /// A point orbiting around the aimed ground point.
+    /// A point orbiting around the aimed ground point or the bearer unit.
     Orbit(Orbit),
 }
 wire_enum!(Source {
@@ -296,6 +330,15 @@ pub struct Spread {
 }
 wire!(Spread { of, step, shard });
 
+/// Fans out one cue instance per visible enemy unit within `radius` of the cast origin
+/// (or only the nearest visible enemy when `nearest` is true).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanOut {
+    pub radius: Amount,
+    pub nearest: bool,
+}
+wire!(FanOut { radius, nearest });
+
 /// How a particle system comes to be in a match.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cue {
@@ -317,6 +360,8 @@ pub struct Cue {
     pub repeat: Option<Repeat>,
     /// Optional spread along an active wall effect of the caster.
     pub spread: Option<Spread>,
+    /// Optional target fan-out across visible enemies within a radius at cast time.
+    pub fan_out: Option<FanOut>,
 }
 wire!(Cue {
     on,
@@ -329,7 +374,8 @@ wire!(Cue {
     points,
     caught,
     repeat,
-    spread
+    spread,
+    fan_out
 });
 
 impl Cue {
@@ -343,18 +389,19 @@ impl Cue {
         {
             return Err(Error::Invalid("spread of an effect cue"));
         }
-        let numbers = points().flat_map(CuePoint::numbers);
+        let points_finite = points().all(CuePoint::is_finite);
         let repeat = self
             .repeat
             .as_ref()
             .into_iter()
             .flat_map(|r| [Some(&r.every), r.count.as_ref()].into_iter().flatten());
-        let times = [self.delay.as_ref(), self.until.amount()]
+        let fan = self.fan_out.as_ref().map(|f| &f.radius);
+        let times_finite = [self.delay.as_ref(), self.until.amount(), fan]
             .into_iter()
             .flatten()
             .chain(repeat)
-            .filter_map(Amount::number);
-        if !numbers.chain(times).all(f32::is_finite) {
+            .all(Amount::is_finite);
+        if !points_finite || !times_finite {
             return Err(Error::Invalid("number of an effect cue"));
         }
         Ok(())
@@ -362,27 +409,25 @@ impl Cue {
 }
 
 impl CuePoint {
-    fn numbers(&self) -> impl Iterator<Item = f32> {
-        let number = Amount::number;
-        let said = match &self.source {
-            Source::Place(place) => [Some(place.lift), None, None, None],
-            Source::Ahead(ahead) => [
-                Some(ahead.lift),
-                number(&ahead.distance),
-                number(&ahead.aside),
-                None,
-            ],
-            Source::Orbit(orbit) => [
-                Some(orbit.lift),
-                number(&orbit.radius),
-                number(&orbit.speed),
-                number(&orbit.count),
-            ],
-            Source::Facing => [None; 4],
-            Source::Numbers(Numbers { x, y, z }) => [number(x), number(y), number(z), None],
-            Source::Velocity(speed) => [number(speed), None, None, None],
-        };
-        said.into_iter().flatten()
+    fn is_finite(&self) -> bool {
+        match &self.source {
+            Source::Place(place) => place.lift.is_finite(),
+            Source::Ahead(ahead) => {
+                ahead.lift.is_finite() && ahead.distance.is_finite() && ahead.aside.is_finite()
+            }
+            Source::Orbit(orbit) => {
+                orbit.lift.is_finite()
+                    && orbit.radius.is_finite()
+                    && orbit.speed.is_finite()
+                    && orbit.accel.as_ref().is_none_or(Amount::is_finite)
+                    && orbit.max_speed.as_ref().is_none_or(Amount::is_finite)
+                    && orbit.expand.as_ref().is_none_or(Amount::is_finite)
+                    && orbit.count.is_finite()
+            }
+            Source::Facing => true,
+            Source::Numbers(Numbers { x, y, z }) => x.is_finite() && y.is_finite() && z.is_finite(),
+            Source::Velocity(speed) => speed.is_finite(),
+        }
     }
 }
 
@@ -397,6 +442,18 @@ impl Until {
     }
 }
 
+impl Term {
+    /// Whether every literal float inside this term is finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        match self {
+            Self::Number(v) => v.is_finite(),
+            Self::Scaled(s) => s.factor.is_finite(),
+            Self::Value(_) | Self::Quotient(_) => true,
+        }
+    }
+}
+
 impl Amount {
     /// The number itself, for one that needs no ability to tell.
     #[must_use]
@@ -405,6 +462,17 @@ impl Amount {
             Self::Number(value) => Some(*value),
             Self::Scaled(scaled) => Some(scaled.factor),
             _ => None,
+        }
+    }
+
+    /// Whether every literal float inside this amount is finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        match self {
+            Self::Number(v) => v.is_finite(),
+            Self::Scaled(s) => s.factor.is_finite(),
+            Self::Sum(parts) => !parts.is_empty() && parts.iter().all(Term::is_finite),
+            _ => true,
         }
     }
 }

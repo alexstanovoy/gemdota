@@ -53,7 +53,9 @@ mod view;
 mod windup;
 mod worn;
 
-use acts::{Aims, CUT, Cause, Causes, FADE, PendingRepeat, PendingSpread, Reading, Tie};
+use acts::{
+    Aims, CUT, Cause, Causes, FADE, PendingFanOut, PendingRepeat, PendingSpread, Reading, Tie,
+};
 pub(crate) use acts::{level_of, levels_by_scepter};
 use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
 use arms::Arms;
@@ -403,6 +405,8 @@ pub struct EffectStage {
     repeats: Vec<PendingRepeat>,
     /// Wall-spread emissions deferred until newly cast walls have been placed this frame.
     pending_spreads: Vec<PendingSpread>,
+    /// Cast-time enemy-in-radius fan-out emissions resolved once the frame's visible units exist.
+    pending_fan_outs: Vec<PendingFanOut>,
     /// What that was read off.
     read: Option<Reading>,
     /// The units of the last frame, by which one that comes into view differs from a new one, and
@@ -514,6 +518,7 @@ impl EffectStage {
         self.ground_counts.clear();
         self.repeats.clear();
         self.pending_spreads.clear();
+        self.pending_fan_outs.clear();
         self.known_units.clear();
         self.known_upgrades.clear();
         self.worn_units.clear();
@@ -1107,6 +1112,7 @@ impl EffectStage {
         });
         if let Some(figures) = figures {
             self.drain_spreads(figures, game_micros);
+            self.drain_fan_outs(figures, game_micros);
         }
         if frame.is_some() {
             self.active

@@ -4,8 +4,8 @@
 //! recordings and the client of build 7029 show, one row for each fact and system.
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Ahead, Amount, Bearers, Cue, CuePoint, Numbers, Orbit, Place, Quotient, Repeat, Scaled, Source,
-    Spot, Spread, Trigger, Until, Who,
+    Ahead, Amount, Bearers, Cue, CuePoint, FanOut, Numbers, Orbit, Place, Quotient, Repeat, Scaled,
+    Source, Spot, Spread, Term, Trigger, Until, Who,
 };
 
 const TABLE: &str = include_str!("../data/effects_7029.tsv");
@@ -102,7 +102,17 @@ fn check_values(
     let said = points.flat_map(|point| match &point.source {
         Source::Numbers(Numbers { x, y, z }) => vec![x, y, z],
         Source::Ahead(ahead) => vec![&ahead.distance, &ahead.aside],
-        Source::Orbit(orbit) => vec![&orbit.radius, &orbit.speed, &orbit.count],
+        Source::Orbit(orbit) => [
+            Some(&orbit.radius),
+            Some(&orbit.speed),
+            orbit.accel.as_ref(),
+            orbit.max_speed.as_ref(),
+            orbit.expand.as_ref(),
+            Some(&orbit.count),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         Source::Velocity(speed) => vec![speed],
         Source::Place(_) | Source::Facing => Vec::new(),
     });
@@ -111,25 +121,53 @@ fn check_values(
         .as_ref()
         .into_iter()
         .flat_map(|r| [Some(&r.every), r.count.as_ref()].into_iter().flatten());
+    let fan = cue.fan_out.as_ref().map(|f| &f.radius);
     let said = said
         .chain(cue.until.amount())
         .chain(&cue.delay)
-        .chain(repeat);
-    let names = said.flat_map(|amount| match amount {
-        Amount::Number(_) | Amount::Struck | Amount::Unhurt | Amount::Stacks | Amount::Size => {
-            Vec::new()
+        .chain(repeat)
+        .chain(fan);
+    fn collect_names<'a>(
+        amount: &'a Amount,
+        is_worn: bool,
+        is_known: &impl Fn(&str) -> bool,
+        out: &mut Vec<&'a str>,
+    ) {
+        match amount {
+            Amount::Number(_) | Amount::Struck | Amount::Unhurt | Amount::Stacks | Amount::Size => {
+            }
+            Amount::Duration if is_worn => {}
+            Amount::Duration => out.push(
+                ["duration", "AbilityDuration"]
+                    .into_iter()
+                    .find(|name| is_known(name))
+                    .unwrap_or("duration"),
+            ),
+            Amount::Value(name) => out.push(name.as_str()),
+            Amount::Quotient(Quotient { of, by }) => {
+                out.push(of.as_str());
+                out.push(by.as_str());
+            }
+            Amount::Scaled(Scaled { name, .. }) => out.push(name.as_str()),
+            Amount::Sum(parts) => {
+                for part in parts {
+                    match part {
+                        Term::Number(_) => {}
+                        Term::Value(name) => out.push(name.as_str()),
+                        Term::Quotient(Quotient { of, by }) => {
+                            out.push(of.as_str());
+                            out.push(by.as_str());
+                        }
+                        Term::Scaled(Scaled { name, .. }) => out.push(name.as_str()),
+                    }
+                }
+            }
         }
-        Amount::Duration if is_worn => Vec::new(),
-        Amount::Duration => vec![
-            ["duration", "AbilityDuration"]
-                .into_iter()
-                .find(|name| is_known(name))
-                .unwrap_or("duration"),
-        ],
-        Amount::Value(name) => vec![name.as_str()],
-        Amount::Quotient(Quotient { of, by }) => vec![of.as_str(), by.as_str()],
-        Amount::Scaled(Scaled { name, .. }) => vec![name.as_str()],
-    });
+    }
+    let mut names = Vec::new();
+    for amount in said {
+        collect_names(amount, is_worn, &is_known, &mut names);
+    }
     match names.into_iter().find(|name| !is_known(name)) {
         Some(value) => Err(Error::CueValue {
             subject: cue.subject.clone(),
@@ -193,6 +231,7 @@ pub fn worn_by_unit(name: &str, system: &str) -> Row {
             caught: Vec::new(),
             repeat: None,
             spread: None,
+            fan_out: None,
         },
     }
 }
@@ -209,6 +248,7 @@ fn row(line: &str) -> Option<Row> {
     let mut repeat = None;
     let mut spread: Option<Spread> = None;
     let mut spread_shard = false;
+    let mut fan_out: Option<FanOut> = None;
     for word in words {
         match word.split_once(':').unwrap_or((word, "")) {
             ("level", number) => level = Some(number.parse().ok()?),
@@ -230,6 +270,18 @@ fn row(line: &str) -> Option<Row> {
                     of: of.to_owned(),
                     step,
                     shard: false,
+                });
+            }
+            ("foes_in", radius) => {
+                fan_out = Some(FanOut {
+                    radius: amount(radius)?,
+                    nearest: false,
+                });
+            }
+            ("nearest_foe", radius) => {
+                fan_out = Some(FanOut {
+                    radius: amount(radius)?,
+                    nearest: true,
                 });
             }
             ("shard", "") => spread_shard = true,
@@ -267,6 +319,7 @@ fn row(line: &str) -> Option<Row> {
             caught: points(caught)?,
             repeat,
             spread,
+            fan_out,
         },
     })
 }
@@ -314,6 +367,26 @@ const LARGEST: f32 = 100_000.0;
 /// A number, `$` and the name of a value of the ability, two of those with `/` between them,
 /// a scaled/negated `$name/N` or `-$name/N`, or how long the modifier lasts.
 fn amount(text: &str) -> Option<Amount> {
+    if text.contains('+') {
+        let parts: Option<Vec<Term>> = text
+            .split('+')
+            .map(|piece| match single_amount(piece)? {
+                Amount::Number(v) => Some(Term::Number(v)),
+                Amount::Value(n) => Some(Term::Value(n)),
+                Amount::Quotient(q) => Some(Term::Quotient(q)),
+                Amount::Scaled(s) => Some(Term::Scaled(s)),
+                _ => None,
+            })
+            .collect();
+        let parts = parts?;
+        if parts.len() >= 2 {
+            return Some(Amount::Sum(parts));
+        }
+    }
+    single_amount(text)
+}
+
+fn single_amount(text: &str) -> Option<Amount> {
     if let Some((of, by)) = text.split_once('/') {
         let (sign, of) = match of.strip_prefix('-') {
             Some(rest) => (-1.0_f32, rest),
@@ -405,6 +478,15 @@ fn source(text: &str) -> Option<Source> {
             lift,
         }));
     }
+    if let Some(distance) = place.strip_prefix("ahead_point:") {
+        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
+        return Some(Source::Ahead(Ahead {
+            from_point: true,
+            distance: amount(distance)?,
+            aside: amount(aside)?,
+            lift,
+        }));
+    }
     if let Some(aside) = place.strip_prefix("across:") {
         return Some(Source::Ahead(Ahead {
             from_point: true,
@@ -414,13 +496,32 @@ fn source(text: &str) -> Option<Source> {
         }));
     }
     if let Some(spec) = place.strip_prefix("orbit:") {
+        let (ccw, spec) = match spec.strip_prefix("ccw:") {
+            Some(rest) => (true, rest),
+            None => (false, spec),
+        };
         let parts: Vec<&str> = spec.split(':').collect();
-        let &[radius, speed, count] = parts.as_slice() else {
+        let &[radius_spec, speed_spec, count] = parts.as_slice() else {
             return None;
         };
+        let (radius, expand) = match radius_spec.split_once('~') {
+            Some((r, e)) => (amount(r)?, Some(amount(e)?)),
+            None => (amount(radius_spec)?, None),
+        };
+        let (speed, max_speed, accel) = match speed_spec.split_once("..") {
+            Some((v0, rest)) => {
+                let (vmax, a) = rest.split_once('@')?;
+                (amount(v0)?, Some(amount(vmax)?), Some(amount(a)?))
+            }
+            None => (amount(speed_spec)?, None, None),
+        };
         return Some(Source::Orbit(Orbit {
-            radius: amount(radius)?,
-            speed: amount(speed)?,
+            radius,
+            speed,
+            accel,
+            max_speed,
+            ccw,
+            expand,
             count: amount(count)?,
             lift,
         }));
