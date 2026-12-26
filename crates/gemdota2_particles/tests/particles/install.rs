@@ -2393,3 +2393,190 @@ fn named_model_sequence_switches_at_end_cap() {
         "end-cap sequence: {after:?}"
     );
 }
+
+#[test]
+fn phyllotaxis_scale_cp_places_split_earth_rock_spikes_across_radius() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("leshrac_split_earth"), archive).unwrap();
+    assert!(
+        effect.coverage.unsupported.is_empty(),
+        "split earth unsupported: {:?}",
+        effect.coverage.unsupported
+    );
+    let max_dist_at = |radius: f32| {
+        let mut pts = ControlPoints::default();
+        pts.set_terrain(Arc::new(Ground));
+        pts.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+        pts.set_transform(
+            CpIndex::new(1).unwrap(),
+            Vec3::splat(radius),
+            Quat::IDENTITY,
+        );
+        pts.complete();
+        let mut sim = CpuParticleSim::new(
+            effect.definition.clone(),
+            Start {
+                at: GameTime::from_micros(0),
+                id: EffectId::new(21).unwrap(),
+                variation: 0,
+                held: true,
+            },
+            &pts,
+        );
+        sim.advance(GameTime::from_micros(100_000), &pts).unwrap();
+        let mut count = 0usize;
+        let mut farthest = 0.0_f32;
+        sim.root().render(|batch| {
+            for s in batch.samples() {
+                if matches!(s.primitive, Primitive::Model { .. }) {
+                    count += 1;
+                    farthest = farthest.max(Vec3::new(s.position.x, s.position.y, 0.0).length());
+                }
+            }
+        });
+        (count, farthest)
+    };
+    let (small_count, small_far) = max_dist_at(150.0);
+    let (large_count, large_far) = max_dist_at(300.0);
+    assert!(
+        small_count >= 30,
+        "expected >=30 rock spikes, got {small_count}"
+    );
+    assert!(
+        large_count >= small_count,
+        "expected >= spikes at larger radius: small={small_count}, large={large_count}"
+    );
+    assert!(
+        large_far > small_far * 1.5,
+        "expected CP1.x radius scaling: small={small_far}, large={large_far}"
+    );
+}
+
+#[test]
+fn render_blobs_emits_ice_wall_metaballs_along_wall_segment() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("invoker_ice_wall"), archive).unwrap();
+    assert!(
+        effect.coverage.unsupported.is_empty(),
+        "ice wall unsupported: {:?}",
+        effect.coverage.unsupported
+    );
+    let mut pts = ControlPoints::default();
+    pts.set_terrain(Arc::new(Ground));
+    pts.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+    pts.set_transform(CpIndex::new(1).unwrap(), Vec3::X * 1200., Quat::IDENTITY);
+    pts.set_transform(CpIndex::new(2).unwrap(), Vec3::ZERO, Quat::IDENTITY);
+    pts.set_transform(CpIndex::new(3).unwrap(), Vec3::ZERO, Quat::IDENTITY);
+    pts.complete();
+    let mut sim = CpuParticleSim::new(
+        effect.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(22).unwrap(),
+            variation: 0,
+            held: true,
+        },
+        &pts,
+    );
+    sim.advance(GameTime::from_micros(200_000), &pts).unwrap();
+    let mut count = 0usize;
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut params = None;
+    sim.root().render(|batch| {
+        for s in batch.samples() {
+            if let Primitive::Blob {
+                cube_width,
+                cutoff_radius,
+                render_radius,
+                ..
+            } = s.primitive
+            {
+                count += 1;
+                min_x = min_x.min(s.position.x);
+                max_x = max_x.max(s.position.x);
+                params = Some((cube_width, cutoff_radius, render_radius));
+            }
+        }
+    });
+    assert!(
+        count >= 40,
+        "expected >=40 ice wall blob particles, got {count}"
+    );
+    assert!(
+        max_x - min_x > 1000.0,
+        "expected blobs spanning wall segment, got [{min_x}, {max_x}]"
+    );
+    let (cw, cut, rr) = params.expect("blob parameters");
+    assert!(cw >= 20.0 && cut >= 50.0 && rr >= 15.0, "params={params:?}");
+}
+
+#[test]
+fn controlpoint_light_half_lambert_compiles_for_sun_strike_smoke() {
+    let archive = install();
+    let effect =
+        bridge::compile(&archive.hero("invoker_sun_strike_orange_smoke"), archive).unwrap();
+    assert!(
+        effect.coverage.unsupported.is_empty(),
+        "sun strike orange smoke unsupported: {:?}",
+        effect.coverage.unsupported
+    );
+    assert!(
+        effect.definition.operators.iter().any(|stage| matches!(
+            &stage.function,
+            gemdota2_particles::bridge::Update::Particle(op)
+                if matches!(op.as_ref(), gemdota2_particles::Operator::Lights(light) if light.half_lambert)
+        )),
+        "expected Half-Lambert point light operator"
+    );
+}
+
+#[test]
+fn chaos_meteor_end_cap_spawns_crumble_at_roll_endpoint() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("invoker_chaos_meteor"), archive).unwrap();
+    let mut pts = ControlPoints::default();
+    pts.set_terrain(Arc::new(Ground));
+    pts.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+    pts.set_transform(CpIndex::new(1).unwrap(), Vec3::X * 300., Quat::IDENTITY);
+    pts.set_transform(CpIndex::new(4).unwrap(), Vec3::ZERO, Quat::IDENTITY);
+    pts.complete();
+    let mut sim = CpuParticleSim::new(
+        effect.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(23).unwrap(),
+            variation: 0,
+            held: true,
+        },
+        &pts,
+    );
+    for step in 1..=46 {
+        sim.advance(GameTime::from_micros(step * 33_333), &pts)
+            .unwrap();
+    }
+    sim.apply(Action::EndCap);
+    sim.apply(Action::Release);
+    for step in 47..=56 {
+        sim.advance(GameTime::from_micros(step * 33_333), &pts)
+            .unwrap();
+    }
+    let mut crumble_pos = None;
+    let mut crumble_seq = None;
+    sim.root().render(|batch| {
+        if batch.system.definition().path.contains("crumble") {
+            for s in batch.samples() {
+                if let Primitive::Model { playing, .. } = s.primitive {
+                    crumble_pos = Some(s.position);
+                    crumble_seq = playing.map(|p| p.sequence);
+                }
+            }
+        }
+    });
+    let pos = crumble_pos.expect("expected crumble model particle after EndCap");
+    assert!(
+        (pos.x - 455.0).abs() < 30.0,
+        "expected crumble near roll endpoint ~455u, got {pos:?}"
+    );
+    assert_eq!(crumble_seq, Some(1), "expected crumble sequence 1");
+}

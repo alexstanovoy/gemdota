@@ -595,6 +595,62 @@ impl<'a> Upload<'a> {
         )
     }
 
+    /// Stage a procedural unskinned triangle mesh (such as a `C_OP_RenderBlobs` isosurface)
+    /// dressed with `material` for admission into `renderer`.
+    pub fn mesh_for_renderer(
+        &mut self,
+        renderer: &crate::Renderer,
+        vertices: Vec<Vertex>,
+        indices: Vec<u32>,
+        material: Link<asset::Material>,
+        is_faint: bool,
+        capacity: u32,
+    ) -> Result<ModelId, Error> {
+        let resident = Some(ResidentLookup {
+            pages: renderer.resident_pages(),
+            cubes: renderer.resident_cube_pages(),
+        });
+        let before = self.surfaces.checkpoint();
+        let built = (|| {
+            let mat_id = self
+                .surfaces
+                .tinted_with_resident(material, [1.0; 4], is_faint, resident)?;
+            self.surfaces.charge(
+                vertices
+                    .len()
+                    .checked_mul(size_of::<Vertex>())
+                    .ok_or(Error::Limit("vertex bytes"))?,
+            )?;
+            self.surfaces.charge(
+                indices
+                    .len()
+                    .checked_mul(size_of::<u32>())
+                    .ok_or(Error::Limit("index bytes"))?,
+            )?;
+            Ok(Pool {
+                capacity,
+                bones: 0,
+                faces: 0,
+                parts: vec![Indexed {
+                    vertices: Cow::Owned(vertices),
+                    indices: Cow::Owned(indices),
+                    material: mat_id,
+                }],
+            })
+        })();
+        match built {
+            Ok(pool) => {
+                let id = ModelId::new(self.pools.len() as u32);
+                self.pools.push(pool);
+                Ok(id)
+            }
+            Err(error) => {
+                self.surfaces.restore(before);
+                Err(error)
+            }
+        }
+    }
+
     fn model_with_resident(
         &mut self,
         model: &'a asset::Model,

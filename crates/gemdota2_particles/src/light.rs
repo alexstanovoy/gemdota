@@ -28,6 +28,8 @@ pub struct PointLights {
     pub no_brighter: bool,
     /// A light reaches only the side that is turned to it, which looks away from its point.
     pub is_sided: bool,
+    /// Valve Half-Lambert wrap `(0.5 * dot + 0.5)^2` when `is_sided` is true (`m_bUseHLambert`).
+    pub half_lambert: bool,
 }
 
 /// One over a polynomial of the distance.
@@ -82,7 +84,13 @@ impl PointLights {
             let way = point + light.offset - place;
             let turned = if self.is_sided {
                 let normal = (place - point).normalize_or_zero();
-                way.normalize_or_zero().dot(normal).max(0.0)
+                let dot = way.normalize_or_zero().dot(normal);
+                if self.half_lambert {
+                    let wrapped = dot * 0.5 + 0.5;
+                    wrapped * wrapped
+                } else {
+                    dot.max(0.0)
+                }
             } else {
                 1.0
             };

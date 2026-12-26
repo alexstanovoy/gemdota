@@ -1156,14 +1156,16 @@ pub enum Initializer {
     SpiralSphere(Box<SpiralSphere>),
     /// The seeds of a sunflower on the ground plane about a control point
     /// (`C_INIT_CreatePhyllotaxis`): each particle stands `turn` radians on from the last and
-    /// further out, the last ones `core + size` away, and its radius grows by its number.
+    /// further out, the last ones `(core + size) * scale` away, and its radius grows by its number.
     Phyllotaxis {
         cp: CpIndex,
+        scale_cp: Option<CpIndex>,
         core: f32,
         size: f32,
         turn: f32,
         smallest: f32,
         growth: f32,
+        growth_to: Option<f32>,
     },
 }
 
@@ -1276,8 +1278,10 @@ impl Initializer {
             | Self::NormalOffsetVec { cp, .. }
             | Self::Orient2dRelToCp { cp, .. }
             | Self::InitColorFromCp { cp, .. }
-            | Self::Phyllotaxis { cp, .. }
             | Self::SequenceFromCp { cp, .. } => CpMask::of(*cp),
+            Self::Phyllotaxis { cp, scale_cp, .. } => {
+                scale_cp.map_or(CpMask::of(*cp), |scale| CpMask::of(*cp).with(scale))
+            }
             Self::InitFromCpSnapshot { cp, local, .. } => {
                 local.map_or(CpMask::of(*cp), |local| CpMask::of(*cp).with(local))
             }
@@ -1409,19 +1413,27 @@ impl Initializer {
             }
             Self::Phyllotaxis {
                 cp,
+                scale_cp,
                 core,
                 size,
                 turn,
                 smallest,
                 growth,
+                growth_to,
             } => {
                 let count = particle.birth_place.count.max(1) as f32;
                 let number = particle.birth_place.slot as f32;
+                let frac = number / count;
                 let (sin, cos) = libm::sincosf(number * turn);
-                let distance = core + size * (number / count).sqrt();
+                let scale = scale_cp.map_or(1.0, |scale_cp| points[scale_cp].pos.x);
+                let distance = (core + size * frac.sqrt()) * scale;
                 particle.pos = points[cp].pos + Vec3::new(cos, sin, 0.) * distance;
+                let rad_per_point = match growth_to {
+                    Some(to) => growth + (to - growth) * frac,
+                    None => growth,
+                };
                 particle.radius *=
-                    smallest + growth * (std::f32::consts::TAU * 0.1 * number).sqrt();
+                    smallest + rad_per_point * (std::f32::consts::TAU * 0.1 * number).sqrt();
             }
             Self::InitialDirection {
                 cp,

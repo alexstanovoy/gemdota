@@ -31,6 +31,7 @@ pub struct Decoded {
     /// The points that face the way others move.
     pub(super) headings: BTreeMap<usize, (CpIndex, CpIndex)>,
     pub(super) shakes: BTreeMap<usize, crate::ScreenShake>,
+    pub(super) blobs: BTreeMap<usize, crate::BlobRenderer>,
     pub(super) renderer_extras: BTreeMap<usize, RendererExtras>,
     pub(super) sequence_switches: BTreeMap<usize, SequenceSwitch>,
     /// The second sequence number of a particle no function gives one.
@@ -111,6 +112,7 @@ impl From<source::System> for Decoded {
             ground_orientations: BTreeMap::new(),
             headings: BTreeMap::new(),
             shakes: BTreeMap::new(),
+            blobs: BTreeMap::new(),
             renderer_extras: BTreeMap::new(),
             sequence_switches: BTreeMap::new(),
             second_sequence: 0,
@@ -300,20 +302,45 @@ impl Decoded {
             decoded
                 .renderer_extras
                 .insert(ordinal, extras(item, version));
-            if let source::Renderer::Unsupported(name) = &stage.class
-                && name == "C_OP_RenderScreenShake"
-                && let Some(frequency) = literal(item, "m_flFrequencyScale", 1.)
-                && let Some(amplitude) = literal(item, "m_flAmplitudeScale", 1.)
-                && let Some(radius) = literal(item, "m_flRadiusScale", 1.)
-            {
-                decoded.shakes.insert(
-                    ordinal,
-                    crate::ScreenShake {
-                        frequency,
-                        amplitude,
-                        radius,
-                    },
-                );
+            if let source::Renderer::Unsupported(name) = &stage.class {
+                if name == "C_OP_RenderScreenShake"
+                    && let Some(frequency) = literal(item, "m_flFrequencyScale", 1.)
+                    && let Some(amplitude) = literal(item, "m_flAmplitudeScale", 1.)
+                    && let Some(radius) = literal(item, "m_flRadiusScale", 1.)
+                {
+                    decoded.shakes.insert(
+                        ordinal,
+                        crate::ScreenShake {
+                            frequency,
+                            amplitude,
+                            radius,
+                        },
+                    );
+                } else if name == "C_OP_RenderBlobs"
+                    && item
+                        .get("m_nScaleCP")
+                        .and_then(Value::as_i64)
+                        .is_none_or(|cp| cp < 0)
+                    && let Some(material) = item
+                        .get("m_hMaterial")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    && let Some(cube_width) = undecoded::scalar_input(item, "m_cubeWidth", 1.)
+                    && let Some(cutoff_radius) =
+                        undecoded::scalar_input(item, "m_cutoffRadius", 3.3)
+                    && let Some(render_radius) =
+                        undecoded::scalar_input(item, "m_renderRadius", 1.3)
+                {
+                    decoded.blobs.insert(
+                        ordinal,
+                        crate::BlobRenderer {
+                            material: material.to_owned(),
+                            cube_width,
+                            cutoff_radius,
+                            render_radius,
+                        },
+                    );
+                }
             }
         }
         Ok(decoded)
@@ -1174,14 +1201,15 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
             spread: literal(item, "m_fMaxDistance", 0.)?.max(0.),
         },
         "C_INIT_CreatePhyllotaxis" => {
-            // A scale from a point, a radius with an end of its own and the bends are not read.
             let plain = item.as_object()?.iter().all(|(key, _)| {
                 matches!(
                     key,
                     "_class"
                         | "m_nControlPointNumber"
+                        | "m_nScaleCP"
                         | "m_fRadCentCore"
                         | "m_fRadPerPoint"
+                        | "m_fRadPerPointTo"
                         | "m_fpointAngle"
                         | "m_fsizeOverall"
                         | "m_fMinRad"
@@ -1190,13 +1218,28 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
             if !plain {
                 return None;
             }
+            let scale_cp = match item.get("m_nScaleCP") {
+                None => None,
+                Some(v) => {
+                    let raw = v.as_i64()?;
+                    if raw < 0 {
+                        None
+                    } else {
+                        Some(CpIndex::new(usize::try_from(raw).ok()?)?)
+                    }
+                }
+            };
+            let growth = literal(item, "m_fRadPerPoint", 1.)?.abs();
+            let growth_to = literal(item, "m_fRadPerPointTo", -1.)?;
             Initializer::Phyllotaxis {
                 cp: point(item, "m_nControlPointNumber", 0)?,
+                scale_cp,
                 core: literal(item, "m_fRadCentCore", 0.)?,
                 size: literal(item, "m_fsizeOverall", 60.)?.abs(),
                 turn: literal(item, "m_fpointAngle", 137.508)?.to_radians(),
                 smallest: literal(item, "m_fMinRad", 0.25)?,
-                growth: literal(item, "m_fRadPerPoint", 1.)?.abs(),
+                growth,
+                growth_to: (growth_to >= 0.).then_some(growth_to),
             }
         }
         "C_INIT_RemapQAnglesToRotation" => Initializer::PointAngles {

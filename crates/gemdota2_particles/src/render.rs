@@ -35,6 +35,15 @@ pub struct ScreenShake {
     pub radius: f32,
 }
 
+/// Metaball isosurface renderer (`C_OP_RenderBlobs`).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct BlobRenderer {
+    pub material: String,
+    pub cube_width: crate::ScalarInput,
+    pub cutoff_radius: crate::ScalarInput,
+    pub render_radius: crate::ScalarInput,
+}
+
 /// Renderer parameters `class` does not carry.
 #[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
 pub struct RendererExtras {
@@ -222,6 +231,7 @@ pub struct Renderer {
     pub class: source::Renderer,
     pub extras: RendererExtras,
     pub screen_shake: Option<ScreenShake>,
+    pub blobs: Option<BlobRenderer>,
     /// Resource slots in authored order, one for every referenced path.
     pub assets: Vec<(AssetKind, AssetId)>,
     pub(crate) needs: CpMask,
@@ -235,14 +245,26 @@ pub struct Renderer {
 impl Renderer {
     /// Whether it draws something other than its particles' own cards, which takes their state
     /// on the host. The bloom takes nothing else than cards.
+    #[cfg(feature = "compute")]
     pub(crate) fn draws_objects(&self) -> bool {
         !self.extras.bloom_only
-            && matches!(
-                self.class,
-                source::Renderer::Models(_)
-                    | source::Renderer::DeferredLight(_)
-                    | source::Renderer::StatusEffect(_)
-            )
+            && (self.blobs.is_some()
+                || matches!(
+                    self.class,
+                    source::Renderer::Models(_)
+                        | source::Renderer::DeferredLight(_)
+                        | source::Renderer::StatusEffect(_)
+                ))
+    }
+
+    /// Material asset slot of a `C_OP_RenderBlobs` renderer.
+    #[must_use]
+    pub fn blob_material(&self) -> Option<AssetId> {
+        self.blobs.as_ref()?;
+        self.assets
+            .iter()
+            .find(|(kind, _)| *kind == AssetKind::Material)
+            .map(|&(_, id)| id)
     }
 
     /// Whether its list holds the default items of an equipment slot, which stand in where a
@@ -286,6 +308,7 @@ impl Renderer {
     pub(crate) fn compile(
         class: &source::Renderer,
         screen_shake: Option<ScreenShake>,
+        blobs: Option<BlobRenderer>,
         extras: RendererExtras,
         resources: &impl Resources,
         missing: &mut BTreeMap<String, usize>,
@@ -349,6 +372,12 @@ impl Renderer {
             }
             R::DeferredLight(_) | R::ScreenVelocityRotate { .. } => None,
             R::Unsupported(_) if screen_shake.is_some() => None,
+            R::Unsupported(_) if blobs.is_some() => {
+                if let Some(blob) = &blobs {
+                    bind(Material, &blob.material);
+                }
+                None
+            }
             _ => return None,
         };
         if let Some(look) = look {
@@ -357,12 +386,18 @@ impl Renderer {
                 bind(Texture, &layer.texture);
             }
         }
-        let inputs = Box::new(sample::Inputs::compile(class, screen_shake, &mut needs)?);
+        let inputs = Box::new(sample::Inputs::compile(
+            class,
+            screen_shake,
+            blobs.as_ref(),
+            &mut needs,
+        )?);
         resolved.then(|| Self {
             inputs,
             class: class.clone(),
             extras,
             screen_shake,
+            blobs,
             assets,
             needs,
             model,

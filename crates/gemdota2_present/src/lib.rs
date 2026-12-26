@@ -5,6 +5,7 @@
 include!("../../../tools/product_guard.rs");
 
 pub mod api;
+mod blobs;
 #[cfg(feature = "snapshot")]
 pub mod capture;
 pub mod gpu;
@@ -138,6 +139,15 @@ struct ParticleModelPool {
     /// The token of the variable that tells how opaque a part of it has to be to be there. Particles
     /// wear their models away by that.
     cut: Option<u32>,
+}
+
+/// A resident procedural metaball mesh admitted for a `C_OP_RenderBlobs` renderer.
+#[derive(Clone, Copy, Debug)]
+struct BlobPool {
+    model: ModelId,
+    origin: [i32; 3],
+    reach: f32,
+    tint: [f32; 4],
 }
 
 /// A model a particle of the last dispatch draws, on the GPU or not yet.
@@ -354,6 +364,8 @@ pub(crate) struct GpuScene {
     actor_pool_caps: BTreeMap<ModelId, usize>,
     particle_models: BTreeMap<ParticleModelKey, ParticleModelPool>,
     refused_particle_models: Refusals<ParticleModelKey>,
+    blob_models: BTreeMap<u64, BlobPool>,
+    drawn_blobs: Vec<u64>,
     scene_worlds: BTreeMap<Link<World>, StaticWorldHandle>,
     refused_scene_worlds: Refusals<Link<World>>,
     portrait_bg_pages: BTreeMap<Link<Texture>, PageId>,
@@ -1894,6 +1906,7 @@ impl Presenter {
                 scene.epoch = cut.epoch;
                 scene.last_sequence = None;
                 scene.live_particles.reset();
+                scene.drawn_blobs.clear();
                 scene.untold.clear();
                 scene.had_live_particles = false;
                 scene.last_anim_program_key = None;
@@ -2265,6 +2278,11 @@ impl Presenter {
             &scene.drawn_models,
             &scene.particle_models,
             &scene.projection,
+            &mut used_per_model,
+        ));
+        bodies.extend(blob_bodies(
+            &scene.drawn_blobs,
+            &scene.blob_models,
             &mut used_per_model,
         ));
         bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
@@ -2992,6 +3010,54 @@ pub const fn present_mode_to_wgpu(mode: PresentModeSetting) -> wgpu::PresentMode
     }
 }
 
+/// The bodies of the procedural metaball meshes the last dispatch's `C_OP_RenderBlobs` draw.
+fn blob_bodies<'a>(
+    drawn: &[u64],
+    pools: &BTreeMap<u64, BlobPool>,
+    used_per_model: &mut BTreeMap<ModelId, usize>,
+) -> Vec<Body<'a>> {
+    drawn
+        .iter()
+        .enumerate()
+        .filter_map(|(index, sig)| {
+            let pool = pools.get(sig)?;
+            let used = used_per_model.entry(pool.model).or_insert(0);
+            if *used >= 1 {
+                return None;
+            }
+            *used += 1;
+            let key = InstanceKey {
+                slot: index as u32,
+                generation: PARTICLE_INSTANCE_GENERATION - 1,
+            };
+            let at = DrawTransform {
+                origin: pool.origin,
+                ..DrawTransform::IDENTITY
+            };
+            let place = Transform {
+                xy: [pool.origin[0], pool.origin[1]],
+                facing: 0,
+            };
+            Some(Body {
+                key,
+                part: 0,
+                model: pool.model,
+                offscreen: false,
+                bracket: [place; 2],
+                instance: Instance {
+                    from: at,
+                    to: at,
+                    radius: pool.reach.ceil() as u16,
+                    tint: pool.tint,
+                    cut: None,
+                },
+                palette: &[],
+                look: None,
+            })
+        })
+        .collect()
+}
+
 /// The bodies of the models the last dispatch's particles draw.
 fn particle_bodies<'a>(
     drawn: &'a [DrawnModel],
@@ -3274,6 +3340,8 @@ impl GpuScene {
             actor_pool_caps: BTreeMap::new(),
             particle_models: BTreeMap::new(),
             refused_particle_models: Refusals::default(),
+            blob_models: BTreeMap::new(),
+            drawn_blobs: Vec::new(),
             drawn_models: Vec::new(),
             missing_skins: BTreeSet::new(),
             scene_worlds: BTreeMap::new(),
@@ -3601,6 +3669,11 @@ impl GpuScene {
             of_match.contains(&key.link) || drawn.contains(key) || is_pinned(key.link.id())
         });
         kept.models.extend(pools.map(|(_, pool)| pool.model));
+        kept.models.extend(
+            self.drawn_blobs
+                .iter()
+                .filter_map(|sig| self.blob_models.get(sig).map(|pool| pool.model)),
+        );
 
         let effects = client.particle_texture_links();
         let pages = self.particle_pages.iter().chain(&self.portrait_bg_pages);
@@ -3643,6 +3716,8 @@ impl GpuScene {
             }
             stays
         });
+        self.blob_models
+            .retain(|_, pool| renderer.is_model_resident(pool.model));
         for pages in [&mut self.particle_pages, &mut self.portrait_bg_pages] {
             pages.retain(|&link, page| {
                 let key = pack_texture_residency_key(pack.graph(), link);
@@ -4382,7 +4457,9 @@ impl GpuScene {
             }
         }
         self.drawn_models = self.find_drawn_models(client);
-        let admitted = self.admit_drawn_models(client, residency_failures)?;
+        let admitted_models = self.admit_drawn_models(client, residency_failures)?;
+        let admitted_blobs = self.sync_drawn_blobs(client, residency_failures)?;
+        let admitted = admitted_models || admitted_blobs;
         #[cfg(feature = "snapshot")]
         if admitted {
             self.signature = None;
@@ -4534,6 +4611,111 @@ impl GpuScene {
         Ok(is_there.then_some(key))
     }
 
+    /// Triangulate and admit procedural `C_OP_RenderBlobs` metaball meshes for the current frame.
+    fn sync_drawn_blobs(
+        &mut self,
+        client: &Client,
+        residency_failures: &mut u64,
+    ) -> Result<bool, PresentError> {
+        self.drawn_blobs.clear();
+        let blobs = self.live_particles.blobs();
+        if blobs.is_empty() {
+            return Ok(false);
+        }
+        let app = client.session().app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return Ok(false);
+        };
+        let mut wanted: Vec<(u64, Link<Material>, usize)> = Vec::new();
+        for (idx, blob) in blobs.iter().enumerate() {
+            let Some(effect) = client
+                .live_effects()
+                .find(|effect| effect.start.id == blob.effect)
+            else {
+                continue;
+            };
+            let Some(&(_, mat_link)) = effect
+                .tree
+                .blob_materials
+                .iter()
+                .find(|(slot, _)| *slot == blob.material)
+            else {
+                continue;
+            };
+            let sig = blobs::signature(mat_link, blob);
+            wanted.push((sig, mat_link, idx));
+        }
+        let mut admitted = false;
+        for (sig, mat_link, idx) in wanted {
+            if self.blob_models.contains_key(&sig) {
+                self.drawn_blobs.push(sig);
+                continue;
+            }
+            let Some(mat_key) = pack.key(mat_link) else {
+                continue;
+            };
+            if !assets.is_closure_resolved(pack, mat_key) {
+                continue;
+            }
+            let Some(mesh) = blobs::build_mesh(&self.live_particles.blobs()[idx]) else {
+                continue;
+            };
+            let avail = self.renderer.available_budget();
+            let staging_bytes = UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
+            if avail.remaining_buckets == 0 || staging_bytes == 0 {
+                *residency_failures = residency_failures.saturating_add(1);
+                continue;
+            }
+            let mut upload = Upload::new(pack, assets, staging_bytes);
+            if upload
+                .mesh_for_renderer(
+                    &self.renderer,
+                    mesh.vertices,
+                    mesh.indices,
+                    mat_link,
+                    true,
+                    1,
+                )
+                .is_err()
+            {
+                *residency_failures = residency_failures.saturating_add(1);
+                continue;
+            }
+            let identity = Identity::in_pack(b"particle.blob.", pack.graph(), &sig.to_le_bytes());
+            match upload.admit_into(
+                &mut self.renderer,
+                &mut self.projection,
+                &gpu::limits(),
+                &[identity],
+            ) {
+                Ok(mapped) => {
+                    if let Some(&model) = mapped.first() {
+                        self.renderer.hide_from_mirror(identity.key);
+                        self.blob_models.insert(
+                            sig,
+                            BlobPool {
+                                model,
+                                origin: mesh.origin,
+                                reach: mesh.reach,
+                                tint: mesh.tint,
+                            },
+                        );
+                        self.drawn_blobs.push(sig);
+                        admitted = true;
+                    }
+                }
+                Err(err) if is_recoverable_residency_error(&err) => {
+                    *residency_failures = residency_failures.saturating_add(1);
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        if admitted {
+            self.renderer.prepare()?;
+        }
+        Ok(admitted)
+    }
+
     /// Admit what the last dispatch draws and nothing announced, such as a skin a particle picks.
     fn admit_drawn_models(
         &mut self,
@@ -4671,7 +4853,7 @@ impl GpuScene {
                     model: resident,
                     bones: model.bones.len(),
                     reach: model_reach(model, key.mask),
-                    is_unfading: !key.is_laid && is_all_light,
+                    is_unfading: is_all_light,
                     cut: materials.into_iter().flatten().find_map(cut_by),
                 };
                 self.refused_particle_models.forget(&key);

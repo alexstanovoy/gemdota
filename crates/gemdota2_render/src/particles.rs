@@ -123,6 +123,29 @@ pub struct LiveModel {
     pub variables: Variables,
 }
 
+/// One particle contributing to a `C_OP_RenderBlobs` metaball isosurface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlobPoint {
+    pub position: [f32; 3],
+    pub radius: f32,
+    pub color: [f32; 3],
+    pub alpha: f32,
+}
+
+/// A live `C_OP_RenderBlobs` metaball batch collected at the dispatched instant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveBlob {
+    pub effect: ParticleEffectId,
+    pub system: u32,
+    pub renderer: u32,
+    /// Material slot in its tree's asset table.
+    pub material: ParticleAssetId,
+    pub cube_width: f32,
+    pub cutoff_radius: f32,
+    pub render_radius: f32,
+    pub points: Vec<BlobPoint>,
+}
+
 /// What the particle of a status effect paints its bearer with at the dispatched instant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LivePaint {
@@ -148,6 +171,7 @@ pub struct LiveParticleEngine {
     last_time: Option<i64>,
     sprites: Vec<LiveSprite>,
     models: Vec<LiveModel>,
+    blobs: Vec<LiveBlob>,
     lights: Vec<PointLightDraw>,
     paints: Vec<LivePaint>,
 }
@@ -163,6 +187,12 @@ impl LiveParticleEngine {
     #[must_use]
     pub fn models(&self) -> &[LiveModel] {
         &self.models
+    }
+
+    /// The metaball blob batches the last dispatch's particles draw.
+    #[must_use]
+    pub fn blobs(&self) -> &[LiveBlob] {
+        &self.blobs
     }
 
     /// What the last dispatch's status effects paint with.
@@ -201,6 +231,7 @@ impl LiveParticleEngine {
     fn clear_draws(&mut self) {
         self.sprites.clear();
         self.models.clear();
+        self.blobs.clear();
         self.lights.clear();
         self.paints.clear();
     }
@@ -307,8 +338,14 @@ impl LiveParticleEngine {
         }
         // What lies on the ground lies under all that is in the air, whichever began first.
         self.sprites.sort_by_key(|sprite| !is_decal(&sprite.draw));
-        let (models, lights, paints) = (&mut self.models, &mut self.lights, &mut self.paints);
+        let (models, blobs, lights, paints) = (
+            &mut self.models,
+            &mut self.blobs,
+            &mut self.lights,
+            &mut self.paints,
+        );
         eval.render_objects(|effect, system, batch| {
+            let mut blob_batch: Option<LiveBlob> = None;
             for sample in batch.samples() {
                 let key = ParticleKey {
                     effect,
@@ -322,11 +359,41 @@ impl LiveParticleEngine {
                     }
                     Primitive::Model { .. } => models.extend(model_of(&sample, key)),
                     Primitive::Status(look) => paints.push(LivePaint { key, look }),
+                    Primitive::Blob {
+                        material,
+                        cube_width,
+                        cutoff_radius,
+                        render_radius,
+                    } if sample.alpha > 0.0 && sample.position.is_finite() => {
+                        let entry = blob_batch.get_or_insert_with(|| LiveBlob {
+                            effect,
+                            system,
+                            renderer: batch.ordinal as u32,
+                            material,
+                            cube_width,
+                            cutoff_radius,
+                            render_radius,
+                            points: Vec::new(),
+                        });
+                        entry.points.push(BlobPoint {
+                            position: sample.position.to_array(),
+                            radius: sample.radius,
+                            color: linear(sample.color),
+                            alpha: sample.alpha.clamp(0.0, 1.0),
+                        });
+                    }
                     _ => {}
                 }
             }
+            if let Some(blob) = blob_batch
+                && !blob.points.is_empty()
+            {
+                blobs.push(blob);
+            }
         });
         self.models.sort_unstable_by_key(|model| model.key);
+        self.blobs
+            .sort_unstable_by_key(|b| (b.effect, b.system, b.renderer));
         for id in eval.finished_effects() {
             eval.retire(id);
             if !outcome.finished.contains(&id) {

@@ -2345,6 +2345,33 @@ fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene) -> EffectSnapshot {
         };
         (system, draw)
     }));
+    for blob in scene
+        .live_particles
+        .blobs()
+        .iter()
+        .filter(|blob| blob.effect == id)
+    {
+        if let Some(&(_, mat_link)) = effect
+            .tree
+            .blob_materials
+            .iter()
+            .find(|(slot, _)| *slot == blob.material)
+        {
+            let sig = crate::blobs::signature(mat_link, blob);
+            if scene.blob_models.contains_key(&sig) {
+                draws.push((
+                    blob.system,
+                    EffectDraw {
+                        system: name(blob.system),
+                        primitive: EffectPrimitive::Models,
+                        blend: None,
+                        bloom_only: false,
+                        count: blob.points.len() as u32,
+                    },
+                ));
+            }
+        }
+    }
     draws.sort_by_key(|(system, _)| *system);
     EffectSnapshot {
         root: name(0),

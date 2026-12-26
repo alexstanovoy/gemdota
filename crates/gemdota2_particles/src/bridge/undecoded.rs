@@ -333,7 +333,7 @@ fn point_lights(item: &Value) -> Option<PointLights> {
         ];
         !keys.iter().any(|key| flag(item, key, false))
     };
-    if !(1..=4).all(is_plain) || is_sided && flag(item, "m_bUseHLambert", true) {
+    if !(1..=4).all(is_plain) {
         return None;
     }
     let numbers = (1..=4).filter(|number| item.get(&format!("m_LightColor{number}")).is_some());
@@ -353,6 +353,7 @@ fn point_lights(item: &Value) -> Option<PointLights> {
         no_darker: flag(item, "m_bClampLowerRange", false),
         no_brighter: flag(item, "m_bClampUpperRange", false),
         is_sided,
+        half_lambert: flag(item, "m_bUseHLambert", true),
     })
 }
 

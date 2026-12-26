@@ -56,6 +56,11 @@ enum Geometry {
     Status,
     ScreenRotation,
     Shake(super::ScreenShake),
+    Blobs {
+        cube_width: ScalarInput,
+        cutoff_radius: ScalarInput,
+        render_radius: ScalarInput,
+    },
 }
 
 #[derive(Debug)]
@@ -74,6 +79,7 @@ impl Inputs {
     pub(super) fn compile(
         class: &R,
         shake: Option<super::ScreenShake>,
+        blobs: Option<&super::BlobRenderer>,
         needs: &mut CpMask,
     ) -> Option<Self> {
         let mask = std::cell::Cell::new(*needs);
@@ -157,7 +163,24 @@ impl Inputs {
             },
             R::StatusEffect(_) => Geometry::Status,
             R::ScreenVelocityRotate { .. } => Geometry::ScreenRotation,
-            R::Unsupported(_) => Geometry::Shake(shake?),
+            R::Unsupported(_) => {
+                if let Some(shake) = shake {
+                    Geometry::Shake(shake)
+                } else {
+                    let blob = blobs?;
+                    mask.set(
+                        mask.get()
+                            .union(blob.cube_width.reads())
+                            .union(blob.cutoff_radius.reads())
+                            .union(blob.render_radius.reads()),
+                    );
+                    Geometry::Blobs {
+                        cube_width: blob.cube_width.clone(),
+                        cutoff_radius: blob.cutoff_radius.clone(),
+                        render_radius: blob.render_radius.clone(),
+                    }
+                }
+            }
             _ => return None,
         };
         *needs = mask.get();
@@ -235,6 +258,13 @@ pub enum Primitive {
     },
     /// Paints who has it about them, and is nowhere itself.
     Status(crate::StatusLook),
+    /// One particle contributing to a `C_OP_RenderBlobs` metaball isosurface.
+    Blob {
+        material: AssetId,
+        cube_width: f32,
+        cutoff_radius: f32,
+        render_radius: f32,
+    },
 }
 
 /// The moment of an animation a particle's model shows.
@@ -347,6 +377,19 @@ impl Batch<'_> {
         };
         let primitive = match (&inputs.geometry, &self.renderer.class) {
             (Geometry::Shake(scales), _) => Primitive::ScreenShake(*scales),
+            (
+                Geometry::Blobs {
+                    cube_width,
+                    cutoff_radius,
+                    render_radius,
+                },
+                _,
+            ) => Primitive::Blob {
+                material: self.renderer.blob_material()?,
+                cube_width: cube_width.eval(&at, &mut rng).max(1.0),
+                cutoff_radius: cutoff_radius.eval(&at, &mut rng).max(1.0),
+                render_radius: render_radius.eval(&at, &mut rng).max(0.5),
+            },
             (Geometry::Sprite { limits }, _) => {
                 let [min, max, start, end] =
                     limits.each_ref().map(|value| value.eval(&at, &mut rng));

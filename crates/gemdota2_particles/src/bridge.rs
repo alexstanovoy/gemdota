@@ -515,6 +515,7 @@ impl<R: Resources> Compiler<'_, R> {
                 let renderer = Renderer::compile(
                     class,
                     decoded.shakes.get(&i).copied(),
+                    decoded.blobs.get(&i).cloned(),
                     extras,
                     self.resources,
                     &mut self.coverage.unresolved,
