@@ -201,6 +201,8 @@ pub(super) struct Shop {
     crafter_meta: [Vec<neutrals::CrafterMeta>; 2],
     /// Active hero filter by seat identity in `View All Neutral Items` (`None` = `ALL`).
     neutral_filter: Option<SlotId>,
+    /// Per-tier enchantment display order for the active hero filter (empty in `ALL` view).
+    neutral_enchantment_order: [Vec<hud::ItemId>; hud::NEUTRAL_TIERS],
     offers: Vec<hud::Offer>,
     open: bool,
     tab: hud::ShopTab,
@@ -231,6 +233,7 @@ impl Default for Shop {
             crafters: [Vec::new(), Vec::new()],
             crafter_meta: [Vec::new(), Vec::new()],
             neutral_filter: None,
+            neutral_enchantment_order: Default::default(),
             offers: Vec::new(),
             open: false,
             tab: hud::ShopTab::Basics,
@@ -462,6 +465,7 @@ impl Shop {
     pub(super) fn clear_pending_sound(&mut self) {
         self.pending_sound = None;
         self.neutral_filter = None;
+        self.neutral_enchantment_order = Default::default();
     }
 
     fn close(&mut self) {
@@ -692,6 +696,15 @@ impl Shop {
                     .and_then(|slot| self.crafter_slot_pos(slot))
                     .and_then(|(team_idx, idx)| self.crafter_meta[team_idx].get(idx))
                     .cloned();
+                self.neutral_enchantment_order = match filtered.as_ref() {
+                    Some(meta) => core::array::from_fn(|tier_idx| {
+                        neutrals::enchantments_for_hero(tier_idx as u8 + 1, Some(meta.hero))
+                            .into_iter()
+                            .map(handle)
+                            .collect()
+                    }),
+                    None => Default::default(),
+                };
                 for index in 0..self.stock.len() {
                     let id = self.stock[index].item;
                     let mut terms = eval_quote(id);
@@ -908,6 +921,7 @@ impl Shop {
                 selected_crafter: self
                     .neutral_filter
                     .and_then(|slot| self.crafter_slot_pos(slot)),
+                enchantment_order: self.neutral_enchantment_order.each_ref().map(Vec::as_slice),
                 opens: neutrals::tier_times(None).map(|tier| tier.opens),
                 crafters: self.crafters.each_ref().map(Vec::as_slice),
             },

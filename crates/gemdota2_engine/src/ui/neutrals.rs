@@ -68,52 +68,65 @@ pub(super) fn shelves() -> impl Iterator<Item = (hud::NeutralShelf, ItemId)> {
             let on = move |part| hud::NeutralShelf { part, tier: number };
             let artifacts = tier.artifact_pools.iter().flat_map(|pool| pool.artifacts);
             let artifacts = artifacts.map(move |it| (on(hud::NeutralPart::Artifact), it.item));
-            let all = &tier.enchantments;
-            let lists = [
-                all.strength,
-                all.agility,
-                all.intelligence,
-                all.universal,
-                all.global,
-            ];
-            let mut enchantments: Vec<ItemId> = Vec::new();
-            for enchantment in lists.into_iter().flatten() {
-                if !enchantments.contains(&enchantment.item) {
-                    enchantments.push(enchantment.item);
-                }
-            }
-            let enchantments = enchantments.into_iter();
+            let enchantments = enchantments_for_hero(number, None).into_iter();
             artifacts.chain(enchantments.map(move |it| (on(hud::NeutralPart::Enchantment), it)))
         })
+}
+
+/// Ordered enchantments for `tier` (`1..=NEUTRAL_TIERS`).
+/// - `None` (`ALL` view): attribute pools first, then global (stock View All shelf order).
+/// - `Some(hero)` (hero filter): global enchantments first, then the hero's primary-attribute
+///   enchantments (matching Dota 2 build 7029 hero-filtered View All order).
+pub(super) fn enchantments_for_hero(tier: u8, hero: Option<HeroId>) -> Vec<ItemId> {
+    let Some(tier) = NEUTRAL_CRAFTING
+        .tiers
+        .get(usize::from(tier).saturating_sub(1))
+    else {
+        return Vec::new();
+    };
+    let all = &tier.enchantments;
+    let mut out: Vec<ItemId> = Vec::new();
+    let mut push_slice = |entries: &[dotaoss_core::NeutralEnchantment]| {
+        for entry in entries {
+            if !out.contains(&entry.item) {
+                out.push(entry.item);
+            }
+        }
+    };
+    let Some(hero) = hero else {
+        for list in [
+            all.strength,
+            all.agility,
+            all.intelligence,
+            all.universal,
+            all.global,
+        ] {
+            push_slice(list);
+        }
+        return out;
+    };
+    push_slice(all.global);
+    if let Some(def) = dotaoss_core::hero_def(hero) {
+        let specific = match def.unit.primary {
+            Some(Attribute::Strength) => all.strength,
+            Some(Attribute::Agility) => all.agility,
+            Some(Attribute::Intelligence) => all.intelligence,
+            None => all.universal,
+        };
+        push_slice(specific);
+    } else {
+        for list in [all.strength, all.agility, all.intelligence, all.universal] {
+            push_slice(list);
+        }
+    }
+    out
 }
 
 /// Whether `item` is offered in `tier` for `hero` (`None` matches every hero, i.e. `ALL`).
 /// In Dota 7.42a, every tier's `enchantment_options` equals `global.len() + primary_attr.len()`,
 /// so a hero's per-tier enchantment pool is deterministic.
 pub(super) fn enchantment_for_hero(tier: u8, item: ItemId, hero: Option<HeroId>) -> bool {
-    let Some(hero) = hero else {
-        return true;
-    };
-    let Some(tier) = NEUTRAL_CRAFTING
-        .tiers
-        .get(usize::from(tier).saturating_sub(1))
-    else {
-        return false;
-    };
-    let all = &tier.enchantments;
-    if all.global.iter().any(|entry| entry.item == item) {
-        return true;
-    }
-    let Some(def) = dotaoss_core::hero_def(hero) else {
-        return true;
-    };
-    let specific = match def.unit.primary {
-        Some(Attribute::Strength) => all.strength,
-        Some(Attribute::Agility) => all.agility,
-        Some(Attribute::Intelligence) => all.intelligence,
-        None => all.universal,
-    };
-    specific.iter().any(|entry| entry.item == item)
+    enchantments_for_hero(tier, hero).contains(&item)
 }
 
 /// How to have a hero hold an item of the shop, beside the half of a neutral item that it has.
@@ -247,4 +260,49 @@ pub(super) fn crafters<'a>(
         crafter.filter_action = Some(ActionId::new(filter_base + index as u32, revision));
         (crafter, meta)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn hero_filtered_enchantments_order_global_first_then_own_attribute_while_all_preserves_shelf_order()
+     {
+        let positions_in_all = |tier: u8, hero: HeroId| -> Vec<usize> {
+            let all = enchantments_for_hero(tier, None);
+            enchantments_for_hero(tier, Some(hero))
+                .into_iter()
+                .map(|id| all.iter().position(|&item| item == id).unwrap())
+                .collect()
+        };
+
+        // Universal hero (Abaddon): verified against Dota 2 build 7029 View All hero filter.
+        assert_eq!(positions_in_all(1, HeroId::ABADDON), vec![4, 5, 2, 3]);
+        assert_eq!(positions_in_all(2, HeroId::ABADDON), vec![8, 9, 3, 5, 7]);
+        assert_eq!(positions_in_all(3, HeroId::ABADDON), vec![8, 9, 3, 5, 7]);
+        assert_eq!(positions_in_all(4, HeroId::ABADDON), vec![4, 5, 6, 7, 3]);
+
+        // Strength hero (Axe): global enchantments first, then Strength enchantments.
+        assert_eq!(positions_in_all(1, HeroId::AXE), vec![4, 5, 0, 1]);
+        assert_eq!(positions_in_all(2, HeroId::AXE), vec![8, 9, 0, 1, 2]);
+        assert_eq!(positions_in_all(3, HeroId::AXE), vec![8, 9, 0, 1, 2]);
+        assert_eq!(positions_in_all(4, HeroId::AXE), vec![4, 5, 6, 7, 0]);
+
+        // Agility (Sniper) and Intelligence (Lina): global enchantments always precede primary attribute.
+        for hero in [HeroId::SNIPER, HeroId::LINA] {
+            for tier in 1..=NEUTRAL_CRAFTING.tiers.len() as u8 {
+                let globals = NEUTRAL_CRAFTING.tiers[usize::from(tier - 1)]
+                    .enchantments
+                    .global;
+                let ordered = enchantments_for_hero(tier, Some(hero));
+                let expected_prefix: Vec<ItemId> = globals.iter().map(|e| e.item).collect();
+                assert_eq!(
+                    &ordered[..expected_prefix.len()],
+                    expected_prefix.as_slice()
+                );
+            }
+        }
+    }
 }

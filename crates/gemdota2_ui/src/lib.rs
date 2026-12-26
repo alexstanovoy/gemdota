@@ -564,6 +564,35 @@ impl Ui {
         Ok(())
     }
 
+    /// Reorder the direct children of `parent` for flow layout and paint order.
+    /// `ordered` must be an exact permutation of `parent`'s direct children.
+    pub fn reorder_children(&mut self, parent: PanelId, ordered: &[PanelId]) -> Result<(), Error> {
+        let p = self.check(parent)?;
+        if ordered.len() != self.nodes[p].children.len() {
+            return Err(Error::InvalidBinding(
+                "reordered children must match direct child count",
+            ));
+        }
+        let mut next = Vec::with_capacity(ordered.len());
+        for &child in ordered {
+            let idx = self.check(child)?;
+            if self.rows[idx].parent != Some(parent) || next.contains(&idx) {
+                return Err(Error::InvalidBinding(
+                    "reordered children must be a permutation of direct children",
+                ));
+            }
+            next.push(idx);
+        }
+        if self.nodes[p].children == next {
+            return Ok(());
+        }
+        self.nodes[p].children = next;
+        self.order_dirty = true;
+        self.invalidate(p, true);
+        self.pending.push(parent);
+        Ok(())
+    }
+
     pub fn set_health_ticks(
         &mut self,
         id: PanelId,

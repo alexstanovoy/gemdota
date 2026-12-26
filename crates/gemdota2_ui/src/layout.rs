@@ -263,12 +263,19 @@ impl Ui {
         if self.order_dirty {
             self.order.clear();
             let mut stack = vec![0usize];
+            let mut keyed: Vec<(i32, usize, usize)> = Vec::new();
             while let Some(i) = stack.pop() {
                 self.order.push(self.rows[i].id);
-                let start = stack.len();
-                stack.extend_from_slice(&self.nodes[i].children);
-                stack[start..]
-                    .sort_unstable_by_key(|&j| std::cmp::Reverse((self.rows[j].style.z_index, j)));
+                keyed.clear();
+                keyed.extend(
+                    self.nodes[i]
+                        .children
+                        .iter()
+                        .enumerate()
+                        .map(|(pos, &j)| (self.rows[j].style.z_index, pos, j)),
+                );
+                keyed.sort_unstable_by_key(|&(z, pos, _)| std::cmp::Reverse((z, pos)));
+                stack.extend(keyed.iter().map(|&(_, _, j)| j));
             }
             self.order_dirty = false;
             self.order_revision = self.order_revision.wrapping_add(1);

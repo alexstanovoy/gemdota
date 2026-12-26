@@ -356,6 +356,11 @@ struct QuickBuyKey {
     buyback: Option<QuickBuyBuyback>,
 }
 
+struct NeutralEnchantmentTier {
+    list: PanelId,
+    cells: Vec<(ItemId, PanelId)>,
+}
+
 pub(super) struct Shop {
     host: PanelId,
     grid: PanelId,
@@ -381,6 +386,8 @@ pub(super) struct Shop {
     last_quickbuy: Option<QuickBuyKey>,
     combine_items: Vec<(PanelId, ItemId)>,
     quickbuy_items: Vec<(PanelId, ItemId)>,
+    neutral_enchantment_lists: [Option<NeutralEnchantmentTier>; neutrals::NEUTRAL_TIERS],
+    last_enchantment_order: [Vec<ItemId>; neutrals::NEUTRAL_TIERS],
 }
 
 impl Shop {
@@ -452,6 +459,8 @@ impl Shop {
             last_quickbuy: None,
             combine_items: Vec::new(),
             quickbuy_items: Vec::new(),
+            neutral_enchantment_lists: Default::default(),
+            last_enchantment_order: Default::default(),
         })
     }
 
@@ -538,11 +547,20 @@ impl Shop {
                         .copied()
                         .ok_or_else(|| Error::MissingPanel(format!("ShopColumn{index}")))?;
                     if let Some(shelf) = item.neutral {
-                        let opens = usize::from(shelf.tier).checked_sub(1);
-                        let opens = opens.and_then(|tier| view.neutrals.opens.get(tier));
+                        let tier_idx = usize::from(shelf.tier).checked_sub(1);
+                        let opens = tier_idx.and_then(|tier| view.neutrals.opens.get(tier));
                         let opens = opens.ok_or(Error::InvalidBinding("no such neutral tier"))?;
                         ui.number(column, "tier_number", i32::from(shelf.tier))?;
                         ui.string(column, "tier_times", neutrals::opening(*opens)?)?;
+                        if let Some(tier_idx) = tier_idx
+                            && let Ok(list) = ui.resolve(column, "NeutralEnhancementsList")
+                        {
+                            self.neutral_enchantment_lists[tier_idx] =
+                                Some(NeutralEnchantmentTier {
+                                    list,
+                                    cells: Vec::new(),
+                                });
+                        }
                     } else {
                         ui.string(
                             column,
@@ -556,6 +574,13 @@ impl Shop {
                     .copied()
                     .ok_or_else(|| Error::MissingPanel(format!("Product{index}")))?;
                 ui.bind_image(ui.resolve(cell, "ItemImage")?, item.icon.clone())?;
+                if let Some(shelf) = item.neutral
+                    && shelf.part == NeutralPart::Enchantment
+                    && let Some(tier_idx) = usize::from(shelf.tier).checked_sub(1)
+                    && let Some(tier) = self.neutral_enchantment_lists[tier_idx].as_mut()
+                {
+                    tier.cells.push((item.id, cell));
+                }
                 Some(cell)
             };
             let is_found = !item.is_enchantment();
@@ -637,7 +662,44 @@ impl Shop {
         }
         self.bind_results(ui, view)?;
         self.crafting.bind(ui, &view.neutrals)?;
+        self.bind_neutral_enchantment_order(ui, &view.neutrals.enchantment_order)?;
         self.bind_combines(ui, view.combines)
+    }
+
+    /// Reorders each tier's `NeutralEnhancementsList` children so hero-filtered views show
+    /// global enchantments before own-attribute enchantments while `ALL` keeps catalog order.
+    fn bind_neutral_enchantment_order(
+        &mut self,
+        ui: &mut Ui,
+        order: &[&[ItemId]; neutrals::NEUTRAL_TIERS],
+    ) -> Result<(), Error> {
+        for (tier_idx, wanted) in order.iter().enumerate() {
+            if self.last_enchantment_order[tier_idx].as_slice() == *wanted {
+                continue;
+            }
+            if let Some(tier) = &self.neutral_enchantment_lists[tier_idx] {
+                let mut ordered = Vec::with_capacity(tier.cells.len());
+                if wanted.is_empty() {
+                    ordered.extend(tier.cells.iter().map(|&(_, panel)| panel));
+                } else {
+                    for &item in *wanted {
+                        if let Some(&(_, panel)) = tier.cells.iter().find(|&&(id, _)| id == item)
+                            && !ordered.contains(&panel)
+                        {
+                            ordered.push(panel);
+                        }
+                    }
+                    for &(_, panel) in &tier.cells {
+                        if !ordered.contains(&panel) {
+                            ordered.push(panel);
+                        }
+                    }
+                }
+                ui.reorder_children(tier.list, &ordered)?;
+            }
+            self.last_enchantment_order[tier_idx] = wanted.to_vec();
+        }
+        Ok(())
     }
 
     /// Shows what the search found, the best of it first and marked as the one that is chosen.

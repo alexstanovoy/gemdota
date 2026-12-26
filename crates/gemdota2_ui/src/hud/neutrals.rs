@@ -285,6 +285,10 @@ pub struct NeutralsView<'a> {
     pub filter_all_action: Option<ActionId>,
     /// Which `(team, crafter_index)` filter button is active in `View All` (`None` = `ALL`).
     pub selected_crafter: Option<(usize, usize)>,
+    /// Per-tier display order for enchantment cells in `View All` when a hero filter is active
+    /// (global enchantments first, then the hero's primary-attribute enchantments). Empty slices
+    /// restore the default `ALL` shelf order.
+    pub enchantment_order: [&'a [super::ItemId]; NEUTRAL_TIERS],
     /// When each tier opens, in seconds of the match.
     pub opens: [u32; NEUTRAL_TIERS],
     /// The heroes of each side. None of a side that does not tell.
