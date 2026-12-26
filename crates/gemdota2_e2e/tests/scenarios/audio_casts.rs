@@ -747,6 +747,9 @@ fn snapfire_cookie_landing_and_lil_shredder_buff_attacks_are_audible() {
         .iter()
         .filter(|s| s.as_str() == "Hero_Snapfire.ExplosiveShellsBuff.Target")
         .count();
+    // Snapfire E (`snapfire_lil_shredder`) grants 5 buffed attacks (no L15 +2 talent in Duel).
+    // Checking exact `== 5` proves all 5 shots (including the consumed final stack) play their
+    // buffed Attack and Target cues while the debuffed enemy's retaliations contribute zero.
     expect(
         (
             cookie_started
@@ -760,21 +763,21 @@ fn snapfire_cookie_landing_and_lil_shredder_buff_attacks_are_audible() {
             shred_started
                 .iter()
                 .any(|s| s == "Hero_Snapfire.ExplosiveShells.Cast"),
-            buff_attacks >= 6,
-            buff_targets >= 6,
+            buff_attacks,
+            buff_targets,
             shred_audible,
             shred_endless,
         ),
         Expected::contract(
-            "Snapfire W plays Cast and Landed Impact, and Snapfire E plays Cast plus >=6 buffed Attack and Target cues (all audible, none endless)",
+            "Snapfire W plays Cast and Landed Impact, and Snapfire E plays Cast plus exactly 5 buffed Attack and Target cues (all audible, none endless)",
             (
                 true,
                 true,
                 true,
                 Vec::<String>::new(),
                 true,
-                true,
-                true,
+                5,
+                5,
                 true,
                 Vec::<String>::new(),
             ),
@@ -894,6 +897,151 @@ fn aghanim_scepter_and_shard_acquisition_and_consumption_are_audible() {
                 true,
                 Vec::<String>::new(),
             ),
+        ),
+    );
+}
+
+#[test]
+fn debuffed_victim_never_plays_attackers_buff_attack_sound() {
+    // Build a bank carrying BOTH Snapfire's Lil' Shredder buff-attack cues AND Pudge's own attack
+    // sounds so we can prove a debuffed Pudge attacking back plays Pudge's own attack cue and
+    // never triggers Snapfire's buff-attack sound.
+    let stock = stock();
+    let roles = || {
+        Trigger::ABILITY
+            .into_iter()
+            .chain(Trigger::ITEM)
+            .chain(Trigger::UNIT)
+            .chain([Trigger::Interface])
+            .chain(stock.bindings.results())
+    };
+    let events = ["snapfire_lil_shredder", "npc_dota_hero_pudge"]
+        .into_iter()
+        .flat_map(|key| roles().flat_map(move |role| stock.bindings.events(role, key)));
+    let mixers = stock
+        .install
+        .read("scripts/soundmixers.txt")
+        .expect("mixers");
+    let routing = Routing::read(&mixers, None).expect("routing");
+    let catalog = Catalog::compile(&stock.cook.graph, routing, events).expect("a catalog");
+    let bank = SoundBank {
+        catalog: Arc::new(catalog),
+        bindings: stock.bindings.clone(),
+        ambience: Default::default(),
+        phonemes: Phonemes::default(),
+    };
+    let bank = SoundBank::decode(&bank.encode().expect("encode")).expect("decode");
+    let mut media = Media::new(64 << 20);
+    for clip in bank.catalog.clips() {
+        let bytes = stock.install.read(bank.catalog.path(clip)).expect("a clip");
+        media
+            .insert(clip, Clip::decode(&bytes).expect("decode a clip"))
+            .expect("room for the clip");
+    }
+
+    let server = Server::solo_cheats();
+    let clients = server.playing([HeroId::SNAPFIRE, HeroId::PUDGE]);
+    let mut duel = Duel {
+        bank,
+        media,
+        clients,
+        _server: server,
+        lost: None,
+    };
+    duel.cheat(0, Cheat::CreepSpawning { on: false });
+    duel.cheat(0, Cheat::Wtf { on: true });
+    for (seat, x) in [0, 140].into_iter().enumerate() {
+        duel.cheat(seat, Cheat::Levels { count: 29 });
+        duel.cheat(seat, Cheat::MaxAbilities);
+        duel.cheat(
+            seat,
+            Cheat::Teleport {
+                at: Vec2::from_ints(PLACE[0] + x, PLACE[1]),
+            },
+        );
+    }
+    duel.wait(12);
+
+    // 1. Snapfire casts Lil' Shredder and spends all 6 buff shots on Pudge so Snapfire's
+    //    `modifier_snapfire_lil_shredder_buff` expires while Pudge still carries the
+    //    `modifier_snapfire_lil_shredder_debuff` armor-reduction debuff (`caster == Some(snapfire)`).
+    duel.order("snapfire_lil_shredder", Aim::Nobody);
+    duel.wait(4);
+    duel.order(ATTACK, Aim::Foe);
+    let buff_id =
+        dotaoss_proto::EffectId::from_key("modifier_snapfire_lil_shredder_buff").expect("buff");
+    let debuff_id =
+        dotaoss_proto::EffectId::from_key("modifier_snapfire_lil_shredder_debuff").expect("debuff");
+    let mut debuffed = false;
+    for _ in 0..90 {
+        duel.wait(1);
+        let snap_has_buff = duel.clients[0]
+            .frame()
+            .hero(SlotId(0))
+            .expect("snapfire")
+            .observation()
+            .effects
+            .iter()
+            .any(|e| e.id == buff_id);
+        let pudge_has_debuff = duel.clients[1]
+            .frame()
+            .hero(SlotId(1))
+            .expect("pudge")
+            .observation()
+            .effects
+            .iter()
+            .any(|e| e.id == debuff_id);
+        if pudge_has_debuff && !snap_has_buff {
+            debuffed = true;
+            break;
+        }
+    }
+    // 2. Wait for the final Lil' Shredder projectile to land so Snapfire is completely unbuffed
+    //    while Pudge still carries Snapfire's debuff, then listen strictly as Pudge attacks back.
+    duel.wait(14);
+    let snap_has_buff = duel.clients[0]
+        .frame()
+        .hero(SlotId(0))
+        .expect("snapfire")
+        .observation()
+        .effects
+        .iter()
+        .any(|e| e.id == buff_id);
+    let still_debuffed = duel.clients[1]
+        .frame()
+        .hero(SlotId(1))
+        .expect("pudge")
+        .observation()
+        .effects
+        .iter()
+        .any(|e| e.id == debuff_id);
+    let snap_id = duel.clients[1]
+        .frame()
+        .hero(SlotId(0))
+        .expect("snapfire")
+        .observation()
+        .id;
+    let (track, end) = duel.follow(1, 55, &[], |tick, _, pudge_client| {
+        if tick == 2 {
+            let stamp = pudge_client.frame().presented();
+            pudge_client.act(Input::Play(stamp, Order::Attack(Target::Unit(snap_id))));
+        }
+    });
+    let ((started, audible), _) = take(&duel.bank, &duel.media, &track, end);
+    let played_snapfire_buff = started.iter().any(|s| s.contains("ExplosiveShellsBuff"));
+    let played_pudge_attack = started.iter().any(|s| s.starts_with("Hero_Pudge.Attack"));
+
+    expect(
+        (
+            debuffed,
+            !snap_has_buff && still_debuffed,
+            played_snapfire_buff,
+            played_pudge_attack,
+            audible,
+        ),
+        Expected::contract(
+            "a debuffed Pudge attacking Snapfire plays Pudge's own attack sound and never triggers Snapfire's ExplosiveShellsBuff attack/target sounds",
+            (true, true, false, true, true),
         ),
     );
 }

@@ -556,7 +556,8 @@ impl Tick<'_> {
         let role = self.desk.hooks.result(Trigger::BUFF_ATTACK_RESULT)?;
         if let Some(unit) = self.view.unit(attacker) {
             for effect in &unit.effects {
-                if let Some(inflictor) = effect.inflictor
+                if effect.caster == Some(attacker)
+                    && let Some(inflictor) = effect.inflictor
                     && let Some(hook) = self.desk.inflictor(inflictor, role)
                 {
                     return Some((inflictor, hook));
@@ -894,7 +895,8 @@ impl Tick<'_> {
         };
         for unit in &self.view.units {
             for effect in &unit.effects {
-                if let Some(inflictor) = effect.inflictor
+                if effect.caster == Some(unit.id)
+                    && let Some(inflictor) = effect.inflictor
                     && self.desk.inflictor(inflictor, role).is_some()
                 {
                     self.scene.buff_attacks.insert(unit.id, inflictor);
