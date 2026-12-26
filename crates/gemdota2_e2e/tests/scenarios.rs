@@ -113,6 +113,8 @@ mod scenarios {
     mod picking;
     mod playout;
     mod pointer;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod portraits_and_states;
     mod presentation_streams;
     mod queue;
     #[cfg(unix)]

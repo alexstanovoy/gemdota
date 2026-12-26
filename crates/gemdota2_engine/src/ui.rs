@@ -1029,9 +1029,10 @@ impl MatchHud {
         top.alt_pressed = self.alt_held;
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
         self.collect_buffs(frame, unit);
-        let displayed_hero = unit
-            .and_then(displayed_hero_of)
-            .or_else(|| unit_player.map(|p| p.hero));
+        let displayed_hero = match unit {
+            Some(actor) => displayed_hero_of(actor),
+            None => unit_player.map(|p| p.hero),
+        };
         let portrait = displayed_hero.and_then(|hero| {
             self.hud_portraits
                 .get(&hero)
@@ -1166,6 +1167,38 @@ impl MatchHud {
                 denies,
             }
         });
+        let hero_stats = match (unit_player, unit) {
+            (Some(p), Some(actor)) if p.unit == Some(actor.id) => Some(stats(
+                actor,
+                p,
+                sheet(actor, (self.stat_parts)(actor)),
+                unit_lifetime(actor, hz),
+            )),
+            (_, Some(actor)) => {
+                let script = self.minimap_marks.script(actor);
+                let level = script.and_then(|script| script.level);
+                Some(unit_stats(
+                    actor,
+                    sheet(actor, (self.stat_parts)(actor)),
+                    level,
+                    unit_lifetime(actor, hz),
+                ))
+            }
+            (Some(p), None) if !p.respawn_left.is_zero() => Some(dead_stats(p)),
+            _ => None,
+        };
+        let unit_dead = death.is_some() || hero_stats.as_ref().is_some_and(|h| h.dead);
+        let local_player = snap
+            .authority
+            .seat
+            .and_then(|slot| frame.players().iter().find(|p| p.slot == slot))
+            .or_else(|| {
+                let Perspective::Team(team) = snap.viewpoint.perspective else {
+                    return None;
+                };
+                player.filter(|p| p.team == team)
+            });
+        let local_hero_dead = local_player.is_some_and(|p| !p.respawn_left.is_zero());
         let facts = hud::HudFacts {
             tooltip: tip.as_ref(),
             shop,
@@ -1182,6 +1215,8 @@ impl MatchHud {
             controls: hud::HudControls {
                 courier,
                 death,
+                unit_dead,
+                local_hero_dead,
                 glyph,
                 scan,
                 bosses,
@@ -1206,22 +1241,7 @@ impl MatchHud {
             inventory: items,
             handling: self.items.handling(self.item_art(unit)),
             stash,
-            hero: match (unit_player, unit) {
-                (Some(p), Some(actor)) if p.unit == Some(actor.id) => {
-                    Some(stats(actor, p, sheet(actor, (self.stat_parts)(actor))))
-                }
-                (_, Some(actor)) => {
-                    let script = self.minimap_marks.script(actor);
-                    let level = script.and_then(|script| script.level);
-                    Some(unit_stats(
-                        actor,
-                        sheet(actor, (self.stat_parts)(actor)),
-                        level,
-                    ))
-                }
-                (Some(p), None) if !p.respawn_left.is_zero() => Some(dead_stats(p)),
-                _ => None,
-            },
+            hero: hero_stats,
             portrait,
             unit_name,
             quick_stats,
@@ -2622,7 +2642,36 @@ fn displayed_hero_of(unit: &UnitView) -> Option<HeroId> {
         .or(unit.hero)
 }
 
-fn stats(unit: &UnitView, player: &PlayerView, stats: hud::Stats) -> hud::HeroStats {
+/// Finite remaining lifetime of a summon or illusion (`modifier_kill` / `modifier_illusion`).
+fn unit_lifetime(unit: &UnitView, hz: u32) -> Option<hud::Lifetime> {
+    let finite = |e: &dotaoss_proto::EffectView| -> Option<(u32, u32)> {
+        let rem = e.ticks_left?.count();
+        let total = e.ticks_total?.count();
+        (rem > 0 && total > 0).then_some((rem, total))
+    };
+    let (rem, total) = unit
+        .effects
+        .iter()
+        .find_map(|e| (e.id == dotaoss_proto::EffectId::TIMED_LIFE).then(|| finite(e))?)
+        .or_else(|| {
+            unit.effects
+                .iter()
+                .find_map(|e| (e.id == dotaoss_proto::EffectId::ILLUSION).then(|| finite(e))?)
+        })?;
+    let remaining_seconds = rem.div_ceil(hz.max(1)).min(u32::from(u16::MAX)) as u16;
+    let progress = Ratio::fraction(rem.min(total), total)?;
+    Some(hud::Lifetime {
+        remaining_seconds,
+        progress,
+    })
+}
+
+fn stats(
+    unit: &UnitView,
+    player: &PlayerView,
+    stats: hud::Stats,
+    lifetime: Option<hud::Lifetime>,
+) -> hud::HeroStats {
     hud::HeroStats {
         hero: crate::selection::hero_key(displayed_hero_of(unit).unwrap_or(player.hero)),
         health: Some(resource(unit.hp, unit.max_hp, unit.hp_regen)),
@@ -2630,13 +2679,19 @@ fn stats(unit: &UnitView, player: &PlayerView, stats: hud::Stats) -> hud::HeroSt
         barriers: unit_barriers(unit),
         level: u16::from(unit.level),
         experience: experience(player),
-        dead: false,
+        lifetime,
+        dead: unit.hp <= 0,
         stats,
     }
 }
 
 /// `level` is what its script says, for a unit that has none in the match, as a tower.
-fn unit_stats(unit: &UnitView, stats: hud::Stats, level: Option<i16>) -> hud::HeroStats {
+fn unit_stats(
+    unit: &UnitView,
+    stats: hud::Stats,
+    level: Option<i16>,
+    lifetime: Option<hud::Lifetime>,
+) -> hud::HeroStats {
     let script = level.and_then(|level| u16::try_from(level).ok());
     let own = Some(u16::from(unit.level)).filter(|&level| level > 0);
     let hero = displayed_hero_of(unit)
@@ -2649,6 +2704,7 @@ fn unit_stats(unit: &UnitView, stats: hud::Stats, level: Option<i16>) -> hud::He
         barriers: unit_barriers(unit),
         level: own.or(script).unwrap_or_default(),
         experience: None,
+        lifetime,
         dead: unit.hp <= 0,
         stats,
     }
@@ -2678,6 +2734,7 @@ fn dead_stats(player: &PlayerView) -> hud::HeroStats {
         barriers: hud::Barriers::default(),
         level: u16::from(player.level),
         experience: kit.and_then(|_| experience(player)),
+        lifetime: None,
         dead: true,
         stats: hud::Stats {
             primary: dotaoss_core::hero_def(player.hero)

@@ -123,6 +123,7 @@ pub(super) fn verify_actor(
             cut: None,
         },
         look: None,
+        style: Default::default(),
     };
     let sample = projection
         .publish(header, &[body], &mut Vec::new(), |batch| {

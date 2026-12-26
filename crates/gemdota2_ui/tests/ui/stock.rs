@@ -68,6 +68,7 @@ fn axe() -> HeroStats {
         level: 3,
         dead: false,
         experience: None,
+        lifetime: None,
         stats: Default::default(),
     }
 }

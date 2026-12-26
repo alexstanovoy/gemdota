@@ -522,9 +522,11 @@ impl State {
                 self.queued_bytes += apply_paint_delta(paint, queue, change);
             }
             Delta::Spawn(id, instance, palette) => {
-                // The slot may have belonged to someone who was painted.
-                let index = self.pools[id.model.get() as usize].first + id.slot;
-                self.slots[index as usize].response = Default::default();
+                // The slot may have belonged to someone who was painted or styled.
+                let index = (self.pools[id.model.get() as usize].first + id.slot) as usize;
+                self.slots[index].response = Default::default();
+                self.slots[index].status = Default::default();
+                self.slots[index].outline = Default::default();
                 self.set_slot(id, instance);
                 self.set_palette(id, palette);
                 // The slot may have belonged to someone who was speaking.

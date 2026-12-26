@@ -149,6 +149,10 @@ pub struct HudControls {
     pub scan: Option<TeamAbility>,
     pub bosses: BossTimers,
     pub death: Option<Death>,
+    /// True whenever the currently inspected unit is dead (including non-respawning units).
+    pub unit_dead: bool,
+    /// True when the local player's own hero is dead (drives `#center_block.LocalHeroDead` pulse).
+    pub local_hero_dead: bool,
     pub end: Option<GameEnd>,
     pub shop: Option<ActionId>,
     pub dashboard: Option<ActionId>,
@@ -276,7 +280,7 @@ impl Controls {
         self.team(ui, self.scan, state.scan)?;
         self.bosses(ui, state.bosses)?;
         self.courier(ui, state.courier.as_ref())?;
-        self.death(ui, state.death)?;
+        self.death(ui, state.death, state.unit_dead, state.local_hero_dead)?;
         self.end(ui, state.end)?;
         ui.bind_action(self.shop, state.shop)?;
         if let Some(btn) = self.dashboard_btn {
@@ -519,10 +523,17 @@ impl Controls {
             .is_ok_and(|button| button.geometry.visible && button.geometry.bounds().contains(point))
     }
 
-    fn death(&self, ui: &mut Ui, fact: Option<Death>) -> Result<(), Error> {
+    fn death(
+        &self,
+        ui: &mut Ui,
+        fact: Option<Death>,
+        unit_dead: bool,
+        local_hero_dead: bool,
+    ) -> Result<(), Error> {
         let id = self.death;
         let buyback = fact.and_then(|s| s.buyback);
-        ui.toggle(self.center, "UnitDead", fact.is_some())?;
+        ui.toggle(self.center, "UnitDead", fact.is_some() || unit_dead)?;
+        ui.toggle(self.center, "LocalHeroDead", local_hero_dead)?;
         ui.toggle(id, "Dead", fact.is_some())?;
         ui.toggle(id, "ValidUnit", fact.is_some())?;
         ui.toggle(id, "ShowRespawnLabel", fact.is_some())?;

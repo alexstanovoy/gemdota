@@ -1,7 +1,9 @@
 //! Map authorized presented bodies to model pools. Receipt order and the
 //! renderer's submission sequence are distinct when multiple frames sample a cut.
 use crate::ranges::Ranges;
-use crate::{Batch, Bone, Delta, Epoch, Error, Instance, InstanceId, ModelId, Sample, Scene};
+use crate::{
+    Batch, Bone, Delta, Epoch, Error, Instance, InstanceId, ModelId, Sample, Scene, Style,
+};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
 
 /// One resolved model of a visible entity. The asset resolver supplies the
@@ -17,6 +19,8 @@ pub struct Body<'a> {
     pub palette: &'a [Bone],
     /// By its number, the look of the status effect that paints it.
     pub look: Option<u16>,
+    /// Status finish style (such as invisibility translucency and shadow suppression).
+    pub style: Style,
 }
 
 type Key = (bool, InstanceKey, u32);
@@ -42,6 +46,7 @@ struct Resident {
     id: InstanceId,
     instance: Instance,
     look: Option<u16>,
+    style: Style,
 }
 
 pub struct Projection {
@@ -356,9 +361,21 @@ impl Projection {
             if !body.palette.is_empty() {
                 out.push(Delta::Palette(current.id, body.palette));
             }
-            if current.look != body.look {
-                out.push(Delta::Paint(current.id, body.look));
+            if current.look != body.look || current.style != body.style {
+                if body.style != Style::default() {
+                    out.push(Delta::Style(current.id, body.style));
+                } else if body.look.is_some() {
+                    if current.style != Style::default() {
+                        out.push(Delta::Style(current.id, Style::default()));
+                    }
+                    out.push(Delta::Paint(current.id, body.look));
+                } else if current.style != Style::default() {
+                    out.push(Delta::Style(current.id, Style::default()));
+                } else {
+                    out.push(Delta::Paint(current.id, None));
+                }
                 current.look = body.look;
+                current.style = body.style;
             }
             return Ok(global_slot);
         }
@@ -384,9 +401,12 @@ impl Projection {
             id,
             instance,
             look: body.look,
+            style: body.style,
         });
         out.push(Delta::Spawn(id, instance, body.palette));
-        if body.look.is_some() {
+        if body.style != Style::default() {
+            out.push(Delta::Style(id, body.style));
+        } else if body.look.is_some() {
             out.push(Delta::Paint(id, body.look));
         }
         if offscreen_only {

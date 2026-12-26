@@ -404,6 +404,12 @@ pub struct Client {
     portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
     /// The portraits that show an illusion, and which.
     illusion_portraits: BTreeMap<InstanceKey, EntityId>,
+    /// Live world actor keys that currently have `StatusFlags::INVISIBLE`.
+    invisible_units: BTreeSet<InstanceKey>,
+    /// Last alive animation timestamp per portrait panel, used to freeze dead portraits.
+    portrait_alive_times: BTreeMap<u32, GameTime>,
+    /// Frozen animation timestamp locked when the inspected portrait unit dies.
+    portrait_frozen_times: BTreeMap<u32, GameTime>,
     portrait_animators: BTreeMap<u32, PortraitAnim>,
     faces: face::Faces,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
@@ -517,6 +523,9 @@ impl Client {
             shard_plan_cache: RefCell::new(None),
             portrait_graphs: BTreeMap::new(),
             illusion_portraits: BTreeMap::new(),
+            invisible_units: BTreeSet::new(),
+            portrait_alive_times: BTreeMap::new(),
+            portrait_frozen_times: BTreeMap::new(),
             portrait_animators: BTreeMap::new(),
             faces: face::Faces::default(),
             ui_particle_defs: BTreeMap::new(),
@@ -3755,6 +3764,11 @@ impl Client {
         self.illusion_portraits.get(&portrait).copied()
     }
 
+    /// Whether a world unit actor is currently invisible (`StatusFlags::INVISIBLE`).
+    pub fn unit_is_invisible(&self, key: InstanceKey) -> bool {
+        self.invisible_units.contains(&key)
+    }
+
     /// Iterate all currently active live GPU-evaluated spell/projectile effects.
     pub fn live_effects(&self) -> impl Iterator<Item = &effects::LiveEffect> {
         self.effects.live_effects()
@@ -5610,18 +5624,36 @@ impl Client {
                 .or_else(|| inspected_seat.and_then(|seat| frame.hero(seat)))?;
             Some(unit.observation())
         });
+        let inspected_dead_player = snap.frame.as_ref().and_then(|frame| {
+            if inspected_match_unit.is_some() {
+                return None;
+            }
+            let seat = inspected_seat?;
+            frame
+                .players()
+                .iter()
+                .find(|p| p.slot == seat && !p.respawn_left.is_zero())
+        });
+        let inspected_match_unit_dead =
+            inspected_match_unit.map_or_else(|| inspected_dead_player.is_some(), |obs| obs.hp <= 0);
         // What it has been turned into, as soon as that is here.
         let inspected_form = snap
             .frame
             .as_ref()
             .zip(inspected_match_unit)
             .and_then(|(frame, unit)| self.cast.form_of(unit, frame));
-        let inspected_match_unit_name: Option<String> = inspected_match_unit.and_then(|obs| {
-            obs.template
-                .and_then(|t| t.key())
-                .or_else(|| obs.hero.and_then(dotaoss_core::hero_def).map(|d| d.key))
-                .map(str::to_owned)
-        });
+        let inspected_match_unit_name: Option<String> = inspected_match_unit
+            .and_then(|obs| {
+                obs.template
+                    .and_then(|t| t.key())
+                    .or_else(|| obs.hero.and_then(dotaoss_core::hero_def).map(|d| d.key))
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                inspected_dead_player
+                    .and_then(|p| dotaoss_core::hero_def(p.hero))
+                    .map(|d| d.key.to_owned())
+            });
         let inspected_pick_hero_name: Option<String> = if phase == Phase::Selecting {
             self.menu
                 .selection_mut()
@@ -6071,6 +6103,18 @@ impl Client {
         }
         let mut active_portrait_panels = BTreeSet::new();
         self.illusion_portraits.clear();
+        self.invisible_units.clear();
+        if let Some(frame) = snap.frame.as_ref() {
+            for unit in frame.units() {
+                let obs = unit.observation();
+                if (obs.statuses.bits & dotaoss_proto::StatusFlags::INVISIBLE) != 0 {
+                    self.invisible_units.insert(InstanceKey {
+                        slot: obs.id.index(),
+                        generation: obs.id.generation(),
+                    });
+                }
+            }
+        }
         if ui_ready {
             let _span = tracing::trace_span!("portraits").entered();
             let app = self.session.app();
@@ -6229,6 +6273,22 @@ impl Client {
                     let yaw = yaw + panel.attrs.yaw_q6 as f32 / 64.0;
                     let hero_rotation = view::portrait_hero_rotation_quat([pitch, yaw, roll]);
                     let hero_scale = loadout.map_or(1.0, |l| l.hero_scale.q16() as f32 / 65536.0);
+                    let portrait_dead = is_inspected && inspected_match_unit_dead;
+                    let portrait_anim_time = if portrait_dead {
+                        *self
+                            .portrait_frozen_times
+                            .entry(panel.panel_id)
+                            .or_insert_with(|| {
+                                self.portrait_alive_times
+                                    .get(&panel.panel_id)
+                                    .copied()
+                                    .unwrap_or(GameTime(0))
+                            })
+                    } else {
+                        self.portrait_frozen_times.remove(&panel.panel_id);
+                        self.portrait_alive_times.insert(panel.panel_id, anim_time);
+                        anim_time
+                    };
                     let mut isolated_actors = stage_isolated_portrait_actors(
                         &mut self.hydrated,
                         pack,
@@ -6242,7 +6302,7 @@ impl Client {
                             pose: portrait.and_then(|portrait| portrait.pose.as_deref()),
                             hero_rotation,
                             hero_scale,
-                            anim_time,
+                            anim_time: portrait_anim_time,
                             plays_entrance: has_pedestal,
                         },
                         &mut self.portrait_graphs,
@@ -6265,7 +6325,7 @@ impl Client {
                         _ => None,
                     };
                     let window = part.unwrap_or([[1.0; 2], [0.0; 2]]);
-                    let seconds = game_micros as f64 / 1_000_000.0;
+                    let seconds = portrait_anim_time.0 as f64 / 1_000_000.0;
                     let background = portrait.and_then(|p| {
                         resolve_portrait_background(pack, assets, p, window, seconds)
                     });
@@ -6302,7 +6362,9 @@ impl Client {
                             anchors: Some(anchors.collect()),
                         }
                     });
-                    if let Some(anim) = self.portrait_animators.get(&panel.panel_id) {
+                    if !portrait_dead
+                        && let Some(anim) = self.portrait_animators.get(&panel.panel_id)
+                    {
                         let body = portrait_effects::Body {
                             panel: panel.panel_id,
                             anim,
@@ -6311,7 +6373,7 @@ impl Client {
                                 glam::Quat::from_array(hero_rotation),
                                 glam::Vec3::ZERO,
                             ),
-                            at: anim_time,
+                            at: portrait_anim_time,
                         };
                         let known = (pack, assets);
                         let hydrated = &mut self.hydrated;
@@ -6420,6 +6482,10 @@ impl Client {
             }
         }
         self.portrait_animators
+            .retain(|id, _| active_portrait_panels.contains(id));
+        self.portrait_alive_times
+            .retain(|id, _| active_portrait_panels.contains(id));
+        self.portrait_frozen_times
             .retain(|id, _| active_portrait_panels.contains(id));
         let effects = &mut self.portrait_effects;
         effects.keep(|panel| active_portrait_panels.contains(&panel));

@@ -2194,6 +2194,20 @@ impl Presenter {
             } else {
                 Some(key)
             };
+            // Invisible world actors render translucent with shadow suppression, while 3D HUD
+            // portraits stay opaque (matching live Dota).
+            let style = if !offscreen_flag && self.client.unit_is_invisible(key) {
+                gemdota2_render::Style {
+                    finish: gemdota2_render::Finish::Invisible,
+                    tint: [0.85, 0.92, 1.0, 1.0],
+                    opacity: 0.38,
+                    rim: 0.65,
+                    exponent: 2.2,
+                    outline: [0.0; 4],
+                }
+            } else {
+                gemdota2_render::Style::default()
+            };
             bodies.push(Body {
                 key,
                 part: actor.draw_key.part,
@@ -2203,6 +2217,7 @@ impl Presenter {
                 instance: actor.instance,
                 palette,
                 look: painted.and_then(|key| looks.get(&key)).copied(),
+                style,
             });
         };
         for actor in &prepared.draw.actors {
@@ -3042,6 +3057,7 @@ fn particle_body<'a>(
         },
         palette,
         look: None,
+        style: Default::default(),
     }
 }
 

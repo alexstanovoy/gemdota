@@ -85,6 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             level: 3,
             dead: false,
             experience: None,
+            lifetime: None,
             health: Some(Resource {
                 current: 840,
                 maximum: 840,

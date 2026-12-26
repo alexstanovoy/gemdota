@@ -73,8 +73,8 @@ const HUD_CSS_PATH: &str = "panorama/styles/gemdota/hud.vcss_c";
 pub use slots::{AbilitySlot, Automatic, Cooldown, Inventory, ItemSlot, Slot};
 pub use squad::{Body, Cell, Hold, MAX_BODIES, STRIP_CELLS, STRIP_PAGES, SquadView, Strip};
 pub use status::{
-    Barrier, Barriers, BuffSlot, HeroStats, PrimaryAttribute, QuickStats, Resource, Stats, TopBar,
-    TopPlayer, UltStatus,
+    Barrier, Barriers, BuffSlot, HeroStats, Lifetime, PrimaryAttribute, QuickStats, Resource,
+    Stats, TopBar, TopPlayer, UltStatus,
 };
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{

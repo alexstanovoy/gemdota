@@ -53,6 +53,7 @@ fn an_authorized_cut_maps_to_one_slot_and_a_failed_upload_is_retryable() {
         },
         palette: &[],
         look: None,
+        style: Default::default(),
     };
     let header = FrameHeader {
         epoch: 3,

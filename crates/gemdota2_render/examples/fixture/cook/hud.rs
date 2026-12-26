@@ -172,6 +172,7 @@ impl Display {
                 }),
                 barriers: Default::default(),
                 experience: None,
+                lifetime: None,
                 stats: Default::default(),
             }),
             top,

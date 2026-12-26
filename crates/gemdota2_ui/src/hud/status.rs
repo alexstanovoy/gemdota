@@ -73,6 +73,12 @@ impl Barriers {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lifetime {
+    pub remaining_seconds: u16,
+    pub progress: Ratio,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeroStats {
     pub hero: HeroId,
@@ -81,6 +87,7 @@ pub struct HeroStats {
     pub barriers: Barriers,
     pub level: u16,
     pub experience: Option<Ratio>,
+    pub lifetime: Option<Lifetime>,
     pub dead: bool,
     pub stats: Stats,
 }
@@ -376,8 +383,19 @@ impl Status {
         ui.toggle(self.attrs, "ShowStrAgiInt", has_attributes)?;
         ui.set_visible(self.attrs, has_attributes)?;
         ui.set_visible(self.xp, hero.is_some())?;
+        let lifetime = hero.and_then(|h| h.lifetime);
         let show_xp = hero.is_some_and(|h| h.experience.is_some());
         ui.toggle(self.xp, "ShowXPBar", show_xp)?;
+        ui.toggle(self.xp, "ShowLifetimeBar", lifetime.is_some())?;
+        if let Ok(bar) = ui.resolve(self.xp, "LifetimeProgress") {
+            ui.set_progress(bar, lifetime.map(|l| l.progress))?;
+        }
+        if let Ok(label) = ui.resolve(self.xp, "LifetimeLabel") {
+            ui.set_synth_native_text(
+                label,
+                lifetime.map(|l| UiText::Clock(i32::from(l.remaining_seconds))),
+            )?;
+        }
         let Some(hero) = hero else {
             for class in [
                 "AnyBarrier",
