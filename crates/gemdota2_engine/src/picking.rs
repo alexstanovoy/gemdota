@@ -10,9 +10,6 @@ use gemdota2_assets::model::Lod;
 const ONE: i64 = 1 << 30;
 /// How far above its foot a tree can still be pointed at.
 const TREE_HEIGHT: Fixed = Fixed::from_int(256);
-/// Modest world-space padding (12 world units ≈ 7px at 1080p) used ONLY as a secondary fallback
-/// during unit-targeted spell aim when no exact hitbox lies directly under the cursor ray.
-const SPELL_AIM_PAD_Q16: i64 = 12 << 16;
 type Vector = [i64; 3];
 type Axes = [Vector; 3];
 
@@ -344,8 +341,6 @@ pub struct Picker<'f, 'w> {
     end: Vector,
     /// Exact ray-vs-hitbox intersections, deduplicated per entity by nearest depth.
     hits: Vec<(u64, EntityId)>,
-    /// Slightly padded hit volumes used as secondary fallback only during unit-targeted spell aim.
-    aim_hits: Vec<(u64, EntityId)>,
     active_unit: Option<EntityId>,
 }
 
@@ -374,7 +369,6 @@ impl<'w> WorldFrame<'w> {
             point,
             end,
             hits: Vec::new(),
-            aim_hits: Vec::new(),
             active_unit: None,
         })
     }
@@ -478,32 +472,21 @@ impl Picker<'_, '_> {
             .map(|u| u.observation())
             .filter(|u| self.frame.unit_controllable_by(u, seat))
             .or_else(|| self.frame.hero(seat).map(|h| h.observation()));
-        if let Some(actor) = actor {
-            // Right-clicking skips the actor's own body (and allies under AllyClick::Move when an
-            // enemy lies directly behind them along the ray).
-            let hit = self
-                .hit_matching(|id| {
-                    id != actor.id
-                        && (allies != AllyClick::Move
-                            || self
-                                .frame
-                                .unit(id)
-                                .is_some_and(|t| t.observation().team != actor.team))
-                })
-                .or_else(|| self.hit_matching(|id| id != actor.id));
-            if let Some(hit) = hit {
-                let target = self
-                    .frame
-                    .unit(hit.id)
-                    .expect("picker retains its immutable cut");
-                if target.observation().team != actor.team || allies == AllyClick::FollowOrDeny {
-                    return Ok(hit.attack());
-                }
-                if allies == AllyClick::Follow {
-                    return Ok(Input::Play(hit.stamp, Action::Follow(hit.id)));
-                }
+        if let Some(actor) = actor
+            && let Some(hit) = self.hit()
+            && hit.id != actor.id
+        {
+            let target = self
+                .frame
+                .unit(hit.id)
+                .expect("picker retains its immutable cut");
+            if target.observation().team != actor.team || allies == AllyClick::FollowOrDeny {
+                return Ok(hit.attack());
             }
-        } else {
+            if allies == AllyClick::Follow {
+                return Ok(Input::Play(hit.stamp, Action::Follow(hit.id)));
+            }
+        } else if actor.is_none() {
             return Err(PickError::NoHero);
         }
         Ok(Input::Play(
@@ -528,6 +511,32 @@ impl Picker<'_, '_> {
         if unit.template != Some(mesh.template) {
             return Err(PickError::WrongTemplate);
         }
+        self.consider_posed(id, sample, mesh, pose, height)
+    }
+
+    /// Like [`Self::consider`] for a unit currently displaying a copied hero form whose visual
+    /// rig differs from `UnitView.template` (e.g. Morphling wearing another hero's body).
+    pub fn consider_form(
+        &mut self,
+        id: EntityId,
+        mesh: &mut PickMesh,
+        pose: &[BonePose],
+        height: Fixed,
+    ) -> Result<(), PickError> {
+        let Some(sample) = self.frame.unit(id) else {
+            return Ok(());
+        };
+        self.consider_posed(id, sample, mesh, pose, height)
+    }
+
+    fn consider_posed(
+        &mut self,
+        id: EntityId,
+        sample: crate::api::UnitSample<'_>,
+        mesh: &mut PickMesh,
+        pose: &[BonePose],
+        height: Fixed,
+    ) -> Result<(), PickError> {
         mesh.pose(pose)?;
         let transform = sample.transform();
         let [x, y] = heading(Angle {
@@ -554,14 +563,6 @@ impl Picker<'_, '_> {
             let local_end = unproject(self.end);
             if let Some(depth) = entry(local_eye, local_end, corners) {
                 self.record_hit(id, depth);
-            } else {
-                let padded = [
-                    corners[0].map(|c| c.saturating_sub(SPELL_AIM_PAD_Q16)),
-                    corners[1].map(|c| c.saturating_add(SPELL_AIM_PAD_Q16)),
-                ];
-                if let Some(depth) = entry(local_eye, local_end, padded) {
-                    self.record_aim_hit(id, depth);
-                }
             }
         }
         Ok(())
@@ -591,63 +592,15 @@ impl Picker<'_, '_> {
         let local_end = sub(self.end, origin);
         if let Some(depth) = entry(local_eye, local_end, corners) {
             self.record_hit(id, depth);
-        } else {
-            let pr = r.saturating_add(SPELL_AIM_PAD_Q16);
-            let ph = h.saturating_add(SPELL_AIM_PAD_Q16);
-            if let Some(depth) = entry(
-                local_eye,
-                local_end,
-                [[-pr, -pr, -SPELL_AIM_PAD_Q16], [pr, pr, ph]],
-            ) {
-                self.record_aim_hit(id, depth);
-            }
         }
     }
 
     fn record_hit(&mut self, id: EntityId, depth: u64) {
         record_min_depth(&mut self.hits, id, depth);
-        record_min_depth(&mut self.aim_hits, id, depth);
-    }
-
-    fn record_aim_hit(&mut self, id: EntityId, depth: u64) {
-        record_min_depth(&mut self.aim_hits, id, depth);
     }
 
     pub fn hit(&self) -> Option<Picked> {
         let (_, id) = self.hits.iter().copied().min()?;
-        Some(Picked {
-            stamp: self.frame.presented(),
-            id,
-        })
-    }
-
-    /// Nearest exact ray-vs-hitbox intersection satisfying `accept`.
-    pub fn hit_matching(&self, mut accept: impl FnMut(EntityId) -> bool) -> Option<Picked> {
-        let (_, id) = self
-            .hits
-            .iter()
-            .copied()
-            .filter(|&(_, id)| accept(id))
-            .min()?;
-        Some(Picked {
-            stamp: self.frame.presented(),
-            id,
-        })
-    }
-
-    /// Nearest valid target for unit-targeted spell aim: exact ray hits always take priority over
-    /// padded near-miss fallback hits, and invalid foreground units (e.g. allied towers or allies
-    /// on an enemy-only spell) do not occlude valid targets behind them along the ray.
-    pub fn hit_aim_matching(&self, mut accept: impl FnMut(EntityId) -> bool) -> Option<Picked> {
-        if let Some(exact) = self.hit_matching(&mut accept) {
-            return Some(exact);
-        }
-        let (_, id) = self
-            .aim_hits
-            .iter()
-            .copied()
-            .filter(|&(_, id)| accept(id))
-            .min()?;
         Some(Picked {
             stamp: self.frame.presented(),
             id,

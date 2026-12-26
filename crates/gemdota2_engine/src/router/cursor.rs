@@ -2,7 +2,7 @@
 //! it is an ally or an enemy that it lies over.
 use super::{InputRouter, Intent, Pending};
 use crate::{
-    api::{Picked, Picker, WorldFrame},
+    api::{Picker, WorldFrame},
     input::{Binding, CastSlot, item_at},
 };
 use dotaoss_core::{
@@ -151,28 +151,6 @@ impl Pending {
             }
             _ => false,
         }
-    }
-
-    /// Best unit hit under the cursor for hover highlight and cursor feedback while aiming.
-    pub(super) fn pick_for_hover(&self, ray: &Picker<'_, '_>) -> Option<Picked> {
-        let frame = ray.frame();
-        match self.intent {
-            Intent::Attack => ray
-                .hit_matching(|id| !self.refuses(frame, Target::Unit(id)))
-                .or_else(|| ray.hit()),
-            Intent::Spell(binding)
-                if matches!(binding.aim, Some(Aim::Unit | Aim::Building | Aim::Tree)) =>
-            {
-                ray.hit_aim_matching(|id| !self.refuses(frame, Target::Unit(id)))
-                    .or_else(|| ray.hit())
-            }
-            _ => ray.hit(),
-        }
-    }
-
-    /// Best unit hit when confirming a click for this pending order.
-    pub(super) fn pick_for_release(&self, ray: &Picker<'_, '_>) -> Option<Picked> {
-        self.pick_for_hover(ray)
     }
 
     /// Whether the server would refuse the order for what it is aimed at. That something else is in

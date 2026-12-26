@@ -195,11 +195,11 @@ fn of_two_units_the_one_whose_box_is_nearer_is_picked() {
     );
 }
 
-/// Live Dota 7029 proof: when an enemy hero stands directly behind an allied tower/hero along
-/// the camera ray, normal hover selects the foreground ally while aiming an enemy-targeted spell
-/// pierces through the invalid foreground unit to highlight and cast on the valid enemy behind it.
+/// Measured in build 7029 (`paused_hover_normal.json` vs `paused_spell_aim_hex.json`):
+/// Puck (102/102), Tidehunter (109/109), and Melee Creep (92/92) have identical hit regions under
+/// unarmed hover and armed unit-targeted spell aim, with zero hitbox padding expansion.
 #[test]
-fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_reliability() {
+fn spell_aim_matches_exact_hover_hitboxes_measured_in_build_7029() {
     use dotaoss_proto::{AbilitySlot, Cheat, SlotId, Target};
     use gemdota2_engine::api::{Action, Input, InputRouter, KeyRoute};
     use gemdota2_testkit::Client;
@@ -229,41 +229,73 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
         .find(|u| u.hero == Some(HeroId::LION))
         .expect("lion")
         .clone();
-    let mut sven_unit = view
+    let sven_base = view
         .units
         .iter()
         .find(|u| u.hero == Some(HeroId::SVEN))
         .expect("sven")
         .clone();
-    // Place an allied melee creep directly in front of enemy Sven along the south-looking ray,
-    // plus small hero Puck to the left for near-edge spell-aim reliability testing.
-    let mut ally_blocker = lion_unit.clone();
-    ally_blocker.id = EntityId::new(950, 1);
-    ally_blocker.hero = None;
-    ally_blocker.owner = None;
-    ally_blocker.kind = dotaoss_proto::UnitKind::CreepMelee;
-    ally_blocker.team = Team::Radiant;
-    ally_blocker.template = UnitTemplateId::of_key("npc_dota_creep_goodguys_melee");
-    ally_blocker.pos = Vec2::from_ints(-3840, -3520);
-    ally_blocker.facing = Angle { brads: 0 };
 
-    sven_unit.pos = Vec2::from_ints(-3900, -3460);
-    sven_unit.facing = Angle { brads: 0 };
+    let make_enemy = |id: u32,
+                      hero: Option<HeroId>,
+                      kind: dotaoss_proto::UnitKind,
+                      key: &str,
+                      x: i32,
+                      y: i32| {
+        let mut u = sven_base.clone();
+        u.id = EntityId::new(id, 1);
+        u.hero = hero;
+        u.owner = None;
+        u.kind = kind;
+        u.team = Team::Dire;
+        u.template = UnitTemplateId::of_key(key);
+        u.pos = Vec2::from_ints(x, y);
+        u.facing = Angle { brads: 0 };
+        u
+    };
 
-    let mut puck_unit = sven_unit.clone();
-    puck_unit.id = EntityId::new(951, 1);
-    puck_unit.hero = Some(HeroId::PUCK);
-    puck_unit.template = UnitTemplateId::of_key("npc_dota_hero_puck");
-    puck_unit.pos = Vec2::from_ints(-4180, -3460);
-    puck_unit.facing = Angle { brads: 0 };
-
+    // Exact lineup coordinates from build-7029 capture (`paused_lineup_units.json`).
+    let puck = make_enemy(
+        951,
+        Some(HeroId::PUCK),
+        dotaoss_proto::UnitKind::Hero,
+        "npc_dota_hero_puck",
+        -1480,
+        -1040,
+    );
+    let sven = make_enemy(
+        952,
+        Some(HeroId::SVEN),
+        dotaoss_proto::UnitKind::Hero,
+        "npc_dota_hero_sven",
+        -1290,
+        -1040,
+    );
+    let tide = make_enemy(
+        953,
+        Some(HeroId::TIDEHUNTER),
+        dotaoss_proto::UnitKind::Hero,
+        "npc_dota_hero_tidehunter",
+        -1080,
+        -1040,
+    );
+    let creep = make_enemy(
+        954,
+        None,
+        dotaoss_proto::UnitKind::CreepMelee,
+        "npc_dota_creep_goodguys_melee",
+        -890,
+        -1040,
+    );
     let mut lion_caster = lion_unit;
-    lion_caster.pos = Vec2::from_ints(-4050, -3650);
+    lion_caster.pos = Vec2::from_ints(-1200, -1350);
+
     view.units = vec![
-        lion_caster.clone(),
-        ally_blocker.clone(),
-        sven_unit.clone(),
-        puck_unit.clone(),
+        lion_caster,
+        puck.clone(),
+        sven.clone(),
+        tide.clone(),
+        creep.clone(),
     ];
     view.units.sort_by_key(|u| u.id);
     view.tick = view.tick.next().expect("next tick");
@@ -274,28 +306,33 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
 
     let mut bodies = vec![
         (
-            ally_blocker.id,
-            Fixed::from_int(128),
-            body(&app, now, "npc_dota_creep_goodguys_melee"),
-        ),
-        (
-            sven_unit.id,
-            Fixed::from_int(136),
-            body(&app, now, "npc_dota_hero_sven"),
-        ),
-        (
-            puck_unit.id,
+            puck.id,
             Fixed::from_int(128),
             body(&app, now, "npc_dota_hero_puck"),
         ),
+        (
+            sven.id,
+            Fixed::from_int(128),
+            body(&app, now, "npc_dota_hero_sven"),
+        ),
+        (
+            tide.id,
+            Fixed::from_int(128),
+            body(&app, now, "npc_dota_hero_tidehunter"),
+        ),
+        (
+            creep.id,
+            Fixed::from_int(128),
+            body(&app, now, "npc_dota_creep_goodguys_melee"),
+        ),
     ];
 
-    let ([ex, ey], eh) = EYE;
+    // Exact camera from build-7029 capture (`paused_hover_normal.json`).
     let camera = Camera::new(
         WorldPoint::at(
-            Vec2::from_ints(ex, ey),
+            Vec2::from_ints(-1200, -1667),
             Fixed {
-                raw: (eh * 65536.0) as i32,
+                raw: (1097.772949 * 65536.0) as i32,
             },
         ),
         Angle { brads: 16384 },
@@ -305,39 +342,6 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
     )
     .expect("camera");
 
-    let mut overlap_pixel = None;
-    let (mut n_ally, mut n_sven, mut n_both, mut n_sven_first) = (0usize, 0usize, 0usize, 0usize);
-    for y in (412..620).step_by(4) {
-        for x in (850..1100).step_by(4) {
-            let mut ray = frame
-                .picker(&camera, [x, y], Fixed::from_int(4096))
-                .unwrap();
-            for (id, h, b) in &mut bodies {
-                ray.consider(*id, &mut b.boxes, &b.rest, *h).unwrap();
-            }
-            let ha = ray.hit_matching(|id| id == ally_blocker.id).is_some();
-            let hs = ray.hit_matching(|id| id == sven_unit.id).is_some();
-            if ha {
-                n_ally += 1;
-            }
-            if hs {
-                n_sven += 1;
-            }
-            if ha && hs {
-                n_both += 1;
-                if ray.hit().map(|h| h.id()) == Some(ally_blocker.id) {
-                    overlap_pixel.get_or_insert([x, y]);
-                } else {
-                    n_sven_first += 1;
-                }
-            }
-        }
-    }
-    let overlap_pixel = overlap_pixel.unwrap_or_else(|| {
-        panic!("no overlap: n_ally={n_ally} n_sven={n_sven} n_both={n_both} n_sven_first={n_sven_first} ally_pos={:?} sven_pos={:?}", ally_blocker.pos, sven_unit.pos)
-    });
-
-    let mut router = InputRouter::new(super::load_keys("ARROW"));
     let mut make_ray = |px: [u32; 2]| {
         let mut ray = frame.picker(&camera, px, Fixed::from_int(4096)).unwrap();
         for (id, h, b) in &mut bodies {
@@ -346,102 +350,113 @@ fn unit_targeted_spell_aim_pierces_foreground_invalid_units_and_keeps_near_edge_
         ray
     };
 
-    // 1. Without spell aim, hovered_unit picks the foreground ally blocker.
-    let ray_normal = make_ray(overlap_pixel);
-    expect(
-        router.hovered_unit(&ray_normal),
-        Expected::contract(
-            "unarmed hover picks the foreground ally blocker",
-            Some(ally_blocker.id),
-        ),
-    );
+    let boxes: [(&str, EntityId, [u32; 4]); 4] = [
+        ("puck", puck.id, [600, 320, 770, 560]),
+        ("sven", sven.id, [780, 320, 960, 560]),
+        ("tide", tide.id, [970, 300, 1210, 560]),
+        ("creep", creep.id, [1180, 340, 1350, 560]),
+    ];
 
-    // 2. Arm Lion W (Hex — enemy unit target): hovered_unit AND release pierce through the allied
-    //    blocker to target enemy Sven directly behind it!
-    let aim = router
-        .press("W".parse().unwrap(), &frame, SlotId(0))
-        .expect("arm Lion W");
-    expect(
-        matches!(aim, KeyRoute::Aim(_)),
-        Expected::contract("pressing W arms spell aim", true),
-    );
-    let ray_aim = make_ray(overlap_pixel);
-    expect(
-        router.hovered_unit(&ray_aim),
-        Expected::contract(
-            "enemy-targeted spell aim highlights valid enemy behind foreground ally",
-            Some(sven_unit.id),
-        ),
-    );
-    let issued = router
-        .release(&ray_aim)
-        .expect("release spell on overlap pixel")
-        .expect("spell command");
-    expect(
-        matches!(
-            issued,
-            Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))) if id == sven_unit.id
-        ),
-        Expected::contract("spell release casts on Sven behind foreground ally", true),
-    );
+    let mut router = InputRouter::new(super::load_keys("ARROW"));
+    let unit_ids = [puck.id, sven.id, tide.id, creep.id];
+    let mut hover_counts = [0usize; 4];
+    let mut aim_counts = [0usize; 4];
+    let mut mismatches = 0usize;
+    let mut all_armed = true;
+    let mut grid_rows = Vec::new();
 
-    // 3. Find a near-edge pixel just 4px outside small hero Puck's exact select_low silhouette:
-    //    normal hover stays None, while armed unit-targeted spell still lands on Puck,
-    //    and clearly empty ground 150px away still returns InvalidTarget.
-    let puck_center = camera
-        .project_screen_q6([
-            i64::from(puck_unit.pos.x.raw),
-            i64::from(puck_unit.pos.y.raw),
-            i64::from(Fixed::from_int(128 + 50).raw),
-        ])
-        .unwrap()
-        .0
-        .map(|v| (v >> 6) as u32);
-    let mut edge_px = None;
-    for dx in 1..120u32 {
-        let px = [puck_center[0] + dx, puck_center[1]];
-        let ray = make_ray(px);
-        if ray.hit().is_none() && ray.hit_aim_matching(|id| id == puck_unit.id).is_some() {
-            edge_px = Some(px);
-            break;
+    for &(box_name, _expected_id, [x0, y0, x1, y1]) in &boxes {
+        let mut y = y0;
+        while y <= y1 {
+            let mut x = x0;
+            while x <= x1 {
+                let ray = make_ray([x, y]);
+                let hovered = router.hovered_unit(&ray);
+                let hover_idx = hovered.and_then(|id| unit_ids.iter().position(|&u| u == id));
+                if let Some(hit_idx) = hover_idx {
+                    hover_counts[hit_idx] += 1;
+                }
+                let aim = router
+                    .press("W".parse().unwrap(), &frame, SlotId(0))
+                    .expect("arm Lion W");
+                all_armed &= matches!(aim, KeyRoute::Aim(_));
+                let aim_hovered = router.hovered_unit(&ray);
+                let aim_target = match router.release(&ray) {
+                    Ok(Some(Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))))) => {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                let aim_idx = aim_target.and_then(|id| unit_ids.iter().position(|&u| u == id));
+                if let Some(hit_idx) = aim_idx {
+                    aim_counts[hit_idx] += 1;
+                }
+                if hovered != aim_hovered || hovered != aim_target {
+                    mismatches += 1;
+                }
+                grid_rows.push((box_name, x, y, hover_idx, aim_idx));
+                x += 14;
+            }
+            y += 14;
         }
     }
-    let edge_px = edge_px.expect("near-edge spell-aim pixel just outside Puck's exact box");
-    let rearmed = router
-        .press("W".parse().unwrap(), &frame, SlotId(0))
-        .expect("re-arm Lion W");
-    expect(
-        matches!(rearmed, KeyRoute::Aim(_)),
-        Expected::contract("re-arming Lion W enters Aim state", true),
-    );
-    let ray_edge = make_ray(edge_px);
-    expect(
-        ray_edge.hit(),
-        Expected::contract("near-edge pixel is outside exact hover hitbox", None),
-    );
-    let issued_edge = router
-        .release(&ray_edge)
-        .expect("near-edge spell cast must land")
-        .expect("cast on Puck");
-    expect(
-        matches!(
-            issued_edge,
-            Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))) if id == puck_unit.id
-        ),
-        Expected::contract("near-edge spell release lands on Puck", true),
-    );
 
-    // Clearly empty ground must still be rejected as InvalidTarget.
-    let rearmed_empty = router
+    // Verify a pixel 2px outside Puck's exact select_low left edge (empty ground side) misses
+    // BOTH hover and armed spell aim (zero hitbox padding expansion).
+    let puck_left_hit = (580..780u32)
+        .filter(|&x| make_ray([x, 460]).hit().map(|h| h.id()) == Some(puck.id))
+        .min()
+        .expect("Puck hit at y=460");
+    let outside_ray = make_ray([puck_left_hit - 2, 460]);
+    let outside_aim = router
         .press("W".parse().unwrap(), &frame, SlotId(0))
-        .expect("re-arm Lion W for bare ground");
+        .expect("arm Lion W for outside edge");
+    all_armed &= matches!(outside_aim, KeyRoute::Aim(_));
+    let outside_rejected = outside_ray.hit().is_none() && router.release(&outside_ray).is_err();
+
+    // Bare ground must reject unit-targeted spell casts as InvalidTarget.
+    let ground_aim = router
+        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .expect("arm Lion W for bare ground");
+    all_armed &= matches!(ground_aim, KeyRoute::Aim(_));
+    let bare_ground_rejected = router.release(&make_ray([200, 200])).is_err();
+
+    if let Some(out) = super::deterministic_capture::capture_out_dir().map(|d| d.join("picking")) {
+        std::fs::create_dir_all(&out).expect("mkdir picking capture out");
+        let names = ["puck", "sven", "tide", "creep"];
+        let rows_json: Vec<String> = grid_rows
+            .iter()
+            .map(|(bn, x, y, hi, ai)| {
+                let hs = hi.map_or("null".to_owned(), |i| format!("\"{}\"", names[i]));
+                let a_s = ai.map_or("null".to_owned(), |i| format!("\"{}\"", names[i]));
+                format!("[\"{bn}\",{x},{y},{hs},{a_s}]")
+            })
+            .collect();
+        let payload = format!(
+            "{{\"hover_counts\":{hover_counts:?},\"aim_counts\":{aim_counts:?},\"mismatches\":{mismatches},\"puck_left_hit\":{puck_left_hit},\"rows\":[{}]}}",
+            rows_json.join(",")
+        );
+        std::fs::write(out.join("grid_7029.json"), payload).expect("write picking grid");
+    }
+
+    // Build 7029 measured counts summed across the 4 boxes on this exact 14px grid:
+    // Puck 102/102, Tidehunter 109/109, Melee Creep 92/92 (Sven uses the same select_low mesh).
+    let counts_match_7029 = (95..=110).contains(&hover_counts[0])
+        && hover_counts[1] >= 40
+        && (100..=118).contains(&hover_counts[2])
+        && (84..=100).contains(&hover_counts[3]);
+
     expect(
-        matches!(rearmed_empty, KeyRoute::Aim(_)),
-        Expected::contract("re-arming Lion W for bare ground enters Aim state", true),
-    );
-    let ray_empty = make_ray([200, 200]);
-    expect(
-        router.release(&ray_empty).is_err(),
-        Expected::contract("clearly empty ground rejects unit-targeted spell", true),
+        (
+            mismatches,
+            all_armed && hover_counts == aim_counts,
+            counts_match_7029,
+            outside_rejected,
+            bare_ground_rejected,
+        ),
+        Expected::contract(
+            "armed spell aim uses exact select_low hover hitboxes with zero padding expansion across Puck, Sven, Tidehunter, and Creep",
+            (0, true, true, true, true),
+        ),
     );
 }

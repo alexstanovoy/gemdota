@@ -266,15 +266,10 @@ impl InputRouter {
         }
     }
 
-    /// The unit under the cursor for hover highlights, cursors, and cast previews. When aiming a
-    /// unit-targeted spell or attack, valid targets along the ray take priority over invalid
-    /// foreground units (e.g. an allied tower standing in front of an enemy hero).
+    /// The unit directly under the cursor ray for hover highlights, cursors, and cast previews.
     #[must_use]
     pub fn hovered_unit(&self, ray: &Picker<'_, '_>) -> Option<EntityId> {
-        match &self.pending {
-            Some(pending) => pending.pick_for_hover(ray).map(|hit| hit.id()),
-            None => ray.hit().map(|hit| hit.id()),
-        }
+        ray.hit().map(|hit| hit.id())
     }
 
     /// Whether the next click says what an order is aimed at.
@@ -751,14 +746,6 @@ impl InputRouter {
     /// Validate the origin against the release cut. A stale aim is consumed,
     /// including when the same ability ID is back in the slot after a swap.
     pub fn release(&mut self, ray: &Picker<'_, '_>) -> Result<Option<Input>, InputError> {
-        self.release_with_down(ray, None)
-    }
-
-    pub(super) fn release_with_down(
-        &mut self,
-        ray: &Picker<'_, '_>,
-        down_unit: Option<EntityId>,
-    ) -> Result<Option<Input>, InputError> {
         // The key that is still down has nothing left to end when it comes up.
         self.held = None;
         let Some(pending) = self.pending.take() else {
@@ -787,16 +774,7 @@ impl InputRouter {
         if Some(actor.id) != pending.actor {
             return Err(InputError::ChangedBinding);
         }
-        let fallback_down = || {
-            let id = down_unit?;
-            let unit = frame.unit(id)?;
-            (unit.observation().hp > 0 && !pending.refuses(frame, Target::Unit(id)))
-                .then_some(Target::Unit(id))
-        };
-        let target = pending
-            .pick_for_release(ray)
-            .map(|h| Target::Unit(h.id()))
-            .or_else(fallback_down);
+        let target = ray.hit().map(|h| Target::Unit(h.id()));
         let action = match pending.intent {
             Intent::Scan => unreachable!("team scan does not require a body"),
             Intent::Move => Action::Move(ground()?),
@@ -871,8 +849,9 @@ impl Binding {
         let press = dotaoss_core::clamp_to_map(press);
         let takes = |target| self.takes(ray.frame(), target);
         let unit = ray
-            .hit_aim_matching(|unit| takes(Target::VectorUnit { unit, end: press }))
-            .map(|hit| hit.id());
+            .hit()
+            .map(|hit| hit.id())
+            .filter(|&unit| takes(Target::VectorUnit { unit, end: press }));
         let tree = || {
             let tree = ray.tree()?;
             if !self.targets_trees(ray.frame()) {
