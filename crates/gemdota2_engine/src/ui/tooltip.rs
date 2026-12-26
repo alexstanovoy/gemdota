@@ -744,6 +744,9 @@ fn ms_to_tenths(ms: u32) -> u32 {
 }
 
 fn scaled_ms_to_tenths(ms: u32, cooldown_rate_bp: i32) -> u32 {
+    if ms == 0 {
+        return 0;
+    }
     let scaled_ms = if cooldown_rate_bp == rules::NOMINAL_BP {
         ms
     } else {
@@ -753,10 +756,13 @@ fn scaled_ms_to_tenths(ms: u32, cooldown_rate_bp: i32) -> u32 {
 }
 
 fn scaled_mana(base: i32, mana_rate_bp: i32) -> i32 {
+    if base <= 0 {
+        return 0;
+    }
     if mana_rate_bp == rules::NOMINAL_BP {
         base
     } else {
-        dotaoss_core::cost_after(base, mana_rate_bp)
+        dotaoss_core::cost_after(base, mana_rate_bp).max(0)
     }
 }
 
@@ -1304,20 +1310,14 @@ fn ability_details(
     {
         mana.push(cost.min(i32::from(u16::MAX)) as u16);
     }
-    let learned_idx = q.level.and_then(|n| usize::from(n).checked_sub(1));
-    let uses_charges = !ability_charge_restore_ms(def, bonus_ctx).is_empty();
-    let current_mana = learned_idx
-        .and_then(|idx| mana.get(idx).or_else(|| mana.last()).copied())
-        .filter(|&m| m > 0);
-    let current_cooldown_tenths = learned_idx
-        .filter(|_| !uses_charges)
-        .and_then(|idx| {
-            cooldown_tenths
-                .get(idx)
-                .or_else(|| cooldown_tenths.last())
-                .copied()
-        })
-        .filter(|&c| c > 0);
+    let (current_mana, current_cooldown_tenths) = ability_current_costs(
+        def,
+        bonus_ctx,
+        q.level,
+        q.current_mana,
+        &mana,
+        &cooldown_tenths,
+    );
     let specials = ability_specials_from_core(def.key, bonus_ctx, &mana, &cooldown_tenths);
     let scepter_specials = if scepter_description.is_some() {
         upgrade_specials_from_core(def.key, bonus_ctx, true)
@@ -1362,27 +1362,72 @@ fn ability_details(
     })
 }
 
-/// Active charge-restore intervals in milliseconds for charge-based abilities (empty when the
-/// ability currently has no replenishing charge pool).
+/// Whether the ability currently uses a replenishing charge pool (including talent-granted
+/// charge pools whose restore period reuses the ability's normal cooldown).
+fn ability_has_charges(def: &dotaoss_core::AbilityDef, bonus_ctx: &HeroBonusContext) -> bool {
+    dotaoss_core::ability_charges::ability_charge_spec(def.id).is_some_and(|spec| {
+        eval_ability_value_decs(spec.capacity.value, bonus_ctx)
+            .iter()
+            .any(|d| d.0 > 0)
+    })
+}
+
+/// Active charge-restore intervals in milliseconds for charge-based abilities that define a
+/// separate restore value (empty when the ability has no charge pool or reuses its normal
+/// cooldown as the restore period).
 fn ability_charge_restore_ms(
     def: &dotaoss_core::AbilityDef,
     bonus_ctx: &HeroBonusContext,
 ) -> Vec<u32> {
+    if !ability_has_charges(def, bonus_ctx) {
+        return Vec::new();
+    }
     dotaoss_core::ability_charges::ability_charge_spec(def.id)
-        .filter(|spec| {
-            eval_ability_value_decs(spec.capacity.value, bonus_ctx)
-                .iter()
-                .any(|d| d.0 > 0)
-        })
         .and_then(|spec| spec.restore)
         .map(|restore| {
-            eval_ability_value_decs(restore.value, bonus_ctx)
+            let ms: Vec<u32> = eval_ability_value_decs(restore.value, bonus_ctx)
                 .into_iter()
-                .filter(|d| d.0 > 0)
-                .map(|d| d.0 as u32)
-                .collect()
+                .map(|d| d.0.max(0) as u32)
+                .collect();
+            if ms.iter().any(|&v| v > 0) {
+                ms
+            } else {
+                Vec::new()
+            }
         })
         .unwrap_or_default()
+}
+
+/// Current learned-level mana and cooldown (in tenths of a second) displayed in the top-right
+/// `#CurrentAbilityCosts` header. Returns `(None, None)` for unlearned abilities, prefers the
+/// authoritative `current_mana` when disclosed (omitting zero), and omits cooldown when zero or
+/// when the ability currently uses replenishing charges.
+fn ability_current_costs(
+    def: &dotaoss_core::AbilityDef,
+    bonus_ctx: &HeroBonusContext,
+    level: Option<u16>,
+    current_mana: Option<i32>,
+    mana: &[u16],
+    cooldown_tenths: &[u32],
+) -> (Option<u16>, Option<u32>) {
+    let Some(idx) = level.and_then(|n| usize::from(n).checked_sub(1)) else {
+        return (None, None);
+    };
+    let top_mana = match current_mana {
+        Some(cost) => (cost > 0).then(|| cost.min(i32::from(u16::MAX)) as u16),
+        None => mana.get(idx).or_else(|| mana.last()).copied(),
+    }
+    .filter(|&m| m > 0);
+    let top_cd = (!ability_has_charges(def, bonus_ctx))
+        .then(|| {
+            cooldown_tenths
+                .get(idx)
+                .or_else(|| cooldown_tenths.last())
+                .copied()
+        })
+        .flatten()
+        .filter(|&c| c > 0);
+    (top_mana, top_cd)
 }
 
 /// The mana that an ability costs at each level, and the tenths of a second it rests after a cast
@@ -1394,7 +1439,7 @@ pub(super) fn ability_costs(
 ) -> (Vec<u16>, Vec<u32>) {
     let core_data = ability_data(def.key);
     let mana_rate_bp = bonus_ctx.mana_rate_bp();
-    let mut mana: Vec<u16> = if let Some(val) = core_data.and_then(|d| {
+    let raw_mana: Vec<u16> = if let Some(val) = core_data.and_then(|d| {
         d.values
             .iter()
             .find(|v| v.name.eq_ignore_ascii_case("abilitymanacost"))
@@ -1402,18 +1447,20 @@ pub(super) fn ability_costs(
         eval_ability_value_decs(val, bonus_ctx)
             .into_iter()
             .map(|d| scaled_mana(d.int(), mana_rate_bp))
-            .filter(|&v| v > 0)
-            .map(|v| v.min(i32::from(u16::MAX)) as u16)
+            .map(|v| v.clamp(0, i32::from(u16::MAX)) as u16)
             .collect()
     } else {
         def.mana
             .iter()
             .copied()
-            .filter(|&v| v > 0)
             .map(|v| scaled_mana(v, mana_rate_bp))
-            .filter(|&v| v > 0)
-            .map(|v| v.min(i32::from(u16::MAX)) as u16)
+            .map(|v| v.clamp(0, i32::from(u16::MAX)) as u16)
             .collect()
+    };
+    let mut mana = if raw_mana.iter().any(|&v| v > 0) {
+        raw_mana
+    } else {
+        Vec::new()
     };
     if mana.len() > 1 && mana.iter().all(|&v| v == mana[0]) {
         mana.truncate(1);
@@ -1429,27 +1476,25 @@ pub(super) fn ability_costs(
     }) {
         eval_ability_value_decs(val, bonus_ctx)
             .into_iter()
-            .filter(|d| d.0 > 0)
-            .map(|d| d.0 as u32)
+            .map(|d| d.0.max(0) as u32)
             .collect()
     } else if !def.cooldown_ms.is_empty() {
-        def.cooldown_ms
-            .iter()
-            .filter(|ms| ms.0 > 0)
-            .map(|ms| ms.0)
-            .collect()
+        def.cooldown_ms.iter().map(|ms| ms.0).collect()
     } else {
         def.cooldown
             .iter()
             .copied()
-            .filter(|&t| t > 0)
             .map(|t| ticks_to_ms(t, rate))
             .collect()
     };
-    let mut cooldown_tenths: Vec<u32> = base_cooldown_ms
-        .into_iter()
-        .map(|ms| scaled_ms_to_tenths(ms, cd_rate_bp))
-        .collect();
+    let mut cooldown_tenths: Vec<u32> = if base_cooldown_ms.iter().any(|&ms| ms > 0) {
+        base_cooldown_ms
+            .into_iter()
+            .map(|ms| scaled_ms_to_tenths(ms, cd_rate_bp))
+            .collect()
+    } else {
+        Vec::new()
+    };
     if cooldown_tenths.len() > 1 && cooldown_tenths.iter().all(|&v| v == cooldown_tenths[0]) {
         cooldown_tenths.truncate(1);
     }
@@ -2937,5 +2982,203 @@ mod tests {
         assert_eq!(scaled("item_armlet", 8_000), None);
         assert_eq!(scaled("item_berserkers_sabatons", 10_000), None);
         assert_eq!(scaled("item_berserkers_sabatons", 8_000), None);
+    }
+
+    #[test]
+    fn zero_at_max_level_and_talent_charge_abilities_preserve_bottom_zeros_and_hide_zero_or_charged_top_right_costs()
+     {
+        use alloc::vec;
+        let rate = TickRate::DOTA;
+        let fmt =
+            |tenths: &[u32]| -> Vec<String> { tenths.iter().copied().map(format_tenths).collect() };
+        let ability = |key: &str| {
+            dotaoss_core::ABILITIES
+                .iter()
+                .find(|def| def.key == key)
+                .expect(key)
+        };
+
+        // 1. Wraith King Reincarnation: mana 220 / 110 / 0, cooldown 180 / 150 / 120.
+        // Live 7029 preserves trailing `0` in the bottom row and hides top-right mana at Lv3.
+        let reinc = ability("skeleton_king_reincarnation");
+        let wk_base = HeroBonusContext::of_hero(HeroId::WRAITH_KING);
+        let (wk_mana, wk_cd) = ability_costs(reinc, &wk_base, rate);
+        assert_eq!(wk_mana, vec![220, 110, 0]);
+        assert_eq!(fmt(&wk_cd), vec!["180", "150", "120"]);
+        assert_eq!(
+            ability_current_costs(reinc, &wk_base, Some(2), Some(110), &wk_mana, &wk_cd),
+            (Some(110), Some(1_500))
+        );
+        assert_eq!(
+            ability_current_costs(reinc, &wk_base, Some(3), Some(0), &wk_mana, &wk_cd),
+            (None, Some(1_200))
+        );
+        // Fallback when match `current_mana` is None also resolves Lv3 as 0 -> hidden.
+        assert_eq!(
+            ability_current_costs(reinc, &wk_base, Some(3), None, &wk_mana, &wk_cd),
+            (None, Some(1_200))
+        );
+        let wk_oct = HeroBonusContext {
+            hero: Some(HeroId::WRAITH_KING),
+            cast_rates: Some((8_000, 10_000)),
+            ..HeroBonusContext::default()
+        };
+        let (wk_mana_oct, wk_cd_oct) = ability_costs(reinc, &wk_oct, rate);
+        assert_eq!(wk_mana_oct, vec![220, 110, 0]);
+        assert_eq!(fmt(&wk_cd_oct), vec!["144", "120", "96"]);
+        assert_eq!(
+            ability_current_costs(reinc, &wk_oct, Some(3), Some(0), &wk_mana_oct, &wk_cd_oct),
+            (None, Some(960))
+        );
+
+        // 2. Weaver Time Lapse (mana 150 / 75 / 0) and Kez Shodo Sai (mana 30 / 20 / 10 / 0).
+        let lapse = ability("weaver_time_lapse");
+        let weaver_ctx = HeroBonusContext::of_hero(HeroId::WEAVER);
+        let (lapse_mana, lapse_cd) = ability_costs(lapse, &weaver_ctx, rate);
+        assert_eq!(lapse_mana, vec![150, 75, 0]);
+        assert_eq!(
+            ability_current_costs(lapse, &weaver_ctx, Some(3), Some(0), &lapse_mana, &lapse_cd),
+            (None, Some(400))
+        );
+        assert_eq!(
+            ability_current_costs(lapse, &weaver_ctx, Some(3), None, &lapse_mana, &lapse_cd),
+            (None, Some(400))
+        );
+
+        let shodo = ability("kez_shodo_sai");
+        let kez_ctx = HeroBonusContext::of_hero(HeroId::KEZ);
+        let (shodo_mana, shodo_cd) = ability_costs(shodo, &kez_ctx, rate);
+        assert_eq!(shodo_mana, vec![30, 20, 10, 0]);
+        assert_eq!(
+            ability_current_costs(shodo, &kez_ctx, Some(4), Some(0), &shodo_mana, &shodo_cd).0,
+            None
+        );
+        assert_eq!(
+            ability_current_costs(shodo, &kez_ctx, Some(4), None, &shodo_mana, &shodo_cd).0,
+            None
+        );
+
+        // 3. Enchantress Impetus: cooldown 6 / 4 / 2 / 0 (4.8 / 3.2 / 1.6 / 0 with Octarine).
+        // Live 7029 preserves trailing `0` in the bottom row and hides top-right cooldown at Lv4.
+        let impetus = ability("enchantress_impetus");
+        let ench_base = HeroBonusContext::of_hero(HeroId::ENCHANTRESS);
+        let (imp_mana, imp_cd) = ability_costs(impetus, &ench_base, rate);
+        assert_eq!(imp_mana, vec![40, 45, 50, 55]);
+        assert_eq!(fmt(&imp_cd), vec!["6", "4", "2", "0"]);
+        assert_eq!(
+            ability_current_costs(impetus, &ench_base, Some(3), Some(50), &imp_mana, &imp_cd),
+            (Some(50), Some(20))
+        );
+        assert_eq!(
+            ability_current_costs(impetus, &ench_base, Some(4), Some(55), &imp_mana, &imp_cd),
+            (Some(55), None)
+        );
+        let ench_oct = HeroBonusContext {
+            hero: Some(HeroId::ENCHANTRESS),
+            cast_rates: Some((8_000, 10_000)),
+            ..HeroBonusContext::default()
+        };
+        let (imp_mana_oct, imp_cd_oct) = ability_costs(impetus, &ench_oct, rate);
+        assert_eq!(fmt(&imp_cd_oct), vec!["4.8", "3.2", "1.6", "0"]);
+        assert_eq!(
+            ability_current_costs(
+                impetus,
+                &ench_oct,
+                Some(4),
+                Some(55),
+                &imp_mana_oct,
+                &imp_cd_oct,
+            ),
+            (Some(55), None)
+        );
+
+        // 4. Outworld Destroyer Arcane Orb (4.5 / 3 / 1.5 / 0) and Monkey King Tree Dance
+        // (0.9 / 0.6 / 0.3 / 0) also preserve trailing `0` and hide top-right cooldown at Lv4.
+        let orb = ability("obsidian_destroyer_arcane_orb");
+        let od_ctx = HeroBonusContext::of_hero(HeroId::OBSIDIAN_DESTROYER);
+        let (orb_mana, orb_cd) = ability_costs(orb, &od_ctx, rate);
+        assert_eq!(fmt(&orb_cd), vec!["4.5", "3", "1.5", "0"]);
+        assert_eq!(
+            ability_current_costs(orb, &od_ctx, Some(4), None, &orb_mana, &orb_cd).1,
+            None
+        );
+
+        let tree_dance = ability("monkey_king_tree_dance");
+        let mk_ctx = HeroBonusContext::of_hero(HeroId::MONKEY_KING);
+        let (td_mana, td_cd) = ability_costs(tree_dance, &mk_ctx, rate);
+        assert_eq!(fmt(&td_cd), vec!["0.9", "0.6", "0.3", "0"]);
+        assert_eq!(
+            ability_current_costs(tree_dance, &mk_ctx, Some(4), None, &td_mana, &td_cd).1,
+            None
+        );
+
+        // 5. Talent-granted charge abilities without a separate restore key (Dark Seer Ion Shell,
+        // Tiny Toss) hide top-right cooldown once the charge talent is learned while keeping the
+        // bottom restore cooldown scaled with CDR.
+        let ion_shell = ability("dark_seer_ion_shell");
+        let ds_talent_idx = hero_data(HeroId::DARK_SEER)
+            .unwrap()
+            .talents
+            .iter()
+            .position(|&k| k == "special_bonus_unique_dark_seer_14")
+            .unwrap() as u8;
+        let ds_base = HeroBonusContext::of_hero(HeroId::DARK_SEER);
+        let (ds_mana, ds_cd) = ability_costs(ion_shell, &ds_base, rate);
+        assert_eq!(fmt(&ds_cd), vec!["9"]);
+        assert_eq!(
+            ability_current_costs(ion_shell, &ds_base, Some(4), Some(130), &ds_mana, &ds_cd),
+            (Some(130), Some(90))
+        );
+        let ds_charged_oct = HeroBonusContext {
+            hero: Some(HeroId::DARK_SEER),
+            hero_level: 25,
+            learned_talents: Talents {
+                bits: 1u8 << ds_talent_idx,
+            },
+            cast_rates: Some((8_000, 10_000)),
+            ..HeroBonusContext::default()
+        };
+        let (ds_mana_oct, ds_cd_oct) = ability_costs(ion_shell, &ds_charged_oct, rate);
+        assert_eq!(fmt(&ds_cd_oct), vec!["7.2"]);
+        assert_eq!(
+            ability_current_costs(
+                ion_shell,
+                &ds_charged_oct,
+                Some(4),
+                Some(130),
+                &ds_mana_oct,
+                &ds_cd_oct,
+            ),
+            (Some(130), None)
+        );
+
+        let toss = ability("tiny_toss");
+        let tiny_talent_idx = hero_data(HeroId::TINY)
+            .unwrap()
+            .talents
+            .iter()
+            .position(|&k| k == "special_bonus_unique_tiny_2")
+            .unwrap() as u8;
+        let tiny_charged = HeroBonusContext {
+            hero: Some(HeroId::TINY),
+            hero_level: 25,
+            learned_talents: Talents {
+                bits: 1u8 << tiny_talent_idx,
+            },
+            ..HeroBonusContext::default()
+        };
+        let (toss_mana, toss_cd) = ability_costs(toss, &tiny_charged, rate);
+        assert_eq!(fmt(&toss_cd), vec!["20", "17", "14", "11"]);
+        assert_eq!(
+            ability_current_costs(
+                toss,
+                &tiny_charged,
+                Some(4),
+                Some(125),
+                &toss_mana,
+                &toss_cd
+            ),
+            (Some(125), None)
+        );
     }
 }

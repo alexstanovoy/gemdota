@@ -1384,13 +1384,16 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     sniper.save("cdr_sniper_shrapnel_40");
 
     // Part C: Lina Dragon Slave flat -3s talent applies FIRST, then Octarine 20% CDR SECOND:
-    // (11/10/9/8 - 3) * 0.8 = 6.4 / 5.6 / 4.8 / 4.
+    // (11/10/9/8 - 3) * 0.8 = 6.4 / 5.6 / 4.8 / 4; learned Lv4 also prints top-right `120  4`.
     let mut lina = demo_of(HeroId::LINA);
     look_away(&mut lina);
     hover(&mut lina, &["abilities", "Ability0", "AbilityButton"]);
     let lina_base = ability_cd(&lina);
     lina.act(Action::Setup(Cheat::Levels { count: 9 }));
     wait(&mut lina, 10);
+    for _ in 0..4 {
+        lina.act(Action::Learn(AbilitySlot(0)));
+    }
     lina.act(Action::LearnTalent(TalentSlot(0)));
     look_away(&mut lina);
     hover(&mut lina, &["abilities", "Ability0", "AbilityButton"]);
@@ -1401,6 +1404,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     look_away(&mut lina);
     hover(&mut lina, &["abilities", "Ability0", "AbilityButton"]);
     let lina_talent_oct = ability_cd(&lina);
+    let lina_talent_oct_top = current_ability_costs(&lina);
     lina.save("cdr_lina_talent_octarine");
 
     // Part D: Charge-restoring items (Holy Locket) and toggle_cooldown-only items (Armlet,
@@ -1487,7 +1491,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
                 shrapnel_oct_keeps_base_35,
                 shrapnel_40_cd,
             ),
-            (lina_base, lina_talent, lina_talent_oct),
+            (lina_base, lina_talent, lina_talent_oct, lina_talent_oct_top),
             (
                 (
                     locket_base_cd,
@@ -1557,6 +1561,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
                     "11 / 10 / 9 / 8".to_owned(),
                     "8 / 7 / 6 / 5".to_owned(),
                     "6.4 / 5.6 / 4.8 / 4".to_owned(),
+                    (Some("120".to_owned()), Some("4".to_owned())),
                 ),
                 (
                     (None, true, true),
@@ -1564,6 +1569,213 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
                     (None, None),
                     (None, None),
                     (Some("6".to_owned()), Some("4.8".to_owned())),
+                ),
+            ),
+        ),
+    );
+}
+
+/// Abilities whose mana or cooldown drops to `0` at max level (Wraith King Reincarnation Lv3,
+/// Enchantress Impetus Lv4) preserve the trailing `0` in the bottom cost row while hiding the
+/// zero value in `#CurrentAbilityCosts`, and talent-granted charge abilities without a separate
+/// restore key (Dark Seer Ion Shell) hide top-right cooldown once the charge talent is learned.
+#[test]
+fn zero_at_max_level_and_talent_charge_ability_tooltips_match_live_7029() {
+    let _gpu = super::gpu_permit();
+    let label_text = |screen: &Screen, path: &[&str]| -> String {
+        let ui = screen.ui();
+        ui.panel(panel(ui, path))
+            .unwrap()
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
+    let ability_cd =
+        |screen: &Screen| label_text(screen, &["DOTATooltipAbilityWindow", "AbilityCooldown"]);
+    let ability_mana =
+        |screen: &Screen| label_text(screen, &["DOTATooltipAbilityWindow", "AbilityManaCost"]);
+    let current_ability_costs = |screen: &Screen| -> (Option<String>, Option<String>) {
+        let ui = screen.ui();
+        let costs = panel(ui, &["DOTATooltipAbilityWindow", "CurrentAbilityCosts"]);
+        if !ui.panel(costs).unwrap().geometry.visible {
+            return (None, None);
+        }
+        let vis = |name: &str| {
+            let id = ui.resolve(costs, name).unwrap();
+            let p = ui.panel(id).unwrap();
+            p.geometry
+                .visible
+                .then(|| p.text.as_deref().unwrap_or("").trim().to_owned())
+        };
+        (vis("CurrentAbilityManaCost"), vis("CurrentAbilityCooldown"))
+    };
+    let slot_of = |screen: &Screen, hero_id: HeroId, key: &str| -> AbilitySlot {
+        let idx = hero(screen, hero_id)
+            .abilities
+            .iter()
+            .position(|a| dotaoss_core::ability_def(a.id).is_some_and(|d| d.key == key))
+            .expect(key);
+        AbilitySlot(idx as u8)
+    };
+
+    // 1. Wraith King Reincarnation: mana 220 / 110 / 0, cooldown 180 / 150 / 120.
+    // Lv2 shows top-right (110, 150); Lv3 hides zero mana (None, 120) and (None, 96) with Octarine,
+    // while keeping trailing `0` in the bottom row (`220 / 110 / 0`).
+    let mut wk = demo_of(HeroId::WRAITH_KING);
+    wk.act(Action::Setup(Cheat::Levels { count: 17 }));
+    wait(&mut wk, 10);
+    let reinc_slot = slot_of(&wk, HeroId::WRAITH_KING, "skeleton_king_reincarnation");
+    wk.act(Action::Learn(reinc_slot));
+    wk.act(Action::Learn(reinc_slot));
+    look_away(&mut wk);
+    hover(&mut wk, &["abilities", "Ability3", "AbilityButton"]);
+    let wk_lv2 = (
+        ability_mana(&wk),
+        ability_cd(&wk),
+        current_ability_costs(&wk),
+    );
+    wk.act(Action::Learn(reinc_slot));
+    look_away(&mut wk);
+    hover(&mut wk, &["abilities", "Ability3", "AbilityButton"]);
+    let wk_lv3 = (
+        ability_mana(&wk),
+        ability_cd(&wk),
+        current_ability_costs(&wk),
+    );
+    wk.save("cdr_wk_reincarnation_lv3");
+    wk.act(Action::Setup(Cheat::Item {
+        item: item("item_octarine_core"),
+    }));
+    look_away(&mut wk);
+    hover(&mut wk, &["abilities", "Ability3", "AbilityButton"]);
+    let wk_lv3_oct = (
+        ability_mana(&wk),
+        ability_cd(&wk),
+        current_ability_costs(&wk),
+    );
+    wk.save("cdr_wk_reincarnation_lv3_octarine");
+
+    // 2. Enchantress Impetus: cooldown 6 / 4 / 2 / 0, mana 40 / 45 / 50 / 55.
+    // Lv3 shows top-right (50, 2); Lv4 hides zero cooldown (55, None) both base and with Octarine,
+    // while keeping trailing `0` in the bottom row (`6 / 4 / 2 / 0` -> `4.8 / 3.2 / 1.6 / 0`).
+    let mut ench = demo_of(HeroId::ENCHANTRESS);
+    ench.act(Action::Setup(Cheat::Levels { count: 17 }));
+    wait(&mut ench, 10);
+    let imp_slot = slot_of(&ench, HeroId::ENCHANTRESS, "enchantress_impetus");
+    for _ in 0..3 {
+        ench.act(Action::Learn(imp_slot));
+    }
+    look_away(&mut ench);
+    hover(&mut ench, &["abilities", "Ability0", "AbilityButton"]);
+    let ench_lv3 = (
+        ability_mana(&ench),
+        ability_cd(&ench),
+        current_ability_costs(&ench),
+    );
+    ench.act(Action::Learn(imp_slot));
+    look_away(&mut ench);
+    hover(&mut ench, &["abilities", "Ability0", "AbilityButton"]);
+    let ench_lv4 = (
+        ability_mana(&ench),
+        ability_cd(&ench),
+        current_ability_costs(&ench),
+    );
+    ench.save("cdr_enchantress_impetus_lv4");
+    ench.act(Action::Setup(Cheat::Item {
+        item: item("item_octarine_core"),
+    }));
+    look_away(&mut ench);
+    hover(&mut ench, &["abilities", "Ability0", "AbilityButton"]);
+    let ench_lv4_oct = (
+        ability_mana(&ench),
+        ability_cd(&ench),
+        current_ability_costs(&ench),
+    );
+    ench.save("cdr_enchantress_impetus_lv4_octarine");
+
+    // 3. Dark Seer Ion Shell: Lv4 without charges talent shows top-right (130, 9); learning
+    // `+2 Ion Shell Charges` hides top-right cooldown (130, None) while keeping bottom restore
+    // cooldown scaled with Octarine (`9` -> `7.2`).
+    let mut ds = demo_of(HeroId::DARK_SEER);
+    ds.act(Action::Setup(Cheat::Levels { count: 24 }));
+    wait(&mut ds, 10);
+    let ion_slot = slot_of(&ds, HeroId::DARK_SEER, "dark_seer_ion_shell");
+    for _ in 0..4 {
+        ds.act(Action::Learn(ion_slot));
+    }
+    look_away(&mut ds);
+    hover(&mut ds, &["abilities", "Ability1", "AbilityButton"]);
+    let ds_base = (ability_cd(&ds), current_ability_costs(&ds));
+    let ds_charge_talent = dotaoss_core::hero_data(HeroId::DARK_SEER)
+        .unwrap()
+        .talents
+        .iter()
+        .position(|&k| k == "special_bonus_unique_dark_seer_14")
+        .unwrap() as u8;
+    ds.act(Action::LearnTalent(TalentSlot(ds_charge_talent)));
+    look_away(&mut ds);
+    hover(&mut ds, &["abilities", "Ability1", "AbilityButton"]);
+    let ds_charged = (ability_cd(&ds), current_ability_costs(&ds));
+    ds.act(Action::Setup(Cheat::Item {
+        item: item("item_octarine_core"),
+    }));
+    look_away(&mut ds);
+    hover(&mut ds, &["abilities", "Ability1", "AbilityButton"]);
+    let ds_charged_oct = (ability_cd(&ds), current_ability_costs(&ds));
+    ds.save("cdr_dark_seer_ion_shell_charges_octarine");
+
+    expect(
+        (
+            (wk_lv2, wk_lv3, wk_lv3_oct),
+            (ench_lv3, ench_lv4, ench_lv4_oct),
+            (ds_base, ds_charged, ds_charged_oct),
+        ),
+        Expected::contract(
+            "build 7029 zero-at-max-level bottom-row zeros and hidden top-right zero or talent-charged costs",
+            (
+                (
+                    (
+                        "220 / 110 / 0".to_owned(),
+                        "180 / 150 / 120".to_owned(),
+                        (Some("110".to_owned()), Some("150".to_owned())),
+                    ),
+                    (
+                        "220 / 110 / 0".to_owned(),
+                        "180 / 150 / 120".to_owned(),
+                        (None, Some("120".to_owned())),
+                    ),
+                    (
+                        "220 / 110 / 0".to_owned(),
+                        "144 / 120 / 96".to_owned(),
+                        (None, Some("96".to_owned())),
+                    ),
+                ),
+                (
+                    (
+                        "40 / 45 / 50 / 55".to_owned(),
+                        "6 / 4 / 2 / 0".to_owned(),
+                        (Some("50".to_owned()), Some("2".to_owned())),
+                    ),
+                    (
+                        "40 / 45 / 50 / 55".to_owned(),
+                        "6 / 4 / 2 / 0".to_owned(),
+                        (Some("55".to_owned()), None),
+                    ),
+                    (
+                        "40 / 45 / 50 / 55".to_owned(),
+                        "4.8 / 3.2 / 1.6 / 0".to_owned(),
+                        (Some("55".to_owned()), None),
+                    ),
+                ),
+                (
+                    (
+                        "9".to_owned(),
+                        (Some("130".to_owned()), Some("9".to_owned())),
+                    ),
+                    ("9".to_owned(), (Some("130".to_owned()), None)),
+                    ("7.2".to_owned(), (Some("130".to_owned()), None)),
                 ),
             ),
         ),
