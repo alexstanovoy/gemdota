@@ -4332,6 +4332,14 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
             for _ in 0..3 {
                 crate::Client::step_many(&mut clients);
             }
+            // Seat 5 (Dire): start Naga Siren Mirror Image before the teamfight spells so her
+            // 0.4s cast + 0.5s invulnerable split (27 ticks) finishes and her real illusions join
+            // all 10 heroes on screen at the teamfight peak snapshot!
+            let s5 = clients[5].frame().presented();
+            clients[5].act(Input::Play(s5, Action::Cast(AbilitySlot(0), Target::None)));
+            for _ in 0..16 {
+                crate::Client::step_many(&mut clients);
+            }
             teamfight_start_tick = clients[0].frame().header().tick;
 
             // Simultaneous 10-hero teamfight casts, projectiles, illusions, and attacks!
@@ -4356,9 +4364,6 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
                     Target::Pos(Vec2::from_ints(MID_CENTER - 130, MID_CENTER - 160)),
                 ),
             ));
-            // Seat 5 (Dire): Naga Siren Mirror Image (real illusions sharing hero model pool!).
-            let s5 = clients[5].frame().presented();
-            clients[5].act(Input::Play(s5, Action::Cast(AbilitySlot(0), Target::None)));
             // Seat 7 (Dire): Abyssal Underlord Firestorm (continuous AoE waves).
             let s7 = clients[7].frame().presented();
             clients[7].act(Input::Play(
