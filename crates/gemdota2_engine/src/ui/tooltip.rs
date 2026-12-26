@@ -1446,7 +1446,7 @@ pub(super) fn ability_costs(
     }) {
         eval_ability_value_decs(val, bonus_ctx)
             .into_iter()
-            .map(|d| scaled_mana(d.int(), mana_rate_bp))
+            .map(|d| scaled_mana(d.trunc(), mana_rate_bp))
             .map(|v| v.clamp(0, i32::from(u16::MAX)) as u16)
             .collect()
     } else {
@@ -3180,5 +3180,95 @@ mod tests {
             ),
             (Some(125), None)
         );
+    }
+
+    #[test]
+    fn fractional_talent_mana_costs_truncate_without_panicking() {
+        use alloc::vec;
+        let rate = TickRate::DOTA;
+        let ability = |key: &str| {
+            dotaoss_core::ABILITIES
+                .iter()
+                .find(|def| def.key == key)
+                .expect(key)
+        };
+        let talent_mask = |hero: HeroId, talent_key: &str| -> Talents {
+            let idx = hero_data(hero)
+                .unwrap()
+                .talents
+                .iter()
+                .position(|&k| k == talent_key)
+                .expect(talent_key) as u8;
+            Talents { bits: 1u8 << idx }
+        };
+
+        // 1. Sven Storm Hammer: 110 mana with -25% talent -> 82.5 -> truncates to 82,
+        // and with 30% mana cost reduction (7000 bp) -> 57.
+        let storm_bolt = ability("sven_storm_bolt");
+        let sven_talents = talent_mask(
+            HeroId::SVEN,
+            "special_bonus_unique_sven_stormhammer_cooldown",
+        );
+        let sven_talented = HeroBonusContext {
+            hero: Some(HeroId::SVEN),
+            hero_level: 25,
+            learned_talents: sven_talents,
+            ..HeroBonusContext::default()
+        };
+        let (sven_mana, _) = ability_costs(storm_bolt, &sven_talented, rate);
+        assert_eq!(sven_mana, vec![82]);
+
+        let sven_reduced = HeroBonusContext {
+            cast_rates: Some((10_000, 7_000)),
+            ..sven_talented
+        };
+        let (sven_mana_reduced, _) = ability_costs(storm_bolt, &sven_reduced, rate);
+        assert_eq!(sven_mana_reduced, vec![57]);
+
+        // 2. Drow Ranger Frost Arrows: 9/10/11/12 mana with -18% talent -> 7.38/8.2/9.02/9.84
+        // -> truncates to 7/8/9/9, and with 30% mana cost reduction (7000 bp) -> 4/5/6/6.
+        let frost_arrows = ability("drow_ranger_frost_arrows");
+        let drow_talents = talent_mask(HeroId::DROW_RANGER, "special_bonus_unique_drow_ranger_7");
+        let drow_talented = HeroBonusContext {
+            hero: Some(HeroId::DROW_RANGER),
+            hero_level: 25,
+            learned_talents: drow_talents,
+            ..HeroBonusContext::default()
+        };
+        let (drow_mana, _) = ability_costs(frost_arrows, &drow_talented, rate);
+        assert_eq!(drow_mana, vec![7, 8, 9, 9]);
+
+        let drow_reduced = HeroBonusContext {
+            cast_rates: Some((10_000, 7_000)),
+            ..drow_talented
+        };
+        let (drow_mana_reduced, _) = ability_costs(frost_arrows, &drow_reduced, rate);
+        assert_eq!(drow_mana_reduced, vec![4, 5, 6, 6]);
+
+        // 3. No hero ability panics in `ability_costs` when all talents, Scepter, Shard, and
+        // cast-rate scaling are active together.
+        for hdef in &dotaoss_core::HEROES {
+            let Some(hdata) = hero_data(hdef.id) else {
+                continue;
+            };
+            let full_ctx = HeroBonusContext {
+                hero: Some(hdef.id),
+                hero_level: 30,
+                learned_talents: Talents { bits: u8::MAX },
+                has_scepter: true,
+                has_shard: true,
+                scepter_option: None,
+                shard_option: None,
+                cast_rates: Some((7_500, 7_000)),
+            };
+            for &ab_key in hdata.abilities.iter() {
+                if ab_key == "generic_hidden" || ab_key.starts_with("special_bonus_") {
+                    continue;
+                }
+                if let Some(def) = dotaoss_core::ABILITIES.iter().find(|d| d.key == ab_key) {
+                    let _ = ability_costs(def, &full_ctx, rate);
+                }
+            }
+        }
     }
 }
