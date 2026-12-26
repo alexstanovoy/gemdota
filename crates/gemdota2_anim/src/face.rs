@@ -774,6 +774,40 @@ mod tests {
     }
 
     #[test]
+    fn long_flat_smile_hold_next_to_brief_dip_stays_exact_without_overshoot() {
+        // Mirrors Bex's idle VCD `lipCornerPuller` hold `[0.0, 9.067]` next to a 30fps dip.
+        let keys = [
+            [0.0, 0.6487],
+            [9.066_667, 0.6487],
+            [9.1, 0.6424],
+            [9.266_667, 0.5634],
+            [9.466_667, 0.6487],
+            [10.166_667, 0.6487],
+        ];
+        let smile = SceneControl {
+            name: "lipCornerPuller",
+            range: [0.0, 1.0],
+            keys: &keys,
+        };
+        let idle = SceneMove {
+            span: [0.0, 10.166_667],
+            ramp: &[],
+            controls: [smile],
+        };
+        let scene = Scene::new(Some([0.0, 10.166_667]), [idle]).expect("scene");
+        let expected = (f64::from(0.6487_f32) * 1e6) as i64;
+        for step in 0..=906 {
+            let t = step as f32 * 0.01;
+            let mut val = 0i64;
+            scene.play(t, &mut |flex| val = flex.value_millionths);
+            assert_eq!(
+                val, expected,
+                "flat smile hold must stay at authored 0.6487 at t={t:.2}s"
+            );
+        }
+    }
+
+    #[test]
     fn stereo_vcd_tracks_drive_left_and_right_model_controllers() {
         let rules = Rules {
             controllers: vec![

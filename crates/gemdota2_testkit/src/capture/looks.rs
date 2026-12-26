@@ -251,7 +251,7 @@ pub const FACE_STAGES: [(&str, Portrait); 10] = [
     ("templar_assassin", Portrait::Selected(FACES[1].0)),
     ("windrunner", Portrait::Selected(FACES[2].0)),
     ("vengefulspirit", Portrait::Selected(FACES[3].0)),
-    ("bex", others(110)),
+    ("bex", others(113)),
     ("bex_blinks", others(118)),
     ("bex_between_blinks", others(145)),
     ("monkey_king", own(170)),

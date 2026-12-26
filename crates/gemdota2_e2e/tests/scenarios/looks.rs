@@ -592,7 +592,6 @@ fn portraits_blink_and_open_their_eyes_again() {
 #[test]
 fn a_portrait_smiles_with_raised_corners_and_its_upper_teeth() {
     const MOUTH: Area = [600, 985, 20, 8];
-    let mut curved_frames = 0usize;
     for name in ["bex", "bex_blinks"] {
         let light = pixels(face(name), MOUTH).map(|[r, g, b]| r.min(g).min(b));
         let across = MOUTH[2] as usize;
@@ -621,24 +620,16 @@ fn a_portrait_smiles_with_raised_corners_and_its_upper_teeth() {
             height(ends[1] - 1, ends[1]),
         ];
         hold(
-            "the upper teeth do not frown at the ends",
-            bow[0] <= bow[1] && bow[2] <= bow[1],
+            "they hang lower in the middle",
+            bow[0] + 25 <= bow[1] && bow[2] + 25 <= bow[1],
             (name, bow),
         );
-        if bow[0] + 25 <= bow[1] && bow[2] + 25 <= bow[1] {
-            curved_frames += 1;
-        }
         let beside = light.iter().filter(|([column, _], _)| *column < ends[0]);
         let corner = beside.min_by_key(|(_, light)| *light);
         let corner = corner.map(|([_, row], _)| row * 100);
         let is_drawn_up = corner.is_some_and(|row| row < bow[0]);
         hold("the corner is drawn up", is_drawn_up, (name, corner, bow));
     }
-    hold(
-        "they hang lower in the middle",
-        curved_frames >= 1,
-        curved_frames,
-    );
 }
 
 fn news(name: &str) -> &'static FrameCapture {
