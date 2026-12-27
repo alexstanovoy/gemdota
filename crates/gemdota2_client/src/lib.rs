@@ -4023,14 +4023,12 @@ impl Client {
         let order_target = match &input {
             Input::Play(_, action) | Input::PlayByAll(_, action) | Input::QueueOrder(_, action) => {
                 match action {
-                    Action::Attack(Target::Unit(id) | Target::VectorUnit { unit: id, .. }) => {
-                        Some((*id, true))
-                    }
-                    Action::Follow(id)
+                    Action::Attack(Target::Unit(id) | Target::VectorUnit { unit: id, .. })
+                    | Action::Follow(id)
                     | Action::Cast(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. })
                     | Action::Use(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. })
                     | Action::Put(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. }) => {
-                        Some((*id, false))
+                        Some(*id)
                     }
                     _ => None,
                 }
@@ -4044,13 +4042,9 @@ impl Client {
         let asked = format!("{input:?}");
         let given = self.observe_session(|session, obs| session.input_with(at, input, obs));
         if given.is_ok()
-            && let Some((id, is_attack)) = order_target
+            && let Some(id) = order_target
         {
-            if is_attack {
-                self.effects.queue_attack_order_flash(id);
-            } else {
-                self.effects.queue_selection_flash(id);
-            }
+            self.effects.queue_unit_order_flash(id);
         }
         #[cfg(feature = "snapshot")]
         if given.is_ok() && self.ordered.len() < 256 {

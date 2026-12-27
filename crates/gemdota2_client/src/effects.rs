@@ -393,15 +393,16 @@ impl FxTerrain for TerrainGridTrace {
     }
 }
 
-/// Pure-CPU effect and particle control-point stage feeding the GPU `Evaluator`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClickFlashKind {
-    /// Left-click selection or non-attack unit order (`select_unit.vpcf`).
+    /// Left-click unit selection (`select_unit.vpcf`).
     Select,
-    /// Unit-targeted attack order (`clicked_unit_select.vpcf` + `selected_ring_hit.vpcf`).
-    AttackOrder,
+    /// Unit-targeted order (`clicked_unit_select.vpcf` + `selected_ring_hit.vpcf`): move-to-target,
+    /// attack, cast-on-target, use-item-on-target, or give-item.
+    UnitOrder,
 }
 
+/// Pure-CPU effect and particle control-point stage feeding the GPU `Evaluator`.
 #[derive(Default)]
 pub struct EffectStage {
     book: Book,
@@ -512,8 +513,7 @@ impl EffectStage {
         self.terrain_handle = Some(handle);
     }
 
-    /// Queue a one-shot stock `select_unit.vpcf` click flash for `unit_id` on explicit selection
-    /// or non-attack unit order.
+    /// Queue a one-shot stock `select_unit.vpcf` click flash for `unit_id` on explicit selection.
     pub fn queue_selection_flash(&mut self, unit_id: EntityId) {
         let entry = (unit_id, ClickFlashKind::Select);
         if !self.pending_selection_flashes.contains(&entry) {
@@ -522,9 +522,10 @@ impl EffectStage {
     }
 
     /// Queue stock `clicked_unit_select.vpcf` + `selected_ring_hit.vpcf` confirmation rings for
-    /// `unit_id` on a unit-targeted attack order.
-    pub fn queue_attack_order_flash(&mut self, unit_id: EntityId) {
-        let entry = (unit_id, ClickFlashKind::AttackOrder);
+    /// `unit_id` on a unit-targeted order (move-to-target/follow, attack, cast-on-target,
+    /// use-item-on-target, or give-item), matching build 7029 client order feedback.
+    pub fn queue_unit_order_flash(&mut self, unit_id: EntityId) {
+        let entry = (unit_id, ClickFlashKind::UnitOrder);
         if !self.pending_selection_flashes.contains(&entry) {
             self.pending_selection_flashes.push(entry);
         }
@@ -974,9 +975,8 @@ impl EffectStage {
                 }
             }
 
-            // One-shot click rings: `select_unit.vpcf` for selection clicks and non-attack unit
-            // orders, and stock `clicked_unit_select.vpcf` + `selected_ring_hit.vpcf` for
-            // unit-targeted attack orders.
+            // One-shot click rings: `select_unit.vpcf` for selection clicks, and stock
+            // `clicked_unit_select.vpcf` + `selected_ring_hit.vpcf` for unit-targeted orders.
             if !pending_flashes.is_empty() {
                 for (uid, kind) in pending_flashes {
                     let Some(unit) = frame.unit(uid) else {
@@ -997,7 +997,7 @@ impl EffectStage {
                     };
                     let templates: &[&'static str] = match kind {
                         ClickFlashKind::Select => &[SELECTION_UNIT_PARTICLE],
-                        ClickFlashKind::AttackOrder => {
+                        ClickFlashKind::UnitOrder => {
                             &[SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_HIT_PARTICLE]
                         }
                     };

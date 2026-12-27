@@ -177,11 +177,11 @@ pub const SELECTION_SELECTED_RING_PARTICLE: &str = "particles/ui_mouseactions/se
 /// Stock one-shot selection click flash particle. [source: vpk:particles/ui_mouseactions/select_unit.vpcf_c]
 pub const SELECTION_UNIT_PARTICLE: &str = "particles/ui_mouseactions/select_unit.vpcf";
 
-/// Stock unit-targeted attack-order pulse ring particle (child `_b`). [source: vpk:particles/ui_mouseactions/clicked_unit_select.vpcf_c]
+/// Stock unit-targeted order pulse ring particle (child `_b`). [source: vpk:particles/ui_mouseactions/clicked_unit_select.vpcf_c]
 pub const SELECTION_CLICKED_UNIT_PARTICLE: &str =
     "particles/ui_mouseactions/clicked_unit_select.vpcf";
 
-/// Stock unit-targeted attack-order hit flash ring particle (children `_b`, `_c`). [source: vpk:particles/ui_mouseactions/selected_ring_hit.vpcf_c]
+/// Stock unit-targeted order hit flash ring particle (children `_b`, `_c`). [source: vpk:particles/ui_mouseactions/selected_ring_hit.vpcf_c]
 pub const SELECTION_RING_HIT_PARTICLE: &str = "particles/ui_mouseactions/selected_ring_hit.vpcf";
 
 /// Stock ring of a range: CP0 is its middle and CP1.x its radius. [source: vpk:particles/ui_mouseactions/range_display.vpcf_c]
