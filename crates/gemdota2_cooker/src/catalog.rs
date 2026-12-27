@@ -123,9 +123,7 @@ impl Catalog {
             let model = inherit(&definitions, name, "Model")?
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let skin = inherit(&definitions, name, "skin")?
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(0);
+            let skin = inherit_skin(&definitions, name)?;
             let wearables = if is_hero {
                 Vec::new()
             } else {
@@ -370,6 +368,41 @@ fn load_kv_with_includes(install: &Install, root: &str, budget: &mut Budget) -> 
     Ok(order)
 }
 
+fn inherit_skin(definitions: &BTreeMap<&str, (bool, &Kv)>, name: &str) -> Result<u16> {
+    let mut current = name;
+    for _ in 0..64 {
+        let Some(&(_, node)) = definitions.get(current) else {
+            return Ok(0);
+        };
+        if let Some((_, value)) = node
+            .children()
+            .iter()
+            .rfind(|(k, _)| k.eq_ignore_ascii_case("skin"))
+        {
+            let raw = value
+                .as_str()
+                .map(str::trim)
+                .ok_or(Error::Invalid("skin"))?;
+            if raw.is_empty() {
+                return Ok(0);
+            }
+            return raw.parse::<u16>().map_err(|_| Error::Invalid("skin"));
+        }
+        let Some(parent) = node
+            .nonempty("BaseClass")
+            .filter(|p| definitions.contains_key(p))
+            .or_else(|| node.nonempty("include_keys_from"))
+        else {
+            return Ok(0);
+        };
+        if parent == current {
+            return Ok(0);
+        }
+        current = parent;
+    }
+    Err(Error::Invalid("template inheritance"))
+}
+
 fn inherit_wearables(definitions: &BTreeMap<&str, (bool, &Kv)>, name: &str) -> Result<Vec<u32>> {
     let mut current = name;
     for _ in 0..64 {
@@ -378,11 +411,18 @@ fn inherit_wearables(definitions: &BTreeMap<&str, (bool, &Kv)>, name: &str) -> R
         };
         let mut ids = Vec::new();
         for (key, value) in node.children() {
-            if key.eq_ignore_ascii_case("wearable")
-                && let Some(id) = value.as_str().and_then(|s| s.trim().parse::<u32>().ok())
-                && !ids.contains(&id)
-            {
-                ids.push(id);
+            if key.eq_ignore_ascii_case("wearable") {
+                let raw = value
+                    .as_str()
+                    .map(str::trim)
+                    .ok_or(Error::Invalid("wearable"))?;
+                if raw.is_empty() {
+                    continue;
+                }
+                let id = raw.parse::<u32>().map_err(|_| Error::Invalid("wearable"))?;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
         }
         if !ids.is_empty() {
@@ -753,4 +793,54 @@ pub(super) fn brads(degrees: f32) -> Result<u16> {
     let n = wide(degrees, 32)?;
     let denominator = 360_i64 << 16;
     Ok(((n + n.signum() * (denominator / 2)) / denominator) as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_units(src: &str) -> Kv {
+        let mut budget = Budget::with_limit("unit test", 1 << 20);
+        parse_ordered_in(src, &mut budget).expect("valid KV fixture")
+    }
+
+    #[test]
+    fn malformed_skin_and_wearable_values_return_parse_errors() {
+        let kv = parse_units(
+            r#""DOTAUnits" {
+                "bad_skin" { "skin" "not_a_number" }
+                "neg_skin" { "skin" "-1" }
+                "block_skin" { "skin" { "x" "1" } }
+                "good_skin" { "skin" "2" }
+                "child_skin" { "BaseClass" "good_skin" }
+                "bad_wearable" { "wearable" "abc" }
+                "block_wearable" { "wearable" { "x" "1" } }
+                "parent_wearable" { "wearable" "7555" "wearable" "7555" }
+                "child_wearable" { "BaseClass" "parent_wearable" }
+            }"#,
+        );
+        let defs: BTreeMap<&str, (bool, &Kv)> = kv
+            .children_of("DOTAUnits")
+            .iter()
+            .filter_map(|(k, v)| v.block().map(|_| (k.as_str(), (false, v))))
+            .collect();
+
+        for name in ["bad_skin", "neg_skin", "block_skin"] {
+            let err = inherit_skin(&defs, name).expect_err("malformed skin must fail");
+            assert!(matches!(err, Error::Invalid("skin")), "{name}: {err}");
+        }
+        assert_eq!(inherit_skin(&defs, "good_skin").expect("good skin"), 2);
+        assert_eq!(
+            inherit_skin(&defs, "child_skin").expect("inherited skin"),
+            2
+        );
+        for name in ["bad_wearable", "block_wearable"] {
+            let err = inherit_wearables(&defs, name).expect_err("malformed wearable must fail");
+            assert!(matches!(err, Error::Invalid("wearable")), "{name}: {err}");
+        }
+        assert_eq!(
+            inherit_wearables(&defs, "child_wearable").expect("inherited wearable"),
+            vec![7555]
+        );
+    }
 }

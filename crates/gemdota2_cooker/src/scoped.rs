@@ -593,6 +593,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
     // 3. Non-hero unit templates (creeps, towers, barracks, ancient, couriers, neutrals, summons).
     let mut unit_count = 0usize;
+    let mut wearable_unit_effects: BTreeSet<(String, String)> = BTreeSet::new();
     for template in catalog.iter().filter(|t| t.hero.is_none()) {
         let Some(model_path) = template.model.as_deref() else {
             continue;
@@ -626,6 +627,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             continue;
         }
         if let Ok(appearance) = cosmetics.assemble(&install, template, &[], &mut plan) {
+            for worn in &appearance.worn_effects {
+                wearable_unit_effects.insert((template.name.clone(), worn.system.path.clone()));
+            }
             let portrait = appearance.portrait.as_ref();
             let effect = portrait.and_then(|portrait| portrait.effect.as_ref());
             let owner_id = pre_owner_id.or_else(|| {
@@ -1274,7 +1278,13 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 creeps.push(neutral.unit);
             }
         }
-        ability_particles = cook_effect_cues(&install, &abilities, &catalog.worn, &mut plan)?;
+        ability_particles = cook_effect_cues(
+            &install,
+            &abilities,
+            &catalog.worn,
+            &wearable_unit_effects,
+            &mut plan,
+        )?;
         particle_count += ability_particles.len();
         for binding in &ability_particles {
             let (of, set) = (binding.ability.as_str(), binding.set.id());
@@ -1745,9 +1755,12 @@ fn cook_effect_cues(
     install: &Install,
     abilities: &BTreeSet<String>,
     worn: &BTreeSet<(String, String)>,
+    wearable_unit_effects: &BTreeSet<(String, String)>,
     plan: &mut Plan,
 ) -> Result<Vec<ParticleBinding>> {
     let mut bindings = Vec::new();
+    let table_rows = cues::rows()?;
+    cues::check_no_wearable_duplicates(&table_rows, wearable_unit_effects)?;
     let worn = worn
         .iter()
         .map(|(unit, system)| cues::worn_by_unit(unit, system));
@@ -1755,7 +1768,7 @@ fn cook_effect_cues(
         ability,
         system,
         cue,
-    } in cues::rows()?.into_iter().chain(worn)
+    } in table_rows.into_iter().chain(worn)
     {
         let everybodys = AbilityId::from_key(&ability).is_none();
         if (everybodys || abilities.contains(&ability)) && install.contains_resource(&system) {

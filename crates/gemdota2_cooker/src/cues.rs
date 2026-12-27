@@ -37,6 +37,25 @@ pub fn rows() -> Result<Vec<Row>> {
     read(TABLE)
 }
 
+/// Rejects any `Trigger::Unit` row in `effects_7029.tsv` whose particle system is already
+/// supplied by that unit's default wearable so ambient unit FX cannot spawn twice.
+pub fn check_no_wearable_duplicates(
+    rows: &[Row],
+    worn_by_wearables: &std::collections::BTreeSet<(String, String)>,
+) -> Result<()> {
+    for Row { system, cue, .. } in rows {
+        if cue.on == Trigger::Unit
+            && worn_by_wearables.contains(&(cue.subject.clone(), system.clone()))
+        {
+            return Err(Error::CueDuplicateWearable {
+                unit: cue.subject.clone(),
+                system: system.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn read(table: &str) -> Result<Vec<Row>> {
     let lines = table.lines().filter(|line| !line.starts_with('#'));
     let read = |line: &str| {
@@ -903,5 +922,25 @@ mod tests {
             .map(|row| row.cue.subject.as_str())
             .collect();
         assert!(unknown.is_empty(), "nothing tells of {unknown:?}");
+    }
+
+    #[test]
+    fn unit_row_already_supplied_by_default_wearable_is_rejected() {
+        let rows = read(
+            "unit\tsynthetic_ward\tsynthetic_ward\tparticles/synthetic_ward_ambient.vpcf\tunit\t0=bearer\tcode",
+        )
+        .expect("parse synthetic unit row");
+        let mut worn = std::collections::BTreeSet::new();
+        assert!(check_no_wearable_duplicates(&rows, &worn).is_ok());
+        worn.insert((
+            "synthetic_ward".to_owned(),
+            "particles/synthetic_ward_ambient.vpcf".to_owned(),
+        ));
+        let err = check_no_wearable_duplicates(&rows, &worn)
+            .expect_err("duplicate unit ambient effect must be rejected");
+        assert!(
+            matches!(err, Error::CueDuplicateWearable { ref unit, .. } if unit == "synthetic_ward"),
+            "unexpected error: {err}"
+        );
     }
 }

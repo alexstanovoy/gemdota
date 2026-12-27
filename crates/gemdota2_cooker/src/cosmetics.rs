@@ -342,7 +342,7 @@ impl Cosmetics {
                         .used_by
                         .iter()
                         .any(|owner| unit_matches_owner(&unit.name, owner));
-                if !matches_owner && item.model.is_none() {
+                if !matches_owner {
                     continue;
                 }
                 let selection = Selection::new(id, 0).ok_or(Error::Invalid("default item id"))?;
@@ -392,6 +392,7 @@ impl Cosmetics {
             Class::World
         };
         let base = models.get(base).copied().unwrap_or(base);
+        // Narrow cooked material groups on multi-skin world models to skin 0 plus worn skins.
         if class == Class::World && skin != 0 {
             plan.wear(base, usize::from(skin))?;
         }
@@ -1255,6 +1256,34 @@ mod tests {
         let missing = BodyPlace::Attachment("attach_hitloc".to_owned());
         assert_eq!(lost, [("techies_remote_mine", missing)]);
         assert_eq!(heroes, 78, "heroes of build 7029 whose own items have some");
+    }
+
+    #[test]
+    fn effects_table_has_no_unit_rows_duplicating_default_wearables() {
+        let install =
+            Install::open(std::env::var_os("DOTA_DIR").expect("DOTA_DIR")).expect("open install");
+        let cosmetics = Cosmetics::read(&install).expect("read items_game.txt");
+        let units = super::super::catalog::Catalog::read(&install).expect("read the units");
+        let mut plan = Plan::new(gemdota2_assets::Tier::Bc, 0);
+        let mut worn_by_wearables = BTreeSet::new();
+        for unit in units
+            .iter()
+            .filter(|unit| unit.hero.is_none() && unit.model.is_some())
+        {
+            let Ok(looks) = cosmetics.assemble(&install, unit, &[], &mut plan) else {
+                continue;
+            };
+            for worn in &looks.worn_effects {
+                worn_by_wearables.insert((unit.name.clone(), worn.system.path.clone()));
+            }
+        }
+        let rows = super::super::cues::rows().expect("read effects_7029.tsv");
+        super::super::cues::check_no_wearable_duplicates(&rows, &worn_by_wearables)
+            .expect("no effects_7029.tsv unit row may duplicate a default wearable effect");
+        assert!(
+            !worn_by_wearables.is_empty(),
+            "non-hero default wearables must supply ambient FX"
+        );
     }
 
     #[test]

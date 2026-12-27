@@ -1975,13 +1975,8 @@ unit	npc_dota_elder_titan_ancestral_spirit	elder_titan_ancestral_spirit	particle
 unit	npc_dota_enraged_wildkin_tornado	enraged_wildkin_tornado	particles/neutral_fx/tornado_ambient.vpcf	unit	0=bearer	142
 unit	npc_dota_grimstroke_ink_creature	grimstroke_ink_creature	particles/units/heroes/hero_grimstroke/grimstroke_phantom_ambient.vpcf	unit	0=bearer@attach_hitloc 1=bearer	276
 unit	npc_dota_weaver_swarm	weaver_the_swarm	particles/units/heroes/hero_weaver/weaver_swarm_debuff.vpcf	unit	0=bearer 1=bearer@attach_hitloc	42
-unit	npc_dota_pugna_nether_ward	pugna_nether_ward	particles/units/heroes/hero_pugna/pugna_ward_ambient.vpcf	unit	0=bearer@attach_attack1	code
 unit	npc_dota_juggernaut_healing_ward	juggernaut_healing_ward	particles/units/heroes/hero_juggernaut/juggernaut_healing_ward.vpcf	unit	0=bearer 1=$healing_ward_aura_radius,0,0 2=bearer	code
 unit	npc_dota_witch_doctor_death_ward	witch_doctor_death_ward	particles/units/heroes/hero_witchdoctor/witchdoctor_ward_skull.vpcf	unit	0=bearer@attach_attack1 2=bearer	code
-unit	npc_dota_unit_tombstone1	undying_tombstone	particles/units/heroes/hero_undying/undying_tombstone_ambient.vpcf	unit	0=bearer	code
-unit	npc_dota_unit_tombstone2	undying_tombstone	particles/units/heroes/hero_undying/undying_tombstone_ambient.vpcf	unit	0=bearer	code
-unit	npc_dota_unit_tombstone3	undying_tombstone	particles/units/heroes/hero_undying/undying_tombstone_ambient.vpcf	unit	0=bearer	code
-unit	npc_dota_unit_tombstone4	undying_tombstone	particles/units/heroes/hero_undying/undying_tombstone_ambient.vpcf	unit	0=bearer	code
 unit	npc_dota_unit_underlord_portal	abyssal_underlord_dark_portal	particles/units/heroes/heroes_underlord/abbysal_underlord_portal_ambient.vpcf	unit	0=bearer 1=bearer@attach_portal 2=bearer 4=1,0,0	142
 unit	npc_dota_unit_underlord_portal	abyssal_underlord_dark_portal	particles/units/heroes/heroes_underlord/abyssal_underlord_portal_timer.vpcf	unit	0=bearer 1=2,0,0	142
 windup	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pitofmalice_pre.vpcf	out	0=point 1=410,1,1	167

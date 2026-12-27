@@ -2026,16 +2026,16 @@ fn pugna_nether_ward_renders_ambient_and_zaps_enemy_caster() {
 
     let rec_ward = record_pugna_nether_ward();
     let (_, ward_shots) = film_moments(native, "pugna_nether_ward", &rec_ward, &[500, 1300]);
-    let has_ambient = !ward_shots[0].effects_named("pugna_ward_ambient").is_empty();
+    let has_single_ambient = ward_shots[0].effects_named("pugna_ward_ambient").len() == 1;
     let zap = ward_shots[1].effects_named("pugna_ward_attack_medium");
     let zap_from_ward = zap.first().is_some_and(|e| {
         dist2d(stage_xy(e.points[0]), [-80.0, 0.0]) < 180.0
             && dist2d(stage_xy(e.points[1]), [180.0, 0.0]) < 180.0
     });
     expect(
-        (has_ambient, zap_from_ward),
+        (has_single_ambient, zap_from_ward),
         Expected::contract(
-            "Pugna Nether Ward renders ambient FX and zaps enemy spellcaster from ward to target",
+            "Pugna Nether Ward renders exactly one ambient FX instance and zaps enemy spellcaster from ward to target",
             (true, true),
         ),
     );

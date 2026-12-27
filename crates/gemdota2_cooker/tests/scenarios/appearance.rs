@@ -224,4 +224,59 @@ fn observer_and_sentry_wards_cook_distinct_skins_and_ambient_wearables() {
         }),
         "numbered non-hero unit should receive its npc_units.txt wearable ambient effect"
     );
+
+    // Undying Tombstone and Pugna Nether Ward each carry exactly one ambient FX via wearables.
+    for (unit_name, expected_fx) in [
+        (
+            "npc_dota_unit_tombstone4",
+            "particles/units/heroes/hero_undying/undying_tombstone_ambient.vpcf",
+        ),
+        (
+            "npc_dota_pugna_nether_ward",
+            "particles/units/heroes/hero_pugna/pugna_ward_ambient.vpcf",
+        ),
+    ] {
+        let tpl = catalog.named(unit_name).expect("unit template");
+        let assembled = cosmetics
+            .assemble(install, tpl, &[], &mut variant_plan)
+            .expect("assemble summon");
+        let fx: Vec<&str> = assembled
+            .worn_effects
+            .iter()
+            .map(|e| e.system.path.as_str())
+            .collect();
+        assert_eq!(fx, vec![expected_fx], "{unit_name} wearable ambient FX");
+    }
+}
+
+#[test]
+fn scoped_pack_cooks_hidden_objective_channel_icons() {
+    let mut opts = gemdota2_cooker::CookOptions::for_map(
+        super::dota_dir(),
+        gemdota2_cooker::MapChoice::Dota,
+        gemdota2_cooker::HeroSelection::List(vec!["npc_dota_hero_sven".to_owned()]),
+    );
+    opts.include_world = false;
+    opts.include_audio = false;
+    opts.include_all_units = false;
+    opts.include_particles = false;
+    opts.skip_mips = 1;
+    let report = gemdota2_cooker::cook_pack(&opts).expect("cook scoped 1-hero pack");
+    let cooked_ids: std::collections::BTreeSet<u16> = report
+        .match_descriptor
+        .ability_icons
+        .iter()
+        .map(|icon| icon.id)
+        .collect();
+    for key in [
+        "ability_capture",
+        "ability_lamp_use",
+        "twin_gate_portal_warp",
+    ] {
+        let ab_id = dotaoss_proto::AbilityId::from_key(key).expect("objective ability id");
+        assert!(
+            cooked_ids.contains(&ab_id.0),
+            "scoped pack must cook objective channel icon for {key} ({ab_id:?})"
+        );
+    }
 }
