@@ -1846,15 +1846,23 @@ fn holy_locket_hand_of_midas_and_consecrated_wraps_show_stock_charge_restore_rin
             .filter(|q| q.panel == id)
             .find_map(|q| q.radial_clip.map(|c| c.sweep_turn))
     };
+    let charges_of = |screen: &Screen| {
+        let axe = hero(screen, HeroId::AXE);
+        [0, 1, 2].map(|slot| axe.items[slot].and_then(|item| item.charges))
+    };
     let initial_visible = [0, 1, 2, 3, 4, 5].map(|slot| is_ringed(&screen, slot));
+    let initial_charges = charges_of(&screen);
     let initial_sweeps = [0, 1, 2].map(|slot| sweep_of(&screen, slot));
     let initial_open = (ring_of(&screen, 0), ring_of(&screen, 1));
     let initial_wraps = ring_of(&screen, 2);
 
+    // Under dotaoss@e45459c71, `-refresh` refills Hand of Midas's charge pool to 2/2 while
+    // leaving Holy Locket's wand charges at 1/25 (its own passive recharge pool has max_charges 0).
     screen.act(Action::Setup(Cheat::Refresh));
     look_away(&mut screen);
     screen.save("item_rings_all_three_refreshed");
     let refreshed_visible = [0, 1, 2, 3, 4, 5].map(|slot| is_ringed(&screen, slot));
+    let refreshed_charges = charges_of(&screen);
     let refreshed_sweeps = [0, 1, 2].map(|slot| sweep_of(&screen, slot));
     let refreshed_locket = ring_of(&screen, 0);
     let refreshed_midas = ring_of(&screen, 1);
@@ -1863,39 +1871,36 @@ fn holy_locket_hand_of_midas_and_consecrated_wraps_show_stock_charge_restore_rin
     expect(
         (
             initial_visible,
+            initial_charges,
             initial_sweeps,
             initial_open,
             refreshed_visible,
+            refreshed_charges,
             refreshed_sweeps,
+            refreshed_locket,
         ),
         Expected::contract(
             "only Holy Locket, Hand of Midas, and Consecrated Wraps show ItemChargesBorder",
             (
                 [true, true, true, false, false, false],
+                [Some(1), Some(1), Some(3)],
                 [Some(0), Some(0), Some(65_536)],
                 (None, None),
                 [true, true, true, false, false, false],
-                [Some(65_536), Some(65_536), Some(65_536)],
+                [Some(1), Some(2), Some(3)],
+                [Some(0), Some(65_536), Some(65_536)],
+                None,
             ),
         ),
     );
     expect_that(
-        (
-            initial_wraps,
-            refreshed_locket,
-            refreshed_midas,
-            refreshed_wraps,
-        ),
+        (initial_wraps, refreshed_midas, refreshed_wraps),
         matches!(
-            (initial_wraps, refreshed_locket, refreshed_midas, refreshed_wraps),
-            (
-                Some([a0, a1]),
-                Some([l0, l1]),
-                Some([b0, b1]),
-                Some([c0, c1])
-            ) if a0 < 12 && a1 > 348 && l0 < 12 && l1 > 348 && b0 < 12 && b1 > 348 && c0 < 12 && c1 > 348
+            (initial_wraps, refreshed_midas, refreshed_wraps),
+            (Some([a0, a1]), Some([b0, b1]), Some([c0, c1]))
+                if a0 < 12 && a1 > 348 && b0 < 12 && b1 > 348 && c0 < 12 && c1 > 348
         ),
-        "Consecrated Wraps (3/3) and refreshed Holy Locket (25/25) / Hand of Midas (2/2) close full 360-degree green rings",
+        "Consecrated Wraps (3/3) and refreshed Hand of Midas (2/2) close full 360-degree green rings",
     );
 }
 

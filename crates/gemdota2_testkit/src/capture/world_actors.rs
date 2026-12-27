@@ -413,9 +413,10 @@ fn play(path: &Path) -> ([u32; Moment::COUNT], BTreeMap<&'static str, [i32; 2]>)
         };
         setup(radiant, created);
     }
+    // Spawn the lane wave on the flat mid lane rather than straddling the 128/136 side curb.
     let creeps = Cheat::CreateCreeps {
         enemy: false,
-        at: place(LANE),
+        at: place([LANE[0] + 60, LANE[1] - 60]),
     };
     setup(radiant, creeps);
     settle(radiant, dire);

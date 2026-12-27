@@ -909,8 +909,11 @@ impl SpellStage {
             Ready::Carried(key) => give(key, caster, victim),
             Ready::Autocast(key) => {
                 self.learn(key, caster, victim);
-                let slot = slot_of(own_unit(caster, self.caster), key);
-                order(caster, Action::ToggleAuto(slot));
+                let unit = own_unit(caster, self.caster);
+                let slot = slot_of(unit, key);
+                if !unit.abilities[slot.index() as usize].on {
+                    order(caster, Action::ToggleAuto(slot));
+                }
                 settle(caster, victim);
             }
         }

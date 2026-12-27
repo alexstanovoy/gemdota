@@ -150,7 +150,14 @@ pub(super) const KNOWN: &Known = &[
             ("item_desolator/05_0900ms", within(1.7, 185.0, 31.0)),
             ("enchantress_impetus/05_0900ms", within(1.7, 130.0, 24.0)),
             ("viper_poison_attack/04_0700ms", within(1.7, 90.0, 24.0)),
+        ],
+    ),
+    (
+        "the autocast attack walks in to base attack range before the missile leaves, so it lands \
+         about a seventh of a second later than in the game",
+        &[
             ("jakiro_liquid_fire/02_0650ms", within(1.7, 75.0, 24.0)),
+            ("jakiro_liquid_fire/03_0800ms", within(4.5, 180.0, 70.0)),
         ],
     ),
     (

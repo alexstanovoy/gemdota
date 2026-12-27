@@ -503,7 +503,9 @@ fn play(path: &Path) -> Recording {
         }
         tick
     });
-    setup(radiant, teleport(on_map([STAGE[0] + 500, STAGE[1]])));
+    // Place Monkey King within his 300-unit attack range so he takes the last hit from afar
+    // instead of letting the melee creep walk in next to his golden staff.
+    setup(radiant, teleport(on_map([STAGE[0] + 320, STAGE[1]])));
     let fell = take_last_hit(radiant, dire, place(STAGE));
     for _ in 0..2 * NEWS_TICKS {
         Client::step(radiant, dire);

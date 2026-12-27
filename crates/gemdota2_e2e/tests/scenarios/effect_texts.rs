@@ -580,8 +580,9 @@ fn the_aura_of_an_assault_cuirass_is_told_as_in_the_game() {
 const FILMED: &str = include_str!("effect_texts.tsv");
 
 /// The texts that read otherwise than filmed, with the numbers that they have to have.
-const EXPLAINED: [(&str, &str); 19] = [
+const EXPLAINED: [(&str, &str); 21] = [
     // The cast hands its number to the effect. Those filmed were laid without one, and say 0.
+    ("modifier_item_bloodslinger_debuff", "15"),
     ("modifier_item_crellas_crozier_movespeed_debuff", "6"),
     ("modifier_item_crellas_crozier_movespeed_buff", "6"),
     ("modifier_luna_moon_glaive_shield", "8"),
@@ -589,6 +590,7 @@ const EXPLAINED: [(&str, &str); 19] = [
     ("modifier_zuus_static_field_slow", "80"),
     ("modifier_shadow_shaman_chicken_speed", "6"),
     ("modifier_bounty_hunter_wind_walk_slow", "100"),
+    ("modifier_viper_poison_attack_slow", "3 4"),
     ("modifier_tusk_tag_team_attack_slow", "15"),
     ("modifier_windrunner_powershot_slow", "22"),
     ("modifier_kunkka_ghost_ship_damage_absorb", "8"),
@@ -609,14 +611,19 @@ const EXPLAINED: [(&str, &str); 19] = [
 
 /// The texts of effects that the game showed no icon for when they were laid by hand, with the numbers
 /// of their scripts.
-const UNSEEN: [(&str, &str); 18] = [
+const UNSEEN: [(&str, &str); 23] = [
     ("modifier_item_assault_positive_armor", "5 30"),
+    ("modifier_item_dustofappearance", "20"),
     ("modifier_item_orb_of_corrosion_debuff", "18 8 2"),
     ("modifier_sven_warcry_barrier", "5 6"),
     ("modifier_axe_battle_hunger_self_movespeed", "0"),
+    ("modifier_axe_culling_blade_permanent", "1.0"),
     ("modifier_earthshaker_enchant_totem_leap", "100"),
     ("modifier_luna_lunar_blessing_aura", "1"),
     ("modifier_juggernaut_bladeform", "0 1"),
+    ("modifier_phantom_assassin_stiflingdagger", "50"),
+    ("modifier_riki_blinkstrike_slow", "100"),
+    ("modifier_cold_feet", "4"),
     ("modifier_spirit_breaker_bulldoze_barrier", "8 40"),
     ("modifier_spirit_breaker_greater_bash_speed", "17"),
     ("modifier_bristleback_warpath", "2 12"),

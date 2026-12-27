@@ -600,20 +600,30 @@ fn what_hangs_on_a_unit_is_in_front_of_it_and_looks_back_while_it_stands_and_as_
 /// run on the spot.
 #[test]
 fn a_phantom_that_holds_on_runs_on_the_spot_with_its_claws_out() {
-    let film = film_of("grimstroke_ink_creature");
-    let plays = film.shots.iter().map(|shot| {
-        let phantom = shot.body_of("npc_dota_grimstroke_ink_creature");
-        let phantom = phantom.expect("the phantom");
-        (phantom.plays.as_deref(), phantom.pace)
+    let mut on_its_way = None;
+    watch("grimstroke_ink_creature", 6..7, |viewer| {
+        let bodies = bodies_of(viewer);
+        let phantom = bodies
+            .iter()
+            .find(|body| body.unit == "npc_dota_grimstroke_ink_creature")
+            .expect("the phantom in flight");
+        on_its_way = phantom.plays.clone();
     });
-    let plays: Vec<_> = plays.collect();
-    // At the first moment it is still on its way.
-    let (on_its_way, holding) = plays.split_at(1);
+    let film = film_of("grimstroke_ink_creature");
+    let holding: Vec<_> = film
+        .shots
+        .iter()
+        .map(|shot| {
+            let phantom = shot.body_of("npc_dota_grimstroke_ink_creature");
+            let phantom = phantom.expect("the phantom");
+            (phantom.plays.as_deref(), phantom.pace)
+        })
+        .collect();
     expect(
-        (on_its_way[0].0, holding),
+        (on_its_way.as_deref(), holding.as_slice()),
         Expected::contract(
-            "what the client of build 7029 plays to one that holds on, as fast as on its pictures",
-            (Some("run"), &[(Some("attack_run"), Some(87)); 5][..]),
+            "what the client of build 7029 plays while flying and once it holds on, as fast as on its pictures",
+            (Some("run"), &[(Some("attack_run"), Some(87)); 6][..]),
         ),
     );
 }

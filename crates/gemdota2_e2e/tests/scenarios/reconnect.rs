@@ -320,6 +320,9 @@ fn a_seat_that_was_lost_with_its_connection_is_taken_back_by_the_button() {
             Some(ServerMsg::Refused { reason }),
         ),
     );
+    drop(stranger);
+    // Let the server's parting reader observe EOF and release the rejected stranger's slot.
+    play_alone(&mut right);
     expect(
         host.dock(),
         Expected::contract("the menu offers the way back", WAY_BACK.to_vec()),

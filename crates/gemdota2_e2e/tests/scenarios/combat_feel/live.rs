@@ -485,10 +485,21 @@ fn a_single_blow_that_kills_shows_its_damage_and_its_gold_over_the_kill() {
     let mut player = Player::with(&[]);
     // A held hero hits nothing, so nothing is on screen that the blow could add to.
     let own = Target::Unit(player.hero().id);
-    let ticks = dotaoss_proto::ModifierTicks::of::<75>();
+    let ticks = dotaoss_proto::ModifierTicks::of::<81>();
     player.ear.cheat(Cheat::Stun { target: own, ticks });
-    let creep = player.worn_creep();
+    let hero = player.hero();
+    let at = Vec2::from_ints(hero.pos.x.to_int() + 200, hero.pos.y.to_int());
+    player.ear.cheat(Cheat::CreateCreeps { enemy: true, at });
+    player.ear.frames(15);
+    // Weaken the ranged creep, which stays clear of the melee creeps crowding the hero.
+    let creep = player.nearest(UnitKind::CreepRanged);
+    player.ear.cheat(Cheat::SetVitals {
+        target: Target::Unit(creep.id),
+        hp: Some(dotaoss_proto::CheatHp::of::<10>()),
+        mana: None,
+    });
     player.ear.seconds(2);
+    let creep = player.by_id(creep.id);
     player.attack(&creep);
     // Creeps strike the hero meanwhile, and those blows have numbers of their own at the hero.
     let over_the_creep = |player: &mut Player| {

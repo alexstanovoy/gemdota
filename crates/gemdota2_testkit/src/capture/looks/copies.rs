@@ -1,6 +1,6 @@
 //! Illusions of every kind that build 7029 paints in a way of its own, as their own side sees them
 //! and as the other one does.
-use super::super::spells::{Aim, SpellStage};
+use super::super::spells::{Aim, SpellStage, Still};
 use super::{LookMoment, LookStage, aimed, change, change_of_victim};
 use crate::capture::{CapturePerspective, FrameSpec};
 use std::path::Path;
@@ -55,6 +55,8 @@ const fn coat_of_victim(id: &'static str, caster: &'static str) -> LookStage {
         spell: SpellStage {
             looks_away: true,
             is_pinned: true,
+            still: Still::Caster,
+            is_even: true,
             ..look.spell
         },
         stays: true,
