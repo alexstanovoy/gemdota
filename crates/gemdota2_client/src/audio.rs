@@ -442,20 +442,51 @@ impl AudioStage {
 
     /// Settle what sounds up to `target`, and mix it.
     fn mix(&mut self, target: AudioSample) -> Result<(), ClientError> {
+        let mut budget = LazyDecodeBudget::default();
+        self.mix_with_decode(target, None, None, &mut budget)
+    }
+
+    /// Settle what sounds up to `target`, decoding newly chosen waiting clips within `budget`
+    /// before advancing past their due sample so first-use multi-take cues start on time.
+    fn mix_with_decode(
+        &mut self,
+        target: AudioSample,
+        pack: Option<&Pack>,
+        assets: Option<&Assets>,
+        budget: &mut LazyDecodeBudget,
+    ) -> Result<(), ClientError> {
+        let can_decode = pack.is_some() && assets.is_some();
         while self.committed < target {
-            let Some(track) = &mut self.soundtrack else {
-                return Ok(());
-            };
             // A device may be far ahead of a window that was hidden for long.
             let step = self.committed.0.saturating_add(AUDIO_RING_CAPACITY as u64);
             let until = AudioSample(target.0.min(step));
-            track.commit_until(until, &self.media)?;
-            #[cfg(any(test, feature = "snapshot"))]
-            if self.sounded.is_some() {
-                self.unheard.extend(turned_down(track));
+            let mut allow_pause = can_decode;
+            loop {
+                let reached = {
+                    let Some(track) = &mut self.soundtrack else {
+                        return Ok(());
+                    };
+                    let reached = if allow_pause {
+                        track.commit_until_waiting(until, &self.media)?
+                    } else {
+                        track.commit_until(until, &self.media)?;
+                        true
+                    };
+                    #[cfg(any(test, feature = "snapshot"))]
+                    if self.sounded.is_some() {
+                        self.unheard.extend(turned_down(track));
+                    }
+                    track.forget_receipts();
+                    self.committed = track.sample();
+                    reached
+                };
+                if reached {
+                    break;
+                }
+                if !self.decode_needed(false, pack, assets, budget) {
+                    allow_pause = false;
+                }
             }
-            track.forget_receipts();
-            self.committed = until;
             self.produce()?;
         }
         self.produce()
@@ -489,6 +520,7 @@ impl AudioStage {
         &mut self,
         pack: Option<&Pack>,
         assets: Option<&Assets>,
+        shown: Option<GameTime>,
     ) -> Result<(), ClientError> {
         let Some(track) = &mut self.soundtrack else {
             return Ok(());
@@ -500,12 +532,37 @@ impl AudioStage {
             self.library.resolve(track, pack);
         }
         let target = self.output_target();
+        // If slow frame work let the output device advance past `self.committed`, align the clock
+        // and lift unstarted cues ahead of `device.played` before committing so no newly started
+        // sound loses its beginning to what the device has already played.
+        let device = self.supervisor.metrics();
+        if device.active
+            && device.played > self.committed
+            && target > self.committed
+            && let Some(track) = &mut self.soundtrack
+        {
+            let before_end = AudioSample(target.0.saturating_sub(1).max(self.committed.0));
+            if let Some(shown) = shown
+                && target == self.horizon
+                && track.drift_micros_at(before_end, shown) > MAX_DRIFT_MICROS
+            {
+                track.align_at(before_end, shown);
+            }
+            let floor = AudioSample(
+                device
+                    .played
+                    .0
+                    .saturating_add(AUDIO_CUE_LEAD_FRAMES)
+                    .min(before_end.0),
+            );
+            track.defer_unstarted(floor);
+        }
         let mut budget = LazyDecodeBudget::default();
         let more = target > self.committed;
         if more {
             self.decode_needed(false, pack, assets, &mut budget);
         }
-        self.mix(target)?;
+        self.mix_with_decode(target, pack, assets, &mut budget)?;
         if more {
             // Cues that fell due have chosen by now, and theirs come first. What is left of the
             // budget goes to the takes of cues still to come, so that few of them start late.
@@ -515,16 +572,18 @@ impl AudioStage {
     }
 
     /// Decode what [`Soundtrack::needed_clips`] asks for, in its order, while the budget lasts.
+    /// Returns `true` if at least one clip was decoded or failed so waiting cues can progress.
     fn decode_needed(
         &mut self,
         guess: bool,
         pack: Option<&Pack>,
         assets: Option<&Assets>,
         budget: &mut LazyDecodeBudget,
-    ) {
+    ) -> bool {
         let (Some(track), Some(pack), Some(assets)) = (&mut self.soundtrack, pack, assets) else {
-            return;
+            return false;
         };
+        let mut progressed = false;
         for clip in track.needed_clips(guess) {
             if self.media.get(clip).is_some() {
                 self.library.touch(clip);
@@ -542,6 +601,9 @@ impl AudioStage {
                     Ok(None) => continue,
                     Ok(Some(bytes)) => {
                         broken = self.library.admit(&mut self.media, clip, bytes).is_err();
+                        if !broken {
+                            progressed = true;
+                        }
                     }
                     Err(_) => broken = true,
                 }
@@ -552,10 +614,14 @@ impl AudioStage {
                     self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
                 }
             }
-            if broken && track.decode_failed(clip).is_err() {
-                self.commit_errors = self.commit_errors.saturating_add(1);
+            if broken {
+                progressed = true;
+                if track.decode_failed(clip).is_err() {
+                    self.commit_errors = self.commit_errors.saturating_add(1);
+                }
             }
         }
+        progressed
     }
 }
 
@@ -632,14 +698,14 @@ pub(crate) fn audio_identity(
             let team_id = u16::from(team == Team::Dire);
             (
                 AudioPerspective::Player {
-                    seat: u16::from(slot.0),
+                    seat: u16::from(slot.index()),
                     team: team_id,
                 },
                 Seed {
                     match_id,
-                    perspective: u64::from(slot.0),
+                    perspective: u64::from(slot.index()),
                 },
-                AudioAudience::Player(u16::from(slot.0)),
+                AudioAudience::Player(u16::from(slot.index())),
             )
         }
         (Perspective::Team(team), None) => {

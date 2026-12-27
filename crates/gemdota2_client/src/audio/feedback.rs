@@ -231,7 +231,7 @@ impl Client {
             }
             Action::Attack(Target::Pos(_) | Target::Unit(_)) => VoiceOrder::Attack,
             Action::Cast(slot, _) => {
-                let ability = unit.abilities.get(usize::from(slot.0))?;
+                let ability = unit.abilities.get(usize::from(slot.index()))?;
                 let ability = dotaoss_core::ability_def(ability.id)?.key;
                 let item = false;
                 VoiceOrder::Cast { ability, item }
@@ -335,7 +335,7 @@ impl Client {
         if let Some(frame) = frame {
             audio.project_frame(frame, &self.terrain)?;
         }
-        audio.pump(app.pack(), app.assets())?;
+        audio.pump(app.pack(), app.assets(), frame.map(|f| f.game_time()))?;
         if let Some(frame) = frame {
             audio.align(frame.game_time());
         }

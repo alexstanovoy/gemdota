@@ -229,16 +229,38 @@ impl Soundtrack {
         self.engine.set_rate(rate)
     }
 
+    /// The committed output sample of the soundtrack.
+    #[must_use]
+    pub fn sample(&self) -> Sample {
+        self.engine.sample()
+    }
+
     /// How far the sounding game time is ahead of the one on screen, in microseconds.
     #[must_use]
     pub fn drift_micros(&self, shown: crate::api::GameTime) -> i64 {
-        let heard = self.engine.clock().game_at(self.engine.sample());
+        self.drift_micros_at(self.engine.sample(), shown)
+    }
+
+    /// How far the sounding game time at `at` is ahead of the one on screen, in microseconds.
+    #[must_use]
+    pub fn drift_micros_at(&self, at: Sample, shown: crate::api::GameTime) -> i64 {
+        let heard = self.engine.clock().game_at(at);
         heard.as_micros().saturating_sub(shown.micros())
     }
 
     /// Hear the same game time as is on screen, from the next sample on.
     pub fn align(&mut self, shown: crate::api::GameTime) {
         self.engine.align(AudioTime::micros(shown.micros()));
+    }
+
+    /// Anchor the game clock so `shown` sounds at `at` (at or ahead of the committed boundary).
+    pub fn align_at(&mut self, at: Sample, shown: crate::api::GameTime) {
+        self.engine.align_at(at, AudioTime::micros(shown.micros()));
+    }
+
+    /// Defer unstarted root cues and ambient timers scheduled before `floor` to `floor`.
+    pub fn defer_unstarted(&mut self, floor: Sample) {
+        self.engine.defer_unstarted(floor);
     }
 
     pub fn schedule(&mut self, game_tick: i64, phase: u16, marker: Marker) -> Result<(), Error> {
@@ -256,6 +278,10 @@ impl Soundtrack {
 
     pub fn commit_until(&mut self, end: Sample, media: &Media) -> Result<(), Error> {
         self.engine.advance(end, media)
+    }
+
+    pub fn commit_until_waiting(&mut self, end: Sample, media: &Media) -> Result<bool, Error> {
+        self.engine.advance_until_waiting(end, media)
     }
     /// What the face of a speaker does with each sound of a line.
     pub fn set_phonemes(&mut self, phonemes: Arc<audio::Phonemes>) {

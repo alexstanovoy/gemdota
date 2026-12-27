@@ -483,6 +483,41 @@ impl AudioEngine {
         self.clock = Clock::new(self.now, game, self.clock.rate);
     }
 
+    /// Restate the game time at `at` (at or ahead of the committed boundary) so a slow frame
+    /// aligns before committing its own cues.
+    pub fn align_at(&mut self, at: Sample, game: AudioTime) {
+        let frames = i128::from(at.0) - i128::from(self.now.0);
+        self.align(AudioTime(game.0 - frames * i128::from(self.clock.rate.0)));
+    }
+
+    /// Push unstarted root cues and random ambient timers whose scheduled sample fell behind
+    /// `floor` (e.g. while a slow frame was at work) forward to `floor` so no newly started sound
+    /// loses its beginning to what the output device has already played.
+    pub fn defer_unstarted(&mut self, floor: Sample) {
+        let lift = |time: &mut Time, clock: Clock| {
+            if clock.sample(*time).is_some_and(|at| at < floor) {
+                *time = match *time {
+                    Time::Ui(_) => Time::Ui(floor),
+                    Time::Game(_) => Time::Game(clock.game_at(floor)),
+                };
+            }
+        };
+        let clock = self.clock;
+        for pending in &mut self.pending {
+            if pending.job.parent.is_none() {
+                lift(&mut pending.job.request.at, clock);
+                if let Some(due) = &mut pending.job.due
+                    && *due < floor
+                {
+                    *due = floor;
+                }
+            }
+        }
+        for due in self.placements.iter_mut().flat_map(ambient::Placement::due) {
+            lift(due, clock);
+        }
+    }
+
     /// Adopt a catalogue that only appends to the current one, such as after a speaker's bank
     /// arrives. Every index already in use keeps its meaning.
     pub fn extend_catalog(&mut self, catalog: Arc<Catalog>) -> Result<(), Error> {

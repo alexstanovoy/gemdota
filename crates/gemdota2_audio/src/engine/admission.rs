@@ -5,6 +5,23 @@ impl AudioEngine {
     /// Missing decodes can be inserted before the next call. An overflow requires
     /// an epoch reset, never delivery of an incomplete stream.
     pub fn advance(&mut self, until: Sample, media: &Media) -> Result<(), Error> {
+        let _ = self.advance_inner(until, media, false)?;
+        Ok(())
+    }
+
+    /// Commit [sample(), until), pausing at the first sample where a due cue newly waits on an
+    /// undecoded clip so the host can decode that chosen clip without delaying the cue a frame.
+    /// Returns `true` when `until` was reached, or `false` when paused for a decode.
+    pub fn advance_until_waiting(&mut self, until: Sample, media: &Media) -> Result<bool, Error> {
+        self.advance_inner(until, media, true)
+    }
+
+    fn advance_inner(
+        &mut self,
+        until: Sample,
+        media: &Media,
+        pause_on_wait: bool,
+    ) -> Result<bool, Error> {
         if until < self.now {
             return Err(Error::TimeReversed);
         }
@@ -46,6 +63,17 @@ impl AudioEngine {
                 self.start(pending, media)?;
                 self.finish_tracks()?;
             }
+            if pause_on_wait
+                && self.pending.iter().any(|p| {
+                    p.waiting.is_some_and(|id| media.get(id).is_none())
+                        && self
+                            .clock
+                            .sample(p.job.request.at)
+                            .is_some_and(|s| s <= self.now)
+                })
+            {
+                return Ok(false);
+            }
 
             for live in &self.active {
                 let end = live
@@ -69,7 +97,7 @@ impl AudioEngine {
             self.now = next;
             self.cancelled.clear();
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn expire(&mut self) -> Result<(), Error> {
