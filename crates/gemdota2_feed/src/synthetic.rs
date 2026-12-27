@@ -51,7 +51,7 @@ impl SyntheticSession {
     pub fn live_seat(rate: TickRate, team: Team, pregame: u32) -> Self {
         Self::with_authority(
             Authority {
-                seat: Some(SlotId(0)),
+                seat: Some(SlotId::of::<0>()),
                 pause: PauseRight::Request,
                 rate: false,
                 seek: None,
@@ -244,7 +244,7 @@ impl SessionPort for SyntheticSession {
                         self.seats.push(LobbySlot {
                             slot: pick.slot,
                             team: pick.team,
-                            name: format!("Player {}", usize::from(pick.slot.0) + 1),
+                            name: format!("Player {}", usize::from(pick.slot.index()) + 1),
                             role: Some(Role::Player),
                             hero: Some(pick.hero),
                             ready: true,
@@ -297,9 +297,7 @@ impl SessionPort for SyntheticSession {
         let seq = self.next_seq;
         let outgoing = OutgoingOrder {
             seq,
-            unit: order.unit(),
             seen: Tick::new(order.seen()),
-            queue: order.queued(),
             order: order.into_order(),
         };
         if let Err(err) = enqueue(outgoing) {

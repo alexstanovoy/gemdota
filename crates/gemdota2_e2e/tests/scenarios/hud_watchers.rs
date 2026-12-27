@@ -37,7 +37,7 @@ impl Play {
     }
 
     fn use_first(&mut self) {
-        self.act(Action::Use(ItemSlot(0), Target::None));
+        self.act(Action::Use(ItemSlot::of::<0>(), Target::None));
     }
 
     fn pass(&mut self, ticks: usize) {
@@ -55,7 +55,9 @@ impl Play {
         let away = |x: Fixed| x + Fixed::from_int(1500);
         let place = |client: &mut Client, seat| {
             let frame = client.frame();
-            let hero = frame.hero(SlotId(seat)).expect("a hero");
+            let hero = frame
+                .hero(SlotId::new(seat).expect("valid slot"))
+                .expect("a hero");
             hero.position()
         };
         let own = place(&mut self.own, 0);
@@ -145,7 +147,7 @@ fn watch(bytes: Vec<u8>) -> Screen {
         }
     }
     tell(&mut screen, Input::Transport(Control::Pause), 0);
-    tell(&mut screen, Input::Focus(Some(SlotId(0))), 10);
+    tell(&mut screen, Input::Focus(Some(SlotId::of::<0>())), 10);
     screen
 }
 
@@ -239,7 +241,7 @@ fn a_watcher_changes_the_player_with_the_keys_while_the_talents_are_open() {
         "the talents are open",
     );
     let open = keys.map(|code| watched(&mut screen, code));
-    let wanted = [Some(SlotId(1)), Some(SlotId(0))];
+    let wanted = [Some(SlotId::of::<1>()), Some(SlotId::of::<0>())];
     expect(
         [closed, open],
         Expected::contract("the keys choose the player to watch", [wanted, wanted]),
@@ -273,7 +275,7 @@ fn a_bottle_shows_the_rune_that_it_holds() {
                 .first()
                 .expect("a rune")
                 .id;
-            let target = Target::Unit(rune);
+            let target = dotaoss_proto::TakeTarget::unit(rune);
             play.own.order(Order::Take { target });
             play.pass(40);
             let tick = play.tick();

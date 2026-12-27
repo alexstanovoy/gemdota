@@ -57,7 +57,7 @@ fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
         .iter()
         .position(|s| s.id == ab)
         .unwrap_or_else(|| panic!("{key} not on hero"));
-    AbilitySlot(idx as u8)
+    AbilitySlot::new(idx as u8).expect("valid slot")
 }
 
 struct SummonsRecording {
@@ -114,9 +114,9 @@ fn recording() -> &'static SummonsRecording {
             settle(&mut furion, &mut ld);
 
             let before_tick = furion.frame().header().tick;
-            let sprout = slot_of(&mut furion, SlotId(0), "furion_sprout");
-            let treants = slot_of(&mut furion, SlotId(0), "furion_force_of_nature");
-            let bear = slot_of(&mut ld, SlotId(1), "lone_druid_spirit_bear");
+            let sprout = slot_of(&mut furion, SlotId::of::<0>(), "furion_sprout");
+            let treants = slot_of(&mut furion, SlotId::of::<0>(), "furion_force_of_nature");
+            let bear = slot_of(&mut ld, SlotId::of::<1>(), "lone_druid_spirit_bear");
             order(
                 &mut furion,
                 Action::Cast(sprout, Target::Pos(Vec2::from_ints(base[0], base[1]))),
@@ -182,8 +182,8 @@ fn recording() -> &'static SummonsRecording {
             settle(&mut veno, &mut warlock);
 
             let before_tick = veno.frame().header().tick;
-            let ward = slot_of(&mut veno, SlotId(0), "venomancer_plague_ward");
-            let golem = slot_of(&mut warlock, SlotId(1), "warlock_rain_of_chaos");
+            let ward = slot_of(&mut veno, SlotId::of::<0>(), "venomancer_plague_ward");
+            let golem = slot_of(&mut warlock, SlotId::of::<1>(), "warlock_rain_of_chaos");
             order(
                 &mut veno,
                 Action::Cast(ward, Target::Pos(Vec2::from_ints(base[0] - 40, base[1]))),
@@ -248,8 +248,12 @@ fn recording() -> &'static SummonsRecording {
             settle(&mut enigma, &mut shaman);
 
             let before_tick = enigma.frame().header().tick;
-            let eidolons = slot_of(&mut enigma, SlotId(0), "enigma_demonic_conversion");
-            let wards = slot_of(&mut shaman, SlotId(1), "shadow_shaman_mass_serpent_ward");
+            let eidolons = slot_of(&mut enigma, SlotId::of::<0>(), "enigma_demonic_conversion");
+            let wards = slot_of(
+                &mut shaman,
+                SlotId::of::<1>(),
+                "shadow_shaman_mass_serpent_ward",
+            );
             order(
                 &mut enigma,
                 Action::Cast(
@@ -314,7 +318,10 @@ fn recording() -> &'static SummonsRecording {
             setup(&mut tide, teleport([base[0] + 180, base[1]]));
             settle(&mut wk, &mut tide);
             for slot in 0..8 {
-                order(&mut wk, Action::LearnTalent(TalentSlot(slot)));
+                order(
+                    &mut wk,
+                    Action::LearnTalent(TalentSlot::new(slot).expect("valid slot")),
+                );
                 Client::step(&mut wk, &mut tide);
             }
             order(&mut wk, Action::Hold);
@@ -322,9 +329,14 @@ fn recording() -> &'static SummonsRecording {
             settle(&mut wk, &mut tide);
 
             let before_tick = wk.frame().header().tick;
-            let wk_id = tide.frame().hero(SlotId(0)).expect("wk").observation().id;
-            let bone_guard = slot_of(&mut wk, SlotId(0), "skeleton_king_bone_guard");
-            let anchor = slot_of(&mut tide, SlotId(1), "tidehunter_dead_in_the_water");
+            let wk_id = tide
+                .frame()
+                .hero(SlotId::of::<0>())
+                .expect("wk")
+                .observation()
+                .id;
+            let bone_guard = slot_of(&mut wk, SlotId::of::<0>(), "skeleton_king_bone_guard");
+            let anchor = slot_of(&mut tide, SlotId::of::<1>(), "tidehunter_dead_in_the_water");
             order(&mut wk, Action::Cast(bone_guard, Target::None));
             order(&mut tide, Action::Cast(anchor, Target::Unit(wk_id)));
             let mut summon_tick = None;
@@ -385,9 +397,9 @@ fn recording() -> &'static SummonsRecording {
             settle(&mut bm, &mut axe);
 
             let before_tick = bm.frame().header().tick;
-            let boar = slot_of(&mut bm, SlotId(0), "beastmaster_summon_razorback");
-            let hawk = slot_of(&mut bm, SlotId(0), "beastmaster_summon_raptor");
-            let thunderhide = slot_of(&mut bm, SlotId(0), "beastmaster_summon_thunderhide");
+            let boar = slot_of(&mut bm, SlotId::of::<0>(), "beastmaster_summon_razorback");
+            let hawk = slot_of(&mut bm, SlotId::of::<0>(), "beastmaster_summon_raptor");
+            let thunderhide = slot_of(&mut bm, SlotId::of::<0>(), "beastmaster_summon_thunderhide");
             order(&mut bm, Action::Cast(boar, Target::None));
             for _ in 0..16 {
                 Client::step(&mut bm, &mut axe);

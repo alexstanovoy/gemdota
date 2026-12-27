@@ -36,7 +36,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
         at,
         ServerMsg::Welcome {
             player_id: PlayerId(1),
-            slot: Some(SlotId(0)),
+            slot: Some(SlotId::of::<0>()),
             tick_rate: 20,
             mode: TickMode::Lockstep,
             rejoin: SeatKey([7; 32]),
@@ -211,7 +211,7 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
         .unwrap();
     let mut frame = dotaoss_proto::encode_frame_to_vec(&ServerMsg::Welcome {
         player_id: PlayerId(1),
-        slot: Some(SlotId(0)),
+        slot: Some(SlotId::of::<0>()),
         tick_rate: 20,
         mode: TickMode::Lockstep,
         rejoin: SeatKey([9; 32]),
@@ -259,7 +259,7 @@ fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
         at,
         ServerMsg::Welcome {
             player_id: PlayerId(1),
-            slot: Some(SlotId(0)),
+            slot: Some(SlotId::of::<0>()),
             tick_rate: 20,
             mode: TickMode::Lockstep,
             rejoin: SeatKey([0; 32]),
@@ -311,7 +311,7 @@ fn coarse_clock_callbacks_do_not_drop_a_causally_later_server_reply() {
             clock.now().unwrap(),
             ServerMsg::Welcome {
                 player_id: PlayerId(1),
-                slot: Some(SlotId(0)),
+                slot: Some(SlotId::of::<0>()),
                 tick_rate: 20,
                 mode: TickMode::Lockstep,
                 rejoin: SeatKey([0; 32]),
@@ -408,7 +408,7 @@ fn an_unaccepted_frame_stays_at_the_front_of_the_wire() {
             clock.now().unwrap(),
             ServerMsg::Welcome {
                 player_id: PlayerId(1),
-                slot: Some(SlotId(0)),
+                slot: Some(SlotId::of::<0>()),
                 tick_rate: 20,
                 mode: TickMode::Lockstep,
                 rejoin: SeatKey([0; 32]),
@@ -480,7 +480,7 @@ fn retaining_the_outbox_head_does_not_retime_input_or_discard_the_tail() {
         at_welcome,
         ServerMsg::Welcome {
             player_id: PlayerId(1),
-            slot: Some(SlotId(0)),
+            slot: Some(SlotId::of::<0>()),
             tick_rate: 20,
             mode: TickMode::Lockstep,
             rejoin: SeatKey([0; 32]),
@@ -536,10 +536,10 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     let at = live_radiant.now();
     let rate = live_radiant.app().rate().unwrap();
     let base_view = live_radiant.frame().snapshot().clone();
-    let hero_id = base_view.player(SlotId(0)).unwrap().unit.unwrap();
+    let hero_id = base_view.player(SlotId::of::<0>()).unwrap().unit.unwrap();
     let courier_id = live_radiant
         .frame()
-        .courier(SlotId(0))
+        .courier(SlotId::of::<0>())
         .unwrap()
         .observation()
         .id;
@@ -571,7 +571,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         ),
         Expected::contract(
             "seated authority grants seat & request pause, no rate/seek",
-            (Some(SlotId(0)), PauseRight::Request, false, None),
+            (Some(SlotId::of::<0>()), PauseRight::Request, false, None),
         ),
     );
     // Pause & Resume -> ClientMsg::Pause / Unpause
@@ -616,7 +616,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     }
     // Focus, Select, Play, Buy, Courier, EndTurn -> allowed
     seated
-        .push_input(at, Input::Focus(Some(SlotId(0))))
+        .push_input(at, Input::Focus(Some(SlotId::of::<0>())))
         .unwrap();
     seated
         .push_input(at, Input::Select(stamp, hero_id))
@@ -627,7 +627,12 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     seated
         .push_input(
             at,
-            Input::Buy(Purchase::synthetic(stamp, SlotId(0), ItemId::TANGO, 100)),
+            Input::Buy(Purchase::synthetic(
+                stamp,
+                SlotId::of::<0>(),
+                ItemId::TANGO,
+                100,
+            )),
         )
         .unwrap();
     seated
@@ -639,7 +644,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         (seated.viewpoint().focus, seated.selected()),
         Expected::contract(
             "focus and selection updated locally",
-            (Some(SlotId(0)), Some(hero_id)),
+            (Some(SlotId::of::<0>()), Some(hero_id)),
         ),
     );
     let mut seated_msgs = Vec::new();
@@ -673,7 +678,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     let mut draft_session = SyntheticSession::live_seat(rate, Team::Radiant, 1);
     draft_session.set_lobby(
         vec![LobbySlot {
-            slot: SlotId(0),
+            slot: SlotId::of::<0>(),
             team: Team::Radiant,
             name: "p1".into(),
             role: Some(Role::Player),
@@ -691,7 +696,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
             at,
             ServerMsg::LobbyState {
                 slots: vec![LobbySlot {
-                    slot: SlotId(0),
+                    slot: SlotId::of::<0>(),
                     team: Team::Radiant,
                     name: "p1".into(),
                     role: Some(Role::Player),
@@ -707,7 +712,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         )
         .unwrap();
     seated_draft
-        .push_input(at, Input::Draft(DraftAction::SetCaptain(SlotId(0))))
+        .push_input(at, Input::Draft(DraftAction::SetCaptain(SlotId::of::<0>())))
         .unwrap();
     seated_draft
         .push_input(at, Input::Draft(DraftAction::CmBan(HeroId::PUDGE)))
@@ -725,7 +730,9 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         Expected::contract(
             "seated Draft actions emit SetCaptain, CmBan, CmPick",
             vec![
-                ClientMsg::Draft(dotaoss_proto::DraftAction::SetCaptain(SlotId(0))),
+                ClientMsg::Draft(dotaoss_proto::DraftAction::SetCaptain(
+                    dotaoss_proto::SeatSlot::of::<0>(),
+                )),
                 ClientMsg::Draft(dotaoss_proto::DraftAction::Ban(HeroId::PUDGE)),
                 ClientMsg::Draft(dotaoss_proto::DraftAction::Draft(HeroId::AXE)),
             ],
@@ -753,7 +760,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         .push_input(at, Input::Select(obs_stamp, hero_id))
         .unwrap();
     observer
-        .push_input(at, Input::Focus(Some(SlotId(1))))
+        .push_input(at, Input::Focus(Some(SlotId::of::<1>())))
         .unwrap();
     observer
         .push_input(at, Input::Perspective(Perspective::Team(Team::Dire)))
@@ -775,7 +782,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         (observer.selected(), observer.viewpoint().focus),
         Expected::contract(
             "observer can select units and focus seats",
-            (Some(hero_id), Some(SlotId(1))),
+            (Some(hero_id), Some(SlotId::of::<1>())),
         ),
     );
     let mut obs_msgs = Vec::new();
@@ -788,7 +795,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
             "observer Perspective emits ViewAs and spectator chat sends Say",
             vec![
                 ClientMsg::ViewAs {
-                    seat: Some(SlotId(1)),
+                    seat: Some(dotaoss_proto::SeatSlot::of::<1>()),
                 },
                 ClientMsg::ViewAs { seat: None },
                 ClientMsg::Say(Line {
@@ -807,7 +814,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         Input::Play(obs_stamp, Action::Stop),
         Input::Buy(Purchase::synthetic(
             obs_stamp,
-            SlotId(0),
+            SlotId::of::<0>(),
             ItemId::TANGO,
             100,
         )),
@@ -845,7 +852,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         .unwrap();
     obs_draft.advance_to(at, |_| {}).unwrap();
     for denied in [
-        Input::Draft(DraftAction::SetCaptain(SlotId(0))),
+        Input::Draft(DraftAction::SetCaptain(SlotId::of::<0>())),
         Input::Draft(DraftAction::CmBan(HeroId::AXE)),
         Input::Draft(DraftAction::CmPick(HeroId::AXE)),
         Input::LockIn(HeroId::AXE),
@@ -893,7 +900,8 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     // Select, Focus, Pause, Rate, Resume, Seek, Perspective -> all local / Reposition, zero wire egress
     rec.push_input(at, Input::Select(rec_stamp, hero_id))
         .unwrap();
-    rec.push_input(at, Input::Focus(Some(SlotId(0)))).unwrap();
+    rec.push_input(at, Input::Focus(Some(SlotId::of::<0>())))
+        .unwrap();
     rec.push_input(at, Input::Transport(Control::Pause))
         .unwrap();
     rec.push_input(at, Input::Transport(Control::Rate(Speed::Double)))
@@ -913,7 +921,13 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         ),
         Expected::contract(
             "recorded session applies transport locally without wire egress",
-            (Some(hero_id), Some(SlotId(0)), false, Speed::Double, true),
+            (
+                Some(hero_id),
+                Some(SlotId::of::<0>()),
+                false,
+                Speed::Double,
+                true,
+            ),
         ),
     );
     // Seek emits Reposition
@@ -951,7 +965,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         Input::Play(rec_stamp2, Action::Stop),
         Input::Buy(Purchase::synthetic(
             rec_stamp2,
-            SlotId(0),
+            SlotId::of::<0>(),
             ItemId::TANGO,
             100,
         )),

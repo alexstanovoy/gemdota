@@ -228,7 +228,7 @@ impl Ear {
         let at = self.now();
         let snap = self.client.match_snapshot(at);
         let frame = snap.frame.as_ref().expect("a match in view");
-        let hero = frame.hero(SlotId(0)).expect("the player's hero");
+        let hero = frame.hero(SlotId::of::<0>()).expect("the player's hero");
         hero.observation().clone()
     }
 

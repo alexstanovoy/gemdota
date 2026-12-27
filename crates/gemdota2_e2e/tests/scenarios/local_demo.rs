@@ -95,7 +95,7 @@ fn embedded_hero_demo_shadow_fiend_spawns_focuses_hydrates_abilities_and_moves()
     let (sf_id, start_pos, ab_count, active_map, phase, selected, camera_dist_sq) = {
         let snap = client.session().snapshot(t0);
         let frame = snap.frame.as_ref().expect("initial frame");
-        let hero = frame.hero(SlotId(0)).expect("Radiant seat 0 hero");
+        let hero = frame.hero(SlotId::of::<0>()).expect("Radiant seat 0 hero");
         let obs = hero.observation();
         let focus = client
             .camera()
@@ -158,7 +158,7 @@ fn embedded_hero_demo_shadow_fiend_spawns_focuses_hydrates_abilities_and_moves()
             .frame
             .as_ref()
             .expect("frame after move")
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .expect("SF after move");
         let end_pos = hero.observation().pos;
         let dx = i64::from((end_pos.x.raw - start_pos.x.raw) >> 16);
@@ -207,7 +207,7 @@ fn embedded_hero_demo_handles_high_ability_count_heroes_and_web_entrypoint() {
     let invoker_abs = snap
         .frame
         .as_ref()
-        .and_then(|f| f.hero(SlotId(0)))
+        .and_then(|f| f.hero(SlotId::of::<0>()))
         .map_or(0, |h| h.observation().abilities.len());
     hud.bind(&snap, client.session().app().quotes_for(&snap))
         .expect("bind high-ability hero HUD without limit error");
@@ -234,7 +234,7 @@ fn embedded_hero_demo_handles_high_ability_count_heroes_and_web_entrypoint() {
     let courier_id = snap
         .frame
         .as_ref()
-        .and_then(|f| f.courier(SlotId(0)))
+        .and_then(|f| f.courier(SlotId::of::<0>()))
         .expect("Radiant courier")
         .observation()
         .id;
@@ -550,7 +550,7 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         let lvl = snap
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .and_then(|h| h.observation().abilities.first())
             .and_then(|a| a.level)
             .unwrap_or(0);
@@ -666,7 +666,7 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         .snapshot(t_after_find)
         .frame
         .as_ref()
-        .is_some_and(|f| f.hero(SlotId(0)).is_some());
+        .is_some_and(|f| f.hero(SlotId::of::<0>()).is_some());
     expect(
         (
             client.phase(),
@@ -724,7 +724,7 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         let snap = client.session().snapshot(t_b);
         snap.frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .and_then(|h| h.observation().hero)
     };
     expect(
@@ -767,7 +767,7 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         let hero = snap
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .and_then(|h| h.observation().hero);
         (hero, torm_ok)
     };
@@ -891,7 +891,7 @@ fn spectator_both_teams_fow_unions_radiant_and_dire_while_fogging_unseen_areas()
 
     let server = Server::solo_cheats_with_spectators();
     let mut radiant = server.connect("left");
-    radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+    radiant.until("left seated", |a| a.lobby().slot == Some(SlotId::of::<0>()));
     let mut spectator = server.connect_spectator("observer");
     spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
     let mut dire = server.connect("right");
@@ -1055,7 +1055,11 @@ fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
     );
     step(&mut client, &mut clock, 3);
     for _ in 0..3 {
-        issue(&mut client, &mut clock, Action::Learn(AbilitySlot(1)));
+        issue(
+            &mut client,
+            &mut clock,
+            Action::Learn(AbilitySlot::of::<1>()),
+        );
         step(&mut client, &mut clock, 2);
     }
 
@@ -1067,7 +1071,7 @@ fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
             .snapshot(t)
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .expect("axe")
             .observation()
             .pos
@@ -1107,7 +1111,7 @@ fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
     issue(
         &mut client,
         &mut clock,
-        Action::Cast(AbilitySlot(1), dotaoss_proto::Target::Unit(lina_id)),
+        Action::Cast(AbilitySlot::of::<1>(), dotaoss_proto::Target::Unit(lina_id)),
     );
     step(&mut client, &mut clock, 15);
 
@@ -1229,7 +1233,7 @@ fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
             .snapshot(t)
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .expect("axe")
             .observation()
             .id
@@ -1539,7 +1543,7 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .snapshot(t)
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .expect("hero")
             .observation()
             .level
@@ -1551,7 +1555,7 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         let obs = snap
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .expect("hero")
             .observation();
         (
@@ -1621,7 +1625,7 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
                 t,
                 Input::Play(
                     stamp,
-                    Action::Cast(AbilitySlot(0), dotaoss_proto::Target::None),
+                    Action::Cast(AbilitySlot::of::<0>(), dotaoss_proto::Target::None),
                 ),
             )
             .expect("cast Shadowraze");
@@ -1633,7 +1637,7 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .snapshot(t)
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .expect("hero")
             .observation()
             .abilities[0]
@@ -1666,11 +1670,11 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         let t = clock.now().expect("t");
         let snap = client.session().snapshot(t);
         let f = snap.frame.as_ref().expect("frame");
-        let obs = f.hero(SlotId(0)).expect("hero").observation();
+        let obs = f.hero(SlotId::of::<0>()).expect("hero").observation();
         let p = f
             .players()
             .iter()
-            .find(|p| p.slot == SlotId(0))
+            .find(|p| p.slot == SlotId::of::<0>())
             .expect("player");
         (
             obs.statuses.bits & dotaoss_proto::StatusFlags::INVULNERABLE != 0,
@@ -1909,7 +1913,7 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .snapshot(t)
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .expect("own hero")
             .observation()
             .id
@@ -1937,7 +1941,7 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .snapshot(t)
             .frame
             .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|f| f.hero(SlotId::of::<0>()))
             .expect("hero")
             .observation()
             .level

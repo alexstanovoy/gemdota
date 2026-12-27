@@ -81,7 +81,7 @@ fn draw_digest(hud: &MatchHud) -> gemdota2_draw::ResidencyKey {
 fn scoreboard_respects_fow_privacy_and_discloses_under_spectator() {
     let server = Server::solo_with_spectators();
     let mut radiant = server.connect("left");
-    radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+    radiant.until("left seated", |a| a.lobby().slot == Some(SlotId::of::<0>()));
     let mut spectator = server.connect_spectator("observer");
     spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
     let mut dire = server.connect("right");
@@ -197,7 +197,7 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
     ) = {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
         let mut radiant = server.connect("left");
-        radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+        radiant.until("left seated", |a| a.lobby().slot == Some(SlotId::of::<0>()));
         let mut spectator = server.connect_spectator("observer");
         spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
         let mut dire = server.connect("right");
@@ -407,7 +407,9 @@ fn shop_combines_quickbuy_sticky_and_zero_alloc_quotes_work_end_to_end() {
     let stamp = player.frame().presented();
     player.act(Input::Play(
         stamp,
-        Action::Setup(Cheat::Gold { amount: 4000 }),
+        Action::Setup(Cheat::Gold {
+            amount: dotaoss_proto::CheatGold::of::<4000>(),
+        }),
     ));
     Client::step(&mut player, &mut other);
 
@@ -607,7 +609,9 @@ fn talent_tree_courier_chat_kill_feed_and_minimap_are_mode_blind_and_determinist
     let up2_btn = hud.ui().resolve(drawer, "Upgrade2").unwrap();
     let learn_press = click_panel(&mut hud, radiant.now(), up2_btn, false, false);
     let learned_talent = match learn_press {
-        Some(HudPress::Command(cmd @ Input::Play(_, Action::LearnTalent(TalentSlot(0))))) => {
+        Some(HudPress::Command(cmd @ Input::Play(_, Action::LearnTalent(slot))))
+            if slot == TalentSlot::of::<0>() =>
+        {
             radiant.act(cmd);
             for _ in 0..4 {
                 Client::step(&mut radiant, &mut dire);
@@ -853,7 +857,7 @@ fn shop_composite_and_multi_recipe_ownership_and_seated_quotes() {
     let treads_owned_parts = owned_parts_count(&hud);
 
     // 3. Seated player focusing another seat still quotes own seat; fallback NO_QUOTES never lights in_shop_range.
-    player.act(Input::Focus(Some(SlotId(1))));
+    player.act(Input::Focus(Some(SlotId::of::<1>())));
     Client::step(&mut player, &mut other);
     let t_now = player.now();
     let snap = player.app().snapshot(t_now);
@@ -907,7 +911,7 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
 
     let server = Server::solo_with_spectators();
     let mut live_radiant = server.connect("left");
-    live_radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+    live_radiant.until("left seated", |a| a.lobby().slot == Some(SlotId::of::<0>()));
     let mut spectator = server.connect_spectator("observer");
     spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
     let mut live_dire = server.connect("right");
@@ -930,8 +934,8 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
 
     // Clone real WorldView and inject a Dire illusion hero + Neutral Roshan alongside the real
     // Radiant hero, Dire hero, and Dire courier.
-    let rad_hero_id = base_view.player(SlotId(0)).unwrap().unit.unwrap();
-    let dire_hero_id = base_view.player(SlotId(1)).unwrap().unit.unwrap();
+    let rad_hero_id = base_view.player(SlotId::of::<0>()).unwrap().unit.unwrap();
+    let dire_hero_id = base_view.player(SlotId::of::<1>()).unwrap().unit.unwrap();
     let dire_courier_id = base_view
         .units
         .iter()
@@ -1130,7 +1134,7 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
     let (live_spec_chat_ok, minimap_matches_shared_sight) = {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
         let mut radiant = server.connect("left");
-        radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+        radiant.until("left seated", |a| a.lobby().slot == Some(SlotId::of::<0>()));
         let mut spectator = server.connect_spectator("observer");
         spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
         let mut dire = server.connect("right");
@@ -1498,7 +1502,12 @@ fn hud_tooltips_update_live_for_talents_scepter_and_shard_and_render_upgrade_sec
         Client::step(&mut radiant, &mut dire);
     }
     // Learn one talent per tier (lvl 10, 15, 20, 25): includes Pudge Meat Hook damage & cooldown!
-    for slot in [TalentSlot(0), TalentSlot(2), TalentSlot(4), TalentSlot(6)] {
+    for slot in [
+        TalentSlot::of::<0>(),
+        TalentSlot::of::<2>(),
+        TalentSlot::of::<4>(),
+        TalentSlot::of::<6>(),
+    ] {
         let rs = radiant.frame().presented();
         radiant.act(Input::Play(rs, Action::LearnTalent(slot)));
         Client::step(&mut radiant, &mut dire);

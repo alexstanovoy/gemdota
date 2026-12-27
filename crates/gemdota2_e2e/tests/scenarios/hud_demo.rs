@@ -379,7 +379,7 @@ fn the_shop_of_the_demo_serves_the_players_own_hero_while_its_illusion_is_select
     let mut screen = demo_of(HeroId::AXE);
     let manta = item("item_manta");
     screen.act(Action::Setup(Cheat::Item { item: manta }));
-    screen.act(Action::Use(ItemSlot(0), Target::None));
+    screen.act(Action::Use(ItemSlot::of::<0>(), Target::None));
     wait(&mut screen, 60);
     let bodies = |screen: &Screen| {
         let seen = screen.presenter.match_snapshot(now(screen));
@@ -584,7 +584,9 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
     let sven_id = hero(&screen, HeroId::SVEN).id;
     select(&mut screen, axe_id);
     // Grant 6 Madstone so Axe's Tier 1 rolled 4-artifact + 4-enchantment offer is disclosed.
-    screen.act(Action::Setup(dotaoss_proto::Cheat::Madstone { amount: 6 }));
+    screen.act(Action::Setup(dotaoss_proto::Cheat::Madstone {
+        amount: dotaoss_proto::CheatMadstone::of::<6>(),
+    }));
     wait(&mut screen, 15);
     open_shop(&mut screen, "GridNeutralsTab");
     screen.click(&["shop", "ViewAllButton"], 30);
@@ -960,12 +962,14 @@ fn sides(screen: &Screen) -> (Team, Option<Team>, Option<Team>) {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().unwrap();
     let mut players = frame.players().iter();
-    let own = players.find(|player| player.slot == SlotId(0)).unwrap();
+    let own = players
+        .find(|player| player.slot == SlotId::of::<0>())
+        .unwrap();
     let selected = seen.selected_units.first().and_then(|&id| frame.unit(id));
     let selected = selected.map(|unit| unit.observation());
     expect(
         selected.and_then(|unit| unit.owner),
-        Expected::contract("the player's own hero is selected", Some(SlotId(0))),
+        Expected::contract("the player's own hero is selected", Some(SlotId::of::<0>())),
     );
     let selected = selected.map(|unit| unit.team);
     (own.team, frame.perspective().viewer(), selected)
@@ -1417,7 +1421,7 @@ mod chromium {
                 item: item("item_pipe"),
             }),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: 2,
+                tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
                 artifact: item("item_safety_bubble"),
                 enchantment: None,
                 curio_boost: false,
@@ -1457,7 +1461,7 @@ mod chromium {
             DuelStep::key("Escape"),
             DuelStep::Wait(6),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: 2,
+                tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
                 artifact: item("item_psychic_headband"),
                 enchantment: None,
                 curio_boost: false,
@@ -1474,7 +1478,7 @@ mod chromium {
             DuelStep::click_panel(&["SpawnAllyButton"]),
             DuelStep::Wait(10),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: 4,
+                tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
                 artifact: item("item_chipped_vest"),
                 enchantment: Some(item("item_enhancement_timeless")),
                 curio_boost: false,
@@ -1801,7 +1805,7 @@ mod chromium {
 
     #[test]
     fn hud_tooltips_cdr_charge_rings_and_neutrals_order_match_native_vulkan_and_chromium_webgpu() {
-        use dotaoss_proto::{Cheat, HeroId, ModifierSpec, Target, Ticks};
+        use dotaoss_proto::{Cheat, HeroId, ModifierSpec, Target};
         use gemdota2_present::capture::{
             CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, DuelPlace, DuelStep,
             FrameCapture, PointerGesture, PointerStep,
@@ -1866,19 +1870,20 @@ mod chromium {
                 item: item("item_octarine_core"),
             }),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: 4,
+                tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
                 artifact: item("item_psychic_headband"),
                 enchantment: Some(item("item_enhancement_feverish")),
                 curio_boost: false,
             }),
             DuelStep::Cheat(Cheat::ApplyModifier {
                 target: Target::None,
-                spec: ModifierSpec {
+                spec: dotaoss_proto::BoundedModifierSpec::new(ModifierSpec {
                     cooldown_rate: 7_500,
                     mana_cost_rate: 7_000,
                     ..ModifierSpec::NOMINAL
-                },
-                ticks: Ticks::new(3600),
+                })
+                .expect("bounded modifier"),
+                ticks: dotaoss_proto::ModifierTicks::of::<3600>(),
             }),
             DuelStep::Wait(10),
         ];
@@ -1964,10 +1969,12 @@ mod chromium {
         // 8. Neutrals View All filtered by Axe (global enchantments first, then Strength).
         let neutrals_filtered_script = vec![
             DuelStep::Wait(4),
-            DuelStep::Cheat(Cheat::Madstone { amount: 6 }),
+            DuelStep::Cheat(Cheat::Madstone {
+                amount: dotaoss_proto::CheatMadstone::of::<6>(),
+            }),
             DuelStep::Wait(10),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: 4,
+                tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
                 artifact: item("item_chipped_vest"),
                 enchantment: Some(item("item_enhancement_timeless")),
                 curio_boost: false,

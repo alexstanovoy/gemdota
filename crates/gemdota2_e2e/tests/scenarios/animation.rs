@@ -139,7 +139,7 @@ fn a_live_windup_resolves_only_the_disclosed_script_binding() {
     .unwrap();
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
-    let slot = AbilitySlot(0);
+    let slot = AbilitySlot::of::<0>();
     let at = player.frame().presented();
     player.act(Input::Play(at, Action::Learn(slot)));
     for _ in 0..4 {
@@ -151,7 +151,7 @@ fn a_live_windup_resolves_only_the_disclosed_script_binding() {
     for _ in 0..player.app().rate().unwrap().per_second() {
         Client::step(&mut player, &mut other);
         let frame = player.frame();
-        let hero = frame.hero(SlotId(0)).unwrap();
+        let hero = frame.hero(SlotId::of::<0>()).unwrap();
         if let Some(cast) = hero.cast_binding(&book) {
             observed = Some((
                 cast.gesture,
@@ -178,7 +178,7 @@ fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commi
     let server = Server::demo();
     let [mut player, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let mut source = player.frame().snapshot().clone();
-    let hero = source.player(SlotId(0)).unwrap().unit.unwrap();
+    let hero = source.player(SlotId::of::<0>()).unwrap().unit.unwrap();
     let now = player.now();
     for (phase, disclosed, hz, expected) in [
         (UnitActionPhase::CastPoint, true, 20, Some(62_500)),
@@ -679,7 +679,7 @@ fn death_animation_corpse_live_replay_parity_unpickable_decay_and_respawn() {
             at(nanos),
             Input::Play(
                 stamp,
-                Action::Cast(dotaoss_proto::AbilitySlot(0), Target::None),
+                Action::Cast(dotaoss_proto::AbilitySlot::of::<0>(), Target::None),
             ),
         )
         .expect("cast Mirror Image");

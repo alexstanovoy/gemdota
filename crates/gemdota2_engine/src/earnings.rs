@@ -59,8 +59,8 @@ mod tests {
     use alloc::{boxed::Box, vec, vec::Vec};
     use dotaoss_proto::{GoldAward, GoldAwardKind, RuneKind};
 
-    const SEAT: SlotId = SlotId(0);
-    const OTHER: SlotId = SlotId(5);
+    const SEAT: SlotId = SlotId::of::<0>();
+    const OTHER: SlotId = SlotId::of::<5>();
 
     fn id(index: u32) -> EntityId {
         EntityId::new(index, 1)

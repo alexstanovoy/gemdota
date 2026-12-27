@@ -18,13 +18,13 @@ use std::{
 
 /// Who puts trees up and who cuts them down, and the abilities they do it with.
 const PROPHET: &str = "npc_dota_hero_furion";
-const SPROUT: AbilitySlot = AbilitySlot(0);
+const SPROUT: AbilitySlot = AbilitySlot::of::<0>();
 const TIMBERSAW: &str = "npc_dota_hero_shredder";
-const WHIRLING_DEATH: AbilitySlot = AbilitySlot(0);
+const WHIRLING_DEATH: AbilitySlot = AbilitySlot::of::<0>();
 
 /// Who throws acorns, and the ability.
 const HOODWINK: &str = "npc_dota_hero_hoodwink";
-const ACORN_SHOT: AbilitySlot = AbilitySlot(0);
+const ACORN_SHOT: AbilitySlot = AbilitySlot::of::<0>();
 const AXE: &str = "npc_dota_hero_axe";
 /// Of the two clips a throw may be shown with only one hides the acorn farther away than a shader
 /// counts. This many throws show both.

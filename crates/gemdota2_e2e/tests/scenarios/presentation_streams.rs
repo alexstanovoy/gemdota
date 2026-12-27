@@ -32,14 +32,14 @@ fn record_cast_replay(tag: &str) -> (Vec<u8>, u32) {
         let server = Server::demo_recording(path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
         let stamp = radiant.frame().presented();
-        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
         for _ in 0..4 {
             Client::step(&mut radiant, &mut dire);
         }
         let stamp = radiant.frame().presented();
         radiant.act(Input::Play(
             stamp,
-            Action::Cast(AbilitySlot(0), Target::None),
+            Action::Cast(AbilitySlot::of::<0>(), Target::None),
         ));
         cast_tick = radiant.frame().header().tick;
         for _ in 0..40 {
@@ -62,7 +62,7 @@ fn perspective_switch_reprojects_audio() {
         .snapshot(at(0))
         .frame
         .unwrap()
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .id;
@@ -166,7 +166,9 @@ fn perspective_switch_reprojects_audio() {
     // 4. Live Dire seated player receives real Dire seat + team 1 (never hardcoded Radiant/Player(0)).
     let server = Server::solo();
     let mut radiant = server.connect("radiant");
-    radiant.until("radiant seated", |app| app.lobby().slot == Some(SlotId(0)));
+    radiant.until("radiant seated", |app| {
+        app.lobby().slot == Some(SlotId::of::<0>())
+    });
     let mut dire = server.connect("dire");
     dire.record_network();
     for (client, hero) in [(&mut radiant, HeroId::AXE), (&mut dire, HeroId::PUDGE)] {
@@ -211,7 +213,7 @@ fn perspective_switch_reprojects_audio() {
         Expected::contract(
             "live Dire seated client projects audio for its real seat and team 1",
             Some(AudioPerspective::Player {
-                seat: u16::from(dire_seat.0),
+                seat: u16::from(dire_seat.index()),
                 team: 1,
             }),
         ),
@@ -227,7 +229,7 @@ fn audio_drains_consumed_without_late_error() {
         .snapshot(at(0))
         .frame
         .unwrap()
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .id;
@@ -405,7 +407,7 @@ fn identical_hud_digest_live_vs_recording() {
         let server = Server::solo_recording(path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
         let stamp = radiant.frame().presented();
-        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
         for _ in 0..10 {
             Client::step(&mut radiant, &mut dire);
         }
@@ -423,7 +425,7 @@ fn identical_hud_digest_live_vs_recording() {
         let frame = live_snap.frame.as_ref().unwrap();
         target_tick = frame.header().tick;
         ability_count = frame
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .unwrap()
             .observation()
             .abilities
@@ -495,7 +497,7 @@ fn identical_hud_digest_live_vs_recording() {
         )
         .unwrap();
     rec_feed
-        .input_with(rec_at, Input::Focus(Some(SlotId(0))), |_| {})
+        .input_with(rec_at, Input::Focus(Some(SlotId::of::<0>())), |_| {})
         .unwrap();
     let rec_snap = rec_feed.snapshot(rec_at);
 
@@ -556,11 +558,11 @@ fn identical_hud_digest_live_vs_recording() {
             rec_ability_press.is_none(),
             matches!(
                 live_topbar_press,
-                Some(HudPress::Command(Input::Focus(Some(SlotId(0)))))
+                Some(HudPress::Command(Input::Focus(Some(slot)))) if slot == SlotId::of::<0>()
             ),
             matches!(
                 rec_topbar_press,
-                Some(HudPress::Command(Input::Focus(Some(SlotId(0)))))
+                Some(HudPress::Command(Input::Focus(Some(slot)))) if slot == SlotId::of::<0>()
             ),
         ),
         Expected::contract(

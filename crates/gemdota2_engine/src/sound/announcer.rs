@@ -224,7 +224,7 @@ impl Soundtrack {
         }
         let participant = |(slot, team): (SlotId, Team)| {
             Some(Participant {
-                seat: u16::from(slot.0),
+                seat: u16::from(slot.index()),
                 team: side(team)?,
             })
         };

@@ -197,7 +197,7 @@ impl Tick<'_> {
         };
         let request = Request {
             key: key(occurrence, part),
-            audience: Audience::Player(u16::from(seat.0)),
+            audience: Audience::Player(u16::from(seat.index())),
             source: Some(Source::Listener),
             ..self.base
         };

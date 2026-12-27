@@ -2764,11 +2764,11 @@ fn dashboard_effective_revision(
         mix(&[0]);
     }
     mix(&[u8::from(lobby.same_heroes)]);
-    mix(&[lobby.slot.map_or(u8::MAX, |s| s.0)]);
+    mix(&[lobby.slot.map_or(u8::MAX, SlotId::index)]);
     mix(&(lobby.seats.len() as u32).to_le_bytes());
     for seat in lobby.seats {
         mix(&[
-            seat.slot.0,
+            seat.slot.index(),
             match seat.team {
                 dotaoss_proto::Team::Radiant => 1,
                 dotaoss_proto::Team::Dire => 2,

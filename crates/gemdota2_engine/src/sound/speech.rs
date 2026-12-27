@@ -132,7 +132,7 @@ impl Soundtrack {
         };
         self.presses += 1;
         let request = Request {
-            audience: Audience::Player(u16::from(seat.0)),
+            audience: Audience::Player(u16::from(seat.index())),
             ..self.local(self.presses, Part::Speech)
         };
         self.remark(request, unit, target, event)
@@ -413,7 +413,7 @@ impl Soundtrack {
         let felled = Moment {
             target: self.about(stage, Some(fallen)),
             first_blood: kills == 1,
-            kills: seat.and_then(|(slot, _)| self.engine.quick_kills(u16::from(slot.0))),
+            kills: seat.and_then(|(slot, _)| self.engine.quick_kills(u16::from(slot.index()))),
             ..fatal
         };
         self.voice(stage, occurrence, killer, felled, VoiceEvent::Kill)

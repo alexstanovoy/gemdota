@@ -377,12 +377,14 @@ fn spell_aim_matches_exact_hover_hitboxes_measured_in_build_7029() {
                     hover_counts[hit_idx] += 1;
                 }
                 let aim = router
-                    .press("W".parse().unwrap(), &frame, SlotId(0))
+                    .press("W".parse().unwrap(), &frame, SlotId::of::<0>())
                     .expect("arm Lion W");
                 all_armed &= matches!(aim, KeyRoute::Aim(_));
                 let aim_hovered = router.hovered_unit(&ray);
                 let aim_target = match router.release(&ray) {
-                    Ok(Some(Input::Play(_, Action::Cast(AbilitySlot(1), Target::Unit(id))))) => {
+                    Ok(Some(Input::Play(_, Action::Cast(slot, Target::Unit(id)))))
+                        if slot == AbilitySlot::of::<1>() =>
+                    {
                         Some(id)
                     }
                     _ => None,
@@ -409,14 +411,14 @@ fn spell_aim_matches_exact_hover_hitboxes_measured_in_build_7029() {
         .expect("Puck hit at y=460");
     let outside_ray = make_ray([puck_left_hit - 2, 460]);
     let outside_aim = router
-        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .press("W".parse().unwrap(), &frame, SlotId::of::<0>())
         .expect("arm Lion W for outside edge");
     all_armed &= matches!(outside_aim, KeyRoute::Aim(_));
     let outside_rejected = outside_ray.hit().is_none() && router.release(&outside_ray).is_err();
 
     // Bare ground must reject unit-targeted spell casts as InvalidTarget.
     let ground_aim = router
-        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .press("W".parse().unwrap(), &frame, SlotId::of::<0>())
         .expect("arm Lion W for bare ground");
     all_armed &= matches!(ground_aim, KeyRoute::Aim(_));
     let bare_ground_rejected = router.release(&make_ray([200, 200])).is_err();

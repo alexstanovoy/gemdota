@@ -248,7 +248,7 @@ impl Server {
             let mut client = self.connect(&name);
             connected(&mut client);
             client.until("player seated", |app| {
-                app.lobby().slot == Some(dotaoss_proto::SlotId(slot as u8))
+                app.lobby().slot == dotaoss_proto::SlotId::new(slot as u8)
             });
             clients.push(client);
         }
@@ -479,7 +479,7 @@ impl Client {
             unit: None,
             order,
             seen: None,
-            queue: false,
+            queue: dotaoss_proto::QueueMode::Now,
         };
         let frame = encode_frame_to_vec(&order).expect("an order");
         self.wire.write_all(&frame).expect("send an order");

@@ -104,12 +104,16 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
     let server = Server::demo();
     let [mut player, mut opponent] = server.playing([HeroId::VIPER, HeroId::PUDGE]);
     let stamp = player.frame().presented();
-    player.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+    player.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
     for _ in 0..4 {
         Client::step(&mut player, &mut opponent);
     }
     let frame = player.frame();
-    let button = &frame.hero(SlotId(0)).unwrap().observation().abilities[0];
+    let button = &frame
+        .hero(SlotId::of::<0>())
+        .unwrap()
+        .observation()
+        .abilities[0];
     let before = button.on;
     let seen = frame.header().tick;
     expect(
@@ -117,7 +121,7 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
         Expected::contract("Viper first slot", AbilityId::POISON_ATTACK),
     );
     let KeyRoute::Issue(input) = router
-        .press("Alt+Q".parse().unwrap(), &frame, SlotId(0))
+        .press("Alt+Q".parse().unwrap(), &frame, SlotId::of::<0>())
         .unwrap()
     else {
         panic!("expected the advertised autocast action")
@@ -130,10 +134,10 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
             &ClientMsg::Order {
                 seq: 2,
                 unit: None,
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
                 seen: Some(dotaoss_proto::Tick::new(seen)),
                 order: Order::ToggleAuto {
-                    slot: AbilitySlot(0),
+                    slot: AbilitySlot::of::<0>(),
                 },
             },
         ),
@@ -143,7 +147,7 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
     }
     let on = player
         .frame()
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .abilities[0]
@@ -170,13 +174,13 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
     ingest_tick(&mut world, at, view.clone(), vec![], |_| {}).unwrap();
     let frame = world.sample(at).unwrap();
     let start = router
-        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .press("W".parse().unwrap(), &frame, SlotId::of::<0>())
         .unwrap();
     expect(
         matches!(start, KeyRoute::Aim(Aim::Unit)),
         Expected::contract("arm a unit-targeted spell", true),
     );
-    let actor = frame.hero(SlotId(0)).unwrap().observation().id;
+    let actor = frame.hero(SlotId::of::<0>()).unwrap().observation().id;
     view.tick = view.tick.next().unwrap();
     view.units
         .iter_mut()
@@ -203,7 +207,7 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
         Expected::contract("a stale command cannot leak into another click", true),
     );
     let attack = router
-        .press("A".parse().unwrap(), &next, SlotId(0))
+        .press("A".parse().unwrap(), &next, SlotId::of::<0>())
         .unwrap();
     expect(
         matches!(attack, KeyRoute::Aim(_)),
@@ -231,13 +235,13 @@ fn an_armed_slot_cannot_be_retargeted_to_a_different_spell_even_if_a_revision_is
     let frame = world.sample(at).unwrap();
     let mut router = router();
     let result = router
-        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .press("W".parse().unwrap(), &frame, SlotId::of::<0>())
         .unwrap();
     expect(
         matches!(result, KeyRoute::Aim(_)),
         Expected::contract("arm the first displayed W", true),
     );
-    let actor = frame.hero(SlotId(0)).unwrap().observation().id;
+    let actor = frame.hero(SlotId::of::<0>()).unwrap().observation().id;
     view.tick = view.tick.next().unwrap();
     let slot = &mut view
         .units

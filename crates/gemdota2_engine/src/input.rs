@@ -3,8 +3,9 @@ use dotaoss_core::admission::{Verdict, item_in, item_readiness, neutral_as_item}
 use dotaoss_core::rules::INVENTORY_SLOTS;
 use dotaoss_core::{AllyUse, item_def, item_view_alternate_action};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, ItemId, ItemSlot, ItemView, MapId,
-    Order, PlayerView, RejectReason, SlotId, TalentSlot, Target, UnitView, UpgradeKind, Vec2,
+    AbilityId, AbilitySlot, Aim, AlternateAction, AttackTarget, EntityId, ItemId, ItemSlot,
+    ItemView, MapId, MapPos, NavTarget, Order, PlayerView, PutTarget, QueueMode, RecordedOrder,
+    RejectReason, SeatOrder, SlotId, StashSlot, TalentSlot, Target, UnitView, UpgradeKind, Vec2,
 };
 
 /// A displayed revision, never reconstructed from the latest receipt.
@@ -74,7 +75,7 @@ impl Binding {
             CastSlot::Ability(slot) => {
                 let ability = actor
                     .abilities
-                    .get(usize::from(slot.0))
+                    .get(usize::from(slot.index()))
                     .filter(|a| a.visible)?;
                 (
                     Some(ability.aim),
@@ -113,8 +114,7 @@ impl Binding {
         };
         let upgrade = upgrade_of(id)?;
         let player = players.iter().find(|player| player.slot == self.seat)?;
-        let is_used =
-            matches!(self.slot, CastSlot::Item(slot) if usize::from(slot.0) < INVENTORY_SLOTS);
+        let is_used = matches!(self.slot, CastSlot::Item(slot) if usize::from(slot.index()) < INVENTORY_SLOTS);
         (is_used && waits_for_choice(player, actor, upgrade)).then_some(upgrade)
     }
 
@@ -128,7 +128,7 @@ impl Binding {
         let slot = match self.slot {
             CastSlot::Item(slot) => slot,
             CastSlot::Ability(slot) => {
-                let ability = actor.abilities.get(usize::from(slot.0))?;
+                let ability = actor.abilities.get(usize::from(slot.index()))?;
                 return ability.passive.then_some(RejectReason::NotCastable);
             }
         };
@@ -312,47 +312,67 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn order(self) -> Order {
+    pub fn order(self) -> Result<RecordedOrder, InputError> {
+        self.recorded(None, QueueMode::Now)
+    }
+
+    pub(crate) fn recorded(
+        self,
+        unit: Option<EntityId>,
+        queue: QueueMode,
+    ) -> Result<RecordedOrder, InputError> {
+        let unit_order = |order| Ok(RecordedOrder::unit(unit, order, queue));
         match self {
-            Self::ChooseUpgrade(upgrade, option) => Order::ChooseUpgrade { upgrade, option },
-            Self::Glyph => Order::Glyph,
-            Self::Scan(at) => Order::Scan { at },
-            Self::Buyback => Order::Buyback,
-            Self::Cheat(cheat) | Self::UnitCheat { cheat, .. } => Order::Cheat {
-                cheat: alloc::boxed::Box::new(cheat),
-            },
+            Self::ChooseUpgrade(upgrade, option) => {
+                let option = core::num::NonZeroU8::new(option).ok_or(InputError::InvalidSlot)?;
+                unit_order(Order::ChooseUpgrade { upgrade, option })
+            }
+            Self::Glyph => Ok(RecordedOrder::seat(SeatOrder::Glyph)),
+            Self::Scan(at) => Ok(RecordedOrder::seat(SeatOrder::Scan {
+                at: MapPos::clamped(at),
+            })),
+            Self::Buyback => Ok(RecordedOrder::seat(SeatOrder::Buyback)),
+            Self::Cheat(cheat) | Self::UnitCheat { cheat, .. } => {
+                Ok(RecordedOrder::cheat(unit, cheat))
+            }
             #[cfg(feature = "snapshot")]
-            Self::Setup(cheat) => Order::Cheat {
-                cheat: alloc::boxed::Box::new(cheat),
-            },
-            Self::Move(pos) => Order::Move {
-                target: Target::Pos(pos),
-            },
-            Self::MoveDirection(toward) => Order::MoveDirection { toward },
-            Self::Patrol(to) => Order::Patrol { to },
-            Self::Follow(unit) => Order::Move {
-                target: Target::Unit(unit),
-            },
-            Self::Stop => Order::Move {
-                target: Target::None,
-            },
-            Self::Hold => Order::Attack {
-                target: Target::None,
-            },
-            Self::ToggleAuto(slot) => Order::ToggleAuto { slot },
-            Self::Attack(target) => Order::Attack { target },
-            Self::Learn(slot) => Order::Learn { slot },
-            Self::LearnTalent(talent) => Order::LearnTalent { talent },
-            Self::LearnAttributeBonus => Order::LearnAttributeBonus,
-            Self::Cast(slot, target) => Order::Cast { slot, target },
-            Self::Use(slot, target) => Order::Use { slot, target },
-            Self::SwitchWard(slot) => Order::SwitchWard { slot },
-            Self::Put(slot, target) => Order::Put { slot, target },
-            Self::MoveItem(from, to) => Order::Swap { from, to },
-            Self::Sell(slot) => Order::Sell { slot },
-            Self::Disassemble(slot) => Order::Disassemble { slot },
-            Self::LockCombining(slot, locked) => Order::SetCombineLock { slot, locked },
-            Self::DropFromStash(slot) => Order::EjectFromStash { slot },
+            Self::Setup(cheat) => Ok(RecordedOrder::cheat(unit, cheat)),
+            Self::Move(pos) => unit_order(Order::Move {
+                target: NavTarget::Pos(pos),
+            }),
+            Self::MoveDirection(toward) => unit_order(Order::MoveDirection { toward }),
+            Self::Patrol(to) => unit_order(Order::Patrol { to }),
+            Self::Follow(target_unit) => unit_order(Order::Move {
+                target: NavTarget::Unit(target_unit),
+            }),
+            Self::Stop => unit_order(Order::Move {
+                target: NavTarget::None,
+            }),
+            Self::Hold => unit_order(Order::Attack {
+                target: AttackTarget::None,
+            }),
+            Self::ToggleAuto(slot) => unit_order(Order::ToggleAuto { slot }),
+            Self::Attack(target) => unit_order(Order::Attack {
+                target: AttackTarget::try_from(target).map_err(|_| InputError::InvalidTarget)?,
+            }),
+            Self::Learn(slot) => unit_order(Order::Learn { slot }),
+            Self::LearnTalent(talent) => unit_order(Order::LearnTalent { talent }),
+            Self::LearnAttributeBonus => unit_order(Order::LearnAttributeBonus),
+            Self::Cast(slot, target) => unit_order(Order::Cast { slot, target }),
+            Self::Use(slot, target) => unit_order(Order::Use { slot, target }),
+            Self::SwitchWard(slot) => unit_order(Order::SwitchWard { slot }),
+            Self::Put(slot, target) => unit_order(Order::Put {
+                slot,
+                target: PutTarget::try_from(target).map_err(|_| InputError::InvalidTarget)?,
+            }),
+            Self::MoveItem(from, to) => unit_order(Order::Swap { from, to }),
+            Self::Sell(slot) => unit_order(Order::Sell { slot }),
+            Self::Disassemble(slot) => unit_order(Order::Disassemble { slot }),
+            Self::LockCombining(slot, locked) => unit_order(Order::SetCombineLock { slot, locked }),
+            Self::DropFromStash(slot) => {
+                let slot = StashSlot::from_item_slot(slot).ok_or(InputError::InvalidSlot)?;
+                Ok(RecordedOrder::seat(SeatOrder::EjectFromStash { slot }))
+            }
         }
     }
 
@@ -407,26 +427,36 @@ pub enum InputError {
 /// Session admission is still required before this becomes a wire message.
 #[derive(Debug)]
 pub struct RoutedOrder {
-    pub(crate) unit: Option<EntityId>,
     pub(crate) seen: u32,
-    pub(crate) queued: bool,
-    pub(crate) order: Order,
+    pub(crate) order: RecordedOrder,
 }
 
 impl RoutedOrder {
     pub fn unit(&self) -> Option<EntityId> {
-        self.unit
+        self.order.selector()
     }
     pub fn seen(&self) -> u32 {
         self.seen
     }
     pub fn queued(&self) -> bool {
-        self.queued
+        matches!(
+            self.order,
+            RecordedOrder::Unit {
+                queue: QueueMode::Append | QueueMode::ReplaceQueued,
+                ..
+            }
+        )
     }
-    pub fn order(&self) -> &Order {
+    pub fn queue_mode(&self) -> QueueMode {
+        match self.order {
+            RecordedOrder::Unit { queue, .. } => queue,
+            RecordedOrder::Seat(_) | RecordedOrder::Cheat { .. } => QueueMode::Now,
+        }
+    }
+    pub fn order(&self) -> &RecordedOrder {
         &self.order
     }
-    pub fn into_order(self) -> Order {
+    pub fn into_order(self) -> RecordedOrder {
         self.order
     }
 }

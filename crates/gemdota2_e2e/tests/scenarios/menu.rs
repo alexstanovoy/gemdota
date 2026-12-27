@@ -396,7 +396,7 @@ fn menu_hero_pick_square_minimap_abilities_tentative_pick_and_chat_typing() {
         .expect("mount SelectionScreen");
     let slots = vec![
         LobbySlot {
-            slot: SlotId(0),
+            slot: SlotId::of::<0>(),
             name: "Ally0".into(),
             team: Team::Radiant,
             role: Some(Role::Player),
@@ -404,7 +404,7 @@ fn menu_hero_pick_square_minimap_abilities_tentative_pick_and_chat_typing() {
             hero: Some(HeroId::AXE),
         },
         LobbySlot {
-            slot: SlotId(1),
+            slot: SlotId::of::<1>(),
             name: "LocalPlayer".into(),
             team: Team::Radiant,
             role: Some(Role::Player),
@@ -412,7 +412,7 @@ fn menu_hero_pick_square_minimap_abilities_tentative_pick_and_chat_typing() {
             hero: None,
         },
         LobbySlot {
-            slot: SlotId(5),
+            slot: SlotId::of::<5>(),
             name: "Enemy0".into(),
             team: Team::Dire,
             role: Some(Role::Player),
@@ -424,7 +424,7 @@ fn menu_hero_pick_square_minimap_abilities_tentative_pick_and_chat_typing() {
         left: dotaoss_proto::GameSpan::from_millis(25_000),
     };
     let lobby = LobbyView {
-        slot: Some(SlotId(1)),
+        slot: Some(SlotId::of::<1>()),
         connection: None,
         pick: &pick,
         seats: &slots,

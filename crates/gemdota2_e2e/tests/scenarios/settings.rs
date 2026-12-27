@@ -282,7 +282,7 @@ fn fell(screen: &mut Screen) {
             .any(|unit| unit.id == own && unit.hp > 0)
     };
     while lives(screen) {
-        let (amount, kind) = (1000, DamageKind::Pure);
+        let (amount, kind) = (dotaoss_proto::CheatDamage::of::<1000>(), DamageKind::Pure);
         screen.order(Action::Cheat(Cheat::Damage {
             target,
             amount,
@@ -542,7 +542,11 @@ fn on_an_ally(screen: &mut Screen) -> [bool; 2] {
     };
     // Less than half of its health, so that it may be denied.
     let wear = |screen: &mut Screen, id: EntityId| {
-        let (target, amount, kind) = (Target::Unit(id), 400, DamageKind::Pure);
+        let (target, amount, kind) = (
+            Target::Unit(id),
+            dotaoss_proto::CheatDamage::of::<400>(),
+            DamageKind::Pure,
+        );
         screen.act(Action::Setup(Cheat::Damage {
             target,
             amount,
@@ -649,7 +653,8 @@ fn the_settings_of_orders_change_what_the_hero_is_told() {
         held.as_ref()
             .is_some_and(|held| held.id == item("item_meteor_hammer"))
     });
-    let slot = dotaoss_proto::ItemSlot(slot.expect("the hammer is held") as u8);
+    let slot =
+        dotaoss_proto::ItemSlot::new(slot.expect("the hammer is held") as u8).expect("valid slot");
     let channels = |screen: &mut Screen| {
         stays(screen, |screen, from| {
             let there = Target::Pos(beside(from, [300, 0]));
@@ -702,7 +707,8 @@ fn a_right_click_leaves_the_teleport_of_a_second_body_and_breaks_off_the_channel
         let items = unit(screen, own).items;
         let mut held = items.iter().map(|held| held.as_ref().map(|held| held.id));
         let slot = held.position(|held| held == Some(hammer));
-        let slot = dotaoss_proto::ItemSlot(slot.expect("it is held") as u8);
+        let slot =
+            dotaoss_proto::ItemSlot::new(slot.expect("it is held") as u8).expect("valid slot");
         let there = Target::Pos(beside(unit(screen, own).pos, [300, 0]));
         screen.order(Action::Use(slot, there));
         wait(screen, 20);
@@ -1060,9 +1066,9 @@ fn the_settings_of_the_hud_change_what_it_shows() {
         .iter()
         .position(Option::is_some)
         .expect("the treads");
-    let slot = dotaoss_proto::ItemSlot(slot as u8);
+    let slot = dotaoss_proto::ItemSlot::new(slot as u8).expect("valid slot");
     for _ in 0..2 {
-        let mode = hero(&screen).items[usize::from(slot.0)]
+        let mode = hero(&screen).items[usize::from(slot.index())]
             .as_ref()
             .unwrap()
             .mode;
@@ -1073,7 +1079,7 @@ fn the_settings_of_the_hud_change_what_it_shows() {
     let picture = |screen: &mut Screen| {
         let ui = screen.ui();
         let slot = ui
-            .resolve(ui.root(), &format!("inventory_slot_{}", slot.0))
+            .resolve(ui.root(), &format!("inventory_slot_{}", slot.index()))
             .unwrap();
         let [x, y, width, height] = place_of(ui, slot);
         let colours = screen.colours([x, y, width, height]);
@@ -1650,7 +1656,8 @@ fn the_courier_brings_what_lies_in_the_stash_if_chosen() {
         // The hero goes home, leaves there what it still has, and comes back.
         screen.act(Action::Setup(Cheat::Teleport { at: home }));
         if let Some(slot) = slot(screen) {
-            let [slot, stash] = [slot as u8, 9].map(dotaoss_proto::ItemSlot);
+            let [slot, stash] =
+                [slot as u8, 9].map(|idx| dotaoss_proto::ItemSlot::new(idx).expect("item slot"));
             screen.order(Action::MoveItem(slot, stash));
         }
         screen.act(Action::Setup(Cheat::Teleport { at: place }));
@@ -1759,7 +1766,7 @@ fn each_volume_silences_its_own_part_of_the_sound() {
     };
     let casts = |screen: &mut Screen| {
         let there = Target::Pos(beside(hero(screen).pos, [300, 0]));
-        screen.order(Action::Cast(dotaoss_proto::AbilitySlot(0), there));
+        screen.order(Action::Cast(dotaoss_proto::AbilitySlot::of::<0>(), there));
     };
     let nothing = |_: &mut Screen| {};
     // Each part alone, then without its own volume, and all of it without that of all.

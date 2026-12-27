@@ -327,7 +327,7 @@ impl Session {
                     )
                 } else {
                     (
-                        format!("Player {}", usize::from(pick.slot.0) + 1),
+                        format!("Player {}", usize::from(pick.slot.index()) + 1),
                         Some(Role::Player),
                     )
                 };
@@ -588,11 +588,7 @@ impl SessionPort for Session {
             .ok_or(Fault::NotSeated)?;
         let mut ready = session.seated().map_err(Fault::from_issue)?;
         let seen = order.seen();
-        let request = IssuedOrder {
-            unit: order.unit(),
-            queue: order.queued(),
-            order: order.into_order(),
-        };
+        let request = IssuedOrder::from(order.into_order());
         match ready.issue(request, dotaoss_proto::Tick::new(seen), |outgoing| {
             enqueue(outgoing.clone())
         }) {

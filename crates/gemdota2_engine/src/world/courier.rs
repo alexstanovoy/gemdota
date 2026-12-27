@@ -3,8 +3,8 @@
 use super::{UnitSample, World, WorldFrame};
 use crate::api::{InputError, Presented, RoutedOrder};
 use dotaoss_proto::{
-    AbilitySlot, CourierAbilityRole as Role, Order, SlotId, Target, Team, UnitKind, UnitView,
-    WorldView,
+    AbilitySlot, CourierAbilityRole as Role, Order, QueueMode, RecordedOrder, SlotId, Target, Team,
+    UnitKind, UnitView, WorldView,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +42,7 @@ impl CourierCommand {
         if matches.next().is_some() {
             return None;
         }
-        Some((AbilitySlot(u8::try_from(index).ok()?), button))
+        Some((AbilitySlot::new(u8::try_from(index).ok()?)?, button))
     }
 
     /// Whether the courier does this by itself, once it has learned how to.
@@ -116,13 +116,15 @@ impl World {
         }
         let slot = shown.0;
         Ok(RoutedOrder {
-            unit: Some(body.id),
             seen: stamp.tick,
-            queued: false,
-            order: Order::Cast {
-                slot,
-                target: Target::None,
-            },
+            order: RecordedOrder::unit(
+                Some(body.id),
+                Order::Cast {
+                    slot,
+                    target: Target::None,
+                },
+                QueueMode::Now,
+            ),
         })
     }
 }

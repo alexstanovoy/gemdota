@@ -236,7 +236,7 @@ impl InputRouter {
         let actor = frame.unit(binding.actor)?.observation();
         let (key, source, range) = match binding.slot {
             CastSlot::Ability(slot) => {
-                let ability = actor.abilities.get(usize::from(slot.0))?;
+                let ability = actor.abilities.get(usize::from(slot.index()))?;
                 let key = dotaoss_core::ability_def(ability.id)?.key;
                 let source = AimedSource::Ability {
                     data: ability_data(key)?,
@@ -448,9 +448,11 @@ mod tests {
             let shown = pointed_to(caster, start, moved);
             assert_eq!(shown, end, "from {start:?}");
             let target = Target::Vector { start, end: shown };
-            let slot = AbilitySlot(0);
+            let slot = AbilitySlot::of::<0>();
             let order = dotaoss_proto::Order::Cast { slot, target };
-            assert_eq!(dotaoss_core::order_on_map(order.clone()), order);
+            let mut clamped = order;
+            clamped.visit_spots(&mut |spot| *spot = dotaoss_core::clamp_to_map(*spot));
+            assert_eq!(clamped, order);
         }
     }
 }

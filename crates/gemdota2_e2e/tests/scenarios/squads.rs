@@ -161,7 +161,10 @@ fn cast(screen: &mut Screen, key: &str, target: impl Fn(&UnitView) -> Target) {
         .iter()
         .position(|ability| Some(ability.id) == id);
     let slot = slot.unwrap_or_else(|| panic!("no {key} on the hero"));
-    screen.act(Action::Cast(AbilitySlot(slot as u8), target(&hero)));
+    screen.act(Action::Cast(
+        AbilitySlot::new(slot as u8).expect("valid slot"),
+        target(&hero),
+    ));
     wait(screen, 90);
 }
 
@@ -584,7 +587,7 @@ fn a_hero_and_the_illusions_of_a_manta_style_take_the_place_of_the_portrait_toge
         |held: &Option<dotaoss_proto::ItemView>| held.as_ref().is_some_and(|held| held.id == manta);
     let slot = hero.items.iter().position(is_manta).expect("it is held");
     screen.act(Action::Use(
-        dotaoss_proto::ItemSlot(slot as u8),
+        dotaoss_proto::ItemSlot::new(slot as u8).expect("valid slot"),
         Target::None,
     ));
     wait(&mut screen, 60);
@@ -721,12 +724,12 @@ fn an_illusion_is_blue_in_its_portrait_and_a_ghost_is_as_ever() {
         (blue_of(screen, part), mean)
     };
     let (blue, plain) = portrait(&mut screen, "portrait_plain");
-    screen.act(Action::Use(ItemSlot(1), Target::None));
+    screen.act(Action::Use(ItemSlot::of::<1>(), Target::None));
     let (_, ghost) = portrait(&mut screen, "portrait_ghost");
     let is_same = plain.iter().zip(ghost).all(|(a, b)| a.abs_diff(b) <= 12);
     expect_that((plain, ghost), is_same, "a ghost has its colours there");
     wait(&mut screen, 300);
-    screen.act(Action::Use(ItemSlot(0), Target::None));
+    screen.act(Action::Use(ItemSlot::of::<0>(), Target::None));
     wait(&mut screen, 60);
     let images = named(&screen, "juggernaut").into_iter();
     let image = images.into_iter().find(|&id| id != own).expect("an image");

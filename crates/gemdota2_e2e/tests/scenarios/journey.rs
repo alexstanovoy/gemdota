@@ -13,7 +13,7 @@ use gemdota2_particles as fx;
 use gemdota2_testkit::{Client, Expected, Install, Server, expect};
 use gemdota2_ui::{Pointer, PointerEvent};
 
-const LOCAL: SlotId = SlotId(0);
+const LOCAL: SlotId = SlotId::of::<0>();
 const SPELL: AbilityId = AbilityId::BERSERKERS_CALL;
 
 #[test]
@@ -46,8 +46,8 @@ fn join_chat_pick_move_attack_and_cast_through_the_live_presentation() {
         client.until("playing", |app| app.phase() == Phase::Playing);
     }
     let frame = player.frame();
-    let templates =
-        [LOCAL, SlotId(1)].map(|seat| frame.hero(seat).unwrap().observation().template.unwrap());
+    let templates = [LOCAL, SlotId::of::<1>()]
+        .map(|seat| frame.hero(seat).unwrap().observation().template.unwrap());
     ActorPack::cook(templates).deliver(&mut player);
     let mut reader = SceneReader::default();
     let baseline = player.app().next_scene(&mut reader).unwrap();
@@ -58,7 +58,7 @@ fn join_chat_pick_move_attack_and_cast_through_the_live_presentation() {
 
     let actor = move_and_strike(&mut player, &mut other);
     let stamp = player.frame().presented();
-    player.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+    player.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
     for _ in 0..4 {
         Client::step(&mut player, &mut other);
     }
@@ -98,10 +98,10 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
                 seq: 1,
                 unit: None,
                 order: Order::Move {
-                    target: Target::Pos(Vec2::from_ints(7120, 10560)),
+                    target: dotaoss_proto::NavTarget::Pos(Vec2::from_ints(7120, 10560)),
                 },
                 seen: Some(dotaoss_proto::Tick::new(1)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );
@@ -109,7 +109,7 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
 
     let now = player.now();
     let frame = player.app().sample(now).unwrap();
-    let enemy = frame.hero(SlotId(1)).unwrap();
+    let enemy = frame.hero(SlotId::of::<1>()).unwrap();
     let id = enemy.observation().id;
     let camera = overhead(enemy.observation().pos);
     let art = player.app().appearance(&enemy).unwrap();
@@ -138,10 +138,10 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
                 seq: 2,
                 unit: None,
                 order: Order::Attack {
-                    target: Target::Unit(id),
+                    target: dotaoss_proto::AttackTarget::Unit(id),
                 },
                 seen: Some(dotaoss_proto::Tick::new(1)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );
@@ -187,11 +187,11 @@ fn click_ability(player: &mut Client) {
                 seq: 4,
                 unit: None,
                 order: Order::Cast {
-                    slot: AbilitySlot(0),
+                    slot: AbilitySlot::of::<0>(),
                     target: Target::None,
                 },
                 seen: Some(dotaoss_proto::Tick::new(seen)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );

@@ -12,14 +12,14 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = player.frame().presented();
-    player.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+    player.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
     for _ in 0..4 {
         Client::step(&mut player, &mut other);
     }
     let at = player.now();
     let frame = player.app().sample(at).unwrap();
     let mut hud = bar(frame
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .abilities
@@ -100,7 +100,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
             2,
             cast,
             Order::Cast {
-                slot: AbilitySlot(0),
+                slot: AbilitySlot::of::<0>(),
                 target: Target::None,
             },
         ),
@@ -108,7 +108,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
             3,
             walk,
             Order::Move {
-                target: Target::Pos(Vec2::from_ints(7104, 10560)),
+                target: dotaoss_proto::NavTarget::Pos(Vec2::from_ints(7104, 10560)),
             },
         ),
     ] {
@@ -120,7 +120,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
                 &ClientMsg::Order {
                     seq,
                     unit: None,
-                    queue: false,
+                    queue: dotaoss_proto::QueueMode::Now,
                     seen: Some(dotaoss_proto::Tick::new(seen)),
                     order,
                 },

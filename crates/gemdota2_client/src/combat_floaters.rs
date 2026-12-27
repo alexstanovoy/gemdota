@@ -740,7 +740,7 @@ mod tests {
     }
 
     const OWN: EntityId = EntityId::new(3, 0);
-    const SEAT: SlotId = SlotId(2);
+    const SEAT: SlotId = SlotId::of::<2>();
 
     fn owner_of(id: EntityId) -> Option<(Option<SlotId>, Team)> {
         Some(if id == OWN {
@@ -1185,8 +1185,8 @@ mod tests {
     fn known(id: EntityId) -> Option<(Option<SlotId>, Team)> {
         match id.index() {
             // The hero of the seat and what it summoned.
-            1 | 2 => Some((Some(SlotId(0)), Team::Radiant)),
-            3 => Some((Some(SlotId(5)), Team::Dire)),
+            1 | 2 => Some((Some(SlotId::of::<0>()), Team::Radiant)),
+            3 => Some((Some(SlotId::of::<5>()), Team::Dire)),
             _ => None,
         }
     }
@@ -1194,8 +1194,8 @@ mod tests {
     #[test]
     fn the_player_sees_the_damage_of_their_own_units_and_a_spectator_all_of_it() {
         let own = Audience {
-            hitter: Some(SlotId(0)),
-            earner: Some(SlotId(0)),
+            hitter: Some(SlotId::of::<0>()),
+            earner: Some(SlotId::of::<0>()),
             damage: true,
         };
         let spectator = Audience {

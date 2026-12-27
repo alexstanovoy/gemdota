@@ -155,7 +155,7 @@ fn place(players: &mut [Client; 2], side: usize, item: ItemId, to: [i32; 2]) {
         let mut items = unit.expect("the own hero").items.iter();
         items.position(|own| own.is_some_and(|own| own.id == item))
     };
-    let slot = ItemSlot(slot.expect("the ward in the bag") as u8);
+    let slot = ItemSlot::new(slot.expect("the ward in the bag") as u8).expect("item slot");
     let target = Target::Pos(at(spot(side, to)));
     order(&mut players[side], Action::Use(slot, target));
     wait(players, PLACE_TICKS);
@@ -268,7 +268,12 @@ fn play(path: &Path, flies: bool) -> [u32; BITES.len()] {
             let caller = units.find(|unit| unit.hero == Some(hero(own)));
             slot_of(caller.expect("the own hero"), summons)
         };
-        setup(player, Cheat::LearnAbility { slot: slot.0 });
+        setup(
+            player,
+            Cheat::LearnAbility {
+                slot: dotaoss_proto::AbilityListIndex::new(slot.index()).expect("ability index"),
+            },
+        );
     }
     for side in [0, 1] {
         for (item, to) in WARDS {

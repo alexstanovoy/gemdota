@@ -77,9 +77,13 @@ impl LocalConfig {
     /// Full 5v5 10-hero All Pick match on the full `dota` map (5 Radiant + 5 Dire heroes).
     #[must_use]
     pub fn all_pick_5v5(heroes: [HeroId; 10], player_name: impl Into<String>) -> Self {
-        let picks = heroes.iter().enumerate().map(|(slot, &hero)| Pick {
-            slot: SlotId(slot as u8),
-            team: if slot < 5 { Team::Radiant } else { Team::Dire },
+        let picks = SlotId::all().zip(heroes).map(|(slot, hero)| Pick {
+            slot,
+            team: if slot.index() < 5 {
+                Team::Radiant
+            } else {
+                Team::Dire
+            },
             hero,
         });
         Self {
@@ -89,7 +93,7 @@ impl LocalConfig {
     }
 
     fn alone(map: MapId, preset: RulePreset, hero: HeroId, player_name: String) -> Self {
-        let (slot, team) = (SlotId(0), Team::Radiant);
+        let (slot, team) = (SlotId::of::<0>(), Team::Radiant);
         Self {
             map,
             preset,
@@ -311,13 +315,36 @@ impl LocalSession {
                         seen,
                         queue,
                     } if self.pending_orders.len() < dotaoss_proto::limits::MAX_ORDERS_PER_TICK => {
-                        self.pending_orders.push(OutgoingOrder {
-                            seq: *seq,
-                            unit: *unit,
-                            order: order.clone(),
-                            seen: seen.unwrap_or(Tick::ZERO),
-                            queue: *queue,
-                        });
+                        self.pending_orders.push(OutgoingOrder::unit(
+                            *seq,
+                            *unit,
+                            *order,
+                            seen.unwrap_or(Tick::ZERO),
+                            *queue,
+                        ));
+                    }
+                    ClientMsg::SeatOrder { seq, order, seen }
+                        if self.pending_orders.len()
+                            < dotaoss_proto::limits::MAX_ORDERS_PER_TICK =>
+                    {
+                        self.pending_orders.push(OutgoingOrder::seat(
+                            *seq,
+                            *order,
+                            seen.unwrap_or(Tick::ZERO),
+                        ));
+                    }
+                    ClientMsg::Cheat {
+                        seq,
+                        unit,
+                        cheat,
+                        seen,
+                    } if self.pending_orders.len() < dotaoss_proto::limits::MAX_ORDERS_PER_TICK => {
+                        self.pending_orders.push(OutgoingOrder::cheat(
+                            *seq,
+                            *unit,
+                            **cheat,
+                            seen.unwrap_or(Tick::ZERO),
+                        ));
                     }
                     ClientMsg::Say(line) if self.pending_lines.len() < MAX_LINES_PER_TICK => {
                         self.pending_lines.push(line.clone());

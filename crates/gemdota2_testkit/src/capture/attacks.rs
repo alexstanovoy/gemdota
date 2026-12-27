@@ -6,8 +6,7 @@
 use super::{CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameSpec};
 use crate::{Client, Server, capture::cases::MID_CENTER};
 use dotaoss_proto::{
-    Cheat, EntityId, HeroId, Target, Team, Ticks, UnitActionPhase, UnitKind, UnitView, Vec2,
-    WorldView,
+    Cheat, EntityId, HeroId, Target, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
@@ -517,7 +516,7 @@ impl AttackStage {
                     radiant,
                     Cheat::Stun {
                         target: Target::Unit(creep),
-                        ticks: Ticks::new(STUN_TICKS),
+                        ticks: dotaoss_proto::ModifierTicks::new(STUN_TICKS).expect("stun ticks"),
                     },
                 );
                 settle(radiant, dire);

@@ -31,7 +31,7 @@ fn project_unit_px(
     let hero_pos = snap
         .frame
         .as_ref()
-        .and_then(|f| f.hero(SlotId(0)))
+        .and_then(|f| f.hero(SlotId::of::<0>()))
         .map(|h| h.observation().pos);
     let cam = client
         .camera()
@@ -112,7 +112,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
     let (sf_id, sf_pos, stamp0) = {
         let snap = client.session().snapshot(t0);
         let f = snap.frame.as_ref().expect("frame");
-        let h = f.hero(SlotId(0)).expect("SF");
+        let h = f.hero(SlotId::of::<0>()).expect("SF");
         (h.observation().id, h.observation().pos, f.presented())
     };
 
@@ -291,7 +291,8 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
         snap.frame.as_ref().and_then(|f| {
             f.units().find_map(|u| {
                 let o = u.observation();
-                (o.kind == UnitKind::Courier && o.owner == Some(SlotId(0))).then_some((o.id, o.pos))
+                (o.kind == UnitKind::Courier && o.owner == Some(SlotId::of::<0>()))
+                    .then_some((o.id, o.pos))
             })
         })
     } {
@@ -515,7 +516,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
             .units()
             .find(|u| {
                 u.observation().kind == UnitKind::Tower
-                    && !f.unit_controllable_by(u.observation(), SlotId(0))
+                    && !f.unit_controllable_by(u.observation(), SlotId::of::<0>())
             })
             .expect("uncontrollable tower");
         (dt.observation().id, dt.observation().pos, f.presented())
@@ -749,7 +750,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
             ..gemdota2_assets::UnitCombatMeta::default()
         },
     );
-    let sf_sample = frame.hero(SlotId(0)).expect("SF");
+    let sf_sample = frame.hero(SlotId::of::<0>()).expect("SF");
     let ring_r = unit_ring_radius(sf_sample.observation(), &combat_meta);
     let world_overlay = overlay_stage
         .refresh(
@@ -759,7 +760,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                 terrain: client.terrain(),
                 viewport: [1280, 720],
                 viewer_team: Some(dotaoss_proto::Team::Radiant),
-                seat: Some(SlotId(0)),
+                seat: Some(SlotId::of::<0>()),
                 hovered_unit: Some(enemy_id),
                 active_unit: snap.selected_unit,
                 marquee: Some([box_min, box_max]),
@@ -1072,7 +1073,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         let snap = client.session().snapshot(t0);
         let f = snap.frame.as_ref().expect("frame");
         (
-            f.hero(SlotId(0)).expect("SF").observation().pos,
+            f.hero(SlotId::of::<0>()).expect("SF").observation().pos,
             f.presented(),
         )
     };
@@ -1199,7 +1200,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         let snap = r_client.session().snapshot(rt0);
         let f = snap.frame.as_ref().expect("frame");
         (
-            f.hero(SlotId(0)).expect("SF").observation().pos,
+            f.hero(SlotId::of::<0>()).expect("SF").observation().pos,
             f.presented(),
         )
     };
@@ -1364,7 +1365,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                 terrain: &terrain,
                 viewport: [1280, 720],
                 viewer_team: Some(dotaoss_proto::Team::Radiant),
-                seat: Some(SlotId(0)),
+                seat: Some(SlotId::of::<0>()),
                 hovered_unit: None,
                 active_unit: None,
                 marquee: None,
@@ -1773,7 +1774,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
     ));
     rad.act(Input::Play(
         st0,
-        Action::Learn(dotaoss_proto::AbilitySlot(0)),
+        Action::Learn(dotaoss_proto::AbilitySlot::of::<0>()),
     ));
     for _ in 0..4 {
         gemdota2_testkit::Client::step(&mut rad, &mut dire);
@@ -1789,7 +1790,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
     rad.act(Input::Play(
         st_cast,
         Action::Cast(
-            dotaoss_proto::AbilitySlot(0),
+            dotaoss_proto::AbilitySlot::of::<0>(),
             dotaoss_proto::Target::Unit(axe_id),
         ),
     ));
@@ -1811,7 +1812,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
                 terrain: &terrain,
                 viewport: [1920, 1080],
                 viewer_team: Some(dotaoss_proto::Team::Radiant),
-                seat: Some(SlotId(0)),
+                seat: Some(SlotId::of::<0>()),
                 hovered_unit: None,
                 active_unit: None,
                 marquee: None,
@@ -1855,7 +1856,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             terrain: &terrain,
             viewport: [1920, 1080],
             viewer_team: Some(dotaoss_proto::Team::Radiant),
-            seat: Some(SlotId(0)),
+            seat: Some(SlotId::of::<0>()),
             hovered_unit: None,
             active_unit: None,
             marquee: None,

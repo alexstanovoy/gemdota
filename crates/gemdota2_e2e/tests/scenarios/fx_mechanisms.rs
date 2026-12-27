@@ -175,7 +175,7 @@ fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
         .iter()
         .position(|ab| dotaoss_core::ability_def(ab.id).is_some_and(|d| d.key == key))
         .unwrap_or_else(|| panic!("missing ability {key}"));
-    AbilitySlot(u8::try_from(idx).expect("slot fits u8"))
+    AbilitySlot::new(u8::try_from(idx).expect("slot fits u8")).expect("valid slot")
 }
 
 fn item_slot_of(hero: &UnitView, key: &str) -> ItemSlot {
@@ -185,7 +185,7 @@ fn item_slot_of(hero: &UnitView, key: &str) -> ItemSlot {
         .iter()
         .position(|it| it.as_ref().map(|it| it.id) == Some(want))
         .unwrap_or_else(|| panic!("missing item {key}"));
-    ItemSlot(u8::try_from(idx).expect("item slot fits u8"))
+    ItemSlot::new(u8::try_from(idx).expect("item slot fits u8")).expect("valid slot")
 }
 
 fn give_item(player: &mut Client, other: &mut Client, key: &str) {
@@ -1045,10 +1045,13 @@ fn record_scepter_backpack_round_trip() -> Recorded {
                     unit_by_key(c, "npc_dota_hero_sven"),
                     "item_ultimate_scepter",
                 );
-                order(c, Action::MoveItem(slot, ItemSlot(6)));
+                order(c, Action::MoveItem(slot, ItemSlot::of::<6>()));
             }
             if tick == 30 {
-                order(c, Action::MoveItem(ItemSlot(6), ItemSlot(0)));
+                order(
+                    c,
+                    Action::MoveItem(ItemSlot::of::<6>(), ItemSlot::of::<0>()),
+                );
             }
         },
     )

@@ -1,4 +1,7 @@
-use dotaoss_proto::{AbilitySlot, Order, Target, Team, Vec2, WorldView};
+use dotaoss_proto::{
+    AbilitySlot, AttackTarget, NavTarget, Order, QueueMode, RecordedOrder, Target, Team, Vec2,
+    WorldView,
+};
 use gemdota2_engine::api::{Action, AppError, Clock, Input, InputError, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, reconnect_app, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, expect};
@@ -16,7 +19,7 @@ fn a_new_feed_invalidates_presented_input_even_at_the_same_tick() {
     let displayed = app.sample(at).unwrap().presented();
     reconnect_app(&mut app, at).unwrap();
     ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
-    let action = Action::Cast(AbilitySlot(0), Target::None);
+    let action = Action::Cast(AbilitySlot::of::<0>(), Target::None);
     app.push_input(at, Input::Play(displayed, action)).unwrap();
     expect(
         app.advance_to(at, |_| {}).err(),
@@ -34,18 +37,26 @@ fn pointer_commands_preserve_the_exact_aim() {
         Action::Move(spot).order(),
         Expected::owner(
             "move to clicked location",
-            Order::Move {
-                target: Target::Pos(spot),
-            },
+            Ok(RecordedOrder::unit(
+                None,
+                Order::Move {
+                    target: NavTarget::Pos(spot),
+                },
+                QueueMode::Now,
+            )),
         ),
     );
     expect(
         Action::Attack(Target::Pos(spot)).order(),
         Expected::owner(
             "attack the clicked location",
-            Order::Attack {
-                target: Target::Pos(spot),
-            },
+            Ok(RecordedOrder::unit(
+                None,
+                Order::Attack {
+                    target: AttackTarget::Pos(spot),
+                },
+                QueueMode::Now,
+            )),
         ),
     );
 }
@@ -62,14 +73,14 @@ fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
     let mut view = player.frame().snapshot().clone();
     ingest_tick(&mut app, at, view.clone(), vec![], |_| {}).unwrap();
     let stamp = app.sample(at).unwrap().presented();
-    let own = view.player(SlotId(0)).unwrap().unit.unwrap();
+    let own = view.player(SlotId::of::<0>()).unwrap().unit.unwrap();
     let unit = view.units.iter_mut().find(|u| u.id == own).unwrap();
     unit.ability_layout_epoch += 2;
     view.tick = view.tick.next().unwrap();
     ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
     app.push_input(
         at,
-        Input::Play(stamp, Action::Cast(AbilitySlot(0), Target::None)),
+        Input::Play(stamp, Action::Cast(AbilitySlot::of::<0>(), Target::None)),
     )
     .unwrap();
     expect(
@@ -106,7 +117,7 @@ fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders(
     let trace = frame
         .picker(&camera, [1120, 500], Fixed::from_int(512))
         .unwrap();
-    let move_order = trace.context(SlotId(0), AllyClick::Follow).unwrap();
+    let move_order = trace.context(SlotId::of::<0>(), AllyClick::Follow).unwrap();
     let attack = trace.attack().unwrap().with_shift();
     let stamp = frame.presented();
     let far = overhead(Vec2::from_ints(32760, 0));
@@ -117,17 +128,31 @@ fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders(
             .ground(),
         Expected::contract("beyond signed Q16.16 must not wrap", Err(PickError::Range)),
     );
-    let target = Target::Pos(Vec2::from_ints(7184, 10580));
+    let spot = Vec2::from_ints(7184, 10580);
     for (seq, input, order, queue) in [
-        (1, move_order, Order::Move { target }, false),
-        (2, attack, Order::Attack { target }, true),
+        (
+            1,
+            move_order,
+            Order::Move {
+                target: NavTarget::Pos(spot),
+            },
+            QueueMode::Now,
+        ),
+        (
+            2,
+            attack,
+            Order::Attack {
+                target: AttackTarget::Pos(spot),
+            },
+            QueueMode::Append,
+        ),
         (
             3,
-            Input::Play(stamp, Action::Learn(AbilitySlot(0))).with_shift(),
+            Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())).with_shift(),
             Order::Learn {
-                slot: AbilitySlot(0),
+                slot: AbilitySlot::of::<0>(),
             },
-            false,
+            QueueMode::Now,
         ),
     ] {
         let output = player.act(input);
@@ -154,12 +179,20 @@ fn stop_and_hold_have_distinct_no_target_orders() {
         Expected::contract(
             "dotaoss_proto movement and attack at nothing",
             [
-                Order::Move {
-                    target: Target::None,
-                },
-                Order::Attack {
-                    target: Target::None,
-                },
+                Ok(RecordedOrder::unit(
+                    None,
+                    Order::Move {
+                        target: NavTarget::None,
+                    },
+                    QueueMode::Now,
+                )),
+                Ok(RecordedOrder::unit(
+                    None,
+                    Order::Attack {
+                        target: AttackTarget::None,
+                    },
+                    QueueMode::Now,
+                )),
             ],
         ),
     );

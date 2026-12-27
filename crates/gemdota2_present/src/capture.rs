@@ -1598,14 +1598,15 @@ fn prepare_capture_scene_cpu(
                 t1,
                 ServerMsg::Welcome {
                     player_id: PlayerId(1),
-                    slot: Some(SlotId(0)),
+                    slot: Some(SlotId::of::<0>()),
                     tick_rate: 30,
                     mode: TickMode::Realtime,
                     rejoin: SeatKey([0u8; 32]),
                 },
             )?;
             let mut slots = Vec::with_capacity(10);
-            for i in 0..10_u8 {
+            for slot in SlotId::all() {
+                let i = slot.index();
                 let team = if i < 5 { Team::Radiant } else { Team::Dire };
                 let picked = match i {
                     1 => dotaoss_core::HEROES.get(1).map(|h| h.id),
@@ -1615,7 +1616,7 @@ fn prepare_capture_scene_cpu(
                     _ => None,
                 };
                 slots.push(LobbySlot {
-                    slot: SlotId(i),
+                    slot,
                     team,
                     name: format!("Player{}", i + 1),
                     role: Some(Role::Player),
@@ -1631,8 +1632,8 @@ fn prepare_capture_scene_cpu(
                         team: Team::Radiant,
                     },
                     first_pick: Team::Radiant,
-                    radiant_captain: Some(SlotId(0)),
-                    dire_captain: Some(SlotId(5)),
+                    radiant_captain: Some(SlotId::of::<0>()),
+                    dire_captain: Some(SlotId::of::<5>()),
                     bans: Vec::new(),
                     radiant_picks: Vec::new(),
                     dire_picks: Vec::new(),
@@ -1660,7 +1661,7 @@ fn prepare_capture_scene_cpu(
                 t3,
                 ServerMsg::Heard(Heard {
                     tick: None,
-                    from: Speaker::Seat(SlotId(1)),
+                    from: Speaker::Seat(SlotId::of::<1>()),
                     line: Line {
                         to: Audience::Team,
                         body: Body::Text("Heading offlane, any support?".into()),
@@ -1672,7 +1673,7 @@ fn prepare_capture_scene_cpu(
                 t4,
                 ServerMsg::Heard(Heard {
                     tick: None,
-                    from: Speaker::Seat(SlotId(2)),
+                    from: Speaker::Seat(SlotId::of::<2>()),
                     line: Line {
                         to: Audience::Team,
                         body: Body::Text("Got you covered, picking now.".into()),
@@ -1749,7 +1750,7 @@ fn prepare_capture_scene_cpu(
                     .as_ref()
                     .ok_or_else(|| PresentError::Capture("missing live hero demo frame".into()))?;
                 let pos = f
-                    .hero(SlotId(0))
+                    .hero(SlotId::of::<0>())
                     .ok_or_else(|| PresentError::Capture("missing local demo hero".into()))?
                     .observation()
                     .pos;
@@ -1833,7 +1834,9 @@ fn aim_camera(
 ) -> Result<(), PresentError> {
     match camera {
         CameraTarget::FocusSeat(seat) => {
-            presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
+            let slot = SlotId::new(seat)
+                .ok_or_else(|| PresentError::Capture(format!("invalid seat {seat}")))?;
+            presenter.input(at, Input::Focus(Some(slot)))?;
             presenter.center_on_hero(at);
         }
         CameraTarget::FocusPoint([x, y]) => {

@@ -24,7 +24,7 @@ fn owned(names: &[&str]) -> Vec<String> {
 impl Stage {
     fn row(&mut self, slot: u8) -> &mut PlayerView {
         let mut rows = self.view().players.iter_mut();
-        let row = rows.find(|row| row.slot == SlotId(slot));
+        let row = rows.find(|row| row.slot == SlotId::new(slot).expect("valid slot"));
         row.expect("a seat on the board")
     }
 
@@ -53,7 +53,7 @@ impl Stage {
     /// Give Lina's side another hero, which nobody of the player's side has seen.
     fn call_up_axe(&mut self) {
         let row = PlayerView {
-            slot: SlotId(AXE),
+            slot: SlotId::new(AXE).expect("valid slot"),
             hero: HeroId::AXE,
             ..self.row(LINA).clone()
         };
@@ -106,7 +106,7 @@ impl Stage {
 fn a_hero_that_lands_out_of_the_fog_is_not_heard_to_leave_where_it_was_last_seen() {
     let mut stage = Stage::open();
     let landed = || EventKind::Teleported {
-        slot: SlotId(LINA),
+        slot: SlotId::new(LINA).expect("valid slot"),
         landed: true,
     };
     stage.appear(150, 150);
@@ -133,7 +133,7 @@ fn a_hero_that_lands_out_of_the_fog_is_not_heard_to_leave_where_it_was_last_seen
 fn a_scroll_of_the_enemy_is_heard_wherever_its_far_end_is_told() {
     let mut stage = Stage::open();
     let scroll = TeleportView {
-        slot: SlotId(LINA),
+        slot: SlotId::new(LINA).expect("valid slot"),
         team: Team::Dire,
         building: stage.tower,
         destination: beside(&stage.hero, 150, 150),
@@ -215,7 +215,9 @@ fn a_hero_that_returned_unseen_says_nothing_where_its_body_lay() {
         if back != "never" {
             stage.row(LINA).respawn_left = Ticks::ZERO;
         }
-        let paid = EventKind::BoughtBack { slot: SlotId(LINA) };
+        let paid = EventKind::BoughtBack {
+            slot: SlotId::new(LINA).expect("valid slot"),
+        };
         stage.raised((back == "bought").then_some(paid), 30);
         // A spell she left behind takes the player's hero.
         let hero = stage.hero.id;

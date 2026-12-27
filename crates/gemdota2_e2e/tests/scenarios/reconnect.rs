@@ -191,7 +191,10 @@ impl Host {
     fn place(&mut self) -> Vec2 {
         let at = self.pass(1);
         let shown = self.presenter.match_snapshot(at);
-        let hero = shown.frame.as_ref().and_then(|frame| frame.hero(SlotId(0)));
+        let hero = shown
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.hero(SlotId::of::<0>()));
         hero.expect("the hero is there").position()
     }
 
@@ -221,7 +224,7 @@ fn dock(menu: &Ui) -> Vec<&'static str> {
     buttons
 }
 
-const BACK: (Option<SlotId>, Phase) = (Some(SlotId(0)), Phase::Playing);
+const BACK: (Option<SlotId>, Phase) = (Some(SlotId::of::<0>()), Phase::Playing);
 const WAY_BACK: [&str; 2] = ["ReconnectButton", "AbandonButton"];
 
 fn play(server: &Server, host: &mut Host) -> Client {
@@ -967,7 +970,7 @@ fn played(way: Way, writes: bool, documents: u32) -> (Vec<String>, Vec2) {
     let levels = Action::Setup(Cheat::Levels { count: 5 });
     host.order(levels).expect("levels");
     steps(&mut host, &mut right, 2);
-    host.order(Action::Learn(dotaoss_proto::AbilitySlot(0)))
+    host.order(Action::Learn(dotaoss_proto::AbilitySlot::of::<0>()))
         .expect("learn");
     host.order(Action::Move(Vec2::ZERO)).expect("walk");
     steps(&mut host, &mut right, 30);
@@ -1563,7 +1566,11 @@ mod on_a_screen {
     fn shown(screen: &Screen) -> (u64, u64, Input) {
         let shown = screen.presenter.match_snapshot(at(screen.now));
         let frame = shown.frame.as_ref().expect("a match");
-        let hero = frame.hero(SlotId(0)).expect("the hero").observation().id;
+        let hero = frame
+            .hero(SlotId::of::<0>())
+            .expect("the hero")
+            .observation()
+            .id;
         let header = frame.header();
         let select = Input::Select(frame.presented(), hero);
         (header.epoch, header.sequence, select)

@@ -657,7 +657,7 @@ fn unit_damage_armor(unit: &UnitView, rate: TickRate) -> hud::UnitDamageArmor {
             .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
     });
     let int_mr_tenths = round_div(
-        i64::from(dotaoss_core::intelligence_magic_resist_bp(attrs)),
+        i64::from(dotaoss_core::MagicResist::of_intelligence(attrs.intelligence).to_basis_points()),
         10,
     );
 
@@ -1111,7 +1111,12 @@ pub fn item_specials_from_core(
                 )))],
             );
         }
-        let charges = if def.max_charges > 0 {
+        let charge_restore = item_charge_restore(def);
+        let charges = if let Some((max_charges, _)) = charge_restore
+            && max_charges > 0
+        {
+            max_charges
+        } else if def.max_charges > 0 {
             def.max_charges
         } else {
             def.charges
@@ -1123,12 +1128,12 @@ pub fn item_specials_from_core(
                 alloc::vec![Arc::from(charges.to_string())],
             );
         }
-        if def.charge_restore_ticks > 0 {
+        if let Some((_, restore_ticks)) = charge_restore {
             push_unique_special(
                 &mut out,
                 "abilitychargerestoretime",
                 alloc::vec![Arc::from(format_tenths(ticks_to_tenths(
-                    def.charge_restore_ticks,
+                    restore_ticks,
                     rate,
                 )))],
             );
@@ -1643,13 +1648,32 @@ fn affected_units(team: Option<TargetTeam>, types: UnitTargets) -> Option<&'stat
     Some(units)
 }
 
+/// Maximum charge count and restore period for items that passively regain charges over time.
+/// Covers generic charge-pool items (`charge_restore_ticks`) as well as items whose recharge clock
+/// lives in their specialized effect or barrier descriptor.
+pub(super) fn item_charge_restore(def: &dotaoss_core::ItemDef) -> Option<(u8, u32)> {
+    if def.charge_restore_ticks > 0 {
+        Some((def.max_charges, def.charge_restore_ticks))
+    } else if let dotaoss_core::UseSpec::HolyLocket(spec) = def.effect
+        && spec.recharge_ticks > 0
+    {
+        Some((def.cast_charges, spec.recharge_ticks))
+    } else if let Some(barrier) = def.charge_barrier
+        && barrier.recharge_ticks > 0
+    {
+        Some((barrier.max_charges, barrier.recharge_ticks))
+    } else {
+        None
+    }
+}
+
 /// Whether an item displays a header cooldown in `CurrentItemCosts`.
 /// Charge-restoring items and toggle items whose cooldown comes solely from `toggle_cooldown`
 /// carry no `AbilityCooldown` in Dota 7029 and omit the header cooldown, while toggle items with
 /// a real `AbilityCooldown` keep it.
 fn item_has_header_cooldown(def: &dotaoss_core::ItemDef) -> bool {
     def.cooldown > 0
-        && def.charge_restore_ticks == 0
+        && item_charge_restore(def).is_none()
         && !(def.behavior.has(Behavior::TOGGLE)
             && def.values.iter().any(|&(k, _)| k == "toggle_cooldown"))
 }
@@ -2091,24 +2115,18 @@ pub(super) fn effect_stat_hundredths(prop: &str, s: &EffectStat) -> Option<i64> 
     let d = &s.delta;
     let fx100 = |f: Fixed| (i64::from(f.raw) * 100) >> 16;
     let val = match prop {
-        "MOVESPEED_BONUS_PERCENTAGE" => {
-            i64::from(d.move_speed_pct) * 100 + i64::from(d.move_speed_bp) + fx100(s.pace)
-        }
+        "MOVESPEED_BONUS_PERCENTAGE" => i64::from(d.move_speed_bp) + fx100(s.pace),
         "MOVESPEED_BONUS_CONSTANT" => i64::from(d.move_speed) * 100,
         "ATTACKSPEED_BONUS_CONSTANT" => i64::from(d.attack_speed) * 100 + fx100(s.attack_speed),
         "PHYSICAL_ARMOR_BONUS" => i64::from(d.armor_tenths) * 10,
         "PHYSICAL_ARMOR_TOTAL_PERCENTAGE" => i64::from(d.total_armor_pct) * 100,
         "PREATTACK_BONUS_DAMAGE" => i64::from(d.damage) * 100,
-        "BASEDAMAGEOUTGOING_PERCENTAGE" => i64::from(d.damage_pct) * 100,
+        "BASEDAMAGEOUTGOING_PERCENTAGE" => i64::from(d.damage_bp),
         "DAMAGEOUTGOING_PERCENTAGE" | "TOTALDAMAGEOUTGOING_PERCENTAGE" => {
             i64::from(d.outgoing_damage_pct) * 100
         }
-        "INCOMING_DAMAGE_PERCENTAGE" => {
-            i64::from(d.incoming_damage_pct) * 100 + i64::from(d.incoming_damage_bp)
-        }
-        "HEALTH_REGEN_CONSTANT" => {
-            i64::from(d.hp_regen_tenths) * 10 + i64::from(d.hp_regen_hundredths) + fx100(s.hp_regen)
-        }
+        "INCOMING_DAMAGE_PERCENTAGE" => i64::from(d.incoming_damage_bp),
+        "HEALTH_REGEN_CONSTANT" => i64::from(d.hp_regen_hundredths) + fx100(s.hp_regen),
         "HEALTH_REGEN_PERCENTAGE" => i64::from(d.hp_regen_pct),
         "MANA_REGEN_CONSTANT" | "MANA_REGEN_TOTAL_PERCENTAGE" => i64::from(d.mana_regen_hundredths),
         "MAGICAL_RESISTANCE_BONUS" | "MAGICAL_RESISTANCE_DECREPIFY_UNIQUE" => {
@@ -2376,7 +2394,7 @@ mod tests {
             attributes: Attributes::all(20),
             primary: Some(Attribute::Strength),
             hero: None,
-            owner: Some(SlotId(0)),
+            owner: Some(SlotId::of::<0>()),
             level: 6,
             abilities,
             items: Vec::new(),
@@ -2415,6 +2433,7 @@ mod tests {
             template: None,
             objective_ready: None,
             deny: None,
+            hidden_abilities: Vec::new(),
         }
     }
 

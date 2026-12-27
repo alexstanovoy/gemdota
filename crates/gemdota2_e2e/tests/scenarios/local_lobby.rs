@@ -5,8 +5,8 @@ use dotaoss_proto::{
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_testkit::{Client, Expected, Server, expect};
 
-const ME: SlotId = SlotId(0);
-const FIRST: AbilitySlot = AbilitySlot(0);
+const ME: SlotId = SlotId::of::<0>();
+const FIRST: AbilitySlot = AbilitySlot::of::<0>();
 
 fn play(client: &mut Client, seq: u32, action: Action, expected: Order) {
     let frame = client.frame();
@@ -28,7 +28,7 @@ fn play(client: &mut Client, seq: u32, action: Action, expected: Order) {
                 unit: None,
                 order: expected,
                 seen: Some(dotaoss_proto::Tick::new(seen)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );
@@ -129,7 +129,7 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
         1,
         Action::Move(center),
         Order::Move {
-            target: Target::Pos(center),
+            target: dotaoss_proto::NavTarget::Pos(center),
         },
     );
     for _ in 0..8 {
@@ -139,12 +139,14 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
         player.frame().hero(ME).unwrap().transform().xy != start.xy,
         Expected::contract("unblocked move changes world position", true),
     );
-    let aim = Target::Pos(Vec2::from_ints(8192, 8192));
+    let aim = Vec2::from_ints(8192, 8192);
     play(
         &mut player,
         2,
-        Action::Attack(aim),
-        Order::Attack { target: aim },
+        Action::Attack(Target::Pos(aim)),
+        Order::Attack {
+            target: dotaoss_proto::AttackTarget::Pos(aim),
+        },
     );
     Client::step(&mut player, &mut opponent);
     play(
@@ -215,7 +217,7 @@ fn displayed_enemy_receives_a_targeted_melee_strike() {
     let [mut player, mut opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let frame = player.frame();
     let hero = frame.hero(ME).unwrap();
-    let enemy = frame.hero(SlotId(1)).unwrap();
+    let enemy = frame.hero(SlotId::of::<1>()).unwrap();
     let attacker = hero.observation().id;
     let victim = enemy.observation().id;
     expect(
@@ -225,12 +227,13 @@ fn displayed_enemy_receives_a_targeted_melee_strike() {
             (Vec2::from_ints(7104, 10560), Vec2::from_ints(7168, 10624)),
         ),
     );
-    let aim = Target::Unit(victim);
     play(
         &mut player,
         1,
-        Action::Attack(aim),
-        Order::Attack { target: aim },
+        Action::Attack(Target::Unit(victim)),
+        Order::Attack {
+            target: dotaoss_proto::AttackTarget::Unit(victim),
+        },
     );
     for _ in 0..player.app().rate().unwrap().per_second() {
         Client::step(&mut player, &mut opponent);
@@ -275,7 +278,7 @@ fn an_input_between_snapshot_and_events_uses_the_last_complete_record() {
         1,
         Action::Move(target),
         Order::Move {
-            target: Target::Pos(target),
+            target: dotaoss_proto::NavTarget::Pos(target),
         },
     );
     player.until("pending tick completion", |app| {
@@ -417,8 +420,8 @@ fn live_spectator_connects_and_switches_perspective_via_view_as() {
             opening.header().epoch,
             opening.presented(),
             opening.perspective(),
-            opening.hero(SlotId(0)).is_some(),
-            opening.hero(SlotId(1)).is_some(),
+            opening.hero(SlotId::of::<0>()).is_some(),
+            opening.hero(SlotId::of::<1>()).is_some(),
         )
     };
     expect(
@@ -463,7 +466,7 @@ fn live_spectator_connects_and_switches_perspective_via_view_as() {
         Expected::contract(
             "Perspective(Dire) sends ViewAs for Dire seat",
             vec![ClientMsg::ViewAs {
-                seat: Some(SlotId(1)),
+                seat: Some(dotaoss_proto::SeatSlot::of::<1>()),
             }],
         ),
     );
@@ -480,8 +483,8 @@ fn live_spectator_connects_and_switches_perspective_via_view_as() {
         (
             dire_frame.perspective(),
             dire_frame.header().epoch,
-            dire_frame.hero(SlotId(0)).is_none(),
-            dire_frame.hero(SlotId(1)).is_some(),
+            dire_frame.hero(SlotId::of::<0>()).is_none(),
+            dire_frame.hero(SlotId::of::<1>()).is_some(),
         )
     };
     let mut dire_baseline = false;
@@ -538,8 +541,8 @@ fn live_spectator_connects_and_switches_perspective_via_view_as() {
         (
             spec_frame.perspective(),
             spec_frame.header().epoch > epoch1,
-            spec_frame.hero(SlotId(0)).is_some(),
-            spec_frame.hero(SlotId(1)).is_some(),
+            spec_frame.hero(SlotId::of::<0>()).is_some(),
+            spec_frame.hero(SlotId::of::<1>()).is_some(),
         ),
         Expected::contract(
             "switching back to Spectator bumps epoch again and restores both heroes",

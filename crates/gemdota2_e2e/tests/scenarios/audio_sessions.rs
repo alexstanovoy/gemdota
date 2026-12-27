@@ -94,7 +94,7 @@ fn leap(ear: &mut Ear, tick: u32, frames: usize) -> usize {
     let at = ear.now();
     let seek = Input::Transport(Control::Seek(Tick::new(tick)));
     ear.client.input(at, seek).expect("go to that moment");
-    ear.watch(Some(SlotId(0)));
+    ear.watch(Some(SlotId::of::<0>()));
     listen(ear, frames)
 }
 

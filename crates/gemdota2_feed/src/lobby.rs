@@ -51,13 +51,14 @@ impl LobbyMode {
 
     /// The seats of both sides, those of the Radiant first.
     pub fn seats(self) -> impl Iterator<Item = (SlotId, Team)> {
-        (0..2 * self.side()).map(move |slot| {
-            let team = if slot < self.side() {
+        let side = self.side();
+        SlotId::all().take(usize::from(2 * side)).map(move |slot| {
+            let team = if slot.index() < side {
                 Team::Radiant
             } else {
                 Team::Dire
             };
-            (SlotId(slot), team)
+            (slot, team)
         })
     }
 }
@@ -148,7 +149,7 @@ impl Draft {
     /// Give a bot a hero that is still free.
     fn pick_for(&mut self, bot: SlotId, seed: u64) {
         let heroes = dotaoss_core::HEROES;
-        let first = local::splitmix64(seed ^ u64::from(bot.0)) as usize % heroes.len();
+        let first = local::splitmix64(seed ^ u64::from(bot.index())) as usize % heroes.len();
         let mut free = heroes[first..].iter().chain(&heroes[..first]);
         let picked = free.any(|hero| self.submit(bot, DraftAction::PickHero(hero.id)));
         // The clock gives a hero to who could not have one.
@@ -182,7 +183,7 @@ impl HostedLobby {
     ) -> Result<Self, MatchError> {
         let mut lobby = Self {
             settings,
-            seat: SlotId(0),
+            seat: SlotId::of::<0>(),
             player_name,
             seed: local::seed_at(at),
             draft: None,
@@ -200,7 +201,7 @@ impl HostedLobby {
     /// The same place on the other side.
     pub(crate) fn opposite_seat(&self) -> SlotId {
         let side = self.settings.mode.side();
-        SlotId((self.seat.0 + side) % (2 * side))
+        SlotId::new((self.seat.index() + side) % (2 * side)).unwrap_or(self.seat)
     }
 
     /// The match that everybody has picked for, once.
@@ -254,7 +255,7 @@ impl HostedLobby {
                 slot,
                 team,
                 name: match role {
-                    Some(Role::Bot) => format!("Bot {}", slot.0 + 1),
+                    Some(Role::Bot) => format!("Bot {}", slot.index() + 1),
                     Some(_) => self.player_name.clone(),
                     None => String::new(),
                 },
@@ -308,9 +309,10 @@ impl HostedLobby {
         if self.draft.is_some() {
             return Ok(());
         }
-        let is_dire = self.seat.0 >= self.settings.mode.side();
+        let is_dire = self.seat.index() >= self.settings.mode.side();
         if self.settings.mode != settings.mode {
-            self.seat = SlotId(if is_dire { settings.mode.side() } else { 0 });
+            let next = if is_dire { settings.mode.side() } else { 0 };
+            self.seat = SlotId::new(next).unwrap_or(SlotId::of::<0>());
         }
         self.settings = settings;
         self.seat_player(app, at, on_tick)
@@ -324,7 +326,7 @@ impl HostedLobby {
         at: Instant,
         on_tick: &mut impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        let is_there = seat.0 < 2 * self.settings.mode.side();
+        let is_there = seat.index() < 2 * self.settings.mode.side();
         if self.draft.is_some() || !is_there || seat == self.seat {
             return Ok(());
         }

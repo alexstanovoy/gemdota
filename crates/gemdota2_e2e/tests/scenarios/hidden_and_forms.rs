@@ -56,7 +56,7 @@ fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
         .iter()
         .position(|s| s.id == ab)
         .unwrap_or_else(|| panic!("{key} not on hero"));
-    AbilitySlot(idx as u8)
+    AbilitySlot::new(idx as u8).expect("valid slot")
 }
 
 struct HiddenAndFormsRecording {
@@ -110,7 +110,7 @@ fn recording() -> &'static HiddenAndFormsRecording {
             settle(&mut morph, &mut axe);
 
             let before_tick = morph.frame().header().tick;
-            let wave_slot = slot_of(&mut morph, SlotId(0), "morphling_waveform");
+            let wave_slot = slot_of(&mut morph, SlotId::of::<0>(), "morphling_waveform");
             order(
                 &mut morph,
                 Action::Cast(
@@ -124,14 +124,14 @@ fn recording() -> &'static HiddenAndFormsRecording {
             for _ in 0..80 {
                 Client::step(&mut morph, &mut axe);
                 let frame = morph.frame();
-                let hero = frame.hero(SlotId(0)).expect("morphling");
+                let hero = frame.hero(SlotId::of::<0>()).expect("morphling");
                 let in_wave = hero.observation().effects.iter().any(|e| e.id == wave_eff);
                 if in_wave && wave_tick.is_none() {
                     for _ in 0..4 {
                         Client::step(&mut morph, &mut axe);
                     }
                     let mid_frame = morph.frame();
-                    let mid_hero = mid_frame.hero(SlotId(0)).expect("morph mid");
+                    let mid_hero = mid_frame.hero(SlotId::of::<0>()).expect("morph mid");
                     if mid_hero
                         .observation()
                         .effects
@@ -159,14 +159,19 @@ fn recording() -> &'static HiddenAndFormsRecording {
             order(&mut morph, Action::Hold);
             order(&mut axe, Action::Hold);
             settle(&mut morph, &mut axe);
-            let axe_id = morph.frame().hero(SlotId(1)).expect("axe").observation().id;
-            let morph_slot = slot_of(&mut morph, SlotId(0), "morphling_replicate");
+            let axe_id = morph
+                .frame()
+                .hero(SlotId::of::<1>())
+                .expect("axe")
+                .observation()
+                .id;
+            let morph_slot = slot_of(&mut morph, SlotId::of::<0>(), "morphling_replicate");
             order(&mut morph, Action::Cast(morph_slot, Target::Unit(axe_id)));
             let mut swap_tick = None;
             for _ in 0..60 {
                 Client::step(&mut morph, &mut axe);
                 let frame = morph.frame();
-                let obs = frame.hero(SlotId(0)).expect("morph").observation();
+                let obs = frame.hero(SlotId::of::<0>()).expect("morph").observation();
                 if obs.effects.iter().any(|e| e.id == EffectId::MORPH) {
                     for _ in 0..10 {
                         Client::step(&mut morph, &mut axe);
@@ -178,7 +183,7 @@ fn recording() -> &'static HiddenAndFormsRecording {
             let swap_tick = swap_tick.expect("Morphling morphed into Axe");
 
             // Now cast REAL `morphling_morph_replicate` to toggle back to Morphling!
-            let toggle_slot = slot_of(&mut morph, SlotId(0), "morphling_morph_replicate");
+            let toggle_slot = slot_of(&mut morph, SlotId::of::<0>(), "morphling_morph_replicate");
             order(&mut morph, Action::Cast(toggle_slot, Target::None));
             for _ in 0..16 {
                 Client::step(&mut morph, &mut axe);
@@ -220,8 +225,8 @@ fn recording() -> &'static HiddenAndFormsRecording {
             settle(&mut storm, &mut void_s);
 
             let before_tick = storm.frame().header().tick;
-            let ball = slot_of(&mut storm, SlotId(0), "storm_spirit_ball_lightning");
-            let dissim = slot_of(&mut void_s, SlotId(1), "void_spirit_dissimilate");
+            let ball = slot_of(&mut storm, SlotId::of::<0>(), "storm_spirit_ball_lightning");
+            let dissim = slot_of(&mut void_s, SlotId::of::<1>(), "void_spirit_dissimilate");
             order(
                 &mut storm,
                 Action::Cast(ball, Target::Pos(Vec2::from_ints(base[0] + 340, base[1]))),
@@ -237,8 +242,11 @@ fn recording() -> &'static HiddenAndFormsRecording {
                 Client::step(&mut storm, &mut void_s);
                 let s_frame = storm.frame();
                 let v_frame = void_s.frame();
-                let s_obs = s_frame.hero(SlotId(0)).expect("storm").observation();
-                let v_obs = v_frame.hero(SlotId(1)).expect("void").observation();
+                let s_obs = s_frame
+                    .hero(SlotId::of::<0>())
+                    .expect("storm")
+                    .observation();
+                let v_obs = v_frame.hero(SlotId::of::<1>()).expect("void").observation();
                 if ball_tick.is_none() && s_obs.effects.iter().any(|e| e.id == ball_eff) {
                     ball_tick = Some(s_frame.header().tick);
                 }

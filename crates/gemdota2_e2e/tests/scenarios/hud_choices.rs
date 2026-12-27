@@ -39,7 +39,7 @@ fn upgrades(screen: &Screen) -> HeroUpgrades {
         .match_snapshot(super::screen::at(screen.now));
     let frame = seen.frame.as_ref().expect("a match is on");
     let mut players = frame.players().iter();
-    let own = players.find(|player| player.slot == SlotId(0));
+    let own = players.find(|player| player.slot == SlotId::of::<0>());
     own.and_then(|own| own.upgrades).expect("the own upgrades")
 }
 
@@ -266,7 +266,11 @@ fn a_choice_tells_its_values_in_white_once_the_ability_is_learned() {
         ink
     };
     let unlearned = ink_of_values(&mut screen, "upgrade_scepter_unlearned");
-    for slot in [0, 1, 2].map(AbilitySlot) {
+    for slot in [
+        AbilitySlot::of::<0>(),
+        AbilitySlot::of::<1>(),
+        AbilitySlot::of::<2>(),
+    ] {
         for _ in 0..4 {
             screen.act(Action::Learn(slot));
         }

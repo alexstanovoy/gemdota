@@ -343,7 +343,7 @@ fn quarters_followed(stride: u32) -> [i32; 4] {
     spec.replay_bytes = Some(replay);
     let mut watcher = Watcher::of(&spec);
     watcher.seek(spec.tick.next_multiple_of(stride));
-    watcher.send(Input::Focus(Some(SlotId(0))));
+    watcher.send(Input::Focus(Some(SlotId::of::<0>())));
     let now = at(watcher.nanos);
     watcher.presenter.camera_mut().set_follow(now, true, None);
     let mut last = watcher.look().view.eye[0];

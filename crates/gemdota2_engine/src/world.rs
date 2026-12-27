@@ -1707,12 +1707,14 @@ impl World {
             return Err(InputError::ChangedBinding);
         }
         Ok(RoutedOrder {
-            unit: None,
             seen: purchase.shown.tick,
-            queued: false,
-            order: dotaoss_proto::Order::Buy {
-                item: purchase.item,
-            },
+            order: dotaoss_proto::RecordedOrder::unit(
+                None,
+                dotaoss_proto::Order::Buy {
+                    item: purchase.item,
+                },
+                dotaoss_proto::QueueMode::Now,
+            ),
         })
     }
 
@@ -1735,7 +1737,10 @@ impl World {
         let index = self.displayed(stamp)?;
         let observed = &self.records[index].view;
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
-        if matches!(action, Action::Glyph | Action::Scan(_)) {
+        if matches!(
+            action,
+            Action::Glyph | Action::Scan(_) | Action::DropFromStash(_)
+        ) {
             if [observed, latest].iter().any(|v| {
                 v.player(slot)
                     .is_none_or(|p| Some(p.team) != self.scope.viewer)
@@ -1743,10 +1748,8 @@ impl World {
                 return Err(InputError::ChangedBinding);
             }
             return Ok(RoutedOrder {
-                unit: None,
                 seen: stamp.tick,
-                queued: false,
-                order: action.order(),
+                order: action.recorded(None, dotaoss_proto::QueueMode::Now)?,
             });
         }
         if action == Action::Buyback {
@@ -1756,10 +1759,8 @@ impl World {
                 return Err(InputError::ChangedBinding);
             }
             return Ok(RoutedOrder {
-                unit: None,
                 seen: stamp.tick,
-                queued: false,
-                order: action.order(),
+                order: action.recorded(None, dotaoss_proto::QueueMode::Now)?,
             });
         }
         if matches!(action, Action::Cheat(_) | Action::UnitCheat { .. }) {
@@ -1771,10 +1772,8 @@ impl World {
                     || observed.player(slot).and_then(|p| p.unit).is_none())
             {
                 return Ok(RoutedOrder {
-                    unit: None,
                     seen: stamp.tick,
-                    queued: false,
-                    order: action.order(),
+                    order: action.recorded(None, dotaoss_proto::QueueMode::Now)?,
                 });
             }
         }
@@ -1819,10 +1818,8 @@ impl World {
             }
         }
         Ok(RoutedOrder {
-            unit: wire_unit,
             seen: stamp.tick,
-            queued: false,
-            order: action.order(),
+            order: action.recorded(wire_unit, dotaoss_proto::QueueMode::Now)?,
         })
     }
 }
@@ -1969,7 +1966,15 @@ mod tests {
     fn orb_bearer(id: EntityId, abilities: &[dotaoss_proto::AbilityId]) -> UnitView {
         let abilities = abilities.iter().map(|&id| test_ability(id, 1)).collect();
         let kind = dotaoss_proto::UnitKind::Hero;
-        test_unit(id, kind, Team::Radiant, None, SlotId(0), abilities, vec![])
+        test_unit(
+            id,
+            kind,
+            Team::Radiant,
+            None,
+            SlotId::of::<0>(),
+            abilities,
+            vec![],
+        )
     }
 
     fn orb_cast(caster: EntityId, ability: dotaoss_proto::AbilityId) -> EventKind {
@@ -1995,7 +2000,7 @@ mod tests {
         let after = ticks.iter().map(|keys| {
             let is_told = viewer == Team::Radiant || keys.is_some();
             let player = test_player(
-                SlotId(0),
+                SlotId::of::<0>(),
                 Team::Radiant,
                 dotaoss_core::HEROES[0].id,
                 is_told.then_some(hero),
@@ -2088,7 +2093,7 @@ mod tests {
                 UnitKind::Tower,
                 Team::Radiant,
                 None,
-                SlotId(0),
+                SlotId::of::<0>(),
                 Vec::new(),
                 Vec::new(),
             );
@@ -2119,7 +2124,7 @@ mod tests {
             UnitKind::Tower,
             Team::Radiant,
             None,
-            SlotId(0),
+            SlotId::of::<0>(),
             Vec::new(),
             Vec::new(),
         );
@@ -2173,7 +2178,7 @@ mod tests {
             UnitKind::Hero,
             Team::Radiant,
             None,
-            SlotId(0),
+            SlotId::of::<0>(),
             Vec::new(),
             Vec::new(),
         );
@@ -2322,7 +2327,7 @@ mod tests {
                 UnitKind::Hero,
                 Team::Radiant,
                 None,
-                SlotId(0),
+                SlotId::of::<0>(),
                 Vec::new(),
                 Vec::new(),
             );
@@ -2469,7 +2474,15 @@ mod tests {
         let view = |tick, x| {
             let kind = dotaoss_proto::UnitKind::Hero;
             let id = EntityId::new(1, 1);
-            let mut unit = test_unit(id, kind, Team::Radiant, None, SlotId(0), vec![], vec![]);
+            let mut unit = test_unit(
+                id,
+                kind,
+                Team::Radiant,
+                None,
+                SlotId::of::<0>(),
+                vec![],
+                vec![],
+            );
             unit.pos = Vec2::from_ints(x, 0);
             WorldView {
                 tick: Tick::new(tick),
@@ -2709,13 +2722,18 @@ mod tests {
         let make_view = |viewer: Option<Team>| WorldView {
             tick: Tick::new(10),
             viewer,
-            players: vec![test_player(SlotId(0), Team::Radiant, HeroId(0), None)],
+            players: vec![test_player(
+                SlotId::of::<0>(),
+                Team::Radiant,
+                HeroId(0),
+                None,
+            )],
             units: vec![test_unit(
                 courier_id,
                 UnitKind::Courier,
                 Team::Radiant,
                 None,
-                SlotId(0),
+                SlotId::of::<0>(),
                 vec![],
                 vec![],
             )],
@@ -2752,7 +2770,7 @@ mod tests {
                 .unwrap();
             let frame = world.sample(at_ms(0)).unwrap();
             let courier = frame
-                .courier(SlotId(0))
+                .courier(SlotId::of::<0>())
                 .expect("courier must resolve in both Radiant and Spectator views");
             assert_eq!(courier.observation().id, courier_id);
         }
@@ -3088,6 +3106,7 @@ mod tests {
             template: None,
             objective_ready: None,
             deny: None,
+            hidden_abilities: Vec::new(),
         }
     }
 
@@ -3177,7 +3196,7 @@ mod tests {
             mana_cost: 0,
             range: 0,
             aim: None,
-            owner: SlotId(0),
+            owner: SlotId::of::<0>(),
             selling: None,
             dispenser: None,
             locked: None,
@@ -3192,7 +3211,7 @@ mod tests {
             dotaoss_proto::UnitKind::Hero,
             Team::Radiant,
             Some(holder_def.id),
-            SlotId(0),
+            SlotId::of::<0>(),
             vec![],
             vec![Some(aegis)],
         );
@@ -3223,8 +3242,8 @@ mod tests {
             tick: Tick::new(120),
             viewer,
             players: vec![
-                test_player(SlotId(0), Team::Radiant, rad_def.id, Some(rad_id)),
-                test_player(SlotId(1), Team::Dire, dire_def.id, Some(dire_id)),
+                test_player(SlotId::of::<0>(), Team::Radiant, rad_def.id, Some(rad_id)),
+                test_player(SlotId::of::<1>(), Team::Dire, dire_def.id, Some(dire_id)),
             ],
             units: vec![
                 test_unit(
@@ -3232,7 +3251,7 @@ mod tests {
                     dotaoss_proto::UnitKind::Hero,
                     Team::Radiant,
                     Some(rad_def.id),
-                    SlotId(0),
+                    SlotId::of::<0>(),
                     vec![test_ability(rad_ult, 1)],
                     vec![],
                 ),
@@ -3241,7 +3260,7 @@ mod tests {
                     dotaoss_proto::UnitKind::Hero,
                     Team::Dire,
                     Some(dire_def.id),
-                    SlotId(1),
+                    SlotId::of::<1>(),
                     vec![test_ability(dire_ult, 1)],
                     vec![],
                 ),

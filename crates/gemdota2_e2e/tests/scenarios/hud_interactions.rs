@@ -247,7 +247,7 @@ impl LiveRig {
             .as_ref()?
             .players()
             .iter()
-            .find(|p| p.slot == SlotId(0))
+            .find(|p| p.slot == SlotId::of::<0>())
             .cloned()
     }
 
@@ -318,7 +318,12 @@ fn live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays() {
     let server = Server::solo_cheats();
     let mut rig = LiveRig::start(&server);
     let (at, stamp) = (rig.clock.now().unwrap(), rig.rad_presented());
-    let rich = Input::Play(stamp, Action::Setup(Cheat::Gold { amount: 3000 }));
+    let rich = Input::Play(
+        stamp,
+        Action::Setup(Cheat::Gold {
+            amount: dotaoss_proto::CheatGold::of::<3000>(),
+        }),
+    );
     rig.presenter.input(at, rich).expect("gold");
     rig.step(4);
     let button = ["quickbuy", "ShopButton"];
@@ -340,7 +345,7 @@ fn live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays() {
     let bag = |rig: &mut LiveRig| -> Vec<ItemId> {
         let match_now = rig.presenter.match_snapshot(rig.clock.now().unwrap());
         let frame = match_now.frame.as_ref().unwrap();
-        let unit = frame.hero(SlotId(0)).unwrap().observation();
+        let unit = frame.hero(SlotId::of::<0>()).unwrap().observation();
         unit.items.iter().flatten().map(|held| held.id).collect()
     };
     let gold = |rig: &mut LiveRig| rig.rad_player().and_then(|player| player.gold).unwrap();
@@ -387,7 +392,12 @@ fn live_match_shop_search_rmb_purchase_chat_and_death_buyback() {
     // Level Axe to 10, grant gold, and learn Culling Blade while at fountain shop.
     let at = rig.clock.now().unwrap();
     let stamp = rig.rad_presented();
-    for cheat in [Cheat::Levels { count: 9 }, Cheat::Gold { amount: 2500 }] {
+    for cheat in [
+        Cheat::Levels { count: 9 },
+        Cheat::Gold {
+            amount: dotaoss_proto::CheatGold::of::<2500>(),
+        },
+    ] {
         rig.presenter
             .input(at, Input::Play(stamp, Action::Setup(cheat)))
             .expect("cheat");
@@ -395,7 +405,10 @@ fn live_match_shop_search_rmb_purchase_chat_and_death_buyback() {
     rig.step(4);
     let (at, stamp) = (rig.clock.now().unwrap(), rig.rad_presented());
     rig.presenter
-        .input(at, Input::Play(stamp, Action::Learn(AbilitySlot(3))))
+        .input(
+            at,
+            Input::Play(stamp, Action::Learn(AbilitySlot::of::<3>())),
+        )
         .expect("learn ult");
     rig.step(4);
 
@@ -584,7 +597,7 @@ fn live_match_shop_search_rmb_purchase_chat_and_death_buyback() {
     if let Some((ds, axe_id)) = rig.dire.match_snapshot(at).frame.as_ref().and_then(|f| {
         Some((
             f.presented(),
-            f.hero(SlotId(0)).map(|h| h.observation().id)?,
+            f.hero(SlotId::of::<0>()).map(|h| h.observation().id)?,
         ))
     }) {
         rig.dire

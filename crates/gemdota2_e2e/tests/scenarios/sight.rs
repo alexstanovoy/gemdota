@@ -299,7 +299,7 @@ impl Night {
             .zip(sides)
             .zip(heroes)
             .map(|((slot, team), hero)| Pick {
-                slot: SlotId(slot),
+                slot: SlotId::new(slot).expect("valid slot"),
                 team,
                 hero: dotaoss_core::hero_by_key(hero).expect("a stock hero"),
             });
@@ -351,7 +351,12 @@ impl Night {
         let seq = &mut self.seqs[usize::from(seat)];
         *seq += 1;
         let tick = self.game.tick();
-        let taken = self.game.submit(SlotId(seat), *seq, Some(tick), command);
+        let taken = self.game.submit(
+            SlotId::new(seat).expect("valid slot"),
+            *seq,
+            Some(tick),
+            command,
+        );
         taken.is_ok()
     }
 
@@ -442,14 +447,14 @@ impl Night {
     }
 
     fn cast(&mut self, key: &str, aim: Target) {
-        let slot = AbilitySlot(self.slot(key));
+        let slot = AbilitySlot::new(self.slot(key)).expect("valid slot");
         let order = Order::Cast { slot, target: aim };
         self.submit(
             0,
             MatchCommand::Unit {
                 unit: None,
                 order,
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         );
     }
@@ -497,7 +502,8 @@ fn try_out(spell: &Spell) -> [usize; 3] {
     }) {
         for _ in 0..7 {
             let cheat = Cheat::LearnAbility {
-                slot: night.slot(key),
+                slot: dotaoss_proto::AbilityListIndex::new(night.slot(key))
+                    .expect("ability list index"),
             };
             // One that is fully learned is refused.
             night.try_submit(0, MatchCommand::Cheat { unit: None, cheat });

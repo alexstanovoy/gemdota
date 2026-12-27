@@ -212,7 +212,7 @@ impl Duel {
         }
         let frame = self.clients[0].frame();
         let hero = |slot| {
-            let hero = frame.hero(SlotId(slot));
+            let hero = frame.hero(SlotId::new(slot).expect("valid slot"));
             hero.unwrap_or_else(|| panic!("{key}: hero {slot} is out of view"))
         };
         let own = hero(0).observation();
@@ -228,12 +228,15 @@ impl Duel {
         } else if let Some(item) = ItemId::from_key(key) {
             let mut held = own.items.iter();
             let slot = held.position(|held| held.is_some_and(|held| held.id == item));
-            Order::Use(ItemSlot(slot.expect("the item in the bag") as u8), target)
+            Order::Use(
+                ItemSlot::new(slot.expect("the item in the bag") as u8).expect("valid slot"),
+                target,
+            )
         } else {
             let ability = AbilityId::from_key(key).expect("a stock ability");
             let slot = own.abilities.iter().position(|held| held.id == ability);
             let slot = slot.unwrap_or_else(|| panic!("the hero has no {key}"));
-            Order::Cast(AbilitySlot(slot as u8), target)
+            Order::Cast(AbilitySlot::new(slot as u8).expect("valid slot"), target)
         };
         self.give(0, order);
     }
@@ -593,7 +596,9 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
     let mut view = hero.frame().snapshot().clone();
     view.tick = dotaoss_proto::Tick::new(1);
     let rate = hero.app().rate().expect("a rate");
-    let own = view.player(SlotId(0)).and_then(|player| player.unit);
+    let own = view
+        .player(SlotId::of::<0>())
+        .and_then(|player| player.unit);
     let own = own.expect("the hero of the seat");
     let at = view.unit(own).expect("the hero in view").pos;
     let place = [at.x, at.y].map(|v| (v.raw >> 16) * 1000);
@@ -977,7 +982,7 @@ fn debuffed_victim_never_plays_attackers_buff_attack_sound() {
         duel.wait(1);
         let snap_has_buff = duel.clients[0]
             .frame()
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .expect("snapfire")
             .observation()
             .effects
@@ -985,7 +990,7 @@ fn debuffed_victim_never_plays_attackers_buff_attack_sound() {
             .any(|e| e.id == buff_id);
         let pudge_has_debuff = duel.clients[1]
             .frame()
-            .hero(SlotId(1))
+            .hero(SlotId::of::<1>())
             .expect("pudge")
             .observation()
             .effects
@@ -1001,7 +1006,7 @@ fn debuffed_victim_never_plays_attackers_buff_attack_sound() {
     duel.wait(14);
     let snap_has_buff = duel.clients[0]
         .frame()
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .expect("snapfire")
         .observation()
         .effects
@@ -1009,7 +1014,7 @@ fn debuffed_victim_never_plays_attackers_buff_attack_sound() {
         .any(|e| e.id == buff_id);
     let still_debuffed = duel.clients[1]
         .frame()
-        .hero(SlotId(1))
+        .hero(SlotId::of::<1>())
         .expect("pudge")
         .observation()
         .effects
@@ -1017,7 +1022,7 @@ fn debuffed_victim_never_plays_attackers_buff_attack_sound() {
         .any(|e| e.id == debuff_id);
     let snap_id = duel.clients[1]
         .frame()
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .expect("snapfire")
         .observation()
         .id;

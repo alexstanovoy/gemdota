@@ -1,4 +1,6 @@
-use dotaoss_proto::{Cheat, ClientMsg, Fixed, HeroId, Order, RejectReason, SlotId, Vec2};
+use dotaoss_proto::{
+    Cheat, ClientMsg, Fixed, HeroId, MapPos, RejectReason, SeatOrder, SlotId, Vec2,
+};
 use gemdota2_engine::api::{Action, AppError, Input, InputRouter, KeyRoute};
 use gemdota2_feed::Fault;
 use gemdota2_testkit::{Client, Expected, Server, expect};
@@ -37,7 +39,7 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
     );
     let mut bar = super::ui::bar(
         frame
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .unwrap()
             .observation()
             .abilities
@@ -61,11 +63,15 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
         ),
         Expected::contract("both stock controls have an admitted action", (true, true)),
     );
-    let KeyRoute::Issue(glyph) = keys.press("J".parse().unwrap(), &frame, SlotId(0)).unwrap()
+    let KeyRoute::Issue(glyph) = keys
+        .press("J".parse().unwrap(), &frame, SlotId::of::<0>())
+        .unwrap()
     else {
         panic!("missing glyph")
     };
-    let scan = keys.press("P".parse().unwrap(), &frame, SlotId(0)).unwrap();
+    let scan = keys
+        .press("P".parse().unwrap(), &frame, SlotId::of::<0>())
+        .unwrap();
     expect(
         matches!(scan, KeyRoute::Aim(_)),
         Expected::contract("scan uses ground aim", true),
@@ -76,18 +82,25 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
         .unwrap();
     let scan = keys.release(&ray).unwrap().unwrap();
     let seen = frame.header().tick;
-    for (seq, input, order) in [(2, glyph, Order::Glyph), (3, scan, Order::Scan { at })] {
+    for (seq, input, order) in [
+        (2, glyph, SeatOrder::Glyph),
+        (
+            3,
+            scan,
+            SeatOrder::Scan {
+                at: MapPos::clamped(at),
+            },
+        ),
+    ] {
         let sent = local.act(input.with_shift());
         expect(
             sent[0].message(),
             Expected::contract(
                 "team orders never queue or target a body",
-                &ClientMsg::Order {
-                    unit: None,
+                &ClientMsg::SeatOrder {
                     seq,
                     seen: Some(dotaoss_proto::Tick::new(seen)),
                     order,
-                    queue: false,
                 },
             ),
         );

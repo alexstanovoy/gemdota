@@ -74,6 +74,7 @@ pub(crate) fn unit(index: u32, effects: Vec<EffectView>, abilities: Vec<AbilityV
         template: None,
         objective_ready: None,
         deny: None,
+        hidden_abilities: Vec::new(),
     }
 }
 

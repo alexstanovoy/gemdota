@@ -2994,11 +2994,21 @@ fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 19 })));
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Setup(Cheat::Gold { amount: 2500 })));
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Gold {
+                    amount: dotaoss_proto::CheatGold::of::<2500>(),
+                }),
+            ));
             let ds = dire.frame().presented();
-            dire.act(Input::Play(ds, Action::Setup(Cheat::Gold { amount: 1500 })));
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Gold {
+                    amount: dotaoss_proto::CheatGold::of::<1500>(),
+                }),
+            ));
             let ds = dire.frame().presented();
-            dire.act(Input::Play(ds, Action::Learn(AbilitySlot(0))));
+            dire.act(Input::Play(ds, Action::Learn(AbilitySlot::of::<0>())));
             for key in [
                 "item_tango",
                 "item_magic_wand",
@@ -3030,9 +3040,9 @@ fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
                 crate::Client::step(&mut radiant, &mut dire);
             }
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(0))));
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot::of::<0>())));
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(3))));
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot::of::<3>())));
             for _ in 0..2 {
                 crate::Client::step(&mut radiant, &mut dire);
             }
@@ -3069,7 +3079,10 @@ fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
                 "rich_hud_replay expected Radiant Axe to kill Dire Pudge"
             );
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
             for _ in 0..10 {
                 crate::Client::step(&mut radiant, &mut dire);
             }
@@ -4317,7 +4330,10 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
             for client in &mut clients {
                 for slot in 0u8..6 {
                     let s = client.frame().presented();
-                    drop(client.try_act(Input::Play(s, Action::Learn(AbilitySlot(slot)))));
+                    drop(client.try_act(Input::Play(
+                        s,
+                        Action::Learn(AbilitySlot::new(slot).expect("slot")),
+                    )));
                 }
             }
             // Spawn a river power rune right beside the mid teamfight.
@@ -4336,7 +4352,10 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
             // 0.4s cast + 0.5s invulnerable split (27 ticks) finishes and her real illusions join
             // all 10 heroes on screen at the teamfight peak snapshot!
             let s5 = clients[5].frame().presented();
-            clients[5].act(Input::Play(s5, Action::Cast(AbilitySlot(0), Target::None)));
+            clients[5].act(Input::Play(
+                s5,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
             for _ in 0..16 {
                 crate::Client::step_many(&mut clients);
             }
@@ -4345,13 +4364,16 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
             // Simultaneous 10-hero teamfight casts, projectiles, illusions, and attacks!
             // Seat 6 (Radiant): Axe Berserker's Call (WorldZ crimson ring + ParticleNormal shout).
             let s6 = clients[6].frame().presented();
-            clients[6].act(Input::Play(s6, Action::Cast(AbilitySlot(0), Target::None)));
+            clients[6].act(Input::Play(
+                s6,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
             // Seat 8 (Radiant): Crystal Maiden Crystal Nova (AoE ground spell).
             let s8 = clients[8].frame().presented();
             clients[8].act(Input::Play(
                 s8,
                 Action::Cast(
-                    AbilitySlot(0),
+                    AbilitySlot::of::<0>(),
                     Target::Pos(Vec2::from_ints(MID_CENTER + 110, MID_CENTER + 110)),
                 ),
             ));
@@ -4360,7 +4382,7 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
             clients[1].act(Input::Play(
                 s1,
                 Action::Cast(
-                    AbilitySlot(0),
+                    AbilitySlot::of::<0>(),
                     Target::Pos(Vec2::from_ints(MID_CENTER - 130, MID_CENTER - 160)),
                 ),
             ));
@@ -4369,13 +4391,16 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
             clients[7].act(Input::Play(
                 s7,
                 Action::Cast(
-                    AbilitySlot(0),
+                    AbilitySlot::of::<0>(),
                     Target::Pos(Vec2::from_ints(MID_CENTER - 100, MID_CENTER - 100)),
                 ),
             ));
             // Seat 9 (Dire): Brewmaster Thunder Clap.
             let s9 = clients[9].frame().presented();
-            clients[9].act(Input::Play(s9, Action::Cast(AbilitySlot(0), Target::None)));
+            clients[9].act(Input::Play(
+                s9,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
             // Seat 0 (Bex, 270 bones), Seat 2 (Void Spirit, 164-bone wearable),
             // Seat 4 (Invoker), Seat 3 (Drow Ranger): attack-move into center.
             for (idx, target_xy) in [
@@ -4579,7 +4604,10 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
             }
             for slot in 0u8..6 {
                 let rs = radiant.frame().presented();
-                drop(radiant.try_act(Input::Play(rs, Action::Learn(AbilitySlot(slot)))));
+                drop(radiant.try_act(Input::Play(
+                    rs,
+                    Action::Learn(AbilitySlot::new(slot).expect("slot")),
+                )));
             }
 
             let (sf_id, lina_id) = {
@@ -4604,8 +4632,8 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 rs,
                 Action::Setup(Cheat::SetVitals {
                     target: Target::Unit(sf_id),
-                    hp: Some(720),
-                    mana: Some(260),
+                    hp: Some(dotaoss_proto::CheatHp::of::<720>()),
+                    mana: Some(dotaoss_proto::CheatMana::of::<260>()),
                 }),
             ));
             let rs = radiant.frame().presented();
@@ -4613,8 +4641,8 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 rs,
                 Action::Setup(Cheat::SetVitals {
                     target: Target::Unit(lina_id),
-                    hp: Some(1350),
-                    mana: Some(420),
+                    hp: Some(dotaoss_proto::CheatHp::of::<1350>()),
+                    mana: Some(dotaoss_proto::CheatMana::of::<420>()),
                 }),
             ));
             let rs = radiant.frame().presented();
@@ -4622,7 +4650,7 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 rs,
                 Action::Setup(Cheat::SetVitals {
                     target: Target::Unit(tower_id),
-                    hp: Some(1400),
+                    hp: Some(dotaoss_proto::CheatHp::of::<1400>()),
                     mana: None,
                 }),
             ));
@@ -5846,7 +5874,7 @@ pub fn sniper_sight_cone_replay() -> &'static SniperSightConeReplay {
 
             // Learn Take Aim (AbilitySlot(2)) and turn Sniper cleanly SE along the river.
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(2))));
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot::of::<2>())));
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(rs, Action::Move(sniper_face_target)));
             for _ in 0..10 {
@@ -5872,7 +5900,10 @@ pub fn sniper_sight_cone_replay() -> &'static SniperSightConeReplay {
 
             // Activate Take Aim so Sniper's personal SightCone (140 deg) engages, then place Lina behind.
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(2), Target::None)));
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot::of::<2>(), Target::None),
+            ));
             crate::Client::step(&mut radiant, &mut dire);
             let ds = dire.frame().presented();
             dire.act(Input::Play(

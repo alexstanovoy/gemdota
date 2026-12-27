@@ -73,7 +73,7 @@ fn a_spell_is_aimed_with_a_cursor_that_tells_what_stops_it() {
 #[test]
 fn a_cast_that_a_drag_aims_is_judged_by_where_the_drag_begins() {
     let mut player = Player::of(HeroId::PANGOLIER, &[]);
-    player.ear.order(Action::Learn(AbilitySlot(0)));
+    player.ear.order(Action::Learn(AbilitySlot::of::<0>()));
     player.ear.frames(10);
     let enemy = player.enemy(300, 200);
     let hero = player.hero();
@@ -196,7 +196,7 @@ fn an_item_of_the_shop_tells_whether_it_can_be_bought() {
 #[test]
 fn muerta_dead_shot_vector_drags_from_a_standing_tree_and_fells_it() {
     let mut player = Player::of(HeroId::MUERTA, &[]);
-    player.ear.order(Action::Learn(AbilitySlot(0)));
+    player.ear.order(Action::Learn(AbilitySlot::of::<0>()));
     player.ear.frames(10);
 
     let hero = player.hero();
@@ -352,7 +352,7 @@ fn scepter_self_cast_works_by_double_tap_and_alt_key_for_cataclysm_and_enchant_t
     use dotaoss_proto::Cheat;
     // 1. Earthshaker Aghs Enchant Totem: double-tap W and Alt+W self-cast in place without leaping.
     let mut shaker = Player::of(HeroId::EARTHSHAKER, &["ultimate_scepter"]);
-    shaker.ear.order(Action::Learn(AbilitySlot(1)));
+    shaker.ear.order(Action::Learn(AbilitySlot::of::<1>()));
     shaker.ear.frames(10);
     let start_pos = shaker.hero().pos;
 
@@ -378,7 +378,7 @@ fn scepter_self_cast_works_by_double_tap_and_alt_key_for_cataclysm_and_enchant_t
         3,
     ));
     for _ in 0..3 {
-        invoker.ear.order(Action::Learn(AbilitySlot(2)));
+        invoker.ear.order(Action::Learn(AbilitySlot::of::<2>()));
     }
     invoker.ear.frames(10);
     for key in ["KeyE", "KeyE", "KeyE", "KeyR"] {

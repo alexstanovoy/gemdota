@@ -56,7 +56,7 @@ fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
         .iter()
         .position(|s| s.id == ab)
         .unwrap_or_else(|| panic!("{key} not on hero"));
-    AbilitySlot(idx as u8)
+    AbilitySlot::new(idx as u8).expect("valid slot")
 }
 
 struct CastsRecording {
@@ -108,7 +108,7 @@ fn recording() -> &'static CastsRecording {
                 Client::step(&mut enigma, &mut pudge);
             }
             let before_tick = enigma.frame().header().tick;
-            let r_slot = slot_of(&mut enigma, SlotId(0), "enigma_black_hole");
+            let r_slot = slot_of(&mut enigma, SlotId::of::<0>(), "enigma_black_hole");
             order(
                 &mut enigma,
                 Action::Cast(r_slot, Target::Pos(Vec2::from_ints(p_pos[0], p_pos[1]))),
@@ -118,7 +118,7 @@ fn recording() -> &'static CastsRecording {
             for _ in 0..90 {
                 Client::step(&mut enigma, &mut pudge);
                 let frame = enigma.frame();
-                let obs = frame.hero(SlotId(0)).expect("enigma").observation();
+                let obs = frame.hero(SlotId::of::<0>()).expect("enigma").observation();
                 if windup_tick.is_none()
                     && obs.cast.and_then(|c| c.ability) == Some(AbilityId::BLACK_HOLE)
                 {
@@ -177,8 +177,8 @@ fn recording() -> &'static CastsRecording {
             order(&mut es, Action::Hold);
             settle(&mut invoker, &mut es);
             // Invoke Sun Strike: Exort x3 -> Invoke
-            let exort = slot_of(&mut invoker, SlotId(0), "invoker_exort");
-            let invoke = slot_of(&mut invoker, SlotId(0), "invoker_invoke");
+            let exort = slot_of(&mut invoker, SlotId::of::<0>(), "invoker_exort");
+            let invoke = slot_of(&mut invoker, SlotId::of::<0>(), "invoker_invoke");
             for _ in 0..3 {
                 order(&mut invoker, Action::Cast(exort, Target::None));
                 Client::step(&mut invoker, &mut es);
@@ -190,7 +190,7 @@ fn recording() -> &'static CastsRecording {
                 Client::step(&mut invoker, &mut es);
             }
             let inv_before = invoker.frame().header().tick;
-            let sun_strike = slot_of(&mut invoker, SlotId(0), "invoker_sun_strike");
+            let sun_strike = slot_of(&mut invoker, SlotId::of::<0>(), "invoker_sun_strike");
             let target_spot = on_map([STAGE[0] - 400, STAGE[1]]);
             order(
                 &mut invoker,
@@ -217,7 +217,7 @@ fn recording() -> &'static CastsRecording {
                 }
             }
             let es_before = es.frame().header().tick;
-            let echo = slot_of(&mut es, SlotId(1), "earthshaker_echo_slam");
+            let echo = slot_of(&mut es, SlotId::of::<1>(), "earthshaker_echo_slam");
             order(&mut es, Action::Cast(echo, Target::None));
             let mut es_cast_tick = None;
             for _ in 0..20 {
@@ -274,7 +274,7 @@ fn recording() -> &'static CastsRecording {
             order(&mut pudge, Action::Hold);
             settle(&mut mirana, &mut pudge);
             let before = mirana.frame().header().tick;
-            let r_slot = slot_of(&mut mirana, SlotId(0), "mirana_invis");
+            let r_slot = slot_of(&mut mirana, SlotId::of::<0>(), "mirana_invis");
             let ms_eff = dotaoss_proto::EffectId::from_key("modifier_mirana_moonlight_shadow")
                 .expect("moonlight shadow modifier");
             order(&mut mirana, Action::Cast(r_slot, Target::None));
@@ -282,7 +282,7 @@ fn recording() -> &'static CastsRecording {
             for _ in 0..60 {
                 Client::step(&mut mirana, &mut pudge);
                 let f = mirana.frame();
-                let obs = f.hero(SlotId(0)).expect("mirana").observation();
+                let obs = f.hero(SlotId::of::<0>()).expect("mirana").observation();
                 if cast_tick.is_none() && obs.effects.iter().any(|e| e.id == ms_eff) {
                     // Capture a few ticks after Moonlight Shadow lands so the crescent moon
                     // effect and moonlight shadow buff are active (matching build 7029).

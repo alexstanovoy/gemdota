@@ -1,4 +1,6 @@
-use dotaoss_proto::{Cheat, ClientMsg, DamageKind, HeroId, Order, SlotId, Target, Team};
+use dotaoss_proto::{
+    Cheat, CheatDamage, CheatGold, ClientMsg, DamageKind, HeroId, SeatOrder, SlotId, Target, Team,
+};
 use gemdota2_engine::api::{Action, AppError, Input, InputError};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Client, Expected, Server, expect};
@@ -6,10 +8,12 @@ use gemdota2_testkit::{Client, Expected, Server, expect};
 fn fallen(server: &Server) -> [Client; 2] {
     let [mut local, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     for cheat in [
-        Cheat::Gold { amount: 2000 },
+        Cheat::Gold {
+            amount: CheatGold::of::<2000>(),
+        },
         Cheat::Damage {
             target: Target::None,
-            amount: 1000,
+            amount: CheatDamage::of::<1000>(),
             kind: DamageKind::Pure,
         },
     ] {
@@ -32,14 +36,14 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
     let mut hud = super::ui::bar(8);
     let now = local.now();
     let frame = local.app().sample(now).unwrap();
-    let me = frame.snapshot().player(SlotId(0)).unwrap();
+    let me = frame.snapshot().player(SlotId::of::<0>()).unwrap();
     let seen = frame.header().tick;
     let expected_cost = me.buyback.unwrap().cost.to_string();
     let body = me.unit;
     expect(
         (
             body.is_some(),
-            frame.hero(SlotId(0)).is_none(),
+            frame.hero(SlotId::of::<0>()).is_none(),
             me.kit.is_some(),
         ),
         Expected::contract(
@@ -90,12 +94,10 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
         sent[0].message(),
         Expected::contract(
             "seat-scoped buyback bypasses body targeting",
-            &ClientMsg::Order {
+            &ClientMsg::SeatOrder {
                 seq: 3,
-                unit: None,
-                order: Order::Buyback,
+                order: SeatOrder::Buyback,
                 seen: Some(dotaoss_proto::Tick::new(seen)),
-                queue: false,
             },
         ),
     );
@@ -113,16 +115,20 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
         releases,
         Expected::contract(
             "tick_world publishes the buyback once with record seven",
-            vec![(7, SlotId(0))],
+            vec![(7, SlotId::of::<0>())],
         ),
     );
     let after = local.frame();
     expect(
-        after.hero(SlotId(0)).map(|u| u.observation().id),
+        after.hero(SlotId::of::<0>()).map(|u| u.observation().id),
         Expected::contract("buyback restores the original unit", body),
     );
     expect(
-        after.snapshot().player(SlotId(0)).unwrap().bought_back_at,
+        after
+            .snapshot()
+            .player(SlotId::of::<0>())
+            .unwrap()
+            .bought_back_at,
         Expected::contract(
             "take_order calls buy_back before the increment in tick_world",
             Some(dotaoss_proto::Tick::new(6)),
@@ -158,7 +164,7 @@ fn the_same_hero_cannot_reuse_an_old_price_for_a_later_buyback() {
         let me = view
             .players
             .iter_mut()
-            .find(|p| p.slot == SlotId(0))
+            .find(|p| p.slot == SlotId::of::<0>())
             .unwrap();
         if death_changed {
             let recap = me.kit.as_mut().unwrap().recap.as_mut().unwrap();

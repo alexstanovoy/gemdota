@@ -405,7 +405,7 @@ fn a_sound_that_arrives_gives_no_screen_a_reason_to_be_built_again() {
 #[test]
 fn every_press_in_a_match_is_answered_by_its_stock_cue() {
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
-    let raze = |ear: &mut Ear| drop(ear.give(Action::Cast(AbilitySlot(0), Target::None)));
+    let raze = |ear: &mut Ear| drop(ear.give(Action::Cast(AbilitySlot::of::<0>(), Target::None)));
     let shop = |ear: &mut Ear| ear.click(&["quickbuy", "ShopButton"]);
     let mut heard = vec![
         ("open the shop", answer(&mut ear, shop)),
@@ -421,14 +421,14 @@ fn every_press_in_a_match_is_answered_by_its_stock_cue() {
         ("cast what is not learned", answer(&mut ear, raze)),
     ];
     ear.cheat(Cheat::Levels { count: 3 });
-    let learn = |ear: &mut Ear| ear.order(Action::Learn(AbilitySlot(0)));
+    let learn = |ear: &mut Ear| ear.order(Action::Learn(AbilitySlot::of::<0>()));
     heard.push(("learn", answer(&mut ear, learn)));
     heard.push(("cast", answer(&mut ear, raze)));
     heard.push(("cast again at once", answer(&mut ear, raze)));
     ear.cheat(Cheat::Refresh);
     ear.cheat(Cheat::SetPools {
-        health: 100,
-        mana: 0,
+        health: dotaoss_proto::CheatHealthPct::of::<100>(),
+        mana: dotaoss_proto::CheatManaPct::of::<0>(),
     });
     heard.push(("cast without mana", answer(&mut ear, raze)));
     let heard: Vec<(&str, Vec<&str>)> = heard
@@ -476,7 +476,10 @@ fn selling_items_and_managing_quickbuy_play_stock_cues() {
     ear.frames(5);
     let home = ear.hero().pos;
     ear.forget();
-    ear.order(Action::Put(dotaoss_proto::ItemSlot(0), Target::Pos(home)));
+    ear.order(Action::Put(
+        dotaoss_proto::ItemSlot::of::<0>(),
+        Target::Pos(home),
+    ));
     ear.frames(6);
     let drop_sells = times(&ear.heard, "General.Sell");
 
@@ -491,7 +494,7 @@ fn selling_items_and_managing_quickbuy_play_stock_cues() {
 
     // Trying to sell an already-empty slot must NOT play General.Sell.
     ear.forget();
-    drop(ear.give(Action::Sell(dotaoss_proto::ItemSlot(0))));
+    drop(ear.give(Action::Sell(dotaoss_proto::ItemSlot::of::<0>())));
     ear.frames(6);
     let empty_sells = times(&ear.heard, "General.Sell");
 
@@ -658,7 +661,7 @@ fn a_spell_cast_again_and_again_over_its_own_long_sound_stops_neither_picture_no
         let hero = ear.hero();
         let known = hero.abilities.iter();
         let slot = known.map(|a| a.id).position(|id| id.key() == Some(spell));
-        let slot = AbilitySlot(slot.expect("a spell of the hero") as u8);
+        let slot = AbilitySlot::new(slot.expect("a spell of the hero") as u8).expect("valid slot");
         let cast = Action::Cast(slot, Target::Pos(beside(&hero, 300, 0)));
         ear.forget();
         for _ in 0..8 {
@@ -685,16 +688,16 @@ fn a_spell_cast_again_and_again_over_its_own_long_sound_stops_neither_picture_no
 fn a_hero_pressed_for_a_spell_it_has_no_mana_for_says_so_and_loses_patience() {
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
     ear.cheat(Cheat::Levels { count: 1 });
-    ear.order(Action::Learn(AbilitySlot(0)));
+    ear.order(Action::Learn(AbilitySlot::of::<0>()));
     ear.seconds(12);
     ear.cheat(Cheat::SetPools {
-        health: 100,
-        mana: 0,
+        health: dotaoss_proto::CheatHealthPct::of::<100>(),
+        mana: dotaoss_proto::CheatManaPct::of::<0>(),
     });
     ear.forget();
     // Twice a second for eight seconds.
     for _ in 0..16 {
-        drop(ear.give(Action::Cast(AbilitySlot(0), Target::None)));
+        drop(ear.give(Action::Cast(AbilitySlot::of::<0>(), Target::None)));
         ear.frames(15);
     }
     let spoken = ear.heard.iter();
@@ -756,7 +759,7 @@ fn each_volume_slider_silences_its_own_sounds_and_no_others() {
     };
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
     ear.cheat(Cheat::Levels { count: 1 });
-    ear.order(Action::Learn(AbilitySlot(0)));
+    ear.order(Action::Learn(AbilitySlot::of::<0>()));
     // The greeting, the levels and the start of the score.
     ear.seconds(30);
     let home = ear.hero();
@@ -769,7 +772,7 @@ fn each_volume_slider_silences_its_own_sounds_and_no_others() {
         ear.peak
     };
     let walk = |ear: &mut Ear| ear.order(Action::Move(beside(&home, 300, 0)));
-    let raze = |ear: &mut Ear| ear.order(Action::Cast(AbilitySlot(0), Target::None));
+    let raze = |ear: &mut Ear| ear.order(Action::Cast(AbilitySlot::of::<0>(), Target::None));
     let wait = |_: &mut Ear| {};
     let voice = [loud(only(0, 0, 1000), &wait), loud(only(0, 0, 1000), &walk)];
     let game = [loud(only(1000, 0, 0), &wait), loud(only(1000, 0, 0), &raze)];

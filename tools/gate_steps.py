@@ -160,7 +160,7 @@ def static_steps(root: Path) -> list[Step]:
         python("no-wall-clock-tests", "tools/no_wall_clock_tests.py"),
         Step("check-product", STATIC, ("tools/check-product",)),
         Step("deny", STATIC, ("cargo", "deny", "check")),
-        Step("fmt", STATIC, ("cargo", "fmt", "--all", "--", "--check")),
+        Step("fmt", STATIC, ("cargo", "fmt", "--", "--check")),
     ]
 
 

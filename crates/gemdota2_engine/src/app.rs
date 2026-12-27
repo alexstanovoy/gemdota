@@ -551,7 +551,9 @@ impl<S: SessionPort> ClientApp<S> {
         if let Perspective::Team(team) = self.viewpoint.perspective
             && self.session.authority().seat.is_none()
             && let Some(world) = &self.world
-            && let Some(seat) = world.slot_for_team(team, self.viewpoint.focus)
+            && let Some(seat) = world
+                .slot_for_team(team, self.viewpoint.focus)
+                .and_then(SlotId::seat)
         {
             self.enqueue(at, ClientMsg::ViewAs { seat: Some(seat) })?;
         }
@@ -1117,7 +1119,9 @@ impl<S: SessionPort> ClientApp<S> {
                 }
                 let msg = match action {
                     DraftAction::SetCaptain(slot) => {
-                        ClientMsg::Draft(dotaoss_proto::DraftAction::SetCaptain(slot))
+                        ClientMsg::Draft(dotaoss_proto::DraftAction::SetCaptain(
+                            slot.seat().ok_or(InputError::InvalidSlot)?,
+                        ))
                     }
                     DraftAction::CmBan(hero) => {
                         ClientMsg::Draft(dotaoss_proto::DraftAction::Ban(hero))
@@ -1196,7 +1200,11 @@ impl<S: SessionPort> ClientApp<S> {
                 let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
                 let is_global = matches!(
                     action,
-                    Action::Glyph | Action::Scan(_) | Action::Buyback | Action::Cheat(_)
+                    Action::Glyph
+                        | Action::Scan(_)
+                        | Action::Buyback
+                        | Action::DropFromStash(_)
+                        | Action::Cheat(_)
                 );
                 let is_group_order = matches!(
                     action,
@@ -1274,7 +1282,13 @@ impl<S: SessionPort> ClientApp<S> {
                 for unit in targets {
                     match world.route_for(stamp, slot, unit, action) {
                         Ok(mut routed) => {
-                            routed.queued = queued && dotaoss_core::order_queues(routed.order());
+                            if queued
+                                && let dotaoss_proto::RecordedOrder::Unit { order, queue, .. } =
+                                    &mut routed.order
+                                && dotaoss_core::order_queues(order)
+                            {
+                                *queue = dotaoss_proto::QueueMode::Append;
+                            }
                             routed_orders.push(routed);
                         }
                         Err(err) => {
@@ -1490,7 +1504,7 @@ impl<S: SessionPort> ClientApp<S> {
                             .find(|s| s.team == team)
                             .map(|s| s.slot)
                     });
-                Some(found.ok_or(InputError::WrongPhase)?)
+                Some(found.and_then(SlotId::seat).ok_or(InputError::WrongPhase)?)
             }
         };
         self.emit(at, Egress::Send(ClientMsg::ViewAs { seat }))
@@ -1504,7 +1518,7 @@ fn seat_name(lobby: LobbyView<'_>, slot: SlotId) -> String {
         .find(|s| s.slot == slot)
         .map(|s| s.name.clone())
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| format!("Player {}", usize::from(slot.0) + 1))
+        .unwrap_or_else(|| format!("Player {}", usize::from(slot.index()) + 1))
 }
 
 fn update_known_heroes(

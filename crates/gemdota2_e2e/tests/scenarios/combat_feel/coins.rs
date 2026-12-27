@@ -8,7 +8,7 @@ use gemdota2_client::Client;
 use gemdota2_testkit::{Expected, expect};
 
 const COINS: &str = "General.Coins";
-const PLAYER: SlotId = SlotId(0);
+const PLAYER: SlotId = SlotId::of::<0>();
 
 fn award(kind: GoldAwardKind, amount: i32, gross: i32) -> GoldAward {
     GoldAward {
@@ -64,11 +64,11 @@ fn throws(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usiz
     let mut stage = Stage::open();
     // The match has one player of each side.
     let mut ally = stage.view().players[0].clone();
-    ally.slot = SlotId(2);
+    ally.slot = SlotId::of::<2>();
     stage.view().players.push(ally);
     let others = [
-        (ALLY, stage.hero.clone(), SlotId(2)),
-        (ENEMY, stage.enemy.clone(), SlotId(1)),
+        (ALLY, stage.hero.clone(), SlotId::of::<2>()),
+        (ENEMY, stage.enemy.clone(), SlotId::of::<1>()),
     ];
     for (index, like, owner) in others {
         stage.stand(index, like, UnitKind::Hero);
@@ -240,7 +240,7 @@ fn what_pays_the_player_nothing_does_not_ring_and_a_deny_has_its_own_cue() {
     let free = |stage: &Stage, body| fall(body, Some(stage.hero.id), Some(0), vec![]);
     let teammate = |stage: &Stage, body| {
         let own = GoldAward {
-            recipient: SlotId(3),
+            recipient: SlotId::of::<3>(),
             ..award(GoldAwardKind::KillBounty, 240, 240)
         };
         fall(body, Some(stage.hero.id), None, vec![own])

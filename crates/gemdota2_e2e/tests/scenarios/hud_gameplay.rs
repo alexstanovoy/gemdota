@@ -21,7 +21,7 @@ fn now(screen: &Screen) -> gemdota2_engine::api::Instant {
 fn own_place(screen: &Screen) -> Vec2 {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().expect("a match is on");
-    frame.hero(SlotId(0)).expect("the hero").position()
+    frame.hero(SlotId::of::<0>()).expect("the hero").position()
 }
 
 fn selected(screen: &Screen) -> Vec<EntityId> {
@@ -210,7 +210,15 @@ fn a_box_takes_neither_the_dead_nor_a_hidden_body() {
         let frame = seen.frame.as_ref().expect("a match is on");
         let sizes = std::collections::BTreeMap::new();
         let terrain = client.terrain();
-        let taken = collect_marquee_units(frame, &camera, terrain, &sizes, SlotId(0), start, end);
+        let taken = collect_marquee_units(
+            frame,
+            &camera,
+            terrain,
+            &sizes,
+            SlotId::of::<0>(),
+            start,
+            end,
+        );
         match taken {
             Boxed::Other(id) if id == lina => "Lina",
             Boxed::Other(id) => {
@@ -241,14 +249,14 @@ fn a_box_takes_neither_the_dead_nor_a_hidden_body() {
 fn first_ability(screen: &Screen) -> dotaoss_proto::AbilityView {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().expect("a match is on");
-    let hero = frame.hero(SlotId(0)).expect("the hero");
+    let hero = frame.hero(SlotId::of::<0>()).expect("the hero");
     hero.observation().abilities[0]
 }
 
 fn demo_that_knows(hero: HeroId) -> Screen {
     let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SIZE);
     screen.play_demo(hero);
-    screen.act(Action::Learn(AbilitySlot(0)));
+    screen.act(Action::Learn(AbilitySlot::of::<0>()));
     screen
 }
 
@@ -332,7 +340,7 @@ fn autocast_enabled_renders_spinning_golden_glow_across_frames() {
     use super::hud_heroes::{demo_of, panel, place_of};
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::HUSKAR);
-    screen.act(Action::Learn(AbilitySlot(1)));
+    screen.act(Action::Learn(AbilitySlot::of::<1>()));
     for _ in 0..8 {
         screen.settle();
     }
@@ -469,7 +477,7 @@ fn aim_by_drag(screen: &mut Screen, from: [u32; 2], to: [u32; 2]) {
 fn facing(screen: &Screen) -> u16 {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().expect("a match is on");
-    let hero = frame.hero(SlotId(0)).expect("the hero");
+    let hero = frame.hero(SlotId::of::<0>()).expect("the hero");
     hero.observation().facing.brads
 }
 
@@ -678,7 +686,7 @@ fn a_drag_shows_on_the_ground_what_the_cast_will_cover() {
         let ready = |screen: &Screen| {
             let seen = screen.presenter.match_snapshot(now(screen));
             let frame = seen.frame.as_ref().expect("a match is on");
-            let hero = frame.hero(SlotId(0)).expect("the hero");
+            let hero = frame.hero(SlotId::of::<0>()).expect("the hero");
             let abilities = &hero.observation().abilities;
             let mut dragged = abilities
                 .iter()
@@ -952,7 +960,7 @@ fn a_quick_key_that_comes_up_after_another_order_was_called_gives_none() {
 fn a_cast_called_up_between_press_and_release_on_an_enemy_goes_off() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of_axe();
-    screen.act(Action::Learn(AbilitySlot(1)));
+    screen.act(Action::Learn(AbilitySlot::of::<1>()));
     let me = selected(&screen);
     screen.act(Action::Setup(Cheat::CreateHero {
         hero: HeroId::LINA,
@@ -971,7 +979,10 @@ fn a_cast_called_up_between_press_and_release_on_an_enemy_goes_off() {
     let is_cast = {
         let seen = screen.presenter.match_snapshot(now(&screen));
         let frame = seen.frame.as_ref().expect("a match is on");
-        let hero = frame.hero(SlotId(0)).expect("the hero").observation();
+        let hero = frame
+            .hero(SlotId::of::<0>())
+            .expect("the hero")
+            .observation();
         !hero.abilities[1].cooldown_left.is_zero()
     };
     expect(
@@ -1068,7 +1079,7 @@ fn what_a_hero_gains_is_green_and_what_it_loses_is_red() {
     );
     let before = says(&screen, &armour);
     screen.act(Action::Use(
-        dotaoss_proto::ItemSlot(0),
+        dotaoss_proto::ItemSlot::of::<0>(),
         dotaoss_proto::Target::None,
     ));
     for _ in 0..20 {
@@ -1789,14 +1800,17 @@ fn a_spirit_bear_has_the_bar_of_a_hero_and_a_tower_a_notched_one() {
     let summon = {
         let seen = screen.presenter.match_snapshot(now(&screen));
         let frame = seen.frame.as_ref().expect("a match is on");
-        let hero = frame.hero(SlotId(0)).expect("the hero").observation();
+        let hero = frame
+            .hero(SlotId::of::<0>())
+            .expect("the hero")
+            .observation();
         let bear = |ability: &dotaoss_proto::AbilityView| {
             let def = dotaoss_core::ability_def(ability.id);
             def.is_some_and(|def| def.key == "lone_druid_spirit_bear")
         };
         hero.abilities.iter().position(bear).expect("the summon")
     };
-    let slot = AbilitySlot(summon as u8);
+    let slot = AbilitySlot::new(summon as u8).expect("valid slot");
     screen.act(Action::Cast(slot, dotaoss_proto::Target::None));
     for _ in 0..60 {
         screen.settle();
@@ -1833,7 +1847,10 @@ fn a_spirit_bear_has_the_bar_of_a_hero_and_a_tower_a_notched_one() {
 fn bag(screen: &Screen) -> Vec<Option<(ItemId, Option<bool>)>> {
     let seen = screen.presenter.match_snapshot(now(screen));
     let frame = seen.frame.as_ref().expect("a match is on");
-    let hero = frame.hero(SlotId(0)).expect("the hero").observation();
+    let hero = frame
+        .hero(SlotId::of::<0>())
+        .expect("the hero")
+        .observation();
     let slots = hero.items.iter();
     slots
         .map(|item| item.map(|item| (item.id, item.locked)))
@@ -1926,7 +1943,7 @@ fn at_home_an_item_is_carried_into_the_stash_and_sold_over_the_shop() {
     // The courier would take it out of the stash.
     screen.keep_the_courier_waiting();
     let is_courier = |unit: &dotaoss_proto::UnitView| {
-        unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0))
+        unit.kind == UnitKind::Courier && unit.owner == Some(SlotId::of::<0>())
     };
     let (_, home) = find(&screen, is_courier).expect("the courier");
     screen.act(Action::Setup(Cheat::Teleport { at: home }));
@@ -1940,7 +1957,7 @@ fn at_home_an_item_is_carried_into_the_stash_and_sold_over_the_shop() {
         let player = frame
             .players()
             .iter()
-            .find(|player| player.slot == SlotId(0));
+            .find(|player| player.slot == SlotId::of::<0>());
         let player = player.expect("the player");
         let stash = player.stash.as_deref().unwrap_or_default();
         let stashed = stash.iter().flatten().any(|item| item.id == mail);
@@ -2157,7 +2174,7 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
 
     // 1. Cast Pavise -> Physical barrier alone on HUD + overhead plate.
     screen.act(Action::Use(
-        dotaoss_proto::ItemSlot(0),
+        dotaoss_proto::ItemSlot::of::<0>(),
         dotaoss_proto::Target::Unit(own),
     ));
     for _ in 0..15 {
@@ -2172,7 +2189,7 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
 
     // 2. Cast Pipe of Insight -> Magical barrier added alongside Physical.
     screen.act(Action::Use(
-        dotaoss_proto::ItemSlot(1),
+        dotaoss_proto::ItemSlot::of::<1>(),
         dotaoss_proto::Target::None,
     ));
     for _ in 0..15 {
@@ -2180,7 +2197,7 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
     }
     // 3. Equip Safety Bubble (Tier 2 neutral artifact -> BarrierKind::All) -> ALL THREE active!
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: 2,
+        tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
         artifact: item("item_safety_bubble"),
         enchantment: None,
         curio_boost: false,
@@ -2190,11 +2207,11 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
         if step == 150 {
             screen.act(Action::Setup(Cheat::Refresh));
             screen.act(Action::Use(
-                dotaoss_proto::ItemSlot(0),
+                dotaoss_proto::ItemSlot::of::<0>(),
                 dotaoss_proto::Target::Unit(own),
             ));
             screen.act(Action::Use(
-                dotaoss_proto::ItemSlot(1),
+                dotaoss_proto::ItemSlot::of::<1>(),
                 dotaoss_proto::Target::None,
             ));
         }
@@ -2282,7 +2299,7 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
     ] {
         screen.act(Action::Setup(Cheat::Hit {
             target: dotaoss_proto::Target::Unit(own),
-            amount,
+            amount: dotaoss_proto::CheatHitDamage::new(amount).expect("hit damage"),
             kind,
             attributed: false,
         }));
@@ -2376,7 +2393,7 @@ fn the_buttons_of_the_courier_select_it_and_send_it_home() {
 
     let place = |screen: &Screen| {
         let found = find(screen, |unit| {
-            unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0))
+            unit.kind == UnitKind::Courier && unit.owner == Some(SlotId::of::<0>())
         });
         found.expect("the courier")
     };
@@ -2428,7 +2445,7 @@ fn a_dead_courier_leaves_a_red_clock_in_the_place_of_its_buttons() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of_axe();
     let is_mine = |unit: &dotaoss_proto::UnitView| {
-        unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0))
+        unit.kind == UnitKind::Courier && unit.owner == Some(SlotId::of::<0>())
     };
     let (courier, _) = find(&screen, is_mine).expect("the courier");
     let shown = |screen: &Screen| {
@@ -2482,11 +2499,14 @@ fn health_rises_green_and_mana_stands_blue_by_the_bar() {
     let mut seen = Vec::new();
     for (slot, colour, picture) in [(0, green, "number_health"), (1, blue, "number_mana")] {
         screen.act(Action::Setup(Cheat::SetPools {
-            health: 30,
-            mana: 85,
+            health: dotaoss_proto::CheatHealthPct::of::<30>(),
+            mana: dotaoss_proto::CheatManaPct::of::<85>(),
         }));
         let (before, _) = inked(&screen, colour);
-        let used = Action::Use(dotaoss_proto::ItemSlot(slot), dotaoss_proto::Target::None);
+        let used = Action::Use(
+            dotaoss_proto::ItemSlot::new(slot).expect("valid slot"),
+            dotaoss_proto::Target::None,
+        );
         screen.order(used);
         for _ in 0..14 {
             screen.settle();
@@ -2550,7 +2570,10 @@ fn neutral_slot_shows_bound_hotkey_hides_when_passive_and_highlights_when_aiming
     // Equip an active targeted neutral item (Psychic Headband).
     let headband = dotaoss_core::item_by_key("item_psychic_headband").expect("psychic headband");
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: dotaoss_core::neutral_artifact_tier(headband).expect("tier"),
+        tier: dotaoss_proto::CheatNeutralTier::new(
+            dotaoss_core::neutral_artifact_tier(headband).expect("tier"),
+        )
+        .expect("tier"),
         artifact: headband,
         enchantment: None,
         curio_boost: false,
@@ -2617,7 +2640,10 @@ fn neutral_slot_shows_bound_hotkey_hides_when_passive_and_highlights_when_aiming
     }
     let bubble = dotaoss_core::item_by_key("item_safety_bubble").expect("safety bubble");
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: dotaoss_core::neutral_artifact_tier(bubble).expect("tier"),
+        tier: dotaoss_proto::CheatNeutralTier::new(
+            dotaoss_core::neutral_artifact_tier(bubble).expect("tier"),
+        )
+        .expect("tier"),
         artifact: bubble,
         enchantment: None,
         curio_boost: false,

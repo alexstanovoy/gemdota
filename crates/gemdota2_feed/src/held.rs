@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn only_the_very_seat_is_left_for_good() {
-        let (seat, slot) = (seat(), Some(SlotId(0)));
+        let (seat, slot) = (seat(), Some(SlotId::of::<0>()));
         let leave = FarewellStep::Say(ClientMsg::Match(MatchAction::Leave));
         assert_eq!(seat.farewell(&welcome(slot, seat.key())), leave);
         for other in [

@@ -156,7 +156,7 @@ pub(super) fn equip(
         }
     };
     Some(Cheat::EquipNeutral {
-        tier,
+        tier: dotaoss_proto::CheatNeutralTier::new(tier)?,
         artifact,
         enchantment,
         curio_boost: false,

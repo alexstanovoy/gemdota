@@ -102,14 +102,14 @@ impl Stage {
                 hero: Some(hero),
                 template: None,
                 team,
-                owner: Some(SlotId(slot as u8)),
+                owner: Some(SlotId::new(slot as u8).expect("valid slot")),
                 pos: Vec2::default(),
                 hp: 1000,
                 max_hp: 1000,
                 ..unit.clone()
             });
             view.players.push(PlayerView {
-                slot: SlotId(slot as u8),
+                slot: SlotId::new(slot as u8).expect("valid slot"),
                 team,
                 hero,
                 unit: Some(id(slot)),

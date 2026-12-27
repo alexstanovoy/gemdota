@@ -208,7 +208,8 @@ fn play(path: &Path) -> [u32; BuildingMoment::COUNT] {
     let lit_night = by_night(radiant, dire);
     work_watcher(radiant, dire, Team::Dire, WATCHERS[0], None);
     let put_out = moment(radiant, dire);
-    let seconds = BEFORE_SHRINES_SECONDS;
+    let seconds =
+        dotaoss_proto::CheatGameTime::new(BEFORE_SHRINES_SECONDS).expect("game time bounds");
     setup(radiant, Cheat::SetGameTime { seconds });
     by_day(radiant, dire);
     // No side is told of a Shrine out of its sight.

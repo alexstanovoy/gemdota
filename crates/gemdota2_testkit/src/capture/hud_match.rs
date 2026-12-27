@@ -170,7 +170,7 @@ fn ability(view: &WorldView, who: HeroId, key: &str) -> AbilitySlot {
     let unit = units.find(|unit| unit.hero == Some(who)).expect(key);
     let is_it = |id| dotaoss_core::ability_def(id).is_some_and(|def| def.key == key);
     let place = unit.abilities.iter().position(|ability| is_it(ability.id));
-    AbilitySlot(place.expect(key) as u8)
+    AbilitySlot::new(place.expect(key) as u8).expect("ability slot")
 }
 
 fn cast(client: &mut Client, who: &str, key: &str, target: Target) {
@@ -204,7 +204,7 @@ fn later_hours(players: &mut [Client; 2]) -> [u32; 4] {
     for target in towers {
         setup(&mut players[0], Cheat::Destroy { target });
     }
-    let seconds = DAY_WITH_TORMENTOR;
+    let seconds = dotaoss_proto::CheatGameTime::new(DAY_WITH_TORMENTOR).expect("game time bounds");
     setup(&mut players[0], Cheat::SetGameTime { seconds });
     // What is left of this day could be short, so another one begins.
     for night in [true, false] {
@@ -249,7 +249,7 @@ fn play(path: &Path) -> Recording {
         let slot = items
             .iter()
             .position(|item| item.is_some_and(|item| item.id == ward));
-        ItemSlot(slot.expect("a ward") as u8)
+        ItemSlot::new(slot.expect("a ward") as u8).expect("item slot")
     };
     let slot = bag(players[0].frame().snapshot());
     let spot = Target::Pos(beside(OPEN_GROUND, 0, -200));
@@ -263,8 +263,8 @@ fn play(path: &Path) -> Recording {
     setup(
         &mut players[1],
         Cheat::SetPools {
-            health: 1,
-            mana: 100,
+            health: dotaoss_proto::CheatHealthPct::of::<1>(),
+            mana: dotaoss_proto::CheatManaPct::of::<100>(),
         },
     );
     wait(&mut players, 2);

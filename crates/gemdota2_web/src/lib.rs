@@ -293,8 +293,9 @@ impl WebClient {
     /// Jump the recording to `second` and keep the camera on the hero of seat `slot`.
     pub fn watch_player(&mut self, micros: u64, slot: u8, second: u32) -> Result<(), String> {
         let at = self.stamp(micros)?;
+        let slot = SlotId::new(slot).ok_or_else(|| format!("invalid seat slot {slot}"))?;
         self.presenter
-            .watch_player(at, SlotId(slot), second)
+            .watch_player(at, slot, second)
             .map_err(|e| e.to_string())
     }
 

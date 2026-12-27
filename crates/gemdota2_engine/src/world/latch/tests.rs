@@ -21,7 +21,15 @@ fn ability(key: &str) -> Inflictor {
 }
 
 fn hero(id: EntityId, team: Team, seat: u8) -> UnitView {
-    test_unit(id, UnitKind::Hero, team, None, SlotId(seat), vec![], vec![])
+    test_unit(
+        id,
+        UnitKind::Hero,
+        team,
+        None,
+        SlotId::new(seat).expect("seat"),
+        vec![],
+        vec![],
+    )
 }
 
 /// What an enemy's ability let go, at a place of its own. It wears what times how long it lives.

@@ -5,7 +5,7 @@ use super::{
     hud_heroes::{demo_of, expect_that, panel, place, place_of, texts},
     screen::{Screen, at},
 };
-use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemSlot, ItemView, NEUTRAL_SLOT, Target};
+use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemSlot, ItemView, Target};
 use gemdota2_engine::api::{Action, Gesture};
 use gemdota2_present::{HostEvent, Modifiers};
 use gemdota2_testkit::{Expected, Install, expect};
@@ -135,7 +135,7 @@ fn a_ward_dispenser_shows_which_ward_is_next() {
                 wanted.map(|count| Some(count.to_owned())),
             ),
         );
-        screen.act(Action::SwitchWard(ItemSlot(0)));
+        screen.act(Action::SwitchWard(ItemSlot::of::<0>()));
     }
 }
 
@@ -294,7 +294,10 @@ fn what_is_switched_by_hand_shows_the_picture_of_its_state() {
     }
     let artifact = item("item_stonefeather_satchel");
     let satchel = Cheat::EquipNeutral {
-        tier: dotaoss_core::neutral_artifact_tier(artifact).expect("a neutral item"),
+        tier: dotaoss_proto::CheatNeutralTier::new(
+            dotaoss_core::neutral_artifact_tier(artifact).expect("a neutral item"),
+        )
+        .expect("tier"),
         artifact,
         enchantment: None,
         curio_boost: false,
@@ -311,7 +314,7 @@ fn what_is_switched_by_hand_shows_the_picture_of_its_state() {
         // It takes six seconds until it can be used again.
         wait(&mut screen, 400);
         expect_icon(&screen, &install, slot, icons[0], &icons);
-        let neutral = ItemSlot(NEUTRAL_SLOT as u8);
+        let neutral = ItemSlot::NEUTRAL;
         screen.act(Action::Use(neutral, Target::None));
     }
 }
@@ -429,7 +432,7 @@ fn an_ability_that_is_not_ready_tells_tenths_at_the_cursor() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
     screen.act(Action::Setup(Cheat::Levels { count: 5 }));
-    screen.act(Action::Learn(AbilitySlot(0)));
+    screen.act(Action::Learn(AbilitySlot::of::<0>()));
     press_key(&mut screen, "KeyQ", 30);
     let slot = ["abilities", "Ability0"];
     expect_unready(&mut screen, "KeyQ", &slot, ability_left);
@@ -471,11 +474,11 @@ fn a_key_without_the_mana_for_it_tells_so_at_the_cursor() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
     screen.act(Action::Setup(Cheat::Levels { count: 5 }));
-    screen.act(Action::Learn(AbilitySlot(0)));
+    screen.act(Action::Learn(AbilitySlot::of::<0>()));
     screen.act(Action::Setup(Cheat::SetVitals {
         target: Target::None,
         hp: None,
-        mana: Some(5),
+        mana: Some(dotaoss_proto::CheatMana::of::<5>()),
     }));
     screen.hand(Gesture::Move, NOWHERE);
     expect_refused(&mut screen, "KeyQ", "Mana");

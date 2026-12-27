@@ -176,7 +176,7 @@ fn full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended() {
         ),
         Expected::contract(
             "Radiant client enters Lobby seated at SlotId(0) with server-minted Welcome.rejoin",
-            (true, Some(SlotId(0)), true),
+            (true, Some(SlotId::of::<0>()), true),
         ),
     );
 
@@ -281,7 +281,7 @@ fn full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended() {
     left_client
         .input(
             clock.now().unwrap(),
-            Input::Play(stamp, Action::Learn(AbilitySlot(0))),
+            Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())),
         )
         .expect("learn ability 0");
     clock.port_mut().nanos += 1_000_000;
@@ -1058,7 +1058,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         SelectionScreen::mount(stock(710), &data.locale, &pool, |_| None).expect("mount Selection");
     let seats = [
         LobbySlot {
-            slot: SlotId(0),
+            slot: SlotId::of::<0>(),
             team: Team::Radiant,
             name: "RadCap".into(),
             role: Some(Role::Player),
@@ -1066,7 +1066,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
             ready: false,
         },
         LobbySlot {
-            slot: SlotId(5),
+            slot: SlotId::of::<5>(),
             team: Team::Dire,
             name: "DireCap".into(),
             role: Some(Role::Player),
@@ -1106,7 +1106,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     }));
     let lobby_cap = LobbyView {
         same_heroes: false,
-        slot: Some(SlotId(0)),
+        slot: Some(SlotId::of::<0>()),
         connection: None,
         seats: &seats,
         heroes: &pool,
@@ -1123,8 +1123,8 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         matches!(
             act1,
             Some(SelectionAction::Submit(Input::Draft(
-                DraftAction::SetCaptain(SlotId(0))
-            )))
+                DraftAction::SetCaptain(slot)
+            ))) if slot == SlotId::of::<0>()
         ),
         Expected::contract(
             "CaptainPick emits Input::Draft(SetCaptain(SlotId(0)))",
@@ -1139,8 +1139,8 @@ fn captains_mode_draft_transitions_through_selection_screen() {
             team: Team::Radiant,
         },
         first_pick: Team::Radiant,
-        radiant_captain: Some(SlotId(0)),
-        dire_captain: Some(SlotId(5)),
+        radiant_captain: Some(SlotId::of::<0>()),
+        dire_captain: Some(SlotId::of::<5>()),
         bans: Vec::new(),
         radiant_picks: Vec::new(),
         dire_picks: Vec::new(),
@@ -1150,7 +1150,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     }));
     let lobby_ban = LobbyView {
         same_heroes: false,
-        slot: Some(SlotId(0)),
+        slot: Some(SlotId::of::<0>()),
         connection: None,
         seats: &seats,
         heroes: &pool,
@@ -1188,8 +1188,8 @@ fn captains_mode_draft_transitions_through_selection_screen() {
             team: Team::Radiant,
         },
         first_pick: Team::Radiant,
-        radiant_captain: Some(SlotId(0)),
-        dire_captain: Some(SlotId(5)),
+        radiant_captain: Some(SlotId::of::<0>()),
+        dire_captain: Some(SlotId::of::<5>()),
         bans: vec![HeroId::AXE],
         radiant_picks: Vec::new(),
         dire_picks: Vec::new(),
@@ -1199,7 +1199,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     }));
     let lobby_pick = LobbyView {
         same_heroes: false,
-        slot: Some(SlotId(0)),
+        slot: Some(SlotId::of::<0>()),
         connection: None,
         seats: &seats,
         heroes: &pool,
@@ -1234,8 +1234,8 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     let cm_assign = PickPhase::CaptainsMode(Box::new(CaptainsModeState {
         phase: CaptainsModePhase::HeroAssign,
         first_pick: Team::Radiant,
-        radiant_captain: Some(SlotId(0)),
-        dire_captain: Some(SlotId(5)),
+        radiant_captain: Some(SlotId::of::<0>()),
+        dire_captain: Some(SlotId::of::<5>()),
         bans: vec![HeroId::AXE],
         radiant_picks: vec![HeroId::PUDGE],
         dire_picks: vec![HeroId::LINA],
@@ -1245,7 +1245,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     }));
     let lobby_assign = LobbyView {
         same_heroes: false,
-        slot: Some(SlotId(0)),
+        slot: Some(SlotId::of::<0>()),
         connection: None,
         seats: &seats,
         heroes: &pool,
@@ -1350,7 +1350,7 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
             clock.now().unwrap(),
             ServerMsg::Welcome {
                 player_id: PlayerId(1),
-                slot: Some(SlotId(0)),
+                slot: Some(SlotId::of::<0>()),
                 tick_rate: 30,
                 mode: TickMode::Realtime,
                 rejoin: SeatKey([1u8; 32]),
@@ -1364,7 +1364,7 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
             ServerMsg::LobbyState {
                 slots: vec![
                     LobbySlot {
-                        slot: SlotId(0),
+                        slot: SlotId::of::<0>(),
                         team: Team::Radiant,
                         name: "Alice".into(),
                         role: Some(Role::Player),
@@ -1372,7 +1372,7 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
                         ready: false,
                     },
                     LobbySlot {
-                        slot: SlotId(5),
+                        slot: SlotId::of::<5>(),
                         team: Team::Dire,
                         name: "Bob".into(),
                         role: Some(Role::Player),

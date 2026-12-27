@@ -287,7 +287,10 @@ fn an_invoked_spell_takes_the_place_of_a_frame() {
     screen.act(Action::Setup(Cheat::MaxAbilities));
     screen.act(Action::Setup(Cheat::Wtf { on: true }));
     for slot in [0, 0, 0, 5] {
-        screen.act(Action::Cast(AbilitySlot(slot), Target::None));
+        screen.act(Action::Cast(
+            AbilitySlot::new(slot).expect("valid slot"),
+            Target::None,
+        ));
     }
     for _ in 0..30 {
         screen.settle();
@@ -326,7 +329,7 @@ fn the_three_orbs_that_invoker_took_last_are_shown_oldest_first() {
     let mut screen = demo_of(HeroId::INVOKER);
     screen.act(Action::Setup(Cheat::Levels { count: 5 }));
     for slot in [0, 1, 2] {
-        screen.act(Action::Learn(AbilitySlot(slot)));
+        screen.act(Action::Learn(AbilitySlot::new(slot).expect("valid slot")));
     }
     expect(
         orbs_shown(&screen),
@@ -340,7 +343,10 @@ fn the_three_orbs_that_invoker_took_last_are_shown_oldest_first() {
         ("WWW", &[1, 1], &[Orb::WEX, Orb::WEX, Orb::WEX]),
     ] {
         for &slot in casts {
-            screen.act(Action::Cast(AbilitySlot(slot), Target::None));
+            screen.act(Action::Cast(
+                AbilitySlot::new(slot).expect("valid slot"),
+                Target::None,
+            ));
         }
         for _ in 0..20 {
             screen.settle();

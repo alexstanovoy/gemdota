@@ -147,9 +147,9 @@ fn record_mid_solo_replay(path: &Path) {
     let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
 
     let r_stamp = radiant.frame().presented();
-    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot(0))));
+    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot::of::<0>())));
     let d_stamp = dire.frame().presented();
-    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
+    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot::of::<0>())));
     Client::step(&mut radiant, &mut dire);
 
     let mid = cases::MID_CENTER;
@@ -181,13 +181,16 @@ fn record_mid_solo_replay(path: &Path) {
             dire.act(Input::Play(
                 ds,
                 Action::Cast(
-                    AbilitySlot(0),
+                    AbilitySlot::of::<0>(),
                     Target::Pos(Vec2::from_ints(mid - 300, mid - 300)),
                 ),
             ));
         } else if step == 1080 {
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
         } else if step == 1210 {
             // Post-1200 keyframe HUD event window (zero effect on ticks 60/300/1080):
             // real chat + Level 10 Axe + items + genuine combat kill for Kill Feed & Scoreboard captures.
@@ -198,7 +201,12 @@ fn record_mid_solo_replay(path: &Path) {
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 9 })));
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Setup(Cheat::Gold { amount: 2500 })));
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Gold {
+                    amount: dotaoss_proto::CheatGold::of::<2500>(),
+                }),
+            ));
             if let Some(blink) = ItemId::from_key("item_blink") {
                 let rs = radiant.frame().presented();
                 radiant.act(Input::Play(rs, Action::Setup(Cheat::Item { item: blink })));
@@ -1048,7 +1056,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
         .input(t, Input::Transport(Control::Seek(Tick::new(seek_start))))
         .expect("seek before spell cast");
     presenter
-        .input(t, Input::Focus(Some(SlotId(0))))
+        .input(t, Input::Focus(Some(SlotId::of::<0>())))
         .expect("focus Radiant Axe");
     presenter.center_on_hero(t);
 
@@ -1133,7 +1141,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
         .input(st, Input::Transport(Control::Seek(Tick::new(120))))
         .expect("seek to steady mid walk");
     steady
-        .input(st, Input::Focus(Some(SlotId(0))))
+        .input(st, Input::Focus(Some(SlotId::of::<0>())))
         .expect("focus seat 0");
     steady.center_on_hero(st);
     for _ in 0..8 {
@@ -1174,7 +1182,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
         let mut radiant = server.connect("left");
         radiant.until("first player seated", |app| {
-            app.lobby().slot == Some(SlotId(0))
+            app.lobby().slot == Some(SlotId::of::<0>())
         });
         let mut spectator = server.connect_spectator("observer");
         spectator.record_network();
@@ -1189,9 +1197,9 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
         }
 
         let r_stamp = radiant.frame().presented();
-        radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot(0))));
+        radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot::of::<0>())));
         let d_stamp = dire.frame().presented();
-        dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
+        dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot::of::<0>())));
         for _ in 0..16 {
             Client::step(&mut radiant, &mut dire);
             let target = radiant.app().latest_tick().expect("radiant tick");
@@ -2547,7 +2555,7 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
                 .snapshot(t_proj)
                 .frame
                 .as_ref()
-                .and_then(|f| f.hero(dotaoss_proto::SlotId(0)))
+                .and_then(|f| f.hero(dotaoss_proto::SlotId::of::<0>()))
                 .map(|h| h.observation().pos);
             let cam = c
                 .camera()

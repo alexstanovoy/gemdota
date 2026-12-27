@@ -207,7 +207,7 @@ BROWSER_SCENARIO_CALLS = (
 )
 STANDARD: dict[str, str | tuple[str, ...]] = {
     "test-gates": "test_gates.py", "test-other": "test_other.py", "gates": "gates.py", "no-wall-clock-tests": "no_wall_clock_tests.py",
-    "check-product": "check-product", "deny": "cargo deny check", "fmt": "cargo fmt --all -- --check",
+    "check-product": "check-product", "deny": "cargo deny check", "fmt": "cargo fmt -- --check",
     "scenarios-build": f"{TESTS_NO_RUN} --test scenarios --no-run --message-format=json-render-diagnostics",
     "scenarios": NATIVE_SCENARIO_CALLS,
     "tests-build": f"{TESTS_NO_RUN} --lib --bins --test sample --test ui --no-run --message-format=json-render-diagnostics",

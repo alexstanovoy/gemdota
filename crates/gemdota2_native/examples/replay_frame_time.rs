@@ -62,7 +62,8 @@ impl Options {
         Ok(Self {
             recording: need("--replay")?.to_owned(),
             pack_dir: PathBuf::from(need("--pack")?),
-            seat: SlotId(parse("--follow-slot", need("--follow-slot")?)?),
+            seat: SlotId::new(parse("--follow-slot", need("--follow-slot")?)?)
+                .ok_or("--follow-slot out of range")?,
             perspective: need("--perspective")?.parse()?,
             start_sec: parse("--start-sec", need("--start-sec")?)?,
             warmup_sec: parse("--warmup-sec", need("--warmup-sec")?)?,
@@ -296,7 +297,7 @@ fn run(options: &Options) -> Result<String, String> {
     watch
         .presenter
         .watch_player(at, options.seat, opening)
-        .map_err(|e| format!("follow slot {}: {e}", options.seat.0))?;
+        .map_err(|e| format!("follow slot {}: {e}", options.seat.index()))?;
     watch.settle(&view)?;
 
     let warmup = u64::from(options.warmup_sec) * options.fps;

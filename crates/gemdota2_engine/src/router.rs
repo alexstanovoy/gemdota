@@ -286,7 +286,7 @@ impl InputRouter {
         };
         let actor = frame.unit(binding.actor)?.observation();
         let range = match binding.slot {
-            CastSlot::Ability(slot) => actor.abilities.get(usize::from(slot.0))?.range?,
+            CastSlot::Ability(slot) => actor.abilities.get(usize::from(slot.index()))?.range?,
             CastSlot::Item(slot) => item_at(actor, binding.seat, slot)?.range,
         };
         (range > 0).then_some((actor.id, range))
@@ -422,8 +422,11 @@ impl InputRouter {
             PlaybackKey::Scoreboard => KeyRoute::Scoreboard(true),
             // A player with a seat looks through it alone. The same keys pick control groups there.
             PlaybackKey::FocusSeat(idx) => {
-                if snap.frame.is_some() && auth.seat.is_none() {
-                    KeyRoute::Issue(Input::Focus(Some(SlotId(idx))))
+                if snap.frame.is_some()
+                    && auth.seat.is_none()
+                    && let Some(slot) = SlotId::new(idx)
+                {
+                    KeyRoute::Issue(Input::Focus(Some(slot)))
                 } else {
                     KeyRoute::Ignored
                 }
@@ -883,7 +886,7 @@ impl Binding {
             return false;
         };
         let actor = actor.observation();
-        let ability = actor.abilities.get(usize::from(slot.0));
+        let ability = actor.abilities.get(usize::from(slot.index()));
         ability.is_some_and(|ability| {
             dotaoss_core::ability_def(ability.id).is_some_and(|def| {
                 let context = TargetingContext::observed(actor, frame.shop_view());
@@ -901,7 +904,7 @@ impl Binding {
             return false;
         };
         let actor = actor.observation();
-        let ability = actor.abilities.get(usize::from(slot.0));
+        let ability = actor.abilities.get(usize::from(slot.index()));
         ability.is_some_and(|ability| {
             dotaoss_core::ability_def(ability.id).is_some_and(|def| {
                 let context = TargetingContext::observed(actor, frame.shop_view());
@@ -915,7 +918,9 @@ impl AbilityKeybind {
     fn resolve(self, actor: &dotaoss_proto::UnitView) -> Result<CastSlot, InputError> {
         match self {
             Self::Item(slot) => Ok(CastSlot::Item(slot)),
-            Self::Slot(index) => Ok(CastSlot::Ability(AbilitySlot(index))),
+            Self::Slot(index) => AbilitySlot::new(index)
+                .map(CastSlot::Ability)
+                .ok_or(InputError::InvalidSlot),
             Self::Ultimate => actor
                 .abilities
                 .iter()
@@ -923,7 +928,8 @@ impl AbilityKeybind {
                     a.visible && dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate)
                 })
                 .and_then(|i| u8::try_from(i).ok())
-                .map(|slot| CastSlot::Ability(AbilitySlot(slot)))
+                .and_then(AbilitySlot::new)
+                .map(CastSlot::Ability)
                 .ok_or(InputError::InvalidSlot),
         }
     }

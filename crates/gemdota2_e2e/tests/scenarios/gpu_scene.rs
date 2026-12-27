@@ -25,7 +25,7 @@ fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
         // Both seats pick HeroId::AXE (same_heroes = true): two live entities share one UnitTemplateId.
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::AXE]);
         let stamp = radiant.frame().presented();
-        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
         for _ in 0..4 {
             Client::step(&mut radiant, &mut dire);
         }
@@ -41,7 +41,7 @@ fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
         let stamp = radiant.frame().presented();
         radiant.act(Input::Play(
             stamp,
-            Action::Cast(AbilitySlot(0), Target::None),
+            Action::Cast(AbilitySlot::of::<0>(), Target::None),
         ));
         for _ in 0..6 {
             Client::step(&mut radiant, &mut dire);
@@ -87,7 +87,7 @@ fn resize_preserves_hud_and_scene() {
         .snapshot(at(0))
         .frame
         .unwrap()
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .abilities
@@ -237,8 +237,8 @@ fn entity_id_keyed_actors_do_not_clobber() {
         .unwrap();
     let snap = presenter.session().snapshot(at(1_000_000));
     let frame = snap.frame.as_ref().unwrap();
-    let hero_a = frame.hero(SlotId(0)).unwrap().observation();
-    let hero_b = frame.hero(SlotId(1)).unwrap().observation();
+    let hero_a = frame.hero(SlotId::of::<0>()).unwrap().observation();
+    let hero_b = frame.hero(SlotId::of::<1>()).unwrap().observation();
     let shared_template = hero_a.template.unwrap();
     let (id_a, id_b, tpl_b) = (hero_a.id, hero_b.id, hero_b.template.unwrap());
     expect(
@@ -301,7 +301,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
         .snapshot(at(0))
         .frame
         .unwrap()
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .abilities
@@ -416,7 +416,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         let mut radiant = server.connect("left");
         radiant.record_network();
         radiant.until("first player seated", |app| {
-            app.lobby().slot == Some(SlotId(0))
+            app.lobby().slot == Some(SlotId::of::<0>())
         });
         let mut dire = server.connect("right");
         for client in [&mut radiant, &mut dire] {
@@ -431,7 +431,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         }
         let tpl = radiant
             .frame()
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .unwrap()
             .observation()
             .template

@@ -232,13 +232,13 @@ impl Screen {
         self.presenter.input(at(self.now), join).expect("join");
         let welcome = ServerMsg::Welcome {
             player_id: PlayerId(1),
-            slot: Some(SlotId(0)),
+            slot: Some(SlotId::of::<0>()),
             tick_rate: 30,
             mode: TickMode::Realtime,
             rejoin: SeatKey([0; 32]),
         };
         let slots = (0..10).map(|slot| LobbySlot {
-            slot: SlotId(slot),
+            slot: SlotId::new(slot).expect("valid slot"),
             team: if slot < 5 { Team::Radiant } else { Team::Dire },
             name: format!("Player{slot}"),
             role: Some(Role::Player),

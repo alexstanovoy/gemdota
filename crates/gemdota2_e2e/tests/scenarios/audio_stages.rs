@@ -576,7 +576,7 @@ fn a_spell_that_strikes_several_times_is_heard_each_time() {
 }
 
 /// Twice as many stomps, in half the time each.
-const MORE_STOMPS: TalentSlot = TalentSlot(6);
+const MORE_STOMPS: TalentSlot = TalentSlot::of::<6>();
 
 /// How often a frog stomps at its highest level, without that talent and with it.
 fn stomps() -> [(Option<TalentSlot>, usize); 2] {

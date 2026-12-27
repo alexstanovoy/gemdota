@@ -72,7 +72,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
         let mut radiant = server.connect("left");
         radiant.until("first player seated", |app| {
-            app.lobby().slot == Some(SlotId(0))
+            app.lobby().slot == Some(SlotId::of::<0>())
         });
         let mut spectator = server.connect_spectator("observer");
         spectator.record_network();
@@ -88,13 +88,16 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
 
         // Real gameplay orders: learn abilities, cast Berserker's Call, and move both heroes.
         let rs = radiant.frame().presented();
-        radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(0))));
+        radiant.act(Input::Play(rs, Action::Learn(AbilitySlot::of::<0>())));
         let ds = dire.frame().presented();
-        dire.act(Input::Play(ds, Action::Learn(AbilitySlot(0))));
+        dire.act(Input::Play(ds, Action::Learn(AbilitySlot::of::<0>())));
         Client::step(&mut radiant, &mut dire);
 
         let rs = radiant.frame().presented();
-        radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+        radiant.act(Input::Play(
+            rs,
+            Action::Cast(AbilitySlot::of::<0>(), Target::None),
+        ));
         for _ in 0..8 {
             Client::step(&mut radiant, &mut dire);
             let target = radiant.app().latest_tick().expect("radiant tick");
@@ -414,14 +417,14 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         let server = Server::demo_recording(replay_path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
         let stamp = radiant.frame().presented();
-        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
         for _ in 0..4 {
             Client::step(&mut radiant, &mut dire);
         }
         let stamp = radiant.frame().presented();
         radiant.act(Input::Play(
             stamp,
-            Action::Cast(AbilitySlot(0), Target::None),
+            Action::Cast(AbilitySlot::of::<0>(), Target::None),
         ));
         for _ in 0..8 {
             Client::step(&mut radiant, &mut dire);
@@ -631,12 +634,12 @@ fn instant_and_fast_cast_animations_are_seek_deterministic() {
                 .iter()
                 .position(|s| s.id == ab)
                 .expect("ability on hero");
-            AbilitySlot(idx as u8)
+            AbilitySlot::new(idx as u8).expect("valid slot")
         };
 
         // Invoke Sun Strike (Exort x3 -> Invoke), then wait cleanly before casting.
-        let exort = slot_of(&mut invoker, SlotId(0), AbilityId::EXORT);
-        let invoke = slot_of(&mut invoker, SlotId(0), AbilityId::INVOKE);
+        let exort = slot_of(&mut invoker, SlotId::of::<0>(), AbilityId::EXORT);
+        let invoke = slot_of(&mut invoker, SlotId::of::<0>(), AbilityId::INVOKE);
         for _ in 0..3 {
             let at = invoker.frame().presented();
             invoker.act(Input::Play(at, Action::Cast(exort, Target::None)));
@@ -650,7 +653,7 @@ fn instant_and_fast_cast_animations_are_seek_deterministic() {
         }
 
         // Cast Invoker Sun Strike (0.05s cast point, IGNORE_BACKSWING).
-        let ss = slot_of(&mut invoker, SlotId(0), AbilityId::SUN_STRIKE);
+        let ss = slot_of(&mut invoker, SlotId::of::<0>(), AbilityId::SUN_STRIKE);
         let at = invoker.frame().presented();
         invoker.act(Input::Play(
             at,
@@ -680,7 +683,7 @@ fn instant_and_fast_cast_animations_are_seek_deterministic() {
         }
 
         // Cast Earthshaker Echo Slam (0s cast point).
-        let echo = slot_of(&mut es, SlotId(1), AbilityId::ECHO_SLAM);
+        let echo = slot_of(&mut es, SlotId::of::<1>(), AbilityId::ECHO_SLAM);
         let at = es.frame().presented();
         es.act(Input::Play(at, Action::Cast(echo, Target::None)));
         let mut es_tick = None;

@@ -141,7 +141,9 @@ impl Lobbies {
     fn seat(&self, row: usize) -> Option<SlotId> {
         let side = usize::from(self.hosted.as_ref()?.mode.side());
         let (team, place) = (row / SIDE, row % SIDE);
-        (team < 2 && place < side).then(|| SlotId((team * side + place) as u8))
+        (team < 2 && place < side)
+            .then(|| u8::try_from(team * side + place).ok().and_then(SlotId::new))
+            .flatten()
     }
 
     fn open_form(&mut self, edited: Option<LobbySettings>) {

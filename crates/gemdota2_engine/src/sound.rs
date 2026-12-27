@@ -186,8 +186,7 @@ impl Soundtrack {
         let Perspective::Player { seat, .. } = self.engine.perspective() else {
             return None;
         };
-        let seat = u8::try_from(seat).ok()?;
-        (usize::from(seat) < dotaoss_proto::MAX_SEATS).then_some(SlotId(seat))
+        u8::try_from(seat).ok().and_then(SlotId::new)
     }
 
     fn game(&self, game_tick: i64) -> Time {

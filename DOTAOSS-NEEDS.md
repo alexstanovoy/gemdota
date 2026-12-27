@@ -1,6 +1,6 @@
 # Simulator handoff
 
-Pinned at `10ccea564`. No protocol edits in the client.
+Pinned at `1d799215f`. No protocol edits in the client.
 
 | Need | Evidence and proposed minimum |
 |---|---|
@@ -71,5 +71,7 @@ Pinned at `10ccea564`. No protocol edits in the client.
 | `State::HIDDEN_BODY` on hidden-in-dash modifiers | `State::HIDDEN_BODY` (`UnitView.has_world_body()`) is set on Void Spirit's Dissimilate, but six modifiers that hide the caster's world model while invulnerable in build 7029 (`modifier_morphling_waveform`, `modifier_storm_spirit_ball_lightning`, `modifier_ember_spirit_sleight_of_fist_caster`, `modifier_ember_spirit_fire_remnant`, `modifier_chaos_knight_phantasm`, and `modifier_naga_siren_mirror_image_invuln`) do not set `State::HIDDEN_BODY` in `dotaoss`. `gemdota2_client::cast::has_body` works around the gap via `hidden_body_7029.tsv`; set `State::HIDDEN_BODY` on those modifiers in `dotaoss` and delete `hidden_body_7029.tsv`. |
 | `ForcedView` vertical arc on Mirana Leap | Unlike Slark Pounce and Aghanim's Enchant Totem, `dotaoss` does not project a `ForcedView` height arc while `modifier_mirana_leap` is active, so `gemdota2_engine` reconstructs the 187-unit parabolic arc from modifier remaining/total ticks in `visual_lift_7029.tsv` and maps the leap pose via `airborne_poses_7029.tsv`. Project `ForcedView` (`ForcedPhase::Airborne`) with parabolic height for Mirana Leap in `dotaoss` so the modifier-based arc row goes away. |
 | Zeus Heavenly Jump `ForcedView` ability ID | `dotaoss` projects Zeus's Heavenly Jump airborne hop under Crystal Clone's ability ID, so Zeus stops flailing via the Crystal Clone entry in `airborne_poses_7029.tsv` but still lacks his own jump pose until `dotaoss` reports `zuus_heavenly_jump`. |
+| Jakiro autocast Liquid Fire approach range | Since `dotaoss@62e44582a`, Jakiro's autocast Liquid Fire walks in toward base `attack_range` (400u) instead of `orb_swing_range` (600u), delaying projectile launch and impact by ~140 ms. `gemdota2_e2e` tracks `jakiro_liquid_fire/02_0650ms` and `03_0800ms` in `combat/known.rs`; fix autocast orb approach range in `dotaoss` and drop the exemption. |
+| Refused stranger connection lingering against seat reconnect | When a stranger connection is refused (`NotAdmitted`), `dotaoss_server` holds it in `self.parting` for up to 10 s (`LINGER`) while counting it against the per-IP stranger cap, which can lock out a legitimate seat reconnect on a tight connection limit (`reconnect.rs` drops the refused peer first). Release or exempt refused connections from blocking a seat holder's reconnect. |
 
 [Action and visibility witnesses](crates/gemdota2_anim/FACTS.md) include the cases that cannot be recovered from the current record. Each protocol proposal needs owner approval.

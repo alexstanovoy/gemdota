@@ -30,7 +30,9 @@ impl Host {
     }
 
     fn take(&mut self, seat: u8) {
-        let taken = self.session.take_seat(SlotId(seat), at(self.now));
+        let taken = self
+            .session
+            .take_seat(SlotId::new(seat).expect("valid slot"), at(self.now));
         taken.expect("take a seat");
     }
 
@@ -89,8 +91,8 @@ fn a_player_takes_seats_and_keeps_their_side_when_the_mode_changes() {
         Expected::contract(
             "the first seat, the eighth, the third, and the one of the Dire in a duel",
             (
-                (Phase::Lobby, Some(SlotId(0))),
-                [7, 2, 1].map(|seat| Some(SlotId(seat))),
+                (Phase::Lobby, Some(SlotId::of::<0>())),
+                [7, 2, 1].map(|seat| Some(SlotId::new(seat).expect("valid slot"))),
                 vec![Team::Radiant, Team::Dire],
             ),
         ),
@@ -98,7 +100,7 @@ fn a_player_takes_seats_and_keeps_their_side_when_the_mode_changes() {
     host.take(2);
     expect(
         host.seat(),
-        Expected::contract("a duel has no third seat", Some(SlotId(1))),
+        Expected::contract("a duel has no third seat", Some(SlotId::of::<1>())),
     );
 }
 
@@ -121,16 +123,19 @@ fn a_lobby_without_bots_starts_with_the_player_alone() {
             "one hero, on the side of its player, who was not late",
             (
                 Phase::Selecting,
-                SlotId(6),
-                vec![(SlotId(6), Team::Dire, HeroId::AXE)],
-                vec![(SlotId(6), 0)],
+                SlotId::of::<6>(),
+                vec![(SlotId::of::<6>(), Team::Dire, HeroId::AXE)],
+                vec![(SlotId::of::<6>(), 0)],
             ),
         ),
     );
     let session = play(drafted);
     let shown = session.snapshot(at(SECOND));
     let frame = shown.frame.as_ref().expect("a frame");
-    let hero = frame.hero(SlotId(6)).expect("the hero").observation();
+    let hero = frame
+        .hero(SlotId::of::<6>())
+        .expect("the hero")
+        .observation();
     expect(
         (hero.hero, hero.team),
         Expected::contract("they stand with the Dire", (Some(HeroId::AXE), Team::Dire)),
@@ -219,7 +224,9 @@ fn cheats_work_only_in_a_lobby_that_has_them() {
         let before = gold(&mut session, SECOND);
         let shown = session.snapshot(at(SECOND));
         let seen = shown.frame.as_ref().expect("a frame").presented();
-        let cheat = Action::Setup(Cheat::Gold { amount: 5000 });
+        let cheat = Action::Setup(Cheat::Gold {
+            amount: dotaoss_proto::CheatGold::of::<5000>(),
+        });
         let given = session.input(at(SECOND), Input::Play(seen, cheat));
         session.advance(at(2 * SECOND), |_| {}).expect("go on");
         let is_richer = gold(&mut session, 2 * SECOND) >= before.map(|gold| gold + 5000);

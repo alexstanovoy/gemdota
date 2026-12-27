@@ -247,7 +247,7 @@ impl Controls {
         let manual_order = matches!(
             body.queue.first(),
             Some(dotaoss_proto::Order::Move {
-                target: dotaoss_proto::Target::Pos(_),
+                target: dotaoss_proto::NavTarget::Pos(_),
             })
         );
         if !can_command {
@@ -467,10 +467,10 @@ fn infer_courier_state(
     if let Some(order) = courier.queue.first() {
         match order {
             dotaoss_proto::Order::Move {
-                target: dotaoss_proto::Target::Unit(id),
+                target: dotaoss_proto::NavTarget::Unit(id),
             } if player.unit == Some(*id) => return hud::CourierState::DeliveringToHero,
             dotaoss_proto::Order::Cast { slot, .. } => {
-                if let Some(ab) = courier.abilities.get(usize::from(slot.0)) {
+                if let Some(ab) = courier.abilities.get(usize::from(slot.index())) {
                     match dotaoss_core::courier_ability_role(ab.id) {
                         Some(
                             dotaoss_proto::CourierAbilityRole::Deliver
@@ -487,7 +487,7 @@ fn infer_courier_state(
                 }
             }
             dotaoss_proto::Order::Move {
-                target: dotaoss_proto::Target::Pos(_),
+                target: dotaoss_proto::NavTarget::Pos(_),
             } => return hud::CourierState::Moving,
             _ => {}
         }

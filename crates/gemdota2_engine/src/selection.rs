@@ -565,8 +565,13 @@ fn compute_inspect_stats(
     let damage_min = data.damage_min + primary_dmg;
     let damage_max = data.damage_max + primary_dmg;
     // The page of a hero adds what intelligence gives, though a match multiplies it in.
-    let base_mr_bp = i64::from(data.magic_resist.0) / 10;
-    let int_mr_bp = i64::from(dotaoss_core::intelligence_magic_resist_bp(attrs));
+    let mr_bp = i64::from(
+        dotaoss_core::MagicResist::basis_points(data.magic_resist.0 / 10)
+            .plus(dotaoss_core::MagicResist::of_intelligence(
+                attrs.intelligence,
+            ))
+            .to_basis_points(),
+    );
     Some(menu::HeroInspectStats {
         base_str: round_div_i64(i64::from(data.strength.0), 1000) as i32,
         str_per_level_tenths: round_div_i64(i64::from(data.strength_gain.0), 100) as i32,
@@ -584,7 +589,7 @@ fn compute_inspect_stats(
         damage_min,
         damage_max,
         armor_tenths: round_div_i64(armor_millis, 100) as i32,
-        magic_resistance_tenths: round_half_even(base_mr_bp + int_mr_bp, 10) as i32,
+        magic_resistance_tenths: round_half_even(mr_bp, 10) as i32,
         movement_speed: data.move_speed,
         turn_rate_tenths: round_div_i64(i64::from(data.turn_rate.0), 100) as i32,
         attack_rate_hundredths: round_div_i64(i64::from(data.attack_rate.0), 10) as i32,

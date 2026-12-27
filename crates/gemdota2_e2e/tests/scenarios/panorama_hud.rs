@@ -72,9 +72,9 @@ fn record_hud_replay(path: &Path) {
 
     // Learn Berserker's Call (Q) and Meat Hook (Q) and move to mid lane.
     let r_stamp = radiant.frame().presented();
-    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot(0))));
+    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot::of::<0>())));
     let d_stamp = dire.frame().presented();
-    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
+    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot::of::<0>())));
     Client::step(&mut radiant, &mut dire);
 
     let r_stamp = radiant.frame().presented();
@@ -102,12 +102,18 @@ fn record_hud_replay(path: &Path) {
             ));
         } else if step == 1080 {
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
         } else if step == 1110 {
             let ds = dire.frame().presented();
             dire.act(Input::Play(
                 ds,
-                Action::Cast(AbilitySlot(0), Target::Pos(Vec2::from_ints(-300, -300))),
+                Action::Cast(
+                    AbilitySlot::of::<0>(),
+                    Target::Pos(Vec2::from_ints(-300, -300)),
+                ),
             ));
         }
         Client::step(&mut radiant, &mut dire);
@@ -507,7 +513,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     let server = Server::demo();
     let [mut local, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = local.frame().presented();
-    local.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+    local.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
     local.act(Input::Play(stamp, Action::Setup(Cheat::Refresh)));
     local.act(Input::Play(
         stamp,
@@ -522,7 +528,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     let frame = local.app().sample(now).unwrap();
     let mut hud = super::ui::bar(
         frame
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .unwrap()
             .observation()
             .abilities
@@ -532,7 +538,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     );
     super::bind_hud(&mut hud, now, local.app()).unwrap();
     let mut router = InputRouter::new(super::load_keys("ARROW"));
-    let hero_pos = frame.hero(SlotId(0)).unwrap().observation().pos;
+    let hero_pos = frame.hero(SlotId::of::<0>()).unwrap().observation().pos;
     let cam = super::input::overhead(hero_pos);
     let hover_live = |hud: &mut gemdota2_engine::api::MatchHud,
                       router: &mut InputRouter,

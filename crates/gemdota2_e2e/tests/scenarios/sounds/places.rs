@@ -206,7 +206,9 @@ impl Stage {
                 &["announcer_announcer_mega_now_you"],
             ),
             (
-                EventKind::BoughtBack { slot: SlotId(0) },
+                EventKind::BoughtBack {
+                    slot: SlotId::of::<0>(),
+                },
                 &["valve_dota_001.stinger.buy_back_player"],
             ),
         ]
@@ -312,7 +314,7 @@ fn a_scan_a_glyph_and_a_scroll_are_heard_for_as_long_as_they_are_shown() {
     stage.view().scans[0].radars.clear();
 
     let scroll = TeleportView {
-        slot: SlotId(0),
+        slot: SlotId::of::<0>(),
         team: Team::Radiant,
         building: stage.tower,
         destination: at,
@@ -323,7 +325,7 @@ fn a_scan_a_glyph_and_a_scroll_are_heard_for_as_long_as_they_are_shown() {
     heard.push(("a scroll", stage.raised([], 10)));
     stage.view().teleports.clear();
     let landed = EventKind::Teleported {
-        slot: SlotId(0),
+        slot: SlotId::of::<0>(),
         landed: true,
     };
     // The far end starts a quarter of a second late.
@@ -382,7 +384,7 @@ fn an_item_is_heard_once_when_it_is_put_down_and_once_when_it_is_taken() {
     *free.expect("room in the bag") = Some(held);
     let taken = EventKind::ItemTaken {
         item: aegis,
-        by: SlotId(0),
+        by: SlotId::of::<0>(),
         team: Team::Radiant,
     };
     let up = stage.raised([taken], 5);
@@ -418,7 +420,7 @@ fn a_run_of_kills_is_called_as_it_grows() {
     let mut stage = Stage::open();
     let victim = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
     let mut players = stage.view().players.iter_mut();
-    let enemy = players.find(|player| player.slot == SlotId(1));
+    let enemy = players.find(|player| player.slot == SlotId::of::<1>());
     enemy.expect("the enemy's row").unit = Some(victim);
     stage.raised([], 1);
     let hero = stage.hero.id;
@@ -623,7 +625,7 @@ fn a_word_and_a_ping_ring_for_whom_they_are_meant_and_never_for_whoever_spoke() 
     });
     let said = |from: u8, to: Audience, body: Body| Heard {
         tick: None,
-        from: Speaker::Seat(SlotId(from)),
+        from: Speaker::Seat(SlotId::new(from).expect("valid slot")),
         line: Line { to, body },
     };
     let word = || Body::Text("ready".to_owned());

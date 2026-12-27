@@ -10,14 +10,14 @@ use gemdota2_engine::api::{
 use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Server, expect};
 
-const SEAT: SlotId = SlotId(0);
+const SEAT: SlotId = SlotId::of::<0>();
 const MAIN: [(&str, ItemSlot); 6] = [
-    ("Z", ItemSlot(0)),
-    ("X", ItemSlot(1)),
-    ("C", ItemSlot(2)),
-    ("V", ItemSlot(3)),
-    ("B", ItemSlot(4)),
-    ("N", ItemSlot(5)),
+    ("Z", ItemSlot::of::<0>()),
+    ("X", ItemSlot::of::<1>()),
+    ("C", ItemSlot::of::<2>()),
+    ("V", ItemSlot::of::<3>()),
+    ("B", ItemSlot::of::<4>()),
+    ("N", ItemSlot::of::<5>()),
 ];
 /// The neutral slot has no key of its own until the player binds one.
 const NEUTRAL_KEY: &str = "J";
@@ -37,9 +37,13 @@ enum Told {
 
 impl From<Input> for Told {
     fn from(input: Input) -> Self {
+        let unit_order = |action: Action| match action.order().expect("valid order") {
+            dotaoss_proto::RecordedOrder::Unit { order, .. } => order,
+            other => panic!("not a unit order: {other:?}"),
+        };
         match input {
-            Input::Play(_, action) => Self::Given(action.order()),
-            Input::QueueOrder(_, action) => Self::Queued(action.order()),
+            Input::Play(_, action) => Self::Given(unit_order(action)),
+            Input::QueueOrder(_, action) => Self::Queued(unit_order(action)),
             other => panic!("not an order: {other:?}"),
         }
     }
@@ -155,7 +159,7 @@ impl Bench {
                     active: false,
                 });
             }
-            ItemSlot(place) => hero.items[usize::from(place)] = Some(held),
+            slot => hero.items[usize::from(slot.index())] = Some(held),
         }
         self.show();
     }
@@ -251,7 +255,7 @@ fn a_stock_template_keeps_the_keys_of_all_main_slots() {
         let keys = Keys::from_keymap(&cooked, Some(&template.name));
         let keys = keys.unwrap_or_else(|error| panic!("{}: {error:?}", template.name));
         for (_, slot) in MAIN {
-            let action = format!("Inventory{}", slot.0 + 1);
+            let action = format!("Inventory{}", slot.index() + 1);
             let named = template.bindings.iter().find(|row| row.action == action);
             let named = named.map(|row| row.chord.parse::<Chord>().expect("a chord"));
             expect(
@@ -278,7 +282,7 @@ fn a_stock_template_keeps_the_keys_of_all_main_slots() {
 fn rebinding_an_item_moves_its_alt_chord_and_frees_the_old_ones() {
     let mut keys = super::super::load_keys("ARROW");
     let chord = |text: &str| text.parse::<Chord>().expect("a chord");
-    let first = AbilityKeybind::Item(ItemSlot(0));
+    let first = AbilityKeybind::Item(ItemSlot::of::<0>());
     let rebound = keys.rebind_action("Inventory1", chord("G"));
     rebound.expect("a stock action");
     expect(
@@ -305,10 +309,12 @@ fn rebinding_an_item_moves_its_alt_chord_and_frees_the_old_ones() {
 #[test]
 fn an_item_without_a_target_is_used_as_its_key_goes_down_in_every_slot() {
     for (key, slot) in all_slots() {
-        let held = match slot {
-            ItemSlot::NEUTRAL => neutral(Aim::Own),
-            ItemSlot(1) => "bottle",
-            _ => "phase_boots",
+        let held = if slot == ItemSlot::NEUTRAL {
+            neutral(Aim::Own)
+        } else if slot == ItemSlot::of::<1>() {
+            "bottle"
+        } else {
+            "phase_boots"
         };
         let mut bench = Bench::holding(slot, held);
         expect(
@@ -329,8 +335,8 @@ fn an_item_without_a_target_is_used_as_its_key_goes_down_in_every_slot() {
 
 #[test]
 fn a_toggle_switches_on_every_press() {
-    let mut bench = Bench::holding(ItemSlot(2), "power_treads");
-    let switched = used(ItemSlot(2), Target::None);
+    let mut bench = Bench::holding(ItemSlot::of::<2>(), "power_treads");
+    let switched = used(ItemSlot::of::<2>(), Target::None);
     expect(
         ["C", "C", "ALT+C"].map(|chord| bench.press(chord)),
         Expected::owner(
@@ -342,13 +348,16 @@ fn a_toggle_switches_on_every_press() {
 
 #[test]
 fn an_item_aimed_at_the_ground_waits_for_a_click_or_is_called_off() {
-    let mut bench = Bench::holding(ItemSlot(0), "blink");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "blink");
     let spot = Vec2::from_ints(7104, 10560);
     expect(
         [bench.press("Z"), bench.click(spot, &[])],
         Expected::owner(
             "aimed by the key, given by the click",
-            [Told::Aim(Aim::Point), used(ItemSlot(0), Target::Pos(spot))],
+            [
+                Told::Aim(Aim::Point),
+                used(ItemSlot::of::<0>(), Target::Pos(spot)),
+            ],
         ),
     );
     bench.wait(1000);
@@ -367,7 +376,7 @@ fn an_item_aimed_at_the_ground_waits_for_a_click_or_is_called_off() {
 
 #[test]
 fn an_item_aimed_at_a_unit_takes_the_one_under_the_cursor_and_nothing_else() {
-    let mut bench = Bench::holding(ItemSlot(1), "force_staff");
+    let mut bench = Bench::holding(ItemSlot::of::<1>(), "force_staff");
     let enemy = bench.enemy();
     expect(
         [bench.press("X"), bench.click(enemy.pos, &[enemy.id])],
@@ -375,7 +384,7 @@ fn an_item_aimed_at_a_unit_takes_the_one_under_the_cursor_and_nothing_else() {
             "the enemy is pushed",
             [
                 Told::Aim(Aim::Unit),
-                used(ItemSlot(1), Target::Unit(enemy.id)),
+                used(ItemSlot::of::<1>(), Target::Unit(enemy.id)),
             ],
         ),
     );
@@ -394,7 +403,7 @@ fn an_item_aimed_at_a_unit_takes_the_one_under_the_cursor_and_nothing_else() {
 
 #[test]
 fn quickcast_uses_items_at_the_cursor_and_leaves_abilities_alone() {
-    let mut bench = Bench::holding(ItemSlot(0), "force_staff");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "force_staff");
     bench.router.set_preferences(CastPreferences {
         quick_items: true,
         ..CastPreferences::default()
@@ -406,7 +415,7 @@ fn quickcast_uses_items_at_the_cursor_and_leaves_abilities_alone() {
             "cast where the cursor is, without a click",
             [
                 Told::Quick(Aim::Unit),
-                used(ItemSlot(0), Target::Unit(enemy.id)),
+                used(ItemSlot::of::<0>(), Target::Unit(enemy.id)),
             ],
         ),
     );
@@ -418,7 +427,7 @@ fn quickcast_uses_items_at_the_cursor_and_leaves_abilities_alone() {
 
 #[test]
 fn two_quick_taps_use_an_item_on_oneself_only_if_the_first_did_nothing() {
-    let mut bench = Bench::holding(ItemSlot(0), "force_staff");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "force_staff");
     bench.router.set_preferences(CastPreferences {
         quick_items: true,
         ..CastPreferences::default()
@@ -435,7 +444,7 @@ fn two_quick_taps_use_an_item_on_oneself_only_if_the_first_did_nothing() {
                     Told::Quick(Aim::Unit),
                     Told::Missed(InputError::InvalidTarget),
                 ],
-                used(ItemSlot(0), Target::Unit(own)),
+                used(ItemSlot::of::<0>(), Target::Unit(own)),
             ),
         ),
     );
@@ -474,7 +483,7 @@ fn a_double_tap_and_alt_use_an_item_on_oneself_or_toward_the_fountain() {
     for (key, target) in alternates(&hero) {
         let (chord, slot) = match key {
             "tpscroll" => ("T", ItemSlot::TOWN_PORTAL),
-            _ => ("V", ItemSlot(3)),
+            _ => ("V", ItemSlot::of::<3>()),
         };
         let mut bench = Bench::holding(slot, key);
         let first = bench.press(chord);
@@ -511,7 +520,7 @@ fn a_neutral_item_is_aimed_and_cast_on_oneself_like_any_other() {
 
 #[test]
 fn a_second_press_that_comes_late_or_is_switched_off_only_aims_again() {
-    let mut bench = Bench::holding(ItemSlot(0), "force_staff");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "force_staff");
     let first = bench.press("Z");
     bench.wait(700);
     let late = bench.press("Z");
@@ -541,8 +550,8 @@ fn a_ward_dispenser_switches_on_a_double_tap_even_when_the_first_kind_is_out() {
         sentries: 2,
         sentry_active: false,
     });
-    bench.put(ItemSlot(4), wards);
-    let slot = ItemSlot(4);
+    bench.put(ItemSlot::of::<4>(), wards);
+    let slot = ItemSlot::of::<4>();
     expect(
         [bench.press("B"), bench.press("B"), bench.press("ALT+B")],
         Expected::contract(
@@ -570,7 +579,7 @@ fn a_tree_is_hit_through_its_crown_and_open_ground_is_not_one() {
         x: tree.x + Fixed::from_int(x),
         ..tree
     };
-    let mut bench = Bench::holding(ItemSlot(0), "tango");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "tango");
     let mut chop = |at: Vec2| {
         bench.wait(5000);
         let _ = bench.press("Z");
@@ -581,8 +590,8 @@ fn a_tree_is_hit_through_its_crown_and_open_ground_is_not_one() {
         Expected::owner(
             "the tree itself, its edge, and nothing",
             [
-                used(ItemSlot(0), Target::Pos(tree)),
-                used(ItemSlot(0), Target::Pos(tree)),
+                used(ItemSlot::of::<0>(), Target::Pos(tree)),
+                used(ItemSlot::of::<0>(), Target::Pos(tree)),
                 Told::Missed(InputError::NoTree),
             ],
         ),
@@ -599,7 +608,7 @@ fn a_tree_is_hit_through_its_crown_and_open_ground_is_not_one() {
 
 #[test]
 fn what_cannot_be_used_is_refused_with_its_reason_as_the_key_goes_down() {
-    let slot = ItemSlot(0);
+    let slot = ItemSlot::of::<0>();
     let ready = item("force_staff");
     let mut empty_stick = item("magic_stick");
     empty_stick.charges = Some(0);
@@ -682,9 +691,9 @@ fn dead_keys() -> Vec<(&'static str, Option<ItemView>, RejectReason)> {
 fn a_key_with_nothing_to_use_leaves_the_current_aim_alone() {
     for (key, held, reason) in dead_keys() {
         for quick_items in [false, true] {
-            let mut bench = Bench::holding(ItemSlot(0), "blink");
+            let mut bench = Bench::holding(ItemSlot::of::<0>(), "blink");
             if let Some(held) = held {
-                bench.put(ItemSlot(1), held);
+                bench.put(ItemSlot::of::<1>(), held);
             }
             let ahead = bench.hero_mut().pos;
             let aimed = bench.press("Z");
@@ -699,8 +708,8 @@ fn a_key_with_nothing_to_use_leaves_the_current_aim_alone() {
                     "the dagger still jumps where the player clicks",
                     [
                         Told::Aim(Aim::Point),
-                        Told::Refused(ItemSlot(1), reason),
-                        used(ItemSlot(0), Target::Pos(ahead)),
+                        Told::Refused(ItemSlot::of::<1>(), reason),
+                        used(ItemSlot::of::<0>(), Target::Pos(ahead)),
                     ],
                 ),
             );
@@ -710,7 +719,7 @@ fn a_key_with_nothing_to_use_leaves_the_current_aim_alone() {
 
 #[test]
 fn a_key_with_nothing_to_use_between_two_taps_does_not_part_them() {
-    let mut bench = Bench::holding(ItemSlot(0), "force_staff");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "force_staff");
     let own = bench.hero_mut().id;
     let taps = ["Z", "X", "Z"].map(|key| bench.press(key));
     expect(
@@ -719,8 +728,8 @@ fn a_key_with_nothing_to_use_between_two_taps_does_not_part_them() {
             "the staff is used on oneself all the same",
             [
                 Told::Aim(Aim::Unit),
-                Told::Refused(ItemSlot(1), RejectReason::EmptySlot),
-                used(ItemSlot(0), Target::Unit(own)),
+                Told::Refused(ItemSlot::of::<1>(), RejectReason::EmptySlot),
+                used(ItemSlot::of::<0>(), Target::Unit(own)),
             ],
         ),
     );
@@ -728,7 +737,7 @@ fn a_key_with_nothing_to_use_between_two_taps_does_not_part_them() {
 
 #[test]
 fn a_resting_item_can_still_be_handed_to_an_ally() {
-    let slot = ItemSlot(0);
+    let slot = ItemSlot::of::<0>();
     let resting = ItemView {
         cooldown_left: Ticks::new(40),
         ..item("tango")
@@ -751,10 +760,10 @@ fn a_resting_item_can_still_be_handed_to_an_ally() {
 
 #[test]
 fn an_item_that_left_its_slot_is_not_used_by_a_click_that_was_meant_for_it() {
-    let mut bench = Bench::holding(ItemSlot(0), "force_staff");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "force_staff");
     let enemy = bench.enemy();
     let _ = bench.press("Z");
-    bench.put(ItemSlot(0), item("cyclone"));
+    bench.put(ItemSlot::of::<0>(), item("cyclone"));
     expect(
         bench.click(enemy.pos, &[enemy.id]),
         Expected::owner(
@@ -766,11 +775,11 @@ fn an_item_that_left_its_slot_is_not_used_by_a_click_that_was_meant_for_it() {
 
 #[test]
 fn an_order_for_an_item_that_was_swapped_since_it_was_seen_is_not_sent() {
-    let mut bench = Bench::holding(ItemSlot(0), "phase_boots");
+    let mut bench = Bench::holding(ItemSlot::of::<0>(), "phase_boots");
     let snap = bench.app.snapshot(bench.at);
     let stamp = snap.frame.as_ref().expect("a match in view").presented();
-    bench.put(ItemSlot(0), item("power_treads"));
-    let order = Input::Play(stamp, Action::Use(ItemSlot(0), Target::None));
+    bench.put(ItemSlot::of::<0>(), item("power_treads"));
+    let order = Input::Play(stamp, Action::Use(ItemSlot::of::<0>(), Target::None));
     bench.app.push_input(bench.at, order).expect("room for it");
     let at = bench.at;
     let refused = bench.app.advance_to(at, |_| {}).err();

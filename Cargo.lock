@@ -780,7 +780,7 @@ version = "0.1.0"
 dependencies = [
  "dotaoss_proto",
  "futures-util",
- "miniz_oxide 0.9.1",
+ "postcard",
  "rustls",
  "socket2",
  "tokio",

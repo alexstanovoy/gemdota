@@ -14,7 +14,7 @@ fn the_disclosed_courier_delivery_role_issues_for_its_owner_only() {
         .snapshot()
         .units
         .iter()
-        .find(|unit| unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0)))
+        .find(|unit| unit.kind == UnitKind::Courier && unit.owner == Some(SlotId::of::<0>()))
         .unwrap();
     let id = raw.id;
     let slot = raw
@@ -24,11 +24,11 @@ fn the_disclosed_courier_delivery_role_issues_for_its_owner_only() {
         .unwrap();
     let shown = frame.presented();
     expect(
-        frame.courier(SlotId(0)).map(|c| c.observation().id),
+        frame.courier(SlotId::of::<0>()).map(|c| c.observation().id),
         Expected::contract("owner's observed courier", Some(id)),
     );
     expect(
-        frame.courier(SlotId(1)).is_none(),
+        frame.courier(SlotId::of::<1>()).is_none(),
         Expected::contract("no foreign command surface", true),
     );
     let sent = local.act(Input::Courier(shown, CourierCommand::Deliver));
@@ -40,9 +40,9 @@ fn the_disclosed_courier_delivery_role_issues_for_its_owner_only() {
                 unit: Some(id),
                 seq: 1,
                 seen: Some(dotaoss_proto::Tick::new(1)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
                 order: Order::Cast {
-                    slot: AbilitySlot(slot as u8),
+                    slot: AbilitySlot::new(slot as u8).expect("valid slot"),
                     target: Target::None,
                 },
             },
@@ -68,7 +68,7 @@ fn a_missing_or_rebound_role_never_falls_back_to_a_courier_ability_id() {
     let courier = view
         .units
         .iter_mut()
-        .find(|unit| unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0)))
+        .find(|unit| unit.kind == UnitKind::Courier && unit.owner == Some(SlotId::of::<0>()))
         .unwrap();
     let index = courier
         .abilities
@@ -111,10 +111,10 @@ fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
     let [mut local, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let now = local.now();
     let frame = local.app().sample(now).unwrap();
-    let courier = frame.courier(SlotId(0)).unwrap().observation().id;
+    let courier = frame.courier(SlotId::of::<0>()).unwrap().observation().id;
     let mut bar = super::ui::bar(
         frame
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .unwrap()
             .observation()
             .abilities
@@ -157,13 +157,13 @@ fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
         panic!("stock deliver button did not activate")
     };
     let KeyRoute::Issue(keyed) = router
-        .press("F3".parse().unwrap(), &frame, SlotId(0))
+        .press("F3".parse().unwrap(), &frame, SlotId::of::<0>())
         .unwrap()
     else {
         panic!("no delivery hotkey")
     };
     let KeyRoute::Issue(selection) = router
-        .press("F2".parse().unwrap(), &frame, SlotId(0))
+        .press("F2".parse().unwrap(), &frame, SlotId::of::<0>())
         .unwrap()
     else {
         panic!("no selection hotkey")

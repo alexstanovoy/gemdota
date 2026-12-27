@@ -19,7 +19,7 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = player.frame().presented();
-    player.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+    player.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
     for _ in 0..4 {
         Client::step(&mut player, &mut other);
     }
@@ -27,7 +27,7 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
     let frame = player.app().sample(now).unwrap();
     let seen = frame.header().tick;
     let mut bar = bar(frame
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .abilities
@@ -44,7 +44,7 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
         let id = bar.ui().resolve(owner, name).unwrap();
         bar.ui().panel(id).unwrap().text.as_deref().unwrap()
     };
-    let hero = frame.hero(SlotId(0)).unwrap().observation();
+    let hero = frame.hero(SlotId::of::<0>()).unwrap().observation();
     expect(
         label("health_mana", "HealthLabel"),
         Expected::self_check(
@@ -105,11 +105,11 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
                 seq: 2,
                 unit: None,
                 order: Order::Cast {
-                    slot: AbilitySlot(0),
+                    slot: AbilitySlot::of::<0>(),
                     target: Target::None,
                 },
                 seen: Some(dotaoss_proto::Tick::new(seen)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );
@@ -129,7 +129,11 @@ fn selecting_and_locking_a_stock_card_starts_the_live_match() {
     left.until("first record", |app| app.phase() == Phase::Playing);
     right.until("first record", |app| app.phase() == Phase::Playing);
     expect(
-        left.frame().hero(SlotId(0)).unwrap().observation().hero,
+        left.frame()
+            .hero(SlotId::of::<0>())
+            .unwrap()
+            .observation()
+            .hero,
         Expected::owner("picked hero in the match", Some(HeroId::AXE)),
     );
 }
@@ -205,7 +209,7 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
     let now = local.now();
     let view = local.app().sample(now).unwrap();
     let slots = view
-        .hero(SlotId(0))
+        .hero(SlotId::of::<0>())
         .unwrap()
         .observation()
         .abilities
@@ -233,7 +237,7 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
     let dire = texts("DireScore0");
     let gold = view
         .snapshot()
-        .player(SlotId(0))
+        .player(SlotId::of::<0>())
         .unwrap()
         .gold
         .unwrap()
@@ -437,7 +441,7 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
         }
         let now = radiant.now();
         let frame = radiant.app().sample(now).unwrap();
-        let pos = frame.hero(SlotId(0)).unwrap().observation().pos;
+        let pos = frame.hero(SlotId::of::<0>()).unwrap().observation().pos;
         let wx = pos.x.to_int();
         let wy = pos.y.to_int();
         super::bind_hud(&mut hud, now, radiant.app()).unwrap();

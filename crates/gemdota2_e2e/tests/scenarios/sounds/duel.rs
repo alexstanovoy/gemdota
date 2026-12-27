@@ -39,7 +39,7 @@ impl Play {
     fn begin(server: &Server) -> Self {
         let mut left = server.connect("left");
         left.record_network();
-        left.until("seated", |app| app.lobby().slot == Some(SlotId(0)));
+        left.until("seated", |app| app.lobby().slot == Some(SlotId::of::<0>()));
         let mut right = server.connect("right");
         // The server tells of each pick by itself only if the next has not been made yet.
         for (seat, pick) in [(0, HeroId::SHADOW_FIEND), (1, HeroId::LINA)] {
@@ -125,7 +125,7 @@ fn buy(seat: &mut Seat, item: ItemId) {
         let frame = snap.frame.as_ref().expect("a match to buy in");
         let quotes = seat.app().quotes_for(&snap).expect("a shop in reach");
         let price = quotes(item).display_cost();
-        Purchase::synthetic(frame.presented(), SlotId(0), item, price)
+        Purchase::synthetic(frame.presented(), SlotId::of::<0>(), item, price)
     };
     seat.act(Input::Buy(order));
 }
@@ -159,8 +159,12 @@ fn record_duel() -> Duel {
     play.steps(90);
 
     play.chapter("shop");
-    play.left(set(Cheat::Gold { amount: 3000 }));
-    play.right(set(Cheat::Gold { amount: 5000 }));
+    play.left(set(Cheat::Gold {
+        amount: dotaoss_proto::CheatGold::of::<3000>(),
+    }));
+    play.right(set(Cheat::Gold {
+        amount: dotaoss_proto::CheatGold::of::<5000>(),
+    }));
     play.steps(2);
     for item in ["item_tango", "item_magic_wand"] {
         buy(
@@ -173,7 +177,7 @@ fn record_duel() -> Duel {
     play.right(set(Cheat::Levels { count: 9 }));
     play.steps(2);
     for (slot, fiend, lina) in [(0, 4, 4), (1, 0, 4)] {
-        let learn = Action::Learn(AbilitySlot(slot));
+        let learn = Action::Learn(AbilitySlot::new(slot).expect("valid slot"));
         for level in 0..4 {
             if level < fiend {
                 play.left(learn);
@@ -191,7 +195,7 @@ fn record_duel() -> Duel {
     let home = Play::unit(&mut play.right, is(HeroId::LINA));
     for slot in [0, 1] {
         play.right(Action::Cast(
-            AbilitySlot(slot),
+            AbilitySlot::new(slot).expect("valid slot"),
             Target::Pos(beside(&home, 100, 0)),
         ));
         play.steps(45);
@@ -220,15 +224,15 @@ fn record_duel() -> Duel {
     play.left(set(Cheat::Refresh));
     play.right(set(Cheat::Refresh));
     play.steps(2);
-    play.left(Action::Cast(AbilitySlot(0), Target::None));
+    play.left(Action::Cast(AbilitySlot::of::<0>(), Target::None));
     let spot = Play::unit(&mut play.right, is(HeroId::SHADOW_FIEND)).pos;
-    play.right(Action::Cast(AbilitySlot(0), Target::Pos(spot)));
+    play.right(Action::Cast(AbilitySlot::of::<0>(), Target::Pos(spot)));
     play.steps(60);
 
     play.chapter("first blood");
     play.right(set(Cheat::SetVitals {
         target: Target::Unit(own),
-        hp: Some(1),
+        hp: Some(dotaoss_proto::CheatHp::of::<1>()),
         mana: None,
     }));
     play.steps(2);
@@ -246,7 +250,7 @@ fn record_duel() -> Duel {
     let target = Target::Unit(creep.id);
     play.left(set(Cheat::SetVitals {
         target,
-        hp: Some(1),
+        hp: Some(dotaoss_proto::CheatHp::of::<1>()),
         mana: None,
     }));
     play.steps(2);
@@ -265,11 +269,13 @@ fn record_duel() -> Duel {
     let hero = Play::unit(&mut play.left, is(HeroId::SHADOW_FIEND));
     let at = beside(&hero, 350, 0);
     play.right(set(Cheat::Teleport { at }));
-    play.left(set(Cheat::Gold { amount: 5000 }));
+    play.left(set(Cheat::Gold {
+        amount: dotaoss_proto::CheatGold::of::<5000>(),
+    }));
     play.steps(15);
     play.left(set(Cheat::SetVitals {
         target: Target::Unit(fiend),
-        hp: Some(1),
+        hp: Some(dotaoss_proto::CheatHp::of::<1>()),
         mana: None,
     }));
     play.steps(2);
@@ -448,9 +454,9 @@ pub fn watching(side: Perspective) -> &'static Listening {
         let late =
             |chapter: &str| ["creeps", "revenge", "siege", "night", "result"].contains(&chapter);
         let eyes = |chapter: &str| match side {
-            Perspective::Team(Team::Radiant) => SlotId(0),
-            Perspective::Team(_) => SlotId(1),
-            Perspective::Spectator => SlotId(u8::from(!late(chapter))),
+            Perspective::Team(Team::Radiant) => SlotId::of::<0>(),
+            Perspective::Team(_) => SlotId::of::<1>(),
+            Perspective::Spectator => SlotId::new(u8::from(!late(chapter))).expect("valid slot"),
         };
         Listening::follow(ear, |chapter| Some(eyes(chapter)))
     })

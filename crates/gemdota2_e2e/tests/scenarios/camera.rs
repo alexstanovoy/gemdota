@@ -223,7 +223,7 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
     );
 
     // Arrow key pan and pointer zoom work cleanly on the shared presenter.
-    let _hero = player.frame().hero(SlotId(0)).unwrap();
+    let _hero = player.frame().hero(SlotId::of::<0>()).unwrap();
     presenter
         .on_key(
             at(0),

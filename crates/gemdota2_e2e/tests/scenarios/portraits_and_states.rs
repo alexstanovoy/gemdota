@@ -59,7 +59,7 @@ fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
         .iter()
         .position(|s| s.id == ab)
         .unwrap_or_else(|| panic!("{key} not on hero"));
-    AbilitySlot(idx as u8)
+    AbilitySlot::new(idx as u8).expect("valid slot")
 }
 
 fn item_slot_of(client: &mut Client, seat: SlotId, key: &str) -> ItemSlot {
@@ -72,7 +72,7 @@ fn item_slot_of(client: &mut Client, seat: SlotId, key: &str) -> ItemSlot {
         .iter()
         .position(|s| s.as_ref().is_some_and(|i| i.id == item))
         .unwrap_or_else(|| panic!("{key} not in inventory"));
-    ItemSlot(idx as u8)
+    ItemSlot::new(idx as u8).expect("valid slot")
 }
 
 struct PortraitRecording {
@@ -119,7 +119,12 @@ fn recording() -> &'static PortraitRecording {
             setup(&mut sven, Cheat::TimeOfDay { night: false });
             setup(&mut sven, Cheat::Wtf { on: true });
             settle(&mut sven, &mut aba);
-            setup(&mut sven, Cheat::Gold { amount: 5000 });
+            setup(
+                &mut sven,
+                Cheat::Gold {
+                    amount: dotaoss_proto::CheatGold::of::<5000>(),
+                },
+            );
             setup(&mut aba, Cheat::Levels { count: 24 });
             setup(&mut aba, Cheat::MaxAbilities);
             setup(
@@ -138,12 +143,12 @@ fn recording() -> &'static PortraitRecording {
             let plain_tick = sven.frame().header().tick;
             let sven_now = {
                 let f = sven.frame();
-                let u = f.hero(SlotId(0)).expect("sven").observation();
+                let u = f.hero(SlotId::of::<0>()).expect("sven").observation();
                 [u.pos.x.raw >> 16, u.pos.y.raw >> 16]
             };
 
             // Abaddon activates Borrowed Time -> teal coat on world model ONLY, NOT on 3D portrait.
-            let bt = slot_of(&mut aba, SlotId(1), "abaddon_borrowed_time");
+            let bt = slot_of(&mut aba, SlotId::of::<1>(), "abaddon_borrowed_time");
             order(&mut aba, Action::Cast(bt, Target::None));
             let bt_eff =
                 EffectId::from_key("modifier_abaddon_borrowed_time").expect("borrowed time eff");
@@ -151,7 +156,10 @@ fn recording() -> &'static PortraitRecording {
             for _ in 0..45 {
                 Client::step(&mut sven, &mut aba);
                 let frame = aba.frame();
-                let obs = frame.hero(SlotId(1)).expect("abaddon").observation();
+                let obs = frame
+                    .hero(SlotId::of::<1>())
+                    .expect("abaddon")
+                    .observation();
                 if obs.effects.iter().any(|e| e.id == bt_eff) {
                     aba_coat_tick = Some(frame.header().tick);
                     break;
@@ -166,7 +174,7 @@ fn recording() -> &'static PortraitRecording {
             // Sven uses Manta Style -> blue illusion coat on world AND 3D portrait + timed-life bar.
             setup(&mut sven, teleport(sven_spot));
             settle(&mut sven, &mut aba);
-            let manta = item_slot_of(&mut sven, SlotId(0), "item_manta");
+            let manta = item_slot_of(&mut sven, SlotId::of::<0>(), "item_manta");
             order(&mut sven, Action::Use(manta, Target::None));
             let mut manta_ill_xy = None;
             for _ in 0..45 {
@@ -175,7 +183,7 @@ fn recording() -> &'static PortraitRecording {
                 if let Some(ill) = frame
                     .units()
                     .map(|u| u.observation())
-                    .find(|u| u.is_illusion && u.owner == Some(SlotId(0)))
+                    .find(|u| u.is_illusion && u.owner == Some(SlotId::of::<0>()))
                 {
                     manta_ill_xy = Some([ill.pos.x.raw >> 16, ill.pos.y.raw >> 16]);
                     break;
@@ -198,7 +206,7 @@ fn recording() -> &'static PortraitRecording {
                 let dead = frame
                     .players()
                     .iter()
-                    .find(|p| p.slot == SlotId(0))
+                    .find(|p| p.slot == SlotId::of::<0>())
                     .is_some_and(|p| !p.respawn_left.is_zero());
                 if dead {
                     death_tick = Some(frame.header().tick);
@@ -250,16 +258,16 @@ fn recording() -> &'static PortraitRecording {
             let bh_visible_tick = bh.frame().header().tick;
             let bh_now = {
                 let f = bh.frame();
-                let u = f.hero(SlotId(0)).expect("bh").observation();
+                let u = f.hero(SlotId::of::<0>()).expect("bh").observation();
                 [u.pos.x.raw >> 16, u.pos.y.raw >> 16]
             };
-            let wind_walk = slot_of(&mut bh, SlotId(0), "bounty_hunter_wind_walk");
+            let wind_walk = slot_of(&mut bh, SlotId::of::<0>(), "bounty_hunter_wind_walk");
             order(&mut bh, Action::Cast(wind_walk, Target::None));
             let mut bh_invis_tick = None;
             for _ in 0..60 {
                 Client::step(&mut bh, &mut np);
                 let frame = bh.frame();
-                let obs = frame.hero(SlotId(0)).expect("bh").observation();
+                let obs = frame.hero(SlotId::of::<0>()).expect("bh").observation();
                 if (obs.statuses.bits & StatusFlags::INVISIBLE) != 0 {
                     // Advance 45 ticks (1.5s) past fade-in so the Shadow Walk smoke burst has
                     // completely dissipated and Bounty Hunter's clear-glass translucency is unobstructed.
@@ -273,8 +281,8 @@ fn recording() -> &'static PortraitRecording {
             let bh_invis_tick = bh_invis_tick.expect("Bounty Hunter entered Shadow Walk invis");
 
             // NP casts Sprout + Nature's Call to spawn Treants with timed life.
-            let sprout = slot_of(&mut np, SlotId(1), "furion_sprout");
-            let call = slot_of(&mut np, SlotId(1), "furion_force_of_nature");
+            let sprout = slot_of(&mut np, SlotId::of::<1>(), "furion_sprout");
+            let call = slot_of(&mut np, SlotId::of::<1>(), "furion_force_of_nature");
             let sprout_at = Vec2::from_ints(np_spot[0] + 120, np_spot[1]);
             order(&mut np, Action::Cast(sprout, Target::Pos(sprout_at)));
             for _ in 0..16 {

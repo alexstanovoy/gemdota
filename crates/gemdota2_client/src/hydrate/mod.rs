@@ -3423,8 +3423,9 @@ fn resolve_hero_demo_addon_event(
     if effect.calls.iter().any(|call| call == "AddItemByName") && gives_madstone {
         // The rules count it on the player instead of giving the item.
         let bundle = dotaoss_core::NEUTRAL_CRAFTING.bundle.normal.first();
-        cheats.extend(bundle.map(|award| dotaoss_proto::Cheat::Madstone {
-            amount: u16::from(award.primary),
+        cheats.extend(bundle.and_then(|award| {
+            let amount = dotaoss_proto::CheatMadstone::new(u16::from(award.primary))?;
+            Some(dotaoss_proto::Cheat::Madstone { amount })
         }));
     }
     for cheat in &mut cheats {

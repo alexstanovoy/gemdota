@@ -101,7 +101,7 @@ fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
         .iter()
         .position(|s| s.id == ab)
         .unwrap_or_else(|| panic!("{key} not on hero"));
-    AbilitySlot(idx as u8)
+    AbilitySlot::new(idx as u8).expect("valid slot")
 }
 
 fn record(
@@ -136,7 +136,7 @@ fn record(
     let [dx, dy] = on_map([STAGE[0] + 220, STAGE[1]]);
     order(
         &mut es,
-        Action::Cast(AbilitySlot(1), Target::Pos(Vec2::from_ints(dx, dy))),
+        Action::Cast(AbilitySlot::of::<1>(), Target::Pos(Vec2::from_ints(dx, dy))),
     );
     let mut best_es = (0_i32, es_before_tick, [STAGE[0], STAGE[1]]);
     // Pick the ascending/descending frame closest to 420u elevation so Earthshaker,
@@ -145,7 +145,7 @@ fn record(
     for _ in 0..90 {
         Client::step(&mut es, &mut axe);
         let frame = es.frame();
-        if let Some(hero) = frame.hero(SlotId(0)) {
+        if let Some(hero) = frame.hero(SlotId::of::<0>()) {
             let h = hero.observation().forced.map_or(0, |f| f.height.raw);
             if ((250 << 16)..=(600 << 16)).contains(&h)
                 && (best_es.0 == 0 || (h - target_h).abs() < (best_es.0 - target_h).abs())
@@ -168,17 +168,20 @@ fn record(
     settle(&mut es, &mut axe);
     let axe_id = axe
         .frame()
-        .hero(SlotId(1))
+        .hero(SlotId::of::<1>())
         .expect("axe hero")
         .observation()
         .id;
-    order(&mut axe, Action::Use(ItemSlot(0), Target::Unit(axe_id)));
+    order(
+        &mut axe,
+        Action::Use(ItemSlot::of::<0>(), Target::Unit(axe_id)),
+    );
     let mut cyc_ticks = Vec::new();
     let mut cyclone_xy = on_map([STAGE[0] + 220, STAGE[1]]);
     for _ in 0..90 {
         Client::step(&mut es, &mut axe);
         let frame = es.frame();
-        if let Some(hero) = frame.hero(SlotId(1)) {
+        if let Some(hero) = frame.hero(SlotId::of::<1>()) {
             let h = hero.observation().forced.map_or(0, |f| f.height.raw);
             if h >= (200 << 16) {
                 let p = hero.position();
@@ -227,13 +230,13 @@ fn record(
         order(&mut slark, Action::Hold);
         settle(&mut mirana, &mut slark);
 
-        let leap_slot = slot_of(&mut mirana, SlotId(0), "mirana_leap");
+        let leap_slot = slot_of(&mut mirana, SlotId::of::<0>(), "mirana_leap");
         order(&mut mirana, Action::Cast(leap_slot, Target::None));
         let mut best_mirana = (0_i32, 0_u32, on_map(STAGE));
         for _ in 0..40 {
             Client::step(&mut mirana, &mut slark);
             let f = mirana.frame();
-            if let Some(h) = f.hero(SlotId(0)) {
+            if let Some(h) = f.hero(SlotId::of::<0>()) {
                 let z = h.lift().raw;
                 if z > best_mirana.0 {
                     let p = h.position();
@@ -246,13 +249,13 @@ fn record(
             Expected::contract("Mirana Leap reaches airborne height >= 50u", true),
         );
 
-        let pounce_slot = slot_of(&mut slark, SlotId(1), "slark_pounce");
+        let pounce_slot = slot_of(&mut slark, SlotId::of::<1>(), "slark_pounce");
         order(&mut slark, Action::Cast(pounce_slot, Target::None));
         let mut best_slark = (0_i32, 0_u32, on_map(STAGE));
         for _ in 0..40 {
             Client::step(&mut mirana, &mut slark);
             let f = slark.frame();
-            if let Some(h) = f.hero(SlotId(1)) {
+            if let Some(h) = f.hero(SlotId::of::<1>()) {
                 let z = h
                     .observation()
                     .forced
@@ -308,14 +311,14 @@ fn record(
         order(
             &mut mk,
             Action::Use(
-                ItemSlot(0),
+                ItemSlot::of::<0>(),
                 Target::Pos(Vec2::from_ints(tree_spot[0], tree_spot[1])),
             ),
         );
         for _ in 0..8 {
             Client::step(&mut mk, &mut lina);
         }
-        let td_slot = slot_of(&mut mk, SlotId(0), "monkey_king_tree_dance");
+        let td_slot = slot_of(&mut mk, SlotId::of::<0>(), "monkey_king_tree_dance");
         order(
             &mut mk,
             Action::Cast(
@@ -330,14 +333,14 @@ fn record(
         for _ in 0..80 {
             Client::step(&mut mk, &mut lina);
             let f = mk.frame();
-            if let Some(h) = f.hero(SlotId(0))
+            if let Some(h) = f.hero(SlotId::of::<0>())
                 && h.observation().effects.iter().any(|e| e.id == perch_eff)
             {
                 for _ in 0..18 {
                     Client::step(&mut mk, &mut lina);
                 }
                 let f2 = mk.frame();
-                let h2 = f2.hero(SlotId(0)).expect("mk perched");
+                let h2 = f2.hero(SlotId::of::<0>()).expect("mk perched");
                 let p = h2.position();
                 mk_perch_xy = [p.x.to_int(), p.y.to_int()];
                 mk_perch_tick = Some(f2.header().tick);
@@ -347,7 +350,7 @@ fn record(
         let mk_perch_tick = mk_perch_tick.expect("Monkey King perched on tree");
 
         // Lina activates Flame Cloak (100u lift at 350 u/s -> ~0.286s ramp = ~9 ticks).
-        let cloak_slot = slot_of(&mut lina, SlotId(1), "lina_flame_cloak");
+        let cloak_slot = slot_of(&mut lina, SlotId::of::<1>(), "lina_flame_cloak");
         order(&mut lina, Action::Cast(cloak_slot, Target::None));
         let cloak_eff =
             dotaoss_proto::EffectId::from_key("modifier_lina_flame_cloak").expect("flame cloak");
@@ -356,7 +359,7 @@ fn record(
         for _ in 0..60 {
             Client::step(&mut mk, &mut lina);
             let f = lina.frame();
-            if let Some(h) = f.hero(SlotId(1))
+            if let Some(h) = f.hero(SlotId::of::<1>())
                 && h.observation().effects.iter().any(|e| e.id == cloak_eff)
             {
                 // Tick 3 into Flame Cloak (~100ms) is mid-ramp; tick 16 (~533ms) is full 100u.
@@ -410,9 +413,14 @@ fn record(
         order(&mut es, Action::Hold);
         settle(&mut vs, &mut es);
 
-        let es_id = vs.frame().hero(SlotId(1)).expect("es").observation().id;
-        let mm_slot = slot_of(&mut vs, SlotId(0), "vengefulspirit_magic_missile");
-        let totem_slot = slot_of(&mut es, SlotId(1), "earthshaker_enchant_totem");
+        let es_id = vs
+            .frame()
+            .hero(SlotId::of::<1>())
+            .expect("es")
+            .observation()
+            .id;
+        let mm_slot = slot_of(&mut vs, SlotId::of::<0>(), "vengefulspirit_magic_missile");
+        let totem_slot = slot_of(&mut es, SlotId::of::<1>(), "earthshaker_enchant_totem");
         let leap_dest = [base[0] + 640, base[1] + 240];
         // Start ES's 0.69s Enchant Totem windup first, then fire Venge's 0.3s Magic Missile 12
         // ticks later so the missile launches right as ES rockets skyward!
@@ -432,7 +440,7 @@ fn record(
             Client::step(&mut vs, &mut es);
             let f = vs.frame();
             let es_z = f
-                .hero(SlotId(1))
+                .hero(SlotId::of::<1>())
                 .and_then(|h| h.observation().forced)
                 .map_or(0, |v| v.height.raw);
             let has_missile = !f.snapshot().projectiles.is_empty();
@@ -999,14 +1007,14 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
         order(
             &mut mk,
             Action::Use(
-                ItemSlot(0),
+                ItemSlot::of::<0>(),
                 Target::Pos(Vec2::from_ints(tree_spot[0], tree_spot[1])),
             ),
         );
         for _ in 0..8 {
             Client::step(&mut mk, &mut cm);
         }
-        let td_slot = slot_of(&mut mk, SlotId(0), "monkey_king_tree_dance");
+        let td_slot = slot_of(&mut mk, SlotId::of::<0>(), "monkey_king_tree_dance");
         order(
             &mut mk,
             Action::Cast(
@@ -1021,7 +1029,7 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
             Client::step(&mut mk, &mut cm);
             if mk
                 .frame()
-                .hero(SlotId(0))
+                .hero(SlotId::of::<0>())
                 .is_some_and(|h| h.observation().effects.iter().any(|e| e.id == perch_eff))
             {
                 perched = true;
@@ -1035,7 +1043,7 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
         for _ in 0..10 {
             Client::step(&mut mk, &mut cm);
         }
-        let ps_slot = slot_of(&mut mk, SlotId(0), "monkey_king_primal_spring");
+        let ps_slot = slot_of(&mut mk, SlotId::of::<0>(), "monkey_king_primal_spring");
         order(
             &mut mk,
             Action::Cast(
@@ -1047,7 +1055,7 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
         for _ in 0..120 {
             Client::step(&mut mk, &mut cm);
             let f = mk.frame();
-            if let Some(h) = f.hero(SlotId(0))
+            if let Some(h) = f.hero(SlotId::of::<0>())
                 && let Some(forced) = h.observation().forced
                 && forced.phase == ForcedPhase::Airborne
                 && forced.ability == AbilityId::PRIMAL_SPRING
@@ -1057,7 +1065,7 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
         }
 
         // Cast Crystal Maiden Crystal Clone (Shard).
-        let cc_slot = slot_of(&mut cm, SlotId(1), "crystal_maiden_crystal_clone");
+        let cc_slot = slot_of(&mut cm, SlotId::of::<1>(), "crystal_maiden_crystal_clone");
         order(
             &mut cm,
             Action::Cast(
@@ -1069,7 +1077,7 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
         for _ in 0..40 {
             Client::step(&mut mk, &mut cm);
             let f = cm.frame();
-            if let Some(h) = f.hero(SlotId(1))
+            if let Some(h) = f.hero(SlotId::of::<1>())
                 && let Some(forced) = h.observation().forced
                 && forced.phase == ForcedPhase::Airborne
                 && forced.ability == AbilityId::CRYSTAL_CLONE

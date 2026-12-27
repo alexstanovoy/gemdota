@@ -154,7 +154,7 @@ impl Player {
         let creep = self.nearest_creep();
         self.ear.cheat(Cheat::SetVitals {
             target: Target::Unit(creep.id),
-            hp: Some(10),
+            hp: Some(dotaoss_proto::CheatHp::of::<10>()),
             mana: None,
         });
         self.by_id(creep.id)
@@ -375,7 +375,7 @@ fn a_scroll_taken_twice_goes_home() {
     let map = dotaoss_core::map_of(frame.map_id());
     let home = dotaoss_core::fountain_pos(map, Team::Radiant);
     let trips = frame.snapshot().teleports.iter();
-    let mut trips = trips.filter(|trip| trip.slot == SlotId(0));
+    let mut trips = trips.filter(|trip| trip.slot == SlotId::of::<0>());
     let near = |spot: Vec2| spot.within(home, dotaoss_proto::Fixed::from_int(2500));
     let way = trips.next().map(|trip| near(trip.destination));
     expect(
@@ -445,7 +445,9 @@ fn the_key_on_a_button_is_written_in_the_middle_of_its_badge() {
 #[test]
 fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
     let mut player = Player::with(&[]);
-    player.ear.cheat(Cheat::Gold { amount: 99_999 });
+    player.ear.cheat(Cheat::Gold {
+        amount: dotaoss_proto::CheatGold::of::<99_999>(),
+    });
     let creep = player.worn_creep();
     player.ear.forget();
     player.attack(&creep);
@@ -463,7 +465,10 @@ fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
         let at = player.ear.now();
         let snap = player.ear.client.match_snapshot(at);
         let frame = snap.frame.as_ref().expect("a match in view");
-        let row = frame.players().iter().find(|row| row.slot == SlotId(0));
+        let row = frame
+            .players()
+            .iter()
+            .find(|row| row.slot == SlotId::of::<0>());
         row.and_then(|row| row.gold)
     };
     expect(
@@ -480,7 +485,7 @@ fn a_single_blow_that_kills_shows_its_damage_and_its_gold_over_the_kill() {
     let mut player = Player::with(&[]);
     // A held hero hits nothing, so nothing is on screen that the blow could add to.
     let own = Target::Unit(player.hero().id);
-    let ticks = dotaoss_proto::Ticks::new(75);
+    let ticks = dotaoss_proto::ModifierTicks::of::<75>();
     player.ear.cheat(Cheat::Stun { target: own, ticks });
     let creep = player.worn_creep();
     player.ear.seconds(2);

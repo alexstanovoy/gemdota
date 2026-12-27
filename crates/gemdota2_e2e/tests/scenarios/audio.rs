@@ -218,17 +218,17 @@ fn live_cast_commit_uses_the_typed_registry_and_a_projected_emitter() {
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let rate = player.app().rate().unwrap();
     let frame = player.frame();
-    let id = frame.hero(SlotId(0)).unwrap().observation().id;
+    let id = frame.hero(SlotId::of::<0>()).unwrap().observation().id;
     let (mut track, catalog, media, follow, event_name) = local_call(id, rate);
     let stamp = frame.presented();
-    player.act(Input::Play(stamp, Intent::Learn(AbilitySlot(0))));
+    player.act(Input::Play(stamp, Intent::Learn(AbilitySlot::of::<0>())));
     for _ in 0..4 {
         Client::step(&mut player, &mut other);
     }
     let stamp = player.frame().presented();
     player.act(Input::Play(
         stamp,
-        Intent::Cast(AbilitySlot(0), Target::None),
+        Intent::Cast(AbilitySlot::of::<0>(), Target::None),
     ));
     let mut commit = None;
     for _ in 0..rate.per_second() {
@@ -540,12 +540,20 @@ fn strikes(
     }
     let (foe, slot) = {
         let frame = striker.frame();
-        let [own, foe] = [0, 1].map(|slot| frame.hero(SlotId(slot)).unwrap().observation());
+        let [own, foe] = [0, 1].map(|slot| {
+            frame
+                .hero(SlotId::new(slot).expect("valid slot"))
+                .unwrap()
+                .observation()
+        });
         let mut abilities = own.abilities.iter();
         let slot = abilities.position(|held| held.id == ability);
         (foe.id, slot.expect("the ability that strikes"))
     };
-    give(striker, Order::Learn(AbilitySlot(slot as u8)));
+    give(
+        striker,
+        Order::Learn(AbilitySlot::new(slot as u8).expect("valid slot")),
+    );
     Client::step(striker, victim);
     give(striker, Order::Attack(dotaoss_proto::Target::Unit(foe)));
 
@@ -553,7 +561,7 @@ fn strikes(
     // A handle means something only to the side it was given to.
     let striker = {
         let frame = clients[listens].frame();
-        frame.hero(SlotId(0)).unwrap().observation().id
+        frame.hero(SlotId::of::<0>()).unwrap().observation().id
     };
     let [x, y] = [place.x, place.y].map(|v| (v.raw >> 16) * 1000);
     let listener = gemdota2_audio::Listener::new(Point([x, y, 0]), [1, 0, 0]).unwrap();
@@ -656,7 +664,7 @@ fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck
     let mut view = assassin.frame().snapshot().clone();
     view.tick = dotaoss_proto::Tick::new(1);
     let own = view
-        .player(SlotId(0))
+        .player(SlotId::of::<0>())
         .and_then(|player| player.unit)
         .unwrap();
     let rate = assassin.app().rate().unwrap();
@@ -1037,7 +1045,7 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
     use gemdota2_testkit::{Client, Server};
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
-    let seat = SlotId(0);
+    let seat = SlotId::of::<0>();
     let actor = player.frame().hero(seat).unwrap().observation().id;
     let rate = player.app().rate().unwrap();
     let (mut track, catalog, media, _, _) = local_call(actor, rate);
@@ -1053,13 +1061,13 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
         (
             1,
             Order::Learn {
-                slot: AbilitySlot(0),
+                slot: AbilitySlot::of::<0>(),
             },
         ),
         (
             2,
             Order::Cast {
-                slot: AbilitySlot(0),
+                slot: AbilitySlot::of::<0>(),
                 target: Target::None,
             },
         ),
@@ -1078,7 +1086,7 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
                     seq,
                     order,
                     unit: None,
-                    queue: false,
+                    queue: dotaoss_proto::QueueMode::Now,
                     seen: Some(dotaoss_proto::Tick::new(seen)),
                 },
             ),
@@ -1155,7 +1163,7 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         .input(t, Input::Transport(Control::Seek(Tick::new(seek_start))))
         .expect("seek before cast");
     presenter
-        .input(t, Input::Focus(Some(SlotId(0))))
+        .input(t, Input::Focus(Some(SlotId::of::<0>())))
         .expect("focus Radiant Axe");
     presenter.center_on_hero(t);
 
@@ -1192,9 +1200,9 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         let server = Server::solo_cheats_recording(path.clone());
         let [mut lina, mut axe] = server.playing([HeroId::LINA, HeroId::AXE]);
         let ls = lina.frame().presented();
-        lina.act(Input::Play(ls, Intent::Learn(AbilitySlot(0))));
+        lina.act(Input::Play(ls, Intent::Learn(AbilitySlot::of::<0>())));
         let a_s = axe.frame().presented();
-        axe.act(Input::Play(a_s, Intent::Learn(AbilitySlot(0))));
+        axe.act(Input::Play(a_s, Intent::Learn(AbilitySlot::of::<0>())));
         let ls = lina.frame().presented();
         lina.act(Input::Play(
             ls,
@@ -1217,7 +1225,7 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         lina.act(Input::Play(
             ls,
             Intent::Cast(
-                AbilitySlot(0),
+                AbilitySlot::of::<0>(),
                 Target::Pos(dotaoss_proto::Vec2::from_ints(
                     cases::MID_CENTER + 250,
                     cases::MID_CENTER,
@@ -1229,7 +1237,10 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         }
         // Cast Axe Berserker's Call (clip present in Axe+Pudge scoped pack) afterward.
         let a_s = axe.frame().presented();
-        axe.act(Input::Play(a_s, Intent::Cast(AbilitySlot(0), Target::None)));
+        axe.act(Input::Play(
+            a_s,
+            Intent::Cast(AbilitySlot::of::<0>(), Target::None),
+        ));
         for _ in 0..25 {
             Client::step(&mut lina, &mut axe);
         }
@@ -1311,7 +1322,7 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         .input(tb, Input::Transport(Control::Seek(Tick::new(1))))
         .expect("seek tick 1");
     presenter_b
-        .input(tb, Input::Focus(Some(SlotId(1))))
+        .input(tb, Input::Focus(Some(SlotId::of::<1>())))
         .expect("focus Axe");
     presenter_b.center_on_hero(tb);
 
@@ -1802,18 +1813,21 @@ fn audio_output_prefetch_lead_recovers_and_honors_master_mute() {
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::LINA]);
         actor = radiant
             .frame()
-            .hero(SlotId(0))
+            .hero(SlotId::of::<0>())
             .expect("radiant hero")
             .observation()
             .id;
         rate = radiant.app().rate().expect("tick rate");
         let t0 = radiant.frame().presented();
-        radiant.act(Input::Play(t0, Intent::Learn(AbilitySlot(0))));
+        radiant.act(Input::Play(t0, Intent::Learn(AbilitySlot::of::<0>())));
         for _ in 0..4 {
             Client::step(&mut radiant, &mut dire);
         }
         let t1 = radiant.frame().presented();
-        radiant.act(Input::Play(t1, Intent::Cast(AbilitySlot(0), Target::None)));
+        radiant.act(Input::Play(
+            t1,
+            Intent::Cast(AbilitySlot::of::<0>(), Target::None),
+        ));
         for _ in 0..45 {
             Client::step(&mut radiant, &mut dire);
         }

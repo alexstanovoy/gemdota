@@ -480,7 +480,7 @@ fn demo_of_casts() -> Screen {
     let (quas, wex, exort) = (0, 1, 2);
     for spell in [[exort, exort, quas], [wex, wex, wex]] {
         for slot in spell.into_iter().chain([5]) {
-            let slot = dotaoss_proto::AbilitySlot(slot);
+            let slot = dotaoss_proto::AbilitySlot::new(slot).expect("valid slot");
             screen.act(Action::Cast(slot, dotaoss_proto::Target::None));
         }
         wait(&mut screen, 20);

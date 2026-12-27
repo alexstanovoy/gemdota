@@ -35,7 +35,7 @@ fn verify_pose(sequence: Option<&str>) {
         Client::step(&mut player, &mut opponent);
     }
     let frame = player.frame();
-    let unit = frame.hero(SlotId(0)).unwrap();
+    let unit = frame.hero(SlotId::of::<0>()).unwrap();
     let (app, _, _, _) = mount(unit.observation().template.unwrap());
     let art = app.appearance(&unit).unwrap();
     let graph =
@@ -67,7 +67,7 @@ pub(super) fn verify_actor(
     graph: &gemdota2_anim::SequenceGraph,
     local: &[gemdota2_anim::BonePose],
 ) {
-    let unit = frame.hero(SlotId(0)).unwrap();
+    let unit = frame.hero(SlotId::of::<0>()).unwrap();
     let art = app.appearance(&unit).unwrap();
     let model = art.model;
     let mut pose = gemdota2_anim::BoneMatrices::new(graph);

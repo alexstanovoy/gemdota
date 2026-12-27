@@ -199,7 +199,7 @@ fn try_out(map: Option<&str>) -> (Phase, Option<MapId>, Option<HeroId>) {
     screen.save(&format!("hero_demo_on_{}", map.unwrap_or("default")));
     let shown = screen.presenter.match_snapshot(at(screen.now));
     let hero = shown.frame.as_ref().and_then(|frame| {
-        let hero = frame.hero(SlotId(0))?;
+        let hero = frame.hero(SlotId::of::<0>())?;
         hero.observation().hero
     });
     (

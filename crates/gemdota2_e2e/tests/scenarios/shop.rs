@@ -89,7 +89,7 @@ fn a_stock_alias_search_row_buys_the_exact_product_on_the_real_server() {
                 unit: None,
                 order: Order::Buy { item: SCYTHE },
                 seen: Some(dotaoss_proto::Tick::new(seen)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );
@@ -97,7 +97,7 @@ fn a_stock_alias_search_row_buys_the_exact_product_on_the_real_server() {
         Client::step(&mut player, &mut other);
     }
     let frame = player.frame();
-    let bag = &frame.hero(SlotId(0)).unwrap().observation().items;
+    let bag = &frame.hero(SlotId::of::<0>()).unwrap().observation().items;
     expect(
         bag.iter()
             .flatten()
@@ -153,7 +153,7 @@ fn an_owned_component_changes_the_live_offer_and_revokes_the_previous_price() {
                 unit: None,
                 order: Order::Buy { item: SCYTHE },
                 seen: Some(dotaoss_proto::Tick::new(seen)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );

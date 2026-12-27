@@ -169,7 +169,7 @@ impl Unready {
     pub fn of(actor: &UnitView, seat: SlotId, slot: CastSlot, rate: TickRate) -> Option<Self> {
         let (left, cost) = match slot {
             CastSlot::Ability(slot) => {
-                let ability = actor.abilities.get(usize::from(slot.0))?;
+                let ability = actor.abilities.get(usize::from(slot.index()))?;
                 (ability.cooldown_left, ability.mana_cost)
             }
             CastSlot::Item(slot) => {
@@ -1445,8 +1445,8 @@ impl MatchHud {
                 cur = parent;
             }
         });
-        let make_choice = |slot_idx: u8| -> hud::TalentChoice {
-            let slot = TalentSlot(slot_idx);
+        let make_choice = |slot: TalentSlot| -> hud::TalentChoice {
+            let slot_idx = slot.index();
             let key = talent_keys[usize::from(slot_idx)];
             let token_key = format!("DOTA_Tooltip_ability_{key}");
             let name = self.hud.ui.token(&token_key).ok();
@@ -1466,20 +1466,20 @@ impl MatchHud {
         };
         let tiers = [
             hud::TalentTier {
-                left: make_choice(0),
-                right: make_choice(1),
+                left: make_choice(TalentSlot::of::<0>()),
+                right: make_choice(TalentSlot::of::<1>()),
             },
             hud::TalentTier {
-                left: make_choice(2),
-                right: make_choice(3),
+                left: make_choice(TalentSlot::of::<2>()),
+                right: make_choice(TalentSlot::of::<3>()),
             },
             hud::TalentTier {
-                left: make_choice(4),
-                right: make_choice(5),
+                left: make_choice(TalentSlot::of::<4>()),
+                right: make_choice(TalentSlot::of::<5>()),
             },
             hud::TalentTier {
-                left: make_choice(6),
-                right: make_choice(7),
+                left: make_choice(TalentSlot::of::<6>()),
+                right: make_choice(TalentSlot::of::<7>()),
             },
         ];
         // Build 7029 fills the trunk from the first level to the last that opens a talent.
@@ -1788,7 +1788,8 @@ impl MatchHud {
             let visible = slots.next();
             let binding = if can_command && let Some(unit) = actor {
                 visible.and_then(|(slot, _)| {
-                    let slot = CastSlot::Ability(AbilitySlot(slot as u8));
+                    let slot =
+                        CastSlot::Ability(u8::try_from(slot).ok().and_then(AbilitySlot::new)?);
                     Binding::at(frame.shop_view(), unit, seat, slot)
                 })
             } else {
@@ -1827,8 +1828,12 @@ impl MatchHud {
                     })
                 });
                 let aiming = actor.is_some_and(|unit| {
-                    self.pending_slot
-                        == Some((Some(unit.id), CastSlot::Ability(AbilitySlot(slot as u8))))
+                    u8::try_from(slot)
+                        .ok()
+                        .and_then(AbilitySlot::new)
+                        .is_some_and(|slot| {
+                            self.pending_slot == Some((Some(unit.id), CastSlot::Ability(slot)))
+                        })
                 });
                 self.abilities.push(hud::AbilitySlot {
                     content: hud::AbilityId::new(u32::from(a.id.0) + 1),
@@ -1946,7 +1951,7 @@ impl MatchHud {
         for player in frame.players() {
             let portrait = self.hero_portraits.get(&player.hero).cloned();
             let action = Some(ActionId::new(
-                TOP_FOCUS_BASE + u32::from(player.slot.0),
+                TOP_FOCUS_BASE + u32::from(player.slot.index()),
                 self.top_revision,
             ));
             let slot = match player.team {
@@ -2206,36 +2211,34 @@ impl MatchHud {
                 }));
             }
             if let Some(slot_idx) = action.key().checked_sub(LEARN_ABILITY_BASE)
-                && slot_idx < 32
+                && let Some(slot) = u8::try_from(slot_idx).ok().and_then(AbilitySlot::new)
             {
                 return Ok(self.shown.and_then(|displayed| {
                     displayed.command_seat?;
                     Some(HudPress::Command(Input::Play(
                         displayed.stamp,
-                        Action::Learn(AbilitySlot(slot_idx as u8)),
+                        Action::Learn(slot),
                     )))
                 }));
             }
             if let Some(slot_idx) = action.key().checked_sub(TALENT_SLOT_BASE)
-                && slot_idx < u32::from(TalentSlot::COUNT)
+                && let Some(slot) = u8::try_from(slot_idx).ok().and_then(TalentSlot::new)
             {
                 return Ok(self.shown.and_then(|displayed| {
                     displayed.command_seat?;
                     Some(HudPress::Command(Input::Play(
                         displayed.stamp,
-                        Action::LearnTalent(TalentSlot(slot_idx as u8)),
+                        Action::LearnTalent(slot),
                     )))
                 }));
             }
             if let Some(offset) = action.key().checked_sub(TOP_FOCUS_BASE)
-                && offset < 256
+                && let Some(slot) = u8::try_from(offset).ok().and_then(SlotId::new)
             {
                 if action.revision() != self.top_revision {
                     return Ok(None);
                 }
-                return Ok(Some(HudPress::Command(Input::Focus(Some(SlotId(
-                    offset as u8,
-                ))))));
+                return Ok(Some(HudPress::Command(Input::Focus(Some(slot)))));
             }
             let button = match action.key().checked_sub(USE_ITEM_BASE) {
                 Some(index) if (index as usize) < self.item_slots.len() => {
@@ -2357,7 +2360,7 @@ impl MatchHud {
 fn item_place(index: usize) -> Option<ItemSlot> {
     const SCROLL: usize = dotaoss_core::rules::INVENTORY_SLOTS + 3;
     match index {
-        0..dotaoss_core::rules::INVENTORY_SLOTS => Some(ItemSlot(index as u8)),
+        0..dotaoss_core::rules::INVENTORY_SLOTS => u8::try_from(index).ok().and_then(ItemSlot::new),
         SCROLL => Some(ItemSlot::TOWN_PORTAL),
         index if index == SCROLL + 1 => Some(ItemSlot::NEUTRAL),
         _ => None,
@@ -2371,7 +2374,10 @@ fn talent_picks(tree: &hud::TalentTreeView) -> [Option<Action>; 3] {
         let tier = tiers
             .map(|sides| sides[side])
             .position(|choice| choice.action.is_some())?;
-        Some(Action::LearnTalent(TalentSlot((2 * tier + side) as u8)))
+        let slot = u8::try_from(2 * tier + side)
+            .ok()
+            .and_then(TalentSlot::new)?;
+        Some(Action::LearnTalent(slot))
     };
     let attributes = tree
         .attribute_bonus_action
@@ -2407,12 +2413,11 @@ fn recharge(left: u32, period: u32, rate: TickRate) -> Result<hud::Cooldown, Err
 /// That of an item. The simulator tells how many charges are there and not when the next one comes,
 /// so that until they are all there the ring stays open.
 fn item_recharge(value: &ItemView, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> {
-    let def = dotaoss_core::item_def(value.id).filter(|def| def.charge_restore_ticks > 0);
-    let Some((def, charges)) = def.zip(value.charges) else {
+    let restore = dotaoss_core::item_def(value.id).and_then(tooltip::item_charge_restore);
+    let Some(((max_charges, period), charges)) = restore.zip(value.charges) else {
         return Ok(None);
     };
-    let period = def.charge_restore_ticks;
-    let left = if charges < def.max_charges { period } else { 0 };
+    let left = if charges < max_charges { period } else { 0 };
     recharge(left, period, rate).map(Some)
 }
 
@@ -2477,7 +2482,8 @@ fn inventory(
         slots.teleport = item(scroll)?;
     }
     if let Some(neutral) = neutral {
-        if let Some(as_item) = dotaoss_core::admission::neutral_as_item(*neutral, SlotId(0)) {
+        if let Some(as_item) = dotaoss_core::admission::neutral_as_item(*neutral, SlotId::of::<0>())
+        {
             slots.neutral = item(&as_item)?;
             slots.neutral.selected = neutral.active
                 && dotaoss_core::item_def(neutral.artifact)

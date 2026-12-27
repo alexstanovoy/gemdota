@@ -7,7 +7,7 @@ use super::{
 };
 use dotaoss_proto::{
     AbilitySlot, AbilityView, Cheat, Fixed, HeroId, ItemId, ItemSlot, ModifierSpec, SlotId,
-    TalentSlot, Target, Ticks, UnitKind, Vec2,
+    TalentSlot, Target, UnitKind, Vec2,
 };
 use gemdota2_engine::api::{Action, AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
@@ -102,8 +102,8 @@ fn items_in_the_stash_are_drawn_in_its_slots_alone() {
             .match_snapshot(super::screen::at(screen.now));
         let frame = seen.frame.as_ref().expect("a match is on");
         let mut units = frame.units().map(|unit| unit.observation());
-        let found =
-            units.find(|unit| unit.kind == UnitKind::Courier && unit.owner == Some(SlotId(0)));
+        let found = units
+            .find(|unit| unit.kind == UnitKind::Courier && unit.owner == Some(SlotId::of::<0>()));
         found.expect("the courier is at home").pos
     };
     screen.act(Action::Setup(Cheat::Teleport { at: courier }));
@@ -121,7 +121,10 @@ fn items_in_the_stash_are_drawn_in_its_slots_alone() {
     let slots = stash_slots();
     let before = slots.map(|slot| screen.colours(slot));
     for slot in 0..keys.len() as u8 {
-        screen.act(Action::MoveItem(ItemSlot(slot), ItemSlot(9 + slot)));
+        screen.act(Action::MoveItem(
+            ItemSlot::new(slot).expect("valid slot"),
+            ItemSlot::new(9 + slot).expect("valid slot"),
+        ));
     }
     look_away(&mut screen);
     screen.save("stash_filled");
@@ -1087,7 +1090,7 @@ fn the_ring_of_an_ability_closes_clockwise_as_its_charge_comes_back() {
         x: at.x + Fixed::from_int(300),
         y: at.y,
     };
-    screen.act(Action::Cast(AbilitySlot(0), Target::Pos(ahead)));
+    screen.act(Action::Cast(AbilitySlot::of::<0>(), Target::Pos(ahead)));
     let mut seen = Vec::new();
     for step in 1..=5 {
         wait(&mut screen, 200);
@@ -1229,12 +1232,12 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
 
     // Part A: Axe — baseline vs Octarine Core (20%) vs stacked 49% CDR + 30% mana cost reduction.
     let mut screen = demo_of(HeroId::AXE);
-    screen.act(Action::Learn(AbilitySlot(0)));
+    screen.act(Action::Learn(AbilitySlot::of::<0>()));
     for key in ["item_blink", "item_force_staff", "item_refresher"] {
         screen.act(Action::Setup(Cheat::Item { item: item(key) }));
     }
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: 2,
+        tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
         artifact: item("item_psychic_headband"),
         enchantment: None,
         curio_boost: false,
@@ -1304,7 +1307,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     // Stage 3: Stacked 49% CDR (Octarine 0.8 * Feverish 0.85 * 0.75 = 5100 bp) and 30% mana cost
     // reduction (7000 bp), matching Octarine + Arcane Rune + Feverish in build 7029.
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: 4,
+        tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
         artifact: item("item_psychic_headband"),
         enchantment: Some(item("item_enhancement_feverish")),
         curio_boost: false,
@@ -1313,12 +1316,13 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     let oct_feverish_rates = hero(&screen, HeroId::AXE).cast_rates;
     screen.act(Action::Setup(Cheat::ApplyModifier {
         target: Target::None,
-        spec: ModifierSpec {
+        spec: dotaoss_proto::BoundedModifierSpec::new(ModifierSpec {
             cooldown_rate: 7_500,
             mana_cost_rate: 7_000,
             ..ModifierSpec::NOMINAL
-        },
-        ticks: Ticks::new(3600),
+        })
+        .expect("bounded modifier"),
+        ticks: dotaoss_proto::ModifierTicks::of::<3600>(),
     }));
     look_away(&mut screen);
     let stacked_rates = hero(&screen, HeroId::AXE).cast_rates;
@@ -1352,7 +1356,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     // Part B: Sniper Shrapnel charge restore scales in #AbilityCooldown while top-right header
     // displays mana only (no cast cooldown) and description text keeps base 35s restore time.
     let mut sniper = demo_of(HeroId::SNIPER);
-    sniper.act(Action::Learn(AbilitySlot(0)));
+    sniper.act(Action::Learn(AbilitySlot::of::<0>()));
     look_away(&mut sniper);
     hover(&mut sniper, &["abilities", "Ability0", "AbilityButton"]);
     let shrapnel_base_cd = ability_cd(&sniper);
@@ -1372,11 +1376,12 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     sniper.save("cdr_sniper_shrapnel_octarine");
     sniper.act(Action::Setup(Cheat::ApplyModifier {
         target: Target::None,
-        spec: ModifierSpec {
+        spec: dotaoss_proto::BoundedModifierSpec::new(ModifierSpec {
             cooldown_rate: 7_500,
             ..ModifierSpec::NOMINAL
-        },
-        ticks: Ticks::new(3600),
+        })
+        .expect("bounded modifier"),
+        ticks: dotaoss_proto::ModifierTicks::of::<3600>(),
     }));
     look_away(&mut sniper);
     hover(&mut sniper, &["abilities", "Ability0", "AbilityButton"]);
@@ -1392,9 +1397,9 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     lina.act(Action::Setup(Cheat::Levels { count: 9 }));
     wait(&mut lina, 10);
     for _ in 0..4 {
-        lina.act(Action::Learn(AbilitySlot(0)));
+        lina.act(Action::Learn(AbilitySlot::of::<0>()));
     }
-    lina.act(Action::LearnTalent(TalentSlot(0)));
+    lina.act(Action::LearnTalent(TalentSlot::of::<0>()));
     look_away(&mut lina);
     hover(&mut lina, &["abilities", "Ability0", "AbilityButton"]);
     let lina_talent = ability_cd(&lina);
@@ -1617,7 +1622,7 @@ fn zero_at_max_level_and_talent_charge_ability_tooltips_match_live_7029() {
             .iter()
             .position(|a| dotaoss_core::ability_def(a.id).is_some_and(|d| d.key == key))
             .expect(key);
-        AbilitySlot(idx as u8)
+        AbilitySlot::new(idx as u8).expect("valid slot")
     };
 
     // 1. Wraith King Reincarnation: mana 220 / 110 / 0, cooldown 180 / 150 / 120.
@@ -1714,7 +1719,9 @@ fn zero_at_max_level_and_talent_charge_ability_tooltips_match_live_7029() {
         .iter()
         .position(|&k| k == "special_bonus_unique_dark_seer_14")
         .unwrap() as u8;
-    ds.act(Action::LearnTalent(TalentSlot(ds_charge_talent)));
+    ds.act(Action::LearnTalent(
+        TalentSlot::new(ds_charge_talent).expect("valid slot"),
+    ));
     look_away(&mut ds);
     hover(&mut ds, &["abilities", "Ability1", "AbilityButton"]);
     let ds_charged = (ability_cd(&ds), current_ability_costs(&ds));

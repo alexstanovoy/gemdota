@@ -894,7 +894,7 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
         )
         .expect("seek to 5v5 teamfight start");
     presenter
-        .input(t, Input::Focus(Some(SlotId(0))))
+        .input(t, Input::Focus(Some(SlotId::of::<0>())))
         .expect("focus seat 0 (Bex, 270 bones)");
     presenter.center_on_hero(t);
 
@@ -909,19 +909,19 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
         // Axe, Naga Siren) to exercise 3D portrait switching mid-teamfight.
         if frame == 25 {
             presenter
-                .input(t, Input::Focus(Some(SlotId(2))))
+                .input(t, Input::Focus(Some(SlotId::of::<2>())))
                 .expect("focus seat 2 (Void Spirit)");
         } else if frame == 45 {
             presenter
-                .input(t, Input::Focus(Some(SlotId(6))))
+                .input(t, Input::Focus(Some(SlotId::of::<6>())))
                 .expect("focus seat 6 (Axe)");
         } else if frame == 65 {
             presenter
-                .input(t, Input::Focus(Some(SlotId(5))))
+                .input(t, Input::Focus(Some(SlotId::of::<5>())))
                 .expect("focus seat 5 (Naga Siren)");
         } else if frame == 80 {
             presenter
-                .input(t, Input::Focus(Some(SlotId(0))))
+                .input(t, Input::Focus(Some(SlotId::of::<0>())))
                 .expect("focus seat 0 (Bex)");
         }
         presenter

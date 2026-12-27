@@ -207,7 +207,8 @@ impl AbilityKeybind {
             _ => {
                 let place = name.strip_prefix("Inventory")?.parse::<u8>().ok()?;
                 let main = 1..=dotaoss_core::rules::INVENTORY_SLOTS as u8;
-                Self::Item(ItemSlot(main.contains(&place).then_some(place - 1)?))
+                let slot = ItemSlot::new(main.contains(&place).then_some(place - 1)?)?;
+                Self::Item(slot)
             }
         })
     }

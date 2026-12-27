@@ -184,7 +184,7 @@ fn a_lobby_is_made_changed_and_played() {
     screen.save("lobbies_playing");
     let shown = screen.presenter.match_snapshot(at(screen.now));
     let hero = shown.frame.as_ref().and_then(|frame| {
-        let hero = frame.hero(SlotId(0))?;
+        let hero = frame.hero(SlotId::of::<0>())?;
         hero.observation().hero
     });
     expect(

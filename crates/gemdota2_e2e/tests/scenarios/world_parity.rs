@@ -33,9 +33,9 @@ fn record_mid_solo_replay(path: &Path) {
     let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
 
     let r_stamp = radiant.frame().presented();
-    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot(0))));
+    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot::of::<0>())));
     let d_stamp = dire.frame().presented();
-    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
+    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot::of::<0>())));
     Client::step(&mut radiant, &mut dire);
 
     // Send both heroes to mid river in dotaoss coordinates (map center = 9216, 9216).
@@ -73,13 +73,16 @@ fn record_mid_solo_replay(path: &Path) {
             dire.act(Input::Play(
                 ds,
                 Action::Cast(
-                    AbilitySlot(0),
+                    AbilitySlot::of::<0>(),
                     Target::Pos(Vec2::from_ints(MID_CENTER - 300, MID_CENTER - 300)),
                 ),
             ));
         } else if step == 1080 {
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
         }
         Client::step(&mut radiant, &mut dire);
     }

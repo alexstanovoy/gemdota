@@ -9,7 +9,7 @@ use super::{
 use crate::{Client, Server};
 use dotaoss_proto::{
     AbilitySlot, Cheat, ControlKind, DemoUnit, EventKind, HeroId, ItemSlot, ModifierSpec,
-    NeutralId, Target, Team, Ticks, UnitView, Vec2,
+    NeutralId, Target, Team, UnitView, Vec2,
 };
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
@@ -739,7 +739,7 @@ impl SpellStage {
             Deed::Hex => Action::Setup(Cheat::Control {
                 target: Target::Unit(own_unit(caster, VICTIM).id),
                 control: ControlKind::Hex,
-                ticks: Ticks::new(self.recorded),
+                ticks: dotaoss_proto::ModifierTicks::new(self.recorded).expect("modifier ticks"),
             }),
             Deed::Attack => Action::Attack(aim),
             Deed::Approach(place) => walk_to(place),
@@ -852,11 +852,13 @@ impl SpellStage {
         let own = own_unit(victim, VICTIM).move_speed.to_int();
         let lasting = Cheat::ApplyModifier {
             target: Target::None,
-            spec: ModifierSpec {
+            spec: dotaoss_proto::BoundedModifierSpec::new(ModifierSpec {
                 move_speed: pace * 10_000 / own,
                 ..ModifierSpec::NOMINAL
-            },
-            ticks: Ticks::new(2 * READY_TICKS + self.recorded),
+            })
+            .expect("bounded modifier"),
+            ticks: dotaoss_proto::ModifierTicks::new(2 * READY_TICKS + self.recorded)
+                .expect("modifier ticks"),
         };
         setup(victim, lasting);
         settle(caster, victim);
@@ -918,7 +920,7 @@ impl SpellStage {
         let slot = slot_of(own_unit(caster, self.caster), key);
         let levels = self.showing.map_or(u8::MAX, |showing| showing.levels);
         let is_left = |hero: &UnitView| {
-            let ability = &hero.abilities[slot.0 as usize];
+            let ability = &hero.abilities[slot.index() as usize];
             ability.learnable == Some(true) && ability.level < Some(levels)
         };
         while is_left(own_unit(caster, self.caster)) {
@@ -955,7 +957,7 @@ impl SpellStage {
         };
         let vitals = Cheat::SetVitals {
             target: Target::Unit(own_unit(caster, self.bystanders[frail].hero).id),
-            hp: Some(1),
+            hp: Some(dotaoss_proto::CheatHp::of::<1>()),
             mana: None,
         };
         setup(caster, vitals);
@@ -1012,14 +1014,15 @@ pub(super) fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
     let slot = abilities
         .position(|own| dotaoss_core::ability_def(own.id).is_some_and(|def| def.key == key))
         .unwrap_or_else(|| panic!("the hero has no {key}"));
-    AbilitySlot(u8::try_from(slot).expect("a slot"))
+    AbilitySlot::new(u8::try_from(slot).expect("a slot")).expect("ability slot")
 }
 
 fn pocket_of(hero: &UnitView, key: &str) -> ItemSlot {
     let item = dotaoss_core::item_by_key(key);
     let mut items = hero.items.iter();
     let slot = items.position(|own| own.as_ref().map(|own| own.id) == item);
-    ItemSlot(u8::try_from(slot.expect("an item of the hero")).expect("a slot"))
+    ItemSlot::new(u8::try_from(slot.expect("an item of the hero")).expect("a slot"))
+        .expect("item slot")
 }
 
 /// Turns the caster to the east and the victim to the west, out of each other's reach. Both walk

@@ -43,8 +43,8 @@ pub(super) struct ItemHands {
 }
 
 /// The slot of an order that a place among the shown slots stands for.
-fn order_slot(slot: usize) -> ItemSlot {
-    ItemSlot(slot as u8)
+fn order_slot(slot: usize) -> Option<ItemSlot> {
+    u8::try_from(slot).ok().and_then(ItemSlot::new)
 }
 
 fn moved(from: Point, to: Point) -> bool {
@@ -145,7 +145,7 @@ impl ItemHands {
     fn choose(&mut self, entry: ItemEntry) -> Option<Choice> {
         let slot = self.menu.take()?;
         let item = self.items[slot]?;
-        let from = order_slot(slot);
+        let from = order_slot(slot)?;
         let action = match entry {
             ItemEntry::ShowInShop => return Some(Choice::Show(item.id)),
             ItemEntry::LockCombining => Action::LockCombining(from, true),
@@ -157,7 +157,7 @@ impl ItemHands {
             ItemEntry::DropFromStash => Action::DropFromStash(from),
             ItemEntry::MoveToStash => {
                 let free = self.items[BAG_SLOTS..].iter().position(Option::is_none)?;
-                Action::MoveItem(from, order_slot(BAG_SLOTS + free))
+                Action::MoveItem(from, order_slot(BAG_SLOTS + free)?)
             }
         };
         Some(Choice::Order(action))
@@ -204,9 +204,9 @@ impl MatchHud {
     fn take_all(&self, shown: DisplayedHud) -> HudPress {
         let free = (0..BAG_SLOTS).filter(|&slot| self.items.items[slot].is_none());
         let full = (BAG_SLOTS..SLOTS).filter(|&slot| self.items.items[slot].is_some());
-        let moves = full.zip(free).map(|(from, to)| {
-            let action = Action::MoveItem(order_slot(from), order_slot(to));
-            Input::Play(shown.stamp, action)
+        let moves = full.zip(free).filter_map(|(from, to)| {
+            let action = Action::MoveItem(order_slot(from)?, order_slot(to)?);
+            Some(Input::Play(shown.stamp, action))
         });
         HudPress::Commands(moves.collect())
     }
@@ -279,11 +279,11 @@ impl MatchHud {
     }
 
     fn let_go(&self, slot: usize, point: Point, shown: DisplayedHud) -> Option<HudPress> {
-        let from = order_slot(slot);
+        let from = order_slot(slot)?;
         let play = |action| Some(HudPress::Command(Input::Play(shown.stamp, action)));
         if let Some(to) = self.item_slot_at(point) {
             return (to != slot)
-                .then(|| play(Action::MoveItem(from, order_slot(to))))
+                .then(|| play(Action::MoveItem(from, order_slot(to)?)))
                 .flatten();
         }
         if self.hud.is_on_shop(point) {

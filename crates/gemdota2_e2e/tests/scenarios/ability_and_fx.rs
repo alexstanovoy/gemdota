@@ -25,7 +25,7 @@ use gemdota2_testkit::{Client, Expected, Install, Manual, Server, expect};
 
 use super::effects::device as fx_device;
 
-const LOCAL: SlotId = SlotId(0);
+const LOCAL: SlotId = SlotId::of::<0>();
 const SPELL: AbilityId = AbilityId::BERSERKERS_CALL;
 
 #[test]
@@ -34,13 +34,13 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let frame = player.frame();
-    let templates =
-        [LOCAL, SlotId(1)].map(|seat| frame.hero(seat).unwrap().observation().template.unwrap());
+    let templates = [LOCAL, SlotId::of::<1>()]
+        .map(|seat| frame.hero(seat).unwrap().observation().template.unwrap());
     ActorPack::cook(templates).deliver(&mut player);
 
     let actor = player.frame().hero(LOCAL).unwrap().observation().id;
     let stamp = player.frame().presented();
-    player.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+    player.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
     for _ in 0..4 {
         Client::step(&mut player, &mut other);
     }
@@ -61,7 +61,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
     let stamp = player.frame().presented();
     player.act(Input::Play(
         stamp,
-        Action::Cast(AbilitySlot(0), Target::None),
+        Action::Cast(AbilitySlot::of::<0>(), Target::None),
     ));
 
     let rate = player.app().rate().unwrap();
@@ -379,7 +379,10 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         .units()
         .any(|u| u.observation().team == Team::Dire && u.observation().hero.is_some());
     expect(
-        (rad_frame.hero(SlotId(1)).is_none(), dire_hero_visible),
+        (
+            rad_frame.hero(SlotId::of::<1>()).is_none(),
+            dire_hero_visible,
+        ),
         Expected::contract(
             "enemy in fog of war never exposes hero slot or Dire hero sample to Radiant",
             (true, false),
@@ -391,7 +394,11 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
     let demo = Server::demo();
     let [mut player, _other] = demo.playing([HeroId::AXE, HeroId::PUDGE]);
     let template_view = player.frame().snapshot().clone();
-    let enemy = template_view.player(SlotId(1)).unwrap().unit.unwrap();
+    let enemy = template_view
+        .player(SlotId::of::<1>())
+        .unwrap()
+        .unit
+        .unwrap();
     let enemy_key = gemdota2_engine::api::InstanceKey {
         slot: enemy.index(),
         generation: enemy.generation(),

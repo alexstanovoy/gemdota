@@ -181,7 +181,9 @@ impl Duel<'_> {
         let unit = self.unit(place)?;
         self.cheat(Cheat::SetVitals {
             target: Target::Unit(unit.id),
-            hp: Some(unit.max_hp * i32::from(health) / 100),
+            hp: Some(dotaoss_proto::CheatHp::clamped(
+                unit.max_hp * i32::from(health) / 100,
+            )),
             mana: None,
         })
     }
@@ -214,7 +216,9 @@ impl Duel<'_> {
     fn hero(&self) -> Result<UnitView, PresentError> {
         let snap = self.presenter.match_snapshot(self.at);
         let frame = snap.frame.as_ref().ok_or_else(|| missing("picture"))?;
-        let hero = frame.hero(SlotId(0)).ok_or_else(|| missing("hero"))?;
+        let hero = frame
+            .hero(SlotId::of::<0>())
+            .ok_or_else(|| missing("hero"))?;
         Ok(hero.observation().clone())
     }
 

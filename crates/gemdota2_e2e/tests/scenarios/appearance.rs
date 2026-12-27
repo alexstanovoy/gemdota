@@ -14,10 +14,10 @@ fn a_disclosed_template_resolves_its_actual_model_and_animation_source() {
     let server = Server::demo();
     let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let frame = player.frame();
-    let body = frame.hero(SlotId(0)).unwrap();
+    let body = frame.hero(SlotId::of::<0>()).unwrap();
     let actor = body.observation().template.unwrap();
     let other = frame
-        .hero(SlotId(1))
+        .hero(SlotId::of::<1>())
         .unwrap()
         .observation()
         .template
@@ -336,14 +336,14 @@ fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = player.frame().presented();
-    let slot = AbilitySlot(1);
+    let slot = AbilitySlot::of::<1>();
     player.act(Input::Play(stamp, Action::Learn(slot)));
     for _ in 0..4 {
         Client::step(&mut player, &mut other);
     }
     let frame = player.frame();
     let seen = frame.header().tick;
-    let enemy = frame.hero(SlotId(1)).unwrap();
+    let enemy = frame.hero(SlotId::of::<1>()).unwrap();
     let id = enemy.observation().id;
     let (app, _, _, _) = mount(enemy.observation().template.unwrap());
     let body = app.appearance(&enemy).unwrap();
@@ -381,7 +381,7 @@ fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
                     target: Target::Unit(id),
                 },
                 seen: Some(dotaoss_proto::Tick::new(seen)),
-                queue: false,
+                queue: dotaoss_proto::QueueMode::Now,
             },
         ),
     );
@@ -425,19 +425,25 @@ fn invalid_viewport_cannot_create_an_overflowing_ray() {
 
 #[test]
 fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() {
-    use dotaoss_proto::{ClientMsg, Fixed, Order, Target, Vec2};
+    use dotaoss_proto::{ClientMsg, Fixed, Order, Vec2};
     use gemdota2_engine::api::AllyClick;
     let server = Server::demo();
     let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let opening = player.frame();
-    let roster = [SlotId(0), SlotId(1)]
+    let roster = [SlotId::of::<0>(), SlotId::of::<1>()]
         .map(|seat| opening.hero(seat).unwrap().observation().template.unwrap());
     let pack = ActorPack::cook(roster);
     pack.deliver(&mut player);
     let now = player.now();
     let app = player.app();
     let frame = app.sample(now).unwrap();
-    let unit = |seat| frame.hero(SlotId(seat)).unwrap().observation().id;
+    let unit = |seat| {
+        frame
+            .hero(SlotId::new(seat).expect("valid slot"))
+            .unwrap()
+            .observation()
+            .id
+    };
     let mut clicks = Vec::new();
     for (seat, at) in [
         (0, Vec2::from_ints(7104, 10560)),
@@ -448,8 +454,8 @@ fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() 
             .picker(&camera, [960, 540], Fixed::from_int(512))
             .unwrap();
         for sample in [
-            frame.hero(SlotId(0)).unwrap(),
-            frame.hero(SlotId(1)).unwrap(),
+            frame.hero(SlotId::of::<0>()).unwrap(),
+            frame.hero(SlotId::of::<1>()).unwrap(),
         ] {
             let body = app.appearance(&sample).unwrap();
             let graph = gemdota2_anim::SequenceGraph::read(
@@ -476,15 +482,15 @@ fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() 
             pick.hit().map(|p| p.id()),
             Expected::contract("body under the centre ray on demo starts", Some(unit(seat))),
         );
-        clicks.push(pick.context(SlotId(0), AllyClick::Follow).unwrap());
+        clicks.push(pick.context(SlotId::of::<0>(), AllyClick::Follow).unwrap());
     }
     let enemy = unit(1);
     let expected = [
         Order::Move {
-            target: Target::Pos(Vec2::from_ints(7104, 10560)),
+            target: dotaoss_proto::NavTarget::Pos(Vec2::from_ints(7104, 10560)),
         },
         Order::Attack {
-            target: Target::Unit(enemy),
+            target: dotaoss_proto::AttackTarget::Unit(enemy),
         },
     ];
     for (i, (input, order)) in clicks.into_iter().zip(expected).enumerate() {
@@ -497,7 +503,7 @@ fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() 
                     unit: None,
                     seq: i as u32 + 1,
                     seen: Some(dotaoss_proto::Tick::new(1)),
-                    queue: false,
+                    queue: dotaoss_proto::QueueMode::Now,
                     order,
                 },
             ),

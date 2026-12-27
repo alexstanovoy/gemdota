@@ -56,7 +56,7 @@ fn residency_fixture(tier: gemdota2_render::Tier) -> &'static ResidencyFixture {
             let server = Server::demo_recording(replay_path.clone());
             let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
             let stamp = radiant.frame().presented();
-            radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+            radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot::of::<0>())));
             for _ in 0..4 {
                 Client::step(&mut radiant, &mut dire);
             }
@@ -626,7 +626,7 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
             .match_snapshot(t)
             .frame
             .and_then(|f| {
-                f.hero(dotaoss_proto::SlotId(0))
+                f.hero(dotaoss_proto::SlotId::of::<0>())
                     .map(|h| h.observation().pos)
             })
             .expect("radiant hero pos");

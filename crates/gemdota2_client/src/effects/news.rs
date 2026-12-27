@@ -155,7 +155,7 @@ fn ping_points(
     let ground = world_pos(place);
     let over = ground + FxVec3::new(0.0, 0.0, lift);
     let colour = look.colour.unwrap_or_else(|| {
-        let seat = heard.from.map(|seat| usize::from(seat.0));
+        let seat = heard.from.map(|seat| usize::from(seat.index()));
         let [red, green, blue, _] = seat
             .and_then(|seat| PLAYER_RGBA.get(seat).copied())
             .unwrap_or([u8::MAX; 4]);

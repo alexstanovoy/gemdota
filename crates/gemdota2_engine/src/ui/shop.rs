@@ -573,7 +573,7 @@ impl Shop {
         let gift = self.recipient.clone().filter(|recipient| !recipient.own);
         let gift_to = gift.as_ref().map(|recipient| recipient.unit);
         let stamp = frame.presented();
-        let owner_seat = seat.unwrap_or(SlotId(0));
+        let owner_seat = seat.unwrap_or(SlotId::of::<0>());
         let same_buyer = self.last.is_some_and(|(old, owner, prev_cmd, old_gift)| {
             owner == owner_seat
                 && old_gift == gift_to

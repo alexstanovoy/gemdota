@@ -79,7 +79,7 @@ fn told() -> BTreeMap<EffectId, Told> {
     Client::step(&mut player, &mut other);
     let now = player.now();
     let frame = player.app().sample(now).unwrap();
-    let wearer = frame.hero(SlotId(0)).unwrap().observation();
+    let wearer = frame.hero(SlotId::of::<0>()).unwrap().observation();
     let locale = &real::install().locale;
     let mut printer = Printer::new();
     let entries = all_effect_audit_entries(locale, wearer, TickRate::new(30).unwrap());
@@ -412,7 +412,7 @@ fn the_time_of_an_effect_is_all_that_it_was_laid_for_while_its_ring_runs_down() 
     let item = item("item_disperser");
     screen.act(Action::Setup(Cheat::Item { item }));
     let own = hero(&screen, HeroId::AXE).id;
-    screen.act(Action::Use(ItemSlot(0), Target::Unit(own)));
+    screen.act(Action::Use(ItemSlot::of::<0>(), Target::Unit(own)));
     let effect = ["modifier_item_disperser_movespeed_buff", "Dispersed"];
     let [icon, _] = point_at_effect(&mut screen, effect, HeroId::AXE, false);
     let time = |screen: &Screen| {
@@ -467,7 +467,7 @@ fn buff_duration_ring_empties_clockwise_from_twelve_oclock() {
     let item = item("item_disperser");
     screen.act(Action::Setup(Cheat::Item { item }));
     let own = hero(&screen, HeroId::AXE).id;
-    screen.act(Action::Use(ItemSlot(0), Target::Unit(own)));
+    screen.act(Action::Use(ItemSlot::of::<0>(), Target::Unit(own)));
     let effect = ["modifier_item_disperser_movespeed_buff", "Dispersed"];
     let [icon, _] = point_at_effect(&mut screen, effect, HeroId::AXE, false);
     // Move pointer away so tooltip doesn't obscure anything, wait until ~50% duration remains (4s total).

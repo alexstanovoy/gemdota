@@ -2615,13 +2615,19 @@ pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
             gemdota2_testkit::Client::step(&mut radiant, &mut dire);
             let rs = radiant.frame().presented();
             let ds = dire.frame().presented();
-            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(0))));
-            dire.act(Input::Play(ds, Action::Learn(AbilitySlot(1))));
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot::of::<0>())));
+            dire.act(Input::Play(ds, Action::Learn(AbilitySlot::of::<1>())));
             gemdota2_testkit::Client::step(&mut radiant, &mut dire);
             let rs = radiant.frame().presented();
             let ds = dire.frame().presented();
-            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
-            dire.act(Input::Play(ds, Action::Cast(AbilitySlot(1), Target::None)));
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
+            dire.act(Input::Play(
+                ds,
+                Action::Cast(AbilitySlot::of::<1>(), Target::None),
+            ));
             for _ in 0..30 {
                 gemdota2_testkit::Client::step(&mut radiant, &mut dire);
             }
@@ -2881,8 +2887,8 @@ fn shared_cubemap_summons_replay_and_pack(
             gemdota2_testkit::Client::step(&mut radiant, &mut dire);
             let rs = radiant.frame().presented();
             let ds = dire.frame().presented();
-            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(1))));
-            dire.act(Input::Play(ds, Action::Learn(AbilitySlot(1))));
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot::of::<1>())));
+            dire.act(Input::Play(ds, Action::Learn(AbilitySlot::of::<1>())));
             for _ in 0..4 {
                 gemdota2_testkit::Client::step(&mut radiant, &mut dire);
             }
@@ -2890,7 +2896,10 @@ fn shared_cubemap_summons_replay_and_pack(
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(
                 rs,
-                Action::Cast(AbilitySlot(1), Target::Pos(Vec2::from_ints(7600, 7900))),
+                Action::Cast(
+                    AbilitySlot::of::<1>(),
+                    Target::Pos(Vec2::from_ints(7600, 7900)),
+                ),
             ));
             for _ in 0..90 {
                 gemdota2_testkit::Client::step(&mut radiant, &mut dire);
@@ -2906,7 +2915,7 @@ fn shared_cubemap_summons_replay_and_pack(
             let ds = dire.frame().presented();
             dire.act(Input::Play(
                 ds,
-                Action::Cast(AbilitySlot(1), Target::Unit(et_id)),
+                Action::Cast(AbilitySlot::of::<1>(), Target::Unit(et_id)),
             ));
             for _ in 0..240 {
                 gemdota2_testkit::Client::step(&mut radiant, &mut dire);

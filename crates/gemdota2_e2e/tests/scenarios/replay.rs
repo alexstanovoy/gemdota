@@ -54,18 +54,18 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     let rad_gold_visible = f0
         .players()
         .iter()
-        .find(|p| p.slot == SlotId(0))
+        .find(|p| p.slot == SlotId::of::<0>())
         .is_some_and(|p| p.gold.is_some());
     let dire_gold_hidden = f0
         .players()
         .iter()
-        .find(|p| p.slot == SlotId(1))
+        .find(|p| p.slot == SlotId::of::<1>())
         .is_some_and(|p| p.gold.is_none());
     expect(
         (
             f0.perspective(),
-            f0.hero(SlotId(0)).is_some(),
-            f0.hero(SlotId(1)).is_none(),
+            f0.hero(SlotId::of::<0>()).is_some(),
+            f0.hero(SlotId::of::<1>()).is_none(),
             rad_gold_visible,
             dire_gold_hidden,
         ),
@@ -169,19 +169,19 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     let rad_gold_now_hidden = dire_view
         .players()
         .iter()
-        .find(|p| p.slot == SlotId(0))
+        .find(|p| p.slot == SlotId::of::<0>())
         .is_some_and(|p| p.gold.is_none());
     let dire_gold_now_visible = dire_view
         .players()
         .iter()
-        .find(|p| p.slot == SlotId(1))
+        .find(|p| p.slot == SlotId::of::<1>())
         .is_some_and(|p| p.gold.is_some());
     expect(
         (
             dire_view.header().epoch > epoch_before_dire,
             dire_view.perspective(),
-            dire_view.hero(SlotId(0)).is_none(),
-            dire_view.hero(SlotId(1)).is_some(),
+            dire_view.hero(SlotId::of::<0>()).is_none(),
+            dire_view.hero(SlotId::of::<1>()).is_some(),
             rad_gold_now_hidden,
             dire_gold_now_visible,
         ),
@@ -204,8 +204,8 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
         (
             spec_view.header().epoch > epoch_before_spec,
             spec_view.perspective(),
-            spec_view.hero(SlotId(0)).is_some(),
-            spec_view.hero(SlotId(1)).is_some(),
+            spec_view.hero(SlotId::of::<0>()).is_some(),
+            spec_view.hero(SlotId::of::<1>()).is_some(),
         ),
         Expected::contract(
             "switching to Spectator bumps epoch and exposes both teams",
@@ -275,16 +275,16 @@ fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
         .lobby
         .seats
         .iter()
-        .find(|s| s.slot == SlotId(0))
+        .find(|s| s.slot == SlotId::of::<0>())
         .map(|s| s.name.as_str());
     let right_name = final_snap
         .lobby
         .seats
         .iter()
-        .find(|s| s.slot == SlotId(1))
+        .find(|s| s.slot == SlotId::of::<1>())
         .map(|s| s.name.as_str());
     let has_chat = final_snap.chat.iter().any(|line| {
-        line.heard.from == Speaker::Seat(SlotId(0))
+        line.heard.from == Speaker::Seat(SlotId::of::<0>())
             && matches!(&line.heard.line.body, Body::Text(t) if t == "glhf")
     });
     expect(
@@ -334,9 +334,9 @@ fn record_action_solo_replay(path: &std::path::Path) {
 
     // Learn opening Q abilities (Berserker's Call / Meat Hook) and march to mid lane.
     let r_stamp = radiant.frame().presented();
-    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot(0))));
+    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot::of::<0>())));
     let d_stamp = dire.frame().presented();
-    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
+    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot::of::<0>())));
     Client::step(&mut radiant, &mut dire);
 
     let r_stamp = radiant.frame().presented();
@@ -365,12 +365,18 @@ fn record_action_solo_replay(path: &std::path::Path) {
             ));
         } else if step == 1080 {
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot::of::<0>(), Target::None),
+            ));
         } else if step == 1110 {
             let ds = dire.frame().presented();
             dire.act(Input::Play(
                 ds,
-                Action::Cast(AbilitySlot(0), Target::Pos(Vec2::from_ints(-300, -300))),
+                Action::Cast(
+                    AbilitySlot::of::<0>(),
+                    Target::Pos(Vec2::from_ints(-300, -300)),
+                ),
             ));
         }
         Client::step(&mut radiant, &mut dire);
@@ -696,7 +702,7 @@ fn watching_a_player_seeks_and_keeps_the_camera_on_that_hero_as_it_walks() {
     let ns: u64 = 1_000_000_000;
     let recording = Match::recording(record_real_solo_replay(), at(0), Perspective::Spectator);
     let mut presenter = Presenter::new(recording.unwrap(), at(0), [1280, 720]);
-    presenter.watch_player(at(0), SlotId(1), 1).unwrap();
+    presenter.watch_player(at(0), SlotId::of::<1>(), 1).unwrap();
     // Where the camera is from the hero it should follow, and where that hero is.
     let mut look = |nanos| {
         let prepared = presenter
@@ -706,7 +712,7 @@ fn watching_a_player_seeks_and_keeps_the_camera_on_that_hero_as_it_walks() {
             .unwrap();
         let snap = presenter.match_snapshot(at(nanos));
         let frame = snap.frame.unwrap();
-        let hero = frame.hero(SlotId(1)).unwrap().observation().pos;
+        let hero = frame.hero(SlotId::of::<1>()).unwrap().observation().pos;
         let eye = prepared.draw.view.eye;
         (
             frame.header().tick,
@@ -728,7 +734,9 @@ fn watching_a_player_seeks_and_keeps_the_camera_on_that_hero_as_it_walks() {
 #[test]
 fn watching_a_player_without_a_match_says_that_there_is_none() {
     let mut presenter = Presenter::new(Match::network(), at(0), [1280, 720]);
-    let refusal = presenter.watch_player(at(0), SlotId(1), 1).unwrap_err();
+    let refusal = presenter
+        .watch_player(at(0), SlotId::of::<1>(), 1)
+        .unwrap_err();
     expect(
         refusal.to_string().as_str(),
         Expected::contract(

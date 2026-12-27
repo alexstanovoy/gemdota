@@ -9,7 +9,7 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
     let server = Server::demo();
     let [mut client, _] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let mut source = client.frame().snapshot().clone();
-    let own = source.player(SlotId(0)).unwrap().unit.unwrap();
+    let own = source.player(SlotId::of::<0>()).unwrap().unit.unwrap();
     let key = InstanceKey {
         slot: own.index(),
         generation: own.generation(),
