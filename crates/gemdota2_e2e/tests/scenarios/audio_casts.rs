@@ -1050,3 +1050,350 @@ fn debuffed_victim_never_plays_attackers_buff_attack_sound() {
         ),
     );
 }
+
+/// Starts recorded by `track`, in chronological order as `(event_name, sample_time, source)`.
+fn started_timeline(
+    bank: &SoundBank,
+    track: &Soundtrack,
+) -> Vec<(String, u64, gemdota2_audio::Source)> {
+    track
+        .commands()
+        .iter()
+        .filter_map(|command| match command.action {
+            Action::Start(start) if start.parent.is_none() => Some((
+                bank.catalog.name(start.event).to_owned(),
+                command.header.at.0,
+                start.source,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn ethereal_blade_and_sibling_homing_items_sound_at_cast_silence_in_flight_and_impact_on_target() {
+    let items = [
+        "item_ethereal_blade",
+        "item_rod_of_atos",
+        "item_gungir",
+        "item_nullifier",
+        "item_harpoon",
+    ];
+    let mut duel = Duel::new(HeroId::SVEN, &items);
+    // Give Pudge Blink Dagger for the disjoint test and place Sven/Pudge 500 units apart on
+    // open ground with Hold orders so neither drifts into trees during projectile flight.
+    duel.cheat(0, Cheat::AllVision { on: true });
+    duel.cheat(
+        1,
+        Cheat::Item {
+            item: ItemId::from_key("item_blink").expect("blink"),
+        },
+    );
+    let reset_positions = |duel: &mut Duel| {
+        duel.refresh();
+        duel.cheat(
+            0,
+            Cheat::Teleport {
+                at: Vec2::from_ints(PLACE[0], PLACE[1]),
+            },
+        );
+        duel.cheat(
+            1,
+            Cheat::Teleport {
+                at: Vec2::from_ints(PLACE[0] + 500, PLACE[1]),
+            },
+        );
+        duel.give(0, Order::Hold);
+        duel.give(1, Order::Hold);
+        duel.wait(6);
+    };
+
+    for (key, aim, cast_event, impact_event) in [
+        (
+            "item_ethereal_blade",
+            Aim::Foe,
+            "DOTA_Item.EtherealBlade.Activate",
+            "DOTA_Item.EtherealBlade.Target",
+        ),
+        (
+            "item_rod_of_atos",
+            Aim::Foe,
+            "DOTA_Item.RodOfAtos.Cast",
+            "DOTA_Item.RodOfAtos.Target",
+        ),
+        (
+            "item_gungir",
+            Aim::Ground,
+            "Item.Gleipnir.Cast",
+            "Item.Gleipnir.Target",
+        ),
+        (
+            "item_nullifier",
+            Aim::Foe,
+            "DOTA_Item.Nullifier.Cast",
+            "DOTA_Item.Nullifier.Target",
+        ),
+        (
+            "item_harpoon",
+            Aim::Foe,
+            "Item.Harpoon.Cast",
+            "Item.Harpoon.Target",
+        ),
+    ] {
+        reset_positions(&mut duel);
+        let (track, end) = duel.follow(0, 60, &[(2, key, aim)], |_, _, _| {});
+        let timeline = started_timeline(&duel.bank, &track);
+        let ((_, loud), endless) = take(&duel.bank, &duel.media, &track, end);
+        let names: Vec<&str> = timeline.iter().map(|(n, _, _)| n.as_str()).collect();
+        let flight_gap = if timeline.len() == 2 {
+            timeline[1].1.saturating_sub(timeline[0].1)
+        } else {
+            0
+        };
+        let distinct_sources = timeline.len() == 2 && timeline[0].2 != timeline[1].2;
+        expect(
+            (
+                key,
+                names,
+                flight_gap >= 4 * 1600,
+                distinct_sources,
+                loud,
+                endless,
+            ),
+            Expected::contract(
+                "homing item plays cast once, stays silent in flight, and plays target impact on the target strictly after flight",
+                (
+                    key,
+                    vec![cast_event, impact_event],
+                    true,
+                    true,
+                    true,
+                    Vec::<String>::new(),
+                ),
+            ),
+        );
+    }
+
+    // Self-cast Ethereal Blade: same-tick launch+impact plays cast once and target once (never doubled).
+    reset_positions(&mut duel);
+    let (self_track, self_end) =
+        duel.follow(0, 30, &[(2, "item_ethereal_blade", Aim::Own)], |_, _, _| {});
+    let self_names: Vec<String> = started_timeline(&duel.bank, &self_track)
+        .into_iter()
+        .map(|(n, _, _)| n)
+        .collect();
+    let ((_, self_loud), self_endless) = take(&duel.bank, &duel.media, &self_track, self_end);
+    expect(
+        (self_names, self_loud, self_endless),
+        Expected::contract(
+            "self-cast Ethereal Blade plays Activate once and Target once without doubling",
+            (
+                vec![
+                    "DOTA_Item.EtherealBlade.Activate".to_owned(),
+                    "DOTA_Item.EtherealBlade.Target".to_owned(),
+                ],
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+
+    // Disjointed Ethereal Blade: Pudge blinks mid-flight so Target never plays.
+    reset_positions(&mut duel);
+    let blink_item = ItemId::from_key("item_blink").expect("blink");
+    let (disjoint_track, disjoint_end) = duel.follow(
+        1,
+        60,
+        &[(2, "item_ethereal_blade", Aim::Foe)],
+        |tick, _, pudge_client| {
+            if tick == 5 {
+                let (blink_slot, stamp) = {
+                    let frame = pudge_client.frame();
+                    let pudge = frame.hero(SlotId::of::<1>()).expect("pudge").observation();
+                    let slot = pudge
+                        .items
+                        .iter()
+                        .position(|held| held.is_some_and(|held| held.id == blink_item))
+                        .expect("pudge blink");
+                    (slot, frame.presented())
+                };
+                let blink_to = Vec2::from_ints(PLACE[0] + 900, PLACE[1]);
+                pudge_client.act(Input::Play(
+                    stamp,
+                    Order::Use(
+                        ItemSlot::new(blink_slot as u8).expect("slot"),
+                        Target::Pos(blink_to),
+                    ),
+                ));
+            }
+        },
+    );
+    let disjoint_names: Vec<String> = started_timeline(&duel.bank, &disjoint_track)
+        .into_iter()
+        .map(|(n, _, _)| n)
+        .collect();
+    let ((_, disjoint_loud), disjoint_endless) =
+        take(&duel.bank, &duel.media, &disjoint_track, disjoint_end);
+    expect(
+        (disjoint_names, disjoint_loud, disjoint_endless),
+        Expected::contract(
+            "disjointed Ethereal Blade plays only Activate and never Target",
+            (
+                vec!["DOTA_Item.EtherealBlade.Activate".to_owned()],
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn sibling_active_and_proc_items_match_stock_ally_enemy_and_proc_cues() {
+    let mut duel = Duel::new(
+        HeroId::LION,
+        &[
+            "item_hurricane_pike",
+            "item_spirit_vessel",
+            "item_phylactery",
+            "lion_finger_of_death",
+        ],
+    );
+    duel.cheat(0, Cheat::AllVision { on: true });
+    duel.give(0, Order::Hold);
+    duel.give(1, Order::Hold);
+    duel.wait(4);
+    let ((pike_ally, pike_ally_loud), pike_ally_endless) =
+        duel.listen(0, BRIEFLY, &[(2, "item_hurricane_pike", Aim::Own)]);
+    duel.refresh();
+    duel.cheat(
+        0,
+        Cheat::Teleport {
+            at: Vec2::from_ints(PLACE[0], PLACE[1]),
+        },
+    );
+    duel.cheat(
+        1,
+        Cheat::Teleport {
+            at: Vec2::from_ints(PLACE[0] + 300, PLACE[1]),
+        },
+    );
+    duel.give(0, Order::Hold);
+    duel.give(1, Order::Hold);
+    duel.wait(6);
+    let ((pike_enemy, pike_enemy_loud), pike_enemy_endless) =
+        duel.listen(0, BRIEFLY, &[(2, "item_hurricane_pike", Aim::Foe)]);
+
+    duel.refresh();
+    duel.cheat(
+        0,
+        Cheat::Teleport {
+            at: Vec2::from_ints(PLACE[0], PLACE[1]),
+        },
+    );
+    duel.cheat(
+        1,
+        Cheat::Teleport {
+            at: Vec2::from_ints(PLACE[0] + 300, PLACE[1]),
+        },
+    );
+    duel.give(0, Order::Hold);
+    duel.give(1, Order::Hold);
+    duel.wait(6);
+    // Spawn a level-1 enemy hero nearby and defeat it to grant Spirit Vessel 2 charges.
+    duel.cheat(
+        0,
+        Cheat::CreateHero {
+            hero: HeroId::CRYSTAL_MAIDEN,
+            enemy: true,
+            at: Vec2::from_ints(PLACE[0] + 120, PLACE[1]),
+        },
+    );
+    duel.wait(4);
+    let dummy_id = duel.clients[0]
+        .frame()
+        .snapshot()
+        .units
+        .iter()
+        .find(|u| u.hero == Some(HeroId::CRYSTAL_MAIDEN) && u.team == Team::Dire)
+        .expect("spawned enemy hero")
+        .id;
+    duel.cheat(
+        0,
+        Cheat::Damage {
+            target: Target::Unit(dummy_id),
+            amount: dotaoss_proto::CheatDamage::new(1000).expect("1000 dmg"),
+            kind: dotaoss_proto::DamageKind::Pure,
+        },
+    );
+    duel.wait(6);
+    let ((vessel_ally, vessel_ally_loud), vessel_ally_endless) =
+        duel.listen(0, BRIEFLY, &[(2, "item_spirit_vessel", Aim::Own)]);
+    duel.refresh();
+    let ((vessel_enemy, vessel_enemy_loud), vessel_enemy_endless) =
+        duel.listen(0, BRIEFLY, &[(2, "item_spirit_vessel", Aim::Foe)]);
+
+    duel.refresh();
+    let ((finger_with_phylactery, phyl_loud), phyl_endless) =
+        duel.listen(0, BRIEFLY, &[(2, "lion_finger_of_death", Aim::Foe)]);
+
+    expect(
+        (
+            pike_ally,
+            pike_ally_loud,
+            pike_ally_endless,
+            pike_enemy,
+            pike_enemy_loud,
+            pike_enemy_endless,
+        ),
+        Expected::contract(
+            "Hurricane Pike plays ForceStaff on ally/self and HurricanePike on enemy",
+            (
+                vec!["DOTA_Item.ForceStaff.Activate".to_owned()],
+                true,
+                Vec::<String>::new(),
+                vec!["DOTA_Item.HurricanePike.Activate".to_owned()],
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+    expect(
+        (
+            vessel_ally,
+            vessel_ally_loud,
+            vessel_ally_endless,
+            vessel_enemy,
+            vessel_enemy_loud,
+            vessel_enemy_endless,
+            finger_with_phylactery
+                .iter()
+                .any(|s| s == "Item.Phylactery.Target"),
+            finger_with_phylactery
+                .iter()
+                .any(|s| s == "Hero_Lion.FingerOfDeath"),
+            phyl_loud,
+            phyl_endless,
+        ),
+        Expected::contract(
+            "Spirit Vessel plays Cast + Ally/Enemy Target, and Phylactery + Finger of Death play their stock proc and cast sounds",
+            (
+                vec![
+                    "DOTA_Item.SpiritVessel.Cast".to_owned(),
+                    "DOTA_Item.SpiritVessel.Target.Ally".to_owned(),
+                ],
+                true,
+                Vec::<String>::new(),
+                vec![
+                    "DOTA_Item.SpiritVessel.Cast".to_owned(),
+                    "DOTA_Item.SpiritVessel.Target.Enemy".to_owned(),
+                ],
+                true,
+                Vec::<String>::new(),
+                true,
+                true,
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+}

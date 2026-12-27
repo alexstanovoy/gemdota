@@ -269,3 +269,103 @@ fn projection_layers_route_duel_and_a_disclosed_rupture_target_without_naming_th
         bank.clips().len()
     );
 }
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn homing_and_sibling_active_items_bind_stock_cast_target_and_proc_events() {
+    let install = Install::open();
+    let mut read = |p: &str| install.read(p);
+    let (mut cook, mut map) = (Cooker::default(), Bindings::read(&mut read).unwrap());
+    cook.load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    map.load(&mut cook, &mut read).unwrap();
+    for (trigger, key, expected) in [
+        (
+            Trigger::ItemUsed,
+            "item_ethereal_blade",
+            "DOTA_Item.EtherealBlade.Activate",
+        ),
+        (
+            Trigger::ItemOutcome,
+            "item_ethereal_blade",
+            "DOTA_Item.EtherealBlade.Target",
+        ),
+        (
+            Trigger::ItemUsed,
+            "item_rod_of_atos",
+            "DOTA_Item.RodOfAtos.Cast",
+        ),
+        (
+            Trigger::ItemOutcome,
+            "item_rod_of_atos",
+            "DOTA_Item.RodOfAtos.Target",
+        ),
+        (Trigger::ItemUsed, "item_gungir", "Item.Gleipnir.Cast"),
+        (Trigger::ItemOutcome, "item_gungir", "Item.Gleipnir.Target"),
+        (
+            Trigger::ItemUsed,
+            "item_nullifier",
+            "DOTA_Item.Nullifier.Cast",
+        ),
+        (
+            Trigger::ItemOutcome,
+            "item_nullifier",
+            "DOTA_Item.Nullifier.Target",
+        ),
+        (Trigger::ItemUsed, "item_harpoon", "Item.Harpoon.Cast"),
+        (Trigger::ItemOutcome, "item_harpoon", "Item.Harpoon.Target"),
+        (
+            Trigger::ItemUsed,
+            "item_crippling_crossbow",
+            "item_crippling_crossbow.cast",
+        ),
+        (
+            Trigger::ItemOutcome,
+            "item_crippling_crossbow",
+            "item_crippling_crossbow.target",
+        ),
+        (
+            Trigger::ItemAlly,
+            "item_hurricane_pike",
+            "DOTA_Item.ForceStaff.Activate",
+        ),
+        (
+            Trigger::ItemEnemy,
+            "item_hurricane_pike",
+            "DOTA_Item.HurricanePike.Activate",
+        ),
+        (
+            Trigger::ItemUsed,
+            "item_spirit_vessel",
+            "DOTA_Item.SpiritVessel.Cast",
+        ),
+        (
+            Trigger::ItemAlly,
+            "item_spirit_vessel",
+            "DOTA_Item.SpiritVessel.Target.Ally",
+        ),
+        (
+            Trigger::ItemEnemy,
+            "item_spirit_vessel",
+            "DOTA_Item.SpiritVessel.Target.Enemy",
+        ),
+        (
+            Trigger::ItemProc,
+            "item_phylactery",
+            "Item.Phylactery.Target",
+        ),
+        (Trigger::ItemProc, "item_caduceus", "Item.Phylactery.Target"),
+    ] {
+        let events: Vec<&str> = map.events(trigger, key).collect();
+        assert!(
+            events.contains(&expected),
+            "{trigger:?} {key}: expected {expected}, got {events:?}"
+        );
+    }
+    assert!(
+        map.events(Trigger::ItemUsed, "item_hurricane_pike")
+            .next()
+            .is_none(),
+        "item_hurricane_pike splits ally ForceStaff vs enemy HurricanePike"
+    );
+}

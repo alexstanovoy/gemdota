@@ -32,7 +32,6 @@ item	item_brick	item_brick.cast	3436
 outcome	item_brick	item_brick.target	3437
 item	item_bullwhip	Item.Bullwhip.Cast	3438
 enemy_target	item_bullwhip	Item.Bullwhip.Enemy	3439
-unresolved	item_caduceus	Item.Phylactery.Target	3440
 unresolved	item_caduceus	Tree.CutDown	3441
 item	item_cheese	DOTA_Item.Cheese.Activate	3442
 item	item_clarity	DOTA_Item.ClarityPotion.Activate	3443
@@ -76,7 +75,6 @@ item	item_harpoon	Item.Harpoon.Cast	3480
 outcome	item_harpoon	Item.Harpoon.Target	3481
 item	item_havoc_hammer	DOTA_Item.HavocHammer.Cast	3482
 item	item_heavens_halberd	DOTA_Item.HeavensHalberd.Activate	3483
-item	item_hurricane_pike	DOTA_Item.HurricanePike.Activate	3484
 item	item_idol_of_screeauk	idol_of_screeauk	3485
 item	item_invis_sword	DOTA_Item.InvisibilitySword.Activate	3486
 unresolved	item_ironwood_tree	Tree.CutDown	3487
@@ -121,6 +119,7 @@ unresolved	item_pyrrhic_cloak	DOTA_Item.Buckler.Activate	3525
 item	item_riftshadow_prism	riftshadow_prism	3526
 item	item_rippers_lash	item_rippers_lash.cast	3527
 item	item_rod_of_atos	DOTA_Item.RodOfAtos.Cast	3528
+outcome	item_rod_of_atos	DOTA_Item.RodOfAtos.Target	7029
 item	item_roshans_banner	Item.RoshansBanner.Cast	3529
 item	item_satanic	DOTA_Item.Satanic.Activate	3530
 item	item_seeds_of_serenity	Item.SeedsOfSerenity	3531

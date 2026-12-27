@@ -108,6 +108,7 @@ impl Soundtrack {
             if tick.scene.game_tick.is_none() {
                 tick.resume()?;
             }
+            tick.remember_projectiles();
             for fact in context.facts() {
                 tick.fact(&fact)?;
             }
@@ -624,6 +625,32 @@ impl Tick<'_> {
         self.fire(Some(hook), occurrence, part, origins)
     }
 
+    /// Record newly-visible inflictor projectiles (tracking spell and item missiles enter
+    /// `view.projectiles` without emitting `ProjectileLaunched`) so their arrival triggers
+    /// `ItemOutcome` or `Contact` on the impact tick rather than at cast time.
+    fn remember_projectiles(&mut self) {
+        for missile in &self.view.projectiles {
+            let Some(inflictor) = missile.inflictor else {
+                continue;
+            };
+            if self.scene.missiles.contains_key(&missile.id) {
+                continue;
+            }
+            let attacker = missile
+                .source
+                .and_then(|id| self.scene.seen(self.view, id))
+                .and_then(|seen| seen.name);
+            self.scene.missiles.insert(
+                missile.id,
+                Missile {
+                    attacker,
+                    inflictor: Some(inflictor),
+                    buff_attack: None,
+                },
+            );
+        }
+    }
+
     fn impact(
         &mut self,
         id: u64,
@@ -631,10 +658,23 @@ impl Tick<'_> {
         at: Vec2,
         target: Option<EntityId>,
     ) -> Result<(), Error> {
-        let Some(missile) = self.scene.missiles.remove(&missile) else {
+        let missile = self.scene.missiles.remove(&missile).or_else(|| {
+            self.digest
+                .landed_missiles
+                .get(&missile)
+                .copied()
+                .map(|inflictor| Missile {
+                    attacker: None,
+                    inflictor: Some(inflictor),
+                    buff_attack: None,
+                })
+        });
+        let Some(missile) = missile else {
             return Ok(());
         };
-        let mut origins = self.between(None, target);
+        let granted_target = target
+            .filter(|unit| self.view.unit(*unit).is_some() || self.digest.poses.contains_key(unit));
+        let mut origins = self.between(None, granted_target);
         origins.point = self.point(at);
         match missile.inflictor {
             None => {

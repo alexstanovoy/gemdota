@@ -519,6 +519,8 @@ pub(super) struct Digest {
     /// Attackers whose blow is a missile.
     pub throwers: BTreeSet<EntityId>,
     pub launched: BTreeSet<Inflictor>,
+    /// Homing projectiles whose landing fact arrived on this tick, by missile entity.
+    pub landed_missiles: BTreeMap<EntityId, Inflictor>,
     /// Units an attack missile reached.
     pub shot: BTreeSet<EntityId>,
     pub bought: BTreeSet<ItemId>,
@@ -569,6 +571,16 @@ impl Digest {
                     }
                     None => out.throwers.extend(source.as_deref()),
                 },
+                EventKind::Landed {
+                    inflictor,
+                    missile: Some(missile),
+                    ..
+                } => {
+                    out.landed_missiles.insert(*missile, *inflictor);
+                    if !scene.missiles.contains_key(missile) {
+                        out.launched.insert(*inflictor);
+                    }
+                }
                 EventKind::ProjectileEnded {
                     missile,
                     target: Some(target),
@@ -600,6 +612,13 @@ impl Digest {
                     out.honed.insert((*carrier, *target));
                 }
                 _ => {}
+            }
+        }
+        for missile in &view.projectiles {
+            if let Some(inflictor) = missile.inflictor
+                && !scene.missiles.contains_key(&missile.id)
+            {
+                out.launched.insert(inflictor);
             }
         }
         out.heroes = scene.casualties(view, &falls);

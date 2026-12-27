@@ -380,8 +380,13 @@ damage	tusk_snowball	Hero_Tusk.Snowball.ProjectileHit	target	fact:server
 ability_proc	monkey_king_jingu_mastery	Hero_MonkeyKing.IronCudgel	caster	fact:server
 ability_proc	spirit_breaker_greater_bash	Hero_Spirit_Breaker.GreaterBash	target	fact:server
 ability_proc	zuus_static_field	Hero_Zuus.StaticField	target	fact:server
+proc	item_caduceus	Item.Phylactery.Target	target	fact:server
+ally	item_hurricane_pike	DOTA_Item.ForceStaff.Activate	target	heard
+ally	item_spirit_vessel	DOTA_Item.SpiritVessel.Target.Ally	target	heard
 ally	largo_catchy_lick	Hero_Largo.CatchyLick.Target.Ally	target	212/1115
 ally	warlock_shadow_word	Hero_Warlock.ShadowWordCastGood	target	1449/1900
+enemy	item_hurricane_pike	DOTA_Item.HurricanePike.Activate	target	heard
+enemy	item_spirit_vessel	DOTA_Item.SpiritVessel.Target.Enemy	target	heard
 enemy	largo_catchy_lick	Hero_Largo.CatchyLick.Target	target	900/1115
 enemy	warlock_shadow_word	Hero_Warlock.ShadowWordCastBad	target	452/1900
 result:hero	enchantress_enchant	Hero_Enchantress.EnchantHero	target	311/758
