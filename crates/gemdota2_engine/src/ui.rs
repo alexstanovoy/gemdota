@@ -1201,6 +1201,18 @@ impl MatchHud {
                 player.filter(|p| p.team == team)
             });
         let local_hero_dead = local_player.is_some_and(|p| !p.respawn_left.is_zero());
+        // Match Dota 7029 `CDOTA_Hud_ChannelBar`: only show for an explicitly selected unit, a
+        // local/focused player hero, or team-perspective playback — never for an unselected
+        // free-camera spectator (`GetLocalPlayerPortraitUnit()` returns null).
+        let channel_unit = selected_obs.or_else(|| {
+            (local_player.is_some() || snap.viewpoint.focus.is_some())
+                .then_some(unit)
+                .flatten()
+        });
+        let channel_bar = (!unit_dead)
+            .then_some(channel_unit)
+            .flatten()
+            .and_then(|actor| self.channel_bar(frame, actor, hz));
         let facts = hud::HudFacts {
             tooltip: tip.as_ref(),
             shop,
@@ -1239,6 +1251,7 @@ impl MatchHud {
             minimap_is_bare: self.minimap_is_bare,
             notice: self.notice.as_ref(),
             unready: self.unready.as_ref(),
+            channel_bar,
             abilities: &self.abilities,
             inventory: items,
             handling: self.items.handling(self.item_art(unit)),
@@ -1275,6 +1288,107 @@ impl MatchHud {
                 .flatten(),
         });
         Ok(work)
+    }
+
+    fn channel_bar(
+        &self,
+        frame: &WorldFrame<'_>,
+        actor: &UnitView,
+        hz: u32,
+    ) -> Option<hud::ChannelBar> {
+        if actor.hp <= 0 || hz == 0 {
+            return None;
+        }
+        // 1. Channeled hero abilities and map objective channels (`ability_capture`,
+        //    `ability_lamp_use`, `twin_gate_portal_warp`).
+        if let Some(ch) = actor.channel {
+            let level = actor
+                .abilities
+                .iter()
+                .find(|a| a.id == ch.ability)
+                .and_then(|a| a.level)
+                .unwrap_or(1);
+            let total_ms = dotaoss_core::ability_channel_time(ch.ability, level)
+                .map(|ms| ms.0)
+                .filter(|&ms| ms > 0)
+                .or_else(|| {
+                    let def = dotaoss_core::ability_def(ch.ability)?;
+                    (def.duration > 0)
+                        .then(|| (u64::from(def.duration) * 1000 / u64::from(hz)) as u32)
+                })?;
+            let elapsed_ms =
+                (u64::from(ch.elapsed.count()) * 1000 / u64::from(hz)).min(u64::from(total_ms));
+            let remaining_ms = u64::from(total_ms).saturating_sub(elapsed_ms);
+            let progress = Ratio::fraction(remaining_ms as u32, total_ms).unwrap_or(Ratio::ZERO);
+            let remaining_tenths = ((remaining_ms + 50) / 100).min(u64::from(u16::MAX)) as u16;
+            return Some(hud::ChannelBar {
+                icon: self.ability_icons.get(&ch.ability).cloned(),
+                progress,
+                remaining_tenths,
+            });
+        }
+        // 2. Town Portal Scroll / Boots of Travel teleports (`WorldView.teleports`).
+        if let Some(slot) = actor.owner
+            && frame
+                .players()
+                .iter()
+                .any(|p| p.slot == slot && p.unit == Some(actor.id))
+            && let Some(tp) = frame.shop_view().teleports.iter().find(|tp| {
+                tp.slot == slot && tp.ticks_total.count() > 0 && tp.ticks_left.count() > 0
+            })
+        {
+            let total_ticks = tp.ticks_total.count();
+            let left_ticks = tp.ticks_left.count().min(total_ticks);
+            let progress = Ratio::fraction(left_ticks, total_ticks).unwrap_or(Ratio::ZERO);
+            let remaining_ms = u64::from(left_ticks) * 1000 / u64::from(hz);
+            let remaining_tenths = ((remaining_ms + 50) / 100).min(u64::from(u16::MAX)) as u16;
+            let tp_item = actor
+                .town_portal
+                .as_ref()
+                .map(|tp_slot| tp_slot.id)
+                .or_else(|| {
+                    dotaoss_core::ITEMS
+                        .iter()
+                        .find(|def| matches!(def.effect, dotaoss_core::UseSpec::Teleport(_)))
+                        .map(|def| def.id)
+                });
+            return Some(hud::ChannelBar {
+                icon: tp_item.and_then(|id| self.item_icons.get(&id).cloned()),
+                progress,
+                remaining_tenths,
+            });
+        }
+        // 3. Channeled active items (e.g. Meteor Hammer, Starforge, Forager's Kit).
+        if let Some(phase) = actor.action_phase
+            && phase.phase == dotaoss_proto::UnitActionPhase::Channel
+            && let Some(item_slot) = actor.active_item
+        {
+            let item_id = if item_slot == dotaoss_proto::ItemSlot::TOWN_PORTAL {
+                actor.town_portal.as_ref().map(|i| i.id)
+            } else if item_slot == dotaoss_proto::ItemSlot::NEUTRAL {
+                actor.neutral.as_ref().map(|n| n.artifact)
+            } else {
+                actor
+                    .items
+                    .get(usize::from(item_slot.index()))
+                    .and_then(|held| held.as_ref().map(|i| i.id))
+            }?;
+            let total_ms = dotaoss_core::item_channel_time(item_id)
+                .map(|ms| ms.0)
+                .filter(|&ms| ms > 0)?;
+            let elapsed_ticks = phase.elapsed.count() / dotaoss_core::BEATS_PER_TICK;
+            let elapsed_ms =
+                (u64::from(elapsed_ticks) * 1000 / u64::from(hz)).min(u64::from(total_ms));
+            let remaining_ms = u64::from(total_ms).saturating_sub(elapsed_ms);
+            let progress = Ratio::fraction(remaining_ms as u32, total_ms).unwrap_or(Ratio::ZERO);
+            let remaining_tenths = ((remaining_ms + 50) / 100).min(u64::from(u16::MAX)) as u16;
+            return Some(hud::ChannelBar {
+                icon: self.item_icons.get(&item_id).cloned(),
+                progress,
+                remaining_tenths,
+            });
+        }
+        None
     }
 
     fn build_transport(

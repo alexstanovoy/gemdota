@@ -271,7 +271,6 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
                         | "ToggleShopFilter"
                         | "BuybackProtection"
                         | "ShopGuides"
-                        | "OrdersContainer"
                         | "player_performance_container"
                         | "arcana_container"
                         | "stackable_side_panels"

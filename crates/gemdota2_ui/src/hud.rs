@@ -1,11 +1,13 @@
 //! Stock HUD view models. Values describe one displayed observation, including
 //! visibility and action bindings. No gameplay event is inferred from a delta.
 mod aghanim;
+mod channel_bar;
 mod chat;
 mod minimap;
 pub use aghanim::{
     AghanimItem, AghanimStatus, Choice, MAX_OPTIONS, MAX_UPGRADES, Upgrade, UpgradeSet,
 };
+pub use channel_bar::ChannelBar;
 pub use chat::{Channel, ChatView, Message};
 pub use minimap::{MINIMAP_FOG_LIVE, Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
@@ -152,6 +154,8 @@ pub struct HudFacts<'a> {
     pub notice: Option<&'a Notice>,
     /// What was asked for last before it was ready.
     pub unready: Option<&'a Unready>,
+    /// Active channeling progress of the inspected unit, if any.
+    pub channel_bar: Option<ChannelBar>,
 }
 
 pub struct Hud {
@@ -161,6 +165,7 @@ pub struct Hud {
     feed: feed::Feed,
     notices: notice::Notices,
     cursor_cooldown: cursor_cooldown::CursorCooldown,
+    channel_bar: channel_bar::ChannelBarHud,
     upgrade_picker: upgrade_picker::Picker,
     spell_card: spell_card::Card,
     shop: shop::Shop,
@@ -224,6 +229,7 @@ impl Hud {
         spell_card::compose(&mut stock, &mut doc)?;
         transport::compose(&mut stock, &mut doc)?;
         hero_demo::compose(&mut stock, &mut doc)?;
+        channel_bar::compose(&mut stock, &mut doc)?;
         tooltip::compose(&mut stock, &mut doc)?;
         let mut ui =
             stock.mount_with_styles(doc, |path| (path == HUD_CSS_PATH).then_some(HUD_CSS))?;
@@ -235,6 +241,7 @@ impl Hud {
         let feed = feed::Feed::new(&mut ui)?;
         let notices = notice::Notices::new(&ui)?;
         let cursor_cooldown = cursor_cooldown::CursorCooldown::new(&mut ui)?;
+        let channel_bar = channel_bar::ChannelBarHud::new(&ui)?;
         let upgrade_picker = upgrade_picker::Picker::new(&mut ui)?;
         let spell_card = spell_card::Card::new(&mut ui)?;
         let slots = Slots::new(&ui, ability_capacity)?;
@@ -255,6 +262,7 @@ impl Hud {
             feed,
             notices,
             cursor_cooldown,
+            channel_bar,
             upgrade_picker,
             spell_card,
             shop,
@@ -391,6 +399,9 @@ impl Hud {
     pub fn transport_visible(&self) -> bool {
         self.transport.visible()
     }
+    pub fn channel_bar_panel(&self) -> PanelId {
+        self.channel_bar.panel()
+    }
     pub fn scrubber_panel(&self) -> Option<PanelId> {
         self.transport.scrubber_panel()
     }
@@ -446,6 +457,8 @@ impl Hud {
         self.feed.bind(&mut self.ui, at, facts.kills)?;
         self.notices.bind(&mut self.ui, at, facts.notice)?;
         self.cursor_cooldown.bind(&mut self.ui, facts.unready)?;
+        self.channel_bar
+            .bind(&mut self.ui, facts.channel_bar.as_ref())?;
         self.upgrade_picker
             .bind(&mut self.ui, facts.upgrade_picker)?;
         self.spell_card.bind(&mut self.ui, facts.spell_card)?;

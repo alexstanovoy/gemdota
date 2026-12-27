@@ -5535,3 +5535,93 @@ fn learned_ability_tooltip_shows_top_right_current_costs_while_unlearned_and_cha
     bind_tip(&mut hud, 1_800_000, base_details(None, Some(90), Some(144)));
     assert_eq!(top_right(&hud), (false, None, None));
 }
+
+#[test]
+fn stock_channel_bar_centers_advances_progress_and_hides_cleanly() {
+    use gemdota2_ui::{
+        Image, Ratio, TextureId, UiTime,
+        hud::{ChannelBar, Hud, HudFacts},
+    };
+    let mut hud = Hud::mount(mount(40), 6).unwrap();
+    let host = hud.channel_bar_panel();
+    let channel = hud.ui.resolve(host, "ChannelBarChannel").unwrap();
+    let progress = hud.ui.resolve(host, "ChannelBarProgress").unwrap();
+    let label = hud.ui.resolve(host, "ChannelBarLabel").unwrap();
+    let icon = hud.ui.resolve(host, "ChannelBarIcon").unwrap();
+    let border = hud.ui.resolve(host, "IconBorder").unwrap();
+
+    // 1. Starts collapsed when no unit is channeling.
+    hud.bind(UiTime::from_micros(0), &HudFacts::default())
+        .unwrap();
+    assert!(!hud.ui.panel(host).unwrap().geometry.visible);
+
+    // 2. Active channel shows centered bar, circular icon, progress fill, and formatted label.
+    let img = Image::loaded(TextureId::new(1).unwrap(), [128, 128]).unwrap();
+    let early = HudFacts {
+        channel_bar: Some(ChannelBar {
+            icon: Some(img.clone()),
+            progress: Ratio::fraction(8, 10).unwrap(),
+            remaining_tenths: 24,
+        }),
+        ..Default::default()
+    };
+    hud.bind(UiTime::from_micros(100_000), &early).unwrap();
+    let rect_px = |hud: &Hud, id| {
+        let r = hud.ui.panel(id).unwrap().geometry.rect;
+        [
+            r.origin[0].raw() / 64,
+            r.origin[1].raw() / 64,
+            r.size[0].raw() / 64,
+            r.size[1].raw() / 64,
+        ]
+    };
+    assert!(hud.ui.panel(host).unwrap().geometry.visible);
+    let ch_rect = rect_px(&hud, channel);
+    let prog_early = rect_px(&hud, progress);
+    let icon_rect = rect_px(&hud, icon);
+    let border_rect = rect_px(&hud, border);
+    assert_eq!(
+        hud.ui.panel(label).unwrap().text.as_deref(),
+        Some("Channeling 2.4s")
+    );
+    assert!(
+        (820..=870).contains(&ch_rect[0])
+            && (730..=780).contains(&ch_rect[1])
+            && (275..=295).contains(&ch_rect[2])
+            && ch_rect[3] == 30,
+        "ChannelBarChannel should match stock center-screen placement, got {ch_rect:?}"
+    );
+    assert_eq!(icon_rect[2], 76);
+    assert_eq!(icon_rect[3], 76);
+    assert_eq!(border_rect[2], 80);
+    assert_eq!(border_rect[3], 80);
+
+    // 3. Progress fill shrinks monotonically as remaining time drops.
+    let mid = HudFacts {
+        channel_bar: Some(ChannelBar {
+            icon: Some(img),
+            progress: Ratio::fraction(3, 10).unwrap(),
+            remaining_tenths: 9,
+        }),
+        ..Default::default()
+    };
+    hud.bind(UiTime::from_micros(200_000), &mid).unwrap();
+    let prog_mid = rect_px(&hud, progress);
+    assert_eq!(
+        hud.ui.panel(label).unwrap().text.as_deref(),
+        Some("Channeling 0.9s")
+    );
+    assert!(
+        prog_early[2] > prog_mid[2] && prog_mid[2] > 50,
+        "progress fill should shrink smoothly: early={prog_early:?} mid={prog_mid:?}"
+    );
+    assert_eq!(
+        prog_early[0], prog_mid[0],
+        "progress fill stays left-aligned"
+    );
+
+    // 4. Clearing channel_bar hides DOTAChannelBar cleanly.
+    hud.bind(UiTime::from_micros(300_000), &HudFacts::default())
+        .unwrap();
+    assert!(!hud.ui.panel(host).unwrap().geometry.visible);
+}

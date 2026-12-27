@@ -159,6 +159,8 @@ mod scenarios {
     mod viewer;
     mod voices;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod wards_and_channelbar;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod windowed;
     mod world;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]

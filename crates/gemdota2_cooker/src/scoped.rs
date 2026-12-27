@@ -578,6 +578,17 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         for &ab_key in ability_ids.keys() {
             abilities.insert(ab_key.to_owned());
         }
+    } else {
+        for def in dotaoss_core::ABILITIES {
+            if !def.retired
+                && def.hidden
+                && def.granted_at.is_some()
+                && def.duration > 0
+                && !def.key.is_empty()
+            {
+                abilities.insert(def.key.to_owned());
+            }
+        }
     }
 
     // 3. Non-hero unit templates (creeps, towers, barracks, ancient, couriers, neutrals, summons).

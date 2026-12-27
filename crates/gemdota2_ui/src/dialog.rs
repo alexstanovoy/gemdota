@@ -322,6 +322,8 @@ pub enum UiText {
     Signed(i32),
     /// Fixed-point regeneration, one decimal digit including the sign.
     RegenTenths(i32),
+    /// Remaining seconds with one decimal digit and trailing `s` (e.g. `23` -> `"2.3s"`).
+    SecondsTenths(u16),
     /// Already sampled signed clock seconds, independent of tick rate.
     Clock(i32),
     /// A day as the game writes one, such as `24/12/2025`.
@@ -1156,6 +1158,9 @@ impl UiText {
                     v % 10
                 )
                 .ok()?;
+            }
+            Self::SecondsTenths(tenths) => {
+                write!(out, "{}.{}s", tenths / 10, tenths % 10).ok()?;
             }
             Self::Clock(n) => {
                 let v = n.unsigned_abs();
