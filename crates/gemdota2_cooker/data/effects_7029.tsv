@@ -87,6 +87,8 @@ cast	centaur_double_edge	centaur_double_edge	particles/units/heroes/hero_centaur
 cast	centaur_hoof_stomp	centaur_hoof_stomp	particles/units/heroes/hero_centaur/centaur_warstomp.vpcf	out delay:$windup_time	0=still:caster 1=$radius,$radius,$radius 2=caster@attach_hoof_R 3=caster@attach_hoof_L	92
 cast	centaur_stampede	centaur_stampede	particles/units/heroes/hero_centaur/centaur_stampede_cast.vpcf	out	0=target 1=target@attach_hitloc	72
 cast	centaur_stampede	centaur_stampede	particles/units/heroes/hero_centaur/centaur_stampede_haste_npc.vpcf	after:$duration	0=target 1=target	24
+cast	chaos_knight_reality_rift	chaos_knight_reality_rift	particles/units/heroes/hero_chaos_knight/chaos_knight_reality_rift.vpcf	after:$AbilityCastPoint	0=still:caster 1=still:target 2=toward_caster:$pull_distance	48
+cast	chaos_knight_reality_rift	chaos_knight_reality_rift	particles/units/heroes/hero_chaos_knight/chaos_knight_reality_rift_lite.vpcf	after:$AbilityCastPoint	0=still:caster 1=still:target 2=toward_caster:$pull_distance	48
 cast	chen_hand_of_god	chen_hand_of_god	particles/units/heroes/hero_chen/chen_cast_4.vpcf	out	0=caster@attach_attack1	79
 cast	chen_hand_of_god	chen_hand_of_god	particles/units/heroes/hero_chen/chen_hand_of_god.vpcf	out	0=target	204
 cast	chen_holy_persuasion	chen_holy_persuasion	particles/units/heroes/hero_chen/chen_cast_3.vpcf	out	0=caster@attach_attack1	128
@@ -1988,8 +1990,6 @@ windup	axe_battle_hunger	axe_battle_hunger	particles/units/heroes/hero_axe/axe_b
 windup	bex_engorge	bex_engorge	particles/units/heroes/hero_bex/bex_engorge_cast.vpcf	after:$AbilityCastPoint	0=caster 1=$radius,0,0 2=$AbilityCastPoint,0,0 3=caster@attach_attack1	535
 windup	bex_howling_mass	bex_howling_mass	particles/units/heroes/hero_bex/bex_rollingmass_precast.vpcf	out	0=caster	600
 windup	centaur_double_edge	centaur_double_edge	particles/units/heroes/hero_centaur/centaur_double_edge_phase.vpcf	out	0=caster 1=caster@attach_weapon	72
-windup	chaos_knight_reality_rift	chaos_knight_reality_rift	particles/units/heroes/hero_chaos_knight/chaos_knight_reality_rift.vpcf	after:$AbilityCastPoint	0=caster 1=target 2=toward_caster:$pull_distance	48
-windup	chaos_knight_reality_rift	chaos_knight_reality_rift	particles/units/heroes/hero_chaos_knight/chaos_knight_reality_rift_lite.vpcf	after:$AbilityCastPoint	0=caster 1=target 2=toward_caster:$pull_distance	48
 windup	dark_willow_terrorize	dark_willow_terrorize	particles/units/heroes/hero_dark_willow/dark_willow_willowisp_ambient.vpcf	zone	0=point 1=point	94
 windup	dark_willow_terrorize	dark_willow_terrorize	particles/units/heroes/hero_dark_willow/dark_willow_wisp_spell_channel.vpcf	zone	0=point 1=point	176
 windup	dark_willow_terrorize	dark_willow_terrorize	particles/units/heroes/hero_dark_willow/dark_willow_wisp_spell_marker.vpcf	out	0=point 1=$destination_radius,2,1000	176

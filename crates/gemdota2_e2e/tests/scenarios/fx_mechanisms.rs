@@ -2443,7 +2443,7 @@ fn fx_mechanisms_match_build_7029_changes() {
     let game = table(include_str!("fx_mechanisms_change.tsv"));
     const KNOWN: &Known = &[
         (
-            "orbiting Wex orbs on attach_orb3 plus EMP detonation slightly exceed 5/3 changed area while centroid, spread and colour match",
+            "sim projects one modifier per learned element rather than the active orb ring (DOTAOSS-NEEDS); orbiting attach_orb1..3 plus EMP detonation slightly exceeds 5/3 changed area while centroid, spread and colour match",
             &[(
                 "invoker_emp/02_3050ms",
                 within(1.72, USUAL.place, USUAL.colour),

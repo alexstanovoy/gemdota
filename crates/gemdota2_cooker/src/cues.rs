@@ -667,9 +667,9 @@ mod tests {
 
     #[test]
     fn toward_caster_encodes_negative_point_anchored_distance() {
-        let line = "windup\tchaos_knight_reality_rift\tchaos_knight_reality_rift\t\
+        let line = "cast\tchaos_knight_reality_rift\tchaos_knight_reality_rift\t\
                     particles/rift.vpcf\tafter:$AbilityCastPoint\t\
-                    0=caster 1=target 2=toward_caster:$pull_distance\t48";
+                    0=still:caster 1=still:target 2=toward_caster:$pull_distance\t48";
         let points = row(line).expect("reality rift row").cue.points;
         assert_eq!(
             points[2].source,

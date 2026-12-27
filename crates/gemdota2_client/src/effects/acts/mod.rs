@@ -176,6 +176,8 @@ pub(super) struct Parties {
     pub point: Option<FxVec3>,
     /// Where the caster was before the fact moved it.
     pub left: Option<FxVec3>,
+    /// Where the target was before the fact moved it.
+    pub target_left: Option<FxVec3>,
     /// The way over the ground from the caster to what it is aimed at.
     pub way: Option<FxVec3>,
     pub level: Option<u8>,
@@ -296,7 +298,14 @@ impl EffectStage {
             };
             let left = parties.caster.and_then(|caster| left_by(ctx, caster));
             let left = left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
-            let parties = Parties { left, ..parties };
+            let target_left = parties.target.and_then(|target| left_by(ctx, target));
+            let target_left =
+                target_left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
+            let parties = Parties {
+                left,
+                target_left,
+                ..parties
+            };
             self.start_cues(on, subject, parties, None, [at.micros(); 2]);
         }
         let blows = self.arms.blows(ctx, view, &self.book);
@@ -1198,7 +1207,7 @@ impl Tie {
                 let distance = self.amount(&ahead.distance).unwrap_or(0.0);
                 let aside = self.amount(&ahead.aside).unwrap_or(0.0);
                 let (place, basis) = if ahead.from_point {
-                    let anchor = self.parties.point.or_else(|| {
+                    let anchor = self.parties.point.or(self.parties.target_left).or_else(|| {
                         self.parties
                             .target
                             .and_then(|id| figures.around.frame.unit(id))
@@ -1207,7 +1216,10 @@ impl Tie {
                     let Some(anchor) = anchor else {
                         return false;
                     };
-                    let caster_pos = self.caster_pose(figures).map(|(pos, _)| pos);
+                    let caster_pos = self
+                        .parties
+                        .left
+                        .or_else(|| self.caster_pose(figures).map(|(pos, _)| pos));
                     let fallback = self.way(figures).unwrap_or(FxVec3::X);
                     anchored_ahead(anchor, caster_pos, fallback, distance, aside)
                 } else {
@@ -1308,10 +1320,15 @@ impl Tie {
             Who::Summon => self.summon_of(figures),
         };
         let unit = id.and_then(|id| figures.around.frame.unit(id));
-        let left = self
-            .parties
-            .left
-            .filter(|_| place.who == Who::Caster && !place.follows);
+        let left = if !place.follows {
+            match place.who {
+                Who::Caster => self.parties.left,
+                Who::Target => self.parties.target_left,
+                _ => None,
+            }
+        } else {
+            None
+        };
         if let (Some(left), Some(unit)) = (left, &unit) {
             let rotation = root_of(unit, figures.around.terrain).rotation;
             points.set_transform(index, left + lift, rotation);
@@ -2203,14 +2220,30 @@ mod tests {
             "expected diagonal rift at (190, 320), got {diag:?}"
         );
 
-        // Unit-targeted Reality Rift windup cue survives without ground `point` when `target` is known,
+        // Unit-targeted Reality Rift cast cue survives without ground `point` when `target` is known,
         // and aborts cleanly when both `point` and `target` are withheld.
         let rift_cue = cue_with(
-            Trigger::Windup,
+            Trigger::Cast,
             "chaos_knight_reality_rift",
             vec![
-                point_cp(0, Who::Caster),
-                point_cp(1, Who::Target),
+                CuePoint {
+                    index: 0,
+                    source: Source::Place(Place {
+                        who: Who::Caster,
+                        spot: Spot::Origin,
+                        follows: false,
+                        lift: 0.0,
+                    }),
+                },
+                CuePoint {
+                    index: 1,
+                    source: Source::Place(Place {
+                        who: Who::Target,
+                        spot: Spot::Origin,
+                        follows: false,
+                        lift: 0.0,
+                    }),
+                },
                 CuePoint {
                     index: 2,
                     source: Source::Ahead(Ahead {

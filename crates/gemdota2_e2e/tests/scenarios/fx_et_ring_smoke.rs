@@ -43,6 +43,7 @@ fn pack_dir(native: &NativeHarness) -> &'static PathBuf {
             "npc_dota_hero_lion",
             "npc_dota_hero_sven",
             "npc_dota_hero_axe",
+            "npc_dota_hero_chaos_knight",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -65,6 +66,24 @@ fn pack_dir(native: &NativeHarness) -> &'static PathBuf {
 struct Recorded {
     replay: Vec<u8>,
     ordered: u32,
+}
+
+struct RiftCastRecord {
+    cast_tick: u32,
+    ck_origin: [f32; 2],
+    target_origin: [f32; 2],
+    ck_landed: [f32; 2],
+}
+
+struct RiftRecording {
+    replay: Vec<u8>,
+    first_long: RiftCastRecord,
+    second_retarget_short: RiftCastRecord,
+}
+
+struct RiftFirstShortRecording {
+    replay: Vec<u8>,
+    first_short: RiftCastRecord,
 }
 
 fn on_stage([x, y]: [i32; 2]) -> [i32; 2] {
@@ -284,6 +303,294 @@ fn smoke_recording() -> &'static Recorded {
     })
 }
 
+fn xy_f32(pos: Vec2) -> [f32; 2] {
+    [pos.x.to_f32(), pos.y.to_f32()]
+}
+
+fn dist2d(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn rift_long_then_retarget_recording() -> &'static RiftRecording {
+    static REC: OnceLock<RiftRecording> = OnceLock::new();
+    REC.get_or_init(|| {
+        let scratch = Scratch::new("fx_ck_reality_rift_retarget");
+        let path = scratch.join("match.drp");
+        let server = Server::solo_cheats_recording(path.clone());
+        let [mut ck, mut axe] = server.playing([
+            hero_id("npc_dota_hero_chaos_knight"),
+            hero_id("npc_dota_hero_axe"),
+        ]);
+
+        setup(&mut ck, Cheat::StartGame);
+        setup(&mut ck, Cheat::AllVision { on: true });
+        setup(&mut ck, Cheat::CreepSpawning { on: false });
+        setup(&mut ck, Cheat::TimeOfDay { night: false });
+        setup(&mut ck, Cheat::Levels { count: 24 });
+        setup(&mut axe, Cheat::Levels { count: 24 });
+        setup(&mut ck, Cheat::MaxAbilities);
+        setup(&mut axe, Cheat::MaxAbilities);
+        settle(&mut ck, &mut axe);
+
+        // Cast 1 (FIRST Reality Rift cast in the match): long range 650u onto Axe.
+        let [ax, ay] = on_map(AWAY);
+        setup(
+            &mut ck,
+            Cheat::Teleport {
+                at: vec2_stage([-300, 0]),
+            },
+        );
+        setup(
+            &mut axe,
+            Cheat::Teleport {
+                at: vec2_stage([350, 0]),
+            },
+        );
+        setup(
+            &mut ck,
+            Cheat::SetFacing {
+                target: Target::None,
+                toward: vec2_stage([350, 0]),
+            },
+        );
+        order(&mut ck, Action::Hold);
+        order(&mut axe, Action::Hold);
+        for _ in 0..8 {
+            Client::step(&mut ck, &mut axe);
+        }
+        setup(&mut ck, Cheat::Refresh);
+        settle(&mut ck, &mut axe);
+
+        let ck_origin_1 = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+        let (axe_id, axe_origin_1) = {
+            let u = unit_by_key(&mut ck, "npc_dota_hero_axe");
+            (u.id, xy_f32(u.pos))
+        };
+        let rift_slot = slot_of(
+            unit_by_key(&mut ck, "npc_dota_hero_chaos_knight"),
+            "chaos_knight_reality_rift",
+        );
+        order(&mut ck, Action::Cast(rift_slot, Target::Unit(axe_id)));
+
+        let mut cast1_tick = None;
+        let mut ck_landed_1 = ck_origin_1;
+        for _ in 0..30 {
+            Client::step(&mut ck, &mut axe);
+            let now_ck = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+            let now_axe = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_axe").pos);
+            if cast1_tick.is_none() && dist2d(now_axe, axe_origin_1) > 100.0 {
+                cast1_tick = Some(ck.frame().header().tick);
+                ck_landed_1 = now_ck;
+                order(&mut ck, Action::Hold);
+                order(&mut axe, Action::Hold);
+            }
+        }
+        let cast1_tick = cast1_tick.expect("first Reality Rift cast completed");
+
+        // Cast 2 (SECOND cast on a DIFFERENT target, Lion, at short range 300u north):
+        // Move Axe far away so any stale target reuse from cast 1 is immediately caught.
+        setup(
+            &mut axe,
+            Cheat::Teleport {
+                at: Vec2::from_ints(ax, ay),
+            },
+        );
+        setup(
+            &mut ck,
+            Cheat::Teleport {
+                at: vec2_stage([0, -150]),
+            },
+        );
+        setup(
+            &mut ck,
+            Cheat::SetFacing {
+                target: Target::None,
+                toward: vec2_stage([0, 150]),
+            },
+        );
+        order(&mut ck, Action::Hold);
+        order(&mut axe, Action::Hold);
+        setup(
+            &mut ck,
+            Cheat::CreateHero {
+                hero: hero_id("npc_dota_hero_lion"),
+                enemy: true,
+                at: vec2_stage([0, 150]),
+            },
+        );
+        for _ in 0..8 {
+            Client::step(&mut ck, &mut axe);
+        }
+        setup(&mut ck, Cheat::Refresh);
+        settle(&mut ck, &mut axe);
+
+        let ck_origin_2 = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+        let (lion_id, lion_origin_2) = {
+            let u = unit_by_key(&mut ck, "npc_dota_hero_lion");
+            (u.id, xy_f32(u.pos))
+        };
+        order(&mut ck, Action::Cast(rift_slot, Target::Unit(lion_id)));
+
+        let mut cast2_tick = None;
+        let mut ck_landed_2 = ck_origin_2;
+        for _ in 0..30 {
+            Client::step(&mut ck, &mut axe);
+            let now_ck = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+            let now_lion = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_lion").pos);
+            if cast2_tick.is_none() && dist2d(now_lion, lion_origin_2) > 50.0 {
+                cast2_tick = Some(ck.frame().header().tick);
+                ck_landed_2 = now_ck;
+                order(&mut ck, Action::Hold);
+            }
+        }
+        let cast2_tick = cast2_tick.expect("second Reality Rift cast completed");
+
+        ck.act(Input::Leave);
+        axe.act(Input::EndTurn);
+        ck.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        drop([ck, axe]);
+        drop(server);
+        RiftRecording {
+            replay: fs::read(&path).expect("read CK rift retarget replay"),
+            first_long: RiftCastRecord {
+                cast_tick: cast1_tick,
+                ck_origin: ck_origin_1,
+                target_origin: axe_origin_1,
+                ck_landed: ck_landed_1,
+            },
+            second_retarget_short: RiftCastRecord {
+                cast_tick: cast2_tick,
+                ck_origin: ck_origin_2,
+                target_origin: lion_origin_2,
+                ck_landed: ck_landed_2,
+            },
+        }
+    })
+}
+
+fn rift_first_short_recording() -> &'static RiftFirstShortRecording {
+    static REC: OnceLock<RiftFirstShortRecording> = OnceLock::new();
+    REC.get_or_init(|| {
+        let scratch = Scratch::new("fx_ck_reality_rift_first_short");
+        let path = scratch.join("match.drp");
+        let server = Server::solo_cheats_recording(path.clone());
+        let [mut ck, mut axe] = server.playing([
+            hero_id("npc_dota_hero_chaos_knight"),
+            hero_id("npc_dota_hero_axe"),
+        ]);
+
+        setup(&mut ck, Cheat::StartGame);
+        setup(&mut ck, Cheat::AllVision { on: true });
+        setup(&mut ck, Cheat::CreepSpawning { on: false });
+        setup(&mut ck, Cheat::TimeOfDay { night: false });
+        setup(&mut ck, Cheat::Levels { count: 24 });
+        setup(&mut axe, Cheat::Levels { count: 24 });
+        setup(&mut ck, Cheat::MaxAbilities);
+        setup(&mut axe, Cheat::MaxAbilities);
+        settle(&mut ck, &mut axe);
+
+        // Fresh match FIRST cast at short range 300u (< 450u pull_distance): CK stays clamped.
+        setup(
+            &mut ck,
+            Cheat::Teleport {
+                at: vec2_stage([-150, 0]),
+            },
+        );
+        setup(
+            &mut axe,
+            Cheat::Teleport {
+                at: vec2_stage([150, 0]),
+            },
+        );
+        setup(
+            &mut ck,
+            Cheat::SetFacing {
+                target: Target::None,
+                toward: vec2_stage([150, 0]),
+            },
+        );
+        order(&mut ck, Action::Hold);
+        order(&mut axe, Action::Hold);
+        for _ in 0..8 {
+            Client::step(&mut ck, &mut axe);
+        }
+        setup(&mut ck, Cheat::Refresh);
+        settle(&mut ck, &mut axe);
+
+        let ck_origin = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+        let (axe_id, axe_origin) = {
+            let u = unit_by_key(&mut ck, "npc_dota_hero_axe");
+            (u.id, xy_f32(u.pos))
+        };
+        let rift_slot = slot_of(
+            unit_by_key(&mut ck, "npc_dota_hero_chaos_knight"),
+            "chaos_knight_reality_rift",
+        );
+        order(&mut ck, Action::Cast(rift_slot, Target::Unit(axe_id)));
+
+        let mut cast_tick = None;
+        let mut ck_landed = ck_origin;
+        for _ in 0..30 {
+            Client::step(&mut ck, &mut axe);
+            let now_ck = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+            let now_axe = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_axe").pos);
+            if cast_tick.is_none() && dist2d(now_axe, axe_origin) > 50.0 {
+                cast_tick = Some(ck.frame().header().tick);
+                ck_landed = now_ck;
+                order(&mut ck, Action::Hold);
+                order(&mut axe, Action::Hold);
+            }
+        }
+        let cast_tick = cast_tick.expect("short-range first Reality Rift cast completed");
+
+        ck.act(Input::Leave);
+        axe.act(Input::EndTurn);
+        ck.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        drop([ck, axe]);
+        drop(server);
+        RiftFirstShortRecording {
+            replay: fs::read(&path).expect("read CK short rift replay"),
+            first_short: RiftCastRecord {
+                cast_tick,
+                ck_origin,
+                target_origin: axe_origin,
+                ck_landed,
+            },
+        }
+    })
+}
+
+fn tick_spec(
+    id: &str,
+    replay: &[u8],
+    pack: &Path,
+    tick: u32,
+    play_from_tick: u32,
+    perspective: CapturePerspective,
+) -> FrameSpec {
+    FrameSpec {
+        id: id.to_owned(),
+        scene: CaptureScene::Playback {
+            frames_per_tick: FRAMES_PER_TICK,
+        },
+        replay_path: None,
+        replay_bytes: Some(replay.to_vec()),
+        pack_dir: pack.to_path_buf(),
+        tick,
+        play_from_tick: Some(play_from_tick),
+        fraction_q16: 0,
+        perspective,
+        viewport: VIEWPORT,
+        camera: CameraTarget::FocusPoint(on_map(STAGE)),
+        zoom_steps: 0,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
 fn playback_spec(
     id: &str,
     rec: &Recorded,
@@ -364,8 +671,12 @@ fn ring_spec(id: &str, pack: &Path, extra: &[DuelStep]) -> FrameSpec {
 fn all_specs(pack: &Path) -> Vec<FrameSpec> {
     let et = et_recording();
     let smoke = smoke_recording();
+    let rift = rift_long_then_retarget_recording();
+    let rift_short = rift_first_short_recording();
     let et_lead = Some(et.ordered.saturating_sub(LEAD_TICKS));
     let smoke_lead = Some(smoke.ordered.saturating_sub(LEAD_TICKS));
+    let rift_lead = rift.first_long.cast_tick.saturating_sub(LEAD_TICKS);
+    let rift_short_lead = rift_short.first_short.cast_tick.saturating_sub(LEAD_TICKS);
     vec![
         // 1. Elder Titan Earth Splitter cast SE (perpendicular to vector to map origin).
         playback_spec(
@@ -479,6 +790,33 @@ fn all_specs(pack: &Path) -> Vec<FrameSpec> {
             // Start playback AFTER Smoke was consumed so no hero holds it in inventory.
             Some(smoke.ordered + 30),
             CapturePerspective::Radiant,
+        ),
+        // 4. Chaos Knight Reality Rift: first cast at 650u, second cast on a DIFFERENT target
+        //    at 300u (replaying continuously from before cast 1 so aims cache is populated),
+        //    and fresh-match first cast at 300u (clamped at caster).
+        tick_spec(
+            "rift_first_long",
+            &rift.replay,
+            pack,
+            rift.first_long.cast_tick + 3,
+            rift_lead,
+            CapturePerspective::Spectator,
+        ),
+        tick_spec(
+            "rift_second_retarget_short",
+            &rift.replay,
+            pack,
+            rift.second_retarget_short.cast_tick + 3,
+            rift_lead,
+            CapturePerspective::Spectator,
+        ),
+        tick_spec(
+            "rift_first_short",
+            &rift_short.replay,
+            pack,
+            rift_short.first_short.cast_tick + 3,
+            rift_short_lead,
+            CapturePerspective::Spectator,
         ),
     ]
 }
@@ -768,10 +1106,10 @@ fn elder_titan_earth_splitter_cracks_toward_cast_target() {
             !effects_matching(crack_600, "elder_titan_earth_splitter").is_empty(),
             cp_ok,
             b_1500 > 0 && b_2500 > b_1500,
-            side_1500 > 0 && side_2500 > side_1500,
+            side_1500 > 0 && side_1500 <= 75 && side_2500 > side_1500,
         ),
         Expected::contract(
-            "Earth Splitter binds CP1 2400u along the SE cast ray and grows both main fissure (_b) and branching side cracks (_side_branch_child) from 1500ms to 2500ms",
+            "Earth Splitter binds CP1 2400u along the SE cast ray and progressively grows main fissure (_b) and count-gated branching side cracks (_side_branch_child <= 75 at 1500ms, growing at 2500ms)",
             (true, true, true, true),
         ),
     );
@@ -911,6 +1249,80 @@ fn smoke_of_deceit_cast_buff_initiation_translucency_and_break() {
     );
 }
 
+#[test]
+fn chaos_knight_reality_rift_spawns_on_first_cast_and_retargets_cleanly() {
+    let frames = native_frames();
+    let rift = rift_long_then_retarget_recording();
+    let rift_short = rift_first_short_recording();
+
+    let check_cast = |label: &str,
+                      frame: &FrameCapture,
+                      rec: &RiftCastRecord,
+                      expect_clamped: bool| {
+        let rifts = effects_matching(frame, "chaos_knight_reality_rift.vpcf");
+        let drawn = rifts.iter().any(|e| total_draws(e) > 0);
+        let best = rifts.first().copied();
+        let (cp0_err, cp1_err, cp2_land_err, cp2_origin_err) = match best {
+            Some(e) => (
+                dist2d([e.points[0][0], e.points[0][1]], rec.ck_origin),
+                dist2d([e.points[1][0], e.points[1][1]], rec.target_origin),
+                dist2d([e.points[2][0], e.points[2][1]], rec.ck_landed),
+                dist2d([e.points[2][0], e.points[2][1]], rec.ck_origin),
+            ),
+            None => (f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::INFINITY),
+        };
+        let ck_move = dist2d(rec.ck_landed, rec.ck_origin);
+        eprintln!(
+            "Reality Rift [{label}]: count={} drawn={drawn} ck_move={ck_move:.1} \
+             cp0_err={cp0_err:.1} cp1_err={cp1_err:.1} cp2_land_err={cp2_land_err:.1} cp2_origin_err={cp2_origin_err:.1}",
+            rifts.len()
+        );
+        let range_ok = if expect_clamped {
+            ck_move < 2.0 && cp2_origin_err < 10.0
+        } else {
+            ck_move > 150.0 && cp2_origin_err > 150.0
+        };
+        (
+            !rifts.is_empty() && drawn,
+            cp0_err < 25.0,
+            cp1_err < 25.0,
+            cp2_land_err < 10.0,
+            range_ok,
+        )
+    };
+
+    let first_long_ok = check_cast(
+        "first_long_650u",
+        &frames["rift_first_long"],
+        &rift.first_long,
+        false,
+    );
+    let second_retarget_ok = check_cast(
+        "second_retarget_300u",
+        &frames["rift_second_retarget_short"],
+        &rift.second_retarget_short,
+        true,
+    );
+    let first_short_ok = check_cast(
+        "first_short_300u",
+        &frames["rift_first_short"],
+        &rift_short.first_short,
+        true,
+    );
+
+    expect(
+        (first_long_ok, second_retarget_ok, first_short_ok),
+        Expected::contract(
+            "Reality Rift spawns and draws on first cast (both 650u long range and 300u clamped at caster) and retargets cleanly to a different enemy on second cast with CP0=caster_origin, CP1=target_origin, and CP2=caster_landed",
+            (
+                (true, true, true, true, true),
+                (true, true, true, true, true),
+                (true, true, true, true, true),
+            ),
+        ),
+    );
+}
+
 /// Browser parity tests discovered by gate tooling via module name `chromium`.
 mod chromium {
     use super::*;
@@ -930,6 +1342,8 @@ mod chromium {
             "smoke_0150ms",
             "smoke_1350ms",
             "smoke_5500ms",
+            "rift_first_long",
+            "rift_second_retarget_short",
         ];
         let specs: Vec<FrameSpec> = all_specs(pack)
             .into_iter()

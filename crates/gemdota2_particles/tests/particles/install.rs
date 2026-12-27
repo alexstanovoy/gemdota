@@ -2048,6 +2048,7 @@ fn a_ring_lies_on_the_ground_its_unit_jumped_to_and_not_as_high_as_before() {
 }
 
 /// What the points of a mark multiply the looks of its parts by, for one who knows the hero so well.
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 fn scales_of_a_mark(level: f32) -> Vec<gemdota2_particles::CommonScales> {
     use gemdota2_particles::gpu::compute::{Evaluator, Launch};
     let _gpu = crate::gpu_permit();
@@ -2077,6 +2078,7 @@ fn scales_of_a_mark(level: f32) -> Vec<gemdota2_particles::CommonScales> {
 
 /// The badge under the sign is not there for one who has yet to learn, and a plain sign gives way
 /// to it.
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 #[test]
 fn the_badge_of_a_mark_is_as_opaque_as_its_point_tells() {
     let halves = |level| {
@@ -2089,6 +2091,7 @@ fn the_badge_of_a_mark_is_as_opaque_as_its_point_tells() {
     assert_eq!(halves(1.), BTreeSet::from([0, 1, 2]));
 }
 
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 #[test]
 fn the_glow_of_a_mark_is_of_the_colour_of_who_set_it() {
     let own = mark_points()[CpIndex::new(7).unwrap()].pos;

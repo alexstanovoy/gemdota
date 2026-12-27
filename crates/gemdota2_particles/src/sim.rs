@@ -1200,29 +1200,38 @@ impl SystemInstance {
             let group = child.definition.group;
             let count_gate = (!spec.end_cap)
                 .then(|| {
-                    self.definition.pre_emission.iter().find(|stage| {
-                        matches!(
-                            stage.function,
-                            PreEmission::EnableChildrenFromParentCount {
-                                group: selected,
-                                ..
-                            } if selected == group
-                        )
+                    self.definition.pre_emission.iter().find_map(|stage| {
+                        let PreEmission::EnableChildrenFromParentCount {
+                            group: selected,
+                            first,
+                            count,
+                            disable_children,
+                            play_end_cap,
+                            destroy_immediately,
+                        } = &stage.function
+                        else {
+                            return None;
+                        };
+                        (*selected == group).then_some((
+                            stage,
+                            *first,
+                            count,
+                            *disable_children,
+                            *play_end_cap,
+                            *destroy_immediately,
+                        ))
                     })
                 })
                 .flatten();
-            if let Some(gate_stage) = count_gate {
-                let PreEmission::EnableChildrenFromParentCount {
-                    first: first_child,
-                    count,
-                    disable_children,
-                    play_end_cap,
-                    destroy_immediately,
-                    ..
-                } = &gate_stage.function
-                else {
-                    unreachable!();
-                };
+            if let Some((
+                gate_stage,
+                first_child,
+                count,
+                disable_children,
+                play_end_cap,
+                destroy_immediately,
+            )) = count_gate
+            {
                 if !gate_stage.enabled(parent_first, age, end.is_some())
                     || gate_stage.gate.strength_at(age, &self.points) <= 0.
                 {
@@ -1247,19 +1256,19 @@ impl SystemInstance {
                         limit as usize
                     };
                     let enabled = self.pool.len().min(cap);
-                    let wanted = ordinal >= *first_child && ordinal - *first_child < enabled;
+                    let wanted = ordinal >= first_child && ordinal - first_child < enabled;
                     if first {
                         if !wanted {
                             continue;
                         }
                         // Starts when its enabling parent particle arrives, overriding `spec.delay`.
                         interval = 0;
-                    } else if !wanted && *disable_children && child.phase == Phase::Running {
-                        if *destroy_immediately {
+                    } else if !wanted && disable_children && child.phase == Phase::Running {
+                        if destroy_immediately {
                             child.clear();
                         }
                         child.stop(
-                            if *play_end_cap {
+                            if play_end_cap {
                                 Phase::EndCap
                             } else {
                                 Phase::Draining
