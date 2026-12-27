@@ -3494,10 +3494,10 @@ pub(crate) fn synthetic_graph(
     SequenceGraph::read_lazy(&resource).expect("its sequences")
 }
 
-/// A minimal compiled particle tree for unit tests, optionally with `C_INIT_CreateOnModel` on
+/// A minimal compiled particle tree for unit tests with `C_INIT_CreateOnModel` on
 /// `on_model_cp` and an instantaneous emitter of `emit_count` particles.
 #[cfg(test)]
-pub(crate) fn synthetic_particle_tree(on_model_cp: Option<u32>, emit_count: i64) -> ParticleTree {
+pub(crate) fn synthetic_particle_tree(on_model_cp: u32, emit_count: i64) -> ParticleTree {
     use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded};
     use heatel::kv3::{Document, Object, Value};
 
@@ -3515,29 +3515,25 @@ pub(crate) fn synthetic_particle_tree(on_model_cp: Option<u32>, emit_count: i64)
         }
     }
 
-    let mut root: Object = [
+    let emitter: Object = [
+        ("_class", Value::from("C_OP_InstantaneousEmitter")),
+        ("m_nParticlesToEmit", Value::Int(emit_count)),
+    ]
+    .into();
+    let on_model: Object = [
+        ("_class", Value::from("C_INIT_CreateOnModel")),
+        ("m_nControlPointNumber", Value::Int(i64::from(on_model_cp))),
+        ("m_HitboxSetName", Value::from("default")),
+    ]
+    .into();
+    let root: Object = [
         ("m_flConstantLifespan", Value::Float(10.0)),
         ("m_flMaximumTimeStep", Value::Float(10.0)),
         ("m_nBehaviorVersion", Value::Int(12)),
+        ("m_Emitters", Value::Array(vec![emitter.into()])),
+        ("m_Initializers", Value::Array(vec![on_model.into()])),
     ]
     .into();
-    if emit_count > 0 {
-        let emitter: Object = [
-            ("_class", Value::from("C_OP_InstantaneousEmitter")),
-            ("m_nParticlesToEmit", Value::Int(emit_count)),
-        ]
-        .into();
-        root.insert("m_Emitters", Value::Array(vec![emitter.into()]));
-    }
-    if let Some(cp) = on_model_cp {
-        let on_model: Object = [
-            ("_class", Value::from("C_INIT_CreateOnModel")),
-            ("m_nControlPointNumber", Value::Int(i64::from(cp))),
-            ("m_HitboxSetName", Value::from("default")),
-        ]
-        .into();
-        root.insert("m_Initializers", Value::Array(vec![on_model.into()]));
-    }
     let compiled =
         bridge::compile("synthetic.vpcf", &SingleSystem(root)).expect("compile synthetic system");
     ParticleTree {

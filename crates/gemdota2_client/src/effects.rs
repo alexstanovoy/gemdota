@@ -14,10 +14,11 @@ use dotaoss_proto::{
 use gemdota2_assets::{
     AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, UnitCombatMeta,
     dota_7029_constants::{
-        SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
-        SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
-        SELECTION_RING_HOVER_ENEMY_CP1, SELECTION_RING_HOVER_SELECTED_CP1,
-        SELECTION_RING_SECONDARY_CP1, SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE,
+        SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA,
+        SELECTION_RING_CP2_HERO_FLAG, SELECTION_RING_CP2_NON_HERO_FLAG,
+        SELECTION_RING_HIT_PARTICLE, SELECTION_RING_HOVER_ALLY_CP1, SELECTION_RING_HOVER_ENEMY_CP1,
+        SELECTION_RING_HOVER_SELECTED_CP1, SELECTION_RING_SECONDARY_CP1,
+        SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE,
     },
     texture::Class,
 };
@@ -393,6 +394,14 @@ impl FxTerrain for TerrainGridTrace {
 }
 
 /// Pure-CPU effect and particle control-point stage feeding the GPU `Evaluator`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClickFlashKind {
+    /// Left-click selection or non-attack unit order (`select_unit.vpcf`).
+    Select,
+    /// Unit-targeted attack order (`clicked_unit_select.vpcf` + `selected_ring_hit.vpcf`).
+    AttackOrder,
+}
+
 #[derive(Default)]
 pub struct EffectStage {
     book: Book,
@@ -429,7 +438,7 @@ pub struct EffectStage {
     terrain_handle: Option<Arc<dyn FxTerrain>>,
     /// Where the origin of the game's map is in a match.
     map_origin: FxVec3,
-    pending_selection_flashes: Vec<EntityId>,
+    pending_selection_flashes: Vec<(EntityId, ClickFlashKind)>,
     active: VecDeque<LiveEffect>,
     next_act_id: u64,
     next_worn_id: u64,
@@ -503,10 +512,21 @@ impl EffectStage {
         self.terrain_handle = Some(handle);
     }
 
-    /// Queue a one-shot stock `select_unit.vpcf` click flash for `unit_id` on explicit selection.
+    /// Queue a one-shot stock `select_unit.vpcf` click flash for `unit_id` on explicit selection
+    /// or non-attack unit order.
     pub fn queue_selection_flash(&mut self, unit_id: EntityId) {
-        if !self.pending_selection_flashes.contains(&unit_id) {
-            self.pending_selection_flashes.push(unit_id);
+        let entry = (unit_id, ClickFlashKind::Select);
+        if !self.pending_selection_flashes.contains(&entry) {
+            self.pending_selection_flashes.push(entry);
+        }
+    }
+
+    /// Queue stock `clicked_unit_select.vpcf` + `selected_ring_hit.vpcf` confirmation rings for
+    /// `unit_id` on a unit-targeted attack order.
+    pub fn queue_attack_order_flash(&mut self, unit_id: EntityId) {
+        let entry = (unit_id, ClickFlashKind::AttackOrder);
+        if !self.pending_selection_flashes.contains(&entry) {
+            self.pending_selection_flashes.push(entry);
         }
     }
 
@@ -954,16 +974,11 @@ impl EffectStage {
                 }
             }
 
-            // One-shot click flash (`select_unit.vpcf`) on explicit selection clicks and
-            // unit-targeted orders. Note: live Dota 7029 plays `clicked_unit_select{,_b}.vpcf` +
-            // `selected_ring_hit{,_b,_c}.vpcf` for unit-targeted attack orders; those systems are
-            // not yet cooked into the pack, so we currently reuse `select_unit.vpcf` (with flat
-            // ground-normal orientation, target placement, and enemy/ally tint) pending a future
-            // asset-schema pass.
-            if !pending_flashes.is_empty()
-                && let Some(flash) = self.selection_defs.get(SELECTION_UNIT_PARTICLE).cloned()
-            {
-                for uid in pending_flashes {
+            // One-shot click rings: `select_unit.vpcf` for selection clicks and non-attack unit
+            // orders, and stock `clicked_unit_select.vpcf` + `selected_ring_hit.vpcf` for
+            // unit-targeted attack orders.
+            if !pending_flashes.is_empty() {
+                for (uid, kind) in pending_flashes {
                     let Some(unit) = frame.unit(uid) else {
                         continue;
                     };
@@ -980,52 +995,69 @@ impl EffectStage {
                     } else {
                         SELECTION_RING_HOVER_ENEMY_CP1
                     };
-                    self.next_selection_id = self.next_selection_id.saturating_add(1);
-                    let raw_id = (1_u64 << 61) | self.next_selection_id;
-                    if let Some(id) = FxEffectId::new(raw_id) {
-                        let start = FxStart {
-                            at: GameTime::from_micros(game_micros),
-                            id,
-                            variation: (1_u64 << 63)
-                                | (u64::from(uid.generation()) << 32)
-                                | u64::from(uid.index()),
-                            held: false,
+                    let templates: &[&'static str] = match kind {
+                        ClickFlashKind::Select => &[SELECTION_UNIT_PARTICLE],
+                        ClickFlashKind::AttackOrder => {
+                            &[SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_HIT_PARTICLE]
+                        }
+                    };
+                    for &template in templates {
+                        let Some(flash) = self.selection_defs.get(template).cloned() else {
+                            continue;
                         };
-                        let mut points = ControlPoints::default();
-                        points.set_transform(CpIndex::ORIGIN, position, rotation);
-                        if let Some(cp1) = CpIndex::new(1) {
-                            points.set(
-                                cp1,
-                                ControlPoint {
-                                    pos: FxVec3::from_array(flash_rgb),
-                                    ..ControlPoint::default()
-                                },
-                            );
+                        self.next_selection_id = self.next_selection_id.saturating_add(1);
+                        let raw_id = (1_u64 << 61) | self.next_selection_id;
+                        if let Some(id) = FxEffectId::new(raw_id) {
+                            let start = FxStart {
+                                at: GameTime::from_micros(game_micros),
+                                id,
+                                variation: (1_u64 << 63)
+                                    | (u64::from(uid.generation()) << 32)
+                                    | u64::from(uid.index()),
+                                held: false,
+                            };
+                            let mut points = ControlPoints::default();
+                            points.set_transform(CpIndex::ORIGIN, position, rotation);
+                            if let Some(cp1) = CpIndex::new(1) {
+                                points.set(
+                                    cp1,
+                                    ControlPoint {
+                                        pos: FxVec3::from_array(flash_rgb),
+                                        ..ControlPoint::default()
+                                    },
+                                );
+                            }
+                            if let Some(cp2) = CpIndex::new(2) {
+                                points.set(
+                                    cp2,
+                                    ControlPoint {
+                                        pos: FxVec3::new(
+                                            ring_radius,
+                                            SELECTION_RING_CP2_ALPHA,
+                                            SELECTION_RING_CP2_NON_HERO_FLAG,
+                                        ),
+                                        ..ControlPoint::default()
+                                    },
+                                );
+                            }
+                            // `clicked_unit_select_b.vpcf` aligns sprite normal to CP4 on spawn.
+                            if template == SELECTION_CLICKED_UNIT_PARTICLE
+                                && let Some(cp4) = CpIndex::new(4)
+                            {
+                                points.set_transform(cp4, position, rotation);
+                            }
+                            self.push_live_effect(LiveEffect {
+                                ability: None,
+                                template: Some(template),
+                                start,
+                                tree: flash,
+                                launch: None,
+                                points,
+                                binding: EffectBinding::SelectionFlash { unit_id: uid },
+                                last_sync_micros: Some(game_micros),
+                                run: Run::default(),
+                            });
                         }
-                        if let Some(cp2) = CpIndex::new(2) {
-                            points.set(
-                                cp2,
-                                ControlPoint {
-                                    pos: FxVec3::new(
-                                        ring_radius,
-                                        SELECTION_RING_CP2_ALPHA,
-                                        SELECTION_RING_CP2_NON_HERO_FLAG,
-                                    ),
-                                    ..ControlPoint::default()
-                                },
-                            );
-                        }
-                        self.push_live_effect(LiveEffect {
-                            ability: None,
-                            template: Some(SELECTION_UNIT_PARTICLE),
-                            start,
-                            tree: flash.clone(),
-                            launch: None,
-                            points,
-                            binding: EffectBinding::SelectionFlash { unit_id: uid },
-                            last_sync_micros: Some(game_micros),
-                            run: Run::default(),
-                        });
                     }
                 }
             }

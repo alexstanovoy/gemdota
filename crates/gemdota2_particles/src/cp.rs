@@ -548,12 +548,6 @@ impl ControlPoints {
         self.model_origin[cp.get()] = Some(frame);
     }
 
-    /// Returns the explicit model root `(position, orientation)` currently bound to `cp`, if any.
-    #[must_use]
-    pub fn model_origin(&self, cp: CpIndex) -> Option<(Vec3, Quat)> {
-        self.model_origin[cp.get()]
-    }
-
     pub(crate) fn model_frame(&self, cp: CpIndex) -> (Vec3, Quat) {
         self.model_origin[cp.get()]
             .unwrap_or((self.points[cp.get()].pos, self.points[cp.get()].orientation))

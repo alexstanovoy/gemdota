@@ -912,9 +912,9 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
     // keeping a full ring for non-heroes (`CP2.z = 1.0`), and `select_unit.vpcf` emits a click flash.
     {
         use gemdota2_assets::dota_7029_constants::{
-            SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
-            SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_SELECTED_RING_PARTICLE,
-            SELECTION_UNIT_PARTICLE,
+            SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA,
+            SELECTION_RING_CP2_HERO_FLAG, SELECTION_RING_CP2_NON_HERO_FLAG,
+            SELECTION_RING_HIT_PARTICLE, SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE,
         };
         use gemdota2_particles::{
             ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, Start, Vec3,
@@ -1022,50 +1022,78 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                 );
             }
         }
-        let flash_def = compiled
-            .get(SELECTION_UNIT_PARTICLE)
-            .expect("compiled select_unit.vpcf");
-        let mut pts = ControlPoints::default();
-        pts.set_terrain(std::sync::Arc::new(FlatGround));
-        pts.set(
-            CpIndex::ORIGIN,
-            ControlPoint {
-                pos: Vec3::new(0.0, 0.0, 128.0),
-                ..Default::default()
-            },
-        );
-        pts.set(
-            CpIndex::new(2).unwrap(),
-            ControlPoint {
-                pos: Vec3::new(
-                    70.0,
-                    SELECTION_RING_CP2_ALPHA,
-                    SELECTION_RING_CP2_NON_HERO_FLAG,
+        for (idx, path) in [
+            SELECTION_UNIT_PARTICLE,
+            SELECTION_CLICKED_UNIT_PARTICLE,
+            SELECTION_RING_HIT_PARTICLE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let flash_def = compiled
+                .get(path)
+                .unwrap_or_else(|| panic!("compiled {path}"));
+            let mut pts = ControlPoints::default();
+            pts.set_terrain(std::sync::Arc::new(FlatGround));
+            pts.set(
+                CpIndex::ORIGIN,
+                ControlPoint {
+                    pos: Vec3::new(0.0, 0.0, 128.0),
+                    ..Default::default()
+                },
+            );
+            pts.set(
+                CpIndex::new(1).unwrap(),
+                ControlPoint {
+                    pos: Vec3::from_array(SELECTION_RING_ACTIVE_CP1),
+                    ..Default::default()
+                },
+            );
+            pts.set(
+                CpIndex::new(2).unwrap(),
+                ControlPoint {
+                    pos: Vec3::new(
+                        70.0,
+                        SELECTION_RING_CP2_ALPHA,
+                        SELECTION_RING_CP2_NON_HERO_FLAG,
+                    ),
+                    ..Default::default()
+                },
+            );
+            if path == SELECTION_CLICKED_UNIT_PARTICLE {
+                pts.set(
+                    CpIndex::new(4).unwrap(),
+                    ControlPoint {
+                        pos: Vec3::new(0.0, 0.0, 128.0),
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut flash = CpuParticleSim::new(
+                std::sync::Arc::clone(&flash_def.definition),
+                Start {
+                    at: GameTime::from_micros(0),
+                    id: EffectId::new(2 + idx as u64).unwrap(),
+                    variation: 2 + idx as u64,
+                    held: false,
+                },
+                &pts,
+            );
+            flash
+                .advance(GameTime::from_micros(50_000), &pts)
+                .unwrap_or_else(|e| panic!("advance {path}: {e:?}"));
+            let mut flash_samples = 0usize;
+            flash
+                .root()
+                .render(|b| flash_samples += b.samples().count());
+            expect(
+                flash_samples > 0,
+                Expected::contract(
+                    "selection and attack-order click rings emit one-shot flash samples",
+                    true,
                 ),
-                ..Default::default()
-            },
-        );
-        let mut flash = CpuParticleSim::new(
-            std::sync::Arc::clone(&flash_def.definition),
-            Start {
-                at: GameTime::from_micros(0),
-                id: EffectId::new(2).unwrap(),
-                variation: 2,
-                held: false,
-            },
-            &pts,
-        );
-        flash
-            .advance(GameTime::from_micros(50_000), &pts)
-            .expect("advance select_unit flash");
-        let mut flash_samples = 0usize;
-        flash
-            .root()
-            .render(|b| flash_samples += b.samples().count());
-        expect(
-            flash_samples > 0,
-            Expected::contract("select_unit.vpcf emits one-shot click flash samples", true),
-        );
+            );
+        }
     }
 
     // Spawn an enemy right within SF's 500 attack range and order SF to attack it!

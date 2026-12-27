@@ -86,6 +86,12 @@ struct RiftFirstShortRecording {
     first_short: RiftCastRecord,
 }
 
+struct RiftBkbImmuneRecording {
+    replay: Vec<u8>,
+    bkb_cast: RiftCastRecord,
+    axe_after: [f32; 2],
+}
+
 fn on_stage([x, y]: [i32; 2]) -> [i32; 2] {
     on_map([STAGE[0] + x, STAGE[1] + y])
 }
@@ -562,6 +568,116 @@ fn rift_first_short_recording() -> &'static RiftFirstShortRecording {
     })
 }
 
+fn rift_bkb_immune_recording() -> &'static RiftBkbImmuneRecording {
+    static REC: OnceLock<RiftBkbImmuneRecording> = OnceLock::new();
+    REC.get_or_init(|| {
+        let scratch = Scratch::new("fx_ck_reality_rift_bkb_immune");
+        let path = scratch.join("match.drp");
+        let server = Server::solo_cheats_recording(path.clone());
+        let [mut ck, mut axe] = server.playing([
+            hero_id("npc_dota_hero_chaos_knight"),
+            hero_id("npc_dota_hero_axe"),
+        ]);
+
+        setup(&mut ck, Cheat::StartGame);
+        setup(&mut ck, Cheat::AllVision { on: true });
+        setup(&mut ck, Cheat::CreepSpawning { on: false });
+        setup(&mut ck, Cheat::TimeOfDay { night: false });
+        setup(&mut ck, Cheat::Levels { count: 24 });
+        setup(&mut axe, Cheat::Levels { count: 24 });
+        setup(&mut ck, Cheat::MaxAbilities);
+        setup(&mut axe, Cheat::MaxAbilities);
+        setup(
+            &mut axe,
+            Cheat::Item {
+                item: dotaoss_core::item_by_key("item_black_king_bar").expect("bkb"),
+            },
+        );
+        settle(&mut ck, &mut axe);
+
+        // Place CK and Axe 650u apart; Axe activates Black King Bar (debuff immunity) before CK
+        // casts Reality Rift, so Axe stays unpulled while CK teleports onto Axe.
+        setup(
+            &mut ck,
+            Cheat::Teleport {
+                at: vec2_stage([-325, 0]),
+            },
+        );
+        setup(
+            &mut axe,
+            Cheat::Teleport {
+                at: vec2_stage([325, 0]),
+            },
+        );
+        setup(
+            &mut ck,
+            Cheat::SetFacing {
+                target: Target::None,
+                toward: vec2_stage([325, 0]),
+            },
+        );
+        order(&mut ck, Action::Hold);
+        order(&mut axe, Action::Hold);
+        for _ in 0..8 {
+            Client::step(&mut ck, &mut axe);
+        }
+        setup(&mut ck, Cheat::Refresh);
+        setup(&mut axe, Cheat::Refresh);
+        settle(&mut ck, &mut axe);
+
+        let bkb_slot = item_slot_of(
+            unit_by_key(&mut axe, "npc_dota_hero_axe"),
+            "item_black_king_bar",
+        );
+        order(&mut axe, Action::Use(bkb_slot, Target::None));
+        settle(&mut ck, &mut axe);
+
+        let ck_origin = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+        let (axe_id, axe_origin) = {
+            let u = unit_by_key(&mut ck, "npc_dota_hero_axe");
+            (u.id, xy_f32(u.pos))
+        };
+        let rift_slot = slot_of(
+            unit_by_key(&mut ck, "npc_dota_hero_chaos_knight"),
+            "chaos_knight_reality_rift",
+        );
+        order(&mut ck, Action::Cast(rift_slot, Target::Unit(axe_id)));
+
+        let mut cast_tick = None;
+        let mut ck_landed = ck_origin;
+        let mut axe_after = axe_origin;
+        for _ in 0..35 {
+            Client::step(&mut ck, &mut axe);
+            let now_ck = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_chaos_knight").pos);
+            let now_axe = xy_f32(unit_by_key(&mut ck, "npc_dota_hero_axe").pos);
+            if cast_tick.is_none() && dist2d(now_ck, ck_origin) > 100.0 {
+                cast_tick = Some(ck.frame().header().tick);
+                ck_landed = now_ck;
+                axe_after = now_axe;
+                order(&mut ck, Action::Hold);
+                order(&mut axe, Action::Hold);
+            }
+        }
+        let cast_tick = cast_tick.expect("BKB debuff-immune Reality Rift cast completed");
+
+        ck.act(Input::Leave);
+        axe.act(Input::EndTurn);
+        ck.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        drop([ck, axe]);
+        drop(server);
+        RiftBkbImmuneRecording {
+            replay: fs::read(&path).expect("read CK BKB rift replay"),
+            bkb_cast: RiftCastRecord {
+                cast_tick,
+                ck_origin,
+                target_origin: axe_origin,
+                ck_landed,
+            },
+            axe_after,
+        }
+    })
+}
+
 fn tick_spec(
     id: &str,
     replay: &[u8],
@@ -673,10 +789,12 @@ fn all_specs(pack: &Path) -> Vec<FrameSpec> {
     let smoke = smoke_recording();
     let rift = rift_long_then_retarget_recording();
     let rift_short = rift_first_short_recording();
+    let rift_bkb = rift_bkb_immune_recording();
     let et_lead = Some(et.ordered.saturating_sub(LEAD_TICKS));
     let smoke_lead = Some(smoke.ordered.saturating_sub(LEAD_TICKS));
     let rift_lead = rift.first_long.cast_tick.saturating_sub(LEAD_TICKS);
     let rift_short_lead = rift_short.first_short.cast_tick.saturating_sub(LEAD_TICKS);
+    let rift_bkb_lead = rift_bkb.bkb_cast.cast_tick.saturating_sub(LEAD_TICKS);
     vec![
         // 1. Elder Titan Earth Splitter cast SE (perpendicular to vector to map origin).
         playback_spec(
@@ -816,6 +934,14 @@ fn all_specs(pack: &Path) -> Vec<FrameSpec> {
             pack,
             rift_short.first_short.cast_tick + 3,
             rift_short_lead,
+            CapturePerspective::Spectator,
+        ),
+        tick_spec(
+            "rift_bkb_immune",
+            &rift_bkb.replay,
+            pack,
+            rift_bkb.bkb_cast.cast_tick + 3,
+            rift_bkb_lead,
             CapturePerspective::Spectator,
         ),
     ]
@@ -1137,39 +1263,48 @@ fn target_click_confirmation_ring_lies_horizontally_on_ground() {
     let left_click = &frames["ring_left_click"];
 
     let before_rings = effects_matching(before, "select_unit");
-    let attack_rings = effects_matching(attack, "select_unit");
+    let before_attack = effects_matching(before, "clicked_unit_select");
+    let before_hit = effects_matching(before, "selected_ring_hit");
+    let attack_clicked = effects_matching(attack, "clicked_unit_select");
+    let attack_hit = effects_matching(attack, "selected_ring_hit");
+    let attack_select = effects_matching(attack, "select_unit");
     let click_rings = effects_matching(left_click, "select_unit");
-    let attack_draws = attack_rings.iter().map(|e| total_draws(e)).sum::<u32>();
+    let click_attack = effects_matching(left_click, "clicked_unit_select");
+    let attack_clicked_draws = attack_clicked.iter().map(|e| total_draws(e)).sum::<u32>();
+    let attack_hit_draws = attack_hit.iter().map(|e| total_draws(e)).sum::<u32>();
     let click_draws = click_rings.iter().map(|e| total_draws(e)).sum::<u32>();
-    let attack_is_red = attack_rings
+    let attack_is_red = attack_clicked
         .iter()
-        .any(|e| e.points[1][0] > 200.0 && e.points[1][1] < 10.0 && e.points[1][2] < 10.0);
+        .chain(&attack_hit)
+        .all(|e| e.points[1][0] > 200.0 && e.points[1][1] < 10.0 && e.points[1][2] < 10.0);
     expect(
         (
-            before_rings.is_empty(),
-            attack_draws > 0 && attack_is_red,
-            click_draws > 0,
+            before_rings.is_empty() && before_attack.is_empty() && before_hit.is_empty(),
+            attack_clicked_draws > 0
+                && attack_hit_draws > 0
+                && attack_select.is_empty()
+                && attack_is_red,
+            click_draws > 0 && click_attack.is_empty(),
         ),
         Expected::contract(
-            "select_unit.vpcf fires red on enemy unit-targeted attack order and also fires on left-click selection",
+            "enemy unit-targeted attack order plays red clicked_unit_select.vpcf + selected_ring_hit.vpcf (not select_unit), while left-click selection plays select_unit.vpcf",
             (true, true, true),
         ),
     );
 
-    // Measure pure select_unit.vpcf screen footprint on the attack-order frame (where Axe is NOT
-    // selected so selected_ring.vpcf is absent on Axe). A vertical sprite collapses to a tall
-    // narrow sliver (width < height * 0.4); a flat ground ring projects as a wide horizontal
-    // ellipse (width > height, ~1.15..1.35 aspect under Dota's isometric camera).
+    // Measure attack-order click rings screen footprint (where Axe is NOT selected so
+    // selected_ring.vpcf is absent on Axe). A vertical sprite collapses to a tall narrow sliver
+    // (width < height * 0.4); flat ground rings project as a wide horizontal ellipse.
     let fp = measure_red_ring_footprint(&before.rgba8, &attack.rgba8);
     let horizontal_ok = is_horizontal_ground_ring(&fp);
     eprintln!(
-        "native select_unit footprint: pixels={} mid_width={} height={} left_arc={} right_arc={}",
+        "native attack-ring footprint: pixels={} mid_width={} height={} left_arc={} right_arc={}",
         fp.red_pixels, fp.mid_width, fp.height, fp.left_arc, fp.right_arc
     );
     expect(
         horizontal_ok,
         Expected::contract(
-            "select_unit.vpcf renders as a wide horizontal ground ellipse rather than a vertical sliver",
+            "clicked_unit_select + selected_ring_hit render as a wide horizontal ground ellipse rather than a vertical sliver",
             true,
         ),
     );
@@ -1254,6 +1389,7 @@ fn chaos_knight_reality_rift_spawns_on_first_cast_and_retargets_cleanly() {
     let frames = native_frames();
     let rift = rift_long_then_retarget_recording();
     let rift_short = rift_first_short_recording();
+    let rift_bkb = rift_bkb_immune_recording();
 
     let check_cast = |label: &str,
                       frame: &FrameCapture,
@@ -1313,15 +1449,34 @@ fn chaos_knight_reality_rift_spawns_on_first_cast_and_retargets_cleanly() {
         &rift_short.first_short,
         true,
     );
+    let bkb_immune_ok = check_cast(
+        "bkb_immune_650u",
+        &frames["rift_bkb_immune"],
+        &rift_bkb.bkb_cast,
+        false,
+    );
+    // When BKB is active, Axe is NOT pulled 450u toward CK (only nudged slightly by hero hull
+    // separation when CK lands directly on top of Axe's origin).
+    let axe_move = dist2d(rift_bkb.axe_after, rift_bkb.bkb_cast.target_origin);
+    let axe_unpulled = axe_move < 64.0;
+    eprintln!("Reality Rift [bkb_immune_650u]: axe_move={axe_move:.1}");
 
     expect(
-        (first_long_ok, second_retarget_ok, first_short_ok),
+        (
+            first_long_ok,
+            second_retarget_ok,
+            first_short_ok,
+            bkb_immune_ok,
+            axe_unpulled,
+        ),
         Expected::contract(
-            "Reality Rift spawns and draws root, _b, and _f model-bound fire on all three casts (first 650u long range, second 300u retarget onto Lion, and fresh 300u clamped at caster) with exact CP0=caster_origin, CP1=target_origin, and CP2=caster_landed",
+            "Reality Rift spawns and draws root, _b, and _f model-bound fire on all four casts (first 650u long range, second 300u retarget onto Lion, fresh 300u clamped at caster, and BKB debuff-immune unpulled target) with exact CP0=caster_origin, CP1=target_origin, and CP2=caster_landed",
             (
                 (true, true, true, true, true),
                 (true, true, true, true, true),
                 (true, true, true, true, true),
+                (true, true, true, true, true),
+                true,
             ),
         ),
     );
@@ -1348,6 +1503,7 @@ mod chromium {
             "smoke_5500ms",
             "rift_first_long",
             "rift_second_retarget_short",
+            "rift_bkb_immune",
         ];
         let specs: Vec<FrameSpec> = all_specs(pack)
             .into_iter()

@@ -177,6 +177,13 @@ pub const SELECTION_SELECTED_RING_PARTICLE: &str = "particles/ui_mouseactions/se
 /// Stock one-shot selection click flash particle. [source: vpk:particles/ui_mouseactions/select_unit.vpcf_c]
 pub const SELECTION_UNIT_PARTICLE: &str = "particles/ui_mouseactions/select_unit.vpcf";
 
+/// Stock unit-targeted attack-order pulse ring particle (child `_b`). [source: vpk:particles/ui_mouseactions/clicked_unit_select.vpcf_c]
+pub const SELECTION_CLICKED_UNIT_PARTICLE: &str =
+    "particles/ui_mouseactions/clicked_unit_select.vpcf";
+
+/// Stock unit-targeted attack-order hit flash ring particle (children `_b`, `_c`). [source: vpk:particles/ui_mouseactions/selected_ring_hit.vpcf_c]
+pub const SELECTION_RING_HIT_PARTICLE: &str = "particles/ui_mouseactions/selected_ring_hit.vpcf";
+
 /// Stock ring of a range: CP0 is its middle and CP1.x its radius. [source: vpk:particles/ui_mouseactions/range_display.vpcf_c]
 pub const CAST_RANGE_PARTICLE: &str = "particles/ui_mouseactions/range_display.vpcf";
 
@@ -211,10 +218,12 @@ pub const AIM_CONE_CP4: [f32; 3] = [0.0, 255.0, 0.0];
 /// CP15 of the previews that are two lines: the colour they are authored with. [source: vpk:particles/ui_mouseactions/range_finder_linear_pointer_source.vpcf_c]
 pub const AIM_LINE_CP15: [f32; 3] = [0.0, 1.0, 0.0];
 
-/// Stock unit selection, hover, cast range & aim `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE, CAST_RANGE_PARTICLE, AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE, AIM_LANDING_PARTICLE, AIM_LINE_PARTICLE, AIM_AREA_PARTICLE and AIM_TARGET_PARTICLE]
-pub const SELECTION_PARTICLE_PATHS: [&str; 10] = [
+/// Stock unit selection, hover, attack-order click, cast range & aim `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE, SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_HIT_PARTICLE, CAST_RANGE_PARTICLE, AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE, AIM_LANDING_PARTICLE, AIM_LINE_PARTICLE, AIM_AREA_PARTICLE and AIM_TARGET_PARTICLE]
+pub const SELECTION_PARTICLE_PATHS: [&str; 12] = [
     SELECTION_SELECTED_RING_PARTICLE,
     SELECTION_UNIT_PARTICLE,
+    SELECTION_CLICKED_UNIT_PARTICLE,
+    SELECTION_RING_HIT_PARTICLE,
     CAST_RANGE_PARTICLE,
     AIM_CONE_PARTICLE,
     AIM_CONE_LONG_PARTICLE,

@@ -436,10 +436,13 @@ fn the_portrait_of_who_rolls_away_shows_glowing_eyes_in_the_dark() {
 /// The lights of the portrait would draw a cyan edge all around her.
 #[test]
 fn nothing_shines_on_the_portrait_of_who_rolls_away() {
+    const EYES: [Area; 2] = [[583, 968, 12, 18], [595, 968, 14, 18]];
     let frame = portrait_of("bex_howling_mass");
-    let cyan = count(frame, PORTRAIT, |[r, g, b]| b > 90 && g > 90 && b - r > 35);
-    // None to 4 on film of build 7029.
-    hold("no light falls on her", cyan <= 10, cyan);
+    let is_cyan = |[r, g, b]: [i32; 3]| b > 90 && g > 90 && b - r > 35;
+    let in_eyes: usize = EYES.into_iter().map(|eye| count(frame, eye, is_cyan)).sum();
+    let cyan = count(frame, PORTRAIT, is_cyan).saturating_sub(in_eyes);
+    // None to 4 on film of build 7029 outside her glowing eyes.
+    hold("no light falls on her", cyan <= 4, cyan);
 }
 
 #[test]

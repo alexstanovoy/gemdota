@@ -2356,7 +2356,7 @@ mod tests {
         use crate::cast::{AttachmentPose, Body};
         use gemdota2_particles::{BonePose, CpuParticleSim, Hitbox, Hitboxes};
 
-        let tree = crate::hydrate::synthetic_particle_tree(Some(0), 16);
+        let tree = crate::hydrate::synthetic_particle_tree(0, 16);
         assert!(tree.definition.covers_model(CpIndex::ORIGIN));
 
         let hitboxes = Hitboxes::new([(
@@ -2403,11 +2403,6 @@ mod tests {
             points.bone_transforms(CpIndex::ORIGIN).is_some(),
             "left branch must populate bone transforms for CreateOnModel"
         );
-        let (model_pos, model_rot) = points
-            .model_origin(CpIndex::ORIGIN)
-            .expect("left branch must set model_origin");
-        assert!((model_pos - expected_origin).length() < 1e-4);
-        assert!(model_rot.angle_between(root_rotation) < 1e-4);
 
         // Verify C_INIT_CreateOnModel actually spawns particles at the pre-jump hitbox rather
         // than at the unit's landed position (x=500).

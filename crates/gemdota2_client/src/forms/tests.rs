@@ -282,6 +282,22 @@ fn every_hero_shows_the_form_its_innate_gives() {
         forms.of(&born, |_| None, |_| false, true).is_some()
     };
     let heroes = dotaoss_core::HEROES.iter();
+    assert_eq!(dotaoss_core::HEROES.len(), 128);
+    for id in [
+        HeroId::PUDGE,
+        HeroId::AXE,
+        HeroId::LION,
+        HeroId::SNIPER,
+        HeroId::SVEN,
+        HeroId::RIKI,
+    ] {
+        let hero = dotaoss_core::HEROES
+            .iter()
+            .find(|hero| hero.id == id)
+            .expect("hero def");
+        let innate = hero.innate.expect("hero innate");
+        assert!(shows(hero, &innate), "{} innate should resolve", hero.key);
+    }
     let without = heroes.filter(|hero| {
         let mut dealt = hero.abilities.iter().chain(&hero.innate);
         !dealt.any(|innate| shows(hero, innate))
