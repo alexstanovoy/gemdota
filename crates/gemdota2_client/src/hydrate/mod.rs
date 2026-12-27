@@ -3404,7 +3404,7 @@ fn resolve_hero_demo_addon_event(
         | gemdota2_assets::HeroDemoArgKind::SelectedNonOwnEntity => Some(String::from("0")),
     };
     let empty: [String; 0] = [];
-    let effect = dotaoss_client::hero_demo::AddonEffect {
+    let effect = dotaoss_client_sdk::hero_demo::AddonEffect {
         event,
         calls: handler.map_or(&empty[..], |h| h.calls.as_slice()),
         strings: handler.map_or(&empty[..], |h| h.strings.as_slice()),
@@ -3412,15 +3412,20 @@ fn resolve_hero_demo_addon_event(
         other_team: handler.and_then(|h| h.other_team),
         argument: owned_arg.as_deref(),
     };
-    let demo_state = dotaoss_client::hero_demo::DemoState {
+    let demo_state = dotaoss_client_sdk::hero_demo::DemoState {
         cheats: ctx.cheats,
         night: ctx.night,
         invulnerable: ctx.invulnerable,
         hero_at: ctx.hero_at,
     };
-    let mut cheats = dotaoss_client::hero_demo::hero_demo_cheats(&effect, &demo_state);
+    let mut cheats = dotaoss_client_sdk::hero_demo::hero_demo_cheats(&effect, &demo_state);
     let gives_madstone = effect.strings.iter().any(|string| is_madstone(string));
-    if effect.calls.iter().any(|call| call == "AddItemByName") && gives_madstone {
+    if !cheats
+        .iter()
+        .any(|c| matches!(c, dotaoss_proto::Cheat::Madstone { .. }))
+        && effect.calls.iter().any(|call| call == "AddItemByName")
+        && gives_madstone
+    {
         // The rules count it on the player instead of giving the item.
         let bundle = dotaoss_core::NEUTRAL_CRAFTING.bundle.normal.first();
         cheats.extend(bundle.and_then(|award| {
@@ -3443,16 +3448,16 @@ fn resolve_hero_demo_addon_event(
         }
     }
     let host_command =
-        dotaoss_client::hero_demo::hero_demo_host_command(&effect).map(|cmd| match cmd {
-            dotaoss_client::hero_demo::HostCommand::Pause => {
+        dotaoss_client_sdk::hero_demo::hero_demo_host_command(&effect).map(|cmd| match cmd {
+            dotaoss_client_sdk::hero_demo::HostCommand::Pause => {
                 gemdota2_engine::api::DemoHostCommand::Pause
             }
-            dotaoss_client::hero_demo::HostCommand::Disconnect => {
+            dotaoss_client_sdk::hero_demo::HostCommand::Disconnect => {
                 gemdota2_engine::api::DemoHostCommand::Disconnect
             }
         });
-    let switch_state = dotaoss_client::hero_demo::hero_demo_switch(&effect, &demo_state);
-    let acts_on_entity = dotaoss_client::hero_demo::hero_demo_acts_on_entity(&effect);
+    let switch_state = dotaoss_client_sdk::hero_demo::hero_demo_switch(&effect, &demo_state);
+    let acts_on_entity = dotaoss_client_sdk::hero_demo::hero_demo_acts_on_entity(&effect);
 
     // Hide CreateUnitByName controls whose fixed target unit has no dotaoss registry template row
     // (cannot render a 3D mesh until dotaoss registers the template).

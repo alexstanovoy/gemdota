@@ -2,9 +2,10 @@
 //! slot at issue. A cursor cannot retarget an automatically respawned unit.
 use super::{UnitSample, World, WorldFrame};
 use crate::api::{InputError, Presented, RoutedOrder};
+use dotaoss_core::CourierAbilityRole as Role;
 use dotaoss_proto::{
-    AbilitySlot, CourierAbilityRole as Role, Order, QueueMode, RecordedOrder, SlotId, Target, Team,
-    UnitKind, UnitView, WorldView,
+    AbilitySlot, Order, QueueMode, RecordedOrder, SlotId, Target, Team, UnitKind, UnitView,
+    WorldView,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +108,7 @@ impl World {
                 return None;
             }
             let (slot, button) = command.button(actor)?;
-            Some((slot, actor.ability_layout_epoch, button.id, button.aim))
+            Some((slot, actor.ability_layout_epoch(), button.id, button.aim))
         };
         let shown = binding(observed).ok_or(InputError::InvalidSlot)?;
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;

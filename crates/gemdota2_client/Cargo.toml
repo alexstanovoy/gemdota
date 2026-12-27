@@ -24,7 +24,7 @@ deterministic-render = [
 
 [dependencies]
 blake3 = { workspace = true, features = ["std"] }
-dotaoss_client.workspace = true
+dotaoss_client_sdk.workspace = true
 dotaoss_core.workspace = true
 dotaoss_proto.workspace = true
 gemdota2_anim.workspace = true
@@ -45,4 +45,5 @@ thiserror = { workspace = true, features = ["std"] }
 tracing = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+gemdota2_feed = { workspace = true, features = ["snapshot"] }
 png.workspace = true

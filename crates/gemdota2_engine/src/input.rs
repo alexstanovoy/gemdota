@@ -1,11 +1,13 @@
 use crate::upgrade::{upgrade_of, waits_for_choice};
 use dotaoss_core::admission::{Verdict, item_in, item_readiness, neutral_as_item};
 use dotaoss_core::rules::INVENTORY_SLOTS;
-use dotaoss_core::{AllyUse, item_def, item_view_alternate_action};
+use dotaoss_core::{
+    AllyUse, AlternateAction, ability_visible, item_def, item_view_alternate_action,
+};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Aim, AlternateAction, AttackTarget, EntityId, ItemId, ItemSlot,
-    ItemView, MapId, MapPos, NavTarget, Order, PlayerView, PutTarget, QueueMode, RecordedOrder,
-    RejectReason, SeatOrder, SlotId, StashSlot, TalentSlot, Target, UnitView, UpgradeKind, Vec2,
+    AbilityId, AbilitySlot, Aim, AttackTarget, EntityId, ItemId, ItemSlot, ItemView, MapId, MapPos,
+    NavTarget, Order, PlayerView, PutTarget, QueueMode, RecordedOrder, RejectReason, SeatOrder,
+    SlotId, StashSlot, TalentSlot, Target, UnitView, UpgradeKind, Vec2,
 };
 
 /// A displayed revision, never reconstructed from the latest receipt.
@@ -73,15 +75,16 @@ impl Binding {
     ) -> Option<Self> {
         let (aim, alternate, content, layout) = match slot {
             CastSlot::Ability(slot) => {
-                let ability = actor
-                    .abilities
-                    .get(usize::from(slot.index()))
-                    .filter(|a| a.visible)?;
+                let ability = actor.abilities.get(usize::from(slot.index())).filter(|a| {
+                    ability_visible(a.id, actor.upgrades.scepter, |eff| {
+                        actor.effects.iter().any(|e| e.id == eff)
+                    })
+                })?;
                 (
                     Some(ability.aim),
                     ability_alternate(view, actor, ability),
                     Content::Ability(ability.id),
-                    actor.ability_layout_epoch,
+                    actor.ability_layout_epoch(),
                 )
             }
             CastSlot::Item(slot) => {
@@ -239,12 +242,12 @@ fn has_active_scepter_unlock(view: &dotaoss_proto::WorldView, actor: &UnitView, 
         return false;
     };
     let has_scepter =
-        owner.scepter_active.unwrap_or(false) || owner.upgrades.is_some_and(|u| u.scepter_blessing);
+        actor.upgrades.scepter || owner.upgrades().is_some_and(|u| u.scepter_blessing);
     if !has_scepter {
         return false;
     }
     let chosen = owner
-        .upgrades
+        .upgrades()
         .and_then(|u| (u.scepter_option > 0).then_some(u.scepter_option));
     let Some(data) = dotaoss_core::ability_data(key) else {
         return false;
@@ -281,7 +284,7 @@ pub enum Action {
     Scan(Vec2),
     Cheat(dotaoss_proto::Cheat),
     /// Entity-scoped cheat dispatched to selected controllable units (derived from addon
-    /// metadata via `dotaoss_client::hero_demo::hero_demo_acts_on_entity`).
+    /// metadata via `dotaoss_client_sdk::hero_demo::hero_demo_acts_on_entity`).
     UnitCheat {
         cheat: dotaoss_proto::Cheat,
         skip_own_hero: bool,
@@ -472,15 +475,16 @@ pub(crate) struct BuybackQuote {
 
 impl BuybackQuote {
     pub fn read(player: &dotaoss_proto::PlayerView) -> Option<Self> {
-        let kit = player.kit.as_ref()?;
-        let terms = player.buyback?;
+        let kit = player.kit()?;
+        let terms = player.buyback()?;
+        let net_worth = player.current_net_worth()?;
         if player.respawn_left.is_zero() || kit.reincarnating {
             return None;
         }
         Some(Self {
             hero: player.unit?,
             fell_at: kit.recap.as_ref()?.fell_at.index(),
-            cost: terms.cost,
+            cost: dotaoss_core::buyback_cost(net_worth),
             ready_at: terms.ready_at.index(),
         })
     }

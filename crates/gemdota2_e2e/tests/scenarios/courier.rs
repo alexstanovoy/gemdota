@@ -40,6 +40,7 @@ fn the_disclosed_courier_delivery_role_issues_for_its_owner_only() {
                 unit: Some(id),
                 seq: 1,
                 seen: Some(dotaoss_proto::Tick::new(1)),
+                layout: Some(0),
                 queue: dotaoss_proto::QueueMode::Now,
                 order: Order::Cast {
                     slot: AbilitySlot::new(slot as u8).expect("valid slot"),
@@ -118,9 +119,7 @@ fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
             .unwrap()
             .observation()
             .abilities
-            .iter()
-            .filter(|a| a.visible)
-            .count(),
+            .len(),
     );
     super::bind_hud(&mut bar, now, local.app()).unwrap();
     let ui = bar.ui();

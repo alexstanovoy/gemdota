@@ -31,9 +31,7 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
         .unwrap()
         .observation()
         .abilities
-        .iter()
-        .filter(|ability| ability.visible)
-        .count());
+        .len());
     super::bind_hud(&mut bar, now, player.app()).unwrap();
     expect(
         super::bind_hud(&mut bar, now, player.app()).unwrap(),
@@ -109,6 +107,7 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
                     target: Target::None,
                 },
                 seen: Some(dotaoss_proto::Tick::new(seen)),
+                layout: Some(0),
                 queue: dotaoss_proto::QueueMode::Now,
             },
         ),
@@ -213,9 +212,7 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
         .unwrap()
         .observation()
         .abilities
-        .iter()
-        .filter(|a| a.visible)
-        .count();
+        .len();
     let mut hud = bar(slots);
     hud.show_scores(true);
     super::bind_hud(&mut hud, now, local.app()).unwrap();
@@ -239,7 +236,7 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
         .snapshot()
         .player(SlotId::of::<0>())
         .unwrap()
-        .gold
+        .gold()
         .unwrap()
         .to_string();
     expect(

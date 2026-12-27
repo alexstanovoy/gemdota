@@ -243,12 +243,16 @@ impl InputRouter {
                     level: usize::from(ability.level?.max(1) - 1),
                     bonuses: HeroBonusContext::of_unit(frame, actor),
                 };
-                (key, source, ability.range.unwrap_or_default())
+                (key, source, ability.range().unwrap_or_default())
             }
             CastSlot::Item(slot) => {
                 let item = item_at(actor, binding.seat, slot)?;
                 let data = item_def(item.id)?;
-                (data.key, AimedSource::Item(data), item.range)
+                (
+                    data.key,
+                    AimedSource::Item(data),
+                    item.range().unwrap_or_default(),
+                )
             }
         };
         let aimed = Aimed {

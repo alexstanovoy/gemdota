@@ -101,6 +101,7 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
                     target: dotaoss_proto::NavTarget::Pos(Vec2::from_ints(7120, 10560)),
                 },
                 seen: Some(dotaoss_proto::Tick::new(1)),
+                layout: None,
                 queue: dotaoss_proto::QueueMode::Now,
             },
         ),
@@ -141,6 +142,7 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
                     target: dotaoss_proto::AttackTarget::Unit(id),
                 },
                 seen: Some(dotaoss_proto::Tick::new(1)),
+                layout: None,
                 queue: dotaoss_proto::QueueMode::Now,
             },
         ),
@@ -165,7 +167,7 @@ fn click_ability(player: &mut Client) {
     let at = player.now();
     let frame = player.app().sample(at).unwrap();
     let abilities = &frame.hero(LOCAL).unwrap().observation().abilities;
-    let mut hud = ui::bar(abilities.iter().filter(|v| v.visible).count());
+    let mut hud = ui::bar(abilities.len());
     super::bind_hud(&mut hud, at, player.app()).unwrap();
     let cursor = hud.ui().viewport().point(851, 973);
     hud.pointer(at, Pointer::Mouse, PointerEvent::Down(cursor))
@@ -191,6 +193,7 @@ fn click_ability(player: &mut Client) {
                     target: Target::None,
                 },
                 seen: Some(dotaoss_proto::Tick::new(seen)),
+                layout: Some(0),
                 queue: dotaoss_proto::QueueMode::Now,
             },
         ),

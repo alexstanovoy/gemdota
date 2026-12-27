@@ -1,7 +1,6 @@
 //! An observed cast point and a committed cast are independent disclosures.
-//! The current pin supplies neither a common lifetime nor an effective gain.
 use super::{Fact, TickContext, WorldFrame};
-use dotaoss_proto::{AbilityId, EntityId, EventKind, UnitActionPhase, Vec2};
+use dotaoss_proto::{AbilityId, ActionPhase, Beat, EntityId, EventKind, Inflictor, Vec2};
 use gemdota2_anim::Age;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,18 +15,22 @@ impl WorldFrame<'_> {
     /// the next sample or backdate an occurrence from a remaining duration.
     pub fn windup(&self, id: EntityId) -> Option<Windup> {
         let unit = self.unit(id)?.observation();
-        let phase = unit.action_phase?;
-        if phase.phase != UnitActionPhase::CastPoint {
+        let act = unit.action?;
+        if act.phase != ActionPhase::CastPoint {
             return None;
         }
-        let cast = unit.cast?;
-        let beats_per_second =
-            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(self.rate.per_second());
-        let micros = u64::from(phase.elapsed.count()) * 1_000_000 / beats_per_second;
+        let Some(Inflictor::Ability(ability)) = act.inflictor else {
+            return None;
+        };
+        let elapsed_beats = act.phase_zero.until(self.earlier.tick);
+        let beats_per_second = Beat::PER_TICK * u64::from(self.rate.per_second());
+        let micros = elapsed_beats * 1_000_000 / beats_per_second;
+        let remaining_ticks = dotaoss_core::cast_ticks_left_at(unit, self.earlier.tick, self.rate)
+            .map_or(u32::MAX, dotaoss_proto::Ticks::count);
         Some(Windup {
-            ability: cast.ability?,
+            ability,
             age: Age::from_micros(micros)?,
-            remaining_ticks: cast.goes_off_in.count(),
+            remaining_ticks,
         })
     }
 }

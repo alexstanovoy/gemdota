@@ -1,5 +1,5 @@
 //! What a unit is worth by itself and what items and effects add, by the rules of the simulator.
-use dotaoss_client::{Split, damage_range, stat_split};
+use dotaoss_client_sdk::{Split, damage_range, stat_split};
 use dotaoss_proto::{Fixed, UnitView};
 use gemdota2_engine::api::StatParts;
 

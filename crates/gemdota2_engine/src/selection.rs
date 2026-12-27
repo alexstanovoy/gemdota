@@ -580,10 +580,12 @@ fn compute_inspect_stats(
         base_int: round_div_i64(i64::from(data.intelligence.0), 1000) as i32,
         int_per_level_tenths: round_div_i64(i64::from(data.intelligence_gain.0), 100) as i32,
         max_health: data.health + dotaoss_core::strength_health(attrs.strength),
-        health_regen_tenths: round_div_i64(i64::from(data.health_regen.0) + hp_attr_millis, 100)
-            as i32,
+        health_regen_tenths: round_div_i64(
+            i64::from(data.health_regen.milli()) + hp_attr_millis,
+            100,
+        ) as i32,
         max_mana: data.mana + dotaoss_core::intelligence_mana(attrs.intelligence),
-        mana_regen_tenths: round_div_i64(i64::from(data.mana_regen.0) + mana_attr_millis, 100)
+        mana_regen_tenths: round_div_i64(i64::from(data.mana_regen.milli()) + mana_attr_millis, 100)
             as i32,
         damage: (damage_min + damage_max) / 2,
         damage_min,

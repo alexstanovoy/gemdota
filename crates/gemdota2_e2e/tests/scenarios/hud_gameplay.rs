@@ -514,7 +514,7 @@ fn a_drag_aims_a_cast_from_a_spot_and_the_right_button_or_escape_drops_it() {
         expect(
             (
                 drops,
-                ability.cooldown_left.is_zero(),
+                ability.cooldown_left().is_zero(),
                 own_place(&screen) == own,
             ),
             Expected::contract(
@@ -532,7 +532,7 @@ fn a_drag_aims_a_cast_from_a_spot_and_the_right_button_or_escape_drops_it() {
     let turned = (i32::from(facing(&screen)) - 0x4000).unsigned_abs();
     expect(
         (
-            !first_ability(&screen).cooldown_left.is_zero(),
+            !first_ability(&screen).cooldown_left().is_zero(),
             turned < 0x600,
         ),
         Expected::contract("it is cast, and goes the way of the drag", (true, true)),
@@ -557,7 +557,7 @@ fn a_drag_aims_a_cast_from_the_unit_under_the_press() {
     for _ in 0..60 {
         screen.settle();
     }
-    let on_ground = first_ability(&screen).cooldown_left.is_zero();
+    let on_ground = first_ability(&screen).cooldown_left().is_zero();
     let from = pixel(&screen, foe, 60);
     let to = [from[0], from[1] - 160];
     aim_by_drag(&mut screen, from, to);
@@ -566,7 +566,7 @@ fn a_drag_aims_a_cast_from_the_unit_under_the_press() {
     for _ in 0..60 {
         screen.settle();
     }
-    let on_unit = !first_ability(&screen).cooldown_left.is_zero();
+    let on_unit = !first_ability(&screen).cooldown_left().is_zero();
     expect(
         (on_ground, on_unit),
         Expected::contract("only a unit starts it", (true, true)),
@@ -694,7 +694,7 @@ fn a_drag_shows_on_the_ground_what_the_cast_will_cover() {
             dragged
                 .next()
                 .expect("a cast by a drag")
-                .cooldown_left
+                .cooldown_left()
                 .is_zero()
         };
         let press = |screen: &mut Screen| {
@@ -844,7 +844,7 @@ fn a_quick_cast_aims_its_drag_while_the_key_is_held() {
     screen.settle();
     let (shown, held) = (
         preview(&screen, &[]).is_some(),
-        first_ability(&screen).cooldown_left.is_zero(),
+        first_ability(&screen).cooldown_left().is_zero(),
     );
     screen.key("KeyQ", Modifiers::default(), false);
     for _ in 0..90 {
@@ -855,7 +855,7 @@ fn a_quick_cast_aims_its_drag_while_the_key_is_held() {
         (
             shown,
             held,
-            !first_ability(&screen).cooldown_left.is_zero(),
+            !first_ability(&screen).cooldown_left().is_zero(),
             turned < 0x600,
         ),
         Expected::contract(
@@ -906,7 +906,7 @@ fn a_click_without_a_drag_casts_on_away_from_the_hero_as_its_preview_shows() {
         wait(&mut screen, 25);
         let away = if across < 0 { 0x8000 } else { 0 };
         let turned = facing(&screen).wrapping_sub(away) as i16;
-        let is_cast = !first_ability(&screen).cooldown_left.is_zero();
+        let is_cast = !first_ability(&screen).cooldown_left().is_zero();
         seen.push((across, goes_on, turned.unsigned_abs() < 0x600, is_cast));
     }
     expect(
@@ -940,7 +940,7 @@ fn a_quick_key_that_comes_up_after_another_order_was_called_gives_none() {
         screen.key("KeyQ", Modifiers::default(), false);
         wait(&mut screen, 60);
         let stayed = own_place(&screen) == own;
-        let is_cast = !first_ability(&screen).cooldown_left.is_zero();
+        let is_cast = !first_ability(&screen).cooldown_left().is_zero();
         for gesture in [Gesture::Down, Gesture::Up] {
             screen.hand(gesture, there);
             screen.settle();
@@ -983,7 +983,7 @@ fn a_cast_called_up_between_press_and_release_on_an_enemy_goes_off() {
             .hero(SlotId::of::<0>())
             .expect("the hero")
             .observation();
-        !hero.abilities[1].cooldown_left.is_zero()
+        !hero.abilities[1].cooldown_left().is_zero()
     };
     expect(
         (is_cast, selected(&screen)),
@@ -1853,7 +1853,7 @@ fn bag(screen: &Screen) -> Vec<Option<(ItemId, Option<bool>)>> {
         .observation();
     let slots = hero.items.iter();
     slots
-        .map(|item| item.map(|item| (item.id, item.locked)))
+        .map(|item| item.map(|item| (item.id, item.locked())))
         .collect()
 }
 
@@ -1959,10 +1959,10 @@ fn at_home_an_item_is_carried_into_the_stash_and_sold_over_the_shop() {
             .iter()
             .find(|player| player.slot == SlotId::of::<0>());
         let player = player.expect("the player");
-        let stash = player.stash.as_deref().unwrap_or_default();
+        let stash = player.stash().unwrap_or_default();
         let stashed = stash.iter().flatten().any(|item| item.id == mail);
         let carried = bag(screen).iter().flatten().any(|(id, _)| *id == mail);
-        ([carried, stashed], player.gold.unwrap_or(0))
+        ([carried, stashed], player.gold().unwrap_or(0))
     };
     let first = held(&screen);
     let from = screen.middle_of(&["inventory_slot_0"]);
@@ -2197,8 +2197,8 @@ fn barriers_render_on_overhead_hp_bar_and_hud_health_bar() {
     }
     // 3. Equip Safety Bubble (Tier 2 neutral artifact -> BarrierKind::All) -> ALL THREE active!
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
-        artifact: item("item_safety_bubble"),
+        tier: Some(dotaoss_proto::CheatNeutralTier::of::<2>()),
+        artifact: Some(item("item_safety_bubble")),
         enchantment: None,
         curio_boost: false,
     }));
@@ -2572,9 +2572,8 @@ fn neutral_slot_shows_bound_hotkey_hides_when_passive_and_highlights_when_aiming
     screen.act(Action::Setup(Cheat::EquipNeutral {
         tier: dotaoss_proto::CheatNeutralTier::new(
             dotaoss_core::neutral_artifact_tier(headband).expect("tier"),
-        )
-        .expect("tier"),
-        artifact: headband,
+        ),
+        artifact: Some(headband),
         enchantment: None,
         curio_boost: false,
     }));
@@ -2642,9 +2641,8 @@ fn neutral_slot_shows_bound_hotkey_hides_when_passive_and_highlights_when_aiming
     screen.act(Action::Setup(Cheat::EquipNeutral {
         tier: dotaoss_proto::CheatNeutralTier::new(
             dotaoss_core::neutral_artifact_tier(bubble).expect("tier"),
-        )
-        .expect("tier"),
-        artifact: bubble,
+        ),
+        artifact: Some(bubble),
         enchantment: None,
         curio_boost: false,
     }));

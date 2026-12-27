@@ -144,7 +144,7 @@ impl FogGrid {
                 bounds_bits: bounds.map(f32::to_bits),
                 sources: collect_perspective_sight(f, f.perspective()),
                 felled: f.felled_trees().to_vec(),
-                planted: f.planted_trees().to_vec(),
+                planted: f.planted_trees().iter().map(|t| t.pos).collect(),
             },
             _ => CacheKey::Clear,
         };

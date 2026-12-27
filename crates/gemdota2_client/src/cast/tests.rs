@@ -7,12 +7,15 @@ const HERO: u32 = 7;
 /// What an ability has on the hero, for so many ticks if it is told.
 fn worn(ability: &str, lasts: Option<u32>) -> EffectView {
     EffectView {
+        key: 0,
         id: EffectId(1),
-        ticks_left: lasts.map(Ticks::new),
+        time: lasts.map(|n| dotaoss_proto::CooldownView {
+            left: Ticks::new(n),
+            total: Ticks::new(n),
+        }),
         stacks: None,
         caster: Some(EntityId::new(HERO, 0)),
         inflictor: AbilityId::from_key(ability).map(Inflictor::Ability),
-        ticks_total: lasts.map(Ticks::new),
         effective_controls: 0,
     }
 }
@@ -98,7 +101,7 @@ fn a_thrown_weapon_is_out_until_nothing_ties_it_to_its_thrower() {
 
 #[test]
 fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
-    use dotaoss_proto::{CastView, ChannelView, MapId, TickRate};
+    use dotaoss_proto::{MapId, Tick, TickRate, UnitActionView};
 
     let ch_def = dotaoss_core::ABILITIES
         .iter()
@@ -152,8 +155,8 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         generation: 1,
     };
     let tick_rate = TickRate::DOTA;
-    let beats_per_tick = dotaoss_core::BEATS_PER_TICK;
-    let beats_per_second = u64::from(beats_per_tick) * u64::from(tick_rate.per_second());
+    let beats_per_tick = Beat::PER_TICK as u32;
+    let beats_per_second = Beat::PER_TICK * u64::from(tick_rate.per_second());
     let at = GameTime(2_000_000);
     let make_step = |elapsed_beats| ActionStep {
         at,
@@ -166,11 +169,13 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         recovery: false,
     };
 
-    // 1. Channel with ActionPhaseView.elapsed in beats (15 ticks * 1000 beats/tick = 15_000 beats = 500_000 us at 30 Hz).
+    // 1. Channel with phase_zero elapsed in beats (15 ticks * 1000 beats/tick = 15_000 beats = 500_000 us at 30 Hz).
     let mut obs = crate::forms::tests::unit(HERO, Vec::new(), Vec::new());
-    obs.channel = Some(ChannelView {
-        ability: ch_ability,
-        elapsed: Ticks::new(15),
+    obs.action = Some(UnitActionView {
+        began: Tick::new(45),
+        phase: ActionPhase::Channel,
+        phase_zero: Beat::at(Tick::new(45)),
+        inflictor: Some(Inflictor::Ability(ch_ability)),
     });
     let mut actor = ActorAnim::new(look, key_of(1), &rig);
     let mut pose_errors = 0;
@@ -189,18 +194,7 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         .expect("active layer");
     assert_eq!(current.timing.age, Age::from_micros(500_000).unwrap());
 
-    // 2. Channel fallback when ActionPhaseView.elapsed is 0: ChannelView.elapsed is in ticks (15 ticks = 500_000 us at 30 Hz, NOT 500 us).
-    let mut actor = ActorAnim::new(look, key_of(2), &rig);
-    actor.drive_channel_phase(&rig, &obs, &[], make_step(0), &mut pose_errors);
-    assert_eq!(pose_errors, 0);
-    let (_, active) = actor.action.expect("channel active via tick fallback");
-    let current = actor
-        .animator
-        .current(active.handle.slot())
-        .expect("active layer");
-    assert_eq!(current.timing.age, Age::from_micros(500_000).unwrap());
-
-    // 3. Sub-tick beat overshoot (15.5 ticks = 15_500 beats = 516_666 us at 30 Hz).
+    // 2. Sub-tick beat overshoot (15.5 ticks = 15_500 beats = 516_666 us at 30 Hz).
     let mut actor = ActorAnim::new(look, key_of(3), &rig);
     actor.drive_channel_phase(
         &rig,
@@ -217,11 +211,13 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         .expect("active layer");
     assert_eq!(current.timing.age, Age::from_micros(516_666).unwrap());
 
-    // 4. CastPoint with ActionPhaseView.elapsed in beats (9 ticks = 9_000 beats = 300_000 us at 30 Hz, began at tick 60 - 9 = 51).
+    // 3. CastPoint with phase_zero elapsed in beats (9 ticks = 9_000 beats = 300_000 us at 30 Hz, began at tick 60 - 9 = 51).
     let mut cast_obs = crate::forms::tests::unit(HERO, Vec::new(), Vec::new());
-    cast_obs.cast = Some(CastView {
-        ability: Some(ch_ability),
-        goes_off_in: Ticks::new(1),
+    cast_obs.action = Some(UnitActionView {
+        began: Tick::new(51),
+        phase: ActionPhase::CastPoint,
+        phase_zero: Beat::at(Tick::new(51)),
+        inflictor: Some(Inflictor::Ability(ch_ability)),
     });
     let mut actor = ActorAnim::new(look, key_of(4), &rig);
     actor.drive_cast_phase(

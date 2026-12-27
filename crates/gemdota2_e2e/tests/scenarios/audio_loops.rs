@@ -110,6 +110,8 @@ impl Stage {
         for _ in 0..ticks {
             self.tick += 1;
             view.tick = Tick::new(self.tick);
+            view.clock.game = self.tick as i32 - 1;
+            view.clock.day = Ticks::new(self.tick);
             let (track, listener) = (&mut self.track, self.listener);
             let game_tick = &mut self.game_tick;
             ingest_tick(
@@ -228,20 +230,18 @@ fn heard<const N: usize>(loops: [(&str, Place); N]) -> Vec<(String, Place)> {
     loops.map(|(name, at)| (name.to_owned(), at)).into()
 }
 
-/// The zones of a snapshot, each numbered by its place among them, as a server numbers them.
-fn zones(stage: &Stage, view: &mut WorldView, shown: &[(&str, Team, i32)]) {
-    let zones = shown
-        .iter()
-        .zip(0..)
-        .map(|(&(key, team, east), id)| GroundZoneView {
-            id,
-            ability: AbilityId::from_key(key).expect("a stock ability"),
-            team,
-            center: stage.east(east),
-            radius: 300,
-            remaining_ticks: Ticks::new(300),
-            formation_ticks: Ticks::ZERO,
-        });
+/// The zones of a snapshot, each carrying its stable viewer-local `GroundZoneView.id`.
+fn zones(stage: &Stage, view: &mut WorldView, shown: &[(u32, &str, Team, i32)]) {
+    let zones = shown.iter().map(|&(id, key, team, east)| GroundZoneView {
+        id,
+        inflictor: Inflictor::Ability(AbilityId::from_key(key).expect("a stock ability")),
+        team,
+        at: stage.east(east),
+        shape: dotaoss_proto::ZoneShape::Circle { radius: 300 },
+        host: None,
+        remaining: Ticks::new(300),
+        formation: Ticks::ZERO,
+    });
     view.ground_zones = zones.collect();
 }
 
@@ -250,12 +250,15 @@ fn lay(view: &mut WorldView, on: EntityId, id: EffectId, caster: EntityId, key: 
     let ability = AbilityId::from_key(key).map(Inflictor::Ability);
     let inflictor = ability.or_else(|| ItemId::from_key(key).map(Inflictor::Item));
     let effect = EffectView {
+        key: 0,
         id,
-        ticks_left: Some(Ticks::new(300)),
+        time: Some(dotaoss_proto::CooldownView {
+            left: Ticks::new(300),
+            total: Ticks::new(300),
+        }),
         stacks: None,
         caster: Some(caster),
         inflictor,
-        ticks_total: Some(Ticks::new(300)),
         effective_controls: 0,
     };
     let mut units = view.units.iter_mut();
@@ -266,16 +269,16 @@ fn lay(view: &mut WorldView, on: EntityId, id: EffectId, caster: EntityId, key: 
 #[test]
 fn a_spark_wraith_that_is_spent_falls_silent_and_the_others_are_heard_where_they_wait() {
     let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
-    let all = [100, 400, 700];
+    let all = [(1u32, 100), (2, 400), (3, 700)];
     let mut stage = Stage::new(&[wraith]);
     for spent in 0..=all.len() {
         let waiting = &all[spent..];
         let shown: Vec<_> = waiting
             .iter()
-            .map(|x| (wraith, Team::Radiant, *x))
+            .map(|&(id, x)| (id, wraith, Team::Radiant, x))
             .collect();
         let lasting = stage.show(10, |stage, view| zones(stage, view, &shown));
-        let expected = waiting.iter().map(|x| (hum.to_owned(), East(*x)));
+        let expected = waiting.iter().map(|&(_, x)| (hum.to_owned(), East(x)));
         expect(
             lasting,
             Expected::contract(
@@ -291,7 +294,7 @@ fn the_end_of_one_spell_on_the_ground_leaves_the_sound_of_another_alone() {
     let (acid, upheaval) = ("alchemist_acid_spray", "warlock_upheaval");
     let (own, foe) = (Team::Radiant, Team::Dire);
     let mut stage = Stage::new(&[acid, upheaval]);
-    let both = [(acid, own, 100), (upheaval, own, 500)];
+    let both = [(1u32, acid, own, 100), (2, upheaval, own, 500)];
     let rule = "each spell on the ground is heard for as long as it lies there";
     let (hiss, rumble) = ("Hero_Alchemist.AcidSpray", "Hero_Warlock.Upheaval");
     expect(
@@ -304,7 +307,11 @@ fn the_end_of_one_spell_on_the_ground_leaves_the_sound_of_another_alone() {
     );
     // Two of one side and one of the other come to lie on the very same spot, and end one by one.
     let mut stage = Stage::new(&[acid]);
-    let same = [(acid, foe, 100), (acid, own, 100), (acid, own, 100)];
+    let same = [
+        (1u32, acid, foe, 100),
+        (2, acid, own, 100),
+        (3, acid, own, 100),
+    ];
     for lying in [1, 2, 3, 2, 1, 0] {
         let lasting = stage.show(20, |stage, view| zones(stage, view, &same[3 - lying..]));
         expect(
@@ -388,17 +395,17 @@ fn of_two_shields_that_come_into_view_at_once_and_side_by_side_each_is_heard() {
 #[test]
 fn of_three_wraiths_that_come_into_view_at_once_and_side_by_side_each_is_heard() {
     let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
-    let all = [100, 200, 300];
+    let all = [(1u32, 100), (2, 200), (3, 300)];
     let mut stage = Stage::new(&[wraith]);
     for after in ["they come into view", "a leap to another moment"] {
         for spent in 0..=all.len() {
             let waiting = &all[spent..];
             let shown: Vec<_> = waiting
                 .iter()
-                .map(|x| (wraith, Team::Radiant, *x))
+                .map(|&(id, x)| (id, wraith, Team::Radiant, x))
                 .collect();
             let lasting = stage.show(45, |stage, view| zones(stage, view, &shown));
-            let expected = waiting.iter().map(|x| (hum.to_owned(), East(*x)));
+            let expected = waiting.iter().map(|&(_, x)| (hum.to_owned(), East(x)));
             expect(lasting, Expected::contract(after, expected.collect()));
         }
         stage.leap();
@@ -475,17 +482,20 @@ fn two_equal_shields_are_each_heard_however_late_their_clip_comes() {
 fn three_equal_wraiths_are_each_heard_however_late_their_clip_comes() {
     let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
     let mut stage = Stage::new(&[wraith]);
-    let all = [100, 200, 300];
-    let shown = all.map(|x| (wraith, Team::Radiant, x));
+    let all = [(1u32, 100), (2, 200), (3, 300)];
+    let shown = all.map(|(id, x)| (id, wraith, Team::Radiant, x));
     let group = move |stage: &Stage, view: &mut WorldView| zones(stage, view, &shown);
-    check_late(&mut stage, &group, &heard(all.map(|x| (hum, East(x)))));
+    check_late(&mut stage, &group, &heard(all.map(|(_, x)| (hum, East(x)))));
 }
 
 #[test]
 fn a_loop_that_ends_before_its_turn_to_be_heard_is_never_heard() {
     let (wraith, hum) = ("arc_warden_spark_wraith", "Hero_ArcWarden.SparkWraith.Loop");
     let mut stage = Stage::new(&[wraith]);
-    let both = [(wraith, Team::Radiant, 100), (wraith, Team::Radiant, 200)];
+    let both = [
+        (1u32, wraith, Team::Radiant, 100),
+        (2, wraith, Team::Radiant, 200),
+    ];
     stage.show(1, |stage, view| zones(stage, view, &both));
     expect(
         stage.show(45, |stage, view| zones(stage, view, &both[..1])),
@@ -882,6 +892,98 @@ fn no_lasting_sound_of_a_hero_is_left_untried() {
     expect(
         untried,
         Expected::contract("each is tried", BTreeSet::new()),
+    );
+}
+
+#[test]
+fn a_fog_clipped_wall_shifting_with_stable_zone_id_does_not_restart_its_loop() {
+    let (acid, hiss) = ("alchemist_acid_spray", "Hero_Alchemist.AcidSpray");
+    let ability = AbilityId::from_key(acid).expect("acid spray");
+    let mut stage = Stage::new(&[acid]);
+    let wall = |stage: &Stage, id: u32, start_east: i32, end_east: i32| GroundZoneView {
+        id,
+        inflictor: Inflictor::Ability(ability),
+        team: Team::Dire,
+        at: stage.east(start_east),
+        shape: dotaoss_proto::ZoneShape::Wall {
+            end: stage.east(end_east),
+            half_width: 250,
+        },
+        host: None,
+        remaining: Ticks::ZERO,
+        formation: Ticks::ZERO,
+    };
+
+    let count_events = |stage: &Stage| -> (usize, usize) {
+        let mut starts = 0usize;
+        let mut stops = 0usize;
+        for command in stage.track.commands() {
+            match command.action {
+                Action::Start(start)
+                    if start.parent.is_none() && stage.bank.catalog.name(start.event) == hiss =>
+                {
+                    starts += 1;
+                }
+                Action::Stop { .. } => stops += 1,
+                _ => {}
+            }
+        }
+        (starts, stops)
+    };
+
+    // Wall enters sight with viewer-local stable zone.id = 7.
+    let lasting = stage.show(10, |stage, view| {
+        view.ground_zones = vec![wall(stage, 7, 100, 500)];
+    });
+    expect(
+        lasting,
+        Expected::contract(
+            "wall zone starts one ambient loop at its midpoint",
+            heard([(hiss, East(300))]),
+        ),
+    );
+    let (starts_before, stops_before) = count_events(&stage);
+    expect(
+        starts_before,
+        Expected::contract("first wall starts once", 1),
+    );
+
+    // Viewer moves and fog-clipped wall endpoints shift across subsequent ticks while id stays 7.
+    for (x0, x1) in [(200, 700), (350, 950), (500, 1200)] {
+        let lasting = stage.show(5, |stage, view| {
+            view.ground_zones = vec![wall(stage, 7, x0, x1)];
+        });
+        expect(
+            (lasting.len(), count_events(&stage)),
+            Expected::contract(
+                "shifting a wall with stable zone.id must not stop or restart its ambient loop",
+                (1, (starts_before, stops_before)),
+            ),
+        );
+    }
+
+    // A second wall (zone.id = 8) joins cleanly without restarting zone 7.
+    let lasting = stage.show(5, |stage, view| {
+        view.ground_zones = vec![wall(stage, 7, 500, 1200), wall(stage, 8, 100, 300)];
+    });
+    expect(
+        (lasting.len(), count_events(&stage)),
+        Expected::contract(
+            "adding a second wall starts one new loop without stopping the first",
+            (2, (starts_before + 1, stops_before)),
+        ),
+    );
+
+    // Wall 7 disappears; only wall 8 continues sounding.
+    let lasting = stage.show(5, |stage, view| {
+        view.ground_zones = vec![wall(stage, 8, 100, 300)];
+    });
+    expect(
+        lasting,
+        Expected::contract(
+            "removing wall 7 leaves wall 8 sounding cleanly",
+            heard([(hiss, East(200))]),
+        ),
     );
 }
 

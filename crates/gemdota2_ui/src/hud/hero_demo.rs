@@ -2,7 +2,7 @@
 //! Mounted declaratively under `DOTAHud`'s `<DOTACustomUIRoot>` using stock Panorama snippets
 //! (`HeroPickerCard` from `ui_hero_picker.vxml_c`, `NeutralSpawner` from `hud_hero_demo.vxml_c`),
 //! with all button actions discovered generically from `onactivate` attributes and driven by
-//! `dotaoss_client::hero_demo`.
+//! `dotaoss_client_sdk::hero_demo`.
 use crate::{
     ActionId, DialogVar, Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Ui, UiText,
     stock::{element, root, widget},

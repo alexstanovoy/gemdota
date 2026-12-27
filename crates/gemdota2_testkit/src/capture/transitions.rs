@@ -297,7 +297,7 @@ fn play(path: &Path) -> Recording {
     setup(radiant, puck);
     wait(&mut players, SETTLED_TICKS);
 
-    let sight = |view: &WorldView| unit(view, ENIGMA).vision_radius.unwrap_or(Fixed::ZERO);
+    let sight = |view: &WorldView| unit(view, ENIGMA).vision_radius().unwrap_or(Fixed::ZERO);
     let by_day = sight(players[0].frame().snapshot());
     setup(&mut players[0], night(true));
     let dusk = until(&mut players, "a night", |view, _| sight(view) < by_day);

@@ -33,8 +33,12 @@ impl MatchHud {
 
 impl<'a> ItemArt<'a> {
     pub fn icon_of(&self, item: &ItemView) -> Option<&'a Image> {
+        let cooling = item
+            .own
+            .and_then(|own| own.cooldown)
+            .is_some_and(|cd| !cd.left.is_zero());
         let states = [
-            item.rune.map(|rune| face_of_rune(rune.kind)),
+            item.rune.map(face_of_rune),
             item.charges.and_then(face_of_charges),
             item.dispenser
                 .filter(|wards| wards.sentry_active)
@@ -44,7 +48,7 @@ impl<'a> ItemArt<'a> {
                 .map(|_| ItemFace::AgilityForColorblind),
             item.mode.map(face_of_attribute),
             self.is_on(item).then_some(ItemFace::SwitchedOn),
-            (!item.cooldown_left.is_zero()).then_some(ItemFace::Cooling),
+            cooling.then_some(ItemFace::Cooling),
         ];
         let mut states = states.into_iter().flatten();
         states
@@ -52,10 +56,13 @@ impl<'a> ItemArt<'a> {
             .or_else(|| self.icons.get(&item.id))
     }
 
-    /// Whether the view tells that an item is switched on: an Armlet by its effect on the bearer, a
-    /// Divine Rapier by its level. Nothing tells it of a Radiance, nor of a Stonefeather Satchel in a
-    /// converted match, whose view always says that it is off.
+    /// Whether the view tells that an item is switched on: from `item.on` when the wire
+    /// discloses it (Radiance, Armlet, Berserker's Sabatons), an Armlet by its effect on the
+    /// bearer, or a Divine Rapier by its level.
     fn is_on(&self, item: &ItemView) -> bool {
+        if let Some(on) = item.on {
+            return on;
+        }
         let Some(def) = dotaoss_core::item_def(item.id) else {
             return false;
         };

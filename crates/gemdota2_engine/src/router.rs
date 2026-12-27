@@ -13,10 +13,9 @@ use crate::input::{Binding, item_at};
 use crate::keys::SquadCommand;
 use aim::Drag;
 pub use aim::{AimShape, CastAim};
-use dotaoss_core::{ability_aimed_right, admission::TargetingContext};
+use dotaoss_core::{AlternateAction, ability_aimed_right, admission::TargetingContext};
 use dotaoss_proto::{
-    AbilitySlot, Aim, AlternateAction, Audience, EntityId, RejectReason, SlotId, Target, UnitView,
-    UpgradeKind, Vec2,
+    AbilitySlot, Aim, Audience, EntityId, RejectReason, SlotId, Target, UnitView, UpgradeKind, Vec2,
 };
 pub use pointer::{Gesture, Hover, PointerError, PointerInput};
 
@@ -286,8 +285,8 @@ impl InputRouter {
         };
         let actor = frame.unit(binding.actor)?.observation();
         let range = match binding.slot {
-            CastSlot::Ability(slot) => actor.abilities.get(usize::from(slot.index()))?.range?,
-            CastSlot::Item(slot) => item_at(actor, binding.seat, slot)?.range,
+            CastSlot::Ability(slot) => actor.abilities.get(usize::from(slot.index()))?.range()?,
+            CastSlot::Item(slot) => item_at(actor, binding.seat, slot)?.range()?,
         };
         (range > 0).then_some((actor.id, range))
     }
@@ -924,9 +923,7 @@ impl AbilityKeybind {
             Self::Ultimate => actor
                 .abilities
                 .iter()
-                .position(|a| {
-                    a.visible && dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate)
-                })
+                .position(|a| dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate))
                 .and_then(|i| u8::try_from(i).ok())
                 .and_then(AbilitySlot::new)
                 .map(CastSlot::Ability)

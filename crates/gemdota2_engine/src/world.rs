@@ -26,8 +26,7 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{
-    AbilityId, EffectId, EntityId, EventKind, Fixed, SlotId, Team, UnitActionPhase, UnitView, Vec2,
-    WorldView,
+    AbilityId, EffectId, EntityId, EventKind, Fixed, SlotId, Team, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{PlacedUnit, UnitCombatMeta};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
@@ -99,6 +98,7 @@ pub use gemdota2_gpu_types::GameTime;
 /// One delivery edge. An event in a skipped prefix deliberately has no view.
 pub struct TickContext<'a> {
     rate: TickRate,
+    pregame: u32,
     preset: dotaoss_proto::RulePreset,
     scope: Scope,
     game_tick: Option<i64>,
@@ -129,6 +129,9 @@ impl<'a> TickContext<'a> {
     }
     pub fn rate(&self) -> TickRate {
         self.rate
+    }
+    pub fn pregame(&self) -> u32 {
+        self.pregame
     }
     pub fn is_hero_demo(&self) -> bool {
         self.preset == dotaoss_proto::RulePreset::HeroDemo
@@ -216,20 +219,25 @@ pub struct BossFalls {
 impl BossFalls {
     /// Every view tells of all that befell Roshan up to then, also to who was not there. The Tormentor
     /// is told of by the event of a fall alone.
-    fn read(&mut self, map: dotaoss_proto::MapId, view: &WorldView) {
-        let lairs = dotaoss_core::map_of(map).lairs;
-        let is_of_roshan = |lair: &&dotaoss_proto::LairView| {
-            let lair = lairs.get(usize::from(lair.lair));
-            lair.is_some_and(|lair| lair.objective == dotaoss_proto::ObjectiveKind::Roshan)
-        };
-        let Some(lair) = view.lairs.iter().find(is_of_roshan) else {
-            return;
-        };
-        let known = lair.alive_known_by;
-        self.roshan = lair.fell_at.map(|fell| (fell.index(), lair.falls));
-        self.is_roshan_back = view
-            .viewer
-            .map_or(known.radiant || known.dire, |team| known.by(team));
+    fn read(&mut self, _map: dotaoss_proto::MapId, view: &WorldView) {
+        if let Some(lair) = view
+            .lairs
+            .iter()
+            .find(|lair| lair.objective == dotaoss_proto::ObjectiveKind::Roshan)
+        {
+            let known = lair.alive_known_by;
+            self.roshan = lair.fell_at.map(|fell| (fell.index(), lair.falls));
+            self.is_roshan_back = view
+                .viewer
+                .map_or(known.radiant || known.dire, |team| known.by(team));
+        }
+        if let Some(lair) = view
+            .lairs
+            .iter()
+            .find(|lair| lair.objective == dotaoss_proto::ObjectiveKind::Tormentor)
+        {
+            self.tormentor = lair.fell_at.map(dotaoss_proto::Tick::index);
+        }
     }
 
     fn record(&mut self, tick: u32, events: &[EventKind]) {
@@ -284,9 +292,10 @@ impl RecentCasts {
             return true;
         }
         view.units.iter().any(|u| {
-            u.action_phase
-                .is_some_and(|p| p.phase == UnitActionPhase::CastPoint)
-                && u.cast.and_then(|c| c.ability).is_some()
+            u.action.is_some_and(|a| {
+                a.phase == dotaoss_proto::ActionPhase::CastPoint
+                    && matches!(a.inflictor, Some(dotaoss_proto::Inflictor::Ability(_)))
+            })
         })
     }
 
@@ -305,17 +314,16 @@ impl RecentCasts {
             now_us >= started_us && now_us.saturating_sub(started_us) <= RECENT_CAST_WINDOW_US
         });
 
-        let beats_per_tick = u64::from(dotaoss_core::BEATS_PER_TICK).max(1);
+        let beats_per_tick = dotaoss_proto::Beat::PER_TICK.max(1);
 
         for unit in &view.units {
-            let phase = unit
-                .action_phase
-                .map_or(UnitActionPhase::IdleMove, |p| p.phase);
-            if phase == UnitActionPhase::CastPoint
-                && let Some(ab) = unit.cast.and_then(|c| c.ability)
+            let act = unit.action;
+            if let Some(act) = act
+                && act.phase == dotaoss_proto::ActionPhase::CastPoint
+                && let Some(dotaoss_proto::Inflictor::Ability(ab)) = act.inflictor
             {
-                let elapsed_beats = unit.action_phase.map_or(0, |p| p.elapsed.count());
-                let elapsed_ticks = u64::from(elapsed_beats) / beats_per_tick;
+                let elapsed_beats = act.phase_zero.until(view.tick);
+                let elapsed_ticks = elapsed_beats / beats_per_tick;
                 let start_tick =
                     signed_game_tick.saturating_sub(i64::try_from(elapsed_ticks).unwrap_or(0));
                 let start_us = TickSpan::default().micros_after(start_tick, rate);
@@ -337,14 +345,15 @@ impl RecentCasts {
             if let Some(&rc) = self.active.get(&unit.id) {
                 let interrupted = unit.hp <= 0
                     || unit.pos != rc.cast_pos
-                    || matches!(
-                        phase,
-                        UnitActionPhase::AttackWindup
-                            | UnitActionPhase::AttackBackswing
-                            | UnitActionPhase::Channel
-                    )
-                    || (phase == UnitActionPhase::CastPoint
-                        && unit.cast.and_then(|c| c.ability) != Some(rc.ability));
+                    || act.is_some_and(|a| {
+                        matches!(
+                            a.phase,
+                            dotaoss_proto::ActionPhase::AttackWindup
+                                | dotaoss_proto::ActionPhase::AttackBackswing
+                                | dotaoss_proto::ActionPhase::Channel
+                        ) || (a.phase == dotaoss_proto::ActionPhase::CastPoint
+                            && a.inflictor != Some(dotaoss_proto::Inflictor::Ability(rc.ability)))
+                    });
                 if interrupted {
                     self.active.remove(&unit.id);
                 }
@@ -691,7 +700,7 @@ impl World {
             Arc::make_mut(&mut self.orbs).record(view, events);
         }
         if self.sights.is_changed_by(view, events) {
-            Arc::make_mut(&mut self.sights).record(view, events, self.rate);
+            Arc::make_mut(&mut self.sights).record(view, self.pregame, events, self.rate);
         }
     }
 
@@ -704,12 +713,14 @@ impl World {
         playout: Option<crate::api::PlayoutMap>,
         mut on_tick: impl FnMut(TickContext<'_>),
     ) {
+        let pregame = dotaoss_proto::Ticks::new(self.pregame);
         for skipped in &view.skipped_ticks {
-            let skipped_game_tick = skipped.tick.index().min(view.game_tick().index());
+            let skipped_game_tick = skipped.tick.index().min(view.game_tick(pregame).index());
             self.bosses.record(skipped_game_tick, &skipped.events);
             self.record_knowledge(&view, &skipped.events);
             on_tick(TickContext {
                 rate: self.rate,
+                pregame: self.pregame,
                 preset: self.preset,
                 scope: self.scope,
                 game_tick: None,
@@ -721,7 +732,7 @@ impl World {
                 unit_lifts: &self.unit_lifts,
             });
         }
-        let signed_game_tick = i64::from(view.game_tick().index()) - i64::from(self.pregame);
+        let signed_game_tick = i64::from(view.game_tick(pregame).index()) - i64::from(self.pregame);
         let now_us = TickSpan::default().micros_after(signed_game_tick, self.rate);
         if self.recent_casts.is_changed_by(&view, events) {
             Arc::make_mut(&mut self.recent_casts).record(
@@ -757,11 +768,12 @@ impl World {
                 &self.visual_lifts,
             );
         }
-        self.bosses.record(view.game_tick().index(), events);
+        self.bosses.record(view.game_tick(pregame).index(), events);
         self.bosses.read(self.map, &view);
         self.record_knowledge(&view, events);
         on_tick(TickContext {
             rate: self.rate,
+            pregame: self.pregame,
             preset: self.preset,
             scope: self.scope,
             game_tick: Some(signed_game_tick),
@@ -855,7 +867,10 @@ impl World {
             let elapsed = time.since(view.tick);
             (elapsed, elapsed.share_of(ticks_between(view, &next.view)))
         });
-        let game_tick = i64::from(view.game_tick().index()) - i64::from(self.pregame);
+        let game_tick = i64::from(
+            view.game_tick(dotaoss_proto::Ticks::new(self.pregame))
+                .index(),
+        ) - i64::from(self.pregame);
         let header = FrameHeader {
             epoch: self.scope.epoch,
             sequence: earlier.sequence,
@@ -896,11 +911,10 @@ fn ticks_between(earlier: &WorldView, later: &WorldView) -> u32 {
 /// Whether the match ran without a stop from one snapshot to a later one. A recording may keep only
 /// some of the ticks, and a slow link gets only some of them.
 fn goes_on(earlier: &WorldView, later: &WorldView) -> bool {
-    let played = later
-        .game_tick()
-        .index()
-        .checked_sub(earlier.game_tick().index());
-    earlier.pause.is_none() && played == Some(ticks_between(earlier, later))
+    let played = later.clock.game.checked_sub(earlier.clock.game);
+    earlier.pause.is_none()
+        && !earlier.clock.paused
+        && played == i32::try_from(ticks_between(earlier, later)).ok()
 }
 
 /// This borrow never exposes a complete historical view to the renderer.
@@ -963,7 +977,9 @@ impl<'a> WorldFrame<'a> {
         self.orbs
     }
     pub fn raw_game_tick(&self) -> u32 {
-        self.earlier.game_tick().index()
+        self.earlier
+            .game_tick(dotaoss_proto::Ticks::new(self.pregame))
+            .index()
     }
     pub fn day_tick(&self) -> u32 {
         self.earlier.day_tick().index()
@@ -1008,7 +1024,7 @@ impl<'a> WorldFrame<'a> {
     /// Current day/night state and remaining ticks until the next natural turn
     /// (`None` when a temporary day/night override is active).
     pub fn time_of_day(&self) -> (bool, Option<u32>) {
-        match self.earlier.time_of_day_override {
+        match self.earlier.clock.light {
             Some(dotaoss_proto::TimeOfDayOverride::Night) => (true, None),
             Some(dotaoss_proto::TimeOfDayOverride::Day) => (false, None),
             None => {
@@ -1031,8 +1047,8 @@ impl<'a> WorldFrame<'a> {
         &self.earlier.felled_trees
     }
 
-    /// Positions of temporary planted trees currently standing in this view.
-    pub fn planted_trees(&self) -> &'a [dotaoss_proto::Vec2] {
+    /// Temporary planted trees currently standing in this view.
+    pub fn planted_trees(&self) -> &'a [dotaoss_proto::PlantedTreeView] {
         &self.earlier.planted_trees
     }
 
@@ -1097,7 +1113,7 @@ impl<'a> WorldFrame<'a> {
         self.header
     }
     pub fn game_tick(&self) -> i64 {
-        i64::from(self.earlier.game_tick().index()) - i64::from(self.pregame)
+        i64::from(self.earlier.clock.game)
     }
     pub fn game_time(&self) -> GameTime {
         self.game_time
@@ -1128,8 +1144,9 @@ impl<'a> WorldFrame<'a> {
         let next = next.and_then(|r| Some((&*r.view, r.view.unit(unit.id)?, &*r.unit_lifts)));
         let (after, end, after_lifts) = next.unwrap_or((self.earlier, unit, self.unit_lifts));
         let placed = placed_as(self.placed, unit);
-        let earlier_gt = self.earlier.game_tick().index();
-        let after_gt = after.game_tick().index();
+        let pregame = dotaoss_proto::Ticks::new(self.pregame);
+        let earlier_gt = self.earlier.game_tick(pregame).index();
+        let after_gt = after.game_tick(pregame).index();
         let transform = |view: &WorldView, unit: &UnitView, game_tick: u32| {
             let own = scene::transform(unit);
             if let Some(hold) = latch::held(view, unit) {
@@ -1295,12 +1312,13 @@ fn effect_visual_lift(
         return Fixed::ZERO;
     };
     let full = Fixed::from_int(units);
-    let (Some(left), Some(total)) = (effect.ticks_left, effect.ticks_total) else {
+    let Some(time) = effect.time else {
         return match profile {
             LiftProfile::ParabolicArc => Fixed::ZERO,
             LiftProfile::Instant | LiftProfile::Ramp(_) => full,
         };
     };
+    let (left, total) = (time.left, time.total);
     let total_ticks = total.count();
     let left_ticks = left.count().min(total_ticks);
     let elapsed = total_ticks.saturating_sub(left_ticks);
@@ -1398,10 +1416,10 @@ impl UnitLifts {
                                 return None;
                             };
                             let full = Fixed::from_int(units);
-                            let (Some(left), Some(total)) = (effect.ticks_left, effect.ticks_total)
-                            else {
+                            let Some(time) = effect.time else {
                                 return Some(full);
                             };
+                            let (left, total) = (time.left, time.total);
                             let elapsed = total
                                 .count()
                                 .saturating_sub(left.count().min(total.count()));
@@ -1514,8 +1532,9 @@ fn cyclone_elapsed_ticks(unit: &UnitView) -> Option<u32> {
         if !dotaoss_core::lifts_as_cyclone(effect.id) {
             return None;
         }
-        let left = effect.ticks_left?.count();
-        let total = effect.ticks_total?.count();
+        let time = effect.time?;
+        let left = time.left.count();
+        let total = time.total.count();
         Some(total.saturating_sub(left))
     })
 }
@@ -1668,10 +1687,16 @@ impl World {
         let Some(unit) = view.unit(id) else {
             return false;
         };
-        let ability = unit.channel.map(|channel| channel.ability);
+        let ability = unit
+            .action
+            .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
+            .and_then(|a| match a.inflictor {
+                Some(dotaoss_proto::Inflictor::Ability(id)) => Some(id),
+                _ => None,
+            });
         let mut kinds = dotaoss_core::UNIT_KINDS.iter();
         unit.statuses.bits & dotaoss_proto::StatusFlags::CHANNELLING != 0
-            && if unit.active_item == Some(dotaoss_proto::ItemSlot::TOWN_PORTAL) {
+            && if unit.active_item() == Some(dotaoss_proto::ItemSlot::TOWN_PORTAL) {
                 rules.keeps_teleport
             } else if ability.is_some() && kinds.any(|kind| kind.interact == ability) {
                 rules.keeps_interaction
@@ -1896,7 +1921,7 @@ pub fn collect_perspective_sight(
             continue;
         }
         if include_team(obs.team)
-            && let Some(raw_radius) = obs.vision_radius
+            && let Some(raw_radius) = obs.own.as_ref().map(|own| own.vision_radius)
         {
             let pit_blind = dotaoss_core::unit_definition(
                 map,
@@ -1982,6 +2007,7 @@ mod tests {
             caster,
             ability,
             point: None,
+            aim_end: None,
             target: None,
             facing: None,
             level: None,
@@ -2171,7 +2197,7 @@ mod tests {
 
     #[test]
     fn unit_visual_lift_and_cyclone_spin_cover_forced_perch_and_flight() {
-        use dotaoss_proto::{AbilityId, EffectView, ForcedPhase, ForcedView, Ticks, UnitKind};
+        use dotaoss_proto::{EffectView, ForcedPhase, ForcedView, Ticks, UnitKind};
         let rate = TickRate::new(30).unwrap();
         let mut unit = test_unit(
             EntityId::new(1, 1),
@@ -2201,7 +2227,6 @@ mod tests {
             .expect("arc lift row");
 
         unit.forced = Some(ForcedView {
-            ability: AbilityId(0),
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(520),
             inflictor: None,
@@ -2210,19 +2235,18 @@ mod tests {
 
         unit.forced = None;
         unit.effects.push(EffectView {
+            key: 0,
             id: perch_id,
             caster: Some(unit.id),
             inflictor: None,
             stacks: None,
-            ticks_left: None,
-            ticks_total: None,
+            time: None,
             effective_controls: 0,
         });
         assert_eq!(unit_visual_lift(&unit, rate), Fixed::from_int(perch_h));
 
         // Forced height takes max with effect lift without double-stacking.
         unit.forced = Some(ForcedView {
-            ability: AbilityId(0),
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(100),
             inflictor: None,
@@ -2233,18 +2257,21 @@ mod tests {
         unit.forced = None;
         unit.effects.clear();
         unit.effects.push(EffectView {
+            key: 0,
             id: ramp_id,
             caster: Some(unit.id),
             inflictor: None,
             stacks: None,
-            ticks_left: Some(Ticks::new(240)),
-            ticks_total: Some(Ticks::new(240)),
+            time: Some(dotaoss_proto::CooldownView {
+                left: Ticks::new(240),
+                total: Ticks::new(240),
+            }),
             effective_controls: 0,
         });
         let lift_t0 = unit_visual_lift(&unit, rate);
-        unit.effects[0].ticks_left = Some(Ticks::new(236)); // 4 ticks (~0.13s) elapsed
+        unit.effects[0].time.as_mut().unwrap().left = Ticks::new(236); // 4 ticks (~0.13s) elapsed
         let lift_mid = unit_visual_lift(&unit, rate);
-        unit.effects[0].ticks_left = Some(Ticks::new(220)); // 20 ticks (>0.3s) elapsed
+        unit.effects[0].time.as_mut().unwrap().left = Ticks::new(220); // 20 ticks (>0.3s) elapsed
         let lift_full = unit_visual_lift(&unit, rate);
         assert_eq!(lift_t0, Fixed::ZERO);
         assert!(lift_mid > Fixed::ZERO && lift_mid < Fixed::from_int(ramp_h));
@@ -2252,12 +2279,14 @@ mod tests {
 
         // Parabolic arc leaps peak at midpoint and touch down cleanly at endpoints.
         unit.effects[0].id = arc_id;
-        unit.effects[0].ticks_total = Some(Ticks::new(20));
-        unit.effects[0].ticks_left = Some(Ticks::new(20));
+        unit.effects[0].time = Some(dotaoss_proto::CooldownView {
+            left: Ticks::new(20),
+            total: Ticks::new(20),
+        });
         assert_eq!(unit_visual_lift(&unit, rate), Fixed::ZERO);
-        unit.effects[0].ticks_left = Some(Ticks::new(10));
+        unit.effects[0].time.as_mut().unwrap().left = Ticks::new(10);
         assert_eq!(unit_visual_lift(&unit, rate), Fixed::from_int(arc_h));
-        unit.effects[0].ticks_left = Some(Ticks::new(0));
+        unit.effects[0].time.as_mut().unwrap().left = Ticks::new(0);
         assert_eq!(unit_visual_lift(&unit, rate), Fixed::ZERO);
 
         // Cyclone spin is anchored to cyclone elapsed time (0 offset at lift-off) and spins 2 rev/s.
@@ -2267,12 +2296,15 @@ mod tests {
             .expect("cyclone effect");
         unit.effects.clear();
         unit.effects.push(EffectView {
+            key: 0,
             id: cyc_id,
             caster: Some(unit.id),
             inflictor: None,
             stacks: None,
-            ticks_left: Some(Ticks::new(75)),
-            ticks_total: Some(Ticks::new(75)),
+            time: Some(dotaoss_proto::CooldownView {
+                left: Ticks::new(75),
+                total: Ticks::new(75),
+            }),
             effective_controls: 0,
         });
         assert!(is_cycloned(&unit));
@@ -2334,6 +2366,11 @@ mod tests {
             unit.effects = effects;
             let view = Arc::new(WorldView {
                 tick: Tick::new(tick),
+                clock: dotaoss_proto::MatchClock {
+                    game: tick as i32,
+                    day: Ticks::new(tick),
+                    ..dotaoss_proto::MatchClock::default()
+                },
                 units: vec![unit],
                 ..WorldView::default()
             });
@@ -2360,12 +2397,15 @@ mod tests {
 
             let timed = |left: u32, total: u32| {
                 vec![EffectView {
+                    key: 0,
                     id: effect_id,
                     caster: Some(hero_id),
                     inflictor: None,
                     stacks: None,
-                    ticks_left: Some(Ticks::new(left)),
-                    ticks_total: Some(Ticks::new(total)),
+                    time: Some(dotaoss_proto::CooldownView {
+                        left: Ticks::new(left),
+                        total: Ticks::new(total),
+                    }),
                     effective_controls: 0,
                 }]
             };
@@ -2421,12 +2461,12 @@ mod tests {
         assert_eq!(push_lift(&mut world, 1, vec![]), Fixed::ZERO);
         let untimed = || {
             vec![EffectView {
+                key: 0,
                 id: arctic_id,
                 caster: Some(hero_id),
                 inflictor: None,
                 stacks: None,
-                ticks_left: None,
-                ticks_total: None,
+                time: None,
                 effective_controls: 0,
             }]
         };
@@ -2486,6 +2526,11 @@ mod tests {
             unit.pos = Vec2::from_ints(x, 0);
             WorldView {
                 tick: Tick::new(tick),
+                clock: dotaoss_proto::MatchClock {
+                    game: tick as i32,
+                    day: dotaoss_proto::Ticks::new(tick),
+                    ..dotaoss_proto::MatchClock::default()
+                },
                 units: vec![unit],
                 ..WorldView::default()
             }
@@ -2567,20 +2612,18 @@ mod tests {
 
     #[test]
     fn nothing_moves_between_two_snapshots_with_a_pause_or_a_turn_of_the_game_clock_in_between() {
-        use dotaoss_proto::{ClockShift, PauseView, Ticks};
+        use dotaoss_proto::{PauseView, Ticks};
         let paused = four_ticks_apart(|earlier, _| {
             earlier.pause = Some(PauseView {
                 paused_by: None,
                 resume_countdown: Ticks::ZERO,
                 unpause_lock: Ticks::ZERO,
             });
+            earlier.clock.paused = true;
         });
         assert_eq!(after_each_tick(&paused), [(0, 333_333); 4]);
         let turned = four_ticks_apart(|_, later| {
-            later.clock = Some(ClockShift {
-                game: Ticks::new(900),
-                day: Ticks::ZERO,
-            });
+            later.clock.game += 900;
         });
         assert_eq!(after_each_tick(&turned), [(0, 333_333); 4]);
     }
@@ -2791,8 +2834,14 @@ mod tests {
         let mut world = World::start(&start, at_ms(0));
         let mut marks = |seconds: u32| {
             let ms = u64::from(seconds) * 1000;
+            let tick = seconds * u32::from(TickRate::DOTA.per_second());
             let view = WorldView {
-                tick: Tick::new(seconds * u32::from(TickRate::DOTA.per_second())),
+                tick: Tick::new(tick),
+                clock: dotaoss_proto::MatchClock {
+                    game: tick as i32,
+                    day: dotaoss_proto::Ticks::new(tick),
+                    ..dotaoss_proto::MatchClock::default()
+                },
                 viewer: None,
                 ..WorldView::default()
             };
@@ -2841,6 +2890,11 @@ mod tests {
             let ms = u64::from(tick) * 1000 / u64::from(hz);
             let view = WorldView {
                 tick: Tick::new(tick),
+                clock: dotaoss_proto::MatchClock {
+                    game: tick as i32 - pregame as i32,
+                    day: dotaoss_proto::Ticks::new(tick),
+                    ..dotaoss_proto::MatchClock::default()
+                },
                 viewer: None,
                 ..WorldView::default()
             };
@@ -2946,6 +3000,7 @@ mod tests {
         let tell = |world: &mut World, seconds: u32, fell_at: Option<u32>, radiant: bool| {
             let tick = fell + seconds * hz;
             let lair = LairView {
+                objective: dotaoss_proto::ObjectiveKind::Roshan,
                 lair: 0,
                 fell_at: fell_at.map(Tick::new),
                 alive_known_by: SeenBy {
@@ -2957,6 +3012,11 @@ mod tests {
             };
             let view = WorldView {
                 tick: Tick::new(tick),
+                clock: dotaoss_proto::MatchClock {
+                    game: tick as i32,
+                    day: dotaoss_proto::Ticks::new(tick),
+                    ..dotaoss_proto::MatchClock::default()
+                },
                 viewer,
                 lairs: vec![lair],
                 ..WorldView::default()
@@ -3002,32 +3062,23 @@ mod tests {
             hero,
             unit,
             level: 6,
-            xp: 2000,
-            gold: Some(2500),
-            stash: None,
-            kit: None,
             kills: 1,
             deaths: 0,
             assists: 0,
             respawn_left: dotaoss_proto::Ticks::ZERO,
-            creep_score: None,
             seen_at: None,
-            backpack: None,
             bought_back_at: None,
-            buyback: Some(dotaoss_proto::BuybackView {
-                cost: 500,
-                ready_at: Tick::ZERO,
-                respawn_penalty: dotaoss_proto::Ticks::ZERO,
-            }),
-            upgrades: None,
-            scepter_active: None,
-            current_net_worth: None,
-            courier_bag: None,
-            courier_respawn_left: None,
-            reliable_gold: None,
             abandoned: false,
-            death_time: None,
-            neutral_offer: None,
+            connected: true,
+            own: Some(dotaoss_proto::OwnPlayerView {
+                xp: 2000,
+                gold: 2500,
+                buyback: dotaoss_proto::BuybackView {
+                    ready_at: Tick::ZERO,
+                    respawn_penalty: dotaoss_proto::Ticks::ZERO,
+                },
+                ..dotaoss_proto::OwnPlayerView::default()
+            }),
         }
     }
 
@@ -3056,13 +3107,11 @@ mod tests {
             attack_range: Fixed::ZERO,
             attack_time: dotaoss_proto::GameSpan::ZERO,
             attack_point: dotaoss_proto::GameSpan::ZERO,
-            attack_speed: 100,
+            attack_speed: Fixed::from_int(100),
             armor: Fixed::ZERO,
             magic_resist: Fixed::ZERO,
             collision: Fixed::ZERO,
             bound: Fixed::ZERO,
-            vision_radius: None,
-            true_sight_radius: None,
             statuses: StatusFlags::default(),
             attributes: Attributes::ZERO,
             primary: None,
@@ -3078,35 +3127,27 @@ mod tests {
             mana_regen: Fixed::ZERO,
             town_portal: None,
             neutral_creep: None,
-            cast: None,
-            queue: Vec::new(),
             status_resist: Fixed::ZERO,
             evasion: Fixed::ZERO,
             seen_by: None,
             hit_health: None,
             vision_grant: None,
-            cast_rates: None,
             gathering: None,
             lit_for: None,
             forced: None,
-            channel: None,
             creep_tier: None,
-            action_phase: None,
-            attack_speed_fraction: 0,
-            ability_layout_epoch: 0,
-            active_item: None,
-            controllable_by: None,
+            action: None,
             neutral: None,
             is_illusion: false,
-            model_team_override: None,
             barriers: Vec::new(),
             activity: ActivityView::default(),
             summoned_by: None,
-            control_host: None,
+            host: None,
             template: None,
             objective_ready: None,
-            deny: None,
-            hidden_abilities: Vec::new(),
+            look: 0,
+            upgrades: dotaoss_proto::UnitUpgrades::default(),
+            own: None,
         }
     }
 
@@ -3115,17 +3156,15 @@ mod tests {
             id,
             level: Some(level),
             max_level: 3,
-            cooldown_left: dotaoss_proto::Ticks::ZERO,
-            mana_cost: Some(100),
-            range: Some(400),
             aim: dotaoss_proto::Aim::Own,
             passive: false,
             on: false,
-            learnable: Some(false),
-            charges: 0,
-            charge_restore_left: dotaoss_proto::Ticks::ZERO,
-            visible: true,
-            enabled: Some(true),
+            own: Some(dotaoss_proto::OwnAbilityView {
+                mana_cost: 100,
+                range: Some(400),
+                enabled: true,
+                ..dotaoss_proto::OwnAbilityView::default()
+            }),
         }
     }
 
@@ -3152,6 +3191,11 @@ mod tests {
             let ms = u64::from(tick) * 1000 / u64::from(hz);
             let view = WorldView {
                 tick: Tick::new(tick),
+                clock: dotaoss_proto::MatchClock {
+                    game: tick as i32 - pregame as i32,
+                    day: dotaoss_proto::Ticks::new(tick),
+                    ..dotaoss_proto::MatchClock::default()
+                },
                 viewer: None,
                 units,
                 ..WorldView::default()
@@ -3190,21 +3234,15 @@ mod tests {
         let aegis = ItemView {
             id: ItemId::AEGIS,
             charges: None,
-            cooldown_left: dotaoss_proto::Ticks::ZERO,
-            mute_left: dotaoss_proto::Ticks::ZERO,
             mode: None,
-            mana_cost: 0,
-            range: 0,
             aim: None,
             owner: SlotId::of::<0>(),
-            selling: None,
             dispenser: None,
-            locked: None,
-            disassembly: None,
             rune: None,
             expires_in: Some(dotaoss_proto::Ticks::new(300 * hz)),
             level: 1,
-            sell_price: None,
+            on: None,
+            own: Some(dotaoss_proto::OwnItemView::default()),
         };
         let carrier = test_unit(
             EntityId::new(1, 1),

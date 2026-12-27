@@ -407,7 +407,7 @@ fn the_shop_of_the_demo_serves_the_players_own_hero_while_its_illusion_is_select
     let holds = |unit: &UnitView| {
         let mut items = unit.items.iter().flatten();
         let has_branch = items.any(|held| held.id == item("item_branches"));
-        (has_branch, unit.neutral.map(|held| held.artifact))
+        (has_branch, unit.neutral.and_then(|held| held.artifact))
     };
     expect(
         holds(&own[0]),
@@ -498,7 +498,10 @@ fn the_shop_of_the_demo_has_the_selected_hero_hold_any_neutral_item() {
         take(&mut screen, "item_chipped_vest", Some(1));
         expect(
             held(&screen).0,
-            Expected::contract("the hero holds the artifact", item("item_chipped_vest")),
+            Expected::contract(
+                "the hero holds the artifact",
+                Some(item("item_chipped_vest")),
+            ),
         );
         take(&mut screen, "item_enhancement_brawny", Some(1));
         let brawny = item("item_enhancement_brawny");
@@ -506,7 +509,7 @@ fn the_shop_of_the_demo_has_the_selected_hero_hold_any_neutral_item() {
             held(&screen),
             Expected::contract(
                 "an enchantment joins the artifact",
-                (item("item_chipped_vest"), Some((brawny, 1))),
+                (Some(item("item_chipped_vest")), Some((brawny, 1))),
             ),
         );
         take(&mut screen, "item_psychic_headband", Some(2));
@@ -514,7 +517,7 @@ fn the_shop_of_the_demo_has_the_selected_hero_hold_any_neutral_item() {
             held(&screen),
             Expected::contract(
                 "another artifact keeps the enchantment, as good as its tier has it",
-                (item("item_psychic_headband"), Some((brawny, 2))),
+                (Some(item("item_psychic_headband")), Some((brawny, 2))),
             ),
         );
         let slot = place(screen.ui(), &["inventory_neutral_slot"]);
@@ -769,9 +772,9 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
     let t4_art_id = dotaoss_core::NEUTRAL_CRAFTING.tiers[3].artifact_pools[0].artifacts[0].item;
     let t4_art_key = dotaoss_core::item_def(t4_art_id).unwrap().key;
     take(&mut screen, t4_art_key, Some(4));
-    let before_incompat_ench = hero(&screen, HeroId::AXE).neutral.map(|n| n.artifact);
+    let before_incompat_ench = hero(&screen, HeroId::AXE).neutral.and_then(|n| n.artifact);
     take(&mut screen, "item_enhancement_brawny", Some(1));
-    let after_incompat_ench = hero(&screen, HeroId::AXE).neutral.map(|n| n.artifact);
+    let after_incompat_ench = hero(&screen, HeroId::AXE).neutral.and_then(|n| n.artifact);
 
     // Part D: `.NeutralChoiceSelected` parity with Dota 7029.
     // In `ALL` view, ZERO `.NeutralChoiceSelected` highlight; when filtering by Axe (who crafted),
@@ -811,7 +814,7 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
                 reset_to_all_when_removed,
             ),
             (
-                after_ench_on_empty.is_none(),
+                after_ench_on_empty.and_then(|n| n.artifact).is_none(),
                 after_t2_art_keeps_t4_ench,
                 before_incompat_ench == Some(t4_art_id) && after_incompat_ench == Some(t4_art_id),
             ),
@@ -831,7 +834,7 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
                 (
                     true,
                     Some((
-                        item("item_psychic_headband"),
+                        Some(item("item_psychic_headband")),
                         Some((item("item_enhancement_timeless"), 1)),
                     )),
                     true,
@@ -1421,8 +1424,8 @@ mod chromium {
                 item: item("item_pipe"),
             }),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
-                artifact: item("item_safety_bubble"),
+                tier: Some(dotaoss_proto::CheatNeutralTier::of::<2>()),
+                artifact: Some(item("item_safety_bubble")),
                 enchantment: None,
                 curio_boost: false,
             }),
@@ -1461,8 +1464,8 @@ mod chromium {
             DuelStep::key("Escape"),
             DuelStep::Wait(6),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
-                artifact: item("item_psychic_headband"),
+                tier: Some(dotaoss_proto::CheatNeutralTier::of::<2>()),
+                artifact: Some(item("item_psychic_headband")),
                 enchantment: None,
                 curio_boost: false,
             }),
@@ -1478,9 +1481,16 @@ mod chromium {
             DuelStep::click_panel(&["SpawnAllyButton"]),
             DuelStep::Wait(10),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
-                artifact: item("item_chipped_vest"),
-                enchantment: Some(item("item_enhancement_timeless")),
+                tier: Some(dotaoss_proto::CheatNeutralTier::of::<4>()),
+                artifact: Some(item("item_chipped_vest")),
+                enchantment: Some(dotaoss_proto::NeutralEnchantmentView {
+                    item: item("item_enhancement_timeless"),
+                    level: dotaoss_core::neutral_enchantment_level(
+                        4,
+                        item("item_enhancement_timeless"),
+                    )
+                    .expect("timeless level"),
+                }),
                 curio_boost: false,
             }),
             DuelStep::Wait(10),
@@ -1870,9 +1880,16 @@ mod chromium {
                 item: item("item_octarine_core"),
             }),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
-                artifact: item("item_psychic_headband"),
-                enchantment: Some(item("item_enhancement_feverish")),
+                tier: Some(dotaoss_proto::CheatNeutralTier::of::<4>()),
+                artifact: Some(item("item_psychic_headband")),
+                enchantment: Some(dotaoss_proto::NeutralEnchantmentView {
+                    item: item("item_enhancement_feverish"),
+                    level: dotaoss_core::neutral_enchantment_level(
+                        4,
+                        item("item_enhancement_feverish"),
+                    )
+                    .expect("feverish level"),
+                }),
                 curio_boost: false,
             }),
             DuelStep::Cheat(Cheat::ApplyModifier {
@@ -1974,9 +1991,16 @@ mod chromium {
             }),
             DuelStep::Wait(10),
             DuelStep::Cheat(Cheat::EquipNeutral {
-                tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
-                artifact: item("item_chipped_vest"),
-                enchantment: Some(item("item_enhancement_timeless")),
+                tier: Some(dotaoss_proto::CheatNeutralTier::of::<4>()),
+                artifact: Some(item("item_chipped_vest")),
+                enchantment: Some(dotaoss_proto::NeutralEnchantmentView {
+                    item: item("item_enhancement_timeless"),
+                    level: dotaoss_core::neutral_enchantment_level(
+                        4,
+                        item("item_enhancement_timeless"),
+                    )
+                    .expect("timeless level"),
+                }),
                 curio_boost: false,
             }),
             DuelStep::Wait(10),

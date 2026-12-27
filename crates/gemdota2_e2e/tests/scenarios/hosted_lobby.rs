@@ -153,7 +153,7 @@ fn play(drafted: LocalConfig) -> Match {
 fn gold(session: &mut Match, now: u64) -> Option<i32> {
     let shown = session.snapshot(at(now));
     let frame = shown.frame.as_ref()?;
-    frame.players().iter().find_map(|player| player.gold)
+    frame.players().iter().find_map(|player| player.gold())
 }
 
 #[test]

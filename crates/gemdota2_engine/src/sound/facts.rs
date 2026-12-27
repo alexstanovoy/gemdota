@@ -13,7 +13,7 @@ use alloc::{
 };
 use dotaoss_proto::{
     AbilityId, EntityId, EventKind, Fixed, FlightEnd, Inflictor, ItemId, ObjectiveKind, SlotId,
-    Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    Team, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{
     Audience, AudioEngine, End, Error, HookId, Key, Origin, Origins, Perspective, Point, Request,
@@ -97,7 +97,7 @@ impl Soundtrack {
                 digest: &digest,
                 game_tick,
                 second: i64::from(self.hz.get()),
-                night: night(view, game_tick),
+                night: night(view, context.pregame()),
                 base,
                 attachment,
                 seat,
@@ -329,10 +329,11 @@ impl Tick<'_> {
                 at,
                 target,
             } => self.item_used(id, *caster, *item, *at, *target),
-            EventKind::ItemProc {
-                item,
+            EventKind::Proc {
+                inflictor: Inflictor::Item(item),
                 carrier,
                 target,
+                ..
             } => {
                 let origins = self.between(*carrier, *target);
                 let struck = self.desk.item(*item, Trigger::ItemProc);
@@ -957,10 +958,14 @@ impl Tick<'_> {
         let Some(player) = self.seat.and_then(|seat| self.view.player(seat)) else {
             return Ok(());
         };
+        let scepter_active = player
+            .unit
+            .and_then(|id| self.view.unit(id))
+            .is_some_and(|u| u.upgrades.scepter);
         let now = (
-            player.scepter_active.unwrap_or(false),
-            player.upgrades.is_some_and(|u| u.scepter_blessing),
-            player.upgrades.is_some_and(|u| u.shard),
+            scepter_active,
+            player.upgrades().is_some_and(|u| u.scepter_blessing),
+            player.upgrades().is_some_and(|u| u.shard),
         );
         let Some(before) = self.scene.upgrades.replace(now) else {
             return Ok(());
@@ -1012,12 +1017,18 @@ impl Tick<'_> {
 
     fn phases(&mut self, unit: &UnitView) -> Result<(), Error> {
         let origins = self.at_unit(unit.id);
-        if self.scene.entered(unit, UnitActionPhase::AttackWindup) {
+        if self.scene.entered(
+            unit,
+            dotaoss_proto::ActionPhase::AttackWindup,
+            self.view.tick,
+        ) {
             let moment = self.moment_of(unit.id);
             self.unit_role(moment, unit.id, Trigger::PreAttack, Part::Windup, origins)?;
         }
-        if self.scene.entered(unit, UnitActionPhase::CastPoint)
-            && let Some(ability) = unit.cast.and_then(|cast| cast.ability)
+        if self
+            .scene
+            .entered(unit, dotaoss_proto::ActionPhase::CastPoint, self.view.tick)
+            && let Some(Inflictor::Ability(ability)) = unit.action.and_then(|a| a.inflictor)
         {
             // Where it is aimed is not told before it is cast.
             let origins = Origins {
@@ -1044,7 +1055,13 @@ impl Tick<'_> {
             let origins = self.at_unit(unit.id);
             let idle = name(unit).and_then(|n| self.desk.hooks.lookup(Trigger::Idle, n));
             wanted.extend(idle.map(|hook| (Loop::Idle(unit.id), (hook, origins))));
-            let channel = unit.channel.map(|channel| channel.ability);
+            let channel = unit
+                .action
+                .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
+                .and_then(|a| match a.inflictor {
+                    Some(Inflictor::Ability(id)) => Some(id),
+                    _ => None,
+                });
             let hook =
                 channel.zip(channel.and_then(|id| self.desk.ability(id, Trigger::ChannelStart)));
             wanted.extend(hook.map(|(id, hook)| (Loop::Channel(unit.id, id), (hook, origins))));
@@ -1063,14 +1080,17 @@ impl Tick<'_> {
             }
         }
         for zone in &view.ground_zones {
-            let Some(hook) = self.desk.ability(zone.ability, Trigger::ZoneStart) else {
+            let Some((loop_key, sound_at)) = zone_loop_spec(zone) else {
                 continue;
             };
-            let at = [zone.center.x.raw, zone.center.y.raw];
-            let mut twins = (0..).map(|before| Loop::Zone(zone.ability, zone.team, at, before));
-            let cause = twins.find(|cause| !wanted.contains_key(cause));
-            let origins = self.spot(zone.center);
-            wanted.extend(cause.map(|cause| (cause, (hook, origins))));
+            let Loop::Zone(_, ability) = loop_key else {
+                continue;
+            };
+            let Some(hook) = self.desk.ability(ability, Trigger::ZoneStart) else {
+                continue;
+            };
+            let origins = self.spot(sound_at);
+            wanted.insert(loop_key, (hook, origins));
         }
         for missile in &view.projectiles {
             if let Some(hook) = self.desk.flight(missile) {
@@ -1232,21 +1252,21 @@ impl Tick<'_> {
             .into_iter()
             .flat_map(|unit| unit.items.iter().chain(core::iter::once(&unit.town_portal)));
         let dead_held = player
-            .kit
-            .iter()
+            .kit()
+            .into_iter()
             .flat_map(|kit| kit.items.iter().chain(core::iter::once(&kit.town_portal)));
-        let stash = player.stash.iter().flatten();
-        let courier = player.courier_bag.iter().flatten();
+        let stash = player.stash().into_iter().flatten();
+        let courier = player.courier_bag().into_iter().flatten();
         for item in held.chain(dead_held).chain(stash).chain(courier).flatten() {
             let entry = bag.entry(item.id).or_insert((0, None));
             entry.0 += 1;
-            if let Some(price) = item.sell_price.filter(|&price| price > 0) {
+            if let Some(price) = item.sell_price().filter(|&price| price > 0) {
                 entry.1 = Some(entry.1.map_or(price, |cur| cur.min(price)));
             }
         }
-        let has_bag = hero.is_some() || player.kit.is_some();
+        let has_bag = hero.is_some() || player.kit().is_some();
         let before = core::mem::replace(&mut self.scene.bag, bag);
-        let prev_gold = core::mem::replace(&mut self.scene.bag_gold, player.gold);
+        let prev_gold = core::mem::replace(&mut self.scene.bag_gold, player.gold());
         let prev_has_bag = self.scene.bag_has_hero.replace(has_bag);
         // The first look has nothing to compare with, and a missing bag cannot be diffed.
         if prev_has_bag != Some(true) || !has_bag {
@@ -1276,7 +1296,7 @@ impl Tick<'_> {
                 return self.own(Trigger::Interface, "combine", made, Part::Purse);
             }
         }
-        if !any_gained && let Some((prev_gold, now_gold)) = prev_gold.zip(player.gold) {
+        if !any_gained && let Some((prev_gold, now_gold)) = prev_gold.zip(player.gold()) {
             let sold = before.iter().any(|(id, &(old_count, sell_price))| {
                 let now_count = self.scene.bag.get(id).map_or(0, |&(now, _)| now);
                 if now_count >= old_count || dropped.contains(id) || self.digest.used.contains(id) {
@@ -1310,14 +1330,102 @@ fn key(occurrence: u64, part: Part) -> Key {
 }
 
 /// Whether the viewer's sky is dark, by the clock or by an ability that overrides it.
-fn night(view: &WorldView, game_tick: i64) -> bool {
-    match view.time_of_day_override {
-        Some(TimeOfDayOverride::Night) => true,
-        Some(TimeOfDayOverride::Day) => false,
+fn night(view: &WorldView, pregame: u32) -> bool {
+    match view.clock.light {
+        Some(dotaoss_proto::TimeOfDayOverride::Night) => true,
+        Some(dotaoss_proto::TimeOfDayOverride::Day) => false,
         None => {
-            let pregame = i64::from(view.game_tick().index()) - game_tick;
-            let schedule = dotaoss_core::rules::Schedule::of(pregame.max(0) as u32);
+            let schedule = dotaoss_core::rules::Schedule::of(pregame);
             dotaoss_core::time_of_day(view.day_tick().index(), schedule).night
         }
+    }
+}
+
+/// Key and sound origin for a visible ground zone's ambient loop.
+///
+/// Keyed by the viewer-local stable `zone.id` (plus ability) so fog-clipped wall segments whose
+/// visible endpoints slide as the viewer moves keep the exact same loop key without restarting.
+fn zone_loop_spec(zone: &dotaoss_proto::GroundZoneView) -> Option<(Loop, Vec2)> {
+    let Inflictor::Ability(ability) = zone.inflictor else {
+        return None;
+    };
+    let sound_at = match zone.shape {
+        dotaoss_proto::ZoneShape::Wall { end, .. } => Vec2 {
+            x: Fixed {
+                raw: ((i64::from(zone.at.x.raw) + i64::from(end.x.raw)) / 2) as i32,
+            },
+            y: Fixed {
+                raw: ((i64::from(zone.at.y.raw) + i64::from(end.y.raw)) / 2) as i32,
+            },
+        },
+        _ => zone.at,
+    };
+    Some((Loop::Zone(zone.id, ability), sound_at))
+}
+
+#[cfg(test)]
+mod zone_loop_tests {
+    use super::*;
+    use dotaoss_proto::{GroundZoneView, Ticks, ZoneShape};
+
+    #[test]
+    fn shifting_fog_clipped_wall_with_stable_zone_id_keeps_identical_loop_key() {
+        let ability = AbilityId::from_key("jakiro_macropyre").expect("macropyre");
+        let wall = |id: u32, x0: i32, x1: i32| GroundZoneView {
+            id,
+            team: Team::Dire,
+            host: None,
+            inflictor: Inflictor::Ability(ability),
+            at: Vec2::from_ints(x0, 2000),
+            shape: ZoneShape::Wall {
+                end: Vec2::from_ints(x1, 2000),
+                half_width: 250,
+            },
+            remaining: Ticks::ZERO,
+            formation: Ticks::ZERO,
+        };
+
+        let (k0, at0) = zone_loop_spec(&wall(7, 1000, 1600)).expect("first wall");
+        let (k1, at1) = zone_loop_spec(&wall(7, 1200, 2000)).expect("shifted wall");
+        let (k2, at2) = zone_loop_spec(&wall(7, 1450, 2450)).expect("further shifted wall");
+        assert_eq!(k0, Loop::Zone(7, ability));
+        assert_eq!(
+            k0, k1,
+            "shifting wall endpoints must preserve Loop::Zone key"
+        );
+        assert_eq!(
+            k0, k2,
+            "shifting wall endpoints must preserve Loop::Zone key"
+        );
+        assert_eq!(at0, Vec2::from_ints(1300, 2000));
+        assert_eq!(at1, Vec2::from_ints(1600, 2000));
+        assert_eq!(at2, Vec2::from_ints(1950, 2000));
+
+        // Two distinct zones at identical geometry still produce distinct keys.
+        let (other_key, other_at) = zone_loop_spec(&wall(8, 1000, 1600)).expect("second wall");
+        assert_ne!(k0, other_key);
+        assert_eq!(other_at, at0);
+    }
+
+    #[test]
+    fn night_uses_authoritative_pregame_even_when_day_clock_is_shifted() {
+        let pregame = 2_700;
+        let half_day =
+            dotaoss_core::time_of_day(pregame, dotaoss_core::rules::Schedule::of(pregame))
+                .ticks_left;
+        // After a time-of-day shift, clock.day advances by one half-day while clock.game stays near 0.
+        let view = WorldView {
+            clock: dotaoss_proto::MatchClock {
+                game: 100,
+                day: Ticks::new(pregame + 100 + half_day),
+                paused: false,
+                light: None,
+            },
+            ..WorldView::default()
+        };
+        assert!(
+            night(&view, pregame),
+            "shifted day clock past first dusk must be recognized as night"
+        );
     }
 }

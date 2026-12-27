@@ -1,7 +1,7 @@
 //! Gold rings for the player it is paid to, whatever it is paid for and however full the purse.
 use super::super::sounds::places::Stage;
 use dotaoss_proto::{
-    EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, RuneKind, SlotId, Team, UnitKind,
+    DeathPose, EntityId, EventKind, GoldWhy, HeroId, Payment, RuneKind, SlotId, Team, UnitKind,
 };
 use gemdota2_assets::dota_7029_constants::LAST_HIT_COINS_PARTICLE;
 use gemdota2_client::Client;
@@ -10,48 +10,49 @@ use gemdota2_testkit::{Expected, expect};
 const COINS: &str = "General.Coins";
 const PLAYER: SlotId = SlotId::of::<0>();
 
-fn award(kind: GoldAwardKind, amount: i32, gross: i32) -> GoldAward {
-    GoldAward {
-        recipient: PLAYER,
+fn paid(to: SlotId, from: Option<EntityId>, why: GoldWhy, amount: i32, gross: i32) -> EventKind {
+    EventKind::Paid {
+        to,
         team: Team::Radiant,
-        kind,
-        amount,
-        gross,
+        from,
+        payment: Payment::Gold { amount, gross, why },
     }
 }
 
-/// A fall that was worth `bounty` to whoever dealt the last blow, or paid out as `awards` say.
+/// A fall (optionally accompanied by payment events).
 fn fall(
     unit: EntityId,
     killer: Option<EntityId>,
-    bounty: Option<u16>,
-    awards: Vec<GoldAward>,
-) -> EventKind {
-    EventKind::Died {
+    denied: bool,
+    pose: Option<DeathPose>,
+    payments: Vec<EventKind>,
+) -> Vec<EventKind> {
+    let mut out = Vec::with_capacity(1 + payments.len());
+    out.push(EventKind::Died {
         unit,
         killer,
-        denied: false,
-        gold: 0,
-        bounty: bounty.map(i32::from),
+        denied,
         assists: 0,
-        awards: (!awards.is_empty()).then(|| Box::new(awards)),
         credited_hero: None,
-        bounty_gross: bounty,
-    }
+        pose,
+        audience: None,
+    });
+    out.extend(payments);
+    out
 }
 
 /// What a quiet seat hears as the last unit on its stage falls.
-fn heard(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> Vec<String> {
+fn heard(kind: UnitKind, events: impl Fn(&Stage, EntityId) -> Vec<EventKind>) -> Vec<String> {
     let mut stage = Stage::open();
     let body = stage.stand(0, stage.enemy.clone(), kind);
     stage.raised([], 3);
-    let event = event(&stage, body);
+    let events = events(&stage, body);
     stage.view().units.pop();
-    stage.raised([event], 20)
+    stage.raised(events, 20)
 }
 
-fn rings(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usize {
-    let heard = heard(kind, event);
+fn rings(kind: UnitKind, events: impl Fn(&Stage, EntityId) -> Vec<EventKind>) -> usize {
+    let heard = heard(kind, events);
     heard.iter().filter(|name| *name == COINS).count()
 }
 
@@ -60,7 +61,7 @@ const ALLY: u32 = 1;
 const ENEMY: u32 = 2;
 
 /// How many times coins fly up as the last unit on a quiet stage falls.
-fn throws(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usize {
+fn throws(kind: UnitKind, events: impl Fn(&Stage, EntityId, DeathPose) -> Vec<EventKind>) -> usize {
     let mut stage = Stage::open();
     // The match has one player of each side.
     let mut ally = stage.view().players[0].clone();
@@ -77,15 +78,13 @@ fn throws(kind: UnitKind, event: impl Fn(&Stage, EntityId) -> EventKind) -> usiz
     }
     let body = stage.stand(3, stage.enemy.clone(), kind);
     stage.raised([], 3);
-    let event = event(&stage, body);
     let fallen = stage.view().units.pop().expect("who falls");
-    let lies = EventKind::UnitDeathPose {
-        unit: body,
+    let pose = DeathPose {
         at: fallen.pos,
         facing: fallen.facing,
-        audience: None,
     };
-    stage.tell([lies, event]);
+    let events = events(&stage, body, pose);
+    stage.tell(events);
     coins_in_the_air(&stage.ear.client)
 }
 
@@ -107,7 +106,15 @@ const CREEPS: [UnitKind; 5] = [
 /// Build 7029 throws them for these alone, on a fall that the player themself brought about.
 #[test]
 fn coins_fly_up_once_from_every_kind_of_creep_the_player_hits_last() {
-    let last_hit = |stage: &Stage, body| fall(body, Some(stage.hero.id), Some(41), vec![]);
+    let last_hit = |stage: &Stage, body, pose| {
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            Some(pose),
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 41, 41)],
+        )
+    };
     let thrown = CREEPS.map(|kind| throws(kind, last_hit));
     expect(
         thrown,
@@ -117,24 +124,33 @@ fn coins_fly_up_once_from_every_kind_of_creep_the_player_hits_last() {
 
 #[test]
 fn no_coins_fly_up_from_a_deny_a_hero_a_building_or_what_others_kill() {
-    let last_hit = |stage: &Stage, body| fall(body, Some(stage.hero.id), Some(41), vec![]);
-    let deny = |stage: &Stage, body| {
-        let mut denied = last_hit(stage, body);
-        if let EventKind::Died { denied, .. } = &mut denied {
-            *denied = true;
-        }
-        denied
+    let last_hit = |stage: &Stage, body, pose| {
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            Some(pose),
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 41, 41)],
+        )
     };
-    let hero_kill = |stage: &Stage, body| {
-        let own = award(GoldAwardKind::KillBounty, 240, 240);
-        fall(body, Some(stage.hero.id), Some(240), vec![own])
+    let deny =
+        |stage: &Stage, body, pose| fall(body, Some(stage.hero.id), true, Some(pose), vec![]);
+    let hero_kill = |stage: &Stage, body, pose| {
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            Some(pose),
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 240, 240)],
+        )
     };
-    let by_a_tower = |stage: &Stage, body| fall(body, Some(stage.tower), Some(41), vec![]);
+    let by_a_tower =
+        |stage: &Stage, body, pose| fall(body, Some(stage.tower), false, Some(pose), vec![]);
     let by_another = |index: u32| {
         let killer = Some(EntityId::side(1000 + index));
-        move |_: &Stage, body| fall(body, killer, Some(41), vec![])
+        move |_: &Stage, body, pose| fall(body, killer, false, Some(pose), vec![])
     };
-    let by_itself = |_: &Stage, body| fall(body, None, Some(41), vec![]);
+    let by_itself = |_: &Stage, body, pose| fall(body, None, false, Some(pose), vec![]);
     let falls = [
         ("a deny", throws(UnitKind::CreepMelee, deny)),
         (
@@ -167,51 +183,64 @@ fn no_coins_fly_up_from_a_deny_a_hero_a_building_or_what_others_kill() {
 
 #[test]
 fn everything_that_pays_the_player_rings_once() {
-    let last_hit = |stage: &Stage, body| fall(body, Some(stage.hero.id), Some(41), vec![]);
+    let last_hit = |stage: &Stage, body| {
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            None,
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 41, 41)],
+        )
+    };
     let kill = |stage: &Stage, body| {
-        let own = award(GoldAwardKind::KillBounty, 240, 240);
-        fall(body, Some(stage.hero.id), Some(240), vec![own])
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            None,
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 240, 240)],
+        )
     };
     let assist = |_: &Stage, body| {
-        let share = award(GoldAwardKind::AssistGold, 90, 90);
-        fall(body, None, None, vec![share])
+        fall(
+            body,
+            None,
+            false,
+            None,
+            vec![paid(PLAYER, Some(body), GoldWhy::Assist, 90, 90)],
+        )
     };
     let full_purse = |stage: &Stage, body| {
-        let own = award(GoldAwardKind::KillBounty, 0, 240);
-        let fall = fall(body, Some(stage.hero.id), Some(240), vec![own]);
-        let EventKind::Died {
-            unit,
-            killer,
-            awards,
-            bounty_gross,
-            ..
-        } = fall
-        else {
-            unreachable!("a fall")
-        };
-        EventKind::Died {
-            unit,
-            killer,
-            denied: false,
-            gold: 0,
-            bounty: Some(0),
-            assists: 0,
-            awards,
-            credited_hero: None,
-            bounty_gross,
-        }
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            None,
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 0, 240)],
+        )
     };
-    let bounty_rune = |stage: &Stage, _| EventKind::RuneActivated {
-        unit: stage.hero.id,
-        kind: RuneKind::Bounty,
-        bottled: false,
-        gold: Some(40),
+    let bounty_rune = |stage: &Stage, _| {
+        vec![
+            EventKind::RuneActivated {
+                unit: stage.hero.id,
+                kind: RuneKind::Bounty,
+                bottled: false,
+                gold: Some(40),
+            },
+            paid(PLAYER, None, GoldWhy::Rune, 40, 40),
+        ]
     };
-    let midas = |stage: &Stage, body| EventKind::ItemUsed {
-        caster: Some(stage.hero.id),
-        item: dotaoss_core::item_by_key("item_hand_of_midas").expect("a stock item"),
-        at: None,
-        target: Some(body),
+    let midas = |stage: &Stage, body| {
+        let item = dotaoss_core::item_by_key("item_hand_of_midas").expect("a stock item");
+        vec![
+            EventKind::ItemUsed {
+                caster: Some(stage.hero.id),
+                item,
+                at: None,
+                target: Some(body),
+            },
+            paid(PLAYER, Some(body), GoldWhy::Item(item), 160, 160),
+        ]
     };
     let sources = [
         ("midas", rings(UnitKind::CreepMelee, midas)),
@@ -236,20 +265,38 @@ fn everything_that_pays_the_player_rings_once() {
 
 #[test]
 fn what_pays_the_player_nothing_does_not_ring_and_a_deny_has_its_own_cue() {
-    let others = |stage: &Stage, body| fall(body, Some(stage.tower), Some(41), vec![]);
-    let free = |stage: &Stage, body| fall(body, Some(stage.hero.id), Some(0), vec![]);
-    let teammate = |stage: &Stage, body| {
-        let own = GoldAward {
-            recipient: SlotId::of::<3>(),
-            ..award(GoldAwardKind::KillBounty, 240, 240)
-        };
-        fall(body, Some(stage.hero.id), None, vec![own])
+    let others = |stage: &Stage, body| fall(body, Some(stage.tower), false, None, vec![]);
+    let free = |stage: &Stage, body| {
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            None,
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 0, 0)],
+        )
     };
-    let enemy_rune = |_: &Stage, body| EventKind::RuneActivated {
-        unit: body,
-        kind: RuneKind::Bounty,
-        bottled: false,
-        gold: Some(40),
+    let teammate = |stage: &Stage, body| {
+        fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            None,
+            vec![paid(
+                SlotId::of::<3>(),
+                Some(body),
+                GoldWhy::KillBounty,
+                240,
+                240,
+            )],
+        )
+    };
+    let enemy_rune = |_: &Stage, body| {
+        vec![EventKind::RuneActivated {
+            unit: body,
+            kind: RuneKind::Bounty,
+            bottled: false,
+            gold: Some(40),
+        }]
     };
     let silent = [
         rings(UnitKind::CreepMelee, others),
@@ -258,11 +305,7 @@ fn what_pays_the_player_nothing_does_not_ring_and_a_deny_has_its_own_cue() {
         rings(UnitKind::Hero, enemy_rune),
     ];
     let deny = heard(UnitKind::CreepMelee, |stage, body| {
-        let mut denied = fall(body, Some(stage.hero.id), None, vec![]);
-        if let EventKind::Died { denied, .. } = &mut denied {
-            *denied = true;
-        }
-        denied
+        fall(body, Some(stage.hero.id), true, None, vec![])
     });
     expect(
         (silent, deny.contains(&"UI.Deny.Melee".to_owned())),
@@ -282,7 +325,14 @@ fn coins_rise_over_the_map_around_them() {
         let quiet = stage.settle();
         // Something that falls out of sight makes no sound of its own.
         let body = EntityId::side(4000 + unseen);
-        stage.raised([fall(body, Some(stage.hero.id), Some(41), vec![])], 20);
+        let events = fall(
+            body,
+            Some(stage.hero.id),
+            false,
+            None,
+            vec![paid(PLAYER, Some(body), GoldWhy::KillBounty, 41, 41)],
+        );
+        stage.raised(events, 20);
         loud.push(stage.ear.peak > quiet * 1.2 && stage.ear.peak > 1e-2);
     }
     let missed = stage.ear.client.take_unheard();

@@ -19,6 +19,11 @@ fn play(client: &mut Client, seq: u32, action: Action, expected: Order) {
         sent[0].at(),
         Expected::contract("immediate enqueue at input stamp", at),
     );
+    let layout = matches!(
+        expected,
+        Order::Cast { .. } | Order::Learn { .. } | Order::ToggleAuto { .. }
+    )
+    .then_some(0);
     expect(
         sent[0].message(),
         Expected::contract(
@@ -28,6 +33,7 @@ fn play(client: &mut Client, seq: u32, action: Action, expected: Order) {
                 unit: None,
                 order: expected,
                 seen: Some(dotaoss_proto::Tick::new(seen)),
+                layout,
                 queue: dotaoss_proto::QueueMode::Now,
             },
         ),

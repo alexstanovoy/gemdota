@@ -280,8 +280,17 @@ fn come_back(host: &mut Host, right: &mut Client) {
     host.until("the match again", |it| {
         !it.is_link_lost() && matches!(it.phase(), Phase::Starting | Phase::Playing)
     });
+    let next = right.app().latest_tick().map_or(0, |tick| tick.index()) + 1;
     right.act(Input::EndTurn);
-    host.until("a tick again", |it| it.phase() == Phase::Playing);
+    host.until("a tick again", |it| {
+        it.phase() == Phase::Playing
+            && it
+                .client()
+                .session()
+                .app()
+                .latest_tick()
+                .is_some_and(|now| now.index() >= next)
+    });
     let tick = host.tick();
     reach(right, tick);
 }

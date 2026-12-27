@@ -133,7 +133,7 @@ impl Trees {
         let planted = frame.planted_trees().iter();
         Forest {
             felled,
-            planted: planted.map(|&at| planted_tree(at, terrain)).collect(),
+            planted: planted.map(|t| planted_tree(t.pos, terrain)).collect(),
         }
     }
 }

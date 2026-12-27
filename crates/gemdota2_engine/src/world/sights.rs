@@ -88,6 +88,7 @@ struct Missile {
 #[derive(Clone, Copy)]
 struct Moment<'a> {
     view: &'a WorldView,
+    pregame: dotaoss_proto::Ticks,
     rate: TickRate,
 }
 
@@ -95,7 +96,7 @@ impl Moment<'_> {
     /// The tick of the match so many thousandths of a second from now.
     fn after(self, millis: u32) -> u32 {
         let ticks = (millis * u32::from(self.rate.per_second())).div_ceil(1000);
-        self.view.game_tick().index() + ticks
+        self.view.game_tick(self.pregame).index() + ticks
     }
 }
 
@@ -119,10 +120,15 @@ impl Sights {
             || events.iter().any(casts)
     }
 
-    pub fn record(&mut self, view: &WorldView, events: &[EventKind], rate: TickRate) {
-        let now = Moment { view, rate };
+    pub fn record(&mut self, view: &WorldView, pregame: u32, events: &[EventKind], rate: TickRate) {
+        let pregame = dotaoss_proto::Ticks::new(pregame);
+        let now = Moment {
+            view,
+            pregame,
+            rate,
+        };
         self.lights
-            .retain(|light| light.until > view.game_tick().index());
+            .retain(|light| light.until > view.game_tick(pregame).index());
         for event in events {
             match event {
                 EventKind::AbilityCast { .. } => {
@@ -177,9 +183,12 @@ impl Sights {
             Some((missile.team, missile.at, radius, true))
         });
         let covered = view.ground_zones.iter().filter_map(|zone| {
-            let level = level_in(view, zone.team, zone.ability);
-            let radius = units(zone.ability, &OF_GROUND, level)?;
-            Some((zone.team, zone.center, radius, false))
+            let Inflictor::Ability(ability) = zone.inflictor else {
+                return None;
+            };
+            let level = level_in(view, zone.team, ability);
+            let radius = units(ability, &OF_GROUND, level)?;
+            Some((zone.team, zone.at, radius, false))
         });
         let lit = struck.chain(flying).chain(covered);
         let lit = lit.filter(move |&(team, ..)| is_shown(team));

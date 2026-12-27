@@ -119,14 +119,22 @@ fn recording() -> &'static CastsRecording {
                 Client::step(&mut enigma, &mut pudge);
                 let frame = enigma.frame();
                 let obs = frame.hero(SlotId::of::<0>()).expect("enigma").observation();
+                let now_tick = dotaoss_proto::Tick::new(frame.header().tick);
                 if windup_tick.is_none()
-                    && obs.cast.and_then(|c| c.ability) == Some(AbilityId::BLACK_HOLE)
+                    && obs.action.is_some_and(|act| {
+                        act.phase == dotaoss_proto::ActionPhase::CastPoint
+                            && act.inflictor
+                                == Some(dotaoss_proto::Inflictor::Ability(AbilityId::BLACK_HOLE))
+                    })
                 {
                     windup_tick = Some(frame.header().tick);
                 }
                 if channel_tick.is_none()
-                    && obs.channel.is_some_and(|ch| {
-                        ch.ability == AbilityId::BLACK_HOLE && ch.elapsed.count() >= 18
+                    && obs.action.is_some_and(|act| {
+                        act.phase == dotaoss_proto::ActionPhase::Channel
+                            && act.inflictor
+                                == Some(dotaoss_proto::Inflictor::Ability(AbilityId::BLACK_HOLE))
+                            && act.phase_zero.until(now_tick) >= 18 * dotaoss_proto::Beat::PER_TICK
                     })
                 {
                     channel_tick = Some(frame.header().tick);

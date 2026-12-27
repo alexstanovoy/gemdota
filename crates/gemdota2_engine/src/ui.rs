@@ -22,11 +22,11 @@ use crate::api::{
 use crate::input::{Binding, item_at};
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 pub use bar::{placeholder, told_by_badge};
-use dotaoss_core::rules::TALENT_LEVELS;
+use dotaoss_core::{AlternateAction, rules::TALENT_LEVELS};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, AlternateAction, Audience, Body, DamageKind, EffectView, EntityId,
-    Fixed, Heard, HeroId, Inflictor, ItemId, ItemSlot, ItemView, MapRuleSource, PlayerView, SlotId,
-    Speaker, TalentSlot, Target, Team, UnitView, Vec2,
+    AbilityId, AbilitySlot, Audience, Body, DamageKind, EffectView, EntityId, Fixed, Heard, HeroId,
+    Inflictor, ItemId, ItemSlot, ItemView, MapRuleSource, PlayerView, SlotId, Speaker, TalentSlot,
+    Target, Team, UnitView, Vec2,
 };
 use gemdota2_assets::{CursorKind, HeroScriptMeta};
 use gemdota2_ui::{
@@ -170,11 +170,11 @@ impl Unready {
         let (left, cost) = match slot {
             CastSlot::Ability(slot) => {
                 let ability = actor.abilities.get(usize::from(slot.index()))?;
-                (ability.cooldown_left, ability.mana_cost)
+                (ability.cooldown_left(), ability.mana_cost())
             }
             CastSlot::Item(slot) => {
                 let item = item_at(actor, seat, slot)?;
-                (item.cooldown_left, Some(item.mana_cost))
+                (item.cooldown_left(), Some(item.mana_cost()))
             }
         };
         let cooldown_micros = micros(left.count(), rate).ok().filter(|&left| left > 0);
@@ -801,7 +801,7 @@ impl MatchHud {
         let player = local_seat.and_then(|slot| frame.players().iter().find(|p| p.slot == slot));
         if snap.authority.seat.is_some() && snap.authority.seat == local_seat {
             let local = player.ok_or(Error::InvalidBinding("unknown local seat"))?;
-            if local.gold.is_none() {
+            if local.gold().is_none() {
                 return Err(Error::InvalidBinding("withheld local gold"));
             }
         }
@@ -826,7 +826,7 @@ impl MatchHud {
         if let Some(seat) = inspected_seat {
             let dead_kit = unit
                 .is_none()
-                .then(|| player.and_then(|p| p.kit.as_ref()))
+                .then(|| player.and_then(|p| p.kit()))
                 .flatten();
             self.slots(frame, seat, unit, dead_kit, unit_can_command)?;
         } else {
@@ -1062,7 +1062,7 @@ impl MatchHud {
         let recipient =
             served.map(|(unit, _)| shop::Recipient::new(unit, Some(unit.id) == own_hero));
         let purse = served.map(|(_, buyer)| buyer).or(player);
-        let gold = purse.and_then(|p| p.gold).unwrap_or(0);
+        let gold = purse.and_then(|p| p.gold()).unwrap_or(0);
         self.shop
             .watch_crafters(frame, &self.minimap_icons, &self.item_icons);
         self.shop.sync(
@@ -1120,12 +1120,12 @@ impl MatchHud {
                 frame.rate(),
                 item_art,
             )?
-        } else if let Some(kit) = player.and_then(|p| p.kit.as_ref()) {
+        } else if let Some(kit) = player.and_then(|p| p.kit()) {
             inventory(
                 &kit.items,
                 kit.town_portal.as_ref(),
                 kit.neutral.as_ref(),
-                0,
+                player.and_then(|p| p.kit_mana()).unwrap_or(0),
                 frame.rate(),
                 item_art,
             )?
@@ -1159,7 +1159,7 @@ impl MatchHud {
             .map(UiText::Token);
         let quick_stats = player.map(|p| {
             let (last_hits, denies) = p
-                .creep_score
+                .creep_score()
                 .map_or((0, 0), |score| (score.last_hits, score.denies));
             hud::QuickStats {
                 kills: p.kills,
@@ -1313,49 +1313,72 @@ impl MatchHud {
             let total_ms = u64::from(tp.ticks_total.count()) * 1000 / u64::from(hz);
             let remaining_ms = u64::from(tp.ticks_left.count()) * 1000 / u64::from(hz);
             let icon = actor
-                .channel
-                .and_then(|ch| self.ability_icons.get(&ch.ability).cloned())
+                .action
+                .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
+                .and_then(|a| match a.inflictor {
+                    Some(dotaoss_proto::Inflictor::Ability(id)) => {
+                        self.ability_icons.get(&id).cloned()
+                    }
+                    Some(dotaoss_proto::Inflictor::Item(id)) => self.item_icons.get(&id).cloned(),
+                    _ => None,
+                })
                 .or_else(|| {
                     teleport_item_id(actor).and_then(|id| self.item_icons.get(&id).cloned())
                 });
             return make_channel_bar(icon, remaining_ms, total_ms);
         }
-        // 2. Channeled hero abilities and hidden map objective channels (`ability_capture`,
-        //    `ability_lamp_use`, `twin_gate_portal_warp`).
-        if let Some(ch) = actor.channel {
-            let total_ms = ability_channel_total_ms(frame, actor, ch.ability, hz)?;
-            let elapsed_ms = u64::from(ch.elapsed.count()) * 1000 / u64::from(hz);
-            // Hide instead of sitting stuck at 0.0s if an undisclosed modifier/resistance extended
-            // the channel beyond the resolved duration.
-            if elapsed_ms > total_ms {
-                return None;
-            }
-            return make_channel_bar(
-                self.ability_icons.get(&ch.ability).cloned(),
-                total_ms - elapsed_ms,
-                total_ms,
-            );
-        }
-        // 3. Channeled active items (e.g. Meteor Hammer, Forager's Kit). `UnitView.active_item` is
-        //    only populated on own-side live matches (redacted for enemies and absent in converted
-        //    replays; tracked in DOTAOSS-NEEDS.md).
-        if let Some(phase) = actor.action_phase
-            && phase.phase == dotaoss_proto::UnitActionPhase::Channel
-            && let Some(item_slot) = actor.active_item
+        // 2. Channeled hero abilities, map objective channels (`ability_capture`,
+        //    `ability_lamp_use`, `twin_gate_portal_warp`), and channeled active items
+        //    (e.g. Meteor Hammer, Forager's Kit).
+        if let Some(action) = actor
+            .action
+            .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
-            let item_id = active_item_id(actor, item_slot)?;
-            let total_ms = u64::from(
-                dotaoss_core::item_channel_time(item_id)
-                    .map(|ms| ms.0)
-                    .filter(|&ms| ms > 0)?,
-            );
-            let elapsed_ticks = phase.elapsed.count() / dotaoss_core::BEATS_PER_TICK;
-            let elapsed_ms = u64::from(elapsed_ticks) * 1000 / u64::from(hz);
-            return make_channel_bar(
-                self.item_icons.get(&item_id).cloned(),
-                total_ms.saturating_sub(elapsed_ms),
-                total_ms,
-            );
+            let now = dotaoss_proto::Tick::new(frame.header().tick);
+            let elapsed_ticks = action.phase_zero.until(now) / dotaoss_proto::Beat::PER_TICK;
+            let elapsed_ms = elapsed_ticks * 1000 / u64::from(hz);
+            match action.inflictor {
+                Some(dotaoss_proto::Inflictor::Ability(ability)) => {
+                    let total_ms = ability_channel_total_ms(frame, actor, ability, hz)?;
+                    // Hide instead of sitting stuck at 0.0s if an undisclosed modifier/resistance
+                    // extended the channel beyond the resolved duration.
+                    if elapsed_ms > total_ms {
+                        return None;
+                    }
+                    return make_channel_bar(
+                        self.ability_icons.get(&ability).cloned(),
+                        total_ms - elapsed_ms,
+                        total_ms,
+                    );
+                }
+                Some(dotaoss_proto::Inflictor::Item(item_id)) => {
+                    let total_ms = u64::from(
+                        dotaoss_core::item_channel_time(item_id)
+                            .map(|ms| ms.0)
+                            .filter(|&ms| ms > 0)?,
+                    );
+                    return make_channel_bar(
+                        self.item_icons.get(&item_id).cloned(),
+                        total_ms.saturating_sub(elapsed_ms),
+                        total_ms,
+                    );
+                }
+                _ => {}
+            }
+            if let Some(item_slot) = actor.active_item()
+                && let Some(item_id) = active_item_id(actor, item_slot)
+            {
+                let total_ms = u64::from(
+                    dotaoss_core::item_channel_time(item_id)
+                        .map(|ms| ms.0)
+                        .filter(|&ms| ms > 0)?,
+                );
+                return make_channel_bar(
+                    self.item_icons.get(&item_id).cloned(),
+                    total_ms.saturating_sub(elapsed_ms),
+                    total_ms,
+                );
+            }
         }
         None
     }
@@ -1660,9 +1683,8 @@ impl MatchHud {
             };
             let icon = self.resolve_effect_icon(actor, effect, def.key);
             let duration = effect
-                .ticks_left
-                .zip(effect.ticks_total)
-                .and_then(|(left, total)| Ratio::fraction(left.count(), total.count()));
+                .time
+                .and_then(|t| Ratio::fraction(t.left.count(), t.total.count()));
             // Dota 7029 displays damage barrier remaining amounts on the health bar overlay, not as
             // a stack badge over the buff icon (Pavise, Pipe, Aphotic Shield, etc.).
             let is_barrier_amount = actor
@@ -1882,9 +1904,9 @@ impl MatchHud {
             if let Some((slot, a)) = visible {
                 let level = a.level.unwrap_or(0);
                 let learned = level > 0;
-                let cost = a.mana_cost.unwrap_or(0);
+                let cost = a.mana_cost().unwrap_or(0);
                 let displayed_cost = if learned { cost } else { 0 };
-                let can_level_up = can_command && actor.is_some() && a.learnable == Some(true);
+                let can_level_up = can_command && actor.is_some() && a.learnable() == Some(true);
                 let by_key = learned && !a.passive || self.learn_held && can_level_up;
                 let hotkey = if by_key && can_command && actor.is_some() {
                     let is_ult = dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate);
@@ -1920,7 +1942,7 @@ impl MatchHud {
                 });
                 self.abilities.push(hud::AbilitySlot {
                     content: hud::AbilityId::new(u32::from(a.id.0) + 1),
-                    enabled: actor.is_some() && !a.passive && a.enabled != Some(false),
+                    enabled: actor.is_some() && !a.passive && a.enabled() != Some(false),
                     passive: a.passive,
                     learned,
                     level,
@@ -1932,14 +1954,26 @@ impl MatchHud {
                     mana_cost: displayed_cost
                         .try_into()
                         .map_err(|_| Error::Limit("ability mana cost"))?,
-                    cooldown: cooldown(a.cooldown_left.count(), frame.rate())?,
-                    charges: (a.charges > 0 || !a.charge_restore_left.is_zero())
-                        .then_some(u16::from(a.charges)),
+                    cooldown: cooldown_view(a.cooldown(), frame.rate())?,
+                    charges: (a.charges() > 0 || !a.charge_restore_left().is_zero())
+                        .then_some(u16::from(a.charges())),
                     other_charges: None,
-                    recharge: actor
-                        .and_then(|unit| tooltip::charge_period(a, unit, &upgrades, frame.rate()))
-                        .map(|period| recharge(a.charge_restore_left.count(), period, frame.rate()))
-                        .transpose()?,
+                    recharge: if let Some(cd) = a.charge_restore() {
+                        Some(recharge(
+                            cd.left.count(),
+                            cd.total.count().max(cd.left.count()),
+                            frame.rate(),
+                        )?)
+                    } else {
+                        actor
+                            .and_then(|unit| {
+                                tooltip::charge_period(a, unit, &upgrades, frame.rate())
+                            })
+                            .map(|period| {
+                                recharge(a.charge_restore_left().count(), period, frame.rate())
+                            })
+                            .transpose()?
+                    },
                     icon: match bar::placeholder(hero, slot) {
                         Some(key) if bar::is_empty(a) => self.placeholder_icons.get(key),
                         _ => self.ability_icons.get(&a.id),
@@ -2493,26 +2527,40 @@ fn recharge(left: u32, period: u32, rate: TickRate) -> Result<hud::Cooldown, Err
     })
 }
 
-/// That of an item. The simulator tells how many charges are there and not when the next one comes,
-/// so that until they are all there the ring stays open.
+/// That of an item, reading exact own-side `recharge_left` when disclosed and falling back to
+/// the static period when hidden on an enemy unit.
 fn item_recharge(value: &ItemView, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> {
     let restore = dotaoss_core::item_def(value.id).and_then(tooltip::item_charge_restore);
     let Some(((max_charges, period), charges)) = restore.zip(value.charges) else {
         return Ok(None);
     };
-    let left = if charges < max_charges { period } else { 0 };
+    let left = if charges < max_charges {
+        let own_left = value.recharge_left().count();
+        if own_left > 0 { own_left } else { period }
+    } else {
+        0
+    };
     recharge(left, period, rate).map(Some)
 }
 
-fn cooldown(ticks: u32, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> {
-    if ticks == 0 {
+fn cooldown_view(
+    cd: Option<dotaoss_proto::CooldownView>,
+    rate: TickRate,
+) -> Result<Option<hud::Cooldown>, Error> {
+    let Some(cd) = cd else {
+        return Ok(None);
+    };
+    if cd.left.is_zero() {
         return Ok(None);
     }
-    // The pin discloses remaining time alone. Zero denominator leaves the
-    // radial fill unbound while retaining the independently known digits.
+    let duration_micros = if cd.total.is_zero() {
+        0
+    } else {
+        micros(cd.total.count().max(cd.left.count()), rate)?
+    };
     Ok(Some(hud::Cooldown {
-        remaining_micros: micros(ticks, rate)?,
-        duration_micros: 0,
+        remaining_micros: micros(cd.left.count(), rate)?,
+        duration_micros,
     }))
 }
 
@@ -2523,10 +2571,11 @@ fn item_slot(
     rate: TickRate,
     art: ItemArt<'_>,
 ) -> Result<hud::ItemSlot, Error> {
+    let mana_cost = value.mana_cost();
     Ok(hud::ItemSlot {
         content: hud::ItemId::new(u32::from(value.id.0) + 1),
         icon: art.icon_of(value).cloned(),
-        cooldown: cooldown(value.cooldown_left.count(), rate)?,
+        cooldown: cooldown_view(value.cooldown(), rate)?,
         charges: value.charges.map(u16::from),
         other_charges: value.dispenser.map(|wards| {
             u16::from(match wards.sentry_active {
@@ -2536,11 +2585,10 @@ fn item_slot(
         }),
         recharge: item_recharge(value, rate)?,
         passive: value.aim.is_none(),
-        mana_cost: value
-            .mana_cost
+        mana_cost: mana_cost
             .try_into()
             .map_err(|_| Error::Limit("item mana cost"))?,
-        insufficient_mana: value.mana_cost > unit_mana,
+        insufficient_mana: mana_cost > unit_mana,
         learned: true,
         ..Default::default()
     })
@@ -2568,14 +2616,16 @@ fn inventory(
         if let Some(as_item) = dotaoss_core::admission::neutral_as_item(*neutral, SlotId::of::<0>())
         {
             slots.neutral = item(&as_item)?;
-            slots.neutral.selected = neutral.active
-                && dotaoss_core::item_def(neutral.artifact)
-                    .is_some_and(|def| def.behavior.has(dotaoss_core::Behavior::TOGGLE));
-        } else {
-            slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
-            slots.neutral.icon = art.icons.get(&neutral.artifact).cloned();
+            slots.neutral.selected = neutral.active()
+                && neutral.artifact.is_some_and(|artifact| {
+                    dotaoss_core::item_def(artifact)
+                        .is_some_and(|def| def.behavior.has(dotaoss_core::Behavior::TOGGLE))
+                });
+        } else if let Some(artifact) = neutral.artifact {
+            slots.neutral.content = hud::ItemId::new(u32::from(artifact.0) + 1);
+            slots.neutral.icon = art.icons.get(&artifact).cloned();
             slots.neutral.learned = true;
-            slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
+            slots.neutral.cooldown = cooldown_view(neutral.cooldown(), rate)?;
         }
     }
     Ok(slots)
@@ -2601,10 +2651,10 @@ pub(crate) struct BuybackState {
 }
 
 pub(crate) fn buyback_state(player: &PlayerView, tick: u32, hz: u32) -> Option<BuybackState> {
-    let bb = player.buyback?;
-    let gold = player.gold?;
-    let refusal =
-        dotaoss_core::buyback_refusal(true, gold, bb.cost, tick, bb.ready_at.index(), false);
+    let bb = player.buyback()?;
+    let gold = player.gold()?;
+    let cost = dotaoss_core::buyback_cost(player.current_net_worth()?);
+    let refusal = dotaoss_core::buyback_refusal(true, gold, cost, tick, bb.ready_at.index(), false);
     let cooldown_seconds = bb
         .ready_at
         .index()
@@ -2612,8 +2662,8 @@ pub(crate) fn buyback_state(player: &PlayerView, tick: u32, hz: u32) -> Option<B
         .div_ceil(hz.max(1))
         .min(u32::from(u16::MAX)) as u16;
     Some(BuybackState {
-        cost: bb.cost,
-        surplus: gold.saturating_sub(bb.cost),
+        cost,
+        surplus: gold.saturating_sub(cost),
         cooldown_seconds,
         ready: refusal.is_ok(),
         not_enough_gold: refusal == Err(dotaoss_proto::RejectReason::NotEnoughGold),
@@ -2632,7 +2682,7 @@ fn experience(player: &PlayerView) -> Option<Ratio> {
     let xp = dotaoss_core::rules::XP_THRESHOLDS.get(usize::from(player.level.saturating_sub(1))..);
     match xp {
         Some([base, next, ..]) => Ratio::fraction(
-            player.xp.saturating_sub(*base).max(0) as u32,
+            player.xp().saturating_sub(*base).max(0) as u32,
             (next - base) as u32,
         ),
         // The game leaves the ring closed around the last level.
@@ -2671,7 +2721,7 @@ fn sheet(unit: &UnitView, parts: StatParts) -> hud::Stats {
         armor: parts.armor[0],
         bonus_armor: bonus(parts.armor),
         movement: parts.movement.iter().sum(),
-        attack_speed: unit.attack_speed,
+        attack_speed: unit.attack_speed.to_int(),
         strength: strength.iter().sum(),
         agility: agility.iter().sum(),
         intelligence: intelligence.iter().sum(),
@@ -2742,8 +2792,9 @@ fn unit_lifetime(
     effects: &[dotaoss_proto::EffectId],
 ) -> Option<hud::Lifetime> {
     let finite = |e: &dotaoss_proto::EffectView| -> Option<(u32, u32)> {
-        let rem = e.ticks_left?.count();
-        let total = e.ticks_total?.count();
+        let t = e.time?;
+        let rem = t.left.count();
+        let total = t.total.count();
         (rem > 0 && total > 0).then_some((rem, total))
     };
     let (rem, total) = effects.iter().find_map(|&id| {
@@ -2805,7 +2856,7 @@ fn unit_stats(
 }
 
 fn dead_stats(player: &PlayerView) -> hud::HeroStats {
-    let kit = player.kit.as_ref();
+    let kit = player.kit();
     let (health, mana) = match kit {
         Some(k) => (
             (k.max_hp > 0).then_some(hud::Resource {
@@ -2814,7 +2865,7 @@ fn dead_stats(player: &PlayerView) -> hud::HeroStats {
                 regen_tenths: 0,
             }),
             (k.max_mana > 0).then_some(hud::Resource {
-                current: 0,
+                current: player.kit_mana().unwrap_or(0).max(0) as u32,
                 maximum: k.max_mana as u32,
                 regen_tenths: 0,
             }),
@@ -2845,11 +2896,11 @@ fn ult_status(abilities: &[dotaoss_proto::AbilityView], mana: Option<i32>) -> hu
     if ult.level.unwrap_or(0) == 0 {
         return hud::UltStatus::Unlearned;
     }
-    if !ult.cooldown_left.is_zero() {
+    if !ult.cooldown_left().is_zero() {
         return hud::UltStatus::OnCooldown;
     }
     if let Some(m) = mana
-        && ult.mana_cost.unwrap_or(0) > m
+        && ult.mana_cost().unwrap_or(0) > m
     {
         return hud::UltStatus::ReadyNoMana;
     }
@@ -2904,7 +2955,7 @@ pub(crate) fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
                 slot.health = Ratio::fraction(u.hp.max(0) as u32, u.max_hp.max(0) as u32);
                 slot.mana = Ratio::fraction(u.mana.max(0) as u32, u.max_mana.max(0) as u32);
                 slot.ult = ult_status(&u.abilities, Some(u.mana));
-            } else if let Some(kit) = &player.kit {
+            } else if let Some(kit) = player.kit() {
                 slot.ult = ult_status(&kit.abilities, None);
             }
             slot.buyback_ready = buyback_state(player, tick, hz).is_some_and(|bb| bb.ready);
@@ -2964,12 +3015,12 @@ fn score_rows(
             row.deaths = player.deaths;
             row.assists = player.assists;
             row.gold = if disclosed {
-                player.gold.map(|v| v.max(0) as u32)
+                player.gold().map(|v| v.max(0) as u32)
             } else {
                 None
             };
             row.net_worth = if disclosed {
-                player.current_net_worth.map(|v| v.max(0) as u32)
+                player.current_net_worth().map(|v| v.max(0) as u32)
             } else {
                 None
             };
@@ -2985,11 +3036,11 @@ fn score_rows(
                 frame
                     .hero(player.slot)
                     .map(|h| h.observation().abilities.as_slice())
-                    .or_else(|| player.kit.as_ref().map(|k| k.abilities.as_slice()))
+                    .or_else(|| player.kit().map(|k| k.abilities.as_slice()))
                     .and_then(ultimate)
                     .filter(|ult| ult.level.unwrap_or(0) > 0)
                     .map(|ult| {
-                        ult.cooldown_left
+                        ult.cooldown_left()
                             .count()
                             .div_ceil(hz)
                             .min(u32::from(u16::MAX)) as u16
@@ -3007,7 +3058,7 @@ fn score_rows(
                 for (dst, src) in row.items.iter_mut().zip(&hero.observation().items) {
                     *dst = src.as_ref().and_then(|it| item_icons.get(&it.id).cloned());
                 }
-            } else if disclosed && let Some(kit) = &player.kit {
+            } else if disclosed && let Some(kit) = player.kit() {
                 for (dst, src) in row.items.iter_mut().zip(&kit.items) {
                     *dst = src.as_ref().and_then(|it| item_icons.get(&it.id).cloned());
                 }
@@ -3052,7 +3103,7 @@ fn active_item_id(actor: &UnitView, slot: ItemSlot) -> Option<ItemId> {
     if slot == ItemSlot::TOWN_PORTAL {
         actor.town_portal.as_ref().map(|i| i.id)
     } else if slot == ItemSlot::NEUTRAL {
-        actor.neutral.as_ref().map(|n| n.artifact)
+        actor.neutral.and_then(|n| n.artifact)
     } else {
         actor
             .items
@@ -3083,11 +3134,12 @@ fn ability_channel_total_ms(
         .and_then(|a| a.level);
     let rank = usize::from(known_level.unwrap_or(1).saturating_sub(1));
     let mut bonus = tooltip::HeroBonusContext::of_unit(frame, actor);
-    bonus.has_scepter |= actor
-        .items
-        .iter()
-        .flatten()
-        .any(|it| it.id == dotaoss_core::SCEPTER_ITEM);
+    bonus.has_scepter |= actor.upgrades.scepter
+        || actor
+            .items
+            .iter()
+            .flatten()
+            .any(|it| it.id == dotaoss_core::SCEPTER_ITEM);
 
     if let Some(data) = dotaoss_core::ability_data(def.key) {
         if let Some(val) = ["AbilityChannelTime", "channel_time", "channel_duration"]

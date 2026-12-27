@@ -6,9 +6,8 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{
-    AbilityId, ActionPhaseView, EntityId, EventKind, Fixed, GoldAward, GoldAwardKind, HeroId,
-    Inflictor, ItemId, PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2,
-    WorldView,
+    AbilityId, ActionPhase, Beat, EntityId, EventKind, Fixed, GoldWhy, HeroId, Inflictor, ItemId,
+    Payment, PlayerView, SlotId, Team, Tick, UnitActionView, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{self as audio, Follow, HookId, Origins, Time};
 
@@ -24,7 +23,7 @@ pub(super) struct Seen {
     pub at: Vec2,
     /// Its health and the most it can have.
     pub health: (i32, i32),
-    pub action: Option<ActionPhaseView>,
+    pub action: Option<UnitActionView>,
     pub lit: Option<Team>,
     /// Whether the last tick still showed it. What is kept from before that tells who it was, and
     /// nothing of what it does now.
@@ -42,7 +41,7 @@ impl Seen {
             owner: unit.owner,
             at: unit.pos,
             health: (unit.hp, unit.max_hp),
-            action: unit.action_phase,
+            action: unit.action,
             lit: unit.lit_for,
             visible: true,
         }
@@ -84,9 +83,9 @@ pub(super) enum Loop {
     /// By its bearer and what laid it. Of the effects that one spell lays on a unit, one at a time
     /// has the sound, and one that follows another goes on with it.
     Effect(EntityId, Inflictor),
-    /// By its spell, its side and its center, which never moves, and by how many of the same lie
-    /// there before it. The number that a view gives a zone tells only its place in that view.
-    Zone(AbilityId, Team, [i32; 2], u32),
+    /// By the zone's stable viewer-local `GroundZoneView.id` and ability, so a fog-clipped wall
+    /// whose visible endpoints shift as the viewer moves continues playing without restarting.
+    Zone(u32, AbilityId),
     Flight(EntityId),
     /// By what follows the course.
     Course(Follow),
@@ -464,14 +463,16 @@ impl Scene {
     }
 
     /// Whether `unit` entered `phase` since the last tick, or comes into sight on its first one.
-    pub fn entered(&self, unit: &UnitView, phase: UnitActionPhase) -> bool {
-        let Some(now) = unit.action_phase.filter(|p| p.phase == phase) else {
+    pub fn entered(&self, unit: &UnitView, phase: ActionPhase, now: Tick) -> bool {
+        let Some(act) = unit.action.filter(|a| a.phase == phase) else {
             return false;
         };
         match self.before(unit.id).map(|seen| seen.action) {
-            Some(Some(then)) => then.phase != phase || now.elapsed < then.elapsed,
+            Some(Some(then)) => {
+                then.phase != phase || act.began != then.began || act.phase_zero != then.phase_zero
+            }
             Some(None) => true,
-            None => now.elapsed.count() <= dotaoss_core::BEATS_PER_TICK,
+            None => act.phase_zero.until(now) <= Beat::PER_TICK,
         }
     }
 
@@ -531,6 +532,8 @@ pub(super) struct Digest {
     pub returned: BTreeSet<SlotId>,
     /// Blows an item made critical, by carrier and target.
     pub honed: BTreeSet<(EntityId, EntityId)>,
+    /// Units whose death paid a positive `KillBounty` on this tick.
+    pub rewarded: BTreeSet<EntityId>,
 }
 
 impl Digest {
@@ -539,18 +542,31 @@ impl Digest {
         let mut falls = Vec::new();
         for fact in context.facts() {
             match fact.event() {
-                EventKind::UnitDeathPose { unit, at, .. } => {
-                    out.poses.insert(*unit, *at);
-                }
                 EventKind::Died {
                     unit,
                     denied,
                     credited_hero,
+                    pose,
                     ..
                 } => {
+                    if let Some(pose) = pose {
+                        out.poses.insert(*unit, pose.at);
+                    }
                     out.fallen.insert(*unit);
                     out.denied.extend(denied.then_some(*unit));
                     falls.push((*unit, credited_hero.is_some()));
+                }
+                EventKind::Paid {
+                    from: Some(victim),
+                    payment:
+                        Payment::Gold {
+                            gross,
+                            why: GoldWhy::KillBounty,
+                            ..
+                        },
+                    ..
+                } if *gross > 0 => {
+                    out.rewarded.insert(*victim);
                 }
                 EventKind::Damaged {
                     target, inflictor, ..
@@ -604,10 +620,11 @@ impl Digest {
                 EventKind::BoughtBack { slot } => {
                     out.returned.insert(*slot);
                 }
-                EventKind::ItemProc {
-                    item,
+                EventKind::Proc {
+                    inflictor: Inflictor::Item(item),
                     carrier: Some(carrier),
                     target: Some(target),
+                    ..
                 } if critical(*item) => {
                     out.honed.insert((*carrier, *target));
                 }
@@ -624,15 +641,6 @@ impl Digest {
         out.heroes = scene.casualties(view, &falls);
         out
     }
-}
-
-/// Whether a fall paid for its last hit. A breakdown names that among its parts.
-pub(super) fn rewarded(awards: Option<&[GoldAward]>, bounty: Option<u16>) -> bool {
-    let Some(awards) = awards else {
-        return bounty.is_some_and(|gold| gold > 0);
-    };
-    let mut paid = awards.iter().filter(|award| award.gross > 0);
-    paid.any(|award| award.kind == GoldAwardKind::KillBounty)
 }
 
 /// The stock name of what deals damage. A rule of the map has none.

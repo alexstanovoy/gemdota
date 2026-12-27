@@ -6,7 +6,7 @@
 use super::{CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameSpec};
 use crate::{Client, Server, capture::cases::MID_CENTER};
 use dotaoss_proto::{
-    Cheat, EntityId, HeroId, Target, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    ActionPhase, Cheat, EntityId, HeroId, Target, Team, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
@@ -583,8 +583,8 @@ fn position(view: &WorldView, unit: EntityId) -> [f32; 2] {
 fn is_winding_up(view: &WorldView, attacker: EntityId) -> bool {
     view.units.iter().any(|u| {
         u.id == attacker
-            && u.action_phase
-                .is_some_and(|p| p.phase == UnitActionPhase::AttackWindup)
+            && u.action
+                .is_some_and(|p| p.phase == ActionPhase::AttackWindup)
     })
 }
 

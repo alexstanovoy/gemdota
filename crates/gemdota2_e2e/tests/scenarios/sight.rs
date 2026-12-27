@@ -320,6 +320,7 @@ impl Night {
             chat: SeatChat::Pings,
             disconnect_grace_ticks: None,
         };
+        use dotaoss_world::MatchKits as _;
         let game = Match::new(&setup, &MatchSecrets::from_seed(7)).expect("start a match");
         let now = Clock::new(Manual::default()).now().expect("a time");
         let mut night = Self {

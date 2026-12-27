@@ -16,7 +16,7 @@ pub(super) fn has_shard_for(players: &[PlayerView], caster: Option<&UnitView>) -
     players
         .iter()
         .find(|p| p.slot == owner)
-        .and_then(|p| p.upgrades)
+        .and_then(|p| p.upgrades())
         .is_some_and(|u| u.shard)
 }
 
@@ -34,9 +34,12 @@ impl EffectStage {
             .of(Trigger::Bought, Subject::Item(dotaoss_core::SCEPTER_ITEM))
             .is_empty();
         for player in figures.around.frame.players() {
-            let has_scepter = player.scepter_active == Some(true)
-                || player.upgrades.is_some_and(|u| u.scepter_blessing);
-            let has_shard = player.upgrades.is_some_and(|u| u.shard);
+            let unit_scepter = player
+                .unit
+                .and_then(|id| figures.unit(Some(id)))
+                .is_some_and(|u| u.upgrades.scepter);
+            let has_scepter = unit_scepter || player.upgrades().is_some_and(|u| u.scepter_blessing);
+            let has_shard = player.upgrades().is_some_and(|u| u.shard);
             let seen = self.known_upgrades.entry(player.slot).or_default();
             let newly_scepter = !joins && !seen.0 && has_scepter && has_scepter_cue;
             let newly_shard = !joins && !seen.1 && has_shard;

@@ -154,8 +154,7 @@ impl Player {
         let creep = self.nearest_creep();
         self.ear.cheat(Cheat::SetVitals {
             target: Target::Unit(creep.id),
-            hp: Some(dotaoss_proto::CheatHp::of::<10>()),
-            mana: None,
+            vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::of::<10>()),
         });
         self.by_id(creep.id)
     }
@@ -257,7 +256,7 @@ fn an_item_without_a_target_works_at_once_and_says_when_it_rests() {
     player.ear.frames(5);
     let resting = !player.hero().items[0]
         .expect("boots")
-        .cooldown_left
+        .cooldown_left()
         .is_zero();
     let quiet = player.told();
     player.ear.forget();
@@ -346,7 +345,7 @@ fn quickcast_burns_the_enemy_under_the_cursor_without_a_click() {
     player.ear.frames(20);
     let burned = player.by_id(enemy.id).hp < enemy.hp;
     let hero = player.hero();
-    let resting = !hero.items[1].expect("dagon").cooldown_left.is_zero();
+    let resting = !hero.items[1].expect("dagon").cooldown_left().is_zero();
     let bare = Vec2::from_ints(hero.pos.x.to_int() - 300, hero.pos.y.to_int() - 100);
     player.ear.cheat(Cheat::Refresh);
     player.point(bare, 0);
@@ -469,7 +468,7 @@ fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
             .players()
             .iter()
             .find(|row| row.slot == SlotId::of::<0>());
-        row.and_then(|row| row.gold)
+        row.and_then(|row| row.gold())
     };
     expect(
         (gold, player.cues().contains(&"General.Coins"), seen),
@@ -495,8 +494,7 @@ fn a_single_blow_that_kills_shows_its_damage_and_its_gold_over_the_kill() {
     let creep = player.nearest(UnitKind::CreepRanged);
     player.ear.cheat(Cheat::SetVitals {
         target: Target::Unit(creep.id),
-        hp: Some(dotaoss_proto::CheatHp::of::<10>()),
-        mana: None,
+        vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::of::<10>()),
     });
     player.ear.seconds(2);
     let creep = player.by_id(creep.id);
@@ -579,7 +577,7 @@ fn a_ward_that_rests_can_be_aimed_and_is_refused_on_the_ground() {
     player.click(ahead(150), 0);
     player.ear.frames(10);
     let first = player.told();
-    let resting = player.hero().items[0].is_some_and(|ward| !ward.cooldown_left.is_zero());
+    let resting = player.hero().items[0].is_some_and(|ward| !ward.cooldown_left().is_zero());
     player.cursors();
     player.key("KeyZ", false);
     let aims = player.cursors();

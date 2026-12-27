@@ -249,13 +249,7 @@ fn embedded_hero_demo_handles_high_ability_count_heroes_and_web_entrypoint() {
         .frame
         .as_ref()
         .and_then(|f| f.unit(courier_id))
-        .map_or(0, |u| {
-            u.observation()
-                .abilities
-                .iter()
-                .filter(|a| a.visible)
-                .count()
-        });
+        .map_or(0, |u| u.observation().abilities.len());
     hud.bind(&snap_c, client.session().app().quotes_for(&snap_c))
         .expect("bind 8-ability courier HUD");
     let elem_classes = &hud.ui().panel(hud_elements).expect("HUDElements").classes;
@@ -1641,7 +1635,7 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .expect("hero")
             .observation()
             .abilities[0]
-            .cooldown_left
+            .cooldown_left()
             .count()
     };
     // The cooldown starts after the 0.55 s cast point and shows up after the playout delay.
@@ -1678,8 +1672,8 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .expect("player");
         (
             obs.statuses.bits & dotaoss_proto::StatusFlags::INVULNERABLE != 0,
-            p.upgrades.is_some_and(|u| u.scepter_blessing),
-            p.upgrades.is_some_and(|u| u.shard),
+            p.upgrades().is_some_and(|u| u.scepter_blessing),
+            p.upgrades().is_some_and(|u| u.shard),
         )
     };
     expect(

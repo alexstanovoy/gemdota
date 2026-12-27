@@ -63,7 +63,7 @@ heatel = { path = "../heatel", default-features = false }
 nanomp3 = { version = "0.2.0", default-features = false }
 dotaoss_server = { path = "../dotaoss/crates/dotaoss_server", default-features = false, features = ["server"] }
 dotaoss_world = { path = "../dotaoss/crates/dotaoss_world", default-features = false }
-dotaoss_client = { path = "../dotaoss/crates/dotaoss_client", default-features = false }
+dotaoss_client_sdk = { path = "../dotaoss/crates/dotaoss_client_sdk", default-features = false }
 dotaoss_replay = { path = "../dotaoss/crates/dotaoss_replay", default-features = false }
 dotaoss_core = { path = "../dotaoss/crates/dotaoss_core", default-features = false }
 gemdota2_feed = { path = "crates/gemdota2_feed", default-features = false }
@@ -112,6 +112,39 @@ overflow-checks = false
 # on native and wasm32 at opt-level = 3 while 30 Hz gameplay ticks stay fast at opt-level = 1.
 # debug-assertions and overflow-checks inherit false from `[profile.test-release.package."*"]`.
 [profile.test-release.package.dotaoss_world]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_sim]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit01]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit02]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit03]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit04]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit05]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit06]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit07]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit08]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit09]
+opt-level = 1
+
+[profile.test-release.package.dotaoss_kit10]
 opt-level = 1
 
 [profile.test-release.package.dotaoss_core]

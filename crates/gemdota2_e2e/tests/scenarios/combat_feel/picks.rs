@@ -1,6 +1,6 @@
 //! The pointer on a body that runs, strikes and is struck stays on it from frame to frame.
 use super::live::Player;
-use dotaoss_proto::{ActionPhaseView, Cheat, EntityId, UnitActionPhase, UnitKind, Vec2};
+use dotaoss_proto::{ActionPhase, Cheat, EntityId, UnitActionView, UnitKind, Vec2};
 use gemdota2_engine::api::{AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
 
@@ -26,10 +26,10 @@ impl Player {
             let snap = self.ear.client.match_snapshot(now);
             let frame = snap.frame.as_ref().expect("a match in view");
             let drawn = frame.unit(unit).expect("the unit is still there");
-            let (spot, action) = (drawn.position(), drawn.observation().action_phase);
+            let (spot, action) = (drawn.position(), drawn.observation().action);
             tries.frames += 1;
             tries.runs += u32::from(before.is_some_and(|before| before != spot));
-            let winds_up = |act: ActionPhaseView| act.phase == UnitActionPhase::AttackWindup;
+            let winds_up = |act: UnitActionView| act.phase == ActionPhase::AttackWindup;
             tries.strikes += u32::from(action.is_some_and(winds_up));
             before = Some(spot);
             self.point(spot, waist);

@@ -479,6 +479,7 @@ impl Client {
             unit: None,
             order,
             seen: None,
+            layout: None,
             queue: dotaoss_proto::QueueMode::Now,
         };
         let frame = encode_frame_to_vec(&order).expect("an order");

@@ -80,9 +80,11 @@ impl Arms {
                 }
                 Some((*caster, Inflictor::Ability(*ability)))
             }
-            EventKind::ItemProc { item, carrier, .. } => {
-                carrier.map(|carrier| (carrier, Inflictor::Item(*item)))
-            }
+            EventKind::Proc {
+                inflictor: Inflictor::Item(item),
+                carrier,
+                ..
+            } => carrier.map(|carrier| (carrier, Inflictor::Item(*item))),
             EventKind::ProjectileLaunched {
                 missile,
                 source: Some(source),
@@ -277,8 +279,12 @@ impl Arms {
         let held = held.find(|held| held.id == ability);
         // Who has it from somebody else has no such ability.
         held.is_none_or(|held| {
-            let went_off =
-                || held.cooldown_left.count() > 0 && self.ready.contains(&(unit.id, ability));
+            let went_off = || {
+                held.own
+                    .and_then(|own| own.cooldown)
+                    .is_some_and(|cd| cd.left.count() > 0)
+                    && self.ready.contains(&(unit.id, ability))
+            };
             !cools_down(ability) || went_off()
         })
     }
@@ -310,7 +316,11 @@ impl Arms {
                 }
             }
             // What is only carried shows on the attacks that carry nothing else.
-            let pockets = in_pockets(unit).filter(|held| held.cooldown_left.count() == 0);
+            let pockets = in_pockets(unit).filter(|held| {
+                held.own
+                    .and_then(|own| own.cooldown)
+                    .is_none_or(|cd| cd.left.count() == 0)
+            });
             let mut pockets = pockets.map(|held| Inflictor::Item(held.id));
             let orb = pockets.find(|by| has_missile(*by, book));
             if let Some(orb) = orb {
@@ -322,7 +332,11 @@ impl Arms {
 
 /// Whether a unit has learned an ability and does not have to wait for it.
 pub(super) fn is_ready(held: &AbilityView) -> bool {
-    held.level != Some(0) && held.cooldown_left.count() == 0
+    held.level != Some(0)
+        && held
+            .own
+            .and_then(|own| own.cooldown)
+            .is_none_or(|cd| cd.left.count() == 0)
 }
 
 /// An ability that rides on attacks.
@@ -357,7 +371,7 @@ fn laid_by(unit: &UnitView, book: &Book) -> Option<Laid> {
 }
 
 fn can_pay(unit: &UnitView, held: &AbilityView) -> bool {
-    held.mana_cost.is_none_or(|cost| cost <= unit.mana)
+    held.own.is_none_or(|own| own.mana_cost <= unit.mana)
 }
 
 fn cools_down(ability: AbilityId) -> bool {

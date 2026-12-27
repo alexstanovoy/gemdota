@@ -2,7 +2,7 @@
 use super::*;
 use dotaoss_proto::{
     AbilityView, ActivityView, Aim, Angle, Attributes, Fixed, GameSpan, Inflictor, StatusFlags,
-    Team, Ticks, UnitKind, Vec2,
+    Team, UnitKind, Vec2,
 };
 
 const SELF: u32 = 1;
@@ -24,13 +24,11 @@ pub(crate) fn unit(index: u32, effects: Vec<EffectView>, abilities: Vec<AbilityV
         attack_range: Fixed::ZERO,
         attack_time: GameSpan::ZERO,
         attack_point: GameSpan::ZERO,
-        attack_speed: 100,
+        attack_speed: Fixed::from_int(100),
         armor: Fixed::ZERO,
         magic_resist: Fixed::ZERO,
         collision: Fixed::ZERO,
         bound: Fixed::ZERO,
-        vision_radius: None,
-        true_sight_radius: None,
         statuses: StatusFlags::default(),
         attributes: Attributes::ZERO,
         primary: None,
@@ -46,35 +44,27 @@ pub(crate) fn unit(index: u32, effects: Vec<EffectView>, abilities: Vec<AbilityV
         mana_regen: Fixed::ZERO,
         town_portal: None,
         neutral_creep: None,
-        cast: None,
-        queue: Vec::new(),
         status_resist: Fixed::ZERO,
         evasion: Fixed::ZERO,
         seen_by: None,
         hit_health: None,
         vision_grant: None,
-        cast_rates: None,
         gathering: None,
         lit_for: None,
         forced: None,
-        channel: None,
         creep_tier: None,
-        action_phase: None,
-        attack_speed_fraction: 0,
-        ability_layout_epoch: 0,
-        active_item: None,
-        controllable_by: None,
+        action: None,
         neutral: None,
         is_illusion: false,
-        model_team_override: None,
         barriers: Vec::new(),
         activity: ActivityView::default(),
         summoned_by: None,
-        control_host: None,
+        host: None,
         template: None,
         objective_ready: None,
-        deny: None,
-        hidden_abilities: Vec::new(),
+        look: 0,
+        upgrades: dotaoss_proto::UnitUpgrades::default(),
+        own: None,
     }
 }
 
@@ -92,12 +82,12 @@ fn ability(number: usize) -> &'static dotaoss_core::AbilityDef {
 
 fn worn(number: usize, caster: u32, of: usize) -> EffectView {
     EffectView {
+        key: 0,
         id: effect(number).id,
-        ticks_left: None,
+        time: None,
         stacks: None,
         caster: Some(EntityId::new(caster, 0)),
         inflictor: Some(Inflictor::Ability(ability(of).id)),
-        ticks_total: None,
         effective_controls: 0,
     }
 }
@@ -107,17 +97,10 @@ fn learned(number: usize, level: Option<u8>) -> AbilityView {
         id: ability(number).id,
         level,
         max_level: 4,
-        cooldown_left: Ticks::ZERO,
-        mana_cost: None,
-        range: None,
         aim: Aim::Own,
         passive: true,
         on: false,
-        learnable: None,
-        charges: 0,
-        charge_restore_left: Ticks::ZERO,
-        visible: true,
-        enabled: None,
+        own: None,
     }
 }
 

@@ -284,7 +284,7 @@ fn what_is_switched_by_hand_shows_the_picture_of_its_state() {
         let name = format!("inventory_slot_{slot}");
         for wanted in [off, on, off] {
             // A Rapier is not ready for a while, and dark until then.
-            while !held(&screen, slot).cooldown_left.is_zero() {
+            while !held(&screen, slot).cooldown_left().is_zero() {
                 wait(&mut screen, 10);
             }
             wait(&mut screen, 10);
@@ -296,9 +296,8 @@ fn what_is_switched_by_hand_shows_the_picture_of_its_state() {
     let satchel = Cheat::EquipNeutral {
         tier: dotaoss_proto::CheatNeutralTier::new(
             dotaoss_core::neutral_artifact_tier(artifact).expect("a neutral item"),
-        )
-        .expect("tier"),
-        artifact,
+        ),
+        artifact: Some(artifact),
         enchantment: None,
         curio_boost: false,
     };
@@ -340,8 +339,8 @@ fn tranquil_boots_have_another_picture_while_they_are_broken() {
     screen.act(Action::Attack(Target::Unit(enemy)));
     wait(&mut screen, 120);
     expect_that(
-        held(&screen, 0).cooldown_left,
-        !held(&screen, 0).cooldown_left.is_zero(),
+        held(&screen, 0).cooldown_left(),
+        !held(&screen, 0).cooldown_left().is_zero(),
         "an attack breaks them",
     );
     // Dark, as it is not ready.
@@ -419,12 +418,14 @@ fn expect_unready(screen: &mut Screen, key: &str, slot: &[&str], left: impl Fn(&
 }
 
 fn ability_left(screen: &Screen) -> u32 {
-    hero(screen, HeroId::AXE).abilities[0].cooldown_left.count()
+    hero(screen, HeroId::AXE).abilities[0]
+        .cooldown_left()
+        .count()
 }
 
 fn item_left(screen: &Screen) -> u32 {
     let held = hero(screen, HeroId::AXE).items[0];
-    held.expect("the item").cooldown_left.count()
+    held.expect("the item").cooldown_left().count()
 }
 
 #[test]
@@ -477,8 +478,7 @@ fn a_key_without_the_mana_for_it_tells_so_at_the_cursor() {
     screen.act(Action::Learn(AbilitySlot::of::<0>()));
     screen.act(Action::Setup(Cheat::SetVitals {
         target: Target::None,
-        hp: None,
-        mana: Some(dotaoss_proto::CheatMana::of::<5>()),
+        vitals: dotaoss_proto::CheatVitals::Mana(dotaoss_proto::CheatMana::of::<5>()),
     }));
     screen.hand(Gesture::Move, NOWHERE);
     expect_refused(&mut screen, "KeyQ", "Mana");

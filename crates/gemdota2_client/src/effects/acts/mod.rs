@@ -26,7 +26,7 @@ use crate::{
     world_overlay,
 };
 use dotaoss_proto::{
-    AbilityId, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor, Team, Ticks,
+    AbilityId, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor, Ticks,
     UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{
@@ -78,12 +78,12 @@ pub(super) enum Cause {
     },
     /// A unit is there.
     Standing(EntityId),
-    /// An ability covers some ground. Including `radius` distinguishes expanding
-    /// repeat pulses at the same center so each radius step fires `GroundEnd` / `Ground`.
+    /// An ability covers some ground, keyed by its stable viewer-local `GroundZoneView.id` and
+    /// `radius` so fog-clipped walls whose endpoints shift update smoothly in place, while
+    /// expanding repeat pulses sharing one `zone.id` fire `GroundEnd` / `Ground` on each step.
     Ground {
+        id: u32,
         ability: AbilityId,
-        team: Team,
-        center: Vec2,
         radius: i32,
     },
     /// A unit is about to cast an ability.
@@ -116,23 +116,27 @@ impl Cause {
             }),
             Self::Standing(id) => view.unit(id).is_some(),
             Self::Ground {
+                id,
                 ability,
-                team,
-                center,
                 radius,
             } => view.ground_zones.iter().any(|zone| {
-                zone.ability == ability
-                    && zone.team == team
-                    && zone.center == center
-                    && zone.radius == radius
+                zone.id == id
+                    && zone.inflictor == Inflictor::Ability(ability)
+                    && ground_shape_parts(zone.shape).1 == radius
             }),
             Self::Casting { caster, ability } => {
-                let cast = alive(caster).and_then(|unit| unit.cast);
-                cast.is_some_and(|cast| cast.ability == Some(ability))
+                let act = alive(caster).and_then(|unit| unit.action);
+                act.is_some_and(|act| {
+                    act.phase == dotaoss_proto::ActionPhase::CastPoint
+                        && act.inflictor == Some(Inflictor::Ability(ability))
+                })
             }
             Self::Channelling { caster, ability } => {
-                let channel = alive(caster).and_then(|unit| unit.channel);
-                channel.is_some_and(|channel| channel.ability == ability)
+                let act = alive(caster).and_then(|unit| unit.action);
+                act.is_some_and(|act| {
+                    act.phase == dotaoss_proto::ActionPhase::Channel
+                        && act.inflictor == Some(Inflictor::Ability(ability))
+                })
             }
             Self::Ready { caster, ability } => alive(caster).is_some_and(|unit| {
                 let mut held = unit.abilities.iter();
@@ -174,6 +178,8 @@ pub(super) struct Parties {
     pub on_dire_ground: bool,
     /// Where it is aimed at on the ground.
     pub point: Option<FxVec3>,
+    /// Far endpoint of a [`dotaoss_proto::ZoneShape::Wall`] ground zone, when present.
+    pub wall_end: Option<FxVec3>,
     /// Where the caster was before the fact moved it.
     pub left: Option<FxVec3>,
     /// Where the caster landed when the fact moved it via a discontinuity.
@@ -245,6 +251,10 @@ pub(super) struct Tie {
     /// When it is over at the latest.
     end: Option<i64>,
     pub(super) placed: bool,
+    /// Set when a live ground/wall zone's geometry shifted while keeping the same `zone.id`.
+    geometry_dirty: bool,
+    /// Normalized position along `start..end` (`0.0..=1.0`) for a sampled single-point wall cue.
+    wall_sample_frac: Option<f32>,
     /// Its missile has turned back, by itself or with what it caught.
     returns: Option<Return>,
     /// It has done so since the last frame.
@@ -540,6 +550,8 @@ impl EffectStage {
                     cause,
                     end,
                     placed: false,
+                    geometry_dirty: false,
+                    wall_sample_frac: None,
                     returns: None,
                     turns: false,
                 })),
@@ -563,17 +575,6 @@ impl EffectStage {
         self.read = Some(reading);
         let arrived = self.book.take_arrived();
         let present = self.lasting(figures, look, &arrived);
-        let mut current_ground_counts: BTreeMap<Cause, usize> = BTreeMap::new();
-        for zone in figures.around.frame.ground_zones() {
-            let cause = Cause::Ground {
-                ability: zone.ability,
-                team: zone.team,
-                center: zone.center,
-                radius: zone.radius,
-            };
-            *current_ground_counts.entry(cause).or_insert(0) += 1;
-        }
-        let prev_ground_counts = std::mem::replace(&mut self.ground_counts, current_ground_counts);
         let units = figures.around.frame.units();
         let units = units.map(|unit| (unit.observation().id, figures.stance(&unit)));
         self.known_units = units.collect();
@@ -588,43 +589,26 @@ impl EffectStage {
             };
             let times = [since, micros];
             let covers = matches!(cause, Cause::Ground { .. });
+            if covers {
+                self.ground_parties.insert(cause, parties);
+            }
             if before.contains(&cause) {
                 if covers {
-                    let prev_n = prev_ground_counts.get(&cause).copied().unwrap_or(0);
-                    let cur_n = self.ground_counts.get(&cause).copied().unwrap_or(0);
-                    if cur_n > prev_n {
-                        let bursts: Vec<_> = self
-                            .book
-                            .of(Trigger::Ground, subject)
-                            .iter()
-                            .filter(|entry| entry.cue.until == Until::Itself)
-                            .cloned()
-                            .collect();
-                        for seq in prev_n..cur_n {
-                            for entry in &bursts {
-                                if entry.is_at(parties.level) && parties.suit(entry.cue.bearers) {
-                                    self.spawn_cue_instance(
-                                        Arc::clone(entry),
-                                        parties,
-                                        None,
-                                        [micros; 2],
-                                        true,
-                                        seq as u32,
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    self.update_ground_geometry(cause, parties, figures);
                 }
                 let on_ground = covers.then_some((Trigger::Ground, subject));
                 let late = [Some((on, subject)), on_ground].into_iter().flatten();
                 let late = late.filter_map(|fact| arrived.get(&fact)).flatten();
                 let late = late.filter(|entry| !covers || entry.cue.until == Until::Zone);
                 for entry in late {
-                    self.start_cue_that_suits(Arc::clone(entry), parties, Some(cause), times);
+                    if covers {
+                        self.start_ground_cue(Arc::clone(entry), parties, cause, times, figures);
+                    } else {
+                        self.start_cue_that_suits(Arc::clone(entry), parties, Some(cause), times);
+                    }
                 }
             } else if covers {
-                self.cover_ground(cause, subject, parties, times);
+                self.cover_ground(cause, subject, parties, times, figures);
             } else {
                 self.start_cues(on, subject, parties, Some(cause), times);
             }
@@ -676,8 +660,8 @@ impl EffectStage {
         let ground = frame
             .ground_zones()
             .iter()
-            .filter(|zone| zone.center != Vec2::ZERO);
-        lasting.extend(ground.map(|zone| seen.ground(zone)));
+            .filter(|zone| zone.at != Vec2::ZERO);
+        lasting.extend(ground.filter_map(|zone| seen.ground(zone)));
         lasting
     }
 
@@ -691,21 +675,32 @@ impl EffectStage {
 
     /// Ground that an ability covers belongs to the act that was aimed there. Where the viewer saw
     /// no such act, the ground alone starts it.
-    fn cover_ground(&mut self, cause: Cause, subject: Subject, parties: Parties, times: [i64; 2]) {
+    fn cover_ground(
+        &mut self,
+        cause: Cause,
+        subject: Subject,
+        parties: Parties,
+        times: [i64; 2],
+        figures: Figures<'_>,
+    ) {
         let center = parties.point.unwrap_or_default();
         let mut is_taken = false;
         let runs = self.active.iter_mut().filter(|item| !item.is_let_go());
         for tie in runs.filter_map(LiveEffect::tie) {
             let is_free = tie.cause.is_none() && tie.entry.cue.until == Until::Zone;
             let is_same = tie.entry.of.and_then(Subject::of) == Some(subject)
-                && tie
-                    .parties
-                    .point
-                    .is_some_and(|point| (point - center).truncate().length() <= SAME_GROUND);
+                && tie.parties.point.is_some_and(|point| {
+                    let near_start = (point - center).truncate().length() <= SAME_GROUND;
+                    let near_wall = parties.wall_end.is_some_and(|end| {
+                        point_segment_distance_2d(point, center, end) <= SAME_GROUND
+                    });
+                    near_start || near_wall
+                });
             if is_free && is_same {
                 tie.cause = Some(cause);
                 tie.end = None;
                 tie.parties.radius = parties.radius;
+                tie.parties.wall_end = parties.wall_end;
                 is_taken = true;
             }
         }
@@ -714,11 +709,112 @@ impl EffectStage {
         let aimed = aimed.filter(|entry| !is_taken && entry.cue.until == Until::Zone);
         let entries: Vec<_> = own.iter().chain(aimed).cloned().collect();
         for entry in entries {
-            self.start_cue_that_suits(entry, parties, Some(cause), times);
+            self.start_ground_cue(entry, parties, cause, times, figures);
         }
         let started = self.active.iter_mut().filter_map(LiveEffect::tie);
         for tie in started.filter(|tie| tie.cause == Some(cause)) {
             tie.end = None;
+        }
+    }
+
+    /// Starts one ground-zone cue: two-endpoint wall cues stretch directly from `at` to `end`,
+    /// while single-point ground cues sample along `at..end` so a wall never collapses into one
+    /// circle at its start point.
+    fn start_ground_cue(
+        &mut self,
+        entry: Arc<Entry>,
+        parties: Parties,
+        cause: Cause,
+        times: [i64; 2],
+        figures: Figures<'_>,
+    ) {
+        let Some(start) = parties.point else {
+            self.start_cue_that_suits(entry, parties, Some(cause), times);
+            return;
+        };
+        let Some(end) = parties.wall_end else {
+            self.start_cue_that_suits(entry, parties, Some(cause), times);
+            return;
+        };
+        if cue_stretches_wall(&entry.cue) {
+            self.start_cue_that_suits(entry, parties, Some(cause), times);
+            return;
+        }
+        if !entry.is_at(parties.level) || !parties.suit(entry.cue.bearers) {
+            return;
+        }
+        let samples = wall_sample_points(start, end, parties.radius.unwrap_or(0.0), |xy| {
+            figures.ground_under(xy)
+        });
+        let count = samples.len();
+        for (seq, pt) in samples.into_iter().enumerate() {
+            let sample_parties = Parties {
+                point: Some(pt),
+                wall_end: None,
+                ..parties
+            };
+            let before_len = self.active.len();
+            self.spawn_cue_instance(
+                Arc::clone(&entry),
+                sample_parties,
+                Some(cause),
+                times,
+                true,
+                seq as u32,
+            );
+            let frac = if count <= 1 {
+                0.0
+            } else {
+                seq as f32 / (count - 1) as f32
+            };
+            for item in self.active.iter_mut().skip(before_len) {
+                if let Some(tie) = item.tie() {
+                    tie.wall_sample_frac = Some(frac);
+                }
+            }
+        }
+    }
+
+    /// Updates live ground/wall cues smoothly in place when a zone with the same `zone.id`
+    /// shifts geometry (for example a fog-clipped enemy wall whose visible segment slides as
+    /// the viewer moves), avoiding any effect restart.
+    fn update_ground_geometry(&mut self, cause: Cause, parties: Parties, figures: Figures<'_>) {
+        for effect in &mut self.active {
+            if effect.is_let_go() {
+                continue;
+            }
+            let Some(tie) = effect.tie() else {
+                continue;
+            };
+            if tie.cause != Some(cause) {
+                continue;
+            }
+            if let Some(frac) = tie.wall_sample_frac
+                && let (Some(start), Some(end)) = (parties.point, parties.wall_end)
+            {
+                let interp = start.lerp(end, frac);
+                let z = figures.ground_under(interp);
+                let next_point = Some(FxVec3::new(interp.x, interp.y, z));
+                if tie.parties.point != next_point
+                    || tie.parties.way != parties.way
+                    || tie.parties.radius != parties.radius
+                {
+                    tie.parties.point = next_point;
+                    tie.parties.way = parties.way;
+                    tie.parties.radius = parties.radius;
+                    tie.geometry_dirty = true;
+                }
+            } else if tie.parties.point != parties.point
+                || tie.parties.wall_end != parties.wall_end
+                || tie.parties.way != parties.way
+                || tie.parties.radius != parties.radius
+            {
+                tie.parties.point = parties.point;
+                tie.parties.wall_end = parties.wall_end;
+                tie.parties.way = parties.way;
+                tie.parties.radius = parties.radius;
+                tie.geometry_dirty = true;
+            }
         }
     }
 
@@ -737,20 +833,8 @@ impl EffectStage {
 
     /// Starts what a modifier, channel, or ground zone leaves behind.
     fn leave_behind(&mut self, cause: Cause, figures: Figures<'_>, micros: i64) {
-        if let Cause::Ground {
-            ability,
-            center,
-            radius,
-            ..
-        } = cause
-        {
-            let height = figures.around.terrain.height_at(center);
-            let parties = Parties {
-                point: Some(world_pos(WorldPoint::at(center, height))),
-                radius: (radius > 0).then_some(radius as f32),
-                on_dire_ground: is_dire_ground(figures, center),
-                ..Parties::default()
-            };
+        if let Cause::Ground { ability, .. } = cause {
+            let parties = self.ground_parties.remove(&cause).unwrap_or_default();
             self.start_cues(
                 Trigger::GroundEnd,
                 Subject::Ability(ability),
@@ -859,13 +943,14 @@ impl Seen<'_> {
             level: level_of(caster, of),
             of,
             marks_illusion: dotaoss_core::disclosure::shown_illusion(std::slice::from_ref(worn)),
-            duration: worn.ticks_total.map(seconds),
+            duration: worn.time.map(|t| seconds(t.total)),
             levels: AbilityLevels::of_unit(caster),
             has_shard: has_shard_for(players, caster),
             ..Parties::default()
         };
-        let gone = worn.ticks_total.zip(worn.ticks_left);
-        let since = gone.map(|(all, left)| self.since(all.count().saturating_sub(left.count())));
+        let since = worn
+            .time
+            .map(|t| self.since(t.total.count().saturating_sub(t.left.count())));
         let since =
             since.unwrap_or_else(|| self.some_time_ago(Trigger::Effect, Subject::Effect(worn.id)));
         (cause, (parties, since))
@@ -886,28 +971,40 @@ impl Seen<'_> {
     }
 
     fn casting(&self, unit: &UnitView) -> Option<(Cause, (Parties, i64))> {
-        let cast = unit.cast?;
-        let ability = cast.ability?;
+        let act = unit
+            .action
+            .filter(|a| a.phase == dotaoss_proto::ActionPhase::CastPoint)?;
+        let Some(Inflictor::Ability(ability)) = act.inflictor else {
+            return None;
+        };
         let parties = acting(self.figures, unit, ability, self.aims);
-        let takes = book::value(
-            Inflictor::Ability(ability),
-            "AbilityCastPoint",
-            parties.level,
-            parties.levels,
-        );
-        let left = i64::from(cast.goes_off_in.count()) * self.tick;
-        let gone = takes.map_or(0, |takes| (in_micros(takes) - left).max(0));
+        let elapsed_beats = act.phase_zero.until(dotaoss_proto::Tick::new(
+            self.figures.around.frame.header().tick,
+        ));
+        let gone = i64::try_from(
+            elapsed_beats * u64::try_from(self.tick.max(0)).unwrap_or(0)
+                / dotaoss_proto::Beat::PER_TICK,
+        )
+        .unwrap_or(0);
         let caster = unit.id;
         let cause = Cause::Casting { caster, ability };
         Some((cause, (parties, self.now - gone)))
     }
 
     fn channelling(&self, unit: &UnitView) -> Option<(Cause, (Parties, i64))> {
-        let channel = unit.channel?;
-        let (caster, ability) = (unit.id, channel.ability);
+        let act = unit
+            .action
+            .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)?;
+        let Some(Inflictor::Ability(ability)) = act.inflictor else {
+            return None;
+        };
+        let caster = unit.id;
         let parties = acting(self.figures, unit, ability, self.aims);
         let cause = Cause::Channelling { caster, ability };
-        Some((cause, (parties, self.since(channel.elapsed.count()))))
+        let elapsed_ticks = act.phase_zero.until(dotaoss_proto::Tick::new(
+            self.figures.around.frame.header().tick,
+        )) / dotaoss_proto::Beat::PER_TICK;
+        Some((cause, (parties, self.since(elapsed_ticks as u32))))
     }
 
     fn ready(&self, unit: &UnitView) -> impl Iterator<Item = (Cause, (Parties, i64))> {
@@ -927,22 +1024,36 @@ impl Seen<'_> {
         })
     }
 
-    fn ground(&self, zone: &GroundZoneView) -> (Cause, (Parties, i64)) {
-        let height = self.figures.around.terrain.height_at(zone.center);
+    fn ground(&self, zone: &GroundZoneView) -> Option<(Cause, (Parties, i64))> {
+        let Inflictor::Ability(ability) = zone.inflictor else {
+            return None;
+        };
+        let (end, radius) = ground_shape_parts(zone.shape);
+        let height = self.figures.around.terrain.height_at(zone.at);
+        let start = world_pos(WorldPoint::at(zone.at, height));
+        let wall_end = end.map(|pt| {
+            let end_h = self.figures.around.terrain.height_at(pt);
+            world_pos(WorldPoint::at(pt, end_h))
+        });
+        let way = wall_end
+            .map(|e| e - start)
+            .filter(|d| d.truncate().length() > 1.0);
         let cause = Cause::Ground {
-            ability: zone.ability,
-            team: zone.team,
-            center: zone.center,
-            radius: zone.radius,
+            id: zone.id,
+            ability,
+            radius,
         };
         let parties = Parties {
-            point: Some(world_pos(WorldPoint::at(zone.center, height))),
+            point: Some(start),
+            wall_end,
+            way,
+            on_dire_ground: is_dire_ground(self.figures, zone.at),
             // Ground that only shows where something waits has none.
-            radius: (zone.radius > 0).then_some(zone.radius as f32),
+            radius: (radius > 0).then_some(radius as f32),
             ..Parties::default()
         };
-        let since = self.some_time_ago(Trigger::Cast, Subject::Ability(zone.ability));
-        (cause, (parties, since))
+        let since = self.some_time_ago(Trigger::Cast, Subject::Ability(ability));
+        Some((cause, (parties, since)))
     }
 }
 
@@ -1099,6 +1210,7 @@ impl Tie {
     fn place(&mut self, points: &mut ControlPoints, figures: Figures<'_>, micros: i64) -> bool {
         let is_first = !std::mem::replace(&mut self.placed, true);
         let is_turning = std::mem::take(&mut self.turns);
+        let geometry_changed = std::mem::take(&mut self.geometry_dirty);
         if is_first && lacks_withheld_point(&self.entry.cue, self.entry.of, &self.parties) {
             return false;
         }
@@ -1124,14 +1236,14 @@ impl Tie {
             .or_else(|| cue.points.iter().find(|point| point.index == 0))
             .map(|point| self.source(point));
         let origin = explicit_origin.unwrap_or(&usual);
-        if is_first {
+        if is_first || geometry_changed {
             let placed = self.put(CpIndex::ORIGIN, origin, points, figures, micros)
                 || self.put_where_it_stood(CpIndex::ORIGIN, origin, points)
                 || (explicit_origin.is_some()
                     && !needs_point(origin)
                     && (self.put(CpIndex::ORIGIN, &usual, points, figures, micros)
                         || self.put_where_it_stood(CpIndex::ORIGIN, &usual, points)));
-            if !placed {
+            if is_first && !placed {
                 return false;
             }
         }
@@ -1139,13 +1251,15 @@ impl Tie {
             .filter(|source| matches!(source, Source::Place(_) | Source::Ahead(_)))
             .unwrap_or(&usual);
         let own = cue.points.iter().filter(|point| !is_replaced(point.index));
-        let own = own.map(|point| (point, is_first));
-        let returned = returned.iter().map(|point| (point, is_first || is_turning));
+        let own = own.map(|point| (point, is_first || geometry_changed));
+        let returned = returned
+            .iter()
+            .map(|point| (point, is_first || is_turning || geometry_changed));
         for (point, is_new) in own.chain(returned) {
             let Some(index) = CpIndex::new(point.index.into()) else {
                 continue;
             };
-            if is_first && index == CpIndex::ORIGIN {
+            if (is_first || geometry_changed) && index == CpIndex::ORIGIN {
                 continue;
             }
             let source = self.source(point);
@@ -1209,6 +1323,33 @@ impl Tie {
         figures: Figures<'_>,
         micros: i64,
     ) -> bool {
+        // Two-endpoint wall ground zones place CP0 at `point` (`at`) and CP1 at `wall_end` (`end`)
+        // directly so the effect spans the exact visible wall segment.
+        if let (Some(start), Some(end)) = (self.parties.point, self.parties.wall_end)
+            && matches!(self.cause, Some(Cause::Ground { .. }))
+            && matches!(source, Source::Place(_) | Source::Ahead(_))
+        {
+            let lift = match source {
+                Source::Place(place) => FxVec3::Z * place.lift,
+                Source::Ahead(ahead) => FxVec3::Z * ahead.lift,
+                _ => FxVec3::ZERO,
+            };
+            let rotation = self
+                .parties
+                .way
+                .and_then(FxVec3::try_normalize)
+                .map_or(Quat::IDENTITY, |dir| {
+                    super::turn_about(FxVec3::Z, libm::atan2f(dir.y, dir.x))
+                });
+            if index == CpIndex::ORIGIN {
+                points.set_transform(index, start + lift, rotation);
+                return true;
+            }
+            if index.get() == 1 {
+                points.set_transform(index, end + lift, rotation);
+                return true;
+            }
+        }
         match source {
             Source::Place(place) => return self.put_at(index, place, points, figures),
             Source::Ahead(ahead) => {
@@ -1963,6 +2104,71 @@ pub(super) fn lacks_withheld_point(cue: &Cue, of: Option<Inflictor>, parties: &P
     cue.on == Trigger::Cast && !has_origin && parties.target.is_none() && is_point_only_act(of)
 }
 
+/// Extracts `(wall_end, radius)` from any [`dotaoss_proto::ZoneShape`].
+fn ground_shape_parts(shape: dotaoss_proto::ZoneShape) -> (Option<Vec2>, i32) {
+    match shape {
+        dotaoss_proto::ZoneShape::Circle { radius } => (None, radius),
+        dotaoss_proto::ZoneShape::Ring { outer, .. } => (None, outer),
+        dotaoss_proto::ZoneShape::Wall { end, half_width } => (Some(end), half_width),
+    }
+}
+
+/// Whether `cue` binds both CP0 and CP1 to spatial endpoints (such as `0=point 1=point` or
+/// `0=ahead:... 1=ahead:...`) so a single wall instance stretches directly from `at` to `end`.
+fn cue_stretches_wall(cue: &Cue) -> bool {
+    let endpoint_at = |idx: u8| {
+        cue.points.iter().any(|p| {
+            p.index == idx
+                && matches!(
+                    &p.source,
+                    Source::Ahead(_)
+                        | Source::Place(Place {
+                            who: Who::Point,
+                            ..
+                        })
+                )
+        })
+    };
+    endpoint_at(0) && endpoint_at(1)
+}
+
+/// Samples evenly spaced ground points along a wall segment `start..end`, spaced by
+/// `half_width.max(64.0)` and capped at [`MAX_SPREAD_POINTS`], always including both endpoints.
+fn wall_sample_points(
+    start: FxVec3,
+    end: FxVec3,
+    half_width: f32,
+    mut ground_under: impl FnMut(FxVec3) -> f32,
+) -> Vec<FxVec3> {
+    let delta = end - start;
+    let len = delta.truncate().length();
+    if len <= 1.0 {
+        return vec![start];
+    }
+    let step = half_width.max(64.0);
+    let steps = (libm::ceilf(len / step) as usize).clamp(1, MAX_SPREAD_POINTS - 1);
+    let mut out = Vec::with_capacity(steps + 1);
+    for s in 0..=steps {
+        let t = (s as f32) / (steps as f32);
+        let xy = start + delta * t;
+        let z = ground_under(xy);
+        out.push(xy.truncate().extend(z));
+    }
+    out
+}
+
+/// Shortest 2D XY distance from `p` to segment `a..b`.
+fn point_segment_distance_2d(p: FxVec3, a: FxVec3, b: FxVec3) -> f32 {
+    let ab = (b - a).truncate();
+    let len_sq = ab.length_squared();
+    if len_sq <= 1e-4 {
+        return (p - a).truncate().length();
+    }
+    let t = ((p - a).truncate().dot(ab) / len_sq).clamp(0.0, 1.0);
+    let closest = a.truncate() + ab * t;
+    (p.truncate() - closest).length()
+}
+
 /// What the last frame showed.
 pub(super) type Causes = BTreeSet<Cause>;
 /// Whom and where each unit last aimed an ability at.
@@ -2450,6 +2656,207 @@ mod tests {
         assert!(
             (short_pos - near_caster).length() < 1e-3,
             "got {short_pos:?}"
+        );
+    }
+
+    #[test]
+    fn wall_ground_causes_key_by_zone_id_and_update_live_endpoints_without_restarting() {
+        let ability = AbilityId::from_key("jakiro_macropyre").expect("macropyre");
+        let start = Vec2::from_ints(1000, 2000);
+        let end_east = Vec2::from_ints(2400, 2000);
+
+        let cause_1 = Cause::Ground {
+            id: 1,
+            ability,
+            radius: 250,
+        };
+        let cause_2 = Cause::Ground {
+            id: 2,
+            ability,
+            radius: 250,
+        };
+        assert_ne!(
+            cause_1, cause_2,
+            "two ground zones with distinct ids must have distinct Cause::Ground keys"
+        );
+
+        let view = WorldView {
+            ground_zones: vec![GroundZoneView {
+                id: 1,
+                inflictor: Inflictor::Ability(ability),
+                team: dotaoss_proto::Team::Radiant,
+                at: start,
+                shape: dotaoss_proto::ZoneShape::Wall {
+                    end: end_east,
+                    half_width: 250,
+                },
+                host: None,
+                remaining: Ticks::new(300),
+                formation: Ticks::ZERO,
+            }],
+            ..WorldView::default()
+        };
+        assert!(cause_1.goes_on(&view));
+        assert!(!cause_2.goes_on(&view));
+
+        let samples = wall_sample_points(
+            FxVec3::new(1000.0, 2000.0, 128.0),
+            FxVec3::new(2400.0, 2000.0, 128.0),
+            250.0,
+            |_| 128.0,
+        );
+        assert!(
+            samples.len() >= 6,
+            "1400u wall with 250u half-width must lay multiple points along at..end, got {}",
+            samples.len()
+        );
+        assert!((samples[0] - FxVec3::new(1000.0, 2000.0, 128.0)).length() < 1e-3);
+        assert!(
+            (*samples.last().expect("end") - FxVec3::new(2400.0, 2000.0, 128.0)).length() < 1e-3
+        );
+
+        let mut two_point_wall = cue_with(
+            Trigger::Ground,
+            "jakiro_macropyre",
+            vec![point_cp(0, Who::Point), point_cp(1, Who::Point)],
+        );
+        two_point_wall.until = Until::Zone;
+        let one_point_ground = cue_with(
+            Trigger::Ground,
+            "jakiro_macropyre",
+            vec![point_cp(0, Who::Point)],
+        );
+        assert!(cue_stretches_wall(&two_point_wall));
+        assert!(!cue_stretches_wall(&one_point_ground));
+
+        // Shifting a fog-clipped wall with stable zone.id = 7 must keep the exact same live
+        // effect instance without restarting while smoothly updating CP0 (`at`) and CP1 (`end`).
+        let mut stage = EffectStage::default();
+        let entry = Arc::new(Entry {
+            cue: two_point_wall,
+            tree: crate::hydrate::synthetic_particle_tree(0, 4),
+            of: Some(Inflictor::Ability(ability)),
+            number: 1,
+            seed_key: 1,
+        });
+        stage
+            .book
+            .insert_test_entry(Trigger::Ground, Subject::Ability(ability), entry);
+
+        let terrain = TerrainGrid::flat(dotaoss_proto::Fixed::from_int(128));
+        let cast = crate::cast::Cast::default();
+        let fog = crate::fog::FogGrid::new(1);
+        let look = MapView {
+            focus: Vec2::from_ints(1500, 2000),
+            fog: &fog,
+            bounds: None,
+        };
+        let combat_meta = BTreeMap::new();
+
+        let rate = gemdota2_engine::api::TickRate::new(30).expect("30 hz");
+        let base_instant = gemdota2_engine::api::Manual::instant(0);
+        let mut app = gemdota2_feed::synthetic::start_app(
+            gemdota2_feed::synthetic::SyntheticSession::recorded(
+                rate,
+                gemdota2_engine::api::Perspective::Spectator,
+                0,
+                dotaoss_proto::Tick::new(10),
+                dotaoss_proto::Tick::new(20),
+            ),
+            base_instant,
+        );
+
+        let mut run_frame = |stage: &mut EffectStage, tick: u32, zone: Option<(Vec2, Vec2)>| {
+            let mut world = WorldView {
+                tick: dotaoss_proto::Tick::new(tick),
+                clock: dotaoss_proto::MatchClock {
+                    game: tick as i32,
+                    day: Ticks::new(tick),
+                    ..dotaoss_proto::MatchClock::default()
+                },
+                ..WorldView::default()
+            };
+            if let Some((at, end)) = zone {
+                world.ground_zones.push(GroundZoneView {
+                    id: 7,
+                    inflictor: Inflictor::Ability(ability),
+                    team: dotaoss_proto::Team::Dire,
+                    at,
+                    shape: dotaoss_proto::ZoneShape::Wall {
+                        end,
+                        half_width: 250,
+                    },
+                    host: None,
+                    remaining: Ticks::ZERO,
+                    formation: Ticks::ZERO,
+                });
+            }
+            let at = base_instant
+                .after(gemdota2_engine::api::Duration::from_nanos(
+                    u64::from(tick.saturating_sub(10)) * 34_000_000,
+                ))
+                .expect("instant");
+            gemdota2_feed::synthetic::ingest_tick(&mut app, at, world, Vec::new(), |_| {})
+                .expect("ingest tick");
+            let frame = app.sample(at).expect("sample frame");
+            assert_eq!(frame.header().tick, tick, "test must sample tick {tick}");
+            let micros = i64::from(tick) * 33_333;
+            let poses = crate::cast::ActorPoses::new(&cast, GameTime::from_micros(micros));
+            let around = super::super::windup::Surroundings {
+                frame: &frame,
+                terrain: &terrain,
+                poses: &poses,
+            };
+            let figures = Figures {
+                around,
+                combat_meta: &combat_meta,
+            };
+            stage.sync_lasting(figures, look, micros);
+            for item in &mut stage.active {
+                if let EffectBinding::Act(tie) = &mut item.binding {
+                    let _ = tie.place(&mut item.points, figures, micros);
+                }
+            }
+        };
+
+        run_frame(
+            &mut stage,
+            10,
+            Some((Vec2::from_ints(1000, 2000), Vec2::from_ints(1600, 2000))),
+        );
+        assert_eq!(stage.active.len(), 1);
+        let first_id = stage.active[0].start.id;
+        assert!(!stage.active[0].is_let_go());
+        assert!((stage.active[0].points[CpIndex::ORIGIN].pos.x - 1000.0).abs() < 1e-2);
+        assert!((stage.active[0].points[CpIndex::new(1).unwrap()].pos.x - 1600.0).abs() < 1e-2);
+
+        // Shift visible wall endpoints across ticks 11..12 with the same zone.id = 7.
+        run_frame(
+            &mut stage,
+            11,
+            Some((Vec2::from_ints(1200, 2000), Vec2::from_ints(2000, 2000))),
+        );
+        assert_eq!(
+            stage.active.len(),
+            1,
+            "shifting wall with stable zone.id must not spawn a duplicate effect"
+        );
+        assert_eq!(
+            stage.active[0].start.id, first_id,
+            "shifting wall with stable zone.id must keep the exact same live FxEffectId"
+        );
+        assert!(
+            !stage.active[0].is_let_go(),
+            "shifting wall with stable zone.id must not let go of its live effect"
+        );
+        assert!((stage.active[0].points[CpIndex::ORIGIN].pos.x - 1200.0).abs() < 1e-2);
+        assert!((stage.active[0].points[CpIndex::new(1).unwrap()].pos.x - 2000.0).abs() < 1e-2);
+
+        // Remove wall on tick 13 -> effect ends cleanly.
+        run_frame(&mut stage, 13, None);
+        assert!(
+            stage.active[0].is_let_go(),
+            "removing the ground zone must let go of its live effect"
         );
     }
 }

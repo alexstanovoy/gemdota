@@ -409,8 +409,8 @@ fn item(key: &str) -> dotaoss_proto::ItemId {
 fn has_cast(screen: &Screen) -> bool {
     let hero = hero(screen);
     let items = hero.items.iter().flatten();
-    let mut waits = items.map(|item| item.cooldown_left);
-    let abilities = hero.abilities.iter().map(|ability| ability.cooldown_left);
+    let mut waits = items.map(|item| item.cooldown_left());
+    let abilities = hero.abilities.iter().map(|ability| ability.cooldown_left());
     waits.any(|left| !left.is_zero()) || abilities.into_iter().any(|left| !left.is_zero())
 }
 
@@ -592,7 +592,7 @@ fn stays(screen: &mut Screen, begin: impl Fn(&mut Screen, Vec2)) -> bool {
     wait(screen, 20);
     let channels =
         |screen: &Screen| hero(screen).statuses.bits & dotaoss_proto::StatusFlags::CHANNELLING != 0;
-    expect_that(hero(screen).cast, channels(screen), "the hero channels");
+    expect_that(hero(screen).action, channels(screen), "the hero channels");
     let ground = pixel(screen, beside(from, FREE_WAY), 0);
     right_click(screen, ground);
     wait(screen, 20);

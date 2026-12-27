@@ -6,8 +6,8 @@ use super::{
     places::{Stage, killed},
 };
 use dotaoss_proto::{
-    ActionPhaseView, EntityId, EventKind, HeroId, PlayerView, SlotId, Team, TeleportView, Ticks,
-    UnitActionPhase, UnitKind, UnitView,
+    ActionPhase, Beat, DeathPose, EntityId, EventKind, HeroId, PlayerView, SlotId, Team,
+    TeleportView, Ticks, UnitActionView, UnitKind, UnitView,
 };
 use gemdota2_testkit::{Expected, expect};
 
@@ -77,15 +77,16 @@ impl Stage {
     }
 
     /// The last unit on stage falls to the hero in plain sight.
-    fn slay(&mut self) -> [EventKind; 2] {
+    fn slay(&mut self) -> [EventKind; 1] {
         let body = self.view().units.pop().expect("a unit on stage");
-        let pose = EventKind::UnitDeathPose {
-            unit: body.id,
-            at: body.pos,
-            facing: body.facing,
-            audience: None,
-        };
-        [killed(body.id, self.hero.id), pose]
+        let mut died = killed(body.id, self.hero.id);
+        if let EventKind::Died { pose, .. } = &mut died {
+            *pose = Some(DeathPose {
+                at: body.pos,
+                facing: body.facing,
+            });
+        }
+        [died]
     }
 
     /// What the announcer called and what heroes said in the last while.
@@ -142,7 +143,7 @@ fn a_scroll_of_the_enemy_is_heard_wherever_its_far_end_is_told() {
     };
     // The side sees that ground by a spell, and nobody of its own looks there.
     for unit in &mut stage.view().units {
-        unit.vision_radius = None;
+        unit.set_vision_radius(None);
     }
     stage.raised([], 5);
     stage.view().teleports.push(scroll);
@@ -160,12 +161,19 @@ fn a_scroll_of_the_enemy_is_heard_wherever_its_far_end_is_told() {
 #[test]
 fn an_arm_raised_in_the_fog_is_not_heard_to_rise_when_it_comes_into_sight() {
     let mut stage = Stage::open();
-    let heard = [12, 1].map(|ticks| {
+    let heard = [12_u32, 1].map(|ticks| {
         stage.appear(150, 150);
         stage.vanish();
-        stage.appear(150, 150).action_phase = Some(ActionPhaseView {
-            phase: UnitActionPhase::AttackWindup,
-            elapsed: Ticks::new(ticks * BEATS_PER_TICK),
+        let next_tick = stage.view().tick.index() + 1;
+        let phase_zero = Beat::new(
+            (u64::from(next_tick) * Beat::PER_TICK)
+                .saturating_sub(u64::from(ticks) * u64::from(BEATS_PER_TICK)),
+        );
+        stage.appear(150, 150).action = Some(UnitActionView {
+            began: dotaoss_proto::Tick::new(next_tick),
+            phase: ActionPhase::AttackWindup,
+            inflictor: None,
+            phase_zero,
         });
         let mut raised = stage.raised([], 3);
         raised.retain(|name| name != "Hero_Lina.IdleLoop");
@@ -316,7 +324,8 @@ fn a_killer_in_the_fog_is_credited_even_as_the_player_kills_somebody_else() {
         called.extend(stage.said().0);
         stage.view().units = standing.clone();
         let row = stage.row(PLAYER);
-        (row.respawn_left, row.kit) = (Ticks::ZERO, None);
+        row.respawn_left = Ticks::ZERO;
+        row.set_kit(None);
         stage.row(AXE).respawn_left = Ticks::ZERO;
         stage.raised([], 10);
     }

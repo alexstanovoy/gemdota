@@ -117,6 +117,11 @@ impl Book {
         self.entries.is_empty()
     }
 
+    #[cfg(test)]
+    pub(super) fn insert_test_entry(&mut self, on: Trigger, subject: Subject, entry: Arc<Entry>) {
+        self.entries.entry((on, subject)).or_default().push(entry);
+    }
+
     /// What came in since the last time. The parts of a pack arrive one by one, so a fact may be
     /// known before all that it starts is.
     pub fn take_arrived(&mut self) -> Entries {

@@ -40,7 +40,8 @@ fn upgrades(screen: &Screen) -> HeroUpgrades {
     let frame = seen.frame.as_ref().expect("a match is on");
     let mut players = frame.players().iter();
     let own = players.find(|player| player.slot == SlotId::of::<0>());
-    own.and_then(|own| own.upgrades).expect("the own upgrades")
+    own.and_then(|own| own.upgrades())
+        .expect("the own upgrades")
 }
 
 fn expect_place(seen: [usize; 4], filmed: [usize; 4], what: &'static str) {

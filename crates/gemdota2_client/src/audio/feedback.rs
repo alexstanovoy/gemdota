@@ -238,7 +238,7 @@ impl Client {
             }
             Action::Use(slot, _) => {
                 let id = match unit.neutral {
-                    Some(neutral) if slot == ItemSlot::NEUTRAL => neutral.artifact,
+                    Some(neutral) if slot == ItemSlot::NEUTRAL => neutral.artifact?,
                     _ => dotaoss_core::admission::item_in(unit, slot)?.id,
                 };
                 let ability = dotaoss_core::item_def(id)?.key;

@@ -232,8 +232,7 @@ fn record_duel() -> Duel {
     play.chapter("first blood");
     play.right(set(Cheat::SetVitals {
         target: Target::Unit(own),
-        hp: Some(dotaoss_proto::CheatHp::of::<1>()),
-        mana: None,
+        vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::of::<1>()),
     }));
     play.steps(2);
     play.left(Action::Attack(Target::Unit(lina)));
@@ -250,8 +249,7 @@ fn record_duel() -> Duel {
     let target = Target::Unit(creep.id);
     play.left(set(Cheat::SetVitals {
         target,
-        hp: Some(dotaoss_proto::CheatHp::of::<1>()),
-        mana: None,
+        vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::of::<1>()),
     }));
     play.steps(2);
     play.left(Action::Attack(target));
@@ -275,8 +273,7 @@ fn record_duel() -> Duel {
     play.steps(15);
     play.left(set(Cheat::SetVitals {
         target: Target::Unit(fiend),
-        hp: Some(dotaoss_proto::CheatHp::of::<1>()),
-        mana: None,
+        vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::of::<1>()),
     }));
     play.steps(2);
     let foe = Play::unit(&mut play.right, is(HeroId::SHADOW_FIEND)).id;

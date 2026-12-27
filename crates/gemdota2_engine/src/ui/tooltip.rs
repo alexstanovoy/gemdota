@@ -53,17 +53,16 @@ impl HeroBonusContext {
         let learned_talents = owner_player
             .and_then(|p| frame.shop_view().talents.iter().find(|t| t.slot == p.slot))
             .map_or(Talents::default(), |t| t.learned);
-        let has_scepter = owner_player.is_some_and(|p| {
-            p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
-        });
-        let has_shard = owner_player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
+        let has_scepter = unit.is_some_and(|u| u.upgrades.scepter)
+            || owner_player.is_some_and(|p| p.upgrades().is_some_and(|u| u.scepter_blessing));
+        let has_shard = owner_player.is_some_and(|p| p.upgrades().is_some_and(|u| u.shard));
         let scepter_option = owner_player
-            .and_then(|p| p.upgrades)
+            .and_then(|p| p.upgrades())
             .and_then(|u| (u.scepter_option > 0).then_some(u.scepter_option));
         let shard_option = owner_player
-            .and_then(|p| p.upgrades)
+            .and_then(|p| p.upgrades())
             .and_then(|u| (u.shard_option > 0).then_some(u.shard_option));
-        let cast_rates = unit.and_then(|u| u.cast_rates);
+        let cast_rates = unit.and_then(|u| u.cast_rates());
         Self {
             hero,
             hero_level,
@@ -210,7 +209,7 @@ pub(super) fn resolve(
             let query = AbilityQuery {
                 id: ability.id,
                 level: ability.level.map(u16::from),
-                current_mana: ability.mana_cost,
+                current_mana: ability.mana_cost(),
                 aim: ability.aim,
                 passive: ability.passive,
             };
@@ -240,7 +239,7 @@ pub(super) fn resolve(
                     body: hud::TooltipBody::Neutral(Box::new(neutral_item(
                         ui,
                         held,
-                        actor.cast_rates,
+                        actor.cast_rates(),
                         rate,
                         art,
                     )?)),
@@ -251,7 +250,7 @@ pub(super) fn resolve(
                 (
                     item.id,
                     Some(u16::from(item.level)),
-                    Some(item.mana_cost),
+                    Some(item.mana_cost()),
                     item.aim,
                 )
             } else {
@@ -259,7 +258,7 @@ pub(super) fn resolve(
                 (
                     item.id,
                     Some(u16::from(item.level)),
-                    Some(item.mana_cost),
+                    Some(item.mana_cost()),
                     item.aim,
                 )
             };
@@ -272,7 +271,7 @@ pub(super) fn resolve(
                     aim,
                     player_gold: None,
                     from_shop: false,
-                    cast_rates: actor.cast_rates,
+                    cast_rates: actor.cast_rates(),
                 },
                 rate,
                 art,
@@ -299,7 +298,7 @@ pub(super) fn resolve(
                     body: hud::TooltipBody::Neutral(Box::new(told)),
                 });
             }
-            let player_gold = player.and_then(|p| p.gold).filter(|_| !art.shop.gives());
+            let player_gold = player.and_then(|p| p.gold()).filter(|_| !art.shop.gives());
             let mut details = item_details(
                 ui,
                 ItemQuery {
@@ -368,12 +367,19 @@ pub(super) fn resolve(
         }
         if cursor == hud.gold_panel() {
             let p = player?;
-            let total = p.gold.unwrap_or(0);
-            let reliable = p.reliable_gold.unwrap_or(0).clamp(0, total.max(0));
+            let total = p.gold().unwrap_or(0);
+            let reliable = p.reliable_gold().unwrap_or(0).clamp(0, total.max(0));
             let unreliable = total.saturating_sub(reliable);
-            let buyback_cost = p.buyback.map_or(0, |b| b.cost);
+            let buyback_cost = p.current_net_worth().map_or(0, dotaoss_core::buyback_cost);
             let death_cost = dotaoss_core::player_death_cost(p).unwrap_or(0);
-            let death_seconds = p.death_time.map_or(0, |t| ticks_to_secs(t.count(), rate));
+            let fixed_respawn = frame
+                .is_hero_demo()
+                .then(|| rate.ticks(dotaoss_core::rules::DEMO_RESPAWN));
+            let death_seconds = p.buyback().map_or(0, |bb| {
+                let ticks =
+                    dotaoss_core::death_time(p.level, bb.respawn_penalty, fixed_respawn, rate);
+                ticks_to_secs(ticks.count(), rate)
+            });
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
@@ -664,7 +670,7 @@ fn unit_damage_armor(unit: &UnitView, rate: TickRate) -> hud::UnitDamageArmor {
     hud::UnitDamageArmor {
         is_hero,
         primary,
-        attack_speed: unit.attack_speed,
+        attack_speed: unit.attack_speed.to_int(),
         seconds_per_attack_hundredths,
         base_damage_min: unit.attack_damage_min,
         base_damage_max: unit.attack_damage_max,
@@ -1527,7 +1533,7 @@ pub(super) fn charge_period(
     };
     let ticks = rate.ticks(dotaoss_proto::GameSpan::from_millis(millis));
     let pace = unit
-        .cast_rates
+        .cast_rates()
         .map_or(rules::NOMINAL_BP, |(cooldown, _)| cooldown);
     Some(dotaoss_core::cooldown_after(ticks.count(), pace))
 }
@@ -1541,7 +1547,8 @@ fn neutral_item(
     art: &TooltipArt<'_>,
 ) -> Option<hud::NeutralItem> {
     let tier = super::neutrals::tier_of(held)?;
-    let first = dotaoss_core::neutral_artifact_tier(held.artifact)?;
+    let artifact = held.artifact?;
+    let first = dotaoss_core::neutral_artifact_tier(artifact)?;
     let told = |id, level, mana, rates| {
         let mut item = item_details(ui, ItemQuery::held(id, mana, rates), rate, art)?;
         super::neutrals::at_level(&mut item, level);
@@ -1555,7 +1562,7 @@ fn neutral_item(
             None => hud::NeutralPart::Artifact,
         },
         tier,
-        item: told(held.artifact, tier - first + 1, held.mana_cost, cast_rates)?,
+        item: told(artifact, tier - first + 1, held.mana_cost(), cast_rates)?,
         enchantment,
     })
 }
@@ -1652,7 +1659,7 @@ fn affected_units(team: Option<TargetTeam>, types: UnitTargets) -> Option<&'stat
 /// Covers generic charge-pool items (`charge_restore_ticks`) as well as items whose recharge clock
 /// lives in their specialized effect or barrier descriptor.
 pub(super) fn item_charge_restore(def: &dotaoss_core::ItemDef) -> Option<(u8, u32)> {
-    if def.charge_restore_ticks > 0 {
+    if def.charge_restore_ticks > 0 && def.max_charges > 0 {
         Some((def.max_charges, def.charge_restore_ticks))
     } else if let dotaoss_core::UseSpec::HolyLocket(spec) = def.effect
         && spec.recharge_ticks > 0
@@ -1781,7 +1788,7 @@ fn buff_tooltip(ui: &Ui, q: BuffQuery<'_>, rate: TickRate) -> Option<hud::Toolti
     let held = HeroBonusContext::from_views(q.frame, None, holder);
     let words = effect_words(ui.locale(), def, effect, q.unit, caster, &held, rate)?;
     // As in the game the text tells the whole time, and the ring of the icon what is left of it.
-    let duration_tenths = effect.ticks_total.map(|t| ticks_to_tenths(t.count(), rate));
+    let duration_tenths = effect.time.map(|t| ticks_to_tenths(t.total.count(), rate));
     Some(hud::Tooltip {
         target: target(ui, q.panel)?,
         side: edge(ui, q.panel, q.panel, hud::Edge::Right),
@@ -1920,12 +1927,12 @@ pub fn all_effect_audit_entries(
     };
     let entry = |def: &EffectDef| {
         let effect = EffectView {
+            key: 0,
             id: def.id,
-            ticks_left: None,
+            time: None,
             stacks: None,
             caster: Some(caster.id),
             inflictor: None,
-            ticks_total: None,
             effective_controls: 0,
         };
         let (laid_by, _) = resolve_effect_inflictor(def.key, &effect, wearer, None);
@@ -2087,10 +2094,10 @@ fn build_effect_laying<'a>(
             .with_caster_agility(c.attributes.agility.to_int())
             .with_caster_level(i32::from(c.level));
     }
-    if let (Some(left), Some(total)) = (effect.ticks_left, effect.ticks_total)
-        && !total.is_zero()
+    if let Some(t) = effect.time
+        && !t.total.is_zero()
     {
-        laying = laying.with_age(total.saturating_sub(left).count(), total.count());
+        laying = laying.with_age(t.total.saturating_sub(t.left).count(), t.total.count());
     }
     match effect_source(effect.id) {
         Some(EffectSource::Item(item_id)) => {
@@ -2319,7 +2326,7 @@ fn topbar_tooltip(
         let hero_unit = frame.hero(p.slot).map(|h| h.observation());
         let abilities = hero_unit
             .map(|u| u.abilities.as_slice())
-            .or_else(|| p.kit.as_ref().map(|k| k.abilities.as_slice()))?;
+            .or_else(|| p.kit().map(|k| k.abilities.as_slice()))?;
         let ult = super::ultimate(abilities)?;
         if ult.level.unwrap_or(0) > 0 {
             let bonus_ctx = HeroBonusContext::from_views(frame, Some(p), hero_unit);
@@ -2328,7 +2335,7 @@ fn topbar_tooltip(
                 AbilityQuery {
                     id: ult.id,
                     level: ult.level.map(u16::from),
-                    current_mana: ult.mana_cost,
+                    current_mana: ult.mana_cost(),
                     aim: ult.aim,
                     passive: ult.passive,
                 },
@@ -2364,7 +2371,7 @@ mod tests {
     use dotaoss_core::effect_stat;
     use dotaoss_proto::{
         AbilityView, ActivityView, Angle, Attributes, EffectId, EntityId, GameSpan, SlotId,
-        StatusFlags, Team, Ticks, UnitKind, Vec2,
+        StatusFlags, Team, UnitKind, Vec2,
     };
 
     fn test_unit(id: u32, abilities: Vec<AbilityView>) -> UnitView {
@@ -2383,13 +2390,11 @@ mod tests {
             attack_range: Fixed::from_int(150),
             attack_time: GameSpan::ZERO,
             attack_point: GameSpan::ZERO,
-            attack_speed: 100,
+            attack_speed: Fixed::from_int(100),
             armor: Fixed::from_int(7),
             magic_resist: Fixed::ZERO,
             collision: Fixed::ZERO,
             bound: Fixed::ZERO,
-            vision_radius: None,
-            true_sight_radius: None,
             statuses: StatusFlags::default(),
             attributes: Attributes::all(20),
             primary: Some(Attribute::Strength),
@@ -2405,35 +2410,27 @@ mod tests {
             mana_regen: Fixed::from_int(2),
             town_portal: None,
             neutral_creep: None,
-            cast: None,
-            queue: Vec::new(),
             status_resist: Fixed::ZERO,
             evasion: Fixed::ZERO,
             seen_by: None,
             hit_health: None,
             vision_grant: None,
-            cast_rates: None,
             gathering: None,
             lit_for: None,
             forced: None,
-            channel: None,
             creep_tier: None,
-            action_phase: None,
-            attack_speed_fraction: 0,
-            ability_layout_epoch: 0,
-            active_item: None,
-            controllable_by: None,
+            action: None,
             neutral: None,
             is_illusion: false,
-            model_team_override: None,
             barriers: Vec::new(),
             activity: ActivityView::default(),
             summoned_by: None,
-            control_host: None,
+            host: None,
             template: None,
             objective_ready: None,
-            deny: None,
-            hidden_abilities: Vec::new(),
+            look: 0,
+            upgrades: dotaoss_proto::UnitUpgrades::default(),
+            own: None,
         }
     }
 
@@ -2443,12 +2440,12 @@ mod tests {
         inflictor: Option<Inflictor>,
     ) -> EffectView {
         EffectView {
+            key: 0,
             id,
-            ticks_left: None,
+            time: None,
             stacks: None,
             caster,
             inflictor,
-            ticks_total: None,
             effective_controls: 0,
         }
     }
@@ -2543,17 +2540,16 @@ mod tests {
                     id: ab_id,
                     level: Some(3),
                     max_level: 4,
-                    cooldown_left: Ticks::ZERO,
-                    mana_cost: Some(0),
-                    range: Some(800),
                     aim: Aim::Unit,
                     passive: false,
                     on: false,
-                    learnable: Some(false),
-                    charges: 0,
-                    charge_restore_left: Ticks::ZERO,
-                    visible: true,
-                    enabled: Some(true),
+                    own: Some(dotaoss_proto::OwnAbilityView {
+                        mana_cost: 0,
+                        range: Some(800),
+                        learnable: false,
+                        enabled: true,
+                        ..dotaoss_proto::OwnAbilityView::default()
+                    }),
                 };
                 let caster = test_unit(2, alloc::vec![caster_ab]);
                 let wearer = test_unit(3, Vec::new());

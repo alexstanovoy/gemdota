@@ -53,9 +53,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
         .unwrap()
         .observation()
         .abilities
-        .iter()
-        .filter(|a| a.visible)
-        .count();
+        .len();
     let mut hud = ui::bar(visible_abilities);
     super::bind_hud(&mut hud, at, player.app()).unwrap();
     let stamp = player.frame().presented();
@@ -491,6 +489,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         ability: SPELL,
         target: None,
         point: None,
+        aim_end: None,
         facing: None,
         level: Some(1),
         audience: None,
@@ -645,6 +644,7 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         caster: caster_a,
         ability: SPELL,
         point: Some(Vec2::from_ints(100, 200)),
+        aim_end: None,
         target: None,
         facing: None,
         level: Some(1),
@@ -655,6 +655,11 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         at(0),
         WorldView {
             tick: dotaoss_proto::Tick::new(2),
+            clock: dotaoss_proto::MatchClock {
+                game: 1,
+                day: dotaoss_proto::Ticks::new(2),
+                ..Default::default()
+            },
             viewer: Some(Team::Radiant),
             ..Default::default()
         },
@@ -679,6 +684,7 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         caster: caster_b,
         ability: SPELL,
         point: Some(Vec2::from_ints(-300, 400)),
+        aim_end: None,
         target: None,
         facing: None,
         level: Some(1),
@@ -689,6 +695,11 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         at(50),
         WorldView {
             tick: dotaoss_proto::Tick::new(3),
+            clock: dotaoss_proto::MatchClock {
+                game: 2,
+                day: dotaoss_proto::Ticks::new(3),
+                ..Default::default()
+            },
             viewer: Some(Team::Radiant),
             ..Default::default()
         },

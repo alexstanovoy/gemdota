@@ -905,6 +905,7 @@ fn told(spell: &str, listens: Listens, in_sight: bool, blow: Option<u32>) -> Vec
         ability,
         target: None,
         point: aim,
+        aim_end: None,
         level: aim.map(|_| 1),
         facing: None,
         audience: None,
@@ -939,6 +940,8 @@ fn told(spell: &str, listens: Listens, in_sight: bool, blow: Option<u32>) -> Vec
     let mut world = start_live_seat(rate, Team::Radiant, 1, now);
     for tick in 1..=90 {
         view.tick = Tick::new(tick);
+        view.clock.game = tick as i32 - 1;
+        view.clock.day = dotaoss_proto::Ticks::new(tick);
         let mut facts = Vec::new();
         facts.extend((tick == 1 && in_sight).then(|| cast.clone()));
         facts.extend((blow == Some(tick - 1)).then(|| struck.clone()));

@@ -80,7 +80,7 @@ impl SceneReader {
                 tick: current.view.tick.index(),
                 fraction: 0,
             },
-            game_tick: i64::from(current.view.game_tick().index()) - i64::from(world.pregame),
+            game_tick: i64::from(current.view.clock.game),
             changes: &self.changes,
         })
     }

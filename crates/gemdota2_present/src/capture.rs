@@ -2533,7 +2533,7 @@ fn snapshot_world<'a>(
 ) -> WorldSnapshot {
     let mut player_gold: BTreeMap<SlotId, Option<i32>> = BTreeMap::new();
     for p in &view.players {
-        player_gold.insert(p.slot, p.gold);
+        player_gold.insert(p.slot, p.gold());
     }
     let mut sorted_units: Vec<&UnitView> = view.units.iter().collect();
     sorted_units.sort_by_key(|u| (u.id.index(), u.id.generation()));
@@ -2550,8 +2550,8 @@ fn snapshot_world<'a>(
                     id: a.id.0,
                     key: dotaoss_core::ability_def(a.id).map(|d| d.key.to_owned()),
                     level: a.level,
-                    cooldown_left: a.cooldown_left.count(),
-                    visible: a.visible,
+                    cooldown_left: a.cooldown_left().count(),
+                    visible: true,
                     passive: a.passive,
                 })
                 .collect();
@@ -2563,7 +2563,7 @@ fn snapshot_world<'a>(
                         id: it.id.0,
                         key: dotaoss_core::item_def(it.id).map(|d| d.key.to_owned()),
                         charges: it.charges,
-                        cooldown_left: it.cooldown_left.count(),
+                        cooldown_left: it.cooldown_left().count(),
                     });
                 }
             }
@@ -2573,16 +2573,18 @@ fn snapshot_world<'a>(
                     id: tp.id.0,
                     key: dotaoss_core::item_def(tp.id).map(|d| d.key.to_owned()),
                     charges: tp.charges,
-                    cooldown_left: tp.cooldown_left.count(),
+                    cooldown_left: tp.cooldown_left().count(),
                 });
             }
-            if let Some(neutral) = &u.neutral {
+            if let Some(neutral) = &u.neutral
+                && let Some(artifact) = neutral.artifact
+            {
                 items.push(ItemSnapshot {
                     slot: 10,
-                    id: neutral.artifact.0,
-                    key: dotaoss_core::item_def(neutral.artifact).map(|d| d.key.to_owned()),
+                    id: artifact.0,
+                    key: dotaoss_core::item_def(artifact).map(|d| d.key.to_owned()),
                     charges: None,
-                    cooldown_left: neutral.cooldown_left.count(),
+                    cooldown_left: neutral.cooldown_left().count(),
                 });
             }
             let buffs = u
@@ -2592,7 +2594,7 @@ fn snapshot_world<'a>(
                     id: e.id.0,
                     key: dotaoss_core::effect_def(e.id).map(|d| d.key.to_owned()),
                     stacks: e.stacks,
-                    ticks_left: e.ticks_left.map(dotaoss_proto::Ticks::count),
+                    ticks_left: e.time.map(|time| time.left.count()),
                 })
                 .collect();
             let Standing {

@@ -704,7 +704,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotaoss_client"
+name = "dotaoss_client_sdk"
 version = "0.1.0"
 dependencies = [
  "dotaoss_core",
@@ -716,6 +716,7 @@ dependencies = [
 name = "dotaoss_core"
 version = "0.1.0"
 dependencies = [
+ "dotaoss_data",
  "dotaoss_proto",
  "prettyplease",
  "proc-macro2",
@@ -727,12 +728,154 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotaoss_data"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_proto",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "sha2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "dotaoss_derive"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "dotaoss_kit01"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit02"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit03"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit04"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit05"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit06"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit07"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit08"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit09"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
+name = "dotaoss_kit10"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_data",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_sim",
+ "rand_chacha",
+ "tracing",
 ]
 
 [[package]]
@@ -775,6 +918,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotaoss_sim"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "rand_chacha",
+ "tracing",
+]
+
+[[package]]
 name = "dotaoss_wire"
 version = "0.1.0"
 dependencies = [
@@ -794,10 +948,24 @@ name = "dotaoss_world"
 version = "0.1.0"
 dependencies = [
  "dotaoss_core",
- "dotaoss_derive",
+ "dotaoss_kit01",
+ "dotaoss_kit02",
+ "dotaoss_kit03",
+ "dotaoss_kit04",
+ "dotaoss_kit05",
+ "dotaoss_kit06",
+ "dotaoss_kit07",
+ "dotaoss_kit08",
+ "dotaoss_kit09",
+ "dotaoss_kit10",
  "dotaoss_proto",
- "rand_chacha",
- "tracing",
+ "dotaoss_sim",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "sha2",
+ "syn 2.0.119",
+ "toml",
 ]
 
 [[package]]
@@ -1012,7 +1180,7 @@ name = "gemdota2_client"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "dotaoss_client",
+ "dotaoss_client_sdk",
  "dotaoss_core",
  "dotaoss_proto",
  "gemdota2_anim",
@@ -1131,7 +1299,7 @@ dependencies = [
 name = "gemdota2_feed"
 version = "0.1.0"
 dependencies = [
- "dotaoss_client",
+ "dotaoss_client_sdk",
  "dotaoss_core",
  "dotaoss_proto",
  "dotaoss_replay",
@@ -1151,7 +1319,7 @@ name = "gemdota2_native"
 version = "0.1.0"
 dependencies = [
  "cpal",
- "dotaoss_client",
+ "dotaoss_client_sdk",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_present",
@@ -2891,6 +3059,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3263,6 +3440,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "1.1.8+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20489e00e4d8741d6be680764cc12e270655e375a20d1011e844a9c3379e678d"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
 name = "toml_datetime"
 version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3291,6 +3483,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"

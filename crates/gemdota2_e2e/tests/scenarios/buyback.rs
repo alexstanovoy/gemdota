@@ -38,13 +38,13 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
     let frame = local.app().sample(now).unwrap();
     let me = frame.snapshot().player(SlotId::of::<0>()).unwrap();
     let seen = frame.header().tick;
-    let expected_cost = me.buyback.unwrap().cost.to_string();
+    let expected_cost = dotaoss_core::buyback_cost(me.current_net_worth().unwrap()).to_string();
     let body = me.unit;
     expect(
         (
             body.is_some(),
             frame.hero(SlotId::of::<0>()).is_none(),
-            me.kit.is_some(),
+            me.kit().is_some(),
         ),
         Expected::contract(
             "the same seat keeps its dead hero and private kit",
@@ -130,8 +130,8 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
             .unwrap()
             .bought_back_at,
         Expected::contract(
-            "take_order calls buy_back before the increment in tick_world",
-            Some(dotaoss_proto::Tick::new(6)),
+            "bought_back_at matches the tick of EventKind::BoughtBack",
+            Some(dotaoss_proto::Tick::new(7)),
         ),
     );
     let later = local.now();
@@ -167,10 +167,11 @@ fn the_same_hero_cannot_reuse_an_old_price_for_a_later_buyback() {
             .find(|p| p.slot == SlotId::of::<0>())
             .unwrap();
         if death_changed {
-            let recap = me.kit.as_mut().unwrap().recap.as_mut().unwrap();
+            let recap = me.kit_mut().unwrap().recap.as_mut().unwrap();
             recap.fell_at = recap.fell_at.next().unwrap();
         } else {
-            me.buyback.as_mut().unwrap().cost += 1;
+            let nw = me.current_net_worth().unwrap();
+            me.set_current_net_worth(Some(nw + dotaoss_core::rules::BUYBACK_NET_WORTH_SHARE));
         }
         ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
         app.push_input(at, Input::Play(stamp, Action::Buyback))

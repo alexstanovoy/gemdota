@@ -2,7 +2,7 @@
 //! their cooldowns: a busy speaker finishes first, and an order inside the pause stays silent.
 use super::{
     Part, Soundtrack, UnitSpeech, change,
-    scene::{Digest, Seen, rewarded, weapon},
+    scene::{Digest, Seen, weapon},
 };
 use crate::api::{Fact, TickContext};
 use alloc::{collections::BTreeMap, string::String, string::ToString, sync::Arc, vec::Vec};
@@ -315,8 +315,6 @@ impl Soundtrack {
                 credited_hero,
                 killer,
                 denied,
-                awards,
-                bounty_gross,
                 ..
             } => {
                 if stage.digest.heroes.contains_key(unit) {
@@ -325,10 +323,9 @@ impl Soundtrack {
                 let Some(killer) = *killer else {
                     return Ok(());
                 };
-                let awards = awards.as_deref().map(Vec::as_slice);
                 if *denied {
                     self.voice(stage, id, killer, now, V::Deny)
-                } else if rewarded(awards, *bounty_gross) {
+                } else if stage.digest.rewarded.contains(unit) {
                     self.voice(stage, id, killer, now, V::LastHit)
                 } else {
                     Ok(())

@@ -6,7 +6,7 @@ use super::{
     attacks::{order, settle, setup, teleport},
 };
 use crate::{Client, Server, capture::cases::MID_CENTER};
-use dotaoss_proto::{AbilitySlot, Cheat, HeroId, Target, UnitActionPhase, Vec2, WorldView};
+use dotaoss_proto::{AbilitySlot, ActionPhase, Cheat, HeroId, Target, Vec2, WorldView};
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
 use std::{
@@ -531,11 +531,11 @@ fn play_throws(path: &Path) -> [u32; THROWS] {
         let hero = Some(hero(key));
         let mut units = view.units.iter();
         let unit = units.find(|unit| unit.hero == hero).expect("a player");
-        (unit.id, unit.action_phase)
+        (unit.id, unit.action)
     };
     let is_throwing = |view: &WorldView| {
         let (_, action) = find(view, HOODWINK);
-        action.is_some_and(|action| action.phase == UnitActionPhase::CastPoint)
+        action.is_some_and(|action| action.phase == ActionPhase::CastPoint)
     };
     let mut throw = || {
         setup(radiant, Cheat::Refresh);

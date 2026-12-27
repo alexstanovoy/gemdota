@@ -37,6 +37,12 @@ pub struct Manual {
     pub nanos: u64,
 }
 #[cfg(feature = "snapshot")]
+impl Manual {
+    pub fn instant(nanos: u64) -> Instant {
+        Instant(nanos)
+    }
+}
+#[cfg(feature = "snapshot")]
 impl sealed::Port for Manual {}
 #[cfg(feature = "snapshot")]
 impl ClockPort for Manual {

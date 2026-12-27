@@ -348,7 +348,7 @@ fn live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays() {
         let unit = frame.hero(SlotId::of::<0>()).unwrap().observation();
         unit.items.iter().flatten().map(|held| held.id).collect()
     };
-    let gold = |rig: &mut LiveRig| rig.rad_player().and_then(|player| player.gold).unwrap();
+    let gold = |rig: &mut LiveRig| rig.rad_player().and_then(|player| player.gold()).unwrap();
     let before = gold(&mut rig);
     for _ in 0..3 {
         rig.click(offered);
@@ -499,7 +499,7 @@ fn live_match_shop_search_rmb_purchase_chat_and_death_buyback() {
     }
 
     // 3. Live Shop RMB purchase: dismiss search, reopen Basics, RMB buy first item, verify gold deducted.
-    let gold_before = rig.rad_player().and_then(|p| p.gold).unwrap_or(0);
+    let gold_before = rig.rad_player().and_then(|p| p.gold()).unwrap_or(0);
     rig.type_keys(&["Escape"]);
     rig.settle_render(100_000_000, None);
     rig.click(shop_btn);
@@ -521,7 +521,7 @@ fn live_match_shop_search_rmb_purchase_chat_and_death_buyback() {
         .expect("rmb purchase");
     rig.step(5);
     expect(
-        rig.rad_player().and_then(|p| p.gold).unwrap_or(0) < gold_before,
+        rig.rad_player().and_then(|p| p.gold()).unwrap_or(0) < gold_before,
         Expected::contract("RMB shop purchase deducts local player gold", true),
     );
     rig.click(shop_btn);

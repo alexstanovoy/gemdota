@@ -293,6 +293,7 @@ fn bounded_effect_stream() {
                 caster: actor,
                 ability: AbilityId::BERSERKERS_CALL,
                 point: None,
+                aim_end: None,
                 target: None,
                 facing: None,
                 level: Some(1),
@@ -303,6 +304,11 @@ fn bounded_effect_stream() {
         };
         let view = WorldView {
             tick: dotaoss_proto::Tick::new(tick),
+            clock: dotaoss_proto::MatchClock {
+                game: tick as i32,
+                day: dotaoss_proto::Ticks::new(tick),
+                ..Default::default()
+            },
             viewer: Some(Team::Radiant),
             ..Default::default()
         };
@@ -328,6 +334,11 @@ fn bounded_effect_stream() {
     let end_now = at(u64::from(end_tick) * 33_333_333);
     let end_view = WorldView {
         tick: dotaoss_proto::Tick::new(end_tick),
+        clock: dotaoss_proto::MatchClock {
+            game: end_tick as i32,
+            day: dotaoss_proto::Ticks::new(end_tick),
+            ..Default::default()
+        },
         viewer: Some(Team::Radiant),
         ..Default::default()
     };
@@ -429,9 +440,7 @@ fn identical_hud_digest_live_vs_recording() {
             .unwrap()
             .observation()
             .abilities
-            .iter()
-            .filter(|a| a.visible)
-            .count();
+            .len();
 
         let mut live_hud = ui::bar(ability_count);
         live_hud

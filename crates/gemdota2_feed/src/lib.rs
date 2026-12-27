@@ -13,14 +13,14 @@ pub use held::{Farewell, FarewellStep, HeldSeat, Redials};
 pub use lobby::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 pub use local::{LocalConfig, PreparedLocalMatch};
 
-use dotaoss_client::{
+use dotaoss_client_sdk::{
     Ingested, IssueError, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, SubmitError,
 };
 use dotaoss_core::admission::{Verdict, scan_legality};
 use dotaoss_proto::{
     ClientMsg, CodecError, LobbySlot, OutgoingOrder, PREAMBLE_LEN, PreambleError,
-    REPLAY_PREAMBLE_MAGIC, RejectReason, Role, SeatIdentity, SeatKey, ServerMsg, SlotId,
-    check_preamble, encode_frame_to_vec,
+    REPLAY_HEADER_LEN, RejectReason, ReplayHeaderError, ReplayIdCounts, Role, SeatIdentity,
+    SeatKey, ServerMsg, SlotId, WireRevision, check_replay_header, encode_frame_to_vec,
 };
 use framing::Framing;
 use gemdota2_engine::api::{
@@ -44,7 +44,10 @@ pub fn check_recording_size(bytes: u64) -> Result<(), MatchError> {
     Ok(())
 }
 
-/// Result of inspecting the 40-byte build preamble at the start of a local `.drp` recording.
+/// Byte length of the leading `.drp` replay header inspected by [`inspect_recording_preamble`].
+pub const RECORDING_HEADER_LEN: usize = REPLAY_HEADER_LEN;
+
+/// Result of inspecting the 56-byte replay header at the start of a local `.drp` recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordingCompatibility {
     Compatible,
@@ -52,20 +55,23 @@ pub enum RecordingCompatibility {
     InvalidHeader,
 }
 
-/// Inspect the leading bytes of a `.drp` recording file (only the first 40 bytes are examined)
-/// to determine whether it matches the current simulation build without unpacking the file.
+/// Inspect the leading bytes of a `.drp` recording file (the 56-byte replay header)
+/// to determine whether it is compatible with the current wire revision and ID tables
+/// without unpacking the file.
 #[must_use]
 pub fn inspect_recording_preamble(head: &[u8]) -> RecordingCompatibility {
-    let Some(raw) = head.get(..PREAMBLE_LEN) else {
+    let Some(raw) = head.get(..REPLAY_HEADER_LEN) else {
         return RecordingCompatibility::InvalidHeader;
     };
-    let Ok(arr): Result<&[u8; PREAMBLE_LEN], _> = raw.try_into() else {
+    let Ok(arr): Result<&[u8; REPLAY_HEADER_LEN], _> = raw.try_into() else {
         return RecordingCompatibility::InvalidHeader;
     };
-    match check_preamble(arr, REPLAY_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID) {
-        Ok(()) => RecordingCompatibility::Compatible,
-        Err(PreambleError::BuildMismatch { .. }) => RecordingCompatibility::DifferentBuild,
-        Err(_) => RecordingCompatibility::InvalidHeader,
+    match check_replay_header(arr, WireRevision::CURRENT, ReplayIdCounts::CURRENT) {
+        Ok(_) => RecordingCompatibility::Compatible,
+        Err(
+            ReplayHeaderError::IncompatibleRevision { .. } | ReplayHeaderError::UnknownIds { .. },
+        ) => RecordingCompatibility::DifferentBuild,
+        Err(ReplayHeaderError::BadMagic(_)) => RecordingCompatibility::InvalidHeader,
     }
 }
 
@@ -506,7 +512,7 @@ impl SessionPort for Session {
                     timeline,
                 })
             }
-            Ingested::Tick { .. } => {
+            Ingested::Tick { .. } | Ingested::Resumed { .. } => {
                 let session = seat.session().ok_or(Fault::IncompleteTick)?;
                 let record = session.current_arc().ok_or(Fault::IncompleteTick)?;
                 let scan = record
@@ -527,7 +533,7 @@ impl SessionPort for Session {
             Ingested::Rejected { seq, reason } => Update::Rejected { seq, reason },
             Ingested::Over { winner, .. } => Update::End(Outcome::Finished(winner)),
             Ingested::Aborted { reason, .. } => Update::End(Outcome::Aborted(reason)),
-            Ingested::Resumed { .. } | Ingested::Unheard => Update::Other,
+            Ingested::Unheard => Update::Other,
         })
     }
 
@@ -536,7 +542,7 @@ impl SessionPort for Session {
         view: &'a dotaoss_proto::WorldView,
         seat: SlotId,
     ) -> Option<impl Fn(dotaoss_proto::ItemId) -> Quote + 'a> {
-        use dotaoss_client::shop::{Buyer, PurchaseAvailability as ClientAvailability};
+        use dotaoss_client_sdk::shop::{Buyer, PurchaseAvailability as ClientAvailability};
         let session = self.seat.as_ref()?.session()?;
         let player = view.player(seat)?;
         if view.viewer.is_some_and(|viewer| viewer != player.team) {

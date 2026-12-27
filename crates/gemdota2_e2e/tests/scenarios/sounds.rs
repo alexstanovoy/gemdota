@@ -1009,10 +1009,15 @@ fn purchases_levels_and_gold_are_heard_by_their_own_player_alone() {
         let cue = ["General.Buy", "General.LevelUp", "General.Coins"];
         cue.map(|event| listening.times(event))
     };
-    let fiend = duel().fiend;
     let paid = told(|event| {
-        matches!(event, EventKind::Died { killer, bounty_gross: Some(gold), .. }
-            if *killer == Some(fiend) && *gold > 0)
+        matches!(
+            event,
+            EventKind::Paid {
+                to,
+                payment: dotaoss_proto::Payment::Gold { gross, .. },
+                ..
+            } if *to == dotaoss_proto::SlotId::of::<0>() && *gross > 0
+        )
     })
     .len();
     expect(

@@ -7,8 +7,8 @@ use crate::{
 };
 use dotaoss_core::Behavior;
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, ForcedPhase, ForcedView, GameSpan,
-    Inflictor, PlayerView, SlotId, StatusFlags, Team, TetherView, TickRate, UnitActionPhase,
+    AbilityId, ActionPhase, ActivityFlags, Angle, Beat, EntityId, EventKind, Fixed, ForcedPhase,
+    ForcedView, GameSpan, Inflictor, PlayerView, SlotId, StatusFlags, Team, TetherView, TickRate,
     UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
@@ -245,6 +245,18 @@ struct Manner {
     flags: u32,
     /// The one an ability of its own gives it.
     posture: Option<ModifierId>,
+}
+
+impl Manner {
+    fn of(flags: ActivityFlags, posture: Option<ModifierId>) -> Self {
+        Self {
+            // `ActivityFlags::MOVING` is a locomotion state bit, not a posture modifier
+            // consumed by `collect_modifiers`; exclude it so toggling `MOVING` on a
+            // stationary/pinned unit does not spuriously restart idle or cancel fidgets.
+            flags: flags.bits & !ActivityFlags::MOVING,
+            posture,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -719,7 +731,7 @@ impl ActorAnim {
         let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
         let timing = Timing { at, age, rate };
         let backswing_elapsed = Span(u32::try_from(elapsed_micros).unwrap_or(u32::MAX));
-        let beats_per_tick = u64::from(dotaoss_core::BEATS_PER_TICK).max(1);
+        let beats_per_tick = Beat::PER_TICK.max(1);
         let started_tick = tick
             .saturating_sub(i64::try_from(u64::from(elapsed_beats) / beats_per_tick).unwrap_or(0));
         let is_instant_cast = |ab: AbilityId, level: u32| {
@@ -730,15 +742,21 @@ impl ActorAnim {
         };
         let fresh_recent = recent_cast
             .filter(|rc| at.0 >= rc.start_us && at.0.saturating_sub(rc.start_us) <= 1_500_000);
-        let ability = obs.cast.and_then(|c| c.ability).or_else(|| {
-            recovery
-                .then(|| {
-                    fresh_recent
-                        .filter(|rc| is_instant_cast(rc.ability, rc.level))
-                        .map(|rc| rc.ability)
-                })
-                .flatten()
-        });
+        let ability = obs
+            .action
+            .and_then(|a| match a.inflictor {
+                Some(Inflictor::Ability(id)) => Some(id),
+                _ => None,
+            })
+            .or_else(|| {
+                recovery
+                    .then(|| {
+                        fresh_recent
+                            .filter(|rc| is_instant_cast(rc.ability, rc.level))
+                            .map(|rc| rc.ability)
+                    })
+                    .flatten()
+            });
         match (ability, self.action) {
             (
                 Some(ab),
@@ -929,19 +947,21 @@ impl ActorAnim {
             rate,
             elapsed_beats,
             beats_per_second,
-            tick_rate,
             ..
         } = step;
-        let Some(ch) = obs.channel else {
+        let Some(ch_ability) = obs
+            .action
+            .filter(|a| a.phase == ActionPhase::Channel)
+            .and_then(|a| match a.inflictor {
+                Some(Inflictor::Ability(id)) => Some(id),
+                _ => None,
+            })
+        else {
             self.stop_active_action(at, pose_errors);
             return false;
         };
-        let elapsed_micros = if elapsed_beats > 0 {
-            u64::from(elapsed_beats) * 1_000_000 / beats_per_second
-        } else {
-            u64::from(ch.elapsed.count()) * 1_000_000 / u64::from(tick_rate.per_second())
-        };
-        let bound = rig.cast_bindings.get(ability_key(ch.ability));
+        let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
+        let bound = rig.cast_bindings.get(ability_key(ch_ability));
         let channel_continues_cast = bound.is_some_and(|b| {
             matches!(
                 (&b.cast, &b.channel),
@@ -950,18 +970,18 @@ impl ActorAnim {
             )
         });
         match self.action {
-            Some((ActionKind::Channel { ability: prev }, active)) if prev == ch.ability => {
+            Some((ActionKind::Channel { ability: prev }, active)) if prev == ch_ability => {
                 active.handle.slot() == Slot::Base
             }
             // When the channel sequence is baked into the cast sequence itself (e.g. Enigma
             // Black Hole 5.4s, Crystal Maiden Freezing Field 10s, Witch Doctor Death Ward 8.5s),
             // promote the active cast seamlessly into Channel without rewinding to frame 0.
             Some((ActionKind::Cast { ability: prev, .. }, active))
-                if prev == ch.ability && channel_continues_cast =>
+                if prev == ch_ability && channel_continues_cast =>
             {
                 self.action = Some((
                     ActionKind::Channel {
-                        ability: ch.ability,
+                        ability: ch_ability,
                     },
                     active,
                 ));
@@ -972,7 +992,7 @@ impl ActorAnim {
                 let level = obs
                     .abilities
                     .iter()
-                    .find(|slot| slot.id == ch.ability)
+                    .find(|slot| slot.id == ch_ability)
                     .map_or(1, |slot| u32::from(slot.level.unwrap_or(1).max(1)));
                 let cast_point_us = if channel_continues_cast {
                     bound
@@ -988,7 +1008,7 @@ impl ActorAnim {
                 if let Ok(active) = rig.cast_bindings.start(
                     &mut self.animator,
                     CastFact {
-                        ability: Some(ability_key(ch.ability)),
+                        ability: Some(ability_key(ch_ability)),
                         stage: CastStage::Channel,
                         modifiers: mods,
                         key,
@@ -1002,7 +1022,7 @@ impl ActorAnim {
                     }
                     self.action = Some((
                         ActionKind::Channel {
-                            ability: ch.ability,
+                            ability: ch_ability,
                         },
                         active,
                     ));
@@ -1030,9 +1050,7 @@ impl ActorAnim {
         let binding = rig.attack_binding.as_ref()?;
         let swing = Swing {
             distance: Some(AttackDistance(obs.attack_range.raw.max(0) as u32)),
-            speed: Some(AttackSpeed(
-                ((obs.attack_speed.max(0) as u32) << 16) | u32::from(obs.attack_speed_fraction),
-            )),
+            speed: Some(AttackSpeed(obs.attack_speed.raw.max(0) as u32)),
         };
         let key = draw_key(obs.id, 12, progress.began.cast_unsigned());
         let time = ActionTime::Elapsed(Timing {
@@ -1392,12 +1410,12 @@ impl ActorAnim {
         }
         let mut voluntary_leap = false;
         if let Some(forced) = obs.forced {
-            if is_voluntary_leap(obs, forced) {
+            if let Some(ability) = voluntary_leap_ability(obs, forced) {
                 voluntary_leap = true;
-                if let Some(act) = resolve_leap_activity(rig, forced.ability) {
+                if let Some(act) = resolve_leap_activity(rig, ability) {
                     self.force_base(
                         obs.id,
-                        (BaseMode::Leap(forced.ability), Some(act), Phase::Cast),
+                        (BaseMode::Leap(ability), Some(act), Phase::Cast),
                         mods,
                         at,
                         pose_errors,
@@ -1463,17 +1481,18 @@ impl ActorAnim {
         let windups = meta.map_or(&[][..], |meta| &meta.windup_particles);
         let tick = frame.game_tick();
         let tick_rate = frame.rate();
-        let beats_per_second =
-            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(tick_rate.per_second());
+        let beats_per_second = Beat::PER_TICK * u64::from(tick_rate.per_second());
         let map_id = frame.map_id();
-        let phase_view = obs.action_phase;
-        let phase = phase_view.map_or(UnitActionPhase::IdleMove, |p| p.phase);
-        let elapsed_beats = phase_view.map_or(0, |p| p.elapsed.count());
+        let now_tick = dotaoss_proto::Tick::new(frame.header().tick);
+        let act_view = obs.action;
+        let elapsed_beats = act_view.map_or(0, |a| {
+            u32::try_from(a.phase_zero.until(now_tick)).unwrap_or(u32::MAX)
+        });
 
         let [from, to] = unit.bracket();
         let is_moving = latched.is_some() || from.xy != to.xy;
-        let action_owns_base = match phase {
-            UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => self.drive_cast_phase(
+        let action_owns_base = match act_view.map(|a| a.phase) {
+            Some(ActionPhase::CastPoint | ActionPhase::CastBackswing) => self.drive_cast_phase(
                 rig,
                 obs,
                 mods,
@@ -1485,12 +1504,12 @@ impl ActorAnim {
                     tick,
                     tick_rate,
                     map_id,
-                    recovery: phase == UnitActionPhase::CastBackswing,
+                    recovery: act_view.is_some_and(|a| a.phase == ActionPhase::CastBackswing),
                 },
                 recent_cast,
                 pose_errors,
             ),
-            UnitActionPhase::Channel => self.drive_channel_phase(
+            Some(ActionPhase::Channel) => self.drive_channel_phase(
                 rig,
                 obs,
                 mods,
@@ -1506,7 +1525,7 @@ impl ActorAnim {
                 },
                 pose_errors,
             ),
-            UnitActionPhase::AttackWindup | UnitActionPhase::AttackBackswing => self
+            Some(ActionPhase::AttackWindup | ActionPhase::AttackBackswing) => self
                 .drive_attack_phase(
                     rig,
                     windups,
@@ -1520,11 +1539,11 @@ impl ActorAnim {
                         tick,
                         tick_rate,
                         map_id,
-                        recovery: phase == UnitActionPhase::AttackBackswing,
+                        recovery: act_view.is_some_and(|a| a.phase == ActionPhase::AttackBackswing),
                     },
                     pose_errors,
                 ),
-            UnitActionPhase::IdleMove => {
+            None => {
                 let timing = Timing {
                     at,
                     age: Age::ZERO,
@@ -1598,10 +1617,7 @@ impl ActorAnim {
             let gait = Gait {
                 entity: obs.id,
                 kind: obs.kind,
-                manner: Manner {
-                    flags: obs.activity.modifiers.bits,
-                    posture,
-                },
+                manner: Manner::of(obs.activity.modifiers, posture),
                 moving: is_moving,
                 rate_bp,
             };
@@ -1655,25 +1671,31 @@ impl SwingProgress {
     fn of(obs: &dotaoss_proto::UnitView, step: ActionStep, rate: Rate) -> Self {
         let speed = dotaoss_core::exact_attack_speed(obs);
         let gain = i64::from(dotaoss_core::attack_gain(speed)).max(1);
-        let point = || {
+        let base_beats = i64::try_from(Beat::PER_TICK).unwrap_or(1_000);
+        let point_clock = || {
             let map = dotaoss_core::map_of(step.map_id);
             let point = dotaoss_core::unit_definition_of_view(map, obs)?.attack_point;
             let point = dotaoss_core::beats_at(GameSpan::from_millis(point), step.tick_rate);
-            i64::try_from(point).ok()
+            Some(
+                i64::try_from(point)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(base_beats)
+                    / gain,
+            )
         };
         let elapsed = i64::from(step.elapsed_beats);
         let (windup, backswing) = if step.recovery {
-            (point().unwrap_or(0), elapsed)
+            (point_clock().unwrap_or(0), elapsed)
         } else {
             (elapsed, 0)
         };
-        let beats_per_second = i128::from(gain) * i128::from(step.tick_rate.per_second());
+        let beats_per_second = i128::from(step.beats_per_second);
         let micros = |beats: i64| {
             let micros = (i128::from(beats) * 1_000_000).div_euclid(beats_per_second);
             i64::try_from(micros).unwrap_or(i64::MAX)
         };
-        // Where the match is, in beats of this swing.
-        let now = step.tick.saturating_mul(gain);
+        // Where the match is, in clock beats (Beat::PER_TICK per tick).
+        let now = step.tick.saturating_mul(base_beats);
         let released = now.saturating_sub(backswing);
         let began = released.saturating_sub(windup);
         let from = |at| Timing {
@@ -1686,14 +1708,14 @@ impl SwingProgress {
             age.unwrap_or(Age::ZERO)
         };
         let throw = || {
-            let first_tick = -(-released).div_euclid(gain);
+            let first_tick = -(-released).div_euclid(base_beats);
             Timing {
                 age: windup_age(micros(windup) - step.tick_micros()),
-                ..from(GameTime(micros(first_tick.saturating_mul(gain))))
+                ..from(GameTime(micros(first_tick.saturating_mul(base_beats))))
             }
         };
         Self {
-            began: began.div_euclid(gain),
+            began: began.div_euclid(base_beats),
             windup: from(GameTime(micros(began))),
             released_at: step.recovery.then(|| GameTime(micros(released))),
             windup_age: windup_age(micros(windup)),
@@ -1964,12 +1986,12 @@ fn rate_from_bp(rate_bp: u32) -> Rate {
 
 /// Whether the player of a unit has a Scepter, which is not told of one on the other side.
 fn has_scepter(players: &[PlayerView], unit: &UnitView) -> bool {
+    if unit.upgrades.scepter {
+        return true;
+    }
     let mut players = players.iter();
     let player = players.find(|player| Some(player.slot) == unit.owner);
-    player.is_some_and(|player| {
-        let blessed = player.upgrades.is_some_and(|had| had.scepter_blessing);
-        blessed || player.scepter_active == Some(true)
-    })
+    player.is_some_and(|player| player.upgrades().is_some_and(|had| had.scepter_blessing))
 }
 
 #[derive(Clone, Copy)]
@@ -2180,12 +2202,12 @@ impl Cast {
                     EventKind::UnitRespawned { unit, .. } => {
                         self.corpses.remove(unit);
                     }
-                    EventKind::UnitDeathPose {
+                    EventKind::Died {
                         unit: dead_id,
-                        at,
-                        facing,
+                        pose: Some(pose),
                         ..
                     } => {
+                        let (at, facing) = (&pose.at, &pose.facing);
                         // Its death has already taken from it what it had alive.
                         let alive = self.unit_meta.remove(dead_id);
                         let forms = alive.map(|meta| meta.forms).unwrap_or_default();
@@ -3286,7 +3308,7 @@ fn posture<M>(modifier: impl Fn(&str) -> Option<M>, unit: &UnitView) -> Option<M
             return None;
         };
         let def = dotaoss_core::ability_def(ability)?;
-        if def.behavior.has(Behavior::PASSIVE) && worn.ticks_total.is_none() {
+        if def.behavior.has(Behavior::PASSIVE) && worn.time.is_none() {
             return None;
         }
         let ability = ability.key()?;
@@ -3417,32 +3439,40 @@ fn hero_slug_of(unit_template: Option<&str>) -> Option<&str> {
     key.splitn(4, '_').nth(3)
 }
 
-/// Whether `forced` represents a voluntary self-leap (which plays the hero's leap/cast pose
-/// rather than involuntary `ACT_DOTA_FLAIL`).
-fn is_voluntary_leap(obs: &UnitView, forced: ForcedView) -> bool {
-    if forced.phase != ForcedPhase::Airborne || forced.ability == AbilityId(0) {
-        return false;
+/// If `forced` represents a voluntary self-leap (which plays the hero's leap/cast pose
+/// rather than involuntary `ACT_DOTA_FLAIL`), returns its driving ability.
+fn voluntary_leap_ability(obs: &UnitView, forced: ForcedView) -> Option<AbilityId> {
+    if forced.phase != ForcedPhase::Airborne {
+        return None;
+    }
+    let Some(Inflictor::Ability(ability)) = forced.inflictor else {
+        return None;
+    };
+    if ability == AbilityId(0) {
+        return None;
     }
     if obs
         .effects
         .iter()
         .any(|e| dotaoss_core::lifts_as_cyclone(e.id))
     {
-        return false;
+        return None;
     }
     let poses = airborne_poses();
-    if poses.leaps.binary_search(&forced.ability).is_ok() {
-        return true;
+    if poses.leaps.binary_search(&ability).is_ok() {
+        return Some(ability);
     }
-    if poses.self_leaps.binary_search(&forced.ability).is_ok()
+    if poses.self_leaps.binary_search(&ability).is_ok()
         && (obs.statuses.bits & StatusFlags::STUNNED) == 0
     {
-        return true;
+        return Some(ability);
     }
-    obs.abilities.iter().any(|slot| slot.id == forced.ability)
-        && obs.effects.iter().any(|e| {
-            e.inflictor == Some(Inflictor::Ability(forced.ability)) && e.caster == Some(obs.id)
-        })
+    let own_cast = obs.abilities.iter().any(|slot| slot.id == ability)
+        && obs
+            .effects
+            .iter()
+            .any(|e| e.inflictor == Some(Inflictor::Ability(ability)) && e.caster == Some(obs.id));
+    own_cast.then_some(ability)
 }
 
 /// Resolve the best animation activity for a voluntary airborne leap:
@@ -3899,8 +3929,7 @@ pub(crate) fn displayed_template_of(
     let mut copied_candidate: Option<AbilityId> = None;
     for slot in unit.abilities.iter().take(3) {
         let ab = slot.id;
-        if !slot.visible
-            || mimic.skip_abilities.binary_search(&ab).is_ok()
+        if mimic.skip_abilities.binary_search(&ab).is_ok()
             || dotaoss_core::ABILITIES
                 .get(usize::from(ab.0))
                 .is_none_or(|info| info.every_unit)
@@ -4267,12 +4296,15 @@ mod bonemerge_tests {
         unit.statuses.bits = StatusFlags::INVULNERABLE;
         assert!(has_body(&unit));
         unit.effects.push(dotaoss_proto::EffectView {
+            key: 0,
             id: hidden_body_effects()[0],
             caster: None,
             inflictor: None,
             stacks: None,
-            ticks_left: Some(dotaoss_proto::Ticks::new(10)),
-            ticks_total: Some(dotaoss_proto::Ticks::new(15)),
+            time: Some(dotaoss_proto::CooldownView {
+                left: dotaoss_proto::Ticks::new(10),
+                total: dotaoss_proto::Ticks::new(15),
+            }),
             effective_controls: 0,
         });
         assert!(!has_body(&unit));
@@ -4399,13 +4431,12 @@ mod bonemerge_tests {
             .id;
         let flail_act = graph.activity("ACT_DOTA_FLAIL");
         let totem_forced = ForcedView {
-            ability: totem_id,
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(520),
             inflictor: Some(Inflictor::Ability(totem_id)),
         };
         es.statuses.bits |= StatusFlags::STUNNED;
-        assert!(is_voluntary_leap(&es, totem_forced));
+        assert_eq!(voluntary_leap_ability(&es, totem_forced), Some(totem_id));
         assert_eq!(
             resolve_leap_activity(&rig, totem_id),
             graph.activity("ACT_DOTA_OVERRIDE_ABILITY_2")
@@ -4419,19 +4450,18 @@ mod bonemerge_tests {
         // ForcedPhase::Airborne hop and must both be recognized as voluntary leaps without
         // falling back to ACT_DOTA_FLAIL.
         let primal_spring_forced = ForcedView {
-            ability: primal_spring_id,
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(180),
             inflictor: Some(Inflictor::Ability(primal_spring_id)),
         };
         let crystal_clone_forced = ForcedView {
-            ability: crystal_clone_id,
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(50),
             inflictor: Some(Inflictor::Ability(crystal_clone_id)),
         };
-        assert!(
-            is_voluntary_leap(&es, primal_spring_forced),
+        assert_eq!(
+            voluntary_leap_ability(&es, primal_spring_forced),
+            Some(primal_spring_id),
             "Primal Spring must be treated as a voluntary leap, not a flail"
         );
         let spring_act = resolve_leap_activity(&rig, primal_spring_id);
@@ -4439,8 +4469,9 @@ mod bonemerge_tests {
         assert_ne!(spring_act, flail_act);
 
         let cm = crate::forms::tests::unit(2, Vec::new(), Vec::new());
-        assert!(
-            is_voluntary_leap(&cm, crystal_clone_forced),
+        assert_eq!(
+            voluntary_leap_ability(&cm, crystal_clone_forced),
+            Some(crystal_clone_id),
             "Crystal Clone must be treated as a voluntary leap, not a flail"
         );
         let clone_act = resolve_leap_activity(&rig, crystal_clone_id);
@@ -4448,22 +4479,24 @@ mod bonemerge_tests {
         assert_ne!(clone_act, flail_act);
 
         let cyclone_forced = ForcedView {
-            ability: AbilityId(0),
             phase: ForcedPhase::Airborne,
             height: Fixed::from_int(250),
             inflictor: None,
         };
         es.effects.push(EffectView {
+            key: 0,
             id: cyclone_id,
             caster: None,
             inflictor: None,
             stacks: None,
-            ticks_left: Some(dotaoss_proto::Ticks::new(60)),
-            ticks_total: Some(dotaoss_proto::Ticks::new(75)),
+            time: Some(dotaoss_proto::CooldownView {
+                left: dotaoss_proto::Ticks::new(60),
+                total: dotaoss_proto::Ticks::new(75),
+            }),
             effective_controls: 0,
         });
-        assert!(!is_voluntary_leap(&es, cyclone_forced));
-        assert!(!is_voluntary_leap(&es, totem_forced));
+        assert!(voluntary_leap_ability(&es, cyclone_forced).is_none());
+        assert!(voluntary_leap_ability(&es, totem_forced).is_none());
         assert_eq!(
             rig.activities.perch,
             graph.activity("ACT_DOTA_MK_TREE_SOAR")

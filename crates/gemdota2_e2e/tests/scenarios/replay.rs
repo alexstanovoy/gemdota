@@ -55,12 +55,12 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
         .players()
         .iter()
         .find(|p| p.slot == SlotId::of::<0>())
-        .is_some_and(|p| p.gold.is_some());
+        .is_some_and(|p| p.gold().is_some());
     let dire_gold_hidden = f0
         .players()
         .iter()
         .find(|p| p.slot == SlotId::of::<1>())
-        .is_some_and(|p| p.gold.is_none());
+        .is_some_and(|p| p.gold().is_none());
     expect(
         (
             f0.perspective(),
@@ -170,12 +170,12 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
         .players()
         .iter()
         .find(|p| p.slot == SlotId::of::<0>())
-        .is_some_and(|p| p.gold.is_none());
+        .is_some_and(|p| p.gold().is_none());
     let dire_gold_now_visible = dire_view
         .players()
         .iter()
         .find(|p| p.slot == SlotId::of::<1>())
-        .is_some_and(|p| p.gold.is_some());
+        .is_some_and(|p| p.gold().is_some());
     expect(
         (
             dire_view.header().epoch > epoch_before_dire,

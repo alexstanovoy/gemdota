@@ -1584,10 +1584,28 @@ fn collect_kill_records(
             EventKind::Died {
                 unit,
                 killer,
-                bounty,
                 credited_hero,
                 ..
             } => {
+                let bounty = {
+                    let sum: i32 = ctx
+                        .facts()
+                        .filter_map(|other| match other.event() {
+                            EventKind::Paid {
+                                from,
+                                payment:
+                                    dotaoss_proto::Payment::Gold {
+                                        gross,
+                                        why: dotaoss_proto::GoldWhy::KillBounty,
+                                        ..
+                                    },
+                                ..
+                            } if *from == Some(*unit) => Some((*gross).max(0)),
+                            _ => None,
+                        })
+                        .fold(0i32, i32::saturating_add);
+                    (sum > 0).then_some(sum as u32)
+                };
                 let victim = if let Some(hero) =
                     resolve_hero_party(*unit, view, lobby, known_heroes)
                 {
@@ -1656,7 +1674,7 @@ fn collect_kill_records(
                     at,
                     killer: killer_party,
                     victim,
-                    bounty: bounty.and_then(|g| u32::try_from(g).ok()),
+                    bounty,
                     streak,
                 });
             }

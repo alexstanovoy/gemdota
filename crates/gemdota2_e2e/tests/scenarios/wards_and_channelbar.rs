@@ -393,8 +393,8 @@ fn channel_recording() -> &'static ChannelRecording {
         for _ in 0..30 {
             Client::step(&mut enigma, &mut axe);
             if unit_by_key(&mut enigma, "npc_dota_hero_enigma")
-                .channel
-                .is_some()
+                .action
+                .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
             {
                 bh_start = Some(enigma.frame().header().tick);
                 break;
@@ -403,17 +403,17 @@ fn channel_recording() -> &'static ChannelRecording {
         let bh_start = bh_start.expect("Enigma Black Hole entered channel");
         settle(&mut enigma, &mut axe, 12);
         let bh_early_tick = enigma.frame().header().tick;
-        if unit_by_key(&mut enigma, "npc_dota_hero_enigma")
-            .channel
-            .is_none()
+        if !unit_by_key(&mut enigma, "npc_dota_hero_enigma")
+            .action
+            .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
             panic!("Black Hole no longer channeling at early tick (start={bh_start})");
         }
         settle(&mut enigma, &mut axe, 54);
         let bh_mid_tick = enigma.frame().header().tick;
-        if unit_by_key(&mut enigma, "npc_dota_hero_enigma")
-            .channel
-            .is_none()
+        if !unit_by_key(&mut enigma, "npc_dota_hero_enigma")
+            .action
+            .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
             panic!("Black Hole no longer channeling at mid tick");
         }
@@ -421,8 +421,8 @@ fn channel_recording() -> &'static ChannelRecording {
         settle(&mut enigma, &mut axe, 6);
         let bh_cancelled_tick = enigma.frame().header().tick;
         if unit_by_key(&mut enigma, "npc_dota_hero_enigma")
-            .channel
-            .is_some()
+            .action
+            .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
             panic!("Black Hole channel did not clear after Stop");
         }
@@ -485,8 +485,8 @@ fn channel_recording() -> &'static ChannelRecording {
         for _ in 0..20 {
             Client::step(&mut enigma, &mut axe);
             if unit_by_key(&mut enigma, "npc_dota_hero_enigma")
-                .action_phase
-                .is_some_and(|p| p.phase == dotaoss_proto::UnitActionPhase::Channel)
+                .action
+                .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
             {
                 meteor_started = true;
                 break;
@@ -498,16 +498,16 @@ fn channel_recording() -> &'static ChannelRecording {
         settle(&mut enigma, &mut axe, 18);
         let meteor_tick = enigma.frame().header().tick;
         if !unit_by_key(&mut enigma, "npc_dota_hero_enigma")
-            .action_phase
-            .is_some_and(|p| p.phase == dotaoss_proto::UnitActionPhase::Channel)
+            .action
+            .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
             panic!("Meteor Hammer no longer channeling at capture tick");
         }
         settle(&mut enigma, &mut axe, 65);
         let meteor_done_tick = enigma.frame().header().tick;
         if unit_by_key(&mut enigma, "npc_dota_hero_enigma")
-            .action_phase
-            .is_some_and(|p| p.phase == dotaoss_proto::UnitActionPhase::Channel)
+            .action
+            .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
             panic!("Meteor Hammer channel did not finish cleanly");
         }
@@ -979,8 +979,8 @@ fn channel_bar_covers_pulverize_enemy_ranked_channels_dead_local_hero_death_rese
     for _ in 0..30 {
         Client::step(&mut pb, &mut ss);
         if unit_by_key(&mut pb, "npc_dota_hero_primal_beast")
-            .channel
-            .is_some()
+            .action
+            .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
             let (vis, txt) = bind(&mut rad_hud, &mut pb);
             pulv_shown = vis;
@@ -1017,7 +1017,12 @@ fn channel_bar_covers_pulverize_enemy_ranked_channels_dead_local_hero_death_rese
     pb.act(Input::Select(stamp_sel, ss_id));
     for _ in 0..105 {
         Client::step(&mut pb, &mut ss);
-        if let Some(ch) = unit_by_key(&mut ss, "npc_dota_hero_shadow_shaman").channel {
+        if let Some(ch) = unit_by_key(&mut ss, "npc_dota_hero_shadow_shaman")
+            .action
+            .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
+        {
+            let now_tick = dotaoss_proto::Tick::new(ss.frame().header().tick);
+            let elapsed_ticks = ch.phase_zero.until(now_tick) / dotaoss_proto::Beat::PER_TICK;
             let (dire_vis, dire_txt) = bind(&mut dire_hud, &mut ss);
             let (rad_vis, _) = bind(&mut rad_hud, &mut pb);
             if dire_vis
@@ -1031,7 +1036,7 @@ fn channel_bar_covers_pulverize_enemy_ranked_channels_dead_local_hero_death_rese
                 enemy_ranked_hidden_whole_time = false;
             }
             // Past rank-1 duration (2.4s = 72 ticks) proves it really is a rank-4 channel.
-            if ch.elapsed.count() > 75 {
+            if elapsed_ticks > 75 {
                 saw_shackles_past_rank1 = true;
                 break;
             }
@@ -1080,8 +1085,8 @@ fn channel_bar_covers_pulverize_enemy_ranked_channels_dead_local_hero_death_rese
     for _ in 0..30 {
         Client::step(&mut pb, &mut ss);
         if unit_by_key(&mut pb, "npc_dota_hero_enigma")
-            .channel
-            .is_some()
+            .action
+            .is_some_and(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
         {
             break;
         }

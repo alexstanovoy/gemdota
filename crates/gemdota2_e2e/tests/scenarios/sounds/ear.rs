@@ -299,6 +299,8 @@ impl Ear {
     ) {
         record.tick = dotaoss_proto::Tick::new(record.tick.index() + 1);
         record.view.tick = record.tick;
+        record.view.clock.game += 1;
+        record.view.clock.day = dotaoss_proto::Ticks::new(record.view.clock.day.count() + 1);
         record.events = events.into_iter().collect();
         self.receive(&ServerMsg::Tick(Box::new(record.clone())));
         self.frame();

@@ -1,6 +1,6 @@
 //! The connection of a player to their server. Whoever holds the window asks it once a frame, and a
 //! test does without a window.
-use dotaoss_client::{Endpoint, Net, Redial, Transport};
+use dotaoss_client_sdk::{Endpoint, Net, Redial, Transport};
 use gemdota2_present::api::{
     FarewellStep, HeldSeat, Input, Instant, Phase, Presenter, Redials, Role,
 };

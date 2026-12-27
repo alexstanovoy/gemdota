@@ -595,6 +595,8 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
     let [mut hero, _foe] = server.playing([HeroId::SHADOW_FIEND, HeroId::PUDGE]);
     let mut view = hero.frame().snapshot().clone();
     view.tick = dotaoss_proto::Tick::new(1);
+    view.clock.game = 0;
+    view.clock.day = dotaoss_proto::Ticks::new(1);
     let rate = hero.app().rate().expect("a rate");
     let own = view
         .player(SlotId::of::<0>())
@@ -613,6 +615,7 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
             ability: def.id,
             target: Some(Box::new(own)),
             point: Some(at),
+            aim_end: None,
             level: Some(1),
             facing: None,
             audience: None,

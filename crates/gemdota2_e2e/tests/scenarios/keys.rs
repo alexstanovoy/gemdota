@@ -136,6 +136,7 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
                 unit: None,
                 queue: dotaoss_proto::QueueMode::Now,
                 seen: Some(dotaoss_proto::Tick::new(seen)),
+                layout: Some(0),
                 order: Order::ToggleAuto {
                     slot: AbilitySlot::of::<0>(),
                 },
@@ -182,11 +183,9 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
     );
     let actor = frame.hero(SlotId::of::<0>()).unwrap().observation().id;
     view.tick = view.tick.next().unwrap();
-    view.units
-        .iter_mut()
-        .find(|u| u.id == actor)
-        .unwrap()
-        .ability_layout_epoch += 2;
+    let unit = view.units.iter_mut().find(|u| u.id == actor).unwrap();
+    let epoch = unit.ability_layout_epoch() + 2;
+    unit.set_ability_layout_epoch(epoch);
     ingest_tick(&mut world, at, view, vec![], |_| {}).unwrap();
     let next = world
         .sample(at.after(Duration::from_nanos(500_000_000)).unwrap())

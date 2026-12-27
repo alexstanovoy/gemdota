@@ -25,6 +25,7 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
             caster: actor,
             ability: AbilityId::CHRONOSPHERE,
             point: Some(Vec2::from_ints(-512, 256)),
+            aim_end: None,
             target: None,
             facing: None,
             level: Some(1),
@@ -35,6 +36,11 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
     let mut release = None;
     let view = WorldView {
         tick: dotaoss_proto::Tick::new(1),
+        clock: dotaoss_proto::MatchClock {
+            game: -2,
+            day: dotaoss_proto::Ticks::new(1),
+            ..Default::default()
+        },
         viewer: Some(Team::Radiant),
         ..Default::default()
     };
@@ -195,6 +201,11 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
             .unwrap();
         let view = WorldView {
             tick: dotaoss_proto::Tick::new(tick),
+            clock: dotaoss_proto::MatchClock {
+                game: tick as i32 - 1,
+                day: dotaoss_proto::Ticks::new(tick),
+                ..Default::default()
+            },
             viewer: Some(Team::Radiant),
             units: vec![actor_unit.clone()],
             ..Default::default()
@@ -203,6 +214,7 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
             caster: actor,
             ability: AbilityId::BERSERKERS_CALL,
             point: None,
+            aim_end: None,
             target: None,
             facing: None,
             level: Some(1),

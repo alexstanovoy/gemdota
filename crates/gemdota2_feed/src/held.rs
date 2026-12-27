@@ -122,7 +122,7 @@ pub enum FarewellStep {
     Over,
 }
 
-/// Gives a seat up for good, for a page: a native client has `dotaoss_client::Net` for it. Whoever has
+/// Gives a seat up for good, for a page: a native client has `dotaoss_client_sdk::Net` for it. Whoever has
 /// the sockets asks what comes next.
 pub struct Farewell {
     seat: HeldSeat,
@@ -213,7 +213,7 @@ impl Farewell {
 
 /// When to dial again after a connection broke.
 ///
-/// A native client leaves that to `dotaoss_client::Redial`, which a page does not have. Both take the
+/// A native client leaves that to `dotaoss_client_sdk::Redial`, which a page does not have. Both take the
 /// numbers from here or are held to them by a test, so that a player waits as long on either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Redials {

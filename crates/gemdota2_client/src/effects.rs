@@ -408,9 +408,9 @@ pub struct EffectStage {
     book: Book,
     /// What the frame before showed. None at the beginning and after a cut.
     causes: Option<Causes>,
-    /// Multiplicity of each `Cause::Ground` on the last frame, so overlapping zone landings
-    /// (such as repeated artillery pools at the same center) fire one-shot `ground` bursts.
-    ground_counts: BTreeMap<Cause, usize>,
+    /// Last observed `Parties` for each live `Cause::Ground` (keyed by `zone.id`), so
+    /// `Trigger::GroundEnd` fires at the zone's final geometry when it ends.
+    ground_parties: BTreeMap<Cause, acts::Parties>,
     /// Periodic re-emissions scheduled by `Cue.repeat`.
     repeats: Vec<PendingRepeat>,
     /// Wall-spread emissions deferred until newly cast walls have been placed this frame.
@@ -536,7 +536,7 @@ impl EffectStage {
         self.pending_selection_flashes.clear();
         self.active.clear();
         self.causes = None;
-        self.ground_counts.clear();
+        self.ground_parties.clear();
         self.repeats.clear();
         self.pending_spreads.clear();
         self.pending_fan_outs.clear();

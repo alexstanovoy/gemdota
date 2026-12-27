@@ -13,7 +13,7 @@ pub(super) fn buttons(
         if is_empty(ability) {
             placeholder(hero, slot).is_some()
         } else {
-            ability.visible && !told_by_badge(ability.id)
+            !told_by_badge(ability.id)
         }
     })
 }

@@ -443,6 +443,7 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
         ability: AbilityId::RUPTURE,
         target: Some(Box::new(id(3))),
         point: None,
+        aim_end: None,
         level: Some(1),
         facing: None,
         audience: None,
@@ -663,6 +664,8 @@ fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck
     let [mut assassin, _pudge] = server.playing([HeroId::PHANTOM_ASSASSIN, HeroId::PUDGE]);
     let mut view = assassin.frame().snapshot().clone();
     view.tick = dotaoss_proto::Tick::new(1);
+    view.clock.game = 0;
+    view.clock.day = dotaoss_proto::Ticks::new(1);
     let own = view
         .player(SlotId::of::<0>())
         .and_then(|player| player.unit)
@@ -723,6 +726,7 @@ fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck
         ability: bash,
         target: None,
         point: None,
+        aim_end: None,
         level: Some(1),
         facing: None,
         audience: None,
@@ -805,6 +809,8 @@ fn a_speaker_is_known_by_its_name_and_not_by_how_many_books_it_has() {
     let [mut axe, _pudge] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let mut view = axe.frame().snapshot().clone();
     view.tick = dotaoss_proto::Tick::new(1);
+    view.clock.game = 0;
+    view.clock.day = dotaoss_proto::Ticks::new(1);
     let rate = axe.app().rate().unwrap();
     let who = Perspective::Player { seat: 0, team: 0 };
     let seed = Seed {
@@ -1088,6 +1094,7 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
                     unit: None,
                     queue: dotaoss_proto::QueueMode::Now,
                     seen: Some(dotaoss_proto::Tick::new(seen)),
+                    layout: Some(0),
                 },
             ),
         );
@@ -1976,7 +1983,7 @@ fn hero_demo_shadow_fiend_cast_produces_live_pcm() {
                 u.hero == Some(HeroId::SHADOW_FIEND)
                     && u.abilities
                         .first()
-                        .is_some_and(|a| a.cooldown_left.count() > 0)
+                        .is_some_and(|a| a.cooldown_left().count() > 0)
             })
         }) {
             saw_raze_cooldown = true;

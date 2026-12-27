@@ -16,7 +16,7 @@ pub(super) fn madstone(
     game_seconds: Option<u32>,
 ) -> Option<hud::Madstone> {
     let told = viewer.is_none_or(|viewer| player.team == viewer);
-    let offer = player.neutral_offer.as_ref().filter(|_| told)?;
+    let offer = player.neutral_offer().filter(|_| told)?;
     let tier = offer.offer_tier?;
     let at_limit = offer.madstone_cap.is_some_and(|cap| offer.madstone >= cap);
     let next = NEUTRAL_CRAFTING.tiers.get(usize::from(tier) - 1)?;
@@ -44,17 +44,21 @@ pub(super) fn tier_times(game_seconds: Option<u32>) -> [hud::TierTime; hud::NEUT
     })
 }
 
-/// The tier that a neutral item was crafted at. The view tells only the levels that come of it.
+/// The tier that a neutral item was crafted at.
 pub(super) fn tier_of(held: &NeutralEquipmentView) -> Option<u8> {
-    let first = dotaoss_core::neutral_artifact_tier(held.artifact)?;
+    if let Some(tier) = held.crafted_tier() {
+        return Some(tier);
+    }
+    let first = held.artifact.and_then(dotaoss_core::neutral_artifact_tier);
     let Some(enchantment) = &held.enchantment else {
-        return Some(first);
+        return first;
     };
     let level = Some(enchantment.level);
-    let mut later = first..=NEUTRAL_CRAFTING.tiers.len() as u8;
+    let start = first.unwrap_or(1);
+    let mut later = start..=NEUTRAL_CRAFTING.tiers.len() as u8;
     let crafted = later
         .find(|&tier| dotaoss_core::neutral_enchantment_level(tier, enchantment.item) == level);
-    crafted.or(Some(first))
+    crafted.or(first)
 }
 
 /// What the tiers have, in the order that the shop lists it. A hero can have an enchantment that
@@ -135,28 +139,42 @@ pub(super) fn equip(
         |tier: u8, ench: ItemId| dotaoss_core::neutral_enchantment_level(tier, ench).is_some();
     let (tier, artifact, enchantment) = match shelf.part {
         hud::NeutralPart::Enchantment => {
-            let held = held?;
-            let art_tier = dotaoss_core::neutral_artifact_tier(held.artifact)?;
-            if art_tier <= shelf.tier && has_at(shelf.tier, item) {
-                (shelf.tier, held.artifact, Some(item))
+            let old_art = held.and_then(|h| h.artifact);
+            let tier = if has_at(shelf.tier, item) {
+                shelf.tier
             } else {
-                let tier = (art_tier..=max_tier).find(|&t| has_at(t, item))?;
-                (tier, held.artifact, Some(item))
-            }
+                (1..=max_tier).find(|&t| has_at(t, item))?
+            };
+            let level = dotaoss_core::neutral_enchantment_level(tier, item)?;
+            let art_tier = old_art
+                .and_then(dotaoss_core::neutral_artifact_tier)
+                .unwrap_or(0);
+            (
+                tier.max(art_tier),
+                old_art,
+                Some(dotaoss_proto::NeutralEnchantmentView { item, level }),
+            )
         }
         _ => {
             let old_tier = held.and_then(tier_of).unwrap_or(0);
-            let old_ench = held.and_then(|h| h.enchantment.as_ref()).map(|e| e.item);
-            if old_tier >= shelf.tier && old_ench.is_some_and(|e| has_at(old_tier, e)) {
-                (old_tier, item, old_ench)
+            let old_ench = held.and_then(|h| h.enchantment);
+            if old_tier >= shelf.tier && old_ench.is_some_and(|e| has_at(old_tier, e.item)) {
+                (old_tier, Some(item), old_ench)
             } else {
-                let fitting = old_ench.filter(|&e| has_at(shelf.tier, e));
-                (shelf.tier, item, fitting)
+                let fitting = old_ench.and_then(|e| {
+                    dotaoss_core::neutral_enchantment_level(shelf.tier, e.item).map(|level| {
+                        dotaoss_proto::NeutralEnchantmentView {
+                            item: e.item,
+                            level,
+                        }
+                    })
+                });
+                (shelf.tier, Some(item), fitting)
             }
         }
     };
     Some(Cheat::EquipNeutral {
-        tier: dotaoss_proto::CheatNeutralTier::new(tier)?,
+        tier: dotaoss_proto::CheatNeutralTier::new(tier),
         artifact,
         enchantment,
         curio_boost: false,
@@ -207,7 +225,7 @@ pub(super) fn crafters<'a>(
         .iter()
         .filter(move |player| player.team == team);
     own.filter_map(move |player| {
-        let offer = player.neutral_offer.as_ref()?;
+        let offer = player.neutral_offer()?;
         let gathered = offer
             .craft_cost
             .and_then(|cost| Ratio::fraction(u32::from(offer.madstone), u32::from(cost)));
@@ -225,7 +243,7 @@ pub(super) fn crafters<'a>(
             .unit
             .and_then(|id| frame.unit(id))
             .and_then(|unit| unit.observation().neutral)
-            .or_else(|| player.kit.as_ref().and_then(|kit| kit.neutral));
+            .or_else(|| player.kit().and_then(|kit| kit.neutral));
         let crafted = held.filter(|_| offer.crafted_tier > 0);
         let meta = CrafterMeta {
             slot: player.slot,
@@ -241,8 +259,12 @@ pub(super) fn crafters<'a>(
                 hero: faces.get(&player.hero).cloned(),
                 progress,
                 craftable: offer.offer_tier.filter(|_| !offer.artifacts.is_empty()),
-                crafted: crafted
-                    .map(|held| (offer.crafted_tier, items.get(&held.artifact).cloned())),
+                crafted: crafted.map(|held| {
+                    (
+                        offer.crafted_tier,
+                        held.artifact.and_then(|id| items.get(&id).cloned()),
+                    )
+                }),
                 filter_action: None,
             },
             meta,

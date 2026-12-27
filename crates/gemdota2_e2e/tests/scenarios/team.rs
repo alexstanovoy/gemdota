@@ -43,9 +43,7 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
             .unwrap()
             .observation()
             .abilities
-            .iter()
-            .filter(|a| a.visible)
-            .count(),
+            .len(),
     );
     super::bind_hud(&mut bar, now, local.app()).unwrap();
     let ui = bar.ui();

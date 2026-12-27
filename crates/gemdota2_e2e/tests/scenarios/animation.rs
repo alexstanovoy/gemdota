@@ -20,6 +20,11 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
     let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 100, now);
     let view = WorldView {
         tick: dotaoss_proto::Tick::new(50),
+        clock: dotaoss_proto::MatchClock {
+            game: -50,
+            day: dotaoss_proto::Ticks::new(50),
+            ..Default::default()
+        },
         viewer: Some(Team::Radiant),
         skipped_ticks: vec![SkippedTick {
             tick: dotaoss_proto::Tick::new(49),
@@ -75,6 +80,11 @@ fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
     let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 2, now);
     let view = WorldView {
         tick: dotaoss_proto::Tick::new(1),
+        clock: dotaoss_proto::MatchClock {
+            game: -1,
+            day: dotaoss_proto::Ticks::new(1),
+            ..Default::default()
+        },
         viewer: Some(Team::Radiant),
         skipped_ticks: vec![SkippedTick {
             tick: dotaoss_proto::Tick::ZERO,
@@ -172,30 +182,34 @@ fn a_live_windup_resolves_only_the_disclosed_script_binding() {
 
 #[test]
 fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commit() {
-    use dotaoss_proto::{AbilityId, ActionPhaseView, CastView, HeroId, SlotId, UnitActionPhase};
+    use dotaoss_proto::{AbilityId, ActionPhase, Beat, HeroId, Inflictor, SlotId, UnitActionView};
     use gemdota2_testkit::Server;
 
     let server = Server::demo();
     let [mut player, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let mut source = player.frame().snapshot().clone();
+    source.tick = dotaoss_proto::Tick::new(source.tick.index().max(2));
     let hero = source.player(SlotId::of::<0>()).unwrap().unit.unwrap();
     let now = player.now();
+    let call_point =
+        dotaoss_core::ability_def(AbilityId::BERSERKERS_CALL).map_or(0, |def| def.point);
     for (phase, disclosed, hz, expected) in [
-        (UnitActionPhase::CastPoint, true, 20, Some(62_500)),
-        (UnitActionPhase::CastPoint, true, 60, Some(20_833)),
-        (UnitActionPhase::CastPoint, false, 20, None),
-        (UnitActionPhase::CastBackswing, true, 20, None),
+        (ActionPhase::CastPoint, true, 20, Some(62_500)),
+        (ActionPhase::CastPoint, true, 60, Some(20_833)),
+        (ActionPhase::CastPoint, false, 20, None),
+        (ActionPhase::CastBackswing, true, 20, None),
     ] {
+        let rate = TickRate::new(hz).unwrap();
         let unit = source.units.iter_mut().find(|u| u.id == hero).unwrap();
-        unit.cast = Some(CastView {
-            ability: disclosed.then_some(AbilityId::BERSERKERS_CALL),
-            goes_off_in: dotaoss_proto::Ticks::new(4),
-        });
-        unit.action_phase = Some(ActionPhaseView {
+        let phase_zero = Beat::new(u64::from(source.tick.index()) * Beat::PER_TICK - 1250);
+        unit.activity.rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
+        unit.action = Some(UnitActionView {
+            began: source.tick,
             phase,
-            elapsed: dotaoss_proto::Ticks::new(1250),
+            inflictor: disclosed.then_some(Inflictor::Ability(AbilityId::BERSERKERS_CALL)),
+            phase_zero,
         });
-        let mut world = start_live_seat(TickRate::new(hz).unwrap(), Team::Radiant, 1, now);
+        let mut world = start_live_seat(rate, Team::Radiant, 1, now);
         ingest_tick(&mut world, now, source.clone(), vec![], |context| {
             expect(
                 context.casts().count(),
@@ -204,13 +218,21 @@ fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commi
         })
         .unwrap();
         let frame = world.sample(now).unwrap();
+        let expected_ticks = dotaoss_core::phase_ticks_left_at(
+            dotaoss_proto::GameSpan::from_millis(call_point),
+            1250,
+            dotaoss_proto::Fixed::from_int(dotaoss_core::rules::BASE_ATTACK_SPEED),
+            rate,
+        )
+        .unwrap()
+        .count();
         expect(
             frame
                 .windup(hero)
                 .map(|w| (w.ability, w.age.micros(), w.remaining_ticks)),
             Expected::contract(
-                "1250 public beats equal 1.25 intervals, preserving the supplied remaining count",
-                expected.map(|age| (AbilityId::BERSERKERS_CALL, age, 4)),
+                "1250 public beats equal 1.25 intervals, preserving the computed remaining count",
+                expected.map(|age| (AbilityId::BERSERKERS_CALL, age, expected_ticks)),
             ),
         );
     }
@@ -1264,7 +1286,7 @@ fn death_animation_corpse_live_replay_parity_unpickable_decay_and_respawn() {
 #[cfg(feature = "render")]
 #[test]
 fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for_muerta() {
-    use dotaoss_proto::{Cheat, HeroId, ItemId, MapId, Target, UnitActionPhase, Vec2};
+    use dotaoss_proto::{ActionPhase, Cheat, HeroId, ItemId, MapId, Target, Vec2};
     use gemdota2_cooker::{CookOptions, HeroSelection};
     use gemdota2_engine::api::{Action, Input};
     use gemdota2_feed::{LocalConfig, Match};
@@ -1461,8 +1483,8 @@ fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for
                 continue;
             };
             let speed = rate.clip as f32 / rate.game.get() as f32;
-            match u.action_phase.map(|p| p.phase) {
-                Some(UnitActionPhase::AttackWindup) => {
+            match u.action.map(|p| p.phase) {
+                Some(ActionPhase::AttackWindup) => {
                     windup_rates.push(speed);
                     if !saved_windup && windup_rates.len() == 4 {
                         saved_windup = true;
@@ -1480,7 +1502,7 @@ fn attack_animation_rate_scales_with_attack_speed_and_keeps_natural_recovery_for
                         }
                     }
                 }
-                Some(UnitActionPhase::AttackBackswing) => {
+                Some(ActionPhase::AttackBackswing) => {
                     backswing_rates.push(speed);
                     if !saved_backswing && backswing_rates.len() == 4 {
                         saved_backswing = true;

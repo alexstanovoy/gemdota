@@ -433,7 +433,7 @@ impl Picker<'_, '_> {
         let rooted = crate::sight::standing_rooted(&rooted, self.frame.felled_trees());
         let radius = Fixed::from_int(dotaoss_core::rules::TREE_RADIUS).squared_radius_raw()?;
         rooted
-            .chain(self.frame.planted_trees().iter().copied())
+            .chain(self.frame.planted_trees().iter().map(|t| t.pos))
             .filter(|&tree| dotaoss_core::segment_distance_squared(tree, ground, above) <= radius)
             .min_by_key(|&tree| tree.distance_squared(above))
     }

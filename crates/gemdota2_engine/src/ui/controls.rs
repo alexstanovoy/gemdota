@@ -33,7 +33,11 @@ const OF_COURIER: [usize; 6] = [0, 1, 2, 3, 7, 8];
 /// A key of the courier that cannot be pressed: dim before the courier has learned it.
 fn shown_key(role: CourierCommand, body: &UnitView, hz: u32) -> Option<hud::CourierAbility> {
     let (_, ability) = role.place(body)?;
-    let seconds = ability.cooldown_left.count().div_ceil(hz);
+    let seconds = ability
+        .own
+        .and_then(|own| own.cooldown)
+        .map_or(0, |cd| cd.left.count())
+        .div_ceil(hz);
     Some(hud::CourierAbility {
         action: None,
         learned: ability.level.unwrap_or(0) > 0,
@@ -93,15 +97,18 @@ impl Controls {
             return Ok(shown_key(role, body, hz));
         };
         let cooldown_seconds = ability
-            .cooldown_left
-            .count()
+            .own
+            .and_then(|own| own.cooldown)
+            .map_or(0, |cd| cd.left.count())
             .div_ceil(hz)
             .try_into()
             .map_err(|_| Error::Limit("courier cooldown"))?;
-        let action = if cooldown_seconds == 0 && ability.enabled != Some(false) {
+        let enabled = ability.own.is_none_or(|own| own.enabled);
+        let epoch = body.own.as_ref().map_or(0, |own| own.ability_layout_epoch);
+        let action = if cooldown_seconds == 0 && enabled {
             Some(self.bind(
                 index,
-                Command::Courier(body.id, body.ability_layout_epoch, role, slot, ability.id),
+                Command::Courier(body.id, epoch, role, slot, ability.id),
             )?)
         } else {
             self.controls[index].command = None;
@@ -213,12 +220,11 @@ impl Controls {
 
         let Some(body) = frame.courier(player.slot) else {
             self.drop_courier();
-            let Some(left) = player.courier_respawn_left else {
+            let Some(left) = player.courier_respawn_left() else {
                 return Ok(None);
             };
             let items = player
-                .courier_bag
-                .as_ref()
+                .courier_bag()
                 .map_or(0, |bag| bag.iter().flatten().count() as u16);
             return Ok(Some(hud::Courier {
                 respawn_seconds: Some(
@@ -245,7 +251,7 @@ impl Controls {
         let map_shop = dotaoss_core::MapShop::new(map, &dotaoss_core::default_rules(map));
         let at_secret_shop = dotaoss_core::at_secret_shop(&map_shop, body.pos, body.bound);
         let manual_order = matches!(
-            body.queue.first(),
+            body.queue().first(),
             Some(dotaoss_proto::Order::Move {
                 target: dotaoss_proto::NavTarget::Pos(_),
             })
@@ -464,7 +470,7 @@ fn infer_courier_state(
     player: &PlayerView,
     courier: &UnitView,
 ) -> hud::CourierState {
-    if let Some(order) = courier.queue.first() {
+    if let Some(order) = courier.queue().first() {
         match order {
             dotaoss_proto::Order::Move {
                 target: dotaoss_proto::NavTarget::Unit(id),
@@ -473,13 +479,13 @@ fn infer_courier_state(
                 if let Some(ab) = courier.abilities.get(usize::from(slot.index())) {
                     match dotaoss_core::courier_ability_role(ab.id) {
                         Some(
-                            dotaoss_proto::CourierAbilityRole::Deliver
-                            | dotaoss_proto::CourierAbilityRole::RetrieveAndDeliver,
+                            dotaoss_core::CourierAbilityRole::Deliver
+                            | dotaoss_core::CourierAbilityRole::RetrieveAndDeliver,
                         ) => return hud::CourierState::DeliveringToHero,
-                        Some(dotaoss_proto::CourierAbilityRole::ReturnToBase) => {
+                        Some(dotaoss_core::CourierAbilityRole::ReturnToBase) => {
                             return hud::CourierState::GoingToFountain;
                         }
-                        Some(dotaoss_proto::CourierAbilityRole::GoToSecretShop) => {
+                        Some(dotaoss_core::CourierAbilityRole::GoToSecretShop) => {
                             return hud::CourierState::GoingToSecretShop;
                         }
                         _ => {}

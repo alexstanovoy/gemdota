@@ -889,7 +889,7 @@ pub struct HeroDemoEmoticon {
 wire!(HeroDemoEmoticon { alias, texture });
 
 /// Cooked Hero Demo addon script metadata parsed from `dota_addons/hero_demo/` at cook time,
-/// feeding `dotaoss_client::hero_demo` without hard-coding button mappings or unit lists.
+/// feeding `dotaoss_client_sdk::hero_demo` without hard-coding button mappings or unit lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeroDemoAddon {
     pub handlers: Vec<HeroDemoHandler>,

@@ -165,12 +165,26 @@ impl super::UnitSample<'_> {
         &self,
         bindings: &'a anim::CastBindings<'_>,
     ) -> Option<&'a anim::BoundAbility> {
-        bindings.get(ability_key(self.unit.cast?.ability?))
+        let act = self
+            .unit
+            .action
+            .filter(|a| a.phase == dotaoss_proto::ActionPhase::CastPoint)?;
+        let Some(dotaoss_proto::Inflictor::Ability(ability)) = act.inflictor else {
+            return None;
+        };
+        bindings.get(ability_key(ability))
     }
     pub fn channel_binding<'a>(
         &self,
         bindings: &'a anim::CastBindings<'_>,
     ) -> Option<&'a anim::BoundAbility> {
-        bindings.get(ability_key(self.unit.channel?.ability))
+        let act = self
+            .unit
+            .action
+            .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)?;
+        let Some(dotaoss_proto::Inflictor::Ability(ability)) = act.inflictor else {
+            return None;
+        };
+        bindings.get(ability_key(ability))
     }
 }

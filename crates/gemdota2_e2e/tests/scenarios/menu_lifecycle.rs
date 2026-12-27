@@ -988,17 +988,17 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     );
 
     // 4. inspect_recording_preamble distinguishes Compatible vs DifferentBuild vs InvalidHeader,
-    //    and inspect_replay preserves the specific build mismatch cause string.
-    let mut good_head = [0_u8; 40];
-    good_head[..8].copy_from_slice(&dotaoss_proto::REPLAY_PREAMBLE_MAGIC);
-    good_head[8..40].copy_from_slice(&gemdota2_feed::WIRE_BUILD_ID);
+    //    and inspect_replay preserves the incompatible revision error.
+    let good_head = dotaoss_proto::encode_replay_header(dotaoss_proto::ReplayHeader::current(
+        gemdota2_feed::WIRE_BUILD_ID,
+    ));
     let mut wrong_head = good_head;
     wrong_head[8] ^= 0xFF;
     let scratch = Scratch::new("bad_preamble");
     let tmp_bad = scratch.join("match.drp");
     std::fs::write(&tmp_bad, wrong_head).expect("write temp mismatch recording");
     let replay_err = gemdota2_cooker::inspect_replay(&tmp_bad)
-        .expect_err("wrong BUILD_ID replay must fail inspect_replay");
+        .expect_err("incompatible replay header must fail inspect_replay");
     expect(
         (
             inspect_recording_preamble(&good_head),
@@ -1007,7 +1007,15 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
             replay_err
                 .to_string()
                 .to_ascii_lowercase()
-                .contains("build"),
+                .contains("incompatible")
+                || replay_err
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("build")
+                || replay_err
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("revision"),
         ),
         Expected::contract(
             "recording preamble check classifies Compatible/DifferentBuild/InvalidHeader and inspect_replay preserves build mismatch cause",

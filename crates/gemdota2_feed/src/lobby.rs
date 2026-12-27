@@ -6,7 +6,7 @@ use dotaoss_proto::{
     ServerMsg, SlotId, Team, TickMode, TickRate,
 };
 use dotaoss_world::{
-    DraftSetup, Match, MatchCommand, MatchConfig, MatchSecrets, MatchSetup,
+    DraftSetup, Match, MatchCommand, MatchConfig, MatchKits as _, MatchSecrets, MatchSetup,
     chat::SeatChat,
     draft::{AllPickTimings, DraftSeat, late_pick_gold_lost},
 };

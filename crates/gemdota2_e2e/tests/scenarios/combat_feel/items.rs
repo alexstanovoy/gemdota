@@ -75,21 +75,26 @@ fn item(key: &str) -> ItemView {
     ItemView {
         id,
         charges: (def.charges > 0).then_some(def.charges as u8),
-        cooldown_left: Ticks::ZERO,
-        mute_left: Ticks::ZERO,
         mode: None,
-        mana_cost: def.mana_cost,
-        range: def.cast_range,
         aim: def.aim,
         owner: SEAT,
-        selling: Some(false),
         dispenser: None,
-        locked: Some(false),
-        disassembly: None,
         rune: None,
         expires_in: None,
         level: 1,
-        sell_price: None,
+        on: None,
+        own: Some(dotaoss_proto::OwnItemView {
+            cooldown: None,
+            mute_left: Ticks::ZERO,
+            mana_cost: def.mana_cost,
+            range: Some(def.cast_range),
+            recharge_left: Ticks::ZERO,
+            selling: false,
+            locked: false,
+            disassembly: None,
+            sell_price: None,
+            rune_left: None,
+        }),
     }
 }
 
@@ -152,11 +157,15 @@ impl Bench {
             ItemSlot::TOWN_PORTAL => hero.town_portal = Some(held),
             ItemSlot::NEUTRAL => {
                 hero.neutral = Some(NeutralEquipmentView {
-                    artifact: held.id,
+                    artifact: Some(held.id),
                     enchantment: None,
-                    cooldown_left: held.cooldown_left,
-                    mana_cost: Some(held.mana_cost),
-                    active: false,
+                    own: Some(dotaoss_proto::OwnNeutralView {
+                        cooldown: held.cooldown(),
+                        mana_cost: held.mana_cost(),
+                        range: held.range(),
+                        on: Some(false),
+                        crafted_tier: None,
+                    }),
                 });
             }
             slot => hero.items[usize::from(slot.index())] = Some(held),
@@ -612,28 +621,16 @@ fn what_cannot_be_used_is_refused_with_its_reason_as_the_key_goes_down() {
     let ready = item("force_staff");
     let mut empty_stick = item("magic_stick");
     empty_stick.charges = Some(0);
+    let mut cooling = ready;
+    cooling.set_cooldown_left(Ticks::new(40));
+    let mut dear = ready;
+    dear.set_mana_cost(5000);
+    let mut muted = ready;
+    muted.set_mute_left(Ticks::new(40));
     let cases = [
-        (
-            ItemView {
-                cooldown_left: Ticks::new(40),
-                ..ready
-            },
-            RejectReason::OnCooldown,
-        ),
-        (
-            ItemView {
-                mana_cost: 5000,
-                ..ready
-            },
-            RejectReason::NotEnoughMana,
-        ),
-        (
-            ItemView {
-                mute_left: Ticks::new(40),
-                ..ready
-            },
-            RejectReason::NotReady,
-        ),
+        (cooling, RejectReason::OnCooldown),
+        (dear, RejectReason::NotEnoughMana),
+        (muted, RejectReason::NotReady),
         (empty_stick, RejectReason::NoCharges),
         (item("ring_of_health"), RejectReason::NotCastable),
     ];
@@ -664,18 +661,12 @@ fn what_cannot_be_used_is_refused_with_its_reason_as_the_key_goes_down() {
 /// Everything about a key that gives it nothing to do now, with the word for it.
 fn dead_keys() -> Vec<(&'static str, Option<ItemView>, RejectReason)> {
     let staff = item("force_staff");
-    let resting = ItemView {
-        cooldown_left: Ticks::new(40),
-        ..staff
-    };
-    let dear = ItemView {
-        mana_cost: 5000,
-        ..staff
-    };
-    let muted = ItemView {
-        mute_left: Ticks::new(40),
-        ..staff
-    };
+    let mut resting = staff;
+    resting.set_cooldown_left(Ticks::new(40));
+    let mut dear = staff;
+    dear.set_mana_cost(5000);
+    let mut muted = staff;
+    muted.set_mute_left(Ticks::new(40));
     vec![
         ("X", None, RejectReason::EmptySlot),
         ("X", Some(item("ring_of_health")), RejectReason::NotCastable),
@@ -738,10 +729,8 @@ fn a_key_with_nothing_to_use_between_two_taps_does_not_part_them() {
 #[test]
 fn a_resting_item_can_still_be_handed_to_an_ally() {
     let slot = ItemSlot::of::<0>();
-    let resting = ItemView {
-        cooldown_left: Ticks::new(40),
-        ..item("tango")
-    };
+    let mut resting = item("tango");
+    resting.set_cooldown_left(Ticks::new(40));
     let mut bench = Bench::new();
     bench.put(slot, resting);
     let mut ally = bench.enemy();

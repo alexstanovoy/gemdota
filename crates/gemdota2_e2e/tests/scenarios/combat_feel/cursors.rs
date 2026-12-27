@@ -276,7 +276,7 @@ fn muerta_dead_shot_vector_drags_from_a_standing_tree_and_fells_it() {
     player.ear.frame();
     player.hold(Gesture::Up);
     player.ear.frames(10);
-    let ground_cast_cd = player.hero().abilities[0].cooldown_left > dotaoss_proto::Ticks::ZERO;
+    let ground_cast_cd = player.hero().abilities[0].cooldown_left() > dotaoss_proto::Ticks::ZERO;
 
     // Now arm Q again, hover the standing tree, and drag sideways toward the side enemy.
     player.key("KeyQ", false);
@@ -324,7 +324,7 @@ fn muerta_dead_shot_vector_drags_from_a_standing_tree_and_fells_it() {
         .felled_trees()
         .iter()
         .any(|&f| f as usize == tree_idx);
-    let q_on_cd = after_hero.abilities[0].cooldown_left > dotaoss_proto::Ticks::ZERO;
+    let q_on_cd = after_hero.abilities[0].cooldown_left() > dotaoss_proto::Ticks::ZERO;
     let side_hp_after = hp_of(&mut player, side_foe.id);
     let behind_hp_after = hp_of(&mut player, behind_foe_id);
 
@@ -359,14 +359,14 @@ fn scepter_self_cast_works_by_double_tap_and_alt_key_for_cataclysm_and_enchant_t
     shaker.key("KeyW", false);
     shaker.key("KeyW", false);
     shaker.ear.frames(45);
-    let es_dt_cd = shaker.hero().abilities[1].cooldown_left > dotaoss_proto::Ticks::ZERO;
+    let es_dt_cd = shaker.hero().abilities[1].cooldown_left() > dotaoss_proto::Ticks::ZERO;
     let es_dt_stayed = shaker.hero().pos == start_pos;
 
     shaker.ear.cheat(Cheat::Refresh);
     shaker.ear.frames(10);
     shaker.key("KeyW", true);
     shaker.ear.frames(45);
-    let es_alt_cd = shaker.hero().abilities[1].cooldown_left > dotaoss_proto::Ticks::ZERO;
+    let es_alt_cd = shaker.hero().abilities[1].cooldown_left() > dotaoss_proto::Ticks::ZERO;
     let es_alt_stayed = shaker.hero().pos == start_pos;
 
     // 2. Invoker Aghs Sun Strike (Cataclysm): choose Exort Scepter (option 3), then double-tap D
@@ -396,14 +396,14 @@ fn scepter_self_cast_works_by_double_tap_and_alt_key_for_cataclysm_and_enchant_t
     invoker.key("KeyD", false);
     invoker.ear.frames(25);
     let inv_dt_cataclysm =
-        invoker.hero().abilities[3].cooldown_left > dotaoss_proto::Ticks::new(60 * 30);
+        invoker.hero().abilities[3].cooldown_left() > dotaoss_proto::Ticks::new(60 * 30);
 
     invoker.ear.cheat(Cheat::Refresh);
     invoker.ear.frames(10);
     invoker.key("KeyD", true);
     invoker.ear.frames(25);
     let inv_alt_cataclysm =
-        invoker.hero().abilities[3].cooldown_left > dotaoss_proto::Ticks::new(60 * 30);
+        invoker.hero().abilities[3].cooldown_left() > dotaoss_proto::Ticks::new(60 * 30);
 
     expect(
         (

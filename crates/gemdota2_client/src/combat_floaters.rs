@@ -222,9 +222,9 @@ fn hit(
 /// of a side by itself, so that gold is over the player's `own`, whoever took the rune.
 fn payer(event: &EventKind, own: Option<EntityId>) -> Option<EntityId> {
     match event {
+        EventKind::Paid { from, .. } => from.or(own),
         EventKind::ItemUsed { caster, target, .. } => target.or(*caster),
         EventKind::Died { unit, .. } => Some(*unit),
-        EventKind::RuneActivated { .. } => own,
         _ => None,
     }
 }
@@ -1148,15 +1148,19 @@ mod tests {
 
     #[test]
     fn gold_of_a_rune_is_over_the_players_hero_and_other_gold_over_what_paid_it() {
-        let [taker, own] = [1, 2].map(|id| EntityId::new(id, 1));
-        let rune = EventKind::RuneActivated {
-            unit: taker,
-            kind: dotaoss_proto::RuneKind::Bounty,
-            bottled: false,
-            gold: Some(40),
+        let [_taker, own] = [1, 2].map(|id| EntityId::new(id, 1));
+        let rune_paid = EventKind::Paid {
+            to: SlotId::of::<0>(),
+            team: Team::Radiant,
+            payment: dotaoss_proto::Payment::Gold {
+                amount: 40,
+                gross: 40,
+                why: dotaoss_proto::GoldWhy::Rune,
+            },
+            from: None,
         };
-        assert_eq!(payer(&rune, Some(own)), Some(own));
-        assert_eq!(payer(&rune, None), None);
+        assert_eq!(payer(&rune_paid, Some(own)), Some(own));
+        assert_eq!(payer(&rune_paid, None), None);
         let nothing = damaged(Some(1), 7, 30, DamageKind::Pure);
         assert_eq!(payer(&nothing, Some(own)), None);
     }

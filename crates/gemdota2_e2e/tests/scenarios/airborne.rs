@@ -866,10 +866,11 @@ fn elevated_unit_hitbox_tracks_airborne_height_and_leaves_ground_unpicked() {
         .clone();
     es.pos = Vec2::from_ints(-3900, -3500);
     es.forced = Some(dotaoss_proto::ForcedView {
-        ability: dotaoss_proto::AbilityId::ENCHANT_TOTEM,
         phase: dotaoss_proto::ForcedPhase::Airborne,
         height: Fixed::from_int(520),
-        inflictor: None,
+        inflictor: Some(dotaoss_proto::Inflictor::Ability(
+            dotaoss_proto::AbilityId::ENCHANT_TOTEM,
+        )),
     });
     view.units = vec![es.clone()];
     view.tick = view.tick.next().expect("next tick");
@@ -1058,7 +1059,8 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
             if let Some(h) = f.hero(SlotId::of::<0>())
                 && let Some(forced) = h.observation().forced
                 && forced.phase == ForcedPhase::Airborne
-                && forced.ability == AbilityId::PRIMAL_SPRING
+                && forced.inflictor
+                    == Some(dotaoss_proto::Inflictor::Ability(AbilityId::PRIMAL_SPRING))
             {
                 mk_ticks.push(f.header().tick);
             }
@@ -1080,7 +1082,8 @@ fn primal_spring_and_crystal_clone_airborne_flights_do_not_flail() {
             if let Some(h) = f.hero(SlotId::of::<1>())
                 && let Some(forced) = h.observation().forced
                 && forced.phase == ForcedPhase::Airborne
-                && forced.ability == AbilityId::CRYSTAL_CLONE
+                && forced.inflictor
+                    == Some(dotaoss_proto::Inflictor::Ability(AbilityId::CRYSTAL_CLONE))
             {
                 cm_ticks.push(f.header().tick);
             }

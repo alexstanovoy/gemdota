@@ -5444,14 +5444,14 @@ impl Client {
                             changed |= self.requested_templates.insert(def.key.to_owned());
                         }
                     }
-                    for ab in obs.abilities.iter().chain(&obs.hidden_abilities) {
+                    for ab in obs.abilities.iter().chain(obs.hidden_abilities()) {
                         changed |= self.requested_abilities.insert(ab.id);
                     }
                     for item in obs.items.iter().flatten().chain(obs.town_portal.as_ref()) {
                         changed |= self.requested_items.insert(item.id);
                     }
-                    if let Some(neutral) = &obs.neutral {
-                        changed |= self.requested_items.insert(neutral.artifact);
+                    if let Some(artifact) = obs.neutral.and_then(|n| n.artifact) {
+                        changed |= self.requested_items.insert(artifact);
                     }
                     for effect in &obs.effects {
                         match effect.inflictor {
@@ -5466,25 +5466,28 @@ impl Client {
                     }
                 }
                 for player in frame.players() {
-                    if let Some(stash) = &player.stash {
+                    if let Some(stash) = player.stash() {
                         for item in stash.iter().flatten() {
                             changed |= self.requested_items.insert(item.id);
                         }
                     }
-                    if let Some(kit) = &player.kit {
+                    if let Some(kit) = player.kit() {
                         for ab in &kit.abilities {
                             changed |= self.requested_abilities.insert(ab.id);
                         }
                         for item in kit.items.iter().flatten().chain(kit.town_portal.as_ref()) {
                             changed |= self.requested_items.insert(item.id);
                         }
-                        if let Some(neutral) = &kit.neutral {
-                            changed |= self.requested_items.insert(neutral.artifact);
+                        if let Some(artifact) = kit.neutral.and_then(|n| n.artifact) {
+                            changed |= self.requested_items.insert(artifact);
                         }
                     }
-                    if player.scepter_active == Some(true)
-                        || player.upgrades.is_some_and(|u| u.scepter_blessing)
-                    {
+                    let has_scepter = player
+                        .unit
+                        .and_then(|id| frame.unit(id))
+                        .is_some_and(|u| u.observation().upgrades.scepter)
+                        || player.upgrades().is_some_and(|u| u.scepter_blessing);
+                    if has_scepter {
                         changed |= self.requested_items.insert(dotaoss_core::SCEPTER_ITEM);
                     }
                 }

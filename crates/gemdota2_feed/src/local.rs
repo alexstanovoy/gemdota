@@ -7,7 +7,7 @@ use dotaoss_proto::{
     RulePreset, SeatKey, ServerMsg, SideRecord, SlotId, Team, Tick, TickMode, TickRate,
 };
 use dotaoss_world::{
-    MatchConfig, Side,
+    LocalMatchKits as _, MatchConfig, Side,
     local::{LocalError, LocalMatch, MAX_LINES_PER_TICK},
 };
 use gemdota2_engine::api::{Action, ClientApp, Duration, Input, Instant, TickContext};
@@ -314,14 +314,17 @@ impl LocalSession {
                         order,
                         seen,
                         queue,
+                        layout,
                     } if self.pending_orders.len() < dotaoss_proto::limits::MAX_ORDERS_PER_TICK => {
-                        self.pending_orders.push(OutgoingOrder::unit(
+                        let mut outgoing = OutgoingOrder::unit(
                             *seq,
                             *unit,
                             *order,
                             seen.unwrap_or(Tick::ZERO),
                             *queue,
-                        ));
+                        );
+                        outgoing.layout = *layout;
+                        self.pending_orders.push(outgoing);
                     }
                     ClientMsg::SeatOrder { seq, order, seen }
                         if self.pending_orders.len()

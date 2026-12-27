@@ -91,9 +91,7 @@ fn resize_preserves_hud_and_scene() {
         .unwrap()
         .observation()
         .abilities
-        .iter()
-        .filter(|a| a.visible)
-        .count();
+        .len();
 
     let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-resize"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -305,9 +303,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
         .unwrap()
         .observation()
         .abilities
-        .iter()
-        .filter(|a| a.visible)
-        .count();
+        .len();
 
     let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-rebase"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -498,12 +494,15 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
                 clone.id = EntityId::new(1000 + extra, 1);
                 clone.is_illusion = true;
                 clone.effects.push(dotaoss_proto::EffectView {
+                    key: 0,
                     id: dotaoss_proto::EffectId::ILLUSION,
-                    ticks_left: Some(dotaoss_proto::Ticks::new(600)),
+                    time: Some(dotaoss_proto::CooldownView {
+                        left: dotaoss_proto::Ticks::new(600),
+                        total: dotaoss_proto::Ticks::new(600),
+                    }),
                     stacks: None,
                     caster: Some(base_hero.id),
                     inflictor: None,
-                    ticks_total: Some(dotaoss_proto::Ticks::new(600)),
                     effective_controls: 0,
                 });
                 clone.pos = Vec2::from_ints(7000 + (extra as i32) * 120, 7000);

@@ -475,8 +475,9 @@ fn is_untouchable(unit: &UnitView) -> bool {
 fn spent(unit: &UnitView) -> Option<Ratio> {
     let mut effects = unit.effects.iter();
     let own = effects.find(|own| shown_illusion(slice::from_ref(own)))?;
-    let total = own.ticks_total?.count();
-    Ratio::fraction(total.saturating_sub(own.ticks_left?.count()), total)
+    let time = own.time?;
+    let total = time.total.count();
+    Ratio::fraction(total.saturating_sub(time.left.count()), total)
 }
 
 fn marks(max_hp: u32, pip_sheet: Option<HealthTickSheet>) -> HealthTicks {
@@ -565,9 +566,17 @@ const STATUS_TOKENS: &[(u32, &str)] = &[
     (StatusFlags::ETHEREAL, "DOTA_HealthBar_Status_Ethereal"),
 ];
 
-fn status_for_unit(obs: &UnitView, locale: &Locale) -> Option<(UiText, Ratio)> {
-    if let Some(ch) = obs.channel {
-        let def = dotaoss_core::ability_def(ch.ability);
+fn status_for_unit(
+    obs: &UnitView,
+    now_tick: dotaoss_proto::Tick,
+    locale: &Locale,
+) -> Option<(UiText, Ratio)> {
+    if let Some(act) = obs
+        .action
+        .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
+        && let Some(dotaoss_proto::Inflictor::Ability(ability)) = act.inflictor
+    {
+        let def = dotaoss_core::ability_def(ability);
         let token_name = if def.is_some_and(|d| d.teleport) {
             "DOTA_HealthBar_Status_Teleporting"
         } else {
@@ -575,11 +584,9 @@ fn status_for_unit(obs: &UnitView, locale: &Locale) -> Option<(UiText, Ratio)> {
         };
         let key = locale.token(token_name).ok()?;
         let total = def.map_or(0, |d| d.duration);
+        let elapsed = (act.phase_zero.until(now_tick) / dotaoss_proto::Beat::PER_TICK) as u32;
         let progress = if total > 0 {
-            ratio_from_fraction(
-                total.saturating_sub(ch.elapsed.count()) as i32,
-                total as i32,
-            )
+            ratio_from_fraction(total.saturating_sub(elapsed) as i32, total as i32)
         } else {
             Ratio::ONE
         };
@@ -600,11 +607,11 @@ fn status_for_unit(obs: &UnitView, locale: &Locale) -> Option<(UiText, Ratio)> {
             if (eff.effective_controls & bit) == 0 {
                 continue;
             }
-            if let (Some(left), Some(total)) = (eff.ticks_left, eff.ticks_total)
-                && !total.is_zero()
-                && best.is_none_or(|(b_left, _)| left.count() > b_left)
+            if let Some(time) = eff.time
+                && !time.total.is_zero()
+                && best.is_none_or(|(b_left, _)| time.left.count() > b_left)
             {
-                best = Some((left.count(), total.count()));
+                best = Some((time.left.count(), time.total.count()));
             }
         }
         let progress = match best {
@@ -729,7 +736,11 @@ fn world_plate(
         hp_ratio: ratio_from_fraction(unit.hp, unit.max_hp),
         mana_ratio: (style.mana && unit.max_mana > 0)
             .then(|| ratio_from_fraction(unit.mana, unit.max_mana)),
-        status: status_for_unit(unit, locale),
+        status: status_for_unit(
+            unit,
+            dotaoss_proto::Tick::new(ctx.frame.header().tick),
+            locale,
+        ),
         ticks: (style.marks && max_hp > HEALTH_PER_VERTICAL_MARKER)
             .then(|| marks(max_hp, art.tick_sheet)),
         pips: pips(unit, art),

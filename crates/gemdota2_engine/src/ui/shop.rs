@@ -722,7 +722,9 @@ impl Shop {
                                     if is_offer_tier && !meta.offered_artifacts.is_empty() {
                                         meta.offered_artifacts.contains(&id)
                                             || (meta.crafted_tier > 0
-                                                && meta.held.is_some_and(|h| h.artifact == id))
+                                                && meta
+                                                    .held
+                                                    .is_some_and(|h| h.artifact == Some(id)))
                                     } else {
                                         true
                                     }
@@ -743,7 +745,7 @@ impl Shop {
                             neutral_selected = Some(
                                 meta.crafted_tier > 0
                                     && meta.held.is_some_and(|held| match shelf.part {
-                                        hud::NeutralPart::Artifact => held.artifact == id,
+                                        hud::NeutralPart::Artifact => held.artifact == Some(id),
                                         hud::NeutralPart::Enchantment => {
                                             held.enchantment.is_some_and(|ench| {
                                                 ench.item == id

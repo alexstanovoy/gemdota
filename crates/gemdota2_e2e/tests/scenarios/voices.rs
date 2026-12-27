@@ -117,7 +117,10 @@ impl Stage {
             });
         }
         let opening = seconds * HERTZ as i32;
-        view.tick = Tick::new((opening + (PREGAME * HERTZ) as i32) as u32);
+        let tick = (opening + (PREGAME * HERTZ) as i32) as u32;
+        view.tick = Tick::new(tick);
+        view.clock.game = opening;
+        view.clock.day = dotaoss_proto::Ticks::new(tick);
         let mut clock = Clock::new(Manual::default());
         let at = clock.now().unwrap();
         let rate = TickRate::new(HERTZ as u16).unwrap();
@@ -165,6 +168,8 @@ impl Stage {
     /// One tick of the match, in which only these things happen.
     fn tell(&mut self, facts: impl IntoIterator<Item = EventKind>) -> Result<(), Error> {
         self.view.tick = Tick::new(self.view.tick.index() + 1);
+        self.view.clock.game += 1;
+        self.view.clock.day = dotaoss_proto::Ticks::new(self.view.clock.day.count() + 1);
         self.clock.port_mut().nanos += 1_000_000_000 / u64::from(HERTZ);
         let at = self.clock.now().unwrap();
         let listener = Listener::new(Point([0; 3]), [1, 0, 0]).unwrap();
@@ -224,7 +229,7 @@ impl Stage {
         killer: usize,
         fallen: usize,
         inflictor: Option<Inflictor>,
-    ) -> [EventKind; 3] {
+    ) -> [EventKind; 2] {
         let (killer, unit) = (id(killer), id(fallen));
         for row in &mut self.view.players {
             if row.unit == Some(killer) {
@@ -247,22 +252,17 @@ impl Stage {
                 removal: false,
                 critical: false,
             },
-            EventKind::UnitDeathPose {
-                unit,
-                at: body.pos,
-                facing: body.facing,
-                audience: None,
-            },
             EventKind::Died {
                 unit,
                 killer: Some(killer),
                 denied: false,
-                gold: 0,
-                bounty: None,
                 assists: 0,
-                awards: None,
                 credited_hero: Some(Box::new(killer)),
-                bounty_gross: None,
+                pose: Some(dotaoss_proto::DeathPose {
+                    at: body.pos,
+                    facing: body.facing,
+                }),
+                audience: None,
             },
         ]
     }
@@ -482,6 +482,7 @@ fn a_spell_on_an_ally_and_one_on_an_enemy_are_spoken_of_by_different_rules() {
                     caster: id(PLAYER),
                     ability: AbilityId::from_key(spell).expect("a stock ability"),
                     point: None,
+                    aim_end: None,
                     target: Some(Box::new(id(1))),
                     facing: None,
                     level: Some(1),

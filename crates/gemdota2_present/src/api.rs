@@ -31,7 +31,8 @@ pub use gemdota2_client::resolve_hero_name;
 pub use gemdota2_client::{MAX_KEPT_BYTES, MAX_PICTURE_BYTES};
 pub use gemdota2_feed::{
     Farewell, FarewellStep, HeldSeat, LocalConfig, MAX_RECORDING_BYTES, Match, MatchError,
-    RecordingCompatibility, Redials, check_recording_size, inspect_recording_preamble,
+    RECORDING_HEADER_LEN, RecordingCompatibility, Redials, check_recording_size,
+    inspect_recording_preamble,
 };
 pub use gemdota2_render::{Batching, RenderDevice, ShaderWarmProgress};
 pub use gemdota2_ui::{

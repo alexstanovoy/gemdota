@@ -21,18 +21,28 @@ fn hit(by: EntityId, target: EntityId, amount: i32, kind: DamageKind) -> EventKi
     }
 }
 
-fn last_hit(unit: EntityId, by: EntityId, gross: u16) -> EventKind {
-    EventKind::Died {
-        unit,
-        killer: Some(by),
-        denied: false,
-        gold: 0,
-        bounty: Some(0),
-        assists: 0,
-        awards: None,
-        credited_hero: None,
-        bounty_gross: Some(gross),
-    }
+fn last_hit(unit: EntityId, by: EntityId, gross: u16) -> [EventKind; 2] {
+    [
+        EventKind::Died {
+            unit,
+            killer: Some(by),
+            denied: false,
+            assists: 0,
+            credited_hero: None,
+            pose: None,
+            audience: None,
+        },
+        EventKind::Paid {
+            to: dotaoss_proto::SlotId::of::<0>(),
+            team: dotaoss_proto::Team::Radiant,
+            from: Some(unit),
+            payment: dotaoss_proto::Payment::Gold {
+                amount: 0,
+                gross: i32::from(gross),
+                why: dotaoss_proto::GoldWhy::KillBounty,
+            },
+        },
+    ]
 }
 
 fn critical(blow: EventKind) -> EventKind {
@@ -177,7 +187,8 @@ fn the_killing_blow_and_its_gold_stay_where_the_target_fell() {
     // The tick that tells of a fall no longer shows the body.
     stage.view().units.pop();
     let last = hit(hero, body, 34, DamageKind::Physical);
-    stage.raised([last, last_hit(body, hero, 41)], 3);
+    let [died, paid] = last_hit(body, hero, 41);
+    stage.raised([last, died, paid], 3);
     let fallen = shown(&stage);
     let moved = |a: [i32; 2], b: [i32; 2]| {
         let [x, y] = [0, 1].map(|axis| (a[axis] - b[axis]).abs() / 64);
@@ -238,11 +249,13 @@ fn a_critical_kill_covers_neither_its_gold_nor_the_numbers_beside_it() {
     let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
     stage.raised([], 3);
     let blow = |amount, kind| hit(hero, body, amount, kind);
+    let [died, paid] = last_hit(body, hero, 350);
     stage.tell([
         blow(1280, DamageKind::Magical),
         blow(1960, DamageKind::Pure),
         critical(blow(2155, DamageKind::Physical)),
-        last_hit(body, hero, 350),
+        died,
+        paid,
     ]);
     let mut covered = Vec::new();
     let mut most = 0;
@@ -325,7 +338,17 @@ fn the_gold_of_an_allys_bounty_rune_rises_over_the_players_own_hero() {
         bottled: false,
         gold: Some(40),
     };
-    stage.raised([rune], 3);
+    let rune_paid = EventKind::Paid {
+        to: dotaoss_proto::SlotId::of::<0>(),
+        team: dotaoss_proto::Team::Radiant,
+        payment: dotaoss_proto::Payment::Gold {
+            amount: 40,
+            gross: 40,
+            why: dotaoss_proto::GoldWhy::Rune,
+        },
+        from: None,
+    };
+    stage.raised([rune, rune_paid], 3);
     let at = stage.ear.now();
     let foot = stage.ear.client.pixel_of(at, hero.pos, 0);
     let [x, y] = foot.expect("the hero on screen").map(|v| v as i32);
@@ -354,8 +377,18 @@ fn gold_is_one_text_that_flies_up_as_it_does_in_the_game() {
         bottled: false,
         gold: Some(40),
     };
+    let rune_paid = EventKind::Paid {
+        to: dotaoss_proto::SlotId::of::<0>(),
+        team: dotaoss_proto::Team::Radiant,
+        payment: dotaoss_proto::Payment::Gold {
+            amount: 40,
+            gross: 40,
+            why: dotaoss_proto::GoldWhy::Rune,
+        },
+        from: None,
+    };
     stage.raised([], 3);
-    stage.tell([rune]);
+    stage.tell([rune, rune_paid]);
     let mut texts = Vec::new();
     let mut path = Vec::new();
     while let [(FloaterKind::Gold, ink)] = inked(&stage)[..] {
@@ -438,7 +471,7 @@ fn the_largest_bounty_fits_its_panel_on_one_line() {
     let hero = stage.hero.id;
     let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
     stage.raised([], 3);
-    stage.raised([last_hit(body, hero, u16::MAX)], 14);
+    stage.raised(last_hit(body, hero, u16::MAX), 14);
     let ([left, top, right, bottom], off, panel) = placed(&stage);
     let lines = interface(&stage).shown_floaters().map(|digits| {
         let text = digits.label.as_ref();
@@ -491,7 +524,8 @@ fn blow_and_kill(
     life_of_gold(|hero, body| {
         let mut strikes = vec![vec![]; ticks + 1];
         strikes[0].push(hit(hero, body, 271, first));
-        strikes[ticks] = vec![hit(hero, body, 120, last), last_hit(body, hero, 1234)];
+        let [died, paid] = last_hit(body, hero, 1234);
+        strikes[ticks] = vec![hit(hero, body, 120, last), died, paid];
         strikes
     })
 }
@@ -538,18 +572,31 @@ fn damage_that_leaves_never_touches_the_gold_above_it() {
 fn gold_never_sinks_whatever_it_rises_over() {
     let rises = [
         life_of_gold(|hero, _| {
-            vec![vec![EventKind::RuneActivated {
-                unit: hero,
-                kind: RuneKind::Bounty,
-                bottled: false,
-                gold: Some(40),
-            }]]
+            vec![vec![
+                EventKind::RuneActivated {
+                    unit: hero,
+                    kind: RuneKind::Bounty,
+                    bottled: false,
+                    gold: Some(40),
+                },
+                EventKind::Paid {
+                    to: dotaoss_proto::SlotId::of::<0>(),
+                    team: dotaoss_proto::Team::Radiant,
+                    payment: dotaoss_proto::Payment::Gold {
+                        amount: 40,
+                        gross: 40,
+                        why: dotaoss_proto::GoldWhy::Rune,
+                    },
+                    from: None,
+                },
+            ]]
         }),
         life_of_gold(|hero, body| {
             let blow = |amount| hit(hero, body, amount, DamageKind::Physical);
             let mut strikes = vec![vec![]; 13];
             strikes[0].push(blow(400));
-            strikes[12] = vec![critical(blow(2155)), last_hit(body, hero, 485)];
+            let [died, paid] = last_hit(body, hero, 485);
+            strikes[12] = vec![critical(blow(2155)), died, paid];
             strikes
         }),
         blow_and_kill(DamageKind::Magical, DamageKind::Physical, 15),

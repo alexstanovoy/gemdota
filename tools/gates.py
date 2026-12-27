@@ -1901,7 +1901,7 @@ LAYER_RULES = {
         "getrandom",
         "socket2",
         "tokio",
-        "dotaoss_client",
+        "dotaoss_client_sdk",
         "dotaoss_replay",
         "dotaoss_server",
         "dotaoss_wire",

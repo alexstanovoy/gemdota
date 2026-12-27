@@ -532,9 +532,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
             .unwrap()
             .observation()
             .abilities
-            .iter()
-            .filter(|a| a.visible)
-            .count(),
+            .len(),
     );
     super::bind_hud(&mut hud, now, local.app()).unwrap();
     let mut router = InputRouter::new(super::load_keys("ARROW"));

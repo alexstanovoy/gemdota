@@ -75,7 +75,8 @@ fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
     let stamp = app.sample(at).unwrap().presented();
     let own = view.player(SlotId::of::<0>()).unwrap().unit.unwrap();
     let unit = view.units.iter_mut().find(|u| u.id == own).unwrap();
-    unit.ability_layout_epoch += 2;
+    let epoch = unit.ability_layout_epoch() + 2;
+    unit.set_ability_layout_epoch(epoch);
     view.tick = view.tick.next().unwrap();
     ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
     app.push_input(
@@ -155,6 +156,7 @@ fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders(
             QueueMode::Now,
         ),
     ] {
+        let layout = matches!(order, Order::Learn { .. }).then_some(0);
         let output = player.act(input);
         expect(
             output[0].message(),
@@ -165,6 +167,7 @@ fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders(
                     unit: None,
                     order,
                     seen: Some(dotaoss_proto::Tick::new(1)),
+                    layout,
                     queue,
                 },
             ),

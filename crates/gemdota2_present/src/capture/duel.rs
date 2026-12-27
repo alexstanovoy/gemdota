@@ -181,10 +181,9 @@ impl Duel<'_> {
         let unit = self.unit(place)?;
         self.cheat(Cheat::SetVitals {
             target: Target::Unit(unit.id),
-            hp: Some(dotaoss_proto::CheatHp::clamped(
+            vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::clamped(
                 unit.max_hp * i32::from(health) / 100,
             )),
-            mana: None,
         })
     }
 

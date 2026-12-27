@@ -13,6 +13,11 @@ fn at(ms: u64) -> Instant {
 fn view(tick: u32) -> WorldView {
     WorldView {
         tick: dotaoss_proto::Tick::new(tick),
+        clock: dotaoss_proto::MatchClock {
+            game: tick as i32 - 100,
+            day: dotaoss_proto::Ticks::new(tick),
+            ..Default::default()
+        },
         viewer: Some(Team::Radiant),
         ..WorldView::default()
     }

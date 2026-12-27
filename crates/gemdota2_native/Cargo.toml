@@ -14,7 +14,7 @@ snapshot = ["gemdota2_present/snapshot"]
 deterministic-render = ["gemdota2_present/deterministic-render"]
 
 [dependencies]
-dotaoss_client = { workspace = true, features = ["transport"] }
+dotaoss_client_sdk = { workspace = true, features = ["transport"] }
 cpal.workspace = true
 gemdota2_assets = { workspace = true, features = ["cache"] }
 gemdota2_present.workspace = true

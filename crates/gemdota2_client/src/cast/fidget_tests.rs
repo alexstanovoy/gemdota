@@ -195,3 +195,19 @@ fn who_has_nothing_else_to_do_just_stands() {
         assert_eq!(unit.tick(false), "stand");
     }
 }
+
+#[test]
+fn activity_moving_flag_does_not_interrupt_stationary_fidget() {
+    let mut unit = Bystander::new(who_looks_around(), UnitKind::Hero, 3);
+    unit.stand_until(RARE).expect("it looks around");
+    assert_eq!(unit.tick(false), RARE);
+    unit.gait.manner = Manner::of(
+        ActivityFlags {
+            bits: ActivityFlags::MOVING,
+        },
+        None,
+    );
+    assert_eq!(unit.tick(false), RARE);
+    unit.gait.manner = Manner::of(ActivityFlags::default(), None);
+    assert_eq!(unit.tick(false), RARE);
+}

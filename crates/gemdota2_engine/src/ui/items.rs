@@ -74,7 +74,7 @@ impl ItemHands {
     ) {
         let player = seat.and_then(|seat| frame.players().iter().find(|p| p.slot == seat));
         let bag = unit.map_or(&[][..], |unit| &unit.items);
-        let stash = player.and_then(|player| player.stash.as_deref());
+        let stash = player.and_then(|player| player.stash());
         let stash = stash.unwrap_or_default();
         self.holder = unit.map(|unit| unit.id);
         self.items = core::array::from_fn(|slot| match slot.checked_sub(BAG_SLOTS) {
@@ -103,17 +103,17 @@ impl ItemHands {
         };
         let in_stash = slot >= BAG_SLOTS;
         let is_part = dotaoss_core::is_part_of_a_recipe(item.id);
-        let sells = item.sell_price.is_some();
+        let sells = item.sell_price().is_some();
         let now = in_stash || self.at_shop;
         let room = self.items[BAG_SLOTS..].iter().any(Option::is_none);
         let offered = |entry: &ItemEntry| match entry {
             ItemEntry::ShowInShop => is_sold(item.id),
-            ItemEntry::LockCombining => is_part && item.locked == Some(false),
-            ItemEntry::UnlockCombining => is_part && item.locked == Some(true),
+            ItemEntry::LockCombining => is_part && item.locked() == Some(false),
+            ItemEntry::UnlockCombining => is_part && item.locked() == Some(true),
             ItemEntry::Sell => sells && now,
-            ItemEntry::MarkForSell => sells && !now && item.selling == Some(false),
-            ItemEntry::UnmarkForSell => item.selling == Some(true),
-            ItemEntry::Disassemble => item.disassembly.is_some(),
+            ItemEntry::MarkForSell => sells && !now && item.selling() == Some(false),
+            ItemEntry::UnmarkForSell => item.selling() == Some(true),
+            ItemEntry::Disassemble => item.disassembly().is_some(),
             ItemEntry::DropFromStash => in_stash,
             ItemEntry::MoveToStash => !in_stash && self.at_shop && room,
         };

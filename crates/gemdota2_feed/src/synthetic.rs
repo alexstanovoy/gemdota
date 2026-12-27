@@ -299,6 +299,7 @@ impl SessionPort for SyntheticSession {
             seq,
             seen: Tick::new(order.seen()),
             order: order.into_order(),
+            layout: None,
         };
         if let Err(err) = enqueue(outgoing) {
             return Ok(Err(err));

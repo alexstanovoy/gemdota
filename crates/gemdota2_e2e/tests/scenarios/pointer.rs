@@ -23,9 +23,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
         .unwrap()
         .observation()
         .abilities
-        .iter()
-        .filter(|a| a.visible)
-        .count());
+        .len());
     super::bind_hud(&mut hud, at, player.app()).unwrap();
     let camera = overhead(Vec2::from_ints(7104, 10560));
     let mut event = |source, gesture, pixel| {
@@ -112,6 +110,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
             },
         ),
     ] {
+        let layout = matches!(order, Order::Cast { .. }).then_some(0);
         let outgoing = player.act(input);
         expect(
             outgoing[0].message(),
@@ -122,6 +121,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
                     unit: None,
                     queue: dotaoss_proto::QueueMode::Now,
                     seen: Some(dotaoss_proto::Tick::new(seen)),
+                    layout,
                     order,
                 },
             ),

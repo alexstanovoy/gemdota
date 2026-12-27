@@ -211,13 +211,14 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
                         }
                     }
                     if let Some(neutral) = &unit.neutral
-                        && let Some(def) = dotaoss_core::item_def(neutral.artifact)
+                        && let Some(artifact) = neutral.artifact
+                        && let Some(def) = dotaoss_core::item_def(artifact)
                     {
                         items.insert(def.key.to_owned());
                     }
                 }
                 for player in &view.players {
-                    if let Some(stash) = &player.stash {
+                    if let Some(stash) = player.stash() {
                         for item in stash.iter().flatten() {
                             if let Some(def) = dotaoss_core::item_def(item.id) {
                                 items.insert(def.key.to_owned());

@@ -11,8 +11,8 @@ use gemdota2_assets::{
 };
 use gemdota2_present::api::{
     Instant as EngineInstant, LocalRecording, LocalRecordings, MAX_PICTURE_BYTES,
-    MAX_RECORDING_BYTES, MAX_RECORDINGS, Match, Perspective, RecordingCompatibility,
-    check_recording_size, inspect_recording_preamble,
+    MAX_RECORDING_BYTES, MAX_RECORDINGS, Match, Perspective, RECORDING_HEADER_LEN,
+    RecordingCompatibility, check_recording_size, inspect_recording_preamble,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -168,7 +168,7 @@ pub fn scan_recordings_dir(dir: &Path) -> LocalRecordings {
             .and_then(|n| n.to_str())
             .unwrap_or("recording.drp")
             .to_owned();
-        let mut head = [0_u8; 40];
+        let mut head = [0_u8; RECORDING_HEADER_LEN];
         let compat = match File::open(&path).and_then(|mut f| f.read_exact(&mut head)) {
             Ok(()) => inspect_recording_preamble(&head),
             Err(_) => RecordingCompatibility::InvalidHeader,

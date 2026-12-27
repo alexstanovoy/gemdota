@@ -7,10 +7,10 @@ use super::{
     names,
 };
 use dotaoss_proto::{
-    ActionPhaseView, Audience, Body, EffectId, EffectView, EntityId, EventKind, Heard, HeroId,
-    Inflictor, ItemId, Line, LootView, LotusTier, ObjectiveKind, Ping, PingAt, PingKind, RadarView,
-    RuneKind, ServerMsg, SideRecord, SlotId, Speaker, Team, TeleportView, Ticks, UnitActionPhase,
-    UnitKind, UnitTemplateId, UnitView, WorldView,
+    ActionPhase, Audience, Beat, Body, DeathPose, EffectId, EffectView, EntityId, EventKind, Heard,
+    HeroId, Inflictor, ItemId, Line, LootView, LotusTier, ObjectiveKind, Ping, PingAt, PingKind,
+    RadarView, RuneKind, ServerMsg, SideRecord, SlotId, Speaker, Team, TeleportView, Ticks,
+    UnitActionView, UnitKind, UnitTemplateId, UnitView, WorldView,
 };
 use gemdota2_audio::AudioGains;
 use gemdota2_testkit::{Expected, expect};
@@ -216,8 +216,8 @@ impl Stage {
 
     fn items(&self) -> impl Iterator<Item = Told> {
         let (hero, at) = (self.hero.id, self.hero.pos);
-        let struck = EventKind::ItemProc {
-            item: item("item_greater_crit"),
+        let struck = EventKind::Proc {
+            inflictor: Inflictor::Item(item("item_greater_crit")),
             carrier: Some(hero),
             target: Some(hero),
         };
@@ -406,12 +406,10 @@ pub fn killed(unit: EntityId, by: EntityId) -> EventKind {
         unit,
         killer: Some(by),
         denied: false,
-        gold: 0,
-        bounty: Some(200),
         assists: 0,
-        awards: None,
         credited_hero: Some(Box::new(by)),
-        bounty_gross: Some(200),
+        pose: None,
+        audience: None,
     }
 }
 
@@ -465,24 +463,19 @@ fn a_courier_an_illusion_and_the_tormentor_fall_each_with_a_sound_of_its_own() {
         let unit = stage.stand_as(index, body, kind, template);
         stage.raised([], 3);
         stage.view().units.pop();
-        let pose = EventKind::UnitDeathPose {
-            unit,
-            at: beside(&stage.hero, 150, 150),
-            facing: stage.hero.facing,
-            audience: None,
-        };
         let died = EventKind::Died {
             unit,
             killer: None,
             denied: false,
-            gold: 0,
-            bounty: None,
             assists: 0,
-            awards: None,
             credited_hero: None,
-            bounty_gross: None,
+            pose: Some(DeathPose {
+                at: beside(&stage.hero, 150, 150),
+                facing: stage.hero.facing,
+            }),
+            audience: None,
         };
-        heard.push(stage.raised([died, pose], 30));
+        heard.push(stage.raised([died], 30));
     }
     let fell = [
         "announcer_announcer_cour_kill_dire",
@@ -542,12 +535,12 @@ fn the_score_follows_roshan_smoke_and_a_fight_of_four() {
     played.push(("Roshan fallen", score(&stage.ear)));
 
     let smoke = EffectView {
+        key: 0,
         id: EffectId::ILLUSION,
-        ticks_left: None,
+        time: None,
         stacks: None,
         caster: None,
         inflictor: Some(Inflictor::Item(item("item_smoke_of_deceit"))),
-        ticks_total: None,
         effective_controls: 0,
     };
     for (turn, ticks) in [
@@ -674,11 +667,15 @@ fn a_burst_of_blows_with_many_takes_holds_no_other_sound_back() {
         stage.stand_as(index, body, UnitKind::CreepMelee, template)
     });
     stage.raised([], 10);
+    let next_tick = dotaoss_proto::Tick::new(stage.view().tick.index() + 1);
+    let phase_zero = Beat::at(next_tick);
     for unit in stage.view().units.iter_mut() {
         if creeps.contains(&unit.id) {
-            unit.action_phase = Some(ActionPhaseView {
-                phase: UnitActionPhase::AttackWindup,
-                elapsed: Ticks::ZERO,
+            unit.action = Some(UnitActionView {
+                began: next_tick,
+                phase: ActionPhase::AttackWindup,
+                inflictor: None,
+                phase_zero,
             });
         }
     }

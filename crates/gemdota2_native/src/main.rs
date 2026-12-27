@@ -2,7 +2,7 @@ include!("../../../tools/product_guard.rs");
 
 mod launch;
 
-use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Redial, Transport};
+use dotaoss_client_sdk::{DEFAULT_IO_TIMEOUT, Link, Redial, Transport};
 use gemdota2_native::{
     NativeDevice,
     file_dialog::{Asked, FileDialog},
@@ -72,7 +72,7 @@ fn run_probe(origin: Instant, address: &str, name: String) -> io::Result<()> {
         )
         .map_err(error)?;
     session.send_all(|msg| link.send(msg))?;
-    for _ in 0..dotaoss_client::MAX_MESSAGES_BEFORE_MATCH_START {
+    for _ in 0..dotaoss_client_sdk::MAX_MESSAGES_BEFORE_MATCH_START {
         let message = link
             .recv()?
             .ok_or_else(|| io::Error::other("server closed before lobby"))?;

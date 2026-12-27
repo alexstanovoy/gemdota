@@ -1,6 +1,6 @@
 //! Data-driven Hero Demo panel controller: maps stock `hud_hero_demo.vxml_c` controls and
 //! cooked [`HeroDemoAddon`] script metadata through a client-provided resolver backed by
-//! `dotaoss_client::hero_demo`, keeping `gemdota2_engine` `#![no_std]` with zero hand-mapped
+//! `dotaoss_client_sdk::hero_demo`, keeping `gemdota2_engine` `#![no_std]` with zero hand-mapped
 //! button constants, rune tables, or per-button match arms.
 use super::{DisplayedHud, HudPress, MatchHud};
 use crate::api::{Action, Control, Input, MatchSnapshot, PauseRight, WorldFrame};
@@ -72,7 +72,7 @@ pub struct ResolvedDemoEvent {
     pub acts_on_entity: bool,
 }
 
-/// Stateless resolver callback supplied by `gemdota2_client` using `dotaoss_client::hero_demo`.
+/// Stateless resolver callback supplied by `gemdota2_client` using `dotaoss_client_sdk::hero_demo`.
 pub type HeroDemoResolverFn =
     fn(&HeroDemoAddon, DemoContext, &str, HeroDemoArgKind, Option<&str>) -> ResolvedDemoEvent;
 

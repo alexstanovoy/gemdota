@@ -44,12 +44,12 @@ fn let_go(id: EntityId, with: Inflictor, at: [i32; 2]) -> UnitView {
 
 fn worn(from: Inflictor, caster: Option<EntityId>) -> EffectView {
     EffectView {
+        key: 0,
         id: EffectId(1),
-        ticks_left: None,
+        time: None,
         stacks: None,
         caster,
         inflictor: Some(from),
-        ticks_total: None,
         effective_controls: 0,
     }
 }

@@ -808,7 +808,10 @@ impl SpellStage {
         let victim = (victim, VICTIM, is_still);
         for (player, key, _) in [caster, victim].into_iter().filter(|own| own.2) {
             let units = &player.frame().snapshot().units;
-            let acts = units.iter().any(|unit| unit.channel.is_some());
+            let acts = units.iter().any(|unit| {
+                unit.action
+                    .is_some_and(|act| act.phase == dotaoss_proto::ActionPhase::Channel)
+            });
             // One that has died takes no orders.
             if !acts && units.iter().any(|unit| is_called(unit, key)) {
                 order(player, Action::Stop);
@@ -822,9 +825,15 @@ impl SpellStage {
         };
         let carried = dotaoss_core::item_by_key(key);
         let mut events = events.iter();
-        events.any(
-            |event| matches!(event, EventKind::ItemProc { item, .. } if Some(*item) == carried),
-        )
+        events.any(|event| {
+            matches!(
+                event,
+                EventKind::Proc {
+                    inflictor: dotaoss_proto::Inflictor::Item(item),
+                    ..
+                } if Some(*item) == carried
+            )
+        })
     }
 
     /// Puts the creep that is the caster in its place, facing east, for the player to command.
@@ -924,7 +933,7 @@ impl SpellStage {
         let levels = self.showing.map_or(u8::MAX, |showing| showing.levels);
         let is_left = |hero: &UnitView| {
             let ability = &hero.abilities[slot.index() as usize];
-            ability.learnable == Some(true) && ability.level < Some(levels)
+            ability.learnable() == Some(true) && ability.level < Some(levels)
         };
         while is_left(own_unit(caster, self.caster)) {
             order(caster, Action::Learn(slot));
@@ -960,8 +969,7 @@ impl SpellStage {
         };
         let vitals = Cheat::SetVitals {
             target: Target::Unit(own_unit(caster, self.bystanders[frail].hero).id),
-            hp: Some(dotaoss_proto::CheatHp::of::<1>()),
-            mana: None,
+            vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::of::<1>()),
         };
         setup(caster, vitals);
     }

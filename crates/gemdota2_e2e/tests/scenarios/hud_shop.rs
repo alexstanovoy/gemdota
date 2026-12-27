@@ -1079,7 +1079,7 @@ fn the_ring_of_an_ability_closes_clockwise_as_its_charge_comes_back() {
     press_control(&mut screen, "MaxLevelUpSelectedHeroes");
     look_away(&mut screen);
     screen.save("ring_full");
-    let full = (shrapnel(&screen).charges, ring(&screen, &RING));
+    let full = (shrapnel(&screen).charges(), ring(&screen, &RING));
     expect_that(
         full,
         matches!(full, (3, Some([from, to])) if from < 12 && to > 348),
@@ -1096,8 +1096,8 @@ fn the_ring_of_an_ability_closes_clockwise_as_its_charge_comes_back() {
         wait(&mut screen, 200);
         screen.save(&format!("ring_{step}"));
         let ability = shrapnel(&screen);
-        let gone = PERIOD - ability.charge_restore_left.count() as i32;
-        seen.push((ability.charges, 360 * gone / PERIOD, ring(&screen, &RING)));
+        let gone = PERIOD - ability.charge_restore_left().count() as i32;
+        seen.push((ability.charges(), 360 * gone / PERIOD, ring(&screen, &RING)));
     }
     expect_that(
         &seen,
@@ -1114,8 +1114,8 @@ fn the_ring_of_an_ability_closes_clockwise_as_its_charge_comes_back() {
 }
 
 /// The game puts a round badge with a ring around the charges that an item gets back by itself, and
-/// writes others as a bare number. When the next charge comes is not told to this client yet, so that
-/// the ring of an item is open until all of them are there.
+/// writes others as a bare number. While a charge is restoring, the ring fills clockwise from the
+/// top until all charges are back.
 #[test]
 fn an_item_that_gets_charges_back_has_a_ring_around_their_number() {
     let _gpu = super::gpu_permit();
@@ -1139,12 +1139,17 @@ fn an_item_that_gets_charges_back_has_a_ring_around_their_number() {
         (
             [0, 1, 2].map(|slot| is_ringed(&screen, slot)),
             charges(&screen),
-            ring(&screen, &midas),
         ),
         Expected::contract(
-            "Hand of Midas alone has a badge, open with one charge of two",
-            ([true, false, false], Some(1), None),
+            "Hand of Midas alone has a badge, starting at one charge of two",
+            ([true, false, false], Some(1)),
         ),
+    );
+    let partial = ring(&screen, &midas);
+    expect_that(
+        partial,
+        matches!(partial, Some([from, to]) if from < 12 && to < 90),
+        "with one charge of two the ring begins filling clockwise from the top",
     );
     screen.act(Action::Setup(Cheat::Refresh));
     look_away(&mut screen);
@@ -1237,15 +1242,15 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
         screen.act(Action::Setup(Cheat::Item { item: item(key) }));
     }
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: dotaoss_proto::CheatNeutralTier::of::<2>(),
-        artifact: item("item_psychic_headband"),
+        tier: Some(dotaoss_proto::CheatNeutralTier::of::<2>()),
+        artifact: Some(item("item_psychic_headband")),
         enchantment: None,
         curio_boost: false,
     }));
     look_away(&mut screen);
 
     // Stage 1: Baseline (no CDR).
-    let base_rates = hero(&screen, HeroId::AXE).cast_rates;
+    let base_rates = hero(&screen, HeroId::AXE).cast_rates();
     hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
     let base_q = (
         ability_cd(&screen),
@@ -1270,7 +1275,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
         item: item("item_octarine_core"),
     }));
     look_away(&mut screen);
-    let oct_rates = hero(&screen, HeroId::AXE).cast_rates;
+    let oct_rates = hero(&screen, HeroId::AXE).cast_rates();
     hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
     let oct_q = (
         ability_cd(&screen),
@@ -1307,13 +1312,17 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
     // Stage 3: Stacked 49% CDR (Octarine 0.8 * Feverish 0.85 * 0.75 = 5100 bp) and 30% mana cost
     // reduction (7000 bp), matching Octarine + Arcane Rune + Feverish in build 7029.
     screen.act(Action::Setup(Cheat::EquipNeutral {
-        tier: dotaoss_proto::CheatNeutralTier::of::<4>(),
-        artifact: item("item_psychic_headband"),
-        enchantment: Some(item("item_enhancement_feverish")),
+        tier: Some(dotaoss_proto::CheatNeutralTier::of::<4>()),
+        artifact: Some(item("item_psychic_headband")),
+        enchantment: Some(dotaoss_proto::NeutralEnchantmentView {
+            item: item("item_enhancement_feverish"),
+            level: dotaoss_core::neutral_enchantment_level(4, item("item_enhancement_feverish"))
+                .expect("feverish level"),
+        }),
         curio_boost: false,
     }));
     look_away(&mut screen);
-    let oct_feverish_rates = hero(&screen, HeroId::AXE).cast_rates;
+    let oct_feverish_rates = hero(&screen, HeroId::AXE).cast_rates();
     screen.act(Action::Setup(Cheat::ApplyModifier {
         target: Target::None,
         spec: dotaoss_proto::BoundedModifierSpec::new(ModifierSpec {
@@ -1325,7 +1334,7 @@ fn cooldown_reduction_scales_ability_charge_and_held_item_tooltips_with_tenths_w
         ticks: dotaoss_proto::ModifierTicks::of::<3600>(),
     }));
     look_away(&mut screen);
-    let stacked_rates = hero(&screen, HeroId::AXE).cast_rates;
+    let stacked_rates = hero(&screen, HeroId::AXE).cast_rates();
     hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
     let stacked_q = (
         ability_cd(&screen),
@@ -1856,8 +1865,9 @@ fn holy_locket_hand_of_midas_and_consecrated_wraps_show_stock_charge_restore_rin
     let initial_open = (ring_of(&screen, 0), ring_of(&screen, 1));
     let initial_wraps = ring_of(&screen, 2);
 
-    // Under dotaoss@e45459c71, `-refresh` refills Hand of Midas's charge pool to 2/2 while
-    // leaving Holy Locket's wand charges at 1/25 (its own passive recharge pool has max_charges 0).
+    // `-refresh` refills Hand of Midas's charge pool to 2/2 while resetting Holy Locket's passive
+    // recharge clock at 1/25 charges. Both recharging items disclose live `recharge_left` so their
+    // rings partially fill clockwise while recharging.
     screen.act(Action::Setup(Cheat::Refresh));
     look_away(&mut screen);
     screen.save("item_rings_all_three_refreshed");
@@ -1872,26 +1882,44 @@ fn holy_locket_hand_of_midas_and_consecrated_wraps_show_stock_charge_restore_rin
         (
             initial_visible,
             initial_charges,
-            initial_sweeps,
-            initial_open,
+            initial_sweeps[2],
             refreshed_visible,
             refreshed_charges,
-            refreshed_sweeps,
-            refreshed_locket,
+            refreshed_sweeps[1],
+            refreshed_sweeps[2],
         ),
         Expected::contract(
             "only Holy Locket, Hand of Midas, and Consecrated Wraps show ItemChargesBorder",
             (
                 [true, true, true, false, false, false],
                 [Some(1), Some(1), Some(3)],
-                [Some(0), Some(0), Some(65_536)],
-                (None, None),
+                Some(65_536),
                 [true, true, true, false, false, false],
                 [Some(1), Some(2), Some(3)],
-                [Some(0), Some(65_536), Some(65_536)],
-                None,
+                Some(65_536),
+                Some(65_536),
             ),
         ),
+    );
+    expect_that(
+        (initial_sweeps[0], initial_sweeps[1], refreshed_sweeps[0]),
+        matches!(
+            (initial_sweeps[0], initial_sweeps[1], refreshed_sweeps[0]),
+            (Some(a), Some(b), Some(c))
+                if (1..65_536).contains(&a)
+                    && (1..65_536).contains(&b)
+                    && (1..65_536).contains(&c)
+        ),
+        "recharging Holy Locket and Hand of Midas report live partial clockwise sweeps",
+    );
+    expect_that(
+        (initial_open, refreshed_locket),
+        matches!(
+            (initial_open, refreshed_locket),
+            ((Some([a0, a1]), Some([b0, b1])), Some([c0, c1]))
+                if a0 < 12 && a1 < 180 && b0 < 12 && b1 < 180 && c0 < 12 && c1 < 180
+        ),
+        "recharging Holy Locket and Hand of Midas render partial clockwise green arcs from top",
     );
     expect_that(
         (initial_wraps, refreshed_midas, refreshed_wraps),

@@ -30,7 +30,7 @@ pub(crate) fn chooses(player: &PlayerView, hero: &UnitView) -> bool {
 
 /// Whether the hero of `player` has this upgrade, consumed or as an item.
 pub(crate) fn is_held(player: &PlayerView, hero: &UnitView, upgrade: UpgradeKind) -> bool {
-    let is_consumed = player.upgrades.is_some_and(|held| match upgrade {
+    let is_consumed = player.upgrades().is_some_and(|held| match upgrade {
         UpgradeKind::Scepter => held.scepter_blessing,
         UpgradeKind::Shard => held.shard,
     });
@@ -39,7 +39,7 @@ pub(crate) fn is_held(player: &PlayerView, hero: &UnitView, upgrade: UpgradeKind
 
 /// Whether the hero of `player` has this upgrade, and nothing of it until it has chosen.
 pub(crate) fn waits_for_choice(player: &PlayerView, hero: &UnitView, upgrade: UpgradeKind) -> bool {
-    let is_open = player.upgrades.is_some_and(|held| match upgrade {
+    let is_open = player.upgrades().is_some_and(|held| match upgrade {
         UpgradeKind::Scepter => held.scepter_option == 0,
         UpgradeKind::Shard => held.shard_option == 0,
     });

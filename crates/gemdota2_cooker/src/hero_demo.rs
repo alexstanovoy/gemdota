@@ -1,5 +1,5 @@
 //! Cook stock `dota_addons/hero_demo/` VScripts, Panorama JS, and emoticon definitions into
-//! compact typed [`HeroDemoAddon`] metadata for `dotaoss_client::hero_demo`, with zero
+//! compact typed [`HeroDemoAddon`] metadata for `dotaoss_client_sdk::hero_demo`, with zero
 //! hard-coded button-to-cheat mappings or unit lists.
 use crate::{Error, Install, Plan, Result};
 use gemdota2_assets::{

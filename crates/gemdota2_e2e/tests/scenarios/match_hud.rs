@@ -126,7 +126,7 @@ fn scoreboard_respects_fow_privacy_and_discloses_under_spectator() {
         .players()
         .iter()
         .find(|p| p.team == Team::Radiant)
-        .and_then(|p| p.gold)
+        .and_then(|p| p.gold())
         .unwrap()
         .to_string();
     let dire_gold_str = spectator
@@ -134,7 +134,7 @@ fn scoreboard_respects_fow_privacy_and_discloses_under_spectator() {
         .players()
         .iter()
         .find(|p| p.team == Team::Dire)
-        .and_then(|p| p.gold)
+        .and_then(|p| p.gold())
         .unwrap()
         .to_string();
 
@@ -966,19 +966,19 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
     let view_at = |tick: u32, viewer: Option<Team>| {
         let mut v = template_view.clone();
         v.tick = dotaoss_proto::Tick::new(tick);
+        v.clock.game = tick as i32 - 1;
+        v.clock.day = dotaoss_proto::Ticks::new(tick);
         v.viewer = viewer;
         v
     };
-    let died = |unit: EntityId, killer: Option<EntityId>, bounty: Option<i32>| EventKind::Died {
+    let died = |unit: EntityId, killer: Option<EntityId>, _bounty: Option<i32>| EventKind::Died {
         unit,
         killer,
         denied: false,
-        gold: 0,
-        bounty,
         assists: 0,
-        awards: None,
         credited_hero: None,
-        bounty_gross: None,
+        pose: None,
+        audience: None,
     };
 
     let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
@@ -1350,6 +1350,8 @@ fn a_match_is_not_shown_which_runes_were_taken_in_the_one_before() {
     let mut view = radiant.frame().snapshot().clone();
     drop(server);
     view.tick = Tick::new(60);
+    view.clock.game = 59;
+    view.clock.day = dotaoss_proto::Ticks::new(60);
     let at = Clock::new(Manual::default()).now().unwrap();
     let rate = TickRate::new(30).unwrap();
     let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), at);

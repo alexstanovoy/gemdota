@@ -4632,8 +4632,10 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 rs,
                 Action::Setup(Cheat::SetVitals {
                     target: Target::Unit(sf_id),
-                    hp: Some(dotaoss_proto::CheatHp::of::<720>()),
-                    mana: Some(dotaoss_proto::CheatMana::of::<260>()),
+                    vitals: dotaoss_proto::CheatVitals::Both {
+                        hp: dotaoss_proto::CheatHp::of::<720>(),
+                        mana: dotaoss_proto::CheatMana::of::<260>(),
+                    },
                 }),
             ));
             let rs = radiant.frame().presented();
@@ -4641,8 +4643,10 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 rs,
                 Action::Setup(Cheat::SetVitals {
                     target: Target::Unit(lina_id),
-                    hp: Some(dotaoss_proto::CheatHp::of::<1350>()),
-                    mana: Some(dotaoss_proto::CheatMana::of::<420>()),
+                    vitals: dotaoss_proto::CheatVitals::Both {
+                        hp: dotaoss_proto::CheatHp::of::<1350>(),
+                        mana: dotaoss_proto::CheatMana::of::<420>(),
+                    },
                 }),
             ));
             let rs = radiant.frame().presented();
@@ -4650,8 +4654,7 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 rs,
                 Action::Setup(Cheat::SetVitals {
                     target: Target::Unit(tower_id),
-                    hp: Some(dotaoss_proto::CheatHp::of::<1400>()),
-                    mana: None,
+                    vitals: dotaoss_proto::CheatVitals::Hp(dotaoss_proto::CheatHp::of::<1400>()),
                 }),
             ));
             for _ in 0..6 {
