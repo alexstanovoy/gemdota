@@ -1979,6 +1979,7 @@ unit	npc_dota_juggernaut_healing_ward	juggernaut_healing_ward	particles/units/he
 unit	npc_dota_witch_doctor_death_ward	witch_doctor_death_ward	particles/units/heroes/hero_witchdoctor/witchdoctor_ward_skull.vpcf	unit	0=bearer@attach_attack1 2=bearer	code
 unit	npc_dota_unit_underlord_portal	abyssal_underlord_dark_portal	particles/units/heroes/heroes_underlord/abbysal_underlord_portal_ambient.vpcf	unit	0=bearer 1=bearer@attach_portal 2=bearer 4=1,0,0	142
 unit	npc_dota_unit_underlord_portal	abyssal_underlord_dark_portal	particles/units/heroes/heroes_underlord/abyssal_underlord_portal_timer.vpcf	unit	0=bearer 1=2,0,0	142
+unit	npc_dota_techies_innate_mine	techies_mutually_assured_destruction	particles/units/heroes/hero_techies/techies_remote_mine.vpcf	unit	0=bearer@attach_hitloc	code
 windup	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pitofmalice_pre.vpcf	out	0=point 1=410,1,1	167
 windup	antimage_blink	antimage_blink	particles/units/heroes/hero_antimage/antimage_blink_pre.vpcf	after:$AbilityCastPoint	0=still:caster 1=still:caster	323
 windup	axe_battle_hunger	axe_battle_hunger	particles/units/heroes/hero_axe/axe_battle_hunger_cast.vpcf	out	0=caster@attach_attack1	207

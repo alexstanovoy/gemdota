@@ -3061,6 +3061,10 @@ fn active_item_id(actor: &UnitView, slot: ItemSlot) -> Option<ItemId> {
     }
 }
 
+fn varies_by_rank<T: PartialEq>(levels: &[T]) -> bool {
+    levels.len() > 1 && levels.iter().any(|v| *v != levels[0])
+}
+
 /// Resolve total channel duration in milliseconds for `actor` channeling `ability` using
 /// `dotaoss_core` ability values, `HeroBonusContext` (Scepter/Shard/talents), and `def.duration`.
 /// Returns `None` when `AbilityView.level` is redacted on an enemy unit and the channel duration
@@ -3079,23 +3083,18 @@ fn ability_channel_total_ms(
         .and_then(|a| a.level);
     let rank = usize::from(known_level.unwrap_or(1).saturating_sub(1));
     let mut bonus = tooltip::HeroBonusContext::of_unit(frame, actor);
-    if !bonus.has_scepter
-        && actor
-            .items
-            .iter()
-            .flatten()
-            .any(|it| it.id == dotaoss_core::SCEPTER_ITEM)
-    {
-        bonus.has_scepter = true;
-    }
+    bonus.has_scepter |= actor
+        .items
+        .iter()
+        .flatten()
+        .any(|it| it.id == dotaoss_core::SCEPTER_ITEM);
 
     if let Some(data) = dotaoss_core::ability_data(def.key) {
         if let Some(val) = ["AbilityChannelTime", "channel_time", "channel_duration"]
             .into_iter()
             .find_map(|k| data.find(k))
         {
-            let varies = val.levels.len() > 1 && val.levels.iter().any(|v| *v != val.levels[0]);
-            if known_level.is_none() && varies {
+            if known_level.is_none() && varies_by_rank(val.levels) {
                 return None;
             }
             let mut dec = bonus.value(val, rank);
@@ -3118,9 +3117,7 @@ fn ability_channel_total_ms(
             }
         }
         if !data.channel.is_empty() {
-            let varies =
-                data.channel.len() > 1 && data.channel.iter().any(|v| *v != data.channel[0]);
-            if known_level.is_none() && varies {
+            if known_level.is_none() && varies_by_rank(data.channel) {
                 return None;
             }
             let base = dotaoss_core::edda_value(data.channel.len(), rank, |r| {
@@ -3135,8 +3132,7 @@ fn ability_channel_total_ms(
             });
             let mut ms = u64::try_from(base.max(0)).ok()?;
             if let Some(scepter_bonus) = data.find("scepter_bonus_duration") {
-                let extra = bonus.value(scepter_bonus, rank).0.max(0);
-                ms = ms.saturating_add(extra as u64);
+                ms = ms.saturating_add(bonus.value(scepter_bonus, rank).0.max(0) as u64);
             }
             if ms > 0 {
                 return Some(ms);

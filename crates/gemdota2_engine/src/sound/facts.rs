@@ -669,11 +669,13 @@ impl Tick<'_> {
         let Some(missile) = missile else {
             return Ok(());
         };
-        // When `ProjectileEnded.target` is redacted by server FoW (`None`), play only if
-        // `EventKind::Landed` arrived for this missile (carrying server-authoritative vision
-        // gating for both unit-aimed and ground-aimed missiles). Retain the `WorldPoint` fallback
-        // only when `target` was explicitly named (`Some`) but is not a granted emitter.
-        if target.is_none() && landed.is_none() {
+        // For spell and item missiles, when `ProjectileEnded.target` is redacted by server FoW
+        // (`None`), play only if `EventKind::Landed` arrived for this missile (carrying
+        // server-authoritative vision gating for both unit-aimed and ground-aimed missiles).
+        // Ordinary ranged attacks (`missile.inflictor.is_none()`) never emit `Landed` in converted
+        // replays and may omit `target` (e.g. on a killing blow or unnamed launch), so they keep
+        // playing via the `WorldPoint` fallback.
+        if missile.inflictor.is_some() && target.is_none() && landed.is_none() {
             return Ok(());
         }
         let granted_target = target

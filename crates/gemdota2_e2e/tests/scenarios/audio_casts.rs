@@ -1482,3 +1482,134 @@ fn sibling_active_and_proc_items_match_stock_ally_enemy_and_proc_cues() {
         ),
     );
 }
+
+#[test]
+fn ranged_attack_impact_without_target_or_landed_still_sounds() {
+    use dotaoss_proto::{Angle, EntityId, FlightEnd, ProjectileView};
+
+    let server = Server::demo();
+    let [mut hero, _foe] = server.playing([HeroId::DROW_RANGER, HeroId::PUDGE]);
+    let mut view = hero.frame().snapshot().clone();
+    let rate = hero.app().rate().expect("a rate");
+    let own = view
+        .player(SlotId::of::<0>())
+        .and_then(|player| player.unit)
+        .expect("the hero of the seat");
+    let at = view.unit(own).expect("the hero in view").pos;
+    let place = [at.x, at.y].map(|v| (v.raw >> 16) * 1000);
+    let unit_key = "npc_dota_hero_drow_ranger";
+    let impact_events: Vec<&str> = stock()
+        .bindings
+        .events(Trigger::ProjectileImpact, unit_key)
+        .collect();
+    expect(
+        !impact_events.is_empty(),
+        Expected::contract("Drow Ranger has a stock ProjectileImpact cue", true),
+    );
+
+    let mixers = stock()
+        .install
+        .read("scripts/soundmixers.txt")
+        .expect("mixers");
+    let routing = Routing::read(&mixers, None).expect("routing");
+    let catalog = Catalog::compile(&stock().cook.graph, routing, impact_events.iter().copied())
+        .expect("a catalog");
+    let bank = SoundBank {
+        catalog: Arc::new(catalog),
+        bindings: stock().bindings.clone(),
+        ambience: Default::default(),
+        phonemes: Phonemes::default(),
+    };
+    let bank = SoundBank::decode(&bank.encode().expect("encode")).expect("decode");
+    let mut media = Media::new(16 << 20);
+    for clip in bank.catalog.clips() {
+        let bytes = stock()
+            .install
+            .read(bank.catalog.path(clip))
+            .expect("a clip");
+        media
+            .insert(clip, Clip::decode(&bytes).expect("decode a clip"))
+            .expect("room for the clip");
+    }
+
+    let who = Perspective::Player { seat: 0, team: 0 };
+    let seed = Seed {
+        match_id: 1,
+        perspective: 0,
+    };
+    let mut track = Soundtrack::new(bank.catalog.clone(), Epoch::default(), who, seed, rate, 0);
+    track.bind(&bank.bindings).expect("bind the bank");
+    let listener = Listener::new(Point([place[0], place[1], 0]), [1, 0, 0]).expect("listener");
+    let now = Clock::new(Manual::default()).now().expect("a clock");
+    let mut world = start_live_seat(rate, Team::Radiant, 1, now);
+    let missile = EntityId::new(900_001, 1);
+
+    let mut tick1_view = view.clone();
+    tick1_view.tick = dotaoss_proto::Tick::new(1);
+    tick1_view.projectiles.push(ProjectileView {
+        id: missile,
+        pos: at,
+        facing: Angle::default(),
+        team: Team::Radiant,
+        source: Some(own),
+        target: None,
+        inflictor: None,
+        seen_by: None,
+        model: None,
+        disjointable: true,
+        homing: true,
+    });
+    let launched = EventKind::ProjectileLaunched {
+        missile,
+        team: Team::Radiant,
+        source: Some(Box::new(own)),
+        target: None,
+        inflictor: None,
+        from: at,
+        facing: Angle::default(),
+        speed: Fixed::from_int(1250),
+        audience: None,
+    };
+    ingest_tick(&mut world, now, tick1_view, vec![launched], |context| {
+        let ground = TerrainGrid::default();
+        track
+            .project_tick(&context, listener, &ground)
+            .expect("project launch tick");
+        track
+            .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+            .expect("commit launch tick");
+    })
+    .expect("launch tick");
+
+    view.tick = dotaoss_proto::Tick::new(2);
+    let ended = EventKind::ProjectileEnded {
+        missile,
+        team: Team::Radiant,
+        at,
+        target: None,
+        reason: FlightEnd::Impact,
+        audience: None,
+    };
+    ingest_tick(&mut world, now, view, vec![ended], |context| {
+        let ground = TerrainGrid::default();
+        track
+            .project_tick(&context, listener, &ground)
+            .expect("project impact tick");
+        track
+            .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+            .expect("commit impact tick");
+    })
+    .expect("impact tick");
+
+    let end = Sample(48_000);
+    track.commit_until(end, &media).expect("commit the samples");
+    let ((started, loud), endless) = take(&bank, &media, &track, end);
+    let expected: Vec<String> = impact_events.into_iter().map(str::to_owned).collect();
+    expect(
+        (started, loud, endless),
+        Expected::contract(
+            "ordinary ranged attacks ending with target=None and no Landed event still play their stock impact cue",
+            (expected, true, Vec::<String>::new()),
+        ),
+    );
+}
