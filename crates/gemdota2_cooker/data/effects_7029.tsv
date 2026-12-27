@@ -335,7 +335,6 @@ cast	lone_druid_savage_roar	lone_druid_savage_roar	particles/units/heroes/hero_l
 cast	lone_druid_spirit_bear	lone_druid_spirit_bear	particles/units/heroes/hero_lone_druid/lone_druid_bear_spawn.vpcf	out	0=target	62
 cast	lone_druid_spirit_bear	lone_druid_spirit_bear	particles/units/heroes/hero_lone_druid/lone_druid_spiritlink_cast.vpcf	out	0=caster@attach_hitloc 1=target	35
 cast	lone_druid_true_form	lone_druid_true_form	particles/units/heroes/hero_lone_druid/lone_druid_true_form.vpcf	out	0=caster@attach_hitloc 1=caster@attach_attack1 2=caster@attach_attack2 3=caster	59
-cast	luna_lucent_beam	luna_lucent_beam	particles/units/heroes/hero_luna/luna_lucent_beam.vpcf	out	0=still:caster 1=still:target 5=target@attach_hitloc 6=caster@attach_attack1 7=caster	408
 cast	lycan_howl	lycan_howl	particles/units/heroes/hero_lycan/lycan_howl_cast.vpcf	out	0=caster 1=caster@attach_mouth	156
 cast	lycan_howl	lycan_howl	particles/units/heroes/hero_lycan/lycan_howl_cast_wolves.vpcf	out	0=caster 1=caster@attach_attack1	156
 cast	lycan_shapeshift	lycan_shapeshift	particles/units/heroes/hero_lycan/lycan_shapeshift_cast.vpcf	out	0=caster 1=caster@attach_hitloc	121
@@ -1776,8 +1775,7 @@ hit	leshrac_pulse_nova	leshrac_pulse_nova	particles/units/heroes/hero_leshrac/le
 hit	lich_chain_frost	lich_chain_frost	particles/units/heroes/hero_lich/lich_chain_frost_frostbound.vpcf	after:$frostbound_duration	0=target 2=1,0,0	159
 hit	lina_dragon_slave	lina_dragon_slave	particles/units/heroes/hero_lina/lina_spell_dragon_slave_impact.vpcf	out	0=target 1=0,0,0	84
 hit	lone_druid_spirit_bear	lone_druid_spirit_bear	particles/units/heroes/hero_lone_druid/lone_druid_spirit_bear_death.vpcf	out	0=caster	20
-hit	luna_eclipse	luna_eclipse	particles/units/heroes/hero_luna/luna_lucent_beam.vpcf	out	0=still:caster 1=still:target 5=target@attach_hitloc 6=caster@attach_attack1 7=caster	code
-hit	luna_eclipse	luna_eclipse	particles/units/heroes/hero_luna/luna_eclipse_impact.vpcf	out	0=still:caster 1=still:target 5=target@attach_hitloc	code
+hit	luna_lucent_beam	luna_lucent_beam	particles/units/heroes/hero_luna/luna_lucent_beam.vpcf	out	0=still:caster 1=still:target 5=target@attach_hitloc 6=caster@attach_attack1 7=caster	408
 hit	luna_lucent_beam	luna_lucent_beam	particles/units/heroes/hero_luna/luna_eclipse_impact.vpcf	out	0=still:caster 1=still:target 5=target@attach_hitloc	374
 hit	luna_lunar_orbit	luna_lunar_orbit	particles/units/heroes/hero_luna/luna_moon_glaive_shield_target.vpcf	out	0=target@attach_hitloc	397
 hit	magnataur_shockwave	magnataur_shockwave	particles/units/heroes/hero_magnataur/magnataur_shockwave_hit.vpcf	out	0=target	598
