@@ -251,13 +251,7 @@ impl Figures<'_> {
         let Some(body) = self.around.poses.body(unit, self.around.terrain) else {
             return;
         };
-        let covered = ControlPoint {
-            hitboxes: Some(body.hitboxes),
-            ..points[point].clone()
-        };
-        points.set(point, covered);
-        points.set_bone_transforms(point, body.joints);
-        points.set_model_origin(point, body.root.position, body.root.rotation);
+        apply_body_cover(point, body, None, points);
     }
 
     /// Where a unit holds what it throws: an attachment, or straight above it when its model
@@ -317,6 +311,24 @@ impl Figures<'_> {
         });
         self.ground(FixedVec2 { x, y })
     }
+}
+
+/// Applies `body`'s hitboxes, bone transforms, and root origin (or an explicit pre-jump `origin`)
+/// to control point `point`.
+pub(super) fn apply_body_cover(
+    point: CpIndex,
+    body: crate::cast::Body,
+    origin: Option<(FxVec3, super::Quat)>,
+    points: &mut ControlPoints,
+) {
+    let covered = ControlPoint {
+        hitboxes: Some(body.hitboxes),
+        ..points[point].clone()
+    };
+    points.set(point, covered);
+    points.set_bone_transforms(point, body.joints);
+    let (pos, rot) = origin.unwrap_or((body.root.position, body.root.rotation));
+    points.set_model_origin(point, pos, rot);
 }
 
 /// One missile on one frame.

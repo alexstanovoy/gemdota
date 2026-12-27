@@ -176,6 +176,8 @@ pub(super) struct Parties {
     pub point: Option<FxVec3>,
     /// Where the caster was before the fact moved it.
     pub left: Option<FxVec3>,
+    /// Where the caster landed when the fact moved it via a discontinuity.
+    pub landed: Option<FxVec3>,
     /// Where the target was before the fact moved it.
     pub target_left: Option<FxVec3>,
     /// The way over the ground from the caster to what it is aimed at.
@@ -296,13 +298,19 @@ impl EffectStage {
             let Some(subject) = Subject::of(inflictor) else {
                 continue;
             };
-            let left = parties.caster.and_then(|caster| left_by(ctx, caster));
+            let (left, landed) = parties
+                .caster
+                .map_or((None, None), |caster| jump_of(ctx, caster));
             let left = left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
-            let target_left = parties.target.and_then(|target| left_by(ctx, target));
+            let landed = landed.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
+            let (target_left, _) = parties
+                .target
+                .map_or((None, None), |target| jump_of(ctx, target));
             let target_left =
                 target_left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
             let parties = Parties {
                 left,
+                landed,
                 target_left,
                 ..parties
             };
@@ -1221,7 +1229,14 @@ impl Tie {
                         .left
                         .or_else(|| self.caster_pose(figures).map(|(pos, _)| pos));
                     let fallback = self.way(figures).unwrap_or(FxVec3::X);
-                    anchored_ahead(anchor, caster_pos, fallback, distance, aside)
+                    resolve_from_point(
+                        anchor,
+                        caster_pos,
+                        self.parties.landed,
+                        fallback,
+                        distance,
+                        aside,
+                    )
                 } else {
                     let Some((caster_pos, rotation)) = self.caster_pose(figures) else {
                         return false;
@@ -1329,16 +1344,28 @@ impl Tie {
         } else {
             None
         };
-        if let (Some(left), Some(unit)) = (left, &unit) {
-            let rotation = root_of(unit, figures.around.terrain).rotation;
-            points.set_transform(index, left + lift, rotation);
-        } else if let Some(unit) = &unit {
-            let AttachmentPose { position, rotation } = spot_on(unit, &place.spot, figures);
-            points.set_transform(index, position + lift, rotation);
-            points.set_object_scale(index, figures.around.poses.scale(unit));
-            if self.entry.tree.definition.covers_model(index) {
-                figures.cover(index, unit, points);
-            }
+        if let Some(unit) = &unit {
+            let pose = if left.is_some() {
+                root_of(unit, figures.around.terrain)
+            } else {
+                spot_on(unit, &place.spot, figures)
+            };
+            let body = self
+                .entry
+                .tree
+                .definition
+                .covers_model(index)
+                .then(|| figures.around.poses.body(unit, figures.around.terrain))
+                .flatten();
+            put_unit_at(
+                index,
+                pose,
+                lift,
+                left,
+                figures.around.poses.scale(unit),
+                body,
+                points,
+            );
         } else if let Some(point) = self.parties.point.filter(|_| id.is_none()) {
             let rotation = self.caster_pose(figures).map(|(_, rotation)| rotation);
             points.set_transform(index, point + lift, rotation.unwrap_or(Quat::IDENTITY));
@@ -1468,6 +1495,54 @@ struct OrbitParams {
     vmax: Option<f32>,
     ccw: bool,
     expand: Option<f32>,
+}
+
+/// Places a unit-anchored control point at `left + lift` (when the unit jumped on this tick and
+/// the cue does not follow it) or at `pose.position + lift`, applying `scale` and model cover on
+/// both branches so `C_INIT_CreateOnModel` spawns on the unit's pre-jump pose.
+fn put_unit_at(
+    index: CpIndex,
+    pose: AttachmentPose,
+    lift: FxVec3,
+    left: Option<FxVec3>,
+    scale: Option<f32>,
+    body: Option<crate::cast::Body>,
+    points: &mut ControlPoints,
+) {
+    let (position, cover_origin) = match left {
+        Some(left) => {
+            let pos = left + lift;
+            (pos, Some((pos, pose.rotation)))
+        }
+        None => (pose.position + lift, None),
+    };
+    points.set_transform(index, position, pose.rotation);
+    points.set_object_scale(index, scale);
+    if let Some(body) = body {
+        super::missile::apply_body_cover(index, body, cover_origin, points);
+    }
+}
+
+/// Resolves a point/target-anchored `Source::Ahead` offset, honoring the caster's actual
+/// discontinuity landing position on `toward_caster:` (`distance < 0, aside == 0`) when the
+/// caster jumped on the same tick (e.g. Reality Rift against a debuff-immune target with pull=0).
+fn resolve_from_point(
+    anchor: FxVec3,
+    caster: Option<FxVec3>,
+    caster_landed: Option<FxVec3>,
+    fallback_way: FxVec3,
+    distance: f32,
+    aside: f32,
+) -> (FxVec3, Quat) {
+    if distance < 0.0
+        && aside == 0.0
+        && let Some(landed) = caster_landed
+    {
+        let (_, basis) = anchored_ahead(anchor, caster, fallback_way, 0.0, 0.0);
+        (landed, basis)
+    } else {
+        anchored_ahead(anchor, caster, fallback_way, distance, aside)
+    }
 }
 
 /// Places an offset from `anchor` (ground point or target) along the caster->anchor ray.
@@ -1646,12 +1721,16 @@ fn act_of(
     }
 }
 
-/// Where a unit was before this tick put it somewhere else.
-fn left_by(ctx: &TickContext<'_>, unit: EntityId) -> Option<Vec2> {
-    ctx.facts().find_map(|fact| match fact.event() {
-        EventKind::PositionDiscontinuity { entity, from, .. } if *entity == unit => *from,
-        _ => None,
-    })
+/// Where a unit was before, and where it landed after, a discontinuity on this tick.
+fn jump_of(ctx: &TickContext<'_>, unit: EntityId) -> (Option<Vec2>, Option<Vec2>) {
+    ctx.facts()
+        .find_map(|fact| match fact.event() {
+            EventKind::PositionDiscontinuity {
+                entity, from, to, ..
+            } if *entity == unit => Some((*from, *to)),
+            _ => None,
+        })
+        .unwrap_or((None, None))
 }
 
 /// Whether what a unit has comes from the other side. What does not tell whose it is does.
@@ -2270,5 +2349,112 @@ mod tests {
             ..Parties::default()
         };
         assert!(lacks_withheld_point(&rift_cue, rift_of, &withheld));
+    }
+
+    #[test]
+    fn put_at_left_branch_populates_model_cover_and_scale_at_pre_jump_origin() {
+        use crate::cast::{AttachmentPose, Body};
+        use gemdota2_particles::{BonePose, CpuParticleSim, Hitbox, Hitboxes};
+
+        let tree = crate::hydrate::synthetic_particle_tree(Some(0), 16);
+        assert!(tree.definition.covers_model(CpIndex::ORIGIN));
+
+        let hitboxes = Hitboxes::new([(
+            "default",
+            Hitbox {
+                bone: 0,
+                min: FxVec3::new(-12.0, -12.0, 0.0),
+                max: FxVec3::new(12.0, 12.0, 48.0),
+            },
+        )])
+        .expect("hitboxes");
+        let root_rotation = super::super::turn_about(FxVec3::Z, core::f32::consts::FRAC_PI_4);
+        let landed_pose = AttachmentPose {
+            position: FxVec3::new(500.0, 0.0, 128.0),
+            rotation: root_rotation,
+        };
+        let body = Body {
+            hitboxes,
+            joints: Arc::from([BonePose::default()]),
+            root: landed_pose,
+        };
+        let left = FxVec3::new(-300.0, 0.0, 128.0);
+        let lift = FxVec3::Z * 10.0;
+        let expected_origin = left + lift;
+        let mut points = ControlPoints::default();
+        put_unit_at(
+            CpIndex::ORIGIN,
+            landed_pose,
+            lift,
+            Some(left),
+            Some(1.25),
+            Some(body),
+            &mut points,
+        );
+        points.complete();
+
+        assert_eq!(points[CpIndex::ORIGIN].pos, expected_origin);
+        assert_eq!(points[CpIndex::ORIGIN].object_scale, Some(1.25));
+        assert!(
+            points[CpIndex::ORIGIN].hitboxes.is_some(),
+            "left branch must populate model hitboxes for CreateOnModel"
+        );
+        assert!(
+            points.bone_transforms(CpIndex::ORIGIN).is_some(),
+            "left branch must populate bone transforms for CreateOnModel"
+        );
+        let (model_pos, model_rot) = points
+            .model_origin(CpIndex::ORIGIN)
+            .expect("left branch must set model_origin");
+        assert!((model_pos - expected_origin).length() < 1e-4);
+        assert!(model_rot.angle_between(root_rotation) < 1e-4);
+
+        // Verify C_INIT_CreateOnModel actually spawns particles at the pre-jump hitbox rather
+        // than at the unit's landed position (x=500).
+        let mut sim = CpuParticleSim::new(
+            tree.definition,
+            FxStart {
+                at: GameTime::from_micros(0),
+                id: FxEffectId::new(1).unwrap(),
+                variation: 0,
+                held: false,
+            },
+            &points,
+        );
+        sim.advance(GameTime::from_micros(33_333), &points)
+            .expect("advance CreateOnModel");
+        let spawned = sim.root().particles().pos();
+        assert_eq!(spawned.len(), 16);
+        for pos in spawned {
+            assert!(
+                (pos.x - left.x).abs() <= 20.0 && (pos.y - left.y).abs() <= 20.0,
+                "expected particle near pre-jump origin {expected_origin:?}, got {pos:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_from_point_honors_caster_landed_for_debuff_immune_and_clamps_short_casts() {
+        let caster = FxVec3::new(-300.0, 0.0, 128.0);
+        let target = FxVec3::new(350.0, 0.0, 128.0);
+        // Debuff-immune target (pull = 0): caster jumped onto target's origin.
+        let (bkb_pos, _) =
+            resolve_from_point(target, Some(caster), Some(target), FxVec3::X, -450.0, 0.0);
+        assert!((bkb_pos - target).length() < 1e-3, "got {bkb_pos:?}");
+
+        // Normal long pull: caster jumped to (-100, 0).
+        let mid = FxVec3::new(-100.0, 0.0, 128.0);
+        let (long_pos, _) =
+            resolve_from_point(target, Some(caster), Some(mid), FxVec3::X, -450.0, 0.0);
+        assert!((long_pos - mid).length() < 1e-3, "got {long_pos:?}");
+
+        // Short-range non-immune cast (dist=300 < pull=450): caster stayed put (`landed=None`).
+        let near_caster = FxVec3::new(50.0, 0.0, 128.0);
+        let (short_pos, _) =
+            resolve_from_point(target, Some(near_caster), None, FxVec3::X, -450.0, 0.0);
+        assert!(
+            (short_pos - near_caster).length() < 1e-3,
+            "got {short_pos:?}"
+        );
     }
 }

@@ -3494,6 +3494,61 @@ pub(crate) fn synthetic_graph(
     SequenceGraph::read_lazy(&resource).expect("its sequences")
 }
 
+/// A minimal compiled particle tree for unit tests, optionally with `C_INIT_CreateOnModel` on
+/// `on_model_cp` and an instantaneous emitter of `emit_count` particles.
+#[cfg(test)]
+pub(crate) fn synthetic_particle_tree(on_model_cp: Option<u32>, emit_count: i64) -> ParticleTree {
+    use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded};
+    use heatel::kv3::{Document, Object, Value};
+
+    struct SingleSystem(Object);
+    impl bridge::Resources for SingleSystem {
+        fn system(&self, _: &str) -> Result<Decoded, String> {
+            Decoded::from_document(Document {
+                format: [0; 16],
+                root: self.0.clone().into(),
+            })
+            .map_err(|e| e.to_string())
+        }
+        fn resolve(&self, _: AssetKind, _: &str) -> Option<AssetId> {
+            AssetId::new(1)
+        }
+    }
+
+    let mut root: Object = [
+        ("m_flConstantLifespan", Value::Float(10.0)),
+        ("m_flMaximumTimeStep", Value::Float(10.0)),
+        ("m_nBehaviorVersion", Value::Int(12)),
+    ]
+    .into();
+    if emit_count > 0 {
+        let emitter: Object = [
+            ("_class", Value::from("C_OP_InstantaneousEmitter")),
+            ("m_nParticlesToEmit", Value::Int(emit_count)),
+        ]
+        .into();
+        root.insert("m_Emitters", Value::Array(vec![emitter.into()]));
+    }
+    if let Some(cp) = on_model_cp {
+        let on_model: Object = [
+            ("_class", Value::from("C_INIT_CreateOnModel")),
+            ("m_nControlPointNumber", Value::Int(i64::from(cp))),
+            ("m_HitboxSetName", Value::from("default")),
+        ]
+        .into();
+        root.insert("m_Initializers", Value::Array(vec![on_model.into()]));
+    }
+    let compiled =
+        bridge::compile("synthetic.vpcf", &SingleSystem(root)).expect("compile synthetic system");
+    ParticleTree {
+        definition: compiled.definition,
+        sprites: Arc::from([]),
+        models: Arc::from([]),
+        blob_materials: Arc::from([]),
+        paints: Arc::from([]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

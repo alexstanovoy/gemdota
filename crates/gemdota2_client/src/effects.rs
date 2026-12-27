@@ -954,7 +954,12 @@ impl EffectStage {
                 }
             }
 
-            // One-shot click flash (`select_unit.vpcf`) on explicit selection clicks only.
+            // One-shot click flash (`select_unit.vpcf`) on explicit selection clicks and
+            // unit-targeted orders. Note: live Dota 7029 plays `clicked_unit_select{,_b}.vpcf` +
+            // `selected_ring_hit{,_b,_c}.vpcf` for unit-targeted attack orders; those systems are
+            // not yet cooked into the pack, so we currently reuse `select_unit.vpcf` (with flat
+            // ground-normal orientation, target placement, and enemy/ally tint) pending a future
+            // asset-schema pass.
             if !pending_flashes.is_empty()
                 && let Some(flash) = self.selection_defs.get(SELECTION_UNIT_PARTICLE).cloned()
             {

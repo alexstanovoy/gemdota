@@ -1260,7 +1260,10 @@ fn chaos_knight_reality_rift_spawns_on_first_cast_and_retargets_cleanly() {
                       rec: &RiftCastRecord,
                       expect_clamped: bool| {
         let rifts = effects_matching(frame, "chaos_knight_reality_rift.vpcf");
-        let drawn = rifts.iter().any(|e| total_draws(e) > 0);
+        let root_draws = subsystem_draws(&rifts, "/chaos_knight_reality_rift.vpcf");
+        let b_draws = subsystem_draws(&rifts, "/chaos_knight_reality_rift_b.vpcf");
+        let f_draws = subsystem_draws(&rifts, "/chaos_knight_reality_rift_f.vpcf");
+        let fire_drawn = root_draws > 0 && b_draws > 0 && f_draws > 0;
         let best = rifts.first().copied();
         let (cp0_err, cp1_err, cp2_land_err, cp2_origin_err) = match best {
             Some(e) => (
@@ -1273,20 +1276,21 @@ fn chaos_knight_reality_rift_spawns_on_first_cast_and_retargets_cleanly() {
         };
         let ck_move = dist2d(rec.ck_landed, rec.ck_origin);
         eprintln!(
-            "Reality Rift [{label}]: count={} drawn={drawn} ck_move={ck_move:.1} \
-             cp0_err={cp0_err:.1} cp1_err={cp1_err:.1} cp2_land_err={cp2_land_err:.1} cp2_origin_err={cp2_origin_err:.1}",
+            "Reality Rift [{label}]: count={} draws=(root={root_draws}, _b={b_draws}, _f={f_draws}) \
+             ck_move={ck_move:.1} cp0_err={cp0_err:.1} cp1_err={cp1_err:.1} \
+             cp2_land_err={cp2_land_err:.1} cp2_origin_err={cp2_origin_err:.1}",
             rifts.len()
         );
         let range_ok = if expect_clamped {
-            ck_move < 2.0 && cp2_origin_err < 10.0
+            ck_move < 2.0 && cp2_origin_err < 1.0
         } else {
             ck_move > 150.0 && cp2_origin_err > 150.0
         };
         (
-            !rifts.is_empty() && drawn,
-            cp0_err < 25.0,
-            cp1_err < 25.0,
-            cp2_land_err < 10.0,
+            !rifts.is_empty() && fire_drawn,
+            cp0_err < 1.0,
+            cp1_err < 1.0,
+            cp2_land_err < 1.0,
             range_ok,
         )
     };
@@ -1313,7 +1317,7 @@ fn chaos_knight_reality_rift_spawns_on_first_cast_and_retargets_cleanly() {
     expect(
         (first_long_ok, second_retarget_ok, first_short_ok),
         Expected::contract(
-            "Reality Rift spawns and draws on first cast (both 650u long range and 300u clamped at caster) and retargets cleanly to a different enemy on second cast with CP0=caster_origin, CP1=target_origin, and CP2=caster_landed",
+            "Reality Rift spawns and draws root, _b, and _f model-bound fire on all three casts (first 650u long range, second 300u retarget onto Lion, and fresh 300u clamped at caster) with exact CP0=caster_origin, CP1=target_origin, and CP2=caster_landed",
             (
                 (true, true, true, true, true),
                 (true, true, true, true, true),
