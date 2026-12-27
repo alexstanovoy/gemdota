@@ -133,13 +133,17 @@ fn demos_that_are_left_again_and_again_leave_nothing_behind_and_their_heroes_mov
     });
     let refused = screen.presenter.residency_failures();
     hold("there was room for everybody", refused == 0, refused);
-    // The menu keeps small pictures of whoever has been there, which by the second round is everybody.
+    // The menu and shared match core keep pictures of whoever has been there, which by the second
+    // round is everybody; the page table high-water mark settles once the largest hero runs with
+    // all of them resident in the second round, and must not grow again in the third.
     let [_, second, third] = &rounds;
-    hold(
-        "another round leaves nothing behind",
-        second == third,
-        &rounds,
-    );
+    let peak_pages = second.last().expect("heroes").pages;
+    let steady = second
+        .iter()
+        .zip(third)
+        .all(|(a, b)| a.bytes == b.bytes && a.models == b.models)
+        && third.iter().all(|h| h.pages == peak_pages);
+    hold("another round leaves nothing behind", steady, &rounds);
 }
 
 /// The whole map once was refused after some demos, and the lobby ended in the menu with "Target map

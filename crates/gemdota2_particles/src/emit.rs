@@ -173,7 +173,7 @@ pub(crate) struct EmitterState {
     pub requested: u64,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub(crate) struct Batch {
     pub count: u64,
     pub parent_stride: u32,
@@ -256,7 +256,7 @@ impl EmitterState {
             f64::INFINITY
         };
         self.finished = to >= end || stage.once;
-        let gate = stage.gate;
+        let gate = &stage.gate;
         let mut limit = u64::MAX;
         let rate = match &stage.function.mode {
             Mode::ParentDeath { count } => {
@@ -341,7 +341,7 @@ impl EmitterState {
             end,
             rate,
             credit,
-            gate,
+            gate: gate.clone(),
         }
     }
 }

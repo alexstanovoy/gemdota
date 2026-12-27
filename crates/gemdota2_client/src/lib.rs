@@ -40,7 +40,10 @@ pub use menu::{
 };
 pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 
-use dotaoss_proto::{Aim, ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, UpgradeKind, Vec2};
+use dotaoss_proto::{
+    Aim, ClientMsg, EntityId, EventKind, Inflictor, SeatKey, ServerMsg, SlotId, Target,
+    UpgradeKind, Vec2,
+};
 use gemdota2_anim::{
     Age, AnimIntent, Animator, BoneMatrices, DrawKey as AnimDrawKey, InstanceId as AnimInstanceId,
     MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId, Perspective as AnimPerspective,
@@ -63,12 +66,12 @@ use gemdota2_draw::{
     ResidencyKey, Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
-    AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, CourierCommand,
-    DOUBLE_PRESS_NANOS, FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input, InputError,
-    InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion,
-    PanoramaError, Phase, PickError, Picker, PointerError, PointerInput, SelectionScreen,
-    Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WHEEL_DOWN, WHEEL_UP, WorldError,
-    WorldFrame,
+    Action, AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control,
+    CourierCommand, DOUBLE_PRESS_NANOS, FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input,
+    InputError, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot,
+    PaintRegion, PanoramaError, Phase, PickError, Picker, PointerError, PointerInput,
+    SelectionScreen, Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WHEEL_DOWN,
+    WHEEL_UP, WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -669,7 +672,21 @@ impl Client {
         let cast = &mut self.cast;
         let trees = &mut self.trees;
         let terrain = &self.terrain;
+        let requested_items = &mut self.requested_items;
+        let requested_abilities = &mut self.requested_abilities;
+        let mut requested_changed = false;
         let mut on_tick = |ctx: TickContext<'_>| {
+            for fact in ctx.facts() {
+                match fact.event() {
+                    EventKind::ItemUsed { item, .. } => {
+                        requested_changed |= requested_items.insert(*item);
+                    }
+                    EventKind::AbilityCast { ability, .. } => {
+                        requested_changed |= requested_abilities.insert(*ability);
+                    }
+                    _ => {}
+                }
+            }
             cast.observe_tick(&ctx);
             trees.observe_tick(&ctx);
             effects.observe_tick(terrain, &ctx);
@@ -677,7 +694,11 @@ impl Client {
             audio.observe_tick(terrain, &ctx);
             floaters.observe(&ctx, audience);
         };
-        f(&mut self.session, &mut on_tick)
+        let out = f(&mut self.session, &mut on_tick);
+        if requested_changed {
+            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+        }
+        out
     }
 
     /// Mount a validated Pack v13 manifest into `ClientApp`'s single `Resources` residency owner.
@@ -3999,12 +4020,32 @@ impl Client {
             }
             _ => None,
         };
+        let order_target = match &input {
+            Input::Play(_, action) | Input::PlayByAll(_, action) | Input::QueueOrder(_, action) => {
+                match action {
+                    Action::Follow(id)
+                    | Action::Attack(Target::Unit(id) | Target::VectorUnit { unit: id, .. })
+                    | Action::Cast(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. })
+                    | Action::Use(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. })
+                    | Action::Put(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. }) => {
+                        Some(*id)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         if let Some(Some(slot)) = order {
             self.asked = Some(slot);
         }
         #[cfg(feature = "snapshot")]
         let asked = format!("{input:?}");
         let given = self.observe_session(|session, obs| session.input_with(at, input, obs));
+        if given.is_ok()
+            && let Some(id) = order_target
+        {
+            self.effects.queue_selection_flash(id);
+        }
         #[cfg(feature = "snapshot")]
         if given.is_ok() && self.ordered.len() < 256 {
             self.ordered.push(asked);
@@ -5403,14 +5444,44 @@ impl Client {
                             changed |= self.requested_templates.insert(def.key.to_owned());
                         }
                     }
-                    for ab in &obs.abilities {
+                    for ab in obs.abilities.iter().chain(&obs.hidden_abilities) {
                         changed |= self.requested_abilities.insert(ab.id);
                     }
-                    for item in obs.items.iter().flatten() {
+                    for item in obs.items.iter().flatten().chain(obs.town_portal.as_ref()) {
                         changed |= self.requested_items.insert(item.id);
+                    }
+                    if let Some(neutral) = &obs.neutral {
+                        changed |= self.requested_items.insert(neutral.artifact);
+                    }
+                    for effect in &obs.effects {
+                        match effect.inflictor {
+                            Some(Inflictor::Ability(id)) => {
+                                changed |= self.requested_abilities.insert(id);
+                            }
+                            Some(Inflictor::Item(id)) => {
+                                changed |= self.requested_items.insert(id);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 for player in frame.players() {
+                    if let Some(stash) = &player.stash {
+                        for item in stash.iter().flatten() {
+                            changed |= self.requested_items.insert(item.id);
+                        }
+                    }
+                    if let Some(kit) = &player.kit {
+                        for ab in &kit.abilities {
+                            changed |= self.requested_abilities.insert(ab.id);
+                        }
+                        for item in kit.items.iter().flatten().chain(kit.town_portal.as_ref()) {
+                            changed |= self.requested_items.insert(item.id);
+                        }
+                        if let Some(neutral) = &kit.neutral {
+                            changed |= self.requested_items.insert(neutral.artifact);
+                        }
+                    }
                     if player.scepter_active == Some(true)
                         || player.upgrades.is_some_and(|u| u.scepter_blessing)
                     {

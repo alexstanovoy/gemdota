@@ -2694,3 +2694,169 @@ fn aftershock_warp_decodes_structured_refract_amount() {
         );
     }
 }
+
+#[test]
+fn select_unit_ring_aligns_normal_to_flat_and_sloped_ground_across_frames() {
+    use gemdota2_particles::geometry::{Terrain, Trace};
+    #[derive(Debug)]
+    struct SlopedGround(Vec3);
+    impl Terrain for SlopedGround {
+        fn trace(&self, start: Vec3, _end: Vec3) -> Trace {
+            Trace::Hit {
+                position: Vec3::new(start.x, start.y, 128.0),
+                normal: self.0.normalize(),
+            }
+        }
+    }
+
+    let archive = install();
+    let effect = bridge::compile("particles/ui_mouseactions/select_unit.vpcf", archive).unwrap();
+    let expected_normals = [Vec3::Z, Vec3::new(0.5, 0.0, 0.866_025_4).normalize()];
+    for expected in expected_normals {
+        let make_pts = || {
+            let mut pts = ControlPoints::default();
+            pts.set_terrain(Arc::new(SlopedGround(expected)));
+            pts.set_transform(CpIndex::ORIGIN, Vec3::new(0.0, 0.0, 128.0), Quat::IDENTITY);
+            // Caller re-sends CP1 RGB with identity orientation every frame.
+            pts.set_transform(
+                CpIndex::new(1).unwrap(),
+                Vec3::new(255.0, 0.0, 0.0),
+                Quat::IDENTITY,
+            );
+            pts.set_transform(
+                CpIndex::new(2).unwrap(),
+                Vec3::new(70.0, 255.0, 1.0),
+                Quat::IDENTITY,
+            );
+            pts.complete();
+            pts
+        };
+        let pts0 = make_pts();
+        let mut sim = CpuParticleSim::new(
+            Arc::clone(&effect.definition),
+            Start {
+                at: GameTime::from_micros(0),
+                id: EffectId::new(25).unwrap(),
+                variation: 1,
+                held: false,
+            },
+            &pts0,
+        );
+        for step_us in [16_667_i64, 60_000, 150_000] {
+            let pts = make_pts();
+            sim.advance(GameTime::from_micros(step_us), &pts).unwrap();
+            let mut normals = Vec::new();
+            sim.root().render(|batch| {
+                for s in batch.samples() {
+                    if matches!(s.primitive, Primitive::Sprite { .. }) {
+                        normals.push(s.normal);
+                    }
+                }
+            });
+            assert!(
+                !normals.is_empty(),
+                "expected select_unit sprite at {step_us}us for ground normal {expected:?}"
+            );
+            for normal in normals {
+                let dot = normal.normalize().dot(expected);
+                assert!(
+                    dot > 0.99,
+                    "select_unit normal {normal:?} did not align to ground {expected:?} (dot={dot}) at {step_us}us"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn enigma_eidolon_ambient_aligns_continuous_particles_to_ground_normal() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("enigma_eidolon_ambient"), archive).unwrap();
+    let mut pts = ControlPoints::default();
+    pts.set_terrain(Arc::new(Ground));
+    pts.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+    pts.complete();
+    let mut sim = CpuParticleSim::new(
+        effect.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(26).unwrap(),
+            variation: 2,
+            held: true,
+        },
+        &pts,
+    );
+    for step in 1..=30 {
+        sim.advance(GameTime::from_micros(step * 33_333), &pts)
+            .unwrap();
+    }
+    let mut normals = Vec::new();
+    sim.root().render(|batch| {
+        if batch
+            .system
+            .definition()
+            .path
+            .ends_with("enigma_eidolon_ambient.vpcf")
+        {
+            for s in batch.samples() {
+                if matches!(s.primitive, Primitive::Sprite { .. }) {
+                    normals.push(s.normal);
+                }
+            }
+        }
+    });
+    assert!(
+        normals.len() >= 2,
+        "expected continuously emitted eidolon ambient sprites, got {}",
+        normals.len()
+    );
+    for normal in normals {
+        assert!(
+            normal.normalize().dot(Vec3::Z) > 0.99,
+            "expected ground-aligned eidolon ambient normal +Z, got {normal:?}"
+        );
+    }
+}
+
+#[test]
+fn smoke_initiation_compiles_completely_and_emits_glow_b() {
+    let archive = install();
+    let effect = bridge::compile("particles/items_fx/smoke_initiation.vpcf", archive).unwrap();
+    assert!(
+        effect.coverage.unsupported.is_empty(),
+        "expected zero unsupported stages in smoke_initiation tree, got {:?}",
+        effect.coverage.unsupported
+    );
+    let mut pts = ControlPoints::default();
+    pts.set_terrain(Arc::new(Ground));
+    pts.set_transform(CpIndex::ORIGIN, Vec3::new(0.0, 0.0, 220.0), Quat::IDENTITY);
+    pts.complete();
+    let mut sim = CpuParticleSim::new(
+        effect.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(27).unwrap(),
+            variation: 3,
+            held: true,
+        },
+        &pts,
+    );
+    for step_us in [100_000_i64, 550_000] {
+        sim.advance(GameTime::from_micros(step_us), &pts).unwrap();
+        let mut glow_b_samples = 0usize;
+        sim.root().render(|batch| {
+            if batch
+                .system
+                .definition()
+                .path
+                .ends_with("smoke_initiation_glow_b.vpcf")
+            {
+                glow_b_samples += batch.samples().count();
+            }
+        });
+        assert!(
+            glow_b_samples > 0,
+            "expected smoke_initiation_glow_b to render sprites at {step_us}us"
+        );
+    }
+}

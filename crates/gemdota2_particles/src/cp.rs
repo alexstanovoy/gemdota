@@ -666,6 +666,7 @@ impl ControlPoints {
             let reset = !old.contains_all(CpMask::of(cp))
                 || frame.cuts.contains_all(CpMask::of(cp))
                 || self.points[i].entity_tag != target.entity_tag;
+            let turns = [self.points[i].orientation, self.previous_orientation[i]];
             self.points[i].clone_from(target);
             self.bones[i].clone_from(&frame.bones[i]);
             self.bone_transforms[i].clone_from(&frame.bone_transforms[i]);
@@ -676,6 +677,10 @@ impl ControlPoints {
                 self.points[i].pos = self.previous[i].lerp(target.pos, share);
                 self.points[i]
                     .set_orientation(self.previous_orientation[i].slerp(target.orientation, share));
+            }
+            if self.turned.contains_all(CpMask::of(cp)) {
+                self.points[i].set_orientation(turns[0]);
+                self.previous_orientation[i] = turns[1];
             }
         }
     }
@@ -747,7 +752,8 @@ impl ControlPoints {
         self.mark_own(cp);
     }
 
-    /// Sets a point's orientation as a function of the system does, which is no turn at first.
+    /// Sets a point's orientation as a pre-emission function of the system does, which is no turn
+    /// at first because newly-born particles see this orientation during initialization.
     pub(crate) fn write_orientation(&mut self, cp: CpIndex, orientation: Quat) {
         self.points[cp.get()].set_orientation(orientation);
         let is_set = self.own.union(self.turned).contains_all(CpMask::of(cp));
@@ -758,17 +764,36 @@ impl ControlPoints {
         self.turned = self.turned.with(cp);
     }
 
+    /// Updates a point's orientation during the operator stage without resetting its previous
+    /// orientation, so operators such as `C_OP_NormalLock` observe the first-step rotation from
+    /// the frame that newly-born particles were initialized against.
+    pub(crate) fn update_orientation(&mut self, cp: CpIndex, orientation: Quat) {
+        self.points[cp.get()].set_orientation(orientation);
+        self.written = self.written.with(cp);
+        self.turned = self.turned.with(cp);
+    }
+
     /// Turns a point to face a unit direction, as the heading of a particle turns the points it
     /// sets: the point's right side is level, to the left of the direction seen from above, and
     /// when the direction is vertical it is the one the world's Y axis points away from.
     pub(crate) fn write_facing(&mut self, cp: CpIndex, forward: Vec3) {
+        self.write_orientation(cp, Self::facing_orientation(forward));
+    }
+
+    /// Operator-stage counterpart to [`Self::write_facing`], preserving `previous_orientation`
+    /// so `C_OP_NormalLock` rotates step-0 particles into the updated frame.
+    pub(crate) fn update_facing(&mut self, cp: CpIndex, forward: Vec3) {
+        self.update_orientation(cp, Self::facing_orientation(forward));
+    }
+
+    fn facing_orientation(forward: Vec3) -> Quat {
         let right = if forward.x.abs() < LEVEL_EPSILON && forward.y.abs() < LEVEL_EPSILON {
             -Vec3::Y
         } else {
             Vec3::Z.cross(forward).normalize()
         };
         let up = forward.cross(right);
-        self.write_orientation(cp, Quat::from_mat3(&Mat3::from_cols(forward, right, up)));
+        Quat::from_mat3(&Mat3::from_cols(forward, right, up))
     }
 
     /// How far the point has moved since the last step.

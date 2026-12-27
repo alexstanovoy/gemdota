@@ -32,7 +32,9 @@ pub(super) fn most_alive(system: &SystemDefinition, restarts: bool) -> Option<us
 /// seconds at most.
 fn births(stage: &Stage<Emitter>, life: Option<f32>, restarts: bool) -> Option<usize> {
     let emitter = &stage.function;
-    let scaled = emitter.per_parent != 0.0 || stage.gate.strength_cp.is_some();
+    let scaled = emitter.per_parent != 0.0
+        || stage.gate.strength_cp.is_some()
+        || stage.gate.strength_age.is_some();
     match &emitter.mode {
         Mode::Burst { count, .. } if !restarts => whole(greatest(count)?),
         Mode::Continuous(rate) if !scaled => {

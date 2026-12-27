@@ -14,7 +14,11 @@
 //! function off: that is how the game leaves out what an effect only does on request, such as
 //! the recolour of a gem.
 
-use crate::cp::{ControlPoints, CpIndex, CpMask};
+use crate::{
+    cp::{ControlPoints, CpIndex, CpMask},
+    scalar::ScalarMapping,
+};
+use std::sync::Arc;
 
 /// A control-point component that scales a function's gate strength (`m_flOpStrength`).
 #[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
@@ -56,7 +60,7 @@ impl CpStrength {
 
 /// The ages of a system at which one of its functions runs, and how strongly. The default runs at
 /// every age at full strength.
-#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq)]
 pub struct Gate {
     /// Strength rises from nothing at the first age to full at the second. Before the first age it
     /// is nothing.
@@ -68,6 +72,8 @@ pub struct Gate {
     pub within: Option<[f32; 2]>,
     /// Optional control-point multiplier on the gate strength (`m_flOpStrength`).
     pub strength_cp: Option<CpStrength>,
+    /// Optional collection-age mapping on the gate strength (`m_flOpStrength`).
+    pub strength_age: Option<Arc<ScalarMapping>>,
     /// Runs only once these control points hold a value.
     pub needs: CpMask,
     /// Authored period of the fade envelope. Zero means no repetition.
@@ -77,21 +83,23 @@ pub struct Gate {
 impl Gate {
     /// Whether the control points it needs hold a value.
     #[must_use]
-    pub fn is_fed(self, points: &ControlPoints) -> bool {
+    pub fn is_fed(&self, points: &ControlPoints) -> bool {
         points.hold(self.needs)
     }
 
     /// Whether the strength only ever is nothing or full.
     #[must_use]
-    pub fn is_step(self) -> bool {
+    pub fn is_step(&self) -> bool {
         self.fade_in[0] == self.fade_in[1]
             && self.fade_out[0] == self.fade_out[1]
             && self.strength_cp.is_none_or(CpStrength::is_step)
+            && self.strength_age.is_none()
     }
 
     /// The strength at `age`, from nothing to full, as its fades and window give it.
     #[must_use]
-    pub fn strength(self, age: f32) -> f32 {
+    pub fn strength(&self, age: f32) -> f32 {
+        let raw_age = age;
         let age = if self.period > 0.0 {
             (age / self.period).rem_euclid(1.)
         } else {
@@ -118,17 +126,23 @@ impl Gate {
         if age > out_start && out_end > out_start {
             strength = strength.min((age - out_end) / (out_start - out_end));
         }
+        if let Some(age_strength) = &self.strength_age {
+            strength *= age_strength.map(raw_age).clamp(0.0, 1.0);
+        }
         strength
     }
 
     /// Whether it runs at every age at full strength.
     #[must_use]
-    pub fn is_unbounded(self) -> bool {
-        self.fade_in == [0.0; 2] && self.fade_out == [0.0; 2] && self.within.is_none()
+    pub fn is_unbounded(&self) -> bool {
+        self.fade_in == [0.0; 2]
+            && self.fade_out == [0.0; 2]
+            && self.within.is_none()
+            && self.strength_age.is_none()
     }
 
     /// Exact area of the piecewise linear gate. Repeated periods take constant time.
-    pub(crate) fn area(self, age: f64) -> f64 {
+    pub(crate) fn area(&self, age: f64) -> f64 {
         let time = age.max(0.);
         if self.is_unbounded() {
             return time;
@@ -142,7 +156,7 @@ impl Gate {
         self.cycle_area(time)
     }
 
-    fn cycle_area(self, time: f64) -> f64 {
+    fn cycle_area(&self, time: f64) -> f64 {
         let [a, b] = self.fade_in.map(f64::from);
         let [c, d] = self.fade_out.map(f64::from);
         let [lo, hi] = self.within.unwrap_or([0.0, f32::MAX]).map(f64::from);
@@ -170,13 +184,13 @@ impl Gate {
     /// Whether the function runs at `age`: its window is open and its control points are set.
     /// A getter that cannot count the gap leaves a function it cannot feed out the same way.
     #[must_use]
-    pub fn is_running(self, age: f32, points: &ControlPoints) -> bool {
+    pub fn is_running(&self, age: f32, points: &ControlPoints) -> bool {
         self.is_open(age) && self.is_fed(points)
     }
 
     /// Gate strength at `age` modulated by `strength_cp` when present.
     #[must_use]
-    pub fn strength_at(self, age: f32, points: &ControlPoints) -> f32 {
+    pub fn strength_at(&self, age: f32, points: &ControlPoints) -> f32 {
         let base = self.strength(age);
         match self.strength_cp {
             Some(cp_s) if base > 0.0 => base * cp_s.eval(points),
@@ -185,7 +199,37 @@ impl Gate {
     }
 
     #[must_use]
-    pub fn is_open(self, age: f32) -> bool {
+    pub fn is_open(&self, age: f32) -> bool {
         self.strength(age) > 0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scalar::Curve;
+
+    #[test]
+    fn strength_age_curve_evaluates_and_clamps_to_unit_interval() {
+        let curve = Curve::new(
+            &[
+                [0.0, 0.0, 0.0, 0.0],
+                [1.0, 0.5, 0.0, 0.0],
+                [2.0, 4.0, 0.0, 0.0],
+            ],
+            [0.0, 4.0],
+            false,
+        )
+        .expect("valid curve");
+        let gate = Gate {
+            strength_age: Some(Arc::new(ScalarMapping::Curve(Arc::new(curve)))),
+            ..Gate::default()
+        };
+        assert!(!gate.is_step());
+        assert!(!gate.is_unbounded());
+        assert_eq!(gate.strength(0.0), 0.0);
+        assert!((gate.strength(1.0) - 0.5).abs() < 1e-4);
+        assert_eq!(gate.strength(2.0), 1.0);
+        assert_eq!(gate.strength(10.0), 1.0);
     }
 }

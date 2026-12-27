@@ -397,7 +397,7 @@ impl<R: Resources> Compiler<'_, R> {
                 ))
             },
         );
-        let emitters = lower_list(&system.emitters, &mut missing, |index, class, _| {
+        let emitters = lower_emitters(&system.emitters, &mut missing, |index, class, _| {
             let emitter = if let Some(&(count, start)) = decoded.parent_bursts.get(&index) {
                 Emitter {
                     start: ScalarInput::literal(start),
@@ -759,6 +759,32 @@ fn lower_list<S: Class, T>(
         .collect()
 }
 
+fn lower_emitters<S: Class>(
+    functions: &[source::Function<S>],
+    missing: &mut BTreeMap<String, usize>,
+    mut lower: impl FnMut(usize, &S, EndCapPhase) -> Option<(CpMask, bool, Emitter)>,
+) -> Vec<Stage<Emitter>> {
+    functions
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, f)| {
+            let Some((reads, scales, op)) = lower(ordinal, &f.class, phase_of(f.timing.end_cap))
+            else {
+                record(missing, &f.class);
+                return None;
+            };
+            // Continuous emission integrates the gate analytically via `Gate::area`, which only
+            // covers piecewise-linear fade/window envelopes (not arbitrary collection-age curves).
+            let stage = schedule(ordinal, &f.timing, reads, scales, op)
+                .filter(|stage| stage.gate.strength_age.is_none());
+            if stage.is_none() {
+                record_timing(missing, &f.class, &f.timing);
+            }
+            stage
+        })
+        .collect()
+}
+
 fn schedule<T>(
     ordinal: usize,
     timing: &source::Timing,
@@ -784,14 +810,26 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
     use source::{FloatInput, Mapping};
     let mut within = None;
     let mut strength_cp = None;
+    let mut strength_age = None;
     match &timing.strength {
         FloatInput::Literal(strength) if *strength >= 1.0 => {}
         FloatInput::Random { min, max, .. } if min.min(*max) >= 1.0 => {}
-        FloatInput::CollectionAge(Mapping::Notched {
-            range,
-            inside: 1.0,
-            outside: 0.0,
-        }) => within = Some(*range),
+        FloatInput::CollectionAge(mapping) => match mapping {
+            Mapping::Notched {
+                range,
+                inside: 1.0,
+                outside: 0.0,
+            } => within = Some(*range),
+            Mapping::Curve(curve) if span_of(curve).is_some() => {
+                let span = span_of(curve)?;
+                if span != [f32::MIN, f32::MAX] {
+                    within = Some(span);
+                }
+            }
+            other => {
+                strength_age = Some(Arc::new(stages::scalar_mapping(other)?));
+            }
+        },
         FloatInput::ControlPointComponent {
             control_point,
             component,
@@ -835,6 +873,7 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
         fade_out: timing.fade_out,
         within,
         strength_cp,
+        strength_age,
         period: timing.oscillate,
         needs: CpMask::EMPTY,
     })

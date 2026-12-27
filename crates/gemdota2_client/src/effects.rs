@@ -979,7 +979,7 @@ impl EffectStage {
                     let raw_id = (1_u64 << 61) | self.next_selection_id;
                     if let Some(id) = FxEffectId::new(raw_id) {
                         let start = FxStart {
-                            at: marked_at,
+                            at: GameTime::from_micros(game_micros),
                             id,
                             variation: (1_u64 << 63)
                                 | (u64::from(uid.generation()) << 32)
@@ -1234,13 +1234,13 @@ fn is_unit_friendly(
     seat: Option<SlotId>,
     viewer_team: Option<Team>,
 ) -> bool {
+    if let Some(vt) = viewer_team {
+        return unit.team == vt;
+    }
     if seat.is_some_and(|s| frame.unit_controllable_by(unit, s)) {
         return true;
     }
-    match viewer_team {
-        Some(vt) => unit.team == vt,
-        None => unit.team == Team::Radiant,
-    }
+    unit.team == Team::Radiant
 }
 
 fn selection_ring_cp1(

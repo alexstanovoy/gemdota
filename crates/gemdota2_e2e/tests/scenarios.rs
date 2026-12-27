@@ -41,6 +41,8 @@ mod scenarios {
     mod feed;
     mod frame_determinism;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod fx_et_ring_smoke;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod fx_mechanisms;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod glyphs;

@@ -103,7 +103,7 @@ pub struct SystemInstance {
     fed: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Pending {
     emitter: usize,
     first: u64,
@@ -114,12 +114,13 @@ struct Pending {
 
 impl Pending {
     fn new(emitter: usize, first: u64, batch: Batch) -> Self {
+        let next = batch.birth(0);
         Self {
             emitter,
             first,
             batch,
             offset: 0,
-            next: batch.birth(0),
+            next,
         }
     }
 }
@@ -727,10 +728,11 @@ impl SystemInstance {
             let batch = emitter.sample(stage, times, &at, live, self.seed, parent);
             self.counts.invocations += 1;
             if batch.count > 0 {
+                let count = batch.count;
                 self.pending
                     .push(Pending::new(stage.ordinal + 1, emitter.requested, batch));
-                emitter.requested = emitter.requested.saturating_add(batch.count);
-                requested = requested.saturating_add(batch.count);
+                emitter.requested = emitter.requested.saturating_add(count);
+                requested = requested.saturating_add(count);
             }
         }
         self.births(requested, times, parent);
@@ -880,11 +882,25 @@ impl SystemInstance {
                     self.points.write_position(offset.output, position);
                 }
                 Update::OrientToGround { input, output } => {
-                    // Source 2 `C_OP_SetCPOrientationToGroundNormal` aligns `output`'s forward
-                    // axis (`+X`) to the terrain up normal so `C_OP_NormalLock` tilts
-                    // `m_ConstantNormal = [1, 0, 0]` sprites flat onto the ground surface.
-                    let normal = self.points[*input].up;
-                    self.points.write_facing(*output, normal);
+                    // Source 2 `C_OP_SetCPOrientationToGroundNormal` traces the terrain around
+                    // `input` and aligns `output`'s forward axis (`+X`) to the ground surface
+                    // normal so `C_OP_NormalLock` tilts ground-aligned sprites flat onto terrain.
+                    let pos = self.points[*input].pos;
+                    let traced = self.points.terrain().and_then(|terrain| {
+                        let start = pos + Vec3::Z * 256.0;
+                        let end = pos - Vec3::Z * 256.0;
+                        match terrain.trace(start, end) {
+                            crate::geometry::Trace::Hit { normal, .. }
+                            | crate::geometry::Trace::Beside { normal, .. } => {
+                                normal.try_normalize()
+                            }
+                            crate::geometry::Trace::Miss | crate::geometry::Trace::Unavailable => {
+                                None
+                            }
+                        }
+                    });
+                    let normal = traced.unwrap_or(self.points[*input].up);
+                    self.points.update_facing(*output, normal);
                 }
                 Update::OrientToTravel { input, output } => {
                     let travel = self.points.displacement(*input);

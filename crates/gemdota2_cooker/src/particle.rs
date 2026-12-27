@@ -4,7 +4,7 @@ use super::{Install, Plan, fields::Fields, install::compiled};
 use crate::{Error, Result};
 use gemdota2_assets::{Cue, ParticleSet, Trigger, texture::Class};
 use heatel::kv3::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a renderer that names no texture draws, which no system lists among its references.
 const BASE_SPRITE: &str = "materials/particle/base_sprite.vtex_c";
@@ -155,6 +155,237 @@ fn velocity_point(resource: &heatel::Resource<'_>) -> Result<Option<u8>> {
         .map_err(|_| Error::Invalid("control point of a velocity"))
 }
 
+/// A path whose start or end control point is never given stretches to the map origin `(0, 0, 0)`.
+pub(crate) fn check_path_points(install: &Install, system: &str, cue: &Cue) -> Result<()> {
+    let mut available = BTreeSet::from([0_u8]);
+    match cue.on {
+        Trigger::Flight => {
+            available.insert(1);
+        }
+        Trigger::Homing => {
+            available.extend([1, 2, 3, 9]);
+        }
+        _ => {}
+    }
+    available.extend(cue.points.iter().map(|point| point.index));
+    let mut ancestors = BTreeSet::new();
+    check_path_node(install, system, system, cue, &available, &mut ancestors)
+}
+
+fn check_path_node(
+    install: &Install,
+    root_system: &str,
+    node: &str,
+    cue: &Cue,
+    inherited: &BTreeSet<u8>,
+    ancestors: &mut BTreeSet<String>,
+) -> Result<()> {
+    let compiled_path = compiled(node);
+    if !install.contains(&compiled_path) || !ancestors.insert(compiled_path.clone()) {
+        return Ok(());
+    }
+    let bytes = install.read(&compiled_path)?;
+    let resource = heatel::Resource::parse(&bytes)?;
+    let data = data_of(&resource)?;
+    let (own_written, child_written) = written_control_points(&data.root);
+    let mut available = inherited.clone();
+    available.extend(own_written);
+
+    for stage in data.root.rows("m_Initializers") {
+        if stage.get("m_bDisableOperator").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if !matches!(
+            stage.text("_class"),
+            Some(
+                "C_INIT_CreateSequentialPath"
+                    | "C_INIT_CreateSequentialPathV2"
+                    | "C_INIT_CreateAlongPath"
+            )
+        ) {
+            continue;
+        }
+        let params = stage.get("m_PathParams");
+        let start = params.and_then(|p| cp_field(p, "m_nStartControlPointNumber", 0));
+        let end = params.and_then(|p| cp_field(p, "m_nEndControlPointNumber", 0));
+        let mid = params
+            .and_then(|p| p.get("m_nMidPointControlPointNumber"))
+            .and_then(value_to_cp);
+        let endpoints = [start.or(Some(0)), end.or(Some(0)), mid];
+        for point in endpoints.into_iter().flatten() {
+            if !available.contains(&point) {
+                ancestors.remove(&compiled_path);
+                return Err(Error::CuePathPoint {
+                    subject: cue.subject.clone(),
+                    system: root_system.to_owned(),
+                    node: node.to_owned(),
+                    point,
+                });
+            }
+        }
+    }
+
+    for child in data.root.rows("m_Children") {
+        if child.get("m_bDisableChild").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(child_ref) = child.text("m_ChildRef") else {
+            continue;
+        };
+        let mut child_available = available.clone();
+        if !child_written.is_empty() {
+            let group = child_group_id(install, child_ref).unwrap_or(0);
+            if let Some(extra) = child_written.get(&group) {
+                child_available.extend(extra);
+            }
+        }
+        check_path_node(
+            install,
+            root_system,
+            child_ref,
+            cue,
+            &child_available,
+            ancestors,
+        )?;
+    }
+
+    ancestors.remove(&compiled_path);
+    Ok(())
+}
+
+fn child_group_id(install: &Install, child_ref: &str) -> Option<i64> {
+    let compiled_path = compiled(child_ref);
+    if !install.contains(&compiled_path) {
+        return None;
+    }
+    let bytes = install.read(&compiled_path).ok()?;
+    let resource = heatel::Resource::parse(&bytes).ok()?;
+    let data = data_of(&resource).ok()?;
+    data.root.get("m_nGroupID").and_then(value_to_i64)
+}
+
+fn value_to_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+}
+
+fn value_to_cp(value: &Value) -> Option<u8> {
+    value_to_i64(value).and_then(|n| u8::try_from(n).ok())
+}
+
+fn cp_field(stage: &Value, key: &str, default: i64) -> Option<u8> {
+    let value = stage.get(key).and_then(value_to_i64).unwrap_or(default);
+    u8::try_from(value).ok()
+}
+
+fn i64_field(stage: &Value, key: &str, default: i64) -> i64 {
+    stage.get(key).and_then(value_to_i64).unwrap_or(default)
+}
+
+fn insert_cp_range(out: &mut BTreeSet<u8>, first: i64, count: i64) {
+    let capped = count.clamp(0, 64);
+    for offset in 0..capped {
+        if let Ok(cp) = u8::try_from(first.saturating_add(offset)) {
+            out.insert(cp);
+        }
+    }
+}
+
+/// Control points written internally by this node (`own`) or pushed into children of a group.
+fn written_control_points(root: &Value) -> (BTreeSet<u8>, BTreeMap<i64, BTreeSet<u8>>) {
+    let mut own = BTreeSet::new();
+    let mut children: BTreeMap<i64, BTreeSet<u8>> = BTreeMap::new();
+    for list in ["m_PreEmissionOperators", "m_Operators"] {
+        for stage in root.rows(list) {
+            if stage.get("m_bDisableOperator").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(class) = stage.text("_class") else {
+                continue;
+            };
+            match class {
+                "C_OP_SetControlPointPositions" => {
+                    for (key, default) in
+                        [("m_nCP1", 1), ("m_nCP2", 2), ("m_nCP3", 3), ("m_nCP4", 4)]
+                    {
+                        if let Some(cp) = cp_field(stage, key, default) {
+                            own.insert(cp);
+                        }
+                    }
+                }
+                "C_OP_SetSingleControlPointPosition"
+                | "C_OP_SetRandomControlPointPosition"
+                | "C_OP_SetControlPointToCenter"
+                | "C_OP_SetControlPointToPlayer"
+                | "C_OP_SetControlPointToWater"
+                | "C_OP_SetControlPointToHand"
+                | "C_OP_SetControlPointToHMD" => {
+                    if let Some(cp) = cp_field(stage, "m_nCP1", 1) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_SetControlPointFromObjectScale" => {
+                    if let Some(cp) = cp_field(stage, "m_nCPOutput", 1) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_HSVShiftToCP" => {
+                    if let Some(cp) = cp_field(stage, "m_nOutputCP", 62) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_RemapCPtoCP" => {
+                    if let Some(cp) = cp_field(stage, "m_nOutputControlPoint", 0) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_SetControlPointFieldToScalarExpression"
+                | "C_OP_DistanceBetweenCPsToCP"
+                | "C_OP_SetControlPointToVectorExpression"
+                | "C_OP_CPOffsetToPercentageBetweenCPs" => {
+                    if let Some(cp) = cp_field(stage, "m_nOutputCP", 2) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_RemapSpeedtoCP" => {
+                    if let Some(cp) = cp_field(stage, "m_nOutControlPointNumber", -1) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_SetControlPointToImpactPoint" => {
+                    if let Some(cp) = cp_field(stage, "m_nCPOut", 1) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_SetControlPointsToParticle" => {
+                    let first = i64_field(stage, "m_nFirstControlPoint", 0);
+                    let count = i64_field(stage, "m_nNumControlPoints", 1);
+                    insert_cp_range(&mut own, first, count);
+                }
+                "C_OP_SetControlPointsToModelParticles" => {
+                    let first = i64_field(stage, "m_nFirstControlPoint", 0);
+                    insert_cp_range(&mut own, first, 16);
+                }
+                "C_OP_SetParentControlPointsToChildCP" => {
+                    let group = i64_field(stage, "m_nChildGroupID", 0);
+                    let first = i64_field(stage, "m_nChildControlPoint", 0);
+                    let count = i64_field(stage, "m_nNumControlPoints", 1);
+                    insert_cp_range(children.entry(group).or_default(), first, count);
+                }
+                "C_OP_SetChildControlPoints" | "C_OP_SetPerChildControlPoint" => {
+                    let group = i64_field(stage, "m_nChildGroupID", 0);
+                    let first = i64_field(stage, "m_nFirstControlPoint", 0);
+                    let count = i64_field(stage, "m_nNumControlPoints", 1);
+                    insert_cp_range(children.entry(group).or_default(), first, count);
+                }
+                _ => {}
+            }
+        }
+    }
+    (own, children)
+}
+
 fn data_of(resource: &heatel::Resource<'_>) -> Result<heatel::kv3::Document> {
     let data = resource.kv3(b"DATA");
     Ok(data.ok_or(Error::Invalid("particle system without data"))??)
@@ -163,6 +394,38 @@ fn data_of(resource: &heatel::Resource<'_>) -> Result<heatel::kv3::Document> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every path initializer endpoint must be bound by its cue, runtime flight/homing placement,
+    /// or an ancestor/self control-point writer so paths never collapse toward `(0, 0, 0)`.
+    #[test]
+    fn every_row_binds_its_path_endpoints() {
+        let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+        let rows = crate::cues::rows().unwrap();
+        let rows = rows
+            .iter()
+            .filter(|row| install.contains_resource(&row.system));
+        let checked: Vec<_> = rows
+            .map(|row| (row, check_path_points(&install, &row.system, &row.cue)))
+            .collect();
+        let unbound: Vec<_> = checked
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().err())
+            .collect();
+        assert!(unbound.is_empty(), "{unbound:#?}");
+        // Removing Earth Splitter's path destination must be refused.
+        let (row, _) = checked
+            .iter()
+            .find(|(row, _)| {
+                row.cue.subject == "elder_titan_earth_splitter" && row.cue.on == Trigger::Cast
+            })
+            .unwrap();
+        let mut cue = row.cue.clone();
+        cue.points.retain(|point| point.index != 1);
+        let refused = check_path_points(&install, &row.system, &cue)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("control point 1"), "{refused}");
+    }
 
     /// A missile that its row leaves without a velocity stays where it is let go.
     #[test]

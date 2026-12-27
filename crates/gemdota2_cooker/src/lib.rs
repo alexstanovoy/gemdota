@@ -116,6 +116,15 @@ pub enum Error {
         system: String,
         point: u8,
     },
+    #[error(
+        "{node} of {system} ({subject}) lays a path to control point {point}, which is not given"
+    )]
+    CuePathPoint {
+        subject: String,
+        system: String,
+        node: String,
+        point: u8,
+    },
     #[error("replay stream: {0}")]
     Replay(String),
     #[error("pack cache: {0}")]
