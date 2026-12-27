@@ -74,6 +74,7 @@ struct PortraitExtra {
 struct Item {
     default: bool,
     slot: String,
+    used_by: Vec<String>,
     model: Option<String>,
     /// What it looks like on the other bodies of its hero, by their numbers.
     variants: BTreeMap<u8, String>,
@@ -214,18 +215,23 @@ impl Cosmetics {
         let prefabs = game.get("prefabs").ok_or(Error::Invalid("item prefabs"))?;
         for (key, item) in game.children_of("items") {
             let heroes = item.children_of("used_by_heroes");
-            if heroes.is_empty() {
-                continue;
-            }
-            let id = key.parse::<u32>().map_err(|_| Error::Invalid("item id"))?;
-            let Some(item) = read_item(item, prefabs)? else {
+            let id = match key.parse::<u32>() {
+                Ok(id) => id,
+                Err(_) if heroes.is_empty() => continue,
+                Err(_) => return Err(Error::Invalid("item id")),
+            };
+            let used_by: Vec<String> = heroes
+                .iter()
+                .filter(|(_, enabled)| enabled.as_str() != Some("0"))
+                .map(|(hero, _)| hero.clone())
+                .collect();
+            let Some(mut item) = read_item(item, prefabs)? else {
                 continue;
             };
-            for (hero, enabled) in heroes {
-                if enabled.as_str() != Some("0") {
-                    registry.by_hero.entry(hero.clone()).or_default().push(id);
-                }
+            for hero in &used_by {
+                registry.by_hero.entry(hero.clone()).or_default().push(id);
             }
+            item.used_by = used_by;
             if registry.items.insert(id, item).is_some() {
                 return Err(Error::Duplicate);
             }
@@ -319,13 +325,36 @@ impl Cosmetics {
         choices: &[Selection],
         plan: &mut Plan,
     ) -> Result<Appearance> {
-        let selected = self.select(&unit.name, choices)?;
+        let mut selected = self.select(&unit.name, choices)?;
+        if unit.hero.is_none() && choices.is_empty() {
+            for &id in &unit.wearables {
+                if selected.iter().any(|active| active.selection.id() == id) {
+                    continue;
+                }
+                let Some(item) = self.items.get(&id) else {
+                    continue;
+                };
+                if item.is_of_loadout_alone() {
+                    continue;
+                }
+                let matches_owner = item.used_by.is_empty()
+                    || item
+                        .used_by
+                        .iter()
+                        .any(|owner| unit_matches_owner(&unit.name, owner));
+                if !matches_owner && item.model.is_none() {
+                    continue;
+                }
+                let selection = Selection::new(id, 0).ok_or(Error::Invalid("default item id"))?;
+                selected.push(self.active(selection)?);
+            }
+        }
         let mut base = unit
             .model
             .as_deref()
             .ok_or(Error::Invalid("template without a model"))?;
         let mut size = unit.scale;
-        let mut skin = 0;
+        let mut skin = unit.skin;
         let mut changes = Vec::new();
         let mut models = BTreeMap::new();
         let mut groups: BTreeMap<&str, Vec<Choice>> = BTreeMap::new();
@@ -363,6 +392,9 @@ impl Cosmetics {
             Class::World
         };
         let base = models.get(base).copied().unwrap_or(base);
+        if class == Class::World && skin != 0 {
+            plan.wear(base, usize::from(skin))?;
+        }
         let base_part = Part {
             model: plan.model(base, class)?,
             skin,
@@ -746,6 +778,17 @@ fn wearable(
     })
 }
 
+fn unit_matches_owner(unit_name: &str, owner: &str) -> bool {
+    if unit_name == owner {
+        return true;
+    }
+    let Some(rest) = unit_name.strip_prefix(owner) else {
+        return false;
+    };
+    let digits = rest.trim_start_matches('_');
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn number<T: std::str::FromStr>(value: &str) -> Result<T> {
     value
         .parse()
@@ -807,6 +850,7 @@ fn read_item(item: &Kv, prefabs: &Kv) -> Result<Option<Item>> {
     Ok(Some(Item {
         default: prefab.split_whitespace().any(|s| s == "default_item"),
         slot: slot.to_owned(),
+        used_by: Vec::new(),
         model: item.nonempty("model_player").map(str::to_owned),
         variants: (1..=9)
             .filter_map(|number| {

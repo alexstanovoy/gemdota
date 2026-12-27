@@ -4036,33 +4036,31 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
 
     let mut wearables = Vec::new();
-    if appearance.hero.is_some() {
-        for item in &appearance.equipment {
-            for part in item.wearable.iter().chain(&item.additional) {
-                let Some(w_key) = pack.key(part.model) else {
-                    continue;
-                };
-                let w_model = match assets.get(w_key) {
-                    AssetState::Ready(w_model) => w_model,
-                    AssetState::Pending => return None,
-                    AssetState::Missing(_) => continue,
-                };
-                if w_model.levels().next().is_none() {
-                    continue;
-                }
-                hydrate::learn_face(hydrated, part.model, w_model);
-                let resolved =
-                    resolve_wearable_bone_merge(&model.bones, &w_model.bones, &part.bone_merge);
-                let merge_digest = bone_merge_digest(&resolved.bone_merge, &resolved.bind_deltas);
-                wearables.push(WearableSpec {
-                    model: part.model,
-                    skin: part.skin,
-                    is_weapon: item.slot == WEAPON_SLOT,
-                    bone_merge: resolved.bone_merge,
-                    bind_deltas: resolved.bind_deltas,
-                    merge_digest,
-                });
+    for item in &appearance.equipment {
+        for part in item.wearable.iter().chain(&item.additional) {
+            let Some(w_key) = pack.key(part.model) else {
+                continue;
+            };
+            let w_model = match assets.get(w_key) {
+                AssetState::Ready(w_model) => w_model,
+                AssetState::Pending => return None,
+                AssetState::Missing(_) => continue,
+            };
+            if w_model.levels().next().is_none() {
+                continue;
             }
+            hydrate::learn_face(hydrated, part.model, w_model);
+            let resolved =
+                resolve_wearable_bone_merge(&model.bones, &w_model.bones, &part.bone_merge);
+            let merge_digest = bone_merge_digest(&resolved.bone_merge, &resolved.bind_deltas);
+            wearables.push(WearableSpec {
+                model: part.model,
+                skin: part.skin,
+                is_weapon: item.slot == WEAPON_SLOT,
+                bone_merge: resolved.bone_merge,
+                bind_deltas: resolved.bind_deltas,
+                merge_digest,
+            });
         }
     }
 

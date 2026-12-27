@@ -22,6 +22,10 @@ pub struct UnitTemplate {
     pub name: String,
     pub hero: Option<HeroId>,
     pub model: Option<String>,
+    /// Material group index from Dota KV `skin` (defaults to `0`).
+    pub skin: u16,
+    /// Default wearable item IDs declared via Dota KV `wearable` on non-hero units.
+    pub wearables: Vec<u32>,
     pub base_class: Option<String>,
     pub scale: Scale,
     pub loadout_scale: Scale,
@@ -119,6 +123,14 @@ impl Catalog {
             let model = inherit(&definitions, name, "Model")?
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let skin = inherit(&definitions, name, "skin")?
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0);
+            let wearables = if is_hero {
+                Vec::new()
+            } else {
+                inherit_wearables(&definitions, name)?
+            };
             let model_scale = scale(inherit(&definitions, name, "ModelScale")?.unwrap_or("1"))?;
             let loadout_scale = match inherit(&definitions, name, "LoadoutScale")? {
                 Some(raw) => scale(raw)?,
@@ -171,6 +183,8 @@ impl Catalog {
                 hero,
                 base_class: entry.nonempty("BaseClass").map(str::to_owned),
                 model,
+                skin,
+                wearables,
                 scale,
                 loadout_scale,
                 placement: None,
@@ -258,6 +272,8 @@ impl Catalog {
                     hero: None,
                     base_class: Some(placement.class.clone()),
                     model: Some(model.to_owned()),
+                    skin: 0,
+                    wearables: Vec::new(),
                     scale: Scale::ONE,
                     loadout_scale: Scale::ONE,
                     placement: Some(placement),
@@ -352,6 +368,39 @@ fn load_kv_with_includes(install: &Install, root: &str, budget: &mut Budget) -> 
     // Included base scripts precede the root so root overrides take precedence in `definitions`.
     order.reverse();
     Ok(order)
+}
+
+fn inherit_wearables(definitions: &BTreeMap<&str, (bool, &Kv)>, name: &str) -> Result<Vec<u32>> {
+    let mut current = name;
+    for _ in 0..64 {
+        let Some(&(_, node)) = definitions.get(current) else {
+            return Ok(Vec::new());
+        };
+        let mut ids = Vec::new();
+        for (key, value) in node.children() {
+            if key.eq_ignore_ascii_case("wearable")
+                && let Some(id) = value.as_str().and_then(|s| s.trim().parse::<u32>().ok())
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        if !ids.is_empty() {
+            return Ok(ids);
+        }
+        let Some(parent) = node
+            .nonempty("BaseClass")
+            .filter(|p| definitions.contains_key(p))
+            .or_else(|| node.nonempty("include_keys_from"))
+        else {
+            return Ok(Vec::new());
+        };
+        if parent == current {
+            return Ok(Vec::new());
+        }
+        current = parent;
+    }
+    Err(Error::Invalid("template inheritance"))
 }
 
 fn inherit<'a>(

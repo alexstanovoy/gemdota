@@ -127,3 +127,101 @@ fn default_weapons_styles_and_personas_follow_the_item_registry() {
     assert_eq!(appearance.scale.q16(), 66060);
     assert_eq!(assets.census().pending, 0);
 }
+
+#[test]
+fn observer_and_sentry_wards_cook_distinct_skins_and_ambient_wearables() {
+    let install = super::install();
+    let catalog = super::catalog();
+    let cosmetics = super::cosmetics();
+    let mut plan = Plan::new(Tier::Bc, 0);
+
+    let observer_tpl = catalog
+        .named("npc_dota_observer_wards")
+        .expect("observer ward template");
+    let sentry_tpl = catalog
+        .named("npc_dota_sentry_wards")
+        .expect("sentry ward template");
+    assert_eq!(observer_tpl.skin, 0);
+    assert_eq!(sentry_tpl.skin, 1);
+    assert_eq!(observer_tpl.wearables, vec![7555]);
+    assert_eq!(sentry_tpl.wearables, vec![7556]);
+
+    let observer = cosmetics
+        .assemble(install, observer_tpl, &[], &mut plan)
+        .expect("assemble observer ward");
+    let sentry = cosmetics
+        .assemble(install, sentry_tpl, &[], &mut plan)
+        .expect("assemble sentry ward");
+    assert_eq!(observer.base.model, sentry.base.model);
+    assert_eq!(observer.base.skin, 0);
+    assert_eq!(sentry.base.skin, 1);
+    let observer_fx: Vec<&str> = observer
+        .worn_effects
+        .iter()
+        .map(|e| e.system.path.as_str())
+        .collect();
+    let sentry_fx: Vec<&str> = sentry
+        .worn_effects
+        .iter()
+        .map(|e| e.system.path.as_str())
+        .collect();
+    assert_eq!(observer_fx, vec!["particles/items2_fx/ward.vpcf"]);
+    assert_eq!(sentry_fx, vec!["particles/items2_fx/ward_true_sight.vpcf"]);
+
+    // Verify both skin 0 and skin 1 materials actually cook into the shared ward model.
+    let obs_root = plan.appearance(observer).expect("obs appearance");
+    let sen_root = plan.appearance(sentry).expect("sen appearance");
+    let cook = plan.cook(install, [2; 32]).expect("cook wards");
+    assert!(cook.missing.is_empty(), "{:?}", cook.missing);
+    let pack = Pack::open(&cook.store.manifest, cook.identity).expect("open ward pack");
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    let mut published = std::collections::BTreeSet::new();
+    for root in [obs_root, sen_root] {
+        let key = pack.key(root).expect("ward appearance key");
+        for req in pack.closure(key, assets.epoch()).expect("ward closure") {
+            if !published.insert(req.ordinal()) {
+                continue;
+            }
+            assets
+                .publish(
+                    pack.decode(req, &cook.store.bundles[req.ordinal()].bytes)
+                        .expect("decode ward bundle"),
+                )
+                .expect("publish ward bundle");
+        }
+    }
+    let AssetState::Ready(obs_app) = assets.get(pack.key(obs_root).unwrap()) else {
+        panic!("missing observer appearance");
+    };
+    let AssetState::Ready(sen_app) = assets.get(pack.key(sen_root).unwrap()) else {
+        panic!("missing sentry appearance");
+    };
+    let AssetState::Ready(ward_model) = assets.get(pack.key(obs_app.base.model).unwrap()) else {
+        panic!("missing shared ward model");
+    };
+    assert!(
+        ward_model.skins.len() >= 2
+            && !ward_model.skins[0].materials.is_empty()
+            && !ward_model.skins[1].materials.is_empty()
+            && ward_model.skins[0].materials != ward_model.skins[1].materials,
+        "shared default_ward.vmdl must cook distinct materials for skin 0 and skin 1"
+    );
+    assert_eq!(obs_app.base.skin, 0);
+    assert_eq!(sen_app.base.skin, 1);
+
+    // Numbered non-hero variants also pick up their declared default wearable ambient effect.
+    let mut variant_plan = Plan::new(Tier::Bc, 0);
+    let ward1_tpl = catalog
+        .named("npc_dota_shadow_shaman_ward_1")
+        .expect("shadow shaman ward 1");
+    let ward1 = cosmetics
+        .assemble(install, ward1_tpl, &[], &mut variant_plan)
+        .expect("assemble shadow shaman ward 1");
+    assert!(
+        ward1.worn_effects.iter().any(|e| {
+            e.system.path
+                == "particles/units/heroes/hero_shadowshaman/shadowshaman_ward_ambient.vpcf"
+        }),
+        "numbered non-hero unit should receive its npc_units.txt wearable ambient effect"
+    );
+}

@@ -4095,7 +4095,7 @@ impl GpuScene {
                 let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
                 budget.charge(delta.max(1), 1);
             }
-            if rig.is_hero && self.actor_models.contains_key(&(rig.model, rig.skin)) {
+            if !rig.wearables.is_empty() && self.actor_models.contains_key(&(rig.model, rig.skin)) {
                 for w in &rig.wearables {
                     if budget.exhausted() {
                         break;
@@ -4106,7 +4106,7 @@ impl GpuScene {
                         assets,
                         w.model,
                         w.skin,
-                        true,
+                        rig.is_hero,
                         counters.residency_failures,
                     )? {
                         outcome.mutated_3d = true;
@@ -4356,7 +4356,7 @@ impl GpuScene {
                     actors_done = false;
                 }
             }
-            if rig.is_hero && self.actor_models.contains_key(&(rig.model, rig.skin)) {
+            if !rig.wearables.is_empty() && self.actor_models.contains_key(&(rig.model, rig.skin)) {
                 for w in &rig.wearables {
                     let needs_w = !self.actor_models.contains_key(&(w.model, w.skin))
                         && !self.has_failed(w.model, w.skin);
@@ -4373,7 +4373,7 @@ impl GpuScene {
                         assets,
                         w.model,
                         w.skin,
-                        true,
+                        rig.is_hero,
                         counters.residency_failures,
                     )? {
                         mutated_3d = true;
