@@ -191,36 +191,81 @@ fn check_path_node(
     let mut available = inherited.clone();
     available.extend(own_written);
 
-    for stage in data.root.rows("m_Initializers") {
-        if stage.get("m_bDisableOperator").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        if !matches!(
-            stage.text("_class"),
-            Some(
-                "C_INIT_CreateSequentialPath"
-                    | "C_INIT_CreateSequentialPathV2"
-                    | "C_INIT_CreateAlongPath"
-            )
-        ) {
-            continue;
-        }
-        let params = stage.get("m_PathParams");
-        let start = params.and_then(|p| cp_field(p, "m_nStartControlPointNumber", 0));
-        let end = params.and_then(|p| cp_field(p, "m_nEndControlPointNumber", 0));
-        let mid = params
-            .and_then(|p| p.get("m_nMidPointControlPointNumber"))
-            .and_then(value_to_cp);
-        let endpoints = [start.or(Some(0)), end.or(Some(0)), mid];
-        for point in endpoints.into_iter().flatten() {
-            if !available.contains(&point) {
-                ancestors.remove(&compiled_path);
-                return Err(Error::CuePathPoint {
-                    subject: cue.subject.clone(),
-                    system: root_system.to_owned(),
-                    node: node.to_owned(),
-                    point,
-                });
+    for (list, class_filter, param_key, supports_pairs) in [
+        (
+            "m_Initializers",
+            &[
+                "C_INIT_CreateSequentialPath",
+                "C_INIT_CreateSequentialPathV2",
+                "C_INIT_CreateAlongPath",
+            ][..],
+            "m_PathParams",
+            true,
+        ),
+        (
+            "m_Operators",
+            &[
+                "C_OP_MaintainSequentialPath",
+                "C_OP_LockToSavedSequentialPath",
+                "C_OP_LockToSavedSequentialPathV2",
+            ][..],
+            "m_PathParams",
+            true,
+        ),
+        (
+            "m_Constraints",
+            &["C_OP_ConstrainDistanceToPath"][..],
+            "m_PathParameters",
+            false,
+        ),
+    ] {
+        for stage in data.root.rows(list) {
+            if stage.get("m_bDisableOperator").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(class) = stage.text("_class") else {
+                continue;
+            };
+            if !class_filter.contains(&class) {
+                continue;
+            }
+            let params = stage.get(param_key);
+            let start = params
+                .and_then(|p| cp_field(p, "m_nStartControlPointNumber", 0))
+                .unwrap_or(0);
+            let end = params
+                .and_then(|p| cp_field(p, "m_nEndControlPointNumber", 0))
+                .unwrap_or(0);
+            let mid = params
+                .and_then(|p| p.get("m_nMidControlPointNumber"))
+                .and_then(value_to_cp);
+            let pairs =
+                supports_pairs && stage.get("m_bCPPairs").and_then(Value::as_bool) == Some(true);
+            let mut endpoints = Vec::new();
+            if pairs {
+                let (lo, hi) = if start <= end {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
+                endpoints.extend(lo..=hi);
+            } else {
+                endpoints.push(start);
+                endpoints.push(end);
+            }
+            if let Some(mid) = mid {
+                endpoints.push(mid);
+            }
+            for point in endpoints {
+                if !available.contains(&point) {
+                    ancestors.remove(&compiled_path);
+                    return Err(Error::CuePathPoint {
+                        subject: cue.subject.clone(),
+                        system: root_system.to_owned(),
+                        node: node.to_owned(),
+                        point,
+                    });
+                }
             }
         }
     }
@@ -314,14 +359,22 @@ fn written_control_points(root: &Value) -> (BTreeSet<u8>, BTreeMap<i64, BTreeSet
                         }
                     }
                 }
-                "C_OP_SetSingleControlPointPosition"
-                | "C_OP_SetRandomControlPointPosition"
-                | "C_OP_SetControlPointToCenter"
-                | "C_OP_SetControlPointToPlayer"
-                | "C_OP_SetControlPointToWater"
-                | "C_OP_SetControlPointToHand"
-                | "C_OP_SetControlPointToHMD" => {
+                "C_OP_SetSingleControlPointPosition" | "C_OP_SetControlPointToCenter" => {
                     if let Some(cp) = cp_field(stage, "m_nCP1", 1) {
+                        own.insert(cp);
+                    }
+                }
+                "C_OP_SetRandomControlPointPosition" => {
+                    let interp = stage.get("m_flInterpolation").map_or(Some(1.0), |v| {
+                        v.as_f64().or_else(|| {
+                            (v.get("m_nType").and_then(Value::as_str) == Some("PF_TYPE_LITERAL"))
+                                .then(|| v.get("m_flLiteralValue").and_then(Value::as_f64))
+                                .flatten()
+                        })
+                    });
+                    if interp == Some(1.0)
+                        && let Some(cp) = cp_field(stage, "m_nCP1", 1)
+                    {
                         own.insert(cp);
                     }
                 }
@@ -354,7 +407,12 @@ fn written_control_points(root: &Value) -> (BTreeSet<u8>, BTreeMap<i64, BTreeSet
                     }
                 }
                 "C_OP_SetControlPointToImpactPoint" => {
-                    if let Some(cp) = cp_field(stage, "m_nCPOut", 1) {
+                    if stage
+                        .get("m_bTraceToClosestSurface")
+                        .and_then(Value::as_bool)
+                        != Some(true)
+                        && let Some(cp) = cp_field(stage, "m_nCPOut", 1)
+                    {
                         own.insert(cp);
                     }
                 }
@@ -425,6 +483,17 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(refused.contains("control point 1"), "{refused}");
+        // Removing a C_OP_ConstrainDistanceToPath endpoint (m_PathParameters) must also be refused.
+        let (orb, _) = checked
+            .iter()
+            .find(|(row, _)| row.system.ends_with("invoker_quas_orb.vpcf"))
+            .unwrap();
+        let mut orb_cue = orb.cue.clone();
+        orb_cue.points.retain(|point| point.index != 1);
+        let refused_orb = check_path_points(&install, &orb.system, &orb_cue)
+            .unwrap_err()
+            .to_string();
+        assert!(refused_orb.contains("control point 1"), "{refused_orb}");
     }
 
     /// A missile that its row leaves without a velocity stays where it is let go.

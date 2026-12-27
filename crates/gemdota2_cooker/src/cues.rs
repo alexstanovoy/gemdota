@@ -453,6 +453,26 @@ fn points(text: &str) -> Option<Vec<CuePoint>> {
     Some(points)
 }
 
+fn flip_sign(value: f32) -> f32 {
+    if value.is_sign_negative() {
+        value.abs()
+    } else {
+        value.copysign(-1.0)
+    }
+}
+
+fn negate_amount(value: Amount) -> Option<Amount> {
+    Some(match value {
+        Amount::Number(n) => Amount::Number(flip_sign(n)),
+        Amount::Value(name) => Amount::Scaled(Scaled { name, factor: -1.0 }),
+        Amount::Scaled(Scaled { name, factor }) => Amount::Scaled(Scaled {
+            name,
+            factor: flip_sign(factor),
+        }),
+        _ => return None,
+    })
+}
+
 fn source(text: &str) -> Option<Source> {
     if text == "facing" {
         return Some(Source::Facing);
@@ -491,6 +511,15 @@ fn source(text: &str) -> Option<Source> {
         return Some(Source::Ahead(Ahead {
             from_point: true,
             distance: Amount::Number(0.0),
+            aside: amount(aside)?,
+            lift,
+        }));
+    }
+    if let Some(distance) = place.strip_prefix("toward_caster:") {
+        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
+        return Some(Source::Ahead(Ahead {
+            from_point: true,
+            distance: negate_amount(amount(distance)?)?,
             aside: amount(aside)?,
             lift,
         }));
@@ -634,6 +663,26 @@ mod tests {
             end(Amount::Value("far".to_owned()), 600.0, 0.0)
         );
         assert_eq!(points[1].source, end(Amount::Number(71.0), -153.0, 8.0));
+    }
+
+    #[test]
+    fn toward_caster_encodes_negative_point_anchored_distance() {
+        let line = "windup\tchaos_knight_reality_rift\tchaos_knight_reality_rift\t\
+                    particles/rift.vpcf\tafter:$AbilityCastPoint\t\
+                    0=caster 1=target 2=toward_caster:$pull_distance\t48";
+        let points = row(line).expect("reality rift row").cue.points;
+        assert_eq!(
+            points[2].source,
+            Source::Ahead(Ahead {
+                from_point: true,
+                distance: Amount::Scaled(Scaled {
+                    name: "pull_distance".to_owned(),
+                    factor: -1.0,
+                }),
+                aside: Amount::Number(0.0),
+                lift: 0.0,
+            })
+        );
     }
 
     #[test]
@@ -803,7 +852,7 @@ mod tests {
     #[test]
     fn every_measured_time_is_of_a_row_that_needs_it() {
         let rows = rows().expect("the table");
-        assert_eq!(measured().count(), 11);
+        assert_eq!(measured().count(), 10);
         for (subject, system) in measured() {
             let needs = rows.iter().any(|row| {
                 row.cue.subject == subject

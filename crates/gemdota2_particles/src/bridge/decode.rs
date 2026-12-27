@@ -27,7 +27,7 @@ pub struct Decoded {
     pub(super) initializers: BTreeMap<usize, Initializer>,
     pub(super) forces: BTreeMap<usize, Force>,
     pub(super) operators: BTreeMap<usize, Operator>,
-    pub(super) ground_orientations: BTreeMap<usize, (CpIndex, CpIndex)>,
+    pub(super) ground_orientations: BTreeMap<usize, GroundNormal>,
     /// The points that face the way others move.
     pub(super) headings: BTreeMap<usize, (CpIndex, CpIndex)>,
     pub(super) shakes: BTreeMap<usize, crate::ScreenShake>,
@@ -87,6 +87,16 @@ fn is_random(input: &Value) -> bool {
 
 /// In seconds. The scenes of build 7029 have up to 24.
 const MOST_HEAD_START: f32 = 60.0;
+
+/// Authored settings of `C_OP_SetCPOrientationToGroundNormal`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GroundNormal {
+    pub(super) input: CpIndex,
+    pub(super) output: CpIndex,
+    pub(super) trace_length: f32,
+    pub(super) trace_offset: f32,
+    pub(super) stops_at_water: bool,
+}
 
 /// The sequences of the model a system draws that become others some seconds after a particle is
 /// born or once the end cap begins, by their names.
@@ -265,9 +275,9 @@ impl Decoded {
         {
             if let source::Operator::Unsupported(name) = &stage.class {
                 if name == "C_OP_SetCPOrientationToGroundNormal"
-                    && let Some((input, output)) = ground_normal_cps(item)
+                    && let Some(ground) = ground_normal(item)
                 {
-                    decoded.ground_orientations.insert(ordinal, (input, output));
+                    decoded.ground_orientations.insert(ordinal, ground);
                 } else if matches!(
                     name.as_str(),
                     "C_OP_RemapNamedModelSequenceOnceTimed" | "C_OP_RemapNamedModelSequenceEndCap"
@@ -983,6 +993,20 @@ pub(super) fn ends(item: &Value, stem: &str, high: f32) -> Option<[f32; 2]> {
         literal(item, &format!("{stem}Min"), 0.)?,
         literal(item, &format!("{stem}Max"), high)?,
     ])
+}
+
+/// Source 2 `C_OP_SetCPOrientationToGroundNormal` authored trace settings and defaults
+/// (`m_nInputCP = 0`, `m_nOutputCP = 1`, `m_flMaxTraceLength = 128`, `m_flTraceOffset = 64`,
+/// `m_bIncludeWater = false`).
+fn ground_normal(item: &Value) -> Option<GroundNormal> {
+    let (input, output) = ground_normal_cps(item)?;
+    Some(GroundNormal {
+        input,
+        output,
+        trace_length: literal(item, "m_flMaxTraceLength", 128.0)?.max(0.0),
+        trace_offset: literal(item, "m_flTraceOffset", 64.0)?,
+        stops_at_water: includes_water(item),
+    })
 }
 
 /// Source 2 `C_OP_SetCPOrientationToGroundNormal` control-point binding:

@@ -2132,3 +2132,176 @@ fn an_impact_point_looks_again_only_after_its_time() {
     }
     assert_eq!(seen, [0., 0., 40.]);
 }
+
+#[test]
+fn a_scattered_point_with_orient_copies_rotated_head_orientation() {
+    let system = Authored::new(1).with(
+        "m_PreEmissionOperators",
+        "C_OP_SetRandomControlPointPosition",
+        &[
+            ("m_nCP1", Value::Int(1)),
+            ("m_nHeadLocation", Value::Int(0)),
+            ("m_bOrient", Value::Bool(true)),
+            ("m_vecCPMinPos", vector([0., 250., 0.])),
+            ("m_vecCPMaxPos", vector([0., 350., 0.])),
+        ],
+    );
+    let mut pts = ControlPoints::default();
+    let turned = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    pts.set_transform(CpIndex::ORIGIN, Vec3::new(10., 20., 0.), turned);
+    let sim = system.run(&pts);
+    let cp1 = &sim.root().control_points()[CpIndex::new(1).unwrap()];
+    // +Y rotated +90 deg around Z points along -X.
+    assert!(
+        (-340.0..=-240.0).contains(&cp1.pos.x) && (cp1.pos.y - 20.0).abs() < 1e-3,
+        "unexpected rotated scatter position: {:?}",
+        cp1.pos
+    );
+    assert!(
+        cp1.orientation.dot(turned).abs() > 0.9999,
+        "expected CP1 orientation {:?} to match CP0 {:?}",
+        cp1.orientation,
+        turned
+    );
+}
+
+#[test]
+fn enable_children_from_parent_particle_count_unlocks_progressively_and_finishes() {
+    let mut parent = Authored::new(4).with(
+        "m_PreEmissionOperators",
+        "C_OP_EnableChildrenFromParentParticleCount",
+        &[("m_nNumChildrenToEnable", Value::Int(2))],
+    );
+    let steady = Object::from([
+        ("_class", Value::from("C_OP_ContinuousEmitter")),
+        ("m_flEmitRate", Value::Float(2.0)),
+        ("m_flEmissionDuration", Value::Float(1.5)),
+    ]);
+    parent
+        .0
+        .insert("m_Emitters", Value::Array(vec![steady.into()]));
+    let children: Vec<Value> = [0.5, 0.0, 0.0, 0.0]
+        .into_iter()
+        .map(|delay| {
+            Object::from([
+                ("m_ChildRef", Value::from(Family::CHILD)),
+                ("m_flDelay", Value::Float(delay)),
+            ])
+            .into()
+        })
+        .collect();
+    parent.0.insert("m_Children", Value::Array(children));
+    let parent = parent
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[
+                ("m_nOutputField", Value::Int(1)),
+                ("m_InputValue", Value::Float(0.8)),
+            ],
+        )
+        .with("m_Operators", "C_OP_Decay", &[]);
+    let child = Authored::new(1)
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[
+                ("m_nOutputField", Value::Int(1)),
+                ("m_InputValue", Value::Float(0.4)),
+            ],
+        )
+        .with("m_Operators", "C_OP_Decay", &[]);
+    let family = Family { parent, child };
+    let pts = points(&[(0, Vec3::ZERO)]);
+    let mut sim = started(&family, &pts);
+
+    // Before first parent particle is emitted (rate=2/s -> first at 500ms), zero children start,
+    // even those authored with `m_flDelay: 0.0`.
+    advance_to(&mut sim, 250, &pts);
+    assert_eq!(sim.root().particles().len(), 0);
+    let active = |sim: &CpuParticleSim| {
+        sim.root()
+            .children()
+            .iter()
+            .filter(|c| !c.particles().is_empty())
+            .count()
+    };
+    assert_eq!(active(&sim), 0);
+
+    // At 550ms one parent particle exists -> child 0 unlocks immediately despite delay=0.5.
+    advance_to(&mut sim, 550, &pts);
+    assert_eq!(sim.root().particles().len(), 1);
+    assert_eq!(active(&sim), 1);
+    assert_eq!(sim.root().children()[0].particles().len(), 1);
+    assert_eq!(sim.root().children()[1].particles().len(), 0);
+
+    // At 1050ms two parent particles exist -> child 1 unlocks; children 2..4 remain capped.
+    advance_to(&mut sim, 1050, &pts);
+    assert_eq!(sim.root().children()[1].particles().len(), 1);
+    assert_eq!(sim.root().children()[2].particles().len(), 0);
+    assert_eq!(sim.root().children()[3].particles().len(), 0);
+
+    // Even after a third parent particle spawns at 1500ms, cap=2 keeps children 2..4 disabled.
+    advance_to(&mut sim, 1550, &pts);
+    assert_eq!(sim.root().children()[2].particles().len(), 0);
+    assert_eq!(sim.root().children()[3].particles().len(), 0);
+
+    // After parent emission finishes and all particles decay, parent must not hang on capped children.
+    sim.apply(gemdota2_particles::Action::Release);
+    advance_to(&mut sim, 3500, &pts);
+    assert!(
+        !sim.is_alive(),
+        "parent hung on un-enabled count-gated children"
+    );
+}
+
+#[test]
+fn enable_children_from_parent_particle_count_disables_children_when_count_drops() {
+    let mut parent = Authored::new(2).with(
+        "m_PreEmissionOperators",
+        "C_OP_EnableChildrenFromParentParticleCount",
+        &[
+            ("m_bDisableChildren", Value::Bool(true)),
+            ("m_bPlayEndcapOnStop", Value::Bool(false)),
+            ("m_bDestroyImmediately", Value::Bool(true)),
+        ],
+    );
+    parent.0.insert(
+        "m_Children",
+        Value::Array(vec![
+            Object::from([("m_ChildRef", Value::from(Family::CHILD))]).into(),
+        ]),
+    );
+    let parent = parent
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[
+                ("m_nOutputField", Value::Int(1)),
+                ("m_InputValue", Value::Float(0.2)),
+            ],
+        )
+        .with("m_Operators", "C_OP_Decay", &[]);
+    let child = Authored::new(1)
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[
+                ("m_nOutputField", Value::Int(1)),
+                ("m_InputValue", Value::Float(5.0)),
+            ],
+        )
+        .with("m_Operators", "C_OP_Decay", &[]);
+    let family = Family { parent, child };
+    let pts = points(&[(0, Vec3::ZERO)]);
+    let mut sim = started(&family, &pts);
+
+    advance_to(&mut sim, 100, &pts);
+    assert_eq!(sim.root().particles().len(), 2);
+    assert_eq!(sim.root().children()[0].particles().len(), 1);
+
+    // Parent particle decays at 200ms -> child is immediately destroyed even though its own lifetime is 5s.
+    advance_to(&mut sim, 300, &pts);
+    assert_eq!(sim.root().particles().len(), 0);
+    assert_eq!(sim.root().children()[0].particles().len(), 0);
+}

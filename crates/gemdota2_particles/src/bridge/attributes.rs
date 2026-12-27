@@ -39,8 +39,17 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
             Some(Initializer::ObjectRadius(cp(*control_point)))
         }
         S::RandomYawFlip { percent } => Some(Initializer::YawFlip(*percent)),
-        S::RandomSecondSequence { min, max } if *min >= 0 && min <= max => {
-            Some(Initializer::SecondSequence([*min as u32, *max as u32]))
+        S::RandomSecondSequence { min, max } if *min >= 0 && *max >= 0 => {
+            // Source 2 evaluates `min + trunc(rand * (max + 1 - min))`. When `min > max`
+            // (e.g. `m_nSequenceMin: 2` with default `m_nSequenceMax: 0` in
+            // `treant_overgrowth_trails.vpcf`), truncation toward zero yields `[(max+2).min(min), min]`.
+            let lo = if min <= max {
+                *min
+            } else {
+                (*max + 2).min(*min)
+            };
+            let hi = (*min).max(*max);
+            Some(Initializer::SecondSequence([lo as u32, hi as u32]))
         }
         S::DistanceToCp(distance)
             if distance.bias.is_finite()

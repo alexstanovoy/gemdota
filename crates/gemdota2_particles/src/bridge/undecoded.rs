@@ -659,8 +659,7 @@ pub(super) fn pre_emission(name: &str, item: &Value) -> Option<PreEmission> {
             once: false,
         },
         "C_OP_SetRandomControlPointPosition"
-            if !flag(item, "m_bOrient", false)
-                && literal_input(item, "m_flInterpolation", 1.0)? == 1.0 =>
+            if literal_input(item, "m_flInterpolation", 1.0)? == 1.0 =>
         {
             let head = point(item, "m_nHeadLocation", 0)?;
             let every = literal_input(item, "m_flReRandomRate", -1.0)?;
@@ -672,6 +671,32 @@ pub(super) fn pre_emission(name: &str, item: &Value) -> Option<PreEmission> {
                     vector(item, "m_vecCPMaxPos", Vec3::ZERO)?,
                 ],
                 every: (every > 0.0).then_some(every),
+                orient: flag(item, "m_bOrient", false),
+            }
+        }
+        "C_OP_EnableChildrenFromParentParticleCount" => {
+            let group = item
+                .get("m_nChildGroupID")
+                .map_or(Some(0), |value| {
+                    value.as_i64().or_else(|| {
+                        value
+                            .as_f64()
+                            .filter(|n| n.fract() == 0.0)
+                            .map(|n| n as i64)
+                    })
+                })
+                .and_then(|group| i32::try_from(group).ok())?;
+            let first = item
+                .get("m_nFirstChild")
+                .map_or(Some(0), Value::as_i64)
+                .map(|first| first.max(0) as usize)?;
+            PreEmission::EnableChildrenFromParentCount {
+                group,
+                first,
+                count: scalar_input(item, "m_nNumChildrenToEnable", -1.0)?,
+                disable_children: flag(item, "m_bDisableChildren", false),
+                play_end_cap: flag(item, "m_bPlayEndcapOnStop", true),
+                destroy_immediately: flag(item, "m_bDestroyImmediately", false),
             }
         }
         // The nearest surface all around is another question, which no stock system asks.

@@ -119,6 +119,8 @@ pub struct LiveModel {
     pub is_faint: bool,
     /// The particle system writes per-particle alpha or alternate alpha.
     pub uses_alpha: bool,
+    /// Places the model's mesh bounds center at the particle position (`m_bCenterOffset`).
+    pub center_offset: bool,
     /// None for a model that stands still.
     pub playing: Option<Playing>,
     /// What it tells its material.
@@ -577,6 +579,7 @@ fn model_of(sample: &Sample, key: ParticleKey, uses_alpha: bool) -> Option<LiveM
         playing,
         casts_shadow,
         among_siblings,
+        center_offset,
         variables,
         ..
     } = sample.primitive
@@ -610,6 +613,7 @@ fn model_of(sample: &Sample, key: ParticleKey, uses_alpha: bool) -> Option<LiveM
         is_laid: among_siblings,
         is_faint: sample.alpha < SEE_THROUGH,
         uses_alpha,
+        center_offset,
         playing,
         variables,
     })

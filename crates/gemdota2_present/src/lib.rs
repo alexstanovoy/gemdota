@@ -135,6 +135,8 @@ struct ParticleModelPool {
     bones: usize,
     /// How far the shown meshes extend from the model's origin.
     reach: f32,
+    /// Axis-aligned bounding-box center of the shown meshes in model space (for `m_bCenterOffset`).
+    center: [f32; 3],
     /// All parts of the model use additive `hero.vfx` materials.
     is_all_light: bool,
     /// The token of the variable that tells how opaque a part of it has to be to be there. Particles
@@ -3106,6 +3108,19 @@ fn particle_bodies<'a>(
     bodies.collect()
 }
 
+fn rotate_by_quat(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let [qx, qy, qz, qw] = q;
+    let [vx, vy, vz] = v;
+    let tx = 2.0 * (qy * vz - qz * vy);
+    let ty = 2.0 * (qz * vx - qx * vz);
+    let tz = 2.0 * (qx * vy - qy * vx);
+    [
+        vx + qw * tx + (qy * tz - qz * ty),
+        vy + qw * ty + (qz * tx - qx * tz),
+        vz + qw * tz + (qx * ty - qy * tx),
+    ]
+}
+
 /// A particle's model where and as it is this instant, with the bones to give the instance.
 fn particle_body<'a>(
     drawn: &LiveModel,
@@ -3113,7 +3128,15 @@ fn particle_body<'a>(
     pool: &ParticleModelPool,
     palette: &'a [Bone],
 ) -> Body<'a> {
-    let origin = drawn.position.map(|v| (v * 65536.0) as i32);
+    let mut position = drawn.position;
+    if drawn.center_offset {
+        let scaled = pool.center.map(|c| c * drawn.scale);
+        let shift = rotate_by_quat(drawn.rotation, scaled);
+        for axis in 0..3 {
+            position[axis] -= shift[axis];
+        }
+    }
+    let origin = position.map(|v| (v * 65536.0) as i32);
     let at = DrawTransform {
         origin,
         rotation: drawn.rotation,
@@ -3189,20 +3212,38 @@ fn only_bends_the_view(material: &Material) -> bool {
 }
 
 /// The distance from a model's origin to the farthest vertex of the meshes `mask` shows.
-fn model_reach(model: &Model, mask: u64) -> f32 {
-    let farthest = model
+fn model_bounds(model: &Model, mask: u64) -> (f32, [f32; 3]) {
+    let mut farthest = 0.0_f32;
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut any = false;
+    for p in model
         .levels()
         .next()
         .into_iter()
         .flat_map(|lod| model.visible(lod, mask))
         .flat_map(|mesh| &mesh.buffers)
         .flat_map(|buffer| (0..buffer.positions.len()).filter_map(|i| buffer.positions.get(i)))
-        .map(|p| {
-            let squares = p.iter().map(|&v| v as f32 / 65536.0).map(|v| v * v);
-            squares.sum::<f32>()
-        })
-        .fold(0.0, f32::max);
-    farthest.sqrt()
+    {
+        any = true;
+        let coords = p.map(|v| v as f32 / 65536.0);
+        let sq = coords[0] * coords[0] + coords[1] * coords[1] + coords[2] * coords[2];
+        farthest = farthest.max(sq);
+        for axis in 0..3 {
+            min[axis] = min[axis].min(coords[axis]);
+            max[axis] = max[axis].max(coords[axis]);
+        }
+    }
+    let center = if any {
+        [
+            0.5 * (min[0] + max[0]),
+            0.5 * (min[1] + max[1]),
+            0.5 * (min[2] + max[2]),
+        ]
+    } else {
+        [0.0; 3]
+    };
+    (farthest.sqrt(), center)
 }
 
 fn actor_model_identity(graph: [u8; 32], link: Link<Model>, skin: u16) -> Identity {
@@ -4969,10 +5010,12 @@ impl GpuScene {
                 }
                 let mut each = materials.iter();
                 let is_all_light = each.all(|own| own.is_some_and(only_adds_light));
+                let (reach, center) = model_bounds(model, key.mask);
                 let pool = ParticleModelPool {
                     model: resident,
                     bones: model.bones.len(),
-                    reach: model_reach(model, key.mask),
+                    reach,
+                    center,
                     is_all_light,
                     cut: materials.into_iter().flatten().find_map(cut_by),
                 };

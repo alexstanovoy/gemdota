@@ -111,11 +111,14 @@ pub enum Update {
     Particle(Box<Operator>),
     Write(CpWriter),
     Offset(CpOffset),
-    /// Copies the host-supplied ground-normal orientation from `input` onto `output`
-    /// (`C_OP_SetCPOrientationToGroundNormal`).
+    /// Traces the terrain (or water surface when `stops_at_water`) below `input` and aligns
+    /// `output`'s forward axis (`+X`) to the surface normal (`C_OP_SetCPOrientationToGroundNormal`).
     OrientToGround {
         input: CpIndex,
         output: CpIndex,
+        trace_length: f32,
+        trace_offset: f32,
+        stops_at_water: bool,
     },
     /// Turns `output` to face the way `input` moved in the step (`C_OP_SetCPOrientationToDirection`).
     OrientToTravel {
@@ -474,11 +477,17 @@ impl<R: Resources> Compiler<'_, R> {
                     Update::OrientToTravel { input, output },
                 ));
             }
-            if let Some(&(input, output)) = decoded.ground_orientations.get(&ordinal) {
+            if let Some(&ground) = decoded.ground_orientations.get(&ordinal) {
                 return Some((
-                    CpMask::of(input),
+                    CpMask::of(ground.input),
                     false,
-                    Update::OrientToGround { input, output },
+                    Update::OrientToGround {
+                        input: ground.input,
+                        output: ground.output,
+                        trace_length: ground.trace_length,
+                        trace_offset: ground.trace_offset,
+                        stops_at_water: ground.stops_at_water,
+                    },
                 ));
             }
             update(class)
@@ -820,10 +829,13 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
                 inside: 1.0,
                 outside: 0.0,
             } => within = Some(*range),
-            Mapping::Curve(curve) if span_of(curve).is_some() => {
-                let span = span_of(curve)?;
-                if span != [f32::MIN, f32::MAX] {
-                    within = Some(span);
+            Mapping::Curve(curve) => {
+                if let Some(span) = span_of(curve) {
+                    if span != [f32::MIN, f32::MAX] {
+                        within = Some(span);
+                    }
+                } else {
+                    strength_age = Some(Arc::new(stages::scalar_mapping(mapping)?));
                 }
             }
             other => {

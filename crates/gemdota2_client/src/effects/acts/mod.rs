@@ -1195,13 +1195,21 @@ impl Tie {
         match source {
             Source::Place(place) => return self.put_at(index, place, points, figures),
             Source::Ahead(ahead) => {
-                let (origin, basis) = if ahead.from_point {
-                    let Some(point) = self.parties.point else {
+                let distance = self.amount(&ahead.distance).unwrap_or(0.0);
+                let aside = self.amount(&ahead.aside).unwrap_or(0.0);
+                let (place, basis) = if ahead.from_point {
+                    let anchor = self.parties.point.or_else(|| {
+                        self.parties
+                            .target
+                            .and_then(|id| figures.around.frame.unit(id))
+                            .map(|unit| root_of(&unit, figures.around.terrain).position)
+                    });
+                    let Some(anchor) = anchor else {
                         return false;
                     };
-                    let dir = self.way(figures).unwrap_or(FxVec3::X);
-                    let yaw = libm::atan2f(dir.y, dir.x);
-                    (point, super::turn_about(FxVec3::Z, yaw))
+                    let caster_pos = self.caster_pose(figures).map(|(pos, _)| pos);
+                    let fallback = self.way(figures).unwrap_or(FxVec3::X);
+                    anchored_ahead(anchor, caster_pos, fallback, distance, aside)
                 } else {
                     let Some((caster_pos, rotation)) = self.caster_pose(figures) else {
                         return false;
@@ -1213,11 +1221,11 @@ impl Tie {
                         .map_or(rotation, |dir| {
                             super::turn_about(FxVec3::Z, libm::atan2f(dir.y, dir.x))
                         });
-                    (caster_pos, basis)
+                    (
+                        caster_pos + basis * FxVec3::new(distance, aside, 0.0),
+                        basis,
+                    )
                 };
-                let distance = self.amount(&ahead.distance).unwrap_or(0.0);
-                let aside = self.amount(&ahead.aside).unwrap_or(0.0);
-                let place = origin + basis * FxVec3::new(distance, aside, 0.0);
                 let height = figures.ground_under(place) + ahead.lift;
                 points.set_transform(index, place.truncate().extend(height), basis);
             }
@@ -1443,6 +1451,35 @@ struct OrbitParams {
     vmax: Option<f32>,
     ccw: bool,
     expand: Option<f32>,
+}
+
+/// Places an offset from `anchor` (ground point or target) along the caster->anchor ray.
+/// Negative `distance` pulls from `anchor` back toward `caster`, clamped at `caster` so short-range
+/// pulls (such as Reality Rift) never overshoot behind the caster.
+fn anchored_ahead(
+    anchor: FxVec3,
+    caster: Option<FxVec3>,
+    fallback_way: FxVec3,
+    distance: f32,
+    aside: f32,
+) -> (FxVec3, Quat) {
+    let (dir, span) = if let Some(caster_pos) = caster {
+        let delta = FxVec3::new(anchor.x - caster_pos.x, anchor.y - caster_pos.y, 0.0);
+        let len = delta.length();
+        if len > 1e-3 {
+            (delta / len, Some(len))
+        } else {
+            (fallback_way, Some(0.0))
+        }
+    } else {
+        (fallback_way, None)
+    };
+    let clamped = match span {
+        Some(span) if distance < 0.0 => -(-distance).min(span),
+        _ => distance,
+    };
+    let basis = super::turn_about(FxVec3::Z, libm::atan2f(dir.y, dir.x));
+    (anchor + basis * FxVec3::new(clamped, aside, 0.0), basis)
 }
 
 /// Evaluates radius, angular phase, and tangent yaw for an orbiting point at `elapsed` seconds.
@@ -2136,5 +2173,69 @@ mod tests {
             AbilityId::from_key("earth_spirit_boulder_smash").map(Inflictor::Ability),
             &both_withheld,
         ));
+    }
+
+    #[test]
+    fn reality_rift_cp2_pulls_from_target_toward_caster_and_clamps_at_caster() {
+        // Long range: dist=750, pull=450 -> 450u from target toward caster (= 300u from caster).
+        let caster = FxVec3::new(0.0, 0.0, 128.0);
+        let far_target = FxVec3::new(750.0, 0.0, 128.0);
+        let (place, _) = anchored_ahead(far_target, Some(caster), FxVec3::X, -450.0, 0.0);
+        assert!(
+            (place.x - 300.0).abs() < 1e-3 && place.y.abs() < 1e-3,
+            "expected long-range rift at (300, 0), got {place:?}"
+        );
+
+        // Short range: dist=400, pull=450 -> clamped at caster (0, 0), zero overshoot behind caster.
+        let near_target = FxVec3::new(400.0, 0.0, 128.0);
+        let (clamped, _) = anchored_ahead(near_target, Some(caster), FxVec3::X, -450.0, 0.0);
+        assert!(
+            clamped.x.abs() < 1e-3 && clamped.y.abs() < 1e-3,
+            "expected short-range rift clamped at caster (0, 0), got {clamped:?}"
+        );
+
+        // Diagonal: caster=(100, 200), target=(400, 600) (dist=500, dir=(0.6, 0.8)), pull=350 -> (190, 320).
+        let diag_caster = FxVec3::new(100.0, 200.0, 128.0);
+        let diag_target = FxVec3::new(400.0, 600.0, 128.0);
+        let (diag, _) = anchored_ahead(diag_target, Some(diag_caster), FxVec3::X, -350.0, 0.0);
+        assert!(
+            (diag.x - 190.0).abs() < 1e-3 && (diag.y - 320.0).abs() < 1e-3,
+            "expected diagonal rift at (190, 320), got {diag:?}"
+        );
+
+        // Unit-targeted Reality Rift windup cue survives without ground `point` when `target` is known,
+        // and aborts cleanly when both `point` and `target` are withheld.
+        let rift_cue = cue_with(
+            Trigger::Windup,
+            "chaos_knight_reality_rift",
+            vec![
+                point_cp(0, Who::Caster),
+                point_cp(1, Who::Target),
+                CuePoint {
+                    index: 2,
+                    source: Source::Ahead(Ahead {
+                        from_point: true,
+                        distance: Amount::Scaled(Scaled {
+                            name: "pull_distance".to_owned(),
+                            factor: -1.0,
+                        }),
+                        aside: Amount::Number(0.0),
+                        lift: 0.0,
+                    }),
+                },
+            ],
+        );
+        let rift_of = AbilityId::from_key("chaos_knight_reality_rift").map(Inflictor::Ability);
+        let unit_aimed = Parties {
+            caster: Some(EntityId::new(1, 0)),
+            target: Some(EntityId::new(2, 0)),
+            ..Parties::default()
+        };
+        assert!(!lacks_withheld_point(&rift_cue, rift_of, &unit_aimed));
+        let withheld = Parties {
+            caster: Some(EntityId::new(1, 0)),
+            ..Parties::default()
+        };
+        assert!(lacks_withheld_point(&rift_cue, rift_of, &withheld));
     }
 }

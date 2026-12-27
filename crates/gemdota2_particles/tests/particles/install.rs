@@ -2860,3 +2860,272 @@ fn smoke_initiation_compiles_completely_and_emits_glow_b() {
         );
     }
 }
+
+#[test]
+fn elder_titan_earth_splitter_compiles_side_branches_without_origin_pileup() {
+    let archive = install();
+    let path = "particles/units/heroes/hero_elder_titan/elder_titan_earth_splitter.vpcf";
+    let effect = bridge::compile(path, archive).unwrap();
+    for required in [
+        "C_OP_SetRandomControlPointPosition",
+        "C_OP_EnableChildrenFromParentParticleCount",
+    ] {
+        assert!(
+            !effect
+                .coverage
+                .unsupported
+                .keys()
+                .any(|k| k.contains(required)),
+            "expected {required} to be supported, got {:?}",
+            effect.coverage.unsupported
+        );
+    }
+    let dir = Vec3::new(1.0, -1.0, 0.0).normalize();
+    let perp = Vec3::new(-dir.y, dir.x, 0.0);
+    let end = dir * 2400.0;
+    let facing = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+    let mut pts = ControlPoints::default();
+    pts.set_terrain(Arc::new(Ground));
+    pts.set_transform(CpIndex::ORIGIN, Vec3::ZERO, facing);
+    pts.set_transform(CpIndex::new(1).unwrap(), end, facing);
+    let effect_delay = 314.0 / 100.0;
+    pts.set_transform(
+        CpIndex::new(3).unwrap(),
+        Vec3::new(0.0, effect_delay, 0.0),
+        Quat::IDENTITY,
+    );
+    pts.complete();
+    let mut sim = CpuParticleSim::new(
+        effect.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(28).unwrap(),
+            variation: 11,
+            held: true,
+        },
+        &pts,
+    );
+    let collect = |sim: &CpuParticleSim| -> (usize, usize, Vec<Vec3>, Vec<Vec3>) {
+        let mut main_b = Vec::new();
+        let mut side = Vec::new();
+        let mut active_side_children = 0usize;
+        sim.root().render(|batch| {
+            let p = &batch.system.definition().path;
+            if p.ends_with("elder_titan_earth_splitter_b.vpcf") {
+                main_b.extend(batch.samples().map(|s| s.position));
+            } else if p.ends_with("elder_titan_earth_splitter_side_branch_child.vpcf") {
+                let count = batch.samples().count();
+                if count > 0 {
+                    active_side_children += 1;
+                    side.extend(batch.samples().map(|s| s.position));
+                }
+            }
+        });
+        (main_b.len(), active_side_children, main_b, side)
+    };
+
+    for step in 1..=45 {
+        sim.advance(GameTime::from_micros(step * 33_333), &pts)
+            .unwrap();
+    }
+    let (b_1500, active_1500, main_1500, side_1500) = collect(&sim);
+    assert!(
+        b_1500 >= 10,
+        "expected main fissure _b samples at 1500ms, got {b_1500}"
+    );
+    assert!(
+        (2..16).contains(&active_1500),
+        "expected progressive side-branch activation (2..16) at 1500ms, got {active_1500}"
+    );
+    let max_main_along = main_1500
+        .iter()
+        .map(|p| p.dot(dir))
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_side_along = side_1500
+        .iter()
+        .map(|p| p.dot(dir))
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_side_along <= max_main_along + 350.0,
+        "stray side-branch crack ahead of fissure tip: max_side={max_side_along:.1}, max_main={max_main_along:.1}"
+    );
+
+    for step in 46..=75 {
+        sim.advance(GameTime::from_micros(step * 33_333), &pts)
+            .unwrap();
+    }
+    let (b_2500, active_2500, _, side_2500) = collect(&sim);
+    assert!(b_2500 > b_1500, "expected _b to grow: {b_1500} -> {b_2500}");
+    assert!(
+        active_2500 > active_1500,
+        "expected more side branches at 2500ms than 1500ms: {active_1500} -> {active_2500}"
+    );
+    // Branches should fan out laterally on BOTH sides of the fissure (not piled up at origin).
+    let lateral_min = side_2500
+        .iter()
+        .map(|p| p.dot(perp))
+        .fold(f32::INFINITY, f32::min);
+    let lateral_max = side_2500
+        .iter()
+        .map(|p| p.dot(perp))
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        lateral_min < -100.0 && lateral_max > 100.0,
+        "expected bilateral side branches, got lateral range [{lateral_min:.1}, {lateral_max:.1}]"
+    );
+    let far_along = side_2500.iter().filter(|p| p.dot(dir) > 800.0).count();
+    assert!(
+        far_along >= 10,
+        "expected side branches distributed down the fissure (>800u), got {far_along}"
+    );
+}
+
+#[test]
+fn select_unit_honors_include_water_and_trace_range() {
+    use gemdota2_particles::geometry::{Terrain, Trace};
+    // Sloped riverbed at z=100 vs flat water surface at z=128.
+    #[derive(Debug)]
+    struct Riverbed;
+    impl Terrain for Riverbed {
+        fn trace(&self, start: Vec3, end: Vec3) -> Trace {
+            let z = 100.0;
+            if (end.z..=start.z).contains(&z) {
+                Trace::Hit {
+                    position: Vec3::new(start.x, start.y, z),
+                    normal: Vec3::new(0.6, 0.0, 0.8).normalize(),
+                }
+            } else {
+                Trace::Miss
+            }
+        }
+        fn trace_to_water(&self, start: Vec3, end: Vec3) -> Trace {
+            let z = 128.0;
+            if (end.z..=start.z).contains(&z) {
+                Trace::Hit {
+                    position: Vec3::new(start.x, start.y, z),
+                    normal: Vec3::Z,
+                }
+            } else {
+                Trace::Miss
+            }
+        }
+    }
+
+    let archive = install();
+    // select_unit.vpcf authors m_bIncludeWater=true, m_flMaxTraceLength=512, default m_flTraceOffset=64.
+    let effect = bridge::compile("particles/ui_mouseactions/select_unit.vpcf", archive).unwrap();
+    let make_pts = |z: f32| {
+        let mut pts = ControlPoints::default();
+        pts.set_terrain(Arc::new(Riverbed));
+        pts.set_transform(CpIndex::ORIGIN, Vec3::new(0.0, 0.0, z), Quat::IDENTITY);
+        pts.set_transform(
+            CpIndex::new(1).unwrap(),
+            Vec3::new(255.0, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        pts.set_transform(
+            CpIndex::new(2).unwrap(),
+            Vec3::new(70.0, 255.0, 1.0),
+            Quat::IDENTITY,
+        );
+        pts.complete();
+        pts
+    };
+
+    // Over river water (z=128): trace_to_water hits flat water (+Z), NOT sloped riverbed (0.6, 0, 0.8).
+    let pts = make_pts(128.0);
+    let mut sim = CpuParticleSim::new(
+        Arc::clone(&effect.definition),
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(29).unwrap(),
+            variation: 1,
+            held: false,
+        },
+        &pts,
+    );
+    sim.advance(GameTime::from_micros(33_333), &pts).unwrap();
+    let mut normals = Vec::new();
+    sim.root().render(|batch| {
+        normals.extend(batch.samples().map(|s| s.normal));
+    });
+    assert!(!normals.is_empty());
+    assert!(
+        normals[0].normalize().dot(Vec3::Z) > 0.999,
+        "expected flat water normal +Z with m_bIncludeWater=true, got {:?}",
+        normals[0]
+    );
+
+    // High above max trace length (z=800 -> start=864, end=352 > 128): misses water/ground and
+    // falls back to input CP's up axis rather than snapping to a distant surface.
+    let high_pts = make_pts(800.0);
+    let mut high_sim = CpuParticleSim::new(
+        Arc::clone(&effect.definition),
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(30).unwrap(),
+            variation: 1,
+            held: false,
+        },
+        &high_pts,
+    );
+    high_sim
+        .advance(GameTime::from_micros(33_333), &high_pts)
+        .unwrap();
+    let cp1 = &high_sim.root().control_points()[CpIndex::new(1).unwrap()];
+    assert!(
+        cp1.forward.dot(Vec3::Z) > 0.999,
+        "expected fallback to input up when beyond m_flMaxTraceLength, got {:?}",
+        cp1.forward
+    );
+}
+
+#[test]
+fn smoke_initiation_model_propagates_center_offset_and_treant_trails_compiles() {
+    let archive = install();
+    let smoke = bridge::compile("particles/items_fx/smoke_initiation.vpcf", archive).unwrap();
+    let mut pts = ControlPoints::default();
+    pts.set_terrain(Arc::new(Ground));
+    pts.set_transform(CpIndex::ORIGIN, Vec3::ZERO, Quat::IDENTITY);
+    pts.complete();
+    let mut sim = CpuParticleSim::new(
+        smoke.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(31).unwrap(),
+            variation: 1,
+            held: true,
+        },
+        &pts,
+    );
+    sim.advance(GameTime::from_micros(300_000), &pts).unwrap();
+    let mut saw_centered_model = false;
+    sim.root().render(|batch| {
+        for s in batch.samples() {
+            if let Primitive::Model { center_offset, .. } = s.primitive
+                && center_offset
+            {
+                saw_centered_model = true;
+            }
+        }
+    });
+    assert!(
+        saw_centered_model,
+        "expected smoke_initiation_model.vpcf to propagate m_bCenterOffset=true"
+    );
+
+    let treant = bridge::compile(
+        "particles/units/heroes/hero_treant/treant_overgrowth_trails.vpcf",
+        archive,
+    )
+    .unwrap();
+    assert!(
+        !treant
+            .coverage
+            .unsupported
+            .keys()
+            .any(|k| k.contains("RandomSecondSequence")),
+        "expected C_INIT_RandomSecondSequence with min>max to compile cleanly, got {:?}",
+        treant.coverage.unsupported
+    );
+}

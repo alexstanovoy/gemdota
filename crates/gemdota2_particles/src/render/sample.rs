@@ -249,6 +249,7 @@ pub enum Primitive {
         playing: Option<Playing>,
         casts_shadow: bool,
         among_siblings: bool,
+        center_offset: bool,
         variables: Variables,
     },
     /// Shines as far as the sample's radius, as strongly as its alpha.
@@ -507,6 +508,7 @@ impl Batch<'_> {
                     rotation: rotation.normalize(),
                     casts_shadow: !extras.shadeless,
                     among_siblings: extras.among_siblings,
+                    center_offset: settings.center_offset,
                     variables: Variables(extras.variables.map(|variable| {
                         let told = |variable: ModelVariable| {
                             let value = at.current.get(variable.value) * variable.scale;

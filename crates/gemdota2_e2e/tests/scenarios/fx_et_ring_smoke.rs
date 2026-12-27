@@ -146,6 +146,8 @@ fn et_recording() -> &'static Recorded {
         settle(&mut et, &mut axe);
 
         // ET at (-250, +150) casts Earth Splitter SE toward (+250, -250): perpendicular to (0,0).
+        // Keep Axe far away and hold ET stationary so hero silhouettes never mask the bare SE
+        // fissure corridor during crack growth (600ms..2500ms).
         setup(
             &mut et,
             Cheat::Teleport {
@@ -159,14 +161,15 @@ fn et_recording() -> &'static Recorded {
                 toward: vec2_stage([250, -250]),
             },
         );
+        let [ax, ay] = on_map(AWAY);
         setup(
             &mut axe,
             Cheat::Teleport {
-                at: vec2_stage([250, -250]),
+                at: Vec2::from_ints(ax, ay),
             },
         );
-        order(&mut et, Action::Stop);
-        order(&mut axe, Action::Stop);
+        order(&mut et, Action::Hold);
+        order(&mut axe, Action::Hold);
         for _ in 0..10 {
             Client::step(&mut et, &mut axe);
         }
@@ -182,7 +185,10 @@ fn et_recording() -> &'static Recorded {
             Action::Cast(slot, Target::Pos(vec2_stage([250, -250]))),
         );
         let ordered = et.frame().header().tick + 1;
-        for _ in 0..135 {
+        for tick in 0..135 {
+            if tick == 20 {
+                order(&mut et, Action::Hold);
+            }
             Client::step(&mut et, &mut axe);
         }
 
@@ -387,6 +393,14 @@ fn all_specs(pack: &Path) -> Vec<FrameSpec> {
             CapturePerspective::Spectator,
         ),
         playback_spec(
+            "et_2500ms",
+            et,
+            pack,
+            Some(2500),
+            et_lead,
+            CapturePerspective::Spectator,
+        ),
+        playback_spec(
             "et_3300ms",
             et,
             pack,
@@ -505,6 +519,88 @@ fn total_draws(effect: &EffectSnapshot) -> u32 {
     effect.draws.iter().map(|d| d.count).sum()
 }
 
+fn subsystem_draws(effects: &[&EffectSnapshot], suffix: &str) -> u32 {
+    effects
+        .iter()
+        .flat_map(|e| &e.draws)
+        .filter(|d| d.system.ends_with(suffix))
+        .map(|d| d.count)
+        .sum()
+}
+
+fn luma_at(rgba: &[u8], i: usize) -> i32 {
+    (i32::from(rgba[i]) * 2 + i32::from(rgba[i + 1]) * 5 + i32::from(rgba[i + 2])) / 8
+}
+
+fn darkened_pixels(
+    before: &[u8],
+    after: &[u8],
+    x_range: std::ops::Range<u32>,
+    y_range: std::ops::Range<u32>,
+    threshold: i32,
+) -> usize {
+    let w = VIEWPORT[0];
+    let mut count = 0usize;
+    for y in y_range {
+        for x in x_range.clone() {
+            let i = ((y * w + x) * 4) as usize;
+            if luma_at(before, i) - luma_at(after, i) >= threshold {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Counts pixels sharply darkened by `MOD2X` fissure cracks along the bare SE corridor starting
+/// past Elder Titan's body (`origin` -> `dir` in screen pixels) and strictly above the bottom HUD
+/// (`y < 860`), splitting the corridor into:
+/// - `center`: within `|perp| <= 36` px of the main fissure ray (`elder_titan_earth_splitter_b`),
+/// - `left` / `right`: lateral flanks (`60 <= |perp| <= 230` px) on each side of the main ray
+///   (`elder_titan_earth_splitter_side_branch_child` branches).
+fn measure_se_fissure_darkening(
+    before: &[u8],
+    after: &[u8],
+    threshold: i32,
+) -> (usize, usize, usize) {
+    let w = VIEWPORT[0];
+    // ET stands motionless at (-250, +150) -> ~(760, 420); ray runs SE through ~(1150, 720).
+    let ox = 760.0_f32;
+    let oy = 420.0_f32;
+    let dx = 390.0_f32;
+    let dy = 300.0_f32;
+    let len = (dx * dx + dy * dy).sqrt();
+    let ux = dx / len;
+    let uy = dy / len;
+    let (mut center, mut left, mut right) = (0usize, 0usize, 0usize);
+    for y in 420..860_u32 {
+        for x in 860..1800_u32 {
+            // Exclude Elder Titan's stationary body/weapon bounding box near (760, 420).
+            if x < 910 && y < 530 {
+                continue;
+            }
+            let rx = x as f32 - ox;
+            let ry = y as f32 - oy;
+            let along = rx * ux + ry * uy;
+            if !(130.0..=900.0).contains(&along) {
+                continue;
+            }
+            let perp = -rx * uy + ry * ux;
+            let i = ((y * w + x) * 4) as usize;
+            if luma_at(before, i) - luma_at(after, i) >= threshold {
+                if perp.abs() <= 36.0 {
+                    center += 1;
+                } else if (60.0..=230.0).contains(&perp) {
+                    left += 1;
+                } else if (-230.0..=-60.0).contains(&perp) {
+                    right += 1;
+                }
+            }
+        }
+    }
+    (center, left, right)
+}
+
 fn luma_diff_pixels(
     before: &[u8],
     after: &[u8],
@@ -616,9 +712,11 @@ fn elder_titan_earth_splitter_cracks_toward_cast_target() {
     let before = &frames["et_before"];
     let crack_600 = &frames["et_0600ms"];
     let crack_1500 = &frames["et_1500ms"];
+    let crack_2500 = &frames["et_2500ms"];
     let detonate = &frames["et_3300ms"];
 
     let splitters_1500 = effects_matching(crack_1500, "elder_titan_earth_splitter");
+    let splitters_2500 = effects_matching(crack_2500, "elder_titan_earth_splitter");
     let cp_ok = splitters_1500.iter().any(|e| {
         let cp0 = e.points[0];
         let cp1 = e.points[1];
@@ -635,31 +733,60 @@ fn elder_titan_earth_splitter_cracks_toward_cast_target() {
         let cp1_dist_origin = (cp1[0] * cp1[0] + cp1[1] * cp1[1]).sqrt();
         total_draws(e) > 0 && (len - 2400.0).abs() < 120.0 && dot > 0.99 && cp1_dist_origin > 1000.0
     });
+    let b_1500 = subsystem_draws(&splitters_1500, "elder_titan_earth_splitter_b.vpcf");
+    let side_1500 = subsystem_draws(
+        &splitters_1500,
+        "elder_titan_earth_splitter_side_branch_child.vpcf",
+    );
+    let b_2500 = subsystem_draws(&splitters_2500, "elder_titan_earth_splitter_b.vpcf");
+    let side_2500 = subsystem_draws(
+        &splitters_2500,
+        "elder_titan_earth_splitter_side_branch_child.vpcf",
+    );
+    // Bare-corridor sharp darkening (threshold=50 isolates MOD2X cracks from soft smoke;
+    // y < 860 excludes the bottom HUD; ET stands stationary at ~(760, 420) and Axe is off-map
+    // so zero hero silhouettes enter the SE corridor).
+    let (center_1500, left_1500, right_1500) =
+        measure_se_fissure_darkening(&before.rgba8, &crack_1500.rgba8, 50);
+    let (center_2500, left_2500, right_2500) =
+        measure_se_fissure_darkening(&before.rgba8, &crack_2500.rgba8, 50);
+    let sw_dark_2500 = darkened_pixels(&before.rgba8, &crack_2500.rgba8, 120..620, 540..860, 50);
+    // At 600ms the fissure has only grown ~20% of its length -> zero stray far-ahead cracks.
+    let far_ahead_600 = darkened_pixels(&before.rgba8, &crack_600.rgba8, 1300..1800, 680..860, 50);
+    let se_3300 = luma_diff_pixels(&before.rgba8, &detonate.rgba8, 860..1750, 480..860, 25);
+    let sw_3300 = luma_diff_pixels(&before.rgba8, &detonate.rgba8, 120..700, 520..860, 25);
+    eprintln!(
+        "ET draws: _b 1500ms={b_1500} 2500ms={b_2500}; _side_branch_child 1500ms={side_1500} 2500ms={side_2500}"
+    );
+    eprintln!(
+        "ET corridor darkening: 1500ms=(center={center_1500}, left={left_1500}, right={right_1500}) \
+         2500ms=(center={center_2500}, left={left_2500}, right={right_2500}) \
+         sw_dark_2500={sw_dark_2500} far_ahead_600={far_ahead_600} detonate=(se={se_3300}, sw={sw_3300})"
+    );
     expect(
         (
             !effects_matching(crack_600, "elder_titan_earth_splitter").is_empty(),
             cp_ok,
+            b_1500 > 0 && b_2500 > b_1500,
+            side_1500 > 0 && side_2500 > side_1500,
         ),
         Expected::contract(
-            "Earth Splitter binds CP1 2400 units along the SE cast ray instead of map origin (0,0,0) with active particle draws",
-            (true, true),
+            "Earth Splitter binds CP1 2400u along the SE cast ray and grows both main fissure (_b) and branching side cracks (_side_branch_child) from 1500ms to 2500ms",
+            (true, true, true, true),
         ),
     );
-
-    // ET is upper-left-center (~760, 390), Axe is SE (~1150, 700), map origin (0,0,0) is SW.
-    let se_1500 = luma_diff_pixels(&before.rgba8, &crack_1500.rgba8, 860..1650, 480..920, 25);
-    let sw_1500 = luma_diff_pixels(&before.rgba8, &crack_1500.rgba8, 120..700, 520..920, 25);
-    let se_3300 = luma_diff_pixels(&before.rgba8, &detonate.rgba8, 860..1650, 480..920, 25);
-    let sw_3300 = luma_diff_pixels(&before.rgba8, &detonate.rgba8, 120..700, 520..920, 25);
+    let flanks_1500 = left_1500 + right_1500;
+    let flanks_2500 = left_2500 + right_2500;
     expect(
         (
-            se_1500 >= 1500 && se_1500 > sw_1500.saturating_mul(4),
-            se_3300 >= 4000 && se_3300 > sw_3300.saturating_mul(3),
-            (se_1500, sw_1500, se_3300, sw_3300).0 >= 1500,
+            center_1500 >= 4_000 && center_2500 >= 4_000,
+            flanks_1500 >= 500 && flanks_2500 >= 2_500 && flanks_2500 > flanks_1500,
+            sw_dark_2500 <= 50 && far_ahead_600 <= 50,
+            se_3300 >= 4_000 && se_3300 > sw_3300.saturating_mul(3),
         ),
         Expected::contract(
-            "rendered crack and detonation illuminate the SE target corridor rather than shooting SW toward map origin",
-            (true, true, true),
+            "bare SE corridor shows sharply darkened main fissure centerline and growing lateral side-branch cracks with zero stray far-ahead or SW cracks, followed by SE detonation",
+            (true, true, true, true),
         ),
     );
 }
@@ -795,6 +922,7 @@ mod chromium {
         let native_map = native_frames();
         let parity_ids = [
             "et_1500ms",
+            "et_2500ms",
             "et_3300ms",
             "ring_before",
             "ring_attack_order",

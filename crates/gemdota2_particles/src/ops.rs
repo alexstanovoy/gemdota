@@ -148,6 +148,7 @@ pub enum PreEmission {
         head: Option<CpIndex>,
         bounds: [Vec3; 2],
         every: Option<f32>,
+        orient: bool,
     },
     /// Puts a point where a way from another meets the ground, facing off it
     /// (`C_OP_SetControlPointToImpactPoint`).
@@ -260,6 +261,17 @@ pub enum PreEmission {
         first: ScalarInput,
         count: ScalarInput,
     },
+    /// Enables children of `group` starting at `first` as the parent's live particle count grows,
+    /// overriding child delays, and optionally stops active children when the count drops
+    /// (`C_OP_EnableChildrenFromParentParticleCount`).
+    EnableChildrenFromParentCount {
+        group: i32,
+        first: usize,
+        count: ScalarInput,
+        disable_children: bool,
+        play_end_cap: bool,
+        destroy_immediately: bool,
+    },
     /// Turns `output`'s forward vector to face `input` (or away from it when `point_away`)
     /// (`C_OP_SetCPOrientationToPointAtCP`).
     SetCpOrientationToPointAtCp {
@@ -357,6 +369,7 @@ impl PreEmission {
             Self::SelectivelyEnableChildren { first, count, .. } => {
                 first.reads().union(count.reads())
             }
+            Self::EnableChildrenFromParentCount { count, .. } => count.reads(),
             Self::SetCpOrientationToPointAtCp {
                 input,
                 output,
@@ -443,6 +456,7 @@ impl PreEmission {
                 head,
                 bounds: [low, high],
                 every,
+                orient,
             } => {
                 let round = every.map_or(0, |every| (cx.system_age / every) as u64);
                 if state.drawn.is_none() || state.round != round {
@@ -453,6 +467,9 @@ impl PreEmission {
                 let place = state.drawn.unwrap_or(*low);
                 let place = head.map_or(place, |head| points[head].transform_point(place));
                 points.write_position(*cp, place);
+                if *orient && let Some(head) = *head {
+                    points.write_orientation(*cp, points[head].orientation);
+                }
             }
             Self::Impact(impact) => return impact.apply(points, state, cx),
             Self::ObjectScale { input, output } => {
@@ -610,7 +627,8 @@ impl PreEmission {
             // Applied per-child in `SystemInstance::step_children` after all pre-emission ops run.
             Self::SetParentControlPointsToChildCp { .. } => {}
             // Read as each child is born, in `SystemInstance::step_children`.
-            Self::SelectivelyEnableChildren { .. } => {}
+            Self::SelectivelyEnableChildren { .. } | Self::EnableChildrenFromParentCount { .. } => {
+            }
             Self::SetCpOrientationToPointAtCp {
                 input,
                 output,
@@ -668,6 +686,7 @@ impl PreEmission {
             | Self::StopAfter { .. }
             | Self::SetParentControlPointsToChildCp { .. }
             | Self::SelectivelyEnableChildren { .. }
+            | Self::EnableChildrenFromParentCount { .. }
             | Self::SetCpOrientationToPointAtCp { .. } => false,
         }
     }

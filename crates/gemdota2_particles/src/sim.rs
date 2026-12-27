@@ -506,6 +506,18 @@ impl SystemInstance {
             .any(|(state, stage)| !state.finished && self.emits(stage.phase, stopped))
     }
 
+    fn is_count_gated_group(&self, group: i32) -> bool {
+        self.definition.pre_emission.iter().any(|stage| {
+            matches!(
+                stage.function,
+                PreEmission::EnableChildrenFromParentCount {
+                    group: selected,
+                    ..
+                } if selected == group
+            )
+        })
+    }
+
     fn finish(&mut self, parent: Option<&ParticlePool>) {
         if self.held || !self.pool.is_empty() || self.children.iter().any(|c| c.active()) {
             return;
@@ -516,7 +528,11 @@ impl SystemInstance {
                     .children
                     .iter()
                     .zip(&self.definition.children)
-                    .any(|(c, s)| c.phase == Phase::Pending && !s.end_cap)
+                    .any(|(c, s)| {
+                        c.phase == Phase::Pending
+                            && !s.end_cap
+                            && !self.is_count_gated_group(c.definition.group)
+                    })
             {
                 return;
             }
@@ -881,22 +897,30 @@ impl SystemInstance {
                     let position = offset.place(&self.points);
                     self.points.write_position(offset.output, position);
                 }
-                Update::OrientToGround { input, output } => {
-                    // Source 2 `C_OP_SetCPOrientationToGroundNormal` traces the terrain around
-                    // `input` and aligns `output`'s forward axis (`+X`) to the ground surface
-                    // normal so `C_OP_NormalLock` tilts ground-aligned sprites flat onto terrain.
+                Update::OrientToGround {
+                    input,
+                    output,
+                    trace_length,
+                    trace_offset,
+                    stops_at_water,
+                } => {
+                    // Source 2 `C_OP_SetCPOrientationToGroundNormal` traces downward from
+                    // `pos.z + m_flTraceOffset` by `m_flMaxTraceLength` (optionally stopping on
+                    // water) and aligns `output`'s forward axis (`+X`) to the hit surface normal.
                     let pos = self.points[*input].pos;
                     let traced = self.points.terrain().and_then(|terrain| {
-                        let start = pos + Vec3::Z * 256.0;
-                        let end = pos - Vec3::Z * 256.0;
-                        match terrain.trace(start, end) {
-                            crate::geometry::Trace::Hit { normal, .. }
-                            | crate::geometry::Trace::Beside { normal, .. } => {
-                                normal.try_normalize()
-                            }
-                            crate::geometry::Trace::Miss | crate::geometry::Trace::Unavailable => {
-                                None
-                            }
+                        let start = pos + Vec3::Z * *trace_offset;
+                        let end = start - Vec3::Z * *trace_length;
+                        let trace = if *stops_at_water {
+                            terrain.trace_to_water(start, end)
+                        } else {
+                            terrain.trace(start, end)
+                        };
+                        match trace {
+                            crate::geometry::Trace::Hit { normal, .. } => normal.try_normalize(),
+                            crate::geometry::Trace::Beside { .. }
+                            | crate::geometry::Trace::Miss
+                            | crate::geometry::Trace::Unavailable => None,
                         }
                     });
                     let normal = traced.unwrap_or(self.points[*input].up);
@@ -1173,7 +1197,81 @@ impl SystemInstance {
             }
             let first = child.phase == Phase::Pending;
             let mut interval = step;
-            if first {
+            let group = child.definition.group;
+            let count_gate = (!spec.end_cap)
+                .then(|| {
+                    self.definition.pre_emission.iter().find(|stage| {
+                        matches!(
+                            stage.function,
+                            PreEmission::EnableChildrenFromParentCount {
+                                group: selected,
+                                ..
+                            } if selected == group
+                        )
+                    })
+                })
+                .flatten();
+            if let Some(gate_stage) = count_gate {
+                let PreEmission::EnableChildrenFromParentCount {
+                    first: first_child,
+                    count,
+                    disable_children,
+                    play_end_cap,
+                    destroy_immediately,
+                    ..
+                } = &gate_stage.function
+                else {
+                    unreachable!();
+                };
+                if !gate_stage.enabled(parent_first, age, end.is_some())
+                    || gate_stage.gate.strength_at(age, &self.points) <= 0.
+                {
+                    if first || step == 0 {
+                        continue;
+                    }
+                } else if !gate_stage.gate.is_fed(&self.points) {
+                    self.counts.skipped += 1;
+                    if first || step == 0 {
+                        continue;
+                    }
+                } else {
+                    let ordinal = self.definition.children[..index]
+                        .iter()
+                        .filter(|c| c.definition.group == group)
+                        .count();
+                    let mut random = particle_random(self.seed, 2, gate_stage.ordinal);
+                    let limit = count.eval(&at, &mut random).floor() as i32;
+                    let cap = if limit < 0 {
+                        usize::MAX
+                    } else {
+                        limit as usize
+                    };
+                    let enabled = self.pool.len().min(cap);
+                    let wanted = ordinal >= *first_child && ordinal - *first_child < enabled;
+                    if first {
+                        if !wanted {
+                            continue;
+                        }
+                        // Starts when its enabling parent particle arrives, overriding `spec.delay`.
+                        interval = 0;
+                    } else if !wanted && *disable_children && child.phase == Phase::Running {
+                        if *destroy_immediately {
+                            child.clear();
+                        }
+                        child.stop(
+                            if *play_end_cap {
+                                Phase::EndCap
+                            } else {
+                                Phase::Draining
+                            },
+                            Some(&self.pool),
+                        );
+                        continue;
+                    } else if step == 0 {
+                        continue;
+                    }
+                }
+            } else if first {
                 let origin = if spec.end_cap {
                     let Some(origin) = self.end_time else {
                         continue;
