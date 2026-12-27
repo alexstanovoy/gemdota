@@ -8,9 +8,12 @@ use super::{
     deterministic_capture::{capture_out_dir, native_harness},
     pack_cache::ensure_dual_pack,
 };
-use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemSlot, Target, Team, UnitKind, UnitView, Vec2};
-use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
-use gemdota2_engine::api::{Action, Input, Phase};
+use dotaoss_proto::{
+    AbilitySlot, Cheat, CheatDamage, DamageKind, HeroId, ItemSlot, Target, Team, UnitKind,
+    UnitView, Vec2,
+};
+use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice, cook_shop_catalog};
+use gemdota2_engine::api::{Action, Input, MatchHud, Phase};
 use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{
     Client, Expected, Server,
@@ -19,8 +22,9 @@ use gemdota2_testkit::{
         EffectSnapshot, FrameCapture, FrameSpec, NativeHarness, ParityPolicy, WebHarness,
         compare_captures, save_comparison_artifacts, save_png, spells::STAGE, world_actors::on_map,
     },
-    expect, resolve_dota_dir,
+    expect, panorama, resolve_dota_dir,
 };
+use gemdota2_ui::{DocumentId, Image, TextureId, UiTime, Viewport};
 use std::{
     collections::BTreeMap,
     fs,
@@ -35,16 +39,26 @@ const FRAMES_PER_TICK: u8 = 2;
 fn pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
-        let heroes = ["npc_dota_hero_enigma", "npc_dota_hero_axe"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let heroes = [
+            "npc_dota_hero_enigma",
+            "npc_dota_hero_axe",
+            "npc_dota_hero_undying",
+            "npc_dota_hero_pugna",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let mut options = CookOptions::for_map(
             resolve_dota_dir(),
             MapChoice::Dota,
             HeroSelection::List(heroes),
         );
-        for tpl in ["npc_dota_observer_wards", "npc_dota_sentry_wards"] {
+        for tpl in [
+            "npc_dota_observer_wards",
+            "npc_dota_sentry_wards",
+            "npc_dota_unit_tombstone4",
+            "npc_dota_pugna_nether_ward",
+        ] {
             options.extra_templates.insert(tpl.to_owned());
         }
         for item in [
@@ -227,6 +241,88 @@ fn wards_recording() -> &'static WardsRecording {
         drop(server);
         WardsRecording {
             replay: fs::read(&path).expect("read wards replay"),
+            ready_tick,
+        }
+    })
+}
+
+fn tombstone_and_nether_ward_recording() -> &'static WardsRecording {
+    static REC: OnceLock<WardsRecording> = OnceLock::new();
+    REC.get_or_init(|| {
+        let scratch = Scratch::new("tombstone_and_nether_ward");
+        let path = scratch.join("match.drp");
+        let server = Server::solo_cheats_recording(path.clone());
+        let [mut undying, mut pugna] = server.playing([
+            hero_id("npc_dota_hero_undying"),
+            hero_id("npc_dota_hero_pugna"),
+        ]);
+
+        setup(&mut undying, Cheat::StartGame);
+        setup(&mut undying, Cheat::AllVision { on: true });
+        setup(&mut undying, Cheat::CreepSpawning { on: false });
+        setup(&mut undying, Cheat::TimeOfDay { night: false });
+        setup(&mut undying, Cheat::Levels { count: 24 });
+        setup(&mut undying, Cheat::MaxAbilities);
+        setup(&mut pugna, Cheat::Levels { count: 24 });
+        setup(&mut pugna, Cheat::MaxAbilities);
+        setup(
+            &mut undying,
+            Cheat::Teleport {
+                at: vec2_stage([-220, -240]),
+            },
+        );
+        setup(
+            &mut pugna,
+            Cheat::Teleport {
+                at: vec2_stage([220, -240]),
+            },
+        );
+        order(&mut undying, Action::Hold);
+        order(&mut pugna, Action::Hold);
+        settle(&mut undying, &mut pugna, 8);
+
+        let tomb_slot = slot_of(
+            unit_by_key(&mut undying, "npc_dota_hero_undying"),
+            "undying_tombstone",
+        );
+        let ward_slot = slot_of(
+            unit_by_key(&mut pugna, "npc_dota_hero_pugna"),
+            "pugna_nether_ward",
+        );
+        order(
+            &mut undying,
+            Action::Cast(tomb_slot, Target::Pos(vec2_stage([-110, 0]))),
+        );
+        order(
+            &mut pugna,
+            Action::Cast(ward_slot, Target::Pos(vec2_stage([110, 0]))),
+        );
+        settle(&mut undying, &mut pugna, 75);
+
+        let snap = undying.frame().snapshot();
+        let has_tomb = snap
+            .units
+            .iter()
+            .any(|u| u.template.and_then(|t| t.key()) == Some("npc_dota_unit_tombstone4"));
+        let has_ward = snap
+            .units
+            .iter()
+            .any(|u| u.template.and_then(|t| t.key()) == Some("npc_dota_pugna_nether_ward"));
+        if !(has_tomb && has_ward) {
+            panic!(
+                "expected Tombstone4 and Nether Ward spawned (tomb={has_tomb}, ward={has_ward})"
+            );
+        }
+        let ready_tick = undying.frame().header().tick;
+        settle(&mut undying, &mut pugna, 8);
+
+        undying.act(Input::Leave);
+        pugna.act(Input::EndTurn);
+        undying.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        drop([undying, pugna]);
+        drop(server);
+        WardsRecording {
+            replay: fs::read(&path).expect("read summons replay"),
             ready_tick,
         }
     })
@@ -468,6 +564,7 @@ fn tick_spec(
 fn all_specs(pack: &Path) -> Vec<FrameSpec> {
     let wards = wards_recording();
     let ch = channel_recording();
+    let summons = tombstone_and_nether_ward_recording();
     let ward_lead = wards.ready_tick.saturating_sub(LEAD_TICKS);
     let ch_lead = ch.bh_early_tick.saturating_sub(LEAD_TICKS + 15);
     vec![
@@ -559,6 +656,24 @@ fn all_specs(pack: &Path) -> Vec<FrameSpec> {
             ch.meteor_done_tick,
             ch.meteor_tick.saturating_sub(LEAD_TICKS + 15),
             CapturePerspective::Radiant,
+            0,
+        ),
+        tick_spec(
+            "tombstone_and_nether_ward",
+            &summons.replay,
+            pack,
+            summons.ready_tick,
+            summons.ready_tick.saturating_sub(68),
+            CapturePerspective::Spectator,
+            0,
+        ),
+        tick_spec(
+            "channel_spec_unselected",
+            &ch.replay,
+            pack,
+            ch.bh_early_tick,
+            ch.bh_early_tick.saturating_sub(LEAD_TICKS + 15),
+            CapturePerspective::Spectator,
             0,
         ),
     ]
@@ -760,6 +875,269 @@ fn channel_bar_renders_advances_and_hides_for_abilities_tp_and_items() {
         Expected::contract(
             "stock DOTAChannelBar renders, shrinks smoothly right-to-left, and hides cleanly on cancel/completion for Black Hole, TP Scroll, and Meteor Hammer",
             (true, true, true, true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn tombstone_and_nether_ward_emit_exact_single_ambient_fx() {
+    let frames = native_frames();
+    let frame = &frames["tombstone_and_nether_ward"];
+    let tomb_fx = effects_matching(frame, "undying_tombstone_ambient.vpcf");
+    let ward_fx = effects_matching(frame, "pugna_ward_ambient.vpcf");
+    let tomb_draws: u32 = tomb_fx.iter().map(|e| total_draws(e)).sum();
+    let ward_draws: u32 = ward_fx.iter().map(|e| total_draws(e)).sum();
+    expect(
+        (tomb_fx.len(), tomb_draws > 0, ward_fx.len(), ward_draws > 0),
+        Expected::contract(
+            "Undying Tombstone spawns exactly 1 live undying_tombstone_ambient.vpcf and Pugna Nether Ward spawns exactly 1 live pugna_ward_ambient.vpcf",
+            (1, true, 1, true),
+        ),
+    );
+}
+
+fn mount_channel_hud() -> MatchHud {
+    let fixture = panorama::install();
+    let stock = fixture.mount(
+        DocumentId::new(97).expect("doc id"),
+        Viewport::new(1920, 1080).expect("viewport"),
+        UiTime::ZERO,
+    );
+    let catalog = cook_shop_catalog(
+        &fixture.read("scripts/shops.txt").expect("shops.txt"),
+        &fixture.read("scripts/npc/items.txt").expect("items.txt"),
+        &fixture
+            .read("scripts/npc/neutral_items.txt")
+            .expect("neutral_items.txt"),
+        &fixture
+            .read("scripts/npc/npc_ability_ids.txt")
+            .expect("npc_ability_ids.txt"),
+    )
+    .expect("shop catalog");
+    let mut hud = MatchHud::with_shop(stock, 8, 16, &catalog, |_| None).expect("MatchHud");
+    let dummy = Image::loaded(TextureId::new(1).expect("tex"), [64, 64]).expect("img");
+    hud.set_art(Default::default(), Default::default(), Some(dummy));
+    hud
+}
+
+fn channel_bar_state(hud: &MatchHud) -> (bool, Option<String>) {
+    let host = hud.hud().channel_bar_panel();
+    let visible = hud.ui().panel(host).expect("ChannelBar").geometry.visible;
+    let label_id = hud
+        .ui()
+        .resolve(host, "ChannelBarLabel")
+        .expect("ChannelBarLabel");
+    let text = hud.ui().panel(label_id).expect("label panel").text.clone();
+    (visible, text)
+}
+
+#[test]
+fn channel_bar_covers_pulverize_enemy_ranked_channels_dead_local_hero_death_reselect_and_free_camera()
+ {
+    let server = Server::demo();
+    let [mut pb, mut ss] = server.playing([
+        hero_id("npc_dota_hero_primal_beast"),
+        hero_id("npc_dota_hero_shadow_shaman"),
+    ]);
+    let center = Vec2::from_ints(7600, 7600);
+    let offset = |dx: i32, dy: i32| Vec2::from_ints(7600 + dx, 7600 + dy);
+
+    setup(&mut pb, Cheat::StartGame);
+    setup(&mut pb, Cheat::AllVision { on: true });
+    setup(&mut pb, Cheat::CreepSpawning { on: false });
+    setup(&mut pb, Cheat::Wtf { on: true });
+    setup(&mut pb, Cheat::Levels { count: 24 });
+    setup(&mut pb, Cheat::MaxAbilities);
+    setup(&mut ss, Cheat::Levels { count: 24 });
+    setup(&mut ss, Cheat::MaxAbilities);
+    setup(&mut pb, Cheat::Teleport { at: center });
+    setup(&mut ss, Cheat::Teleport { at: offset(160, 0) });
+    order(&mut pb, Action::Hold);
+    order(&mut ss, Action::Hold);
+    settle(&mut pb, &mut ss, 10);
+
+    let mut rad_hud = mount_channel_hud();
+    let mut dire_hud = mount_channel_hud();
+    let bind = |hud: &mut MatchHud, client: &mut Client| -> (bool, Option<String>) {
+        let now = client.now();
+        let snap = client.app().snapshot(now);
+        hud.bind(&snap, MatchHud::NO_QUOTES).expect("bind hud");
+        channel_bar_state(hud)
+    };
+
+    // 1. Primal Beast Pulverize (`channel_time = 2.3s`, no `data.channel` slice) displays a bar
+    //    with `ceil(seconds * 10)` label, and reselecting non-channeling enemy hides it.
+    let pb_id = unit_by_key(&mut pb, "npc_dota_hero_primal_beast").id;
+    let ss_id = unit_by_key(&mut pb, "npc_dota_hero_shadow_shaman").id;
+    let pulv_slot = slot_of(
+        unit_by_key(&mut pb, "npc_dota_hero_primal_beast"),
+        "primal_beast_pulverize",
+    );
+    order(&mut pb, Action::Cast(pulv_slot, Target::Unit(ss_id)));
+    let mut pulv_shown = false;
+    let mut pulv_label = None;
+    for _ in 0..30 {
+        Client::step(&mut pb, &mut ss);
+        if unit_by_key(&mut pb, "npc_dota_hero_primal_beast")
+            .channel
+            .is_some()
+        {
+            let (vis, txt) = bind(&mut rad_hud, &mut pb);
+            pulv_shown = vis;
+            pulv_label = txt;
+            break;
+        }
+    }
+    // Reselect non-channeling Shadow Shaman -> bar hides; reselect Primal Beast -> bar returns.
+    let stamp = pb.frame().presented();
+    pb.act(Input::Select(stamp, ss_id));
+    let (reselect_hidden_vis, _) = bind(&mut rad_hud, &mut pb);
+    pb.act(Input::Select(stamp, pb_id));
+    let (reselect_restored_vis, _) = bind(&mut rad_hud, &mut pb);
+    order(&mut pb, Action::Stop);
+    settle(&mut pb, &mut ss, 8);
+
+    // 2. Enemy rank-4 Shadow Shaman Shackles (`level = None` on Radiant view): Dire's own HUD
+    //    shows the 4.2s channel bar, while Radiant inspecting enemy Shadow Shaman hides it
+    //    instead of guessing rank 1 (2.4s) and sitting stuck at `0.0s`.
+    setup(&mut pb, Cheat::Refresh);
+    setup(&mut ss, Cheat::Refresh);
+    setup(&mut pb, Cheat::Teleport { at: center });
+    setup(&mut ss, Cheat::Teleport { at: offset(240, 0) });
+    settle(&mut pb, &mut ss, 6);
+    let shackles_slot = slot_of(
+        unit_by_key(&mut ss, "npc_dota_hero_shadow_shaman"),
+        "shadow_shaman_shackles",
+    );
+    order(&mut ss, Action::Cast(shackles_slot, Target::Unit(pb_id)));
+    let mut enemy_ranked_hidden_whole_time = true;
+    let mut dire_saw_over_3s = false;
+    let mut saw_shackles_past_rank1 = false;
+    let stamp_sel = pb.frame().presented();
+    pb.act(Input::Select(stamp_sel, ss_id));
+    for _ in 0..105 {
+        Client::step(&mut pb, &mut ss);
+        if let Some(ch) = unit_by_key(&mut ss, "npc_dota_hero_shadow_shaman").channel {
+            let (dire_vis, dire_txt) = bind(&mut dire_hud, &mut ss);
+            let (rad_vis, _) = bind(&mut rad_hud, &mut pb);
+            if dire_vis
+                && dire_txt.as_deref().is_some_and(|t| {
+                    t.starts_with("Channeling 4.") || t.starts_with("Channeling 3.")
+                })
+            {
+                dire_saw_over_3s = true;
+            }
+            if rad_vis {
+                enemy_ranked_hidden_whole_time = false;
+            }
+            // Past rank-1 duration (2.4s = 72 ticks) proves it really is a rank-4 channel.
+            if ch.elapsed.count() > 75 {
+                saw_shackles_past_rank1 = true;
+                break;
+            }
+        }
+    }
+    order(&mut ss, Action::Stop);
+    settle(&mut pb, &mut ss, 6);
+
+    // 3. Dead local hero inspecting a living channeling ally still sees the ally's bar, AND
+    //    killing that channeling ally hides the bar immediately.
+    setup(
+        &mut pb,
+        Cheat::CreateHero {
+            hero: hero_id("npc_dota_hero_enigma"),
+            enemy: false,
+            at: offset(0, 220),
+        },
+    );
+    settle(&mut pb, &mut ss, 6);
+    let enigma_id = unit_by_key(&mut pb, "npc_dota_hero_enigma").id;
+    let stamp_en = pb.frame().presented();
+    pb.act(Input::Select(stamp_en, enigma_id));
+    order(
+        &mut pb,
+        Action::UnitCheat {
+            cheat: Cheat::Levels { count: 24 },
+            skip_own_hero: true,
+        },
+    );
+    order(
+        &mut pb,
+        Action::UnitCheat {
+            cheat: Cheat::MaxAbilities,
+            skip_own_hero: true,
+        },
+    );
+    settle(&mut pb, &mut ss, 6);
+    let bh_slot = slot_of(
+        unit_by_key(&mut pb, "npc_dota_hero_enigma"),
+        "enigma_black_hole",
+    );
+    order(
+        &mut pb,
+        Action::Cast(bh_slot, Target::Pos(offset(160, 220))),
+    );
+    for _ in 0..30 {
+        Client::step(&mut pb, &mut ss);
+        if unit_by_key(&mut pb, "npc_dota_hero_enigma")
+            .channel
+            .is_some()
+        {
+            break;
+        }
+    }
+    // Kill local hero Primal Beast while inspecting living channeling ally Enigma.
+    let kill = |attacker: &mut Client, target: dotaoss_proto::EntityId| {
+        let hit = CheatDamage::new(CheatDamage::MAX).expect("max cheat damage");
+        for _ in 0..8 {
+            setup(
+                attacker,
+                Cheat::Damage {
+                    target: Target::Unit(target),
+                    amount: hit,
+                    kind: DamageKind::Pure,
+                },
+            );
+        }
+    };
+    kill(&mut ss, pb_id);
+    settle(&mut pb, &mut ss, 4);
+    let local_is_dead = pb
+        .frame()
+        .players()
+        .iter()
+        .any(|p| p.hero == hero_id("npc_dota_hero_primal_beast") && !p.respawn_left.is_zero());
+    let (dead_local_sees_ally_bar, _) = bind(&mut rad_hud, &mut pb);
+
+    // Now kill the channeling Enigma -> channel bar must hide immediately on death.
+    kill(&mut ss, enigma_id);
+    settle(&mut pb, &mut ss, 4);
+    let (hidden_on_channeler_death, _) = bind(&mut rad_hud, &mut pb);
+
+    // 4. Free-camera Spectator hides the channel bar while unselected.
+    let spec_frame = &native_frames()["channel_spec_unselected"];
+    let spec_unselected_border = channel_bar_border_pixels(&spec_frame.rgba8);
+    let (spec_unselected_fill, _, _) = channel_bar_fill_span(&spec_frame.rgba8);
+
+    pb.act(Input::Leave);
+    ss.act(Input::EndTurn);
+    pb.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+
+    expect(
+        (
+            pulv_shown,
+            pulv_label
+                .as_deref()
+                .is_some_and(|t| t.starts_with("Channeling 2.")),
+            !reselect_hidden_vis && reselect_restored_vis,
+            dire_saw_over_3s && saw_shackles_past_rank1 && enemy_ranked_hidden_whole_time,
+            local_is_dead && dead_local_sees_ally_bar,
+            !hidden_on_channeler_death,
+            spec_unselected_border == 0 && spec_unselected_fill < 40,
+        ),
+        Expected::contract(
+            "DOTAChannelBar renders Pulverize, hides enemy unknown-rank Shackles instead of emptying early, stays visible when dead local hero inspects living ally, hides on death/reselect, and stays hidden in unselected free-camera Spectator",
+            (true, true, true, true, true, true, true),
         ),
     );
 }

@@ -1203,16 +1203,15 @@ impl MatchHud {
         let local_hero_dead = local_player.is_some_and(|p| !p.respawn_left.is_zero());
         // Match Dota 7029 `CDOTA_Hud_ChannelBar`: only show for an explicitly selected unit, a
         // local/focused player hero, or team-perspective playback — never for an unselected
-        // free-camera spectator (`GetLocalPlayerPortraitUnit()` returns null).
+        // free-camera spectator (`GetLocalPlayerPortraitUnit()` returns null). `channel_bar()`
+        // itself checks `actor.hp > 0`, so a dead local hero inspecting a living channeling ally
+        // still sees that ally's channel bar.
         let channel_unit = selected_obs.or_else(|| {
             (local_player.is_some() || snap.viewpoint.focus.is_some())
                 .then_some(unit)
                 .flatten()
         });
-        let channel_bar = (!unit_dead)
-            .then_some(channel_unit)
-            .flatten()
-            .and_then(|actor| self.channel_bar(frame, actor, hz));
+        let channel_bar = channel_unit.and_then(|actor| self.channel_bar(frame, actor, hz));
         let facts = hud::HudFacts {
             tooltip: tip.as_ref(),
             shop,
@@ -1299,35 +1298,9 @@ impl MatchHud {
         if actor.hp <= 0 || hz == 0 {
             return None;
         }
-        // 1. Channeled hero abilities and map objective channels (`ability_capture`,
-        //    `ability_lamp_use`, `twin_gate_portal_warp`).
-        if let Some(ch) = actor.channel {
-            let level = actor
-                .abilities
-                .iter()
-                .find(|a| a.id == ch.ability)
-                .and_then(|a| a.level)
-                .unwrap_or(1);
-            let total_ms = dotaoss_core::ability_channel_time(ch.ability, level)
-                .map(|ms| ms.0)
-                .filter(|&ms| ms > 0)
-                .or_else(|| {
-                    let def = dotaoss_core::ability_def(ch.ability)?;
-                    (def.duration > 0)
-                        .then(|| (u64::from(def.duration) * 1000 / u64::from(hz)) as u32)
-                })?;
-            let elapsed_ms =
-                (u64::from(ch.elapsed.count()) * 1000 / u64::from(hz)).min(u64::from(total_ms));
-            let remaining_ms = u64::from(total_ms).saturating_sub(elapsed_ms);
-            let progress = Ratio::fraction(remaining_ms as u32, total_ms).unwrap_or(Ratio::ZERO);
-            let remaining_tenths = ((remaining_ms + 50) / 100).min(u64::from(u16::MAX)) as u16;
-            return Some(hud::ChannelBar {
-                icon: self.ability_icons.get(&ch.ability).cloned(),
-                progress,
-                remaining_tenths,
-            });
-        }
-        // 2. Town Portal Scroll / Boots of Travel teleports (`WorldView.teleports`).
+        // 1. Active teleports (`WorldView.teleports` — covers Town Portal Scroll, Boots of Travel,
+        //    and Tinker Keen Teleport with server-authoritative `ticks_total` and `ticks_left`,
+        //    including Outpost 4s vs Tower 3s and talent bonuses).
         if let Some(slot) = actor.owner
             && frame
                 .players()
@@ -1337,56 +1310,52 @@ impl MatchHud {
                 tp.slot == slot && tp.ticks_total.count() > 0 && tp.ticks_left.count() > 0
             })
         {
-            let total_ticks = tp.ticks_total.count();
-            let left_ticks = tp.ticks_left.count().min(total_ticks);
-            let progress = Ratio::fraction(left_ticks, total_ticks).unwrap_or(Ratio::ZERO);
-            let remaining_ms = u64::from(left_ticks) * 1000 / u64::from(hz);
-            let remaining_tenths = ((remaining_ms + 50) / 100).min(u64::from(u16::MAX)) as u16;
-            let tp_item = actor
-                .town_portal
-                .as_ref()
-                .map(|tp_slot| tp_slot.id)
+            let total_ms = u64::from(tp.ticks_total.count()) * 1000 / u64::from(hz);
+            let remaining_ms = u64::from(tp.ticks_left.count()) * 1000 / u64::from(hz);
+            let icon = actor
+                .channel
+                .and_then(|ch| self.ability_icons.get(&ch.ability).cloned())
                 .or_else(|| {
-                    dotaoss_core::ITEMS
-                        .iter()
-                        .find(|def| matches!(def.effect, dotaoss_core::UseSpec::Teleport(_)))
-                        .map(|def| def.id)
+                    teleport_item_id(actor).and_then(|id| self.item_icons.get(&id).cloned())
                 });
-            return Some(hud::ChannelBar {
-                icon: tp_item.and_then(|id| self.item_icons.get(&id).cloned()),
-                progress,
-                remaining_tenths,
-            });
+            return make_channel_bar(icon, remaining_ms, total_ms);
         }
-        // 3. Channeled active items (e.g. Meteor Hammer, Starforge, Forager's Kit).
+        // 2. Channeled hero abilities and hidden map objective channels (`ability_capture`,
+        //    `ability_lamp_use`, `twin_gate_portal_warp`).
+        if let Some(ch) = actor.channel {
+            let total_ms = ability_channel_total_ms(frame, actor, ch.ability, hz)?;
+            let elapsed_ms = u64::from(ch.elapsed.count()) * 1000 / u64::from(hz);
+            // Hide instead of sitting stuck at 0.0s if an undisclosed modifier/resistance extended
+            // the channel beyond the resolved duration.
+            if elapsed_ms > total_ms {
+                return None;
+            }
+            return make_channel_bar(
+                self.ability_icons.get(&ch.ability).cloned(),
+                total_ms - elapsed_ms,
+                total_ms,
+            );
+        }
+        // 3. Channeled active items (e.g. Meteor Hammer, Forager's Kit). `UnitView.active_item` is
+        //    only populated on own-side live matches (redacted for enemies and absent in converted
+        //    replays; tracked in DOTAOSS-NEEDS.md).
         if let Some(phase) = actor.action_phase
             && phase.phase == dotaoss_proto::UnitActionPhase::Channel
             && let Some(item_slot) = actor.active_item
         {
-            let item_id = if item_slot == dotaoss_proto::ItemSlot::TOWN_PORTAL {
-                actor.town_portal.as_ref().map(|i| i.id)
-            } else if item_slot == dotaoss_proto::ItemSlot::NEUTRAL {
-                actor.neutral.as_ref().map(|n| n.artifact)
-            } else {
-                actor
-                    .items
-                    .get(usize::from(item_slot.index()))
-                    .and_then(|held| held.as_ref().map(|i| i.id))
-            }?;
-            let total_ms = dotaoss_core::item_channel_time(item_id)
-                .map(|ms| ms.0)
-                .filter(|&ms| ms > 0)?;
+            let item_id = active_item_id(actor, item_slot)?;
+            let total_ms = u64::from(
+                dotaoss_core::item_channel_time(item_id)
+                    .map(|ms| ms.0)
+                    .filter(|&ms| ms > 0)?,
+            );
             let elapsed_ticks = phase.elapsed.count() / dotaoss_core::BEATS_PER_TICK;
-            let elapsed_ms =
-                (u64::from(elapsed_ticks) * 1000 / u64::from(hz)).min(u64::from(total_ms));
-            let remaining_ms = u64::from(total_ms).saturating_sub(elapsed_ms);
-            let progress = Ratio::fraction(remaining_ms as u32, total_ms).unwrap_or(Ratio::ZERO);
-            let remaining_tenths = ((remaining_ms + 50) / 100).min(u64::from(u16::MAX)) as u16;
-            return Some(hud::ChannelBar {
-                icon: self.item_icons.get(&item_id).cloned(),
-                progress,
-                remaining_tenths,
-            });
+            let elapsed_ms = u64::from(elapsed_ticks) * 1000 / u64::from(hz);
+            return make_channel_bar(
+                self.item_icons.get(&item_id).cloned(),
+                total_ms.saturating_sub(elapsed_ms),
+                total_ms,
+            );
         }
         None
     }
@@ -3046,4 +3015,157 @@ fn score_rows(
         }
     }
     Ok(())
+}
+
+/// Build a stock `DOTAChannelBar` payload from `(remaining_ms, total_ms)`.
+/// Matches build 7029 `CDOTA_Hud_ChannelBar::Update` (`ceil(seconds * 10)`).
+fn make_channel_bar(
+    icon: Option<Image>,
+    remaining_ms: u64,
+    total_ms: u64,
+) -> Option<hud::ChannelBar> {
+    let total = u32::try_from(total_ms).ok().filter(|&ms| ms > 0)?;
+    let clamped = remaining_ms.min(total_ms);
+    let progress = Ratio::fraction(clamped as u32, total).unwrap_or(Ratio::ZERO);
+    let remaining_tenths = clamped.div_ceil(100).min(u64::from(u16::MAX)) as u16;
+    Some(hud::ChannelBar {
+        icon,
+        progress,
+        remaining_tenths,
+    })
+}
+
+fn teleport_item_id(actor: &UnitView) -> Option<ItemId> {
+    actor
+        .town_portal
+        .as_ref()
+        .map(|tp_slot| tp_slot.id)
+        .or_else(|| {
+            dotaoss_core::ITEMS
+                .iter()
+                .find(|def| matches!(def.effect, dotaoss_core::UseSpec::Teleport(_)))
+                .map(|def| def.id)
+        })
+}
+
+fn active_item_id(actor: &UnitView, slot: ItemSlot) -> Option<ItemId> {
+    if slot == ItemSlot::TOWN_PORTAL {
+        actor.town_portal.as_ref().map(|i| i.id)
+    } else if slot == ItemSlot::NEUTRAL {
+        actor.neutral.as_ref().map(|n| n.artifact)
+    } else {
+        actor
+            .items
+            .get(usize::from(slot.index()))
+            .and_then(|held| held.as_ref().map(|i| i.id))
+    }
+}
+
+/// Resolve total channel duration in milliseconds for `actor` channeling `ability` using
+/// `dotaoss_core` ability values, `HeroBonusContext` (Scepter/Shard/talents), and `def.duration`.
+/// Returns `None` when `AbilityView.level` is redacted on an enemy unit and the channel duration
+/// varies by rank (hiding the bar instead of guessing rank 1).
+fn ability_channel_total_ms(
+    frame: &WorldFrame<'_>,
+    actor: &UnitView,
+    ability: AbilityId,
+    hz: u32,
+) -> Option<u64> {
+    let def = dotaoss_core::ability_def(ability)?;
+    let known_level = actor
+        .abilities
+        .iter()
+        .find(|a| a.id == ability)
+        .and_then(|a| a.level);
+    let rank = usize::from(known_level.unwrap_or(1).saturating_sub(1));
+    let mut bonus = tooltip::HeroBonusContext::of_unit(frame, actor);
+    if !bonus.has_scepter
+        && actor
+            .items
+            .iter()
+            .flatten()
+            .any(|it| it.id == dotaoss_core::SCEPTER_ITEM)
+    {
+        bonus.has_scepter = true;
+    }
+
+    if let Some(data) = dotaoss_core::ability_data(def.key) {
+        if let Some(val) = ["AbilityChannelTime", "channel_time", "channel_duration"]
+            .into_iter()
+            .find_map(|k| data.find(k))
+        {
+            let varies = val.levels.len() > 1 && val.levels.iter().any(|v| *v != val.levels[0]);
+            if known_level.is_none() && varies {
+                return None;
+            }
+            let mut dec = bonus.value(val, rank);
+            // Abilities that only channel when Scepter is held (e.g. `AbilityChannelTime` = `[0;
+            // scepter set 6]`) can only appear in `UnitView.channel` while Scepter is active even
+            // if `PlayerView.scepter_active` is redacted on the opposing side.
+            if dec.0 <= 0
+                && !bonus.has_scepter
+                && val
+                    .bonuses
+                    .iter()
+                    .any(|&(k, _)| k.starts_with(dotaoss_core::SCEPTER_BONUS))
+            {
+                let mut with_scepter = bonus;
+                with_scepter.has_scepter = true;
+                dec = with_scepter.value(val, rank);
+            }
+            if dec.0 > 0 {
+                return Some(u64::from(dec.secs().0));
+            }
+        }
+        if !data.channel.is_empty() {
+            let varies =
+                data.channel.len() > 1 && data.channel.iter().any(|v| *v != data.channel[0]);
+            if known_level.is_none() && varies {
+                return None;
+            }
+            let base = dotaoss_core::edda_value(data.channel.len(), rank, |r| {
+                i64::from(
+                    data.channel
+                        .get(r)
+                        .or_else(|| data.channel.last())
+                        .copied()
+                        .unwrap_or(dotaoss_core::Ms(0))
+                        .0,
+                )
+            });
+            let mut ms = u64::try_from(base.max(0)).ok()?;
+            if let Some(scepter_bonus) = data.find("scepter_bonus_duration") {
+                let extra = bonus.value(scepter_bonus, rank).0.max(0);
+                ms = ms.saturating_add(extra as u64);
+            }
+            if ms > 0 {
+                return Some(ms);
+            }
+        }
+    }
+    (def.duration > 0).then(|| u64::from(def.duration) * 1000 / u64::from(hz))
+}
+
+#[cfg(test)]
+mod channel_bar_tests {
+    use super::*;
+
+    #[test]
+    fn make_channel_bar_rounds_remaining_tenths_with_ceil() {
+        for (remaining_ms, total_ms, expected_tenths) in [
+            (2400, 3000, 24),
+            (2301, 3000, 24),
+            (2300, 3000, 23),
+            (33, 3000, 1),
+            (1, 3000, 1),
+            (0, 3000, 0),
+        ] {
+            let bar = make_channel_bar(None, remaining_ms, total_ms).expect("valid channel bar");
+            assert_eq!(
+                bar.remaining_tenths, expected_tenths,
+                "remaining_ms={remaining_ms} should ceil to {expected_tenths} tenths"
+            );
+        }
+        assert!(make_channel_bar(None, 100, 0).is_none());
+    }
 }
