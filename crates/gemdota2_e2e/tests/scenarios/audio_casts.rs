@@ -1248,6 +1248,91 @@ fn ethereal_blade_and_sibling_homing_items_sound_at_cast_silence_in_flight_and_i
 }
 
 #[test]
+fn ethereal_blade_impact_into_fog_of_war_is_silent_for_caster_side() {
+    let mut duel = Duel::new(HeroId::SVEN, &["item_ethereal_blade"]);
+    duel.cheat(0, Cheat::AllVision { on: false });
+    // Night vision (800u hero / 800u T1 tower) keeps Radiant mid T1 at (7982, 7984) well outside
+    // the river fight (1744u away), while Sven at (8716, 9216) and Pudge at PLACE (9216, 9216)
+    // share flat river elevation 500u apart (~12 ticks Ethereal Blade flight time).
+    duel.cheat(0, Cheat::TimeOfDay { night: true });
+    let radiant_base = Vec2::from_ints(2648, 2664);
+    duel.cheat(
+        0,
+        Cheat::Teleport {
+            at: Vec2::from_ints(8716, 9216),
+        },
+    );
+    duel.cheat(
+        1,
+        Cheat::Teleport {
+            at: Vec2::from_ints(PLACE[0], PLACE[1]),
+        },
+    );
+    duel.give(0, Order::Hold);
+    duel.give(1, Order::Hold);
+    duel.wait(8);
+
+    // Sven casts Ethereal Blade on Pudge, then Sven teleports back to Radiant base as soon as the
+    // missile launches (so it is NOT disjointed and still hits Pudge, while Radiant loses vision).
+    let mut teleported = false;
+    let mut pudge_hidden_during_flight = false;
+    let (track, end) = duel.follow(
+        0,
+        45,
+        &[(1, "item_ethereal_blade", Aim::Foe)],
+        |_tick, _, sven_client| {
+            let (has_proj, pudge_vis, stamp) = {
+                let frame = sven_client.frame();
+                let snap = frame.snapshot();
+                (
+                    !snap.projectiles.is_empty(),
+                    snap.units.iter().any(|u| u.hero == Some(HeroId::PUDGE)),
+                    frame.presented(),
+                )
+            };
+            if !teleported && has_proj {
+                sven_client.act(Input::Play(
+                    stamp,
+                    Order::Setup(Cheat::Teleport { at: radiant_base }),
+                ));
+                teleported = true;
+            }
+            if teleported && !pudge_vis {
+                pudge_hidden_during_flight = true;
+            }
+        },
+    );
+    let pudge_took_ethereal_hit = duel.clients[1]
+        .frame()
+        .hero(SlotId::of::<1>())
+        .is_some_and(|pudge| pudge.observation().hp < pudge.observation().max_hp);
+    let names: Vec<String> = started_timeline(&duel.bank, &track)
+        .into_iter()
+        .map(|(n, _, _)| n)
+        .collect();
+    let ((_, loud), endless) = take(&duel.bank, &duel.media, &track, end);
+    expect(
+        (
+            pudge_hidden_during_flight,
+            pudge_took_ethereal_hit,
+            names,
+            loud,
+            endless,
+        ),
+        Expected::contract(
+            "caster's team losing vision of Ethereal Blade target mid-flight hears only Activate and never leaks Target impact in fog",
+            (
+                true,
+                true,
+                vec!["DOTA_Item.EtherealBlade.Activate".to_owned()],
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+}
+
+#[test]
 fn sibling_active_and_proc_items_match_stock_ally_enemy_and_proc_cues() {
     let mut duel = Duel::new(
         HeroId::LION,

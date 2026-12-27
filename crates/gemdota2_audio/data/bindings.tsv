@@ -119,7 +119,6 @@ unresolved	item_pyrrhic_cloak	DOTA_Item.Buckler.Activate	3525
 item	item_riftshadow_prism	riftshadow_prism	3526
 item	item_rippers_lash	item_rippers_lash.cast	3527
 item	item_rod_of_atos	DOTA_Item.RodOfAtos.Cast	3528
-outcome	item_rod_of_atos	DOTA_Item.RodOfAtos.Target	7029
 item	item_roshans_banner	Item.RoshansBanner.Cast	3529
 item	item_satanic	DOTA_Item.Satanic.Activate	3530
 item	item_seeds_of_serenity	Item.SeedsOfSerenity	3531

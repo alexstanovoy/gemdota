@@ -658,20 +658,24 @@ impl Tick<'_> {
         at: Vec2,
         target: Option<EntityId>,
     ) -> Result<(), Error> {
+        let landed = self.digest.landed_missiles.get(&missile).copied();
         let missile = self.scene.missiles.remove(&missile).or_else(|| {
-            self.digest
-                .landed_missiles
-                .get(&missile)
-                .copied()
-                .map(|inflictor| Missile {
-                    attacker: None,
-                    inflictor: Some(inflictor),
-                    buff_attack: None,
-                })
+            landed.map(|inflictor| Missile {
+                attacker: None,
+                inflictor: Some(inflictor),
+                buff_attack: None,
+            })
         });
         let Some(missile) = missile else {
             return Ok(());
         };
+        // When `ProjectileEnded.target` is redacted by server FoW (`None`), play only if
+        // `EventKind::Landed` arrived for this missile (carrying server-authoritative vision
+        // gating for both unit-aimed and ground-aimed missiles). Retain the `WorldPoint` fallback
+        // only when `target` was explicitly named (`Some`) but is not a granted emitter.
+        if target.is_none() && landed.is_none() {
+            return Ok(());
+        }
         let granted_target = target
             .filter(|unit| self.view.unit(*unit).is_some() || self.digest.poses.contains_key(unit));
         let mut origins = self.between(None, granted_target);

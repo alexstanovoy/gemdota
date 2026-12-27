@@ -354,6 +354,7 @@ use	item_royale_with_cheese	DOTA_Item.Cheese.Activate	caster	2/2
 use	item_sheepstick	General.Pig	target	233/247
 use	item_skypiercer	DOTA_Item.HeavensHalberd.Activate	target	42/42
 use	item_solar_crest	Item.Pavise.Target	target	843/843
+outcome	item_rod_of_atos	DOTA_Item.RodOfAtos.Target	supplied	heard
 contact	ancient_apparition_ice_blast	Hero_Ancient_Apparition.IceBlast.Target	world	fact:server
 contact	arc_warden_spark_wraith	Hero_ArcWarden.SparkWraith.Activate	target	fact:server
 contact	broodmother_spawn_spiderlings	Hero_Broodmother.SpawnSpiderlingsImpact	target	fact:server

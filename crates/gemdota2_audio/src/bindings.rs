@@ -749,6 +749,7 @@ impl Bindings {
                 "jump" => Trigger::ChainJump,
                 "channel" => Trigger::ChannelStart,
                 "use" => Trigger::ItemUsed,
+                "outcome" => Trigger::ItemOutcome,
                 _ => {
                     let outcome = edge
                         .strip_prefix("result:")
