@@ -334,13 +334,13 @@ crates/gemdota2_particles/src/ops.rs	SHUFFLED_LIMIT
 crates/gemdota2_particles/src/pool.rs	MOMENT
 crates/gemdota2_particles/src/render/sample.rs	NONE
 crates/gemdota2_particles/src/scalar.rs	ZERO
+crates/gemdota2_present/src/bodies.rs	MAX_BLOB_REPACK_BYTES_PER_FRAME
 crates/gemdota2_present/src/capture.rs	BASE_NANOS
 crates/gemdota2_present/src/capture.rs	MAX_CACHED_SCENES
 crates/gemdota2_present/src/capture.rs	MAX_CACHED_SCENES
 crates/gemdota2_present/src/capture.rs	Q16_INV
 crates/gemdota2_present/src/capture.rs	STEP_GAP_NANOS
 crates/gemdota2_present/src/capture/duel.rs	TICK_NANOS
-crates/gemdota2_present/src/lib.rs	MAX_BLOB_REPACK_BYTES_PER_FRAME
 crates/gemdota2_present/src/lib.rs	TRANSITION_FINISH
 crates/gemdota2_present/src/lib.rs	TRANSITION_STEP
 crates/gemdota2_render/src/cull.rs	DEG_TO_RAD
