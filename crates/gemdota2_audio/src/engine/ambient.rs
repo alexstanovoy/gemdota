@@ -140,7 +140,11 @@ impl Cooker {
         })?;
         let files = soundscapes::manifest_files(
             heatel::keyvalues::text(&bytes).map_err(|e| AudioError::Resource(e.to_string()))?,
-        );
+        )
+        .map_err(|e| AudioError::Scoped {
+            path: manifest.to_owned(),
+            detail: e.to_string(),
+        })?;
         if files.is_empty() {
             return Err(AudioError::InvalidFormat(
                 "no soundscape scripts in manifest",

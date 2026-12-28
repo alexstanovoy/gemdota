@@ -623,6 +623,19 @@ fn status_for_unit(
     None
 }
 
+/// Whether a visible unit shows an overhead health bar.
+/// Honors `StatusFlags::NO_HEALTH_BAR` from the server view while keeping the
+/// `is_protected` / `is_untouchable` fallback until every barless body sets the flag.
+fn shows_health_bar(unit: &UnitView) -> bool {
+    has_living_body(unit)
+        && unit.max_hp > 0
+        && unit.statuses.bits & StatusFlags::NO_HEALTH_BAR == 0
+        && !matches!(unit.kind, UnitKind::Fountain)
+        && !is_protected(unit)
+        && !is_untouchable(unit)
+        && !gemdota2_engine::api::is_cycloned(unit)
+}
+
 /// Project all visible alive units into back-to-front sorted native Dota 7029 `WorldPlate` entries.
 #[must_use]
 pub fn build_world_plates(
@@ -645,13 +658,7 @@ pub fn build_world_plates(
     let mut projected: Vec<(i64, [i32; 2], &UnitView)> = Vec::new();
     for unit in frame.units() {
         let obs = unit.observation();
-        if !has_living_body(obs)
-            || obs.max_hp <= 0
-            || matches!(obs.kind, UnitKind::Fountain)
-            || is_protected(obs)
-            || is_untouchable(obs)
-            || gemdota2_engine::api::is_cycloned(obs)
-        {
+        if !shows_health_bar(obs) {
             continue;
         }
         let xy = unit.position();
@@ -746,5 +753,18 @@ fn world_plate(
         pips: pips(unit, art),
         barrier: barrier(unit, kind == PlateKind::Boss, art.tick_sheet).filter(|_| style.barrier),
         spent: spent(unit).filter(|_| kind == PlateKind::CreepAlly),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_health_bar_status_flag_hides_overhead_plate() {
+        let mut unit = crate::forms::tests::unit(1, Vec::new(), Vec::new());
+        assert!(shows_health_bar(&unit));
+        unit.statuses.bits |= StatusFlags::NO_HEALTH_BAR;
+        assert!(!shows_health_bar(&unit));
     }
 }
