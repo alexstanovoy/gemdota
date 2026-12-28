@@ -49,11 +49,10 @@ pub fn rows() -> Result<Vec<Row>> {
 }
 
 fn read(table: &'static str) -> Result<Vec<Row>> {
-    let lines = table.lines().filter(|line| !line.starts_with('#'));
-    let rows = lines
-        .map(|line| {
-            row(line).ok_or_else(|| Error::Cue {
-                row: line.to_owned(),
+    let rows = gemdota2_assets::tsv::rows(table)
+        .map(|entry| {
+            row(&entry.cols).ok_or_else(|| Error::Cue {
+                row: format!("forms_7029.tsv:{}: {}", entry.line, entry.raw),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -66,8 +65,7 @@ fn read(table: &'static str) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-fn row(line: &'static str) -> Option<Row> {
-    let cells: Vec<&str> = line.split('\t').collect();
+fn row(cells: &[&'static str]) -> Option<Row> {
     let (&[cause, name, level, model, skin, scale], more) = cells.split_first_chunk()?;
     let cause = match cause {
         "modifier" => FormCause::Modifier,

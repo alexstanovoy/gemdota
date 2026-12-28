@@ -3353,13 +3353,10 @@ fn airborne_poses() -> &'static AirbornePoses {
         let mut leaps = Vec::new();
         let mut self_leaps = Vec::new();
         let mut leap_activities = BTreeMap::new();
-        for line in AIRBORNE_POSES_TABLE
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        {
-            let mut cols = line.split('\t');
-            let (Some(kind), Some(key), Some(act)) = (cols.next(), cols.next(), cols.next()) else {
+        for row in gemdota2_assets::tsv::rows(AIRBORNE_POSES_TABLE) {
+            let (Some(kind), Some(key), Some(act)) =
+                (row.trimmed(0), row.trimmed(1), row.trimmed(2))
+            else {
                 continue;
             };
             match kind {
@@ -3870,23 +3867,18 @@ fn hero_mimic_table() -> &'static HeroMimicTable {
     TABLE.get_or_init(|| {
         let mut effects = Vec::new();
         let mut skip_abilities = Vec::new();
-        for line in HERO_MIMIC_7029.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let mut cols = line.split('\t');
-            let (Some(kind), Some(key)) = (cols.next(), cols.next()) else {
+        for row in gemdota2_assets::tsv::rows(HERO_MIMIC_7029) {
+            let (Some(kind), Some(key)) = (row.trimmed(0), row.trimmed(1)) else {
                 continue;
             };
-            match kind.trim() {
+            match kind {
                 "effect" => {
-                    if let Some(id) = dotaoss_proto::EffectId::from_key(key.trim()) {
+                    if let Some(id) = dotaoss_proto::EffectId::from_key(key) {
                         effects.push(id);
                     }
                 }
                 "skip_ability" => {
-                    if let Some(id) = AbilityId::from_key(key.trim()) {
+                    if let Some(id) = AbilityId::from_key(key) {
                         skip_abilities.push(id);
                     }
                 }

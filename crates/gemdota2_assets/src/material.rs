@@ -6,6 +6,70 @@ use crate::{
     wire::{wire, wire_enum},
 };
 
+/// Source 2 material dynamic-expression VM opcodes (`VMat` bytecode).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ExprOpcode {
+    Return = 0x00,
+    Jump = 0x02,
+    Branch = 0x04,
+    Function = 0x06,
+    Float = 0x07,
+    Add = 0x13,
+    Subtract = 0x14,
+    Multiply = 0x15,
+    Divide = 0x16,
+    Negate = 0x18,
+    ReadVariable = 0x19,
+    Exists = 0x1F,
+}
+
+impl ExprOpcode {
+    #[must_use]
+    pub const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0x00 => Some(Self::Return),
+            0x02 => Some(Self::Jump),
+            0x04 => Some(Self::Branch),
+            0x06 => Some(Self::Function),
+            0x07 => Some(Self::Float),
+            0x13 => Some(Self::Add),
+            0x14 => Some(Self::Subtract),
+            0x15 => Some(Self::Multiply),
+            0x16 => Some(Self::Divide),
+            0x18 => Some(Self::Negate),
+            0x19 => Some(Self::ReadVariable),
+            0x1F => Some(Self::Exists),
+            _ => None,
+        }
+    }
+}
+
+/// Source 2 material dynamic-expression VM built-in function indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum ExprFunction {
+    Frac = 0x03,
+    Float4 = 0x18,
+    Float3 = 0x19,
+    Float2 = 0x1A,
+    Time = 0x1B,
+}
+
+impl ExprFunction {
+    #[must_use]
+    pub const fn from_u16(code: u16) -> Option<Self> {
+        match code {
+            0x03 => Some(Self::Frac),
+            0x18 => Some(Self::Float4),
+            0x19 => Some(Self::Float3),
+            0x1A => Some(Self::Float2),
+            0x1B => Some(Self::Time),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     pub shader: String,
@@ -80,8 +144,8 @@ impl Material {
     /// that is reckoned from what it is told.
     #[must_use]
     pub fn variable(&self, name: &str) -> Option<u32> {
-        const READ: u8 = 25;
-        const END: u8 = 0;
+        const READ: u8 = ExprOpcode::ReadVariable as u8;
+        const END: u8 = ExprOpcode::Return as u8;
         self.parameters.iter().rev().find_map(|p| match p.value {
             Value::Dynamic(ref code) if p.name == name => match code[..] {
                 [READ, a, b, c, d, END] => Some(u32::from_le_bytes([a, b, c, d])),

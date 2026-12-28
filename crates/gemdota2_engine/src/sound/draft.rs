@@ -11,9 +11,6 @@ use gemdota2_audio::{Announcement, Error, Trigger};
 
 /// Whole seconds left to choose that the announcer has a line for.
 const CALLS: [u32; 2] = [10, 5];
-/// `DOTA_GAMEMODE` numbers of the drafts a server runs.
-const ALL_PICK: u8 = 1;
-const CAPTAINS_MODE: u8 = 2;
 
 /// One turn of a captains' draft. Two in a row by the same side differ in their number.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +109,11 @@ impl Soundtrack {
         if !opened {
             self.press("match_ready")?;
             let captains = matches!(lobby.pick, PickPhase::CaptainsMode(_));
-            let mode = if captains { CAPTAINS_MODE } else { ALL_PICK };
+            let mode = if captains {
+                Announcement::CAPTAINS_MODE
+            } else {
+                Announcement::ALL_PICK
+            };
             let calls = &mut self.draft.calls;
             calls.push_back(Announcement::GameMode(mode));
             calls.extend((!captains).then_some(Announcement::SelectHero));

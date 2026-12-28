@@ -23,6 +23,7 @@ mod schema;
 mod template;
 pub mod texture;
 pub mod world;
+pub use gemdota2_wire::{panorama_tags, tsv};
 pub use world::World;
 mod wire;
 

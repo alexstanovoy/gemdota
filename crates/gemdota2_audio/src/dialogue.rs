@@ -591,31 +591,23 @@ pub(crate) struct Policy {
 
 impl Policy {
     pub fn lookup(concept: &str) -> Self {
-        for row in include_str!("../data/talker.tsv")
-            .lines()
-            .filter(|s| !s.starts_with('#'))
-        {
-            let mut cols = row.split('\t');
-            if !cols
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case(concept))
-            {
+        for row in gemdota2_wire::tsv::rows(include_str!("../data/talker.tsv")) {
+            let Some([name, delay, cooldown, restart, interrupt, exempt, shared]) =
+                row.exact::<7>()
+            else {
+                continue;
+            };
+            if !name.eq_ignore_ascii_case(concept) {
                 continue;
             }
-            let mut frames = || {
-                cols.next()
-                    .expect("timing column")
-                    .parse::<u64>()
-                    .expect("milliseconds")
-                    * 48
-            };
+            let frames = |raw: &str| raw.parse::<u64>().expect("milliseconds") * 48;
             return Self {
-                delay: frames(),
-                cooldown: frames(),
-                restart: cols.next() == Some("1"),
-                interrupt: cols.next() == Some("1"),
-                exempt: cols.next() == Some("1"),
-                shared: cols.next().filter(|v| *v != "-"),
+                delay: frames(delay),
+                cooldown: frames(cooldown),
+                restart: restart == "1",
+                interrupt: interrupt == "1",
+                exempt: exempt == "1",
+                shared: (shared != "-").then_some(shared),
             };
         }
         Self::default()

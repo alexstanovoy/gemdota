@@ -78,42 +78,36 @@ fn role(slot: &str) -> Role {
 /// has instead of an attribute that is not there, for nothing gives a body any. As in
 /// `exists($color) ? $color : float3(0.3, 0.7, 1)`.
 fn settled(code: &[u8]) -> Option<Value> {
-    const RETURN: u8 = 0x00;
-    const JUMP: u8 = 0x02;
-    const BRANCH: u8 = 0x04;
-    const FUNCTION: u8 = 0x06;
-    const NUMBER: u8 = 0x07;
-    const EXISTS: u8 = 0x1F;
-    const FLOAT4: u16 = 0x18;
-    const FLOAT3: u16 = 0x19;
-    const FLOAT2: u16 = 0x1A;
+    use gemdota2_assets::material::{ExprFunction, ExprOpcode};
     let short = |at: usize| Some(u16::from_le_bytes(*code.get(at..)?.first_chunk()?));
     let mut numbers = Vec::new();
     let mut vector = None;
     let mut at = 0;
     // Its jumps go on only, so no code has more steps than bytes.
     for _ in 0..code.len() {
-        match *code.get(at)? {
-            RETURN => {
+        match ExprOpcode::from_byte(*code.get(at)?)? {
+            ExprOpcode::Return => {
                 return vector.or_else(|| match numbers[..] {
                     [number] => Some(Value::Float(number)),
                     _ => None,
                 });
             }
             _ if vector.is_some() => return None,
-            NUMBER => {
+            ExprOpcode::Float => {
                 let bytes = code.get(at + 1..)?.first_chunk()?;
                 numbers.push(f32::from_le_bytes(*bytes));
                 at += 5;
             }
             // The name of the attribute, and then where to go on if it is there and if not.
-            EXISTS if code.get(at + 5) == Some(&BRANCH) => at = short(at + 8)?.into(),
-            JUMP => at = short(at + 1)?.into(),
-            FUNCTION => {
-                let wanted = match short(at + 1)? {
-                    FLOAT2 => 2,
-                    FLOAT3 => 3,
-                    FLOAT4 => 4,
+            ExprOpcode::Exists if code.get(at + 5) == Some(&(ExprOpcode::Branch as u8)) => {
+                at = short(at + 8)?.into();
+            }
+            ExprOpcode::Jump => at = short(at + 1)?.into(),
+            ExprOpcode::Function => {
+                let wanted = match ExprFunction::from_u16(short(at + 1)?)? {
+                    ExprFunction::Float2 => 2,
+                    ExprFunction::Float3 => 3,
+                    ExprFunction::Float4 => 4,
                     _ => return None,
                 };
                 if numbers.len() != wanted {

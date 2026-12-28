@@ -1,7 +1,8 @@
 //! Units that hold on to another one, as a phantom or a beetle does. A match has such a unit where
 //! its host is, and the game in front of the host, looking back at it. `data/latches_7029.tsv` says
 //! how far in front, and how its model runs there.
-use dotaoss_proto::{Angle, Fixed, Inflictor, UnitView, Vec2, WorldView};
+use alloc::vec::Vec;
+use dotaoss_proto::{AbilityId, Angle, Fixed, Inflictor, UnitView, Vec2, WorldView};
 
 const TABLE: &str = include_str!("../../data/latches_7029.tsv");
 /// Half a turn.
@@ -23,8 +24,59 @@ pub struct LatchedRun {
     pub rate_bp: u32,
 }
 
-pub(super) fn held(view: &WorldView, unit: &UnitView) -> Option<Hold> {
-    let (distance, run) = row_of(unit.summoned_by?)?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Entry {
+    ability: AbilityId,
+    distance: Fixed,
+    run: Option<LatchedRun>,
+}
+
+/// Pre-parsed `latches_7029.tsv` rules held on [`super::World`] so sampling never re-parses the
+/// table per unit.
+#[derive(Clone, Debug, Default)]
+pub(super) struct LatchTable(Vec<Entry>);
+
+impl LatchTable {
+    pub(super) fn parse() -> Self {
+        let entries = gemdota2_assets::tsv::rows(TABLE)
+            .filter_map(|row| {
+                let [key, distance, modifier, percent] = row.exact::<4>()?;
+                let ability = AbilityId::from_key(key)?;
+                let distance = match distance.strip_prefix('$') {
+                    None => Fixed::from_int(distance.parse().ok()?),
+                    Some(name) => {
+                        let value = dotaoss_core::ability_data(key)?.find(name)?;
+                        let thousandths = value.levels.first()?.0;
+                        Fixed::from_ratio(thousandths, 1_000)
+                    }
+                };
+                let run = percent.parse::<u32>().ok().map(|percent| LatchedRun {
+                    modifier,
+                    rate_bp: percent * 100,
+                });
+                Some(Entry {
+                    ability,
+                    distance,
+                    run,
+                })
+            })
+            .collect();
+        Self(entries)
+    }
+
+    fn row_of(&self, with: Inflictor) -> Option<(Fixed, Option<LatchedRun>)> {
+        let Inflictor::Ability(ability) = with else {
+            return None;
+        };
+        self.0
+            .iter()
+            .find(|entry| entry.ability == ability)
+            .map(|entry| (entry.distance, entry.run))
+    }
+}
+
+pub(super) fn held(table: &LatchTable, view: &WorldView, unit: &UnitView) -> Option<Hold> {
+    let (distance, run) = table.row_of(unit.summoned_by?)?;
     let host = host_of(view, unit)?;
     Some(Hold {
         place: dotaoss_core::point_ahead(host.pos, host.facing, distance),
@@ -60,34 +112,6 @@ fn is_worn(view: &WorldView, unit: &UnitView, host: &UnitView) -> bool {
             let by = worn.caster.and_then(|caster| view.unit(caster));
             worn.inflictor == unit.summoned_by && by.is_none_or(|by| by.owner == unit.owner)
         })
-}
-
-/// How far in front of its host a unit is held that this has let go, and how it runs there.
-fn row_of(with: Inflictor) -> Option<(Fixed, Option<LatchedRun>)> {
-    let Inflictor::Ability(ability) = with else {
-        return None;
-    };
-    let key = ability.key()?;
-    let mut rows = TABLE.lines().filter(|line| !line.starts_with('#'));
-    let said = rows.find_map(|row| {
-        let (own, said) = row.split_once('\t')?;
-        (own == key).then_some(said)
-    })?;
-    let mut said = said.split('\t');
-    let [distance, modifier, percent] = [said.next()?, said.next()?, said.next()?];
-    let distance = match distance.strip_prefix('$') {
-        None => Fixed::from_int(distance.parse().ok()?),
-        Some(name) => {
-            let value = dotaoss_core::ability_data(key)?.find(name)?;
-            let thousandths = value.levels.first()?.0;
-            Fixed::from_ratio(thousandths, 1_000)
-        }
-    };
-    let run = percent.parse::<u32>().ok().map(|percent| LatchedRun {
-        modifier,
-        rate_bp: percent * 100,
-    });
-    Some((distance, run))
 }
 
 #[cfg(test)]

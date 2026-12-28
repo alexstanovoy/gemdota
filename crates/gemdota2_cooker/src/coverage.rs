@@ -109,18 +109,15 @@ struct Counts<'a> {
 }
 
 fn parse(text: &str) -> Result<BTreeMap<&str, Counts<'_>>> {
-    let mut lines = text.lines();
-    if lines.next() != Some(VERSION) {
-        return Err(Error::Invalid("coverage schema or game build"));
-    }
+    let rows = gemdota2_assets::tsv::rows_after_header("coverage.tsv", text, VERSION)
+        .map_err(|_| Error::Invalid("coverage schema or game build"))?;
     let number = |s: &str| {
         s.parse::<usize>()
             .map_err(|_| Error::Invalid("coverage count"))
     };
     let mut table = BTreeMap::new();
-    for line in lines {
-        let row = line.split('\t').collect::<Vec<_>>();
-        match *row.as_slice() {
+    for entry in rows {
+        match entry.cols.as_slice() {
             ["class", class, passed, total, digest] if digest.len() == 64 => {
                 let counts = Counts {
                     digest,
@@ -128,15 +125,15 @@ fn parse(text: &str) -> Result<BTreeMap<&str, Counts<'_>>> {
                     passed: number(passed)?,
                     missing: BTreeSet::new(),
                 };
-                if table.insert(class, counts).is_some() {
+                if table.insert(*class, counts).is_some() {
                     return Err(Error::Duplicate);
                 }
             }
             ["missing", class, asset, _] => {
                 let entry = table
-                    .get_mut(class)
+                    .get_mut(*class)
                     .ok_or(Error::Invalid("unknown coverage class"))?;
-                if !entry.missing.insert(asset) {
+                if !entry.missing.insert(*asset) {
                     return Err(Error::Duplicate);
                 }
             }

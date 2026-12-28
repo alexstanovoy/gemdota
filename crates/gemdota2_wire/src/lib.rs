@@ -3,6 +3,8 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod locale;
+pub mod panorama_tags;
+pub mod tsv;
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 

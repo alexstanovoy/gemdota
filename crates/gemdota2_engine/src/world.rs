@@ -430,6 +430,7 @@ pub struct World {
     recent_casts: Arc<RecentCasts>,
     unit_lifts: Arc<UnitLifts>,
     visual_lifts: Arc<[(EffectId, i32, LiftProfile)]>,
+    latches: Arc<latch::LatchTable>,
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
@@ -472,6 +473,7 @@ impl World {
             recent_casts: Arc::default(),
             unit_lifts: Arc::default(),
             visual_lifts: parse_visual_lifts().into(),
+            latches: Arc::new(latch::LatchTable::parse()),
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
@@ -889,6 +891,7 @@ impl World {
             recent_casts: &earlier.recent_casts,
             unit_lifts: &earlier.unit_lifts,
             visual_lifts: &self.visual_lifts,
+            latches: &self.latches,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -930,6 +933,7 @@ pub struct WorldFrame<'a> {
     recent_casts: &'a RecentCasts,
     unit_lifts: &'a UnitLifts,
     visual_lifts: &'a [(EffectId, i32, LiftProfile)],
+    latches: &'a latch::LatchTable,
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -1149,7 +1153,7 @@ impl<'a> WorldFrame<'a> {
         let after_gt = after.game_tick(pregame).index();
         let transform = |view: &WorldView, unit: &UnitView, game_tick: u32| {
             let own = scene::transform(unit);
-            if let Some(hold) = latch::held(view, unit) {
+            if let Some(hold) = latch::held(self.latches, view, unit) {
                 return Transform {
                     xy: [hold.place.x.raw, hold.place.y.raw],
                     facing: hold.facing.brads,
@@ -1178,7 +1182,7 @@ impl<'a> WorldFrame<'a> {
             finish_lift: unit_visual_lift_in(end, self.rate, self.visual_lifts, Some(after_lifts)),
             fraction: self.header.fraction,
             placed,
-            latched_run: latch::held(self.earlier, unit).and_then(|hold| hold.run),
+            latched_run: latch::held(self.latches, self.earlier, unit).and_then(|hold| hold.run),
         })
     }
 }
@@ -1282,15 +1286,11 @@ enum LiftProfile {
 }
 
 fn parse_visual_lifts() -> Vec<(EffectId, i32, LiftProfile)> {
-    VISUAL_LIFT_TABLE
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|line| {
-            let mut cols = line.split('\t');
-            let key = cols.next()?.trim();
-            let height = cols.next()?.trim().parse::<i32>().ok()?;
-            let profile = match cols.next().map(str::trim) {
+    gemdota2_assets::tsv::rows(VISUAL_LIFT_TABLE)
+        .filter_map(|row| {
+            let key = row.trimmed(0)?;
+            let height = row.trimmed(1)?.parse::<i32>().ok()?;
+            let profile = match row.trimmed(2) {
                 Some("arc") => LiftProfile::ParabolicArc,
                 Some(s) => match s.parse::<i32>().ok() {
                     Some(speed) if speed > 0 => LiftProfile::Ramp(speed),

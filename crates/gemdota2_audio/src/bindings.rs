@@ -569,15 +569,13 @@ impl Bindings {
     }
     fn observed(&mut self) -> Result<(), crate::AudioError> {
         use crate::AudioError;
-        for row in include_str!("../data/bindings.tsv")
-            .lines()
-            .filter(|s| !s.starts_with('#'))
-        {
-            let [edge, key, event, witness]: [&str; 4] = row
-                .split('\t')
-                .collect::<Vec<_>>()
-                .try_into()
-                .map_err(|_| AudioError::InvalidFormat("invalid binding evidence"))?;
+        for row in gemdota2_wire::tsv::rows(include_str!("../data/bindings.tsv")) {
+            let [edge, key, event, witness] = row.exact::<4>().ok_or_else(|| {
+                AudioError::InvalidValue(format!(
+                    "bindings.tsv:{}: invalid binding evidence",
+                    row.line
+                ))
+            })?;
             use Trigger::*;
             let trigger = match edge {
                 "item" => ItemUsed,
@@ -687,18 +685,16 @@ impl Bindings {
     }
 
     fn edges(&mut self) -> Result<(), crate::AudioError> {
-        self.edge_table(include_str!("../data/edges_6997.tsv"))?;
-        self.edge_table(include_str!("../data/edges_742a.tsv"))
+        self.edge_table("edges_6997.tsv", include_str!("../data/edges_6997.tsv"))?;
+        self.edge_table("edges_742a.tsv", include_str!("../data/edges_742a.tsv"))
     }
 
-    fn edge_table(&mut self, table: &str) -> Result<(), crate::AudioError> {
+    fn edge_table(&mut self, file: &'static str, table: &str) -> Result<(), crate::AudioError> {
         use crate::AudioError;
-        for row in table.lines().filter(|row| !row.starts_with('#')) {
-            let [edge, key, event, source, witness]: [&str; 5] = row
-                .split('\t')
-                .collect::<Vec<_>>()
-                .try_into()
-                .map_err(|_| AudioError::InvalidFormat("invalid disclosed edge row"))?;
+        for row in gemdota2_wire::tsv::rows(table) {
+            let [edge, key, event, source, witness] = row.exact::<5>().ok_or_else(|| {
+                AudioError::InvalidValue(format!("{file}:{}: invalid disclosed edge row", row.line))
+            })?;
             if edge == "quiet" {
                 self.quiet.insert(key.to_owned());
                 continue;
@@ -846,30 +842,37 @@ impl Bindings {
 impl Bindings {
     fn replays(&mut self) -> Result<(), crate::AudioError> {
         use crate::AudioError;
-        for row in include_str!("../data/replay_6997.tsv")
-            .lines()
-            .filter(|s| !s.starts_with('#'))
-        {
-            let mut fields = row.split('\t');
-            let trigger = match fields.next() {
+        for row in gemdota2_wire::tsv::rows(include_str!("../data/replay_6997.tsv")) {
+            let [edge, key, event, source, _starts, _matches, _example] =
+                row.exact::<7>().ok_or_else(|| {
+                    AudioError::InvalidValue(format!(
+                        "replay_6997.tsv:{}: invalid replay edge",
+                        row.line
+                    ))
+                })?;
+            let trigger = match Some(edge) {
                 Some("ability") => Trigger::AbilityCast,
                 Some("item") => Trigger::ItemUsed,
                 Some("phase") => Trigger::CastStart,
                 Some("modifier_add") => Trigger::ModifierApplied,
                 Some("modifier_remove") => Trigger::ModifierRemoved,
-                _ => return Err(AudioError::InvalidFormat("invalid replay edge")),
+                _ => {
+                    return Err(AudioError::InvalidValue(format!(
+                        "replay_6997.tsv:{}: invalid replay edge {edge}",
+                        row.line
+                    )));
+                }
             };
-            let key = fields
-                .next()
-                .ok_or(AudioError::InvalidFormat("missing replay subject"))?;
-            let event = fields
-                .next()
-                .ok_or(AudioError::InvalidFormat("missing replay event"))?;
-            let origin = match fields.next() {
-                Some("caster") => Origin::Caster,
-                Some("target") => Origin::Target,
-                Some("world") => Origin::Point,
-                _ => return Err(AudioError::InvalidFormat("invalid replay source")),
+            let origin = match source {
+                "caster" => Origin::Caster,
+                "target" => Origin::Target,
+                "world" => Origin::Point,
+                _ => {
+                    return Err(AudioError::InvalidValue(format!(
+                        "replay_6997.tsv:{}: invalid replay source {source}",
+                        row.line
+                    )));
+                }
             };
             if trigger == Trigger::CastStart
                 && let Some(rows) = self
@@ -1335,7 +1338,7 @@ mod tests {
     use super::*;
 
     fn refused(row: &str) -> String {
-        let read = Bindings::default().edge_table(row);
+        let read = Bindings::default().edge_table("test.tsv", row);
         read.expect_err("a row that lacks something").to_string()
     }
 
@@ -1365,7 +1368,7 @@ mod tests {
         let table = "cast\tsome_spell\tA.Sound\tworld\t1/1\n\
                      result:allies\tsome_spell\ta.sound\tworld\theard\n\
                      after:duration\tsome_spell\tA.Later\tworld\theard";
-        bindings.edge_table(table).expect("the rows");
+        bindings.edge_table("test.tsv", table).expect("the rows");
         let cast = bindings.events(Trigger::AbilityCast, "some_spell");
         assert_eq!(cast.count(), 0);
         let told: Vec<&str> = bindings

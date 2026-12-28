@@ -24,10 +24,8 @@ const MEASURED: &str = include_str!("../data/measured_7029.tsv");
 
 /// Each by what starts it and the name of its system.
 fn measured() -> impl Iterator<Item = (&'static str, &'static str)> {
-    let lines = MEASURED.lines().filter(|line| !line.starts_with('#'));
-    lines.filter_map(|line| {
-        let (subject, rest) = line.split_once('\t')?;
-        let (system, _why) = rest.split_once('\t')?;
+    gemdota2_assets::tsv::rows(MEASURED).filter_map(|row| {
+        let [subject, system, _why] = row.exact::<3>()?;
         Some((subject, system))
     })
 }
@@ -57,16 +55,16 @@ pub fn check_no_wearable_duplicates(
 }
 
 fn read(table: &str) -> Result<Vec<Row>> {
-    let lines = table.lines().filter(|line| !line.starts_with('#'));
-    let read = |line: &str| {
-        let row = row(line).ok_or_else(|| Error::Cue {
-            row: line.to_owned(),
+    let mut rows = Vec::new();
+    for entry in gemdota2_assets::tsv::rows(table) {
+        let parsed = parse_fields(&entry.cols).ok_or_else(|| Error::Cue {
+            row: format!("effects_7029.tsv:{}: {}", entry.line, entry.raw),
         })?;
-        check_end(&row)?;
-        check_values(&row)?;
-        Ok(row)
-    };
-    lines.map(read).collect()
+        check_end(&parsed)?;
+        check_values(&parsed)?;
+        rows.push(parsed);
+    }
+    Ok(rows)
 }
 
 /// What the match tells the end of ends with that, however early it is, and not after the time it
@@ -255,9 +253,13 @@ pub fn worn_by_unit(name: &str, system: &str) -> Row {
     }
 }
 
+#[cfg(test)]
 fn row(line: &str) -> Option<Row> {
-    let fields: Vec<&str> = line.split('\t').collect();
-    let &[on, subject, ability, system, until, said, _seen] = fields.as_slice() else {
+    parse_fields(&gemdota2_assets::tsv::rows(line).next()?.cols)
+}
+
+fn parse_fields(fields: &[&str]) -> Option<Row> {
+    let &[on, subject, ability, system, until, said, _seen] = fields else {
         return None;
     };
     let mut words = until.split(' ');

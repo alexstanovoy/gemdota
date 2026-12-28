@@ -508,18 +508,17 @@ impl Accounts {
     /// What [`Self::to_text`] wrote. Nothing of a text that is damaged is taken.
     #[must_use]
     pub fn from_text(text: &str) -> Option<Self> {
-        let mut lines = (text.len() <= MAX_KEPT_BYTES).then(|| text.lines())?;
-        if lines.next()? != HEADER {
+        if text.len() > MAX_KEPT_BYTES {
             return None;
         }
+        let rows = gemdota2_assets::tsv::rows_after_header("accounts.tsv", text, HEADER).ok()?;
         let mut read = Self {
             services: Vec::new(),
             profiles: Vec::new(),
             active: usize::MAX,
         };
-        for line in lines {
-            let fields: Vec<&str> = line.split('\t').collect();
-            read.read_line(&fields)?;
+        for row in rows {
+            read.read_line(&row.cols)?;
         }
         (read.active < read.profiles.len()).then_some(read)
     }

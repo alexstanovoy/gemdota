@@ -651,24 +651,6 @@ fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
     );
 }
 
-#[cfg(feature = "cook")]
-#[test]
-fn panorama_closure_and_ui_native_tag_tables_match_exactly() {
-    use gemdota2_cooker::closure;
-    use gemdota2_ui::native;
-    expect(
-        (
-            closure::ALIAS_TAGS == native::ALIAS_TAGS,
-            closure::CORE_TAGS == native::CORE_TAGS,
-            closure::NATIVE_TAGS == native::NATIVE_TAGS,
-        ),
-        Expected::contract(
-            "Cooker Panorama closure tag tables (ALIAS_TAGS, CORE_TAGS, NATIVE_TAGS) must match gemdota2_ui::native verbatim",
-            (true, true, true),
-        ),
-    );
-}
-
 #[test]
 fn a_hud_asks_for_its_images_until_they_have_loaded_and_never_again() {
     use gemdota2_client::hud::{HudStage, ImageLinks, OffscreenAvailability};

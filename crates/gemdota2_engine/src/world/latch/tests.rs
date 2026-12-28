@@ -105,7 +105,8 @@ fn held_of(units: Vec<UnitView>, names: &[(EntityId, &'static str)]) -> Vec<&'st
         units,
         ..WorldView::default()
     };
-    let is_held = |id| held(&view, view.unit(id).expect("a unit of the match")).is_some();
+    let table = LatchTable::parse();
+    let is_held = |id| held(&table, &view, view.unit(id).expect("a unit of the match")).is_some();
     let held = names.iter().filter(|(id, _)| is_held(*id));
     held.map(|(_, name)| *name).collect()
 }
@@ -148,9 +149,10 @@ fn a_phantom_runs_on_the_spot_while_it_holds_on_and_a_beetle_hangs_still() {
             units,
             ..WorldView::default()
         };
+        let table = LatchTable::parse();
         [LATCHED, RETURNING].map(|id| {
             let unit = view.unit(id).expect("a unit of the match");
-            held(&view, unit).and_then(|hold| hold.run)
+            held(&table, &view, unit).and_then(|hold| hold.run)
         })
     });
     let phantom = LatchedRun {

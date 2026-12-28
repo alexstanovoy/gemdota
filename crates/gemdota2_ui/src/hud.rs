@@ -21,6 +21,7 @@ mod feed;
 mod floaters;
 mod hero_demo;
 mod items;
+pub use items::STASH_SLOTS;
 mod scoreboard;
 pub use hero_demo::{
     DEMO_LANE_CREEP_CAPACITY, DEMO_NEUTRAL_CAMP_CAPACITY, DEMO_NEUTRAL_CAMP_COUNT,

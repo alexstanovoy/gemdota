@@ -12,7 +12,8 @@ const ITEM_MENU_BASE: u32 = (1 << 18) + 256;
 const TAKE_ALL_KEY: u32 = ITEM_MENU_BASE + 64;
 /// The inventory and the backpack come first, then the stash, as the slots of an order do.
 const BAG_SLOTS: usize = dotaoss_core::rules::INVENTORY_SLOTS + dotaoss_core::rules::BACKPACK_SLOTS;
-const STASH_SLOTS: usize = 6;
+const STASH_SLOTS: usize = dotaoss_proto::STASH_SLOTS;
+const _: () = assert!(STASH_SLOTS == hud::STASH_SLOTS);
 const SLOTS: usize = BAG_SLOTS + STASH_SLOTS;
 /// How far the hand goes before a press on an item is no click but carries it.
 const CARRY_AFTER: i32 = 5;

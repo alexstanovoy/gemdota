@@ -2,27 +2,12 @@
 //! time())`. Only what the backdrops of portraits ask for is known: arithmetic, `frac`, `floatN`
 //! and `time`.
 
-use gemdota2_assets::material::{Material, Value};
+use gemdota2_assets::material::{ExprFunction, ExprOpcode, Material, Value};
 
 /// More than any expression of the game nests.
 const MAX_STACK: usize = 16;
 /// Those of the game have 21.
 const MAX_EXPRESSION_BYTES: usize = 1024;
-
-const RETURN: u8 = 0x00;
-const FUNCTION: u8 = 0x06;
-const FLOAT: u8 = 0x07;
-const ADD: u8 = 0x13;
-const SUBTRACT: u8 = 0x14;
-const MULTIPLY: u8 = 0x15;
-const DIVIDE: u8 = 0x16;
-const NEGATE: u8 = 0x18;
-
-const FRAC: u16 = 0x03;
-const FLOAT4: u16 = 0x18;
-const FLOAT3: u16 = 0x19;
-const FLOAT2: u16 = 0x1A;
-const TIME: u16 = 0x1B;
 
 type Vector = [f64; 4];
 
@@ -54,14 +39,13 @@ impl Stack {
         self.push(vector)
     }
 
-    fn call(&mut self, function: u16, seconds: f64) -> Option<()> {
+    fn call(&mut self, function: ExprFunction, seconds: f64) -> Option<()> {
         match function {
-            FRAC => self.map(|x| x - libm::floor(x)),
-            FLOAT2 => self.gather(2),
-            FLOAT3 => self.gather(3),
-            FLOAT4 => self.gather(4),
-            TIME => self.push([seconds; 4]),
-            _ => None,
+            ExprFunction::Frac => self.map(|x| x - libm::floor(x)),
+            ExprFunction::Float2 => self.gather(2),
+            ExprFunction::Float3 => self.gather(3),
+            ExprFunction::Float4 => self.gather(4),
+            ExprFunction::Time => self.push([seconds; 4]),
         }
     }
 }
@@ -94,23 +78,24 @@ fn evaluate(code: &[u8], seconds: f64) -> Option<[f32; 2]> {
     let mut rest = code;
     while let Some((&operation, operands)) = rest.split_first() {
         rest = operands;
-        match operation {
-            RETURN => break,
-            FLOAT => {
+        match ExprOpcode::from_byte(operation)? {
+            ExprOpcode::Return => break,
+            ExprOpcode::Float => {
                 let (bytes, after) = rest.split_first_chunk()?;
                 stack.push([f64::from(f32::from_le_bytes(*bytes)); 4])?;
                 rest = after;
             }
-            FUNCTION => {
+            ExprOpcode::Function => {
                 let (bytes, after) = rest.split_first_chunk()?;
-                stack.call(u16::from_le_bytes(*bytes), seconds)?;
+                let func = ExprFunction::from_u16(u16::from_le_bytes(*bytes))?;
+                stack.call(func, seconds)?;
                 rest = after;
             }
-            ADD => stack.join(|a, b| a + b)?,
-            SUBTRACT => stack.join(|a, b| a - b)?,
-            MULTIPLY => stack.join(|a, b| a * b)?,
-            DIVIDE => stack.join(|a, b| a / b)?,
-            NEGATE => stack.map(|x| -x)?,
+            ExprOpcode::Add => stack.join(|a, b| a + b)?,
+            ExprOpcode::Subtract => stack.join(|a, b| a - b)?,
+            ExprOpcode::Multiply => stack.join(|a, b| a * b)?,
+            ExprOpcode::Divide => stack.join(|a, b| a / b)?,
+            ExprOpcode::Negate => stack.map(|x| -x)?,
             _ => return None,
         }
     }
@@ -144,15 +129,27 @@ mod tests {
     }
 
     fn number(value: f32) -> Vec<u8> {
-        let mut code = vec![FLOAT];
+        let mut code = vec![ExprOpcode::Float as u8];
         code.extend(value.to_le_bytes());
         code
     }
 
     #[test]
     fn two_numbers_are_divided_by_two_others_whatever_becomes_of_the_rest_of_the_vector() {
-        let pair = |a, b| [number(a), number(b), vec![FUNCTION, FLOAT2 as u8, 0]].concat();
-        let code = [pair(1.0, 2.0), pair(4.0, 5.0), vec![DIVIDE]].concat();
+        let pair = |a, b| {
+            [
+                number(a),
+                number(b),
+                vec![ExprOpcode::Function as u8, ExprFunction::Float2 as u8, 0],
+            ]
+            .concat()
+        };
+        let code = [
+            pair(1.0, 2.0),
+            pair(4.0, 5.0),
+            vec![ExprOpcode::Divide as u8],
+        ]
+        .concat();
         assert_eq!(evaluate(&code, 0.0), Some([0.25, 0.4]));
     }
 
@@ -160,7 +157,7 @@ mod tests {
     fn an_expression_longer_than_any_of_the_game_has_no_value() {
         let negated = |bytes: usize| {
             let mut code = number(1.0);
-            code.resize(bytes, NEGATE);
+            code.resize(bytes, ExprOpcode::Negate as u8);
             evaluate(&code, 0.0)
         };
         assert_eq!(negated(MAX_EXPRESSION_BYTES), Some([-1.0; 2]));
@@ -175,16 +172,16 @@ mod tests {
             let is_whole = [5, 13, 17].contains(&end);
             assert_eq!(cut.is_some(), is_whole, "cut after {end} bytes");
         }
-        let divided_by_zero = [7, 0, 0, 128, 63, 7, 0, 0, 0, 0, DIVIDE];
+        let divided_by_zero = [7, 0, 0, 128, 63, 7, 0, 0, 0, 0, ExprOpcode::Divide as u8];
         for code in [
             &[][..],
             &[0x1D, 1, 2, 3, 4],
-            &[FUNCTION, 0, 0],
+            &[ExprOpcode::Function as u8, 0, 0],
             &divided_by_zero,
         ] {
             assert_eq!(evaluate(code, 1.0), None, "{code:?}");
         }
-        let deep = [FLOAT, 0, 0, 0, 0].repeat(MAX_STACK + 1);
+        let deep = [ExprOpcode::Float as u8, 0, 0, 0, 0].repeat(MAX_STACK + 1);
         assert_eq!(evaluate(&deep, 1.0), None);
     }
 }

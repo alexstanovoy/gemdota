@@ -96,7 +96,8 @@ pub struct StashView {
     pub take_all: Option<ActionId>,
 }
 
-const STASH_SLOTS: usize = 6;
+/// Stash slots inside stock `DOTAStash` (locked to `dotaoss_proto::STASH_SLOTS` in `gemdota2_engine`).
+pub const STASH_SLOTS: usize = 6;
 /// How far below and right of the pointer the carried picture hangs.
 const CARRY_OFFSET: i32 = 6;
 
