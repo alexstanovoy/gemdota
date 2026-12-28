@@ -1,11 +1,11 @@
 //! Units that hold on to another one, as a phantom or a beetle does. A match has such a unit where
-//! its host is, and the game in front of the host, looking back at it. `data/latches_7029.tsv` says
+//! its host is, and the game in front of the host, looking back at it. `data/latches.tsv` says
 //! how far in front, and how its model runs there.
 use alloc::{format, vec::Vec};
 use dotaoss_proto::{AbilityId, Angle, Fixed, Inflictor, UnitView, Vec2, WorldView};
 use gemdota2_assets::tsv::TsvError;
 
-const TABLE: &str = include_str!("../../data/latches_7029.tsv");
+const TABLE: &str = include_str!("../../data/latches.tsv");
 /// Half a turn.
 const ABOUT: u16 = 1 << 15;
 
@@ -32,14 +32,14 @@ struct Entry {
     run: Option<LatchedRun>,
 }
 
-/// Pre-parsed `latches_7029.tsv` rules held on [`super::World`] so sampling never re-parses the
+/// Pre-parsed `latches.tsv` rules held on [`super::World`] so sampling never re-parses the
 /// table per unit.
 #[derive(Clone, Debug, Default)]
 pub(super) struct LatchTable(Vec<Entry>);
 
 impl LatchTable {
     pub(super) fn parse() -> Self {
-        Self::parse_table(TABLE).expect("valid latches_7029.tsv")
+        Self::parse_table(TABLE).expect("valid latches.tsv")
     }
 
     pub(super) fn parse_table(text: &'static str) -> core::result::Result<Self, TsvError> {
@@ -47,19 +47,15 @@ impl LatchTable {
         for row in gemdota2_assets::tsv::rows(text) {
             let [key, distance, modifier, percent] = row
                 .exact::<4>()
-                .ok_or_else(|| TsvError::new("latches_7029.tsv", row.line, "expected 4 columns"))?;
+                .ok_or_else(|| TsvError::new("latches.tsv", row.line, "expected 4 columns"))?;
             let ability = AbilityId::from_key(key).ok_or_else(|| {
-                TsvError::new(
-                    "latches_7029.tsv",
-                    row.line,
-                    format!("unknown ability {key:?}"),
-                )
+                TsvError::new("latches.tsv", row.line, format!("unknown ability {key:?}"))
             })?;
             let distance = match distance.strip_prefix('$') {
                 None => {
                     let units = distance.parse::<i32>().map_err(|_| {
                         TsvError::new(
-                            "latches_7029.tsv",
+                            "latches.tsv",
                             row.line,
                             format!("invalid distance {distance:?}"),
                         )
@@ -72,7 +68,7 @@ impl LatchTable {
                         .and_then(|special| special.levels.first())
                         .ok_or_else(|| {
                             TsvError::new(
-                                "latches_7029.tsv",
+                                "latches.tsv",
                                 row.line,
                                 format!("missing ability value {key}.{name}"),
                             )
@@ -84,14 +80,14 @@ impl LatchTable {
                 None
             } else if modifier == "-" {
                 return Err(TsvError::new(
-                    "latches_7029.tsv",
+                    "latches.tsv",
                     row.line,
                     "percent specified without activity modifier",
                 ));
             } else {
                 let pct = percent.parse::<u32>().map_err(|_| {
                     TsvError::new(
-                        "latches_7029.tsv",
+                        "latches.tsv",
                         row.line,
                         format!("invalid rate percent {percent:?}"),
                     )

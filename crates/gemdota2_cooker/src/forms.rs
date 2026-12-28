@@ -1,11 +1,11 @@
 //! What modifiers and abilities make a unit look like. The scripts of the game do not say it: its
-//! code does. `data/forms_7029.tsv` holds what that was seen to do, and the models themselves with
+//! code does. `data/forms.tsv` holds what that was seen to do, and the models themselves with
 //! their cameras come from the install.
 use super::catalog;
 use crate::{Error, Result};
 use gemdota2_assets::{FormCause, Scale};
 
-const TABLE: &str = include_str!("../data/forms_7029.tsv");
+const TABLE: &str = include_str!("../data/forms.tsv");
 
 /// One form of whoever has a modifier or an ability.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ fn read(table: &'static str) -> Result<Vec<Row>> {
     let rows = gemdota2_assets::tsv::rows(table)
         .map(|entry| {
             row(&entry.cols).ok_or_else(|| Error::Cue {
-                row: format!("forms_7029.tsv:{}: {}", entry.line, entry.raw),
+                row: format!("forms.tsv:{}: {}", entry.line, entry.raw),
             })
         })
         .collect::<Result<Vec<_>>>()?;

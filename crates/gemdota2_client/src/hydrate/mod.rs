@@ -13,7 +13,7 @@ use gemdota2_assets::{
     Asset, AssetState, Assets, BodyPlace, BodyPoint, BootDescriptor, HeightField, Link, MapFrame,
     MatchDescriptor, MinimapIcon, Model, NamedParticle, Pack, Scale, SourceModel, SourcePanorama,
     SourceParticle, SourceSound, Texture, World,
-    dota_7029_constants::SELECTION_HITBOX_SETS,
+    constants::SELECTION_HITBOX_SETS,
     model::Lod,
     texture::{Class, Role},
     world::WorldLighting,
@@ -1504,14 +1504,12 @@ pub fn build_hud_with_shared(
         register_texture(link).ok()
     };
     let buff_icons = gemdota2_engine::api::BuffIcons {
-        fountain: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_FOUNTAIN_ICON_PATH)?,
-        tower_guard: reg_path(
-            gemdota2_assets::dota_7029_constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
-        )?,
-        backdoor: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_BACKDOOR_ICON_PATH)?,
-        fortified: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_FORTIFIED_ICON_PATH)?,
-        outpost: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH)?,
-        innate: reg_path(gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH)?,
+        fountain: reg_path(gemdota2_assets::constants::MAP_RULE_FOUNTAIN_ICON_PATH)?,
+        tower_guard: reg_path(gemdota2_assets::constants::MAP_RULE_TOWER_GUARD_ICON_PATH)?,
+        backdoor: reg_path(gemdota2_assets::constants::MAP_RULE_BACKDOOR_ICON_PATH)?,
+        fortified: reg_path(gemdota2_assets::constants::MAP_RULE_FORTIFIED_ICON_PATH)?,
+        outpost: reg_path(gemdota2_assets::constants::MAP_RULE_OUTPOST_ICON_PATH)?,
+        innate: reg_path(gemdota2_assets::constants::INNATE_ABILITY_ICON_PATH)?,
     };
     for opt in [
         buff_icons.fountain.as_ref(),
@@ -2118,9 +2116,9 @@ pub fn build_world_bars_with_shared(
         unit_icons: sheet_icons(faces.as_ref(), &match_desc.unit_icons.icons),
         ..Default::default()
     };
-    if let Ok(sheet_link) = Link::<Texture>::interface_texture(
-        gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
-    ) && let Some(sheet_key) = pack.key(sheet_link)
+    if let Ok(sheet_link) =
+        Link::<Texture>::interface_texture(gemdota2_assets::constants::WORLD_HEALTHBAR_SHEET_PATH)
+        && let Some(sheet_key) = pack.key(sheet_link)
     {
         match assets.get(sheet_key) {
             AssetState::Pending => return None,
@@ -2136,9 +2134,9 @@ pub fn build_world_bars_with_shared(
                             .and_then(|f| f.images.first())
                             .map(|sub| sub.cropped)
                     };
-                    if let Some(c) = seq_cropped(
-                        gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_TICK_SEQUENCE,
-                    ) {
+                    if let Some(c) =
+                        seq_cropped(gemdota2_assets::constants::WORLD_HEALTHBAR_TICK_SEQUENCE)
+                    {
                         // Sample the interior midpoint of `hbuv_black` so bilinear filtering never
                         // bleeds neighboring sprites on the 2048x2048 healthbar sheet.
                         let mid_u = ((c[0] + c[2]) * 0.5).clamp(0.0, 1.0);
@@ -2165,7 +2163,7 @@ pub fn build_world_bars_with_shared(
                             (((c[3] - c[1]).clamp(0.0, 1.0) * sheet_h as f32 + 0.5) as u16).max(1);
                         UiImage::loaded_region(tex_id, [w, h], [u0, v0, u1, v1])
                     };
-                    use gemdota2_assets::dota_7029_constants::*;
+                    use gemdota2_assets::constants::*;
                     let bar = |[frame, empty, fill]: [&str; 3]| {
                         Some(gemdota2_ui::hud::BarSprites {
                             frame: seq_image(frame)?,
@@ -3349,7 +3347,7 @@ pub fn compile_named_particles<'a>(
             compile_particle_set(pack, assets, &entry.path, class, entry.set, hydrated);
         any_pending |= pending;
         compiled.extend(tree.map(|mut tree| {
-            if key == gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE {
+            if key == gemdota2_assets::constants::CAST_RANGE_PARTICLE {
                 lay_reach(&mut tree);
             }
             (key, tree)

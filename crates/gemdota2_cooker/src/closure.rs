@@ -214,28 +214,25 @@ pub const CUSTOM_MENU_IMAGE_PATHS: &[&str] = &[
 /// `CDotaHealthBarsLayerRenderer` (`healthbar_sheet.vtex_c` + notched creep SVGs).
 pub const WORLD_HEALTHBAR_IMAGE_PATHS: &[(&str, Option<[u32; 2]>)] = &[
     (
-        gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH,
+        gemdota2_assets::constants::CREEP_HEALTHBAR_BG_PATH,
         Some([84, 14]),
     ),
     (
-        gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH,
+        gemdota2_assets::constants::CREEP_HEALTHBAR_FG_PATH,
         Some([84, 14]),
     ),
-    (
-        gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
-        None,
-    ),
+    (gemdota2_assets::constants::WORLD_HEALTHBAR_SHEET_PATH, None),
 ];
 
 /// Stock Dota 7029 HUD buff & innate spellicon paths (`pak01_dir.vpk`) used for map-rule buffs
 /// (fountain aura, tower protection, backdoor protection, Glyph, outpost guard) and innate fallback.
 pub const HUD_BUFF_ICON_PATHS: &[&str] = &[
-    gemdota2_assets::dota_7029_constants::MAP_RULE_FOUNTAIN_ICON_PATH,
-    gemdota2_assets::dota_7029_constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
-    gemdota2_assets::dota_7029_constants::MAP_RULE_BACKDOOR_ICON_PATH,
-    gemdota2_assets::dota_7029_constants::MAP_RULE_FORTIFIED_ICON_PATH,
-    gemdota2_assets::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH,
-    gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH,
+    gemdota2_assets::constants::MAP_RULE_FOUNTAIN_ICON_PATH,
+    gemdota2_assets::constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
+    gemdota2_assets::constants::MAP_RULE_BACKDOOR_ICON_PATH,
+    gemdota2_assets::constants::MAP_RULE_FORTIFIED_ICON_PATH,
+    gemdota2_assets::constants::MAP_RULE_OUTPOST_ICON_PATH,
+    gemdota2_assets::constants::INNATE_ABILITY_ICON_PATH,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

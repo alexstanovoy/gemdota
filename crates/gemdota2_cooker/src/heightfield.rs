@@ -3,9 +3,7 @@
 //! its bed while what is marked around them lies on the water.
 use super::{Install, fields::fixed};
 use crate::{Error, Result};
-use gemdota2_assets::{
-    HeightField, MAX_HEIGHTFIELD_SIDE, dota_7029_constants::CAMERA_VALID_GROUND_MIN_Q16,
-};
+use gemdota2_assets::{HeightField, MAX_HEIGHTFIELD_SIDE, constants::CAMERA_VALID_GROUND_MIN_Q16};
 
 const MAGIC: [u8; 4] = *b"vhcg";
 const VERSION: u32 = 1;

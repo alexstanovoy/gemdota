@@ -1,6 +1,6 @@
 //! The ring around a hero that shows how far what is being aimed reaches.
 use super::live::Player;
-use gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE;
+use gemdota2_assets::constants::CAST_RANGE_PARTICLE;
 use gemdota2_client::effects::LiveEffect;
 use gemdota2_particles::CpuParticleSim;
 use gemdota2_testkit::{Expected, expect};

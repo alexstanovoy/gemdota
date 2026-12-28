@@ -14,7 +14,7 @@ use crate::cast::{AttachmentPose, root_of};
 use dotaoss_proto::{Angle, EntityId, Inflictor, ProjectileView, UnitView, Vec2 as FixedVec2};
 use gemdota2_assets::{
     Trigger, UnitCombatMeta,
-    dota_7029_constants::{ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT},
+    constants::{ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT},
 };
 use gemdota2_engine::api::{GameTime, UnitSample, WorldFrame};
 use glam::Vec2;

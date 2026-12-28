@@ -13,7 +13,7 @@ use dotaoss_proto::{
 };
 use gemdota2_assets::{
     AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, UnitCombatMeta,
-    dota_7029_constants::{
+    constants::{
         SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA,
         SELECTION_RING_CP2_HERO_FLAG, SELECTION_RING_CP2_NON_HERO_FLAG,
         SELECTION_RING_HIT_PARTICLE, SELECTION_RING_HOVER_ALLY_CP1, SELECTION_RING_HOVER_ENEMY_CP1,

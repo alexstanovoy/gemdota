@@ -7,7 +7,7 @@ use super::{
     screen::{Screen, at},
 };
 use dotaoss_proto::{EntityId, Vec2};
-use gemdota2_assets::dota_7029_constants::SELECTION_SELECTED_RING_PARTICLE;
+use gemdota2_assets::constants::SELECTION_SELECTED_RING_PARTICLE;
 use gemdota2_client::effects::LiveEffect;
 use gemdota2_engine::api::Gesture;
 use gemdota2_present::Modifiers;

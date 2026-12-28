@@ -135,7 +135,7 @@ FRAME_PROBES = {
 ESCAPES = ROOT / "tools/gates/escapes.json"
 UNEXPLAINED_CONSTANTS = ROOT / "tools/gates/unexplained_constants.tsv"
 PARTICLE_COVERAGE_PATH = "crates/gemdota2_cooker/coverage/particles.tsv"
-EFFECTS_TABLE_PATH = "crates/gemdota2_cooker/data/effects_7029.tsv"
+EFFECTS_TABLE_PATH = "crates/gemdota2_cooker/data/effects.tsv"
 DOTAOSS_PROTO_SRC = ROOT.parent / "dotaoss" / "crates" / "dotaoss_proto" / "src"
 
 # Permanent game/audio/coverage data TSVs under `crates/*/data/*.tsv` (NOT client workarounds).
@@ -143,28 +143,28 @@ DOTAOSS_PROTO_SRC = ROOT.parent / "dotaoss" / "crates" / "dotaoss_proto" / "src"
 # `WORKAROUND_TABLES` so new or renamed tables never slip past `workarounds_end`.
 PERMANENT_DATA_TABLES = frozenset({
     "crates/gemdota2_audio/data/bindings.tsv",
-    "crates/gemdota2_audio/data/edges_6997.tsv",
-    "crates/gemdota2_audio/data/edges_742a.tsv",
-    "crates/gemdota2_audio/data/replay_6997.tsv",
+    "crates/gemdota2_audio/data/edges_disclosed.tsv",
+    "crates/gemdota2_audio/data/edges.tsv",
+    "crates/gemdota2_audio/data/replay_events.tsv",
     "crates/gemdota2_audio/data/talker.tsv",
     "crates/gemdota2_client/data/unreachable_cues_baseline.tsv",
-    "crates/gemdota2_cooker/data/effects_7029.tsv",
-    "crates/gemdota2_cooker/data/forms_7029.tsv",
-    "crates/gemdota2_engine/data/aims_7029.tsv",
+    "crates/gemdota2_cooker/data/effects.tsv",
+    "crates/gemdota2_cooker/data/forms.tsv",
+    "crates/gemdota2_engine/data/aims.tsv",
 })
 
 # Client workaround TSV tables that must carry `# until: <dotaoss_proto symbol>` and be removed
 # once that protocol field/variant/flag lands and is populated by `dotaoss_sim`.
 # Optional second tuple element scopes the check to rows containing that cell marker.
 WORKAROUND_TABLES = {
-    "crates/gemdota2_engine/data/latches_7029.tsv": ("UnitView.latch", None),
-    "crates/gemdota2_client/data/hero_mimic_7029.tsv": ("UnitView.visual_template", None),
-    "crates/gemdota2_client/data/hidden_body_7029.tsv": ("StatusFlags::HIDDEN_BODY", None),
-    "crates/gemdota2_client/data/airborne_poses_7029.tsv": ("ActivityFlags::LEAPING", None),
-    "crates/gemdota2_client/data/opaque_invis_7029.tsv": ("StatusFlags::OPAQUE_INVISIBLE", None),
-    "crates/gemdota2_engine/data/lifetime_effects_7029.tsv": ("UnitView.lifetime", None),
-    "crates/gemdota2_cooker/data/measured_7029.tsv": ("EventKind::EffectEnded", None),
-    "crates/gemdota2_engine/data/visual_lift_7029.tsv": ("ForcedView.height", "arc"),
+    "crates/gemdota2_engine/data/latches.tsv": ("UnitView.latch", None),
+    "crates/gemdota2_client/data/hero_mimic.tsv": ("UnitView.visual_template", None),
+    "crates/gemdota2_client/data/hidden_body.tsv": ("StatusFlags::HIDDEN_BODY", None),
+    "crates/gemdota2_client/data/airborne_poses.tsv": ("ActivityFlags::LEAPING", None),
+    "crates/gemdota2_client/data/opaque_invis.tsv": ("StatusFlags::OPAQUE_INVISIBLE", None),
+    "crates/gemdota2_engine/data/lifetime_effects.tsv": ("UnitView.lifetime", None),
+    "crates/gemdota2_cooker/data/measured.tsv": ("EventKind::EffectEnded", None),
+    "crates/gemdota2_engine/data/visual_lift.tsv": ("ForcedView.height", "arc"),
 }
 
 # Protocol v2 symbols that ALREADY exist in `dotaoss_proto` wire structs/flags, but are not yet
@@ -172,7 +172,7 @@ WORKAROUND_TABLES = {
 # `workarounds_end` RED immediately until the workaround table is deleted.
 PARTIALLY_POPULATED_PROTOCOL_FACTS = {
     "StatusFlags::HIDDEN_BODY": (
-        "dotaoss_sim omits HIDDEN_BODY on the remaining 4 dash/split modifiers in hidden_body_7029.tsv"
+        "dotaoss_sim omits HIDDEN_BODY on the remaining 4 dash/split modifiers in hidden_body.tsv"
     ),
     "ForcedView.height": (
         "dotaoss_sim omits ForcedView parabolic arc elevation for modifier_mirana_leap"
@@ -253,7 +253,7 @@ ALLOWED_ITEM_ID_RULES = {
     "TOWN_PORTAL_SCROLL",
 }
 
-CONSTANTS_PATH = "crates/gemdota2_assets/src/dota_7029_constants.rs"
+CONSTANTS_PATH = "crates/gemdota2_assets/src/constants.rs"
 MAX_UNVERIFIED_CONSTANTS = 9
 VALID_SOURCE_KINDS = {"convar", "vpk", "vpk_payload", "shader", "kv", "binary", "derived", "UNVERIFIED"}
 
@@ -875,7 +875,7 @@ def no_raw_ui_painters(name, path, text):
     forbid(
         path,
         prod,
-        "G40 raw color constant or constructor outside dota_7029_constants.rs",
+        "G40 raw color constant or constructor outside constants.rs",
         r"\b(?:const|static)\s+(?:mut\s+)?[A-Z0-9_]+\s*:\s*\[(?:u8|f32)\s*;\s*[34]\]"
         r"|\bColor\s*::\s*(?:rgba|rgb|from_rgba)\b",
     )
@@ -883,7 +883,7 @@ def no_raw_ui_painters(name, path, text):
         forbid(
             path,
             prod,
-            "G40 raw u32 hex color literal outside dota_7029_constants.rs",
+            "G40 raw u32 hex color literal outside constants.rs",
             r"\b0x(?:_?[0-9A-Fa-f]){6,8}(?:_?u32)?\b",
         )
         forbid(
@@ -918,7 +918,7 @@ def no_raw_ui_painters(name, path, text):
             continue
         line = scan.count("\n", 0, match.start()) + 1
         raise SystemExit(
-            f"{path}:{line}: G40 raw RGB/RGBA byte literal outside dota_7029_constants.rs: {match[0]}"
+            f"{path}:{line}: G40 raw RGB/RGBA byte literal outside constants.rs: {match[0]}"
         )
 
 
@@ -1188,8 +1188,8 @@ def _check_constant_value_matches_source(line_no, name, ty, val, source_kind, so
             )
 
 
-def parse_dota_7029_constants(text):
-    """Parse every `const` and `static` (any visibility) in dota_7029_constants.rs with structured `[source: ...]` validation."""
+def parse_constants(text):
+    """Parse every `const` and `static` (any visibility) in constants.rs with structured `[source: ...]` validation."""
     entries = []
     unverified = []
     lines = text.splitlines()
@@ -1480,7 +1480,7 @@ def verify_provenance_against_install(dota_dir, constants_text=None, shaders_map
         constants_text = (ROOT / CONSTANTS_PATH).read_text()
     if shaders_map is None:
         shaders_map = ALLOWED_SHADERS
-    entries = parse_dota_7029_constants(constants_text)
+    entries = parse_constants(constants_text)
 
     # 1. Verify all cited `.vcs` shaders exist in `{dota,core}/shaders_vulkan_dir.vpk`.
     shader_vpk_entries = _vpk_list_entries(dota_game / "shaders_vulkan_dir.vpk") | _vpk_list_entries(
@@ -1583,7 +1583,7 @@ def print_provenance(dota_dir=None):
         suffix = f" [rules={rules}]" if rules is not None else ""
         print(f"  {rel:48s} | {reason}{suffix}")
     print(f"\n=== G42 Dota 7029 Constants ({CONSTANTS_PATH}) ===")
-    entries = parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text())
+    entries = parse_constants((ROOT / CONSTANTS_PATH).read_text())
     unverified = 0
     for name, ty, val, citation, kind, _ in entries:
         if kind == "UNVERIFIED":
@@ -2619,7 +2619,7 @@ def sources():
     }
     custom_ui_assets(ui_asset_paths, css_contents, xml_contents)
     constants_text = (ROOT / CONSTANTS_PATH).read_text()
-    parse_dota_7029_constants(constants_text)
+    parse_constants(constants_text)
     particle_coverage_table(
         (ROOT / PARTICLE_COVERAGE_PATH).read_text(encoding="utf-8"),
         (ROOT / EFFECTS_TABLE_PATH).read_text(encoding="utf-8"),

@@ -118,7 +118,7 @@ const FILMED: [(&str, Quarters); 17] = [
 
 #[test]
 fn every_row_of_the_table_of_forms_has_a_stage() {
-    let table = include_str!("../../../../gemdota2_cooker/data/forms_7029.tsv");
+    let table = include_str!("../../../../gemdota2_cooker/data/forms.tsv");
     let rows = table.lines().filter(|line| !line.starts_with('#'));
     let named = rows.map(|row| {
         let mut cells = row.split('\t').skip(1);

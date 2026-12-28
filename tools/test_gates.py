@@ -817,7 +817,7 @@ class Gates(unittest.TestCase):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G42"):
                     gates.no_per_entity_literals(crate, path, bad)
         # Structured provenance tags + visibility coverage (Probes 6-7).
-        parsed = gates.parse_dota_7029_constants(
+        parsed = gates.parse_constants(
             "/// Speed (`3000.0`). [source: convar:dota_camera_speed=3000.0]\n"
             "pub const CAMERA_SPEED_Q16: i64 = 3000 * Q16;\n"
         )
@@ -832,14 +832,14 @@ class Gates(unittest.TestCase):
             "/// Bad kind. [source: madeup:foo]\npub const BAD_KIND: i64 = 1;\n",
         ):
             with self.subTest(bad_const=bad_const), self.assertRaisesRegex(SystemExit, "G42"):
-                gates.parse_dota_7029_constants(bad_const)
+                gates.parse_constants(bad_const)
         # Exceeding MAX_UNVERIFIED_CONSTANTS fails G42.
         too_many_unverified = "".join(
             f"/// X. [source: UNVERIFIED:test]\npub const U_{idx}: u32 = {idx};\n"
             for idx in range(gates.MAX_UNVERIFIED_CONSTANTS + 1)
         )
         with self.assertRaisesRegex(SystemExit, "G42.*UNVERIFIED"):
-            gates.parse_dota_7029_constants(too_many_unverified)
+            gates.parse_constants(too_many_unverified)
 
         # Install provenance verification rejects wrong values & nonexistent shaders when DOTA_DIR is set.
         dota_env = os.environ.get("DOTA_DIR")
@@ -884,7 +884,7 @@ class Gates(unittest.TestCase):
                         "pub const FAKE_KV: f32 = 7.0;\n"
                     ),
                 )
-            # n24: nonexistent shader: tag in dota_7029_constants.rs fails install provenance verification.
+            # n24: nonexistent shader: tag in constants.rs fails install provenance verification.
             with self.assertRaisesRegex(SystemExit, "provenance:.*nonexistent shader"):
                 gates.verify_provenance_against_install(
                     dota_install,
@@ -1374,21 +1374,21 @@ class Gates(unittest.TestCase):
 
         # Removing `# until:` from any workaround table fails closed.
         missing_header = dict(tables)
-        missing_header["crates/gemdota2_engine/data/latches_7029.tsv"] = "row\t1\n"
+        missing_header["crates/gemdota2_engine/data/latches.tsv"] = "row\t1\n"
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*requires"):
             gates.workarounds_end(missing_header, proto_symbols=proto_syms)
 
         # Adding an unclassified table or renaming a workaround table fails closed.
         renamed = dict(tables)
-        renamed["crates/gemdota2_engine/data/latches_7030.tsv"] = renamed.pop(
-            "crates/gemdota2_engine/data/latches_7029.tsv"
+        renamed["crates/gemdota2_engine/data/latches_extra.tsv"] = renamed.pop(
+            "crates/gemdota2_engine/data/latches.tsv"
         )
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*unclassified"):
             gates.workarounds_end(renamed, proto_symbols=proto_syms)
 
         # Trailing whitespace on the `arc` cell must NOT bypass header enforcement.
         trailing_arc = dict(tables)
-        trailing_arc["crates/gemdota2_engine/data/visual_lift_7029.tsv"] = "row\t187\tarc \n"
+        trailing_arc["crates/gemdota2_engine/data/visual_lift.tsv"] = "row\t187\tarc \n"
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*requires"):
             gates.workarounds_end(trailing_arc, proto_symbols=proto_syms)
 
@@ -1401,7 +1401,7 @@ class Gates(unittest.TestCase):
 
         # Once the workaround table is emptied/removed, the landed symbol passes cleanly.
         cleaned = dict(tables)
-        cleaned.pop("crates/gemdota2_client/data/hero_mimic_7029.tsv")
+        cleaned.pop("crates/gemdota2_client/data/hero_mimic.tsv")
         gates.workarounds_end(
             cleaned,
             proto_symbols=proto_syms | {"UnitView.visual_template"},
@@ -1415,7 +1415,7 @@ class Gates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*now exists in dotaoss_proto"):
             gates.workarounds_end(tables, proto_symbols=proto_syms, partially_populated=fewer_partial)
         no_arc = dict(tables)
-        no_arc["crates/gemdota2_engine/data/visual_lift_7029.tsv"] = "perch\t192\t350\n"
+        no_arc["crates/gemdota2_engine/data/visual_lift.tsv"] = "perch\t192\t350\n"
         gates.workarounds_end(no_arc, proto_symbols=proto_syms, partially_populated=fewer_partial)
 
     def test_particle_coverage_table_enforces_bindings_and_ratchet(self):
@@ -1428,7 +1428,7 @@ class Gates(unittest.TestCase):
             "# max_deprecated: 0\n"
             "# max_seasonal: 0\n"
             "# max_missing_ops: 1\n"
-            "particles/a.vpcf\tbound\tplayable\teffects_7029: a cast\n"
+            "particles/a.vpcf\tbound\tplayable\teffects: a cast\n"
             "particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast\n"
             "particles/ring.vpcf\tbound\tplayable\tclient_constant\n"
         )

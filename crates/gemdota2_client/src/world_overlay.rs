@@ -9,7 +9,7 @@ use dotaoss_core::disclosure::shown_illusion;
 use dotaoss_proto::{BarrierKind, EntityId, HeroId, SlotId, StatusFlags, Team, UnitKind, UnitView};
 use gemdota2_assets::{
     Link, Texture, UnitCombatMeta,
-    dota_7029_constants::{HEALTH_MAJOR_VERTICAL_MARKER, HEALTH_PER_VERTICAL_MARKER},
+    constants::{HEALTH_MAJOR_VERTICAL_MARKER, HEALTH_PER_VERTICAL_MARKER},
 };
 use gemdota2_draw::{OverlayFrame, ResidencyKey};
 use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, WorldFrame};

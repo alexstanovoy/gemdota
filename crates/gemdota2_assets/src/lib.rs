@@ -7,11 +7,11 @@ pub mod appearance;
 mod assets;
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub mod cache;
+pub mod constants;
 mod cue;
 mod cursor;
 pub mod deform;
 pub mod descriptor;
-pub mod dota_7029_constants;
 pub mod hud;
 pub mod index;
 pub mod loader;

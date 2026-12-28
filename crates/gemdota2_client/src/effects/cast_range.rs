@@ -5,7 +5,7 @@ use super::{
 };
 use crate::hydrate::ParticleTree;
 use dotaoss_proto::EntityId;
-use gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE;
+use gemdota2_assets::constants::CAST_RANGE_PARTICLE;
 use gemdota2_engine::api::GameTime;
 use gemdota2_particles::{CpIndex, Initializer, ScalarInput, bridge::SystemDefinition, emit::Mode};
 use std::sync::Arc;

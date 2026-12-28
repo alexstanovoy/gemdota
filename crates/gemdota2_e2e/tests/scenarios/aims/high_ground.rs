@@ -3,7 +3,7 @@
 //! it runs from the water at 16 to the hill at 256, 20 above both.
 use super::{super::looks::hold, *};
 use dotaoss_proto::Fixed;
-use gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE;
+use gemdota2_assets::constants::CAST_RANGE_PARTICLE;
 use gemdota2_engine::api::TerrainGrid;
 use gemdota2_particles::{CpuParticleSim, GameTime};
 use std::sync::Arc;

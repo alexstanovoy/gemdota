@@ -1,6 +1,6 @@
 //! Headless `EffectStage` + `dotaoss` harness driving all 128 heroes, active items, summons, and
 //! neutral creeps through the real `Book` and `EffectStage` (`observe_tick` + `sync_frame`),
-//! asserting every cue row in `effects_7029.tsv` spawns a placed `LiveEffect` or matches the
+//! asserting every cue row in `effects.tsv` spawns a placed `LiveEffect` or matches the
 //! monotonically ratcheted `data/unreachable_cues_baseline.tsv`.
 use super::{
     EffectBinding, EffectStage, EffectSyncContext, MapView, SelectionRingInputs,
@@ -24,9 +24,9 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{LocalConfig, Match};
 use std::collections::{BTreeMap, BTreeSet};
 
-const EFFECTS_TSV: &str = include_str!("../../../../gemdota2_cooker/data/effects_7029.tsv");
+const EFFECTS_TSV: &str = include_str!("../../../../gemdota2_cooker/data/effects.tsv");
 const BASELINE_TSV: &str = include_str!("../../../data/unreachable_cues_baseline.tsv");
-const HIDDEN_BODY_TSV: &str = include_str!("../../../data/hidden_body_7029.tsv");
+const HIDDEN_BODY_TSV: &str = include_str!("../../../data/hidden_body.tsv");
 
 type CueKey = (String, String, String, String);
 
@@ -54,12 +54,11 @@ fn load_table_into_book(book: &mut Book) -> Vec<TableRow> {
     let tree = synthetic_particle_tree(0, 4);
     let mut rows = Vec::new();
     for (idx, entry) in gemdota2_assets::tsv::rows(EFFECTS_TSV).enumerate() {
-        let [trigger, subject_key, _owner, _system, end, _points, _seen] = entry
-            .exact::<7>()
-            .expect("effects_7029.tsv row has 7 columns");
+        let [trigger, subject_key, _owner, _system, end, _points, _seen] =
+            entry.exact::<7>().expect("effects.tsv row has 7 columns");
         let parsed = parse_cue_row(&entry.cols).unwrap_or_else(|| {
             panic!(
-                "effects_7029.tsv:{}: failed to parse cue row: {}",
+                "effects.tsv:{}: failed to parse cue row: {}",
                 entry.line, entry.raw
             )
         });
@@ -1704,7 +1703,7 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         .collect();
     assert!(
         !dust_rows.is_empty(),
-        "expected item_dust rows in effects_7029.tsv"
+        "expected item_dust rows in effects.tsv"
     );
     for row in &dust_rows {
         assert!(
@@ -1878,7 +1877,7 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         arena.step(4);
     }
 
-    // 2. Drive items referenced in `effects_7029.tsv`:
+    // 2. Drive items referenced in `effects.tsv`:
     //    - Orb items run one per arena on a ranged hero so `Arms::ready` never shadows an orb
     //      behind an earlier inventory slot.
     //    - Remaining items run on a ranged hero with a unit-targeted spell (exercises Phylactery
@@ -1966,12 +1965,12 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         by_reason,
     );
 
-    // Verify no modifier remaining in `hidden_body_7029.tsv` already receives
+    // Verify no modifier remaining in `hidden_body.tsv` already receives
     // `StatusFlags::HIDDEN_BODY` on every tick from the simulator (retire it as soon as it does).
     for (key, (seen, hidden)) in &driver.hidden_body_ticks {
         assert!(
             *seen == 0 || *hidden < *seen,
-            "hidden_body_7029.tsv row `{key}` now has StatusFlags::HIDDEN_BODY set on all {seen}/{seen} observed ticks — retire it from data/hidden_body_7029.tsv"
+            "hidden_body.tsv row `{key}` now has StatusFlags::HIDDEN_BODY set on all {seen}/{seen} observed ticks — retire it from data/hidden_body.tsv"
         );
     }
 

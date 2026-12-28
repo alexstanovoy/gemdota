@@ -1723,7 +1723,7 @@ impl MatchHud {
         {
             let span_x_i64 = i64::from(span_x);
             let span_y_i64 = i64::from(span_y);
-            let half_map = gemdota2_assets::dota_7029_constants::MINIMAP_SIZES.half_map;
+            let half_map = gemdota2_assets::constants::MINIMAP_SIZES.half_map;
             let project = |pos: Vec2| -> Option<[Ratio; 2]> {
                 let wx = i64::from(pos.x.to_int());
                 let wy = i64::from(pos.y.to_int());
@@ -1742,7 +1742,7 @@ impl MatchHud {
             let snap_view = frame.shop_view();
             fog.clone_from(&self.minimap_fog);
 
-            use gemdota2_assets::dota_7029_constants::{
+            use gemdota2_assets::constants::{
                 MINIMAP_RADAR_CLEAR_RGBA, MINIMAP_RADAR_FOUND_RGBA, MINIMAP_TELEPORT_RGBA,
             };
             let ping = self.minimap_marks.icons.get("minimap_ping").cloned();
@@ -1851,7 +1851,7 @@ impl MatchHud {
             fog,
             bare_ground: self
                 .minimap_is_bare
-                .then_some(gemdota2_assets::dota_7029_constants::MINIMAP_FOG.bare_lit),
+                .then_some(gemdota2_assets::constants::MINIMAP_FOG.bare_lit),
             markers,
             pings,
             frustum: self.minimap_frustum,
@@ -2180,11 +2180,7 @@ impl MatchHud {
             let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
             if matches!(event, PointerEvent::Down(_)) {
                 if alt || self.alt_held {
-                    self.add_minimap_ping(
-                        at,
-                        world,
-                        gemdota2_assets::dota_7029_constants::MINIMAP_PING_RGBA,
-                    );
+                    self.add_minimap_ping(at, world, gemdota2_assets::constants::MINIMAP_PING_RGBA);
                     return Ok(Some(HudPress::MinimapPing(world)));
                 }
                 self.minimap_dragging = true;
@@ -2774,7 +2770,7 @@ fn unit_barriers(unit: &UnitView) -> hud::Barriers {
 }
 
 /// Data-driven finite unit-lifetime modifiers driving `#xp.ShowLifetimeBar`.
-const LIFETIME_EFFECTS_TABLE: &str = include_str!("../data/lifetime_effects_7029.tsv");
+const LIFETIME_EFFECTS_TABLE: &str = include_str!("../data/lifetime_effects.tsv");
 
 fn parse_lifetime_effects() -> Vec<dotaoss_proto::EffectId> {
     LIFETIME_EFFECTS_TABLE
@@ -2785,7 +2781,7 @@ fn parse_lifetime_effects() -> Vec<dotaoss_proto::EffectId> {
         .collect()
 }
 
-/// Finite remaining lifetime of a summon or illusion from `lifetime_effects_7029.tsv`.
+/// Finite remaining lifetime of a summon or illusion from `lifetime_effects.tsv`.
 fn unit_lifetime(
     unit: &UnitView,
     hz: u32,

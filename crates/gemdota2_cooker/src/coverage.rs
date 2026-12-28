@@ -153,7 +153,7 @@ fn parse(text: &str) -> Result<BTreeMap<&str, Counts<'_>>> {
 /// Classification of a tracked stock particle system in `coverage/particles.tsv`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleStatus {
-    /// Bound to runtime cues (`effects_7029.tsv`) or a client runtime constant.
+    /// Bound to runtime cues (`effects.tsv`) or a client runtime constant.
     Bound,
     /// Active in Dota 7.42a gameplay or UI and waiting to be bound.
     UnboundNeeded,

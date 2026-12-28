@@ -4,7 +4,7 @@ use super::{ControlPoints, EffectBinding, EffectStage, FxVec3, set_points, world
 use dotaoss_proto::{EntityId, EventKind, Ping, PingAt, PingKind, SlotId, Tick, UnitKind, Vec2};
 use gemdota2_assets::{
     PingLook,
-    dota_7029_constants::{LAST_HIT_COINS_PARTICLE, PLAYER_RGBA},
+    constants::{LAST_HIT_COINS_PARTICLE, PLAYER_RGBA},
 };
 use gemdota2_engine::api::{GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint};
 

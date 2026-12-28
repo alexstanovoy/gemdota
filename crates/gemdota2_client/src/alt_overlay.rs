@@ -5,7 +5,7 @@ use dotaoss_core::engine_constants::HULL_HERO;
 use dotaoss_proto::{Team, UnitKind, UnitView, Vec2};
 use gemdota2_assets::{
     CampBox,
-    dota_7029_constants::{CAMP_BOX_COLOR, CAMP_BOX_PARTICLE, TOWER_RANGE_PARTICLE},
+    constants::{CAMP_BOX_COLOR, CAMP_BOX_PARTICLE, TOWER_RANGE_PARTICLE},
 };
 use gemdota2_engine::api::{TerrainGrid, WorldFrame};
 

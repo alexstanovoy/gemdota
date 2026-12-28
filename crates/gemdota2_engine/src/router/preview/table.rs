@@ -1,7 +1,7 @@
-//! The rows of `data/aims_7029.tsv`. They are read as this is compiled, so that no build has one
+//! The rows of `data/aims.tsv`. They are read as this is compiled, so that no build has one
 //! that says nothing, and none is read again for every frame of an aim.
 
-const TEXT: &str = include_str!("../../../data/aims_7029.tsv");
+const TEXT: &str = include_str!("../../../data/aims.tsv");
 
 pub(super) static ROWS: [Row; row_count(TEXT)] = rows(TEXT);
 

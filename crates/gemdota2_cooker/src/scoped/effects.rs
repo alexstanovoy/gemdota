@@ -7,7 +7,7 @@ use dotaoss_proto::AbilityId;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     NamedParticle, ParticleBinding, PingLook, UnitCombatMeta,
-    dota_7029_constants::{
+    constants::{
         ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY, SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
     },
     texture::Class,

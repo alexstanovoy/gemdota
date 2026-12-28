@@ -3,7 +3,7 @@ use super::super::sounds::places::Stage;
 use dotaoss_proto::{
     DeathPose, EntityId, EventKind, GoldWhy, HeroId, Payment, RuneKind, SlotId, Team, UnitKind,
 };
-use gemdota2_assets::dota_7029_constants::LAST_HIT_COINS_PARTICLE;
+use gemdota2_assets::constants::LAST_HIT_COINS_PARTICLE;
 use gemdota2_client::Client;
 use gemdota2_testkit::{Expected, expect};
 

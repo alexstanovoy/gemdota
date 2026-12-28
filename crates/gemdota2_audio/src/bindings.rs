@@ -685,8 +685,11 @@ impl Bindings {
     }
 
     fn edges(&mut self) -> Result<(), crate::AudioError> {
-        self.edge_table("edges_6997.tsv", include_str!("../data/edges_6997.tsv"))?;
-        self.edge_table("edges_742a.tsv", include_str!("../data/edges_742a.tsv"))
+        self.edge_table(
+            "edges_disclosed.tsv",
+            include_str!("../data/edges_disclosed.tsv"),
+        )?;
+        self.edge_table("edges.tsv", include_str!("../data/edges.tsv"))
     }
 
     fn edge_table(&mut self, file: &'static str, table: &str) -> Result<(), crate::AudioError> {
@@ -842,11 +845,11 @@ impl Bindings {
 impl Bindings {
     fn replays(&mut self) -> Result<(), crate::AudioError> {
         use crate::AudioError;
-        for row in gemdota2_wire::tsv::rows(include_str!("../data/replay_6997.tsv")) {
+        for row in gemdota2_wire::tsv::rows(include_str!("../data/replay_events.tsv")) {
             let [edge, key, event, source, _starts, _matches, _example] =
                 row.exact::<7>().ok_or_else(|| {
                     AudioError::InvalidValue(format!(
-                        "replay_6997.tsv:{}: invalid replay edge",
+                        "replay_events.tsv:{}: invalid replay edge",
                         row.line
                     ))
                 })?;
@@ -858,7 +861,7 @@ impl Bindings {
                 "modifier_remove" => Trigger::ModifierRemoved,
                 _ => {
                     return Err(AudioError::InvalidValue(format!(
-                        "replay_6997.tsv:{}: invalid replay edge {edge}",
+                        "replay_events.tsv:{}: invalid replay edge {edge}",
                         row.line
                     )));
                 }
@@ -869,7 +872,7 @@ impl Bindings {
                 "world" => Origin::Point,
                 _ => {
                     return Err(AudioError::InvalidValue(format!(
-                        "replay_6997.tsv:{}: invalid replay source {source}",
+                        "replay_events.tsv:{}: invalid replay source {source}",
                         row.line
                     )));
                 }

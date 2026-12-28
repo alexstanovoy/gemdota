@@ -1,4 +1,4 @@
-# Unreachable cue rows in effects_7029.tsv when driving real Book + EffectStage under headless dotaoss simulation (strictly ratcheted on keys and reasons).
+# Unreachable cue rows in effects.tsv when driving real Book + EffectStage under headless dotaoss simulation (strictly ratcheted on keys and reasons).
 # Columns: trigger	subject	until	system	reason
 bought	item_ultimate_scepter_2	after:3	particles/items4_fx/scepter_aura.vpcf	harness_untriggered
 cast	black_dragon_fireball	out	particles/neutral_fx/black_dragon_fireball_cast.vpcf	harness_untriggered

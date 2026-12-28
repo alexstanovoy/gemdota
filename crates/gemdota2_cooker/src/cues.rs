@@ -1,6 +1,6 @@
 //! What starts the particle systems of abilities, items and modifiers.
 //!
-//! The scripts of the game do not say it: its code does. `data/effects_7029.tsv` holds what
+//! The scripts of the game do not say it: its code does. `data/effects.tsv` holds what
 //! recordings and the client of build 7029 show, one row for each fact and system.
 use crate::{Error, Result};
 use gemdota2_assets::{
@@ -8,24 +8,24 @@ use gemdota2_assets::{
     Trigger, Until, Who, parse_cue_row,
 };
 
-const TABLE: &str = include_str!("../data/effects_7029.tsv");
+const TABLE: &str = include_str!("../data/effects.tsv");
 
 /// One system of an ability or an item.
 pub type Row = CueRow;
 
 /// The rows that end by the clock though the simulator has a modifier of their ability, and why.
-const MEASURED: &str = include_str!("../data/measured_7029.tsv");
+const MEASURED: &str = include_str!("../data/measured.tsv");
 
 /// Each by what starts it and the name of its system.
 fn parse_measured(table: &str) -> Result<Vec<(&str, &str)>> {
     let mut out = Vec::new();
     for row in gemdota2_assets::tsv::rows(table) {
         let [subject, system, why] = row.exact::<3>().ok_or_else(|| Error::Cue {
-            row: format!("measured_7029.tsv:{}: {}", row.line, row.raw),
+            row: format!("measured.tsv:{}: {}", row.line, row.raw),
         })?;
         if subject.trim().is_empty() || system.trim().is_empty() || why.trim().is_empty() {
             return Err(Error::Cue {
-                row: format!("measured_7029.tsv:{}: {}", row.line, row.raw),
+                row: format!("measured.tsv:{}: {}", row.line, row.raw),
             });
         }
         out.push((subject, system));
@@ -38,7 +38,7 @@ pub fn rows() -> Result<Vec<Row>> {
     read(TABLE)
 }
 
-/// Rejects any `Trigger::Unit` row in `effects_7029.tsv` whose particle system is already
+/// Rejects any `Trigger::Unit` row in `effects.tsv` whose particle system is already
 /// supplied by that unit's default wearable so ambient unit FX cannot spawn twice.
 pub fn check_no_wearable_duplicates(
     rows: &[Row],
@@ -62,7 +62,7 @@ fn read(table: &str) -> Result<Vec<Row>> {
     let mut rows = Vec::new();
     for entry in gemdota2_assets::tsv::rows(table) {
         let parsed = parse_cue_row(&entry.cols).ok_or_else(|| Error::Cue {
-            row: format!("effects_7029.tsv:{}: {}", entry.line, entry.raw),
+            row: format!("effects.tsv:{}: {}", entry.line, entry.raw),
         })?;
         check_end(&parsed, &measured)?;
         check_values(&parsed)?;
@@ -531,7 +531,7 @@ mod tests {
     #[test]
     fn every_measured_time_is_of_a_row_that_needs_it() {
         let rows = rows().expect("the table");
-        let measured = parse_measured(MEASURED).expect("measured_7029.tsv");
+        let measured = parse_measured(MEASURED).expect("measured.tsv");
         assert_eq!(measured.len(), 10);
         for (subject, system) in measured {
             let needs = rows.iter().any(|row| {
@@ -610,7 +610,7 @@ mod tests {
         let err = parse_measured("# comment\nonly_two\tcolumns\n")
             .expect_err("short measured row must error");
         assert!(
-            err.to_string().contains("measured_7029.tsv:2:"),
+            err.to_string().contains("measured.tsv:2:"),
             "unexpected error: {err}"
         );
     }

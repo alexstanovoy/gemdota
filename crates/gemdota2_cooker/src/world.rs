@@ -276,7 +276,7 @@ impl Plan {
             super::chunks::cook_world_effect(
                 install,
                 self,
-                gemdota2_assets::dota_7029_constants::TREE_FALL_PARTICLE,
+                gemdota2_assets::constants::TREE_FALL_PARTICLE,
             )?
         };
         let camps = camp_boxes(
@@ -1060,8 +1060,7 @@ fn convert_shade(
         raw.and_then(|e| entity_f64(e, &format!("height_fog_scroll{axis}_{time}")))
             .map_or(0.0, |v| v as f32)
     };
-    let shadow_ambient =
-        f64::from(gemdota2_assets::dota_7029_constants::SHADOW_AMBIENT_LIGHT_SCALE);
+    let shadow_ambient = f64::from(gemdota2_assets::constants::SHADOW_AMBIENT_LIGHT_SCALE);
     let shadow_ambient_scale = fmul(shade.ground_scale, shadow_ambient);
 
     ZoneShade {

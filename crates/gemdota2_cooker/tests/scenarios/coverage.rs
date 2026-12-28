@@ -136,19 +136,19 @@ fn checked_in_particle_coverage_matches_live_install_and_player() {
     let report = ParticleCoverage::parse(committed_text).expect("parse coverage/particles.tsv");
 
     let mut bound = BTreeSet::new();
-    for row in gemdota2_assets::tsv::rows(include_str!("../../data/effects_7029.tsv")) {
+    for row in gemdota2_assets::tsv::rows(include_str!("../../data/effects.tsv")) {
         bound.insert(row.cols[3].to_owned());
     }
-    for path in gemdota2_assets::dota_7029_constants::SELECTION_PARTICLE_PATHS {
+    for path in gemdota2_assets::constants::SELECTION_PARTICLE_PATHS {
         bound.insert(path.to_owned());
     }
     for path in [
-        gemdota2_assets::dota_7029_constants::TOWER_ANTICIPATION_PARTICLE,
-        gemdota2_assets::dota_7029_constants::TOWER_ANTICIPATION_DIRE_PARTICLE,
-        gemdota2_assets::dota_7029_constants::TREE_FALL_PARTICLE,
-        gemdota2_assets::dota_7029_constants::TOWER_RANGE_PARTICLE,
-        gemdota2_assets::dota_7029_constants::CAMP_BOX_PARTICLE,
-        gemdota2_assets::dota_7029_constants::LAST_HIT_COINS_PARTICLE,
+        gemdota2_assets::constants::TOWER_ANTICIPATION_PARTICLE,
+        gemdota2_assets::constants::TOWER_ANTICIPATION_DIRE_PARTICLE,
+        gemdota2_assets::constants::TREE_FALL_PARTICLE,
+        gemdota2_assets::constants::TOWER_RANGE_PARTICLE,
+        gemdota2_assets::constants::CAMP_BOX_PARTICLE,
+        gemdota2_assets::constants::LAST_HIT_COINS_PARTICLE,
     ] {
         bound.insert(path.to_owned());
     }
@@ -272,7 +272,7 @@ fn particle_coverage_ratchet_rejects_regressions_and_unclassified_rows() {
 # max_deprecated: 0
 # max_seasonal: 0
 # max_missing_ops: 1
-particles/a.vpcf\tbound\tplayable\teffects_7029: a cast
+particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 ";
@@ -283,8 +283,8 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_deprecated: 0
 # max_seasonal: 0
 # max_missing_ops: 0
-particles/a.vpcf\tbound\tplayable\teffects_7029: a cast
-particles/b.vpcf\tbound\tplayable\teffects_7029: b cast
+particles/a.vpcf\tbound\tplayable\teffects: a cast
+particles/b.vpcf\tbound\tplayable\teffects: b cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 ";
     assert!(ParticleCoverage::check(base, base).is_ok());
@@ -298,8 +298,8 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_deprecated: 0
 # max_seasonal: 0
 # max_missing_ops: 0
-particles/a.vpcf\tbound\tplayable\teffects_7029: a cast
-particles/b.vpcf\tbound\tplayable\teffects_7029: b cast
+particles/a.vpcf\tbound\tplayable\teffects: a cast
+particles/b.vpcf\tbound\tplayable\teffects: b cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 ";
     assert!(ParticleCoverage::parse(loose_ceiling).is_err());
@@ -317,7 +317,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_seasonal: 0
 # max_missing_ops: 0
 particles/a.vpcf\tunbound_needed\tplayable\ta cast
-particles/b.vpcf\tbound\tplayable\teffects_7029: b cast
+particles/b.vpcf\tbound\tplayable\teffects: b cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 ";
     assert!(ParticleCoverage::check(base, regressed_bound).is_err());
@@ -330,7 +330,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_deprecated: 1
 # max_seasonal: 0
 # max_missing_ops: 1
-particles/a.vpcf\tbound\tplayable\teffects_7029: a cast
+particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tdeprecated\tmissing_ops:Ropes\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 ";
@@ -344,7 +344,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_deprecated: 0
 # max_seasonal: 0
 # max_missing_ops: 1
-particles/a.vpcf\tbound\tplayable\teffects_7029: a cast
+particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes,Trails\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 ";
@@ -358,7 +358,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_deprecated: 0
 # max_seasonal: 0
 # max_missing_ops: 1
-particles/a.vpcf\tbound\tplayable\teffects_7029: a cast
+particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 particles/d.vpcf\tunbound_needed\tplayable\td cast

@@ -28,8 +28,8 @@ use crate::{Error, Result};
 use gemdota2_assets::{
     Link, Material, Model, NamedParticle, StaticPropGroup, StaticPropInstance, StaticVertex,
     TerrainVertex, TreeFall, TreeGroup, WorldChunk, WorldChunkVertices, WorldCookStats,
+    constants::PLANTED_TREE_MODEL,
     descriptor::logical_link,
-    dota_7029_constants::PLANTED_TREE_MODEL,
     model::VertexBuffer,
     texture::Class,
     world::{

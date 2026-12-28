@@ -6,7 +6,7 @@ use super::{
     deterministic_capture::{capture_out_dir, native_harness, playable_showcase_pack_dir},
     viewer::Viewer,
 };
-use gemdota2_assets::dota_7029_constants::{
+use gemdota2_assets::constants::{
     CAMP_BOX_PARTICLE, SELECTION_SELECTED_RING_PARTICLE, TOWER_RANGE_PARTICLE, TREE_FALL_PARTICLE,
 };
 use gemdota2_testkit::{

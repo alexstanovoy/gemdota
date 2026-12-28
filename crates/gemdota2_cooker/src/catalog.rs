@@ -7,7 +7,7 @@ use crate::{Error, Result};
 use gemdota2_assets::{
     Aghanim, AnimBindings, AttackAnimData, CastAnimData, HeroId, HeroScriptMeta, ModifierTier,
     ObjectivePose, Placement, Scale, ScriptUpgrade, TemplateId,
-    dota_7029_constants::{CLASS_OBJECTIVE_POSES, CLASS_WINDUP_PARTICLES, HERO_CLASSES},
+    constants::{CLASS_OBJECTIVE_POSES, CLASS_WINDUP_PARTICLES, HERO_CLASSES},
 };
 use heatel::{
     Budget,

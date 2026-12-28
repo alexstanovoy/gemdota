@@ -1198,7 +1198,7 @@ fn spawning_more_than_five_heroes_per_team_renders_topbar_scoreboard_and_minimap
     );
     // All 9 Dire heroes + 1 Radiant hero appear as minimap markers (no Dire #6..#9 dropped).
     let minimap = panel(ui, &["minimap"]);
-    let dire_tints = &gemdota2_assets::dota_7029_constants::PLAYER_RGBA[5..10];
+    let dire_tints = &gemdota2_assets::constants::PLAYER_RGBA[5..10];
     let dire_markers = ui
         .panel(minimap)
         .expect("minimap panel")
@@ -1267,7 +1267,7 @@ fn spawning_more_than_five_heroes_per_team_renders_topbar_scoreboard_and_minimap
     );
     let ally_ui = ally_screen.ui();
     let ally_minimap = panel(ally_ui, &["minimap"]);
-    let radiant_tints = &gemdota2_assets::dota_7029_constants::PLAYER_RGBA[0..5];
+    let radiant_tints = &gemdota2_assets::constants::PLAYER_RGBA[0..5];
     let map = ally_ui
         .panel(ally_minimap)
         .expect("minimap panel")

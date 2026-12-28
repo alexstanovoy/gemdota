@@ -735,7 +735,7 @@ fn a_thrown_weapon_shrinks_away_where_it_lands() {
 
 /// Every system that something in a match starts, by the table the cooker binds them with.
 fn bound_effects() -> BTreeSet<&'static str> {
-    let table = include_str!("../../../gemdota2_cooker/data/effects_7029.tsv");
+    let table = include_str!("../../../gemdota2_cooker/data/effects.tsv");
     let rows = table.lines().filter(|line| !line.starts_with('#'));
     rows.filter_map(|row| row.split('\t').nth(3)).collect()
 }
@@ -915,7 +915,7 @@ fn over_by_themselves() -> Vec<OverByItself> {
         };
         Some((index.trim_end_matches('?').parse().ok()?, place))
     };
-    let table = include_str!("../../../gemdota2_cooker/data/effects_7029.tsv");
+    let table = include_str!("../../../gemdota2_cooker/data/effects.tsv");
     let rows = table.lines().filter(|line| !line.starts_with('#'));
     let rows = rows.map(|row| row.split('\t').collect::<Vec<_>>());
     let rows = rows.filter(|row| row[4].split(' ').next() == Some("out"));

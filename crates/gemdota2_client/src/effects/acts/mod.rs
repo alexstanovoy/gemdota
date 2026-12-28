@@ -31,7 +31,7 @@ use dotaoss_proto::{
 };
 use gemdota2_assets::{
     Amount, Bearers, Cue, CuePoint, Numbers, Place, Quotient, Scaled, Source, Spot, Term, Trigger,
-    Until, Who, dota_7029_constants::HIT_ATTACHMENT,
+    Until, Who, constants::HIT_ATTACHMENT,
 };
 use gemdota2_engine::api::{
     GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint, is_point_only_act,

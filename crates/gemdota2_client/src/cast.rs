@@ -23,7 +23,7 @@ use gemdota2_anim::{
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Link, MatchDescriptor, Model, ObjectivePose,
     ObjectiveState, Pack, Scale, UnitCombatMeta,
-    dota_7029_constants::{
+    constants::{
         ATTACK_ACTIVITY, ATTACK_ATTACHMENT, IDLE_RARE_LEAST_SECS, IDLE_RARE_MOST_SECS,
         IDLE_RARE_TOWER_SCALE, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
     },
@@ -2892,7 +2892,7 @@ impl Cast {
         // Prune corpses from a previous epoch (e.g. replay seek / reset) and drive active corpses
         // deterministically via `ACT_DOTA_DIE` -> `dota_unit_sink_delay` hold -> `dota_unit_sink_speed`
         // opaque terrain sink until the scaled mesh height is submerged beneath ground.
-        use gemdota2_assets::dota_7029_constants::{UNIT_SINK_DELAY_SECS, UNIT_SINK_SPEED};
+        use gemdota2_assets::constants::{UNIT_SINK_DELAY_SECS, UNIT_SINK_SPEED};
         let sink_delay_us = libm::roundf(UNIT_SINK_DELAY_SECS * 1_000_000.0) as i64;
         self.corpses.retain(|_, corpse| corpse.epoch == epoch);
         let mut retired_corpses = Vec::new();
@@ -3335,7 +3335,7 @@ fn return_of(graph: &SequenceGraph, over: &str) -> Option<String> {
     graph.activity(&returning).is_some().then_some(returning)
 }
 
-const AIRBORNE_POSES_TABLE: &str = include_str!("../data/airborne_poses_7029.tsv");
+const AIRBORNE_POSES_TABLE: &str = include_str!("../data/airborne_poses.tsv");
 
 struct AirbornePoses {
     perch_effects: Vec<dotaoss_proto::EffectId>,
@@ -3348,7 +3348,7 @@ struct AirbornePoses {
 fn airborne_poses() -> &'static AirbornePoses {
     static POSES: std::sync::OnceLock<AirbornePoses> = std::sync::OnceLock::new();
     POSES.get_or_init(|| {
-        parse_airborne_poses(AIRBORNE_POSES_TABLE).expect("valid airborne_poses_7029.tsv")
+        parse_airborne_poses(AIRBORNE_POSES_TABLE).expect("valid airborne_poses.tsv")
     })
 }
 
@@ -3362,15 +3362,15 @@ fn parse_airborne_poses(
     let mut self_leaps = Vec::new();
     let mut leap_activities = BTreeMap::new();
     for row in gemdota2_assets::tsv::rows(text) {
-        let [kind, key, act] = row.exact::<3>().ok_or_else(|| {
-            TsvError::new("airborne_poses_7029.tsv", row.line, "expected 3 columns")
-        })?;
+        let [kind, key, act] = row
+            .exact::<3>()
+            .ok_or_else(|| TsvError::new("airborne_poses.tsv", row.line, "expected 3 columns"))?;
         let (kind, key, act) = (kind.trim(), key.trim(), act.trim());
         match kind {
             "perch_effect" => {
                 let id = dotaoss_proto::EffectId::from_key(key).ok_or_else(|| {
                     TsvError::new(
-                        "airborne_poses_7029.tsv",
+                        "airborne_poses.tsv",
                         row.line,
                         format!("unknown perch effect {key:?}"),
                     )
@@ -3380,14 +3380,14 @@ fn parse_airborne_poses(
             "leap_effect" => {
                 let eid = dotaoss_proto::EffectId::from_key(key).ok_or_else(|| {
                     TsvError::new(
-                        "airborne_poses_7029.tsv",
+                        "airborne_poses.tsv",
                         row.line,
                         format!("unknown leap effect {key:?}"),
                     )
                 })?;
                 let aid = AbilityId::from_key(act).ok_or_else(|| {
                     TsvError::new(
-                        "airborne_poses_7029.tsv",
+                        "airborne_poses.tsv",
                         row.line,
                         format!("unknown leap_effect ability {act:?}"),
                     )
@@ -3397,7 +3397,7 @@ fn parse_airborne_poses(
             "leap" => {
                 let id = AbilityId::from_key(key).ok_or_else(|| {
                     TsvError::new(
-                        "airborne_poses_7029.tsv",
+                        "airborne_poses.tsv",
                         row.line,
                         format!("unknown leap ability {key:?}"),
                     )
@@ -3410,7 +3410,7 @@ fn parse_airborne_poses(
             "self_leap" => {
                 let id = AbilityId::from_key(key).ok_or_else(|| {
                     TsvError::new(
-                        "airborne_poses_7029.tsv",
+                        "airborne_poses.tsv",
                         row.line,
                         format!("unknown self_leap ability {key:?}"),
                     )
@@ -3422,7 +3422,7 @@ fn parse_airborne_poses(
             }
             other => {
                 return Err(TsvError::new(
-                    "airborne_poses_7029.tsv",
+                    "airborne_poses.tsv",
                     row.line,
                     format!("unknown airborne pose kind {other:?}"),
                 ));
@@ -3830,7 +3830,7 @@ fn build_cooked_bindings(
 
 /// Modifiers measured in build 7029 that hide the unit's world body while invulnerable even when
 /// `StatusFlags::HIDDEN_BODY` is not explicitly set on the wire.
-const HIDDEN_BODY_TABLE: &str = include_str!("../data/hidden_body_7029.tsv");
+const HIDDEN_BODY_TABLE: &str = include_str!("../data/hidden_body.tsv");
 
 fn hidden_body_effects() -> &'static [dotaoss_proto::EffectId] {
     static EFFECTS: std::sync::OnceLock<Vec<dotaoss_proto::EffectId>> = std::sync::OnceLock::new();
@@ -3891,7 +3891,7 @@ fn fast_cast_active(
     .is_some_and(|age| age.micros() < limit_us)
 }
 
-const HERO_MIMIC_7029: &str = include_str!("../data/hero_mimic_7029.tsv");
+const HERO_MIMIC_TABLE: &str = include_str!("../data/hero_mimic.tsv");
 
 struct HeroMimicTable {
     effects: Vec<dotaoss_proto::EffectId>,
@@ -3900,7 +3900,7 @@ struct HeroMimicTable {
 
 fn hero_mimic_table() -> &'static HeroMimicTable {
     static TABLE: std::sync::OnceLock<HeroMimicTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| parse_hero_mimic(HERO_MIMIC_7029).expect("valid hero_mimic_7029.tsv"))
+    TABLE.get_or_init(|| parse_hero_mimic(HERO_MIMIC_TABLE).expect("valid hero_mimic.tsv"))
 }
 
 fn parse_hero_mimic(text: &str) -> Result<HeroMimicTable, gemdota2_assets::tsv::TsvError> {
@@ -3910,13 +3910,13 @@ fn parse_hero_mimic(text: &str) -> Result<HeroMimicTable, gemdota2_assets::tsv::
     for row in gemdota2_assets::tsv::rows(text) {
         let [kind, key] = row
             .exact::<2>()
-            .ok_or_else(|| TsvError::new("hero_mimic_7029.tsv", row.line, "expected 2 columns"))?;
+            .ok_or_else(|| TsvError::new("hero_mimic.tsv", row.line, "expected 2 columns"))?;
         let (kind, key) = (kind.trim(), key.trim());
         match kind {
             "effect" => {
                 let id = dotaoss_proto::EffectId::from_key(key).ok_or_else(|| {
                     TsvError::new(
-                        "hero_mimic_7029.tsv",
+                        "hero_mimic.tsv",
                         row.line,
                         format!("unknown mimic effect {key:?}"),
                     )
@@ -3926,7 +3926,7 @@ fn parse_hero_mimic(text: &str) -> Result<HeroMimicTable, gemdota2_assets::tsv::
             "skip_ability" => {
                 let id = AbilityId::from_key(key).ok_or_else(|| {
                     TsvError::new(
-                        "hero_mimic_7029.tsv",
+                        "hero_mimic.tsv",
                         row.line,
                         format!("unknown mimic ability {key:?}"),
                     )
@@ -3935,7 +3935,7 @@ fn parse_hero_mimic(text: &str) -> Result<HeroMimicTable, gemdota2_assets::tsv::
             }
             other => {
                 return Err(TsvError::new(
-                    "hero_mimic_7029.tsv",
+                    "hero_mimic.tsv",
                     row.line,
                     format!("unknown hero mimic kind {other:?}"),
                 ));
@@ -4324,14 +4324,11 @@ mod bonemerge_tests {
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .collect();
-        assert!(
-            !raw_keys.is_empty(),
-            "hidden_body_7029.tsv must not be empty"
-        );
+        assert!(!raw_keys.is_empty(), "hidden_body.tsv must not be empty");
         for &key in &raw_keys {
             assert!(
                 dotaoss_proto::EffectId::from_key(key).is_some(),
-                "unknown modifier key in hidden_body_7029.tsv: {key}"
+                "unknown modifier key in hidden_body.tsv: {key}"
             );
         }
         let mut unit = crate::forms::tests::unit(1, Vec::new(), Vec::new());
@@ -4356,7 +4353,7 @@ mod bonemerge_tests {
             effective_controls: 0,
         });
         assert!(!has_body(&unit));
-        // Every entry in airborne_poses_7029.tsv must resolve to a live simulator ID.
+        // Every entry in airborne_poses.tsv must resolve to a live simulator ID.
         for line in AIRBORNE_POSES_TABLE
             .lines()
             .map(str::trim)
@@ -4371,18 +4368,18 @@ mod bonemerge_tests {
             match kind {
                 "perch_effect" => assert!(
                     dotaoss_proto::EffectId::from_key(key).is_some(),
-                    "unknown effect key in airborne_poses_7029.tsv: {key}"
+                    "unknown effect key in airborne_poses.tsv: {key}"
                 ),
                 "leap_effect" => assert!(
                     dotaoss_proto::EffectId::from_key(key).is_some()
                         && AbilityId::from_key(act).is_some(),
-                    "unknown leap_effect entry in airborne_poses_7029.tsv: {key} -> {act}"
+                    "unknown leap_effect entry in airborne_poses.tsv: {key} -> {act}"
                 ),
                 "leap" | "self_leap" => assert!(
                     AbilityId::from_key(key).is_some(),
-                    "unknown ability key in airborne_poses_7029.tsv: {key}"
+                    "unknown ability key in airborne_poses.tsv: {key}"
                 ),
-                other => panic!("unknown airborne_poses_7029.tsv kind: {other}"),
+                other => panic!("unknown airborne_poses.tsv kind: {other}"),
             }
         }
         let mimic = hero_mimic_table();
@@ -4587,9 +4584,9 @@ mod bonemerge_tests {
         let bad_kind = parse_airborne_poses("# header\nunknown_kind\tfoo\t-\n")
             .err()
             .expect("unknown airborne kind must error");
-        assert_eq!(bad_kind.file, "airborne_poses_7029.tsv");
+        assert_eq!(bad_kind.file, "airborne_poses.tsv");
         assert_eq!(bad_kind.line, 2);
-        assert!(bad_kind.to_string().contains("airborne_poses_7029.tsv:2:"));
+        assert!(bad_kind.to_string().contains("airborne_poses.tsv:2:"));
 
         let short_airborne = parse_airborne_poses("leap\tfoo\n")
             .err()
@@ -4599,9 +4596,9 @@ mod bonemerge_tests {
         let bad_mimic = parse_hero_mimic("# header\neffect\tno_such_effect_key\n")
             .err()
             .expect("unknown mimic effect must error");
-        assert_eq!(bad_mimic.file, "hero_mimic_7029.tsv");
+        assert_eq!(bad_mimic.file, "hero_mimic.tsv");
         assert_eq!(bad_mimic.line, 2);
-        assert!(bad_mimic.to_string().contains("hero_mimic_7029.tsv:2:"));
+        assert!(bad_mimic.to_string().contains("hero_mimic.tsv:2:"));
 
         let short_mimic = parse_hero_mimic("effect\n")
             .err()

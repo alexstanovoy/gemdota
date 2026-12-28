@@ -5150,7 +5150,7 @@ impl Client {
                     at,
                     self.cursor,
                     self.viewport,
-                    gemdota2_assets::dota_7029_constants::edge_pan_margin_px(self.viewport),
+                    gemdota2_assets::constants::edge_pan_margin_px(self.viewport),
                 );
             }
         } else if matches!(gesture, Gesture::Down) && (dragging_hud || dragging_marquee) {
@@ -5981,7 +5981,7 @@ pub fn pick_portrait_activity(
     }
     // Towers and barracks have no pose for their portraits and stand in them as they do on the map.
     let at_rest = graph
-        .activity(gemdota2_assets::dota_7029_constants::OBJECTIVE_ACTIVITY)
+        .activity(gemdota2_assets::constants::OBJECTIVE_ACTIVITY)
         .and_then(|activity| graph.variants(activity)?.first());
     let first = || graph.sequences().next().map(|(seq, _)| seq);
     at_rest.map(|variant| variant.sequence).or_else(first)
@@ -6089,14 +6089,10 @@ fn stage_isolated_portrait_actors(
         });
         if needs_init {
             let entrance = plays_entrance
-                .then(|| graph.activity(gemdota2_assets::dota_7029_constants::ENTRANCE_ACTIVITY))
+                .then(|| graph.activity(gemdota2_assets::constants::ENTRANCE_ACTIVITY))
                 .flatten()
                 .and_then(|_| {
-                    pick_portrait_activity(
-                        graph,
-                        gemdota2_assets::dota_7029_constants::ENTRANCE_ACTIVITY,
-                        "",
-                    )
+                    pick_portrait_activity(graph, gemdota2_assets::constants::ENTRANCE_ACTIVITY, "")
                 });
             let revision = animators
                 .get(&panel_id)
@@ -6548,12 +6544,12 @@ fn link_hud_images<'a>(
     hud::ImageLinks::Changed(texture_regions, regions)
 }
 
-const OPAQUE_INVIS_7029: &str = include_str!("../data/opaque_invis_7029.tsv");
+const OPAQUE_INVIS_TABLE: &str = include_str!("../data/opaque_invis.tsv");
 
 fn opaque_invis_effects() -> &'static [dotaoss_proto::EffectId] {
     static TABLE: std::sync::OnceLock<Vec<dotaoss_proto::EffectId>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut effects: Vec<_> = OPAQUE_INVIS_7029
+        let mut effects: Vec<_> = OPAQUE_INVIS_TABLE
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -6572,7 +6568,7 @@ mod tests {
 
     #[test]
     fn opaque_invis_table_resolves_every_row() {
-        let rows: Vec<_> = OPAQUE_INVIS_7029
+        let rows: Vec<_> = OPAQUE_INVIS_TABLE
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))

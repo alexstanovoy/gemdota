@@ -4,7 +4,7 @@
 use gemdota2_assets::{
     SceneCamera,
     appearance::{Light as PortraitLight, Portrait as CookedPortrait},
-    dota_7029_constants::HUD_PORTRAIT_INSETS,
+    constants::HUD_PORTRAIT_INSETS,
     world::{LightZone, PointLight, WorldLighting, ZoneShade},
 };
 use gemdota2_draw::{Environment, MAX_VISIBLE_POINT_LIGHTS, PointLightDraw, Sample, View};

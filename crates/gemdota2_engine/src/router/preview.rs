@@ -1,5 +1,5 @@
 //! What a cast covers while it waits for its aim. Neither the scripts of the game nor a match say
-//! it: the code of each ability does. `data/aims_7029.tsv` holds what that shows, and from which
+//! it: the code of each ability does. `data/aims.tsv` holds what that shows, and from which
 //! values of the script.
 use super::{
     Vec2,

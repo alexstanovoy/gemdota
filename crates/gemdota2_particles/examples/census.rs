@@ -1,6 +1,6 @@
 //! No arguments scans all installed hero definitions as roots. With file stems of heroes' systems
 //! or whole paths, report the exact unsupported occurrences in each chosen effect tree. With `--table FILE` scan
-//! the systems of `gemdota2_cooker/data/effects_7029.tsv` and tell which are not complete, and
+//! the systems of `gemdota2_cooker/data/effects.tsv` and tell which are not complete, and
 //! with `--why` after that what each of them lacks.
 #[path = "census/frame_cost.rs"]
 mod frame_cost;

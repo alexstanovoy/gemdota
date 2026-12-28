@@ -218,12 +218,9 @@ fn explicit_unit_host_takes_precedence_over_distance_guessing() {
 fn latches_table_errors_with_file_and_line_on_malformed_rows() {
     let err = LatchTable::parse_table("# comment\nweaver_the_swarm\tbad_num\t-\t-\n")
         .expect_err("non-numeric distance must error");
-    assert_eq!(err.file, "latches_7029.tsv");
+    assert_eq!(err.file, "latches.tsv");
     assert_eq!(err.line, 2);
-    assert!(
-        alloc::format!("{err}").contains("latches_7029.tsv:2:"),
-        "{err}"
-    );
+    assert!(alloc::format!("{err}").contains("latches.tsv:2:"), "{err}");
 
     let short =
         LatchTable::parse_table("weaver_the_swarm\t64\n").expect_err("short latch row must error");

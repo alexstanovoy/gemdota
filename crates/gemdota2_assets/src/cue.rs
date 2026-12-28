@@ -477,7 +477,7 @@ impl Amount {
     }
 }
 
-/// One parsed row of `effects_7029.tsv`: the owning ability/item, particle system path, and [`Cue`].
+/// One parsed row of `effects.tsv`: the owning ability/item, particle system path, and [`Cue`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CueRow {
     /// The ability or item whose doing it is. Empty for what no single one does.
@@ -486,7 +486,7 @@ pub struct CueRow {
     pub cue: Cue,
 }
 
-/// Parses one 7-column row of `effects_7029.tsv` into a typed [`CueRow`].
+/// Parses one 7-column row of `effects.tsv` into a typed [`CueRow`].
 #[must_use]
 pub fn parse_cue_row(fields: &[&str]) -> Option<CueRow> {
     let &[on, subject, ability, system, until, said, _seen] = fields else {

@@ -3,7 +3,7 @@
 //! pits, flying vision, felled trees, and planted trees), shared with the Minimap FoW overlay.
 use dotaoss_core::{PitZone, SightBlock, Terrain};
 use dotaoss_proto::{Fixed, MapId, Vec2};
-use gemdota2_assets::dota_7029_constants::{FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE, MINIMAP_FOG};
+use gemdota2_assets::constants::{FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE, MINIMAP_FOG};
 use gemdota2_assets::world::linear_to_srgb_u8;
 use gemdota2_draw::{FilmPicture, ResidencyKey};
 use gemdota2_engine::api::{

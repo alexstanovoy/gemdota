@@ -3,7 +3,7 @@
 use crate::api::{Camera, Duration, Instant, PickError, WorldPoint};
 use alloc::{collections::VecDeque, vec::Vec};
 use dotaoss_proto::{Angle, Fixed, Vec2};
-use gemdota2_assets::dota_7029_constants::{
+use gemdota2_assets::constants::{
     CAMERA_DISTANCE_MIN_Q16 as MIN_DISTANCE_Q16, CAMERA_DISTANCE_Q16 as DEFAULT_DISTANCE_Q16,
     CAMERA_DISTANCE_TEAMSPEC_Q16 as MAX_DISTANCE_Q16,
     CAMERA_FOCAL_RATIO_DEFAULT as FOCAL_RATIO_DEFAULT,

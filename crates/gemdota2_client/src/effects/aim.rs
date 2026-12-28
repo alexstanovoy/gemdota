@@ -4,7 +4,7 @@ use super::{
     LiveEffect, Run,
 };
 use dotaoss_proto::Vec2;
-use gemdota2_assets::dota_7029_constants::{
+use gemdota2_assets::constants::{
     AIM_AREA_PARTICLE, AIM_CONE_CP4, AIM_CONE_LONG_FROM, AIM_CONE_LONG_PARTICLE, AIM_CONE_PARTICLE,
     AIM_LANDING_PARTICLE, AIM_LINE_CP15, AIM_LINE_PARTICLE, AIM_TARGET_PARTICLE, AIM_WALL_PARTICLE,
 };

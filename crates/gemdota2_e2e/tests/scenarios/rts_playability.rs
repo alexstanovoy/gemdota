@@ -885,9 +885,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                     && (m.attack_attach_z.is_some() || m.bounds_height.is_some())
             })
         });
-        use gemdota2_assets::dota_7029_constants::{
-            SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
-        };
+        use gemdota2_assets::constants::{SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS};
         let marks: BTreeSet<&str> = desc.pings.iter().map(|ping| &*ping.system).collect();
         expect(
             marks.len(),
@@ -911,7 +909,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
     // with 144 rope vertices (72 core + 72 shadow), fading far side for heroes (`CP2.z = 0.0`) and
     // keeping a full ring for non-heroes (`CP2.z = 1.0`), and `select_unit.vpcf` emits a click flash.
     {
-        use gemdota2_assets::dota_7029_constants::{
+        use gemdota2_assets::constants::{
             SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA,
             SELECTION_RING_CP2_HERO_FLAG, SELECTION_RING_CP2_NON_HERO_FLAG,
             SELECTION_RING_HIT_PARTICLE, SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE,

@@ -1276,7 +1276,7 @@ impl<'a> UnitSample<'a> {
 
 /// Visual height deltas above ground (world units) and ramp speeds (u/s) for sustained airborne
 /// effects where the server keeps origin Z on terrain (tree perch and visual flying-height buffs).
-const VISUAL_LIFT_TABLE: &str = include_str!("../data/visual_lift_7029.tsv");
+const VISUAL_LIFT_TABLE: &str = include_str!("../data/visual_lift.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiftProfile {
@@ -1286,7 +1286,7 @@ enum LiftProfile {
 }
 
 fn parse_visual_lifts() -> Vec<(EffectId, i32, LiftProfile)> {
-    parse_visual_lifts_from(VISUAL_LIFT_TABLE).expect("valid visual_lift_7029.tsv")
+    parse_visual_lifts_from(VISUAL_LIFT_TABLE).expect("valid visual_lift.tsv")
 }
 
 fn parse_visual_lifts_from(
@@ -1297,18 +1297,18 @@ fn parse_visual_lifts_from(
     for row in gemdota2_assets::tsv::rows(text) {
         let [key, height_raw, profile_raw] = row
             .exact::<3>()
-            .ok_or_else(|| TsvError::new("visual_lift_7029.tsv", row.line, "expected 3 columns"))?;
+            .ok_or_else(|| TsvError::new("visual_lift.tsv", row.line, "expected 3 columns"))?;
         let key = key.trim();
         let effect = EffectId::from_key(key).ok_or_else(|| {
             TsvError::new(
-                "visual_lift_7029.tsv",
+                "visual_lift.tsv",
                 row.line,
                 alloc::format!("unknown effect {key:?}"),
             )
         })?;
         let height = height_raw.trim().parse::<i32>().map_err(|_| {
             TsvError::new(
-                "visual_lift_7029.tsv",
+                "visual_lift.tsv",
                 row.line,
                 alloc::format!("invalid lift height {height_raw:?}"),
             )
@@ -1319,7 +1319,7 @@ fn parse_visual_lifts_from(
             raw => {
                 let speed = raw.parse::<i32>().ok().filter(|&v| v > 0).ok_or_else(|| {
                     TsvError::new(
-                        "visual_lift_7029.tsv",
+                        "visual_lift.tsv",
                         row.line,
                         alloc::format!("invalid lift profile {raw:?}"),
                     )
@@ -2885,7 +2885,7 @@ mod tests {
                 .map(|(kind, _, tint)| (kind, tint))
                 .collect::<Vec<_>>()
         };
-        let [red, grey] = gemdota2_assets::dota_7029_constants::MINIMAP_BOSS_RGBA;
+        let [red, grey] = gemdota2_assets::constants::MINIMAP_BOSS_RGBA;
         assert_ne!(red, grey);
         let of = |tint| {
             use dotaoss_proto::UnitKind;
@@ -3427,10 +3427,10 @@ mod tests {
         let bad_height = alloc::format!("# comment\n{sample_key}\tbad\tarc\n");
         let err =
             parse_visual_lifts_from(&bad_height).expect_err("non-numeric lift height must error");
-        assert_eq!(err.file, "visual_lift_7029.tsv");
+        assert_eq!(err.file, "visual_lift.tsv");
         assert_eq!(err.line, 2);
         assert!(
-            alloc::format!("{err}").contains("visual_lift_7029.tsv:2:"),
+            alloc::format!("{err}").contains("visual_lift.tsv:2:"),
             "{err}"
         );
 

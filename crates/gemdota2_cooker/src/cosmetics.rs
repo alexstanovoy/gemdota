@@ -1282,9 +1282,9 @@ mod tests {
                 worn_by_wearables.insert((unit.name.clone(), worn.system.path.clone()));
             }
         }
-        let rows = super::super::cues::rows().expect("read effects_7029.tsv");
+        let rows = super::super::cues::rows().expect("read effects.tsv");
         super::super::cues::check_no_wearable_duplicates(&rows, &worn_by_wearables)
-            .expect("no effects_7029.tsv unit row may duplicate a default wearable effect");
+            .expect("no effects.tsv unit row may duplicate a default wearable effect");
         assert!(
             !worn_by_wearables.is_empty(),
             "non-hero default wearables must supply ambient FX"

@@ -287,7 +287,7 @@ fn scoped_pack_cooks_hidden_objective_channel_icons() {
 /// `Catalog`.
 #[test]
 fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
-    use gemdota2_assets::{Scale, dota_7029_constants::HERO_CLASSES};
+    use gemdota2_assets::{Scale, constants::HERO_CLASSES};
     use heatel::keyvalues::Kv;
     use std::collections::{BTreeMap, BTreeSet};
 

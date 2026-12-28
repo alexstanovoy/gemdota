@@ -130,7 +130,7 @@ pub enum Error {
         point: u8,
     },
     #[error(
-        "{system} of {unit} is already supplied by its default wearable; remove the duplicate unit row from effects_7029.tsv"
+        "{system} of {unit} is already supplied by its default wearable; remove the duplicate unit row from effects.tsv"
     )]
     CueDuplicateWearable { unit: String, system: String },
     #[error("replay stream: {0}")]
