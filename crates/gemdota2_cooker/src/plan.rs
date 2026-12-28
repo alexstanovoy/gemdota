@@ -768,8 +768,10 @@ impl Plan {
             Task::Sound(key) => {
                 let raw = install.read(&job.path)?;
                 let cooked = gemdota2_audio::qoa::transcode_vsnd_wav(&raw)
-                    .ok()
-                    .flatten()
+                    .map_err(|source| Error::Import {
+                        path: job.path.clone(),
+                        source: Box::new(Error::Audio(source)),
+                    })?
                     .unwrap_or(raw);
                 writer.insert(
                     key,

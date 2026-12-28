@@ -149,11 +149,10 @@ impl Catalog {
             } else {
                 unit_base_key
             };
-            let length = |key| -> Result<Option<i16>> {
+            let length = |key: &'static str| -> Result<Option<i16>> {
                 let own = inherit(&definitions, name, key)?;
                 let base = || definitions.get(base_key?)?.1.trimmed(key);
-                let length = own.or_else(base).and_then(|s| s.trim().parse().ok());
-                Ok(length.filter(|&length| length > 0))
+                parse_positive_i16(own.or_else(base), key)
             };
             let team = inherit(&definitions, name, "TeamName")?;
             let projectile_model = inherit(&definitions, name, "ProjectileModel")?
@@ -331,6 +330,14 @@ fn class_objective_poses(class: Option<&str>) -> Vec<ObjectivePose> {
             modifier: modifier.map(str::to_owned),
         })
         .collect()
+}
+
+fn parse_positive_i16(raw: Option<&str>, key: &'static str) -> Result<Option<i16>> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let value = raw.parse::<i16>().map_err(|_| Error::Invalid(key))?;
+    Ok((value > 0).then_some(value))
 }
 
 fn load_kv_with_includes(install: &Install, root: &str, budget: &mut Budget) -> Result<Vec<Kv>> {
@@ -842,5 +849,33 @@ mod tests {
             inherit_wearables(&defs, "child_wearable").expect("inherited wearable"),
             vec![7555]
         );
+    }
+
+    #[test]
+    fn malformed_numeric_length_fields_return_parse_errors() {
+        assert_eq!(
+            parse_positive_i16(Some("240"), "HealthBarOffset").expect("valid positive"),
+            Some(240)
+        );
+        assert_eq!(
+            parse_positive_i16(Some("-1"), "HealthBarOffset").expect("auto sentinel"),
+            None
+        );
+        assert_eq!(
+            parse_positive_i16(Some("0"), "RingRadius").expect("zero sentinel"),
+            None
+        );
+        assert_eq!(
+            parse_positive_i16(None, "RingRadius").expect("absent"),
+            None
+        );
+        for (raw, key) in [
+            ("not_a_number", "HealthBarOffset"),
+            ("120.5", "RingRadius"),
+            ("999999", "RingRadius"),
+        ] {
+            let err = parse_positive_i16(Some(raw), key).expect_err("malformed length must fail");
+            assert!(matches!(err, Error::Invalid(k) if k == key), "{raw}: {err}");
+        }
     }
 }

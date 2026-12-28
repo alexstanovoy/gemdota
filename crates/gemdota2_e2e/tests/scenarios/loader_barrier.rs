@@ -415,13 +415,15 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         })
         .map(|sw| sw.name.clone())
         .collect();
-    let dashboard_scenes_ready = boot_desc
+    let dashboard_scenes: Vec<_> = boot_desc
         .scene_worlds
         .iter()
         .filter(|sw| {
-            sw.name.contains("dashboard_parallax_test") || sw.name.contains("play_searching")
+            sw.name.contains("dashboard_parallax_test") || sw.name == "scenes/play_searching"
         })
-        .all(|sw| {
+        .collect();
+    let dashboard_scenes_ready = !dashboard_scenes.is_empty()
+        && dashboard_scenes.iter().all(|sw| {
             pack.key(sw.world)
                 .is_some_and(|k| assets.is_closure_resolved(&pack, k))
         });

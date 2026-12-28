@@ -10,6 +10,9 @@ use heatel::{
 use crate::{Error, Result};
 pub(super) use gemdota2_assets::descriptor::{compiled_path as compiled, validate_path};
 
+/// Base map, optional demo fallback, and up to 64 overlaid Panorama scene VPKs.
+const MAX_VPK_MOUNTS: usize = 96;
+
 /// An ordered VPK mount. Resource reads are CRC-checked by heatel.
 pub struct Install {
     source: DirSource,
@@ -104,7 +107,7 @@ impl Install {
     /// Mount an overlay VPK in place without consuming `self`.
     pub fn push_overlay(&mut self, archive: &str) -> Result<()> {
         validate_path(archive)?;
-        if self.overlays.len() + self.fallbacks.len() >= 64 {
+        if self.overlays.len() + self.fallbacks.len() >= MAX_VPK_MOUNTS {
             return Err(Error::Limit("VPK mounts"));
         }
         let package = Vpk::open(&self.source, archive)?;
@@ -117,7 +120,7 @@ impl Install {
     /// `pak01_dir.vpk` archive so scene-panel maps never shadow game/map assets.
     pub fn push_fallback_overlay(&mut self, archive: &str) -> Result<()> {
         validate_path(archive)?;
-        if self.overlays.len() + self.fallbacks.len() >= 64 {
+        if self.overlays.len() + self.fallbacks.len() >= MAX_VPK_MOUNTS {
             return Err(Error::Limit("VPK mounts"));
         }
         let package = Vpk::open(&self.source, archive)?;
@@ -134,7 +137,7 @@ impl Install {
         archive: &str,
     ) -> Result<()> {
         validate_path(archive)?;
-        if self.overlays.len() + self.fallbacks.len() >= 64 {
+        if self.overlays.len() + self.fallbacks.len() >= MAX_VPK_MOUNTS {
             return Err(Error::Limit("VPK mounts"));
         }
         let dir = DirSource::new(root.as_ref());
@@ -147,7 +150,7 @@ impl Install {
     /// Mount an overlay VPK from a sibling game directory (e.g. an addon map VPK).
     pub fn overlay_at(mut self, root: impl AsRef<Path>, archive: &str) -> Result<Self> {
         validate_path(archive)?;
-        if self.overlays.len() + self.fallbacks.len() >= 64 {
+        if self.overlays.len() + self.fallbacks.len() >= MAX_VPK_MOUNTS {
             return Err(Error::Limit("VPK mounts"));
         }
         let dir = DirSource::new(root.as_ref());
@@ -349,8 +352,19 @@ impl Install {
         path: &str,
         import: impl FnOnce(&Resource<'_>) -> Result<T>,
     ) -> Result<T> {
-        let bytes = self.read(&compiled(path))?;
-        import(&Resource::parse(&bytes)?)
+        let compiled_path = compiled(path);
+        let bytes = self.read(&compiled_path)?;
+        let resource = Resource::parse(&bytes).map_err(|source| Error::Import {
+            path: compiled_path.clone(),
+            source: Box::new(source.into()),
+        })?;
+        import(&resource).map_err(|source| match source {
+            Error::Import { .. } => source,
+            other => Error::Import {
+                path: compiled_path,
+                source: Box::new(other),
+            },
+        })
     }
 }
 

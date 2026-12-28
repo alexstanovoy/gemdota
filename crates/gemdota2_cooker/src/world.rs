@@ -336,7 +336,7 @@ impl Plan {
                 })
             });
         if let Some(mat_path) = sky_mat_path.filter(|p| install.contains_resource(p))
-            && let Some(tex_path) = read_material_texture_param(install, mat_path, "g_tSkyTexture")
+            && let Some(tex_path) = read_material_texture_param(install, mat_path, "g_tSkyTexture")?
             && install.contains_resource(&tex_path)
         {
             return Ok((
@@ -360,7 +360,7 @@ impl Plan {
             return Ok((None, 0));
         }
         let exposure = read_exposure(lumps);
-        let bloom_scale = read_bloom_scale(install);
+        let bloom_scale = read_bloom_scale(install)?;
         let (color_lut, dropped_unknown_lut_ops) = read_color_lut(install, lumps)?;
 
         let fog_ctrl = find_entity(lumps, "env_fog_controller");
@@ -512,18 +512,20 @@ pub(super) fn read_map_overview(
     world_path: &str,
     override_bytes: Option<&[u8]>,
 ) -> Result<Option<MapOverview>> {
+    let overview_path = map_name_from_world_path(world_path)
+        .map(|map_name| format!("resource/overviews/{map_name}.txt"));
     if let Some(bytes) = override_bytes {
+        let path = overview_path.unwrap_or_else(|| format!("{world_path} overview"));
         return parse_overview(bytes)
             .map(Some)
             .map_err(|source| crate::Error::Import {
-                path: format!("{world_path} overview"),
+                path,
                 source: Box::new(source),
             });
     }
-    let Some(map_name) = map_name_from_world_path(world_path) else {
+    let Some(overview_path) = overview_path else {
         return Ok(None);
     };
-    let overview_path = format!("resource/overviews/{map_name}.txt");
     if !install.contains(&overview_path) {
         return Ok(None);
     }
@@ -689,7 +691,11 @@ pub(super) fn entity_vec3(entity: &Kv3Value, key: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn read_material_texture_param(install: &Install, mat_path: &str, param: &str) -> Option<String> {
+fn read_material_texture_param(
+    install: &Install,
+    mat_path: &str,
+    param: &str,
+) -> Result<Option<String>> {
     install
         .resource(mat_path, |resource| {
             let mat = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
@@ -702,8 +708,10 @@ fn read_material_texture_param(install: &Install, mat_path: &str, param: &str) -
                     _ => None,
                 }))
         })
-        .ok()
-        .flatten()
+        .map_err(|source| crate::Error::Import {
+            path: mat_path.to_owned(),
+            source: Box::new(source),
+        })
 }
 
 /// Cook a Source 2 6-face reflection skybox (`dota_reflection_skybox`, e.g.
@@ -813,27 +821,23 @@ fn read_exposure(lumps: &[EntityLump]) -> f32 {
         .unwrap_or(1.0)
 }
 
-fn read_bloom_scale(install: &Install) -> f32 {
+fn read_bloom_scale(install: &Install) -> Result<f32> {
     if !install.contains_resource(BLOOM_MATERIAL_PATH) {
-        return 0.0;
+        return Ok(0.0);
     }
-    install
-        .resource(BLOOM_MATERIAL_PATH, |resource| {
-            let mat = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
-            let scale = mat
-                .parameters()
-                .find_map(|(name, value)| match (name, value) {
-                    ("g_flBloomScale", MaterialParameter::Float(v))
-                        if v.is_finite() && v >= 0.0 =>
-                    {
-                        Some(v)
-                    }
-                    _ => None,
-                })
-                .unwrap_or(0.0);
-            Ok(scale)
-        })
-        .unwrap_or(0.0)
+    install.resource(BLOOM_MATERIAL_PATH, |resource| {
+        let mat = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
+        let scale = mat
+            .parameters()
+            .find_map(|(name, value)| match (name, value) {
+                ("g_flBloomScale", MaterialParameter::Float(v)) if v.is_finite() && v >= 0.0 => {
+                    Some(v)
+                }
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        Ok(scale)
+    })
 }
 
 fn read_color_lut(install: &Install, lumps: &[EntityLump]) -> Result<(Option<Vec<u8>>, u32)> {

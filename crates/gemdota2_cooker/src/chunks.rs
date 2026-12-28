@@ -302,9 +302,11 @@ fn rigid_parts(
     skin: usize,
     mask: u64,
     draw: Option<u32>,
-) -> Option<RigidParts> {
+) -> Result<Option<RigidParts>> {
     let model = &cached.model;
-    let lod = model.levels().next()?;
+    let Some(lod) = model.levels().next() else {
+        return Ok(None);
+    };
     let mut rigid = RigidParts {
         parts: Vec::new(),
         vertices: 0,
@@ -320,13 +322,22 @@ fn rigid_parts(
             if draw.is_some_and(|d| mi != 0 || di != d as usize) {
                 continue;
             }
-            let link = model.material(primitive, skin)?;
-            let mat_path = cached.mat_paths.get(&link)?.clone();
-            if classify_material(install, mat_classes, &mat_path)? != MaterialClass::Static {
-                return None;
+            let Some(link) = model.material(primitive, skin) else {
+                return Ok(None);
+            };
+            let Some(mat_path) = cached.mat_paths.get(&link).cloned() else {
+                return Ok(None);
+            };
+            if classify_material(install, mat_classes, &mat_path)? != Some(MaterialClass::Static) {
+                return Ok(None);
             }
-            let buffer = mesh.buffers.get(usize::from(primitive.vertices))?;
-            let (verts, indices, reach) = compact_local_primitive(buffer, &primitive.indices)?;
+            let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
+                return Ok(None);
+            };
+            let Some((verts, indices, reach)) = compact_local_primitive(buffer, &primitive.indices)
+            else {
+                return Ok(None);
+            };
             if indices.is_empty() {
                 continue;
             }
@@ -340,7 +351,7 @@ fn rigid_parts(
             });
         }
     }
-    (!rigid.parts.is_empty()).then_some(rigid)
+    Ok((!rigid.parts.is_empty()).then_some(rigid))
 }
 
 impl RigidParts {
@@ -373,11 +384,9 @@ pub(super) fn cook_planted_tree(
     install: &Install,
     plan: &mut Plan,
 ) -> Result<Vec<Link<WorldChunk>>> {
-    let Some(cached) = decode_model(install, &compiled(PLANTED_TREE_MODEL)) else {
-        return Ok(Vec::new());
-    };
+    let cached = decode_model(install, &compiled(PLANTED_TREE_MODEL))?;
     let mask = cached.model.turned(cached.model.default_mask, TREE_BODY, 1);
-    let rigid = rigid_parts(install, &mut BTreeMap::new(), &cached, 0, mask, None);
+    let rigid = rigid_parts(install, &mut BTreeMap::new(), &cached, 0, mask, None)?;
     let parts = rigid.map(|rigid| rigid.link(plan)).transpose()?;
     Ok(parts.flatten().unwrap_or_default())
 }
@@ -529,14 +538,11 @@ pub(super) fn cook_world_chunks(
         .iter()
         .map(|raw| compiled(&raw.model))
         .collect();
-    let models: BTreeMap<String, Option<CachedModel>> = paths
+    let models: BTreeMap<String, CachedModel> = paths
         .into_par_iter()
-        .map(|path| {
-            let model = decode_model(install, &path);
-            (path, model)
-        })
-        .collect();
-    let model_at = |path: &str| models.get(path).and_then(Option::as_ref);
+        .map(|path| decode_model(install, &path).map(|model| (path, model)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let model_at = |path: &str| models.get(path);
     let mut mat_classes: BTreeMap<String, Option<MaterialClass>> = BTreeMap::new();
 
     let orders = data
@@ -610,7 +616,7 @@ pub(super) fn cook_world_chunks(
             .map(|(_, (_, _, s))| f64::from(*s))
             .fold(0.0_f64, f64::max);
         let mut cook = |mask| rigid_parts(install, &mut mat_classes, cached, skin, mask, draw);
-        let Some(rigid) = cook(mask) else {
+        let Some(rigid) = cook(mask)? else {
             continue;
         };
         if fmul(rigid.reach, max_scale) > 32_767.0
@@ -619,7 +625,10 @@ pub(super) fn cook_world_chunks(
         {
             continue;
         }
-        let stump = is_tree.then(|| cook(stump_mask(model)?)).flatten();
+        let stump = match is_tree.then(|| stump_mask(model)).flatten() {
+            Some(stump_mask) => cook(stump_mask)?,
+            None => None,
+        };
         let reach = rigid.reach;
         let Some(parts) = rigid.link(plan)? else {
             continue;
@@ -711,7 +720,7 @@ pub(super) fn cook_world_chunks(
                     };
                     path.clone()
                 };
-                let Some(class) = classify_material(install, &mut mat_classes, &mat_path) else {
+                let Some(class) = classify_material(install, &mut mat_classes, &mat_path)? else {
                     stats.dropped_unsupported_shader =
                         stats.dropped_unsupported_shader.saturating_add(1);
                     continue;
@@ -721,12 +730,7 @@ pub(super) fn cook_world_chunks(
                         stats.dropped_invalid_geometry.saturating_add(1);
                     continue;
                 };
-                let Ok((_, mat_link)) = logical_link::<Material>(&mat_path, &[Class::World as u8])
-                else {
-                    stats.dropped_missing_material =
-                        stats.dropped_missing_material.saturating_add(1);
-                    continue;
-                };
+                let (_, mat_link) = logical_link::<Material>(&mat_path, &[Class::World as u8])?;
 
                 let mut tint = [
                     f64::from(raw.tint[0]),
@@ -984,13 +988,16 @@ fn wide_clamp(value: f64) -> i32 {
     }
 }
 
-fn decode_model(install: &Install, compiled_path: &str) -> Option<CachedModel> {
+fn decode_model(install: &Install, compiled_path: &str) -> Result<CachedModel> {
     let mut scratch = Plan::new(gemdota2_assets::Tier::Bc, 0);
     let model = install
         .resource(compiled_path, |resource| {
             super::models::read(install, resource, None, Class::World, None, &mut scratch)
         })
-        .ok()?;
+        .map_err(|source| Error::Import {
+            path: compiled_path.to_owned(),
+            source: Box::new(source),
+        })?;
     let mut mat_paths = BTreeMap::new();
     for skin in &model.skins {
         for &link in &skin.materials {
@@ -1006,16 +1013,16 @@ fn decode_model(install: &Install, compiled_path: &str) -> Option<CachedModel> {
             }
         }
     }
-    Some(CachedModel { model, mat_paths })
+    Ok(CachedModel { model, mat_paths })
 }
 
 fn classify_material(
     install: &Install,
     cache: &mut BTreeMap<String, Option<MaterialClass>>,
     compiled_path: &str,
-) -> Option<MaterialClass> {
+) -> Result<Option<MaterialClass>> {
     if let Some(&hit) = cache.get(compiled_path) {
-        return hit;
+        return Ok(hit);
     }
     let class = install
         .resource(compiled_path, |resource| {
@@ -1031,10 +1038,12 @@ fn classify_material(
             };
             Ok(class)
         })
-        .ok()
-        .flatten();
+        .map_err(|source| Error::Import {
+            path: compiled_path.to_owned(),
+            source: Box::new(source),
+        })?;
     cache.insert(compiled_path.to_owned(), class);
-    class
+    Ok(class)
 }
 
 fn resolve_skin(model: &Model, skin: Option<&str>) -> usize {

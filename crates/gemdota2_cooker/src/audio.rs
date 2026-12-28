@@ -75,7 +75,7 @@ pub(super) struct Cooked {
 
 /// Which on-demand bundles a sound is in. The first theme that starts a clip keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Theme {
+pub(super) enum Theme {
     Interface,
     Match,
     Units,
@@ -91,7 +91,7 @@ enum Theme {
 }
 
 impl Theme {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Hero => "heroes",
             Self::Interface => "interface",

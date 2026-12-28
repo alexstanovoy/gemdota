@@ -56,8 +56,8 @@ fn solid_bc3_tex(seed: u8, dim: u32) -> Texture {
     solid_bc3_tex_levels(seed, dim, 1)
 }
 
-/// Gate 17 helper: inspect every texture in every `BucketRole::Hero` bucket and return any
-/// non-mipped (`levels.len() == 1`) texture whose raw byte size exceeds `1 MiB`.
+/// Inspect every texture in every `BucketRole::Hero` bucket and return any non-mipped
+/// (`levels.len() == 1`) texture whose raw byte size exceeds `1 MiB`.
 fn oversized_unmipped_hero_textures(
     pack: &Pack,
     mut load_bundle: impl FnMut(BucketId) -> Vec<u8>,
@@ -719,8 +719,7 @@ fn g45_real_install_pack_budgets() {
     });
     println!("  films: stored={:.2} MiB", film_stored as f64 / MIB as f64);
 
-    // Gate 17: report top-5 heaviest heroes (summed across hero chunks) and top-5 largest shared
-    // buckets.
+    // Report top-5 heaviest heroes (summed across hero chunks) and top-5 largest shared buckets.
     let mut hero_totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for bucket in pack.buckets().iter().filter(|b| b.role == BucketRole::Hero) {
         let slug = bucket
@@ -773,7 +772,7 @@ fn g45_real_install_pack_budgets() {
         );
     }
 
-    // Gate 17: forbid any non-mipped texture exceeding 1 MiB raw inside a hero bucket.
+    // Forbid any non-mipped texture exceeding 1 MiB raw inside a hero bucket.
     let cache = Cache::new(&store);
     let oversized_unmipped = oversized_unmipped_hero_textures(&pack, |bid| {
         let bucket = &pack.buckets()[bid.index()];
@@ -880,9 +879,10 @@ fn g45_real_install_pack_budgets() {
         "G45 units_extras budget exceeded: stored={}",
         stored(BucketRole::UnitsExtras)
     );
+    // All 38 Panorama scenes (including the 6 beyond the old 32-VPK cap: ~141 MiB stored).
     let scenes_stored = stored(BucketRole::Scene) - film_stored;
     assert!(
-        scenes_stored <= 130 * MIB,
+        scenes_stored <= 155 * MIB,
         "scenes total budget exceeded: stored={scenes_stored}"
     );
     assert!(
@@ -900,15 +900,68 @@ fn g45_real_install_pack_budgets() {
         "item budget exceeded: stored={}",
         stored(BucketRole::Item)
     );
+    // Pin hero audio bucket routing: hero clips must live in dedicated on-demand `audio_hero_*`
+    // bundles rather than inflating hero or shared buckets.
+    let hero_audio_buckets: Vec<_> = pack
+        .buckets()
+        .iter()
+        .filter(|b| b.role == BucketRole::Audio && b.name.starts_with("audio_hero_"))
+        .collect();
+    let hero_audio_stored: u64 = hero_audio_buckets
+        .iter()
+        .map(|b| u64::from(b.stored_len))
+        .sum();
+    let hero_audio_raw: u64 = hero_audio_buckets
+        .iter()
+        .map(|b| u64::from(b.raw_len))
+        .sum();
+    println!(
+        "  hero audio (audio_hero_*): {} bundles, stored={:.2} MiB, raw={:.2} MiB",
+        hero_audio_buckets.len(),
+        hero_audio_stored as f64 / MIB as f64,
+        hero_audio_raw as f64 / MIB as f64,
+    );
+    assert!(
+        hero_audio_buckets.len() >= 128 && hero_audio_stored > 0,
+        "G45: hero audio must route into dedicated audio_hero_* bundles (got {} bundles, {} bytes)",
+        hero_audio_buckets.len(),
+        hero_audio_stored
+    );
+
+    // Pin all 38 Panorama scenes (including the 6 beyond the old 32-VPK cap).
+    let scene_names: BTreeSet<&str> = pack.scenes().iter().map(|s| s.name.as_str()).collect();
+    for expected_scene in [
+        "scenes/play_searching_high_priority",
+        "scenes/plus_logo",
+        "scenes/rank_divine_ambient",
+        "scenes/rank_tier_ambient",
+        "scenes/team_cheers",
+        "scenes/versus/versus_default",
+    ] {
+        assert!(
+            scene_names.contains(expected_scene),
+            "G45: expected Panorama scene `{expected_scene}` in cooked pack (got {} scenes)",
+            scene_names.len()
+        );
+    }
+
     assert!(
         audit.hero_p50_stored <= 6 * MIB,
         "G45 hero p50 stored exceeded: {}",
         audit.hero_p50_stored
     );
     assert!(
-        audit.hero_max_stored <= 80 * MIB && audit.hero_max_raw <= 150 * MIB,
+        audit.hero_max_stored <= 80 * MIB && audit.hero_max_raw <= 144 * MIB,
         "G45 hero max exceeded: stored={} raw={}",
         audit.hero_max_stored,
         audit.hero_max_raw
+    );
+    let bex_raw = hero_buckets
+        .iter()
+        .find(|(name, _, _)| name == "hero_bex")
+        .map_or(0, |&(_, rw, _)| rw);
+    assert!(
+        bex_raw > 0 && bex_raw <= 144 * MIB,
+        "G45 hero_bex raw budget exceeded (portrait downscale / placeholder skip regression): raw={bex_raw}"
     );
 }

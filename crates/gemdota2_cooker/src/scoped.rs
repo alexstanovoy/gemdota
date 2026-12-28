@@ -738,24 +738,29 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut innate_ability_keys: BTreeSet<String> = BTreeSet::new();
     let mut cook_hero_scripts = Vec::new();
     const NPC_ABILITIES_PATH: &str = "scripts/npc/npc_abilities.txt";
-    if install.contains(NPC_ABILITIES_PATH) {
-        let bytes = install.read(NPC_ABILITIES_PATH)?;
-        let raw = text(&bytes).map_err(|source| Error::Import {
+    let bytes = install
+        .read(NPC_ABILITIES_PATH)
+        .map_err(|source| Error::Import {
             path: NPC_ABILITIES_PATH.to_owned(),
-            source: Box::new(source.into()),
+            source: Box::new(source),
         })?;
-        let tree = parse_ordered(raw).map_err(|source| Error::Import {
-            path: NPC_ABILITIES_PATH.to_owned(),
-            source: Box::new(source.into()),
-        })?;
-        if let Some(ab_root) = tree.get("DOTAAbilities") {
-            scan_ability_kv_block(
-                ab_root,
-                &mut ability_texture_names,
-                &mut innate_ability_keys,
-            );
-        }
-    }
+    let raw = text(&bytes).map_err(|source| Error::Import {
+        path: NPC_ABILITIES_PATH.to_owned(),
+        source: Box::new(source.into()),
+    })?;
+    let tree = parse_ordered(raw).map_err(|source| Error::Import {
+        path: NPC_ABILITIES_PATH.to_owned(),
+        source: Box::new(source.into()),
+    })?;
+    let ab_root = tree.get("DOTAAbilities").ok_or_else(|| Error::Import {
+        path: NPC_ABILITIES_PATH.to_owned(),
+        source: Box::new(Error::Invalid("missing DOTAAbilities root")),
+    })?;
+    scan_ability_kv_block(
+        ab_root,
+        &mut ability_texture_names,
+        &mut innate_ability_keys,
+    );
     for hero_name in &selected_heroes {
         let script_path = format!("scripts/npc/heroes/{hero_name}.txt");
         if !install.contains(&script_path) {
@@ -879,15 +884,17 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             particles: discovered_particles,
             started,
         } = discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots)?;
+        /// Dota 7029 ships 38 Panorama scene VPKs; fail loudly if an install ever exceeds 64.
+        const MAX_OVERLAID_SCENE_VPKS: usize = 64;
         let mut overlaid_scene_vpks = 0usize;
         for (map_name, dashboard_reachable) in discovered_maps {
-            if overlaid_scene_vpks >= 32 {
-                break;
-            }
             let rel_vpk = format!("maps/{map_name}.vpk");
             let vpk_file = dota_dir.join(&rel_vpk);
             if !vpk_file.is_file() {
                 continue;
+            }
+            if overlaid_scene_vpks >= MAX_OVERLAID_SCENE_VPKS {
+                return Err(Error::Limit("overlaid scene VPKs"));
             }
             install
                 .push_fallback_overlay(&rel_vpk)
@@ -1509,7 +1516,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 .get(&hero)
                 .and_then(|id| roots.heroes.get(id))
                 .map(|entry| format!("hero_{}", entry.slug))
-                .unwrap_or_else(|| "heroes".to_owned());
+                .unwrap_or_else(|| audio::Theme::Hero.name().to_owned());
             roots.audio.entry(theme).or_default().extend(clips);
         }
     }
@@ -2127,20 +2134,27 @@ fn extract_scene_world_entities(
             path: world_path.to_owned(),
             source: Box::new(source),
         })?;
+    /// Stock Dota Panorama scenes hold a handful of cameras; cap at 256 to bound descriptors.
+    const MAX_SCENE_CAMERAS: usize = 256;
+    /// Panorama scene camera targetnames are short identifiers; cap at 128 bytes.
+    const MAX_SCENE_CAMERA_NAME: usize = 128;
+    /// Stock Dota Panorama scenes hold at most a few dozen emitters; cap at 1,024.
+    const MAX_SCENE_EMITTERS: usize = 1024;
     for lump in lumps {
         for entity in lump.entities {
             let Some(classname) = entity.text("classname") else {
                 continue;
             };
             if classname == "point_camera" {
-                let Some(origin) = parse_entity_vec3(&entity, "origin") else {
-                    continue;
-                };
+                let origin = parse_entity_vec3(&entity, "origin").ok_or_else(|| Error::Import {
+                    path: world_path.to_owned(),
+                    source: Box::new(Error::Invalid("point_camera missing or invalid origin")),
+                })?;
                 let angles = if entity.get("angles").is_some() {
-                    let Some(parsed) = parse_entity_vec3(&entity, "angles") else {
-                        continue;
-                    };
-                    parsed
+                    parse_entity_vec3(&entity, "angles").ok_or_else(|| Error::Import {
+                        path: world_path.to_owned(),
+                        source: Box::new(Error::Invalid("point_camera invalid angles")),
+                    })?
                 } else {
                     [0.0; 3]
                 };
@@ -2160,17 +2174,21 @@ fn extract_scene_world_entities(
                 let name =
                     normalize_entity_targetname(entity.text("targetname").unwrap_or_default())
                         .to_owned();
-                if cameras.len() < 256 && name.len() <= 128 {
-                    cameras.push(SceneCamera {
-                        name,
-                        origin,
-                        angles,
-                        fov,
-                        near,
-                        far,
-                        use_screen_aspect,
-                    });
+                if cameras.len() >= MAX_SCENE_CAMERAS {
+                    return Err(Error::Limit("scene cameras"));
                 }
+                if name.len() > MAX_SCENE_CAMERA_NAME {
+                    return Err(Error::Limit("scene camera name"));
+                }
+                cameras.push(SceneCamera {
+                    name,
+                    origin,
+                    angles,
+                    fov,
+                    near,
+                    far,
+                    use_screen_aspect,
+                });
             } else if classname == "info_particle_system" {
                 let name = entity.text("targetname").unwrap_or_default();
                 let name = normalize_entity_targetname(name).to_owned();
@@ -2180,9 +2198,17 @@ fn extract_scene_world_entities(
                     && let Some(effect_path) =
                         gemdota2_assets::descriptor::normalize_ui_particle_path(effect_raw)
                     && install.contains_resource(&effect_path)
-                    && particles.len() < 1024
-                    && let Some(origin) = parse_entity_vec3(&entity, "origin")
                 {
+                    if particles.len() >= MAX_SCENE_EMITTERS {
+                        return Err(Error::Limit("scene particle emitters"));
+                    }
+                    let origin =
+                        parse_entity_vec3(&entity, "origin").ok_or_else(|| Error::Import {
+                            path: world_path.to_owned(),
+                            source: Box::new(Error::Invalid(
+                                "info_particle_system missing or invalid origin",
+                            )),
+                        })?;
                     let set = plan.particle(&effect_path, Class::Hero)?;
                     particles.push(SceneParticleEmitter {
                         path: effect_path,
@@ -2322,7 +2348,7 @@ fn model_diagonal(resource: &Resource<'_>) -> Result<Option<f32>> {
         for object in objects.unwrap_or_default() {
             let corner = |key| object.get(key).and_then(Value::f32_array::<3>);
             let (Some(least), Some(most)) = (corner("m_vMinBounds"), corner("m_vMaxBounds")) else {
-                return Ok(None);
+                return Err(Error::Invalid("scene object missing bounds"));
             };
             let [low, high] = corners.unwrap_or([least, most]);
             corners = Some([
@@ -2496,6 +2522,91 @@ mod tests {
         assert!(
             layout_err.contains("panorama/layout/broken.vxml_c"),
             "{layout_err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cook_pack_fails_loudly_naming_corrupted_input_files() {
+        use std::os::unix::fs::symlink;
+
+        let real_dota = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let real_game = real_dota.parent().expect("game dir");
+        let real_core = real_game.join("core");
+        let real_demo_maps = real_game.join("dota_addons/hero_demo/maps");
+
+        let base_install = Install::open(&real_dota).expect("open real install");
+        let base_catalog = Catalog::read(&base_install).expect("read catalog");
+        let sample_hero = base_catalog
+            .iter()
+            .find(|tpl| tpl.hero.is_some() && tpl.model.is_some())
+            .expect("installed hero with model");
+        let sample_hero_name = sample_hero.name.clone();
+        let sample_hero_model = sample_hero.model.clone().expect("hero model");
+        let sample_hero_model_compiled = compiled(&sample_hero_model);
+
+        let run_corrupt_cook = |tag: &str, rel_path: &str, bytes: &[u8], include_world: bool| {
+            let scratch = gemdota2_scratch::Scratch::new(tag);
+            symlink(&real_dota, scratch.join("dota")).expect("symlink dota");
+            if real_core.is_dir() {
+                symlink(&real_core, scratch.join("core")).expect("symlink core");
+            }
+            let demo_root = scratch.join("dota_addons/hero_demo");
+            fs::create_dir_all(&demo_root).expect("create hero_demo");
+            symlink(&real_demo_maps, demo_root.join("maps")).expect("symlink hero_demo maps");
+            let target = demo_root.join(rel_path);
+            fs::create_dir_all(target.parent().expect("parent")).expect("create parent");
+            fs::write(&target, bytes).expect("write corrupted file");
+
+            let mut opts = CookOptions::for_map(
+                scratch.join("dota"),
+                MapChoice::Demo,
+                HeroSelection::List(vec![sample_hero_name.clone()]),
+            );
+            opts.include_world = include_world;
+            opts.include_hud = false;
+            opts.include_audio = false;
+            opts.include_particles = false;
+            opts.include_all_units = false;
+            opts.skip_mips = 2;
+
+            cook_pack(&opts)
+                .err()
+                .expect("cook_pack must fail on corrupted file")
+                .to_string()
+        };
+
+        let portraits_err = run_corrupt_cook(
+            "corrupt_pack_portraits",
+            "scripts/npc/portraits.txt",
+            b"\"Broken\" {",
+            false,
+        );
+        assert!(
+            portraits_err.contains("scripts/npc/portraits.txt"),
+            "expected error naming portraits.txt, got: {portraits_err}"
+        );
+
+        let overview_err = run_corrupt_cook(
+            "corrupt_pack_overview",
+            "resource/overviews/hero_demo_main.txt",
+            b"not { valid kv",
+            true,
+        );
+        assert!(
+            overview_err.contains("hero_demo_main.txt"),
+            "expected error naming hero_demo_main.txt, got: {overview_err}"
+        );
+
+        let model_err = run_corrupt_cook(
+            "corrupt_pack_model",
+            &sample_hero_model_compiled,
+            b"corrupt vmdl",
+            false,
+        );
+        assert!(
+            model_err.contains(&sample_hero_model),
+            "expected error naming {sample_hero_model}, got: {model_err}"
         );
     }
 

@@ -281,23 +281,56 @@ fn scoped_pack_cooks_hidden_objective_channel_icons() {
     }
 }
 
-/// Gate 20 (`units_wear_what_they_declare`): verify that `wearable`, `ModelScale`,
-/// `HealthBarOffset`, and `RingRadius` from `scripts/npc/npc_units.txt` reach the cooked pack
-/// for EVERY non-hero unit in the Dota 7.42a install (all 359 unit declarations).
+/// `units_wear_what_they_declare`: verify that `wearable`, `ModelScale`, `skin`,
+/// `HealthBarOffset`, and `RingRadius` from raw `scripts/npc/npc_units.txt` reach the cooked pack
+/// for EVERY non-hero unit in the Dota 7.42a install (all 359 unit declarations), independent of
+/// `Catalog`.
 #[test]
 fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
+    use gemdota2_assets::{Scale, dota_7029_constants::HERO_CLASSES};
+    use heatel::keyvalues::Kv;
     use std::collections::{BTreeMap, BTreeSet};
 
     let install = super::install();
-    let catalog = super::catalog();
 
-    // Parse raw `scripts/npc/npc_units.txt` directly to establish the full 359-unit denominator.
-    let raw_units = install
-        .read("scripts/npc/npc_units.txt")
-        .expect("read npc_units.txt");
-    let kv_text = heatel::keyvalues::text(&raw_units).expect("decode npc_units.txt");
-    let doc = heatel::keyvalues::parse_ordered(kv_text).expect("parse npc_units.txt");
-    let raw_unit_names: Vec<&str> = doc
+    // Parse raw `scripts/npc/npc_units.txt` (and any `#base` includes) directly — NEVER through
+    // `Catalog`, so a parser regression in `Catalog` fails this test loudly.
+    let mut visited = BTreeSet::new();
+    let mut scripts: Vec<Kv> = Vec::new();
+    let mut pending = vec!["scripts/npc/npc_units.txt".to_owned()];
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) || !install.contains(&path) {
+            continue;
+        }
+        let raw_bytes = install.read(&path).expect("read unit script");
+        let kv_text = heatel::keyvalues::text(&raw_bytes).expect("decode unit script");
+        let parsed = heatel::keyvalues::parse_ordered(kv_text).expect("parse unit script");
+        let parent_dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        for (_, include) in parsed.children().iter().filter(|(k, _)| k == "#base") {
+            let inc = include.as_str().expect("string #base");
+            let child = if parent_dir.is_empty() {
+                inc.to_owned()
+            } else {
+                format!("{parent_dir}/{inc}")
+            };
+            if !visited.contains(&child) {
+                pending.push(child);
+            }
+        }
+        scripts.push(parsed);
+    }
+    scripts.reverse();
+
+    let mut raw_defs: BTreeMap<&str, &Kv> = BTreeMap::new();
+    for script in &scripts {
+        for (name, node) in script.children_of("DOTAUnits") {
+            if node.block().is_some() {
+                raw_defs.insert(name.as_str(), node);
+            }
+        }
+    }
+    let root_doc = scripts.last().expect("npc_units.txt root");
+    let raw_unit_names: Vec<&str> = root_doc
         .children_of("DOTAUnits")
         .iter()
         .filter(|(_, node)| node.block().is_some())
@@ -309,6 +342,133 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
         "expected all 359 DOTAUnits declarations from Dota 7.42a npc_units.txt"
     );
 
+    let unit_base = raw_defs
+        .iter()
+        .find_map(|(&k, &node)| k.ends_with("_base").then_some(node))
+        .expect("npc_dota_units_base definition");
+    let inherit_str = |start: &str, key: &str| -> Option<&str> {
+        let mut cur = start;
+        for _ in 0..64 {
+            let node = raw_defs.get(cur)?;
+            if let Some(val) = node.trimmed(key) {
+                return Some(val);
+            }
+            let parent = node
+                .nonempty("BaseClass")
+                .filter(|p| raw_defs.contains_key(p))
+                .or_else(|| node.nonempty("include_keys_from"))?;
+            if parent == cur {
+                return None;
+            }
+            cur = parent;
+        }
+        panic!("inheritance cycle on {start}.{key}");
+    };
+    let raw_length = |start: &str, key: &str| -> Option<i16> {
+        let raw = inherit_str(start, key).or_else(|| unit_base.trimmed(key))?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed: i16 = trimmed
+            .parse()
+            .unwrap_or_else(|e| panic!("bad {key}={trimmed:?} on {start}: {e}"));
+        (parsed > 0).then_some(parsed)
+    };
+    let raw_skin = |start: &str| -> u16 {
+        let mut cur = start;
+        for _ in 0..64 {
+            let Some(node) = raw_defs.get(cur) else {
+                return 0;
+            };
+            if let Some((_, val)) = node
+                .children()
+                .iter()
+                .rfind(|(k, _)| k.eq_ignore_ascii_case("skin"))
+            {
+                let trimmed = val.as_str().expect("string skin").trim();
+                return if trimmed.is_empty() {
+                    0
+                } else {
+                    trimmed
+                        .parse::<u16>()
+                        .unwrap_or_else(|e| panic!("bad skin={trimmed:?} on {start}: {e}"))
+                };
+            }
+            let Some(parent) = node
+                .nonempty("BaseClass")
+                .filter(|p| raw_defs.contains_key(p))
+                .or_else(|| node.nonempty("include_keys_from"))
+            else {
+                return 0;
+            };
+            if parent == cur {
+                return 0;
+            }
+            cur = parent;
+        }
+        panic!("inheritance cycle on {start}.skin");
+    };
+    let raw_wearables = |start: &str| -> Vec<u32> {
+        let mut cur = start;
+        for _ in 0..64 {
+            let Some(node) = raw_defs.get(cur) else {
+                return Vec::new();
+            };
+            let mut ids = Vec::new();
+            for (k, v) in node.children() {
+                if k.eq_ignore_ascii_case("wearable") {
+                    let trimmed = v.as_str().expect("string wearable").trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let id: u32 = trimmed
+                        .parse()
+                        .unwrap_or_else(|e| panic!("bad wearable={trimmed:?} on {start}: {e}"));
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            if !ids.is_empty() {
+                return ids;
+            }
+            let Some(parent) = node
+                .nonempty("BaseClass")
+                .filter(|p| raw_defs.contains_key(p))
+                .or_else(|| node.nonempty("include_keys_from"))
+            else {
+                return Vec::new();
+            };
+            if parent == cur {
+                return Vec::new();
+            }
+            cur = parent;
+        }
+        panic!("inheritance cycle on {start}.wearable");
+    };
+    let raw_scale = |start: &str| -> Scale {
+        let text = inherit_str(start, "ModelScale").unwrap_or("1").trim();
+        let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+        let n: u128 = format!("{whole}{frac}")
+            .parse()
+            .unwrap_or_else(|e| panic!("bad ModelScale={text:?} on {start}: {e}"));
+        let d = 10_u128.pow(frac.len() as u32);
+        let q16 = i32::try_from(((n << 16) + d / 2) / d).expect("scale fits i32");
+        let base_class = raw_defs
+            .get(start)
+            .and_then(|node| node.nonempty("BaseClass"));
+        let is_hero_class = base_class
+            .and_then(|c| c.split_once("_dota_"))
+            .is_some_and(|(_, suffix)| HERO_CLASSES.contains(&suffix));
+        let final_q16 = if is_hero_class {
+            i32::try_from((i64::from(q16) * 112 + 50) / 100).expect("hero scale fits i32")
+        } else {
+            q16
+        };
+        Scale::from_q16(final_q16).expect("valid scale")
+    };
+
     // Independently parse `scripts/items/items_game.txt` to classify each declared wearable ID:
     // loadout-only items (`spawn_in_loadout_only = 1`), cross-owner inherited BaseClass wearables
     // (`used_by_heroes` names another unit), and active in-match wearables (which MUST equip and
@@ -317,6 +477,7 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
         used_by: Vec<String>,
         loadout_only: bool,
         ambient_particles: Vec<String>,
+        loadout_particles: Vec<String>,
     }
     let items_bytes = install
         .read("scripts/items/items_game.txt")
@@ -343,6 +504,7 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
         let mut saw_any_mod = false;
         let mut all_loadout_only = true;
         let mut ambient_particles = Vec::new();
+        let mut loadout_particles = Vec::new();
         if let Some(visuals) = node.get("visuals") {
             for (_, mod_node) in visuals.children() {
                 if mod_node.block().is_none() {
@@ -358,12 +520,15 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
                     all_loadout_only = false;
                 }
                 if mod_node.trimmed("type") == Some("particle_create")
-                    && !is_loadout
                     && mod_node.trimmed("fake_particle_system") != Some("1")
                     && let Some(fx) = mod_node.trimmed("modifier")
                     && fx.ends_with(".vpcf")
                 {
-                    ambient_particles.push(fx.to_ascii_lowercase());
+                    if is_loadout {
+                        loadout_particles.push(fx.to_ascii_lowercase());
+                    } else {
+                        ambient_particles.push(fx.to_ascii_lowercase());
+                    }
                 }
             }
         }
@@ -375,6 +540,7 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
                 used_by,
                 loadout_only,
                 ambient_particles,
+                loadout_particles,
             },
         );
     }
@@ -431,6 +597,7 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
     let mut checked_wearable_units = 0usize;
     let mut active_wearable_units = 0usize;
     let mut loadout_only_skipped = 0usize;
+    let mut loadout_particles_checked = 0usize;
     let mut cross_owner_skipped = 0usize;
     let mut checked_hbo = 0usize;
     let mut checked_ring = 0usize;
@@ -439,40 +606,43 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
     let mut skin_mismatches = Vec::new();
     let mut meta_mismatches = Vec::new();
 
-    for name in &raw_unit_names {
-        let tpl = catalog
-            .named(name)
-            .unwrap_or_else(|| panic!("npc_units.txt unit `{name}` missing from Catalog"));
+    for &name in &raw_unit_names {
+        let expected_hbo = raw_length(name, "HealthBarOffset");
+        let expected_ring = raw_length(name, "RingRadius");
+        let expected_scale = raw_scale(name);
+        let expected_skin = raw_skin(name);
+        let expected_wearables = raw_wearables(name);
+        let expected_model = inherit_str(name, "Model").filter(|s| !s.is_empty());
 
         // 1. HealthBarOffset and RingRadius must reach `unit_combat_meta` verbatim whenever declared.
-        if tpl.health_bar_offset.is_some() || tpl.ring_radius.is_some() {
+        if expected_hbo.is_some() || expected_ring.is_some() {
             let Some(meta) = meta_by_name.get(name) else {
                 meta_mismatches.push(format!("{name}: missing UnitCombatMeta entry"));
                 continue;
             };
-            if meta.health_bar_offset != tpl.health_bar_offset {
+            if meta.health_bar_offset != expected_hbo {
                 meta_mismatches.push(format!(
                     "{name}: HealthBarOffset cooked={:?} expected={:?}",
-                    meta.health_bar_offset, tpl.health_bar_offset
+                    meta.health_bar_offset, expected_hbo
                 ));
             }
-            if meta.ring_radius != tpl.ring_radius {
+            if meta.ring_radius != expected_ring {
                 meta_mismatches.push(format!(
                     "{name}: RingRadius cooked={:?} expected={:?}",
-                    meta.ring_radius, tpl.ring_radius
+                    meta.ring_radius, expected_ring
                 ));
             }
-            if tpl.health_bar_offset.is_some() {
+            if expected_hbo.is_some() {
                 checked_hbo += 1;
             }
-            if tpl.ring_radius.is_some() {
+            if expected_ring.is_some() {
                 checked_ring += 1;
             }
         }
 
         // 2. Every unit with an installed model must have a cooked Appearance matching scale,
         //    skin, and declared `wearable` item IDs.
-        let Some(model_path) = tpl.model.as_deref() else {
+        let Some(model_path) = expected_model else {
             continue;
         };
         if !install.contains_resource(model_path) {
@@ -503,25 +673,25 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
 
         // Check `ModelScale` (unless an equipped item explicitly overrides `hero_scale`).
         let overrides_scale = app.changes.iter().any(|c| c.kind == "hero_scale");
-        if !overrides_scale && app.scale != tpl.scale {
+        if !overrides_scale && app.scale != expected_scale {
             scale_mismatches.push(format!(
                 "{name}: scale cooked={} expected={}",
                 app.scale.q16(),
-                tpl.scale.q16()
+                expected_scale.q16()
             ));
         }
 
         // Check `skin` (unless an equipped item explicitly overrides `model_skin`).
         let overrides_skin = app.changes.iter().any(|c| c.kind == "model_skin");
-        if !overrides_skin && app.base.skin != tpl.skin {
+        if !overrides_skin && app.base.skin != expected_skin {
             skin_mismatches.push(format!(
                 "{name}: skin cooked={} expected={}",
-                app.base.skin, tpl.skin
+                app.base.skin, expected_skin
             ));
         }
 
         // Check every declared `wearable` item ID from `npc_units.txt`.
-        if !tpl.wearables.is_empty() {
+        if !expected_wearables.is_empty() {
             checked_wearable_units += 1;
             let equipped_ids: BTreeSet<u32> =
                 app.equipment.iter().map(|eq| eq.selection.id()).collect();
@@ -531,7 +701,7 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
                 .map(|e| e.system.path.to_ascii_lowercase())
                 .collect();
             let mut unit_had_active = false;
-            for &wearable_id in &tpl.wearables {
+            for &wearable_id in &expected_wearables {
                 let Some(info) = item_info.get(&wearable_id) else {
                     missing_wearables.push(format!(
                         "{name}: declared wearable {wearable_id} not found in items_game.txt"
@@ -540,7 +710,8 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
                 };
                 if info.loadout_only {
                     loadout_only_skipped += 1;
-                    for fx in &info.ambient_particles {
+                    for fx in &info.loadout_particles {
+                        loadout_particles_checked += 1;
                         assert!(
                             !cooked_fx.contains(fx),
                             "{name}: loadout-only wearable {wearable_id} particle `{fx}` leaked into match worn_effects"
@@ -580,7 +751,7 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
     }
 
     println!(
-        "Gate 20 (units_wear_what_they_declare): total_units={}, cooked_models={}, \
+        "units_wear_what_they_declare: total_units={}, cooked_models={}, \
          wearable_units={} (active={}, loadout_only_skipped={}, cross_owner_skipped={}), \
          hbo={}, ring={}",
         raw_unit_names.len(),
@@ -617,6 +788,14 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
         missing_wearables.join("\n")
     );
     assert_eq!(
+        checked_hbo, 318,
+        "expected all 318 positive HealthBarOffset declarations verified against raw npc_units.txt"
+    );
+    assert_eq!(
+        checked_ring, 359,
+        "expected all 359 positive RingRadius declarations verified against raw npc_units.txt"
+    );
+    assert_eq!(
         checked_models, 358,
         "expected 358 cooked non-hero unit models"
     );
@@ -627,5 +806,17 @@ fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
     assert_eq!(
         active_wearable_units, 26,
         "expected all 26 active in-match wearable units verified"
+    );
+    assert_eq!(
+        loadout_only_skipped, 15,
+        "expected all 15 loadout-only unit wearables verified excluded"
+    );
+    assert!(
+        loadout_particles_checked > 0,
+        "expected non-vacuous loadout-only particle leak check"
+    );
+    assert_eq!(
+        cross_owner_skipped, 8,
+        "expected all 8 cross-owner inherited wearables verified excluded"
     );
 }

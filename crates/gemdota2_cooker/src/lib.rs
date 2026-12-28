@@ -81,6 +81,8 @@ pub enum Error {
     Source(#[from] heatel::Error),
     #[error("animations: {0}")]
     Animation(#[from] gemdota2_anim::DecodeError),
+    #[error("audio: {0}")]
+    Audio(#[from] gemdota2_audio::AudioError),
     #[error("import of {path} failed: {source}")]
     Import { path: String, source: Box<Error> },
     #[error("unclassified Panorama tag {tag:?} in {origin}")]
