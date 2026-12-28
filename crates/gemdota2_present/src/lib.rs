@@ -3711,13 +3711,10 @@ impl GpuScene {
     fn find_kept(&self, client: &Client, pack: &Pack, assets: &Assets) -> Kept {
         let mut kept = Kept::default();
         // What the screen may ask for again at any time stays where it could not be read again.
-        let pinned = client.pinned_buckets();
+        let pinned_slots = pinned_released_slots(&client.pinned_buckets(), assets);
         let is_pinned = |id| {
-            let slot = pack.lookup(id);
-            slot.is_some_and(|slot| {
-                let bucket = pack.entry_bucket(slot);
-                assets.is_blob_released(slot) && bucket.is_some_and(|own| pinned.contains(&own))
-            })
+            pack.lookup(id)
+                .is_some_and(|slot| pinned_slots.contains(&slot))
         };
         let bodies = client.cast().every_rig().flat_map(|(_, rig)| {
             let worn = rig.wearables.iter().map(|worn| (worn.model, worn.skin));
@@ -3803,8 +3800,10 @@ impl GpuScene {
         Ok((bytes, lost))
     }
 
-    /// The buckets of what neither the GPU nor the memory has any more. `gone` are the models that were
-    /// let go of in one shape at least.
+    /// The buckets holding any released CPU copy of an entry that is no longer resident on the GPU
+    /// (including buckets whose entry still has an intact copy in another bucket, because a later
+    /// eviction of that other bucket could fall back to the released copy). `gone` are the models
+    /// that were let go of in one shape at least.
     fn find_lost_buckets(
         &self,
         client: &Client,
@@ -3839,14 +3838,7 @@ impl GpuScene {
                 _ => true,
             }
         };
-        (0..pack.bucket_count())
-            .map(|index| BucketId(index as u16))
-            .filter(|&bucket| {
-                assets
-                    .released_slots_in_bucket(bucket)
-                    .any(|slot| !is_held(slot))
-            })
-            .collect()
+        lost_buckets_from_released(pack, assets, is_held)
     }
 
     /// Enable primary overlay and world-bar underlay surfaces once mounted.
@@ -5450,4 +5442,173 @@ fn build_offscreen_plan(
         .map(|ps| offscreen_batch(&ps.particles, scene))
         .collect();
     (plan, offscreen_backgrounds, offscreen_particles)
+}
+
+/// Entry slots whose CPU copy stored inside any pinned bucket has been released (covering both
+/// primary slots and `extra_slots` duplicates so GPU reclamation keeps them resident and avoids
+/// evicting and reloading the pinned bucket in a loop).
+fn pinned_released_slots(pinned: &BTreeSet<BucketId>, assets: &Assets) -> BTreeSet<usize> {
+    pinned
+        .iter()
+        .flat_map(|&bucket| assets.released_slots_in_bucket(bucket))
+        .collect()
+}
+
+/// Every bucket holding a released CPU copy (primary or `extra_slots`) of an entry not held on
+/// the GPU.
+fn lost_buckets_from_released(
+    pack: &Pack,
+    assets: &Assets,
+    is_held: impl Fn(usize) -> bool,
+) -> Vec<BucketId> {
+    (0..pack.bucket_count())
+        .map(|index| BucketId(index as u16))
+        .filter(|&bucket| {
+            assets
+                .released_slots_in_bucket(bucket)
+                .any(|slot| !is_held(slot))
+        })
+        .collect()
+}
+
+#[cfg(all(test, feature = "snapshot"))]
+mod tests {
+    use super::*;
+    use gemdota2_assets::{
+        BucketRole, BucketSpec, Codec, Identity as PackIdentity, PartitionLayout, Screen,
+        ScreenPlan, TextureParts, Tier, Writer,
+        texture::{Format, Packing},
+    };
+    use gemdota2_engine::api::Manual;
+
+    fn synthetic_bc3_texture(seed: u8) -> Texture {
+        let data = vec![seed; 64 * 16];
+        Texture::new(TextureParts {
+            format: Format::Bc3,
+            packing: Packing::Plain,
+            srgb: true,
+            extent: [32, 32],
+            display: [32, 32],
+            layers: 1,
+            cube: false,
+            volume: false,
+            levels: vec![data],
+            sequences: Vec::new(),
+        })
+        .expect("valid synthetic texture")
+    }
+
+    #[test]
+    fn find_kept_and_find_lost_buckets_cover_released_extra_slots() {
+        let id = PackIdentity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
+        let mut writer = Writer::new(id, 4 << 20).expect("writer");
+        let shared_tex = Link::<Texture>::from_digest([10; 16]);
+        let scene_tex = Link::<Texture>::from_digest([11; 16]);
+        writer
+            .insert(shared_tex, &synthetic_bc3_texture(1))
+            .expect("insert shared_tex");
+        writer
+            .insert(scene_tex, &synthetic_bc3_texture(2))
+            .expect("insert scene_tex");
+
+        // Bucket 0 (`match_core`) is the primary owner of `shared_tex` and is NOT pinned on Menu.
+        // Bucket 1 (`scene_a`) is pinned by `Screen::Menu` and duplicates `shared_tex` via
+        // `extra_slots`.
+        let layout = PartitionLayout {
+            buckets: vec![
+                BucketSpec {
+                    name: "match_core".into(),
+                    role: BucketRole::MatchCore,
+                    primary: vec![shared_tex.id()],
+                    extra: Vec::new(),
+                    deps: Vec::new(),
+                },
+                BucketSpec {
+                    name: "scene_a".into(),
+                    role: BucketRole::Scene,
+                    primary: vec![scene_tex.id()],
+                    extra: vec![shared_tex.id()],
+                    deps: Vec::new(),
+                },
+            ],
+            plans: vec![ScreenPlan {
+                screen: Screen::Menu,
+                buckets: vec![BucketId(1)],
+            }],
+            maps: Vec::new(),
+            heroes: Vec::new(),
+            units: Vec::new(),
+            scenes: Vec::new(),
+            ui_particles: Vec::new(),
+            boot_descriptor: None,
+            match_descriptor: None,
+        };
+        let encoded = writer
+            .finish_partitioned(layout, |raw| Ok((Codec::Raw, raw.to_vec())))
+            .expect("encode store");
+        let pack = Arc::new(
+            Pack::open_manifest(&encoded.manifest, Some(encoded.root_b3), Some(id))
+                .expect("open pack"),
+        );
+
+        let at = Manual::instant(1_000_000_000);
+        let mut client = Client::new(Match::network(), at, [1280, 720]);
+        let epoch = client.mount_pack(at, Arc::clone(&pack)).expect("mount");
+        let reqs: Vec<_> = pack.requests(epoch).collect();
+        let shared_slot = pack.lookup(shared_tex.id()).expect("shared slot");
+        assert_eq!(
+            pack.entry_bucket(shared_slot),
+            Some(BucketId(0)),
+            "shared_tex primary bucket must be unpinned match_core"
+        );
+
+        // Publish pinned `scene_a` (BucketId(1)) and release its CPU copy of `shared_tex`.
+        let scene_comp = pack
+            .decode(reqs[1], &encoded.bundles[1].bytes)
+            .expect("decode scene_a");
+        client
+            .on_pack_ready(at, scene_comp)
+            .expect("publish scene_a");
+        let _ = client.release_consumed_blobs(at, vec![shared_slot], Vec::new(), usize::MAX);
+
+        let pinned = client.pinned_buckets();
+        assert!(pinned.contains(&BucketId(1)), "scene_a must be pinned");
+        assert!(
+            !pinned.contains(&BucketId(0)),
+            "match_core must remain unpinned on menu"
+        );
+
+        let assets = client.session().app().assets().expect("assets");
+        let kept_slots = pinned_released_slots(&pinned, assets);
+        assert!(
+            kept_slots.contains(&shared_slot),
+            "find_kept must preserve released extra_slots entries belonging to a pinned bucket"
+        );
+        assert!(
+            lost_buckets_from_released(&pack, assets, |slot| kept_slots.contains(&slot)).is_empty(),
+            "pinned scene_a must not be marked lost while its extra_slots entry stays kept on GPU"
+        );
+        assert_eq!(
+            lost_buckets_from_released(&pack, assets, |_| false),
+            vec![BucketId(1)],
+            "find_lost_buckets must report scene_a when its released extra_slots entry leaves GPU"
+        );
+
+        // Even after publishing an intact copy in `match_core` (so `is_blob_released(shared_slot)`
+        // becomes false), `scene_a` still owns a released copy and must be reported lost if GPU
+        // drops the texture so a later `match_core` eviction cannot fall back to a released copy.
+        let core_comp = pack
+            .decode(reqs[0], &encoded.bundles[0].bytes)
+            .expect("decode match_core");
+        client
+            .on_pack_ready(at, core_comp)
+            .expect("publish match_core");
+        let assets = client.session().app().assets().expect("assets");
+        assert!(!assets.is_blob_released(shared_slot));
+        assert_eq!(
+            lost_buckets_from_released(&pack, assets, |_| false),
+            vec![BucketId(1)],
+            "find_lost_buckets must still flag scene_a even when another bucket has an intact copy"
+        );
+    }
 }
