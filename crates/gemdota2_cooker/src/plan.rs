@@ -313,6 +313,15 @@ impl Plan {
         link
     }
 
+    /// Schedule a material whose textures need at most [`Detail::Distant`] resolution, such as a
+    /// portrait backdrop behind a small HUD panel.
+    pub(super) fn distant_material(&mut self, path: &str, class: Class) -> Result<Link<Material>> {
+        let detail = std::mem::replace(&mut self.detail, Detail::Distant);
+        let link = self.material(path, class);
+        self.detail = detail;
+        link
+    }
+
     /// Schedule what a particle system draws by itself, a sheet of pictures more often than not.
     pub(super) fn sprite(&mut self, path: &str, class: Class) -> Result<Link<Texture>> {
         let least = match self.detail {

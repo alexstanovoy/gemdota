@@ -46,23 +46,26 @@ pub(super) fn read(
             .checked_sub(bytes.len() as u64)
             .ok_or(Error::Limit("particle closure bytes"))?;
         let resource = heatel::Resource::parse(&bytes)?;
-        let animates_models = uses_model_animations(&resource)?;
+        let data = data_of(&resource)?;
+        let animates_models = uses_model_animations(&data);
+        let needed_models = needed_models(&data);
         for entry in resource.external_refs()? {
             let name = compiled(&entry.name);
-            if animates_models && name.ends_with(".vmdl_c") && model_has_animations(install, &name)?
-            {
+            let is_needed_model = name.ends_with(".vmdl_c") && needed_models.contains(&name);
+            if animates_models && is_needed_model && model_has_animations(install, &name)? {
                 plan.model(&name, class)?;
             }
             if name.ends_with(".vpcf_c") {
                 if !seen.contains(&name) {
                     pending.insert(name);
                 }
+            } else if name.ends_with(".vmdl_c") {
+                if is_needed_model && seen.insert(name.clone()) {
+                    files.models.push(plan.static_model(&name, class)?);
+                }
             } else if seen.insert(name.clone()) {
                 if name.ends_with(".vsnap_c") {
                     files.snapshots.push(plan.source_snapshot(&name)?);
-                }
-                if name.ends_with(".vmdl_c") {
-                    files.models.push(plan.static_model(&name, class)?);
                 }
                 if name.ends_with(".vmat_c") {
                     files.materials.push(plan.material(&name, class)?);
@@ -82,8 +85,7 @@ pub(super) fn read(
 /// Whether a system plays or picks animations on its models, which takes the models' own sources.
 /// Nothing else is asked of its data: `heatel` rejects a field, `m_nChildGroupID`, of twelve systems
 /// of build 7029, which has no bearing on this.
-fn uses_model_animations(resource: &heatel::Resource<'_>) -> Result<bool> {
-    let data = data_of(resource)?;
+fn uses_model_animations(data: &heatel::kv3::Document) -> bool {
     let is_enabled =
         |stage: &Value| stage.get("m_bDisableOperator").and_then(Value::as_bool) != Some(true);
     let named_init = data.root.rows("m_Initializers").iter().any(|stage| {
@@ -103,7 +105,61 @@ fn uses_model_animations(resource: &heatel::Resource<'_>) -> Result<bool> {
             && stage.text("_class") == Some("C_OP_RenderModels")
             && stage.get("m_bAnimated").and_then(Value::as_bool) == Some(true)
     });
-    Ok(named_init || named_op || animated_renderer)
+    named_init || named_op || animated_renderer
+}
+
+/// Compiled `.vmdl_c` paths actually rendered or queried at runtime by this particle system.
+///
+/// Skips editor-only preview models (`m_controlPointConfigurations`) and `m_ModelList` preview
+/// placeholders on `C_OP_RenderModels` that bind a runtime control point (`m_modelInput` or
+/// legacy `m_nModelCP`) without an `m_EconSlotName` fallback, while keeping genuine `m_ModelList`
+/// models and `m_hModel` references.
+fn needed_models(data: &heatel::kv3::Document) -> BTreeSet<String> {
+    let mut needed = BTreeSet::new();
+    let is_enabled =
+        |stage: &Value| stage.get("m_bDisableOperator").and_then(Value::as_bool) != Some(true);
+    for stage in data.root.rows("m_Renderers") {
+        if !is_enabled(stage) || stage.text("_class") != Some("C_OP_RenderModels") {
+            continue;
+        }
+        let has_equipment_slot = stage
+            .text("m_EconSlotName")
+            .is_some_and(|slot| !slot.is_empty());
+        let has_model_input = if let Some(input) = stage.get("m_modelInput") {
+            input.text("m_nType") == Some("PM_TYPE_CONTROL_POINT")
+        } else {
+            stage
+                .get("m_nModelCP")
+                .and_then(value_to_cp)
+                .is_some_and(|cp| cp < 64)
+        };
+        if !has_model_input || has_equipment_slot {
+            for entry in stage.rows("m_ModelList") {
+                if let Some(model) = entry.text("m_model").filter(|p| !p.is_empty()) {
+                    needed.insert(compiled(model));
+                }
+            }
+        }
+    }
+    for list in [
+        "m_PreEmissionOperators",
+        "m_Emitters",
+        "m_Initializers",
+        "m_Operators",
+        "m_ForceGenerators",
+        "m_Constraints",
+        "m_Renderers",
+    ] {
+        for stage in data.root.rows(list) {
+            if !is_enabled(stage) {
+                continue;
+            }
+            if let Some(model) = stage.text("m_hModel").filter(|p| !p.is_empty()) {
+                needed.insert(compiled(model));
+            }
+        }
+    }
+    needed
 }
 
 /// Whether a cooked particle model actually defines animated sequences beyond a single static pose.
@@ -546,7 +602,7 @@ mod tests {
         // The data of a texture is of another kind.
         let texture = install.read(BASE_SPRITE).unwrap();
         let texture = heatel::Resource::parse(&texture).unwrap();
-        let error = uses_model_animations(&texture).unwrap_err().to_string();
+        let error = data_of(&texture).unwrap_err().to_string();
         assert!(error.contains("DATA"), "{error}");
     }
 }

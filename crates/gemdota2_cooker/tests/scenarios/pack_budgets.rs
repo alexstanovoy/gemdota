@@ -426,7 +426,14 @@ fn account_for_sounds(pack: &Pack) {
             let size = voices.entry(speaker).or_default();
             *size = (size.0 + stored, size.1 + raw);
         }
-        let row = themes.entry(speaker.map_or(theme, |_| "voices"));
+        let group = if speaker.is_some() {
+            "voices"
+        } else if theme.starts_with("hero_") {
+            "heroes"
+        } else {
+            theme
+        };
+        let row = themes.entry(group);
         let row = row.or_default();
         *row = [row[0] + 1, row[1] + stored, row[2] + raw];
     }

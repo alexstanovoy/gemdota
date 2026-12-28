@@ -234,3 +234,48 @@ fn particle_grip_models_retain_source_sequences_in_cooked_pack() {
         );
     }
 }
+
+#[test]
+fn editor_placeholder_particle_models_are_skipped_while_authored_models_cook() {
+    let install = super::install();
+    let mut plan = Plan::new(Tier::Bc, 0);
+    let forced_link = plan
+        .particle(
+            "particles/generic_gameplay/hero_generic_forced_move.vpcf",
+            Class::Hero,
+        )
+        .unwrap();
+    let grip_link = plan
+        .particle(
+            "particles/units/heroes/hero_bane/bane_fiends_grip.vpcf",
+            Class::Hero,
+        )
+        .unwrap();
+    let cooked = plan.cook(install, [3; 32]).unwrap();
+    assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    for req in pack.requests(assets.epoch()) {
+        assets
+            .publish(
+                pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+    let AssetState::Ready(forced) = assets.get(pack.key(forced_link).unwrap()) else {
+        panic!("missing forced_move ParticleSet");
+    };
+    assert!(
+        forced.models.is_empty(),
+        "editor-placeholder model must not be cooked: {:?}",
+        forced.models
+    );
+    let AssetState::Ready(grip) = assets.get(pack.key(grip_link).unwrap()) else {
+        panic!("missing fiends_grip ParticleSet");
+    };
+    assert!(
+        !grip.models.is_empty(),
+        "genuine authored particle model renderer must cook its model"
+    );
+}

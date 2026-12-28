@@ -57,7 +57,7 @@ fn shrunk(
         && meta.flags.face_count() == 1
         && !meta.flags.is_volume()
         && meta.depth <= 1;
-    if !is_picture || meta.mip_count != 1 || class == Class::Interface {
+    if !is_picture || meta.mip_count != 1 || (class == Class::Interface && trim.longest.is_none()) {
         return Ok(None);
     }
     let longest = meta.width.max(meta.height);
@@ -190,7 +190,7 @@ pub fn texture_with_svg_size(
     {
         return Ok(texture);
     }
-    let first = if class == Class::Interface || role == Role::Lookup {
+    let first = if role == Role::Lookup || (class == Class::Interface && trim.longest.is_none()) {
         0
     } else {
         trim.first_level(meta)?

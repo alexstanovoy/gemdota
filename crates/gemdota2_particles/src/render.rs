@@ -353,8 +353,13 @@ impl Renderer {
                 if let Some(point) = m.scale_control_point {
                     needs = needs.with(cp(point));
                 }
-                for (path, _) in &m.models {
-                    bind(Model, path);
+                // A renderer bound to a control point with no equipment slot draws the point's
+                // runtime model; `m.models` is only an editor preview placeholder and must not be
+                // required in the pack or bound at runtime.
+                if model.is_none() || m.equipment_slot.is_some() {
+                    for (path, _) in &m.models {
+                        bind(Model, path);
+                    }
                 }
                 if let Some(path) = &m.override_material {
                     bind(Material, path);
@@ -492,5 +497,98 @@ impl SystemInstance {
                 screen_rotation_degrees,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{AssetId, AssetKind, Resources};
+
+    struct EmptyResources;
+
+    impl Resources for EmptyResources {
+        fn system(&self, _path: &str) -> Result<crate::bridge::Decoded, String> {
+            Err("empty".to_owned())
+        }
+
+        fn resolve(&self, _kind: AssetKind, _path: &str) -> Option<AssetId> {
+            None
+        }
+    }
+
+    fn model_renderer(
+        model_input: Option<source::ControlPoint>,
+        equipment_slot: Option<&str>,
+    ) -> source::Renderer {
+        source::Renderer::Models(Box::new(source::Models {
+            models: vec![("models/preview.vmdl".to_owned(), 1.0)],
+            model_input,
+            equipment_slot: equipment_slot.map(str::to_owned),
+            original_model: false,
+            ignore_normal: false,
+            orient_z: false,
+            ignore_radius: false,
+            local_scale: false,
+            suppress_tint: false,
+            center_offset: false,
+            scale_control_point: None,
+            local_offset: source::VectorInput::Literal([0.0; 3]),
+            local_rotation: source::VectorInput::Literal([0.0; 3]),
+            component_scale: source::VectorInput::Literal([1.0; 3]),
+            manual_selection: source::FloatInput::Literal(-1.0),
+            skin: source::FloatInput::Literal(0.0),
+            override_material: None,
+            animated: false,
+            radius_scale: source::FloatInput::Literal(1.0),
+            roll_scale: source::FloatInput::Literal(1.0),
+        }))
+    }
+
+    #[test]
+    fn runtime_cp_model_renderer_without_slot_ignores_editor_placeholder_model() {
+        let cp0 = source::ControlPoint::new(0).unwrap();
+        let mut missing = BTreeMap::new();
+        let compiled = Renderer::compile(
+            &model_renderer(Some(cp0), None),
+            None,
+            None,
+            RendererExtras::default(),
+            &EmptyResources,
+            &mut missing,
+        );
+        let compiled = compiled.expect("runtime CP renderer must not require placeholder model");
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(compiled.assets.is_empty());
+
+        let mut missing_slot = BTreeMap::new();
+        assert!(
+            Renderer::compile(
+                &model_renderer(Some(cp0), Some("weapon")),
+                None,
+                None,
+                RendererExtras::default(),
+                &EmptyResources,
+                &mut missing_slot,
+            )
+            .is_none(),
+            "equipment_slot default model must still be resolved"
+        );
+        assert!(missing_slot.contains_key("models/preview.vmdl"));
+
+        let mut missing_authored = BTreeMap::new();
+        assert!(
+            Renderer::compile(
+                &model_renderer(None, None),
+                None,
+                None,
+                RendererExtras::default(),
+                &EmptyResources,
+                &mut missing_authored,
+            )
+            .is_none(),
+            "authored model renderer without CP input must still resolve its model"
+        );
+        assert!(missing_authored.contains_key("models/preview.vmdl"));
     }
 }

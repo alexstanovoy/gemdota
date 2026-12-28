@@ -1085,7 +1085,7 @@ fn portrait(
         .background
         .map(|b| -> Result<_> {
             Ok(Background {
-                material: plan.material(&b.material, Class::Interface)?,
+                material: plan.distant_material(&b.material, Class::Interface)?,
                 tints: b.tints,
             })
         })

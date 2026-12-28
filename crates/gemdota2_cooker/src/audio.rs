@@ -1,6 +1,7 @@
 //! Everything a pack can play. One bank holds what any match may start, and each speaker's voice
-//! is a bank of its own. A clip that only one hero starts ships with that hero. The others form
-//! on-demand themes, so no screen waits for them.
+//! is a bank of its own. Clips that only one hero starts live in a dedicated on-demand hero audio
+//! bundle (`audio_hero_<slug>`), and shared clips form on-demand themes, so no screen waits for
+//! them.
 mod voice;
 
 use super::{

@@ -1503,16 +1503,15 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         sound_bank = Some(cooked.bank);
         sound_count = cooked.sounds;
         roots.boot.insert(cooked.bank.id());
-        for (hero, clips) in cooked.hero_clips {
-            let owner = hero_name_to_id
-                .get(&hero)
-                .and_then(|id| roots.heroes.get_mut(id));
-            match owner {
-                Some(entry) => entry.roots.extend(clips),
-                None => roots.match_core.extend(clips),
-            }
-        }
         roots.audio = cooked.themes;
+        for (hero, clips) in cooked.hero_clips {
+            let theme = hero_name_to_id
+                .get(&hero)
+                .and_then(|id| roots.heroes.get(id))
+                .map(|entry| format!("hero_{}", entry.slug))
+                .unwrap_or_else(|| "heroes".to_owned());
+            roots.audio.entry(theme).or_default().extend(clips);
+        }
     }
 
     let cursors = match options.include_hud {
