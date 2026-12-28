@@ -16,6 +16,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -257,6 +258,10 @@ class Runner:
         with contextlib.suppress(BlockingIOError):  # full: readable as well
             os.write(self.stop, b"\0")
 
+    def is_stopping(self) -> bool:
+        """Whether a failure or a signal stops the steps. A signal does before `interrupt` hears of it."""
+        return bool(select.select([self.stopped], [], [], 0)[0])
+
     def interrupt(self, number: int, _frame: object = None) -> None:
         """Handles a signal. It comes in the middle of whatever the main thread does, which may hold the lock or be printing,
         so it takes no lock and prints nothing: `outcome` tells."""
@@ -316,7 +321,7 @@ class Runner:
         return None
 
     def take(self, step: Step) -> None:
-        if self.failure is not None or self.signalled is not None:
+        if self.is_stopping():
             return
         due = self.due(step)
         if due is None:
@@ -338,8 +343,8 @@ class Runner:
         seconds = time.monotonic() - began
         self.time_step(step, seconds, problem)
         if problem is not None:
-            if self.signalled is not None:
-                return  # that stopped it, and `outcome` tells
+            if self.is_stopping():
+                return  # by what `outcome` tells
             self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({problem}; full output: {self.log(step)})", self.log(step))
             return
         self.count(self.tally.ran, step)
@@ -361,7 +366,7 @@ class Runner:
             seconds = time.monotonic() - began
             summary_log.write_text(f"{error}\n")
             self.time_step(step, seconds, str(error))
-            if self.signalled is not None or self.failure is not None:
+            if self.is_stopping():
                 return
             self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({error}; full output: {summary_log})", summary_log)
             return
@@ -411,7 +416,7 @@ class Runner:
             summary_lines.append(f"FAIL\t{failed.unit}\t{failed.seconds:.1f}s\t{failed.problem}\t{failed.log}")
             summary_log.write_text("\n".join(summary_lines) + "\n")
             self.time_step(step, seconds, f"{failed.unit}: {failed.problem}")
-            if self.signalled is not None:
+            if self.is_stopping():
                 return
             self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({failed.unit}: {failed.problem}; full output: {failed.log})", failed.log)
             return
@@ -495,7 +500,7 @@ class Runner:
                 return str(error)
             status = self.wait(process, queue)
         if status is None:
-            return "stopped" if self.failure is not None or self.signalled is not None else f"no end after {STEP_SECONDS} s"
+            return "stopped" if self.is_stopping() else f"no end after {STEP_SECONDS} s"
         if status != 0 and not (status == 2 and self.was_idle(step)):
             return f"exit status {status}"
         return self.verify_unchanged(step)
@@ -573,10 +578,14 @@ class Runner:
 
 @contextlib.contextmanager
 def stopped_by_signals(runner: Runner):
+    """A signal stops the steps by itself: `interrupt` runs in the main thread, which may go to sleep just as the signal comes and
+    then waits for the steps with nothing to wake it."""
     earlier = {number: signal.signal(number, runner.interrupt) for number in (signal.SIGINT, signal.SIGTERM)}
+    woken = signal.set_wakeup_fd(runner.stop, warn_on_full_buffer=False)
     try:
         yield
     finally:
+        signal.set_wakeup_fd(woken)
         for number, handler in earlier.items():
             signal.signal(number, handler)
 
