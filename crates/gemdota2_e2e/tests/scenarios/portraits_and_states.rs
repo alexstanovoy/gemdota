@@ -6,19 +6,17 @@ use super::{
     pack_cache::ensure_dual_pack,
 };
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Cheat, EffectId, HeroId, ItemId, ItemSlot, SlotId, StatusFlags, Target,
-    UnitTemplateId, Vec2,
+    Cheat, EffectId, HeroId, ItemId, ItemSlot, SlotId, StatusFlags, Target, UnitTemplateId, Vec2,
 };
 use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
-use gemdota2_engine::api::{Action, Input};
+use gemdota2_engine::api::Action;
 use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{
     Client, Expected, Server,
     capture::{
         CameraTarget, CaptureBackend, CaptureBatching, CapturePerspective, CaptureScene,
         FrameCapture, FrameSpec, NativeHarness, PanelSnapshot, ParityPolicy, PointerGesture,
-        PointerStep, WebHarness, compare_captures, save_comparison_artifacts, save_json, save_png,
-        world_actors::on_map,
+        PointerStep, WebHarness, compare_captures, save_comparison_artifacts, world_actors::on_map,
     },
     expect, resolve_dota_dir,
 };
@@ -28,39 +26,9 @@ const VIEWPORT: [u32; 2] = [1920, 1080];
 const STAGE: [i32; 2] = [-3900, -3500];
 const LEAD_TICKS: u32 = 12;
 
-fn order(client: &mut Client, action: Action) {
-    let at = client.frame().presented();
-    client.act(Input::Play(at, action));
-}
-
-fn setup(client: &mut Client, cheat: Cheat) {
-    order(client, Action::Setup(cheat));
-}
-
-fn settle(a: &mut Client, b: &mut Client) {
-    for _ in 0..8 {
-        Client::step(a, b);
-    }
-}
-
-const fn teleport([x, y]: [i32; 2]) -> Cheat {
-    Cheat::Teleport {
-        at: Vec2::from_ints(x, y),
-    }
-}
-
-fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
-    let ab = AbilityId::from_key(key).unwrap_or_else(|| panic!("unknown ability {key}"));
-    let frame = client.frame();
-    let hero = frame.hero(seat).expect("hero in view");
-    let idx = hero
-        .observation()
-        .abilities
-        .iter()
-        .position(|s| s.id == ab)
-        .unwrap_or_else(|| panic!("{key} not on hero"));
-    AbilitySlot::new(idx as u8).expect("valid slot")
-}
+use gemdota2_testkit::stage::{
+    capture_map_with_json, order, seat_ability_slot as slot_of, settle, setup, teleport,
+};
 
 fn item_slot_of(client: &mut Client, seat: SlotId, key: &str) -> ItemSlot {
     let item = ItemId::from_key(key).unwrap_or_else(|| panic!("unknown item {key}"));
@@ -511,21 +479,12 @@ fn frames() -> &'static BTreeMap<String, FrameCapture> {
         let native = native_harness();
         let list = specs(native);
         let _gpu = super::gpu_permit();
-        let captured = native
-            .capture_batch(&list)
-            .expect("capture portrait states, invisibility, timed-life, and death stages");
-        let map: BTreeMap<String, FrameCapture> =
-            list.into_iter().map(|s| s.id).zip(captured).collect();
-        if let Some(out) = capture_out_dir().map(|d| d.join("portraits_and_states")) {
-            fs::create_dir_all(&out).expect("mkdir portraits_and_states capture out");
-            for (id, frame) in &map {
-                let path = out.join(id).with_extension("png");
-                let [w, h] = frame.meta.viewport;
-                save_png(&path, w, h, &frame.rgba8).expect("save png");
-                save_json(&path.with_extension("json"), frame).expect("save json");
-            }
-        }
-        map
+        capture_map_with_json(
+            native,
+            list,
+            capture_out_dir().map(|d| d.join("portraits_and_states")),
+            "portrait states, invisibility, timed-life, and death stages",
+        )
     })
 }
 

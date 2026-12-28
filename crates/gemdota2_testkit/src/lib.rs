@@ -81,6 +81,8 @@ pub mod particles;
 
 pub mod synthetic_vmdl;
 
+pub mod stage;
+
 #[cfg(feature = "capture")]
 pub mod capture;
 #[cfg(feature = "capture")]

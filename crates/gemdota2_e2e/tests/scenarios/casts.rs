@@ -6,16 +6,15 @@ use super::{
     deterministic_capture::{capture_out_dir, native_harness},
     pack_cache::ensure_dual_pack,
 };
-use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, HeroId, SlotId, Target, Vec2};
+use dotaoss_proto::{AbilityId, Cheat, HeroId, SlotId, Target, Vec2};
 use gemdota2_cooker::{HeroSelection, options_from_replay};
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{
     Client, Expected, Server,
     capture::{
-        CameraTarget, CaptureBackend, CaptureBatching, CapturePerspective, CaptureScene,
-        FrameCapture, FrameSpec, NativeHarness, ParityPolicy, UnitSnapshot, WebHarness,
-        compare_captures, save_comparison_artifacts, save_json, save_png, world_actors::on_map,
+        CaptureBackend, FrameCapture, FrameSpec, NativeHarness, ParityPolicy, UnitSnapshot,
+        WebHarness, compare_captures, save_comparison_artifacts, world_actors::on_map,
     },
     expect, resolve_dota_dir,
 };
@@ -25,39 +24,10 @@ const VIEWPORT: [u32; 2] = [1920, 1080];
 const STAGE: [i32; 2] = [-3900, -3500];
 const LEAD_TICKS: u32 = 12;
 
-fn order(client: &mut Client, action: Action) {
-    let at = client.frame().presented();
-    client.act(Input::Play(at, action));
-}
-
-fn setup(client: &mut Client, cheat: Cheat) {
-    order(client, Action::Setup(cheat));
-}
-
-fn settle(a: &mut Client, b: &mut Client) {
-    for _ in 0..8 {
-        Client::step(a, b);
-    }
-}
-
-const fn teleport([x, y]: [i32; 2]) -> Cheat {
-    Cheat::Teleport {
-        at: Vec2::from_ints(x, y),
-    }
-}
-
-fn slot_of(client: &mut Client, seat: SlotId, key: &str) -> AbilitySlot {
-    let ab = AbilityId::from_key(key).unwrap_or_else(|| panic!("unknown ability {key}"));
-    let frame = client.frame();
-    let hero = frame.hero(seat).expect("hero in view");
-    let idx = hero
-        .observation()
-        .abilities
-        .iter()
-        .position(|s| s.id == ab)
-        .unwrap_or_else(|| panic!("{key} not on hero"));
-    AbilitySlot::new(idx as u8).expect("valid slot")
-}
+use gemdota2_testkit::stage::{
+    capture_map_with_json, order, playback_spec, seat_ability_slot as slot_of, settle, setup,
+    teleport,
+};
 
 struct CastsRecording {
     enigma_replay: Vec<u8>,
@@ -366,23 +336,7 @@ fn spec(
     camera_xy: [i32; 2],
     pack: &std::path::Path,
 ) -> FrameSpec {
-    FrameSpec {
-        id: id.to_owned(),
-        scene: CaptureScene::Playback { frames_per_tick: 1 },
-        replay_path: None,
-        replay_bytes: Some(replay.to_vec()),
-        pack_dir: pack.to_path_buf(),
-        tick,
-        play_from_tick: Some(tick.saturating_sub(lead)),
-        fraction_q16: 0,
-        perspective: CapturePerspective::Spectator,
-        viewport: VIEWPORT,
-        camera: CameraTarget::FocusPoint(camera_xy),
-        zoom_steps: 0,
-        key_steps: Vec::new(),
-        pointer_steps: Vec::new(),
-        batching: CaptureBatching::Indirect,
-    }
+    playback_spec(id, replay, tick, lead, camera_xy, VIEWPORT, pack)
 }
 
 fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
@@ -472,21 +426,12 @@ fn frames() -> &'static BTreeMap<String, FrameCapture> {
         let native = native_harness();
         let list = specs(native);
         let _gpu = super::gpu_permit();
-        let captured = native
-            .capture_batch(&list)
-            .expect("capture cast animation stages");
-        let map: BTreeMap<String, FrameCapture> =
-            list.into_iter().map(|s| s.id).zip(captured).collect();
-        if let Some(out) = capture_out_dir().map(|d| d.join("casts")) {
-            fs::create_dir_all(&out).expect("mkdir casts capture out");
-            for (id, frame) in &map {
-                let path = out.join(id).with_extension("png");
-                let [w, h] = frame.meta.viewport;
-                save_png(&path, w, h, &frame.rgba8).expect("save cast png");
-                save_json(&path.with_extension("json"), frame).expect("save cast json");
-            }
-        }
-        map
+        capture_map_with_json(
+            native,
+            list,
+            capture_out_dir().map(|d| d.join("casts")),
+            "cast animation stages",
+        )
     })
 }
 

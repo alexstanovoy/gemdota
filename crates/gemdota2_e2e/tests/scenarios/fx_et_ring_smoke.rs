@@ -8,7 +8,7 @@ use super::{
     deterministic_capture::{capture_out_dir, native_harness},
     pack_cache::ensure_dual_pack,
 };
-use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemSlot, Target, UnitView, Vec2};
+use dotaoss_proto::{Cheat, HeroId, Target, Vec2};
 use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_present::capture::{DuelPlace, DuelStep};
@@ -18,7 +18,7 @@ use gemdota2_testkit::{
     capture::{
         CameraTarget, CaptureBackend, CaptureBatching, CapturePerspective, CaptureScene,
         EffectSnapshot, FrameCapture, FrameSpec, NativeHarness, ParityPolicy, WebHarness,
-        compare_captures, save_comparison_artifacts, save_png, spells::STAGE, world_actors::on_map,
+        compare_captures, save_comparison_artifacts, spells::STAGE, world_actors::on_map,
     },
     expect, resolve_dota_dir,
 };
@@ -92,62 +92,10 @@ struct RiftBkbImmuneRecording {
     axe_after: [f32; 2],
 }
 
-fn on_stage([x, y]: [i32; 2]) -> [i32; 2] {
-    on_map([STAGE[0] + x, STAGE[1] + y])
-}
-
-fn vec2_stage(offset: [i32; 2]) -> Vec2 {
-    let [x, y] = on_stage(offset);
-    Vec2::from_ints(x, y)
-}
-
-fn hero_id(key: &str) -> HeroId {
-    dotaoss_core::hero_by_key(key).expect("stock hero")
-}
-
-fn setup(player: &mut Client, cheat: Cheat) {
-    order(player, Action::Setup(cheat));
-}
-
-fn order(player: &mut Client, action: Action) {
-    let stamp = player.frame().presented();
-    player.act(Input::Play(stamp, action));
-}
-
-fn settle(a: &mut Client, b: &mut Client) {
-    for _ in 0..3 {
-        Client::step(a, b);
-    }
-}
-
-fn unit_by_key<'a>(player: &'a mut Client, key: &str) -> &'a UnitView {
-    player
-        .frame()
-        .snapshot()
-        .units
-        .iter()
-        .find(|u| u.template.and_then(|t| t.key()) == Some(key))
-        .unwrap_or_else(|| panic!("missing unit {key}"))
-}
-
-fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
-    let idx = hero
-        .abilities
-        .iter()
-        .position(|ab| dotaoss_core::ability_def(ab.id).is_some_and(|d| d.key == key))
-        .unwrap_or_else(|| panic!("missing ability {key}"));
-    AbilitySlot::new(u8::try_from(idx).expect("slot fits u8")).expect("valid slot")
-}
-
-fn item_slot_of(hero: &UnitView, key: &str) -> ItemSlot {
-    let want = dotaoss_core::item_by_key(key).expect("stock item");
-    let idx = hero
-        .items
-        .iter()
-        .position(|it| it.as_ref().map(|it| it.id) == Some(want))
-        .unwrap_or_else(|| panic!("missing item {key}"));
-    ItemSlot::new(u8::try_from(idx).expect("item slot fits u8")).expect("valid slot")
-}
+use gemdota2_testkit::stage::{
+    ability_slot_of as slot_of, capture_native_png_map, dist2d, effects_matching, hero_id,
+    item_slot_of, order, settle_brief as settle, setup, total_draws, unit_by_key, vec2_stage,
+};
 
 fn et_recording() -> &'static Recorded {
     static REC: OnceLock<Recorded> = OnceLock::new();
@@ -311,12 +259,6 @@ fn smoke_recording() -> &'static Recorded {
 
 fn xy_f32(pos: Vec2) -> [f32; 2] {
     [pos.x.to_f32(), pos.y.to_f32()]
-}
-
-fn dist2d(a: [f32; 2], b: [f32; 2]) -> f32 {
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    (dx * dx + dy * dy).sqrt()
 }
 
 fn rift_long_then_retarget_recording() -> &'static RiftRecording {
@@ -966,34 +908,8 @@ fn native_frames() -> &'static BTreeMap<String, FrameCapture> {
         let native = native_harness();
         let specs = all_specs(pack_dir(native));
         let _gpu = super::gpu_permit();
-        let captured = native
-            .capture_batch(&specs)
-            .expect("capture native Vulkan frames");
-        if let Some(dir) = capture_out_dir() {
-            fs::create_dir_all(&dir).expect("create capture output dir");
-            for (spec, frame) in specs.iter().zip(&captured) {
-                let path = dir.join(format!("{}_native.png", spec.id));
-                save_png(&path, VIEWPORT[0], VIEWPORT[1], &frame.rgba8).expect("save native png");
-            }
-        }
-        specs
-            .into_iter()
-            .zip(captured)
-            .map(|(spec, frame)| (spec.id, frame))
-            .collect()
+        capture_native_png_map(native, specs, capture_out_dir(), "native Vulkan frames")
     })
-}
-
-fn effects_matching<'a>(frame: &'a FrameCapture, needle: &str) -> Vec<&'a EffectSnapshot> {
-    frame
-        .effects
-        .iter()
-        .filter(|e| e.root.contains(needle))
-        .collect()
-}
-
-fn total_draws(effect: &EffectSnapshot) -> u32 {
-    effect.draws.iter().map(|d| d.count).sum()
 }
 
 fn subsystem_draws(effects: &[&EffectSnapshot], suffix: &str) -> u32 {

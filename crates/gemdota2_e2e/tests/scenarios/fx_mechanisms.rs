@@ -9,7 +9,7 @@ use super::{
     pack_cache::ensure_dual_pack,
     viewer::Viewer,
 };
-use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemSlot, Target, UnitView, Vec2};
+use dotaoss_proto::{Cheat, ItemSlot, Target, UnitView, Vec2};
 use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_scratch::Scratch;
@@ -119,43 +119,10 @@ impl Captured {
     }
 }
 
-fn on_stage([x, y]: [i32; 2]) -> [i32; 2] {
-    on_map([STAGE[0] + x, STAGE[1] + y])
-}
-
-fn vec2_stage(offset: [i32; 2]) -> Vec2 {
-    let [x, y] = on_stage(offset);
-    Vec2::from_ints(x, y)
-}
-
-fn hero_id(key: &str) -> HeroId {
-    dotaoss_core::hero_by_key(key).expect("stock hero")
-}
-
-fn setup(player: &mut Client, cheat: Cheat) {
-    order(player, Action::Setup(cheat));
-}
-
-fn order(player: &mut Client, action: Action) {
-    let stamp = player.frame().presented();
-    player.act(Input::Play(stamp, action));
-}
-
-fn settle(a: &mut Client, b: &mut Client) {
-    for _ in 0..3 {
-        Client::step(a, b);
-    }
-}
-
-fn unit_by_key<'a>(player: &'a mut Client, key: &str) -> &'a UnitView {
-    player
-        .frame()
-        .snapshot()
-        .units
-        .iter()
-        .find(|u| u.template.and_then(|t| t.key()) == Some(key))
-        .unwrap_or_else(|| panic!("missing unit {key}"))
-}
+use gemdota2_testkit::stage::{
+    ability_slot_of as slot_of, dist2d, hero_id, item_slot_of, on_stage, order,
+    settle_brief as settle, setup, unit_by_key, vec2_stage,
+};
 
 fn ally_by_key<'a>(player: &'a mut Client, key: &str, caster_key: &str) -> &'a UnitView {
     let snap = player.frame().snapshot();
@@ -169,25 +136,6 @@ fn ally_by_key<'a>(player: &'a mut Client, key: &str, caster_key: &str) -> &'a U
         .iter()
         .find(|u| u.team == team && u.template.and_then(|t| t.key()) == Some(key))
         .unwrap_or_else(|| panic!("missing ally {key}"))
-}
-
-fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
-    let idx = hero
-        .abilities
-        .iter()
-        .position(|ab| dotaoss_core::ability_def(ab.id).is_some_and(|d| d.key == key))
-        .unwrap_or_else(|| panic!("missing ability {key}"));
-    AbilitySlot::new(u8::try_from(idx).expect("slot fits u8")).expect("valid slot")
-}
-
-fn item_slot_of(hero: &UnitView, key: &str) -> ItemSlot {
-    let want = dotaoss_core::item_by_key(key).expect("stock item");
-    let idx = hero
-        .items
-        .iter()
-        .position(|it| it.as_ref().map(|it| it.id) == Some(want))
-        .unwrap_or_else(|| panic!("missing item {key}"));
-    ItemSlot::new(u8::try_from(idx).expect("item slot fits u8")).expect("valid slot")
 }
 
 fn give_item(player: &mut Client, other: &mut Client, key: &str) {
@@ -430,12 +378,6 @@ fn film_moments(
 fn stage_xy(world: [f32; 3]) -> [f32; 2] {
     let mid = on_map(STAGE).map(|v| v as f32);
     [world[0] - mid[0], world[1] - mid[1]]
-}
-
-fn dist2d(a: [f32; 2], b: [f32; 2]) -> f32 {
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    (dx * dx + dy * dy).sqrt()
 }
 
 fn record_invoker_emp() -> Recorded {

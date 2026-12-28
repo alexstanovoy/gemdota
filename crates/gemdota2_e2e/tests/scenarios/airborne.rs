@@ -27,26 +27,7 @@ const VIEWPORT: [u32; 2] = [1920, 1080];
 const STAGE: [i32; 2] = [-3900, -3500];
 const LEAD_TICKS: u32 = 4;
 
-fn order(client: &mut Client, action: Action) {
-    let at = client.frame().presented();
-    client.act(Input::Play(at, action));
-}
-
-fn setup(client: &mut Client, cheat: Cheat) {
-    order(client, Action::Setup(cheat));
-}
-
-fn settle(radiant: &mut Client, dire: &mut Client) {
-    for _ in 0..8 {
-        Client::step(radiant, dire);
-    }
-}
-
-const fn teleport([x, y]: [i32; 2]) -> Cheat {
-    Cheat::Teleport {
-        at: Vec2::from_ints(x, y),
-    }
-}
+use gemdota2_testkit::stage::{order, settle, setup, teleport};
 
 struct AirborneRecording {
     replay: Vec<u8>,
