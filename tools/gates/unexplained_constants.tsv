@@ -132,11 +132,11 @@ crates/gemdota2_client/src/effects/ambient.rs	TO_RADIANS
 crates/gemdota2_client/src/effects/view.rs	PARTS
 crates/gemdota2_client/src/fog.rs	Q16_INV
 crates/gemdota2_client/src/fog.rs	RIM_LIGHT
+crates/gemdota2_client/src/frame/portraits.rs	PRE_HORN_BIAS_MICROS
 crates/gemdota2_client/src/hud.rs	DEFAULT_OVERLAY_CAPACITY
 crates/gemdota2_client/src/hud.rs	GLYPH_ATLAS_MAX_SIDE
 crates/gemdota2_client/src/hud.rs	GLYPH_ATLAS_SIDE
 crates/gemdota2_client/src/lib.rs	AGAIN_NANOS
-crates/gemdota2_client/src/lib.rs	PRE_HORN_BIAS_MICROS
 crates/gemdota2_client/src/lib.rs	UI_FX_PREWARM_MICROS
 crates/gemdota2_client/src/menu.rs	MAX_NAV_HISTORY
 crates/gemdota2_client/src/menu/accounts.rs	MAX_ADDRESS
