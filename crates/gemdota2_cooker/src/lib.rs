@@ -52,7 +52,9 @@ pub use cache::{
 pub use catalog::{Catalog, UnitTemplate};
 pub use closure::PanoramaClosure;
 pub use cosmetics::Cosmetics;
-pub use coverage::Coverage;
+pub use coverage::{
+    Coverage, ParticleCoverage, ParticleCoverageRow, ParticleStatus, ParticleSupport,
+};
 pub use hud::{cook_keymap, cook_shop_catalog};
 pub use install::{Install, install_digest, mount_digest};
 pub use models::model;

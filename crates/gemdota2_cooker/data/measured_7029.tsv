@@ -1,3 +1,4 @@
+# until: protocol_effect_end_fact
 # Systems that end after so many seconds as recordings show, though the simulator has a modifier of their ability.
 # The modifier tells of something else than what they show.
 #

@@ -133,6 +133,25 @@ FRAME_PROBES = {
     "crates/gemdota2_render/examples/web_probe.html",
 }
 ESCAPES = ROOT / "tools/gates/escapes.json"
+UNEXPLAINED_CONSTANTS = ROOT / "tools/gates/unexplained_constants.tsv"
+PARTICLE_COVERAGE_PATH = "crates/gemdota2_cooker/coverage/particles.tsv"
+EFFECTS_TABLE_PATH = "crates/gemdota2_cooker/data/effects_7029.tsv"
+
+# Client workaround TSV tables that must carry `# until: <fact>` and be removed once their
+# authoritative protocol/runtime fact lands. Optional second tuple element scopes the check to
+# rows matching a column marker (used for `visual_lift_7029.tsv`'s parabolic `arc` jump row).
+WORKAROUND_TABLES = {
+    "crates/gemdota2_engine/data/latches_7029.tsv": ("protocol_latched_owner", None),
+    "crates/gemdota2_client/data/hero_mimic_7029.tsv": ("protocol_mimic_template", None),
+    "crates/gemdota2_client/data/hidden_body_7029.tsv": ("protocol_hidden_body_flag", None),
+    "crates/gemdota2_client/data/airborne_poses_7029.tsv": ("protocol_airborne_pose_fact", None),
+    "crates/gemdota2_client/data/opaque_invis_7029.tsv": ("protocol_opaque_invis_flag", None),
+    "crates/gemdota2_engine/data/lifetime_effects_7029.tsv": ("protocol_unit_lifetime_fact", None),
+    "crates/gemdota2_cooker/data/measured_7029.tsv": ("protocol_effect_end_fact", None),
+    "crates/gemdota2_engine/data/visual_lift_7029.tsv": ("protocol_leap_arc_z_fact", "arc"),
+}
+# Facts whose workaround tables must no longer carry active entries.
+RETIRED_WORKAROUND_FACTS = frozenset()
 
 # G39: Every WGSL shader anywhere under crates/ must trace to a reviewed
 # Dota 2 7.42a (build 7029) .vcs shader (verified in shaders_vulkan_dir.vpk) or
@@ -1653,6 +1672,236 @@ def cook_is_loud(name, path, text):
         )
 
 
+def find_unexplained_constants(path, raw_text):
+    """Find production numeric `const`/`static` definitions lacking a source or rationale comment."""
+    if (
+        "/src/" not in path
+        or re.search(r"gemdota2_(testkit|e2e|scratch)/", path)
+        or "/tests/" in path
+        or path.endswith("tests.rs")
+    ):
+        return []
+    prod = strip_cfg_test(raw_text)
+    lines = prod.split("\n")
+    unexplained = []
+    for i, line in enumerate(lines):
+        match = re.match(
+            r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]+)\s*:\s*([^=]+?)\s*=\s*(.*)$",
+            line,
+        )
+        if not match:
+            continue
+        val = match.group(3)
+        j = i
+        while ";" not in val and j + 1 < len(lines) and j - i < 12:
+            j += 1
+            val += " " + lines[j].strip()
+        if not re.search(
+            r"(?<![A-Za-z_])\d",
+            re.sub(r"\b[iuf](?:8|16|32|64|128|size)\b", "", val),
+        ):
+            continue
+        if re.search(r'include_|"[^"]*"', val) and not re.search(r"\d+\s*(?:<<|\*|\+)", val):
+            continue
+        above = i - 1
+        while above >= 0 and lines[above].strip().startswith("#["):
+            above -= 1
+        said = (above >= 0 and lines[above].strip().startswith("//")) or "//" in line
+        k = above
+        while not said and k >= 0 and re.match(
+            r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+", lines[k]
+        ):
+            k -= 1
+        said = said or (k >= 0 and k != above and lines[k].strip().startswith("//"))
+        if not said:
+            unexplained.append((path, match.group(1)))
+    return unexplained
+
+
+def parse_unexplained_baseline(text):
+    counts = collections.Counter()
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != 2 or not cols[0] or not cols[1]:
+            raise SystemExit(
+                f"unexplained_constants.tsv:{lineno}: numbers_have_reasons expected `file\\tname`"
+            )
+        counts[(cols[0], cols[1])] += 1
+    return counts
+
+
+def numbers_have_reasons(actual_counts, baseline_text):
+    """Fail-closed monotonic ratchet for unexplained numeric constants in production code."""
+    baseline = parse_unexplained_baseline(baseline_text)
+    added = actual_counts - baseline
+    if added:
+        sample = sorted(added.elements())[:10]
+        raise SystemExit(
+            "numbers_have_reasons: new numeric constant(s) without a source/rationale comment "
+            f"({added.total()} added): {sample}"
+        )
+    removed = baseline - actual_counts
+    if removed:
+        sample = sorted(removed.elements())[:10]
+        raise SystemExit(
+            "numbers_have_reasons: baseline has stale entries that are now documented or removed "
+            f"({removed.total()} stale; shrink tools/gates/unexplained_constants.tsv): {sample}"
+        )
+
+
+def workarounds_end(tables_by_path, retired_facts=RETIRED_WORKAROUND_FACTS):
+    """Require `# until: <fact>` on every active workaround table and fail once `<fact>` retires."""
+    until_re = re.compile(r"(?m)^#\s*until:\s*([a-z][a-z0-9_]*)(?:\b.*)?$")
+
+    def active_data_lines(text, marker):
+        rows = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        if marker is None:
+            return rows
+        return [row for row in rows if marker in row.split("\t")]
+
+    for rel_path, (expected_fact, marker) in WORKAROUND_TABLES.items():
+        text = tables_by_path.get(rel_path)
+        active = active_data_lines(text, marker) if text is not None else []
+        if not active:
+            continue
+        declared = until_re.findall(text)
+        if expected_fact not in declared:
+            raise SystemExit(
+                f"{rel_path}: workarounds_end requires `# until: {expected_fact}` header"
+            )
+        if expected_fact in retired_facts:
+            raise SystemExit(
+                f"{rel_path}: workarounds_end fact `{expected_fact}` is retired; "
+                "remove the workaround rows"
+            )
+
+    for rel_path, text in sorted(tables_by_path.items()):
+        if text is None:
+            continue
+        declared = until_re.findall(text)
+        if not declared:
+            continue
+        marker = WORKAROUND_TABLES.get(rel_path, (None, None))[1]
+        active = active_data_lines(text, marker)
+        if not active:
+            continue
+        for fact in declared:
+            if fact in retired_facts:
+                raise SystemExit(
+                    f"{rel_path}: workarounds_end fact `{fact}` is retired; "
+                    "remove the workaround table"
+                )
+
+
+def particle_coverage_table(report_text, effects_text, constants_text):
+    """Validate `coverage/particles.tsv` against runtime bindings and monotonic ceilings."""
+    ceilings = {}
+    for line in report_text.splitlines():
+        trimmed = line.strip()
+        for key in ("max_unbound_needed", "max_unbound_open", "max_missing_ops"):
+            prefix = f"# {key}:"
+            if trimmed.startswith(prefix):
+                try:
+                    ceilings[key] = int(trimmed[len(prefix):].strip())
+                except ValueError as err:
+                    raise SystemExit(
+                        f"{PARTICLE_COVERAGE_PATH}: particle_coverage invalid {key} header"
+                    ) from err
+    for key in ("max_unbound_needed", "max_unbound_open", "max_missing_ops"):
+        if key not in ceilings:
+            raise SystemExit(f"{PARTICLE_COVERAGE_PATH}: particle_coverage missing `# {key}:` header")
+
+    valid_statuses = {"bound", "unbound_needed", "unbound_open", "deprecated", "seasonal"}
+    rows = {}
+    prev_path = None
+    counts = collections.Counter()
+    missing_ops_count = 0
+    for lineno, raw in enumerate(report_text.splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        cols = raw.split("\t")
+        if len(cols) != 4:
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage expected 4 tab columns"
+            )
+        system, status, support, reason = cols
+        if not system.startswith("particles/") or not system.endswith(".vpcf") or system != system.lower():
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage invalid system path `{system}`"
+            )
+        if prev_path is not None and system <= prev_path:
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage must be strictly sorted and unique"
+            )
+        prev_path = system
+        if status not in valid_statuses:
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage invalid status `{status}`"
+            )
+        if support != "playable":
+            if not support.startswith("missing_ops:") or not support[len("missing_ops:"):].strip():
+                raise SystemExit(
+                    f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage invalid support `{support}`"
+                )
+            missing_ops_count += 1
+        if not reason.strip():
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage empty owner_or_reason"
+            )
+        rows[system] = status
+        counts[status] += 1
+
+    if not rows:
+        raise SystemExit(f"{PARTICLE_COVERAGE_PATH}: particle_coverage table is empty")
+
+    bound_runtime = set()
+    for raw in effects_text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        cols = stripped.split("\t")
+        if len(cols) >= 4:
+            bound_runtime.add(cols[3])
+    for match in re.findall(r'"(particles/[^"]+\.vpcf)"', constants_text):
+        bound_runtime.add(match)
+
+    untracked_bound = sorted(p for p in bound_runtime if rows.get(p) != "bound")
+    if untracked_bound:
+        raise SystemExit(
+            f"{PARTICLE_COVERAGE_PATH}: particle_coverage runtime-bound system(s) not marked `bound`: "
+            f"{untracked_bound[:10]}"
+        )
+    stale_bound = sorted(p for p, st in rows.items() if st == "bound" and p not in bound_runtime)
+    if stale_bound:
+        raise SystemExit(
+            f"{PARTICLE_COVERAGE_PATH}: particle_coverage `bound` system(s) not found in runtime tables: "
+            f"{stale_bound[:10]}"
+        )
+
+    for key, actual_val in (
+        ("max_unbound_needed", counts["unbound_needed"]),
+        ("max_unbound_open", counts["unbound_open"]),
+        ("max_missing_ops", missing_ops_count),
+    ):
+        if actual_val > ceilings[key]:
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}: particle_coverage {key} exceeded ({actual_val} > {ceilings[key]})"
+            )
+        if actual_val < ceilings[key]:
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}: particle_coverage tighten {key} ceiling from "
+                f"{ceilings[key]} to {actual_val}"
+            )
+
+
 def no_cooker_gameplay_stats(name, path, text):
     """G48: forbid gemdota2_cooker and gemdota2_assets from reading gameplay KV values or unit stats.
 
@@ -1754,9 +2003,21 @@ def sources():
         if rel.endswith(".xml")
     }
     custom_ui_assets(ui_asset_paths, css_contents, xml_contents)
-    parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text())
+    constants_text = (ROOT / CONSTANTS_PATH).read_text()
+    parse_dota_7029_constants(constants_text)
+    particle_coverage_table(
+        (ROOT / PARTICLE_COVERAGE_PATH).read_text(encoding="utf-8"),
+        (ROOT / EFFECTS_TABLE_PATH).read_text(encoding="utf-8"),
+        constants_text,
+    )
+    workaround_data = {
+        p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted(CRATES.glob("*/data/*.tsv"))
+    }
+    workarounds_end(workaround_data)
 
     actual = collections.Counter()
+    unexplained_consts = collections.Counter()
     for manifest in sorted(CRATES.glob("*/Cargo.toml")):
         package = tomllib.loads(manifest.read_text())
         inherited(manifest, package)
@@ -1776,7 +2037,9 @@ def sources():
             raise SystemExit(f"{name}: fixed logic must deny floating-point arithmetic")
         for file in sorted(manifest.parent.rglob("*.rs")):
             path = file.relative_to(ROOT).as_posix()
-            text = re.sub(r"(?m)^[ \t]*//.*", "", file.read_text())
+            raw_text = file.read_text()
+            unexplained_consts.update(find_unexplained_constants(path, raw_text))
+            text = re.sub(r"(?m)^[ \t]*//.*", "", raw_text)
             actual.update(exceptions(path, text))
             if name == "e2e":
                 forbid(path, text, "ambient test input", r"\b(?:Instant|SystemTime)::now|\b(?:rand|getrandom)\s*::")
@@ -1815,6 +2078,9 @@ def sources():
             if name not in ("testkit", "e2e") and "/src/" in path:
                 forbid(path, text, "G20 match rate", r'\bTICKS_PER_SECOND\b|(?:\*|/)\s*30\b')
                 runtime_keys(path, text)
+    numbers_have_reasons(
+        unexplained_consts, UNEXPLAINED_CONSTANTS.read_text(encoding="utf-8")
+    )
     reviewed = collections.Counter((row["file"], row["id"], row["reason"]) for row in json.loads(ESCAPES.read_text()))
     if actual != reviewed:
         raise SystemExit(f"G19 escapes changed\nadded {actual-reviewed}\nremoved {reviewed-actual}")

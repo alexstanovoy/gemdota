@@ -1,3 +1,4 @@
+# until: protocol_leap_arc_z_fact (arc jump row)
 # Visual height deltas above standing terrain (world units) and profile (ramp speed in u/s,
 # or `arc` for parabolic jump arcs over modifier lifetime) for build 7029:
 # - Perch (192), Arctic Burn (128), Dark Ascension (75), and Mirana Leap peak (187; audit 186.7)

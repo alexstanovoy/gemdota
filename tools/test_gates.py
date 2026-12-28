@@ -1289,6 +1289,105 @@ class Gates(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "cook_is_loud"):
                 gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", bad)
 
+    def test_numbers_have_reasons_ratchets_unexplained_constants(self):
+        src = (
+            "// Documented group\n"
+            "const EXPLAINED_A: u32 = 10;\n"
+            "const EXPLAINED_B: u32 = 20;\n"
+            "const INLINE: f32 = 3.5; // inline explanation\n"
+            "const STR_ONLY: &str = \"v1\";\n"
+            "\n"
+            "const MYSTERY: u32 = 42;\n"
+            "#[cfg(test)]\n"
+            "mod tests { const TEST_ONLY: u32 = 99; }\n"
+        )
+        found = gates.find_unexplained_constants("crates/gemdota2_client/src/lib.rs", src)
+        self.assertEqual(found, [("crates/gemdota2_client/src/lib.rs", "MYSTERY")])
+        # Test/bench crates and tests are excluded.
+        self.assertEqual(
+            gates.find_unexplained_constants("crates/gemdota2_testkit/src/lib.rs", src),
+            [],
+        )
+        baseline = "# file\tname\ncrates/gemdota2_client/src/lib.rs\tMYSTERY\n"
+        gates.numbers_have_reasons(gates.collections.Counter(found), baseline)
+        # Adding a new unexplained constant fails closed.
+        with self.assertRaisesRegex(SystemExit, "numbers_have_reasons.*new numeric"):
+            gates.numbers_have_reasons(
+                gates.collections.Counter(
+                    found + [("crates/gemdota2_client/src/lib.rs", "NEW_MAGIC")]
+                ),
+                baseline,
+            )
+        # Documenting an existing constant requires shrinking the baseline.
+        with self.assertRaisesRegex(SystemExit, "numbers_have_reasons.*stale"):
+            gates.numbers_have_reasons(gates.collections.Counter(), baseline)
+
+    def test_workarounds_end_requires_until_headers_and_enforces_retirement(self):
+        tables = {
+            rel: (
+                f"# until: {fact}\n"
+                + ("row\t187\tarc\n" if marker == "arc" else "row\t1\n")
+            )
+            for rel, (fact, marker) in gates.WORKAROUND_TABLES.items()
+        }
+        gates.workarounds_end(tables, retired_facts=frozenset())
+
+        # Removing `# until:` from any workaround table fails closed.
+        missing_header = dict(tables)
+        missing_header["crates/gemdota2_engine/data/latches_7029.tsv"] = "row\t1\n"
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*missing|requires"):
+            gates.workarounds_end(missing_header, retired_facts=frozenset())
+
+        # Retiring a fact fails while the workaround table still carries active rows.
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*retired"):
+            gates.workarounds_end(tables, retired_facts=frozenset({"protocol_latched_owner"}))
+
+        # Once the table is emptied/removed, the retired fact passes cleanly.
+        cleaned = dict(tables)
+        cleaned.pop("crates/gemdota2_engine/data/latches_7029.tsv")
+        gates.workarounds_end(cleaned, retired_facts=frozenset({"protocol_latched_owner"}))
+
+        # Retiring `protocol_leap_arc_z_fact` fails while an `arc` row stays in visual_lift_7029.tsv
+        # and passes once only non-arc rows remain.
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*retired"):
+            gates.workarounds_end(tables, retired_facts=frozenset({"protocol_leap_arc_z_fact"}))
+        no_arc = dict(tables)
+        no_arc["crates/gemdota2_engine/data/visual_lift_7029.tsv"] = "perch\t192\t350\n"
+        gates.workarounds_end(no_arc, retired_facts=frozenset({"protocol_leap_arc_z_fact"}))
+
+    def test_particle_coverage_table_enforces_bindings_and_ratchet(self):
+        effects = "cast\ta\ta\tparticles/a.vpcf\tout\t0=caster\t1\n"
+        constants = 'pub const RING: &str = "particles/ring.vpcf";\n'
+        good = (
+            "# max_unbound_needed: 1\n"
+            "# max_unbound_open: 0\n"
+            "# max_missing_ops: 1\n"
+            "particles/a.vpcf\tbound\tplayable\teffects_7029: a cast\n"
+            "particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast\n"
+            "particles/ring.vpcf\tbound\tplayable\tclient_constant\n"
+        )
+        gates.particle_coverage_table(good, effects, constants)
+
+        # Runtime-bound system still marked unbound_needed fails closed.
+        effects_plus_b = effects + "cast\tb\tb\tparticles/b.vpcf\tout\t0=caster\t1\n"
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*not marked `bound`"):
+            gates.particle_coverage_table(good, effects_plus_b, constants)
+
+        # Exceeding ceiling fails closed.
+        too_many = good.replace("# max_unbound_needed: 1", "# max_unbound_needed: 0")
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*exceeded"):
+            gates.particle_coverage_table(too_many, effects, constants)
+
+        # Loose ceiling after binding forces tightening.
+        loose = good.replace("# max_unbound_open: 0", "# max_unbound_open: 1")
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*tighten"):
+            gates.particle_coverage_table(loose, effects, constants)
+
+        # Empty reason fails closed.
+        empty_reason = good.replace("\tb cast\n", "\t\n")
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*empty owner_or_reason"):
+            gates.particle_coverage_table(empty_reason, effects, constants)
+
     def test_a_colour_is_that_of_the_call_after_the_name_and_not_the_nearest_to_it(self):
         write = lambda rgba: b"\xc7\x85\x4c\xff\xff\xff" + bytes(rgba)
         name = b"\x48\x8d\x35\x00\x00\x00\x00"
