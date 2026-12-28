@@ -1,8 +1,9 @@
 """The steps of tools/gate: what each checks, and what runs beside it.
 
 A step belongs to a lane. The steps of a lane run in the order given here, because one needs what another has built or both
-together would take too much memory; lanes run side by side. The steps of the `static` lane build next to nothing and run all
-at once. Those of `measured` tell how long something takes, so each runs alone, after everything else.
+together would take too much memory. The steps of the `static` lane build next to nothing and run all at once. Once they passed,
+the lanes of clippy and of the check for wasm32 run, and once these passed as well, the other lanes side by side. Those of
+`measured` tell how long something takes, so each runs alone, after everything else.
 
 The steps that build and test take the crates that tools/gate_scope.py has chosen. The static ones look at the whole tree.
 """
@@ -19,8 +20,11 @@ if typing.TYPE_CHECKING:
 TIERS = ("standard", "extended", "full")
 STATIC = "static"
 MEASURED = "measured"
-# The lanes that build. tools/gate_flow.py starts them in this order.
-LANES = ("scenarios", "tests", "lint", "wasm", "release")
+LINT = ("lint", "wasm")
+# What builds next to nothing as well but takes longer than a check, so that nothing waits for it: it runs beside the lanes that build.
+TOOLS = "tools"
+# The lanes that build and test. tools/gate_flow.py starts them in this order.
+LANES = ("scenarios", "tests", "release")
 WASM = "wasm32-unknown-unknown"
 CAPTURE = ("--features", "snapshot,deterministic-render")
 END_TO_END, AUDIO, WEB, COOKER, TESTKIT = "gemdota2_e2e", "gemdota2_audio", "gemdota2_web", "gemdota2_cooker", "gemdota2_testkit"
@@ -149,13 +153,16 @@ def test_targets(crates: list["Crate"]) -> tuple[str, ...]:
     return (*library, *binaries, *(word for target in named for word in ("--test", target)))
 
 
-def static_steps(root: Path) -> list[Step]:
+def tool_steps(root: Path) -> list[Step]:
+    """The tests of these tools."""
+    return [Step(path.stem.replace("_", "-"), TOOLS, ("python3", "-B", f"tools/{path.name}")) for path in sorted(root.glob("tools/test_*.py"))]
+
+
+def static_steps() -> list[Step]:
     def python(name: str, script: str) -> Step:
         return Step(name, STATIC, ("python3", "-B", script))
 
-    own_tests = [python(path.stem.replace("_", "-"), f"tools/{path.name}") for path in sorted(root.glob("tools/test_*.py"))]
     return [
-        *own_tests,
         python("gates", "tools/gates.py"),
         python("no-wall-clock-tests", "tools/no_wall_clock_tests.py"),
         Step("check-product", STATIC, ("tools/check-product",)),
@@ -191,7 +198,8 @@ def crate_steps(scope: "Scope", *, with_browser: bool = False) -> list[Step]:
 
     def clippy(names: tuple[str, ...]) -> tuple[str, ...]:
         taken = scope.packages(names)
-        return ("cargo", "clippy", "--locked", *taken, "--all-targets", "--all-features", "--profile", "test-release", "--", "--no-deps", "-D", "warnings")
+        # A crate that fails keeps none from being linted but those that build on it.
+        return ("cargo", "clippy", "--locked", *taken, "--all-targets", "--keep-going", "--all-features", "--profile", "test-release", "--", "--no-deps", "-D", "warnings")
 
     tested = tuple(name for name, crate in crates.items() if test_targets([crate]))
     tested_meta = tuple(crates[name] for name in tested)
@@ -267,7 +275,7 @@ def audio_probe_steps() -> list[Step]:
 def extended_steps(scope: "Scope", dota_directory: str) -> list[Step]:
     provenance = ("python3", "-B", "tools/gates.py", "--provenance", "--dota-dir", dota_directory)
     return [
-        Step("provenance", STATIC, provenance, needs_install=True),
+        Step("provenance", TOOLS, provenance, needs_install=True),
         *(browser_steps(scope) if END_TO_END in scope else ()),
         *(audio_probe_steps() if AUDIO in scope or WEB in scope else ()),
     ]
@@ -291,7 +299,7 @@ def full_steps(scope: "Scope", target: Path) -> list[Step]:
 
 
 def steps(root: Path, tier: str, dota_directory: str, scope: "Scope", wasm: bool = False) -> list[Step]:
-    chosen = static_steps(root) + crate_steps(scope, with_browser=tier != "standard")
+    chosen = static_steps() + tool_steps(root) + crate_steps(scope, with_browser=tier != "standard")
     if wasm or tier == "full":
         chosen.append(Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", WEB, "--target", WASM), memory="2G"))
     if tier != "standard":
@@ -300,7 +308,7 @@ def steps(root: Path, tier: str, dota_directory: str, scope: "Scope", wasm: bool
         chosen += full_steps(scope, target_directory(root))
     names = [step.name for step in chosen]
     assert len(names) == len(set(names)), "a step is remembered by its name"
-    assert all(step.lane in (STATIC, *LANES, MEASURED) for step in chosen)
+    assert all(step.lane in (STATIC, *LINT, TOOLS, *LANES, MEASURED) for step in chosen)
     assert all(set(step.builds_for) <= set(names) for step in chosen)
     assert all(not step.per_unit_from or step.per_unit_from in names for step in chosen)
     return chosen

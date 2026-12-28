@@ -214,7 +214,7 @@ STANDARD: dict[str, str | tuple[str, ...]] = {
     "tests-build": f"{TESTS_NO_RUN} --lib --bins --test sample --test ui --no-run --message-format=json-render-diagnostics",
     "tests": crate_binary_calls(),
     "doc-tests": f"{TESTS} --doc",
-    "clippy": "cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- --no-deps -D warnings",
+    "clippy": "cargo clippy --locked --workspace --all-targets --keep-going --all-features --profile test-release -- --no-deps -D warnings",
 }
 WASM_CHECK: dict[str, str | tuple[str, ...]] = {"wasm-check": f"cargo check --locked -p gemdota2_web --target {WASM}"}
 EXTENDED: dict[str, str | tuple[str, ...]] = {
@@ -233,6 +233,8 @@ FULL: dict[str, str | tuple[str, ...]] = WASM_CHECK | {
     "sound-cost": f"{TESTS} --test audio -- --include-ignored --nocapture {COST}",
 }
 ALL = len(STANDARD)
+STATIC = {name: STANDARD[name] for name in ("gates", "no-wall-clock-tests", "check-product", "deny", "fmt")}
+LINT = {"clippy": STANDARD["clippy"]}
 IN_A_BROWSER = {"browser-tests", "browser-units", "audio-probe", "transitions"}
 # What would let a step pass that does not pass for anybody else.
 OVERRIDES = (
@@ -376,6 +378,46 @@ class GateFlow(GateRepository):
             with self.subTest(step=name):
                 self.refused(1, f"GATE-FAIL {name} after", "full", "--only", name, "--again", FLOW_FAILS=told)
 
+    def failures(self, told):
+        """The steps that a gate names at its end as failed."""
+        return re.findall(r"^GATE-FAIL (\S+) after", told[told.rindex("\n  --      not started"):], re.MULTILINE)
+
+    def test_every_static_check_that_fails_is_told_in_one_go_and_nothing_is_linted_or_built(self):
+        for tier in ("standard", "extended", "full"):
+            with self.subTest(tier=tier):
+                failing = {name: STATIC[name] for name in ("fmt", "gates", "deny")}
+                told = self.refused(1, "gates.py: told to fail", tier, "--again", FLOW_FAILS=";".join(failing.values()))
+                self.assertEqual(set(self.failures(told)), set(failing))
+                self.assertEqual(sorted(self.trace.read_text().splitlines()), self.calls(STATIC), "the others ran to their end")
+                waiting = re.search(r"^  --      not started, because that failed: (.*)", told, re.MULTILINE)[1].split(", ")
+                self.assertLessEqual(set(STANDARD) - set(STATIC), set(waiting))
+        self.assertEqual(self.due(), ALL - len(STATIC) + len(failing), "what passed beside a failure is remembered")
+
+    def test_every_lint_that_fails_is_told_in_one_go_and_nothing_is_tested(self):
+        for tier in ("standard", "extended", "full"):
+            with self.subTest(tier=tier):
+                told = self.refused(1, "cargo: told to fail", tier, "--wasm", "--again", FLOW_FAILS="cargo clippy;cargo check")
+                self.assertEqual(set(self.failures(told)), {"clippy", "wasm-check"})
+                self.assertEqual(sorted(self.trace.read_text().splitlines()), self.calls(STATIC, LINT, WASM_CHECK))
+
+    def test_what_builds_starts_after_the_last_lint_and_that_after_the_last_static_check(self):
+        self.passes("full")
+        order = self.trace.read_text().splitlines()
+        linted = len(STATIC) + len(LINT | WASM_CHECK)
+        self.assertEqual(sorted(order[:len(STATIC)]), self.calls(STATIC))
+        self.assertEqual(sorted(order[len(STATIC):linted]), self.calls(LINT, WASM_CHECK))
+        self.assertEqual(sorted(order[linted:]), sorted(set(self.calls(STANDARD, EXTENDED, FULL)) - set(order[:linted])))
+
+    def test_no_check_waits_for_the_tests_of_the_tools(self):
+        """They take longer than all of the checks together, so they run beside what builds."""
+        told = self.refused(1, "GATE-FAIL doc-tests", FLOW_FAILS="--doc", FLOW_WAITS="test_other.py", FLOW_TELL=os.devnull)
+        self.assertIn("  ok      clippy ", told)
+
+    def test_a_tree_that_changes_under_a_static_check_stops_the_others(self):
+        """What they would find is of neither tree."""
+        told = self.refused(1, "the tree changed while it ran", FLOW_CHANGES="check-product", FLOW_WAITS="cargo deny", FLOW_TELL=os.devnull)
+        self.assertEqual(len(set(re.findall(r"^GATE-FAIL .*", told, re.MULTILINE))), 1)
+
     def test_what_is_measured_runs_alone_after_everything_else(self):
         self.passes("full")
         order = self.trace.read_text().splitlines()
@@ -432,15 +474,15 @@ class GateFlow(GateRepository):
         self.assertEqual(self.passes("--again"), self.calls(STANDARD))
 
     def test_a_run_after_a_failure_goes_on_where_it_stopped(self):
-        # `deny` still runs when the gate fails, and is stopped. Which other steps have ended by then depends on the load.
-        told = self.refused(1, "GATE-FAIL doc-tests", FLOW_FAILS="--doc", FLOW_WAITS="cargo deny", FLOW_TELL=os.devnull)
+        # The build of the scenarios still runs when the gate fails, and is stopped.
+        told = self.refused(1, "GATE-FAIL doc-tests", FLOW_FAILS="--doc", FLOW_WAITS="--test scenarios", FLOW_TELL=os.devnull)
         passed = set(re.findall(r"^  ok +(\S+) \d+\.\d+ s", told, re.MULTILINE))
-        self.assertIn("tests", passed)
+        self.assertLessEqual({*STATIC, *LINT, "tests"}, passed)
         calls = self.passes()
         reused = set(re.findall(r"^  passed  (\S+):", self.told, re.MULTILINE))
         ran_steps = set(re.findall(r"^  ok +(\S+) \d+\.\d+ s", self.told, re.MULTILINE))
         self.assertLessEqual(passed, reused)
-        self.assertLessEqual({STANDARD["deny"], STANDARD["doc-tests"]}, set(calls))
+        self.assertLessEqual({STANDARD["scenarios-build"], STANDARD["doc-tests"]}, set(calls))
         self.assertEqual(len(ran_steps) + len(reused), len(STANDARD))
         self.assertEqual(ran_steps | reused, set(STANDARD))
         self.assertEqual(ran_steps & reused, set())

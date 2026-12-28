@@ -41,7 +41,7 @@ def tests(names: tuple[str, ...], rest: str) -> str:
 
 
 def clippy(*names: str) -> str:
-    return f"cargo clippy --locked {packages(*names)} --all-targets --all-features --profile test-release -- --no-deps -D warnings"
+    return f"cargo clippy --locked {packages(*names)} --all-targets --keep-going --all-features --profile test-release -- --no-deps -D warnings"
 
 
 def binary_calls_for(*names: str) -> tuple[str, ...]:
