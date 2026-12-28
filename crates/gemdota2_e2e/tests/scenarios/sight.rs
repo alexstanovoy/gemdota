@@ -172,7 +172,7 @@ const SPELLS: [Spell; 31] = [
             "npc_dota_hero_ancient_apparition",
             "ancient_apparition_ice_vortex",
             Aim::Spot,
-            1400,
+            1100,
         ),
     ),
     untold(

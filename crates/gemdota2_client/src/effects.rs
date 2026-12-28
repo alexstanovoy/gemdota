@@ -1335,19 +1335,37 @@ fn projectile_template_key(proj: &ProjectileView, frame: &WorldFrame<'_>) -> Opt
     {
         return Some(key);
     }
-    match proj.model? {
-        ProjectileModel::Hero(h) => dotaoss_core::hero_def(h).map(|d| d.key),
-        ProjectileModel::Neutral(n) => dotaoss_core::NeutralKind::of(n)
-            .and_then(|k| dotaoss_core::template_key(k.def(), proj.team)),
-        ProjectileModel::RangedCreep => {
-            dotaoss_core::template_key(&dotaoss_core::RANGED_CREEP, proj.team)
-        }
-        ProjectileModel::SiegeCreep => {
-            dotaoss_core::template_key(&dotaoss_core::SIEGE_CREEP, proj.team)
-        }
-        ProjectileModel::Tower => dotaoss_core::tower_key(proj.team, 0, 1),
-        ProjectileModel::Fountain => dotaoss_core::template_key(&dotaoss_core::FOUNTAIN, proj.team),
+    if let Some(model) = proj.model {
+        return match model {
+            ProjectileModel::Hero(h) => dotaoss_core::hero_def(h).map(|d| d.key),
+            ProjectileModel::Neutral(n) => dotaoss_core::NeutralKind::of(n)
+                .and_then(|k| dotaoss_core::template_key(k.def(), proj.team)),
+            ProjectileModel::RangedCreep => {
+                dotaoss_core::template_key(&dotaoss_core::RANGED_CREEP, proj.team)
+            }
+            ProjectileModel::SiegeCreep => {
+                dotaoss_core::template_key(&dotaoss_core::SIEGE_CREEP, proj.team)
+            }
+            ProjectileModel::Tower => dotaoss_core::tower_key(proj.team, 0, 1),
+            ProjectileModel::Fountain => {
+                dotaoss_core::template_key(&dotaoss_core::FOUNTAIN, proj.team)
+            }
+        };
     }
+    if let Some(inflictor) = proj.inflictor
+        && gemdota2_engine::api::is_attack_ability(inflictor)
+        && let Inflictor::Ability(ability) = inflictor
+    {
+        return owner_hero_template_key(ability);
+    }
+    None
+}
+
+fn owner_hero_template_key(ability: AbilityId) -> Option<&'static str> {
+    dotaoss_core::HEROES
+        .iter()
+        .find(|def| def.abilities.contains(&ability) || def.innate == Some(ability))
+        .map(|def| def.key)
 }
 
 fn world_pos(at: WorldPoint) -> FxVec3 {

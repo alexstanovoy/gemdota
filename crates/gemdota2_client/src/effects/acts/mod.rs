@@ -282,9 +282,7 @@ impl EffectStage {
             return;
         };
         self.note_ends(view, at.micros());
-        for fact in ctx.facts() {
-            self.arms.observe(fact.event(), &self.book, at.micros());
-        }
+        self.arms.observe_tick(ctx, &self.book, at.micros());
         let mut hits = 0;
         for fact in ctx.facts() {
             let Some((on, inflictor, mut parties)) = act_of(fact.event(), view, terrain) else {

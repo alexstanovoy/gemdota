@@ -1380,6 +1380,182 @@ impl<'a> Arena<'a> {
         }
     }
 
+    /// Exercise all four Dark Carnival Souvenirs via repeatable seeded enemy kills (up to 32
+    /// rounds) rather than relying on a single death rolling a specific souvenir.
+    fn exercise_ringmaster(&mut self, own: EntityId, st: &mut CastState) {
+        let pool: Vec<AbilityId> = [
+            "ringmaster_funhouse_mirror",
+            "ringmaster_strongman_tonic",
+            "ringmaster_whoopee_cushion",
+            "ringmaster_summon_unicycle",
+        ]
+        .into_iter()
+        .filter_map(AbilityId::from_key)
+        .collect();
+        let close_pos = Vec2::from_ints(
+            self.enemy1_pos.x.to_f32() as i32 - 60,
+            self.enemy1_pos.y.to_f32() as i32,
+        );
+        for round in 0..32usize {
+            if pool
+                .iter()
+                .all(|&ab| self.driver.cast_count(Inflictor::Ability(ab)) > 0)
+            {
+                break;
+            }
+            self.ensure_actors_alive();
+            let _ = self.select_unit(own);
+            self.cheat_step(Cheat::Refresh);
+            self.cheat_step(Cheat::Teleport { at: close_pos });
+            let held = self
+                .snapshot_abilities(own)
+                .into_iter()
+                .find(|(_, id, ..)| pool.contains(id));
+            if held.is_none()
+                && let Some(victim) = self.view().and_then(|v| {
+                    v.units
+                        .iter()
+                        .filter(|u| u.team == Team::Dire && u.hero.is_some() && u.hp > 0)
+                        .nth(1)
+                        .or_else(|| {
+                            v.units
+                                .iter()
+                                .find(|u| u.team == Team::Dire && u.hero.is_some() && u.hp > 0)
+                        })
+                        .map(|u| u.id)
+                })
+            {
+                self.cheat_step(Cheat::Destroy {
+                    target: Target::Unit(victim),
+                });
+                self.step(2 + (round % 3));
+                self.ensure_actors_alive();
+            }
+            let Some((idx, _, aim, passive, level, _)) = self
+                .snapshot_abilities(own)
+                .into_iter()
+                .find(|(_, id, ..)| pool.contains(id))
+            else {
+                continue;
+            };
+            if passive || level == 0 {
+                continue;
+            }
+            let Some(slot) = AbilitySlot::new(idx) else {
+                continue;
+            };
+            let target = if aim == Aim::Unit {
+                self.targets(own)
+                    .ally
+                    .map_or(Target::Unit(own), Target::Unit)
+            } else {
+                Target::None
+            };
+            if self.try_action(Action::Cast(slot, target)) {
+                st.cast_count += 1;
+                self.step(18);
+            }
+        }
+        self.cheat_step(Cheat::Teleport { at: self.stage_pos });
+    }
+
+    /// Place a Stone Remnant directly between Earth Spirit and `enemy1` and kick it through
+    /// `enemy1` so the rolled-stone slow debuff applies reliably regardless of walk pathing.
+    fn exercise_earth_spirit(&mut self, own: EntityId, st: &mut CastState) {
+        let Some(stone_caller) = AbilityId::from_key("earth_spirit_stone_caller") else {
+            return;
+        };
+        let Some(boulder_smash) = AbilityId::from_key("earth_spirit_boulder_smash") else {
+            return;
+        };
+        self.ensure_actors_alive();
+        let _ = self.select_unit(own);
+        self.cheat_step(Cheat::Refresh);
+        self.cheat_step(Cheat::Teleport { at: self.stage_pos });
+        self.cheat_step(Cheat::SetFacing {
+            target: Target::None,
+            toward: self.enemy1_pos,
+        });
+        let bar = self.snapshot_abilities(own);
+        let stone_slot = bar
+            .iter()
+            .find(|(_, id, ..)| *id == stone_caller)
+            .and_then(|(idx, ..)| AbilitySlot::new(*idx));
+        let smash_slot = bar
+            .iter()
+            .find(|(_, id, ..)| *id == boulder_smash)
+            .and_then(|(idx, ..)| AbilitySlot::new(*idx));
+        let (Some(stone_slot), Some(smash_slot)) = (stone_slot, smash_slot) else {
+            return;
+        };
+        let remnant_pos = Vec2::from_ints(
+            self.stage_pos.x.to_f32() as i32 + 100,
+            self.stage_pos.y.to_f32() as i32,
+        );
+        if self.try_action(Action::Cast(stone_slot, Target::Pos(remnant_pos))) {
+            st.cast_count += 1;
+            self.step(4);
+        }
+        if self.try_action(Action::Cast(smash_slot, Target::Pos(self.enemy1_pos))) {
+            st.cast_count += 1;
+            self.step(24);
+        }
+    }
+
+    /// Cast Tether on `ally` and move across `enemy1` so the tether beam crosses `enemy1` cleanly,
+    /// then break Tether and return to `stage_pos` so subsequent cast passes start cleanly.
+    fn exercise_wisp(&mut self, own: EntityId, st: &mut CastState) {
+        let Some(tether) = AbilityId::from_key("wisp_tether") else {
+            return;
+        };
+        let tether_break = AbilityId::from_key("wisp_tether_break");
+        self.ensure_actors_alive();
+        let _ = self.select_unit(own);
+        self.cheat_step(Cheat::Refresh);
+        self.cheat_step(Cheat::Teleport { at: self.stage_pos });
+        let Some(ally) = self.targets(own).ally else {
+            return;
+        };
+        let Some(tether_slot) = self
+            .snapshot_abilities(own)
+            .into_iter()
+            .find(|(_, id, ..)| *id == tether)
+            .and_then(|(idx, ..)| AbilitySlot::new(idx))
+        else {
+            return;
+        };
+        let (Some(ally_pos), Some(enemy_pos)) = (
+            self.view().and_then(|v| v.unit(ally).map(|u| u.pos)),
+            self.targets(own)
+                .enemy
+                .and_then(|e| self.view()?.unit(e).map(|u| u.pos)),
+        ) else {
+            return;
+        };
+        if self.try_action(Action::Cast(tether_slot, Target::Unit(ally))) {
+            st.cast_count += 1;
+            self.step(6);
+            let across = Vec2::from_ints(
+                2 * enemy_pos.x.to_f32() as i32 - ally_pos.x.to_f32() as i32,
+                2 * enemy_pos.y.to_f32() as i32 - ally_pos.y.to_f32() as i32,
+            );
+            self.cheat_step(Cheat::Teleport { at: across });
+            self.step(10);
+            if let Some(break_slot) = tether_break.and_then(|brk| {
+                self.snapshot_abilities(own)
+                    .into_iter()
+                    .find(|(_, id, ..)| *id == brk)
+                    .and_then(|(idx, ..)| AbilitySlot::new(idx))
+            }) {
+                self.cheat_step(Cheat::Refresh);
+                let _ = self.try_action(Action::Cast(break_slot, Target::None));
+                self.step(2);
+            }
+            self.cheat_step(Cheat::Teleport { at: self.stage_pos });
+            self.cheat_step(Cheat::Refresh);
+        }
+    }
+
     fn settle_and_expire(&mut self) {
         // Wait for armed traps/mines (e.g. Techies Proximity Mines) to detonate near enemy1.
         let has_blast_unit = self
@@ -1682,7 +1858,7 @@ fn exercise_neutrals_and_world(driver: &mut Driver) {
                     arena.cast_pass(nid_unit, false, 0, &mut neutral_state);
                     if let Some(e) = arena.targets(nid_unit).enemy {
                         arena.try_action(Action::Attack(Target::Unit(e)));
-                        arena.step(30);
+                        arena.step(60);
                     }
                 }
             }
@@ -1737,6 +1913,9 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
             cast_count: total_abilities_cast,
             ..CastState::default()
         };
+        if hero_def.key.ends_with("_wisp") {
+            arena.exercise_wisp(own, &mut cast_state);
+        }
         arena.cast_pass(own, true, 0, &mut cast_state);
 
         // Pass 2: enable both Aghanim's Scepter and Shard with healthy enemies, allowing every
@@ -1794,6 +1973,10 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         arena.trigger_enemy_action();
         if hero_def.key.ends_with("_invoker") {
             arena.exercise_invoker(own, &mut cast_state);
+        } else if hero_def.key.ends_with("_ringmaster") {
+            arena.exercise_ringmaster(own, &mut cast_state);
+        } else if hero_def.key.ends_with("_earth_spirit") {
+            arena.exercise_earth_spirit(own, &mut cast_state);
         }
         total_abilities_cast = cast_state.cast_count;
 

@@ -1,6 +1,6 @@
 //! What earlier ticks disclosed and later facts refer to. A unit that fell or walked into fog
 //! keeps its last seen template, never a position it moved to unseen.
-use crate::api::TickContext;
+use crate::api::{TickContext, has_non_attack_missile, is_attack_ability, orb_launch_attackers};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -63,13 +63,27 @@ pub(super) fn name(unit: &UnitView) -> Option<&'static str> {
         .or_else(hero)
 }
 
+/// Whether a tracked missile is an attack (plain, replay, or attack-modifier orb) or a spell/item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MissileKind {
+    Attack {
+        /// Active buff-attack inflictor on the attacker when the attack missile launched.
+        buff: Option<Inflictor>,
+    },
+    Spell(Inflictor),
+}
+
 /// Who let a missile go, told once at its launch.
 #[derive(Clone, Copy)]
 pub(super) struct Missile {
     pub attacker: Option<&'static str>,
-    pub inflictor: Option<Inflictor>,
-    /// Active buff-attack inflictor on the attacker when an auto-attack missile launched.
-    pub buff_attack: Option<Inflictor>,
+    pub kind: MissileKind,
+}
+
+impl Missile {
+    pub const fn is_attack(&self) -> bool {
+        matches!(self.kind, MissileKind::Attack { .. })
+    }
 }
 
 /// A marker this soon after a table started the same sound is that sound.
@@ -517,6 +531,8 @@ pub(super) struct Digest {
     pub heroes: BTreeMap<EntityId, (SlotId, Team)>,
     pub denied: BTreeSet<EntityId>,
     pub evaded: BTreeSet<(EntityId, EntityId)>,
+    /// Units whose `AttackLaunched` on this tick is not already accounted for by a plain missile.
+    pub attackers: BTreeSet<EntityId>,
     /// Attackers whose blow is a missile.
     pub throwers: BTreeSet<EntityId>,
     pub launched: BTreeSet<Inflictor>,
@@ -538,7 +554,10 @@ pub(super) struct Digest {
 
 impl Digest {
     pub fn read(context: &TickContext<'_>, view: &WorldView, scene: &Scene) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            attackers: orb_launch_attackers(context),
+            ..Self::default()
+        };
         let mut falls = Vec::new();
         for fact in context.facts() {
             match fact.event() {
@@ -581,12 +600,13 @@ impl Digest {
                 }
                 EventKind::ProjectileLaunched {
                     source, inflictor, ..
-                } => match inflictor {
-                    Some(inflictor) => {
+                } => {
+                    if launched_as_attack(*inflictor, source.as_deref().copied(), &out.attackers) {
+                        out.throwers.extend(source.as_deref());
+                    } else if let Some(inflictor) = inflictor {
                         out.launched.insert(*inflictor);
                     }
-                    None => out.throwers.extend(source.as_deref()),
-                },
+                }
                 EventKind::Landed {
                     inflictor,
                     missile: Some(missile),
@@ -601,11 +621,7 @@ impl Digest {
                     missile,
                     target: Some(target),
                     ..
-                } if scene
-                    .missiles
-                    .get(missile)
-                    .is_some_and(|m| m.inflictor.is_none()) =>
-                {
+                } if scene.missiles.get(missile).is_some_and(Missile::is_attack) => {
                     out.shot.insert(*target);
                 }
                 EventKind::ItemBought { item, .. } => {
@@ -634,12 +650,31 @@ impl Digest {
         for missile in &view.projectiles {
             if let Some(inflictor) = missile.inflictor
                 && !scene.missiles.contains_key(&missile.id)
+                && !is_attack_ability(inflictor)
             {
                 out.launched.insert(inflictor);
             }
         }
         out.heroes = scene.casualties(view, &falls);
         out
+    }
+}
+
+/// Whether a `ProjectileLaunched` fact represents a unit attack: plain/replay (`None`), an
+/// `ATTACK`-behavior ability without its own non-attack missile (such as Silencer's bounced
+/// glaives), or an `ATTACK`-behavior ability whose visible source has an unaccounted
+/// `AttackLaunched` on the same tick (or whose source was hidden by fog).
+pub(super) fn launched_as_attack(
+    inflictor: Option<Inflictor>,
+    source: Option<EntityId>,
+    attackers: &BTreeSet<EntityId>,
+) -> bool {
+    match inflictor {
+        None => true,
+        Some(by) if is_attack_ability(by) => {
+            !has_non_attack_missile(by) || source.is_none_or(|src| attackers.contains(&src))
+        }
+        Some(_) => false,
     }
 }
 
@@ -713,5 +748,512 @@ mod tests {
             listeners.turn(listener(seat), seat, listener(seat + 1));
             assert!(listeners.0.len() <= MAX_LISTENERS, "{seat}");
         }
+    }
+
+    #[test]
+    fn orb_projectiles_classify_per_missile_using_same_tick_attack_launched() {
+        let frost_arrows = AbilityId::from_key("drow_ranger_frost_arrows").expect("frost arrows");
+        let leech_seed = AbilityId::from_key("treant_leech_seed").expect("leech seed");
+        let storm_bolt = AbilityId::from_key("sven_storm_bolt").expect("storm bolt");
+        let rod = dotaoss_core::item_by_key("item_rod_of_atos").expect("rod of atos");
+        let drow = EntityId::new(10, 0);
+        let treant = EntityId::new(11, 0);
+        let ally = EntityId::new(12, 0);
+        let enemy = EntityId::new(13, 0);
+
+        let mut attackers = BTreeSet::new();
+        attackers.insert(drow);
+        assert!(launched_as_attack(None, Some(treant), &attackers));
+        assert!(launched_as_attack(
+            Some(Inflictor::Ability(frost_arrows)),
+            Some(drow),
+            &attackers
+        ));
+        assert!(!launched_as_attack(
+            Some(Inflictor::Ability(frost_arrows)),
+            Some(treant),
+            &attackers
+        ));
+        assert!(!launched_as_attack(
+            Some(Inflictor::Ability(leech_seed)),
+            Some(treant),
+            &attackers
+        ));
+        assert!(!launched_as_attack(
+            Some(Inflictor::Ability(storm_bolt)),
+            Some(drow),
+            &attackers
+        ));
+        assert!(!launched_as_attack(
+            Some(Inflictor::Item(rod)),
+            Some(drow),
+            &attackers
+        ));
+
+        // Drive `Digest::read` through a real `TickContext`: Leech Seed heal and Hypothermia
+        // without `AttackLaunched` must not mark their source as a thrower or their target as shot,
+        // whereas a live Frost Arrows orb attack with `AttackLaunched` must mark both.
+        use crate::api::{Perspective, Perspectives, Start, TickRate, Timeline, World};
+        use crate::clock::{Clock, Manual};
+        use alloc::boxed::Box;
+        use alloc::sync::Arc;
+        use dotaoss_proto::{Angle, FlightEnd};
+
+        let at = Clock::new(Manual { nanos: 0 }).now().expect("instant");
+        let start = Start {
+            match_id: 1,
+            map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate: TickRate::DOTA,
+            perspective: Perspective::Spectator,
+            pregame: 0,
+            timeline: Timeline::Recorded {
+                first: Tick::new(1),
+                last: Tick::new(10),
+            },
+        };
+        let mut world = World::start(&start, at);
+        let orb_missile = EntityId::new(40, 0);
+        let hypo_missile = EntityId::new(41, 0);
+        let leech_missile = EntityId::new(42, 0);
+
+        let mut scene = Scene::default();
+        let make_launch = |missile, source, target, inflictor| EventKind::ProjectileLaunched {
+            missile,
+            team: Team::Radiant,
+            source: Some(Box::new(source)),
+            target: Some(Box::new(target)),
+            inflictor: Some(Inflictor::Ability(inflictor)),
+            from: Vec2::ZERO,
+            facing: Angle::default(),
+            speed: Fixed::from_int(1200),
+            audience: None,
+        };
+        let view1 = WorldView {
+            tick: Tick::new(1),
+            ..WorldView::default()
+        };
+        let events1 = vec![
+            EventKind::AttackLaunched {
+                attacker: drow,
+                target: Some(enemy),
+            },
+            make_launch(orb_missile, drow, enemy, frost_arrows),
+            make_launch(hypo_missile, treant, enemy, frost_arrows),
+            make_launch(leech_missile, treant, ally, leech_seed),
+        ];
+        let hero_key_of = |ab| {
+            dotaoss_core::HEROES
+                .iter()
+                .find(|h| h.abilities.contains(&ab) || h.innate == Some(ab))
+                .map(|h| h.key)
+                .expect("hero owning ability")
+        };
+        let drow_key = hero_key_of(frost_arrows);
+        let treant_key = hero_key_of(leech_seed);
+        let mut launch_throwers = BTreeSet::new();
+        world
+            .ingest(
+                at,
+                Arc::new(view1),
+                &events1,
+                None,
+                Perspectives::ALL,
+                |ctx| {
+                    let view = ctx.view().expect("view");
+                    let digest = Digest::read(&ctx, view, &scene);
+                    launch_throwers = digest.throwers;
+                    scene.missiles.insert(
+                        orb_missile,
+                        Missile {
+                            attacker: Some(drow_key),
+                            kind: MissileKind::Attack { buff: None },
+                        },
+                    );
+                    scene.missiles.insert(
+                        hypo_missile,
+                        Missile {
+                            attacker: Some(drow_key),
+                            kind: MissileKind::Spell(Inflictor::Ability(frost_arrows)),
+                        },
+                    );
+                    scene.missiles.insert(
+                        leech_missile,
+                        Missile {
+                            attacker: Some(treant_key),
+                            kind: MissileKind::Spell(Inflictor::Ability(leech_seed)),
+                        },
+                    );
+                },
+            )
+            .expect("ingest launch tick");
+        assert!(launch_throwers.contains(&drow));
+        assert!(!launch_throwers.contains(&treant));
+
+        let view2 = WorldView {
+            tick: Tick::new(2),
+            ..WorldView::default()
+        };
+        let events2 = vec![
+            EventKind::ProjectileEnded {
+                missile: orb_missile,
+                team: Team::Radiant,
+                at: Vec2::ZERO,
+                target: Some(enemy),
+                reason: FlightEnd::Impact,
+                audience: None,
+            },
+            EventKind::ProjectileEnded {
+                missile: hypo_missile,
+                team: Team::Radiant,
+                at: Vec2::ZERO,
+                target: Some(ally),
+                reason: FlightEnd::Impact,
+                audience: None,
+            },
+            EventKind::ProjectileEnded {
+                missile: leech_missile,
+                team: Team::Radiant,
+                at: Vec2::ZERO,
+                target: Some(ally),
+                reason: FlightEnd::Impact,
+                audience: None,
+            },
+        ];
+        let at2 = Clock::new(Manual { nanos: 34_000_000 })
+            .now()
+            .expect("instant");
+        let mut shot = BTreeSet::new();
+        world
+            .ingest(
+                at2,
+                Arc::new(view2),
+                &events2,
+                None,
+                Perspectives::ALL,
+                |ctx| {
+                    let view = ctx.view().expect("view");
+                    let digest = Digest::read(&ctx, view, &scene);
+                    shot = digest.shot;
+                },
+            )
+            .expect("ingest impact tick");
+        assert!(shot.contains(&enemy));
+        assert!(!shot.contains(&ally));
+    }
+
+    #[test]
+    fn bounced_glaives_stay_attacks_while_same_tick_plain_attack_disambiguates_hypothermia() {
+        use crate::api::{Perspective, Perspectives, Start, TickRate, Timeline, World};
+        use crate::clock::{Clock, Manual};
+        use alloc::boxed::Box;
+        use alloc::sync::Arc;
+        use dotaoss_proto::{Angle, FlightEnd};
+
+        let glaives = AbilityId::from_key("silencer_glaives_of_wisdom").expect("glaives");
+        let frost_arrows = AbilityId::from_key("drow_ranger_frost_arrows").expect("frost arrows");
+        let leech_seed = AbilityId::from_key("treant_leech_seed").expect("leech seed");
+        let treant_hero = dotaoss_core::HEROES
+            .iter()
+            .find(|h| h.abilities.contains(&leech_seed))
+            .map(|h| h.id)
+            .expect("treant hero");
+        let silencer = EntityId::new(20, 0);
+        let drow_replay = EntityId::new(21, 0);
+        let drow_bulwark = EntityId::new(22, 0);
+        let treant_melee = EntityId::new(26, 0);
+        let victim1 = EntityId::new(23, 0);
+        let victim2 = EntityId::new(24, 0);
+        let mars = EntityId::new(25, 0);
+        let ally = EntityId::new(27, 0);
+
+        let bounced_glaive = EntityId::new(50, 0);
+        let plain_arrow = EntityId::new(51, 0);
+        let hypo_same_tick = EntityId::new(52, 0);
+        let bulwark_orb = EntityId::new(53, 0);
+        let treant_heal = EntityId::new(54, 0);
+
+        let empty_attackers = BTreeSet::new();
+        assert!(launched_as_attack(
+            Some(Inflictor::Ability(glaives)),
+            Some(silencer),
+            &empty_attackers,
+        ));
+        assert!(!launched_as_attack(
+            Some(Inflictor::Ability(frost_arrows)),
+            Some(drow_replay),
+            &empty_attackers,
+        ));
+
+        let at = Clock::new(Manual { nanos: 0 }).now().expect("instant");
+        let start = Start {
+            match_id: 2,
+            map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate: TickRate::DOTA,
+            perspective: Perspective::Spectator,
+            pregame: 0,
+            timeline: Timeline::Recorded {
+                first: Tick::new(1),
+                last: Tick::new(10),
+            },
+        };
+        let mut world = World::start(&start, at);
+        let mut scene = Scene::default();
+        let make_launch = |missile, source, target, inflictor| EventKind::ProjectileLaunched {
+            missile,
+            team: Team::Radiant,
+            source: Some(Box::new(source)),
+            target: Some(Box::new(target)),
+            inflictor,
+            from: Vec2::ZERO,
+            facing: Angle::default(),
+            speed: Fixed::from_int(1200),
+            audience: None,
+        };
+        let melee_hero_unit = |id, hero| UnitView {
+            id,
+            kind: UnitKind::Hero,
+            team: Team::Radiant,
+            pos: Vec2::ZERO,
+            facing: Angle::default(),
+            hp: 700,
+            max_hp: 1000,
+            mana: 250,
+            max_mana: 400,
+            move_speed: Fixed::ZERO,
+            attack_damage: 60,
+            attack_range: Fixed::ZERO,
+            attack_time: dotaoss_proto::GameSpan::ZERO,
+            attack_point: dotaoss_proto::GameSpan::ZERO,
+            attack_speed: Fixed::from_int(100),
+            armor: Fixed::ZERO,
+            magic_resist: Fixed::ZERO,
+            collision: Fixed::ZERO,
+            bound: Fixed::ZERO,
+            statuses: dotaoss_proto::StatusFlags::default(),
+            attributes: dotaoss_proto::Attributes::ZERO,
+            primary: None,
+            hero: Some(hero),
+            owner: Some(SlotId::of::<0>()),
+            level: 6,
+            abilities: Vec::new(),
+            items: Vec::new(),
+            effects: Vec::new(),
+            attack_damage_min: 55,
+            attack_damage_max: 65,
+            hp_regen: Fixed::ZERO,
+            mana_regen: Fixed::ZERO,
+            town_portal: None,
+            neutral_creep: None,
+            status_resist: Fixed::ZERO,
+            evasion: Fixed::ZERO,
+            seen_by: None,
+            hit_health: None,
+            vision_grant: None,
+            gathering: None,
+            lit_for: None,
+            forced: None,
+            creep_tier: None,
+            action: None,
+            neutral: None,
+            is_illusion: false,
+            barriers: Vec::new(),
+            activity: dotaoss_proto::ActivityView::default(),
+            summoned_by: None,
+            host: None,
+            template: None,
+            objective_ready: None,
+            look: 0,
+            upgrades: dotaoss_proto::UnitUpgrades::default(),
+            own: None,
+        };
+        let view1 = WorldView {
+            tick: Tick::new(1),
+            units: vec![melee_hero_unit(treant_melee, treant_hero)],
+            ..WorldView::default()
+        };
+        let events1 = vec![
+            // Silencer bounced glaive: no AttackLaunched.
+            make_launch(
+                bounced_glaive,
+                silencer,
+                victim1,
+                Some(Inflictor::Ability(glaives)),
+            ),
+            // Replay Drow: plain attack + Hypothermia burst on the same tick.
+            EventKind::AttackLaunched {
+                attacker: drow_replay,
+                target: Some(victim1),
+            },
+            make_launch(plain_arrow, drow_replay, victim1, None),
+            make_launch(
+                hypo_same_tick,
+                drow_replay,
+                victim2,
+                Some(Inflictor::Ability(frost_arrows)),
+            ),
+            // Replay melee Treant: AttackLaunched (no attack missile) + Leech Seed heal on the
+            // same tick.
+            EventKind::AttackLaunched {
+                attacker: treant_melee,
+                target: Some(victim1),
+            },
+            make_launch(
+                treant_heal,
+                treant_melee,
+                ally,
+                Some(Inflictor::Ability(leech_seed)),
+            ),
+            // Live Mars Bulwark redirect: AttackLaunched at victim1, orb aimed at mars, no plain missile.
+            EventKind::AttackLaunched {
+                attacker: drow_bulwark,
+                target: Some(victim1),
+            },
+            make_launch(
+                bulwark_orb,
+                drow_bulwark,
+                mars,
+                Some(Inflictor::Ability(frost_arrows)),
+            ),
+        ];
+        let mut attackers = BTreeSet::new();
+        let mut throwers = BTreeSet::new();
+        world
+            .ingest(
+                at,
+                Arc::new(view1),
+                &events1,
+                None,
+                Perspectives::ALL,
+                |ctx| {
+                    let view = ctx.view().expect("view");
+                    let digest = Digest::read(&ctx, view, &scene);
+                    attackers = digest.attackers.clone();
+                    throwers = digest.throwers.clone();
+                    // Mirror facts.rs classification into scene.missiles.
+                    for (id, source, inf) in [
+                        (bounced_glaive, silencer, Some(Inflictor::Ability(glaives))),
+                        (plain_arrow, drow_replay, None),
+                        (
+                            hypo_same_tick,
+                            drow_replay,
+                            Some(Inflictor::Ability(frost_arrows)),
+                        ),
+                        (
+                            treant_heal,
+                            treant_melee,
+                            Some(Inflictor::Ability(leech_seed)),
+                        ),
+                        (
+                            bulwark_orb,
+                            drow_bulwark,
+                            Some(Inflictor::Ability(frost_arrows)),
+                        ),
+                    ] {
+                        let kind = match inf {
+                            Some(by) if !launched_as_attack(Some(by), Some(source), &attackers) => {
+                                MissileKind::Spell(by)
+                            }
+                            _ => MissileKind::Attack { buff: None },
+                        };
+                        scene.missiles.insert(
+                            id,
+                            Missile {
+                                attacker: None,
+                                kind,
+                            },
+                        );
+                    }
+                },
+            )
+            .expect("ingest tick 1");
+
+        assert!(!attackers.contains(&drow_replay));
+        assert!(!attackers.contains(&treant_melee));
+        assert!(attackers.contains(&drow_bulwark));
+        assert!(throwers.contains(&silencer));
+        assert!(throwers.contains(&drow_replay));
+        assert!(!throwers.contains(&treant_melee));
+        assert!(throwers.contains(&drow_bulwark));
+        assert!(scene.missiles[&bounced_glaive].is_attack());
+        assert!(scene.missiles[&plain_arrow].is_attack());
+        assert!(!scene.missiles[&hypo_same_tick].is_attack());
+        assert!(!scene.missiles[&treant_heal].is_attack());
+        assert!(scene.missiles[&bulwark_orb].is_attack());
+
+        let view2 = WorldView {
+            tick: Tick::new(2),
+            ..WorldView::default()
+        };
+        let events2 = vec![
+            EventKind::ProjectileEnded {
+                missile: bounced_glaive,
+                team: Team::Radiant,
+                at: Vec2::ZERO,
+                target: Some(victim1),
+                reason: FlightEnd::Impact,
+                audience: None,
+            },
+            EventKind::ProjectileEnded {
+                missile: hypo_same_tick,
+                team: Team::Radiant,
+                at: Vec2::ZERO,
+                target: Some(victim2),
+                reason: FlightEnd::Impact,
+                audience: None,
+            },
+            EventKind::ProjectileEnded {
+                missile: treant_heal,
+                team: Team::Radiant,
+                at: Vec2::ZERO,
+                target: Some(ally),
+                reason: FlightEnd::Impact,
+                audience: None,
+            },
+            EventKind::ProjectileEnded {
+                missile: bulwark_orb,
+                team: Team::Radiant,
+                at: Vec2::ZERO,
+                target: Some(mars),
+                reason: FlightEnd::Impact,
+                audience: None,
+            },
+        ];
+        let at2 = Clock::new(Manual { nanos: 34_000_000 })
+            .now()
+            .expect("instant");
+        let mut shot = BTreeSet::new();
+        world
+            .ingest(
+                at2,
+                Arc::new(view2),
+                &events2,
+                None,
+                Perspectives::ALL,
+                |ctx| {
+                    let view = ctx.view().expect("view");
+                    let digest = Digest::read(&ctx, view, &scene);
+                    shot = digest.shot;
+                },
+            )
+            .expect("ingest tick 2");
+        assert!(shot.contains(&victim1));
+        assert!(shot.contains(&mars));
+        assert!(!shot.contains(&victim2));
+        assert!(!shot.contains(&ally));
+    }
+
+    #[test]
+    fn has_non_attack_missile_matches_only_dual_missile_attack_abilities() {
+        let mut matched: Vec<&str> = dotaoss_core::ABILITIES
+            .iter()
+            .filter(|def| has_non_attack_missile(Inflictor::Ability(def.id)))
+            .map(|def| def.key)
+            .collect();
+        matched.sort_unstable();
+        assert_eq!(matched, ["drow_ranger_frost_arrows", "treant_leech_seed"]);
     }
 }

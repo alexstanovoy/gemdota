@@ -204,7 +204,7 @@ fn record(
         );
         setup(
             &mut slark,
-            teleport(on_map([STAGE[0] - 240, STAGE[1] - 240])),
+            teleport(on_map([STAGE[0] + 600, STAGE[1] + 600])),
         );
         settle(&mut mirana, &mut slark);
         order(&mut mirana, Action::Hold);
@@ -229,6 +229,19 @@ fn record(
             best_mirana.0 >= (50 << 16),
             Expected::contract("Mirana Leap reaches airborne height >= 50u", true),
         );
+
+        // Move Mirana well aside so Slark completes an unlatched Pounce arc.
+        setup(
+            &mut mirana,
+            teleport(on_map([STAGE[0] + 600, STAGE[1] + 600])),
+        );
+        setup(
+            &mut slark,
+            teleport(on_map([STAGE[0] - 240, STAGE[1] - 240])),
+        );
+        order(&mut mirana, Action::Hold);
+        order(&mut slark, Action::Hold);
+        settle(&mut mirana, &mut slark);
 
         let pounce_slot = slot_of(&mut slark, SlotId::of::<1>(), "slark_pounce");
         order(&mut slark, Action::Cast(pounce_slot, Target::None));

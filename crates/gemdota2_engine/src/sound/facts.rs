@@ -4,9 +4,12 @@ use super::{
     Part, Soundtrack, change,
     desk::{Desk, Rank},
     projection::point,
-    scene::{CAST_SECONDS, Digest, Loop, Missile, Scene, Sequel, Windup, name},
+    scene::{
+        CAST_SECONDS, Digest, Loop, Missile, MissileKind, Scene, Sequel, Windup,
+        launched_as_attack, name,
+    },
 };
-use crate::api::{Fact, TickContext, gold_earned};
+use crate::api::{Fact, TickContext, gold_earned, is_attack_ability};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -235,22 +238,32 @@ impl Tick<'_> {
             } => {
                 let attacker = source.as_deref().copied();
                 let seen = attacker.and_then(|id| self.scene.seen(self.view, id));
-                let buff_attack = if inflictor.is_none() {
-                    attacker.and_then(|who| self.buff_attack_inflictor(who).map(|(inf, _)| inf))
-                } else {
-                    None
+                let kind = match *inflictor {
+                    Some(by) if !launched_as_attack(Some(by), attacker, &self.digest.attackers) => {
+                        MissileKind::Spell(by)
+                    }
+                    _ => MissileKind::Attack {
+                        buff: attacker
+                            .and_then(|who| self.buff_attack_inflictor(who).map(|(inf, _)| inf)),
+                    },
                 };
-                let missile_of = Missile {
-                    attacker: seen.and_then(|seen| seen.name),
-                    inflictor: *inflictor,
-                    buff_attack,
-                };
-                self.scene.missiles.insert(*missile, missile_of);
-                let origins = self.between(attacker, None);
-                let launched = self.desk.hooks.result(Trigger::LAUNCHED_RESULT);
-                let thrown = launched.zip(*inflictor);
-                let hook = thrown.and_then(|(role, by)| self.desk.inflictor(by, role));
-                self.fire(hook, id, Part::Launch, origins)
+                self.scene.missiles.insert(
+                    *missile,
+                    Missile {
+                        attacker: seen.and_then(|seen| seen.name),
+                        kind,
+                    },
+                );
+                if let MissileKind::Spell(by) = kind {
+                    let origins = self.between(attacker, None);
+                    let hook = self
+                        .desk
+                        .hooks
+                        .result(Trigger::LAUNCHED_RESULT)
+                        .and_then(|role| self.desk.inflictor(by, role));
+                    self.fire(hook, id, Part::Launch, origins)?;
+                }
+                Ok(())
             }
             EventKind::ProjectileEnded {
                 missile,
@@ -641,14 +654,14 @@ impl Tick<'_> {
                 .source
                 .and_then(|id| self.scene.seen(self.view, id))
                 .and_then(|seen| seen.name);
-            self.scene.missiles.insert(
-                missile.id,
-                Missile {
-                    attacker,
-                    inflictor: Some(inflictor),
-                    buff_attack: None,
-                },
-            );
+            let kind = if missile.homing && is_attack_ability(inflictor) {
+                MissileKind::Attack { buff: None }
+            } else {
+                MissileKind::Spell(inflictor)
+            };
+            self.scene
+                .missiles
+                .insert(missile.id, Missile { attacker, kind });
         }
     }
 
@@ -663,8 +676,7 @@ impl Tick<'_> {
         let missile = self.scene.missiles.remove(&missile).or_else(|| {
             landed.map(|inflictor| Missile {
                 attacker: None,
-                inflictor: Some(inflictor),
-                buff_attack: None,
+                kind: MissileKind::Spell(inflictor),
             })
         });
         let Some(missile) = missile else {
@@ -673,19 +685,19 @@ impl Tick<'_> {
         // For spell and item missiles, when `ProjectileEnded.target` is redacted by server FoW
         // (`None`), play only if `EventKind::Landed` arrived for this missile (carrying
         // server-authoritative vision gating for both unit-aimed and ground-aimed missiles).
-        // Ordinary ranged attacks (`missile.inflictor.is_none()`) never emit `Landed` in converted
-        // replays and may omit `target` (e.g. on a killing blow or unnamed launch), so they keep
+        // Ranged attacks (including attack-modifier orbs and converted replays) never emit
+        // `Landed` and may omit `target` (e.g. on a killing blow or unnamed launch), so they keep
         // playing via the `WorldPoint` fallback.
-        if missile.inflictor.is_some() && target.is_none() && landed.is_none() {
+        if !missile.is_attack() && target.is_none() && landed.is_none() {
             return Ok(());
         }
         let granted_target = target
             .filter(|unit| self.view.unit(*unit).is_some() || self.digest.poses.contains_key(unit));
         let mut origins = self.between(None, granted_target);
         origins.point = self.point(at);
-        match missile.inflictor {
-            None => {
-                if let Some(buff) = missile.buff_attack
+        match missile.kind {
+            MissileKind::Attack { buff } => {
+                if let Some(buff) = buff
                     && let Some(role) = self.desk.hooks.result(Trigger::BUFF_IMPACT_RESULT)
                     && let Some(hook) = self.desk.inflictor(buff, role)
                 {
@@ -696,7 +708,7 @@ impl Tick<'_> {
                     .and_then(|name| self.desk.hooks.unit(Trigger::ProjectileImpact, name, false));
                 self.fire(hook, id, Part::Impact, origins)
             }
-            Some(inflictor) => {
+            MissileKind::Spell(inflictor) => {
                 let role = match inflictor {
                     Inflictor::Item(_) => Trigger::ItemOutcome,
                     _ => Trigger::Contact,

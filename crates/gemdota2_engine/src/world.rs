@@ -1554,6 +1554,84 @@ pub fn is_cycloned(unit: &UnitView) -> bool {
         .any(|effect| dotaoss_core::lifts_as_cyclone(effect.id))
 }
 
+/// Whether `inflictor` is an ability that carries `Behavior::ATTACK`.
+#[must_use]
+pub fn is_attack_ability(inflictor: dotaoss_proto::Inflictor) -> bool {
+    matches!(
+        inflictor,
+        dotaoss_proto::Inflictor::Ability(id)
+            if dotaoss_core::ability_def(id)
+                .is_some_and(|def| def.behavior.has(dotaoss_core::Behavior::ATTACK))
+    )
+}
+
+/// Whether a homing projectile with `inflictor` can represent a unit attack (plain/replay
+/// `None` or an attack-modifier orb ability).
+#[must_use]
+pub fn is_attack_projectile(inflictor: Option<dotaoss_proto::Inflictor>) -> bool {
+    inflictor.is_none_or(is_attack_ability)
+}
+
+/// Whether an `ATTACK`-behavior ability also spawns its own non-attack missile, derived from its
+/// script `AbilityValues` (a dedicated `projectile_speed` for secondary heal missiles or a
+/// `shard_burst_radius` for secondary burst missiles). Other `ATTACK` abilities that launch
+/// missiles without `AttackLaunched` (such as Aghanim's Shard bounced glaives) remain attack
+/// projectiles.
+#[must_use]
+pub fn has_non_attack_missile(inflictor: dotaoss_proto::Inflictor) -> bool {
+    let dotaoss_proto::Inflictor::Ability(id) = inflictor else {
+        return false;
+    };
+    if !is_attack_ability(inflictor) {
+        return false;
+    }
+    id.key()
+        .and_then(dotaoss_core::ability_data)
+        .is_some_and(|data| {
+            data.values
+                .iter()
+                .any(|v| matches!(v.name, "projectile_speed" | "shard_burst_radius"))
+        })
+}
+
+/// Whether a hero strikes with no missile, so no projectile launched on the tick of its swing
+/// is that swing.
+fn swings_by_hand(ctx: &TickContext<'_>, attacker: EntityId) -> bool {
+    let unit = ctx.view().and_then(|view| view.unit(attacker));
+    let hero = unit
+        .and_then(|unit| unit.hero)
+        .and_then(dotaoss_core::hero_def);
+    hero.is_some_and(|hero| hero.unit.projectile_speed.is_none())
+}
+
+/// Attackers whose `AttackLaunched` on `ctx` is not already accounted for by a plain
+/// (`inflictor: None`) missile launched from the same source to the same target on that tick.
+#[must_use]
+pub fn orb_launch_attackers(ctx: &TickContext<'_>) -> BTreeSet<EntityId> {
+    let mut plain = BTreeSet::new();
+    for fact in ctx.facts() {
+        if let EventKind::ProjectileLaunched {
+            source: Some(source),
+            target,
+            inflictor: None,
+            ..
+        } = fact.event()
+        {
+            plain.insert((**source, target.as_deref().copied()));
+        }
+    }
+    let mut attackers = BTreeSet::new();
+    for fact in ctx.facts() {
+        if let EventKind::AttackLaunched { attacker, target } = fact.event()
+            && !plain.contains(&(*attacker, *target))
+            && !swings_by_hand(ctx, *attacker)
+        {
+            attackers.insert(*attacker);
+        }
+    }
+    attackers
+}
+
 /// Elapsed ticks since `unit`'s cyclone modifier started, so yaw spin starts smoothly from the
 /// unit's facing at lift-off rather than jumping to an arbitrary angle from the absolute tick.
 fn cyclone_elapsed_ticks(unit: &UnitView) -> Option<u32> {

@@ -12,7 +12,7 @@ use dotaoss_proto::{
     UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::Trigger;
-use gemdota2_engine::api::TickContext;
+use gemdota2_engine::api::{TickContext, is_attack_ability, orb_launch_attackers};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// More missiles of attacks than are in the air at once.
@@ -26,6 +26,9 @@ pub(super) struct Arms {
     ready: BTreeSet<(EntityId, AbilityId)>,
     /// The attacks in the air that carry one, the newest last.
     orbs: VecDeque<Shot>,
+    /// Missiles of `Behavior::ATTACK` abilities seen launched without `AttackLaunched` on the
+    /// launch tick (such as Hypothermia bursts or Leech Seed heals).
+    non_attack: VecDeque<EntityId>,
     /// The orb a unit has just used by hand, and when.
     by_hand: BTreeMap<EntityId, (AbilityId, i64)>,
     /// What each ability or item of a unit struck last.
@@ -65,12 +68,31 @@ impl Arms {
         self.shot(missile).map(|shot| shot.orb)
     }
 
+    /// Whether `missile` was seen launched for an `ATTACK`-behavior ability without a matching
+    /// `AttackLaunched` from its source on the same tick.
+    pub fn is_non_attack(&self, missile: EntityId) -> bool {
+        self.non_attack.contains(&missile)
+    }
+
     fn shot(&self, missile: EntityId) -> Option<Shot> {
         let mut shots = self.orbs.iter().rev();
         shots.find(|shot| shot.missile == missile).copied()
     }
 
-    pub fn observe(&mut self, event: &EventKind, book: &Book, micros: i64) {
+    pub fn observe_tick(&mut self, ctx: &TickContext<'_>, book: &Book, micros: i64) {
+        let attackers = orb_launch_attackers(ctx);
+        for fact in ctx.facts() {
+            self.observe(fact.event(), &attackers, book, micros);
+        }
+    }
+
+    fn observe(
+        &mut self,
+        event: &EventKind,
+        attackers: &BTreeSet<EntityId>,
+        book: &Book,
+        micros: i64,
+    ) {
         let begun = match event {
             EventKind::AbilityCast {
                 caster, ability, ..
@@ -88,10 +110,22 @@ impl Arms {
             EventKind::ProjectileLaunched {
                 missile,
                 source: Some(source),
-                inflictor: None,
+                inflictor,
                 ..
             } => {
-                self.launch(*missile, **source, micros);
+                match inflictor {
+                    Some(orb) if is_attack_ability(*orb) => {
+                        if attackers.contains(source.as_ref()) {
+                            self.record_orb(*missile, **source, *orb);
+                        } else {
+                            self.record_non_attack(*missile);
+                        }
+                    }
+                    None => {
+                        self.launch(*missile, **source, micros);
+                    }
+                    _ => {}
+                }
                 None
             }
             _ => None,
@@ -102,6 +136,13 @@ impl Arms {
         }
     }
 
+    fn record_non_attack(&mut self, missile: EntityId) {
+        if self.non_attack.len() == MOST_ORBS {
+            self.non_attack.pop_front();
+        }
+        self.non_attack.push_back(missile);
+    }
+
     fn launch(&mut self, missile: EntityId, source: EntityId, micros: i64) {
         let by_hand = self.by_hand.get(&source);
         let by_hand = by_hand.filter(|(_, at)| *at == micros);
@@ -109,6 +150,10 @@ impl Arms {
         let Some(orb) = by_hand.or_else(|| self.loaded.get(&source).copied()) else {
             return;
         };
+        self.record_orb(missile, source, orb);
+    }
+
+    fn record_orb(&mut self, missile: EntityId, source: EntityId, orb: Inflictor) {
         if self.orbs.len() == MOST_ORBS {
             self.orbs.pop_front();
         }
@@ -352,7 +397,7 @@ fn is_orb(ability: AbilityId, book: &Book) -> bool {
     is_attack(ability) && has_missile(Inflictor::Ability(ability), book)
 }
 
-fn has_missile(by: Inflictor, book: &Book) -> bool {
+pub(super) fn has_missile(by: Inflictor, book: &Book) -> bool {
     Subject::of(by).is_some_and(|subject| !book.of(Trigger::Orb, subject).is_empty())
 }
 
@@ -404,4 +449,65 @@ fn sweeps_of(unit: &UnitView, book: &Book) -> BTreeSet<Inflictor> {
         subject.is_some_and(|subject| !book.of(Trigger::Blow, subject).is_empty())
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dotaoss_proto::{Angle, Fixed, Team};
+
+    #[test]
+    fn orb_missile_requires_same_tick_attack_launched_and_tracks_non_attack_launches() {
+        let book = Book::default();
+        let mut arms = Arms::default();
+        let liquid_fire = AbilityId::from_key("jakiro_liquid_fire").expect("liquid fire");
+        let frost_arrows = AbilityId::from_key("drow_ranger_frost_arrows").expect("frost arrows");
+        let leech_seed = AbilityId::from_key("treant_leech_seed").expect("leech seed");
+        let storm_bolt = AbilityId::from_key("sven_storm_bolt").expect("storm bolt");
+        let shooter = EntityId::new(10, 0);
+        let caster = EntityId::new(12, 0);
+        let orb_missile = EntityId::new(40, 0);
+        let spell_missile = EntityId::new(41, 0);
+        let hypo_missile = EntityId::new(42, 0);
+        let leech_missile = EntityId::new(43, 0);
+
+        let mut attackers = BTreeSet::new();
+        attackers.insert(shooter);
+
+        for (missile, source, ability) in [
+            (orb_missile, shooter, liquid_fire),
+            (spell_missile, shooter, storm_bolt),
+            (hypo_missile, caster, frost_arrows),
+            (leech_missile, caster, leech_seed),
+        ] {
+            arms.observe(
+                &EventKind::ProjectileLaunched {
+                    missile,
+                    team: Team::Radiant,
+                    source: Some(Box::new(source)),
+                    target: Some(Box::new(EntityId::new(11, 0))),
+                    inflictor: Some(Inflictor::Ability(ability)),
+                    from: Vec2::ZERO,
+                    facing: Angle { brads: 0 },
+                    speed: Fixed::from_int(1100),
+                    audience: None,
+                },
+                &attackers,
+                &book,
+                100_000,
+            );
+        }
+
+        assert_eq!(
+            arms.orb_of(orb_missile),
+            Some(Inflictor::Ability(liquid_fire))
+        );
+        assert!(!arms.is_non_attack(orb_missile));
+        assert_eq!(arms.orb_of(spell_missile), None);
+        assert!(!arms.is_non_attack(spell_missile));
+        assert_eq!(arms.orb_of(hypo_missile), None);
+        assert!(arms.is_non_attack(hypo_missile));
+        assert_eq!(arms.orb_of(leech_missile), None);
+        assert!(arms.is_non_attack(leech_missile));
+    }
 }

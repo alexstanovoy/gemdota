@@ -601,7 +601,11 @@ fn watch_windup(radiant: &mut Client, dire: &mut Client, attacker: EntityId) -> 
 
 fn has_missile(view: &WorldView, attacker: EntityId) -> bool {
     let mut missiles = view.projectiles.iter();
-    missiles.any(|p| p.source == Some(attacker) && p.inflictor.is_none())
+    missiles.any(|p| {
+        p.source == Some(attacker)
+            && p.homing
+            && gemdota2_engine::api::is_attack_projectile(p.inflictor)
+    })
 }
 
 /// Steps the match to the end of the attacker's windup, which must not be its release.

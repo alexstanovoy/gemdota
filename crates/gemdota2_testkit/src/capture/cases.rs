@@ -4677,7 +4677,7 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 let auto_projs: Vec<_> = snap
                     .projectiles
                     .iter()
-                    .filter(|p| p.inflictor.is_none())
+                    .filter(|p| p.homing && gemdota2_engine::api::is_attack_projectile(p.inflictor))
                     .collect();
                 let mut distinct_models = std::collections::BTreeSet::new();
                 for p in &auto_projs {

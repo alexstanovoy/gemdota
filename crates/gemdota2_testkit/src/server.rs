@@ -14,10 +14,11 @@ use dotaoss_server::{
     spectators::Spectators,
 };
 use gemdota2_engine::api::{
-    ClientApp, Clock, Input, Instant, Tick, TickContext, Transmission, WorldFrame,
+    ClientApp, Clock, Input, Instant, Phase, Tick, TickContext, Transmission, WorldFrame,
 };
 use gemdota2_feed::Session;
 use std::{
+    collections::VecDeque,
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -35,6 +36,7 @@ pub struct Server {
     /// Where it takes the sockets of pages.
     web_address: SocketAddr,
     stop: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
     task: Option<JoinHandle<io::Result<MatchEnd>>>,
 }
 
@@ -213,16 +215,23 @@ impl Server {
         let web_address = pages.local_addr().unwrap();
         let listeners = Listeners::with_websocket(listener, WsListener::new(pages, None));
         let stop = Arc::new(AtomicBool::new(false));
+        let closing = Arc::new(AtomicBool::new(false));
+        let server_closing = closing.clone();
         let outside = Outside::on_clock(None, StopRequest::on(stop.clone()), clock);
         let task = thread::Builder::new()
             .name("scenario-server".into())
             .stack_size(8 * 1024 * 1024)
-            .spawn(move || game_loop::run_with(listeners, options, outside))
+            .spawn(move || {
+                let result = game_loop::run_with(listeners, options, outside);
+                server_closing.store(true, Ordering::Release);
+                result
+            })
             .expect("start server");
         Self {
             address,
             web_address,
             stop,
+            closing,
             task: Some(task),
         }
     }
@@ -294,10 +303,13 @@ impl Server {
             server_preamble,
             match_start: 0,
             frames: FrameReader::new(),
+            pending: VecDeque::new(),
             clock: Clock::new(Manual::default()),
             app: ClientApp::new(Session::default()),
             events: Vec::new(),
             network: None,
+            server_closing: self.closing.clone(),
+            closed: false,
         };
         client.act(Input::Connect {
             name: name.into(),
@@ -309,6 +321,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.closing.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Relaxed);
         let result = self.task.take().expect("one server thread").join();
         if !thread::panicking() {
@@ -408,10 +421,13 @@ pub struct Client {
     server_preamble: [u8; PREAMBLE_LEN],
     match_start: u64,
     frames: FrameReader,
+    pending: VecDeque<ServerMsg>,
     clock: Clock<Manual>,
     app: ClientApp<Session>,
     events: Vec<EventKind>,
     network: Option<ScriptedNetwork>,
+    server_closing: Arc<AtomicBool>,
+    closed: bool,
 }
 
 impl Client {
@@ -483,7 +499,64 @@ impl Client {
             queue: dotaoss_proto::QueueMode::Now,
         };
         let frame = encode_frame_to_vec(&order).expect("an order");
-        self.wire.write_all(&frame).expect("send an order");
+        let _ = self.write_frame(&frame, "send an order");
+    }
+
+    fn is_closing(&self) -> bool {
+        self.server_closing.load(Ordering::Acquire) || matches!(self.app.phase(), Phase::Ended(_))
+    }
+
+    /// Drains already-arrived bytes without blocking into `self.pending` and reports whether the
+    /// server has already sent a terminal match message before closing the socket.
+    fn drain_pending_terminal(&mut self) -> bool {
+        let mut saw_terminal = self.pending.iter().any(is_terminal_msg);
+        if self.wire.set_nonblocking(true).is_err() {
+            return saw_terminal;
+        }
+        let mut bytes = [0_u8; 16384];
+        loop {
+            match self.wire.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if self.frames.push(&bytes[..n]).is_err() {
+                        break;
+                    }
+                    while let Ok(Some(msg)) = self.frames.next_message() {
+                        if is_terminal_msg(&msg) {
+                            saw_terminal = true;
+                        }
+                        self.pending.push_back(msg);
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+        self.wire
+            .set_nonblocking(false)
+            .expect("restore blocking client socket");
+        saw_terminal
+    }
+
+    fn write_frame(&mut self, frame: &[u8], context: &str) -> bool {
+        if self.closed {
+            if self.is_closing() {
+                return false;
+            }
+            panic!("{context}: connection already closed");
+        }
+        match self.wire.write_all(frame) {
+            Ok(()) => true,
+            Err(err) if is_peer_closed(&err) => {
+                if self.is_closing() || self.drain_pending_terminal() || self.is_closing() {
+                    self.server_closing.store(true, Ordering::Release);
+                    self.closed = true;
+                    return false;
+                }
+                panic!("{context}: {err}");
+            }
+            Err(err) => panic!("{context}: {err}"),
+        }
     }
 
     fn pump(
@@ -504,15 +577,25 @@ impl Client {
     fn send(&mut self) -> Vec<Transmission> {
         let mut sent = Vec::new();
         while let Some(out) = self.app.pop_outgoing() {
-            self.wire
-                .write_all(&encode_frame_to_vec(out.message()).unwrap())
-                .expect("send client frame");
+            if matches!(
+                out.message(),
+                dotaoss_proto::ClientMsg::Match(dotaoss_proto::MatchAction::Leave)
+            ) {
+                self.server_closing.store(true, Ordering::Release);
+            }
+            let frame = encode_frame_to_vec(out.message()).unwrap();
+            if !self.write_frame(&frame, "send client frame") {
+                break;
+            }
             sent.push(out);
         }
         sent
     }
 
     fn receive(&mut self) -> ServerMsg {
+        if let Some(message) = self.pending.pop_front() {
+            return message;
+        }
         let mut bytes = [0; 16384];
         for _ in 0..=dotaoss_proto::MAX_PAYLOAD_LEN + 4 {
             if let Some(message) = self.frames.next_message().expect("valid server frame") {
@@ -612,5 +695,136 @@ impl Client {
             observe,
         );
         b.until("next complete tick", |app| app.latest_tick() == Some(next));
+    }
+}
+
+fn is_peer_closed(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+    )
+}
+
+fn is_terminal_msg(msg: &ServerMsg) -> bool {
+    matches!(
+        msg,
+        ServerMsg::MatchOver { .. } | ServerMsg::MatchAborted { .. }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disconnected_client(closing: bool) -> Client {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let wire = TcpStream::connect(addr).expect("connect loopback");
+        let (peer, _) = listener.accept().expect("accept loopback");
+        drop(peer);
+        Client {
+            wire,
+            server_preamble: [0; PREAMBLE_LEN],
+            match_start: 0,
+            frames: FrameReader::new(),
+            pending: VecDeque::new(),
+            clock: Clock::new(Manual::default()),
+            app: ClientApp::new(Session::default()),
+            events: Vec::new(),
+            network: None,
+            server_closing: Arc::new(AtomicBool::new(closing)),
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn refused_leave_does_not_mark_server_closing() {
+        let mut client = disconnected_client(false);
+        assert!(client.try_act(Input::Leave).is_err());
+        assert!(!client.server_closing.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn natural_match_end_before_server_flag_tolerates_peer_close_and_preserves_message() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let wire = TcpStream::connect(addr).expect("connect loopback");
+        let (mut peer, _) = listener.accept().expect("accept loopback");
+        let end_msg = ServerMsg::MatchAborted {
+            reason: dotaoss_proto::AbortReason::Stopped,
+            stats: None,
+        };
+        let encoded = encode_frame_to_vec(&end_msg).expect("encode terminal frame");
+        peer.write_all(&encoded).expect("write terminal frame");
+        drop(peer);
+
+        let mut client = Client {
+            wire,
+            server_preamble: [0; PREAMBLE_LEN],
+            match_start: 0,
+            frames: FrameReader::new(),
+            pending: VecDeque::new(),
+            clock: Clock::new(Manual::default()),
+            app: ClientApp::new(Session::default()),
+            events: Vec::new(),
+            network: None,
+            server_closing: Arc::new(AtomicBool::new(false)),
+            closed: false,
+        };
+        let frame = [0_u8; 64];
+        for _ in 0..32 {
+            if !client.write_frame(&frame, "send client frame") {
+                break;
+            }
+        }
+        assert!(client.closed, "expected peer close at natural match end");
+        assert!(client.server_closing.load(Ordering::Acquire));
+        assert!(matches!(
+            client.receive(),
+            ServerMsg::MatchAborted {
+                reason: dotaoss_proto::AbortReason::Stopped,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "send an order")]
+    fn mid_match_dropped_connection_panics_on_order() {
+        let mut client = disconnected_client(false);
+        // Loopback TCP delivers RST/EPIPE once writes hit the closed peer.
+        for _ in 0..32 {
+            client.order(dotaoss_proto::Order::Move {
+                target: dotaoss_proto::NavTarget::None,
+            });
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "send client frame")]
+    fn mid_match_dropped_connection_panics_on_send() {
+        let mut client = disconnected_client(false);
+        let frame = [0_u8; 64];
+        for _ in 0..32 {
+            let _ = client.write_frame(&frame, "send client frame");
+        }
+    }
+
+    #[test]
+    fn closing_connection_tolerates_peer_close_on_send_and_order() {
+        let mut client = disconnected_client(true);
+        let frame = [0_u8; 64];
+        for _ in 0..32 {
+            if !client.write_frame(&frame, "send client frame") {
+                break;
+            }
+        }
+        assert!(client.closed, "expected peer close during shutdown");
+        assert!(!client.write_frame(&frame, "send client frame"));
+        client.order(dotaoss_proto::Order::Move {
+            target: dotaoss_proto::NavTarget::None,
+        });
     }
 }

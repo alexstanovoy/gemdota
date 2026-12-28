@@ -1492,7 +1492,7 @@ fn ranged_attack_impact_without_target_or_landed_still_sounds() {
 
     let server = Server::demo();
     let [mut hero, _foe] = server.playing([HeroId::DROW_RANGER, HeroId::PUDGE]);
-    let mut view = hero.frame().snapshot().clone();
+    let view = hero.frame().snapshot().clone();
     let rate = hero.app().rate().expect("a rate");
     let own = view
         .player(SlotId::of::<0>())
@@ -1535,45 +1535,179 @@ fn ranged_attack_impact_without_target_or_landed_still_sounds() {
             .expect("room for the clip");
     }
 
+    let orb_inflictor = Some(dotaoss_proto::Inflictor::Ability(AbilityId::FROST_ARROWS));
+    let expected: Vec<String> = impact_events.into_iter().map(str::to_owned).collect();
+
+    for (label, inflictor, with_attack_launched, expected_sounds, expected_loud) in [
+        ("ordinary", None, false, expected.clone(), true),
+        ("orb", orb_inflictor, true, expected.clone(), true),
+        (
+            "hypothermia_non_attack",
+            orb_inflictor,
+            false,
+            Vec::new(),
+            false,
+        ),
+    ] {
+        let who = Perspective::Player { seat: 0, team: 0 };
+        let seed = Seed {
+            match_id: 1,
+            perspective: 0,
+        };
+        let mut track = Soundtrack::new(bank.catalog.clone(), Epoch::default(), who, seed, rate, 0);
+        track.bind(&bank.bindings).expect("bind the bank");
+        let listener = Listener::new(Point([place[0], place[1], 0]), [1, 0, 0]).expect("listener");
+        let now = Clock::new(Manual::default()).now().expect("a clock");
+        let mut world = start_live_seat(rate, Team::Radiant, 1, now);
+        let missile = EntityId::new(900_001, 1);
+
+        let mut tick1_view = view.clone();
+        tick1_view.tick = dotaoss_proto::Tick::new(1);
+        tick1_view.projectiles.push(ProjectileView {
+            id: missile,
+            pos: at,
+            facing: Angle::default(),
+            team: Team::Radiant,
+            source: Some(own),
+            target: None,
+            inflictor,
+            seen_by: None,
+            model: None,
+            disjointable: true,
+            homing: true,
+        });
+        let mut tick1_events = Vec::new();
+        if with_attack_launched {
+            tick1_events.push(EventKind::AttackLaunched {
+                attacker: own,
+                target: None,
+            });
+        }
+        tick1_events.push(EventKind::ProjectileLaunched {
+            missile,
+            team: Team::Radiant,
+            source: Some(Box::new(own)),
+            target: None,
+            inflictor,
+            from: at,
+            facing: Angle::default(),
+            speed: Fixed::from_int(1250),
+            audience: None,
+        });
+        ingest_tick(&mut world, now, tick1_view, tick1_events, |context| {
+            let ground = TerrainGrid::default();
+            track
+                .project_tick(&context, listener, &ground)
+                .expect("project launch tick");
+            track
+                .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+                .expect("commit launch tick");
+        })
+        .expect("launch tick");
+
+        let mut tick2_view = view.clone();
+        tick2_view.tick = dotaoss_proto::Tick::new(2);
+        let ended = EventKind::ProjectileEnded {
+            missile,
+            team: Team::Radiant,
+            at,
+            target: if with_attack_launched || inflictor.is_none() {
+                None
+            } else {
+                Some(own)
+            },
+            reason: FlightEnd::Impact,
+            audience: None,
+        };
+        ingest_tick(&mut world, now, tick2_view, vec![ended], |context| {
+            let ground = TerrainGrid::default();
+            track
+                .project_tick(&context, listener, &ground)
+                .expect("project impact tick");
+            track
+                .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+                .expect("commit impact tick");
+        })
+        .expect("impact tick");
+
+        let end = Sample(48_000);
+        track.commit_until(end, &media).expect("commit the samples");
+        let ((started, loud), endless) = take(&bank, &media, &track, end);
+        expect(
+            (label, started, loud, endless),
+            Expected::contract(
+                "ordinary and orb ranged attacks play ProjectileImpact while non-attack missiles of ATTACK abilities do not",
+                (label, expected_sounds, expected_loud, Vec::<String>::new()),
+            ),
+        );
+    }
+
+    // Same-tick replay burst alongside a plain attack missile: the plain attack accounts for
+    // `AttackLaunched`, so impacting on separate ticks plays ProjectileImpact once (for the plain
+    // attack) and never a second time for the Hypothermia burst.
+    let foe_id = view
+        .player(SlotId::of::<1>())
+        .and_then(|player| player.unit)
+        .expect("enemy hero");
     let who = Perspective::Player { seat: 0, team: 0 };
     let seed = Seed {
-        match_id: 1,
+        match_id: 2,
         perspective: 0,
     };
     let mut track = Soundtrack::new(bank.catalog.clone(), Epoch::default(), who, seed, rate, 0);
     track.bind(&bank.bindings).expect("bind the bank");
     let listener = Listener::new(Point([place[0], place[1], 0]), [1, 0, 0]).expect("listener");
     let now = Clock::new(Manual::default()).now().expect("a clock");
-    let mut world = start_live_seat(rate, Team::Radiant, 1, now);
-    let missile = EntityId::new(900_001, 1);
+    let mut world = start_live_seat(rate, Team::Radiant, 2, now);
+    let plain_missile = EntityId::new(900_010, 1);
+    let hypo_missile = EntityId::new(900_011, 1);
 
     let mut tick1_view = view.clone();
     tick1_view.tick = dotaoss_proto::Tick::new(1);
-    tick1_view.projectiles.push(ProjectileView {
-        id: missile,
-        pos: at,
-        facing: Angle::default(),
-        team: Team::Radiant,
-        source: Some(own),
-        target: None,
-        inflictor: None,
-        seen_by: None,
-        model: None,
-        disjointable: true,
-        homing: true,
-    });
-    let launched = EventKind::ProjectileLaunched {
-        missile,
-        team: Team::Radiant,
-        source: Some(Box::new(own)),
-        target: None,
-        inflictor: None,
-        from: at,
-        facing: Angle::default(),
-        speed: Fixed::from_int(1250),
-        audience: None,
-    };
-    ingest_tick(&mut world, now, tick1_view, vec![launched], |context| {
+    for (id, inflictor) in [(plain_missile, None), (hypo_missile, orb_inflictor)] {
+        tick1_view.projectiles.push(ProjectileView {
+            id,
+            pos: at,
+            facing: Angle::default(),
+            team: Team::Radiant,
+            source: Some(own),
+            target: Some(foe_id),
+            inflictor,
+            seen_by: None,
+            model: None,
+            disjointable: true,
+            homing: true,
+        });
+    }
+    let tick1_events = vec![
+        EventKind::AttackLaunched {
+            attacker: own,
+            target: Some(foe_id),
+        },
+        EventKind::ProjectileLaunched {
+            missile: plain_missile,
+            team: Team::Radiant,
+            source: Some(Box::new(own)),
+            target: Some(Box::new(foe_id)),
+            inflictor: None,
+            from: at,
+            facing: Angle::default(),
+            speed: Fixed::from_int(1250),
+            audience: None,
+        },
+        EventKind::ProjectileLaunched {
+            missile: hypo_missile,
+            team: Team::Radiant,
+            source: Some(Box::new(own)),
+            target: Some(Box::new(foe_id)),
+            inflictor: orb_inflictor,
+            from: at,
+            facing: Angle::default(),
+            speed: Fixed::from_int(1250),
+            audience: None,
+        },
+    ];
+    ingest_tick(&mut world, now, tick1_view, tick1_events, |context| {
         let ground = TerrainGrid::default();
         track
             .project_tick(&context, listener, &ground)
@@ -1584,34 +1718,182 @@ fn ranged_attack_impact_without_target_or_landed_still_sounds() {
     })
     .expect("launch tick");
 
-    view.tick = dotaoss_proto::Tick::new(2);
+    // Impact plain missile on tick 2 and Hypothermia on tick 15 (0.43s apart so same-tick voice
+    // limiting cannot mask an unintended second ProjectileImpact).
+    for (tick, ended_missile) in [(2_u32, Some(plain_missile)), (15_u32, Some(hypo_missile))] {
+        let mut tv = view.clone();
+        tv.tick = dotaoss_proto::Tick::new(tick);
+        let events = ended_missile
+            .map(|missile| {
+                vec![EventKind::ProjectileEnded {
+                    missile,
+                    team: Team::Radiant,
+                    at,
+                    target: Some(foe_id),
+                    reason: FlightEnd::Impact,
+                    audience: None,
+                }]
+            })
+            .unwrap_or_default();
+        ingest_tick(&mut world, now, tv, events, |context| {
+            let ground = TerrainGrid::default();
+            track
+                .project_tick(&context, listener, &ground)
+                .expect("project impact tick");
+            track
+                .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+                .expect("commit impact tick");
+        })
+        .expect("impact tick");
+    }
+    let end = Sample(96_000);
+    track.commit_until(end, &media).expect("commit the samples");
+    let ((started, loud), endless) = take(&bank, &media, &track, end);
+    expect(
+        (started, loud, endless),
+        Expected::contract(
+            "same-tick plain attack and Hypothermia burst play ProjectileImpact only once for the plain attack",
+            (expected, true, Vec::<String>::new()),
+        ),
+    );
+}
+
+#[test]
+fn silencer_bounced_glaive_without_attack_launched_plays_impact_sound() {
+    use dotaoss_proto::{Angle, EntityId, FlightEnd, ProjectileView};
+
+    let server = Server::demo();
+    let [mut hero, _foe] = server.playing([HeroId::SILENCER, HeroId::PUDGE]);
+    let view = hero.frame().snapshot().clone();
+    let rate = hero.app().rate().expect("a rate");
+    let own = view
+        .player(SlotId::of::<0>())
+        .and_then(|player| player.unit)
+        .expect("the hero of the seat");
+    let foe_id = view
+        .player(SlotId::of::<1>())
+        .and_then(|player| player.unit)
+        .expect("enemy hero");
+    let at = view.unit(own).expect("the hero in view").pos;
+    let place = [at.x, at.y].map(|v| (v.raw >> 16) * 1000);
+    let unit_key = "npc_dota_hero_silencer";
+    let impact_events: Vec<&str> = stock()
+        .bindings
+        .events(Trigger::ProjectileImpact, unit_key)
+        .collect();
+    expect(
+        !impact_events.is_empty(),
+        Expected::contract("Silencer has a stock ProjectileImpact cue", true),
+    );
+
+    let mixers = stock()
+        .install
+        .read("scripts/soundmixers.txt")
+        .expect("mixers");
+    let routing = Routing::read(&mixers, None).expect("routing");
+    let catalog = Catalog::compile(&stock().cook.graph, routing, impact_events.iter().copied())
+        .expect("a catalog");
+    let bank = SoundBank {
+        catalog: Arc::new(catalog),
+        bindings: stock().bindings.clone(),
+        ambience: Default::default(),
+        phonemes: Phonemes::default(),
+    };
+    let bank = SoundBank::decode(&bank.encode().expect("encode")).expect("decode");
+    let mut media = Media::new(16 << 20);
+    for clip in bank.catalog.clips() {
+        let bytes = stock()
+            .install
+            .read(bank.catalog.path(clip))
+            .expect("a clip");
+        media
+            .insert(clip, Clip::decode(&bytes).expect("decode a clip"))
+            .expect("room for the clip");
+    }
+
+    let glaives = Some(dotaoss_proto::Inflictor::Ability(
+        AbilityId::GLAIVES_OF_WISDOM,
+    ));
+    let expected: Vec<String> = impact_events.into_iter().map(str::to_owned).collect();
+
+    let who = Perspective::Player { seat: 0, team: 0 };
+    let seed = Seed {
+        match_id: 3,
+        perspective: 0,
+    };
+    let mut track = Soundtrack::new(bank.catalog.clone(), Epoch::default(), who, seed, rate, 0);
+    track.bind(&bank.bindings).expect("bind the bank");
+    let listener = Listener::new(Point([place[0], place[1], 0]), [1, 0, 0]).expect("listener");
+    let now = Clock::new(Manual::default()).now().expect("a clock");
+    let mut world = start_live_seat(rate, Team::Radiant, 3, now);
+    let missile = EntityId::new(900_020, 1);
+
+    // Bounced glaive: `ProjectileLaunched` carries `GLAIVES_OF_WISDOM` with NO `AttackLaunched`.
+    let mut tick1_view = view.clone();
+    tick1_view.tick = dotaoss_proto::Tick::new(1);
+    tick1_view.projectiles.push(ProjectileView {
+        id: missile,
+        pos: at,
+        facing: Angle::default(),
+        team: Team::Radiant,
+        source: Some(own),
+        target: Some(foe_id),
+        inflictor: glaives,
+        seen_by: None,
+        model: None,
+        disjointable: true,
+        homing: true,
+    });
+    let launched = EventKind::ProjectileLaunched {
+        missile,
+        team: Team::Radiant,
+        source: Some(Box::new(own)),
+        target: Some(Box::new(foe_id)),
+        inflictor: glaives,
+        from: at,
+        facing: Angle::default(),
+        speed: Fixed::from_int(1000),
+        audience: None,
+    };
+    ingest_tick(&mut world, now, tick1_view, vec![launched], |context| {
+        let ground = TerrainGrid::default();
+        track
+            .project_tick(&context, listener, &ground)
+            .expect("project bounce launch tick");
+        track
+            .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+            .expect("commit bounce launch tick");
+    })
+    .expect("bounce launch tick");
+
+    let mut tick2_view = view.clone();
+    tick2_view.tick = dotaoss_proto::Tick::new(2);
     let ended = EventKind::ProjectileEnded {
         missile,
         team: Team::Radiant,
         at,
-        target: None,
+        target: Some(foe_id),
         reason: FlightEnd::Impact,
         audience: None,
     };
-    ingest_tick(&mut world, now, view, vec![ended], |context| {
+    ingest_tick(&mut world, now, tick2_view, vec![ended], |context| {
         let ground = TerrainGrid::default();
         track
             .project_tick(&context, listener, &ground)
-            .expect("project impact tick");
+            .expect("project bounce impact tick");
         track
             .commits(&context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
-            .expect("commit impact tick");
+            .expect("commit bounce impact tick");
     })
-    .expect("impact tick");
+    .expect("bounce impact tick");
 
     let end = Sample(48_000);
     track.commit_until(end, &media).expect("commit the samples");
     let ((started, loud), endless) = take(&bank, &media, &track, end);
-    let expected: Vec<String> = impact_events.into_iter().map(str::to_owned).collect();
     expect(
         (started, loud, endless),
         Expected::contract(
-            "ordinary ranged attacks ending with target=None and no Landed event still play their stock impact cue",
+            "Silencer bounced glaive launched without AttackLaunched still plays ProjectileImpact",
             (expected, true, Vec::<String>::new()),
         ),
     );

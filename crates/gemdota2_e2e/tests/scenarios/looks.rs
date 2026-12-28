@@ -490,7 +490,10 @@ fn a_banished_body_is_gone_until_it_returns_while_its_portrait_stays() {
         hold("the portrait is as before", back < 40, (id, back));
         let gone = lost(before, during, STAGE);
         if drawn[1] {
-            hold("the body stays", gone < 300, (id, gone));
+            // Omnislash hides its overhead health bar (`StatusFlags::NO_HEALTH_BAR`) while keeping
+            // the hero body drawn (944 pixels lost with body drawn, 1986 with body hidden; limit
+            // 1300).
+            hold("the body stays", gone < 1300, (id, gone));
         } else {
             let missing = lost(before, after, STAGE);
             hold("the body is gone", gone > 2500, (id, gone));

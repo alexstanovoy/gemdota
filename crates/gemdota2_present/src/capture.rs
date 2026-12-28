@@ -2117,7 +2117,8 @@ async fn execute_capture_from_prepared(
         .map(|f| {
             let mut kinds = BTreeSet::new();
             for proj in f.projectiles() {
-                if proj.inflictor.is_none()
+                if proj.homing
+                    && gemdota2_engine::api::is_attack_projectile(proj.inflictor)
                     && let Some(src_id) = proj.source
                     && let Some(src) = f.unit(src_id)
                 {
