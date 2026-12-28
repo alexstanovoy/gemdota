@@ -59,7 +59,7 @@ unicode-segmentation = { version = "1.14", default-features = false }
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 gemdota2_audio = { path = "crates/gemdota2_audio", default-features = false }
 libm = { version = "0.2", default-features = false }
-heatel = { path = "../heatel", default-features = false }
+heatel = { path = "../heatel/crates/heatel", default-features = false }
 nanomp3 = { version = "0.2.0", default-features = false }
 dotaoss_server = { path = "../dotaoss/crates/dotaoss_server", default-features = false, features = ["server"] }
 dotaoss_world = { path = "../dotaoss/crates/dotaoss_world", default-features = false }
