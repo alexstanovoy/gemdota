@@ -280,3 +280,352 @@ fn scoped_pack_cooks_hidden_objective_channel_icons() {
         );
     }
 }
+
+/// Gate 20 (`units_wear_what_they_declare`): verify that `wearable`, `ModelScale`,
+/// `HealthBarOffset`, and `RingRadius` from `scripts/npc/npc_units.txt` reach the cooked pack
+/// for EVERY non-hero unit in the Dota 7.42a install (all 359 unit declarations).
+#[test]
+fn all_npc_units_declare_wearables_scale_bar_and_ring_in_cooked_pack() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let install = super::install();
+    let catalog = super::catalog();
+
+    // Parse raw `scripts/npc/npc_units.txt` directly to establish the full 359-unit denominator.
+    let raw_units = install
+        .read("scripts/npc/npc_units.txt")
+        .expect("read npc_units.txt");
+    let kv_text = heatel::keyvalues::text(&raw_units).expect("decode npc_units.txt");
+    let doc = heatel::keyvalues::parse_ordered(kv_text).expect("parse npc_units.txt");
+    let raw_unit_names: Vec<&str> = doc
+        .children_of("DOTAUnits")
+        .iter()
+        .filter(|(_, node)| node.block().is_some())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        raw_unit_names.len(),
+        359,
+        "expected all 359 DOTAUnits declarations from Dota 7.42a npc_units.txt"
+    );
+
+    // Independently parse `scripts/items/items_game.txt` to classify each declared wearable ID:
+    // loadout-only items (`spawn_in_loadout_only = 1`), cross-owner inherited BaseClass wearables
+    // (`used_by_heroes` names another unit), and active in-match wearables (which MUST equip and
+    // carry every declared non-loadout `particle_create` ambient FX in the cooked Appearance).
+    struct ItemInfo {
+        used_by: Vec<String>,
+        loadout_only: bool,
+        ambient_particles: Vec<String>,
+    }
+    let items_bytes = install
+        .read("scripts/items/items_game.txt")
+        .expect("read items_game.txt");
+    let items_text = std::str::from_utf8(&items_bytes)
+        .expect("items_game.txt utf8")
+        .trim_start_matches('\u{feff}');
+    let items_doc = heatel::keyvalues::parse_ordered(items_text).expect("parse items_game.txt");
+    let mut item_info: BTreeMap<u32, ItemInfo> = BTreeMap::new();
+    for (key, node) in items_doc
+        .get("items_game")
+        .expect("items_game root")
+        .children_of("items")
+    {
+        let Ok(id) = key.parse::<u32>() else {
+            continue;
+        };
+        let used_by: Vec<String> = node
+            .children_of("used_by_heroes")
+            .iter()
+            .filter(|(_, enabled)| enabled.as_str() != Some("0"))
+            .map(|(hero, _)| hero.clone())
+            .collect();
+        let mut saw_any_mod = false;
+        let mut all_loadout_only = true;
+        let mut ambient_particles = Vec::new();
+        if let Some(visuals) = node.get("visuals") {
+            for (_, mod_node) in visuals.children() {
+                if mod_node.block().is_none() {
+                    continue;
+                }
+                saw_any_mod = true;
+                let is_loadout = matches!(mod_node.trimmed("spawn_in_loadout_only"), Some("1"))
+                    || matches!(
+                        mod_node.trimmed("spawn_in_alternate_loadout_only"),
+                        Some("1")
+                    );
+                if !is_loadout {
+                    all_loadout_only = false;
+                }
+                if mod_node.trimmed("type") == Some("particle_create")
+                    && !is_loadout
+                    && mod_node.trimmed("fake_particle_system") != Some("1")
+                    && let Some(fx) = mod_node.trimmed("modifier")
+                    && fx.ends_with(".vpcf")
+                {
+                    ambient_particles.push(fx.to_ascii_lowercase());
+                }
+            }
+        }
+        let has_model = node.trimmed("model_player").is_some();
+        let loadout_only = !has_model && saw_any_mod && all_loadout_only;
+        item_info.insert(
+            id,
+            ItemInfo {
+                used_by,
+                loadout_only,
+                ambient_particles,
+            },
+        );
+    }
+    let owner_matches = |unit_name: &str, owner: &str| {
+        if unit_name == owner {
+            return true;
+        }
+        let Some(rest) = unit_name.strip_prefix(owner) else {
+            return false;
+        };
+        let digits = rest.trim_start_matches('_');
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+
+    // Cook a fast pack containing all non-hero units with zero heroes/world/HUD/audio overhead.
+    let mut opts = gemdota2_cooker::CookOptions::for_map(
+        super::dota_dir(),
+        gemdota2_cooker::MapChoice::Dota,
+        gemdota2_cooker::HeroSelection::List(Vec::new()),
+    );
+    opts.include_all_units = true;
+    opts.include_world = false;
+    opts.include_hud = false;
+    opts.include_particles = false;
+    opts.include_audio = false;
+    opts.skip_mips = 2;
+
+    let report = gemdota2_cooker::cook_pack(&opts).expect("cook all-units pack");
+    let cooked = report.cooked.complete().expect("complete cooked pack");
+    let pack = Pack::open_manifest(
+        &cooked.manifest,
+        Some(cooked.root_b3),
+        Some(cooked.identity),
+    )
+    .expect("open all-units pack");
+
+    let appearances_by_name: BTreeMap<&str, gemdota2_assets::Link<gemdota2_assets::Appearance>> =
+        report
+            .boot_descriptor
+            .appearances
+            .iter()
+            .map(|b| (b.name.as_str(), b.appearance))
+            .collect();
+    let meta_by_name: BTreeMap<&str, &gemdota2_assets::UnitCombatMeta> = report
+        .match_descriptor
+        .unit_combat_meta
+        .iter()
+        .map(|m| (m.name.as_str(), m))
+        .collect();
+
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    let mut published = BTreeSet::new();
+    let mut checked_models = 0usize;
+    let mut checked_wearable_units = 0usize;
+    let mut active_wearable_units = 0usize;
+    let mut loadout_only_skipped = 0usize;
+    let mut cross_owner_skipped = 0usize;
+    let mut checked_hbo = 0usize;
+    let mut checked_ring = 0usize;
+    let mut missing_wearables = Vec::new();
+    let mut scale_mismatches = Vec::new();
+    let mut skin_mismatches = Vec::new();
+    let mut meta_mismatches = Vec::new();
+
+    for name in &raw_unit_names {
+        let tpl = catalog
+            .named(name)
+            .unwrap_or_else(|| panic!("npc_units.txt unit `{name}` missing from Catalog"));
+
+        // 1. HealthBarOffset and RingRadius must reach `unit_combat_meta` verbatim whenever declared.
+        if tpl.health_bar_offset.is_some() || tpl.ring_radius.is_some() {
+            let Some(meta) = meta_by_name.get(name) else {
+                meta_mismatches.push(format!("{name}: missing UnitCombatMeta entry"));
+                continue;
+            };
+            if meta.health_bar_offset != tpl.health_bar_offset {
+                meta_mismatches.push(format!(
+                    "{name}: HealthBarOffset cooked={:?} expected={:?}",
+                    meta.health_bar_offset, tpl.health_bar_offset
+                ));
+            }
+            if meta.ring_radius != tpl.ring_radius {
+                meta_mismatches.push(format!(
+                    "{name}: RingRadius cooked={:?} expected={:?}",
+                    meta.ring_radius, tpl.ring_radius
+                ));
+            }
+            if tpl.health_bar_offset.is_some() {
+                checked_hbo += 1;
+            }
+            if tpl.ring_radius.is_some() {
+                checked_ring += 1;
+            }
+        }
+
+        // 2. Every unit with an installed model must have a cooked Appearance matching scale,
+        //    skin, and declared `wearable` item IDs.
+        let Some(model_path) = tpl.model.as_deref() else {
+            continue;
+        };
+        if !install.contains_resource(model_path) {
+            continue;
+        }
+        checked_models += 1;
+        let Some(&app_link) = appearances_by_name.get(name) else {
+            missing_wearables.push(format!(
+                "{name}: missing cooked Appearance for {model_path}"
+            ));
+            continue;
+        };
+        let key = pack
+            .key(app_link)
+            .unwrap_or_else(|| panic!("{name}: Appearance link missing from pack"));
+        let req = pack
+            .request(key, assets.epoch())
+            .unwrap_or_else(|| panic!("{name}: Appearance request missing"));
+        if published.insert(req.ordinal()) {
+            let decoded = pack
+                .decode(req, &cooked.bundles[req.ordinal()].bytes)
+                .expect("decode unit appearance bundle");
+            assets.publish(decoded).expect("publish unit appearance");
+        }
+        let AssetState::Ready(app) = assets.get(key) else {
+            panic!("{name}: Appearance not ready after publishing bundle");
+        };
+
+        // Check `ModelScale` (unless an equipped item explicitly overrides `hero_scale`).
+        let overrides_scale = app.changes.iter().any(|c| c.kind == "hero_scale");
+        if !overrides_scale && app.scale != tpl.scale {
+            scale_mismatches.push(format!(
+                "{name}: scale cooked={} expected={}",
+                app.scale.q16(),
+                tpl.scale.q16()
+            ));
+        }
+
+        // Check `skin` (unless an equipped item explicitly overrides `model_skin`).
+        let overrides_skin = app.changes.iter().any(|c| c.kind == "model_skin");
+        if !overrides_skin && app.base.skin != tpl.skin {
+            skin_mismatches.push(format!(
+                "{name}: skin cooked={} expected={}",
+                app.base.skin, tpl.skin
+            ));
+        }
+
+        // Check every declared `wearable` item ID from `npc_units.txt`.
+        if !tpl.wearables.is_empty() {
+            checked_wearable_units += 1;
+            let equipped_ids: BTreeSet<u32> =
+                app.equipment.iter().map(|eq| eq.selection.id()).collect();
+            let cooked_fx: BTreeSet<String> = app
+                .worn_effects
+                .iter()
+                .map(|e| e.system.path.to_ascii_lowercase())
+                .collect();
+            let mut unit_had_active = false;
+            for &wearable_id in &tpl.wearables {
+                let Some(info) = item_info.get(&wearable_id) else {
+                    missing_wearables.push(format!(
+                        "{name}: declared wearable {wearable_id} not found in items_game.txt"
+                    ));
+                    continue;
+                };
+                if info.loadout_only {
+                    loadout_only_skipped += 1;
+                    for fx in &info.ambient_particles {
+                        assert!(
+                            !cooked_fx.contains(fx),
+                            "{name}: loadout-only wearable {wearable_id} particle `{fx}` leaked into match worn_effects"
+                        );
+                    }
+                    continue;
+                }
+                let matches_owner =
+                    info.used_by.is_empty() || info.used_by.iter().any(|o| owner_matches(name, o));
+                if !matches_owner {
+                    cross_owner_skipped += 1;
+                    assert!(
+                        !equipped_ids.contains(&wearable_id),
+                        "{name}: cross-owner wearable {wearable_id} ({:?}) should not equip",
+                        info.used_by
+                    );
+                    continue;
+                }
+                unit_had_active = true;
+                if !equipped_ids.contains(&wearable_id) {
+                    missing_wearables.push(format!(
+                        "{name}: declared wearable {wearable_id} missing from cooked equipment ({equipped_ids:?})"
+                    ));
+                }
+                for fx in &info.ambient_particles {
+                    if install.contains_resource(fx) && !cooked_fx.contains(fx) {
+                        missing_wearables.push(format!(
+                            "{name}: wearable {wearable_id} ambient FX `{fx}` missing from cooked worn_effects ({cooked_fx:?})"
+                        ));
+                    }
+                }
+            }
+            if unit_had_active {
+                active_wearable_units += 1;
+            }
+        }
+    }
+
+    println!(
+        "Gate 20 (units_wear_what_they_declare): total_units={}, cooked_models={}, \
+         wearable_units={} (active={}, loadout_only_skipped={}, cross_owner_skipped={}), \
+         hbo={}, ring={}",
+        raw_unit_names.len(),
+        checked_models,
+        checked_wearable_units,
+        active_wearable_units,
+        loadout_only_skipped,
+        cross_owner_skipped,
+        checked_hbo,
+        checked_ring,
+    );
+    assert!(
+        meta_mismatches.is_empty(),
+        "unit_combat_meta mismatches ({}):\n{}",
+        meta_mismatches.len(),
+        meta_mismatches.join("\n")
+    );
+    assert!(
+        scale_mismatches.is_empty(),
+        "ModelScale mismatches ({}):\n{}",
+        scale_mismatches.len(),
+        scale_mismatches.join("\n")
+    );
+    assert!(
+        skin_mismatches.is_empty(),
+        "skin mismatches ({}):\n{}",
+        skin_mismatches.len(),
+        skin_mismatches.join("\n")
+    );
+    assert!(
+        missing_wearables.is_empty(),
+        "declared unit wearables dropped ({}):\n{}",
+        missing_wearables.len(),
+        missing_wearables.join("\n")
+    );
+    assert_eq!(
+        checked_models, 358,
+        "expected 358 cooked non-hero unit models"
+    );
+    assert_eq!(
+        checked_wearable_units, 49,
+        "expected all 49 wearable-declaring non-hero units accounted for"
+    );
+    assert_eq!(
+        active_wearable_units, 26,
+        "expected all 26 active in-match wearable units verified"
+    );
+}

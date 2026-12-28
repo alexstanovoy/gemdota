@@ -9,9 +9,9 @@ use std::{
 };
 
 use gemdota2_assets::{
-    BootDescriptor, BucketId, BucketRole, Cache, Codec, Epoch, Identity, Link, MatchDescriptor,
-    Material, Pack, Screen, SourcePanorama, SourceSound, TemplateId, Texture, TextureParts, Tier,
-    Writer,
+    AssetState, Assets, BootDescriptor, BucketId, BucketRole, Cache, Codec, Epoch, Identity, Link,
+    MatchDescriptor, Material, Pack, Screen, SourcePanorama, SourceSound, TemplateId, Texture,
+    TextureParts, Tier, Writer,
     material::{Parameter, Value},
     texture::{Format, Packing},
 };
@@ -26,11 +26,17 @@ use gemdota2_cooker::{
 
 const MIB: u64 = 1 << 20;
 
-fn solid_bc3_tex(seed: u8, dim: u32) -> Texture {
-    let blocks = (dim as usize / 4) * (dim as usize / 4);
-    let data: Vec<u8> = (0..blocks * 16)
-        .map(|i| seed.wrapping_add((i * 13) as u8))
-        .collect();
+fn solid_bc3_tex_levels(seed: u8, dim: u32, mip_count: usize) -> Texture {
+    let mut levels = Vec::with_capacity(mip_count.max(1));
+    let mut side = dim;
+    for level in 0..mip_count.max(1) {
+        let blocks = ((side as usize).div_ceil(4)) * ((side as usize).div_ceil(4));
+        let data: Vec<u8> = (0..blocks * 16)
+            .map(|i| seed.wrapping_add((i * 13 + level) as u8))
+            .collect();
+        levels.push(data);
+        side = (side / 2).max(1);
+    }
     Texture::new(TextureParts {
         format: Format::Bc3,
         packing: Packing::Plain,
@@ -40,10 +46,133 @@ fn solid_bc3_tex(seed: u8, dim: u32) -> Texture {
         layers: 1,
         cube: false,
         volume: false,
-        levels: vec![data],
+        levels,
         sequences: Vec::new(),
     })
     .expect("valid synthetic texture")
+}
+
+fn solid_bc3_tex(seed: u8, dim: u32) -> Texture {
+    solid_bc3_tex_levels(seed, dim, 1)
+}
+
+/// Gate 17 helper: inspect every texture in every `BucketRole::Hero` bucket and return any
+/// non-mipped (`levels.len() == 1`) texture whose raw byte size exceeds `1 MiB`.
+fn oversized_unmipped_hero_textures(
+    pack: &Pack,
+    mut load_bundle: impl FnMut(BucketId) -> Vec<u8>,
+) -> Vec<(String, u64, [u32; 2])> {
+    let mut offenders = Vec::new();
+    for (idx, bucket) in pack.buckets().iter().enumerate() {
+        if bucket.role != BucketRole::Hero {
+            continue;
+        }
+        let mut tex_keys: Vec<_> = pack
+            .keys_in::<Texture>(bucket.slot_start as usize..bucket.slot_end as usize)
+            .collect();
+        for &extra_slot in &bucket.extra_slots {
+            let slot = extra_slot as usize;
+            tex_keys.extend(pack.keys_in::<Texture>(slot..slot + 1));
+        }
+        if tex_keys.is_empty() {
+            continue;
+        }
+        let bid = BucketId(idx as u16);
+        let req = pack
+            .request(tex_keys[0], Epoch::new(1))
+            .expect("hero texture request");
+        assert_eq!(
+            req.ordinal(),
+            idx,
+            "primary texture bucket ordinal mismatch"
+        );
+        let bytes = load_bundle(bid);
+        let decoded = pack.decode(req, &bytes).expect("decode hero bucket");
+        let mut assets = Assets::new(pack, Epoch::new(1));
+        assets.publish(decoded).expect("publish hero bucket");
+        for key in tex_keys {
+            let AssetState::Ready(tex) = assets.get(key) else {
+                panic!(
+                    "hero texture missing after publishing bucket {}",
+                    bucket.name
+                );
+            };
+            if tex.mip_count() == 1 {
+                let raw = tex.gpu_bytes() as u64;
+                if raw > MIB {
+                    offenders.push((bucket.name.clone(), raw, tex.extent()));
+                }
+            }
+        }
+    }
+    offenders
+}
+
+#[test]
+fn g45_forbids_unmipped_hero_texture_over_1_mib() {
+    let build_hero_pack = |dim: u32, mip_count: usize| {
+        let id = Identity::new([9; 32], [8; 32], [7; 32], Tier::Bc);
+        let mut writer = Writer::new(id, 16 << 20).unwrap();
+        let tex = Link::<Texture>::from_digest([42; 16]);
+        writer
+            .insert(tex, &solid_bc3_tex_levels(3, dim, mip_count))
+            .unwrap();
+        let boot = Link::boot_descriptor();
+        let played = Link::match_descriptor();
+        writer.insert(boot, &BootDescriptor::default()).unwrap();
+        writer.insert(played, &MatchDescriptor::default()).unwrap();
+        let mut roots = PartitionRoots {
+            boot_descriptor: Some(boot),
+            match_descriptor: Some(played),
+            ..PartitionRoots::default()
+        };
+        roots.heroes.insert(
+            1,
+            HeroPartitionInput {
+                hero_id: 1,
+                slug: "probe".into(),
+                template_name: "unit_probe".into(),
+                summon_templates: BTreeSet::new(),
+                roots: BTreeSet::from([tex.id()]),
+            },
+        );
+        let layout = build_partition_layout(&writer, &roots).expect("partition layout");
+        let store = writer
+            .finish_partitioned(layout, |raw| encode_frame(Codec::Zstd, raw))
+            .expect("encode store");
+        let pack = Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(id)).unwrap();
+        (pack, store)
+    };
+
+    // 2048x2048 1-mip BC3 (4 MiB) in a hero bucket MUST fail closed.
+    let (bad_pack, bad_store) = build_hero_pack(2048, 1);
+    let bad = oversized_unmipped_hero_textures(&bad_pack, |bid| {
+        bad_store.bundles[bid.index()].bytes.clone()
+    });
+    assert_eq!(
+        bad.len(),
+        1,
+        "2048x2048 non-mipped hero texture must be caught"
+    );
+    assert_eq!(bad[0].1, 4 * MIB);
+
+    // 1024x1024 1-mip BC3 (exact 1 MiB) passes cleanly.
+    let (ok_1m, ok_1m_store) = build_hero_pack(1024, 1);
+    assert!(
+        oversized_unmipped_hero_textures(&ok_1m, |bid| {
+            ok_1m_store.bundles[bid.index()].bytes.clone()
+        })
+        .is_empty()
+    );
+
+    // 2048x2048 mipped BC3 (levels > 1) passes cleanly.
+    let (ok_mipped, ok_mipped_store) = build_hero_pack(2048, 4);
+    assert!(
+        oversized_unmipped_hero_textures(&ok_mipped, |bid| {
+            ok_mipped_store.bundles[bid.index()].bytes.clone()
+        })
+        .is_empty()
+    );
 }
 
 #[test]
@@ -581,14 +710,80 @@ fn g45_real_install_pack_budgets() {
 
     // The game keeps its films packed already, 1.6 MiB each on average.
     let films = film_bundles(&pack);
-    let films = films.iter().map(|id| &pack.buckets()[id.index()]);
-    let [film_stored, film_raw] = films.fold([0, 0], |[stored, raw], bundle| {
+    let films_iter = films.iter().map(|id| &pack.buckets()[id.index()]);
+    let [film_stored, film_raw] = films_iter.fold([0, 0], |[stored, raw], bundle| {
         [
             stored + u64::from(bundle.stored_len),
             raw + u64::from(bundle.raw_len),
         ]
     });
     println!("  films: stored={:.2} MiB", film_stored as f64 / MIB as f64);
+
+    // Gate 17: report top-5 heaviest heroes (summed across hero chunks) and top-5 largest shared
+    // buckets.
+    let mut hero_totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for bucket in pack.buckets().iter().filter(|b| b.role == BucketRole::Hero) {
+        let slug = bucket
+            .name
+            .rsplit_once('_')
+            .filter(|(_, suffix)| suffix.parse::<u16>().is_ok())
+            .map_or(bucket.name.as_str(), |(base, _)| base);
+        let entry = hero_totals.entry(slug.to_owned()).or_default();
+        entry.0 += u64::from(bucket.raw_len);
+        entry.1 += u64::from(bucket.stored_len);
+    }
+    let mut hero_buckets: Vec<(String, u64, u64)> = hero_totals
+        .into_iter()
+        .map(|(name, (rw, st))| (name, rw, st))
+        .collect();
+    hero_buckets.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    println!("  top-5 heaviest heroes (by raw):");
+    for (name, rw, st) in hero_buckets.iter().take(5) {
+        println!(
+            "    {name}: raw={:.2} MiB, stored={:.2} MiB",
+            *rw as f64 / MIB as f64,
+            *st as f64 / MIB as f64
+        );
+    }
+
+    let mut shared_buckets: Vec<(&str, BucketRole, u64, u64)> = pack
+        .buckets()
+        .iter()
+        .enumerate()
+        .filter(|(idx, b)| {
+            !matches!(b.role, BucketRole::Hero | BucketRole::Audio)
+                && !films.contains(&BucketId(*idx as u16))
+        })
+        .map(|(_, b)| {
+            (
+                b.name.as_str(),
+                b.role,
+                u64::from(b.stored_len),
+                u64::from(b.raw_len),
+            )
+        })
+        .collect();
+    shared_buckets.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+    println!("  top-5 largest shared buckets (by stored):");
+    for (name, role, st, rw) in shared_buckets.iter().take(5) {
+        println!(
+            "    {name} ({role:?}): stored={:.2} MiB, raw={:.2} MiB",
+            *st as f64 / MIB as f64,
+            *rw as f64 / MIB as f64
+        );
+    }
+
+    // Gate 17: forbid any non-mipped texture exceeding 1 MiB raw inside a hero bucket.
+    let cache = Cache::new(&store);
+    let oversized_unmipped = oversized_unmipped_hero_textures(&pack, |bid| {
+        let bucket = &pack.buckets()[bid.index()];
+        fs::read(cache.blob_path(bucket.bundle_b3)).expect("read hero bundle from pack cache")
+    });
+    assert!(
+        oversized_unmipped.is_empty(),
+        "G45: hero bucket(s) contain non-mipped texture(s) > 1 MiB raw: {oversized_unmipped:?}"
+    );
+    println!("  unmipped hero textures > 1 MiB: 0");
     assert!(
         film_stored <= 230 * MIB && film_raw <= 230 * MIB,
         "film budget exceeded: stored={film_stored} raw={film_raw}"
