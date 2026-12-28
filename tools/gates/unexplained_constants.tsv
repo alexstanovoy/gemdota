@@ -209,9 +209,9 @@ crates/gemdota2_cooker/src/random.rs	PER_SLOT
 crates/gemdota2_cooker/src/random.rs	QUOTIENT
 crates/gemdota2_cooker/src/random.rs	REMAINDER
 crates/gemdota2_cooker/src/random.rs	TABLE
-crates/gemdota2_cooker/src/scoped.rs	INV_Q16
-crates/gemdota2_cooker/src/scoped.rs	MAX_FONT_BYTES
-crates/gemdota2_cooker/src/scoped.rs	MAX_REPLAY_BYTES
+crates/gemdota2_cooker/src/scoped/effects.rs	INV_Q16
+crates/gemdota2_cooker/src/scoped/interface.rs	MAX_FONT_BYTES
+crates/gemdota2_cooker/src/scoped/mod.rs	MAX_REPLAY_BYTES
 crates/gemdota2_cooker/src/world.rs	DEG_TO_RAD
 crates/gemdota2_cooker/src/world.rs	STOCK_CLOUD1_SPEED
 crates/gemdota2_cooker/src/world.rs	STOCK_CLOUD2_ANGLE_RAD
