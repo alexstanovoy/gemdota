@@ -1,7 +1,7 @@
-GD2-COVERAGE	1	6997
-class	event dictionaries	956	956	d352c1f57d2c0d46d8ecfd7e2cc037615dfc717b3b7c30221683e8741461ad33
-class	original sounds	105089	105089	1488c9d21e2bd816f2ca5c48bbcfc99991b9a1482c34db0d5c360cd2de3dec08
-class	referenced sounds	104170	104276	6912fbf4d68485ef775484a7ed0a79482118bdcd6f012e3285156141a29f27f7
+GD2-COVERAGE	1	7029
+class	event dictionaries	965	965	2fe7e3bdab59c30e64ff0b7e773966f3559d989ab9e0fb135053cf4b080546c8
+class	original sounds	110614	110614	02c0f72fba303499f2a7d47179fb2d16583f3b7be94d1d4e6bf1078bf1028c54
+class	referenced sounds	109690	109798	50141ac8290a43ca2ee36306e36389c4f3ce5697dca22dd3093ea54984414d75
 missing	referenced sounds	null.vsnd_c	absent
 missing	referenced sounds	sounds/addons/conquest/music/custom_games/stingers/dire_capture.vsnd_c	absent
 missing	referenced sounds	sounds/addons/conquest/music/custom_games/stingers/radiant_capture.vsnd_c	absent
@@ -22,6 +22,8 @@ missing	referenced sounds	sounds/ui/null.vsnd_c	absent
 missing	referenced sounds	sounds/ui/projection/magnataur_pick.vsnd_c	absent
 missing	referenced sounds	sounds/ui/stingers/respawn.vsnd_c	absent
 missing	referenced sounds	sounds/vo/event_dark_carnival/tinked_gift_exhausted_01.vsnd_c	absent
+missing	referenced sounds	sounds/vo/event_midway_of_madness/dc02_0101_120_slark.vsnd_c	absent
+missing	referenced sounds	sounds/vo/event_midway_of_madness/dc02_0101_152_slark.vsnd_c	absent
 missing	referenced sounds	sounds/vo/quartero/quartero_06/q06_set01_itm01_020_gldn.vsnd_c	absent
 missing	referenced sounds	sounds/vo/quartero/quartero_06/q06_set01_itm01_030_gldn.vsnd_c	absent
 missing	referenced sounds	sounds/vo/quartero/quartero_06/q06_set01_itm01_050_gldn.vsnd_c	absent

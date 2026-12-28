@@ -6,7 +6,7 @@ use std::{
     fmt::Write,
 };
 
-const VERSION: &str = "GD2-COVERAGE\t1\t6997";
+const VERSION: &str = "GD2-COVERAGE\t1\t7029";
 
 #[derive(Default)]
 pub struct Coverage {

@@ -1,36 +1,5 @@
-GD2-COVERAGE	1	6997
-class	document image references	6261	6292	a2cf652d650ae5bafa94f94de69e4c2c6fcf0acf61929cd52e8803ab220a65f0
-missing	document image references	panorama/images/events/dark_carnival/backgrounds/background_act2_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/overworld/coupler_act2_branch_left_png.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/overworld/coupler_act2_branch_right_png.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/store/ui/robot_frame_mask_tidehunter_png.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/03_the_empress_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/03_the_empress_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/05_the_hierophant_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/05_the_hierophant_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/07_the_chariot_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/07_the_chariot_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/11_justice_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/11_justice_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/12_the_hanged_man_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/12_the_hanged_man_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/14_temperance_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/14_temperance_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/16_the_tower_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/16_the_tower_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/18_the_moon_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/18_the_moon_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/19_the_sun_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/19_the_sun_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/20_judgement_lines_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tarots/20_judgement_psd.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/tokens/token_icons/book.vsvg	absent
-missing	document image references	panorama/images/events/dark_carnival/tokens/token_icons/candle.vsvg	absent
-missing	document image references	panorama/images/events/dark_carnival/tokens/token_icons/vessel.vsvg	absent
-missing	document image references	panorama/images/events/dark_carnival/tokens/token_icons/wound.vsvg	absent
-missing	document image references	panorama/images/events/dark_carnival/visual_novel/motion_comics/bogg_summon_stars2_jpg.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/visual_novel/motion_comics/bogg_summon_stars3_png.vtex	absent
-missing	document image references	panorama/images/events/dark_carnival/visual_novel/motion_comics/bogg_summon_stars_jpg.vtex	absent
-class	layouts	1929	1929	100a0c8f77fb1f7de1e404f1b37b06d60382b07b291b69e4b8803044048d5431
-class	other UI textures	439	439	1d15287737954029579a0b00e601d317ea621ec732fd37f8dac198a52bf4b2a0
-class	stylesheets	1962	1962	b9c59dfcc92e81a65005940d4d0b5c9c96e0831894f178b60db218339337ed73
+GD2-COVERAGE	1	7029
+class	document image references	6403	6403	8bfa5a1e6e4c432cfda245ad391360ebf882df8b4fa5e86290989fc5fe31378f
+class	layouts	1958	1958	f4870699a9a3bdb2096a71eb83696be066c62e731b28c4ee3257093a585968a7
+class	other UI textures	440	440	93e20e87a309fd642945e733c087ef93da28be5df6da2aa4aba96f839d4e85bb
+class	stylesheets	1995	1995	bb78948eaa1fdcde6ecefb3c3558b904a9fd3ffb99cb66bbd7d561e6128573ee

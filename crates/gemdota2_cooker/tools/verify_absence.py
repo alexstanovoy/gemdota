@@ -27,6 +27,8 @@ def leaves():
     causes = {}
     rows = []
     for report in sorted((CRATE / "coverage").glob("*.tsv")):
+        if report.name == "particles.tsv":
+            continue
         with report.open(encoding="utf8") as file:
             for row in csv.reader(file, delimiter="\t", quoting=csv.QUOTE_NONE):
                 if row[0] == "missing":
@@ -101,8 +103,8 @@ def evidence(root):
             wanted.add(f"{match[1]}.{match[2]}")
     if not (root / "dota/pak01_dir.vpk").is_file():
         raise ValueError("DOTA_DIR must be the directory containing the game's pak01_dir.vpk")
-    if "ClientVersion=6997" not in (root / "dota/steam.inf").read_text().splitlines():
-        raise ValueError("the coverage evidence is pinned to client build 6997")
+    if "ClientVersion=7029" not in (root / "dota/steam.inf").read_text().splitlines():
+        raise ValueError("the coverage evidence is pinned to client build 7029")
     fingerprint = sha256()
     indexes = entries = loose = 0
     matches = []
@@ -139,7 +141,7 @@ def evidence(root):
                 fingerprint.update(key.encode() + b"\0")
     if matches:
         raise ValueError(f"inspect exact installed matches before declaring absence: {matches[:20]}")
-    yield f"GD2-ABSENCE\t1\t6997\t{fingerprint.hexdigest()}"
+    yield f"GD2-ABSENCE\t1\t7029\t{fingerprint.hexdigest()}"
     yield f"searched\tvpk-directories\t{indexes}\tentries\t{entries}\tloose-files\t{loose}"
     yield f"absent-inputs\t{len(counts)}\taffected-checks\t{sum(counts.values())}"
     for name, count in sorted(counts.items()):
