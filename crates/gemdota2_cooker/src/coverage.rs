@@ -176,6 +176,16 @@ impl ParticleStatus {
             _ => Err(Error::Invalid("particle coverage status")),
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bound => "bound",
+            Self::UnboundNeeded => "unbound_needed",
+            Self::UnboundOpen => "unbound_open",
+            Self::Deprecated => "deprecated",
+            Self::Seasonal => "seasonal",
+        }
+    }
 }
 
 /// Whether the particle player currently supports every operator/feature in a system.
@@ -210,6 +220,22 @@ impl ParticleSupport {
     pub fn is_playable(&self) -> bool {
         matches!(self, Self::Playable)
     }
+
+    pub fn format_tsv(&self) -> String {
+        match self {
+            Self::Playable => "playable".to_owned(),
+            Self::MissingOps(ops) => {
+                let mut out = String::from("missing_ops:");
+                for (i, op) in ops.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(op);
+                }
+                out
+            }
+        }
+    }
 }
 
 /// One classified row from `coverage/particles.tsv`.
@@ -223,45 +249,53 @@ pub struct ParticleCoverageRow {
 /// Parsed and validated `coverage/particles.tsv` report with monotonic ratchet ceilings.
 #[derive(Clone, Debug)]
 pub struct ParticleCoverage {
+    pub tracked_systems: usize,
     pub max_unbound_needed: usize,
     pub max_unbound_open: usize,
+    pub max_deprecated: usize,
+    pub max_seasonal: usize,
     pub max_missing_ops: usize,
     pub rows: BTreeMap<String, ParticleCoverageRow>,
 }
 
 impl ParticleCoverage {
     /// Parse `coverage/particles.tsv`, verifying sorted unique paths, valid statuses,
-    /// non-empty reasons, and exact match against its declared ratchet ceilings.
+    /// non-empty non-placeholder reasons, and exact match against its declared ratchet ceilings.
     pub fn parse(text: &str) -> Result<Self> {
+        let mut tracked_systems = None;
         let mut max_unbound_needed = None;
         let mut max_unbound_open = None;
+        let mut max_deprecated = None;
+        let mut max_seasonal = None;
         let mut max_missing_ops = None;
         for line in text.lines() {
             let trimmed = line.trim();
-            if let Some(v) = trimmed.strip_prefix("# max_unbound_needed:") {
-                max_unbound_needed = Some(
-                    v.trim()
-                        .parse::<usize>()
-                        .map_err(|_| Error::Invalid("max_unbound_needed header"))?,
-                );
+            let parse_u = |v: &str, name: &'static str| {
+                v.trim().parse::<usize>().map_err(|_| Error::Invalid(name))
+            };
+            if let Some(v) = trimmed.strip_prefix("# tracked_systems:") {
+                tracked_systems = Some(parse_u(v, "tracked_systems header")?);
+            } else if let Some(v) = trimmed.strip_prefix("# max_unbound_needed:") {
+                max_unbound_needed = Some(parse_u(v, "max_unbound_needed header")?);
             } else if let Some(v) = trimmed.strip_prefix("# max_unbound_open:") {
-                max_unbound_open = Some(
-                    v.trim()
-                        .parse::<usize>()
-                        .map_err(|_| Error::Invalid("max_unbound_open header"))?,
-                );
+                max_unbound_open = Some(parse_u(v, "max_unbound_open header")?);
+            } else if let Some(v) = trimmed.strip_prefix("# max_deprecated:") {
+                max_deprecated = Some(parse_u(v, "max_deprecated header")?);
+            } else if let Some(v) = trimmed.strip_prefix("# max_seasonal:") {
+                max_seasonal = Some(parse_u(v, "max_seasonal header")?);
             } else if let Some(v) = trimmed.strip_prefix("# max_missing_ops:") {
-                max_missing_ops = Some(
-                    v.trim()
-                        .parse::<usize>()
-                        .map_err(|_| Error::Invalid("max_missing_ops header"))?,
-                );
+                max_missing_ops = Some(parse_u(v, "max_missing_ops header")?);
             }
         }
+        let tracked_systems =
+            tracked_systems.ok_or(Error::Invalid("missing tracked_systems header"))?;
         let max_unbound_needed =
             max_unbound_needed.ok_or(Error::Invalid("missing max_unbound_needed header"))?;
         let max_unbound_open =
             max_unbound_open.ok_or(Error::Invalid("missing max_unbound_open header"))?;
+        let max_deprecated =
+            max_deprecated.ok_or(Error::Invalid("missing max_deprecated header"))?;
+        let max_seasonal = max_seasonal.ok_or(Error::Invalid("missing max_seasonal header"))?;
         let max_missing_ops =
             max_missing_ops.ok_or(Error::Invalid("missing max_missing_ops header"))?;
 
@@ -287,8 +321,10 @@ impl ParticleCoverage {
             previous_path = Some((*system).to_owned());
 
             let owner_or_reason = owner_or_reason.trim();
-            if owner_or_reason.is_empty() {
-                return Err(Error::Invalid("empty particle coverage owner_or_reason"));
+            if owner_or_reason.is_empty() || owner_or_reason == "needs_triage" {
+                return Err(Error::Invalid(
+                    "empty or placeholder particle coverage owner_or_reason",
+                ));
             }
             let row = ParticleCoverageRow {
                 status: ParticleStatus::parse(status)?,
@@ -304,13 +340,57 @@ impl ParticleCoverage {
         }
 
         let report = Self {
+            tracked_systems,
             max_unbound_needed,
             max_unbound_open,
+            max_deprecated,
+            max_seasonal,
             max_missing_ops,
             rows,
         };
         report.verify_ceilings()?;
         Ok(report)
+    }
+
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        writeln!(out, "# tracked_systems: {}", self.rows.len()).expect("write");
+        writeln!(
+            out,
+            "# max_unbound_needed: {}",
+            self.count_status(ParticleStatus::UnboundNeeded)
+        )
+        .expect("write");
+        writeln!(
+            out,
+            "# max_unbound_open: {}",
+            self.count_status(ParticleStatus::UnboundOpen)
+        )
+        .expect("write");
+        writeln!(
+            out,
+            "# max_deprecated: {}",
+            self.count_status(ParticleStatus::Deprecated)
+        )
+        .expect("write");
+        writeln!(
+            out,
+            "# max_seasonal: {}",
+            self.count_status(ParticleStatus::Seasonal)
+        )
+        .expect("write");
+        writeln!(out, "# max_missing_ops: {}", self.count_missing_ops()).expect("write");
+        for (system, row) in &self.rows {
+            writeln!(
+                out,
+                "{system}\t{}\t{}\t{}",
+                row.status.as_str(),
+                row.support.format_tsv(),
+                row.owner_or_reason
+            )
+            .expect("write");
+        }
+        out
     }
 
     pub fn count_status(&self, status: ParticleStatus) -> usize {
@@ -325,6 +405,11 @@ impl ParticleCoverage {
     }
 
     fn verify_ceilings(&self) -> Result<()> {
+        if self.rows.len() != self.tracked_systems {
+            return Err(Error::Invalid(
+                "tracked particle count differs from tracked_systems header",
+            ));
+        }
         if self.count_status(ParticleStatus::UnboundNeeded) != self.max_unbound_needed {
             return Err(Error::Invalid(
                 "unbound_needed count differs from max_unbound_needed ceiling",
@@ -333,6 +418,16 @@ impl ParticleCoverage {
         if self.count_status(ParticleStatus::UnboundOpen) != self.max_unbound_open {
             return Err(Error::Invalid(
                 "unbound_open count differs from max_unbound_open ceiling",
+            ));
+        }
+        if self.count_status(ParticleStatus::Deprecated) != self.max_deprecated {
+            return Err(Error::Invalid(
+                "deprecated count differs from max_deprecated ceiling",
+            ));
+        }
+        if self.count_status(ParticleStatus::Seasonal) != self.max_seasonal {
+            return Err(Error::Invalid(
+                "seasonal count differs from max_seasonal ceiling",
             ));
         }
         if self.count_missing_ops() != self.max_missing_ops {
@@ -378,6 +473,8 @@ impl ParticleCoverage {
         let curr = Self::parse(current)?;
         if curr.max_unbound_needed > prev.max_unbound_needed
             || curr.max_unbound_open > prev.max_unbound_open
+            || curr.max_deprecated > prev.max_deprecated
+            || curr.max_seasonal > prev.max_seasonal
             || curr.max_missing_ops > prev.max_missing_ops
         {
             return Err(Error::Invalid(
@@ -391,6 +488,16 @@ impl ParticleCoverage {
                 .ok_or(Error::Invalid("removed tracked particle from coverage"))?;
             if old.status == ParticleStatus::Bound && new.status != ParticleStatus::Bound {
                 return Err(Error::Invalid("bound particle regressed to unbound"));
+            }
+            if old.status == ParticleStatus::UnboundNeeded
+                && matches!(
+                    new.status,
+                    ParticleStatus::Deprecated | ParticleStatus::Seasonal
+                )
+            {
+                return Err(Error::Invalid(
+                    "unbound_needed particle reclassified as deprecated or seasonal",
+                ));
             }
             if matches!(
                 old.status,

@@ -1,4 +1,4 @@
-# until: protocol_airborne_pose_fact
+# until: ActivityFlags::LEAPING
 # Build 7029 airborne pose overrides verified against live captures: kind, key, optional target (- if none).
 perch_effect	modifier_monkey_king_bounce_perch	ACT_DOTA_MK_TREE_SOAR
 leap_effect	modifier_mirana_leap	mirana_leap

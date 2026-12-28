@@ -850,12 +850,12 @@ impl Bindings {
                         row.line
                     ))
                 })?;
-            let trigger = match Some(edge) {
-                Some("ability") => Trigger::AbilityCast,
-                Some("item") => Trigger::ItemUsed,
-                Some("phase") => Trigger::CastStart,
-                Some("modifier_add") => Trigger::ModifierApplied,
-                Some("modifier_remove") => Trigger::ModifierRemoved,
+            let trigger = match edge {
+                "ability" => Trigger::AbilityCast,
+                "item" => Trigger::ItemUsed,
+                "phase" => Trigger::CastStart,
+                "modifier_add" => Trigger::ModifierApplied,
+                "modifier_remove" => Trigger::ModifierRemoved,
                 _ => {
                     return Err(AudioError::InvalidValue(format!(
                         "replay_6997.tsv:{}: invalid replay edge {edge}",

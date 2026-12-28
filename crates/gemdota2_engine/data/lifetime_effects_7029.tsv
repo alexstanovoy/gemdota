@@ -1,4 +1,4 @@
-# until: protocol_unit_lifetime_fact
+# until: UnitView.lifetime
 # Build 7029 finite unit-lifetime modifiers driving #xp.ShowLifetimeBar (priority order).
 modifier_kill
 modifier_illusion

@@ -136,22 +136,52 @@ ESCAPES = ROOT / "tools/gates/escapes.json"
 UNEXPLAINED_CONSTANTS = ROOT / "tools/gates/unexplained_constants.tsv"
 PARTICLE_COVERAGE_PATH = "crates/gemdota2_cooker/coverage/particles.tsv"
 EFFECTS_TABLE_PATH = "crates/gemdota2_cooker/data/effects_7029.tsv"
+DOTAOSS_PROTO_SRC = ROOT.parent / "dotaoss" / "crates" / "dotaoss_proto" / "src"
 
-# Client workaround TSV tables that must carry `# until: <fact>` and be removed once their
-# authoritative protocol/runtime fact lands. Optional second tuple element scopes the check to
-# rows matching a column marker (used for `visual_lift_7029.tsv`'s parabolic `arc` jump row).
+# Permanent game/audio/coverage data TSVs under `crates/*/data/*.tsv` (NOT client workarounds).
+# Every TSV under `crates/*/data/*.tsv` MUST appear in either `PERMANENT_DATA_TABLES` or
+# `WORKAROUND_TABLES` so new or renamed tables never slip past `workarounds_end`.
+PERMANENT_DATA_TABLES = frozenset({
+    "crates/gemdota2_audio/data/bindings.tsv",
+    "crates/gemdota2_audio/data/edges_6997.tsv",
+    "crates/gemdota2_audio/data/edges_742a.tsv",
+    "crates/gemdota2_audio/data/replay_6997.tsv",
+    "crates/gemdota2_audio/data/talker.tsv",
+    "crates/gemdota2_client/data/unreachable_cues_baseline.tsv",
+    "crates/gemdota2_cooker/data/effects_7029.tsv",
+    "crates/gemdota2_cooker/data/forms_7029.tsv",
+    "crates/gemdota2_engine/data/aims_7029.tsv",
+})
+
+# Client workaround TSV tables that must carry `# until: <dotaoss_proto symbol>` and be removed
+# once that protocol field/variant/flag lands and is populated by `dotaoss_sim`.
+# Optional second tuple element scopes the check to rows containing that cell marker.
 WORKAROUND_TABLES = {
-    "crates/gemdota2_engine/data/latches_7029.tsv": ("protocol_latched_owner", None),
-    "crates/gemdota2_client/data/hero_mimic_7029.tsv": ("protocol_mimic_template", None),
-    "crates/gemdota2_client/data/hidden_body_7029.tsv": ("protocol_hidden_body_flag", None),
-    "crates/gemdota2_client/data/airborne_poses_7029.tsv": ("protocol_airborne_pose_fact", None),
-    "crates/gemdota2_client/data/opaque_invis_7029.tsv": ("protocol_opaque_invis_flag", None),
-    "crates/gemdota2_engine/data/lifetime_effects_7029.tsv": ("protocol_unit_lifetime_fact", None),
-    "crates/gemdota2_cooker/data/measured_7029.tsv": ("protocol_effect_end_fact", None),
-    "crates/gemdota2_engine/data/visual_lift_7029.tsv": ("protocol_leap_arc_z_fact", "arc"),
+    "crates/gemdota2_engine/data/latches_7029.tsv": ("UnitView.host", None),
+    "crates/gemdota2_client/data/hero_mimic_7029.tsv": ("UnitView.visual_template", None),
+    "crates/gemdota2_client/data/hidden_body_7029.tsv": ("StatusFlags::HIDDEN_BODY", None),
+    "crates/gemdota2_client/data/airborne_poses_7029.tsv": ("ActivityFlags::LEAPING", None),
+    "crates/gemdota2_client/data/opaque_invis_7029.tsv": ("StatusFlags::OPAQUE_INVISIBLE", None),
+    "crates/gemdota2_engine/data/lifetime_effects_7029.tsv": ("UnitView.lifetime", None),
+    "crates/gemdota2_cooker/data/measured_7029.tsv": ("EventKind::EffectEnded", None),
+    "crates/gemdota2_engine/data/visual_lift_7029.tsv": ("ForcedView.height", "arc"),
 }
-# Facts whose workaround tables must no longer carry active entries.
-RETIRED_WORKAROUND_FACTS = frozenset()
+
+# Protocol v2 symbols that ALREADY exist in `dotaoss_proto` wire structs/flags, but are not yet
+# populated for every case by `dotaoss_sim`. Any other symbol appearing in `dotaoss_proto` turns
+# `workarounds_end` RED immediately until the workaround table is deleted.
+PARTIALLY_POPULATED_PROTOCOL_FACTS = {
+    "UnitView.host": (
+        "dotaoss_sim populates UnitView.host for Infest/Assimilate, not yet Grimstroke Ink "
+        "Creature / Weaver The Swarm latch offset and pace"
+    ),
+    "StatusFlags::HIDDEN_BODY": (
+        "dotaoss_sim omits HIDDEN_BODY on invulnerable split/dash modifiers in hidden_body_7029.tsv"
+    ),
+    "ForcedView.height": (
+        "dotaoss_sim omits ForcedView parabolic arc elevation for modifier_mirana_leap"
+    ),
+}
 
 # G39: Every WGSL shader anywhere under crates/ must trace to a reviewed
 # Dota 2 7.42a (build 7029) .vcs shader (verified in shaders_vulkan_dir.vpk) or
@@ -1036,7 +1066,7 @@ def no_per_entity_literals(name, path, text):
     prod = strip_cfg_test(text)
     if path == "crates/gemdota2_audio/src/bindings.rs":
         for edge, role in (("add", "Applied"), ("remove", "Removed")):
-            prod = prod.replace(f'Some("modifier_{edge}") => Trigger::Modifier{role},', "", 1)
+            prod = prod.replace(f'"modifier_{edge}" => Trigger::Modifier{role},', "", 1)
     forbid(
         path,
         prod,
@@ -1622,10 +1652,238 @@ def cooker_isolation_manifest(package, has_build_rs=False):
                     )
 
 
+def _mask_rust_strings_and_comments(text):
+    """Replace Rust comments and string/char literals with spaces while preserving newlines."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "*":
+            depth = 1
+            out.append("  ")
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    out.append("  ")
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    out.append("  ")
+                    i += 2
+                else:
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+        elif ch == '"' or (ch in ("b", "r") and nxt in ('"', "#")):
+            end = _skip_rust_string(text, i)
+            if end is not None and end > i:
+                out.extend("\n" if c == "\n" else " " for c in text[i:end])
+                i = end
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _strip_impl_block(text, header_re):
+    """Replace any matching `impl ... { ... }` block body with spaces (preserving line numbers)."""
+    out = list(text)
+    for m in re.finditer(header_re, text):
+        brace = text.find("{", m.end() - 1)
+        if brace < 0:
+            continue
+        depth = 0
+        i = brace
+        while i < len(text):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    for k in range(brace, i + 1):
+                        if out[k] != "\n":
+                            out[k] = " "
+                    break
+            i += 1
+    return "".join(out)
+
+
+def _prev_rust_expr(text, pos):
+    """Return `(kind, name)` describing the expression immediately before `pos`."""
+    i = pos - 1
+    while i >= 0 and text[i].isspace():
+        i -= 1
+    if i < 0:
+        return ("none", "")
+    if text[i] == "?":
+        return ("try", "?")
+    if text[i] == "]":
+        return ("bracket", "[]")
+    if text[i] in ")}":
+        close_ch = text[i]
+        open_ch = "(" if close_ch == ")" else "{"
+        depth = 0
+        j = i
+        while j >= 0:
+            if text[j] == close_ch:
+                depth += 1
+            elif text[j] == open_ch:
+                depth -= 1
+                if depth == 0:
+                    break
+            j -= 1
+        if close_ch == "}":
+            return ("block", "{}")
+        end = j - 1
+        while end >= 0 and text[end].isspace():
+            end -= 1
+        if end >= 0 and text[end] == ">":
+            d = 0
+            while end >= 0:
+                if text[end] == ">":
+                    d += 1
+                elif text[end] == "<":
+                    d -= 1
+                    if d == 0:
+                        end -= 1
+                        break
+                end -= 1
+            while end >= 0 and (text[end].isspace() or text[end] == ":"):
+                end -= 1
+        k = end
+        while k >= 0 and (text[k].isalnum() or text[k] in "_:"):
+            k -= 1
+        ident = text[k + 1 : end + 1]
+        if k >= 0 and text[k] == ".":
+            return ("method", "." + ident)
+        if "::" in ident:
+            return ("assoc", ident)
+        return ("call", ident)
+    k = i
+    while k >= 0 and (text[k].isalnum() or text[k] in "_:"):
+        k -= 1
+    ident = text[k + 1 : i + 1]
+    if k >= 0 and text[k] == ".":
+        return ("field", "." + ident)
+    return ("ident", ident)
+
+
+# Reviewed `cook_is_loud` exceptions: pure scalar/slice conversions that return `Result`
+# without reading or parsing assets, plus known `Option`-returning methods/helpers.
+_COOK_SAFE_SCALAR_RESULTS = frozenset({
+    ".parse",
+    ".try_into",
+    ".binary_search",
+    ".binary_search_by_key",
+    "u8::try_from",
+    "u16::try_from",
+    "u32::try_from",
+    "u64::try_from",
+    "usize::try_from",
+    "i8::try_from",
+    "i16::try_from",
+    "i32::try_from",
+    "i64::try_from",
+    "isize::try_from",
+    "fixed",
+    "wide",
+    "brads",
+    "Scale::from_q16",
+    "catalog::scale",
+    "q16",
+})
+_COOK_SAFE_OPTION_METHODS = frozenset({
+    ".and_then",
+    ".as_deref",
+    ".as_ref",
+    ".body_mask",
+    ".clone",
+    ".cloned",
+    ".copied",
+    ".entry_raw_bytes",
+    ".field",
+    ".filter",
+    ".find",
+    ".find_map",
+    ".first",
+    ".flag",
+    ".flatten",
+    ".get",
+    ".index",
+    ".last",
+    ".map",
+    ".max",
+    ".min",
+    ".named",
+    ".next",
+    ".nonempty",
+    ".or_else",
+    ".parse",
+    ".pop",
+    ".position",
+    ".reduce",
+    ".remove",
+    ".rsplit_once",
+    ".scalar",
+    ".split_once",
+    ".strip_prefix",
+    ".strip_suffix",
+    ".text",
+    ".trimmed",
+})
+_COOK_SAFE_OPTION_CALLS = frozenset({
+    "entity_f64",
+    "entity_vec3",
+    "eye_bounds",
+    "f64_zone_or_global",
+    "of_class",
+    "parse_entity_bool",
+    "parse_entity_f32",
+    "parse_entity_vec3",
+})
+# File-scoped reviewed exceptions for pure `Option`-returning local helpers and non-asset probes.
+_COOK_FILE_SAFE_CALLS = frozenset({
+    ("crates/gemdota2_cooker/src/catalog.rs", "field"),
+    ("crates/gemdota2_cooker/src/install.rs", "fs::metadata"),
+    ("crates/gemdota2_cooker/src/install.rs", "validate_path"),
+    ("crates/gemdota2_cooker/src/materials.rs", "settled"),
+    ("crates/gemdota2_cooker/src/pings.rs", "size"),
+    ("crates/gemdota2_cooker/src/standing.rs", "whole"),
+    ("crates/gemdota2_cooker/src/textures.rs", "unpadded"),
+    ("crates/gemdota2_cooker/src/world.rs", ".validate"),
+    ("crates/gemdota2_cooker/src/world.rs", "min_x"),
+    ("crates/gemdota2_cooker/src/world.rs", "min_y"),
+    ("crates/gemdota2_cooker/src/world.rs", "max_x"),
+    ("crates/gemdota2_cooker/src/world.rs", "max_y"),
+})
+
+
+_COOK_SAFE_FLATTEN_RECEIVERS = frozenset({
+    ".get",
+    "of_class",
+    "sheets",
+    "times",
+})
+
+
 def cook_is_loud(name, path, text):
-    """Forbid silent asset-read, parse, or import error drops in gemdota2_cooker production code."""
-    if name != "cooker" or "/src/" not in path:
+    """Inverted fail-closed rule: forbid discarding ANY `Result` across `gemdota2_cooker/src`
+    except an explicit, minimal reviewed list of scalar conversions and format/cache probes.
+    """
+    if name != "cooker" or "/src/" not in path or path.endswith("_tests.rs"):
         return
+    # Best-effort pack cache lock/GC housekeeping is not asset cooking.
+    if path == "crates/gemdota2_cooker/src/pack_cache.rs":
+        return
+
     prod = strip_cfg_test(text)
     if path == "crates/gemdota2_cooker/src/models.rs":
         # Optimization-only byte stripper that falls back to unmodified original bytes on mismatch.
@@ -1633,47 +1891,148 @@ def cook_is_loud(name, path, text):
     if path == "crates/gemdota2_cooker/src/panorama.rs":
         # Optimization-only tool-data stripper that falls back to unmodified original bytes.
         prod = strip_fn_body(prod, "without_tool_data")
-    asset_calls = (
-        r"(?:install\s*\.\s*(?:read|world|resource|entities_with_keys|push_fallback_overlay)"
-        r"|plan\s*\.\s*(?:world|particle|model|static_model|material|texture)"
-        r"|cosmetics\s*\.\s*assemble"
-        r"|AnimationSet\s*::\s*read"
-        r"|SequenceGraph\s*::\s*read(?:_lazy)?"
-        r"|ModelRig\s*::\s*read"
-        r"|Model\s*::\s*hitbox_bounds"
-        r"|DotaEnvironment\s*::\s*from_lumps"
-        r"|entity_lumps"
-        r"|parse_ordered(?:_in)?"
-        r"|read_layout(?:_in)?"
-        r"|decode_text"
-        r"|data_of"
-        r"|model_has_animations"
-        r"|fs\s*::\s*read(?:_to_string)?)"
-    )
-    forbid(
-        path,
-        prod,
-        "cook_is_loud: silent Result discard on cooker asset read/parse/import",
-        rf"\blet\s+Ok\s*\([^)]*\)\s*=\s*(?:[A-Za-z0-9_]+::)*{asset_calls}\b",
-    )
-    forbid(
-        path,
-        prod,
-        "cook_is_loud: silent .ok()/.is_err()/.unwrap_or*() on cooker asset read/parse/import",
-        rf"\b{asset_calls}\s*\([^;\n]*?\)\s*\.\s*(?:ok|is_err|unwrap_or|unwrap_or_default)\s*\(",
-    )
-    if path != "crates/gemdota2_cooker/src/textures.rs":
-        forbid(
-            path,
-            prod,
-            "cook_is_loud: silent Resource::parse discard in cooker",
-            r"\blet\s+Ok\s*\([^)]*\)\s*=\s*(?:heatel::)?Resource\s*::\s*parse\b"
-            r"|\bResource\s*::\s*parse\s*\([^;\n]*?\)\s*\.\s*(?:ok|is_err|unwrap_or|unwrap_or_default)\s*\(",
-        )
+    if path == "crates/gemdota2_cooker/src/textures.rs":
+        # Format probe: tries embedded JPEG and VSVG, then falls through to mandatory `VTex::parse?`.
+        prod = strip_fn_body(prod, "texture_with_svg_size")
+    if path == "crates/gemdota2_cooker/src/install.rs":
+        # Layered VPK precedence probe falling through overlays to main archive.
+        prod = _strip_impl_block(prod, r"\bimpl\s+Source\s+for\s+MountSource\b")
+
+    masked = _mask_rust_strings_and_comments(prod)
+
+    def fail(pos, detail):
+        lineno = masked.count("\n", 0, pos) + 1
+        raise SystemExit(f"{path}:{lineno}: cook_is_loud: {detail}")
+
+    # 1. Forbid `.ok()`, `.is_ok()`, `.is_ok_and()`, `.is_err()`, `.is_err_and()` on non-scalar Results.
+    for m in re.finditer(r"\.\s*(ok|is_ok|is_ok_and|is_err|is_err_and)\s*\(", masked):
+        op = m.group(1)
+        kind, recv = _prev_rust_expr(masked, m.start())
+        if recv in _COOK_SAFE_SCALAR_RESULTS or (path, recv) in _COOK_FILE_SAFE_CALLS:
+            continue
+        fail(m.start(), f"silent Result discard via `.{op}()` on `{recv or kind}`")
+
+    # 2. Forbid `let Ok(...) =` and `let Err(...) =` (multi-line & nested parens) on non-scalar Results.
+    for m in re.finditer(r"\blet\s+(Ok|Err)\s*\(", masked):
+        variant = m.group(1)
+        depth = 0
+        i = m.end() - 1
+        while i < len(masked):
+            if masked[i] == "(":
+                depth += 1
+            elif masked[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        while i < len(masked) and masked[i].isspace():
+            i += 1
+        if i >= len(masked) or masked[i] != "=":
+            continue
+        rhs = masked[i + 1 : i + 160].lstrip()
+        if variant == "Ok" and re.match(
+            r"(?:[iu](?:8|16|32|64|size)::try_from\s*\(|\w+\.binary_search(?:_by_key)?\s*\()",
+            rhs,
+        ):
+            continue
+        fail(m.start(), f"silent Result discard via `let {variant}(...) =`")
+
+    # 3. Forbid `Err(...) =>` match arms that swallow errors instead of propagating `Err` or handling NotFound.
+    for m in re.finditer(r"\bErr\s*\(([^)]*)\)(?:\s+if\s+([^=]+?))?\s*=>", masked):
+        guard = (m.group(2) or "").strip()
+        if "ErrorKind::NotFound" in guard:
+            continue
+        if path == "crates/gemdota2_cooker/src/cosmetics.rs" and "heroes.is_empty()" in guard:
+            continue
+        # Scan arm expression until `,` or `}` at depth 0 (or closing `}` of block arm).
+        i = m.end()
+        while i < len(masked) and masked[i].isspace():
+            i += 1
+        arm_start = i
+        if i < len(masked) and masked[i] == "{":
+            depth = 0
+            while i < len(masked):
+                if masked[i] == "{":
+                    depth += 1
+                elif masked[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+        else:
+            depth = 0
+            while i < len(masked):
+                ch = masked[i]
+                if ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    break
+                i += 1
+        arm = masked[arm_start:i]
+        if not re.search(r"\b(?:Err\s*\(|panic!|unreachable!|ExitCode::(?:FAILURE|from))", arm):
+            if path == "crates/gemdota2_cooker/src/plan.rs" and re.search(
+                r"\bSome\s*\(\s*e\.to_string\s*\(\s*\)\s*\)", arm
+            ):
+                continue
+            fail(m.start(), "silent Result discard in `Err(...) =>` match arm")
+
+    # 4. Forbid `let _ = <expr>;` that discards a fallible expression without `?`.
+    for m in re.finditer(r"\blet\s+_\s*=\s*([^;]+);", masked):
+        expr = m.group(1).strip()
+        if expr.endswith("?"):
+            continue
+        if path == "crates/gemdota2_cooker/src/grass.rs" and expr.startswith("["):
+            continue
+        fail(m.start(), f"silent discard via `let _ = {expr[:60]};`")
+
+    # 5. Forbid `.unwrap_or*()`, `.map_or*()`, and `.into_iter().flatten()` on fallible calls.
+    for m in re.finditer(
+        r"\.\s*(unwrap_or_default|unwrap_or_else|unwrap_or|map_or_else|map_or)\s*\(",
+        masked,
+    ):
+        op = m.group(1)
+        kind, recv = _prev_rust_expr(masked, m.start())
+        if kind in ("try", "ident", "field", "block"):
+            continue
+        if kind == "method" and recv in _COOK_SAFE_OPTION_METHODS:
+            continue
+        if kind == "assoc" and recv in _COOK_SAFE_SCALAR_RESULTS:
+            continue
+        if kind == "call" and (
+            recv in _COOK_SAFE_OPTION_CALLS or (path, recv) in _COOK_FILE_SAFE_CALLS
+        ):
+            continue
+        fail(m.start(), f"silent Result discard via `.{op}()` on `{recv or kind}`")
+
+    for m in re.finditer(r"\.\s*into_iter\s*\(\s*\)\s*\.\s*flatten\s*\(", masked):
+        kind, recv = _prev_rust_expr(masked, m.start())
+        if kind == "bracket" or recv in _COOK_SAFE_FLATTEN_RECEIVERS:
+            continue
+        fail(m.start(), f"silent Result discard via `.into_iter().flatten()` on `{recv or kind}`")
+
+
+def _has_explanation_comment(line):
+    """True when `line` carries a `//` comment with actual explanatory text (not empty `//`)."""
+    idx = line.find("//")
+    if idx < 0:
+        return False
+    body = line[idx + 2 :].lstrip("/!").strip()
+    return bool(re.search(r"[A-Za-z0-9]", body))
 
 
 def find_unexplained_constants(path, raw_text):
-    """Find production numeric `const`/`static` definitions lacking a source or rationale comment."""
+    """Find production numeric `const`/`static` definitions lacking a source or rationale comment.
+
+    A constant must carry its own non-empty explanation comment directly above it (ignoring
+    attributes) or inline on its definition line; it never inherits a comment from an earlier
+    constant, and an empty `//` does not count.
+    """
     if (
         "/src/" not in path
         or re.search(r"gemdota2_(testkit|e2e|scratch)/", path)
@@ -1706,14 +2065,13 @@ def find_unexplained_constants(path, raw_text):
         above = i - 1
         while above >= 0 and lines[above].strip().startswith("#["):
             above -= 1
-        said = (above >= 0 and lines[above].strip().startswith("//")) or "//" in line
-        k = above
-        while not said and k >= 0 and re.match(
-            r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+", lines[k]
-        ):
-            k -= 1
-        said = said or (k >= 0 and k != above and lines[k].strip().startswith("//"))
-        if not said:
+        above_ok = (
+            above >= 0
+            and lines[above].strip().startswith("//")
+            and _has_explanation_comment(lines[above])
+        )
+        inline_ok = _has_explanation_comment(line)
+        if not (above_ok or inline_ok):
             unexplained.append((path, match.group(1)))
     return unexplained
 
@@ -1752,9 +2110,78 @@ def numbers_have_reasons(actual_counts, baseline_text):
         )
 
 
-def workarounds_end(tables_by_path, retired_facts=RETIRED_WORKAROUND_FACTS):
-    """Require `# until: <fact>` on every active workaround table and fail once `<fact>` retires."""
-    until_re = re.compile(r"(?m)^#\s*until:\s*([a-z][a-z0-9_]*)(?:\b.*)?$")
+def load_dotaoss_proto_symbols(proto_src_dir=DOTAOSS_PROTO_SRC):
+    """Parse `dotaoss_proto/src/*.rs` and return all public struct fields (`Struct.field`),
+    enum variants (`Enum::Variant`), and associated constants (`Type::CONST`).
+    """
+    proto_dir = Path(proto_src_dir)
+    if not proto_dir.is_dir():
+        raise SystemExit(
+            f"workarounds_end: missing dotaoss_proto source directory at {proto_dir}"
+        )
+    symbols = set()
+    for rs in sorted(proto_dir.glob("*.rs")):
+        text = _mask_rust_strings_and_comments(strip_cfg_test(rs.read_text(encoding="utf-8")))
+
+        def body_slice(start_brace):
+            depth = 0
+            i = start_brace
+            while i < len(text):
+                if text[i] == "{":
+                    depth += 1
+                elif text[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return text[start_brace + 1 : i]
+                i += 1
+            return ""
+
+        for m in re.finditer(r"\bpub\s+struct\s+([A-Z][A-Za-z0-9_]*)\s*\{", text):
+            struct_name = m.group(1)
+            body = body_slice(m.end() - 1)
+            for fm in re.finditer(r"\bpub\s+([a-z][a-z0-9_]*)\s*:", body):
+                symbols.add(f"{struct_name}.{fm.group(1)}")
+
+        for m in re.finditer(r"\bpub\s+enum\s+([A-Z][A-Za-z0-9_]*)\s*\{", text):
+            enum_name = m.group(1)
+            body = body_slice(m.end() - 1)
+            # Only top-level variants inside the enum body (brace depth 0).
+            depth = 0
+            top = []
+            for ch in body:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                elif depth == 0:
+                    top.append(ch)
+            for vm in re.finditer(r"(?:^|,)\s*(?:#\[[^\]]*\]\s*)*([A-Z][A-Za-z0-9_]*)", "".join(top)):
+                symbols.add(f"{enum_name}::{vm.group(1)}")
+
+        for m in re.finditer(r"\bimpl\s+([A-Z][A-Za-z0-9_]*)\s*\{", text):
+            type_name = m.group(1)
+            body = body_slice(m.end() - 1)
+            for cm in re.finditer(r"\bpub\s+const\s+([A-Z][A-Z0-9_]*)\s*:", body):
+                symbols.add(f"{type_name}::{cm.group(1)}")
+
+    return frozenset(symbols)
+
+
+def workarounds_end(
+    tables_by_path,
+    proto_symbols=None,
+    partially_populated=PARTIALLY_POPULATED_PROTOCOL_FACTS,
+):
+    """Require every `crates/*/data/*.tsv` to be explicitly classified, require `# until: <symbol>`
+    on every active workaround table, and fail closed as soon as `<symbol>` lands in `dotaoss_proto`
+    (unless explicitly documented in `partially_populated`).
+    """
+    if proto_symbols is None:
+        proto_symbols = load_dotaoss_proto_symbols()
+
+    until_re = re.compile(
+        r"(?m)^#\s*until:\s*([A-Z][A-Za-z0-9_]*(?:\.[a-z][a-z0-9_]*|::[A-Za-z][A-Za-z0-9_]*))(?:\s.*)?$"
+    )
 
     def active_data_lines(text, marker):
         rows = [
@@ -1764,22 +2191,44 @@ def workarounds_end(tables_by_path, retired_facts=RETIRED_WORKAROUND_FACTS):
         ]
         if marker is None:
             return rows
-        return [row for row in rows if marker in row.split("\t")]
+        return [row for row in rows if marker in [cell.strip() for cell in row.split("\t")]]
 
-    for rel_path, (expected_fact, marker) in WORKAROUND_TABLES.items():
+    # 1. Every TSV under crates/*/data/*.tsv must be explicitly classified as data or workaround.
+    known_tables = PERMANENT_DATA_TABLES | set(WORKAROUND_TABLES)
+    unclassified = sorted(p for p in tables_by_path if p not in known_tables)
+    if unclassified:
+        raise SystemExit(
+            f"workarounds_end: unclassified data table(s) — register in PERMANENT_DATA_TABLES or "
+            f"WORKAROUND_TABLES with `# until:`: {unclassified}"
+        )
+
+    # 2. Every partially-populated exception must exist in dotaoss_proto and have a reason.
+    for sym, reason in sorted(partially_populated.items()):
+        if not reason or not reason.strip():
+            raise SystemExit(
+                f"workarounds_end: PARTIALLY_POPULATED_PROTOCOL_FACTS[{sym!r}] missing reason"
+            )
+        if sym not in proto_symbols:
+            raise SystemExit(
+                f"workarounds_end: PARTIALLY_POPULATED_PROTOCOL_FACTS symbol `{sym}` does not "
+                "exist in dotaoss_proto"
+            )
+
+    # 3. Enforce `# until: <symbol>` headers and fail when a symbol lands in `dotaoss_proto`.
+    for rel_path, (expected_sym, marker) in WORKAROUND_TABLES.items():
         text = tables_by_path.get(rel_path)
         active = active_data_lines(text, marker) if text is not None else []
         if not active:
             continue
         declared = until_re.findall(text)
-        if expected_fact not in declared:
+        if expected_sym not in declared:
             raise SystemExit(
-                f"{rel_path}: workarounds_end requires `# until: {expected_fact}` header"
+                f"{rel_path}: workarounds_end requires `# until: {expected_sym}` header"
             )
-        if expected_fact in retired_facts:
+        if expected_sym in proto_symbols and expected_sym not in partially_populated:
             raise SystemExit(
-                f"{rel_path}: workarounds_end fact `{expected_fact}` is retired; "
-                "remove the workaround rows"
+                f"{rel_path}: workarounds_end protocol symbol `{expected_sym}` now exists in "
+                "dotaoss_proto; retire the workaround rows"
             )
 
     for rel_path, text in sorted(tables_by_path.items()):
@@ -1792,31 +2241,41 @@ def workarounds_end(tables_by_path, retired_facts=RETIRED_WORKAROUND_FACTS):
         active = active_data_lines(text, marker)
         if not active:
             continue
-        for fact in declared:
-            if fact in retired_facts:
+        for sym in declared:
+            if sym in proto_symbols and sym not in partially_populated:
                 raise SystemExit(
-                    f"{rel_path}: workarounds_end fact `{fact}` is retired; "
-                    "remove the workaround table"
+                    f"{rel_path}: workarounds_end protocol symbol `{sym}` now exists in "
+                    "dotaoss_proto; retire the workaround table"
                 )
 
 
 def particle_coverage_table(report_text, effects_text, constants_text):
     """Validate `coverage/particles.tsv` against runtime bindings and monotonic ceilings."""
+    ceiling_keys = (
+        "tracked_systems",
+        "max_unbound_needed",
+        "max_unbound_open",
+        "max_deprecated",
+        "max_seasonal",
+        "max_missing_ops",
+    )
     ceilings = {}
     for line in report_text.splitlines():
         trimmed = line.strip()
-        for key in ("max_unbound_needed", "max_unbound_open", "max_missing_ops"):
+        for key in ceiling_keys:
             prefix = f"# {key}:"
             if trimmed.startswith(prefix):
                 try:
-                    ceilings[key] = int(trimmed[len(prefix):].strip())
+                    ceilings[key] = int(trimmed[len(prefix) :].strip())
                 except ValueError as err:
                     raise SystemExit(
                         f"{PARTICLE_COVERAGE_PATH}: particle_coverage invalid {key} header"
                     ) from err
-    for key in ("max_unbound_needed", "max_unbound_open", "max_missing_ops"):
+    for key in ceiling_keys:
         if key not in ceilings:
-            raise SystemExit(f"{PARTICLE_COVERAGE_PATH}: particle_coverage missing `# {key}:` header")
+            raise SystemExit(
+                f"{PARTICLE_COVERAGE_PATH}: particle_coverage missing `# {key}:` header"
+            )
 
     valid_statuses = {"bound", "unbound_needed", "unbound_open", "deprecated", "seasonal"}
     rows = {}
@@ -1847,20 +2306,25 @@ def particle_coverage_table(report_text, effects_text, constants_text):
                 f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage invalid status `{status}`"
             )
         if support != "playable":
-            if not support.startswith("missing_ops:") or not support[len("missing_ops:"):].strip():
+            if not support.startswith("missing_ops:") or not support[len("missing_ops:") :].strip():
                 raise SystemExit(
                     f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage invalid support `{support}`"
                 )
             missing_ops_count += 1
-        if not reason.strip():
+        if not reason.strip() or reason.strip() == "needs_triage":
             raise SystemExit(
-                f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage empty owner_or_reason"
+                f"{PARTICLE_COVERAGE_PATH}:{lineno}: particle_coverage empty or placeholder owner_or_reason"
             )
         rows[system] = status
         counts[status] += 1
 
     if not rows:
         raise SystemExit(f"{PARTICLE_COVERAGE_PATH}: particle_coverage table is empty")
+    if len(rows) != ceilings["tracked_systems"]:
+        raise SystemExit(
+            f"{PARTICLE_COVERAGE_PATH}: particle_coverage tracked_systems mismatch "
+            f"({len(rows)} != {ceilings['tracked_systems']})"
+        )
 
     bound_runtime = set()
     for raw in effects_text.splitlines():
@@ -1889,6 +2353,8 @@ def particle_coverage_table(report_text, effects_text, constants_text):
     for key, actual_val in (
         ("max_unbound_needed", counts["unbound_needed"]),
         ("max_unbound_open", counts["unbound_open"]),
+        ("max_deprecated", counts["deprecated"]),
+        ("max_seasonal", counts["seasonal"]),
         ("max_missing_ops", missing_ops_count),
     ):
         if actual_val > ceilings[key]:
@@ -1956,7 +2422,7 @@ def runtime_keys(path, text):
     # name a concrete modifier. Keep registration and lookup sites covered.
     if path == "crates/gemdota2_audio/src/bindings.rs":
         for edge, role in (("add", "Applied"), ("remove", "Removed")):
-            text = text.replace(f'Some("modifier_{edge}") => Trigger::Modifier{role},', "", 1)
+            text = text.replace(f'"modifier_{edge}" => Trigger::Modifier{role},', "", 1)
     forbid(path, text, "G2 runtime special case",
            r'"(?:npc_dota_|modifier_|particles/units/)|\b(?:AbilityId|EffectId)::[A-Z]')
 

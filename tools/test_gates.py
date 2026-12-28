@@ -74,7 +74,7 @@ class Gates(unittest.TestCase):
     def test_modifier_edge_labels_are_not_registry_keys(self):
         path = "crates/gemdota2_audio/src/bindings.rs"
         for edge, role in (("add", "Applied"), ("remove", "Removed")):
-            label = f'Some("modifier_{edge}") => Trigger::Modifier{role},'
+            label = f'"modifier_{edge}" => Trigger::Modifier{role},'
             gates.runtime_keys(path, label)
             for name, text in [(path, label + ' "modifier_silence"'),
                                ("engine.rs", label), (path, '"modifier_add"')]:
@@ -1269,6 +1269,7 @@ class Gates(unittest.TestCase):
             "let rig = heatel::model::ModelRig::read(&resource)?;\n"
             "let appearance = cosmetics.assemble(&install, template, &[], &mut plan)?;\n"
             "let overview = parse_ordered(raw)?;\n"
+            "let n = text.parse::<u32>().ok();\n"
             "#[cfg(test)]\nmod tests { fn ok() { let _ = install.read(p).ok(); } }\n"
         )
         gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", good)
@@ -1285,15 +1286,28 @@ class Gates(unittest.TestCase):
             "let Ok(layout) = read_layout_in(&bytes, &mut budget) else { continue; };",
             "let Ok(resource) = Resource::parse(&bytes) else { return Default::default(); };",
             "let has = model_has_animations(install, path).unwrap_or(false);",
+            "install.resource(raw, |r| Ok(SequenceGraph::read_lazy(r).is_ok_and(|g| g.sequences().count() > 1))).unwrap_or(false);",
+            "let bytes = install.read(path).unwrap_or_else(|_| Vec::new());",
+            "let n = install.read(path).map_or(0, |b| b.len());",
+            "if install.read(path).is_ok() {}",
+            "if let Err(_) = plan.model(&name, class) { continue; }",
+            "let _ = plan.model(&name, class);",
+            "let b = match install.read(path) { Ok(b) => b, Err(_) => return Ok(()) };",
+            "let b = install.read(\n    &format!(\"{x}\"),\n).ok();",
+            "let Ok((a, b)) = plan.world(path) else { continue; };",
+            "for lump in entity_lumps(install, p).into_iter().flatten() {}",
+            "let cooked = transcode_vsnd_wav(&raw).ok().flatten().unwrap_or(raw);",
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "cook_is_loud"):
                 gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", bad)
 
     def test_numbers_have_reasons_ratchets_unexplained_constants(self):
         src = (
-            "// Documented group\n"
+            "// Documented first\n"
             "const EXPLAINED_A: u32 = 10;\n"
-            "const EXPLAINED_B: u32 = 20;\n"
+            "const INHERITED_NOT_EXPLAINED: u32 = 20;\n"
+            "//\n"
+            "const EMPTY_COMMENT: u32 = 30;\n"
             "const INLINE: f32 = 3.5; // inline explanation\n"
             "const STR_ONLY: &str = \"v1\";\n"
             "\n"
@@ -1302,13 +1316,25 @@ class Gates(unittest.TestCase):
             "mod tests { const TEST_ONLY: u32 = 99; }\n"
         )
         found = gates.find_unexplained_constants("crates/gemdota2_client/src/lib.rs", src)
-        self.assertEqual(found, [("crates/gemdota2_client/src/lib.rs", "MYSTERY")])
+        self.assertEqual(
+            found,
+            [
+                ("crates/gemdota2_client/src/lib.rs", "INHERITED_NOT_EXPLAINED"),
+                ("crates/gemdota2_client/src/lib.rs", "EMPTY_COMMENT"),
+                ("crates/gemdota2_client/src/lib.rs", "MYSTERY"),
+            ],
+        )
         # Test/bench crates and tests are excluded.
         self.assertEqual(
             gates.find_unexplained_constants("crates/gemdota2_testkit/src/lib.rs", src),
             [],
         )
-        baseline = "# file\tname\ncrates/gemdota2_client/src/lib.rs\tMYSTERY\n"
+        baseline = (
+            "# file\tname\n"
+            "crates/gemdota2_client/src/lib.rs\tINHERITED_NOT_EXPLAINED\n"
+            "crates/gemdota2_client/src/lib.rs\tEMPTY_COMMENT\n"
+            "crates/gemdota2_client/src/lib.rs\tMYSTERY\n"
+        )
         gates.numbers_have_reasons(gates.collections.Counter(found), baseline)
         # Adding a new unexplained constant fails closed.
         with self.assertRaisesRegex(SystemExit, "numbers_have_reasons.*new numeric"):
@@ -1322,45 +1348,76 @@ class Gates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "numbers_have_reasons.*stale"):
             gates.numbers_have_reasons(gates.collections.Counter(), baseline)
 
-    def test_workarounds_end_requires_until_headers_and_enforces_retirement(self):
+    def test_workarounds_end_requires_until_headers_and_binds_to_dotaoss_proto(self):
+        proto_syms = frozenset({
+            "UnitView.host",
+            "StatusFlags::HIDDEN_BODY",
+            "ForcedView.height",
+        })
         tables = {
             rel: (
-                f"# until: {fact}\n"
+                f"# until: {sym}\n"
                 + ("row\t187\tarc\n" if marker == "arc" else "row\t1\n")
             )
-            for rel, (fact, marker) in gates.WORKAROUND_TABLES.items()
+            for rel, (sym, marker) in gates.WORKAROUND_TABLES.items()
         }
-        gates.workarounds_end(tables, retired_facts=frozenset())
+        gates.workarounds_end(tables, proto_symbols=proto_syms)
 
         # Removing `# until:` from any workaround table fails closed.
         missing_header = dict(tables)
         missing_header["crates/gemdota2_engine/data/latches_7029.tsv"] = "row\t1\n"
-        with self.assertRaisesRegex(SystemExit, "workarounds_end.*missing|requires"):
-            gates.workarounds_end(missing_header, retired_facts=frozenset())
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*requires"):
+            gates.workarounds_end(missing_header, proto_symbols=proto_syms)
 
-        # Retiring a fact fails while the workaround table still carries active rows.
-        with self.assertRaisesRegex(SystemExit, "workarounds_end.*retired"):
-            gates.workarounds_end(tables, retired_facts=frozenset({"protocol_latched_owner"}))
+        # Adding an unclassified table or renaming a workaround table fails closed.
+        renamed = dict(tables)
+        renamed["crates/gemdota2_engine/data/latches_7030.tsv"] = renamed.pop(
+            "crates/gemdota2_engine/data/latches_7029.tsv"
+        )
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*unclassified"):
+            gates.workarounds_end(renamed, proto_symbols=proto_syms)
 
-        # Once the table is emptied/removed, the retired fact passes cleanly.
+        # Trailing whitespace on the `arc` cell must NOT bypass header enforcement.
+        trailing_arc = dict(tables)
+        trailing_arc["crates/gemdota2_engine/data/visual_lift_7029.tsv"] = "row\t187\tarc \n"
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*requires"):
+            gates.workarounds_end(trailing_arc, proto_symbols=proto_syms)
+
+        # Landing a new protocol symbol in `dotaoss_proto` immediately turns the gate RED.
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*now exists in dotaoss_proto"):
+            gates.workarounds_end(
+                tables,
+                proto_symbols=proto_syms | {"UnitView.visual_template"},
+            )
+
+        # Once the workaround table is emptied/removed, the landed symbol passes cleanly.
         cleaned = dict(tables)
-        cleaned.pop("crates/gemdota2_engine/data/latches_7029.tsv")
-        gates.workarounds_end(cleaned, retired_facts=frozenset({"protocol_latched_owner"}))
+        cleaned.pop("crates/gemdota2_client/data/hero_mimic_7029.tsv")
+        gates.workarounds_end(
+            cleaned,
+            proto_symbols=proto_syms | {"UnitView.visual_template"},
+        )
 
-        # Retiring `protocol_leap_arc_z_fact` fails while an `arc` row stays in visual_lift_7029.tsv
-        # and passes once only non-arc rows remain.
-        with self.assertRaisesRegex(SystemExit, "workarounds_end.*retired"):
-            gates.workarounds_end(tables, retired_facts=frozenset({"protocol_leap_arc_z_fact"}))
+        # Removing a symbol from PARTIALLY_POPULATED_PROTOCOL_FACTS fails while rows remain.
+        fewer_partial = {
+            k: v for k, v in gates.PARTIALLY_POPULATED_PROTOCOL_FACTS.items()
+            if k != "ForcedView.height"
+        }
+        with self.assertRaisesRegex(SystemExit, "workarounds_end.*now exists in dotaoss_proto"):
+            gates.workarounds_end(tables, proto_symbols=proto_syms, partially_populated=fewer_partial)
         no_arc = dict(tables)
         no_arc["crates/gemdota2_engine/data/visual_lift_7029.tsv"] = "perch\t192\t350\n"
-        gates.workarounds_end(no_arc, retired_facts=frozenset({"protocol_leap_arc_z_fact"}))
+        gates.workarounds_end(no_arc, proto_symbols=proto_syms, partially_populated=fewer_partial)
 
     def test_particle_coverage_table_enforces_bindings_and_ratchet(self):
         effects = "cast\ta\ta\tparticles/a.vpcf\tout\t0=caster\t1\n"
         constants = 'pub const RING: &str = "particles/ring.vpcf";\n'
         good = (
+            "# tracked_systems: 3\n"
             "# max_unbound_needed: 1\n"
             "# max_unbound_open: 0\n"
+            "# max_deprecated: 0\n"
+            "# max_seasonal: 0\n"
             "# max_missing_ops: 1\n"
             "particles/a.vpcf\tbound\tplayable\teffects_7029: a cast\n"
             "particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast\n"
@@ -1378,15 +1435,32 @@ class Gates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "particle_coverage.*exceeded"):
             gates.particle_coverage_table(too_many, effects, constants)
 
+        # Deleting a row while lowering max_unbound_needed fails tracked_systems.
+        deleted = good.replace("# max_unbound_needed: 1", "# max_unbound_needed: 0").replace(
+            "# max_missing_ops: 1", "# max_missing_ops: 0"
+        ).replace("particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast\n", "")
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*tracked_systems"):
+            gates.particle_coverage_table(deleted, effects, constants)
+
+        # Relabeling unbound_needed to deprecated fails max_deprecated.
+        relabelled = good.replace("# max_unbound_needed: 1", "# max_unbound_needed: 0").replace(
+            "\tunbound_needed\t", "\tdeprecated\t"
+        )
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*max_deprecated exceeded"):
+            gates.particle_coverage_table(relabelled, effects, constants)
+
         # Loose ceiling after binding forces tightening.
         loose = good.replace("# max_unbound_open: 0", "# max_unbound_open: 1")
         with self.assertRaisesRegex(SystemExit, "particle_coverage.*tighten"):
             gates.particle_coverage_table(loose, effects, constants)
 
-        # Empty reason fails closed.
+        # Empty or placeholder reason fails closed.
         empty_reason = good.replace("\tb cast\n", "\t\n")
-        with self.assertRaisesRegex(SystemExit, "particle_coverage.*empty owner_or_reason"):
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*empty or placeholder"):
             gates.particle_coverage_table(empty_reason, effects, constants)
+        placeholder_reason = good.replace("\tb cast\n", "\tneeds_triage\n")
+        with self.assertRaisesRegex(SystemExit, "particle_coverage.*empty or placeholder"):
+            gates.particle_coverage_table(placeholder_reason, effects, constants)
 
     def test_a_colour_is_that_of_the_call_after_the_name_and_not_the_nearest_to_it(self):
         write = lambda rgba: b"\xc7\x85\x4c\xff\xff\xff" + bytes(rgba)

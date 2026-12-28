@@ -1,4 +1,4 @@
-# until: protocol_mimic_template
+# until: UnitView.visual_template
 # Build 7029 hero-mimic modifiers whose visual body, hitboxes, and 3D HUD portrait follow the
 # copied hero's template while HUD name, overhead plate, and minimap icon stay on the caster.
 # kind	key
