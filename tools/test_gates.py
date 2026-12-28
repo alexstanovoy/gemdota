@@ -1261,6 +1261,34 @@ class Gates(unittest.TestCase):
         with patch.object(gates, "public_notes", scan), self.assertRaisesRegex(SystemExit, "scanned them all"):
             gates.sources()
 
+    def test_cook_is_loud_rejects_silent_asset_drops_in_cooker(self):
+        good = (
+            "let bytes = install.read(path)?;\n"
+            "let resource = Resource::parse(&bytes)?;\n"
+            "let set = AnimationSet::read(&resource)?;\n"
+            "let rig = heatel::model::ModelRig::read(&resource)?;\n"
+            "let appearance = cosmetics.assemble(&install, template, &[], &mut plan)?;\n"
+            "let overview = parse_ordered(raw)?;\n"
+            "#[cfg(test)]\nmod tests { fn ok() { let _ = install.read(p).ok(); } }\n"
+        )
+        gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", good)
+        gates.cook_is_loud("client", "crates/gemdota2_client/src/lib.rs", "let _ = install.read(p).ok();")
+        for bad in (
+            "if let Ok(app) = cosmetics.assemble(&install, tpl, &[], &mut plan) {}",
+            "let Ok(set) = AnimationSet::read(&res) else { return Ok(default); };",
+            "let bytes = install.read(path).ok()?;",
+            "let bytes = fs::read(&path).ok();",
+            "if install.push_fallback_overlay(&vpk).is_err() { continue; }",
+            "let Ok(world_link) = plan.world(&world_path) else { continue; };",
+            "let Ok(lumps) = entity_lumps(install, world_path) else { return Ok(None); };",
+            "if let Ok(tree) = parse_ordered(raw) {}",
+            "let Ok(layout) = read_layout_in(&bytes, &mut budget) else { continue; };",
+            "let Ok(resource) = Resource::parse(&bytes) else { return Default::default(); };",
+            "let has = model_has_animations(install, path).unwrap_or(false);",
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "cook_is_loud"):
+                gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", bad)
+
     def test_a_colour_is_that_of_the_call_after_the_name_and_not_the_nearest_to_it(self):
         write = lambda rgba: b"\xc7\x85\x4c\xff\xff\xff" + bytes(rgba)
         name = b"\x48\x8d\x35\x00\x00\x00\x00"

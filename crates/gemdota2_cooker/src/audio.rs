@@ -566,10 +566,15 @@ fn model_sounds(install: &Install, model: &str) -> Result<Markers> {
         return Ok(Markers::default());
     }
     let bytes = install.read(&path)?;
-    // A static prop has no sequences to name a sound.
-    let Ok(set) = AnimationSet::read(&Resource::parse(&bytes)?) else {
-        return Ok(Markers::default());
-    };
+    // A static prop returns an empty AnimationSet; malformed models fail explicitly.
+    let resource = Resource::parse(&bytes).map_err(|source| Error::Import {
+        path: path.clone(),
+        source: Box::new(source.into()),
+    })?;
+    let set = AnimationSet::read(&resource).map_err(|source| Error::Import {
+        path,
+        source: Box::new(source.into()),
+    })?;
     let sounds = |clip: &AnimationInfo| -> BTreeSet<String> {
         let names = clip.events.iter().filter_map(marker_sound);
         names.map(str::to_owned).collect()

@@ -20,23 +20,35 @@ pub(super) struct MapOverview {
 }
 
 /// Parse a Source 2 overview definition (`resource/overviews/<map>.txt`).
-pub(super) fn parse_overview(bytes: &[u8]) -> Option<MapOverview> {
-    let text = decode_text(bytes).ok()?;
-    let root = parse_ordered(&text).ok()?;
-    let (_, block) = root.children().first()?;
-    let pos_x = block.trimmed("pos_x")?.parse::<i32>().ok()?;
-    let pos_y = block.trimmed("pos_y")?.parse::<i32>().ok()?;
-    let scale = block.trimmed("scale")?.parse::<f32>().ok()?;
-    if !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
+pub(super) fn parse_overview(bytes: &[u8]) -> Result<MapOverview> {
+    let text = decode_text(bytes)?;
+    let root = parse_ordered(&text)?;
+    let (_, block) = root
+        .children()
+        .first()
+        .ok_or(Error::Invalid("map overview root"))?;
+    let pos_x = block
+        .trimmed("pos_x")
+        .and_then(|s| s.parse::<i32>().ok())
+        .ok_or(Error::Invalid("map overview pos_x"))?;
+    let pos_y = block
+        .trimmed("pos_y")
+        .and_then(|s| s.parse::<i32>().ok())
+        .ok_or(Error::Invalid("map overview pos_y"))?;
+    let scale = block
+        .trimmed("scale")
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|scale| scale.is_finite() && *scale > 0.0)
+        .ok_or(Error::Invalid("map overview scale"))?;
     // Standard Source 2 overview texture spans `1024 * scale` (`2^10 * scale`) world units.
-    let span = fixed(scale, 10).ok()?;
+    let span = fixed(scale, 10)?;
     if span <= 0 {
-        return None;
+        return Err(Error::Invalid("map overview span"));
     }
-    let min_y = pos_y.checked_sub(span)?;
-    Some(MapOverview {
+    let min_y = pos_y
+        .checked_sub(span)
+        .ok_or(Error::Invalid("map overview min_y"))?;
+    Ok(MapOverview {
         material: block.nonempty("material").map(str::to_owned),
         simple_material: block.nonempty("simple_material").map(str::to_owned),
         source_bounds: [pos_x, min_y, span, span],

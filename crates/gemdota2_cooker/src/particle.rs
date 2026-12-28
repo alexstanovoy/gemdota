@@ -286,7 +286,7 @@ fn check_path_node(
         };
         let mut child_available = available.clone();
         if !child_written.is_empty() {
-            let group = child_group_id(install, child_ref).unwrap_or(0);
+            let group = child_group_id(install, child_ref)?.unwrap_or(0);
             if let Some(extra) = child_written.get(&group) {
                 child_available.extend(extra);
             }
@@ -305,15 +305,21 @@ fn check_path_node(
     Ok(())
 }
 
-fn child_group_id(install: &Install, child_ref: &str) -> Option<i64> {
+fn child_group_id(install: &Install, child_ref: &str) -> Result<Option<i64>> {
     let compiled_path = compiled(child_ref);
     if !install.contains(&compiled_path) {
-        return None;
+        return Ok(None);
     }
-    let bytes = install.read(&compiled_path).ok()?;
-    let resource = heatel::Resource::parse(&bytes).ok()?;
-    let data = data_of(&resource).ok()?;
-    data.root.get("m_nGroupID").and_then(value_to_i64)
+    let bytes = install.read(&compiled_path)?;
+    let resource = heatel::Resource::parse(&bytes).map_err(|source| Error::Import {
+        path: compiled_path.clone(),
+        source: Box::new(source.into()),
+    })?;
+    let data = data_of(&resource).map_err(|source| Error::Import {
+        path: compiled_path,
+        source: Box::new(source),
+    })?;
+    Ok(data.root.get("m_nGroupID").and_then(value_to_i64))
 }
 
 fn value_to_i64(value: &Value) -> Option<i64> {

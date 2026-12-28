@@ -159,7 +159,7 @@ impl Plan {
         }
         let env = DotaEnvironment::from_lumps(&lumps)?;
         let (lighting, dropped_unknown_lut_ops) = self.cook_lighting(install, &env, &lumps)?;
-        let overview = read_map_overview(install, path, self.overview_for(path));
+        let overview = read_map_overview(install, path, self.overview_for(path))?;
         let resolved = resolve_map_frame(&env, &lumps, Some(&data), overview.as_ref());
         let map_frame = resolved.map(|(frame, _)| frame);
         let heightfield = match resolved.zip(map_name_from_world_path(path)) {
@@ -511,16 +511,29 @@ pub(super) fn read_map_overview(
     install: &Install,
     world_path: &str,
     override_bytes: Option<&[u8]>,
-) -> Option<MapOverview> {
-    if let Some(bytes) = override_bytes
-        && let Some(parsed) = parse_overview(bytes)
-    {
-        return Some(parsed);
+) -> Result<Option<MapOverview>> {
+    if let Some(bytes) = override_bytes {
+        return parse_overview(bytes)
+            .map(Some)
+            .map_err(|source| crate::Error::Import {
+                path: format!("{world_path} overview"),
+                source: Box::new(source),
+            });
     }
-    let map_name = map_name_from_world_path(world_path)?;
+    let Some(map_name) = map_name_from_world_path(world_path) else {
+        return Ok(None);
+    };
     let overview_path = format!("resource/overviews/{map_name}.txt");
-    let bytes = install.read(&overview_path).ok()?;
+    if !install.contains(&overview_path) {
+        return Ok(None);
+    }
+    let bytes = install.read(&overview_path)?;
     parse_overview(&bytes)
+        .map(Some)
+        .map_err(|source| crate::Error::Import {
+            path: overview_path,
+            source: Box::new(source),
+        })
 }
 
 pub(super) fn resolve_map_frame(

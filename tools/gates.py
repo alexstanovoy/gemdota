@@ -1603,6 +1603,56 @@ def cooker_isolation_manifest(package, has_build_rs=False):
                     )
 
 
+def cook_is_loud(name, path, text):
+    """Forbid silent asset-read, parse, or import error drops in gemdota2_cooker production code."""
+    if name != "cooker" or "/src/" not in path:
+        return
+    prod = strip_cfg_test(text)
+    if path == "crates/gemdota2_cooker/src/models.rs":
+        # Optimization-only byte stripper that falls back to unmodified original bytes on mismatch.
+        prod = strip_fn_body(prod, "strip_source_model")
+    if path == "crates/gemdota2_cooker/src/panorama.rs":
+        # Optimization-only tool-data stripper that falls back to unmodified original bytes.
+        prod = strip_fn_body(prod, "without_tool_data")
+    asset_calls = (
+        r"(?:install\s*\.\s*(?:read|world|resource|entities_with_keys|push_fallback_overlay)"
+        r"|plan\s*\.\s*(?:world|particle|model|static_model|material|texture)"
+        r"|cosmetics\s*\.\s*assemble"
+        r"|AnimationSet\s*::\s*read"
+        r"|SequenceGraph\s*::\s*read(?:_lazy)?"
+        r"|ModelRig\s*::\s*read"
+        r"|Model\s*::\s*hitbox_bounds"
+        r"|DotaEnvironment\s*::\s*from_lumps"
+        r"|entity_lumps"
+        r"|parse_ordered(?:_in)?"
+        r"|read_layout(?:_in)?"
+        r"|decode_text"
+        r"|data_of"
+        r"|model_has_animations"
+        r"|fs\s*::\s*read(?:_to_string)?)"
+    )
+    forbid(
+        path,
+        prod,
+        "cook_is_loud: silent Result discard on cooker asset read/parse/import",
+        rf"\blet\s+Ok\s*\([^)]*\)\s*=\s*(?:[A-Za-z0-9_]+::)*{asset_calls}\b",
+    )
+    forbid(
+        path,
+        prod,
+        "cook_is_loud: silent .ok()/.is_err()/.unwrap_or*() on cooker asset read/parse/import",
+        rf"\b{asset_calls}\s*\([^;\n]*?\)\s*\.\s*(?:ok|is_err|unwrap_or|unwrap_or_default)\s*\(",
+    )
+    if path != "crates/gemdota2_cooker/src/textures.rs":
+        forbid(
+            path,
+            prod,
+            "cook_is_loud: silent Resource::parse discard in cooker",
+            r"\blet\s+Ok\s*\([^)]*\)\s*=\s*(?:heatel::)?Resource\s*::\s*parse\b"
+            r"|\bResource\s*::\s*parse\s*\([^;\n]*?\)\s*\.\s*(?:ok|is_err|unwrap_or|unwrap_or_default)\s*\(",
+        )
+
+
 def no_cooker_gameplay_stats(name, path, text):
     """G48: forbid gemdota2_cooker and gemdota2_assets from reading gameplay KV values or unit stats.
 
@@ -1753,6 +1803,7 @@ def sources():
             no_raw_ui_painters(name, path, text)
             no_per_entity_literals(name, path, text)
             no_frame_path_io(path, text)
+            cook_is_loud(name, path, text)
             no_cooker_gameplay_stats(name, path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')

@@ -336,36 +336,60 @@ fn cook_map(
         MapChoice::Demo => {
             let path =
                 game_root.join("dota_addons/hero_demo/resource/overviews/hero_demo_main.txt");
-            fs::read(&path).ok()
+            match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == ErrorKind::NotFound => None,
+                Err(err) => {
+                    return Err(Error::Import {
+                        path: path.display().to_string(),
+                        source: Box::new(err.into()),
+                    });
+                }
+            }
         }
     };
     if let Some(bytes) = loose_overview.clone() {
         plan.set_overview(world_path, bytes);
     }
-    let overview = read_map_overview(install, world_path, loose_overview.as_deref());
+    let overview =
+        read_map_overview(install, world_path, loose_overview.as_deref())?.ok_or_else(|| {
+            Error::Import {
+                path: world_path.to_owned(),
+                source: Box::new(Error::Invalid("missing gameplay map overview")),
+            }
+        })?;
     let world = plan.world(world_path)?;
     let mut water_flow = None;
-    let mut map_frame = None;
-    if let Ok(lumps) = entity_lumps(install, world_path)
-        && let Ok(env) = DotaEnvironment::from_lumps(&lumps)
+    let lumps = entity_lumps(install, world_path).map_err(|source| Error::Import {
+        path: world_path.to_owned(),
+        source: Box::new(source),
+    })?;
+    let env = DotaEnvironment::from_lumps(&lumps).map_err(|source| Error::Import {
+        path: world_path.to_owned(),
+        source: Box::new(source.into()),
+    })?;
+    if let Some(flow) = env
+        .zones
+        .iter()
+        .find_map(|zone| zone.water_flow_map.as_deref())
+        && install.contains_resource(flow)
     {
-        if let Some(flow) = env
-            .zones
-            .iter()
-            .find_map(|zone| zone.water_flow_map.as_deref())
-            && install.contains_resource(flow)
-        {
-            water_flow = Some(plan.texture(flow, Class::World, Role::Data)?);
-        }
-        let world_desc = install.world(world_path).ok();
-        map_frame = resolve_map_frame(&env, &lumps, world_desc.as_ref(), overview.as_ref())
-            .map(|(frame, _)| frame);
+        water_flow = Some(plan.texture(flow, Class::World, Role::Data)?);
     }
-    let [simple, realistic] = match &overview {
-        Some(overview) if include_minimap => {
-            [&overview.simple_material, &overview.material].map(Option::as_deref)
-        }
-        _ => [None; 2],
+    let world_desc = install.world(world_path).map_err(|source| Error::Import {
+        path: world_path.to_owned(),
+        source: Box::new(source),
+    })?;
+    let (frame, _) = resolve_map_frame(&env, &lumps, Some(&world_desc), Some(&overview))
+        .ok_or_else(|| Error::Import {
+            path: world_path.to_owned(),
+            source: Box::new(Error::Invalid("missing gameplay map frame")),
+        })?;
+    let map_frame = Some(frame);
+    let [simple, realistic] = if include_minimap {
+        [&overview.simple_material, &overview.material].map(Option::as_deref)
+    } else {
+        [None; 2]
     };
     let mut picture = |material| schedule_minimap(install, material, plan, digest_files);
     let realistic_minimap = picture(realistic)?;
@@ -375,16 +399,13 @@ fn cook_map(
         MapChoice::Demo => dotaoss_core::DEMO_ID,
     };
     let mut placed_units = Vec::new();
-    if let Some(frame) = map_frame {
-        let lumps = entity_lumps(install, world_path)?;
-        let simulated = partition::map_spawnable_unit_templates(map_id);
-        catalog.worn.extend(worn_effects(&lumps, &simulated));
-        for unit in standing_units(&lumps, &simulated, frame.sim_offset) {
-            if unit.model.is_some() {
-                placed_units.push(unit.placed.clone());
-            }
-            catalog.stand(&unit.placed.name, unit.model);
+    let simulated = partition::map_spawnable_unit_templates(map_id);
+    catalog.worn.extend(worn_effects(&lumps, &simulated));
+    for unit in standing_units(&lumps, &simulated, frame.sim_offset) {
+        if unit.model.is_some() {
+            placed_units.push(unit.placed.clone());
         }
+        catalog.stand(&unit.placed.name, unit.model);
     }
     Ok(Some(MapAssets {
         map_id: map_id.0,
@@ -627,35 +648,34 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         {
             continue;
         }
-        if let Ok(appearance) = cosmetics.assemble(&install, template, &[], &mut plan) {
-            for worn in &appearance.worn_effects {
-                wearable_unit_effects.insert((template.name.clone(), worn.system.path.clone()));
-            }
-            let portrait = appearance.portrait.as_ref();
-            let effect = portrait.and_then(|portrait| portrait.effect.as_ref());
-            let owner_id = pre_owner_id.or_else(|| {
-                (!roots.unit_groups.contains_key(&template.name))
-                    .then(|| {
-                        effect
-                            .and_then(|e| hero_particle_subdir(&e.path))
-                            .and_then(|dir| hero_model_dir_to_id.get(&dir).copied())
-                    })
-                    .flatten()
-            });
-            let link = plan.appearance(appearance)?;
-            appearance_links.insert(template.name.clone(), link);
-            roots
-                .units
-                .entry(template.name.clone())
-                .or_default()
-                .insert(link.id());
-            if let Some(owner_id) = owner_id
-                && let Some(hero_entry) = roots.heroes.get_mut(&owner_id)
-            {
-                hero_entry.summon_templates.insert(template.name.clone());
-            }
-            unit_count += 1;
+        let appearance = cosmetics.assemble(&install, template, &[], &mut plan)?;
+        for worn in &appearance.worn_effects {
+            wearable_unit_effects.insert((template.name.clone(), worn.system.path.clone()));
         }
+        let portrait = appearance.portrait.as_ref();
+        let effect = portrait.and_then(|portrait| portrait.effect.as_ref());
+        let owner_id = pre_owner_id.or_else(|| {
+            (!roots.unit_groups.contains_key(&template.name))
+                .then(|| {
+                    effect
+                        .and_then(|e| hero_particle_subdir(&e.path))
+                        .and_then(|dir| hero_model_dir_to_id.get(&dir).copied())
+                })
+                .flatten()
+        });
+        let link = plan.appearance(appearance)?;
+        appearance_links.insert(template.name.clone(), link);
+        roots
+            .units
+            .entry(template.name.clone())
+            .or_default()
+            .insert(link.id());
+        if let Some(owner_id) = owner_id
+            && let Some(hero_entry) = roots.heroes.get_mut(&owner_id)
+        {
+            hero_entry.summon_templates.insert(template.name.clone());
+        }
+        unit_count += 1;
     }
     let mut form_bindings = Vec::new();
     for form in super::forms::rows()? {
@@ -717,17 +737,24 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut ability_texture_names: BTreeMap<String, String> = BTreeMap::new();
     let mut innate_ability_keys: BTreeSet<String> = BTreeSet::new();
     let mut cook_hero_scripts = Vec::new();
-    let npc_abilities_bytes = install.read("scripts/npc/npc_abilities.txt").ok();
-    if let Some(bytes) = &npc_abilities_bytes
-        && let Ok(raw) = text(bytes)
-        && let Ok(tree) = parse_ordered(raw)
-        && let Some(ab_root) = tree.get("DOTAAbilities")
-    {
-        scan_ability_kv_block(
-            ab_root,
-            &mut ability_texture_names,
-            &mut innate_ability_keys,
-        );
+    const NPC_ABILITIES_PATH: &str = "scripts/npc/npc_abilities.txt";
+    if install.contains(NPC_ABILITIES_PATH) {
+        let bytes = install.read(NPC_ABILITIES_PATH)?;
+        let raw = text(&bytes).map_err(|source| Error::Import {
+            path: NPC_ABILITIES_PATH.to_owned(),
+            source: Box::new(source.into()),
+        })?;
+        let tree = parse_ordered(raw).map_err(|source| Error::Import {
+            path: NPC_ABILITIES_PATH.to_owned(),
+            source: Box::new(source.into()),
+        })?;
+        if let Some(ab_root) = tree.get("DOTAAbilities") {
+            scan_ability_kv_block(
+                ab_root,
+                &mut ability_texture_names,
+                &mut innate_ability_keys,
+            );
+        }
     }
     for hero_name in &selected_heroes {
         let script_path = format!("scripts/npc/heroes/{hero_name}.txt");
@@ -735,9 +762,15 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             continue;
         }
         let bytes = install.read(&script_path)?;
-        if let Ok(raw) = text(&bytes)
-            && let Ok(tree) = parse_ordered(raw)
-            && let Some(block) = tree.get("DOTAHeroes").and_then(|v| v.get(hero_name))
+        let raw = text(&bytes).map_err(|source| Error::Import {
+            path: script_path.clone(),
+            source: Box::new(source.into()),
+        })?;
+        let tree = parse_ordered(raw).map_err(|source| Error::Import {
+            path: script_path.clone(),
+            source: Box::new(source.into()),
+        })?;
+        if let Some(block) = tree.get("DOTAHeroes").and_then(|v| v.get(hero_name))
             && let Some(ab_defs) = block.get("AbilityDefinitions")
         {
             for (ab_name, _) in ab_defs.children() {
@@ -845,7 +878,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             maps: discovered_maps,
             particles: discovered_particles,
             started,
-        } = discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
+        } = discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots)?;
         let mut overlaid_scene_vpks = 0usize;
         for (map_name, dashboard_reachable) in discovered_maps {
             if overlaid_scene_vpks >= 32 {
@@ -856,20 +889,21 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             if !vpk_file.is_file() {
                 continue;
             }
-            if install.push_fallback_overlay(&rel_vpk).is_err() {
-                continue;
-            }
+            install
+                .push_fallback_overlay(&rel_vpk)
+                .map_err(|source| Error::Import {
+                    path: rel_vpk.clone(),
+                    source: Box::new(source),
+                })?;
             overlaid_scene_vpks += 1;
             digest_files.push((rel_vpk, vpk_file));
             let world_path = format!("maps/{map_name}/world.vwrld_c");
             if !install.contains(&world_path) {
                 continue;
             }
-            let Ok(world_link) = plan.world(&world_path) else {
-                continue;
-            };
+            let world_link = plan.world(&world_path)?;
             let (cameras, particles) =
-                extract_scene_world_entities(&install, &world_path, &started, &mut plan);
+                extract_scene_world_entities(&install, &world_path, &started, &mut plan)?;
             let mut scene_roots = BTreeSet::new();
             scene_roots.insert(world_link.id());
             for em in &particles {
@@ -891,9 +925,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             });
         }
         for (particle_path, dashboard_reachable) in discovered_particles {
-            if install.contains_resource(&particle_path)
-                && let Ok(set) = plan.particle(&particle_path, Class::Hero)
-            {
+            if install.contains_resource(&particle_path) {
+                let set = plan.particle(&particle_path, Class::Hero)?;
                 roots
                     .ui_particles
                     .insert(particle_path.clone(), (dashboard_reachable, set.id()));
@@ -998,9 +1031,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         if install.contains("scripts/shops.txt") && install.contains("scripts/npc/items.txt") {
             let shops_bytes = install.read("scripts/shops.txt")?;
             let items_bytes = install.read("scripts/npc/items.txt")?;
-            let neutral_bytes = install
-                .read("scripts/npc/neutral_items.txt")
-                .unwrap_or_default();
+            let neutral_bytes = if install.contains("scripts/npc/neutral_items.txt") {
+                install.read("scripts/npc/neutral_items.txt")?
+            } else {
+                Vec::new()
+            };
             let ids_bytes = install.read("scripts/npc/npc_ability_ids.txt")?;
             shop_catalog =
                 cook_shop_catalog(&shops_bytes, &items_bytes, &neutral_bytes, &ids_bytes)?;
@@ -1335,7 +1370,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let distinct_models: Vec<String> = distinct_models.into_iter().collect();
     let model_facts = in_order(distinct_models, |model| {
         let facts = ModelFacts {
-            geometry: extract_model_combat_geom(&install, &model),
+            geometry: extract_model_combat_geom(&install, &model)?,
             attack_particles: if options.include_particles {
                 attack_animation_particles(&install, &model)?
             } else {
@@ -1973,19 +2008,18 @@ fn discover_panorama_scene_refs(
     install: &Install,
     layouts: &[String],
     layout_roots: &BTreeMap<String, u8>,
-) -> SceneRefs {
+) -> Result<SceneRefs> {
     let mut maps: BTreeMap<String, bool> = BTreeMap::new();
     let mut particles: BTreeMap<String, bool> = BTreeMap::new();
     let mut started = BTreeSet::new();
     for layout_path in layouts {
         let dash = (layout_roots.get(layout_path).copied().unwrap_or(0) & ROOT_DASHBOARD) != 0;
-        let Ok(bytes) = install.read(layout_path) else {
-            continue;
-        };
+        let bytes = install.read(layout_path)?;
         let mut budget = Budget::named("scene_refs");
-        let Ok(layout) = read_layout_in(&bytes, &mut budget) else {
-            continue;
-        };
+        let layout = read_layout_in(&bytes, &mut budget).map_err(|source| Error::Import {
+            path: layout_path.clone(),
+            source: Box::new(source.into()),
+        })?;
         let mut stack: Vec<&PanoramaPanel> = Vec::new();
         if let Some(root) = &layout.root {
             stack.push(root);
@@ -2022,11 +2056,11 @@ fn discover_panorama_scene_refs(
             stack.extend(panel.children.iter());
         }
     }
-    SceneRefs {
+    Ok(SceneRefs {
         maps,
         particles,
         started,
-    }
+    })
 }
 
 fn parse_entity_vec3(entity: &Value, key: &str) -> Option<[f32; 3]> {
@@ -2077,7 +2111,7 @@ fn extract_scene_world_entities(
     world_path: &str,
     started: &BTreeSet<String>,
     plan: &mut Plan,
-) -> (Vec<SceneCamera>, Vec<SceneParticleEmitter>) {
+) -> Result<(Vec<SceneCamera>, Vec<SceneParticleEmitter>)> {
     let mut cameras = Vec::new();
     let mut particles = Vec::new();
     let keys = heatel::world::EntityKeyTable::with_defaults(&[
@@ -2088,9 +2122,12 @@ fn extract_scene_world_entities(
         "start_active",
         "targetname",
     ]);
-    let Ok(lumps) = install.entities_with_keys(world_path, &keys) else {
-        return (cameras, particles);
-    };
+    let lumps = install
+        .entities_with_keys(world_path, &keys)
+        .map_err(|source| Error::Import {
+            path: world_path.to_owned(),
+            source: Box::new(source),
+        })?;
     for lump in lumps {
         for entity in lump.entities {
             let Some(classname) = entity.text("classname") else {
@@ -2146,8 +2183,8 @@ fn extract_scene_world_entities(
                     && install.contains_resource(&effect_path)
                     && particles.len() < 1024
                     && let Some(origin) = parse_entity_vec3(&entity, "origin")
-                    && let Ok(set) = plan.particle(&effect_path, Class::Hero)
                 {
+                    let set = plan.particle(&effect_path, Class::Hero)?;
                     particles.push(SceneParticleEmitter {
                         path: effect_path,
                         set,
@@ -2159,7 +2196,7 @@ fn extract_scene_world_entities(
             }
         }
     }
-    (cameras, particles)
+    Ok((cameras, particles))
 }
 
 /// The particle systems a model's attack animations start.
@@ -2184,7 +2221,7 @@ struct ModelFacts {
     attack_particles: BTreeSet<String>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct ModelCombatGeom {
     attack_attach_z: Option<f32>,
     hitloc_z: Option<f32>,
@@ -2227,21 +2264,32 @@ fn rig_attachment_z(rig: &heatel::model::ModelRig, name: &str) -> Option<f32> {
     (pos[2].is_finite() && pos[2] > 0.0).then_some(pos[2])
 }
 
-fn extract_model_combat_geom(install: &Install, raw_model_path: &str) -> ModelCombatGeom {
+fn extract_model_combat_geom(install: &Install, raw_model_path: &str) -> Result<ModelCombatGeom> {
     let path = compiled(raw_model_path);
-    let Ok(bytes) = install.read(&path) else {
-        return ModelCombatGeom::default();
+    let bytes = install.read(&path).map_err(|source| Error::Import {
+        path: path.clone(),
+        source: Box::new(source),
+    })?;
+    let resource = Resource::parse(&bytes).map_err(|source| Error::Import {
+        path: path.clone(),
+        source: Box::new(source.into()),
+    })?;
+    let rig = heatel::model::ModelRig::read(&resource).map_err(|source| Error::Import {
+        path: path.clone(),
+        source: Box::new(source.into()),
+    })?;
+    let mut out = ModelCombatGeom {
+        attack_attach_z: rig_attachment_z(&rig, "attach_attack1")
+            .or_else(|| rig_attachment_z(&rig, "attach_attack2")),
+        hitloc_z: rig_attachment_z(&rig, "attach_hitloc"),
+        ..ModelCombatGeom::default()
     };
-    let Ok(resource) = Resource::parse(&bytes) else {
-        return ModelCombatGeom::default();
-    };
-    let mut out = ModelCombatGeom::default();
-    if let Ok(rig) = heatel::model::ModelRig::read(&resource) {
-        out.attack_attach_z = rig_attachment_z(&rig, "attach_attack1")
-            .or_else(|| rig_attachment_z(&rig, "attach_attack2"));
-        out.hitloc_z = rig_attachment_z(&rig, "attach_hitloc");
-    }
-    if let Ok(Some([min, max])) = heatel::model::Model::hitbox_bounds(&resource) {
+    if let Some([min, max]) =
+        heatel::model::Model::hitbox_bounds(&resource).map_err(|source| Error::Import {
+            path: path.clone(),
+            source: Box::new(source.into()),
+        })?
+    {
         if max[2].is_finite() && max[2] > 0.0 {
             out.bounds_height = Some(max[2]);
         }
@@ -2254,23 +2302,29 @@ fn extract_model_combat_geom(install: &Install, raw_model_path: &str) -> ModelCo
             out.bounds_radius = Some(rad);
         }
     }
-    out.diagonal = model_diagonal(&resource);
-    out
+    out.diagonal = model_diagonal(&resource).map_err(|source| Error::Import {
+        path,
+        source: Box::new(source),
+    })?;
+    Ok(out)
 }
 
 /// How far apart the corners of the box around all the meshes of a model are.
-fn model_diagonal(resource: &Resource<'_>) -> Option<f32> {
+fn model_diagonal(resource: &Resource<'_>) -> Result<Option<f32>> {
     use super::math::{fadd, fmul, fsub};
     /// No stock model holds a tenth of it beside its vertices.
     const MOST_BYTES: usize = 64 << 20;
     let mut budget = heatel::Budget::with_limit("the boxes of meshes", MOST_BYTES);
     let blocks = resource.kv3_blocks_in(b"MDAT", &mut budget);
     let mut corners: Option<[[f32; 3]; 2]> = None;
-    for mesh in blocks.into_iter().flatten() {
+    for mesh in blocks {
+        let mesh = mesh?;
         let objects = mesh.root.get("m_sceneObjects").and_then(Value::as_array);
         for object in objects.unwrap_or_default() {
             let corner = |key| object.get(key).and_then(Value::f32_array::<3>);
-            let (least, most) = (corner("m_vMinBounds")?, corner("m_vMaxBounds")?);
+            let (Some(least), Some(most)) = (corner("m_vMinBounds"), corner("m_vMaxBounds")) else {
+                return Ok(None);
+            };
             let [low, high] = corners.unwrap_or([least, most]);
             corners = Some([
                 std::array::from_fn(|axis| low[axis].min(least[axis])),
@@ -2278,12 +2332,14 @@ fn model_diagonal(resource: &Resource<'_>) -> Option<f32> {
             ]);
         }
     }
-    let [low, high] = corners?;
+    let Some([low, high]) = corners else {
+        return Ok(None);
+    };
     let sides = low.iter().zip(high);
     let squares = sides.map(|(low, high)| fsub(f64::from(high), f64::from(*low)));
     let squares = squares.map(|side| fmul(side, side));
     let diagonal = libm::sqrt(squares.fold(0.0, fadd)) as f32;
-    (diagonal.is_finite() && diagonal >= 1.0).then_some(diagonal)
+    Ok((diagonal.is_finite() && diagonal >= 1.0).then_some(diagonal))
 }
 
 #[cfg(test)]
@@ -2350,7 +2406,8 @@ mod tests {
             "maps/scenes/home_button/world.vwrld_c",
             &BTreeSet::new(),
             &mut plan,
-        );
+        )
+        .expect("extract home_button scene entities");
         assert_eq!(cameras.len(), 1, "expected shot_camera in home_button.vpk");
         let cam = &cameras[0];
         assert!(
@@ -2402,6 +2459,45 @@ mod tests {
         let started = attack_animation_particles(&install, "models/broken.vmdl");
         let error = started.expect_err("it is no model").to_string();
         assert!(error.contains("models/broken.vmdl"), "{error}");
+
+        let geom = extract_model_combat_geom(&install, "models/broken.vmdl");
+        let geom_err = geom.expect_err("broken model combat geom").to_string();
+        assert!(geom_err.contains("models/broken.vmdl"), "{geom_err}");
+
+        std::fs::create_dir_all(loose.join("resource/overviews")).expect("make overviews dir");
+        std::fs::write(loose.join("resource/overviews/dota.txt"), b"not { valid kv")
+            .expect("write broken overview");
+        let overview = read_map_overview(&install, "maps/dota/world.vwrld_c", None);
+        let overview_err = overview.expect_err("broken overview").to_string();
+        assert!(
+            overview_err.contains("resource/overviews/dota.txt"),
+            "{overview_err}"
+        );
+
+        std::fs::create_dir_all(loose.join("scripts/npc")).expect("make scripts dir");
+        std::fs::write(loose.join("scripts/npc/portraits.txt"), b"\"Broken\" {")
+            .expect("write broken portraits");
+        let portraits_err = Cosmetics::read(&install)
+            .err()
+            .expect("broken portraits.txt must fail loudly")
+            .to_string();
+        assert!(
+            portraits_err.contains("scripts/npc/portraits.txt"),
+            "{portraits_err}"
+        );
+
+        std::fs::create_dir_all(loose.join("panorama/layout")).expect("make layout dir");
+        std::fs::write(loose.join("panorama/layout/broken.vxml_c"), b"not vxml")
+            .expect("write broken layout");
+        let layouts = vec!["panorama/layout/broken.vxml_c".to_owned()];
+        let layout_err = discover_panorama_scene_refs(&install, &layouts, &BTreeMap::new())
+            .err()
+            .expect("broken panorama layout must fail loudly")
+            .to_string();
+        assert!(
+            layout_err.contains("panorama/layout/broken.vxml_c"),
+            "{layout_err}"
+        );
     }
 
     #[test]
@@ -2423,7 +2519,8 @@ mod tests {
             "maps/scenes/home_button/world.vwrld_c",
             &started,
             &mut plan,
-        );
+        )
+        .expect("extract home_button scene entities with started set");
         assert_eq!(cameras[0].name, "shot_camera");
         // The logo has `start_active 0` and is started by the handler of the tab it is on.
         let known = particles.iter().map(|emitter| {
@@ -2455,7 +2552,8 @@ mod tests {
             .with_core(&core_dir)
             .expect("open core");
         let closure = PanoramaClosure::walk(&install).expect("walk panorama closure");
-        let refs = discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
+        let refs = discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots)
+            .expect("discover panorama scene refs");
         assert!(
             refs.maps.contains_key("scenes/hud/autocasting"),
             "Panorama scene discovery must find scenes/hud/autocasting"
@@ -2469,7 +2567,8 @@ mod tests {
             "maps/scenes/hud/autocasting/world.vwrld_c",
             &BTreeSet::new(),
             &mut plan,
-        );
+        )
+        .expect("extract autocasting scene entities");
         assert!(
             cameras.iter().any(|c| c.name == "camera_1"),
             "expected camera_1 in scenes/hud/autocasting"

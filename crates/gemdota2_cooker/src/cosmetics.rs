@@ -188,7 +188,7 @@ const LOADOUT_PORTRAITS_PATH: &str = "scripts/npc/portraits_full_body_loadout.tx
 impl Cosmetics {
     pub fn read(install: &Install) -> Result<Self> {
         let portraits = install.read("scripts/npc/portraits.txt")?;
-        let portrait_extras = scan_portrait_extras(&portraits);
+        let portrait_extras = scan_portrait_extras(&portraits)?;
         let loadout_bytes =
             install
                 .read(LOADOUT_PORTRAITS_PATH)
@@ -1009,20 +1009,25 @@ struct PortraitExtras {
     entries: BTreeMap<String, PortraitExtra>,
 }
 
-fn scan_portrait_extras(bytes: &[u8]) -> PortraitExtras {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return PortraitExtras::default();
-    };
-    let Ok(tree) = parse_ordered(text.trim_start_matches('\u{feff}')) else {
-        return PortraitExtras::default();
-    };
-    let Some((_, root)) = tree
+fn scan_portrait_extras(bytes: &[u8]) -> Result<PortraitExtras> {
+    const PORTRAITS_PATH: &str = "scripts/npc/portraits.txt";
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Import {
+        path: PORTRAITS_PATH.to_owned(),
+        source: Box::new(Error::Invalid("portraits text")),
+    })?;
+    let tree =
+        parse_ordered(text.trim_start_matches('\u{feff}')).map_err(|source| Error::Import {
+            path: PORTRAITS_PATH.to_owned(),
+            source: Box::new(source.into()),
+        })?;
+    let (_, root) = tree
         .children()
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("Portraits"))
-    else {
-        return PortraitExtras::default();
-    };
+        .ok_or_else(|| Error::Import {
+            path: PORTRAITS_PATH.to_owned(),
+            source: Box::new(Error::Invalid("portraits root")),
+        })?;
     let mut out = PortraitExtras::default();
     for (key, value) in root.children() {
         if key.eq_ignore_ascii_case("DefaultActivity")
@@ -1057,7 +1062,7 @@ fn scan_portrait_extras(bytes: &[u8]) -> PortraitExtras {
             out.entries.insert(key.to_ascii_lowercase(), extra);
         }
     }
-    out
+    Ok(out)
 }
 
 fn portrait(
