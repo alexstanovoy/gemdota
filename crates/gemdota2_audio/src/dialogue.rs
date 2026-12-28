@@ -591,26 +591,43 @@ pub(crate) struct Policy {
 
 impl Policy {
     pub fn lookup(concept: &str) -> Self {
-        for row in gemdota2_wire::tsv::rows(include_str!("../data/talker.tsv")) {
-            let Some([name, delay, cooldown, restart, interrupt, exempt, shared]) =
-                row.exact::<7>()
-            else {
-                continue;
+        Self::lookup_in(include_str!("../data/talker.tsv"), concept).expect("valid talker.tsv")
+    }
+
+    fn lookup_in(text: &'static str, concept: &str) -> Result<Self, gemdota2_wire::tsv::TsvError> {
+        use gemdota2_wire::tsv::TsvError;
+        let mut matched = None;
+        for row in gemdota2_wire::tsv::rows(text) {
+            let [name, delay, cooldown, restart, interrupt, exempt, shared] = row
+                .exact::<7>()
+                .ok_or_else(|| TsvError::new("talker.tsv", row.line, "expected 7 columns"))?;
+            let parse_ms = |raw: &str, field: &str| {
+                raw.parse::<u64>()
+                    .map(|ms| ms * 48)
+                    .map_err(|_| TsvError::new("talker.tsv", row.line, format!("invalid {field}")))
             };
-            if !name.eq_ignore_ascii_case(concept) {
-                continue;
-            }
-            let frames = |raw: &str| raw.parse::<u64>().expect("milliseconds") * 48;
-            return Self {
-                delay: frames(delay),
-                cooldown: frames(cooldown),
-                restart: restart == "1",
-                interrupt: interrupt == "1",
-                exempt: exempt == "1",
+            let parse_flag = |raw: &str, field: &str| match raw {
+                "0" => Ok(false),
+                "1" => Ok(true),
+                _ => Err(TsvError::new(
+                    "talker.tsv",
+                    row.line,
+                    format!("invalid {field} flag {raw:?}"),
+                )),
+            };
+            let policy = Self {
+                delay: parse_ms(delay, "delay")?,
+                cooldown: parse_ms(cooldown, "cooldown")?,
+                restart: parse_flag(restart, "restart")?,
+                interrupt: parse_flag(interrupt, "interrupt")?,
+                exempt: parse_flag(exempt, "exempt")?,
                 shared: (shared != "-").then_some(shared),
             };
+            if matched.is_none() && name.eq_ignore_ascii_case(concept) {
+                matched = Some(policy);
+            }
         }
-        Self::default()
+        Ok(matched.unwrap_or_default())
     }
 }
 
@@ -637,5 +654,28 @@ impl History {
         let pauses = self.cooldown.values().chain(self.concepts.values());
         let mut pauses = pauses.chain(&self.mute).copied();
         !self.once.is_empty() || self.nagged.is_some() || pauses.any(future)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn talker_policy_errors_with_file_and_line_on_short_or_invalid_rows() {
+        let err = Policy::lookup_in("# comment\nTLK_DOTA_ATTACK\t0\t3000\n", "TLK_DOTA_ATTACK")
+            .err()
+            .expect("short talker row must error");
+        assert_eq!(err.file, "talker.tsv");
+        assert_eq!(err.line, 2);
+        assert!(err.to_string().contains("talker.tsv:2:"), "{err}");
+
+        let bad_flag = Policy::lookup_in(
+            "TLK_DOTA_ATTACK\t0\t3000\tmaybe\t0\t0\t-\n",
+            "TLK_DOTA_ATTACK",
+        )
+        .err()
+        .expect("invalid flag must error");
+        assert_eq!(bad_flag.line, 1);
     }
 }

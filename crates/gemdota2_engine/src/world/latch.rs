@@ -1,8 +1,9 @@
 //! Units that hold on to another one, as a phantom or a beetle does. A match has such a unit where
 //! its host is, and the game in front of the host, looking back at it. `data/latches_7029.tsv` says
 //! how far in front, and how its model runs there.
-use alloc::vec::Vec;
+use alloc::{format, vec::Vec};
 use dotaoss_proto::{AbilityId, Angle, Fixed, Inflictor, UnitView, Vec2, WorldView};
+use gemdota2_assets::tsv::TsvError;
 
 const TABLE: &str = include_str!("../../data/latches_7029.tsv");
 /// Half a turn.
@@ -38,30 +39,75 @@ pub(super) struct LatchTable(Vec<Entry>);
 
 impl LatchTable {
     pub(super) fn parse() -> Self {
-        let entries = gemdota2_assets::tsv::rows(TABLE)
-            .filter_map(|row| {
-                let [key, distance, modifier, percent] = row.exact::<4>()?;
-                let ability = AbilityId::from_key(key)?;
-                let distance = match distance.strip_prefix('$') {
-                    None => Fixed::from_int(distance.parse().ok()?),
-                    Some(name) => {
-                        let value = dotaoss_core::ability_data(key)?.find(name)?;
-                        let thousandths = value.levels.first()?.0;
-                        Fixed::from_ratio(thousandths, 1_000)
-                    }
-                };
-                let run = percent.parse::<u32>().ok().map(|percent| LatchedRun {
+        Self::parse_table(TABLE).expect("valid latches_7029.tsv")
+    }
+
+    pub(super) fn parse_table(text: &'static str) -> core::result::Result<Self, TsvError> {
+        let mut entries = Vec::new();
+        for row in gemdota2_assets::tsv::rows(text) {
+            let [key, distance, modifier, percent] = row
+                .exact::<4>()
+                .ok_or_else(|| TsvError::new("latches_7029.tsv", row.line, "expected 4 columns"))?;
+            let ability = AbilityId::from_key(key).ok_or_else(|| {
+                TsvError::new(
+                    "latches_7029.tsv",
+                    row.line,
+                    format!("unknown ability {key:?}"),
+                )
+            })?;
+            let distance = match distance.strip_prefix('$') {
+                None => {
+                    let units = distance.parse::<i32>().map_err(|_| {
+                        TsvError::new(
+                            "latches_7029.tsv",
+                            row.line,
+                            format!("invalid distance {distance:?}"),
+                        )
+                    })?;
+                    Fixed::from_int(units)
+                }
+                Some(name) => {
+                    let value = dotaoss_core::ability_data(key)
+                        .and_then(|data| data.find(name))
+                        .and_then(|special| special.levels.first())
+                        .ok_or_else(|| {
+                            TsvError::new(
+                                "latches_7029.tsv",
+                                row.line,
+                                format!("missing ability value {key}.{name}"),
+                            )
+                        })?;
+                    Fixed::from_ratio(value.0, 1_000)
+                }
+            };
+            let run = if modifier == "-" && percent == "-" {
+                None
+            } else if modifier == "-" {
+                return Err(TsvError::new(
+                    "latches_7029.tsv",
+                    row.line,
+                    "percent specified without activity modifier",
+                ));
+            } else {
+                let pct = percent.parse::<u32>().map_err(|_| {
+                    TsvError::new(
+                        "latches_7029.tsv",
+                        row.line,
+                        format!("invalid rate percent {percent:?}"),
+                    )
+                })?;
+                Some(LatchedRun {
                     modifier,
-                    rate_bp: percent * 100,
-                });
-                Some(Entry {
-                    ability,
-                    distance,
-                    run,
+                    rate_bp: pct * 100,
                 })
-            })
-            .collect();
-        Self(entries)
+            };
+            entries.push(Entry {
+                ability,
+                distance,
+                run,
+            });
+        }
+        Ok(Self(entries))
     }
 
     fn row_of(&self, with: Inflictor) -> Option<(Fixed, Option<LatchedRun>)> {

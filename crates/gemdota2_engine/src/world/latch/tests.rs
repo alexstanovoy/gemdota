@@ -182,3 +182,19 @@ fn whom_a_unit_hangs_on_is_known_by_who_cast_the_effect_if_that_is_told() {
     let told = [Some(CASTER), None, Some(STRANGER)].map(held_by);
     assert_eq!(told, [vec!["latched"], vec!["latched"], Vec::new()]);
 }
+
+#[test]
+fn latches_table_errors_with_file_and_line_on_malformed_rows() {
+    let err = LatchTable::parse_table("# comment\nweaver_the_swarm\tbad_num\t-\t-\n")
+        .expect_err("non-numeric distance must error");
+    assert_eq!(err.file, "latches_7029.tsv");
+    assert_eq!(err.line, 2);
+    assert!(
+        alloc::format!("{err}").contains("latches_7029.tsv:2:"),
+        "{err}"
+    );
+
+    let short =
+        LatchTable::parse_table("weaver_the_swarm\t64\n").expect_err("short latch row must error");
+    assert_eq!(short.line, 1);
+}

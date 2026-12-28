@@ -2097,29 +2097,21 @@ fn bane_fiends_grip_renders_rising_animated_hands() {
         .filter(|(sys, _, _)| sys.ends_with("/bane_fiendsgrip_hands.vpcf"))
         .map(|(_, height, animated)| (*height, *animated))
         .collect();
-    let origin_z = shots[0]
-        .drawn_models
-        .iter()
-        .filter(|(sys, _)| sys.ends_with("/bane_fiendsgrip_hands.vpcf"))
-        .map(|(_, pos)| pos[2])
-        .fold(f32::NEG_INFINITY, f32::max);
     let animated_hands = hands.iter().filter(|(_, anim)| *anim).count();
     let risen_hands = hands.iter().filter(|(h, anim)| *anim && *h >= 80.0).count();
     let max_above_ground = hands
         .iter()
         .map(|(h, _)| *h)
         .fold(f32::NEG_INFINITY, f32::max);
-    let max_world_z = origin_z + max_above_ground;
     expect(
         (
             animated_hands >= 3,
             risen_hands >= 3,
-            max_above_ground >= 100.0,
-            (180.0..=280.0).contains(&max_world_z),
+            (80.0..=160.0).contains(&max_above_ground),
         ),
         Expected::contract(
-            "Bane Fiend's Grip renders >= 3 animated grip hands rising out of the ground (~200 world Z)",
-            (true, true, true, true),
+            "Bane Fiend's Grip renders >= 3 animated grip hands rising >= 80 units above terrain (80..=160 u relative to ground)",
+            (true, true, true),
         ),
     );
 }

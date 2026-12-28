@@ -1286,21 +1286,50 @@ enum LiftProfile {
 }
 
 fn parse_visual_lifts() -> Vec<(EffectId, i32, LiftProfile)> {
-    gemdota2_assets::tsv::rows(VISUAL_LIFT_TABLE)
-        .filter_map(|row| {
-            let key = row.trimmed(0)?;
-            let height = row.trimmed(1)?.parse::<i32>().ok()?;
-            let profile = match row.trimmed(2) {
-                Some("arc") => LiftProfile::ParabolicArc,
-                Some(s) => match s.parse::<i32>().ok() {
-                    Some(speed) if speed > 0 => LiftProfile::Ramp(speed),
-                    _ => LiftProfile::Instant,
-                },
-                None => LiftProfile::Instant,
-            };
-            Some((EffectId::from_key(key)?, height, profile))
-        })
-        .collect()
+    parse_visual_lifts_from(VISUAL_LIFT_TABLE).expect("valid visual_lift_7029.tsv")
+}
+
+fn parse_visual_lifts_from(
+    text: &str,
+) -> core::result::Result<Vec<(EffectId, i32, LiftProfile)>, gemdota2_assets::tsv::TsvError> {
+    use gemdota2_assets::tsv::TsvError;
+    let mut out = Vec::new();
+    for row in gemdota2_assets::tsv::rows(text) {
+        let [key, height_raw, profile_raw] = row
+            .exact::<3>()
+            .ok_or_else(|| TsvError::new("visual_lift_7029.tsv", row.line, "expected 3 columns"))?;
+        let key = key.trim();
+        let effect = EffectId::from_key(key).ok_or_else(|| {
+            TsvError::new(
+                "visual_lift_7029.tsv",
+                row.line,
+                alloc::format!("unknown effect {key:?}"),
+            )
+        })?;
+        let height = height_raw.trim().parse::<i32>().map_err(|_| {
+            TsvError::new(
+                "visual_lift_7029.tsv",
+                row.line,
+                alloc::format!("invalid lift height {height_raw:?}"),
+            )
+        })?;
+        let profile = match profile_raw.trim() {
+            "arc" => LiftProfile::ParabolicArc,
+            "-" | "0" => LiftProfile::Instant,
+            raw => {
+                let speed = raw.parse::<i32>().ok().filter(|&v| v > 0).ok_or_else(|| {
+                    TsvError::new(
+                        "visual_lift_7029.tsv",
+                        row.line,
+                        alloc::format!("invalid lift profile {raw:?}"),
+                    )
+                })?;
+                LiftProfile::Ramp(speed)
+            }
+        };
+        out.push((effect, height, profile));
+    }
+    Ok(out)
 }
 
 fn effect_visual_lift(
@@ -3387,5 +3416,27 @@ mod tests {
         assert_eq!(crate::ui::ultimate(&[test_ability(basic, 2)]), None);
         let mixed = [test_ability(ult, 1), test_ability(basic, 4)];
         assert_eq!(crate::ui::ultimate(&mixed).map(|a| a.id), Some(ult));
+    }
+
+    #[test]
+    fn visual_lift_table_errors_with_file_and_line_on_malformed_rows() {
+        let sample_key = gemdota2_assets::tsv::rows(VISUAL_LIFT_TABLE)
+            .next()
+            .expect("visual lift row")
+            .cols[0];
+        let bad_height = alloc::format!("# comment\n{sample_key}\tbad\tarc\n");
+        let err =
+            parse_visual_lifts_from(&bad_height).expect_err("non-numeric lift height must error");
+        assert_eq!(err.file, "visual_lift_7029.tsv");
+        assert_eq!(err.line, 2);
+        assert!(
+            alloc::format!("{err}").contains("visual_lift_7029.tsv:2:"),
+            "{err}"
+        );
+
+        let bad_profile_input = alloc::format!("{sample_key}\t187\tbad_profile\n");
+        let bad_profile = parse_visual_lifts_from(&bad_profile_input)
+            .expect_err("unknown lift profile must error");
+        assert_eq!(bad_profile.line, 1);
     }
 }

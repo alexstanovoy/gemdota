@@ -177,8 +177,9 @@ pub enum Announcement {
     PickTime(u16),
 }
 impl Announcement {
-    /// `DOTA_GAMEMODE_AP` (`1`) and `DOTA_GAMEMODE_CM` (`2`) values carried by [`Self::GameMode`].
+    /// `DOTA_GAMEMODE_AP` (`1`) value carried by [`Self::GameMode`].
     pub const ALL_PICK: u8 = 1;
+    /// `DOTA_GAMEMODE_CM` (`2`) value carried by [`Self::GameMode`].
     pub const CAPTAINS_MODE: u8 = 2;
 
     /// The line a draft asks for by name. The rules of a match infer theirs from an event.

@@ -101,20 +101,6 @@ pub fn rows_after_header<'a>(
     Ok(rows_from(rest, 2))
 }
 
-/// Parses every non-empty, non-comment row in `text`, annotating any error with `file:line`.
-pub fn parse_rows<'a, T, E: fmt::Display>(
-    file: &'static str,
-    text: &'a str,
-    mut parse: impl FnMut(&Row<'a>) -> std::result::Result<T, E>,
-) -> std::result::Result<Vec<T>, TsvError> {
-    let mut out = Vec::new();
-    for row in rows(text) {
-        let parsed = parse(&row).map_err(|err| TsvError::new(file, row.line, err.to_string()))?;
-        out.push(parsed);
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,14 +116,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_rows_reports_filename_and_one_based_line_number_on_error() {
-        let text = "# comment\nok\t1\nbad\tnot_a_num\n";
-        let err = parse_rows("sample.tsv", text, |row| {
-            let [name, n] = row.exact::<2>().ok_or("expected 2 columns")?;
-            let val: u32 = n.parse().map_err(|_| "expected integer")?;
-            Ok::<_, &'static str>((name, val))
-        })
-        .unwrap_err();
+    fn tsv_error_reports_filename_and_one_based_line_number() {
+        let err = TsvError::new("sample.tsv", 3, "expected integer");
         assert_eq!(err.file, "sample.tsv");
         assert_eq!(err.line, 3);
         assert_eq!(err.to_string(), "sample.tsv:3: expected integer");
