@@ -284,6 +284,24 @@ impl Assets {
         self.page_of(slot).is_some_and(Page::is_gpu_blob_released)
     }
 
+    /// Iterate every entry slot in `bucket` (both primary range and `extra_slots`) whose
+    /// CPU GPU/rig payload stored inside `bucket` has been released.
+    pub fn released_slots_in_bucket(&self, bucket: BucketId) -> impl Iterator<Item = usize> + '_ {
+        let pairs = match self.buckets.get(bucket.index()) {
+            Some(BucketResidency::Ready {
+                pages,
+                slots,
+                blobs_released: true,
+                ..
+            }) => Some(slots.iter().zip(pages.iter())),
+            _ => None,
+        };
+        pairs
+            .into_iter()
+            .flatten()
+            .filter_map(|(&slot, page)| page.is_gpu_blob_released().then_some(slot))
+    }
+
     /// Borrow the hydrated `BootDescriptor` once the `boot` bucket is published.
     #[must_use]
     pub fn boot_descriptor(&self, pack: &Pack) -> Option<&BootDescriptor> {
@@ -497,34 +515,40 @@ impl Assets {
             if !owned_here {
                 continue;
             }
-            // Fast path: check primary bucket first, then any other Ready bucket with extra_slots.
-            let mut rebound = None;
-            if let Some(primary) = pack.entry_bucket(slot_idx) {
-                let p_idx = primary.index();
-                if p_idx != b_idx
-                    && let Some(BucketResidency::Ready { slots: p_slots, .. }) =
-                        self.buckets.get(p_idx)
-                    && let Some(pos) = p_slots.iter().position(|&s| s == slot_idx)
+            // Prefer an intact (unreleased) copy when rebinding to another Ready bucket so
+            // evicting a bucket never degrades a live slot to a blob-released duplicate.
+            let mut rebound_intact = None;
+            let mut rebound_released = None;
+            let candidates = pack
+                .entry_bucket(slot_idx)
+                .map(BucketId::index)
+                .into_iter()
+                .chain(
+                    pack.buckets()
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, spec)| (!spec.extra_slots.is_empty()).then_some(i)),
+                )
+                .filter(|&other_idx| other_idx != b_idx);
+            for other_idx in candidates {
+                if let Some(BucketResidency::Ready {
+                    slots: other_slots,
+                    pages: other_pages,
+                    ..
+                }) = self.buckets.get(other_idx)
+                    && let Some(pos) = other_slots.iter().position(|&s| s == slot_idx)
                 {
-                    rebound = Some((p_idx, pos));
-                }
-            }
-            if rebound.is_none() {
-                for (other_idx, spec) in pack.buckets().iter().enumerate() {
-                    if other_idx == b_idx || spec.extra_slots.is_empty() {
-                        continue;
-                    }
-                    if let Some(BucketResidency::Ready {
-                        slots: other_slots, ..
-                    }) = self.buckets.get(other_idx)
-                        && let Some(pos) = other_slots.iter().position(|&s| s == slot_idx)
-                    {
-                        rebound = Some((other_idx, pos));
+                    if other_pages.get(pos).is_some_and(Page::is_gpu_blob_released) {
+                        if rebound_released.is_none() {
+                            rebound_released = Some((other_idx, pos));
+                        }
+                    } else {
+                        rebound_intact = Some((other_idx, pos));
                         break;
                     }
                 }
             }
-            if let Some((other_bucket, other_index)) = rebound {
+            if let Some((other_bucket, other_index)) = rebound_intact.or(rebound_released) {
                 self.slots[slot_idx] = Slot::Ready {
                     bucket: other_bucket,
                     index: other_index,
@@ -590,7 +614,7 @@ impl Assets {
             return Err(Error::Stale);
         }
         let b_idx = req.ordinal();
-        let Some(bucket_state) = self.buckets.get_mut(b_idx) else {
+        let Some(bucket_state) = self.buckets.get(b_idx) else {
             return Err(Error::Invalid("bucket ordinal"));
         };
         if !matches!(
@@ -605,7 +629,7 @@ impl Assets {
             .into_boxed_slice();
         let slots = completion.slots;
         for (index, &slot_idx) in slots.iter().enumerate() {
-            match &mut self.slots[slot_idx] {
+            match self.slots[slot_idx] {
                 Slot::Pending => {
                     self.slots[slot_idx] = Slot::Ready {
                         bucket: b_idx,
@@ -614,8 +638,26 @@ impl Assets {
                     self.census.pending -= 1;
                     self.census.ready += 1;
                 }
-                Slot::Ready { .. } => {
-                    // Runtime deduplication for small shared entries duplicated across buckets.
+                Slot::Ready {
+                    bucket: old_bucket,
+                    index: old_index,
+                } => {
+                    // Rebind when the previously deduplicated copy already released its GPU/rig
+                    // payload and this freshly published bucket carries an intact copy.
+                    let old_released = matches!(
+                        self.buckets.get(old_bucket),
+                        Some(BucketResidency::Ready {
+                            pages: old_pages, ..
+                        }) if old_pages
+                            .get(old_index)
+                            .is_some_and(Page::is_gpu_blob_released)
+                    );
+                    if old_released && !pages[index].is_gpu_blob_released() {
+                        self.slots[slot_idx] = Slot::Ready {
+                            bucket: b_idx,
+                            index,
+                        };
+                    }
                 }
                 Slot::Missing(_) => {
                     // Transiently failed primary bucket recovered, or an extra-copy bucket succeeded.
@@ -635,7 +677,7 @@ impl Assets {
         let bulk_arena_bytes = completion
             .heap_bytes
             .saturating_sub(completion.meta_heap_bytes);
-        *bucket_state = BucketResidency::Ready {
+        self.buckets[b_idx] = BucketResidency::Ready {
             pages,
             slots,
             meta_heap_bytes: completion.meta_heap_bytes,

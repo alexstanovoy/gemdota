@@ -3839,14 +3839,14 @@ impl GpuScene {
                 _ => true,
             }
         };
-        let buckets = pack.buckets().iter().enumerate();
-        let buckets = buckets.map(|(index, spec)| (BucketId(index as u16), spec));
-        let released = buckets.filter(|(bucket, _)| assets.is_bucket_blob_released(*bucket));
-        let lost = released.filter(|(_, spec)| {
-            let mut slots = spec.slot_start as usize..spec.slot_end as usize;
-            slots.any(|slot| assets.is_blob_released(slot) && !is_held(slot))
-        });
-        lost.map(|(bucket, _)| bucket).collect()
+        (0..pack.bucket_count())
+            .map(|index| BucketId(index as u16))
+            .filter(|&bucket| {
+                assets
+                    .released_slots_in_bucket(bucket)
+                    .any(|slot| !is_held(slot))
+            })
+            .collect()
     }
 
     /// Enable primary overlay and world-bar underlay surfaces once mounted.

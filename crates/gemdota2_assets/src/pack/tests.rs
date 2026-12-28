@@ -1920,3 +1920,134 @@ fn release_consumed_entries_budgeted_spreads_repacks_across_frames_without_losin
         assert_eq!(s.bytes[0], 0x55 + i as u8);
     }
 }
+
+#[test]
+fn extra_slot_blob_release_tracking_rebinds_on_publish_and_eviction() {
+    use crate::{
+        BucketRole, BucketSpec, Codec, Link, PartitionLayout, SourceSound, Texture,
+        texture::{Format, Packing, TextureParts},
+    };
+
+    let make_tex = |fill: u8| {
+        Texture::new(TextureParts {
+            format: Format::Bc3,
+            packing: Packing::Plain,
+            srgb: true,
+            extent: [128, 128],
+            display: [128, 128],
+            layers: 1,
+            cube: false,
+            volume: false,
+            levels: vec![vec![fill; 32 * 32 * 16]],
+            sequences: Vec::new(),
+        })
+        .unwrap()
+    };
+
+    let shared_tex = Link::<Texture>::from_digest([0xE1; 16]);
+    let scene_a_snd = Link::<SourceSound>::from_digest([0xE2; 16]);
+    let scene_b_snd = Link::<SourceSound>::from_digest([0xE3; 16]);
+
+    let mut writer = Writer::new(identity(), 1 << 20).unwrap();
+    writer.insert(shared_tex, &make_tex(0x7A)).unwrap();
+    writer
+        .insert(
+            scene_a_snd,
+            &SourceSound {
+                bytes: vec![0x11; 256].into(),
+            },
+        )
+        .unwrap();
+    writer
+        .insert(
+            scene_b_snd,
+            &SourceSound {
+                bytes: vec![0x22; 256].into(),
+            },
+        )
+        .unwrap();
+
+    let layout = PartitionLayout {
+        boot_descriptor: None,
+        match_descriptor: None,
+        buckets: vec![
+            BucketSpec {
+                name: "match_core".into(),
+                role: BucketRole::MatchCore,
+                primary: vec![shared_tex.id()],
+                extra: Vec::new(),
+                deps: Vec::new(),
+            },
+            BucketSpec {
+                name: "scene_a".into(),
+                role: BucketRole::Scene,
+                primary: vec![scene_a_snd.id()],
+                extra: vec![shared_tex.id()],
+                deps: Vec::new(),
+            },
+            BucketSpec {
+                name: "scene_b".into(),
+                role: BucketRole::Scene,
+                primary: vec![scene_b_snd.id()],
+                extra: vec![shared_tex.id()],
+                deps: Vec::new(),
+            },
+        ],
+        plans: Vec::new(),
+        maps: Vec::new(),
+        heroes: Vec::new(),
+        units: Vec::new(),
+        scenes: Vec::new(),
+        ui_particles: Vec::new(),
+    };
+    let encoded = writer
+        .finish_partitioned(layout, |raw| {
+            Ok((Codec::Lz4, lz4_flex::block::compress(raw)))
+        })
+        .unwrap();
+    let pack =
+        Pack::open_manifest(&encoded.manifest, Some(encoded.root_b3), Some(identity())).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    let reqs: Vec<_> = pack.requests(assets.epoch()).collect();
+    let shared_slot = pack.lookup(shared_tex.id()).unwrap();
+    let shared_key = pack.key(shared_tex).unwrap();
+
+    // 1. Scene A loads first via extra_slots and releases its copy of shared_tex.
+    let comp_a = pack.decode(reqs[1], &encoded.bundles[1].bytes).unwrap();
+    assets.publish(comp_a).unwrap();
+    let _ = assets.release_consumed_entries(&pack, &[shared_slot]);
+    assert!(assets.is_blob_released(shared_slot));
+    assert_eq!(
+        assets
+            .released_slots_in_bucket(BucketId(1))
+            .collect::<Vec<_>>(),
+        vec![shared_slot],
+        "released_slots_in_bucket must report released extra_slots entries"
+    );
+
+    // 2. Publishing MatchCore with an intact copy must rebind shared_slot off released Scene A.
+    let comp_core = pack.decode(reqs[0], &encoded.bundles[0].bytes).unwrap();
+    assets.publish(comp_core).unwrap();
+    assert!(
+        !assets.is_blob_released(shared_slot),
+        "freshly published primary bucket must restore unreleased payload"
+    );
+    let AssetState::Ready(tex) = assets.get(shared_key) else {
+        panic!("shared_tex must remain Ready");
+    };
+    assert_eq!(tex.gpu_bytes(), 32 * 32 * 16);
+
+    // 3. Publish intact Scene B too, then evict MatchCore: eviction must prefer intact Scene B
+    //    over the still-resident blob-released Scene A copy.
+    let comp_b = pack.decode(reqs[2], &encoded.bundles[2].bytes).unwrap();
+    assets.publish(comp_b).unwrap();
+    let _ = assets.evict_bucket(&pack, BucketId(0));
+    assert!(
+        !assets.is_blob_released(shared_slot),
+        "evicting primary bucket must rebind to intact extra_slots duplicate before released one"
+    );
+    let AssetState::Ready(tex_after) = assets.get(shared_key) else {
+        panic!("shared_tex must remain Ready via Scene B");
+    };
+    assert_eq!(tex_after.gpu_bytes(), 32 * 32 * 16);
+}
