@@ -43,6 +43,7 @@ class Scope:
     crates: tuple[Crate, ...]
     workspace: tuple[Crate, ...]
     reason: str
+    changed: frozenset[str] = frozenset()  # the files, where the scope follows them
 
     def __contains__(self, name: str) -> bool:
         return any(crate.name == name for crate in self.crates)
@@ -167,17 +168,18 @@ def scope(tier: str, base: str | None, every_crate: bool, new_beside: Iterable[s
     if every_crate or tier == "full":
         return Scope(crates, crates, "every crate")
     since, files = changed_files(base)
+    changed = frozenset(files)
     if tier != "pregate" and (shared := sorted(file for file in files if SHARED.fullmatch(file))):
         name = os.fsencode(shared[0]).decode(errors="backslashreplace")
-        return Scope(crates, crates, f"every crate: {name} changed since {since}")
+        return Scope(crates, crates, f"every crate: {name} changed since {since}", changed)
     if new_beside and tier == "extended":
-        return Scope(crates, crates, f"every crate: no gate of them all has passed yet with {', '.join(new_beside)} as they are here")
+        return Scope(crates, crates, f"every crate: no gate of them all has passed yet with {', '.join(new_beside)} as they are here", changed)
     names = touched = (changed_themselves if tier == "pregate" else touched_by)(files, crates, root)
     if tier == "extended":
         names = with_consumers(touched, crates)
     chosen = tuple(crate for crate in crates if crate.name in names)
     if not chosen:
-        return Scope((), crates, f"no crate: none changed since {since}")
+        return Scope((), crates, f"no crate: none changed since {since}", changed)
     told = f"{', '.join(sorted(touched))} changed since {since}"
     consumers = ", ".join(sorted(names - touched))
-    return Scope(chosen, crates, f"{told}; built on that: {consumers}" if consumers else told)
+    return Scope(chosen, crates, f"{told}; built on that: {consumers}" if consumers else told, changed)

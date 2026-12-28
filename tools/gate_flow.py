@@ -275,8 +275,11 @@ class Runner:
 
     def outcome(self) -> str | None:
         """What stopped the gate, if anything did: a line for each failure."""
+        stopping = self.is_stopping()  # asked first: `interrupt` has run by the time that this is told
         if self.signalled is not None:
             self.fail(f"GATE-FAIL interrupted by {signal.Signals(self.signalled).name}")
+        elif stopping and not self.failures:  # by a signal that is another's: the steps were stopped all the same
+            self.fail("GATE-FAIL stopped by signal")
         return "\n".join(failure.splitlines()[0] for failure in self.failures) or None
 
     def due(self, step: Step) -> Step | None:
@@ -426,8 +429,9 @@ class Runner:
             self.time_step(step, seconds, f"{failed.unit}: {failed.problem}")
             if self.is_stopping():
                 return
-            for each in result.failures:
-                self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({each.unit}: {each.problem}; full output: {each.log})", each.log, stops=each is result.failures[-1])
+            for number, each in enumerate(result.failures, start=1):  # the last one ends the gate, so that all are told
+                self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({each.unit}: {each.problem}; full output: {each.log})", each.log,
+                          stops=number == len(result.failures))
             return
         if result.stopped:
             summary_log.write_text("\n".join(summary_lines) + ("\n" if summary_lines else ""))
@@ -743,7 +747,7 @@ def gate(options: argparse.Namespace) -> int:
     new_beside = [source.name for source in unproven]
     worked_beside = [source.name for source in unproven if source.is_worked_on()]
     scope = gate_scope.scope(options.tier, options.base, options.all, worked_beside)  # after the tree, so no later change goes unseen
-    choice = gate_targets.choose(gate_scope.changed_files(options.base)[1], scope.workspace, ROOT) if is_quick else None
+    choice = gate_targets.choose(scope.changed, scope.workspace, ROOT) if is_quick else None
     if choice is not None:
         steps = of_every_crate = gate_targets.steps(ROOT, scope, choice, options.wasm)
     else:
