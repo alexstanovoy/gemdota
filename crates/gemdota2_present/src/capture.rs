@@ -2334,6 +2334,103 @@ impl Presenter {
         }
         out
     }
+
+    /// For every resident particle model drawn on the last frame whose root effect path ends with
+    /// `root_suffix`, returns `(system_path, peak_height_above_origin, is_animated)` computed from
+    /// its skinned vertices and live particle transform.
+    #[must_use]
+    pub fn drawn_particle_model_peaks(&self, root_suffix: &str) -> Vec<(String, f32, bool)> {
+        let Some(scene) = &self.scene else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for effect in self.client.live_effects() {
+            if !effect.tree.definition.path.ends_with(root_suffix) {
+                continue;
+            }
+            let mut systems = Vec::new();
+            name_systems(&effect.tree.definition, &mut systems);
+            let id = effect.start.id;
+            for drawn in &scene.drawn_models {
+                if drawn.live.key.effect != id {
+                    continue;
+                }
+                let Some(pool) = scene.particle_models.get(&drawn.key) else {
+                    continue;
+                };
+                let Some(model) = self.client.model(drawn.key.link) else {
+                    continue;
+                };
+                let sys = systems
+                    .get(drawn.live.key.system as usize)
+                    .cloned()
+                    .unwrap_or_default();
+                let animated = drawn.pose.as_ref().is_some_and(|pose| !pose.is_empty());
+                let pose = drawn.pose.as_deref().unwrap_or(&[]);
+                let mut base = drawn.live.position;
+                if drawn.live.center_offset {
+                    let scaled = pool.center.map(|c| c * drawn.live.scale);
+                    let shift = crate::rotate_by_quat(drawn.live.rotation, scaled);
+                    for axis in 0..3 {
+                        base[axis] -= shift[axis];
+                    }
+                }
+                let mut max_z = f32::NEG_INFINITY;
+                for mesh in &model.meshes {
+                    for buf in &mesh.buffers {
+                        for idx in 0..buf.positions.len() {
+                            let Some(raw_pos) = buf.positions.get(idx) else {
+                                continue;
+                            };
+                            let p = raw_pos.map(|v| v as f32 / 65536.0);
+                            let local = if let Some(w) = buf.skin.get(idx)
+                                && !pose.is_empty()
+                            {
+                                let mut acc = [0.0_f32; 3];
+                                let mut add = |weights: &gemdota2_assets::model::Weights| {
+                                    for lane in 0..4 {
+                                        let weight = f32::from(weights.weights[lane]) / 32768.0;
+                                        if weight == 0.0 {
+                                            continue;
+                                        }
+                                        let joint = usize::from(weights.joints[lane]);
+                                        let Some(bone) = pose.get(joint) else {
+                                            continue;
+                                        };
+                                        for (row, dst) in bone.0.iter().zip(&mut acc) {
+                                            let m = row.map(|v| v as f32 / 65536.0);
+                                            *dst += weight
+                                                * (m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3]);
+                                        }
+                                    }
+                                };
+                                add(w);
+                                if let Some(sec) = buf.secondary.get(idx) {
+                                    add(sec);
+                                }
+                                acc
+                            } else {
+                                p
+                            };
+                            let scaled = local.map(|v| v * drawn.live.scale);
+                            let rotated = crate::rotate_by_quat(drawn.live.rotation, scaled);
+                            let world_z = base[2] + rotated[2];
+                            if world_z > max_z {
+                                max_z = world_z;
+                            }
+                        }
+                    }
+                }
+                let height = if max_z.is_finite() {
+                    max_z - drawn.live.position[2]
+                } else {
+                    0.0
+                };
+                out.push((sys, height, animated));
+            }
+        }
+        out
+    }
 }
 
 fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene) -> EffectSnapshot {

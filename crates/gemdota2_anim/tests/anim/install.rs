@@ -1156,10 +1156,16 @@ fn two_dimensional_grids_keep_all_corners_and_nested_directional_cells() {
         .unwrap()
         .grid;
     let mut pose = PoseInputs::new(&graph);
-    pose.set(grid.axes[0].as_ref().unwrap().parameter, PoseValue(16384))
-        .unwrap();
-    pose.set(grid.axes[1].as_ref().unwrap().parameter, PoseValue(32768))
-        .unwrap();
+    pose.set(
+        grid.axes[0].as_ref().unwrap().parameter().unwrap(),
+        PoseValue(16384),
+    )
+    .unwrap();
+    pose.set(
+        grid.axes[1].as_ref().unwrap().parameter().unwrap(),
+        PoseValue(32768),
+    )
+    .unwrap();
     assert_eq!(
         grid.samples(&pose)
             .map(|s| s.weight.bits())
@@ -1184,10 +1190,16 @@ fn two_dimensional_grids_keep_all_corners_and_nested_directional_cells() {
         (-32768, 32768, [147, 150]),
         (32768, 32768, [147, 152]),
     ] {
-        pose.set(grid.axes[0].as_ref().unwrap().parameter, PoseValue(x))
-            .unwrap();
-        pose.set(grid.axes[1].as_ref().unwrap().parameter, PoseValue(y))
-            .unwrap();
+        pose.set(
+            grid.axes[0].as_ref().unwrap().parameter().unwrap(),
+            PoseValue(x),
+        )
+        .unwrap();
+        pose.set(
+            grid.axes[1].as_ref().unwrap().parameter().unwrap(),
+            PoseValue(y),
+        )
+        .unwrap();
         let cells = grid
             .samples(&pose)
             .map(|s| {
@@ -1616,6 +1628,41 @@ fn suspended_cloth_excludes_the_hold_even_when_no_frame_was_drawn_during_it() {
         assert_eq!(
             step(sim, &actor, 4_016_667, 2.).palette(),
             expected.palette()
+        );
+    }
+}
+
+#[test]
+fn fixed_blend_grip_models_decode_with_sequences_and_balanced_blend() {
+    let install = install();
+    for path in [
+        "models/heroes/bane/grip.vmdl_c",
+        "models/particle/generic_grip.vmdl_c",
+    ] {
+        let bytes = install.bytes(path);
+        let resource = heatel::Resource::parse(&bytes).expect(path);
+        let graph = SequenceGraph::read_lazy(&resource).expect(path);
+        assert!(
+            graph.sequence_count() > 1,
+            "{path} must decode animated sequences"
+        );
+        let (_, seq) = graph
+            .sequences()
+            .find(|(_, seq)| {
+                seq.grid.axes[0]
+                    .as_ref()
+                    .is_some_and(|axis| matches!(axis.driver, AxisDriver::Fixed(_)))
+            })
+            .unwrap_or_else(|| panic!("{path} missing Fixed-driver sequence"));
+        let axis = seq.grid.axes[0].as_ref().expect("1D fixed axis");
+        assert_eq!(axis.driver, AxisDriver::Fixed(PoseValue(32768)));
+        let pose = PoseInputs::new(&graph);
+        let weights: Vec<u32> = seq.grid.samples(&pose).map(|s| s.weight.bits()).collect();
+        assert_eq!(
+            weights,
+            vec![32768, 32768],
+            "{path} {} 50/50 blend",
+            seq.name
         );
     }
 }

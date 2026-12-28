@@ -49,7 +49,7 @@ pub(super) fn read(
         let animates_models = uses_model_animations(&resource)?;
         for entry in resource.external_refs()? {
             let name = compiled(&entry.name);
-            if animates_models && name.ends_with(".vmdl_c") && model_has_animations(install, &name)
+            if animates_models && name.ends_with(".vmdl_c") && model_has_animations(install, &name)?
             {
                 plan.model(&name, class)?;
             }
@@ -107,14 +107,21 @@ fn uses_model_animations(resource: &heatel::Resource<'_>) -> Result<bool> {
 }
 
 /// Whether a cooked particle model actually defines animated sequences beyond a single static pose.
-fn model_has_animations(install: &Install, compiled_path: &str) -> bool {
+/// Fails loudly if an existing model cannot be parsed or its animation graph cannot be decoded.
+fn model_has_animations(install: &Install, compiled_path: &str) -> Result<bool> {
+    if !install.contains(compiled_path) {
+        return Ok(false);
+    }
     let raw = compiled_path.strip_suffix("_c").unwrap_or(compiled_path);
     install
         .resource(raw, |resource| {
-            Ok(gemdota2_anim::SequenceGraph::read_lazy(resource)
-                .is_ok_and(|graph| graph.sequences().count() > 1))
+            let graph = gemdota2_anim::SequenceGraph::read_lazy(resource)?;
+            Ok(graph.sequences().count() > 1)
         })
-        .unwrap_or(false)
+        .map_err(|source| Error::Import {
+            path: compiled_path.to_owned(),
+            source: Box::new(source),
+        })
 }
 
 /// A missile stands still that is not told how fast it flies.

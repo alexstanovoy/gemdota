@@ -240,10 +240,16 @@ fn model_space_mask_and_nested_directional_blend_match_cpu_at_every_joint() {
     let axes = &nested.sequence(sequence).unwrap().grid.axes;
     let mut drivers = PoseInputs::new(&nested);
     drivers
-        .set(axes[0].as_ref().unwrap().parameter, PoseValue(-36555))
+        .set(
+            axes[0].as_ref().unwrap().parameter().unwrap(),
+            PoseValue(-36555),
+        )
         .unwrap();
     drivers
-        .set(axes[1].as_ref().unwrap().parameter, PoseValue(24812))
+        .set(
+            axes[1].as_ref().unwrap().parameter().unwrap(),
+            PoseValue(24812),
+        )
         .unwrap();
     grid.set_drivers(GameTime(0), &drivers).unwrap();
     start(&mut grid, Slot::Base, sequence, 0, 0, Rate::NORMAL);

@@ -118,9 +118,15 @@ impl PoseInputs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AxisDriver {
+    Parameter(ParameterId),
+    Fixed(PoseValue),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Axis {
-    pub parameter: ParameterId,
+    pub driver: AxisDriver,
     pub keys: Box<[PoseValue]>,
     period: Option<PoseValue>,
 }
@@ -133,16 +139,36 @@ struct Pair {
 }
 
 impl Axis {
+    pub fn parameter(&self) -> Option<ParameterId> {
+        match self.driver {
+            AxisDriver::Parameter(id) => Some(id),
+            AxisDriver::Fixed(_) => None,
+        }
+    }
+
     fn read(
         grid: &anim::BlendGrid,
         axis: usize,
         parameters: &[Parameter],
     ) -> Result<Self, DecodeError> {
-        let parameter = grid.pose_parameters[axis]
-            .ok_or(DecodeError::InvalidFormat("missing blend parameter"))?;
-        let info = parameters
-            .get(parameter)
-            .ok_or(DecodeError::InvalidFormat("invalid blend parameter"))?;
+        let (driver, period, label) = if let Some(fixed) = grid.fixed_blend_weights {
+            (
+                AxisDriver::Fixed(PoseValue::import(fixed[axis])?),
+                None,
+                "fixed blend axis",
+            )
+        } else {
+            let parameter = grid.pose_parameters[axis]
+                .ok_or(DecodeError::InvalidFormat("missing blend parameter"))?;
+            let info = parameters
+                .get(parameter)
+                .ok_or(DecodeError::InvalidFormat("invalid blend parameter"))?;
+            (
+                AxisDriver::Parameter(ParameterId(parameter)),
+                info.period,
+                info.name.as_str(),
+            )
+        };
         let size = grid.size[axis];
         let raw = &grid.pose_keys[axis];
         let stride = if axis == 1 && raw.len() != size {
@@ -164,14 +190,13 @@ impl Axis {
             .any(|w| w[0] == w[1] || w[0].cmp(&w[1]) != direction)
         {
             return Err(DecodeError::InvalidValue(format!(
-                "non-monotone keys for {}",
-                info.name
+                "non-monotone keys for {label}"
             )));
         }
         Ok(Self {
-            parameter: ParameterId(parameter),
+            driver,
             keys,
-            period: info.period,
+            period,
         })
     }
 
@@ -238,11 +263,7 @@ impl BlendGrid {
     ) -> Result<Self, DecodeError> {
         let mut axes = [None, None];
         let [width, height] = grid.size;
-        if grid.cycle_pose
-            || grid.realtime
-            || grid.fixed_blend_weights.is_some()
-            || grid.calculate_pose_parameters
-        {
+        if grid.cycle_pose || grid.realtime || grid.calculate_pose_parameters {
             return Err(DecodeError::InvalidFormat("unsupported grid driver"));
         }
         if grid.dimensions == BlendDimensions::Single {
@@ -282,7 +303,13 @@ impl BlendGrid {
         let axis = |i: usize| {
             self.axes[i]
                 .as_ref()
-                .map(|a| a.bracket(pose.get(a.parameter).unwrap_or_default()))
+                .map(|a| {
+                    let value = match a.driver {
+                        AxisDriver::Parameter(id) => pose.get(id).unwrap_or_default(),
+                        AxisDriver::Fixed(value) => value,
+                    };
+                    a.bracket(value)
+                })
                 .unwrap_or_default()
         };
         let x = axis(0);
@@ -361,7 +388,7 @@ mod tests {
     #[test]
     fn decreasing_keys_and_wrapped_seams_keep_their_authored_order() {
         let axis = Axis {
-            parameter: ParameterId(0),
+            driver: AxisDriver::Parameter(ParameterId(0)),
             keys: Box::new([PoseValue(65536), PoseValue(0)]),
             period: Some(PoseValue(131072)),
         };
@@ -372,6 +399,46 @@ mod tests {
         );
         let seam = axis.bracket(PoseValue(-32768));
         assert_eq!((seam.low, seam.high, seam.weight.bits()), (1, 0, 32768));
+    }
+
+    #[test]
+    fn fixed_blend_driver_interpolates_axis_coordinate_across_pose_keys() {
+        let raw = anim::BlendGrid {
+            dimensions: BlendDimensions::One,
+            size: [2, 1],
+            pose_parameters: [None, None],
+            pose_keys: [vec![0.0, 1.0], vec![0.0, 0.0]],
+            references: vec![Some(0), Some(1)],
+            calculate_pose_parameters: false,
+            fixed_blend_weights: Some([0.5, 0.0]),
+            cycle_pose_parameter: None,
+            cycle_pose: false,
+            realtime: false,
+        };
+        let cells = Box::new([
+            Source::Clip(crate::ClipId(0)),
+            Source::Clip(crate::ClipId(1)),
+        ]);
+        let grid = BlendGrid::read(&raw, cells, &[]).expect("fixed 1D grid");
+        assert_eq!(
+            grid.axes[0].as_ref().unwrap().driver,
+            AxisDriver::Fixed(PoseValue(32768))
+        );
+        let pose = PoseInputs(Box::new([]));
+        let samples: Vec<_> = grid.samples(&pose).collect();
+        assert_eq!(
+            samples,
+            vec![
+                Sample {
+                    source: Source::Clip(crate::ClipId(0)),
+                    weight: Weight(32768),
+                },
+                Sample {
+                    source: Source::Clip(crate::ClipId(1)),
+                    weight: Weight(32768),
+                },
+            ]
+        );
     }
 
     #[test]

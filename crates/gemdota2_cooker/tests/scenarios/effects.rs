@@ -188,3 +188,49 @@ fn a_pack_holds_every_effect_the_attacks_of_its_units_start() {
         "models/props_gameplay/tower_dire_projectiles.vmdl"
     ));
 }
+
+#[test]
+fn particle_grip_models_retain_source_sequences_in_cooked_pack() {
+    use gemdota2_assets::{Link, Model, SourceModel};
+    let install = super::install();
+    let mut plan = Plan::new(Tier::Bc, 2);
+    for system in [
+        "particles/units/heroes/hero_bane/bane_fiends_grip.vpcf",
+        "particles/units/heroes/hero_warlock/warlock_upheaval_debuff.vpcf",
+    ] {
+        plan.particle(system, Class::Hero).unwrap();
+    }
+    let cooked = plan.cook(install, [2; 32]).unwrap();
+    assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    for req in pack.requests(assets.epoch()) {
+        assets
+            .publish(
+                pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+    for model_path in [
+        "models/heroes/bane/grip.vmdl",
+        "models/particle/generic_grip.vmdl",
+    ] {
+        let model_link = Link::<Model>::model(model_path, Class::Hero).unwrap();
+        let AssetState::Ready(model) = assets.get(pack.key(model_link).unwrap()) else {
+            panic!("missing cooked model {model_path}");
+        };
+        let source_link: Link<SourceModel> = model
+            .source
+            .unwrap_or_else(|| panic!("{model_path} must keep its SourceModel for animations"));
+        let AssetState::Ready(source) = assets.get(pack.key(source_link).unwrap()) else {
+            panic!("missing SourceModel for {model_path}");
+        };
+        let resource = heatel::Resource::parse(&source.bytes).unwrap();
+        let graph = gemdota2_anim::SequenceGraph::read_lazy(&resource).unwrap();
+        assert!(
+            graph.sequence_count() > 1,
+            "{model_path} must have non-empty animated sequences in cooked pack"
+        );
+    }
+}

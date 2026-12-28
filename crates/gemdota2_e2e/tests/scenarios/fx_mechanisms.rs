@@ -35,10 +35,11 @@ const LEAD_TICKS: u32 = 10;
 const TICKS_A_SECOND: u32 = 30;
 const FRAMES_PER_TICK: u8 = 4;
 
-const HEROES: [&str; 15] = [
+const HEROES: [&str; 16] = [
     "npc_dota_hero_abaddon",
     "npc_dota_hero_abyssal_underlord",
     "npc_dota_hero_axe",
+    "npc_dota_hero_bane",
     "npc_dota_hero_clinkz",
     "npc_dota_hero_dark_seer",
     "npc_dota_hero_earthshaker",
@@ -105,6 +106,7 @@ struct Captured {
     pixels: Vec<u8>,
     effects: Vec<EffectSnapshot>,
     drawn_models: Vec<(String, [f32; 3])>,
+    drawn_model_peaks: Vec<(String, f32, bool)>,
 }
 
 impl Captured {
@@ -407,6 +409,7 @@ fn film_moments(
         pixels: before_pixels,
         effects: viewer.presenter.effect_snapshots(),
         drawn_models: viewer.presenter.drawn_particle_model_positions(".vpcf"),
+        drawn_model_peaks: viewer.presenter.drawn_particle_model_peaks(".vpcf"),
     };
     let mut shots = Vec::with_capacity(moments_ms.len());
     for (idx, &ms) in moments_ms.iter().enumerate() {
@@ -418,6 +421,7 @@ fn film_moments(
             pixels,
             effects: viewer.presenter.effect_snapshots(),
             drawn_models: viewer.presenter.drawn_particle_model_positions(".vpcf"),
+            drawn_model_peaks: viewer.presenter.drawn_particle_model_peaks(".vpcf"),
         });
     }
     (before, shots)
@@ -873,6 +877,26 @@ fn record_warlock_upheaval() -> Recorded {
         |c, _| {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_warlock"), "warlock_upheaval");
             order(c, Action::Cast(slot, Target::Pos(vec2_stage([120, 0]))));
+        },
+        |_, _, _| {},
+    )
+}
+
+fn record_bane_fiends_grip() -> Recorded {
+    record_custom(
+        RecordSetup {
+            id: "bane_fiends_grip",
+            caster_key: "npc_dota_hero_bane",
+            caster_pos: [-320, 0],
+            victim_pos: Some([80, 0]),
+            all_vision: true,
+            recorded_ticks: 90,
+        },
+        |_, _| {},
+        |c, _| {
+            let victim = unit_by_key(c, VICTIM).id;
+            let slot = slot_of(unit_by_key(c, "npc_dota_hero_bane"), "bane_fiends_grip");
+            order(c, Action::Cast(slot, Target::Unit(victim)));
         },
         |_, _, _| {},
     )
@@ -2115,6 +2139,46 @@ fn warlock_upheaval_renders_ground_pool() {
     expect(
         !u_shots[0].effects_named("warlock_upheaval").is_empty(),
         Expected::contract("Warlock Upheaval renders its ground AoE pool cleanly", true),
+    );
+}
+
+#[test]
+fn bane_fiends_grip_renders_rising_animated_hands() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+
+    let rec = record_bane_fiends_grip();
+    let (_, shots) = film_moments(native, "bane_fiends_grip", &rec, &[1200]);
+    let hands: Vec<(f32, bool)> = shots[0]
+        .drawn_model_peaks
+        .iter()
+        .filter(|(sys, _, _)| sys.ends_with("/bane_fiendsgrip_hands.vpcf"))
+        .map(|(_, height, animated)| (*height, *animated))
+        .collect();
+    let origin_z = shots[0]
+        .drawn_models
+        .iter()
+        .filter(|(sys, _)| sys.ends_with("/bane_fiendsgrip_hands.vpcf"))
+        .map(|(_, pos)| pos[2])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let animated_hands = hands.iter().filter(|(_, anim)| *anim).count();
+    let risen_hands = hands.iter().filter(|(h, anim)| *anim && *h >= 80.0).count();
+    let max_above_ground = hands
+        .iter()
+        .map(|(h, _)| *h)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_world_z = origin_z + max_above_ground;
+    expect(
+        (
+            animated_hands >= 3,
+            risen_hands >= 3,
+            max_above_ground >= 100.0,
+            (180.0..=280.0).contains(&max_world_z),
+        ),
+        Expected::contract(
+            "Bane Fiend's Grip renders >= 3 animated grip hands rising out of the ground (~200 world Z)",
+            (true, true, true, true),
+        ),
     );
 }
 
