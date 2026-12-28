@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """The checks a change must pass before it is merged or released.
 
+    tools/gate pregate       after an edit, in a minute or so: static checks, clippy of the changed crates, and the few tests that the
+                             changed files call for. It says which and why. What passes counts for the other tiers, but for those
+                             tests, and no change is merged by it
     tools/gate [standard]    static checks; clippy and every test that needs no browser, for the crates that changed
     tools/gate extended      before a merge: the same for every crate that builds on those, also the tests in a headless Chromium,
                              the audio probe and the provenance of the tables; with --wasm the wasm32 type check
     tools/gate full          before a release: all of that for every crate, also the products, the budgets of the transitions and
                              the cost of the sound
 
-tools/gate_scope.py finds the crates, tools/gate_steps.py lists the steps, tools/gate_flow.py runs them. `tools/gate --help` tells
-the options.
+Each tier runs its static checks first, then clippy, then what builds and tests, and stops at the end of a phase that failed.
+tools/gate_scope.py finds the crates, tools/gate_targets.py the tests of `pregate`, tools/gate_steps.py lists the steps and
+tools/gate_flow.py runs them. `tools/gate --help` tells the options.
 """
 
 import sys

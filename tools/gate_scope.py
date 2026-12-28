@@ -1,5 +1,5 @@
 """Which crates tools/gate checks: those that a change touches, for `extended` also every crate that builds on them, and for
-`full` or with `--all` every one.
+`full` or with `--all` every one. For `pregate` only those whose own files changed, whatever else did.
 
 A change is what differs from the merge-base with another branch, committed or not. What a change in a repository beside this one
 touches here is not known. So `extended` takes every crate when such a repository differs from its own `origin/main` (or has no
@@ -115,6 +115,13 @@ def touched_by(files: set[str], crates: tuple[Crate, ...], root: Path = ROOT) ->
     return owned | {crate.name for crate in crates if crate.name not in owned and files & named_outside(crate, root)}
 
 
+def changed_themselves(files: set[str], crates: tuple[Crate, ...], root: Path = ROOT) -> set[str]:
+    """The crates that have a changed file, and those that compile one that is in no crate. No script is compiled."""
+    outside = {file for file in files if not file.endswith(".py") and not any(is_in(file, crate) for crate in crates)}
+    owned = {crate.name for crate in crates if any(is_in(file, crate) for file in files)}
+    return owned | (touched_by(outside, crates, root) if outside else set())
+
+
 def is_in(file: str, crate: Crate) -> bool:
     return PurePosixPath(file).is_relative_to(crate.directory)
 
@@ -160,12 +167,12 @@ def scope(tier: str, base: str | None, every_crate: bool, new_beside: Iterable[s
     if every_crate or tier == "full":
         return Scope(crates, crates, "every crate")
     since, files = changed_files(base)
-    if shared := sorted(file for file in files if SHARED.fullmatch(file)):
+    if tier != "pregate" and (shared := sorted(file for file in files if SHARED.fullmatch(file))):
         name = os.fsencode(shared[0]).decode(errors="backslashreplace")
         return Scope(crates, crates, f"every crate: {name} changed since {since}")
     if new_beside and tier == "extended":
         return Scope(crates, crates, f"every crate: no gate of them all has passed yet with {', '.join(new_beside)} as they are here")
-    names = touched = touched_by(files, crates, root)
+    names = touched = (changed_themselves if tier == "pregate" else touched_by)(files, crates, root)
     if tier == "extended":
         names = with_consumers(touched, crates)
     chosen = tuple(crate for crate in crates if crate.name in names)

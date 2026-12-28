@@ -32,6 +32,7 @@ import gate_machine
 from gate_machine import Queue, ROOT, Refusal, git
 import gate_scope
 import gate_steps
+import gate_targets
 from gate_steps import LANES, LINT, MEASURED, STATIC, TOOLS, Step
 import run_scenarios
 
@@ -42,6 +43,7 @@ TREES_KEPT = 200
 STATIC_AT_ONCE = 8
 TOLD_TOGETHER = (STATIC, *LINT)  # the lanes in which one failure does not stop the others
 SHOWN_LINES = 40
+SHOWN_FILES = 24
 STOP_SECONDS = 10
 STEP_SECONDS = 3 * 3600  # a hang guard
 
@@ -411,7 +413,7 @@ class Runner:
 
         result = run_scenarios.run_units(
             units, unit_logs, env=environment, cwd=ROOT, governor=self.governor,
-            mode=step.per_unit_mode, stop_fds=(self.stopped,), is_passed=is_passed,
+            mode=step.per_unit_mode, fail_fast=step.per_unit_mode != "wanted", stop_fds=(self.stopped,), is_passed=is_passed,
             verify_unit=lambda _unit: self.verify_unchanged(step),
             on_reuse_summary=on_reuse_summary, on_pass=on_pass,
             step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
@@ -419,12 +421,13 @@ class Runner:
         seconds = time.monotonic() - began
         if result.failure is not None:
             failed = result.failure
-            summary_lines.append(f"FAIL\t{failed.unit}\t{failed.seconds:.1f}s\t{failed.problem}\t{failed.log}")
+            summary_lines += [f"FAIL\t{each.unit}\t{each.seconds:.1f}s\t{each.problem}\t{each.log}" for each in result.failures]
             summary_log.write_text("\n".join(summary_lines) + "\n")
             self.time_step(step, seconds, f"{failed.unit}: {failed.problem}")
             if self.is_stopping():
                 return
-            self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({failed.unit}: {failed.problem}; full output: {failed.log})", failed.log)
+            for each in result.failures:
+                self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({each.unit}: {each.problem}; full output: {each.log})", each.log, stops=each is result.failures[-1])
             return
         if result.stopped:
             summary_log.write_text("\n".join(summary_lines) + ("\n" if summary_lines else ""))
@@ -477,6 +480,9 @@ class Runner:
                 root=ROOT, env=environment, stop_fds=(self.stopped,),
                 step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
             )
+        if step.per_unit_mode == "wanted":
+            return run_scenarios.wanted_units(build_output, step.wanted, root=ROOT, env=environment, stop_fds=(self.stopped,),
+                                              step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS)
         raise RuntimeError(f"unknown per-unit mode {step.per_unit_mode!r} for {step.name}")
 
     def counted_units(self, logs: list[Path], result: run_scenarios.RunResult) -> str:
@@ -656,7 +662,8 @@ class BuildAudit:
 
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="tools/gate", description="The checks a change must pass before it is merged or released.")
-    parser.add_argument("tier", nargs="?", choices=gate_steps.TIERS, default="standard", help="standard (default): the crates that changed; "
+    parser.add_argument("tier", nargs="?", choices=gate_steps.TIERS, default="standard", help="pregate after an edit: the static checks, "
+                        "clippy of the changed crates and the few tests that the changed files call for; standard (default): the crates that changed; "
                         "extended before a merge: also those that build on them, and what needs a browser; full before a release: every crate, and "
                         "the products, built and measured")
     parser.add_argument("--wasm", action="store_true", help="also check the types of the web client for wasm32; full always does")
@@ -671,6 +678,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     options = parser.parse_args(argv)
     if options.base and options.tier == "full":
         parser.error("argument --base: not allowed with full, which checks every crate")
+    if options.all and options.tier == "pregate":
+        parser.error("argument --all: not allowed with pregate, which looks at the change alone")
     return options
 
 
@@ -728,13 +737,18 @@ def gate(options: argparse.Namespace) -> int:
     contents, machine = trees(), gate_machine.key()
     tree = key_of(contents)
     beside = Passed(known / "gate-passed-beside", key_of(contents[1:]))
+    is_quick = options.tier == "pregate"  # it asks for no more than the change, and proves no more
     as_much = gate_steps.TIERS[gate_steps.TIERS.index(options.tier):]
-    unproven = [] if any(tier in beside for tier in as_much) else [source for source in sources()[1:] if source.root.is_dir()]
+    unproven = [] if is_quick or any(tier in beside for tier in as_much) else [source for source in sources()[1:] if source.root.is_dir()]
     new_beside = [source.name for source in unproven]
     worked_beside = [source.name for source in unproven if source.is_worked_on()]
     scope = gate_scope.scope(options.tier, options.base, options.all, worked_beside)  # after the tree, so no later change goes unseen
-    steps, of_every_crate = (gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""), crates, options.wasm)
-                             for crates in (scope, gate_scope.Scope(scope.workspace, scope.workspace, "")))
+    choice = gate_targets.choose(gate_scope.changed_files(options.base)[1], scope.workspace, ROOT) if is_quick else None
+    if choice is not None:
+        steps = of_every_crate = gate_targets.steps(ROOT, scope, choice, options.wasm)
+    else:
+        steps, of_every_crate = (gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""), crates, options.wasm)
+                                 for crates in (scope, gate_scope.Scope(scope.workspace, scope.workspace, "")))
     names = chosen_names(steps, options.only, of_every_crate)
     logs = SCRATCH / options.tier
     logs.mkdir(parents=True, exist_ok=True)
@@ -746,6 +760,9 @@ def gate(options: argparse.Namespace) -> int:
             needs_an_install(due)
             needs_the_machine_alone(due, governor)
         print(f"gate: {options.tier} of tree {tree[:12]}\n  crates  {scope.reason}", flush=True)
+        told = choice.told() if choice is not None else []
+        for line in (*told[:SHOWN_FILES], *([f"        and {len(told) - SHOWN_FILES} more"] if len(told) > SHOWN_FILES else [])):
+            print(f"  {line}", flush=True)
         if new_beside and not scope.is_whole:
             print(f"  --      no gate of every crate has passed yet with {', '.join(new_beside)} as they are here: --all checks what a change there can "
                   "break", flush=True)
@@ -757,7 +774,7 @@ def gate(options: argparse.Namespace) -> int:
             elif missing is not None and due and not options.dry_run:
                 print(f"  --      build-audit: skipped ({missing})")
         status = conclude(options, runner, scope, time.monotonic() - began)
-    if status == 0 and scope.is_whole and not options.dry_run:
+    if status == 0 and scope.is_whole and not options.dry_run and not is_quick:
         beside.add(options.tier)
     return status
 
@@ -775,5 +792,5 @@ def conclude(options: argparse.Namespace, runner: Runner, scope: gate_scope.Scop
     if options.only:
         print(f"GATE-PARTIAL {options.tier}: only {', '.join(options.only)} ({told}): that is not a pass")
         return 3
-    print(f"GATE-OK {options.tier} ({scope}): {told}")
+    print(f"GATE-OK {options.tier} ({scope}): {told}" + ("; tools/gate standard checks the rest, and nothing twice" if options.tier == "pregate" else ""))
     return 0

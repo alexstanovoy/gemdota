@@ -52,7 +52,7 @@ import gate_steps  # noqa: E402
 MODES = ("browser", "native", "all", "tests")
 BUILD_MEMORY = "4G"
 # (governed_slots, ungoverned_or_nested_slots). Browser defaults to 2 matching chromium.rs `MOST_AT_ONCE = 2`.
-DEFAULT_JOBS: dict[str, tuple[int, int]] = {"browser": (2, 2), "native": (6, 3), "tests": (6, 4)}
+DEFAULT_JOBS: dict[str, tuple[int, int]] = {"browser": (2, 2), "native": (6, 3), "tests": (6, 4), "wanted": (6, 4)}
 LIB_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
 SHOWN_LINES = 40
 STOP_SECONDS = 10
@@ -586,6 +586,29 @@ def crate_test_units(build_output: str, *, crates: Sequence[str] | None = None,
                           unit_vram, binary.crate, binary.manifest_dir))
     if filters and not units:
         raise RuntimeError(f"no crate test binaries matched {', '.join(filters)}")
+    return units
+
+
+def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root: Path = ROOT, env: Mapping[str, str] | None = None,
+                 stop_fds: Sequence[int] = (), step_seconds: float = STEP_SECONDS, stop_seconds: float = STOP_SECONDS) -> list[Unit]:
+    """Builds one `Unit` per wanted module, or per binary that is wanted whole. None starts a browser."""
+    binaries = {binary.key: binary for binary in parse_test_binaries(build_output, root=root)}
+    units: list[Unit] = []
+    for each in wanted:
+        if (binary := binaries.get(each.binary)) is None:
+            raise RuntimeError(f"no compiled {each.binary} in cargo output")
+        tests = list_tests(binary.path, cwd=binary.manifest_dir or root, env=env, stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
+        native = [name for name in tests if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name]
+        is_scenarios = binary.target_name == gate_steps.SCENARIOS
+        resources = (gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY) if is_scenarios else gate_steps.crate_test_resources(binary.crate)
+        threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS}",) if is_scenarios else ()
+        for module in each.modules or ("",):
+            if module and not any(module in name.split("::")[:-1] for name in tests):
+                raise RuntimeError(f"{each.binary} has no test in a module {module}")
+            names = [name for name in native if not module or module in name.split("::")[:-1]]
+            if names:
+                units.append(Unit(f"{each.binary}{f' {module}' if module else ''}", (str(binary.path), "--exact", *names, "--include-ignored", *threads),
+                                  *resources, binary.crate, binary.manifest_dir))
     return units
 
 

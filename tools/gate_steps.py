@@ -17,7 +17,7 @@ import typing
 if typing.TYPE_CHECKING:
     from gate_scope import Crate, Scope
 
-TIERS = ("standard", "extended", "full")
+TIERS = ("pregate", "standard", "extended", "full")
 STATIC = "static"
 MEASURED = "measured"
 LINT = ("lint", "wasm")
@@ -61,6 +61,14 @@ def crate_test_resources(crate: str) -> tuple[str, str | None]:
 
 
 @dataclass(frozen=True)
+class Wanted:
+    """A few tests of a test binary."""
+
+    binary: str  # as tools/run_scenarios.py names it: gemdota2_ui/test:ui
+    modules: tuple[str, ...] = ()  # those in a module of one of these names; all of them if there are none
+
+
+@dataclass(frozen=True)
 class Step:
     name: str
     lane: str
@@ -91,7 +99,9 @@ class Step:
     # When set, this step discovers and executes child test processes (each in its own governor lease) from the Cargo JSON log
     # written by the named build step.
     per_unit_from: str = ""
-    per_unit_mode: str = ""  # "native", "browser", or "tests"
+    per_unit_mode: str = ""  # "native", "browser", "tests" or "wanted"
+    wanted: tuple[Wanted, ...] = ()  # the tests of `pregate`
+    part: str = ""  # a name for them: a pass of these is none of others
     # Crate metadata for `tests` steps so discovered test binaries are cross-checked against expected targets.
     crate_metadata: tuple["Crate", ...] = ()
 
@@ -235,6 +245,24 @@ def crate_steps(scope: "Scope", *, with_browser: bool = False) -> list[Step]:
     ]
 
 
+def wanted_steps(scope: "Scope", wanted: tuple[Wanted, ...], part: str) -> list[Step]:
+    """A few tests of the crates that changed, built as `tests` and `scenarios` build them. They are a part of what those run, so
+    they pass under a name of their own."""
+    if not wanted:
+        return []
+    crates = tuple(sorted({each.binary.split("/")[0] for each in wanted}))
+    targets = dict.fromkeys(each.binary.split("/")[1] for each in wanted)
+    chosen = (word for target in targets for word in (("--lib",) if target.startswith("lib:") else (f"--{target.split(':')[0]}", target.split(":")[1])))
+    build = (*cargo_test(scope, crates, no_run=True), *dict.fromkeys(chosen), "--no-run", "--message-format=json-render-diagnostics")
+    shown = tuple(word for each in wanted for word in (each.binary, *each.modules))
+    looks_at = (PICTURES,) if f"{END_TO_END}/test:{SCENARIOS}" in shown else ()
+    return [
+        Step("pregate-build", "tests", build, builds_for=("pregate-tests",), json_stdout=True),
+        Step("pregate-tests", "tests", shown, environment=NO_BROWSER | FREED_IS_GIVEN_BACK, needs_install=True, takes=looks_at,
+             per_unit_from="pregate-build", per_unit_mode="wanted", wanted=wanted, part=part),
+    ]
+
+
 def browser_steps(scope: "Scope") -> list[Step]:
     """The scenarios in a headless Chromium, with the page that they open, and the tests of what starts and ends it.
 
@@ -298,10 +326,15 @@ def full_steps(scope: "Scope", target: Path) -> list[Step]:
     ]
 
 
+WASM_CHECK = Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", WEB, "--target", WASM), memory="2G")
+
+
 def steps(root: Path, tier: str, dota_directory: str, scope: "Scope", wasm: bool = False) -> list[Step]:
+    """The steps of a tier. Those of `pregate` follow the changed files: tools/gate_targets.py lists them."""
+    assert tier != "pregate"
     chosen = static_steps() + tool_steps(root) + crate_steps(scope, with_browser=tier != "standard")
     if wasm or tier == "full":
-        chosen.append(Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", WEB, "--target", WASM), memory="2G"))
+        chosen.append(WASM_CHECK)
     if tier != "standard":
         chosen += extended_steps(scope, dota_directory)
     if tier == "full":

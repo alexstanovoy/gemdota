@@ -139,9 +139,9 @@ def is_the_same_for(step: gate_steps.Step, known: str) -> bool:
 
 
 def remembered_as(step: gate_steps.Step, crate: str = "") -> str:
-    """The name a pass of `step` is remembered by, for one of its crates if it has any: with what it takes beside what every
-    step does. So another browser runs only the steps again that start one."""
-    return " ".join(filter(None, (step.name, crate, digest(*map(fact, step.takes))[:16] if step.takes else "")))
+    """The name a pass of `step` is remembered by, for one of its crates if it has any: with the part of the tests that it runs if
+    those are not all, and with what it takes beside what every step does. So another browser runs only the steps again that start one."""
+    return " ".join(filter(None, (step.name, step.part, crate, digest(*map(fact, step.takes))[:16] if step.takes else "")))
 
 
 # --- the resource governor -----------------------------------------------------------------------------------------------------

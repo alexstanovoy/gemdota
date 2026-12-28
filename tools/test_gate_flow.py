@@ -22,7 +22,7 @@ import gate_machine
 import gate_steps
 from gate_steps import MEASURED, STATIC as STATIC_LANE, Step
 
-OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_scope.py", "gate_steps.py", "precheck", "run_scenarios.py")
+OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_scope.py", "gate_steps.py", "gate_targets.py", "precheck", "run_scenarios.py")
 STAND_INS = ("tools/bench_transitions.py", "tools/check-product", "tools/gates.py", "tools/no_wall_clock_tests.py", "tools/product",
              "tools/test_gates.py", "tools/test_other.py", "crates/gemdota2_web/audio/probe/check.py")
 # The crates of the scratch workspace: the manifest of each, and its sources.
@@ -335,7 +335,7 @@ class GateRepository(unittest.TestCase):
         self.trace.write_text("")
         done = self.gate(*arguments, **environment)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertRegex(done.stdout.splitlines()[-1], r"^GATE-OK (standard|extended|full) \((\d+ crates?|all \d+ crates)\): ")
+        self.assertRegex(done.stdout.splitlines()[-1], r"^GATE-OK (pregate|standard|extended|full) \((\d+ crates?|all \d+ crates)\): ")
         self.told = done.stdout
         return sorted(self.trace.read_text().splitlines())
 
