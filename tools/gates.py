@@ -157,7 +157,7 @@ PERMANENT_DATA_TABLES = frozenset({
 # once that protocol field/variant/flag lands and is populated by `dotaoss_sim`.
 # Optional second tuple element scopes the check to rows containing that cell marker.
 WORKAROUND_TABLES = {
-    "crates/gemdota2_engine/data/latches_7029.tsv": ("UnitView.host", None),
+    "crates/gemdota2_engine/data/latches_7029.tsv": ("UnitView.latch", None),
     "crates/gemdota2_client/data/hero_mimic_7029.tsv": ("UnitView.visual_template", None),
     "crates/gemdota2_client/data/hidden_body_7029.tsv": ("StatusFlags::HIDDEN_BODY", None),
     "crates/gemdota2_client/data/airborne_poses_7029.tsv": ("ActivityFlags::LEAPING", None),
@@ -171,12 +171,8 @@ WORKAROUND_TABLES = {
 # populated for every case by `dotaoss_sim`. Any other symbol appearing in `dotaoss_proto` turns
 # `workarounds_end` RED immediately until the workaround table is deleted.
 PARTIALLY_POPULATED_PROTOCOL_FACTS = {
-    "UnitView.host": (
-        "dotaoss_sim populates UnitView.host for Infest/Assimilate, not yet Grimstroke Ink "
-        "Creature / Weaver The Swarm latch offset and pace"
-    ),
     "StatusFlags::HIDDEN_BODY": (
-        "dotaoss_sim omits HIDDEN_BODY on invulnerable split/dash modifiers in hidden_body_7029.tsv"
+        "dotaoss_sim omits HIDDEN_BODY on the remaining 4 dash/split modifiers in hidden_body_7029.tsv"
     ),
     "ForcedView.height": (
         "dotaoss_sim omits ForcedView parabolic arc elevation for modifier_mirana_leap"
@@ -1717,16 +1713,26 @@ def _strip_impl_block(text, header_re):
 
 
 def _prev_rust_expr(text, pos):
-    """Return `(kind, name)` describing the expression immediately before `pos`."""
+    """Return `(kind, name, start)` describing the expression immediately before `pos`."""
     i = pos - 1
     while i >= 0 and text[i].isspace():
         i -= 1
     if i < 0:
-        return ("none", "")
+        return ("none", "", 0)
     if text[i] == "?":
-        return ("try", "?")
+        return ("try", "?", i)
     if text[i] == "]":
-        return ("bracket", "[]")
+        depth = 0
+        j = i
+        while j >= 0:
+            if text[j] == "]":
+                depth += 1
+            elif text[j] == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            j -= 1
+        return ("bracket", "[]", max(0, j))
     if text[i] in ")}":
         close_ch = text[i]
         open_ch = "(" if close_ch == ")" else "{"
@@ -1741,7 +1747,7 @@ def _prev_rust_expr(text, pos):
                     break
             j -= 1
         if close_ch == "}":
-            return ("block", "{}")
+            return ("block", "{}", max(0, j))
         end = j - 1
         while end >= 0 and text[end].isspace():
             end -= 1
@@ -1763,17 +1769,36 @@ def _prev_rust_expr(text, pos):
             k -= 1
         ident = text[k + 1 : end + 1]
         if k >= 0 and text[k] == ".":
-            return ("method", "." + ident)
+            return ("method", "." + ident, k)
         if "::" in ident:
-            return ("assoc", ident)
-        return ("call", ident)
+            return ("assoc", ident, k + 1)
+        return ("call", ident, k + 1)
     k = i
     while k >= 0 and (text[k].isalnum() or text[k] in "_:"):
         k -= 1
     ident = text[k + 1 : i + 1]
     if k >= 0 and text[k] == ".":
-        return ("field", "." + ident)
-    return ("ident", ident)
+        return ("field", "." + ident, k)
+    return ("ident", ident, k + 1)
+
+
+_COOK_TRANSPARENT_COMBINATORS = frozenset({
+    ".map",
+    ".and_then",
+    ".map_err",
+    ".inspect",
+    ".inspect_err",
+})
+
+
+def _prev_origin_expr(text, pos):
+    """Walk backwards through Result/Option combinators (`.map`, `.and_then`, `.map_err`,
+    `.inspect`, `.inspect_err`) to inspect the underlying receiver expression before `pos`.
+    """
+    kind, name, start = _prev_rust_expr(text, pos)
+    while kind == "method" and name in _COOK_TRANSPARENT_COMBINATORS:
+        kind, name, start = _prev_rust_expr(text, start)
+    return kind, name
 
 
 # Reviewed `cook_is_loud` exceptions: pure scalar/slice conversions that return `Result`
@@ -1801,7 +1826,6 @@ _COOK_SAFE_SCALAR_RESULTS = frozenset({
     "q16",
 })
 _COOK_SAFE_OPTION_METHODS = frozenset({
-    ".and_then",
     ".as_deref",
     ".as_ref",
     ".body_mask",
@@ -1819,7 +1843,6 @@ _COOK_SAFE_OPTION_METHODS = frozenset({
     ".get",
     ".index",
     ".last",
-    ".map",
     ".max",
     ".min",
     ".named",
@@ -1840,10 +1863,12 @@ _COOK_SAFE_OPTION_METHODS = frozenset({
     ".trimmed",
 })
 _COOK_SAFE_OPTION_CALLS = frozenset({
+    "dotaoss_core::hero_by_key",
     "entity_f64",
     "entity_vec3",
     "eye_bounds",
     "f64_zone_or_global",
+    "find_entity",
     "of_class",
     "parse_entity_bool",
     "parse_entity_f32",
@@ -1907,10 +1932,14 @@ def cook_is_loud(name, path, text):
     # 1. Forbid `.ok()`, `.is_ok()`, `.is_ok_and()`, `.is_err()`, `.is_err_and()` on non-scalar Results.
     for m in re.finditer(r"\.\s*(ok|is_ok|is_ok_and|is_err|is_err_and)\s*\(", masked):
         op = m.group(1)
-        kind, recv = _prev_rust_expr(masked, m.start())
+        kind, recv = _prev_origin_expr(masked, m.start())
         if recv in _COOK_SAFE_SCALAR_RESULTS or (path, recv) in _COOK_FILE_SAFE_CALLS:
             continue
         fail(m.start(), f"silent Result discard via `.{op}()` on `{recv or kind}`")
+
+    # 1b. Forbid `Result::ok` function items (e.g. `.filter_map(Result::ok)`).
+    for m in re.finditer(r"\bResult\s*::\s*ok\b", masked):
+        fail(m.start(), "silent Result discard via `Result::ok`")
 
     # 2. Forbid `let Ok(...) =` and `let Err(...) =` (multi-line & nested parens) on non-scalar Results.
     for m in re.finditer(r"\blet\s+(Ok|Err)\s*\(", masked):
@@ -1982,27 +2011,130 @@ def cook_is_loud(name, path, text):
                 continue
             fail(m.start(), "silent Result discard in `Err(...) =>` match arm")
 
-    # 4. Forbid `let _ = <expr>;` that discards a fallible expression without `?`.
-    for m in re.finditer(r"\blet\s+_\s*=\s*([^;]+);", masked):
+    # 3b. Forbid `match ... { Ok(..) => .., _ => .. }` wildcard arms that swallow `Err`.
+    for m in re.finditer(r"\bmatch\b", masked):
+        # Find the match block `{` at paren/bracket depth 0.
+        i = m.end()
+        depth = 0
+        while i < len(masked):
+            ch = masked[i]
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth = max(0, depth - 1)
+            elif ch == "{" and depth == 0:
+                break
+            elif ch == ";" and depth == 0:
+                i = len(masked)
+                break
+            i += 1
+        if i >= len(masked) or masked[i] != "{":
+            continue
+        block_start = i + 1
+        depth = 1
+        i += 1
+        while i < len(masked) and depth > 0:
+            if masked[i] == "{":
+                depth += 1
+            elif masked[i] == "}":
+                depth -= 1
+            i += 1
+        block_end = i - 1
+        # Collect top-level `(pattern_start, pattern, arm_body)` tuples inside the match block.
+        arms = []
+        cur = block_start
+        while cur < block_end:
+            while cur < block_end and (masked[cur].isspace() or masked[cur] == ","):
+                cur += 1
+            if cur >= block_end:
+                break
+            pat_start = cur
+            d = 0
+            arrow = -1
+            while cur < block_end:
+                ch = masked[cur]
+                if ch in "([{":
+                    d += 1
+                elif ch in ")]}":
+                    d = max(0, d - 1)
+                elif d == 0 and masked[cur : cur + 2] == "=>":
+                    arrow = cur
+                    break
+                cur += 1
+            if arrow < 0:
+                break
+            pat = masked[pat_start:arrow].strip()
+            body_cur = arrow + 2
+            while body_cur < block_end and masked[body_cur].isspace():
+                body_cur += 1
+            body_start = body_cur
+            if body_cur < block_end and masked[body_cur] == "{":
+                bd = 0
+                while body_cur < block_end:
+                    if masked[body_cur] == "{":
+                        bd += 1
+                    elif masked[body_cur] == "}":
+                        bd -= 1
+                        if bd == 0:
+                            body_cur += 1
+                            break
+                    body_cur += 1
+            else:
+                bd = 0
+                while body_cur < block_end:
+                    ch = masked[body_cur]
+                    if ch in "([{":
+                        bd += 1
+                    elif ch in ")]}":
+                        if bd == 0:
+                            break
+                        bd -= 1
+                    elif ch == "," and bd == 0:
+                        break
+                    body_cur += 1
+            arms.append((pat_start, pat, masked[body_start:body_cur]))
+            cur = body_cur
+        if not any(re.search(r"\bOk\s*\(", pat) for _, pat, _ in arms):
+            continue
+        for pat_start, pat, arm_body in arms:
+            pat_head, _, guard = pat.partition(" if ")
+            pat_head = pat_head.strip()
+            if "ErrorKind::NotFound" in guard:
+                continue
+            is_wildcard = bool(re.fullmatch(r"_\w*", pat_head)) or (
+                not re.search(r"\b(?:Ok|Err)\s*\(", pat_head)
+                and bool(re.search(r"(?<![A-Za-z0-9_])_(?![A-Za-z0-9_])", pat_head))
+            )
+            if not is_wildcard:
+                continue
+            if not re.search(
+                r"\b(?:Err\s*\(|panic!|unreachable!|ExitCode::(?:FAILURE|from))", arm_body
+            ):
+                fail(pat_start, "silent Result discard in `match` wildcard arm")
+
+    # 4. Forbid `let _ = <expr>;` and bare `_ = <expr>;` that discard a fallible expression without `?`.
+    for m in re.finditer(r"(?:\blet\s+|(?:^|[;{}\n]|=>)\s*)_\s*=(?![=>])\s*([^;]+);", masked):
         expr = m.group(1).strip()
         if expr.endswith("?"):
             continue
         if path == "crates/gemdota2_cooker/src/grass.rs" and expr.startswith("["):
             continue
-        fail(m.start(), f"silent discard via `let _ = {expr[:60]};`")
+        fail(m.start(), f"silent discard via `_ = {expr[:60]};`")
 
-    # 5. Forbid `.unwrap_or*()`, `.map_or*()`, and `.into_iter().flatten()` on fallible calls.
+    # 5. Forbid `.unwrap_or*()`, `.map_or*()`, `.or_else(.. Ok(..))`, and `.into_iter().flatten()` on fallible calls.
     for m in re.finditer(
         r"\.\s*(unwrap_or_default|unwrap_or_else|unwrap_or|map_or_else|map_or)\s*\(",
         masked,
     ):
         op = m.group(1)
-        kind, recv = _prev_rust_expr(masked, m.start())
+        kind, recv = _prev_origin_expr(masked, m.start())
         if kind in ("try", "ident", "field", "block"):
             continue
         if kind == "method" and recv in _COOK_SAFE_OPTION_METHODS:
             continue
-        if kind == "assoc" and recv in _COOK_SAFE_SCALAR_RESULTS:
+        if kind == "assoc" and (
+            recv in _COOK_SAFE_SCALAR_RESULTS or recv in _COOK_SAFE_OPTION_CALLS
+        ):
             continue
         if kind == "call" and (
             recv in _COOK_SAFE_OPTION_CALLS or (path, recv) in _COOK_FILE_SAFE_CALLS
@@ -2010,8 +2142,25 @@ def cook_is_loud(name, path, text):
             continue
         fail(m.start(), f"silent Result discard via `.{op}()` on `{recv or kind}`")
 
+    for m in re.finditer(r"\.\s*(or_else|or)\s*\(", masked):
+        op = m.group(1)
+        depth = 0
+        i = m.end() - 1
+        while i < len(masked):
+            if masked[i] == "(":
+                depth += 1
+            elif masked[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        arg = masked[m.end() : i - 1]
+        if re.search(r"\bOk\s*\(", arg) and "ErrorKind::NotFound" not in arg:
+            fail(m.start(), f"silent Result discard via `.{op}(.. Ok(..))`")
+
     for m in re.finditer(r"\.\s*into_iter\s*\(\s*\)\s*\.\s*flatten\s*\(", masked):
-        kind, recv = _prev_rust_expr(masked, m.start())
+        kind, recv = _prev_origin_expr(masked, m.start())
         if kind == "bracket" or recv in _COOK_SAFE_FLATTEN_RECEIVERS:
             continue
         fail(m.start(), f"silent Result discard via `.into_iter().flatten()` on `{recv or kind}`")

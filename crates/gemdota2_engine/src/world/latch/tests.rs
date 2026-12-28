@@ -184,6 +184,37 @@ fn whom_a_unit_hangs_on_is_known_by_who_cast_the_effect_if_that_is_told() {
 }
 
 #[test]
+fn explicit_unit_host_takes_precedence_over_distance_guessing() {
+    let with = ability("weaver_the_swarm");
+    let true_host = UnitView {
+        pos: Vec2::from_ints(500, 0),
+        facing: ASIDE,
+        ..hero(HOST, Team::Radiant, 0)
+    };
+    let nearer_decoy = UnitView {
+        pos: Vec2::from_ints(2, 0),
+        effects: vec![worn(with, Some(CASTER))],
+        ..hero(STRANGER, Team::Radiant, 1)
+    };
+    let mut latched = let_go(LATCHED, with, [4, 0]);
+    latched.host = Some(HOST);
+    let view = WorldView {
+        units: vec![
+            true_host,
+            nearer_decoy,
+            hero(CASTER, Team::Dire, 5),
+            latched,
+        ],
+        ..WorldView::default()
+    };
+    let table = LatchTable::parse();
+    let unit = view.unit(LATCHED).expect("latched unit");
+    let hold = held(&table, &view, unit).expect("held via explicit UnitView.host");
+    let expected = dotaoss_core::point_ahead(Vec2::from_ints(500, 0), ASIDE, Fixed::from_int(64));
+    assert_eq!(hold.place, expected);
+}
+
+#[test]
 fn latches_table_errors_with_file_and_line_on_malformed_rows() {
     let err = LatchTable::parse_table("# comment\nweaver_the_swarm\tbad_num\t-\t-\n")
         .expect_err("non-numeric distance must error");

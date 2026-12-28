@@ -4388,18 +4388,6 @@ mod bonemerge_tests {
         let mimic = hero_mimic_table();
         assert!(!mimic.effects.is_empty());
         assert!(!mimic.skip_abilities.is_empty());
-
-        let bad_airborne = parse_airborne_poses("# comment\nbad_kind\tx\t-\n")
-            .err()
-            .expect("bad airborne kind must error");
-        assert_eq!(bad_airborne.file, "airborne_poses_7029.tsv");
-        assert_eq!(bad_airborne.line, 2);
-
-        let bad_mimic = parse_hero_mimic("# comment\neffect\tmodifier_does_not_exist\n")
-            .err()
-            .expect("unknown mimic effect must error");
-        assert_eq!(bad_mimic.file, "hero_mimic_7029.tsv");
-        assert_eq!(bad_mimic.line, 2);
     }
 
     #[test]

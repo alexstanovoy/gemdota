@@ -457,9 +457,8 @@ impl PanoramaClosure {
             let mut layout_budget = Budget::new(64 << 20);
             let layout = layout_from_resource(&resource, &mut layout_budget)?;
             let mut source_budget = Budget::new(64 << 20);
-            let images = source_from_resource(&resource, SourceKind::Layout, &mut source_budget)
-                .map(|src| src.images)
-                .unwrap_or_default();
+            let images =
+                source_from_resource(&resource, SourceKind::Layout, &mut source_budget)?.images;
             if let Some(root) = &layout.root {
                 by_root
                     .entry(root.kind.clone())
@@ -559,9 +558,7 @@ impl PanoramaClosure {
                 let layout = layout_from_resource(&resource, &mut layout_budget)?;
                 let mut source_budget = Budget::new(64 << 20);
                 let images =
-                    source_from_resource(&resource, SourceKind::Layout, &mut source_budget)
-                        .map(|src| src.images)
-                        .unwrap_or_default();
+                    source_from_resource(&resource, SourceKind::Layout, &mut source_budget)?.images;
                 parsed.insert(
                     HERO_DEMO_HUD_LAYOUT_PATH.to_owned(),
                     ParsedLayout { layout, images },

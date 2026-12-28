@@ -928,8 +928,21 @@ fn g45_real_install_pack_budgets() {
         hero_audio_stored
     );
 
-    // Pin all 38 Panorama scenes (including the 6 beyond the old 32-VPK cap).
+    // Pin all 38 overlaid Panorama scenes (including the 6 beyond the old 32-VPK cap).
     let scene_names: BTreeSet<&str> = pack.scenes().iter().map(|s| s.name.as_str()).collect();
+    let overlaid_scene_count = pack
+        .scenes()
+        .iter()
+        .filter(|s| {
+            !s.name.starts_with("film_")
+                && !s.name.starts_with("backdrop_")
+                && s.name != gemdota2_assets::HERO_LOADOUT_SCENE_BUCKET
+        })
+        .count();
+    assert_eq!(
+        overlaid_scene_count, 38,
+        "G45: expected all 38 overlaid Panorama scenes in cooked pack (got {overlaid_scene_count})"
+    );
     for expected_scene in [
         "scenes/play_searching_high_priority",
         "scenes/plus_logo",

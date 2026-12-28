@@ -1270,6 +1270,9 @@ class Gates(unittest.TestCase):
             "let appearance = cosmetics.assemble(&install, template, &[], &mut plan)?;\n"
             "let overview = parse_ordered(raw)?;\n"
             "let n = text.parse::<u32>().ok();\n"
+            "let mapped_opt = map.get(k).map(|v| v.len()).unwrap_or_default();\n"
+            "let chained_opt = node.trimmed(\"k\").and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);\n"
+            "let matched = match install.read(path) { Ok(b) => b, Err(e) => return Err(e) };\n"
             "#[cfg(test)]\nmod tests { fn ok() { let _ = install.read(p).ok(); } }\n"
         )
         gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", good)
@@ -1292,11 +1295,18 @@ class Gates(unittest.TestCase):
             "if install.read(path).is_ok() {}",
             "if let Err(_) = plan.model(&name, class) { continue; }",
             "let _ = plan.model(&name, class);",
+            "_ = plan.model(&name, class);",
             "let b = match install.read(path) { Ok(b) => b, Err(_) => return Ok(()) };",
+            "let b = match install.read(path) { Ok(b) => b, _ => Vec::new() };",
             "let b = install.read(\n    &format!(\"{x}\"),\n).ok();",
             "let Ok((a, b)) = plan.world(path) else { continue; };",
             "for lump in entity_lumps(install, p).into_iter().flatten() {}",
             "let cooked = transcode_vsnd_wav(&raw).ok().flatten().unwrap_or(raw);",
+            "let imgs = source_from_resource(&res, SourceKind::Layout, &mut b).map(|s| s.images).unwrap_or_default();",
+            "let parsed = install.read(p).and_then(|b| Resource::parse(&b)).unwrap_or_default();",
+            "let ok_only: Vec<_> = paths.iter().map(|p| install.read(p)).filter_map(Result::ok).collect();",
+            "let bytes = install.read(path).or_else(|_| Ok(Vec::new()))?;",
+            "let bytes = install.read(path).or(Ok(Vec::new()))?;",
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "cook_is_loud"):
                 gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", bad)
@@ -1350,7 +1360,6 @@ class Gates(unittest.TestCase):
 
     def test_workarounds_end_requires_until_headers_and_binds_to_dotaoss_proto(self):
         proto_syms = frozenset({
-            "UnitView.host",
             "StatusFlags::HIDDEN_BODY",
             "ForcedView.height",
         })

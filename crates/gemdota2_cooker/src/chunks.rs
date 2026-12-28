@@ -990,14 +990,9 @@ fn wide_clamp(value: f64) -> i32 {
 
 fn decode_model(install: &Install, compiled_path: &str) -> Result<CachedModel> {
     let mut scratch = Plan::new(gemdota2_assets::Tier::Bc, 0);
-    let model = install
-        .resource(compiled_path, |resource| {
-            super::models::read(install, resource, None, Class::World, None, &mut scratch)
-        })
-        .map_err(|source| Error::Import {
-            path: compiled_path.to_owned(),
-            source: Box::new(source),
-        })?;
+    let model = install.resource(compiled_path, |resource| {
+        super::models::read(install, resource, None, Class::World, None, &mut scratch)
+    })?;
     let mut mat_paths = BTreeMap::new();
     for skin in &model.skins {
         for &link in &skin.materials {
@@ -1024,24 +1019,17 @@ fn classify_material(
     if let Some(&hit) = cache.get(compiled_path) {
         return Ok(hit);
     }
-    let class = install
-        .resource(compiled_path, |resource| {
-            let mat = heatel::material::Source2Material::read(resource, &mut Budget::new(4 << 20))?;
-            let shader = mat.shader_name().trim_end_matches(".vfx");
-            let class = match shader {
-                "multiblend" | "dota_terrain" => Some(MaterialClass::Terrain),
-                "water_dota" => Some(MaterialClass::Water),
-                "global_lit_simple" | "hero" | "hero_fluid" | "crystal" => {
-                    Some(MaterialClass::Static)
-                }
-                _ => None,
-            };
-            Ok(class)
-        })
-        .map_err(|source| Error::Import {
-            path: compiled_path.to_owned(),
-            source: Box::new(source),
-        })?;
+    let class = install.resource(compiled_path, |resource| {
+        let mat = heatel::material::Source2Material::read(resource, &mut Budget::new(4 << 20))?;
+        let shader = mat.shader_name().trim_end_matches(".vfx");
+        let class = match shader {
+            "multiblend" | "dota_terrain" => Some(MaterialClass::Terrain),
+            "water_dota" => Some(MaterialClass::Water),
+            "global_lit_simple" | "hero" | "hero_fluid" | "crystal" => Some(MaterialClass::Static),
+            _ => None,
+        };
+        Ok(class)
+    })?;
     cache.insert(compiled_path.to_owned(), class);
     Ok(class)
 }

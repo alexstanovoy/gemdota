@@ -169,15 +169,10 @@ fn model_has_animations(install: &Install, compiled_path: &str) -> Result<bool> 
         return Ok(false);
     }
     let raw = compiled_path.strip_suffix("_c").unwrap_or(compiled_path);
-    install
-        .resource(raw, |resource| {
-            let graph = gemdota2_anim::SequenceGraph::read_lazy(resource)?;
-            Ok(graph.sequences().count() > 1)
-        })
-        .map_err(|source| Error::Import {
-            path: compiled_path.to_owned(),
-            source: Box::new(source),
-        })
+    install.resource(raw, |resource| {
+        let graph = gemdota2_anim::SequenceGraph::read_lazy(resource)?;
+        Ok(graph.sequences().count() > 1)
+    })
 }
 
 /// A missile stands still that is not told how fast it flies.

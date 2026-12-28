@@ -240,6 +240,10 @@ fn checked_in_particle_coverage_matches_live_install_and_player() {
         "build 7029 tracked particle denominator must stay at 2,608 systems"
     );
     assert!(
+        report.count_status(ParticleStatus::UnboundOpen) <= 190,
+        "unbound_open count must not absorb unbound_needed systems"
+    );
+    assert!(
         report.count_status(ParticleStatus::Deprecated) <= 128,
         "deprecated count must not absorb unbound_needed systems"
     );

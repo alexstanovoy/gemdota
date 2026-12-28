@@ -696,22 +696,17 @@ fn read_material_texture_param(
     mat_path: &str,
     param: &str,
 ) -> Result<Option<String>> {
-    install
-        .resource(mat_path, |resource| {
-            let mat = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
-            Ok(mat
-                .parameters()
-                .find_map(|(name, value)| match (name, value) {
-                    (n, MaterialParameter::Texture(path)) if n == param && !path.is_empty() => {
-                        Some(path.to_owned())
-                    }
-                    _ => None,
-                }))
-        })
-        .map_err(|source| crate::Error::Import {
-            path: mat_path.to_owned(),
-            source: Box::new(source),
-        })
+    install.resource(mat_path, |resource| {
+        let mat = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
+        Ok(mat
+            .parameters()
+            .find_map(|(name, value)| match (name, value) {
+                (n, MaterialParameter::Texture(path)) if n == param && !path.is_empty() => {
+                    Some(path.to_owned())
+                }
+                _ => None,
+            }))
+    })
 }
 
 /// Cook a Source 2 6-face reflection skybox (`dota_reflection_skybox`, e.g.

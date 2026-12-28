@@ -133,9 +133,13 @@ pub(super) fn held(table: &LatchTable, view: &WorldView, unit: &UnitView) -> Opt
     })
 }
 
-/// Whom the unit hangs on: the nearest of those that wear the effect of its ability, put on by its
-/// owner. A match pushes the two apart, so they are near one another and not in the same place.
+/// Whom the unit hangs on: prefers the simulator's authoritative `UnitView.host` when present,
+/// falling back to the nearest unit wearing the ability's effect from the same owner when a
+/// synthetic or legacy snapshot omits `host`.
 fn host_of<'a>(view: &'a WorldView, unit: &UnitView) -> Option<&'a UnitView> {
+    if let Some(host_id) = unit.host {
+        return view.unit(host_id);
+    }
     let hosts = view.units.iter().filter(|host| is_worn(view, unit, host));
     let host = hosts.min_by_key(|host| host.pos.distance_squared(unit.pos))?;
     // One that is on its way passes by those that others hang on.
