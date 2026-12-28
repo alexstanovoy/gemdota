@@ -126,6 +126,28 @@ impl Book {
         self.entries.entry((on, subject)).or_default().push(entry);
     }
 
+    #[cfg(test)]
+    pub(super) fn insert_test_binding(
+        &mut self,
+        number: u64,
+        ability: &str,
+        cue: Cue,
+        tree: ParticleTree,
+    ) -> Option<Subject> {
+        let of = (!ability.is_empty()).then(|| act(ability)).flatten();
+        let subject = Subject::named(cue.on, &cue.subject)?;
+        let fact = (cue.on, subject);
+        let entry = Arc::new(Entry {
+            cue,
+            tree,
+            of,
+            number,
+            seed_key: number.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        });
+        self.entries.entry(fact).or_default().push(entry);
+        Some(subject)
+    }
+
     /// What came in since the last time. The parts of a pack arrive one by one, so a fact may be
     /// known before all that it starts is.
     pub fn take_arrived(&mut self) -> Entries {

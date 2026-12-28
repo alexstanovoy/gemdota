@@ -4,30 +4,33 @@
 //! recordings and the client of build 7029 show, one row for each fact and system.
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Ahead, Amount, Bearers, Cue, CuePoint, FanOut, Numbers, Orbit, Place, Quotient, Repeat, Scaled,
-    Source, Spot, Spread, Term, Trigger, Until, Who,
+    Amount, Bearers, Cue, CuePoint, CueRow, Numbers, Place, Quotient, Scaled, Source, Spot, Term,
+    Trigger, Until, Who, parse_cue_row,
 };
 
 const TABLE: &str = include_str!("../data/effects_7029.tsv");
 
 /// One system of an ability or an item.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Row {
-    /// The ability or item whose doing it is. Empty for what no single one does.
-    pub ability: String,
-    pub system: String,
-    pub cue: Cue,
-}
+pub type Row = CueRow;
 
 /// The rows that end by the clock though the simulator has a modifier of their ability, and why.
 const MEASURED: &str = include_str!("../data/measured_7029.tsv");
 
 /// Each by what starts it and the name of its system.
-fn measured() -> impl Iterator<Item = (&'static str, &'static str)> {
-    gemdota2_assets::tsv::rows(MEASURED).filter_map(|row| {
-        let [subject, system, _why] = row.exact::<3>()?;
-        Some((subject, system))
-    })
+fn parse_measured(table: &str) -> Result<Vec<(&str, &str)>> {
+    let mut out = Vec::new();
+    for row in gemdota2_assets::tsv::rows(table) {
+        let [subject, system, why] = row.exact::<3>().ok_or_else(|| Error::Cue {
+            row: format!("measured_7029.tsv:{}: {}", row.line, row.raw),
+        })?;
+        if subject.trim().is_empty() || system.trim().is_empty() || why.trim().is_empty() {
+            return Err(Error::Cue {
+                row: format!("measured_7029.tsv:{}: {}", row.line, row.raw),
+            });
+        }
+        out.push((subject, system));
+    }
+    Ok(out)
 }
 
 /// Every row of the table.
@@ -55,12 +58,13 @@ pub fn check_no_wearable_duplicates(
 }
 
 fn read(table: &str) -> Result<Vec<Row>> {
+    let measured = parse_measured(MEASURED)?;
     let mut rows = Vec::new();
     for entry in gemdota2_assets::tsv::rows(table) {
-        let parsed = parse_fields(&entry.cols).ok_or_else(|| Error::Cue {
+        let parsed = parse_cue_row(&entry.cols).ok_or_else(|| Error::Cue {
             row: format!("effects_7029.tsv:{}: {}", entry.line, entry.raw),
         })?;
-        check_end(&parsed)?;
+        check_end(&parsed, &measured)?;
         check_values(&parsed)?;
         rows.push(parsed);
     }
@@ -75,6 +79,7 @@ fn check_end(
         system,
         cue,
     }: &Row,
+    measured: &[(&str, &str)],
 ) -> Result<()> {
     let subject = || cue.subject.clone();
     let times = [cue.until.amount(), cue.delay.as_ref()];
@@ -90,7 +95,7 @@ fn check_end(
     };
     let name = system.rsplit('/').next().unwrap_or(system);
     let name = name.strip_suffix(".vpcf").unwrap_or(name);
-    if seconds == 0.0 || measured().any(|own| own == (cue.subject.as_str(), name)) {
+    if seconds == 0.0 || measured.contains(&(cue.subject.as_str(), name)) {
         return Ok(());
     }
     match modifier_of(ability) {
@@ -255,360 +260,13 @@ pub fn worn_by_unit(name: &str, system: &str) -> Row {
 
 #[cfg(test)]
 fn row(line: &str) -> Option<Row> {
-    parse_fields(&gemdota2_assets::tsv::rows(line).next()?.cols)
-}
-
-fn parse_fields(fields: &[&str]) -> Option<Row> {
-    let &[on, subject, ability, system, until, said, _seen] = fields else {
-        return None;
-    };
-    let mut words = until.split(' ');
-    let until = end(words.next()?)?;
-    let (mut level, mut delay, mut bearers) = (None, None, Bearers::All);
-    let mut is_cut = false;
-    let mut repeat = None;
-    let mut spread: Option<Spread> = None;
-    let mut spread_shard = false;
-    let mut fan_out: Option<FanOut> = None;
-    for word in words {
-        match word.split_once(':').unwrap_or((word, "")) {
-            ("level", number) => level = Some(number.parse().ok()?),
-            ("delay", seconds) => delay = Some(amount(seconds)?),
-            ("every", spec) => {
-                let (every, count) = match spec.split_once('*') {
-                    Some((every, count)) => (amount(every)?, Some(amount(count)?)),
-                    None => (amount(spec)?, None),
-                };
-                repeat = Some(Repeat { every, count });
-            }
-            ("along", spec) => {
-                let (of, step) = spec.split_once(':')?;
-                let step: f32 = step.parse().ok()?;
-                if of.is_empty() || !step.is_finite() || step <= 0.0 {
-                    return None;
-                }
-                spread = Some(Spread {
-                    of: of.to_owned(),
-                    step,
-                    shard: false,
-                });
-            }
-            ("foes_in", radius) => {
-                fan_out = Some(FanOut {
-                    radius: amount(radius)?,
-                    nearest: false,
-                });
-            }
-            ("nearest_foe", radius) => {
-                fan_out = Some(FanOut {
-                    radius: amount(radius)?,
-                    nearest: true,
-                });
-            }
-            ("shard", "") => spread_shard = true,
-            ("cut", "") => is_cut = true,
-            ("own", "") => bearers = Bearers::Caster,
-            ("others", "") => bearers = Bearers::Others,
-            ("foes", "") => bearers = Bearers::Foes,
-            ("friends", "") => bearers = Bearers::Friends,
-            ("originals", "") => bearers = Bearers::Originals,
-            ("copies", "") => bearers = Bearers::Copies,
-            ("leaps", "") => bearers = Bearers::Leaps,
-            ("aimed", "") => bearers = Bearers::Aimed,
-            ("radiant_ground", "") => bearers = Bearers::OnRadiantGround,
-            ("dire_ground", "") => bearers = Bearers::OnDireGround,
-            _ => return None,
-        }
-    }
-    if spread_shard {
-        let sp = spread.as_mut()?;
-        sp.shard = true;
-    }
-    let (said, caught) = said.split_once(" | ").unwrap_or((said, "-"));
-    Some(Row {
-        ability: if ability == "-" { "" } else { ability }.to_owned(),
-        system: system.to_owned(),
-        cue: Cue {
-            on: trigger(on)?,
-            subject: subject.to_owned(),
-            level,
-            bearers,
-            delay,
-            until,
-            is_cut,
-            points: points(said)?,
-            caught: points(caught)?,
-            repeat,
-            spread,
-            fan_out,
-        },
-    })
-}
-
-fn trigger(name: &str) -> Option<Trigger> {
-    Some(match name {
-        "windup" => Trigger::Windup,
-        "cast" => Trigger::Cast,
-        "channel" => Trigger::Channel,
-        "effect" => Trigger::Effect,
-        "effect_end" => Trigger::EffectEnd,
-        "hit" => Trigger::Hit,
-        "flight" => Trigger::Flight,
-        "homing" => Trigger::Homing,
-        "unit" => Trigger::Unit,
-        "channel_end" => Trigger::ChannelEnd,
-        "ground" => Trigger::Ground,
-        "ground_end" => Trigger::GroundEnd,
-        "blow" => Trigger::Blow,
-        "orb" => Trigger::Orb,
-        "blast" => Trigger::Blast,
-        "ready" => Trigger::Ready,
-        "bought" => Trigger::Bought,
-        _ => return None,
-    })
-}
-
-fn end(name: &str) -> Option<Until> {
-    if let Some(speed) = name.strip_prefix("there:") {
-        return Some(Until::Arrival(amount(speed)?));
-    }
-    Some(match name {
-        "out" => Until::Itself,
-        "effect" => Until::Effect,
-        "zone" => Until::Zone,
-        "flight" => Until::Flight,
-        "unit" => Until::Unit,
-        _ => Until::After(amount(name.strip_prefix("after:")?)?),
-    })
-}
-
-/// More than any place, distance or count is. A number beyond it was read from something else.
-const LARGEST: f32 = 100_000.0;
-
-/// A number, `$` and the name of a value of the ability, two of those with `/` between them,
-/// a scaled/negated `$name/N` or `-$name/N`, or how long the modifier lasts.
-fn amount(text: &str) -> Option<Amount> {
-    if text.contains('+') {
-        let parts: Option<Vec<Term>> = text
-            .split('+')
-            .map(|piece| match single_amount(piece)? {
-                Amount::Number(v) => Some(Term::Number(v)),
-                Amount::Value(n) => Some(Term::Value(n)),
-                Amount::Quotient(q) => Some(Term::Quotient(q)),
-                Amount::Scaled(s) => Some(Term::Scaled(s)),
-                _ => None,
-            })
-            .collect();
-        let parts = parts?;
-        if parts.len() >= 2 {
-            return Some(Amount::Sum(parts));
-        }
-    }
-    single_amount(text)
-}
-
-fn single_amount(text: &str) -> Option<Amount> {
-    if let Some((of, by)) = text.split_once('/') {
-        let (sign, of) = match of.strip_prefix('-') {
-            Some(rest) => (-1.0_f32, rest),
-            None => (1.0_f32, of),
-        };
-        let of_name = of.strip_prefix('$')?.to_owned();
-        if let Some(by_name) = by.strip_prefix('$') {
-            if sign < 0.0 {
-                return None;
-            }
-            return Some(Amount::Quotient(Quotient {
-                of: of_name,
-                by: by_name.to_owned(),
-            }));
-        }
-        let divisor: f32 = by.parse().ok()?;
-        if !divisor.is_finite() || divisor == 0.0 || divisor.abs() > LARGEST {
-            return None;
-        }
-        return Some(Amount::Scaled(Scaled {
-            name: of_name,
-            factor: divisor.recip().copysign(sign),
-        }));
-    }
-    if let Some(name) = text.strip_prefix("-$") {
-        if name.is_empty() {
-            return None;
-        }
-        return Some(Amount::Scaled(Scaled {
-            name: name.to_owned(),
-            factor: -1.0,
-        }));
-    }
-    Some(match text.strip_prefix('$') {
-        Some("duration") => Amount::Duration,
-        Some("struck") => Amount::Struck,
-        Some("unhurt") => Amount::Unhurt,
-        Some("stacks") => Amount::Stacks,
-        Some("size") => Amount::Size,
-        Some(name) => Amount::Value(name.to_owned()),
-        None => {
-            let number: f32 = text.parse().ok()?;
-            Amount::Number((number.abs() <= LARGEST).then_some(number)?)
-        }
-    })
-}
-
-/// `-`, or `index=source` for each control point, or `first..last=source` for several.
-fn points(text: &str) -> Option<Vec<CuePoint>> {
-    let words = text.split(' ').filter(|word| *word != "-");
-    let mut points = Vec::new();
-    for word in words {
-        let (index, said) = word.split_once('=')?;
-        let index = index.trim_end_matches('?');
-        let (first, last) = index.split_once("..").unwrap_or((index, index));
-        let source = source(said)?;
-        points.extend(
-            (first.parse::<u8>().ok()?..=last.parse().ok()?).map(|index| CuePoint {
-                index,
-                source: source.clone(),
-            }),
-        );
-    }
-    Some(points)
-}
-
-fn flip_sign(value: f32) -> f32 {
-    if value.is_sign_negative() {
-        value.abs()
-    } else {
-        value.copysign(-1.0)
-    }
-}
-
-fn negate_amount(value: Amount) -> Option<Amount> {
-    Some(match value {
-        Amount::Number(n) => Amount::Number(flip_sign(n)),
-        Amount::Value(name) => Amount::Scaled(Scaled { name, factor: -1.0 }),
-        Amount::Scaled(Scaled { name, factor }) => Amount::Scaled(Scaled {
-            name,
-            factor: flip_sign(factor),
-        }),
-        _ => return None,
-    })
-}
-
-fn source(text: &str) -> Option<Source> {
-    if text == "facing" {
-        return Some(Source::Facing);
-    }
-    if let Some(speed) = text.strip_prefix("along:") {
-        return Some(Source::Velocity(amount(speed)?));
-    }
-    let numbers: Vec<&str> = text.split(',').collect();
-    if let &[x, y, z] = numbers.as_slice() {
-        let (x, y, z) = (amount(x)?, amount(y)?, amount(z)?);
-        return Some(Source::Numbers(Numbers { x, y, z }));
-    }
-    let (place, lift) = match text.split_once('+') {
-        Some((place, lift)) => (place, lift.parse().ok()?),
-        None => (text, 0.0),
-    };
-    if let Some(distance) = place.strip_prefix("ahead:") {
-        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
-        return Some(Source::Ahead(Ahead {
-            from_point: false,
-            distance: amount(distance)?,
-            aside: amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(distance) = place.strip_prefix("ahead_point:") {
-        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
-        return Some(Source::Ahead(Ahead {
-            from_point: true,
-            distance: amount(distance)?,
-            aside: amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(aside) = place.strip_prefix("across:") {
-        return Some(Source::Ahead(Ahead {
-            from_point: true,
-            distance: Amount::Number(0.0),
-            aside: amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(distance) = place.strip_prefix("toward_caster:") {
-        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
-        return Some(Source::Ahead(Ahead {
-            from_point: true,
-            distance: negate_amount(amount(distance)?)?,
-            aside: amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(spec) = place.strip_prefix("orbit:") {
-        let (ccw, spec) = match spec.strip_prefix("ccw:") {
-            Some(rest) => (true, rest),
-            None => (false, spec),
-        };
-        let parts: Vec<&str> = spec.split(':').collect();
-        let &[radius_spec, speed_spec, count] = parts.as_slice() else {
-            return None;
-        };
-        let (radius, expand) = match radius_spec.split_once('~') {
-            Some((r, e)) => (amount(r)?, Some(amount(e)?)),
-            None => (amount(radius_spec)?, None),
-        };
-        let (speed, max_speed, accel) = match speed_spec.split_once("..") {
-            Some((v0, rest)) => {
-                let (vmax, a) = rest.split_once('@')?;
-                (amount(v0)?, Some(amount(vmax)?), Some(amount(a)?))
-            }
-            None => (amount(speed_spec)?, None, None),
-        };
-        return Some(Source::Orbit(Orbit {
-            radius,
-            speed,
-            accel,
-            max_speed,
-            ccw,
-            expand,
-            count: amount(count)?,
-            lift,
-        }));
-    }
-    let (follows, place) = match place.strip_prefix("still:") {
-        Some(place) => (false, place),
-        None => (true, place),
-    };
-    let (who, spot) = place.split_once('@').unwrap_or((place, ""));
-    let who = match who {
-        "caster" => Who::Caster,
-        "target" => Who::Target,
-        "bearer" => Who::Bearer,
-        "point" => Who::Point,
-        "partner" => Who::Partner,
-        "previous" => Who::Previous,
-        "struck" => Who::Struck,
-        "summon" => Who::Summon,
-        _ => return None,
-    };
-    let spot = match spot {
-        "" => Spot::Origin,
-        "overhead" => Spot::Overhead,
-        name => Spot::Attachment(name.to_owned()),
-    };
-    let place = Place {
-        who,
-        spot,
-        follows,
-        lift,
-    };
-    Some(Source::Place(place))
+    parse_cue_row(&gemdota2_assets::tsv::rows(line).next()?.cols)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemdota2_assets::Ahead;
 
     fn at(who: Who, spot: Spot, follows: bool, lift: f32) -> Source {
         Source::Place(Place {
@@ -873,8 +531,9 @@ mod tests {
     #[test]
     fn every_measured_time_is_of_a_row_that_needs_it() {
         let rows = rows().expect("the table");
-        assert_eq!(measured().count(), 10);
-        for (subject, system) in measured() {
+        let measured = parse_measured(MEASURED).expect("measured_7029.tsv");
+        assert_eq!(measured.len(), 10);
+        for (subject, system) in measured {
             let needs = rows.iter().any(|row| {
                 row.cue.subject == subject
                     && row.system.ends_with(&format!("/{system}.vpcf"))
@@ -942,6 +601,16 @@ mod tests {
             .expect_err("duplicate unit ambient effect must be rejected");
         assert!(
             matches!(err, Error::CueDuplicateWearable { ref unit, .. } if unit == "synthetic_ward"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn measured_table_errors_with_file_and_line_on_malformed_rows() {
+        let err = parse_measured("# comment\nonly_two\tcolumns\n")
+            .expect_err("short measured row must error");
+        assert!(
+            err.to_string().contains("measured_7029.tsv:2:"),
             "unexpected error: {err}"
         );
     }

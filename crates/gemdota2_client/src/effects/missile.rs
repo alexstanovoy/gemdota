@@ -146,6 +146,8 @@ impl EffectStage {
             binding: EffectBinding::Projectile {
                 projectile_id: missile.id,
                 path,
+                #[cfg(test)]
+                entry_number: drawn.map(|d| d.entry.number),
             },
             last_sync_micros: Some(seen.micros),
             run: Run::default(),

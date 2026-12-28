@@ -476,3 +476,363 @@ impl Amount {
         }
     }
 }
+
+/// One parsed row of `effects_7029.tsv`: the owning ability/item, particle system path, and [`Cue`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CueRow {
+    /// The ability or item whose doing it is. Empty for what no single one does.
+    pub ability: String,
+    pub system: String,
+    pub cue: Cue,
+}
+
+/// Parses one 7-column row of `effects_7029.tsv` into a typed [`CueRow`].
+#[must_use]
+pub fn parse_cue_row(fields: &[&str]) -> Option<CueRow> {
+    let &[on, subject, ability, system, until, said, _seen] = fields else {
+        return None;
+    };
+    let mut words = until.split(' ');
+    let until = parse_until(words.next()?)?;
+    let (mut level, mut delay, mut bearers) = (None, None, Bearers::All);
+    let mut is_cut = false;
+    let mut repeat = None;
+    let mut spread: Option<Spread> = None;
+    let mut spread_shard = false;
+    let mut fan_out: Option<FanOut> = None;
+    for word in words {
+        match word.split_once(':').unwrap_or((word, "")) {
+            ("level", number) => level = Some(number.parse().ok()?),
+            ("delay", seconds) => delay = Some(parse_amount(seconds)?),
+            ("every", spec) => {
+                let (every, count) = match spec.split_once('*') {
+                    Some((every, count)) => (parse_amount(every)?, Some(parse_amount(count)?)),
+                    None => (parse_amount(spec)?, None),
+                };
+                repeat = Some(Repeat { every, count });
+            }
+            ("along", spec) => {
+                let (of, step) = spec.split_once(':')?;
+                let step: f32 = step.parse().ok()?;
+                if of.is_empty() || !step.is_finite() || step <= 0.0 {
+                    return None;
+                }
+                spread = Some(Spread {
+                    of: of.to_owned(),
+                    step,
+                    shard: false,
+                });
+            }
+            ("foes_in", radius) => {
+                fan_out = Some(FanOut {
+                    radius: parse_amount(radius)?,
+                    nearest: false,
+                });
+            }
+            ("nearest_foe", radius) => {
+                fan_out = Some(FanOut {
+                    radius: parse_amount(radius)?,
+                    nearest: true,
+                });
+            }
+            ("shard", "") => spread_shard = true,
+            ("cut", "") => is_cut = true,
+            ("own", "") => bearers = Bearers::Caster,
+            ("others", "") => bearers = Bearers::Others,
+            ("foes", "") => bearers = Bearers::Foes,
+            ("friends", "") => bearers = Bearers::Friends,
+            ("originals", "") => bearers = Bearers::Originals,
+            ("copies", "") => bearers = Bearers::Copies,
+            ("leaps", "") => bearers = Bearers::Leaps,
+            ("aimed", "") => bearers = Bearers::Aimed,
+            ("radiant_ground", "") => bearers = Bearers::OnRadiantGround,
+            ("dire_ground", "") => bearers = Bearers::OnDireGround,
+            _ => return None,
+        }
+    }
+    if spread_shard {
+        let sp = spread.as_mut()?;
+        sp.shard = true;
+    }
+    let (said, caught) = said.split_once(" | ").unwrap_or((said, "-"));
+    Some(CueRow {
+        ability: if ability == "-" { "" } else { ability }.to_owned(),
+        system: system.to_owned(),
+        cue: Cue {
+            on: parse_trigger(on)?,
+            subject: subject.to_owned(),
+            level,
+            bearers,
+            delay,
+            until,
+            is_cut,
+            points: parse_points(said)?,
+            caught: parse_points(caught)?,
+            repeat,
+            spread,
+            fan_out,
+        },
+    })
+}
+
+fn parse_trigger(name: &str) -> Option<Trigger> {
+    Some(match name {
+        "windup" => Trigger::Windup,
+        "cast" => Trigger::Cast,
+        "channel" => Trigger::Channel,
+        "effect" => Trigger::Effect,
+        "effect_end" => Trigger::EffectEnd,
+        "hit" => Trigger::Hit,
+        "flight" => Trigger::Flight,
+        "homing" => Trigger::Homing,
+        "unit" => Trigger::Unit,
+        "channel_end" => Trigger::ChannelEnd,
+        "ground" => Trigger::Ground,
+        "ground_end" => Trigger::GroundEnd,
+        "blow" => Trigger::Blow,
+        "orb" => Trigger::Orb,
+        "blast" => Trigger::Blast,
+        "ready" => Trigger::Ready,
+        "bought" => Trigger::Bought,
+        _ => return None,
+    })
+}
+
+fn parse_until(name: &str) -> Option<Until> {
+    if let Some(speed) = name.strip_prefix("there:") {
+        return Some(Until::Arrival(parse_amount(speed)?));
+    }
+    Some(match name {
+        "out" => Until::Itself,
+        "effect" => Until::Effect,
+        "zone" => Until::Zone,
+        "flight" => Until::Flight,
+        "unit" => Until::Unit,
+        _ => Until::After(parse_amount(name.strip_prefix("after:")?)?),
+    })
+}
+
+/// More than any place, distance or count is. A number beyond it was read from something else.
+const LARGEST: f32 = 100_000.0;
+
+fn parse_amount(text: &str) -> Option<Amount> {
+    if text.contains('+') {
+        let parts: Option<Vec<Term>> = text
+            .split('+')
+            .map(|piece| match parse_single_amount(piece)? {
+                Amount::Number(v) => Some(Term::Number(v)),
+                Amount::Value(n) => Some(Term::Value(n)),
+                Amount::Quotient(q) => Some(Term::Quotient(q)),
+                Amount::Scaled(s) => Some(Term::Scaled(s)),
+                _ => None,
+            })
+            .collect();
+        let parts = parts?;
+        if parts.len() >= 2 {
+            return Some(Amount::Sum(parts));
+        }
+    }
+    parse_single_amount(text)
+}
+
+fn parse_single_amount(text: &str) -> Option<Amount> {
+    if let Some((of, by)) = text.split_once('/') {
+        let (sign, of) = match of.strip_prefix('-') {
+            Some(rest) => (-1.0_f32, rest),
+            None => (1.0_f32, of),
+        };
+        let of_name = of.strip_prefix('$')?.to_owned();
+        if let Some(by_name) = by.strip_prefix('$') {
+            if sign < 0.0 {
+                return None;
+            }
+            return Some(Amount::Quotient(Quotient {
+                of: of_name,
+                by: by_name.to_owned(),
+            }));
+        }
+        let divisor: f32 = by.parse().ok()?;
+        if !divisor.is_finite() || divisor == 0.0 || divisor.abs() > LARGEST {
+            return None;
+        }
+        return Some(Amount::Scaled(Scaled {
+            name: of_name,
+            factor: divisor.recip().copysign(sign),
+        }));
+    }
+    if let Some(name) = text.strip_prefix("-$") {
+        if name.is_empty() {
+            return None;
+        }
+        return Some(Amount::Scaled(Scaled {
+            name: name.to_owned(),
+            factor: -1.0,
+        }));
+    }
+    Some(match text.strip_prefix('$') {
+        Some("duration") => Amount::Duration,
+        Some("struck") => Amount::Struck,
+        Some("unhurt") => Amount::Unhurt,
+        Some("stacks") => Amount::Stacks,
+        Some("size") => Amount::Size,
+        Some(name) => Amount::Value(name.to_owned()),
+        None => {
+            let number: f32 = text.parse().ok()?;
+            Amount::Number((number.abs() <= LARGEST).then_some(number)?)
+        }
+    })
+}
+
+fn parse_points(text: &str) -> Option<Vec<CuePoint>> {
+    let words = text.split(' ').filter(|word| *word != "-");
+    let mut points = Vec::new();
+    for word in words {
+        let (index, said) = word.split_once('=')?;
+        let index = index.trim_end_matches('?');
+        let (first, last) = index.split_once("..").unwrap_or((index, index));
+        let source = parse_source(said)?;
+        points.extend(
+            (first.parse::<u8>().ok()?..=last.parse().ok()?).map(|index| CuePoint {
+                index,
+                source: source.clone(),
+            }),
+        );
+    }
+    Some(points)
+}
+
+fn flip_sign(value: f32) -> f32 {
+    if value.is_sign_negative() {
+        value.abs()
+    } else {
+        value.copysign(-1.0)
+    }
+}
+
+fn negate_amount(value: Amount) -> Option<Amount> {
+    Some(match value {
+        Amount::Number(n) => Amount::Number(flip_sign(n)),
+        Amount::Value(name) => Amount::Scaled(Scaled { name, factor: -1.0 }),
+        Amount::Scaled(Scaled { name, factor }) => Amount::Scaled(Scaled {
+            name,
+            factor: flip_sign(factor),
+        }),
+        _ => return None,
+    })
+}
+
+fn parse_source(text: &str) -> Option<Source> {
+    if text == "facing" {
+        return Some(Source::Facing);
+    }
+    if let Some(speed) = text.strip_prefix("along:") {
+        return Some(Source::Velocity(parse_amount(speed)?));
+    }
+    let numbers: Vec<&str> = text.split(',').collect();
+    if let &[x, y, z] = numbers.as_slice() {
+        let (x, y, z) = (parse_amount(x)?, parse_amount(y)?, parse_amount(z)?);
+        return Some(Source::Numbers(Numbers { x, y, z }));
+    }
+    let (place, lift) = match text.split_once('+') {
+        Some((place, lift)) => (place, lift.parse().ok()?),
+        None => (text, 0.0),
+    };
+    if let Some(distance) = place.strip_prefix("ahead:") {
+        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
+        return Some(Source::Ahead(Ahead {
+            from_point: false,
+            distance: parse_amount(distance)?,
+            aside: parse_amount(aside)?,
+            lift,
+        }));
+    }
+    if let Some(distance) = place.strip_prefix("ahead_point:") {
+        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
+        return Some(Source::Ahead(Ahead {
+            from_point: true,
+            distance: parse_amount(distance)?,
+            aside: parse_amount(aside)?,
+            lift,
+        }));
+    }
+    if let Some(aside) = place.strip_prefix("across:") {
+        return Some(Source::Ahead(Ahead {
+            from_point: true,
+            distance: Amount::Number(0.0),
+            aside: parse_amount(aside)?,
+            lift,
+        }));
+    }
+    if let Some(distance) = place.strip_prefix("toward_caster:") {
+        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
+        return Some(Source::Ahead(Ahead {
+            from_point: true,
+            distance: negate_amount(parse_amount(distance)?)?,
+            aside: parse_amount(aside)?,
+            lift,
+        }));
+    }
+    if let Some(spec) = place.strip_prefix("orbit:") {
+        let (ccw, spec) = match spec.strip_prefix("ccw:") {
+            Some(rest) => (true, rest),
+            None => (false, spec),
+        };
+        let parts: Vec<&str> = spec.split(':').collect();
+        let &[radius_spec, speed_spec, count] = parts.as_slice() else {
+            return None;
+        };
+        let (radius, expand) = match radius_spec.split_once('~') {
+            Some((r, e)) => (parse_amount(r)?, Some(parse_amount(e)?)),
+            None => (parse_amount(radius_spec)?, None),
+        };
+        let (speed, max_speed, accel) = match speed_spec.split_once("..") {
+            Some((v0, rest)) => {
+                let (vmax, a) = rest.split_once('@')?;
+                (
+                    parse_amount(v0)?,
+                    Some(parse_amount(vmax)?),
+                    Some(parse_amount(a)?),
+                )
+            }
+            None => (parse_amount(speed_spec)?, None, None),
+        };
+        return Some(Source::Orbit(Orbit {
+            radius,
+            speed,
+            accel,
+            max_speed,
+            ccw,
+            expand,
+            count: parse_amount(count)?,
+            lift,
+        }));
+    }
+    let (follows, place) = match place.strip_prefix("still:") {
+        Some(place) => (false, place),
+        None => (true, place),
+    };
+    let (who, spot) = place.split_once('@').unwrap_or((place, ""));
+    let who = match who {
+        "caster" => Who::Caster,
+        "target" => Who::Target,
+        "bearer" => Who::Bearer,
+        "point" => Who::Point,
+        "partner" => Who::Partner,
+        "previous" => Who::Previous,
+        "struck" => Who::Struck,
+        "summon" => Who::Summon,
+        _ => return None,
+    };
+    let spot = match spot {
+        "" => Spot::Origin,
+        "overhead" => Spot::Overhead,
+        name => Spot::Attachment(name.to_owned()),
+    };
+    let place = Place {
+        who,
+        spot,
+        follows,
+        lift,
+    };
+    Some(Source::Place(place))
+}

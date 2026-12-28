@@ -46,6 +46,9 @@ mod ambient;
 mod arms;
 mod book;
 mod cast_range;
+#[cfg(test)]
+#[path = "effects/tests/every_cue_fires.rs"]
+mod every_cue_fires;
 mod flight;
 mod missile;
 mod news;
@@ -107,6 +110,8 @@ enum EffectBinding {
     Projectile {
         projectile_id: EntityId,
         path: Path,
+        #[cfg(test)]
+        entry_number: Option<u64>,
     },
     Windup(Windup),
     /// Of what a unit wears.
@@ -283,6 +288,15 @@ impl LiveEffect {
     #[must_use]
     pub fn is_act(&self) -> bool {
         matches!(self.binding, EffectBinding::Act(_))
+    }
+
+    #[cfg(test)]
+    pub(super) fn fired_entry_number(&self) -> Option<u64> {
+        match &self.binding {
+            EffectBinding::Act(tie) if tie.placed => Some(tie.entry.number),
+            EffectBinding::Projectile { entry_number, .. } => *entry_number,
+            _ => None,
+        }
     }
 }
 
@@ -1109,6 +1123,7 @@ impl EffectStage {
                 EffectBinding::Projectile {
                     projectile_id,
                     path,
+                    ..
                 } => {
                     if let (Path::Homing(homing), Some(figures)) = (&path, figures) {
                         figures.tie(homing, &mut item.points);
