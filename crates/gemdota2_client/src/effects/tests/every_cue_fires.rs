@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const EFFECTS_TSV: &str = include_str!("../../../../gemdota2_cooker/data/effects_7029.tsv");
 const BASELINE_TSV: &str = include_str!("../../../data/unreachable_cues_baseline.tsv");
+const HIDDEN_BODY_TSV: &str = include_str!("../../../data/hidden_body_7029.tsv");
 
 type CueKey = (String, String, String, String);
 
@@ -209,18 +210,15 @@ struct Driver {
     combat_meta: BTreeMap<String, gemdota2_assets::UnitCombatMeta>,
     fired_entries: BTreeSet<u64>,
     cast_counts: BTreeMap<Inflictor, u32>,
-    observed_hits: BTreeSet<Inflictor>,
-    observed_flights: BTreeSet<Inflictor>,
-    observed_homings: BTreeSet<Inflictor>,
     observed_effects: BTreeSet<EffectId>,
     observed_effect_ends: BTreeSet<EffectId>,
-    observed_windups: BTreeSet<AbilityId>,
-    observed_zones: BTreeSet<Inflictor>,
     observed_units: BTreeSet<UnitTemplateId>,
     prev_effects: BTreeSet<(EntityId, EffectId)>,
     watched_effect_ends: BTreeMap<EffectId, Vec<u64>>,
     watched_ground_ends: BTreeMap<AbilityId, Vec<u64>>,
     blast_abilities: BTreeSet<AbilityId>,
+    hidden_body_watched: BTreeMap<EffectId, &'static str>,
+    hidden_body_ticks: BTreeMap<&'static str, (u32, u32)>,
 }
 
 impl Driver {
@@ -242,6 +240,17 @@ impl Driver {
                 _ => {}
             }
         }
+        let mut hidden_body_watched = BTreeMap::new();
+        let mut hidden_body_ticks = BTreeMap::new();
+        for line in HIDDEN_BODY_TSV.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(id) = EffectId::from_key(line) {
+                hidden_body_watched.insert(id, line);
+                hidden_body_ticks.insert(line, (0u32, 0u32));
+            }
+        }
         Self {
             stage,
             terrain: TerrainGrid::flat(Fixed::from_int(128)),
@@ -250,18 +259,15 @@ impl Driver {
             combat_meta: BTreeMap::new(),
             fired_entries: BTreeSet::new(),
             cast_counts: BTreeMap::new(),
-            observed_hits: BTreeSet::new(),
-            observed_flights: BTreeSet::new(),
-            observed_homings: BTreeSet::new(),
             observed_effects: BTreeSet::new(),
             observed_effect_ends: BTreeSet::new(),
-            observed_windups: BTreeSet::new(),
-            observed_zones: BTreeSet::new(),
             observed_units: BTreeSet::new(),
             prev_effects: BTreeSet::new(),
             watched_effect_ends,
             watched_ground_ends,
             blast_abilities,
+            hidden_body_watched,
+            hidden_body_ticks,
         }
     }
 
@@ -282,12 +288,6 @@ impl Driver {
                 dotaoss_proto::EventKind::ItemUsed { item, .. } => {
                     *self.cast_counts.entry(Inflictor::Item(*item)).or_default() += 1;
                 }
-                dotaoss_proto::EventKind::Damaged {
-                    inflictor: Some(inf),
-                    ..
-                } => {
-                    self.observed_hits.insert(*inf);
-                }
                 _ => {}
             }
         }
@@ -297,33 +297,21 @@ impl Driver {
                 if let Some(tpl) = unit.template {
                     self.observed_units.insert(tpl);
                 }
-                if let Some(act) = unit.action
-                    && act.phase == ActionPhase::CastPoint
-                    && let Some(Inflictor::Ability(ab)) = act.inflictor
-                {
-                    self.observed_windups.insert(ab);
-                }
+                let has_hidden = unit.statuses.bits & dotaoss_proto::StatusFlags::HIDDEN_BODY != 0;
                 for eff in &unit.effects {
                     self.observed_effects.insert(eff.id);
                     curr_effects.insert((unit.id, eff.id));
+                    if let Some(&key) = self.hidden_body_watched.get(&eff.id) {
+                        let entry = self.hidden_body_ticks.entry(key).or_default();
+                        entry.0 += 1;
+                        entry.1 += u32::from(has_hidden);
+                    }
                 }
             }
             for &(_, eff_id) in self.prev_effects.difference(&curr_effects) {
                 self.observed_effect_ends.insert(eff_id);
             }
             self.prev_effects = curr_effects;
-            for proj in &view.projectiles {
-                if let Some(inf) = proj.inflictor {
-                    if proj.homing {
-                        self.observed_homings.insert(inf);
-                    } else {
-                        self.observed_flights.insert(inf);
-                    }
-                }
-            }
-            for zone in &view.ground_zones {
-                self.observed_zones.insert(zone.inflictor);
-            }
         }
     }
 
@@ -415,9 +403,6 @@ impl Driver {
         let Some(subject) = row.bound_subject else {
             return "unbound_subject";
         };
-        if row.parsed.cue.on == Trigger::Bought {
-            return "stage_upgrade_unwired";
-        }
         let owner_inf = (!row.parsed.ability.is_empty()).then(|| {
             if row.parsed.ability.starts_with("item_") {
                 dotaoss_core::item_by_key(&row.parsed.ability)
@@ -441,72 +426,30 @@ impl Driver {
         if !subject_cast && !owner_cast {
             return "harness_untriggered";
         }
-        let as_inf = match subject {
-            Subject::Ability(a) => Some(Inflictor::Ability(a)),
-            Subject::Item(i) => Some(Inflictor::Item(i)),
-            _ => None,
-        };
         match row.parsed.cue.on {
-            Trigger::Effect => {
-                if matches!(subject, Subject::Effect(e) if self.observed_effects.contains(&e)) {
-                    "stage_cue_filtered"
-                } else {
-                    "sim_unemitted_modifier"
-                }
-            }
+            Trigger::Effect => "harness_unobserved_modifier",
             Trigger::EffectEnd => {
-                if matches!(subject, Subject::Effect(e) if self.observed_effect_ends.contains(&e)) {
-                    "stage_cue_filtered"
-                } else if matches!(subject, Subject::Effect(e) if self.observed_effects.contains(&e))
+                if matches!(subject, Subject::Effect(e) if self.observed_effects.contains(&e))
+                    && !matches!(subject, Subject::Effect(e) if self.observed_effect_ends.contains(&e))
                 {
                     "harness_modifier_unexpired"
                 } else {
-                    "sim_unemitted_modifier"
+                    "harness_unobserved_effect_end"
                 }
             }
-            Trigger::Flight => {
-                if as_inf.is_some_and(|inf| self.observed_flights.contains(&inf)) {
-                    "stage_projectile_unlaunched"
-                } else {
-                    "sim_unemitted_flight"
-                }
-            }
-            Trigger::Homing => {
-                if as_inf.is_some_and(|inf| self.observed_homings.contains(&inf)) {
-                    "stage_projectile_unlaunched"
-                } else {
-                    "sim_unemitted_homing"
-                }
-            }
-            Trigger::Ground | Trigger::GroundEnd => {
-                if as_inf.is_some_and(|inf| self.observed_zones.contains(&inf)) {
-                    "stage_cue_filtered"
-                } else {
-                    "sim_unemitted_zone"
-                }
-            }
-            Trigger::Hit => {
-                if as_inf.is_some_and(|inf| self.observed_hits.contains(&inf)) {
-                    "stage_cue_filtered"
-                } else {
-                    "sim_unemitted_hit"
-                }
-            }
-            Trigger::Windup => {
-                if matches!(subject, Subject::Ability(a) if self.observed_windups.contains(&a)) {
-                    "stage_windup_lacks_aim"
-                } else {
-                    "sim_unemitted_windup"
-                }
-            }
-            Trigger::Blow => "blow_unfired",
-            Trigger::Blast => "blast_unfired",
-            Trigger::Orb => "orb_unfired",
-            Trigger::Channel | Trigger::ChannelEnd => "channel_unfired",
-            Trigger::Ready => "ready_unfired",
-            Trigger::Unit => "unit_unfired",
-            Trigger::Cast => "stage_cue_filtered",
-            Trigger::Bought => "stage_upgrade_unwired",
+            Trigger::Flight => "harness_unobserved_flight",
+            Trigger::Homing => "harness_unobserved_homing",
+            Trigger::Ground | Trigger::GroundEnd => "harness_unobserved_zone",
+            Trigger::Hit => "harness_unobserved_hit",
+            Trigger::Windup => "harness_unobserved_windup",
+            Trigger::Cast => "harness_unobserved_cast",
+            Trigger::Bought => "harness_unobserved_bought",
+            Trigger::Blow => "harness_unobserved_blow",
+            Trigger::Blast => "harness_unobserved_blast",
+            Trigger::Orb => "harness_unobserved_orb",
+            Trigger::Channel | Trigger::ChannelEnd => "harness_unobserved_channel",
+            Trigger::Ready => "harness_unobserved_ready",
+            Trigger::Unit => "harness_unobserved_unit",
         }
     }
 }
@@ -524,6 +467,7 @@ struct Arena<'a> {
     now: Instant,
     driver: &'a mut Driver,
     stage_pos: Vec2,
+    far_pos: Vec2,
     enemy1_pos: Vec2,
     enemy2_pos: Vec2,
     ally_pos: Vec2,
@@ -532,10 +476,30 @@ struct Arena<'a> {
     axe: HeroId,
     sven: HeroId,
     neutral_id: NeutralId,
+    scepter_on: bool,
+    shard_on: bool,
+    keep_enemy_low: bool,
+}
+
+#[derive(Default)]
+struct CastState {
+    attempted: BTreeSet<AbilityId>,
+    failed_once: BTreeSet<AbilityId>,
+    exercised_summons: BTreeSet<EntityId>,
+    cast_count: usize,
 }
 
 impl<'a> Arena<'a> {
     fn open(hero: HeroId, driver: &'a mut Driver) -> Self {
+        Self::open_with_upgrades(hero, true, true, driver)
+    }
+
+    fn open_with_upgrades(
+        hero: HeroId,
+        scepter: bool,
+        shard: bool,
+        driver: &'a mut Driver,
+    ) -> Self {
         driver.stage.leave_match();
         driver.prev_effects.clear();
         let now = Manual::instant(1_000_000_000);
@@ -549,6 +513,7 @@ impl<'a> Arena<'a> {
             now,
             driver,
             stage_pos: Vec2::from_ints(7600, 10560),
+            far_pos: Vec2::from_ints(6200, 10560),
             enemy1_pos: Vec2::from_ints(7940, 10560),
             enemy2_pos: Vec2::from_ints(7980, 10635),
             ally_pos: Vec2::from_ints(7780, 10430),
@@ -557,6 +522,9 @@ impl<'a> Arena<'a> {
             axe,
             sven,
             neutral_id,
+            scepter_on: false,
+            shard_on: false,
+            keep_enemy_low: false,
         };
         // Step past initial join frame BEFORE toggling Scepter/Shard so `sync_upgrades` sees
         // `!joins` and fires `Trigger::Bought`.
@@ -570,6 +538,8 @@ impl<'a> Arena<'a> {
         let sx = ox + 500;
         let sy = oy;
         arena.stage_pos = Vec2::from_ints(sx, sy);
+        // Far position (>1200u from enemy1) for enemy-proximity-breaking items (Smoke of Deceit).
+        arena.far_pos = Vec2::from_ints(ox - 1050, sy);
         // Align enemy1 -> enemy2 -> tree along +X so fast projectiles fly >= 2 ticks while
         // cleaves, Windranger Shackleshot, Mars Spear impales, and Timber Chain all connect.
         arena.enemy1_pos = Vec2::from_ints(sx + 320, sy);
@@ -583,8 +553,6 @@ impl<'a> Arena<'a> {
             Cheat::Wtf { on: true },
             Cheat::Levels { count: 30 },
             Cheat::MaxAbilities,
-            Cheat::ToggleUpgrade { scepter: true },
-            Cheat::ToggleUpgrade { scepter: false },
             Cheat::Teleport {
                 at: arena.stage_pos,
             },
@@ -620,8 +588,58 @@ impl<'a> Arena<'a> {
         ] {
             arena.cheat_step(cheat);
         }
+        arena.set_upgrades(scepter, shard);
         arena.step(6);
         arena
+    }
+
+    fn set_upgrades(&mut self, scepter: bool, shard: bool) {
+        let mut gained = false;
+        if self.scepter_on != scepter {
+            self.cheat_step(Cheat::ToggleUpgrade { scepter: true });
+            self.scepter_on = scepter;
+            gained |= scepter;
+        }
+        if self.shard_on != shard {
+            self.cheat_step(Cheat::ToggleUpgrade { scepter: false });
+            self.shard_on = shard;
+            gained |= shard;
+        }
+        if gained {
+            self.cheat_step(Cheat::MaxAbilities);
+        }
+    }
+
+    /// Have the cheat-created enemy hero learn and spend mana on a non-taunting spell (Battle
+    /// Hunger) and swing once at our hero, triggering enemy-cast and enemy-hit reactive abilities
+    /// (e.g. Nether Ward, Spiked Carapace, Spell Steal, Magic Stick/Wand charges) without leaving
+    /// an undispellable taunt on our hero.
+    fn trigger_enemy_action(&mut self) {
+        self.ensure_actors_alive();
+        let Some(own) = self.own_hero() else {
+            return;
+        };
+        let Some(enemy) = self.targets(own).enemy else {
+            return;
+        };
+        self.cheat_step(Cheat::Wtf { on: false });
+        if self.select_unit(enemy) {
+            if let Some(slot1) = AbilitySlot::new(1) {
+                self.try_action(Action::Learn(slot1));
+                self.step(2);
+                self.try_action(Action::Cast(slot1, Target::Unit(own)));
+                self.step(14);
+            }
+            self.try_action(Action::Attack(Target::Unit(own)));
+            self.step(18);
+        }
+        let _ = self.select_unit(own);
+        self.cheat_step(Cheat::Dispel {
+            target: Target::None,
+            strong: true,
+            buffs: false,
+        });
+        self.cheat_step(Cheat::Wtf { on: true });
     }
 
     fn step(&mut self, ticks: usize) {
@@ -783,16 +801,35 @@ impl<'a> Arena<'a> {
                 at: self.enemy2_pos,
             });
             self.cheat_step(Cheat::LevelBots { count: 29 });
-        } else {
-            for (eid, hp, max_hp, _) in enemy_heroes {
-                if max_hp > 0 && hp < max_hp / 2 {
-                    let target_hp = ((max_hp * 7) / 10).max(1);
+        }
+        let enemy_heroes: Vec<(EntityId, i32, i32)> = self
+            .view()
+            .map(|v| {
+                v.units
+                    .iter()
+                    .filter(|u| u.team == Team::Dire && u.hero.is_some() && u.hp > 0)
+                    .map(|u| (u.id, u.hp, u.max_hp))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (eid, hp, max_hp) in enemy_heroes {
+            if self.keep_enemy_low {
+                if max_hp > 0 && hp > max_hp / 10 {
+                    let target_hp = (max_hp / 20).max(1);
                     if let Some(hp_val) = CheatHp::new(target_hp) {
                         self.cheat_step(Cheat::SetVitals {
                             target: Target::Unit(eid),
                             vitals: dotaoss_proto::CheatVitals::Hp(hp_val),
                         });
                     }
+                }
+            } else if max_hp > 0 && hp < max_hp / 2 {
+                let target_hp = ((max_hp * 7) / 10).max(1);
+                if let Some(hp_val) = CheatHp::new(target_hp) {
+                    self.cheat_step(Cheat::SetVitals {
+                        target: Target::Unit(eid),
+                        vitals: dotaoss_proto::CheatVitals::Hp(hp_val),
+                    });
                 }
             }
         }
@@ -827,6 +864,72 @@ impl<'a> Arena<'a> {
         }
     }
 
+    fn wait_cast_point_done(&mut self, actor: EntityId, max_ticks: usize) {
+        // First wait briefly for turn/walk into CastPoint before checking whether CastPoint ended.
+        let mut saw_cast_point = false;
+        for tick in 0..max_ticks {
+            let phase = self
+                .view()
+                .and_then(|v| v.unit(actor))
+                .and_then(|u| u.action)
+                .map(|a| a.phase);
+            if phase == Some(ActionPhase::CastPoint) {
+                saw_cast_point = true;
+            } else if saw_cast_point || phase == Some(ActionPhase::Channel) || tick >= 6 {
+                return;
+            }
+            self.step(1);
+        }
+    }
+
+    fn wait_channel_finish(&mut self, actor: EntityId, max_ticks: usize) {
+        // Wait for channel (and any preceding turn/cast-point or subsequent forced air-time) to
+        // complete naturally instead of cutting channels short.
+        let mut saw_channel = false;
+        for tick in 0..max_ticks {
+            let (phase, forced) = self
+                .view()
+                .and_then(|v| v.unit(actor))
+                .map(|u| (u.action.map(|a| a.phase), u.forced.is_some()))
+                .unwrap_or((None, false));
+            if phase == Some(ActionPhase::Channel) {
+                saw_channel = true;
+            }
+            let done = phase.is_none() && !forced && (saw_channel || tick >= 24);
+            if done {
+                break;
+            }
+            self.step(1);
+        }
+        // Let post-channel landing/air-time/stomp impacts settle (e.g. Solar Guardian, Echo Stomp).
+        for tick in 0..55 {
+            let still_active = self.view().is_some_and(|v| {
+                v.unit(actor)
+                    .is_some_and(|u| u.action.is_some() || u.forced.is_some())
+                    || !v.projectiles.is_empty()
+            });
+            if !still_active && tick >= 24 {
+                break;
+            }
+            self.step(1);
+        }
+    }
+
+    fn wait_cast_settle(&mut self, actor: EntityId, max_ticks: usize) {
+        for tick in 0..max_ticks {
+            let settled = self.view().is_none_or(|v| {
+                let unit_idle = v
+                    .unit(actor)
+                    .is_none_or(|u| u.action.is_none() && u.forced.is_none());
+                unit_idle && v.projectiles.is_empty()
+            });
+            if settled && tick >= 20 {
+                return;
+            }
+            self.step(1);
+        }
+    }
+
     fn snapshot_abilities(&self, actor: EntityId) -> Vec<(u8, AbilityId, Aim, bool, u8, bool)> {
         self.view()
             .and_then(|v| {
@@ -848,6 +951,7 @@ impl<'a> Arena<'a> {
         aim: Aim,
         behavior: Behavior,
         target_team: Option<TargetTeam>,
+        pass_index: usize,
     ) -> Vec<Target> {
         let ArenaTargets {
             own,
@@ -866,12 +970,23 @@ impl<'a> Arena<'a> {
         match aim {
             Aim::Own => targets.push(Target::None),
             Aim::Point | Aim::Building => {
-                targets.push(Target::Pos(enemy_pos));
-                if enemy_pos != self.enemy1_pos {
-                    targets.push(Target::Pos(self.enemy1_pos));
-                }
                 if matches!(target_team, Some(TargetTeam::Friendly)) {
                     targets.push(Target::Pos(ally_pos));
+                }
+                targets.push(Target::Pos(enemy_pos));
+                if pass_index == 1 {
+                    // Close point 100u ahead along +X so nearby-remnant spells (e.g. Earth Spirit
+                    // Stone Caller + Boulder Smash) place remnants inside kick search radius
+                    // aligned directly toward enemy1.
+                    let near_ahead = Vec2::from_ints(
+                        self.stage_pos.x.to_f32() as i32 + 100,
+                        self.stage_pos.y.to_f32() as i32,
+                    );
+                    targets.push(Target::Pos(near_ahead));
+                } else if pass_index >= 2 {
+                    // Off-axis point so edge-zone spells (e.g. Jakiro Macropyre ice edge) clip
+                    // enemy1 along their lateral strip.
+                    targets.push(Target::Pos(self.neutral_pos));
                 }
             }
             Aim::Tree => {
@@ -987,16 +1102,52 @@ impl<'a> Arena<'a> {
                 continue;
             };
             let target_team = data.and_then(|d| d.target_team);
-            let targets = self.build_targets_for(actor, aim, behavior, target_team);
+            let targets = self.build_targets_for(actor, aim, behavior, target_team, 0);
             for target in targets {
                 let count_before = self.driver.cast_count(Inflictor::Ability(ab_id));
                 if self.try_action(Action::Cast(slot, target)) {
                     *cast_count += 1;
-                    self.step(8);
-                    if behavior.has(Behavior::CHANNELLED) {
+                    self.step(2);
+                    self.wait_cast_point_done(actor, 40);
+                    let is_channelling = self
+                        .view()
+                        .and_then(|v| v.unit(actor))
+                        .and_then(|u| u.action)
+                        .is_some_and(|a| a.phase == ActionPhase::Channel);
+                    if behavior.has(Behavior::CHANNELLED) || is_channelling {
+                        // Also probe nested mid-channel sub-abilities (e.g. Primal Spring Early
+                        // unlocked while channelling Primal Spring from Tree Dance).
                         self.step(14);
-                        self.try_action(Action::Stop);
-                        self.step(5);
+                        for (s_idx, s_id, s_aim, s_pas, s_lvl, _) in self.snapshot_abilities(actor)
+                        {
+                            if !s_pas
+                                && s_lvl > 0
+                                && s_id != ab_id
+                                && !initial_bar.contains(&s_id)
+                                && !attempted.contains(&s_id)
+                                && let Some(s_slot) = AbilitySlot::new(s_idx)
+                            {
+                                let s_data = s_id.key().and_then(dotaoss_core::ability_data);
+                                let s_beh = s_data.map_or(Behavior::NONE, |d| d.behavior);
+                                let s_targets = self.build_targets_for(
+                                    actor,
+                                    s_aim,
+                                    s_beh,
+                                    s_data.and_then(|d| d.target_team),
+                                    0,
+                                );
+                                if let Some(t) = s_targets.into_iter().next()
+                                    && self.try_action(Action::Cast(s_slot, t))
+                                {
+                                    *cast_count += 1;
+                                    self.step(12);
+                                    attempted.insert(s_id);
+                                }
+                            }
+                        }
+                        self.wait_channel_finish(actor, 200);
+                    } else {
+                        self.wait_cast_settle(actor, 60);
                     }
                     if self.driver.cast_count(Inflictor::Ability(ab_id)) > count_before {
                         attempted.insert(ab_id);
@@ -1011,10 +1162,8 @@ impl<'a> Arena<'a> {
         &mut self,
         actor: EntityId,
         is_own_hero: bool,
-        attempted: &mut BTreeSet<AbilityId>,
-        failed_once: &mut BTreeSet<AbilityId>,
-        exercised_summons: &mut BTreeSet<EntityId>,
-        cast_count: &mut usize,
+        pass_index: usize,
+        st: &mut CastState,
     ) {
         let mut abilities = self.snapshot_abilities(actor);
         let initial_bar: BTreeSet<AbilityId> = abilities.iter().map(|a| a.1).collect();
@@ -1027,7 +1176,7 @@ impl<'a> Arena<'a> {
                 .is_some_and(|d| d.behavior.has(Behavior::TOGGLE))
         });
         for (idx, ab_id, aim, passive, level, is_on) in abilities {
-            if passive || level == 0 || attempted.contains(&ab_id) {
+            if passive || level == 0 || st.attempted.contains(&ab_id) {
                 continue;
             }
             let key = ab_id.key().unwrap_or("");
@@ -1061,7 +1210,7 @@ impl<'a> Arena<'a> {
             let data = dotaoss_core::ability_data(key);
             let behavior = data.map_or(Behavior::NONE, |d| d.behavior);
             let target_team = data.and_then(|d| d.target_team);
-            let targets = self.build_targets_for(actor, aim, behavior, target_team);
+            let targets = self.build_targets_for(actor, aim, behavior, target_team, pass_index);
 
             if behavior.has(Behavior::AUTOCAST) || behavior.has(Behavior::ATTACK) {
                 // Run with -wtf off so cooldown-gated attacks (`kunkka_tidebringer`) set cooldown
@@ -1083,22 +1232,21 @@ impl<'a> Arena<'a> {
 
             let mut cast_succeeded = false;
             let mut casts_done = 0usize;
+            let max_casts_per_ability = if matches!(target_team, Some(TargetTeam::Both)) {
+                3
+            } else if pass_index >= 1 {
+                2
+            } else {
+                1
+            };
             for target in targets {
                 let count_before = self.driver.cast_count(Inflictor::Ability(ab_id));
                 if self.try_action(Action::Cast(slot, target)) {
-                    *cast_count += 1;
-                    self.step(8);
-                    // Exercise sub-abilities that unlock while the parent cast/flight/buff is
-                    // live (Ethereal Jaunt, Converge, Telekinesis Land, Primal Spring Early,
-                    // Launch Fire Spirit, Psionic Trap, etc.).
-                    self.try_cast_sub_abilities(
-                        actor,
-                        ab_id,
-                        &initial_bar,
-                        failed_once,
-                        attempted,
-                        cast_count,
-                    );
+                    st.cast_count += 1;
+                    // Wait for turn + CastPoint windup to complete before probing sub-abilities so
+                    // windup cues never get interrupted mid-cast-point.
+                    self.step(2);
+                    self.wait_cast_point_done(actor, 40);
 
                     let is_channelling = self
                         .view()
@@ -1106,39 +1254,76 @@ impl<'a> Arena<'a> {
                         .and_then(|u| u.action)
                         .is_some_and(|a| a.phase == ActionPhase::Channel);
                     if behavior.has(Behavior::CHANNELLED) || is_channelling {
-                        self.step(16);
-                        self.try_action(Action::Stop);
-                        self.step(6);
+                        if pass_index == 1 {
+                            // On pass 2, also probe mid-channel early-release sub-abilities
+                            // (e.g. Primal Spring Early) while passes 1 & 3 let every channel
+                            // run all the way to completion.
+                            self.step(14);
+                            self.try_cast_sub_abilities(
+                                actor,
+                                ab_id,
+                                &initial_bar,
+                                &st.failed_once,
+                                &mut st.attempted,
+                                &mut st.cast_count,
+                            );
+                        }
+                        self.wait_channel_finish(actor, 210);
                     } else {
-                        self.wait_idle(actor, 35);
-                        self.step(8);
+                        self.step(6);
+                        if pass_index >= 1 {
+                            // Passes 2 & 3 probe sub-abilities immediately while the parent
+                            // flight/buff/disguise/perch window is live (Ethereal Jaunt, Converge,
+                            // Telekinesis Land, Reverse Time Walk, Mischief Untransform, Primal
+                            // Spring). Pass 1 attacks first so held-attack buffs (Tree Grab cleave)
+                            // land before their toss sub-ability consumes them.
+                            self.try_cast_sub_abilities(
+                                actor,
+                                ab_id,
+                                &initial_bar,
+                                &st.failed_once,
+                                &mut st.attempted,
+                                &mut st.cast_count,
+                            );
+                        }
+                        self.wait_cast_settle(actor, 80);
                     }
+
+                    // Attack `enemy1` from stage distance so follow-up attack/roll effects (Tree
+                    // Grab cleave before tossing, Phantom Rush, Enchant Totem, Gyroshell roll, Io
+                    // Spirits/Tether, Earth Spirit Stone Remnant positioning, Bounty Hunter Track
+                    // kill) fire cleanly. Pass 1 uses 55 ticks so slower melee heroes (Tiny Tree
+                    // Grab, Pangolier Gyroshell, Wraith King) complete their strike cleanly.
+                    if is_own_hero && let Some(e) = self.targets(actor).enemy {
+                        self.try_action(Action::Attack(Target::Unit(e)));
+                        self.step(if pass_index == 0 { 55 } else { 28 });
+                    }
+
                     self.try_cast_sub_abilities(
                         actor,
                         ab_id,
                         &initial_bar,
-                        failed_once,
-                        attempted,
-                        cast_count,
+                        &st.failed_once,
+                        &mut st.attempted,
+                        &mut st.cast_count,
                     );
 
                     if self.driver.cast_count(Inflictor::Ability(ab_id)) > count_before {
                         cast_succeeded = true;
                         casts_done += 1;
-                        // For `TargetTeam::Both`, try enemy AND ally/self (up to 3 targets).
-                        if !matches!(target_team, Some(TargetTeam::Both)) || casts_done >= 3 {
+                        if casts_done >= max_casts_per_ability {
                             break;
                         }
                     }
                 }
             }
             if cast_succeeded {
-                failed_once.remove(&ab_id);
+                st.failed_once.remove(&ab_id);
                 if !behavior.has(Behavior::TOGGLE) {
-                    attempted.insert(ab_id);
+                    st.attempted.insert(ab_id);
                 }
             } else {
-                failed_once.insert(ab_id);
+                st.failed_once.insert(ab_id);
             }
 
             // Exercise any newly summoned/dominated player-owned units (familiars, split spirits,
@@ -1146,46 +1331,30 @@ impl<'a> Arena<'a> {
             if is_own_hero && let Some(own) = self.own_hero() {
                 let summons = self.owned_other_units(own);
                 for sid in summons {
-                    if !exercised_summons.insert(sid) {
+                    if !st.exercised_summons.insert(sid) {
                         continue;
                     }
                     if self.select_unit(sid) {
-                        let mut sub_attempted = BTreeSet::new();
-                        let mut sub_failed = BTreeSet::new();
-                        self.cast_pass(
-                            sid,
-                            false,
-                            &mut sub_attempted,
-                            &mut sub_failed,
-                            exercised_summons,
-                            cast_count,
-                        );
+                        let mut sub = CastState {
+                            exercised_summons: std::mem::take(&mut st.exercised_summons),
+                            cast_count: st.cast_count,
+                            ..CastState::default()
+                        };
+                        self.cast_pass(sid, false, 0, &mut sub);
+                        st.exercised_summons = sub.exercised_summons;
+                        st.cast_count = sub.cast_count;
                     }
                 }
                 let _ = self.select_unit(own);
             }
 
-            if is_own_hero
-                && let Some(own) = self.own_hero()
-                && let Some(pos) = self.view().and_then(|v| v.unit(own).map(|u| u.pos))
-            {
-                let dx = pos.x.to_f32() - self.stage_pos.x.to_f32();
-                let dy = pos.y.to_f32() - self.stage_pos.y.to_f32();
-                if dx * dx + dy * dy > 480.0 * 480.0 {
-                    self.cheat_step(Cheat::Teleport { at: self.stage_pos });
-                }
+            if is_own_hero && self.own_hero().is_some() {
+                self.cheat_step(Cheat::Teleport { at: self.stage_pos });
             }
         }
     }
 
-    fn exercise_invoker(
-        &mut self,
-        own: EntityId,
-        attempted: &mut BTreeSet<AbilityId>,
-        failed_once: &mut BTreeSet<AbilityId>,
-        exercised_summons: &mut BTreeSet<EntityId>,
-        cast_count: &mut usize,
-    ) {
+    fn exercise_invoker(&mut self, own: EntityId, st: &mut CastState) {
         let combos: [[u8; 3]; 10] = [
             [0, 0, 0],
             [0, 0, 1],
@@ -1208,14 +1377,7 @@ impl<'a> Arena<'a> {
             }
             self.try_action(Action::Cast(invoke_slot, Target::None));
             self.step(5);
-            self.cast_pass(
-                own,
-                true,
-                attempted,
-                failed_once,
-                exercised_summons,
-                cast_count,
-            );
+            self.cast_pass(own, true, 0, st);
         }
     }
 
@@ -1293,20 +1455,23 @@ fn exercise_items_on_hero(
             let Some(own) = arena.own_hero() else {
                 continue;
             };
-            // Grant kill/charge stacks for charge-gated items (Urn/Vessel/Distiller) by felling
-            // a nearby enemy hero when the item starts at 0 charges.
+            // Grant kill/charge stacks for charge-gated items (Urn/Vessel/Distiller/Stick/Wand)
+            // when the item starts at 0 charges.
             let has_zero_charges = arena.view().and_then(|v| v.unit(own)).is_some_and(|u| {
                 u.items
                     .iter()
                     .flatten()
                     .any(|it| it.id == item_id && it.charges == Some(0))
             });
-            if has_zero_charges && let Some(e) = arena.targets(own).enemy {
-                arena.cheat_step(Cheat::Destroy {
-                    target: Target::Unit(e),
-                });
-                arena.step(5);
-                arena.ensure_actors_alive();
+            if has_zero_charges {
+                arena.trigger_enemy_action();
+                if let Some(e) = arena.targets(own).enemy {
+                    arena.cheat_step(Cheat::Destroy {
+                        target: Target::Unit(e),
+                    });
+                    arena.step(5);
+                    arena.ensure_actors_alive();
+                }
             }
 
             if attack_after_equip && let Some(e) = arena.targets(own).enemy {
@@ -1373,6 +1538,35 @@ fn exercise_items_on_hero(
                     if arena.try_action(Action::Use(slot, target)) {
                         arena.step(14);
                     }
+                }
+                // After combat-range uses, if a consumable was spent (freed its slot), re-grant it
+                // and try a no-target use far from enemies so proximity-breaking buffs (e.g. Smoke
+                // of Deceit) stay active long enough to render.
+                let still_carried = arena.view().and_then(|v| {
+                    let u = v.unit(arena.own_hero()?)?;
+                    u.items
+                        .iter()
+                        .position(|it| it.as_ref().is_some_and(|i| i.id == item_id))
+                });
+                if still_carried.is_none() && neutral_tier.is_none() {
+                    arena.cheat_step(Cheat::Item { item: item_id });
+                    arena.cheat_step(Cheat::Refresh);
+                    arena.cheat_step(Cheat::Teleport { at: arena.far_pos });
+                    let far_slot = arena.view().and_then(|v| {
+                        let u = v.unit(arena.own_hero()?)?;
+                        u.items
+                            .iter()
+                            .position(|it| it.as_ref().is_some_and(|i| i.id == item_id))
+                            .and_then(|i| ItemSlot::new(i as u8))
+                    });
+                    if let Some(fslot) = far_slot
+                        && arena.try_action(Action::Use(fslot, Target::None))
+                    {
+                        arena.step(8);
+                    }
+                    arena.cheat_step(Cheat::Teleport {
+                        at: arena.stage_pos,
+                    });
                 }
             }
         }
@@ -1459,8 +1653,7 @@ fn exercise_neutrals_and_world(driver: &mut Driver) {
                 vitals: dotaoss_proto::CheatVitals::Hp(hp),
             });
         }
-        let mut exercised = BTreeSet::new();
-        let mut casts = 0usize;
+        let mut neutral_state = CastState::default();
         for &nid in chunk {
             let Some(own) = arena.own_hero() else {
                 break;
@@ -1485,16 +1678,9 @@ fn exercise_neutrals_and_world(driver: &mut Driver) {
             if arena.try_action(Action::Use(hotd_slot, Target::Unit(nid_unit))) {
                 arena.step(8);
                 if arena.select_unit(nid_unit) {
-                    let mut attempted = BTreeSet::new();
-                    let mut failed_once = BTreeSet::new();
-                    arena.cast_pass(
-                        nid_unit,
-                        false,
-                        &mut attempted,
-                        &mut failed_once,
-                        &mut exercised,
-                        &mut casts,
-                    );
+                    neutral_state.attempted.clear();
+                    neutral_state.failed_once.clear();
+                    arena.cast_pass(nid_unit, false, 0, &mut neutral_state);
                     if let Some(e) = arena.targets(nid_unit).enemy {
                         arena.try_action(Action::Attack(Target::Unit(e)));
                         arena.step(30);
@@ -1531,32 +1717,44 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
     let mut driver = Driver::new(&rows, stage);
     let mut total_abilities_cast = 0usize;
 
-    // 1. Drive every hero through real `dotaoss` + `EffectStage`.
+    // 1. Drive every hero through real `dotaoss` + `EffectStage`:
+    //    - Pass 1: base kit (no Scepter, no Shard) so non-upgraded variants (e.g. homing Gush,
+    //      base Enchant Totem, Tree Grab cleave) fire and transform/summon states activate.
+    //    - Pass 2: Scepter + Shard ON with healthy enemies and cleared `attempted` so form-shifted
+    //      / follow-up abilities (e.g. Dragon Tail in Elder Dragon Form, Boulder Smash with Stone
+    //      Remnant) and Scepter/Shard upgrades cast again.
+    //    - Pass 3: Scepter + Shard ON + night time + incoming damage + low-HP enemy + enemy spell
+    //      cast & attack (for Culling Blade kill, Ice Blast shatter, Nether Ward zap, Spell Steal,
+    //      Spiked Carapace, and off-axis edge zones).
     for hero_def in &dotaoss_core::HEROES {
         if hero_def.key.is_empty() {
             continue;
         }
-        let mut arena = Arena::open(hero_def.id, &mut driver);
+        let mut arena = Arena::open_with_upgrades(hero_def.id, false, false, &mut driver);
         let Some(own) = arena.own_hero() else {
             continue;
         };
-        let mut attempted = BTreeSet::new();
-        let mut failed_once = BTreeSet::new();
-        let mut exercised_summons = BTreeSet::new();
-        arena.cast_pass(
-            own,
-            true,
-            &mut attempted,
-            &mut failed_once,
-            &mut exercised_summons,
-            &mut total_abilities_cast,
-        );
+        let mut cast_state = CastState {
+            cast_count: total_abilities_cast,
+            ..CastState::default()
+        };
+        arena.cast_pass(own, true, 0, &mut cast_state);
 
-        // Set up secondary combat states (night time, incoming damage stacks, low-HP enemy,
-        // recent nearby hero kill, and clear mutually-exclusive self-buffs such as Bedlam before
-        // Terrorize) before pass 2 so conditional/form/charge abilities unlock.
-        if !failed_once.is_empty() {
-            arena.step(160);
+        // Pass 2: enable both Aghanim's Scepter and Shard with healthy enemies, allowing every
+        // ability to cast again so active forms (Elder Dragon Form, Stone Remnants, stances) and
+        // Scepter/Shard upgrades fire without enemies dying prematurely.
+        arena.set_upgrades(true, true);
+        cast_state.attempted.clear();
+        arena.cast_pass(own, true, 1, &mut cast_state);
+
+        // Trigger an enemy spell cast and attack while wards/traps/buffs from pass 2 are live.
+        arena.trigger_enemy_action();
+
+        // Pass 3: keep Scepter + Shard ON, plus secondary combat states (night time, incoming
+        // damage stacks, low-HP enemy hero for execute/shatter thresholds, and recent nearby hero
+        // kill).
+        if !cast_state.failed_once.is_empty() {
+            arena.step(120);
         }
         arena.cheat_step(Cheat::TimeOfDay { night: true });
         if let Some(dmg) = CheatDamage::new(120) {
@@ -1588,37 +1786,43 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
             arena.step(6);
             arena.ensure_actors_alive();
         }
-
-        arena.cast_pass(
-            own,
-            true,
-            &mut attempted,
-            &mut failed_once,
-            &mut exercised_summons,
-            &mut total_abilities_cast,
-        );
-        arena.cast_pass(
-            own,
-            true,
-            &mut attempted,
-            &mut failed_once,
-            &mut exercised_summons,
-            &mut total_abilities_cast,
-        );
+        // Keep enemies at low HP during pass 3 so execute/shatter spells (Culling Blade,
+        // Ice Blast) trigger kill boosts and death effects on contact.
+        arena.keep_enemy_low = true;
+        cast_state.attempted.clear();
+        arena.cast_pass(own, true, 2, &mut cast_state);
+        arena.keep_enemy_low = false;
+        arena.trigger_enemy_action();
         if hero_def.key.ends_with("_invoker") {
-            arena.exercise_invoker(
-                own,
-                &mut attempted,
-                &mut failed_once,
-                &mut exercised_summons,
-                &mut total_abilities_cast,
-            );
+            arena.exercise_invoker(own, &mut cast_state);
         }
+        total_abilities_cast = cast_state.cast_count;
 
         // Melee/ranged attack phase with -wtf off right beside enemy1 (triggers cleaves,
         // cooldown-gated attack blows, close-range self-casts like Horn Toss/Pounce/Meld,
         // multi-hit passives like Jingu/Rip Tide/Greater Bash, and gaze mechanics).
+        // If own hero is mid-reincarnation or dead, let it finish before close combat + suicide.
+        for _ in 0..120 {
+            if arena
+                .view()
+                .and_then(|v| v.unit(own))
+                .is_some_and(|u| u.hp > 0)
+            {
+                break;
+            }
+            arena.step(1);
+        }
         arena.ensure_actors_alive();
+        arena.cheat_step(Cheat::Refresh);
+        if let Some(max_hp) = arena.view().and_then(|v| v.unit(own)).map(|u| u.max_hp)
+            && let Some(hp) = CheatHp::new(max_hp.max(1))
+        {
+            arena.cheat_step(Cheat::SetVitals {
+                target: Target::None,
+                vitals: dotaoss_proto::CheatVitals::Hp(hp),
+            });
+        }
+        let _ = arena.select_unit(own);
         let close_pos = Vec2::from_ints(
             arena.enemy1_pos.x.to_f32() as i32 - 80,
             arena.enemy1_pos.y.to_f32() as i32,
@@ -1660,7 +1864,8 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         }
         arena.settle_and_expire();
 
-        // Ally death + self suicide probes (Reincarnation, Scepter wraith, death explosions).
+        // Ally death + self suicide + respawn probes (Reincarnation, Scepter wraith, death
+        // explosions, and fountain respawn invulnerability).
         if let Some(ally) = arena.targets(own).ally {
             arena.cheat_step(Cheat::Destroy {
                 target: Target::Unit(ally),
@@ -1669,6 +1874,8 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         }
         arena.cheat_step(Cheat::Suicide);
         arena.step(16);
+        arena.cheat_step(Cheat::Respawn);
+        arena.step(4);
     }
 
     // 2. Drive items referenced in `effects_7029.tsv`:
@@ -1759,6 +1966,15 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         by_reason,
     );
 
+    // Verify no modifier remaining in `hidden_body_7029.tsv` already receives
+    // `StatusFlags::HIDDEN_BODY` on every tick from the simulator (retire it as soon as it does).
+    for (key, (seen, hidden)) in &driver.hidden_body_ticks {
+        assert!(
+            *seen == 0 || *hidden < *seen,
+            "hidden_body_7029.tsv row `{key}` now has StatusFlags::HIDDEN_BODY set on all {seen}/{seen} observed ticks — retire it from data/hidden_body_7029.tsv"
+        );
+    }
+
     check_ratchet(&unfired, BASELINE_TSV).unwrap_or_else(|err| panic!("{err}"));
 }
 
@@ -1766,8 +1982,8 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
 fn every_cue_fires_ratchet_rejects_regressions_stale_entries_and_reason_drift() {
     let base = "\
 # Columns: trigger\tsubject\tuntil\tsystem\treason
-flight\tsample_spell\tflight\tparticles/a.vpcf\tsim_unemitted_flight
-ground\tsample_zone\tzone\tparticles/b.vpcf\tsim_unemitted_zone
+flight\tsample_spell\tflight\tparticles/a.vpcf\tharness_unobserved_flight
+ground\tsample_zone\tzone\tparticles/b.vpcf\tharness_unobserved_zone
 ";
     let key_a = (
         "flight".to_owned(),
@@ -1789,13 +2005,13 @@ ground\tsample_zone\tzone\tparticles/b.vpcf\tsim_unemitted_zone
     );
 
     let exact = BTreeMap::from([
-        (key_a.clone(), "sim_unemitted_flight"),
-        (key_b.clone(), "sim_unemitted_zone"),
+        (key_a.clone(), "harness_unobserved_flight"),
+        (key_b.clone(), "harness_unobserved_zone"),
     ]);
     assert!(check_ratchet(&exact, base).is_ok());
 
     let mut regressed = exact.clone();
-    regressed.insert(key_c, "sim_unemitted_hit");
+    regressed.insert(key_c, "harness_unobserved_hit");
     let err = check_ratchet(&regressed, base).expect_err("regression must fail");
     assert!(err.contains("regression"), "{err}");
 
