@@ -47,12 +47,16 @@ impl Subject {
     }
 }
 
-/// The ability or item of a name.
+/// The ability or item of a name. Names prefixed with `item_` resolve against items first so
+/// active items never collide with legacy or retired ability keys of the same name.
 fn act(name: &str) -> Option<Inflictor> {
     let item = || dotaoss_core::item_by_key(name).map(Inflictor::Item);
-    AbilityId::from_key(name)
-        .map(Inflictor::Ability)
-        .or_else(item)
+    let ability = || AbilityId::from_key(name).map(Inflictor::Ability);
+    if name.starts_with("item_") {
+        item().or_else(ability)
+    } else {
+        ability().or_else(item)
+    }
 }
 
 /// A system and what starts it.
@@ -472,5 +476,31 @@ mod tests {
         let second = first.clone();
         let keys = causal_seed_keys(&[first, second]);
         assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn item_prefixed_names_resolve_as_items_even_when_an_ability_shares_the_key() {
+        let mut collisions = 0usize;
+        for def in dotaoss_core::ITEMS {
+            if def.key.starts_with("item_") && AbilityId::from_key(def.key).is_some() {
+                collisions += 1;
+                assert_eq!(
+                    act(def.key),
+                    Some(Inflictor::Item(def.id)),
+                    "{} must resolve to Inflictor::Item before AbilityId",
+                    def.key
+                );
+                assert_eq!(
+                    Subject::named(Trigger::Cast, def.key),
+                    Some(Subject::Item(def.id)),
+                    "{} cast cue must bind to Subject::Item",
+                    def.key
+                );
+            }
+        }
+        assert!(
+            collisions >= 5,
+            "expected colliding item_/ability keys in the registry, found {collisions}"
+        );
     }
 }
