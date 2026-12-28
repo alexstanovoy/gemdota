@@ -60,12 +60,23 @@ def crate_test_resources(crate: str) -> tuple[str, str | None]:
     return CRATE_TEST_MEMORY, CRATE_TEST_GPU_MEMORY
 
 
+@dataclass(frozen=True, order=True)
+class Module:
+    """The tests in a module."""
+
+    path: str  # from the top of the test binary: scenarios::clock
+    apart: tuple[str, ...] = ()  # the modules below it whose tests are none of these
+
+    def holds(self, test: str) -> bool:
+        return test.startswith(f"{self.path}::") and not test.startswith(tuple(f"{module}::" for module in self.apart))
+
+
 @dataclass(frozen=True)
 class Wanted:
     """A few tests of a test binary."""
 
     binary: str  # as tools/run_scenarios.py names it: gemdota2_ui/test:ui
-    modules: tuple[str, ...] = ()  # those in a module of one of these names; all of them if there are none
+    modules: tuple[Module, ...] = ()  # all tests of the binary if there are none
 
 
 @dataclass(frozen=True)
@@ -251,10 +262,11 @@ def wanted_steps(scope: "Scope", wanted: tuple[Wanted, ...], part: str) -> list[
     if not wanted:
         return []
     crates = tuple(sorted({each.binary.split("/")[0] for each in wanted}))
-    targets = dict.fromkeys(each.binary.split("/")[1] for each in wanted)
-    chosen = (word for target in targets for word in (("--lib",) if target.startswith("lib:") else (f"--{target.split(':')[0]}", target.split(":")[1])))
-    build = (*cargo_test(scope, crates, no_run=True), *dict.fromkeys(chosen), "--no-run", "--message-format=json-render-diagnostics")
-    shown = tuple(word for each in wanted for word in (each.binary, *each.modules))
+    targets = [each.binary.split("/")[1].split(":") for each in wanted]
+    flags = dict.fromkeys(("--lib",) if kind == "lib" else (f"--{kind}", name) for kind, name in targets)  # cargo takes --lib once, for all
+    chosen = (word for flag in flags for word in flag)
+    build = (*cargo_test(scope, crates, no_run=True), *chosen, "--no-run", "--message-format=json-render-diagnostics")
+    shown = tuple(word for each in wanted for word in (each.binary, *(module.path for module in each.modules)))
     looks_at = (PICTURES,) if f"{END_TO_END}/test:{SCENARIOS}" in shown else ()
     return [
         Step("pregate-build", "tests", build, builds_for=("pregate-tests",), json_stdout=True),

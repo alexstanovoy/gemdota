@@ -2,29 +2,31 @@
 
 What a changed file calls for:
   - a source of a crate, or anything else its library is built of: all unit tests of the crate (its binaries', for a file of those);
-  - a file of an integration test with tests in it: those tests; a helper or the root of one: that test target, unless another
-    changed file is a module of it;
-  - a file of the scenarios: its own tests, but those in a browser. A helper of the scenarios calls for none: that would be all of them;
+  - a file of an integration test with tests in it: those tests, and not those in the modules below it that are files as well;
+  - a file without: the tests in the modules below it, or else, for a helper or the root, the whole test target. Another changed
+    file of the target that has tests stands for them;
+  - none of the scenarios in a browser. What all of the scenarios or of what cooks packs build on calls for none: that takes minutes;
   - a tool in Python: tools/test_NAME.py, or where there is none the tests that import it.
 A changed file that calls for no test is named, with the reason. All of it is a part of what `tools/gate standard` runs whole, so a
 pass of it stands for nothing there. Only the tests of the tools are steps of their own, and those pass for every tier.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+import functools
 import hashlib
 from pathlib import Path, PurePosixPath
+import posixpath
 import re
 
 import gate_scope
 from gate_scope import Crate, Scope
 import gate_steps
-from gate_steps import Wanted
+from gate_steps import Module, Wanted
 
-A_TEST = re.compile(r"#\[(?:\w+::)*test\b")
-IN_A_BROWSER = re.compile(r"\bmod\s+chromium\b")
 MANIFEST = re.compile(r"(?:.*/)?Cargo\.(?:toml|lock)|deny\.toml")
-MINUTES = frozenset({f"{gate_steps.COOKER}/test:cooker"})  # it cooks whole packs
+SCENARIOS = f"{gate_steps.END_TO_END}/test:{gate_steps.SCENARIOS}"
+MINUTES = frozenset({f"{gate_steps.COOKER}/test:cooker"})  # it cooks whole packs, in every module
 NO_TEST = "it has no test of its own"
 
 
@@ -33,7 +35,7 @@ class Choice:
     """The tests that a change calls for."""
 
     files: frozenset[str]
-    wanted: dict[str, set[str]] = field(default_factory=dict)  # by the test binary, its modules: none for all of it
+    wanted: dict[str, set[Module]] = field(default_factory=dict)  # by the test binary, its modules: none for all of it
     scripts: set[str] = field(default_factory=set)  # the steps of the tools' own tests
     reasons: dict[str, list[str]] = field(default_factory=dict)  # by the test binary or the script
     later: dict[str, str] = field(default_factory=dict)  # the changed files that call for none, and why
@@ -49,7 +51,7 @@ class Choice:
         """A line for each test binary and script, with its modules and why, and for each file that is left to the other tiers."""
         lines = []
         for what, reasons in self.reasons.items():
-            modules = f" ({', '.join(sorted(self.wanted[what]))})" if self.wanted.get(what) else ""
+            modules = f" ({', '.join(module.path for module in sorted(self.wanted[what]))})" if self.wanted.get(what) else ""
             lines.append(f"tests   {what}{modules}: {'; '.join(reasons[:3])}{f'; and {len(reasons) - 3} more' if len(reasons) > 3 else ''}")
         return lines + [f"later   {file}: {why}" for file, why in self.later.items()]
 
@@ -58,10 +60,9 @@ class Choice:
         if reason not in told:
             told.append(reason)
 
-    def take(self, binary: str, reason: str, module: str = "") -> None:
+    def take(self, binary: str, reason: str, module: Module | None = None) -> None:
         """Adds the tests of a module, or all of a binary, which holds for its modules as well."""
-        known = self.wanted.get(binary)
-        if not module or known == set():
+        if module is None or self.wanted.get(binary) == set():
             self.wanted[binary] = set()
         else:
             self.wanted.setdefault(binary, set()).add(module)
@@ -71,6 +72,7 @@ class Choice:
 def choose(files: Iterable[str], crates: tuple[Crate, ...], root: Path) -> Choice:
     """What these changed files call for."""
     choice = Choice(frozenset(files))
+    trees = functools.cache(lambda crate, target: modules_of(crate, target, root))
     for file in sorted(choice.files):
         if file.endswith(".md"):
             continue
@@ -78,7 +80,7 @@ def choose(files: Iterable[str], crates: tuple[Crate, ...], root: Path) -> Choic
         if crate is None:
             chosen = of_a_tool(choice, file, root)
         elif (inside := PurePosixPath(file).relative_to(crate.directory)).parts[0] == "tests":
-            chosen = of_an_integration_test(choice, file, crate, inside, root)
+            chosen = of_an_integration_test(choice, file, crate, trees)
         else:
             chosen = inside.parts[0] not in ("benches", "examples") and of_a_source(choice, inside, crate)
         if not chosen:
@@ -98,33 +100,106 @@ def of_a_source(choice: Choice, inside: PurePosixPath, crate: Crate) -> bool:
     return bool(crate.bin_targets)
 
 
-def of_an_integration_test(choice: Choice, file: str, crate: Crate, inside: PurePosixPath, root: Path) -> bool:
+def of_an_integration_test(choice: Choice, file: str, crate: Crate, trees: Callable[[Crate, str], dict[str, Source]]) -> bool:
     """The tests in a file of an integration test, or else those that build on it."""
-    text = (root / file).read_text(errors="replace") if file.endswith(".rs") and (root / file).is_file() else ""
-    beside = [target for target in crate.test_targets if target in inside.with_suffix("").parts[1:]] or [*crate.test_targets]
-    for target in beside:
-        binary = f"{crate.name}/test:{target}"
-        is_root = inside.with_suffix("").parts[1:] in ((target,), (target, "main"))
-        if A_TEST.search(text) and not is_root:
-            choice.take(binary, f"in {file}", module_of(inside))
-            if target == gate_steps.SCENARIOS and IN_A_BROWSER.search(text):
-                choice.later[file] = "its tests in a browser are for tools/gate extended"
-        elif not A_TEST.search(text) and any(has_tests(root / other) for other in choice.files if other != file and other.startswith(f"{crate.directory}/tests/")):
-            choice.later[file] = "the tests in the other changed files stand for those that build on it"
-        elif target == gate_steps.SCENARIOS or binary in MINUTES:
-            choice.later[file] = f"all of {binary} build on it, which takes minutes"
-        else:
-            choice.take(binary, f"all of them build on {file}")
-    return bool(beside)
+    holding = [target for target in crate.test_targets if file in trees(crate, target)]
+    if not holding:  # what the tests read, or a source that is gone: of the target that its directory is named after, if one is
+        holding = [target for target in crate.test_targets if target in PurePosixPath(file).parts] or [*crate.test_targets]
+    for target in holding:
+        of_a_module(choice, file, f"{crate.name}/test:{target}", trees(crate, target))
+    return bool(holding)
 
 
-def has_tests(file: Path) -> bool:
-    return file.suffix == ".rs" and file.is_file() and A_TEST.search(file.read_text(errors="replace")) is not None
+def of_a_module(choice: Choice, file: str, binary: str, tree: dict[str, Source]) -> None:
+    """The tests in a file of this binary, or else those in the modules below it, or else all of the binary."""
+    own = tree.get(file, Source(""))
+    below = [other for other in tree.values() if own.module and other.module.startswith(f"{own.module}::")]
+    if own.module and own.has_tests:
+        choice.take(binary, f"in {file}", Module(own.module, tuple(sorted(other.module for other in below))))
+        below = []
+    elif not own.has_tests and any(tree[other].has_tests for other in choice.files & tree.keys() - {file}):
+        choice.later[file] = "the tests in the other changed files stand for those that build on it"
+        return
+    elif any(other.has_tests for other in below) and binary not in MINUTES:
+        choice.take(binary, f"below {file}", Module(own.module))
+    elif binary in MINUTES or binary == SCENARIOS:
+        choice.later[file] = f"all of {binary} build on it, which takes minutes"
+        return
+    else:
+        choice.take(binary, f"all of them build on {file}")
+    if binary == SCENARIOS and any(source.in_a_browser for source in (own, *below)):
+        choice.later[file] = "its tests in a browser are for tools/gate extended"
 
 
-def module_of(inside: PurePosixPath) -> str:
-    """The last module that a file is: every one is named after its file or its directory."""
-    return inside.parent.name if inside.name == "mod.rs" else inside.stem
+# --- the modules of an integration test --------------------------------------------------------------------------------------
+
+
+# What a source declares. Comments, strings and characters come first, for they may hold the same words and declare nothing.
+DECLARED = re.compile(r"""
+    //[^\n]* | /\*.*?\*/ | \bb?r(?P<hashes>\#*)".*?"(?P=hashes)
+  | \#\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]
+  | "(?:\\.|[^"\\])*" | '(?:\\u\{\w+\}|\\x..|\\.|[^'\\])'
+  | \#\[\s*(?P<test>(?:\w+::)*test)\b
+  | \bmod\s+(?P<module>\w+)\s*(?P<opens>[;{])
+  | (?P<brace>[{}])
+""", re.VERBOSE | re.DOTALL)
+
+
+@dataclass(frozen=True)
+class Source:
+    """A file of an integration test."""
+
+    module: str  # as its tests name it: scenarios::clock; empty for the root
+    has_tests: bool = False
+    in_a_browser: bool = False  # whether some of them are
+
+
+def modules_of(crate: Crate, target: str, root: Path) -> dict[str, Source]:
+    """The files that a test target is compiled from, found from its root as the compiler does, whatever they are named."""
+    top = f"{crate.directory}/tests"
+    left = [(name, "", True) for name in (f"{top}/{target}.rs", f"{top}/{target}/main.rs") if (root / name).is_file()]
+    found: dict[str, Source] = {}
+    while left:
+        file, module, is_directory = left.pop()  # whether its modules lie beside it, and not in a directory of its name
+        if file in found or not (root / file).is_file():
+            continue
+        found[file], children = read_source((root / file).read_text(errors="replace"), module)
+        here = PurePosixPath(file).parent
+        for inline, name, path in children:
+            within = (here if is_directory else here / PurePosixPath(file).stem).joinpath(*inline)
+            path_in = within if inline else here
+            places = [(path_in / path, True)] if path else [(within / f"{name}.rs", False), (within / name / "mod.rs", True)]
+            left += [(posixpath.normpath(place), "::".join(filter(None, (module, *inline, name))), directory) for place, directory in places]
+    return found
+
+
+def read_source(text: str, module: str) -> tuple[Source, list[tuple[tuple[str, ...], str, str]]]:
+    """What a file is, and the modules that it takes from other files: the inline modules around each, its name and its `#[path]`."""
+    children, inline, depth, path = [], [], 0, ""  # `inline`: the modules that are open, each with the depth it opened at
+    has_tests = in_a_browser = False
+    for declared in DECLARED.finditer(text):
+        if declared["path"]:
+            path = declared["path"]
+        elif declared["test"]:
+            has_tests = True
+        elif name := declared["module"]:
+            in_a_browser |= name == "chromium"
+            if declared["opens"] == "{":
+                inline.append((name, depth))
+                depth += 1
+            else:
+                children.append((tuple(name for name, _ in inline), name, path))
+            path = ""
+        elif declared["brace"] == "{":
+            depth += 1
+        elif declared["brace"] == "}":
+            depth -= 1
+            if inline and inline[-1][1] == depth:
+                inline.pop()
+    return Source(module, has_tests, in_a_browser), children
+
+
+# --- the tools ---------------------------------------------------------------------------------------------------------------
 
 
 def of_a_tool(choice: Choice, file: str, root: Path) -> bool:
@@ -144,7 +219,7 @@ def of_a_tool(choice: Choice, file: str, root: Path) -> bool:
         named, reason = {test for test in tests if file in gate_scope.imported_by({f"tools/{test}.py"}, root)}, f"tests {file}"
     else:
         text = (root / file).read_text(errors="replace") if (root / file).is_file() else ""
-        named, reason = {f"test_{word}" for line in gate_scope.IMPORT.findall(text) for word in line.split()} & tests, f"tests {file}"
+        named, reason = {f"test_{word}" for line in gate_scope.IMPORT.findall(text) for word in re.findall(r"\w+", line)} & tests, f"tests {file}"
     for name in sorted(named):
         choice.scripts.add(name.replace("_", "-"))
         choice.because(f"tools/{name}.py", reason)

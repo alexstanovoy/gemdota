@@ -3,14 +3,17 @@
 tools/test_gate_flow.py, and for the files of this one."""
 from pathlib import Path
 import re
+import tempfile
 import unittest
+from unittest import mock
 
 import test_gate_flow as flow
 import test_gate_scope as scoped
 import gate_scope
 import gate_steps
 import gate_targets
-from gate_steps import Wanted
+import run_scenarios
+from gate_steps import Module, Wanted
 from test_gate_flow import BUILD_HASH, SCENARIOS_BIN
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,12 +49,24 @@ class AfterAnEdit(flow.GateRepository):
     def test_a_file_of_the_scenarios_runs_its_own_tests_and_none_in_a_browser(self):
         self.back()
         self.write("crates/gemdota2_e2e/tests/scenarios/menu_screens.rs", A_TEST + "mod chromium {}\n")
-        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod menu_screens;\n")
+        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod scenarios {\n    mod menu_screens;\n}\n")
         self.assertEqual(self.passes("pregate"), self.calls(STATIC, {
             "clippy": scoped.clippy("gemdota2_e2e"), "pregate-build": scoped.tests(("gemdota2_e2e",), scoped.SCENARIOS_BUILD),
             "pregate-tests": f"{SCENARIOS_BIN} --exact scenarios::menu_screens::title --include-ignored --test-threads=4"}))
-        self.assertIn("  tests   gemdota2_e2e/test:scenarios (menu_screens): in crates/gemdota2_e2e/tests/scenarios/menu_screens.rs\n", self.told)
+        self.assertIn("  tests   gemdota2_e2e/test:scenarios (scenarios::menu_screens): in crates/gemdota2_e2e/tests/scenarios/menu_screens.rs\n", self.told)
         self.assertIn("  later   crates/gemdota2_e2e/tests/scenarios/menu_screens.rs: its tests in a browser are for tools/gate extended\n", self.told)
+
+    def test_the_tests_of_several_crates_are_built_in_one_go(self):
+        self.back()
+        for crate, target in (("sample", "sample"), ("gemdota2_ui", "ui")):
+            self.write(f"crates/{crate}/tests/{target}.rs", A_TEST)
+        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod scenarios {\n    mod clock;\n}\n")
+        self.write("crates/gemdota2_e2e/tests/scenarios/clock.rs", A_TEST)
+        crates = ("gemdota2_e2e", "gemdota2_ui", "sample")
+        self.assertEqual(self.passes("pregate"), self.calls(STATIC, {
+            "clippy": scoped.clippy(*crates), "pregate-build": scoped.tests(crates, f"--test scenarios --test ui --test sample {scoped.NO_RUN}"),
+            "pregate-tests": (f"{SCENARIOS_BIN} --exact scenarios::clock::ticks --include-ignored --test-threads=4", binary("gemdota2_ui_test_ui", "unit::works"),
+                              binary("sample_test_sample", "unit::works"))}))
 
     def test_a_file_that_selects_every_crate_elsewhere_selects_none_here(self):
         self.back()
@@ -139,8 +154,9 @@ class AfterAnEdit(flow.GateRepository):
 
     def test_a_module_that_its_binary_does_not_have_is_a_failure(self):
         self.back()
+        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod scenarios {\n    mod renamed;\n}\n")
         self.write("crates/gemdota2_e2e/tests/scenarios/renamed.rs", A_TEST)
-        self.refused(1, "gemdota2_e2e/test:scenarios has no test in a module renamed", "pregate")
+        self.refused(1, "gemdota2_e2e/test:scenarios has no test of its own in scenarios::renamed", "pregate")
 
 
 class ThisRepository(unittest.TestCase):
@@ -155,20 +171,54 @@ class ThisRepository(unittest.TestCase):
             self.assertTrue((ROOT / file).exists(), file)
         return gate_targets.choose(files, self.crates, ROOT)
 
+    def modules(self, *files: str) -> list[tuple[str, str]]:
+        """The binary and the module of each of the tests that these files call for."""
+        return [(wanted.binary, module.path) for wanted in self.choose(*files).tests() for module in wanted.modules or (Module(""),)]
+
     def test_each_file_calls_for_its_own_tests(self):
-        e2e, ui = "crates/gemdota2_e2e/tests/scenarios", "crates/gemdota2_ui/tests"
+        e2e, ui, scenarios = "crates/gemdota2_e2e/tests/scenarios", "crates/gemdota2_ui/tests", "gemdota2_e2e/test:scenarios"
         for files, wanted in (
-            (["crates/gemdota2_client/src/cast.rs"], [Wanted("gemdota2_client/lib:gemdota2_client")]),
-            (["crates/gemdota2_client/Cargo.toml"], [Wanted("gemdota2_client/lib:gemdota2_client")]),
-            ([f"{e2e}/clock.rs"], [Wanted("gemdota2_e2e/test:scenarios", ("clock",))]),
-            ([f"{e2e}/clock.rs", f"{e2e}/camera.rs", f"{e2e}.rs"], [Wanted("gemdota2_e2e/test:scenarios", ("camera", "clock"))]),
-            ([f"{ui}/ui/stock.rs"], [Wanted("gemdota2_ui/test:ui", ("stock",))]),
-            ([f"{ui}/ui/stock.rs", f"{ui}/ui.rs"], [Wanted("gemdota2_ui/test:ui", ("stock",))]),
-            ([f"{ui}/ui.rs"], [Wanted("gemdota2_ui/test:ui")]),
-            ([f"{ui}/ui/stock.rs", "crates/gemdota2_ui/src/draw.rs"], [Wanted("gemdota2_ui/lib:gemdota2_ui"), Wanted("gemdota2_ui/test:ui", ("stock",))]),
+            (["crates/gemdota2_client/src/cast.rs"], [("gemdota2_client/lib:gemdota2_client", "")]),
+            (["crates/gemdota2_client/Cargo.toml"], [("gemdota2_client/lib:gemdota2_client", "")]),
+            ([f"{e2e}/clock.rs"], [(scenarios, "scenarios::clock")]),
+            ([f"{e2e}/clock.rs", f"{e2e}/camera.rs", f"{e2e}.rs"], [(scenarios, "scenarios::camera"), (scenarios, "scenarios::clock")]),
+            ([f"{ui}/ui/stock.rs"], [("gemdota2_ui/test:ui", "stock")]),
+            ([f"{ui}/ui/stock.rs", f"{ui}/ui.rs"], [("gemdota2_ui/test:ui", "stock")]),
+            ([f"{ui}/ui.rs"], [("gemdota2_ui/test:ui", "")]),
+            ([f"{ui}/ui/stock.rs", "crates/gemdota2_ui/src/draw.rs"], [("gemdota2_ui/lib:gemdota2_ui", ""), ("gemdota2_ui/test:ui", "stock")]),
+            (["crates/gemdota2_assets/tests/scenarios/cache.rs"], [("gemdota2_assets/test:pack", "cache")]),
         ):
             with self.subTest(files=files):
-                self.assertEqual(self.choose(*files).tests(), tuple(wanted))
+                self.assertEqual(self.modules(*files), wanted)
+
+    def test_files_of_the_same_name_call_each_for_its_own_tests(self):
+        e2e = "crates/gemdota2_e2e/tests/scenarios"
+        for name, twin in (("pointer", "sounds/pointer"), ("sounds/pointer", "pointer"), ("spells/change", "change")):
+            with self.subTest(name=name):
+                (wanted,) = self.choose(f"{e2e}/{name}.rs").tests()
+                (module,) = wanted.modules
+                self.assertEqual(module.path, f"scenarios::{name.replace('/', '::')}")
+                self.assertTrue(module.holds(f"{module.path}::a_test"))
+                self.assertFalse(module.holds(f"scenarios::{twin.replace('/', '::')}::a_test"))
+
+    def test_a_file_that_only_names_modules_calls_for_their_tests_unless_one_of_them_changed(self):
+        parent = "crates/gemdota2_e2e/tests/scenarios/combat_feel"
+        ((wanted,), (module,)) = (tests := self.choose(f"{parent}.rs").tests()), tests[0].modules
+        self.assertEqual((wanted.binary, module), ("gemdota2_e2e/test:scenarios", Module("scenarios::combat_feel")))
+        self.assertTrue(module.holds("scenarios::combat_feel::duel::a_test"))
+        self.assertEqual(self.modules(f"{parent}.rs", f"{parent}/duel.rs"), [("gemdota2_e2e/test:scenarios", "scenarios::combat_feel::duel")])
+
+    def test_a_file_above_what_cooks_packs_calls_for_its_own_test_alone(self):
+        scenarios = "crates/gemdota2_cooker/tests/scenarios"
+        for files in ((f"{scenarios}/mod.rs",), (f"{scenarios}/mod.rs", "crates/gemdota2_cooker/tests/cooker.rs")):
+            with self.subTest(files=files):
+                (wanted,) = self.choose(*files).tests()
+                (module,) = wanted.modules
+                self.assertEqual((wanted.binary, module.path), ("gemdota2_cooker/test:cooker", "scenarios"))
+                self.assertTrue(module.holds("scenarios::build_7029_has_the_model_archive_and_embedded_blocks"))
+                below = [file.stem for file in (ROOT / scenarios).glob("*.rs") if file.name != "mod.rs"]
+                self.assertGreater(len(below), 15)
+                self.assertEqual([name for name in below if module.holds(f"scenarios::{name}::a_test")], [])
 
     def test_what_every_scenario_builds_on_or_what_cooks_packs_is_left_to_the_other_tiers(self):
         for file in ("crates/gemdota2_e2e/tests/scenarios.rs", "crates/gemdota2_e2e/tests/scenarios/effect_texts.tsv", "crates/gemdota2_cooker/tests/cooker.rs"):
@@ -206,17 +256,91 @@ class ThisRepository(unittest.TestCase):
                                          (standard[step.name].command, standard[step.name].crates, standard[step.name].environment, standard[step.name].takes,
                                           standard[step.name].lane))
 
-    def test_every_module_of_an_integration_test_is_named_after_its_file(self):
-        """By that name its tests are found."""
-        named = re.compile(r'#\[path\s*=\s*"([^"]+)"\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;')
-        seen = 0
-        for source in sorted(ROOT.glob("crates/*/tests/**/*.rs")):
-            for path, module in named.findall(source.read_text()):
-                if gate_targets.has_tests(source.parent / path):
-                    seen += 1
-                    with self.subTest(source=source.relative_to(ROOT).as_posix(), path=path):
-                        self.assertEqual(module, gate_targets.module_of(Path(path)))
-        self.assertGreater(seen, 0)
+    def test_every_file_with_tests_is_a_module_of_a_test_target(self):
+        """Or a change of it would call for the wrong tests, or for none."""
+        known = {}
+        for crate in self.crates:
+            for target in crate.test_targets:
+                known |= gate_targets.modules_of(crate, target, ROOT)
+        with_tests = [source.relative_to(ROOT).as_posix() for source in ROOT.glob("crates/*/tests/**/*.rs") if re.search(r"^\s*#\[test\]", source.read_text(), re.MULTILINE)]
+        self.assertGreater(len(with_tests), 100)
+        self.assertEqual([file for file in with_tests if file not in known or not known[file].has_tests], [])
+
+    def test_every_target_that_is_wanted_is_named_to_cargo(self):
+        def built(*binaries: str) -> list[str]:
+            names = {binary.split("/")[0] for binary in binaries}
+            scope = gate_scope.Scope(tuple(crate for crate in self.crates if crate.name in names), self.crates, "")
+            command = gate_steps.wanted_steps(scope, tuple(Wanted(binary) for binary in binaries), "part")[0].command
+            return [*command[command.index("--quiet") + 1:command.index("--no-run")]]
+
+        self.assertEqual(built("gemdota2_anim/test:anim", "gemdota2_ui/test:ui"), ["--test", "anim", "--test", "ui"])
+        self.assertEqual(built("gemdota2_anim/test:anim", "gemdota2_audio/test:audio", "gemdota2_ui/test:ui"), ["--test", "anim", "--test", "audio", "--test", "ui"])
+        self.assertEqual(built("gemdota2_cooker/bin:gemdota2_cooker", "gemdota2_native/bin:gemdota2_native"), ["--bin", "gemdota2_cooker", "--bin", "gemdota2_native"])
+        self.assertEqual(built("gemdota2_draw/lib:gemdota2_draw", "gemdota2_ui/lib:gemdota2_ui", "gemdota2_ui/test:ui"), ["--lib", "--test", "ui"])
+
+    def test_the_gate_asks_git_once_what_changed(self):
+        """What it asked twice could differ."""
+        files = {"crates/gemdota2_ui/src/draw.rs", "README.md"}
+        with mock.patch.object(gate_scope, "changed_files", return_value=("main (0)", files)) as asked:
+            for tier in ("pregate", "standard", "extended"):
+                self.assertEqual(gate_scope.scope(tier, None, False).changed, files, tier)
+        self.assertEqual(asked.call_count, 3)
+        self.assertNotIn("changed_files", (ROOT / "tools/gate_flow.py").read_text())
+
+
+class Reading(unittest.TestCase):
+    """What a source declares, whatever else it says."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.crate = gate_scope.Crate("sample", "crates/sample", frozenset(), False, False, False, ("all",))
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / "crates/sample/tests" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def modules(self) -> dict[str, tuple[str, bool]]:
+        found = gate_targets.modules_of(self.crate, "all", self.root)
+        return {file.removeprefix("crates/sample/tests/"): (source.module, source.has_tests) for file, source in found.items()}
+
+    def test_the_modules_of_a_target_are_found_as_the_compiler_finds_them(self):
+        self.write("all.rs", 'mod support;\n#[path = "parts/first.rs"]\n#[cfg(unix)]\npub(crate) mod renamed;\nmod outer {\n    fn f() { if true { "}" } else { \'}\' }; }\n    mod inner;\n}\nmod last;\n')
+        self.write("support/mod.rs", "mod deep;\n")
+        self.write("support/deep.rs", A_TEST)
+        self.write("parts/first.rs", "mod beside;\n")
+        self.write("parts/beside.rs", "#[tokio::test(start_paused = true)]\nasync fn waits() {}\n")
+        self.write("outer/inner.rs", "mod below;\n")
+        self.write("outer/inner/below.rs", A_TEST)
+        self.write("last.rs", A_TEST)
+        self.write("orphan.rs", A_TEST)
+        self.assertEqual(self.modules(), {
+            "all.rs": ("", False), "support/mod.rs": ("support", False), "support/deep.rs": ("support::deep", True), "parts/first.rs": ("renamed", False),
+            "parts/beside.rs": ("renamed::beside", True), "outer/inner.rs": ("outer::inner", False), "outer/inner/below.rs": ("outer::inner::below", True),
+            "last.rs": ("last", True)})
+
+    def test_a_comment_or_a_string_declares_nothing(self):
+        self.write("all/main.rs", "mod helper;\nmod tested;\n")
+        self.write("all/helper.rs", '// #[test]\n/* mod tested; #[test] */\n/// mod gone;\nconst A: &str = "#[test] mod gone; {";\nconst B: &str = r#"\n#[test] " mod gone;"#;\n')
+        self.write("all/tested.rs", A_TEST)
+        self.assertEqual(self.modules(), {"all/main.rs": ("", False), "all/helper.rs": ("helper", False), "all/tested.rs": ("tested", True)})
+        choice = gate_targets.choose({"crates/sample/tests/all/helper.rs"}, (self.crate,), self.root)
+        self.assertEqual(choice.tests(), (Wanted("sample/test:all"),), "a helper, and all of them build on it")
+
+    def test_a_command_calls_for_the_tests_of_all_that_it_imports(self):
+        (self.root / "tools").mkdir()
+        for name, text in (("command", "import sys, first;import second\n"), ("test_first.py", ""), ("test_second.py", ""), ("test_third.py", "")):
+            (self.root / "tools" / name).write_text(text)
+        self.assertEqual(gate_targets.choose({"tools/command"}, (), self.root).scripts, {"test-first", "test-second"})
+
+    def test_a_binary_whose_crate_is_not_there_any_more_is_asked_from_the_top(self):
+        binary = run_scenarios.TestBinary("sample", "test", "all", self.root / "all", self.root / "gone")
+        with mock.patch.object(run_scenarios, "parse_test_binaries", return_value=[binary]), \
+                mock.patch.object(run_scenarios, "list_tests", return_value=["works"]) as asked:
+            run_scenarios.wanted_units("", (Wanted("sample/test:all"),), root=self.root)
+        self.assertEqual(asked.call_args.kwargs["cwd"], self.root)
 
 
 if __name__ == "__main__":

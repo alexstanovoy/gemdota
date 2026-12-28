@@ -597,17 +597,18 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
     for each in wanted:
         if (binary := binaries.get(each.binary)) is None:
             raise RuntimeError(f"no compiled {each.binary} in cargo output")
-        tests = list_tests(binary.path, cwd=binary.manifest_dir or root, env=env, stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
-        native = [name for name in tests if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name]
+        list_cwd = binary.manifest_dir if (binary.manifest_dir and binary.manifest_dir.is_dir()) else root
+        tests = list_tests(binary.path, cwd=list_cwd, env=env, stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
         is_scenarios = binary.target_name == gate_steps.SCENARIOS
         resources = (gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY) if is_scenarios else gate_steps.crate_test_resources(binary.crate)
         threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS}",) if is_scenarios else ()
-        for module in each.modules or ("",):
-            if module and not any(module in name.split("::")[:-1] for name in tests):
-                raise RuntimeError(f"{each.binary} has no test in a module {module}")
-            names = [name for name in native if not module or module in name.split("::")[:-1]]
+        for module in each.modules or (None,):
+            inside = [name for name in tests if module is None or module.holds(name)]
+            if module is not None and not inside:
+                raise RuntimeError(f"{each.binary} has no test of its own in {module.path}")
+            names = [name for name in inside if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name]
             if names:
-                units.append(Unit(f"{each.binary}{f' {module}' if module else ''}", (str(binary.path), "--exact", *names, "--include-ignored", *threads),
+                units.append(Unit(f"{each.binary}{f' {module.path}' if module else ''}", (str(binary.path), "--exact", *names, "--include-ignored", *threads),
                                   *resources, binary.crate, binary.manifest_dir))
     return units
 
