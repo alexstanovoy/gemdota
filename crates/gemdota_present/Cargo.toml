@@ -1,0 +1,48 @@
+[package]
+name = "gemdota_present"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+snapshot = [
+    "gemdota_client/snapshot",
+    "gemdota_draw/snapshot",
+    "gemdota_engine/snapshot",
+    "gemdota_render/snapshot",
+    "dep:dotaoss_core",
+    "dep:libm",
+    "dep:serde",
+    "dep:serde_json",
+]
+deterministic-render = [
+    "gemdota_client/deterministic-render",
+    "gemdota_draw/deterministic-render",
+    "gemdota_engine/deterministic-render",
+    "gemdota_render/deterministic-render",
+]
+
+[dependencies]
+blake3 = { workspace = true, features = ["std"] }
+dotaoss_core = { workspace = true, optional = true }
+dotaoss_proto.workspace = true
+gemdota_assets.workspace = true
+gemdota_audio.workspace = true
+gemdota_client.workspace = true
+gemdota_draw.workspace = true
+gemdota_engine.workspace = true
+gemdota_feed.workspace = true
+gemdota_gpu_types.workspace = true
+gemdota_render.workspace = true
+gemdota_ui.workspace = true
+libm = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive", "std"], optional = true }
+serde_json = { workspace = true, features = ["std"], optional = true }
+tracing = { workspace = true, features = ["std"] }
+wgpu = { workspace = true, features = ["std"] }

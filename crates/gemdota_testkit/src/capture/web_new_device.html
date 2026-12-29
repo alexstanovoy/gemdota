@@ -1,0 +1,143 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>New Device</title></head>
+<body>
+<script type="module">
+// A match moves to a canvas with a device of its own, once the client has let go of the files that
+// it gave to the device before. It does so twice at one moment of the match: to a device whose files
+// are there before its first frame, and to one whose files come late. Both must show the same.
+import init, { WebClient } from "/pkg/gemdota_web.js";
+import { loadWebPack } from "/client.js";
+
+const SIZE = [1280, 720];
+const MOST_FRAMES = 20000;
+/// More than the client waits with letting go of files, and than it takes until nothing changes.
+const STEADY_FRAMES = 120;
+/// Longer than the recording.
+const STEP_MS = 500;
+/// How many frames the files of the second device come late.
+const LATE_FRAMES = 8;
+
+const found = { waited_for: 0, shown_early: 0, differing: 0, largest: 0, lit: 0, error: null };
+
+/// Lets the page do what else is due, such as taking files from its workers.
+const turns = new MessageChannel();
+const pause = () => new Promise(resolve => {
+    turns.port1.onmessage = resolve;
+    turns.port2.postMessage(null);
+});
+
+// What a canvas shows can only be read if its texture may be copied.
+let device = null;
+const { configure } = GPUCanvasContext.prototype;
+GPUCanvasContext.prototype.configure = function (how) {
+    device = how.device;
+    return configure.call(this, { ...how, usage: how.usage | GPUTextureUsage.COPY_SRC });
+};
+
+/// The pixels of a canvas that was drawn to in this very task.
+async function pixels(canvas) {
+    const [width, height] = SIZE;
+    const bytesPerRow = 4 * width;
+    const buffer = device.createBuffer({
+        size: bytesPerRow * height,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const encoder = device.createCommandEncoder();
+    const texture = canvas.getContext("webgpu").getCurrentTexture();
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [width, height]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    return new Uint8Array(buffer.getMappedRange());
+}
+
+async function run() {
+    await init();
+    const response = await fetch("/replay.drp");
+    if (!response.ok) throw new Error(`replay HTTP ${response.status}`);
+    const recording = new Uint8Array(await response.arrayBuffer());
+    const client = WebClient.open_recording(recording, 0n, "radiant");
+    const status = () => JSON.parse(client.pack_status());
+
+    let canvas = null;
+    const attach = async () => {
+        canvas = document.createElement("canvas");
+        [canvas.width, canvas.height] = SIZE;
+        document.body.replaceChildren(canvas);
+        await client.attach_canvas(canvas);
+        client.resize(...SIZE);
+    };
+    await attach();
+    const loader = await loadWebPack(client, "/pack", null, 4, { transcodeLz4: true });
+
+    let now = 0;
+    const present = step => {
+        now += step;
+        return client.present(BigInt(now * 1000));
+    };
+    // The page draws a frame and then asks for the files it needs.
+    const until_whole = async step => {
+        for (let frame = 0; frame < MOST_FRAMES; frame++) {
+            const is_shown = present(step);
+            await loader.pumpNeeded(false);
+            if (is_shown && client.is_screen_ready() && status().blocking_pending === 0) return;
+            await pause();
+        }
+        throw new Error(`the match never appeared: ${client.pack_status()}`);
+    };
+    const settle = async step => {
+        for (let frame = 0; frame < STEADY_FRAMES; frame++) {
+            present(step);
+            await loader.pumpNeeded(false);
+            await pause();
+        }
+    };
+    const picture = async () => {
+        await until_whole(0);
+        await settle(0);
+        present(0);
+        return pixels(canvas);
+    };
+
+    await until_whole(16);
+    await settle(STEP_MS);
+
+    await attach();
+    await loader.pumpNeeded(true);
+    const in_time = await picture();
+
+    await attach();
+    found.waited_for = status().blocking_pending;
+    for (let late = 0, frame = 0; late < LATE_FRAMES; frame++) {
+        if (frame === MOST_FRAMES) throw new Error(`no shaders: ${client.pack_status()}`);
+        // Until all shaders are there it is a loading screen that is shown.
+        const { shaders_compiled, shaders_total } = status();
+        const has_shaders = shaders_compiled === shaders_total;
+        const is_shown = present(0);
+        if (has_shaders) {
+            late += 1;
+            found.shown_early += is_shown ? 1 : 0;
+        }
+        await pause();
+    }
+    const come_late = await picture();
+    loader.close();
+
+    for (let at = 0; at < in_time.length; at += 4) {
+        const parts = [0, 1, 2];
+        const step = Math.max(...parts.map(part => Math.abs(in_time[at + part] - come_late[at + part])));
+        if (step > 0) found.differing += 1;
+        found.largest = Math.max(found.largest, step);
+        if (parts.some(part => in_time[at + part] > 32)) found.lit += 1;
+    }
+}
+
+run()
+    .catch(error => {
+        found.error = String(error?.stack ?? error);
+    })
+    .then(() => fetch("/e2e_notice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visible: true, text: JSON.stringify(found) }),
+    }));
+</script></body></html>

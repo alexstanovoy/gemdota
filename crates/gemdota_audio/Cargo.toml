@@ -1,0 +1,28 @@
+[package]
+name = "gemdota_audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+deterministic-render = []
+cook = ["heatel/kv", "heatel/panorama"]
+
+[dependencies]
+gemdota_wire.workspace = true
+libm.workspace = true
+heatel = { workspace = true, features = ["anim", "face", "sound", "talker"] }
+nanomp3 = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+heatel = { workspace = true, features = ["vpk", "locate"] }
+
+[[example]]
+name = "fact_coverage"
+required-features = ["cook"]

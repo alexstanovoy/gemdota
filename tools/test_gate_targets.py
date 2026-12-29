@@ -27,45 +27,45 @@ def binary(name: str, *tests: str) -> str:
 
 class AfterAnEdit(flow.GateRepository):
     def change(self):
-        self.write("crates/gemdota2_ui/src/lib.rs", "fn changed() {}\n")
+        self.write("crates/gemdota_ui/src/lib.rs", "fn changed() {}\n")
 
     def back(self):
         self.git("reset", "-q", "--hard", "main")
         self.git("clean", "-fdq")
 
     def ui(self) -> dict[str, str]:
-        """What is checked of a change of the library `gemdota2_ui`."""
-        return {"clippy": scoped.clippy("gemdota2_ui"), "pregate-build": scoped.tests(("gemdota2_ui",), f"--lib {scoped.NO_RUN}"),
-                "pregate-tests": binary("gemdota2_ui_lib_gemdota2_ui", "unit::works")}
+        """What is checked of a change of the library `gemdota_ui`."""
+        return {"clippy": scoped.clippy("gemdota_ui"), "pregate-build": scoped.tests(("gemdota_ui",), f"--lib {scoped.NO_RUN}"),
+                "pregate-tests": binary("gemdota_ui_lib_gemdota_ui", "unit::works")}
 
     # --- what runs
 
     def test_a_source_runs_the_checks_clippy_and_the_unit_tests_of_its_crate_and_tells_why(self):
         self.assertEqual(self.passes("pregate"), self.calls(STATIC, self.ui()))
-        self.assertIn("  crates  gemdota2_ui changed since main (", self.told)
-        self.assertIn("  tests   gemdota2_ui/lib:gemdota2_ui: the unit tests of gemdota2_ui, which changed\n", self.told)
+        self.assertIn("  crates  gemdota_ui changed since main (", self.told)
+        self.assertIn("  tests   gemdota_ui/lib:gemdota_ui: the unit tests of gemdota_ui, which changed\n", self.told)
         self.assertRegex(self.told, r"GATE-OK pregate \(1 crate\): 7 steps ran, .*; tools/gate standard checks the rest, and nothing twice\n$")
 
     def test_a_file_of_the_scenarios_runs_its_own_tests_and_none_in_a_browser(self):
         self.back()
-        self.write("crates/gemdota2_e2e/tests/scenarios/menu_screens.rs", A_TEST + "mod chromium {}\n")
-        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod scenarios {\n    mod menu_screens;\n}\n")
+        self.write("crates/gemdota_e2e/tests/scenarios/menu_screens.rs", A_TEST + "mod chromium {}\n")
+        self.write("crates/gemdota_e2e/tests/scenarios.rs", "mod scenarios {\n    mod menu_screens;\n}\n")
         self.assertEqual(self.passes("pregate"), self.calls(STATIC, {
-            "clippy": scoped.clippy("gemdota2_e2e"), "pregate-build": scoped.tests(("gemdota2_e2e",), scoped.SCENARIOS_BUILD),
+            "clippy": scoped.clippy("gemdota_e2e"), "pregate-build": scoped.tests(("gemdota_e2e",), scoped.SCENARIOS_BUILD),
             "pregate-tests": f"{SCENARIOS_BIN} --exact scenarios::menu_screens::title --include-ignored --test-threads=4"}))
-        self.assertIn("  tests   gemdota2_e2e/test:scenarios (scenarios::menu_screens): in crates/gemdota2_e2e/tests/scenarios/menu_screens.rs\n", self.told)
-        self.assertIn("  later   crates/gemdota2_e2e/tests/scenarios/menu_screens.rs: its tests in a browser are for tools/gate extended\n", self.told)
+        self.assertIn("  tests   gemdota_e2e/test:scenarios (scenarios::menu_screens): in crates/gemdota_e2e/tests/scenarios/menu_screens.rs\n", self.told)
+        self.assertIn("  later   crates/gemdota_e2e/tests/scenarios/menu_screens.rs: its tests in a browser are for tools/gate extended\n", self.told)
 
     def test_the_tests_of_several_crates_are_built_in_one_go(self):
         self.back()
-        for crate, target in (("sample", "sample"), ("gemdota2_ui", "ui")):
+        for crate, target in (("sample", "sample"), ("gemdota_ui", "ui")):
             self.write(f"crates/{crate}/tests/{target}.rs", A_TEST)
-        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod scenarios {\n    mod clock;\n}\n")
-        self.write("crates/gemdota2_e2e/tests/scenarios/clock.rs", A_TEST)
-        crates = ("gemdota2_e2e", "gemdota2_ui", "sample")
+        self.write("crates/gemdota_e2e/tests/scenarios.rs", "mod scenarios {\n    mod clock;\n}\n")
+        self.write("crates/gemdota_e2e/tests/scenarios/clock.rs", A_TEST)
+        crates = ("gemdota_e2e", "gemdota_ui", "sample")
         self.assertEqual(self.passes("pregate"), self.calls(STATIC, {
             "clippy": scoped.clippy(*crates), "pregate-build": scoped.tests(crates, f"--test scenarios --test ui --test sample {scoped.NO_RUN}"),
-            "pregate-tests": (f"{SCENARIOS_BIN} --exact scenarios::clock::ticks --include-ignored --test-threads=4", binary("gemdota2_ui_test_ui", "unit::works"),
+            "pregate-tests": (f"{SCENARIOS_BIN} --exact scenarios::clock::ticks --include-ignored --test-threads=4", binary("gemdota_ui_test_ui", "unit::works"),
                               binary("sample_test_sample", "unit::works"))}))
 
     def test_a_file_that_selects_every_crate_elsewhere_selects_none_here(self):
@@ -73,7 +73,7 @@ class AfterAnEdit(flow.GateRepository):
         self.write("Cargo.lock", "# another version of something\n")
         self.assertEqual(self.passes("pregate"), self.calls(flow.STATIC))
         self.assertIn("  later   Cargo.lock: it has no test of its own\n", self.told)
-        self.write("crates/gemdota2_ui/src/lib.rs", "fn changed() {}\n")
+        self.write("crates/gemdota_ui/src/lib.rs", "fn changed() {}\n")
         self.assertEqual(self.passes("pregate"), self.calls(flow.STATIC, self.ui()))
 
     def test_a_tool_runs_its_tests_and_those_of_the_rules(self):
@@ -104,7 +104,7 @@ class AfterAnEdit(flow.GateRepository):
         others = {name: call for name, call in flow.STANDARD.items() if name.startswith("test-") and name not in ("test-gates", "test-other")}
         standard = self.passes()
         self.assertEqual(standard, self.calls(rest, others, {"deny": flow.STANDARD["deny"]}))
-        self.assertIn(f"gemdota2_ui_lib_gemdota2_ui-{BUILD_HASH} --include-ignored", standard, "a part of the tests stood for all of them")
+        self.assertIn(f"gemdota_ui_lib_gemdota_ui-{BUILD_HASH} --include-ignored", standard, "a part of the tests stood for all of them")
         self.assertFalse(set(pregate) & set(standard), "nothing is repeated")
 
     def test_a_pass_of_every_test_is_none_of_pregate_and_a_pass_of_some_is_none_of_others(self):
@@ -144,19 +144,19 @@ class AfterAnEdit(flow.GateRepository):
                 self.assertNotIn("cargo test", self.trace.read_text())
 
     def test_every_test_binary_that_fails_is_told(self):
-        for crate in ("sample", "gemdota2_audio"):
+        for crate in ("sample", "gemdota_audio"):
             self.write(f"crates/{crate}/src/lib.rs", "fn changed() {}\n")
-        told = self.refused(1, "GATE-FAIL pregate-tests", "pregate", FLOW_FAILS="sample_lib;gemdota2_ui_lib")
+        told = self.refused(1, "GATE-FAIL pregate-tests", "pregate", FLOW_FAILS="sample_lib;gemdota_ui_lib")
         self.assertEqual(set(re.findall(r"^GATE-FAIL pregate-tests after \d+ s \(([^:]+/lib:\w+):", told, re.MULTILINE)),
-                         {"sample/lib:sample", "gemdota2_ui/lib:gemdota2_ui"})
+                         {"sample/lib:sample", "gemdota_ui/lib:gemdota_ui"})
         rerun = self.passes("pregate")
-        self.assertEqual([call for call in rerun if BUILD_HASH in call], [binary("gemdota2_ui_lib_gemdota2_ui", "unit::works"), binary("sample_lib_sample", "unit::works")])
+        self.assertEqual([call for call in rerun if BUILD_HASH in call], [binary("gemdota_ui_lib_gemdota_ui", "unit::works"), binary("sample_lib_sample", "unit::works")])
 
     def test_a_module_that_its_binary_does_not_have_is_a_failure(self):
         self.back()
-        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod scenarios {\n    mod renamed;\n}\n")
-        self.write("crates/gemdota2_e2e/tests/scenarios/renamed.rs", A_TEST)
-        self.refused(1, "gemdota2_e2e/test:scenarios has no test of its own in scenarios::renamed", "pregate")
+        self.write("crates/gemdota_e2e/tests/scenarios.rs", "mod scenarios {\n    mod renamed;\n}\n")
+        self.write("crates/gemdota_e2e/tests/scenarios/renamed.rs", A_TEST)
+        self.refused(1, "gemdota_e2e/test:scenarios has no test of its own in scenarios::renamed", "pregate")
 
 
 class ThisRepository(unittest.TestCase):
@@ -176,23 +176,23 @@ class ThisRepository(unittest.TestCase):
         return [(wanted.binary, module.path) for wanted in self.choose(*files).tests() for module in wanted.modules or (Module(""),)]
 
     def test_each_file_calls_for_its_own_tests(self):
-        e2e, ui, scenarios = "crates/gemdota2_e2e/tests/scenarios", "crates/gemdota2_ui/tests", "gemdota2_e2e/test:scenarios"
+        e2e, ui, scenarios = "crates/gemdota_e2e/tests/scenarios", "crates/gemdota_ui/tests", "gemdota_e2e/test:scenarios"
         for files, wanted in (
-            (["crates/gemdota2_client/src/cast.rs"], [("gemdota2_client/lib:gemdota2_client", "")]),
-            (["crates/gemdota2_client/Cargo.toml"], [("gemdota2_client/lib:gemdota2_client", "")]),
+            (["crates/gemdota_client/src/cast.rs"], [("gemdota_client/lib:gemdota_client", "")]),
+            (["crates/gemdota_client/Cargo.toml"], [("gemdota_client/lib:gemdota_client", "")]),
             ([f"{e2e}/clock.rs"], [(scenarios, "scenarios::clock")]),
             ([f"{e2e}/clock.rs", f"{e2e}/camera.rs", f"{e2e}.rs"], [(scenarios, "scenarios::camera"), (scenarios, "scenarios::clock")]),
-            ([f"{ui}/ui/stock.rs"], [("gemdota2_ui/test:ui", "stock")]),
-            ([f"{ui}/ui/stock.rs", f"{ui}/ui.rs"], [("gemdota2_ui/test:ui", "stock")]),
-            ([f"{ui}/ui.rs"], [("gemdota2_ui/test:ui", "")]),
-            ([f"{ui}/ui/stock.rs", "crates/gemdota2_ui/src/draw.rs"], [("gemdota2_ui/lib:gemdota2_ui", ""), ("gemdota2_ui/test:ui", "stock")]),
-            (["crates/gemdota2_assets/tests/scenarios/cache.rs"], [("gemdota2_assets/test:pack", "cache")]),
+            ([f"{ui}/ui/stock.rs"], [("gemdota_ui/test:ui", "stock")]),
+            ([f"{ui}/ui/stock.rs", f"{ui}/ui.rs"], [("gemdota_ui/test:ui", "stock")]),
+            ([f"{ui}/ui.rs"], [("gemdota_ui/test:ui", "")]),
+            ([f"{ui}/ui/stock.rs", "crates/gemdota_ui/src/draw.rs"], [("gemdota_ui/lib:gemdota_ui", ""), ("gemdota_ui/test:ui", "stock")]),
+            (["crates/gemdota_assets/tests/scenarios/cache.rs"], [("gemdota_assets/test:pack", "cache")]),
         ):
             with self.subTest(files=files):
                 self.assertEqual(self.modules(*files), wanted)
 
     def test_files_of_the_same_name_call_each_for_its_own_tests(self):
-        e2e = "crates/gemdota2_e2e/tests/scenarios"
+        e2e = "crates/gemdota_e2e/tests/scenarios"
         for name, twin in (("pointer", "sounds/pointer"), ("sounds/pointer", "pointer"), ("spells/change", "change")):
             with self.subTest(name=name):
                 (wanted,) = self.choose(f"{e2e}/{name}.rs").tests()
@@ -202,26 +202,26 @@ class ThisRepository(unittest.TestCase):
                 self.assertFalse(module.holds(f"scenarios::{twin.replace('/', '::')}::a_test"))
 
     def test_a_file_that_only_names_modules_calls_for_their_tests_unless_one_of_them_changed(self):
-        parent = "crates/gemdota2_e2e/tests/scenarios/combat_feel"
+        parent = "crates/gemdota_e2e/tests/scenarios/combat_feel"
         ((wanted,), (module,)) = (tests := self.choose(f"{parent}.rs").tests()), tests[0].modules
-        self.assertEqual((wanted.binary, module), ("gemdota2_e2e/test:scenarios", Module("scenarios::combat_feel")))
+        self.assertEqual((wanted.binary, module), ("gemdota_e2e/test:scenarios", Module("scenarios::combat_feel")))
         self.assertTrue(module.holds("scenarios::combat_feel::duel::a_test"))
-        self.assertEqual(self.modules(f"{parent}.rs", f"{parent}/duel.rs"), [("gemdota2_e2e/test:scenarios", "scenarios::combat_feel::duel")])
+        self.assertEqual(self.modules(f"{parent}.rs", f"{parent}/duel.rs"), [("gemdota_e2e/test:scenarios", "scenarios::combat_feel::duel")])
 
     def test_a_file_above_what_cooks_packs_calls_for_its_own_test_alone(self):
-        scenarios = "crates/gemdota2_cooker/tests/scenarios"
-        for files in ((f"{scenarios}/mod.rs",), (f"{scenarios}/mod.rs", "crates/gemdota2_cooker/tests/cooker.rs")):
+        scenarios = "crates/gemdota_cooker/tests/scenarios"
+        for files in ((f"{scenarios}/mod.rs",), (f"{scenarios}/mod.rs", "crates/gemdota_cooker/tests/cooker.rs")):
             with self.subTest(files=files):
                 (wanted,) = self.choose(*files).tests()
                 (module,) = wanted.modules
-                self.assertEqual((wanted.binary, module.path), ("gemdota2_cooker/test:cooker", "scenarios"))
+                self.assertEqual((wanted.binary, module.path), ("gemdota_cooker/test:cooker", "scenarios"))
                 self.assertTrue(module.holds("scenarios::build_7029_has_the_model_archive_and_embedded_blocks"))
                 below = [file.stem for file in (ROOT / scenarios).glob("*.rs") if file.name != "mod.rs"]
                 self.assertGreater(len(below), 15)
                 self.assertEqual([name for name in below if module.holds(f"scenarios::{name}::a_test")], [])
 
     def test_what_every_scenario_builds_on_or_what_cooks_packs_is_left_to_the_other_tiers(self):
-        for file in ("crates/gemdota2_e2e/tests/scenarios.rs", "crates/gemdota2_e2e/tests/scenarios/effect_texts.tsv", "crates/gemdota2_cooker/tests/cooker.rs"):
+        for file in ("crates/gemdota_e2e/tests/scenarios.rs", "crates/gemdota_e2e/tests/scenarios/effect_texts.tsv", "crates/gemdota_cooker/tests/cooker.rs"):
             with self.subTest(file=file):
                 choice = self.choose(file)
                 self.assertEqual(choice.tests(), ())
@@ -235,14 +235,14 @@ class ThisRepository(unittest.TestCase):
         self.assertLessEqual({"test-gate-flow", "test-gate-scope", "test-run-scenarios"}, self.choose("tools/gate_steps.py").scripts)
 
     def test_only_the_crates_whose_own_files_changed_are_linted(self):
-        for files, crates in (({"crates/gemdota2_ui/src/draw.rs", "Cargo.toml", "tools/gate_flow.py"}, {"gemdota2_ui"}), ({"tools/pack_cache.py"}, set())):
+        for files, crates in (({"crates/gemdota_ui/src/draw.rs", "Cargo.toml", "tools/gate_flow.py"}, {"gemdota_ui"}), ({"tools/pack_cache.py"}, set())):
             with self.subTest(files=files):
                 self.assertEqual(gate_scope.changed_themselves(files, self.crates), crates)
         self.assertTrue(gate_scope.changed_themselves({"tools/product_guard.rs"}, self.crates), "a crate compiles it")
 
     def test_every_check_of_it_is_the_one_of_the_other_tiers(self):
         """So a pass of it is one of theirs."""
-        for files in (["Cargo.toml", "tools/gate_steps.py", "crates/gemdota2_ui/src/draw.rs"], ["crates/gemdota2_e2e/tests/scenarios/clock.rs"]):
+        for files in (["Cargo.toml", "tools/gate_steps.py", "crates/gemdota_ui/src/draw.rs"], ["crates/gemdota_e2e/tests/scenarios/clock.rs"]):
             names = gate_scope.changed_themselves(set(files), self.crates)
             scope = gate_scope.Scope(tuple(crate for crate in self.crates if crate.name in names), self.crates, "")
             standard = {step.name: step for step in gate_steps.steps(ROOT, "standard", "", scope)}
@@ -273,14 +273,14 @@ class ThisRepository(unittest.TestCase):
             command = gate_steps.wanted_steps(scope, tuple(Wanted(binary) for binary in binaries), "part")[0].command
             return [*command[command.index("--quiet") + 1:command.index("--no-run")]]
 
-        self.assertEqual(built("gemdota2_anim/test:anim", "gemdota2_ui/test:ui"), ["--test", "anim", "--test", "ui"])
-        self.assertEqual(built("gemdota2_anim/test:anim", "gemdota2_audio/test:audio", "gemdota2_ui/test:ui"), ["--test", "anim", "--test", "audio", "--test", "ui"])
-        self.assertEqual(built("gemdota2_cooker/bin:gemdota2_cooker", "gemdota2_native/bin:gemdota2_native"), ["--bin", "gemdota2_cooker", "--bin", "gemdota2_native"])
-        self.assertEqual(built("gemdota2_draw/lib:gemdota2_draw", "gemdota2_ui/lib:gemdota2_ui", "gemdota2_ui/test:ui"), ["--lib", "--test", "ui"])
+        self.assertEqual(built("gemdota_anim/test:anim", "gemdota_ui/test:ui"), ["--test", "anim", "--test", "ui"])
+        self.assertEqual(built("gemdota_anim/test:anim", "gemdota_audio/test:audio", "gemdota_ui/test:ui"), ["--test", "anim", "--test", "audio", "--test", "ui"])
+        self.assertEqual(built("gemdota_cooker/bin:gemdota_cooker", "gemdota_native/bin:gemdota_native"), ["--bin", "gemdota_cooker", "--bin", "gemdota_native"])
+        self.assertEqual(built("gemdota_draw/lib:gemdota_draw", "gemdota_ui/lib:gemdota_ui", "gemdota_ui/test:ui"), ["--lib", "--test", "ui"])
 
     def test_the_gate_asks_git_once_what_changed(self):
         """What it asked twice could differ."""
-        files = {"crates/gemdota2_ui/src/draw.rs", "README.md"}
+        files = {"crates/gemdota_ui/src/draw.rs", "README.md"}
         with mock.patch.object(gate_scope, "changed_files", return_value=("main (0)", files)) as asked:
             for tier in ("pregate", "standard", "extended"):
                 self.assertEqual(gate_scope.scope(tier, None, False).changed, files, tier)

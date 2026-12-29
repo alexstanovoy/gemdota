@@ -1,4 +1,4 @@
-"""The use of a pack of the cache that the tests and benchmarks of many checkouts share (crates/gemdota2_cooker/src/pack_cache.rs).
+"""The use of a pack of the cache that the tests and benchmarks of many checkouts share (crates/gemdota_cooker/src/pack_cache.rs).
 
 Whoever adds a pack to it removes those that nobody has used for longest, but none that somebody has a lock of.
 """

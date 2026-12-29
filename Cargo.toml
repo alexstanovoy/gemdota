@@ -18,7 +18,7 @@ unicode-script = { version = "0.5.8", default-features = false }
 cpal = {version = "0.17.3", default-features = false}
 js-sys = {version = "0.3.107", default-features=false}
 dotadem = { path = "../dotadem", default-features = false }
-gemdota2_render = { path = "crates/gemdota2_render", default-features = false }
+gemdota_render = { path = "crates/gemdota_render", default-features = false }
 futures-channel = { version = "0.3.34", default-features = false }
 wgpu = { version = "30.0.1", default-features = false }
 winit = { version = "0.30.13", default-features = false }
@@ -31,13 +31,13 @@ wasm-bindgen-futures = { version = "0.4.80", default-features = false }
 web-sys = { version = "0.3.107", default-features = false }
 console_error_panic_hook = { version = "0.1.7", default-features = false }
 naga = { version = "30.0.1", default-features = false }
-gemdota2_particles = { path = "crates/gemdota2_particles", default-features = false }
+gemdota_particles = { path = "crates/gemdota_particles", default-features = false }
 bytemuck = { version = "1.25.2", default-features = false }
 serde = { version = "1.0.229", default-features = false }
-gemdota2_anim = { path = "crates/gemdota2_anim", default-features = false }
+gemdota_anim = { path = "crates/gemdota_anim", default-features = false }
 glam = { version = "0.33.12", default-features = false, features = ["libm", "scalar-math"] }
-gemdota2_assets = { path = "crates/gemdota2_assets", default-features = false }
-gemdota2_cooker = { path = "crates/gemdota2_cooker", default-features = false }
+gemdota_assets = { path = "crates/gemdota_assets", default-features = false }
+gemdota_cooker = { path = "crates/gemdota_cooker", default-features = false }
 blake3 = { version = "1.8.7", default-features = false }
 lz4_flex = { version = "0.14.2", default-features = false }
 zstd = { version = "0.14.5", default-features = false }
@@ -48,8 +48,8 @@ ruzstd = { version = "0.9.1", default-features = false }
 ctt-astcenc = { version = "0.6.1", default-features = false }
 ctt-etcpak = { version = "0.6.1", default-features = false }
 serde_json = { version = "1", default-features = false }
-gemdota2_ui = { path = "crates/gemdota2_ui", default-features = false }
-gemdota2_video = { path = "crates/gemdota2_video", default-features = false }
+gemdota_ui = { path = "crates/gemdota_ui", default-features = false }
+gemdota_video = { path = "crates/gemdota_video", default-features = false }
 harfrust = { version = "0.12", default-features = false }
 read-fonts = { version = "0.41", default-features = false }
 thiserror = { version = "2", default-features = false }
@@ -57,7 +57,7 @@ unicode-bidi = { version = "0.3.18", default-features = false }
 unicode-linebreak = { version = "0.1.5", default-features = false }
 unicode-segmentation = { version = "1.14", default-features = false }
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
-gemdota2_audio = { path = "crates/gemdota2_audio", default-features = false }
+gemdota_audio = { path = "crates/gemdota_audio", default-features = false }
 libm = { version = "0.2", default-features = false }
 heatel = { path = "../heatel/crates/heatel", default-features = false }
 nanomp3 = { version = "0.2.0", default-features = false }
@@ -66,20 +66,20 @@ dotaoss_world = { path = "../dotaoss/crates/dotaoss_world", default-features = f
 dotaoss_client_sdk = { path = "../dotaoss/crates/dotaoss_client_sdk", default-features = false }
 dotaoss_replay = { path = "../dotaoss/crates/dotaoss_replay", default-features = false }
 dotaoss_core = { path = "../dotaoss/crates/dotaoss_core", default-features = false }
-gemdota2_feed = { path = "crates/gemdota2_feed", default-features = false }
+gemdota_feed = { path = "crates/gemdota_feed", default-features = false }
 dotaoss_proto = { path = "../dotaoss/crates/dotaoss_proto", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
-gemdota2_engine = { path = "crates/gemdota2_engine", default-features = false }
-gemdota2_draw = { path = "crates/gemdota2_draw", default-features = false }
-gemdota2_client = { path = "crates/gemdota2_client", default-features = false }
-gemdota2_present = { path = "crates/gemdota2_present", default-features = false }
-gemdota2_native = { path = "crates/gemdota2_native", default-features = false }
-gemdota2_web = { path = "crates/gemdota2_web", default-features = false }
-gemdota2_gpu_types = { path = "crates/gemdota2_gpu_types", default-features = false }
-gemdota2_wire = { path = "crates/gemdota2_wire", default-features = false }
-gemdota2_testkit = { path = "crates/gemdota2_testkit", default-features = false }
-gemdota2_scratch = { path = "crates/gemdota2_scratch", default-features = false }
+gemdota_engine = { path = "crates/gemdota_engine", default-features = false }
+gemdota_draw = { path = "crates/gemdota_draw", default-features = false }
+gemdota_client = { path = "crates/gemdota_client", default-features = false }
+gemdota_present = { path = "crates/gemdota_present", default-features = false }
+gemdota_native = { path = "crates/gemdota_native", default-features = false }
+gemdota_web = { path = "crates/gemdota_web", default-features = false }
+gemdota_gpu_types = { path = "crates/gemdota_gpu_types", default-features = false }
+gemdota_wire = { path = "crates/gemdota_wire", default-features = false }
+gemdota_testkit = { path = "crates/gemdota_testkit", default-features = false }
+gemdota_scratch = { path = "crates/gemdota_scratch", default-features = false }
 proc-macro2 = { version = "1", default-features = false }
 rayon = { version = "1.12", default-features = false }
 
@@ -166,40 +166,40 @@ lto = true
 codegen-units = 1
 
 # Keep compact size optimization for UI/client/present in distribution builds.
-[profile.release-dist.package.gemdota2_ui]
+[profile.release-dist.package.gemdota_ui]
 opt-level = "s"
 
-[profile.release-dist.package.gemdota2_client]
+[profile.release-dist.package.gemdota_client]
 opt-level = "s"
 
-[profile.release-dist.package.gemdota2_present]
+[profile.release-dist.package.gemdota_present]
 opt-level = "s"
 
-[profile.release.package.gemdota2_render]
+[profile.release.package.gemdota_render]
 opt-level = 3
 
-[profile.release.package.gemdota2_ui]
+[profile.release.package.gemdota_ui]
 opt-level = 3
 
-[profile.release.package.gemdota2_client]
+[profile.release.package.gemdota_client]
 opt-level = 3
 
-[profile.release.package.gemdota2_present]
+[profile.release.package.gemdota_present]
 opt-level = 3
 
-[profile.release.package.gemdota2_particles]
+[profile.release.package.gemdota_particles]
 opt-level = 3
 
-[profile.release.package.gemdota2_video]
+[profile.release.package.gemdota_video]
 opt-level = 3
 
-[profile.release.package.gemdota2_audio]
+[profile.release.package.gemdota_audio]
 opt-level = 3
 
-[profile.release.package.gemdota2_anim]
+[profile.release.package.gemdota_anim]
 opt-level = 3
 
-[profile.release.package.gemdota2_assets]
+[profile.release.package.gemdota_assets]
 opt-level = 3
 
 [profile.release.package.ruzstd]

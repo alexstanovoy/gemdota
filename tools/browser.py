@@ -4,7 +4,7 @@
 removes the profiles that nobody holds. A profile is locked before it gets its name and until its tool ends, so the lock alone
 tells: numbers of processes mean nothing in another container, and are given out again. The browser itself holds the end of a pipe that only the tool keeps open: the
 kernel closes it however the tool ends, and Chromium then exits by itself, whatever its pages are doing. The test kit does the
-same with the same names and locks (crates/gemdota2_scratch, crates/gemdota2_testkit/src/capture/chromium.rs).
+same with the same names and locks (crates/gemdota_scratch, crates/gemdota_testkit/src/capture/chromium.rs).
 """
 import contextlib
 import errno
@@ -67,7 +67,7 @@ def profile_root() -> Path:
     target = os.environ.get("CARGO_TARGET_DIR")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     places = [Path(named)] if named else [
-        *([ROOT / target / "web-profiles"] if target else []), ROOT / "target/web-profiles", cache / "gemdota2/web-profiles",
+        *([ROOT / target / "web-profiles"] if target else []), ROOT / "target/web-profiles", cache / "gemdota/web-profiles",
     ]
     for place in places:
         if filesystem(place) not in IN_MEMORY:

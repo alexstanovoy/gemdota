@@ -1,0 +1,50 @@
+[package]
+name = "gemdota_cooker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+build = "build/main.rs"
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+blake3 = { workspace = true, features = ["std"] }
+ctt-astcenc.workspace = true
+ctt-etcpak.workspace = true
+dotaoss_core.workspace = true
+dotaoss_proto.workspace = true
+dotaoss_replay = { workspace = true, features = ["reader"] }
+gemdota_anim.workspace = true
+gemdota_assets = { workspace = true, features = ["cache"] }
+gemdota_audio = { workspace = true, features = ["cook"] }
+gemdota_video.workspace = true
+gemdota_wire.workspace = true
+heatel = { workspace = true, features = ["world", "panorama", "particle", "talker", "physics", "shader", "locate"] }
+heatel_dota.workspace = true
+libm.workspace = true
+lz4_flex = { workspace = true, features = ["std", "safe-decode", "checked-decode", "safe-encode"] }
+png.workspace = true
+rayon.workspace = true
+resvg.workspace = true
+ruzstd = { workspace = true, features = ["std"] }
+texture2ddecoder.workspace = true
+thiserror = { workspace = true, features = ["std"] }
+zstd.workspace = true
+zune-jpeg = { workspace = true, features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+dotadem.workspace = true
+gemdota_client.workspace = true
+gemdota_particles.workspace = true
+gemdota_scratch.workspace = true
+proc-macro2.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+tracing = { workspace = true, features = ["std"] }
+
+[build-dependencies]
+blake3 = { workspace = true, features = ["std"] }
+proc-macro2.workspace = true
+serde_json = { workspace = true, features = ["std"] }

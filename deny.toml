@@ -35,13 +35,13 @@ ignore = true
 multiple-versions = "allow"
 # The workspace's own crates depend on each other by path.
 wildcards = "allow"
-# G43: C zstd is strictly cooker-only in gemdota2 (dotaoss_replay only enables its optional zstd
+# G43: C zstd is strictly cooker-only in gemdota (dotaoss_replay only enables its optional zstd
 # feature under --all-features / dotaoss_server; G29/G43 in tools/gates.py separately forbid
-# zstd/zstd-safe/zstd-sys from gemdota2_assets, gemdota2_native, and gemdota2_web).
+# zstd/zstd-safe/zstd-sys from gemdota_assets, gemdota_native, and gemdota_web).
 deny = [
-    { crate = "zstd", wrappers = ["gemdota2_cooker", "dotaoss_replay"], reason = "G43: C zstd is strictly cooker-only in gemdota2" },
-    { crate = "zstd-safe", wrappers = ["zstd"], reason = "G43: C zstd is strictly cooker-only in gemdota2" },
-    { crate = "zstd-sys", wrappers = ["zstd-safe"], reason = "G43: C zstd is strictly cooker-only in gemdota2" },
+    { crate = "zstd", wrappers = ["gemdota_cooker", "dotaoss_replay"], reason = "G43: C zstd is strictly cooker-only in gemdota" },
+    { crate = "zstd-safe", wrappers = ["zstd"], reason = "G43: C zstd is strictly cooker-only in gemdota" },
+    { crate = "zstd-sys", wrappers = ["zstd-safe"], reason = "G43: C zstd is strictly cooker-only in gemdota" },
 ]
 
 [sources]

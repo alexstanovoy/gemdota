@@ -1138,11 +1138,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_anim"
+name = "gemdota_anim"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "gemdota2_gpu_types",
+ "gemdota_gpu_types",
  "glam",
  "heatel",
  "libm",
@@ -1152,12 +1152,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_assets"
+name = "gemdota_assets"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "bytemuck",
- "gemdota2_wire",
+ "gemdota_wire",
  "libm",
  "lz4_flex",
  "ruzstd",
@@ -1165,10 +1165,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_audio"
+name = "gemdota_audio"
 version = "0.1.0"
 dependencies = [
- "gemdota2_wire",
+ "gemdota_wire",
  "heatel",
  "libm",
  "nanomp3",
@@ -1176,23 +1176,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_client"
+name = "gemdota_client"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "dotaoss_client_sdk",
  "dotaoss_core",
  "dotaoss_proto",
- "gemdota2_anim",
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_draw",
- "gemdota2_engine",
- "gemdota2_feed",
- "gemdota2_gpu_types",
- "gemdota2_particles",
- "gemdota2_ui",
- "gemdota2_video",
+ "gemdota_anim",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_draw",
+ "gemdota_engine",
+ "gemdota_feed",
+ "gemdota_gpu_types",
+ "gemdota_particles",
+ "gemdota_ui",
+ "gemdota_video",
  "glam",
  "heatel",
  "libm",
@@ -1203,7 +1203,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_cooker"
+name = "gemdota_cooker"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -1213,14 +1213,14 @@ dependencies = [
  "dotaoss_core",
  "dotaoss_proto",
  "dotaoss_replay",
- "gemdota2_anim",
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_client",
- "gemdota2_particles",
- "gemdota2_scratch",
- "gemdota2_video",
- "gemdota2_wire",
+ "gemdota_anim",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_client",
+ "gemdota_particles",
+ "gemdota_scratch",
+ "gemdota_video",
+ "gemdota_wire",
  "heatel",
  "heatel_dota",
  "libm",
@@ -1239,19 +1239,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_draw"
+name = "gemdota_draw"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "gemdota2_assets",
- "gemdota2_gpu_types",
+ "gemdota_assets",
+ "gemdota_gpu_types",
  "libm",
  "serde",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "gemdota2_e2e"
+name = "gemdota_e2e"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
@@ -1259,23 +1259,23 @@ dependencies = [
  "dotaoss_proto",
  "dotaoss_replay",
  "dotaoss_world",
- "gemdota2_anim",
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_client",
- "gemdota2_cooker",
- "gemdota2_draw",
- "gemdota2_engine",
- "gemdota2_feed",
- "gemdota2_native",
- "gemdota2_particles",
- "gemdota2_present",
- "gemdota2_render",
- "gemdota2_scratch",
- "gemdota2_testkit",
- "gemdota2_ui",
- "gemdota2_video",
- "gemdota2_web",
+ "gemdota_anim",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_client",
+ "gemdota_cooker",
+ "gemdota_draw",
+ "gemdota_engine",
+ "gemdota_feed",
+ "gemdota_native",
+ "gemdota_particles",
+ "gemdota_present",
+ "gemdota_render",
+ "gemdota_scratch",
+ "gemdota_testkit",
+ "gemdota_ui",
+ "gemdota_video",
+ "gemdota_web",
  "heatel",
  "libm",
  "pollster",
@@ -1283,20 +1283,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_engine"
+name = "gemdota_engine"
 version = "0.1.0"
 dependencies = [
  "dotaoss_core",
  "dotaoss_proto",
- "gemdota2_anim",
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_gpu_types",
- "gemdota2_ui",
+ "gemdota_anim",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_gpu_types",
+ "gemdota_ui",
 ]
 
 [[package]]
-name = "gemdota2_feed"
+name = "gemdota_feed"
 version = "0.1.0"
 dependencies = [
  "dotaoss_client_sdk",
@@ -1304,26 +1304,26 @@ dependencies = [
  "dotaoss_proto",
  "dotaoss_replay",
  "dotaoss_world",
- "gemdota2_engine",
+ "gemdota_engine",
 ]
 
 [[package]]
-name = "gemdota2_gpu_types"
+name = "gemdota_gpu_types"
 version = "0.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
-name = "gemdota2_native"
+name = "gemdota_native"
 version = "0.1.0"
 dependencies = [
  "cpal",
  "dotaoss_client_sdk",
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_present",
- "gemdota2_scratch",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_present",
+ "gemdota_scratch",
  "jiff",
  "pollster",
  "rustix 1.1.6",
@@ -1334,11 +1334,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_particles"
+name = "gemdota_particles"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "gemdota2_gpu_types",
+ "gemdota_gpu_types",
  "glam",
  "heatel",
  "libm",
@@ -1349,21 +1349,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_present"
+name = "gemdota_present"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "dotaoss_core",
  "dotaoss_proto",
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_client",
- "gemdota2_draw",
- "gemdota2_engine",
- "gemdota2_feed",
- "gemdota2_gpu_types",
- "gemdota2_render",
- "gemdota2_ui",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_client",
+ "gemdota_draw",
+ "gemdota_engine",
+ "gemdota_feed",
+ "gemdota_gpu_types",
+ "gemdota_render",
+ "gemdota_ui",
  "libm",
  "serde",
  "serde_json",
@@ -1372,20 +1372,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_render"
+name = "gemdota_render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",
  "futures-channel",
- "gemdota2_anim",
- "gemdota2_assets",
- "gemdota2_cooker",
- "gemdota2_draw",
- "gemdota2_gpu_types",
- "gemdota2_particles",
- "gemdota2_ui",
- "gemdota2_video",
+ "gemdota_anim",
+ "gemdota_assets",
+ "gemdota_cooker",
+ "gemdota_draw",
+ "gemdota_gpu_types",
+ "gemdota_particles",
+ "gemdota_ui",
+ "gemdota_video",
  "glam",
  "heatel",
  "heatel_dota",
@@ -1406,11 +1406,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_scratch"
+name = "gemdota_scratch"
 version = "0.1.0"
 
 [[package]]
-name = "gemdota2_testkit"
+name = "gemdota_testkit"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -1418,16 +1418,16 @@ dependencies = [
  "dotaoss_proto",
  "dotaoss_replay",
  "dotaoss_server",
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_cooker",
- "gemdota2_engine",
- "gemdota2_feed",
- "gemdota2_particles",
- "gemdota2_present",
- "gemdota2_render",
- "gemdota2_scratch",
- "gemdota2_ui",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_cooker",
+ "gemdota_engine",
+ "gemdota_feed",
+ "gemdota_particles",
+ "gemdota_present",
+ "gemdota_render",
+ "gemdota_scratch",
+ "gemdota_ui",
  "heatel",
  "heatel_dota",
  "libm",
@@ -1441,11 +1441,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_ui"
+name = "gemdota_ui"
 version = "0.1.0"
 dependencies = [
- "gemdota2_gpu_types",
- "gemdota2_wire",
+ "gemdota_gpu_types",
+ "gemdota_wire",
  "harfrust",
  "heatel",
  "heatel_dota",
@@ -1459,7 +1459,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_video"
+name = "gemdota_video"
 version = "0.1.0"
 dependencies = [
  "libm",
@@ -1467,12 +1467,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_web"
+name = "gemdota_web"
 version = "0.1.0"
 dependencies = [
- "gemdota2_assets",
- "gemdota2_audio",
- "gemdota2_present",
+ "gemdota_assets",
+ "gemdota_audio",
+ "gemdota_present",
  "js-sys",
  "tracing",
  "wasm-bindgen",
@@ -1482,7 +1482,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemdota2_wire"
+name = "gemdota_wire"
 version = "0.1.0"
 
 [[package]]

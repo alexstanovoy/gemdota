@@ -24,17 +24,17 @@ from gate_steps import MEASURED, STATIC as STATIC_LANE, Step
 
 OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_scope.py", "gate_steps.py", "gate_targets.py", "precheck", "run_scenarios.py")
 STAND_INS = ("tools/bench_transitions.py", "tools/check-product", "tools/gates.py", "tools/no_wall_clock_tests.py", "tools/product",
-             "tools/test_gates.py", "tools/test_other.py", "crates/gemdota2_web/audio/probe/check.py")
+             "tools/test_gates.py", "tools/test_other.py", "crates/gemdota_web/audio/probe/check.py")
 # The crates of the scratch workspace: the manifest of each, and its sources.
 CRATES = {
     "sample": ("", ("src/lib.rs", "src/main.rs", "tests/sample.rs")),
-    "gemdota2_ui": ("", ("src/lib.rs", "tests/ui.rs")),
-    "gemdota2_audio": ("", ("src/lib.rs",)),
-    "gemdota2_client": ('[dependencies]\ngemdota2_ui = { path = "../gemdota2_ui" }\n', ("src/lib.rs",)),
-    "gemdota2_native": ('[target."cfg(unix)".dependencies]\ngemdota2_client = { path = "../gemdota2_client" }\n', ("src/lib.rs", "src/main.rs")),
-    "gemdota2_web": ('[build-dependencies]\ngemdota2_client = { path = "../gemdota2_client" }\n', ("src/lib.rs",)),
-    "gemdota2_testkit": ('[dependencies]\ngemdota2_ui = { path = "../gemdota2_ui" }\n', ("src/lib.rs", "src/capture/chromium_tests.rs")),
-    "gemdota2_e2e": ('[dev-dependencies]\ngemdota2_web = { path = "../gemdota2_web" }\ngemdota2_testkit = { path = "../gemdota2_testkit" }\n', ("tests/scenarios.rs",)),
+    "gemdota_ui": ("", ("src/lib.rs", "tests/ui.rs")),
+    "gemdota_audio": ("", ("src/lib.rs",)),
+    "gemdota_client": ('[dependencies]\ngemdota_ui = { path = "../gemdota_ui" }\n', ("src/lib.rs",)),
+    "gemdota_native": ('[target."cfg(unix)".dependencies]\ngemdota_client = { path = "../gemdota_client" }\n', ("src/lib.rs", "src/main.rs")),
+    "gemdota_web": ('[build-dependencies]\ngemdota_client = { path = "../gemdota_client" }\n', ("src/lib.rs",)),
+    "gemdota_testkit": ('[dependencies]\ngemdota_ui = { path = "../gemdota_ui" }\n', ("src/lib.rs", "src/capture/chromium_tests.rs")),
+    "gemdota_e2e": ('[dev-dependencies]\ngemdota_web = { path = "../gemdota_web" }\ngemdota_testkit = { path = "../gemdota_testkit" }\n', ("tests/scenarios.rs",)),
 }
 BUILD_HASH = "0123456789abcdef"
 # Each stand-in tells its name and arguments, or its version. FLOW_FAILS names the calls that fail, by any part of them, and
@@ -92,10 +92,10 @@ if name.endswith(f"-{BUILD_HASH}") and "--list" in arguments:
         for scene in scenes:
             if not filters or any(part in scene for part in filters):
                 print(f"{scene}: test")
-    elif name.startswith("gemdota2_testkit_lib_"):
+    elif name.startswith("gemdota_testkit_lib_"):
         print("capture::local: test")
         print("capture::chromium::opens: test")
-    elif name.startswith("gemdota2_audio_lib_"):
+    elif name.startswith("gemdota_audio_lib_"):
         print("mixer::plays: test")
         print("cost_of_projected_fight_and_full_vmix_at_240_hz: test")
     else:
@@ -176,9 +176,9 @@ SCENARIOS_BIN = f"scenarios-{BUILD_HASH}"
 
 def crate_binary_call(crate: str, kind: str, target: str) -> str:
     base = f"{crate}_{kind}_{target}-{BUILD_HASH} --include-ignored"
-    if crate == "gemdota2_testkit" and kind == "lib":
+    if crate == "gemdota_testkit" and kind == "lib":
         return f"{base} --skip ::chromium::"
-    if crate == "gemdota2_audio" and kind == "lib":
+    if crate == "gemdota_audio" and kind == "lib":
         return f"{base} --skip {COST}"
     return base
 
@@ -216,19 +216,19 @@ STANDARD: dict[str, str | tuple[str, ...]] = {
     "doc-tests": f"{TESTS} --doc",
     "clippy": "cargo clippy --locked --workspace --all-targets --keep-going --all-features --profile test-release -- --no-deps -D warnings",
 }
-WASM_CHECK: dict[str, str | tuple[str, ...]] = {"wasm-check": f"cargo check --locked -p gemdota2_web --target {WASM}"}
+WASM_CHECK: dict[str, str | tuple[str, ...]] = {"wasm-check": f"cargo check --locked -p gemdota_web --target {WASM}"}
 EXTENDED: dict[str, str | tuple[str, ...]] = {
     "provenance": "gates.py --provenance --dota-dir {game}",
-    "capture-build": f"cargo build --locked --profile test-release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render",
+    "capture-build": f"cargo build --locked --profile test-release -p gemdota_web --target {WASM} --features snapshot,deterministic-render",
     "browser-tests": BROWSER_SCENARIO_CALLS,
     "browser-units": f"{TESTS} --lib -- --test-threads=2 --include-ignored ::chromium::",
-    "probe-media": "cargo build --locked --release -p gemdota2_audio --example probe_media",
-    "probe-page": f"cargo build --locked --release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render --example browser_probe",
+    "probe-media": "cargo build --locked --release -p gemdota_audio --example probe_media",
+    "probe-page": f"cargo build --locked --release -p gemdota_web --target {WASM} --features snapshot,deterministic-render --example browser_probe",
     "audio-probe": "check.py",
 }
 FULL: dict[str, str | tuple[str, ...]] = WASM_CHECK | {
     "product-native": "product native", "product-web": "product web",
-    "product-page": f"wasm-bindgen --target web --out-dir {{target}}/web-pkg {{target}}/{WASM}/release/gemdota2_web.wasm",
+    "product-page": f"wasm-bindgen --target web --out-dir {{target}}/web-pkg {{target}}/{WASM}/release/gemdota_web.wasm",
     "transitions": "bench_transitions.py --runs 3 --assert-budgets",
     "sound-cost": f"{TESTS} --test audio -- --include-ignored --nocapture {COST}",
 }
@@ -238,7 +238,7 @@ LINT = {"clippy": STANDARD["clippy"]}
 IN_A_BROWSER = {"browser-tests", "browser-units", "audio-probe", "transitions"}
 # What would let a step pass that does not pass for anybody else.
 OVERRIDES = (
-    "GEMDOTA_CAPTURE_PACK", "GEMDOTA_CAPTURE_OUT", "GEMDOTA2_CAPTURE_DIR", "GEMDOTA_WEB_CAPTURE_PKG", "GEMDOTA_PROBE_PACK", "GEMDOTA_GOLDENS",
+    "GEMDOTA_CAPTURE_PACK", "GEMDOTA_CAPTURE_OUT", "GEMDOTA_CAPTURE_DIR", "GEMDOTA_WEB_CAPTURE_PKG", "GEMDOTA_PROBE_PACK", "GEMDOTA_GOLDENS",
     "DOTAOSS_LUA_LOCAL_PACK", "DOTAOSS_COVERAGE_RECORD_PIN", "GATE_ANY", "RENDER_CAPTURE", "AUDIO_TARGET", "WASM_BINDGEN", "PYTHONOPTIMIZE",
     "RUST_TEST_SHUFFLE", "RUST_MIN_STACK", "RUSTC", "RUSTDOC", "CARGO", "RUSTC_BOOTSTRAP", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "RUSTDOCFLAGS",
     "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTC", "CARGO_BUILD_JOBS",
@@ -687,7 +687,7 @@ class GateFlow(GateRepository):
 
     def test_a_tree_that_changes_while_it_is_checked_does_not_pass(self):
         self.refused(1, "the tree changed while it ran", FLOW_CHANGES="scenarios::clock::")
-        (self.repo / "crates/gemdota2_e2e/written-meanwhile.txt").unlink()
+        (self.repo / "crates/gemdota_e2e/written-meanwhile.txt").unlink()
         self.assertIn(NATIVE_SCENARIO_CALLS[0], self.passes())
         self.neighbour("dotaoss")
         self.refused(1, "the tree changed while it ran, so what it checked is not known (git status --short, here and in ",
@@ -702,7 +702,7 @@ class GateFlow(GateRepository):
         done = self.gate("extended", "--dry-run", HEAVY="/no/governor/needed")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.trace.read_text(), "")
-        self.assertIn("  would   audio-probe: python3 -B crates/gemdota2_web/audio/probe/check.py\n", done.stdout)
+        self.assertIn("  would   audio-probe: python3 -B crates/gemdota_web/audio/probe/check.py\n", done.stdout)
         self.assertIn("  would   browser-tests: python3 -B tools/run_scenarios.py --mode browser --workspace\n", done.stdout)
         self.assertNotIn("GATE-OK", done.stdout)
         self.assertEqual(self.passes(), self.calls(STANDARD))
@@ -785,13 +785,13 @@ class GateFlow(GateRepository):
         self.assertEqual(asked[STANDARD["scenarios-build"]], "heavy.py --mem 4G --vram 0")
         self.assertEqual(asked[STANDARD["tests-build"]], "heavy.py --mem 4G --vram 0")
         scenarios_bin = str(self.test_bins / SCENARIOS_BIN)
-        e2e_dir = f"CARGO_MANIFEST_DIR={(self.repo / 'crates/gemdota2_e2e').resolve()}"
-        ui_dir = f"CARGO_MANIFEST_DIR={(self.repo / 'crates/gemdota2_ui').resolve()}"
+        e2e_dir = f"CARGO_MANIFEST_DIR={(self.repo / 'crates/gemdota_e2e').resolve()}"
+        ui_dir = f"CARGO_MANIFEST_DIR={(self.repo / 'crates/gemdota_ui').resolve()}"
         self.assertEqual(asked[f"{e2e_dir} {scenarios_bin} scenarios::clock:: --include-ignored --test-threads=4"], "heavy.py --mem 4G")
         self.assertEqual(asked[f"{e2e_dir} {scenarios_bin} scenarios::menu_screens:: --include-ignored --skip ::chromium:: --test-threads=4"], "heavy.py --mem 4G")
         self.assertEqual(asked[f"{e2e_dir} {scenarios_bin} --exact scenarios::hud::chromium::draws --test-threads=1 --include-ignored"],
                          "heavy.py --mem 5G --vram 4G")
-        self.assertEqual(asked[f"{ui_dir} {self.test_bins}/gemdota2_ui_lib_gemdota2_ui-{BUILD_HASH} --include-ignored"], "heavy.py --mem 2G")
+        self.assertEqual(asked[f"{ui_dir} {self.test_bins}/gemdota_ui_lib_gemdota_ui-{BUILD_HASH} --include-ignored"], "heavy.py --mem 2G")
         self.assertEqual([call for call, how in asked.items() if "--bench" in how], [f"python3 -B tools/{FULL['transitions']}"], "nothing else judges time")
         self.assertEqual(asked[FULL["sound-cost"]], "heavy.py --mem 1G --vram 0")
         self.assertEqual([call for call in calls if not call.startswith(("heavy.py", "build_audit.py"))], self.calls(STANDARD, EXTENDED, FULL))

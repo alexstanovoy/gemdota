@@ -50,11 +50,11 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 REPLAY_HTML = """<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>gemdota2 replay bench</title></head>
+<head><meta charset="utf-8"><title>gemdota replay bench</title></head>
 <body>
 <canvas id="canvas"></canvas>
 <script type="module">
-import init, { WebClient } from "/pkg/gemdota2_web.js";
+import init, { WebClient } from "/pkg/gemdota_web.js";
 import { loadWebPack, toMicros } from "/client.js";
 
 const MAX_LOADING_FRAMES = 20000;
@@ -139,7 +139,7 @@ async function run() {
     [canvas.width, canvas.height] = config.size;
     if (config.keyframes.length > 0) keepDrawnTexture();
 
-    const wasmModule = await WebAssembly.compileStreaming(fetch("/pkg/gemdota2_web_bg.wasm"));
+    const wasmModule = await WebAssembly.compileStreaming(fetch("/pkg/gemdota_web_bg.wasm"));
     await init({ module_or_path: wasmModule });
     const recording = new Uint8Array(await (await fetch("/replay.drp")).arrayBuffer());
     let now = 0;
@@ -328,7 +328,7 @@ def store_frame(args, backend: str, index: int, pixels: bytes) -> dict:
 def run_native(args, pack_dir: Path) -> dict:
     binary = args.native_bin
     if binary is None:
-        package = ["-p", "gemdota2_native", "--example", "replay_frame_time"]
+        package = ["-p", "gemdota_native", "--example", "replay_frame_time"]
         subprocess.run(["cargo", "build", "--locked", "--release", *package], cwd=ROOT, check=True)
         binary = target_dir() / "release" / "examples" / "replay_frame_time"
     # On the disk: the frames are of some megabytes each.
@@ -458,7 +458,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--resolution", default="1280x720")
     ap.add_argument("--backend", default="both", choices=("native", "web", "both"))
     ap.add_argument("--pack-dir", help="pack store (default: the ABI-matching store in GEMDOTA_PACK_CACHE)")
-    ap.add_argument("--web-pkg", help="built gemdota2_web wasm-bindgen package")
+    ap.add_argument("--web-pkg", help="built gemdota_web wasm-bindgen package")
     ap.add_argument("--native-bin", type=Path, help="run this replay_frame_time binary instead of building it")
     ap.add_argument("--save-frames", type=Path, help="keep evenly spaced frames here")
     ap.add_argument("--compare-frames", type=Path, help="compare those frames with the ones an earlier run saved here, and fail if any differs")

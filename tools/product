@@ -7,8 +7,8 @@ if [[ ${1:-} == --dist ]]; then
     shift
 fi
 case ${1:-} in
-    native) args=(-p gemdota2_native --bin gemdota2_native) ;;
-    web) args=(-p gemdota2_web --target wasm32-unknown-unknown) ;;
+    native) args=(-p gemdota_native --bin gemdota_native) ;;
+    web) args=(-p gemdota_web --target wasm32-unknown-unknown) ;;
     *) echo 'usage: tools/product [--dist] native|web' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]] || { echo "unexpected product options" >&2; exit 2; }

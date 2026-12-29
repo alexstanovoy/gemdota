@@ -1,0 +1,27 @@
+[package]
+name = "gemdota_anim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+deterministic-render = []
+
+[dependencies]
+gemdota_gpu_types.workspace = true
+glam = { workspace = true, features = ["std"] }
+heatel = { workspace = true, features = ["anim", "face", "kv", "sound"] }
+libm.workspace = true
+thiserror = { workspace = true, features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+bytemuck.workspace = true
+heatel = { workspace = true, features = ["model", "texture", "vpk", "locate"] }
+pollster.workspace = true
+wgpu = { workspace = true, features = ["std", "wgsl", "vulkan"] }

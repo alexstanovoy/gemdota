@@ -74,8 +74,8 @@ class Profiles(unittest.TestCase):
         del named["GEMDOTA_WEB_PROFILE_DIR"]
         self.assertEqual(self.places(set(), **named), Path("/fast/target/web-profiles"))
         self.assertEqual(self.places({"/fast"}, **named), Path("/checkout/target/web-profiles"))
-        self.assertEqual(self.places({"/fast", "/checkout"}, **named), Path("/cache/gemdota2/web-profiles"))
-        self.assertEqual(self.places({"/checkout"}), Path("/srv/me/.cache/gemdota2/web-profiles"))
+        self.assertEqual(self.places({"/fast", "/checkout"}, **named), Path("/cache/gemdota/web-profiles"))
+        self.assertEqual(self.places({"/checkout"}), Path("/srv/me/.cache/gemdota/web-profiles"))
         self.assertEqual(self.places(set(), CARGO_TARGET_DIR="target-host"), Path("/checkout/target-host/web-profiles"), "as cargo has it")
 
     def test_profiles_never_go_to_memory(self):

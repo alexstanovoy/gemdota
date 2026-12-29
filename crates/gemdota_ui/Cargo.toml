@@ -1,0 +1,27 @@
+[package]
+name = "gemdota_ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gemdota_gpu_types.workspace = true
+gemdota_wire.workspace = true
+heatel = { workspace = true, features = ["kv", "panorama"] }
+harfrust = { workspace = true, features = ["std"] }
+read-fonts = { workspace = true, features = ["std"] }
+skrifa = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+unicode-bidi = { workspace = true, features = ["hardcoded-data", "std"] }
+unicode-linebreak.workspace = true
+unicode-segmentation.workspace = true
+unicode-script.workspace = true
+
+[dev-dependencies]
+heatel = { workspace = true, features = ["vpk", "texture", "locate"] }
+heatel_dota.workspace = true

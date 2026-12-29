@@ -1,0 +1,41 @@
+[package]
+name = "gemdota_particles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+compute = ["dep:wgpu"]
+deterministic-render = ["compute"]
+
+[dependencies]
+gemdota_gpu_types.workspace = true
+heatel = { workspace = true, features = ["particle", "serde", "sound"] }
+glam = { workspace = true, features = ["std", "serde"] }
+libm.workspace = true
+bytemuck = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "std", "rc"] }
+wgpu = { workspace = true, features = ["std", "wgsl"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan", "metal", "dx12"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+heatel = { workspace = true, features = ["anim", "texture", "vpk", "locate"] }
+pollster.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu"], optional = true }
+
+[[example]]
+name = "teamfight"
+required-features = ["deterministic-render"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["time"] }

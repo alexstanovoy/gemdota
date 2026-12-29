@@ -44,7 +44,7 @@ import browser
 from pack_cache import in_use
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB_DIR = ROOT / "crates" / "gemdota2_web"
+WEB_DIR = ROOT / "crates" / "gemdota_web"
 ALL_PICK_HEROES = (
     "axe,lina,nevermore,juggernaut,crystal_maiden,"
     "pudge,invoker,sven,phantom_assassin,lion"
@@ -141,11 +141,11 @@ def _cooker_binary_is_fresh(bin_path: Path, bin_mtime: float) -> bool:
 
 
 def expected_schema_shape() -> str:
-    """Query the live compiled Pack SCHEMA_SHAPE directly from `gemdota2_cooker abi --shape`."""
+    """Query the live compiled Pack SCHEMA_SHAPE directly from `gemdota_cooker abi --shape`."""
     candidates = [
         (p.stat().st_mtime, p)
         for profile in ("release", "test-release", "debug")
-        for p in (target_dir() / profile / "gemdota2_cooker",)
+        for p in (target_dir() / profile / "gemdota_cooker",)
         if p.is_file()
     ]
     candidates.sort(reverse=True)
@@ -165,9 +165,9 @@ def expected_schema_shape() -> str:
             "test-release",
             "-q",
             "-p",
-            "gemdota2_cooker",
+            "gemdota_cooker",
             "--bin",
-            "gemdota2_cooker",
+            "gemdota_cooker",
             "--",
             "abi",
             "--shape",
@@ -176,7 +176,7 @@ def expected_schema_shape() -> str:
         text=True,
     ).strip()
     if len(out) != 64 or not all(c in "0123456789abcdef" for c in out):
-        raise SystemExit(f"unexpected output from `gemdota2_cooker abi --shape`: {out!r}")
+        raise SystemExit(f"unexpected output from `gemdota_cooker abi --shape`: {out!r}")
     return out
 
 
@@ -231,9 +231,9 @@ def discover_pack_dir(explicit: str | None) -> Path:
 def discover_web_pkg(explicit: str | None) -> Path:
     if explicit:
         p = Path(explicit)
-        if (p / "gemdota2_web.js").is_file():
+        if (p / "gemdota_web.js").is_file():
             return p
-        raise SystemExit(f"web pkg missing gemdota2_web.js: {p}")
+        raise SystemExit(f"web pkg missing gemdota_web.js: {p}")
     candidates = [
         target_dir() / "web-pkg",
         target_dir() / "web-pkg-capture",
@@ -243,18 +243,18 @@ def discover_web_pkg(explicit: str | None) -> Path:
         WEB_DIR / "pkg",
     ]
     for cand in candidates:
-        if (cand / "gemdota2_web.js").is_file() and (cand / "gemdota2_web_bg.wasm").is_file():
+        if (cand / "gemdota_web.js").is_file() and (cand / "gemdota_web_bg.wasm").is_file():
             return cand
     raise SystemExit("built web pkg not found (run `tools/product web` first or pass --web-pkg)")
 
 
 BENCH_HTML = f"""<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>gemdota2 transition bench</title></head>
+<head><meta charset="utf-8"><title>gemdota transition bench</title></head>
 <body>
 <canvas id="canvas" width="1280" height="720"></canvas>
 <script type="module">
-import init, {{ WebClient }} from "/pkg/gemdota2_web.js";
+import init, {{ WebClient }} from "/pkg/gemdota_web.js";
 import {{ loadWebPack, resolveSameOriginUrl, toMicros }} from "/client.js";
 
 const ALL_PICK_HEROES = "{ALL_PICK_HEROES}";
@@ -429,9 +429,9 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
 async function initSharedWasm() {{
     let mod;
     try {{
-        mod = await WebAssembly.compileStreaming(fetch("/pkg/gemdota2_web_bg.wasm"));
+        mod = await WebAssembly.compileStreaming(fetch("/pkg/gemdota_web_bg.wasm"));
     }} catch {{
-        const resp = await fetch("/pkg/gemdota2_web_bg.wasm");
+        const resp = await fetch("/pkg/gemdota_web_bg.wasm");
         if (!resp.ok) throw new Error(`WASM HTTP ${{resp.status}}`);
         mod = await WebAssembly.compile(await resp.arrayBuffer());
     }}
@@ -1174,7 +1174,7 @@ def build_native_bench_binary() -> Path:
             "--locked",
             "--release",
             "-p",
-            "gemdota2_native",
+            "gemdota_native",
             "--example",
             "transition_frame_time",
         ],
@@ -1393,9 +1393,9 @@ def check_budgets(report: dict) -> list[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Gemdota2 Pack v14 Native + Web transition benchmark")
+    ap = argparse.ArgumentParser(description="Gemdota Pack v14 Native + Web transition benchmark")
     ap.add_argument("--pack-dir", help="Pack v14 CAS store directory (defaults to ABI-matching store in GEMDOTA_PACK_CACHE)")
-    ap.add_argument("--web-pkg", help="Built gemdota2_web wasm-bindgen pkg directory")
+    ap.add_argument("--web-pkg", help="Built gemdota_web wasm-bindgen pkg directory")
     ap.add_argument("--runs", type=int, default=3, help="Isolated samples per scenario for median calculation (default: 3)")
     ap.add_argument("--native-only", action="store_true")
     ap.add_argument("--web-only", action="store_true")

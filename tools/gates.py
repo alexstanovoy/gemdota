@@ -36,10 +36,10 @@ PRODUCT_DENY = {
     "dotaoss_server",
     "tokio",
     "heatel_dota",
-    "gemdota2_cooker",
-    "gemdota2_testkit",
-    "gemdota2_e2e",
-    "gemdota2_scratch",
+    "gemdota_cooker",
+    "gemdota_testkit",
+    "gemdota_e2e",
+    "gemdota_scratch",
     "rayon",
     "png",
     "texture2ddecoder",
@@ -51,11 +51,11 @@ PRODUCT_DENY = {
 }
 PRODUCT_DENY_PREFIXES = ("ctt-",)
 ASSETS_FORBIDDEN_FEATURES = {"cook", "match-data"}
-# G43: strict direct dependency allowlist for runtime gemdota2_assets/Cargo.toml.
+# G43: strict direct dependency allowlist for runtime gemdota_assets/Cargo.toml.
 ASSETS_ALLOWED_DEPS = {
     "blake3",
     "bytemuck",
-    "gemdota2_wire",
+    "gemdota_wire",
     "libm",
     "lz4_flex",
     "ruzstd",
@@ -63,7 +63,7 @@ ASSETS_ALLOWED_DEPS = {
     "wasm-bindgen",
 }
 ASSETS_LAYER_DENY = {
-    "gemdota2_cooker",
+    "gemdota_cooker",
     "heatel",
     "heatel_dota",
     "miniz_oxide",
@@ -79,11 +79,11 @@ ASSETS_LAYER_DENY = {
     "dotaoss_core",
     "dotaoss_proto",
     "dotaoss_replay",
-    "gemdota2_audio",
-    "gemdota2_anim",
-    "gemdota2_ui",
-    "gemdota2_particles",
-    "gemdota2_video",
+    "gemdota_audio",
+    "gemdota_anim",
+    "gemdota_ui",
+    "gemdota_particles",
+    "gemdota_video",
     "serde_json",
     "dotadem",
     "wgpu",
@@ -118,53 +118,53 @@ REQUIRED_DISALLOWED_MATH = {
 }
 # Only standalone measurement pages read a JS clock. Count each call.
 PROBE_CLOCKS = {
-    "crates/gemdota2_web/audio/probe/index.html": 1,
-    "crates/gemdota2_render/examples/web_match.html": 2,
+    "crates/gemdota_web/audio/probe/index.html": 1,
+    "crates/gemdota_render/examples/web_match.html": 2,
 }
 # Reviewed I/O timeout/watchdog deadlines in the Web pack loader (G1 exception:
 # wall-clock network stall/retry deadlines only; never fed into deterministic simulation).
 LOADER_IO_DEADLINES = {
-    "crates/gemdota2_web/client.js": 2,
-    "crates/gemdota2_web/pack_worker.js": 3,
+    "crates/gemdota_web/client.js": 2,
+    "crates/gemdota_web/pack_worker.js": 3,
 }
 FRAME_PROBES = {
-    "crates/gemdota2_web/audio/probe/index.html",
-    "crates/gemdota2_render/examples/web_match.html",
-    "crates/gemdota2_render/examples/web_probe.html",
+    "crates/gemdota_web/audio/probe/index.html",
+    "crates/gemdota_render/examples/web_match.html",
+    "crates/gemdota_render/examples/web_probe.html",
 }
 ESCAPES = ROOT / "tools/gates/escapes.json"
 UNEXPLAINED_CONSTANTS = ROOT / "tools/gates/unexplained_constants.tsv"
-PARTICLE_COVERAGE_PATH = "crates/gemdota2_cooker/coverage/particles.tsv"
-EFFECTS_TABLE_PATH = "crates/gemdota2_cooker/data/effects.tsv"
+PARTICLE_COVERAGE_PATH = "crates/gemdota_cooker/coverage/particles.tsv"
+EFFECTS_TABLE_PATH = "crates/gemdota_cooker/data/effects.tsv"
 DOTAOSS_PROTO_SRC = ROOT.parent / "dotaoss" / "crates" / "dotaoss_proto" / "src"
 
 # Permanent game/audio/coverage data TSVs under `crates/*/data/*.tsv` (NOT client workarounds).
 # Every TSV under `crates/*/data/*.tsv` MUST appear in either `PERMANENT_DATA_TABLES` or
 # `WORKAROUND_TABLES` so new or renamed tables never slip past `workarounds_end`.
 PERMANENT_DATA_TABLES = frozenset({
-    "crates/gemdota2_audio/data/bindings.tsv",
-    "crates/gemdota2_audio/data/edges_disclosed.tsv",
-    "crates/gemdota2_audio/data/edges.tsv",
-    "crates/gemdota2_audio/data/replay_events.tsv",
-    "crates/gemdota2_audio/data/talker.tsv",
-    "crates/gemdota2_client/data/unreachable_cues_baseline.tsv",
-    "crates/gemdota2_cooker/data/effects.tsv",
-    "crates/gemdota2_cooker/data/forms.tsv",
-    "crates/gemdota2_engine/data/aims.tsv",
+    "crates/gemdota_audio/data/bindings.tsv",
+    "crates/gemdota_audio/data/edges_disclosed.tsv",
+    "crates/gemdota_audio/data/edges.tsv",
+    "crates/gemdota_audio/data/replay_events.tsv",
+    "crates/gemdota_audio/data/talker.tsv",
+    "crates/gemdota_client/data/unreachable_cues_baseline.tsv",
+    "crates/gemdota_cooker/data/effects.tsv",
+    "crates/gemdota_cooker/data/forms.tsv",
+    "crates/gemdota_engine/data/aims.tsv",
 })
 
 # Client workaround TSV tables that must carry `# until: <dotaoss_proto symbol>` and be removed
 # once that protocol field/variant/flag lands and is populated by `dotaoss_sim`.
 # Optional second tuple element scopes the check to rows containing that cell marker.
 WORKAROUND_TABLES = {
-    "crates/gemdota2_engine/data/latches.tsv": ("UnitView.latch", None),
-    "crates/gemdota2_client/data/hero_mimic.tsv": ("UnitView.visual_template", None),
-    "crates/gemdota2_client/data/hidden_body.tsv": ("StatusFlags::HIDDEN_BODY", None),
-    "crates/gemdota2_client/data/airborne_poses.tsv": ("ActivityFlags::LEAPING", None),
-    "crates/gemdota2_client/data/opaque_invis.tsv": ("StatusFlags::OPAQUE_INVISIBLE", None),
-    "crates/gemdota2_engine/data/lifetime_effects.tsv": ("UnitView.lifetime", None),
-    "crates/gemdota2_cooker/data/measured.tsv": ("EventKind::EffectEnded", None),
-    "crates/gemdota2_engine/data/visual_lift.tsv": ("ForcedView.height", "arc"),
+    "crates/gemdota_engine/data/latches.tsv": ("UnitView.latch", None),
+    "crates/gemdota_client/data/hero_mimic.tsv": ("UnitView.visual_template", None),
+    "crates/gemdota_client/data/hidden_body.tsv": ("StatusFlags::HIDDEN_BODY", None),
+    "crates/gemdota_client/data/airborne_poses.tsv": ("ActivityFlags::LEAPING", None),
+    "crates/gemdota_client/data/opaque_invis.tsv": ("StatusFlags::OPAQUE_INVISIBLE", None),
+    "crates/gemdota_engine/data/lifetime_effects.tsv": ("UnitView.lifetime", None),
+    "crates/gemdota_cooker/data/measured.tsv": ("EventKind::EffectEnded", None),
+    "crates/gemdota_engine/data/visual_lift.tsv": ("ForcedView.height", "arc"),
 }
 
 # Protocol v2 symbols that ALREADY exist in `dotaoss_proto` wire structs/flags, but are not yet
@@ -183,68 +183,68 @@ PARTIALLY_POPULATED_PROTOCOL_FACTS = {
 # Dota 2 7.42a (build 7029) .vcs shader (verified in shaders_vulkan_dir.vpk) or
 # core GPU compute/pipeline stage.
 ALLOWED_SHADERS = {
-    "crates/gemdota2_anim/src/gpu/morph.wgsl": "Animation pipeline stage: GPU vertex morph-target blend compute",
-    "crates/gemdota2_anim/src/gpu/palette.wgsl": "Animation pipeline stage: GPU Q16.16 bone-palette matrix assembly compute",
-    "crates/gemdota2_anim/src/gpu/pose.wgsl": "Animation pipeline stage: GPU skeletal keyframe pose evaluation compute",
-    "crates/gemdota2_anim/src/gpu/timing.wgsl": "Animation pipeline stage: GPU animation cycle timing evaluation compute",
-    "crates/gemdota2_anim/src/gpu/wide.wgsl": "Animation pipeline stage: GPU wide-clip blend evaluation compute",
-    "crates/gemdota2_particles/src/gpu/compute/evaluate.wgsl": "Particle pipeline stage: GPU .vpcf operator simulation compute",
-    "crates/gemdota2_render/src/shaders/atmosphere.wgsl": "shaders/vfx/deferred_post_process_vulkan_50_ps.vcs (pre-fog bloom, height fog, 5-tap FoW, distance fog)",
-    "crates/gemdota2_render/src/shaders/bloom.wgsl": "shaders/vfx/bloom_dota_vulkan_50_ps.vcs (quarter-res HDR bloom downsample and separable Gaussian blur)",
-    "crates/gemdota2_render/src/shaders/blur.wgsl": "shaders/vfx/blur_vulkan_50_ps.vcs (Panorama UI gaussian_blur offscreen panel backdrop blur pass)",
-    "crates/gemdota2_render/src/shaders/cull.wgsl": "Render pipeline stage: GPU frustum/distance visibility cull compute",
-    "crates/gemdota2_render/src/shaders/gauge.wgsl": "Render pipeline stage: GPU particle rope length and proxy visibility compute, once a draw",
-    "crates/gemdota2_render/src/shaders/motion.wgsl": "Render pipeline stage: GPU particle bracket motion sample compute",
-    "crates/gemdota2_render/src/shaders/overlay.wgsl": "shaders/vfx/panorama_vulkan_50_ps.vcs + shaders/vfx/panorama_fancyquad_vulkan_50_ps.vcs (Panorama UI quad/glyph compositor)",
-    "crates/gemdota2_render/src/shaders/portraitbg.wgsl": "Render pipeline stage: DOTAScenePanel portrait 4-corner gradient/texture backdrop pass",
-    "crates/gemdota2_render/src/shaders/post.wgsl": "shaders/vfx/deferred_post_process_vulkan_50_ps.vcs (Dota 7029 filmic tonemap, 3D .vcc LUT, selection outline, opaque fog void)",
-    "crates/gemdota2_render/src/shaders/probe.wgsl": "Render pipeline stage: deterministic GPU skinned-vertex probe compute",
-    "crates/gemdota2_render/src/shaders/skin.wgsl": "Render pipeline stage: GPU skeletal bone-palette skinning compute",
-    "crates/gemdota2_render/src/shaders/sky.wgsl": "shaders/vfx/sky_vulkan_50_ps.vcs (6-face dota_reflection_skybox cubemap pass)",
-    "crates/gemdota2_render/src/shaders/sprite.wgsl": "shaders/vfx/spritecard_vulkan_50_ps.vcs + shaders/vfx/projected_dota_vulkan_50_ps.vcs (billboard, ribbon, and ground-projected .vpcf particles)",
-    "crates/gemdota2_render/src/shaders/status.wgsl": "Render pipeline stage: lays the pictures of status effects out side by side for surface.wgsl to paint bodies with",
-    "crates/gemdota2_render/src/shaders/surface.wgsl": "shaders/vfx/hero_vulkan_50_ps.vcs + shaders/vfx/global_lit_simple_vulkan_50_ps.vcs + shaders/vfx/crystal_vulkan_50_ps.vcs",
-    "crates/gemdota2_render/src/shaders/terrain.wgsl": "shaders/vfx/multiblend_vulkan_50_ps.vcs (4-layer F_WORLDSPACE_UVS triplanar terrain blend)",
-    "crates/gemdota2_render/src/shaders/types.wgsl": "shaders/vfx/deferred_global_light_vulkan_50_ps.vcs (shared WGSL structs and dota_filmic lighting functions)",
-    "crates/gemdota2_render/src/shaders/water.wgsl": "shaders/vfx/water_dota_vulkan_50_ps.vcs (dual-flow planar reflection and refraction water)",
-    "crates/gemdota2_render/src/shaders/wearablemerge.wgsl": "Render pipeline stage: Q16.16 hero wearable bone-palette merge compute",
+    "crates/gemdota_anim/src/gpu/morph.wgsl": "Animation pipeline stage: GPU vertex morph-target blend compute",
+    "crates/gemdota_anim/src/gpu/palette.wgsl": "Animation pipeline stage: GPU Q16.16 bone-palette matrix assembly compute",
+    "crates/gemdota_anim/src/gpu/pose.wgsl": "Animation pipeline stage: GPU skeletal keyframe pose evaluation compute",
+    "crates/gemdota_anim/src/gpu/timing.wgsl": "Animation pipeline stage: GPU animation cycle timing evaluation compute",
+    "crates/gemdota_anim/src/gpu/wide.wgsl": "Animation pipeline stage: GPU wide-clip blend evaluation compute",
+    "crates/gemdota_particles/src/gpu/compute/evaluate.wgsl": "Particle pipeline stage: GPU .vpcf operator simulation compute",
+    "crates/gemdota_render/src/shaders/atmosphere.wgsl": "shaders/vfx/deferred_post_process_vulkan_50_ps.vcs (pre-fog bloom, height fog, 5-tap FoW, distance fog)",
+    "crates/gemdota_render/src/shaders/bloom.wgsl": "shaders/vfx/bloom_dota_vulkan_50_ps.vcs (quarter-res HDR bloom downsample and separable Gaussian blur)",
+    "crates/gemdota_render/src/shaders/blur.wgsl": "shaders/vfx/blur_vulkan_50_ps.vcs (Panorama UI gaussian_blur offscreen panel backdrop blur pass)",
+    "crates/gemdota_render/src/shaders/cull.wgsl": "Render pipeline stage: GPU frustum/distance visibility cull compute",
+    "crates/gemdota_render/src/shaders/gauge.wgsl": "Render pipeline stage: GPU particle rope length and proxy visibility compute, once a draw",
+    "crates/gemdota_render/src/shaders/motion.wgsl": "Render pipeline stage: GPU particle bracket motion sample compute",
+    "crates/gemdota_render/src/shaders/overlay.wgsl": "shaders/vfx/panorama_vulkan_50_ps.vcs + shaders/vfx/panorama_fancyquad_vulkan_50_ps.vcs (Panorama UI quad/glyph compositor)",
+    "crates/gemdota_render/src/shaders/portraitbg.wgsl": "Render pipeline stage: DOTAScenePanel portrait 4-corner gradient/texture backdrop pass",
+    "crates/gemdota_render/src/shaders/post.wgsl": "shaders/vfx/deferred_post_process_vulkan_50_ps.vcs (Dota 7029 filmic tonemap, 3D .vcc LUT, selection outline, opaque fog void)",
+    "crates/gemdota_render/src/shaders/probe.wgsl": "Render pipeline stage: deterministic GPU skinned-vertex probe compute",
+    "crates/gemdota_render/src/shaders/skin.wgsl": "Render pipeline stage: GPU skeletal bone-palette skinning compute",
+    "crates/gemdota_render/src/shaders/sky.wgsl": "shaders/vfx/sky_vulkan_50_ps.vcs (6-face dota_reflection_skybox cubemap pass)",
+    "crates/gemdota_render/src/shaders/sprite.wgsl": "shaders/vfx/spritecard_vulkan_50_ps.vcs + shaders/vfx/projected_dota_vulkan_50_ps.vcs (billboard, ribbon, and ground-projected .vpcf particles)",
+    "crates/gemdota_render/src/shaders/status.wgsl": "Render pipeline stage: lays the pictures of status effects out side by side for surface.wgsl to paint bodies with",
+    "crates/gemdota_render/src/shaders/surface.wgsl": "shaders/vfx/hero_vulkan_50_ps.vcs + shaders/vfx/global_lit_simple_vulkan_50_ps.vcs + shaders/vfx/crystal_vulkan_50_ps.vcs",
+    "crates/gemdota_render/src/shaders/terrain.wgsl": "shaders/vfx/multiblend_vulkan_50_ps.vcs (4-layer F_WORLDSPACE_UVS triplanar terrain blend)",
+    "crates/gemdota_render/src/shaders/types.wgsl": "shaders/vfx/deferred_global_light_vulkan_50_ps.vcs (shared WGSL structs and dota_filmic lighting functions)",
+    "crates/gemdota_render/src/shaders/water.wgsl": "shaders/vfx/water_dota_vulkan_50_ps.vcs (dual-flow planar reflection and refraction water)",
+    "crates/gemdota_render/src/shaders/wearablemerge.wgsl": "Render pipeline stage: Q16.16 hero wearable bone-palette merge compute",
 }
 
-# G41: Every custom Panorama asset under crates/gemdota2_ui/assets/ must be explicitly
+# G41: Every custom Panorama asset under crates/gemdota_ui/assets/ must be explicitly
 # reviewed. Stock VPK layouts/styles are preferred everywhere.
 ALLOWED_CUSTOM_UI_ASSETS = {
-    "crates/gemdota2_ui/assets/hud/floaters.css": "Floating damage, gold, heal & mana numbers over units: Radiance with four dark edge copies and the colour of each kind",
-    "crates/gemdota2_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, shelves of the shop in the place of its pinned items, tooltips, replay transport, courier and item menus, carried item, gold in the feed, empty top bar places)",
-    "crates/gemdota2_ui/assets/hud/world_bars.css": "Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette (plate_6997.tsv + dota_hud_new_healthbar_* + stock creep SVGs), the green marquee that build 7029 draws without a sheet, and the blue bars of friends in Colorblind Mode",
-    "crates/gemdota2_ui/assets/hud/world_bars.xml": "World-space overhead healthbar overlay root shell hosting pooled native Dota 7029 healthbar plates & the marquee of a drag",
-    "crates/gemdota2_ui/assets/menu/boot_loading.css": "Loading overlay & progress bar CSS, for shader precompilation at boot and for the files of a match the client starts with",
-    "crates/gemdota2_ui/assets/menu/boot_loading.xml": "Boot-time shader precompilation loading screen overlay shell (blocking Main Menu until 100% compiled), and that of a match the client starts with",
-    "crates/gemdota2_ui/assets/menu/dock.css": "Declarative TopBar right-rail fill, Exit slot mask, the width of the tab of the replays, and Active Match dock layout",
-    "crates/gemdota2_ui/assets/menu/ladder.xml": "Ladder page shell: a row of filters over one list of the best hundred (reuses stock dotastyles + battle stats CSS)",
-    "crates/gemdota2_ui/assets/menu/local_lobbies.xml": "Lobbies page: the stock lobby list of the arcade, and the drawer around the stock room",
-    "crates/gemdota2_ui/assets/menu/pages.css": "Shared dashboard sub-page geometry, the turn from one page to the next, the forms of the services and the accounts, the strip of filters over the stock list of lobbies, and the lobby drawer with the numbers of the stock play tab",
-    "crates/gemdota2_ui/assets/menu/pregame.css": "Declarative Hero Pick / PreGame overlay rules for planar 2D Panorama rendering",
-    "crates/gemdota2_ui/assets/menu/profile.xml": "Lists and forms of the services and the accounts, in the stock page of the match history",
-    "crates/gemdota2_ui/assets/menu/queue.css": "Home matchmaking queue card layout CSS",
-    "crates/gemdota2_ui/assets/menu/queue.xml": "Home matchmaking & Play queue card shell (uses stock Play button & dotastyles)",
-    "crates/gemdota2_ui/assets/menu/queue_controls.css": "Stock dotastyles ButtonPrimary Green/Red gradient rules for queue controls",
-    "crates/gemdota2_ui/assets/menu/settings.css": "Declarative PopupSettingsReborn overlay rules, and a still in place of the film beside the keys of abilities",
+    "crates/gemdota_ui/assets/hud/floaters.css": "Floating damage, gold, heal & mana numbers over units: Radiance with four dark edge copies and the colour of each kind",
+    "crates/gemdota_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, shelves of the shop in the place of its pinned items, tooltips, replay transport, courier and item menus, carried item, gold in the feed, empty top bar places)",
+    "crates/gemdota_ui/assets/hud/world_bars.css": "Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette (plate_6997.tsv + dota_hud_new_healthbar_* + stock creep SVGs), the green marquee that build 7029 draws without a sheet, and the blue bars of friends in Colorblind Mode",
+    "crates/gemdota_ui/assets/hud/world_bars.xml": "World-space overhead healthbar overlay root shell hosting pooled native Dota 7029 healthbar plates & the marquee of a drag",
+    "crates/gemdota_ui/assets/menu/boot_loading.css": "Loading overlay & progress bar CSS, for shader precompilation at boot and for the files of a match the client starts with",
+    "crates/gemdota_ui/assets/menu/boot_loading.xml": "Boot-time shader precompilation loading screen overlay shell (blocking Main Menu until 100% compiled), and that of a match the client starts with",
+    "crates/gemdota_ui/assets/menu/dock.css": "Declarative TopBar right-rail fill, Exit slot mask, the width of the tab of the replays, and Active Match dock layout",
+    "crates/gemdota_ui/assets/menu/ladder.xml": "Ladder page shell: a row of filters over one list of the best hundred (reuses stock dotastyles + battle stats CSS)",
+    "crates/gemdota_ui/assets/menu/local_lobbies.xml": "Lobbies page: the stock lobby list of the arcade, and the drawer around the stock room",
+    "crates/gemdota_ui/assets/menu/pages.css": "Shared dashboard sub-page geometry, the turn from one page to the next, the forms of the services and the accounts, the strip of filters over the stock list of lobbies, and the lobby drawer with the numbers of the stock play tab",
+    "crates/gemdota_ui/assets/menu/pregame.css": "Declarative Hero Pick / PreGame overlay rules for planar 2D Panorama rendering",
+    "crates/gemdota_ui/assets/menu/profile.xml": "Lists and forms of the services and the accounts, in the stock page of the match history",
+    "crates/gemdota_ui/assets/menu/queue.css": "Home matchmaking queue card layout CSS",
+    "crates/gemdota_ui/assets/menu/queue.xml": "Home matchmaking & Play queue card shell (uses stock Play button & dotastyles)",
+    "crates/gemdota_ui/assets/menu/queue_controls.css": "Stock dotastyles ButtonPrimary Green/Red gradient rules for queue controls",
+    "crates/gemdota_ui/assets/menu/settings.css": "Declarative PopupSettingsReborn overlay rules, and a still in place of the film beside the keys of abilities",
 }
 
 # G41: Exact reviewed CSS selector-block (`{`) counts for custom stylesheets under
-# crates/gemdota2_ui/assets/. Prevents silently sneaking new style overrides into
+# crates/gemdota_ui/assets/. Prevents silently sneaking new style overrides into
 # existing allowlisted files (such as hud.css).
 ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
-    "crates/gemdota2_ui/assets/hud/floaters.css": 17,
-    "crates/gemdota2_ui/assets/hud/hud.css": 23,
-    "crates/gemdota2_ui/assets/hud/world_bars.css": 111,
-    "crates/gemdota2_ui/assets/menu/boot_loading.css": 7,
-    "crates/gemdota2_ui/assets/menu/dock.css": 15,
-    "crates/gemdota2_ui/assets/menu/pages.css": 75,
-    "crates/gemdota2_ui/assets/menu/pregame.css": 3,
-    "crates/gemdota2_ui/assets/menu/queue.css": 43,
-    "crates/gemdota2_ui/assets/menu/queue_controls.css": 3,
-    "crates/gemdota2_ui/assets/menu/settings.css": 5,
+    "crates/gemdota_ui/assets/hud/floaters.css": 17,
+    "crates/gemdota_ui/assets/hud/hud.css": 23,
+    "crates/gemdota_ui/assets/hud/world_bars.css": 111,
+    "crates/gemdota_ui/assets/menu/boot_loading.css": 7,
+    "crates/gemdota_ui/assets/menu/dock.css": 15,
+    "crates/gemdota_ui/assets/menu/pages.css": 75,
+    "crates/gemdota_ui/assets/menu/pregame.css": 3,
+    "crates/gemdota_ui/assets/menu/queue.css": 43,
+    "crates/gemdota_ui/assets/menu/queue_controls.css": 3,
+    "crates/gemdota_ui/assets/menu/settings.css": 5,
 }
 
 # G42: Universal game-rule ItemId constants permitted in product runtime code.
@@ -253,7 +253,7 @@ ALLOWED_ITEM_ID_RULES = {
     "TOWN_PORTAL_SCROLL",
 }
 
-CONSTANTS_PATH = "crates/gemdota2_assets/src/constants.rs"
+CONSTANTS_PATH = "crates/gemdota_assets/src/constants.rs"
 MAX_UNVERIFIED_CONSTANTS = 9
 VALID_SOURCE_KINDS = {"convar", "vpk", "vpk_payload", "shader", "kv", "binary", "derived", "UNVERIFIED"}
 
@@ -355,15 +355,15 @@ def check_non_rust(path, text):
         )
         if path.endswith(".js"):
             forbid(path, text, "G31 thin host JS key map", r"\bKEY_MAP\b|['\"]Key[A-Z]['\"]\s*:")
-        if path.startswith("crates/gemdota2_web/"):
+        if path.startswith("crates/gemdota_web/"):
             no_host_transport_chrome_web(path, text)
 
 
 def clock_access(name, path, text):
     if name in {"native", "web"} or path in {
-        "crates/gemdota2_engine/src/clock.rs",
-        "crates/gemdota2_engine/src/lib.rs",
-        "crates/gemdota2_present/src/api.rs",
+        "crates/gemdota_engine/src/clock.rs",
+        "crates/gemdota_engine/src/lib.rs",
+        "crates/gemdota_present/src/api.rs",
     }:
         return
     forbid(path, text, "G1 host time import", r"\bHostTime\b|::measured\b")
@@ -390,7 +390,7 @@ def decoder_boundary(name, path, text):
     if (
         name in ("draw", "client", "present", "render", "native", "web")
         and "/src/" in path
-        and not path.startswith("crates/gemdota2_client/src/hydrate/")
+        and not path.startswith("crates/gemdota_client/src/hydrate/")
     ):
         forbid(
             path,
@@ -404,7 +404,7 @@ def no_device_limits(name, path, text):
     if (
         name in ("client", "present", "native", "web", "render")
         and "/src/" in path
-        and path not in ("crates/gemdota2_present/src/gpu.rs", "crates/gemdota2_render/src/device.rs")
+        and path not in ("crates/gemdota_present/src/gpu.rs", "crates/gemdota_render/src/device.rs")
     ):
         forbid(
             path,
@@ -435,7 +435,7 @@ def thin_hosts(name, path, text):
             path,
             text,
             "G31 thin host import",
-            r"\bgemdota2_(?:engine|feed|render|ui|audio|anim|particles|client|draw)\s*::",
+            r"\bgemdota_(?:engine|feed|render|ui|audio|anim|particles|client|draw)\s*::",
         )
         forbid(
             path,
@@ -509,7 +509,7 @@ def no_host_transport_chrome_web(path, text):
 
 
 def no_host_transport_chrome(name, path, text):
-    if name in ("native", "web") and "/src/" in path and path != "crates/gemdota2_web/src/capture.rs":
+    if name in ("native", "web") and "/src/" in path and path != "crates/gemdota_web/src/capture.rs":
         forbid(
             path,
             text,
@@ -518,12 +518,12 @@ def no_host_transport_chrome(name, path, text):
         )
     if (
         name == "web"
-        and path.startswith("crates/gemdota2_web/src/")
-        and path != "crates/gemdota2_web/src/capture.rs"
+        and path.startswith("crates/gemdota_web/src/")
+        and path != "crates/gemdota_web/src/capture.rs"
     ):
         allowed = {
-            "crates/gemdota2_web/src/lib.rs": ALLOWED_WEB_EXPORTS,
-            "crates/gemdota2_web/src/audio.rs": ALLOWED_WEB_AUDIO_EXPORTS,
+            "crates/gemdota_web/src/lib.rs": ALLOWED_WEB_EXPORTS,
+            "crates/gemdota_web/src/audio.rs": ALLOWED_WEB_AUDIO_EXPORTS,
         }.get(path, set())
         fn_pat = (
             r"\bpub\s+(?!\()(?:(?:const|async|unsafe)\s+)*(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\s+([a-zA-Z0-9_]+)\b"
@@ -562,8 +562,8 @@ def single_gpu_bootstrap(name, path, text):
     if name in ("draw", "client", "present", "native", "web", "testkit", "e2e") or (
         name in ("render", "particles") and "/src/" in path
     ):
-        if path != "crates/gemdota2_present/src/gpu.rs" and not path.startswith(
-            "crates/gemdota2_testkit/src/capture/"
+        if path != "crates/gemdota_present/src/gpu.rs" and not path.startswith(
+            "crates/gemdota_testkit/src/capture/"
         ):
             forbid(path, text, "G32 single GPU bootstrap", r"\brequest_(?:adapter|device)\b")
 
@@ -576,7 +576,7 @@ def world_ownership(name, path, text):
             "G22 world owner",
             r"\bWorld\s*::\s*(?:new|start|live|replay)\b|\bingest_(?:seat|replay)\b",
         )
-    if path == "crates/gemdota2_engine/src/world.rs":
+    if path == "crates/gemdota_engine/src/world.rs":
         forbid(
             path,
             text,
@@ -617,8 +617,8 @@ def map_frame_constants(path, text):
 
 def dashboard_scope(path, text):
     if (
-        path in ("crates/gemdota2_ui/src/menu/dashboard.rs", "crates/gemdota2_client/src/menu.rs")
-        or path.startswith("crates/gemdota2_ui/assets/menu/")
+        path in ("crates/gemdota_ui/src/menu/dashboard.rs", "crates/gemdota_client/src/menu.rs")
+        or path.startswith("crates/gemdota_ui/assets/menu/")
     ):
         # `#TopBarBackground` toggles stock `.TopBarWatch` only as a CSS class to light up
         # physical slot 3 (where relabeled `#TopBarLearn` / LADDER sits); the `#TopBarWatch`
@@ -634,8 +634,8 @@ def dashboard_scope(path, text):
 
 def no_hud_draft_pruning(path, text):
     if (
-        path in ("crates/gemdota2_ui/src/hud.rs", "crates/gemdota2_ui/src/menu/pick.rs")
-        or path.startswith("crates/gemdota2_ui/src/hud/")
+        path in ("crates/gemdota_ui/src/hud.rs", "crates/gemdota_ui/src/menu/pick.rs")
+        or path.startswith("crates/gemdota_ui/src/hud/")
     ):
         forbid(
             path,
@@ -646,11 +646,11 @@ def no_hud_draft_pruning(path, text):
 
 
 ALLOWED_RENDER_DEVICE_NEW = {
-    "crates/gemdota2_present/src/lib.rs": 1,
-    "crates/gemdota2_present/src/capture.rs": 1,
+    "crates/gemdota_present/src/lib.rs": 1,
+    "crates/gemdota_present/src/capture.rs": 1,
 }
 TEST_ONLY_RENDER_DEVICE_NEW = {
-    "crates/gemdota2_render/src/renderer.rs": 1,
+    "crates/gemdota_render/src/renderer.rs": 1,
 }
 
 
@@ -703,7 +703,7 @@ def no_sentinel_world_keys(name, path, text):
 
 
 def no_runtime_world_placements(name, path, text):
-    """G38: forbid raw `.placements` or `iter_placements` traversal outside `gemdota2_assets` and audio soundscapes."""
+    """G38: forbid raw `.placements` or `iter_placements` traversal outside `gemdota_assets` and audio soundscapes."""
     if name in ("render", "client", "present", "draw", "engine", "native", "web") and "/src/" in path:
         forbid(
             path,
@@ -896,9 +896,9 @@ def no_raw_ui_painters(name, path, text):
     # Scan for non-identity [u8; 3] / [u8; 4] literals (decimal or hex bytes, including
     # 3 fixed RGB bytes paired with a variable alpha expression).
     scan = prod
-    if path == "crates/gemdota2_ui/src/style.rs":
+    if path == "crates/gemdota_ui/src/style.rs":
         scan = strip_fn_body(scan, "color_base")
-    elif path == "crates/gemdota2_ui/src/motion.rs":
+    elif path == "crates/gemdota_ui/src/motion.rs":
         scan = strip_fn_body(scan, "parse")
     byte_lit = r"(?:0[xX][0-9A-Fa-f]{1,2}|\d{1,3})"
     for match in re.finditer(
@@ -929,7 +929,7 @@ def count_css_rules(css_text):
 
 
 def custom_ui_assets(asset_files, css_contents=None, xml_contents=None):
-    """G41: every custom asset under crates/gemdota2_ui/assets/ (and workspace .css/.xml) must be reviewed, match CSS rule counts, and contain zero inline styles or raw English text."""
+    """G41: every custom asset under crates/gemdota_ui/assets/ (and workspace .css/.xml) must be reviewed, match CSS rule counts, and contain zero inline styles or raw English text."""
     actual = set(asset_files)
     allowed = set(ALLOWED_CUSTOM_UI_ASSETS)
     extra = sorted(actual - allowed)
@@ -984,46 +984,46 @@ def _extract_impl_blocks(text, header_pattern):
 def no_frame_path_io(path, text):
     """G44: Strict allowlist preventing pack/file I/O on interactive frame/event paths.
 
-    - `Cache` is allowed ONLY in `crates/gemdota2_assets/` and `crates/gemdota2_native/src/loader.rs`
+    - `Cache` is allowed ONLY in `crates/gemdota_assets/` and `crates/gemdota_native/src/loader.rs`
       (plus offline `cooker`/`testkit`/`e2e`).
     - Direct filesystem I/O (`std::fs`, `fs::*`, `File::*`, `OpenOptions`, `read_dir`, `metadata`)
       is forbidden across all runtime product `/src/` files of `client`, `present`, `engine`,
-      `render`, `draw`, `web`, and `crates/gemdota2_native/src/main.rs` (native disk I/O lives
-      strictly inside `crates/gemdota2_native/src/loader.rs`).
+      `render`, `draw`, `web`, and `crates/gemdota_native/src/main.rs` (native disk I/O lives
+      strictly inside `crates/gemdota_native/src/loader.rs`).
     - `feed_needed_shards` and `.load(pack, req)` calls are forbidden outside `loader.rs`.
     - `feed_all_shards`, `NativePackLoader::open`, and `mount_pack_dir` are forbidden inside
       `impl ApplicationHandler` and `impl WindowHost` event-handler blocks.
     """
     runtime_no_io_crates = (
-        "crates/gemdota2_client/src/",
-        "crates/gemdota2_present/src/",
-        "crates/gemdota2_engine/src/",
-        "crates/gemdota2_render/src/",
-        "crates/gemdota2_draw/src/",
-        "crates/gemdota2_web/src/",
+        "crates/gemdota_client/src/",
+        "crates/gemdota_present/src/",
+        "crates/gemdota_engine/src/",
+        "crates/gemdota_render/src/",
+        "crates/gemdota_draw/src/",
+        "crates/gemdota_web/src/",
     )
     in_runtime_no_io = path.startswith(runtime_no_io_crates)
-    in_native_main = path == "crates/gemdota2_native/src/main.rs"
+    in_native_main = path == "crates/gemdota_native/src/main.rs"
     if not (in_runtime_no_io or in_native_main):
         return
     prod = strip_cfg_test(text)
     forbid(
         path,
         prod,
-        "G44 no Cache or pack shard I/O outside crates/gemdota2_native/src/loader.rs",
+        "G44 no Cache or pack shard I/O outside crates/gemdota_native/src/loader.rs",
         r"\bCache\b"
         r"|\bfeed_needed_shards\b"
         r"|\.load\s*\(\s*[^,\n)]+,\s*[^)\n]+\)",
     )
     prod_fs = (
         prod.replace("event.metadata()", "")
-        if path == "crates/gemdota2_web/src/log.rs"
+        if path == "crates/gemdota_web/src/log.rs"
         else prod
     )
     forbid(
         path,
         prod_fs,
-        "G44 no direct filesystem I/O in runtime/frame code (native disk I/O lives strictly in crates/gemdota2_native/src/loader.rs)",
+        "G44 no direct filesystem I/O in runtime/frame code (native disk I/O lives strictly in crates/gemdota_native/src/loader.rs)",
         r"\bstd\s*::\s*fs\b"
         r"|\buse\s+(?:std\s*::\s*)?fs\b"
         r"|\buse\s+std\s*::\s*\{[^}]*\bfs\b"
@@ -1053,14 +1053,14 @@ def no_per_entity_literals(name, path, text):
     """G42: forbid per-entity literals, numeric IDs, live ability/item keys, and hardcoded English HUD text."""
     if (
         name in ("testkit", "e2e")
-        or (name == "cooker" and not path.startswith("crates/gemdota2_cooker/src/bin/"))
+        or (name == "cooker" and not path.startswith("crates/gemdota_cooker/src/bin/"))
         or "/src/" not in path
         or path.endswith("/tests.rs")
         or "/tests/" in path
     ):
         return
     prod = strip_cfg_test(text)
-    if path == "crates/gemdota2_audio/src/bindings.rs":
+    if path == "crates/gemdota_audio/src/bindings.rs":
         for edge, role in (("add", "Applied"), ("remove", "Removed")):
             prod = prod.replace(f'"modifier_{edge}" => Trigger::Modifier{role},', "", 1)
     forbid(
@@ -1091,7 +1091,7 @@ def no_per_entity_literals(name, path, text):
         or (name == "client" and not path.endswith("/menu.rs"))
         or (
             name == "ui"
-            and (path == "crates/gemdota2_ui/src/hud.rs" or path.startswith("crates/gemdota2_ui/src/hud/"))
+            and (path == "crates/gemdota_ui/src/hud.rs" or path.startswith("crates/gemdota_ui/src/hud/"))
         )
     )
     if in_ui_text_scope:
@@ -1577,7 +1577,7 @@ def print_provenance(dota_dir=None):
     print("=== G39 Shaders (workspace crates/**/*.wgsl) ===")
     for name, source in sorted(ALLOWED_SHADERS.items()):
         print(f"  {name:54s} | {source}")
-    print("\n=== G41 Custom Panorama Assets (crates/gemdota2_ui/assets/**) ===")
+    print("\n=== G41 Custom Panorama Assets (crates/gemdota_ui/assets/**) ===")
     for rel, reason in sorted(ALLOWED_CUSTOM_UI_ASSETS.items()):
         rules = ALLOWED_CUSTOM_CSS_RULE_COUNTS.get(rel)
         suffix = f" [rules={rules}]" if rules is not None else ""
@@ -1623,28 +1623,28 @@ def direct_layer_deps(name, package):
 
 
 def cooker_isolation_manifest(package, has_build_rs=False):
-    """G43: statically enforce gemdota2_assets/Cargo.toml dep allowlist, no cooker features, and no build script."""
+    """G43: statically enforce gemdota_assets/Cargo.toml dep allowlist, no cooker features, and no build script."""
     features = set(package.get("features", {}).keys())
     bad_features = sorted(features & ASSETS_FORBIDDEN_FEATURES)
     if bad_features:
         raise SystemExit(
-            f"G43 gemdota2_assets/Cargo.toml forbids cooker feature(s): {bad_features}"
+            f"G43 gemdota_assets/Cargo.toml forbids cooker feature(s): {bad_features}"
         )
     pkg_build = package.get("package", {}).get("build")
     if has_build_rs or pkg_build not in (None, False):
         raise SystemExit(
-            f"G43 gemdota2_assets must not own a build script (has_build_rs={has_build_rs}, package.build={pkg_build!r})"
+            f"G43 gemdota_assets must not own a build script (has_build_rs={has_build_rs}, package.build={pkg_build!r})"
         )
     for section in [package, *package.get("target", {}).values()]:
         for dep in section.get("build-dependencies", {}):
             raise SystemExit(
-                f"G43 gemdota2_assets/Cargo.toml forbids build-dependencies: {dep}"
+                f"G43 gemdota_assets/Cargo.toml forbids build-dependencies: {dep}"
             )
         for group in ("dependencies", "dev-dependencies"):
             for dep in section.get(group, {}):
                 if dep not in ASSETS_ALLOWED_DEPS:
                     raise SystemExit(
-                        f"G43 gemdota2_assets/Cargo.toml forbids unreviewed dependency in {group}: {dep}"
+                        f"G43 gemdota_assets/Cargo.toml forbids unreviewed dependency in {group}: {dep}"
                     )
 
 
@@ -1876,18 +1876,18 @@ _COOK_SAFE_OPTION_CALLS = frozenset({
 })
 # File-scoped reviewed exceptions for pure `Option`-returning local helpers and non-asset probes.
 _COOK_FILE_SAFE_CALLS = frozenset({
-    ("crates/gemdota2_cooker/src/catalog.rs", "field"),
-    ("crates/gemdota2_cooker/src/install.rs", "fs::metadata"),
-    ("crates/gemdota2_cooker/src/install.rs", "validate_path"),
-    ("crates/gemdota2_cooker/src/materials.rs", "settled"),
-    ("crates/gemdota2_cooker/src/pings.rs", "size"),
-    ("crates/gemdota2_cooker/src/standing.rs", "whole"),
-    ("crates/gemdota2_cooker/src/textures.rs", "unpadded"),
-    ("crates/gemdota2_cooker/src/world.rs", ".validate"),
-    ("crates/gemdota2_cooker/src/world.rs", "min_x"),
-    ("crates/gemdota2_cooker/src/world.rs", "min_y"),
-    ("crates/gemdota2_cooker/src/world.rs", "max_x"),
-    ("crates/gemdota2_cooker/src/world.rs", "max_y"),
+    ("crates/gemdota_cooker/src/catalog.rs", "field"),
+    ("crates/gemdota_cooker/src/install.rs", "fs::metadata"),
+    ("crates/gemdota_cooker/src/install.rs", "validate_path"),
+    ("crates/gemdota_cooker/src/materials.rs", "settled"),
+    ("crates/gemdota_cooker/src/pings.rs", "size"),
+    ("crates/gemdota_cooker/src/standing.rs", "whole"),
+    ("crates/gemdota_cooker/src/textures.rs", "unpadded"),
+    ("crates/gemdota_cooker/src/world.rs", ".validate"),
+    ("crates/gemdota_cooker/src/world.rs", "min_x"),
+    ("crates/gemdota_cooker/src/world.rs", "min_y"),
+    ("crates/gemdota_cooker/src/world.rs", "max_x"),
+    ("crates/gemdota_cooker/src/world.rs", "max_y"),
 })
 
 
@@ -1900,26 +1900,26 @@ _COOK_SAFE_FLATTEN_RECEIVERS = frozenset({
 
 
 def cook_is_loud(name, path, text):
-    """Inverted fail-closed rule: forbid discarding ANY `Result` across `gemdota2_cooker/src`
+    """Inverted fail-closed rule: forbid discarding ANY `Result` across `gemdota_cooker/src`
     except an explicit, minimal reviewed list of scalar conversions and format/cache probes.
     """
     if name != "cooker" or "/src/" not in path or path.endswith("_tests.rs"):
         return
     # Best-effort pack cache lock/GC housekeeping is not asset cooking.
-    if path == "crates/gemdota2_cooker/src/pack_cache.rs":
+    if path == "crates/gemdota_cooker/src/pack_cache.rs":
         return
 
     prod = strip_cfg_test(text)
-    if path == "crates/gemdota2_cooker/src/models.rs":
+    if path == "crates/gemdota_cooker/src/models.rs":
         # Optimization-only byte stripper that falls back to unmodified original bytes on mismatch.
         prod = strip_fn_body(prod, "strip_source_model")
-    if path == "crates/gemdota2_cooker/src/panorama.rs":
+    if path == "crates/gemdota_cooker/src/panorama.rs":
         # Optimization-only tool-data stripper that falls back to unmodified original bytes.
         prod = strip_fn_body(prod, "without_tool_data")
-    if path == "crates/gemdota2_cooker/src/textures.rs":
+    if path == "crates/gemdota_cooker/src/textures.rs":
         # Format probe: tries embedded JPEG and VSVG, then falls through to mandatory `VTex::parse?`.
         prod = strip_fn_body(prod, "texture_with_svg_size")
-    if path == "crates/gemdota2_cooker/src/install.rs":
+    if path == "crates/gemdota_cooker/src/install.rs":
         # Layered VPK precedence probe falling through overlays to main archive.
         prod = _strip_impl_block(prod, r"\bimpl\s+Source\s+for\s+MountSource\b")
 
@@ -1972,7 +1972,7 @@ def cook_is_loud(name, path, text):
         guard = (m.group(2) or "").strip()
         if "ErrorKind::NotFound" in guard:
             continue
-        if path == "crates/gemdota2_cooker/src/cosmetics.rs" and "heroes.is_empty()" in guard:
+        if path == "crates/gemdota_cooker/src/cosmetics.rs" and "heroes.is_empty()" in guard:
             continue
         # Scan arm expression until `,` or `}` at depth 0 (or closing `}` of block arm).
         i = m.end()
@@ -2005,7 +2005,7 @@ def cook_is_loud(name, path, text):
                 i += 1
         arm = masked[arm_start:i]
         if not re.search(r"\b(?:Err\s*\(|panic!|unreachable!|ExitCode::(?:FAILURE|from))", arm):
-            if path == "crates/gemdota2_cooker/src/plan.rs" and re.search(
+            if path == "crates/gemdota_cooker/src/plan.rs" and re.search(
                 r"\bSome\s*\(\s*e\.to_string\s*\(\s*\)\s*\)", arm
             ):
                 continue
@@ -2117,7 +2117,7 @@ def cook_is_loud(name, path, text):
         expr = m.group(1).strip()
         if expr.endswith("?"):
             continue
-        if path == "crates/gemdota2_cooker/src/grass.rs" and expr.startswith("["):
+        if path == "crates/gemdota_cooker/src/grass.rs" and expr.startswith("["):
             continue
         fail(m.start(), f"silent discard via `_ = {expr[:60]};`")
 
@@ -2184,7 +2184,7 @@ def find_unexplained_constants(path, raw_text):
     """
     if (
         "/src/" not in path
-        or re.search(r"gemdota2_(testkit|e2e|scratch)/", path)
+        or re.search(r"gemdota_(testkit|e2e|scratch)/", path)
         or "/tests/" in path
         or path.endswith("tests.rs")
     ):
@@ -2518,7 +2518,7 @@ def particle_coverage_table(report_text, effects_text, constants_text):
 
 
 def no_cooker_gameplay_stats(name, path, text):
-    """G48: forbid gemdota2_cooker and gemdota2_assets from reading gameplay KV values or unit stats.
+    """G48: forbid gemdota_cooker and gemdota_assets from reading gameplay KV values or unit stats.
 
     Gameplay numbers (AbilityValues, AbilitySpecial, unit stats, cooldowns, mana costs, etc.)
     live exclusively in `dotaoss_core`. The cooker and pack format own strictly media,
@@ -2569,7 +2569,7 @@ def tracked_text(path):
 def runtime_keys(path, text):
     # Two fields name transitions in the replay evidence schema. They never
     # name a concrete modifier. Keep registration and lookup sites covered.
-    if path == "crates/gemdota2_audio/src/bindings.rs":
+    if path == "crates/gemdota_audio/src/bindings.rs":
         for edge, role in (("add", "Applied"), ("remove", "Removed")):
             text = text.replace(f'"modifier_{edge}" => Trigger::Modifier{role},', "", 1)
     forbid(path, text, "G2 runtime special case",
@@ -2597,11 +2597,11 @@ def sources():
         public_notes(filename, tracked_text(ROOT / filename))
         if filename.endswith((".wgsl", ".js", ".html")):
             check_non_rust(filename, (ROOT / filename).read_text())
-        if filename.startswith("crates/gemdota2_ui/assets/menu/"):
+        if filename.startswith("crates/gemdota_ui/assets/menu/"):
             dashboard_scope(filename, (ROOT / filename).read_text())
 
     shader_provenance([p.relative_to(ROOT).as_posix() for p in sorted(CRATES.rglob("*.wgsl"))])
-    ui_assets_dir = ROOT / "crates/gemdota2_ui/assets"
+    ui_assets_dir = ROOT / "crates/gemdota_ui/assets"
     ui_asset_paths = sorted(
         {p.relative_to(ROOT).as_posix() for p in ui_assets_dir.rglob("*") if p.is_file()}
         | {p.relative_to(ROOT).as_posix() for p in CRATES.rglob("*.css")}
@@ -2638,7 +2638,7 @@ def sources():
         inherited(manifest, package)
         if package.get("lints") != {"workspace": True} or "workspace" in package:
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
-        name = manifest.parent.name.removeprefix("gemdota2_")
+        name = manifest.parent.name.removeprefix("gemdota_")
         direct_layer_deps(name, package)
         if name == "assets":
             cooker_isolation_manifest(
@@ -2689,7 +2689,7 @@ def sources():
                 forbid(path, text, "G14 pure logic", r'\b(?:std|rayon|f32|f64|getrandom|rand|thread_local)\b')
                 forbid(path, text, "G16 frame step", r'\b(?:dt|frame_dt|dt_secs)\b|\bdelta\s*:\s*Duration')
             if name in ("native", "web"):
-                forbid(path, text, "G7 public surface", r'gemdota2_engine\s*::\s*(?!api\b)\w+')
+                forbid(path, text, "G7 public surface", r'gemdota_engine\s*::\s*(?!api\b)\w+')
             if name not in ("testkit", "e2e") and "/src/" in path:
                 forbid(path, text, "G20 match rate", r'\bTICKS_PER_SECOND\b|(?:\*|/)\s*30\b')
                 runtime_keys(path, text)
@@ -2703,7 +2703,7 @@ def sources():
 
 
 def tree(crate, target):
-    args = ["cargo", "tree", "--locked", "-p", "gemdota2_" + crate,
+    args = ["cargo", "tree", "--locked", "-p", "gemdota_" + crate,
             "--edges", "normal", "--prefix", "none", "--format", "{p}|{f}"]
     if target:
         args += ["--target", target]
@@ -2720,12 +2720,12 @@ DIRECT_LAYER_RULES = {
     "assets": ASSETS_LAYER_DENY,
     "draw": {
         "wgpu",
-        "gemdota2_engine",
-        "gemdota2_feed",
-        "gemdota2_client",
-        "gemdota2_render",
-        "gemdota2_present",
-        "gemdota2_cooker",
+        "gemdota_engine",
+        "gemdota_feed",
+        "gemdota_client",
+        "gemdota_render",
+        "gemdota_present",
+        "gemdota_cooker",
         "heatel",
         "heatel_dota",
     },
@@ -2735,9 +2735,9 @@ DIRECT_LAYER_RULES = {
         "web-sys",
         "js-sys",
         "cpal",
-        "gemdota2_render",
-        "gemdota2_present",
-        "gemdota2_cooker",
+        "gemdota_render",
+        "gemdota_present",
+        "gemdota_cooker",
         "dotaoss_server",
         "tokio",
         "heatel_dota",
@@ -2745,36 +2745,36 @@ DIRECT_LAYER_RULES = {
     "present": {
         "heatel",
         "heatel_dota",
-        "gemdota2_anim",
-        "gemdota2_particles",
-        "gemdota2_cooker",
+        "gemdota_anim",
+        "gemdota_particles",
+        "gemdota_cooker",
     },
-    "render": {"gemdota2_client", "gemdota2_cooker", "heatel", "heatel_dota"},
+    "render": {"gemdota_client", "gemdota_cooker", "heatel", "heatel_dota"},
     "ui": {
         "wgpu",
-        "gemdota2_render",
-        "gemdota2_draw",
-        "gemdota2_client",
-        "gemdota2_engine",
-        "gemdota2_cooker",
+        "gemdota_render",
+        "gemdota_draw",
+        "gemdota_client",
+        "gemdota_engine",
+        "gemdota_cooker",
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
     },
-    "feed": {"gemdota2_client", "gemdota2_ui", "gemdota2_cooker", "heatel", "heatel_dota"},
-    "engine": {"gemdota2_client", "gemdota2_cooker", "heatel", "heatel_dota"},
+    "feed": {"gemdota_client", "gemdota_ui", "gemdota_cooker", "heatel", "heatel_dota"},
+    "engine": {"gemdota_client", "gemdota_cooker", "heatel", "heatel_dota"},
 }
 
 LAYER_RULES = {
     "assets": ASSETS_LAYER_DENY,
     "draw": {
         "wgpu",
-        "gemdota2_engine",
-        "gemdota2_feed",
-        "gemdota2_client",
-        "gemdota2_render",
-        "gemdota2_present",
-        "gemdota2_cooker",
+        "gemdota_engine",
+        "gemdota_feed",
+        "gemdota_client",
+        "gemdota_render",
+        "gemdota_present",
+        "gemdota_cooker",
         "heatel",
         "heatel_dota",
     },
@@ -2784,40 +2784,40 @@ LAYER_RULES = {
         "web-sys",
         "js-sys",
         "cpal",
-        "gemdota2_render",
-        "gemdota2_present",
-        "gemdota2_cooker",
+        "gemdota_render",
+        "gemdota_present",
+        "gemdota_cooker",
         "dotaoss_server",
         "tokio",
         "heatel_dota",
     },
     "render": {
-        "gemdota2_client",
-        "gemdota2_engine",
-        "gemdota2_feed",
-        "gemdota2_ui",
-        "gemdota2_cooker",
+        "gemdota_client",
+        "gemdota_engine",
+        "gemdota_feed",
+        "gemdota_ui",
+        "gemdota_cooker",
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
     },
     "ui": {
         "wgpu",
-        "gemdota2_render",
-        "gemdota2_draw",
-        "gemdota2_client",
-        "gemdota2_engine",
-        "gemdota2_cooker",
+        "gemdota_render",
+        "gemdota_draw",
+        "gemdota_client",
+        "gemdota_engine",
+        "gemdota_cooker",
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
     },
     "feed": {
         "wgpu",
-        "gemdota2_client",
-        "gemdota2_render",
-        "gemdota2_particles",
-        "gemdota2_cooker",
+        "gemdota_client",
+        "gemdota_render",
+        "gemdota_particles",
+        "gemdota_cooker",
         "tokio",
         "socket2",
         "getrandom",
@@ -2837,11 +2837,11 @@ LAYER_RULES = {
         "dotaoss_replay",
         "dotaoss_server",
         "dotaoss_wire",
-        "gemdota2_client",
-        "gemdota2_render",
-        "gemdota2_particles",
-        "gemdota2_feed",
-        "gemdota2_cooker",
+        "gemdota_client",
+        "gemdota_render",
+        "gemdota_particles",
+        "gemdota_feed",
+        "gemdota_cooker",
         "heatel_dota",
     },
 }
@@ -2861,7 +2861,7 @@ def graphs():
                 )
     for host, target in [("native", None), ("web", WASM)]:
         for crate, excluded in LAYER_RULES.items():
-            if (CRATES / ("gemdota2_" + crate)).is_dir():
+            if (CRATES / ("gemdota_" + crate)).is_dir():
                 for name, _ in tree(crate, target):
                     if name in excluded:
                         raise SystemExit(f"G30 {crate} reaches {name} for {host}")

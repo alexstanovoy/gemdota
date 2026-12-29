@@ -1,0 +1,2800 @@
+//! Menu, Settings, and Hero-Selection UI stage (Original-`gemdota` 5-page Panorama Menu,
+//! 4-tab Modal Settings, and Hero Pick / Captains Mode SelectionScreen).
+pub mod accounts;
+pub mod avatar;
+pub(crate) mod lobby;
+pub mod profile;
+mod store;
+
+use crate::{
+    ClientError,
+    audio::AudioStage,
+    hud::{DetectedOffscreen, OffscreenAvailability, UiSurface},
+};
+use dotaoss_proto::{AbilityId, Fixed, HeroId, Role, SeatKey, SlotId};
+use gemdota_assets::{CursorKind, Link, Texture};
+use gemdota_audio::AudioGains;
+use gemdota_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
+use gemdota_engine::api::{
+    CameraRig, ChatLine, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective,
+    Phase, SelectionAction, SelectionScreen,
+};
+use gemdota_feed::{HeldSeat, LobbySettings};
+use gemdota_ui::{
+    Image as UiImage, LocalMoment, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime,
+    Viewport,
+    menu::{
+        ActiveMatchDock, Amount, BootLoading, Dashboard, DashboardState, DemoMap, DemoMenu,
+        DirectConnect, FieldKind, HeroFilter, LadderFilter, LadderRow, LoadingProgress,
+        MAX_LADDER_ROWS, MAX_RECORDINGS, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
+        ResetScope, SettingAction, SettingValue, Settings,
+    },
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
+
+pub(crate) use store::SettingsStore;
+pub use store::has_effect;
+
+/// Upper bound on host commands buffered between frames so unhandled commands never grow unbounded.
+pub const MAX_HOST_COMMANDS: usize = 64;
+const MAX_NAV_HISTORY: usize = 32;
+/// How long after a window has begun to leave the game brings what is behind it back into focus.
+const SHARPENS_AFTER_MICROS: u64 = 80_000;
+
+/// Target-neutral presentation mode choice mapped to `wgpu::PresentMode` inside `present`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentModeSetting {
+    Fifo,
+    FifoRelaxed,
+    Mailbox,
+    Immediate,
+}
+
+impl PresentModeSetting {
+    #[must_use]
+    pub const fn is_vsync(self) -> bool {
+        matches!(self, Self::Fifo | Self::FifoRelaxed)
+    }
+}
+
+/// Host capabilities exposed to Dashboard and Settings (e.g. Native vs Web).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuCapabilities {
+    pub can_quit: bool,
+    pub can_open_local_recordings: bool,
+    pub local_server_address: Option<String>,
+    pub supported_present_modes: Vec<PresentModeSetting>,
+}
+
+impl Default for MenuCapabilities {
+    fn default() -> Self {
+        Self {
+            can_quit: true,
+            can_open_local_recordings: true,
+            local_server_address: None,
+            supported_present_modes: vec![PresentModeSetting::Fifo, PresentModeSetting::Immediate],
+        }
+    }
+}
+
+impl MenuCapabilities {
+    /// A page can neither quit nor choose how the browser presents it.
+    #[must_use]
+    pub fn web() -> Self {
+        Self {
+            can_quit: false,
+            can_open_local_recordings: true,
+            local_server_address: None,
+            supported_present_modes: Vec::new(),
+        }
+    }
+
+    /// Whether the client has a window of its own, and not a page in that of a browser.
+    #[must_use]
+    pub fn owns_window(&self) -> bool {
+        self.can_quit
+    }
+
+    #[must_use]
+    pub fn can_toggle_vsync(&self) -> bool {
+        self.vsync_on_mode().is_some() && self.vsync_off_mode().is_some()
+    }
+
+    /// What a fresh client of the game has: frames that do not wait for the display.
+    #[must_use]
+    fn fresh_present_mode(&self) -> Option<PresentModeSetting> {
+        let first = || self.supported_present_modes.first().copied();
+        self.vsync_off_mode().or_else(first)
+    }
+
+    #[must_use]
+    pub fn vsync_on_mode(&self) -> Option<PresentModeSetting> {
+        [PresentModeSetting::Fifo, PresentModeSetting::FifoRelaxed]
+            .into_iter()
+            .find(|m| self.supported_present_modes.contains(m))
+    }
+
+    #[must_use]
+    pub fn vsync_off_mode(&self) -> Option<PresentModeSetting> {
+        [PresentModeSetting::Immediate, PresentModeSetting::Mailbox]
+            .into_iter()
+            .find(|m| self.supported_present_modes.contains(m))
+    }
+}
+
+/// Local `.drp` recording entry shown in Watch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalRecording {
+    pub label: String,
+    pub path: String,
+    pub players: u16,
+    pub capacity: u16,
+    pub compatible: bool,
+    pub status_note: Option<String>,
+}
+
+impl LocalRecording {
+    #[must_use]
+    pub fn compatible(label: String, path: String, players: u16, capacity: u16) -> Self {
+        Self {
+            label,
+            path,
+            players,
+            capacity,
+            compatible: true,
+            status_note: None,
+        }
+    }
+}
+
+/// The replays on this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalRecordings {
+    /// Those that the menu lists.
+    pub newest: Vec<LocalRecording>,
+    /// How many there are, listed or not.
+    pub on_disk: usize,
+}
+
+impl From<Vec<LocalRecording>> for LocalRecordings {
+    fn from(all: Vec<LocalRecording>) -> Self {
+        Self {
+            on_disk: all.len(),
+            newest: all,
+        }
+    }
+}
+
+/// Host-level command emitted by Dashboard or Settings controls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostCommand {
+    Connect {
+        address: String,
+        name: String,
+        role: Role,
+    },
+    Disconnect,
+    /// Keep the seat of a match that goes on where another process or page finds it, or keep none.
+    KeepSeat(Option<HeldSeat>),
+    /// Tell the server that nobody comes back to the seat.
+    GiveUpSeat(HeldSeat),
+    RefreshRecordings,
+    OpenRecording {
+        path: String,
+        perspective: Perspective,
+    },
+    /// Let the player choose a recording among their files, and open it.
+    ChooseRecording,
+    /// Let the player choose a PNG among their files, for [`MenuStage::on_avatar_chosen`].
+    ChooseAvatar,
+    /// Keep the services and the profiles where another process or page finds them, for
+    /// [`MenuStage::restore_accounts`].
+    KeepAccounts(String),
+    /// Ask a service for something that only it can do.
+    AskService {
+        kind: accounts::ServiceType,
+        address: String,
+        request: profile::AccountRequest,
+    },
+    SetPresentMode(PresentModeSetting),
+    SetFullscreen(bool),
+    /// Show another cursor. `Client::cursor_image` has its picture.
+    SetCursor(CursorKind),
+    Quit,
+}
+
+/// Session-lifecycle outcome requested by a Dashboard pointer activation.
+#[derive(Debug)]
+pub enum DashboardOutcome {
+    None,
+    OpenSettings,
+    ResetOffline,
+    ResetAndConnect {
+        name: String,
+        role: Role,
+    },
+    /// Take back the seat of a match that goes on.
+    Rejoin(HeldSeat),
+    LaunchDemo {
+        hero: HeroId,
+        map: DemoMap,
+    },
+    HostLobby(LobbySettings),
+    ChangeLobby(LobbySettings),
+    TakeSeat(SlotId),
+    SwapTeams,
+    StartLobby,
+    ReturnToGame,
+    LeaveAndDisconnect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingsPointer {
+    pub source: Pointer,
+    pub gesture: Gesture,
+    pub cursor: [u32; 2],
+}
+
+/// Active custom Panorama Dashboard page/view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DashboardView {
+    Home,
+    Heroes,
+    /// The page of the hero in this place of the grid.
+    Hero(u16),
+    /// The page about that hero.
+    HeroAbout(u16),
+    Lobbies,
+    Ladder,
+    Watch,
+    Profile(ProfileTab),
+}
+
+impl DashboardView {
+    #[must_use]
+    pub const fn page(self) -> MenuPage {
+        match self {
+            Self::Home => MenuPage::Home,
+            Self::Heroes => MenuPage::Heroes,
+            Self::Hero(_) => MenuPage::Hero,
+            Self::HeroAbout(_) => MenuPage::HeroAbout,
+            Self::Lobbies => MenuPage::Lobbies,
+            Self::Ladder => MenuPage::Ladder,
+            Self::Watch => MenuPage::Watch,
+            Self::Profile(_) => MenuPage::Profile,
+        }
+    }
+
+    /// The place in the grid of the hero whose page it is.
+    #[must_use]
+    pub const fn hero(self) -> Option<u16> {
+        match self {
+            Self::Hero(place) | Self::HeroAbout(place) => Some(place),
+            _ => None,
+        }
+    }
+
+    /// The same page of another hero.
+    const fn of_hero(self, place: u16) -> Self {
+        match self {
+            Self::HeroAbout(_) => Self::HeroAbout(place),
+            _ => Self::Hero(place),
+        }
+    }
+
+    /// The page that Escape goes back to.
+    const fn above(self) -> Option<Self> {
+        match self {
+            Self::Hero(_) => Some(Self::Heroes),
+            Self::HeroAbout(place) => Some(Self::Hero(place)),
+            _ => None,
+        }
+    }
+
+    const fn shows_forms(self) -> bool {
+        matches!(self, Self::Profile(_))
+    }
+}
+
+/// What a player looks for on a service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Search {
+    pub card: QueueCard,
+    /// Whether bots may play too, as it was when the search began.
+    pub allows_bots: bool,
+    pub since: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ToldCursor {
+    kind: CursorKind,
+    has_pictures: bool,
+    scale: Option<i32>,
+}
+
+impl Default for ToldCursor {
+    /// What a host shows before it is told anything.
+    fn default() -> Self {
+        Self {
+            kind: CursorKind::Dashboard,
+            has_pictures: false,
+            scale: None,
+        }
+    }
+}
+
+pub struct MenuStage {
+    boot_loading: Option<(BootLoading, UiSurface)>,
+    dashboard: Option<(Dashboard, UiSurface)>,
+    settings: Option<(Settings, UiSurface)>,
+    selection: Option<(SelectionScreen, UiSurface)>,
+    locale: Option<Arc<Locale>>,
+    capabilities: MenuCapabilities,
+    present_mode: PresentModeSetting,
+    settings_open: bool,
+    /// Since when the settings are closed and fade over the screen that has the input again.
+    settings_closed_at: Option<UiTime>,
+    pending_settings_open: bool,
+    dashboard_over_match: bool,
+    popup_blur: bool,
+    settings_needs_remount: bool,
+    listening_key: Option<(PanelId, String)>,
+    settings_store: SettingsStore,
+    view: DashboardView,
+    history: Vec<DashboardView>,
+    history_cursor: usize,
+    dashboard_revision: u64,
+    accounts: accounts::Accounts,
+    forms: profile::Forms,
+    local_clock: Option<fn() -> LocalMoment>,
+    /// The picture of the avatars and the revision that it was made for.
+    avatar_sheet: (u64, Option<gemdota_draw::FilmPicture>),
+    /// What is typed in the dialog that asks for a server while it is up.
+    direct_address: Option<String>,
+    /// The server that was asked last.
+    dialed: Option<String>,
+    /// The seat of the player in a match that goes on, with them or without.
+    held_seat: Option<HeldSeat>,
+    searching: Option<Search>,
+    /// For each card whether bots may play too.
+    allow_bots: [bool; QueueCard::ALL.len()],
+    status_message: Option<String>,
+    status_is_error: bool,
+    lobbies: lobby::Lobbies,
+    ladder_mode_all_pick: bool,
+    ladder_filter: LadderFilter,
+    ladder_search: String,
+    ladder_rows: Vec<LadderRow>,
+    hero_count: usize,
+    demo_menu: DemoMenu,
+    hero_search: String,
+    dashboard_abilities_populated: bool,
+    dashboard_ability_icons: BTreeMap<AbilityId, UiImage>,
+    recording_perspective: Perspective,
+    recordings: LocalRecordings,
+    shader_loading: Option<(u32, u32)>,
+    commands: VecDeque<HostCommand>,
+    /// The cursor the host was last told to show.
+    told_cursor: ToldCursor,
+    rebind_errors: u64,
+}
+
+impl Default for MenuStage {
+    fn default() -> Self {
+        Self {
+            boot_loading: None,
+            dashboard: None,
+            settings: None,
+            selection: None,
+            locale: None,
+            capabilities: MenuCapabilities::default(),
+            present_mode: PresentModeSetting::Immediate,
+            settings_open: false,
+            settings_closed_at: None,
+            pending_settings_open: false,
+            dashboard_over_match: false,
+            popup_blur: false,
+            settings_needs_remount: false,
+            listening_key: None,
+            settings_store: SettingsStore::default(),
+            view: DashboardView::Home,
+            history: vec![DashboardView::Home],
+            history_cursor: 0,
+            dashboard_revision: 1,
+            accounts: accounts::Accounts::default(),
+            forms: profile::Forms::default(),
+            local_clock: None,
+            avatar_sheet: (0, None),
+            direct_address: None,
+            dialed: None,
+            held_seat: None,
+            searching: None,
+            allow_bots: [true; QueueCard::ALL.len()],
+            status_message: None,
+            status_is_error: false,
+            lobbies: lobby::Lobbies::default(),
+            ladder_mode_all_pick: false,
+            ladder_filter: LadderFilter::Humans,
+            ladder_search: String::new(),
+            ladder_rows: Vec::new(),
+            hero_count: 0,
+            demo_menu: DemoMenu::default(),
+            hero_search: String::new(),
+            dashboard_abilities_populated: false,
+            dashboard_ability_icons: BTreeMap::new(),
+            recording_perspective: Perspective::Spectator,
+            recordings: LocalRecordings::default(),
+            shader_loading: None,
+            commands: VecDeque::new(),
+            told_cursor: ToldCursor::default(),
+            rebind_errors: 0,
+        }
+    }
+}
+
+/// Filter predicate deciding which stock `PopupSettingsReborn` capability-gated keys are mounted.
+/// Mounts the complete stock Dota settings tree without pruning convars; only omits
+/// platform-unavailable hardware capabilities (such as swapchain `VSyncToggle` on Web).
+#[must_use]
+pub fn accept_setting_key(key: &str, caps: &MenuCapabilities) -> bool {
+    match key {
+        "VSyncToggle" => caps.can_toggle_vsync(),
+        _ => true,
+    }
+}
+
+impl MenuStage {
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        self.boot_loading.is_some()
+            || self.dashboard.is_some()
+            || self.settings.is_some()
+            || self.selection.is_some()
+    }
+
+    #[must_use]
+    pub fn has_boot_loading(&self) -> bool {
+        self.boot_loading.is_some()
+    }
+
+    #[must_use]
+    pub fn has_dashboard(&self) -> bool {
+        self.dashboard.is_some()
+    }
+
+    /// Show shader compilation progress. Once nothing is left to compile the loading screen stays
+    /// until something else is shown.
+    pub fn set_shader_loading(&mut self, progress: Option<(u32, u32)>) -> bool {
+        if self.shader_loading == progress {
+            return false;
+        }
+        self.shader_loading = progress;
+        progress.is_none_or(|(compiled, total)| {
+            let shown = self.show_loading(LoadingProgress::Shaders(compiled, total));
+            shown.is_ok()
+        })
+    }
+
+    /// Tells on the loading screen, if there is one, how far something is.
+    pub fn show_loading(&mut self, progress: LoadingProgress) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading
+            && screen.sync(progress)?
+        {
+            screen.ui_mut().flush();
+            surface.invalidate(screen.ui())?;
+        }
+        Ok(())
+    }
+
+    pub fn drop_loading(&mut self) {
+        self.boot_loading = None;
+    }
+
+    #[must_use]
+    pub fn has_settings(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    /// What the settings say.
+    pub(crate) fn settings(&self) -> &SettingsStore {
+        &self.settings_store
+    }
+
+    pub(crate) fn shows_damage_numbers(&self) -> bool {
+        !self.settings_store.on("dota_hud_disable_damage_numbers")
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn set_setting(&mut self, name: &str, on: bool) {
+        self.settings_store.set_bool(name, on);
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn choose_setting(&mut self, name: &str, value: &str) {
+        self.settings_store.set_choice(name, value);
+    }
+
+    #[must_use]
+    pub fn settings_open(&self) -> bool {
+        self.settings_open && self.settings.is_some()
+    }
+
+    /// Whether the settings are to be seen: open, or on their way out.
+    #[must_use]
+    pub fn shows_settings(&self) -> bool {
+        (self.settings_open || self.settings_closed_at.is_some()) && self.settings.is_some()
+    }
+
+    /// Whether the dashboard is out of focus, for something is in front of it.
+    fn blurs_dashboard(&self) -> bool {
+        let settings = self.settings.as_ref().zip(self.settings_closed_at);
+        let is_leaving = settings.is_some_and(|((settings, _), closed_at)| {
+            let now = settings.ui.time().as_micros();
+            now.saturating_sub(closed_at.as_micros()) < SHARPENS_AFTER_MICROS
+        });
+        self.popup_blur || self.settings_open || is_leaving
+    }
+
+    pub fn take_pending_settings_open(&mut self) -> bool {
+        std::mem::take(&mut self.pending_settings_open)
+    }
+
+    /// The revision of the dashboard that is on the screen.
+    pub(crate) fn bound_revision(&self) -> Option<u64> {
+        self.dashboard.as_ref()?.0.bound_revision()
+    }
+
+    #[must_use]
+    pub fn has_missing_glyphs(&self) -> bool {
+        self.boot_loading
+            .as_ref()
+            .is_some_and(|(b, _)| b.ui().has_missing_glyphs())
+            || self
+                .dashboard
+                .as_ref()
+                .is_some_and(|(d, _)| d.ui.has_missing_glyphs())
+            || self
+                .settings
+                .as_ref()
+                .is_some_and(|(s, _)| s.ui.has_missing_glyphs())
+            || self
+                .selection
+                .as_ref()
+                .is_some_and(|(s, _)| s.ui().has_missing_glyphs())
+    }
+
+    pub fn set_fonts(&mut self, fonts: Arc<gemdota_ui::Fonts>) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
+            surface.apply_fonts(screen.ui_mut(), Arc::clone(&fonts))?;
+        }
+        if let Some((dash, surface)) = &mut self.dashboard {
+            surface.apply_fonts(&mut dash.ui, Arc::clone(&fonts))?;
+        }
+        if let Some((settings, surface)) = &mut self.settings {
+            surface.apply_fonts(&mut settings.ui, Arc::clone(&fonts))?;
+        }
+        if let Some((selection, surface)) = &mut self.selection {
+            surface.apply_fonts(selection.ui_mut(), fonts)?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn dashboard_over_match(&self) -> bool {
+        self.dashboard_over_match
+    }
+
+    pub fn set_dashboard_over_match(&mut self, open: bool) {
+        if self.dashboard_over_match != open {
+            self.dashboard_over_match = open;
+            self.bump_dashboard_revision();
+        }
+    }
+
+    /// Whether the Dashboard surface should be rendered and receive input in `phase`.
+    #[must_use]
+    pub fn shows_dashboard(&self, phase: Phase) -> bool {
+        matches!(
+            phase,
+            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+        ) || (self.dashboard_over_match && matches!(phase, Phase::Starting | Phase::Playing))
+    }
+
+    #[must_use]
+    pub fn settings_needs_remount(&self) -> bool {
+        self.settings_needs_remount
+    }
+
+    #[must_use]
+    pub fn capabilities(&self) -> &MenuCapabilities {
+        &self.capabilities
+    }
+
+    #[must_use]
+    pub fn present_mode(&self) -> PresentModeSetting {
+        self.present_mode
+    }
+
+    #[must_use]
+    pub fn dashboard_view(&self) -> DashboardView {
+        self.view
+    }
+
+    #[must_use]
+    pub fn is_listening_for_key(&self) -> bool {
+        self.listening_key.is_some()
+    }
+
+    #[must_use]
+    pub fn is_searching(&self) -> bool {
+        self.searching.is_some()
+    }
+
+    /// What is looked for now.
+    #[must_use]
+    pub fn search(&self) -> Option<Search> {
+        self.searching
+    }
+
+    #[must_use]
+    pub fn status_message(&self) -> Option<&str> {
+        self.status_message.as_deref()
+    }
+
+    #[must_use]
+    pub fn status_is_error(&self) -> bool {
+        self.status_is_error
+    }
+
+    #[must_use]
+    pub fn pending_command_count(&self) -> usize {
+        self.commands.len()
+    }
+
+    /// Surface a network connection error (including `BuildMismatch`) into the menu status UI,
+    /// immediately exiting any in-progress search state instead of staying stuck in "Searching".
+    pub fn report_connection_error(&mut self, reason: impl Into<String>) {
+        self.searching = None;
+        let text = reason.into();
+        let formatted = if text.starts_with("Disconnected:") {
+            text
+        } else {
+            format!("Disconnected: {text}")
+        };
+        self.status_message = Some(formatted);
+        self.status_is_error = true;
+        self.bump_dashboard_revision();
+    }
+
+    /// Surface a non-network host or asset error (boot failure, Blocking shard abort, local
+    /// recording error) with a neutral prefix instead of `"Disconnected:"`.
+    pub fn report_host_error(&mut self, reason: impl Into<String>) {
+        self.searching = None;
+        let text = reason.into();
+        let formatted = if text.starts_with("Error:")
+            || text.starts_with("Asset load error:")
+            || text.starts_with("Cannot ")
+        {
+            text
+        } else {
+            format!("Error: {text}")
+        };
+        self.status_message = Some(formatted);
+        self.status_is_error = true;
+        self.bump_dashboard_revision();
+    }
+
+    pub(crate) fn clear_notice(&mut self) {
+        self.status_message = None;
+        self.status_is_error = false;
+        self.bump_dashboard_revision();
+    }
+
+    /// Tell the trouble that this line of the language of the game is about.
+    pub(crate) fn set_notice_of(&mut self, line: &str) {
+        let menu = self.dashboard.as_ref().map(|(menu, _)| menu.ui.locale());
+        let words = self.locale.as_deref().into_iter().chain(menu);
+        let found = words.filter_map(|words| Some(words.get(&words.token(line).ok()?)?.to_owned()));
+        if let Some(notice) = found.take(1).next() {
+            self.set_notice(notice, true);
+        }
+    }
+
+    pub fn set_notice(&mut self, notice: impl Into<String>, is_error: bool) {
+        self.status_message = Some(notice.into());
+        self.status_is_error = is_error;
+        self.bump_dashboard_revision();
+    }
+
+    fn push_command(&mut self, cmd: HostCommand) {
+        if self.commands.len() >= MAX_HOST_COMMANDS {
+            self.commands.pop_front();
+        }
+        self.commands.push_back(cmd);
+    }
+
+    pub fn set_capabilities(&mut self, caps: MenuCapabilities) {
+        let offered = |caps: &MenuCapabilities| (caps.can_toggle_vsync(), caps.owns_window());
+        let is_offer_changed = offered(&caps) != offered(&self.capabilities);
+        self.capabilities = caps;
+        if let Some(mode) = self.capabilities.fresh_present_mode()
+            && !self
+                .capabilities
+                .supported_present_modes
+                .contains(&self.present_mode)
+        {
+            self.present_mode = mode;
+        }
+        if let Some((dash, _)) = &mut self.dashboard
+            && dash.set_can_quit(self.capabilities.can_quit).is_ok()
+        {
+            dash.ui.flush();
+        }
+        if is_offer_changed && self.settings.is_some() {
+            self.settings_needs_remount = true;
+        }
+        self.bump_dashboard_revision();
+    }
+
+    pub fn set_present_mode(&mut self, mode: PresentModeSetting) -> bool {
+        if !self.capabilities.supported_present_modes.contains(&mode) {
+            return false;
+        }
+        self.present_mode = mode;
+        if let Some((settings, _)) = &mut self.settings
+            && let Some(field) = settings.field_by_name("VSyncToggle").cloned()
+            && settings
+                .set(field.panel, SettingValue::Check(mode.is_vsync()))
+                .is_ok()
+        {
+            settings.ui.flush();
+        }
+        true
+    }
+
+    /// The seat that the player can come back to.
+    #[must_use]
+    pub fn held_seat(&self) -> Option<&HeldSeat> {
+        self.held_seat.as_ref()
+    }
+
+    /// Offer the seat that a process or a page before this one has kept.
+    pub fn restore_seat(&mut self, seat: HeldSeat) {
+        self.held_seat = Some(seat);
+        self.bump_dashboard_revision();
+    }
+
+    /// The player has the seat of this key in a match that goes on.
+    pub(crate) fn hold_seat(&mut self, key: SeatKey) {
+        if self
+            .held_seat
+            .as_ref()
+            .is_some_and(|seat| seat.key() == key)
+        {
+            return;
+        }
+        let Some(seat) = HeldSeat::new(self.server_address().trim(), self.player_name(), key)
+        else {
+            return;
+        };
+        self.held_seat = Some(seat.clone());
+        self.push_command(HostCommand::KeepSeat(Some(seat)));
+        self.bump_dashboard_revision();
+    }
+
+    /// There is no way back any more to the seat of this key. One of another match stays.
+    pub(crate) fn let_go_of_seat(&mut self, key: Option<SeatKey>) -> Option<HeldSeat> {
+        let seat = self.held_seat.take_if(|seat| Some(seat.key()) == key)?;
+        self.push_command(HostCommand::KeepSeat(None));
+        self.bump_dashboard_revision();
+        Some(seat)
+    }
+
+    /// Have the host drop its connection.
+    pub(crate) fn hang_up(&mut self) {
+        if self.commands.back() != Some(&HostCommand::Disconnect) {
+            self.push_command(HostCommand::Disconnect);
+        }
+    }
+
+    /// What the dock offers: the way back into a match, on the screen behind the menu or on a server.
+    /// While a server is asked for the seat, the player can ask anew or give it up, and nothing else.
+    fn active_match(&self, phase: Phase) -> ActiveMatchDock {
+        match phase {
+            Phase::Starting | Phase::Playing => ActiveMatchDock::Running,
+            Phase::Disconnected => ActiveMatchDock::Disconnected,
+            Phase::Offline | Phase::Connecting if self.held_seat.is_some() => {
+                ActiveMatchDock::Disconnected
+            }
+            _ => ActiveMatchDock::Idle,
+        }
+    }
+
+    pub fn set_connect_target(&mut self, address: &str, name: &str) {
+        self.accounts.aim_at(address, name);
+        self.dialed = Some(address.to_owned());
+        self.bump_dashboard_revision();
+    }
+
+    /// The server that was asked last, or that would be asked first.
+    fn server_address(&self) -> &str {
+        let service = || self.accounts.service().address.as_str();
+        self.dialed.as_deref().unwrap_or_else(service)
+    }
+
+    pub fn set_local_recordings(&mut self, recordings: impl Into<LocalRecordings>) {
+        self.recordings = recordings.into();
+        self.bump_dashboard_revision();
+    }
+
+    #[must_use]
+    pub fn recording_perspective(&self) -> Perspective {
+        self.recording_perspective
+    }
+
+    pub fn set_recording_perspective(&mut self, perspective: Perspective) {
+        self.recording_perspective = perspective;
+    }
+
+    pub fn set_dashboard_view(&mut self, view: DashboardView) {
+        if self.view != view {
+            self.history.truncate(self.history_cursor + 1);
+            if self.history.last().copied() != Some(view) {
+                self.history.push(view);
+                if self.history.len() > MAX_NAV_HISTORY {
+                    self.history.remove(0);
+                }
+                self.history_cursor = self.history.len().saturating_sub(1);
+            }
+            self.show_view(view);
+        }
+    }
+
+    /// Whatever was open over the last page goes with it.
+    fn show_view(&mut self, view: DashboardView) {
+        self.view = view;
+        self.demo_menu.is_open = false;
+        self.direct_address = None;
+        self.forms = profile::Forms::default();
+        if let Some((dash, _)) = &mut self.dashboard {
+            dash.set_hero_fullscreen(false);
+        }
+        self.bump_dashboard_revision();
+    }
+
+    fn navigate_back(&mut self) {
+        if self.history_cursor > 0 {
+            self.history_cursor -= 1;
+            self.show_view(self.history[self.history_cursor]);
+        }
+    }
+
+    fn navigate_forward(&mut self) {
+        if self.history_cursor + 1 < self.history.len() {
+            self.history_cursor += 1;
+            self.show_view(self.history[self.history_cursor]);
+        }
+    }
+
+    /// Goes up to a page that is above this one, which is a way back if it was come from there.
+    fn navigate_up(&mut self, view: DashboardView) {
+        let last = self.history_cursor.checked_sub(1);
+        if last.is_some_and(|last| self.history[last] == view) {
+            self.navigate_back();
+        } else {
+            self.set_dashboard_view(view);
+        }
+    }
+
+    /// Shows the hero before this one or after it on the same page, which the way back has no part of.
+    fn turn_to_hero(&mut self, forward: bool) {
+        let shown = self.view.hero();
+        let next = shown
+            .zip(self.dashboard.as_ref())
+            .and_then(|(place, (dash, _))| {
+                dash.adjacent_hero_index(place.into(), &self.hero_search, forward)
+            });
+        if let Some(place) = next.and_then(|next| u16::try_from(next).ok()) {
+            let view = self.view.of_hero(place);
+            self.history[self.history_cursor] = view;
+            self.show_view(view);
+        }
+    }
+
+    pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), ClientError> {
+        self.popup_blur = blurred;
+        let blurs = self.blurs_dashboard();
+        if let Some((dash, _)) = &mut self.dashboard {
+            dash.set_popup_blur(blurs)?;
+            dash.ui.flush();
+        }
+        Ok(())
+    }
+
+    /// Keep the Video `DisplayModeDropDown` synchronized with host fullscreen/windowed state
+    /// (`--windowed`, `F11`, or OS display mode changes).
+    pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
+        self.settings_store.set_dropdown(
+            "DisplayModeDropDown",
+            if fullscreen {
+                store::FULLSCREEN
+            } else {
+                "window"
+            },
+        );
+    }
+
+    pub fn open_settings(&mut self, open: bool) {
+        let next = open && self.settings.is_some();
+        if self.settings_open != next {
+            self.settings_open = next;
+            self.settings_closed_at = None;
+            if !next {
+                self.listening_key = None;
+            }
+            if let Some((settings, _)) = &mut self.settings {
+                let turned = if next {
+                    settings.open()
+                } else {
+                    settings.set_listening(None).and_then(|()| settings.close())
+                };
+                debug_assert!(turned.is_ok(), "settings window: {turned:?}");
+                let is_leaving = !next && turned.is_ok();
+                self.settings_closed_at = is_leaving.then(|| settings.ui.time());
+            }
+            let blurs = self.blurs_dashboard();
+            if let Some((dash, _)) = &mut self.dashboard
+                && dash.set_popup_blur(blurs).is_ok()
+            {
+                dash.ui.flush();
+            }
+        }
+    }
+
+    pub(crate) fn shown_settings(&self) -> Vec<gemdota_ui::menu::Field> {
+        let settings = self.settings.iter().flat_map(|(settings, _)| {
+            let fields = settings.fields().iter();
+            fields.filter(|field| settings.is_shown(field)).cloned()
+        });
+        settings.collect()
+    }
+
+    pub fn select_settings_section(&mut self, section_id: &str) -> Result<bool, ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(false);
+        };
+        let Some(panel) = settings.section_by_name(section_id) else {
+            return Ok(false);
+        };
+        settings.select(panel)?;
+        settings.ui.flush();
+        Ok(true)
+    }
+
+    pub fn select_settings_subsection(
+        &mut self,
+        subsection_attr: &str,
+    ) -> Result<bool, ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(false);
+        };
+        let Some((section, target, _)) = settings.subsection_by_attr(subsection_attr) else {
+            return Ok(false);
+        };
+        settings.select_subsection(section, target)?;
+        settings.ui.flush();
+        Ok(true)
+    }
+
+    pub fn set_settings_search(&mut self, query: &str) -> Result<(), ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(());
+        };
+        settings.set_search(query)?;
+        settings.ui.flush();
+        Ok(())
+    }
+
+    pub fn on_settings_wheel(&mut self, steps: i32) -> Result<bool, ClientError> {
+        if !self.settings_open() {
+            return Ok(false);
+        }
+        // A key that waits for what to be bound to takes the wheel as well.
+        if self.listening_key.is_some() {
+            return Ok(false);
+        }
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(false);
+        };
+        settings.scroll_by(-steps.saturating_mul(72))?;
+        settings.ui.flush();
+        Ok(true)
+    }
+
+    #[must_use]
+    pub fn player_name(&self) -> &str {
+        &self.accounts.profile().nickname
+    }
+
+    #[must_use]
+    pub fn preferred_hero_id(&self) -> HeroId {
+        self.selected_hero_id()
+            .unwrap_or(dotaoss_core::HEROES[0].id)
+    }
+
+    #[must_use]
+    pub fn selected_hero_id(&self) -> Option<HeroId> {
+        let idx = self.view.hero()?;
+        let (dash, _) = self.dashboard.as_ref()?;
+        let ui_id = dash.hero_id(idx.into())?;
+        let raw = u16::try_from(ui_id.get().checked_sub(1)?).ok()?;
+        Some(HeroId(raw))
+    }
+
+    /// The hero whose page is on the screen.
+    #[must_use]
+    pub fn shown_hero_page(&self, phase: Phase) -> Option<HeroId> {
+        let shown = self.shows_dashboard(phase) && self.has_dashboard();
+        self.selected_hero_id().filter(|_| shown)
+    }
+
+    #[must_use]
+    pub fn dashboard_abilities_populated(&self) -> bool {
+        self.dashboard_abilities_populated
+    }
+
+    #[must_use]
+    pub fn dashboard_texture_links(&self) -> Option<&[Link<Texture>]> {
+        self.dashboard
+            .as_ref()
+            .map(|(_, surface)| surface.texture_links.as_slice())
+    }
+
+    pub fn set_dashboard_ability_icons(
+        &mut self,
+        icons: BTreeMap<AbilityId, UiImage>,
+        texture_links: Vec<Link<Texture>>,
+        texture_regions: Vec<Option<PaintRegion>>,
+    ) -> Result<(), ClientError> {
+        let Some((dash, surface)) = &mut self.dashboard else {
+            return Ok(());
+        };
+        for def in &dotaoss_core::HEROES {
+            let Some(ui_hero_id) = gemdota_ui::hud::HeroId::new(u32::from(def.id.0) + 1) else {
+                continue;
+            };
+            let list: Vec<(gemdota_ui::hud::AbilityId, UiImage)> =
+                crate::hydrate::hero_visible_abilities(def)
+                    .filter_map(|ab| {
+                        let img = icons.get(&ab)?.clone();
+                        let ui_ab = gemdota_ui::hud::AbilityId::new(u32::from(ab.0) + 1)?;
+                        Some((ui_ab, img))
+                    })
+                    .collect();
+            dash.set_hero_abilities(ui_hero_id, list);
+        }
+        surface.texture_links = texture_links;
+        surface.texture_regions = texture_regions;
+        surface.invalidate(&dash.ui)?;
+        self.dashboard_ability_icons = icons;
+        self.dashboard_abilities_populated = true;
+        self.bump_dashboard_revision();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn active_dashboard_hero_filters(&self) -> &[HeroFilter] {
+        self.dashboard
+            .as_ref()
+            .map_or(&[], |(dash, _)| dash.active_hero_filters())
+    }
+
+    /// Tell the host which cursor to show, if it is another one than before or looks different.
+    pub(crate) fn tell_cursor(&mut self, kind: CursorKind, has_pictures: bool) {
+        let told = ToldCursor {
+            kind,
+            has_pictures,
+            scale: self.cursor_scale(),
+        };
+        if std::mem::replace(&mut self.told_cursor, told) != told {
+            self.push_command(HostCommand::SetCursor(kind));
+        }
+    }
+
+    /// How large the settings want the cursor, in thousandths. Nothing leaves it to the display.
+    pub(crate) fn cursor_scale(&self) -> Option<i32> {
+        let store = &self.settings_store;
+        if store.bools.get("AutoCursorScaleButton") != Some(&false) {
+            return None;
+        }
+        Some(store.sliders.get("cl_cursor_scale")?.millis())
+    }
+
+    pub fn drain_commands(&mut self) -> Vec<HostCommand> {
+        self.commands.drain(..).collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.boot_loading = None;
+        self.dashboard = None;
+        self.settings = None;
+        self.selection = None;
+        self.locale = None;
+        self.settings_open = false;
+        self.settings_closed_at = None;
+        self.pending_settings_open = false;
+        self.popup_blur = false;
+        self.settings_needs_remount = false;
+        self.listening_key = None;
+        self.searching = None;
+        self.commands.clear();
+        self.hero_count = 0;
+        self.dashboard_abilities_populated = false;
+        self.dashboard_ability_icons.clear();
+    }
+
+    pub fn on_transport_closed(&mut self, reason: Option<String>) {
+        self.searching = None;
+        if let Some(msg) = reason {
+            self.status_message = Some(msg);
+            self.status_is_error = true;
+        }
+        self.bump_dashboard_revision();
+    }
+
+    pub fn clear_searching(&mut self) {
+        if self.searching.take().is_some() {
+            self.bump_dashboard_revision();
+        }
+    }
+
+    pub fn mount_boot_loading(
+        &mut self,
+        mut screen: BootLoading,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        if let Some((compiled, total)) = self.shader_loading {
+            screen.sync(LoadingProgress::Shaders(compiled, total))?;
+            screen.ui_mut().flush();
+        }
+        let surface = UiSurface::new(screen.ui(), Vec::new(), regions)?;
+        self.boot_loading = Some((screen, surface));
+        Ok(())
+    }
+
+    pub fn mount_dashboard(
+        &mut self,
+        mut dash: Dashboard,
+        texture_links: Vec<Link<Texture>>,
+        texture_regions: Vec<Option<PaintRegion>>,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        dash.set_can_quit(self.capabilities.can_quit)?;
+        dash.set_popup_blur(self.blurs_dashboard())?;
+        dash.ui.flush();
+        let hero_count = dash
+            .ui
+            .panels()
+            .iter()
+            .filter(|p| p.name.as_deref().is_some_and(|n| n.starts_with("Card")))
+            .count();
+        self.hero_count = hero_count;
+        let mut surface = UiSurface::new(&dash.ui, Vec::new(), regions)?;
+        surface.texture_links = texture_links;
+        surface.texture_regions = texture_regions;
+        self.dashboard = Some((dash, surface));
+        self.dashboard_abilities_populated = false;
+        self.dashboard_ability_icons.clear();
+        Ok(())
+    }
+
+    pub fn mount_settings(
+        &mut self,
+        mut settings: Settings,
+        texture_links: Vec<Link<Texture>>,
+        texture_regions: Vec<Option<PaintRegion>>,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        let owns_window = self.capabilities.owns_window();
+        let is_offered =
+            |name: &str| has_effect(name) && (owns_window || !store::OF_THE_WINDOW.contains(&name));
+        settings.show_only(is_offered, &store::IDLE_CHOICES)?;
+        let mut surface = UiSurface::new(&settings.ui, Vec::new(), regions)?;
+        surface.texture_links = texture_links;
+        surface.texture_regions = texture_regions;
+        self.settings = Some((settings, surface));
+        self.settings_closed_at = None;
+        self.settings_needs_remount = false;
+        Ok(())
+    }
+
+    pub fn mount_selection(
+        &mut self,
+        screen: SelectionScreen,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        let surface = UiSurface::new(screen.ui(), Vec::new(), regions)?;
+        self.selection = Some((screen, surface));
+        Ok(())
+    }
+
+    pub fn mount_selection_with_textures(
+        &mut self,
+        screen: SelectionScreen,
+        texture_links: Vec<Link<Texture>>,
+        texture_regions: Vec<Option<PaintRegion>>,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        let mut surface = UiSurface::new(screen.ui(), Vec::new(), regions)?;
+        surface.texture_links = texture_links;
+        surface.texture_regions = texture_regions;
+        self.selection = Some((screen, surface));
+        Ok(())
+    }
+
+    pub fn set_locale(&mut self, locale: Arc<Locale>) {
+        self.locale = Some(locale);
+    }
+
+    pub fn refresh_surface_regions(
+        &mut self,
+        mut resolve_tex: impl FnMut(&[Link<Texture>]) -> Vec<Option<PaintRegion>>,
+        regions: &BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
+            surface.regions.extend(regions.clone());
+            surface.invalidate(screen.ui())?;
+        }
+        if let Some((dash, surface)) = &mut self.dashboard {
+            surface.texture_regions = resolve_tex(&surface.texture_links);
+            surface.regions.extend(regions.clone());
+            surface.invalidate(&dash.ui)?;
+        }
+        if let Some((settings, surface)) = &mut self.settings {
+            surface.texture_regions = resolve_tex(&surface.texture_links);
+            surface.regions.extend(regions.clone());
+            surface.invalidate(&settings.ui)?;
+        }
+        if let Some((selection, surface)) = &mut self.selection {
+            surface.texture_regions = resolve_tex(&surface.texture_links);
+            surface.regions.extend(regions.clone());
+            surface.invalidate(selection.ui())?;
+        }
+        Ok(())
+    }
+
+    /// Synchronize every mounted Settings widget from live engine/audio/camera/key/GPU state
+    /// and the client `SettingsStore`.
+    pub fn sync_settings_values(
+        &mut self,
+        camera: &CameraRig,
+        audio: &AudioStage,
+        keys: &Keys,
+    ) -> Result<(), ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(());
+        };
+        let gains = audio.gains();
+        let fields = settings.fields().to_vec();
+        for field in fields {
+            if field.kind == FieldKind::DropDown {
+                if let Some(wanted) = self.settings_store.dropdowns.get(&field.name)
+                    && let Ok(opts) = settings
+                        .ui
+                        .dropdown_options(field.panel)
+                        .map(<[PanelId]>::to_vec)
+                    && let Some(opt_id) = opts.into_iter().find(|&o| {
+                        settings.ui.panel(o).ok().is_some_and(|p| {
+                            p.attr("value") == Some(wanted.as_str())
+                                || p.name.as_deref() == Some(wanted.as_str())
+                        })
+                    })
+                {
+                    settings.ui.set_dropdown_selected(field.panel, opt_id)?;
+                }
+                continue;
+            }
+            let val = match field.name.as_str() {
+                "VSyncToggle" => Some(SettingValue::Check(self.present_mode.is_vsync())),
+                "volume" => Some(SettingValue::Slider(Amount::from_millis(
+                    gains.master as i32,
+                ))),
+                "snd_gamevolume" => {
+                    Some(SettingValue::Slider(Amount::from_millis(gains.game as i32)))
+                }
+                "snd_musicvolume" => Some(SettingValue::Slider(Amount::from_millis(
+                    gains.music as i32,
+                ))),
+                "snd_voipvolume" | "snd_gamevoicevolume" => Some(SettingValue::Slider(
+                    Amount::from_millis(gains.voice as i32),
+                )),
+                "dota_camera_edgemove" => Some(SettingValue::Check(camera.edge_pan_enabled())),
+                "dota_camera_disable_zoom" => Some(SettingValue::Check(!camera.zoom_enabled())),
+                "dota_camera_hold_select_to_follow" => {
+                    Some(SettingValue::Check(camera.hold_select_to_follow()))
+                }
+                "dota_camera_speed" => {
+                    let speed = ((i64::from(camera.pan_speed().raw) * 1000) >> 16)
+                        .clamp(2_000_000, 8_000_000) as i32;
+                    Some(SettingValue::Slider(Amount::from_millis(speed)))
+                }
+                other => match &field.kind {
+                    FieldKind::Key => {
+                        let chord = keys.chord_for_action(other);
+                        let text = chord.and_then(|c| PlayerText::new(&c.display()).ok());
+                        Some(SettingValue::Key(text))
+                    }
+                    FieldKind::Check => Some(SettingValue::Check(
+                        self.settings_store
+                            .bools
+                            .get(other)
+                            .copied()
+                            .unwrap_or(false),
+                    )),
+                    FieldKind::Choice(opts) => {
+                        let chosen = self
+                            .settings_store
+                            .choices
+                            .get(other)
+                            .map(String::as_str)
+                            .or_else(|| opts.first().map(|(_, v)| v.as_str()));
+                        chosen.map(SettingValue::Choice)
+                    }
+                    FieldKind::Slider { min, max } => {
+                        let raw = self
+                            .settings_store
+                            .sliders
+                            .get(other)
+                            .copied()
+                            .unwrap_or(*min);
+                        let clamped =
+                            Amount::from_millis(raw.millis().clamp(min.millis(), max.millis()));
+                        Some(SettingValue::Slider(clamped))
+                    }
+                    FieldKind::DropDown => None,
+                },
+            };
+            if let Some(value) = val
+                && settings.set(field.panel, value).is_err()
+            {
+                continue;
+            }
+        }
+        // Apply stock CSS state classes driven by interrelated settings.
+        let use_custom_res = self
+            .settings_store
+            .choices
+            .get("CustomResolution")
+            .is_some_and(|v| v == "UseCustomResolution");
+        let use_advanced_video = self
+            .settings_store
+            .choices
+            .get("VideoDetails")
+            .is_none_or(|v| v == "UseAdvancedVideoButton");
+        let direct_cast = self
+            .settings_store
+            .bools
+            .get("DirectCastBindingCheckBox")
+            .copied()
+            .unwrap_or(false);
+        let bg = self
+            .settings_store
+            .choices
+            .get("dota_minimap_background_option")
+            .map_or("2", String::as_str);
+        let primary = self
+            .settings_store
+            .choices
+            .get("dota_minimap_primary_option")
+            .map_or("0", String::as_str);
+        let secondary = self
+            .settings_store
+            .choices
+            .get("dota_minimap_secondary_option")
+            .map_or("3", String::as_str);
+        settings.sync_dependent_states(
+            use_custom_res,
+            use_advanced_video,
+            direct_cast,
+            [bg, primary, secondary],
+            self.settings_store.on("dota_hud_colorblind"),
+        )?;
+        settings.ui.flush();
+        Ok(())
+    }
+
+    pub fn resize(&mut self, viewport: Viewport) {
+        if let Some((screen, _)) = &mut self.boot_loading {
+            screen.resize(viewport);
+        }
+        if let Some((dash, _)) = &mut self.dashboard {
+            dash.resize(viewport);
+        }
+        if let Some((settings, _)) = &mut self.settings {
+            settings.resize(viewport);
+        }
+        if let Some((screen, _)) = &mut self.selection {
+            screen.resize(viewport);
+        }
+    }
+
+    pub fn invalidate(&mut self) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
+            surface.invalidate(screen.ui())?;
+        }
+        if let Some((dash, surface)) = &mut self.dashboard {
+            surface.invalidate(&dash.ui)?;
+        }
+        if let Some((settings, surface)) = &mut self.settings {
+            surface.invalidate(&settings.ui)?;
+        }
+        if let Some((screen, surface)) = &mut self.selection {
+            surface.invalidate(screen.ui())?;
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_boot_loading(&mut self) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
+            surface.invalidate(screen.ui())?;
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_dashboard(&mut self) -> Result<(), ClientError> {
+        if let Some((dash, surface)) = &mut self.dashboard {
+            surface.invalidate(&dash.ui)?;
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_settings(&mut self) -> Result<(), ClientError> {
+        if let Some((settings, surface)) = &mut self.settings {
+            surface.invalidate(&settings.ui)?;
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_selection(&mut self) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.selection {
+            surface.invalidate(screen.ui())?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn boot_loading_ui(&self) -> Option<&Ui> {
+        self.boot_loading.as_ref().map(|(s, _)| s.ui())
+    }
+
+    #[must_use]
+    pub fn dashboard_ui(&self) -> Option<&Ui> {
+        self.dashboard.as_ref().map(|(d, _)| &d.ui)
+    }
+
+    pub fn dashboard_ui_mut(&mut self) -> Option<&mut Ui> {
+        self.dashboard.as_mut().map(|(d, _)| &mut d.ui)
+    }
+
+    #[must_use]
+    pub fn settings_ui(&self) -> Option<&Ui> {
+        self.settings.as_ref().map(|(s, _)| &s.ui)
+    }
+
+    /// The settings once they are closed, while they fade over the screen that has the input again.
+    #[must_use]
+    pub fn fading_ui(&self) -> Option<&Ui> {
+        self.settings_ui()
+            .filter(|_| self.settings_closed_at.is_some())
+    }
+
+    pub fn settings_ui_mut(&mut self) -> Option<&mut Ui> {
+        self.settings.as_mut().map(|(s, _)| &mut s.ui)
+    }
+
+    #[must_use]
+    pub fn selection_ui(&self) -> Option<&Ui> {
+        self.selection.as_ref().map(|(s, _)| s.ui())
+    }
+
+    pub fn selection_ui_mut(&mut self) -> Option<&mut Ui> {
+        self.selection.as_mut().map(|(s, _)| s.ui_mut())
+    }
+
+    #[must_use]
+    pub fn selection(&self) -> Option<&SelectionScreen> {
+        self.selection.as_ref().map(|(s, _)| s)
+    }
+
+    /// What every mounted menu asks to sound, oldest document first.
+    pub fn drain_cues(&mut self) -> Vec<gemdota_ui::Cue> {
+        let dashboard = self.dashboard.iter_mut().map(|(d, _)| &mut d.ui);
+        let selection = self.selection.iter_mut().map(|(s, _)| s.ui_mut());
+        let settings = self.settings.iter_mut().map(|(s, _)| &mut s.ui);
+        dashboard
+            .chain(selection)
+            .chain(settings)
+            .flat_map(Ui::drain_cues)
+            .collect()
+    }
+
+    pub fn selection_mut(&mut self) -> Option<&mut SelectionScreen> {
+        self.selection.as_mut().map(|(s, _)| s)
+    }
+
+    #[must_use]
+    pub fn active_ui(&self, phase: Phase) -> Option<&Ui> {
+        if self.settings_open() {
+            return self.settings_ui();
+        }
+        self.base_ui(phase)
+    }
+
+    pub fn active_ui_mut(&mut self, phase: Phase) -> Option<&mut Ui> {
+        if self.settings_open() {
+            return self.settings_ui_mut();
+        }
+        self.base_ui_mut(phase)
+    }
+
+    /// Underlying menu UI behind an open modal (Dashboard or SelectionScreen), or `None` for match HUD.
+    #[must_use]
+    pub fn base_ui(&self, phase: Phase) -> Option<&Ui> {
+        if phase == Phase::Selecting {
+            return self.selection_ui();
+        }
+        if self.shows_dashboard(phase) {
+            return self.dashboard_ui();
+        }
+        None
+    }
+
+    pub fn base_ui_mut(&mut self, phase: Phase) -> Option<&mut Ui> {
+        if phase == Phase::Selecting {
+            return self.selection_ui_mut();
+        }
+        if self.shows_dashboard(phase) {
+            return self.dashboard_ui_mut();
+        }
+        None
+    }
+
+    /// Propagate newly resident pack image display dimensions into every mounted menu `Ui`,
+    /// invalidating any screen whose dimensions changed.
+    pub fn sync_stock_image_sizes(
+        &mut self,
+        pack: &gemdota_assets::Pack,
+        assets: &gemdota_assets::Assets,
+        shared: Option<&crate::hydrate::PanoramaShared>,
+    ) -> Result<bool, ClientError> {
+        let mut changed = false;
+        if let Some((screen, surface)) = &mut self.boot_loading
+            && crate::hydrate::register_ui_stock_image_sizes(pack, assets, screen.ui_mut(), shared)
+        {
+            surface.invalidate(screen.ui())?;
+            changed = true;
+        }
+        if let Some((dash, surface)) = &mut self.dashboard
+            && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut dash.ui, shared)
+        {
+            surface.invalidate(&dash.ui)?;
+            changed = true;
+        }
+        if let Some((settings, surface)) = &mut self.settings
+            && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut settings.ui, shared)
+        {
+            surface.invalidate(&settings.ui)?;
+            changed = true;
+        }
+        if let Some((selection, surface)) = &mut self.selection
+            && crate::hydrate::register_ui_stock_image_sizes(
+                pack,
+                assets,
+                selection.ui_mut(),
+                shared,
+            )
+        {
+            surface.invalidate(selection.ui())?;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    pub fn present_settings(&mut self, at: Instant) -> Result<Option<&Ui>, ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(None);
+        };
+        settings
+            .ui
+            .present(UiTime::from_micros(at.nanos() / 1000))?;
+        if !settings.is_fading()? {
+            self.settings_closed_at = None;
+        }
+        Ok(Some(&settings.ui))
+    }
+
+    pub fn sync_selection_chat(&mut self, chat: &VecDeque<ChatLine>) -> Result<(), ClientError> {
+        let Some((screen, _)) = &mut self.selection else {
+            return Ok(());
+        };
+        screen.bind_chat(chat)?;
+        Ok(())
+    }
+
+    pub fn bind_selection_for_frame(
+        &mut self,
+        at: Instant,
+        lobby: LobbyView<'_>,
+    ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
+        let Some((screen, surface)) = &mut self.selection else {
+            return Ok(None);
+        };
+        screen.bind(at, lobby)?;
+        Ok(Some((screen.ui(), surface)))
+    }
+
+    pub fn bind_dashboard_for_frame(
+        &mut self,
+        at: Instant,
+        phase: Phase,
+        lobby: LobbyView<'_>,
+    ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
+        let blurs = self.blurs_dashboard();
+        let active_match = self.active_match(phase);
+        let Some((dash, surface)) = &mut self.dashboard else {
+            return Ok(None);
+        };
+        dash.set_popup_blur(blurs)?;
+        let ui_time = UiTime::from_micros(at.nanos() / 1000);
+        let recordings = self.recordings.newest.iter().take(MAX_RECORDINGS);
+        let recording_rows: Vec<RecordingRow> = recordings
+            .filter_map(|rec| {
+                let note = rec.status_note.as_deref();
+                Some(RecordingRow {
+                    label: PlayerText::new(&rec.label).ok()?,
+                    players: rec.players,
+                    capacity: rec.capacity,
+                    compatible: rec.compatible,
+                    note: note.and_then(|note| PlayerText::new(note).ok()),
+                })
+            })
+            .collect();
+        let looked_for = self.ladder_search.trim().to_lowercase();
+        let has_name = |row: &&LadderRow| {
+            let name = row.player.as_str().to_lowercase();
+            looked_for.is_empty() || name.contains(&looked_for)
+        };
+        let ladder_rows = self.ladder_rows.iter().filter(has_name);
+        let ladder_rows: Vec<LadderRow> = ladder_rows.take(MAX_LADDER_ROWS).cloned().collect();
+        let shown_accounts = profile::Shown::new(&self.accounts, &self.forms, dash.ui.locale())?;
+
+        let player_name = PlayerText::new(&self.accounts.profile().nickname)?;
+        let room = if phase == Phase::Lobby && !lobby.seats.is_empty() {
+            // Whoever is in a lobby has found the server.
+            self.direct_address = None;
+            let service = &self.accounts.service().address;
+            let address = self.dialed.as_ref().unwrap_or(service);
+            Some(self.lobbies.room(lobby, address, &player_name)?)
+        } else {
+            None
+        };
+
+        let searching = self.searching.map(|search| {
+            let secs = at
+                .since(search.since)
+                .map_or(0, |d| (d.nanos() / 1_000_000_000) as i32);
+            (search.card, secs)
+        });
+        let status_message = self
+            .status_message
+            .as_deref()
+            .and_then(|s| PlayerText::new(s).ok());
+
+        let connecting = (phase == Phase::Connecting)
+            .then(|| dash.ui.token("DotaOSS_Lobbies_Connecting").ok())
+            .flatten()
+            .and_then(|line| dash.ui.locale().get(&line));
+        let connecting = connecting.and_then(|line| {
+            let address = self.dialed.as_deref()?;
+            PlayerText::new(&format!("{line} {address}")).ok()
+        });
+        let direct_connect = self.direct_address.as_deref().map(|address| DirectConnect {
+            address,
+            has_local: self.capabilities.local_server_address.is_some(),
+            is_ready: active_match == ActiveMatchDock::Idle,
+            status: status_message.clone().or(connecting),
+            is_error: self.status_is_error,
+        });
+        let profile_tab = match self.view {
+            DashboardView::Profile(tab) => tab,
+            _ => ProfileTab::History,
+        };
+        let page = if room.is_some() {
+            MenuPage::Lobbies
+        } else {
+            self.view.page()
+        };
+        let state = DashboardState {
+            page,
+            can_back: self.history_cursor > 0,
+            can_forward: self.history_cursor + 1 < self.history.len(),
+            player_name,
+            searching,
+            allow_bots: self.allow_bots,
+            status_message,
+            status_is_error: self.status_is_error,
+            active_match,
+            lobbies: self.lobbies.listed(),
+            lobby_search: self.lobbies.search(),
+            lobby_form: self.lobbies.form(),
+            lobby_maps: self.lobbies.maps(),
+            direct_connect,
+            room: room.as_ref(),
+            profile: shown_accounts.view(&self.forms, profile_tab, &self.accounts),
+            recordings: &recording_rows,
+            recordings_on_disk: self.recordings.on_disk,
+            ladder_mode_all_pick: self.ladder_mode_all_pick,
+            ladder_filter: self.ladder_filter,
+            ladder_search: &self.ladder_search,
+            ladder_rows: &ladder_rows,
+            selected_hero: self.view.hero().map(usize::from),
+            demo_menu: self.demo_menu,
+            hero_search: &self.hero_search,
+        };
+        let effective_revision =
+            dashboard_effective_revision(self.dashboard_revision, phase, searching, lobby);
+        let showcase_tip =
+            dash.hovered_showcase_ability()
+                .and_then(|(ui_hero, ui_ability, anchor)| {
+                    let hero = HeroId(u16::try_from(ui_hero.get().checked_sub(1)?).ok()?);
+                    let ability = AbilityId(u16::try_from(ui_ability.get().checked_sub(1)?).ok()?);
+                    gemdota_engine::api::hero_ability_tooltip(
+                        &dash.ui,
+                        hero,
+                        ability,
+                        anchor,
+                        &self.dashboard_ability_icons,
+                    )
+                });
+        let tooltip = showcase_tip.or_else(|| dash.hero_card_tooltip());
+        dash.bind_tooltip(ui_time, tooltip.as_ref())?;
+        dash.bind(ui_time, &state, effective_revision)?;
+        Ok(Some((&dash.ui, surface)))
+    }
+
+    #[must_use]
+    pub fn settings_regions(&self) -> Option<&BTreeMap<String, PaintRegion>> {
+        self.settings.as_ref().map(|(_, s)| &s.regions)
+    }
+
+    #[must_use]
+    pub fn active_texture_links(&self, phase: Phase) -> &[Link<Texture>] {
+        if self.settings_open() {
+            return self
+                .settings
+                .as_ref()
+                .map_or(&[], |(_, s)| &s.texture_links);
+        }
+        if phase == Phase::Selecting {
+            return self
+                .selection
+                .as_ref()
+                .map_or(&[], |(_, s)| &s.texture_links);
+        }
+        if self.shows_dashboard(phase) {
+            return self
+                .dashboard
+                .as_ref()
+                .map_or(&[], |(_, s)| &s.texture_links);
+        }
+        &[]
+    }
+
+    #[must_use]
+    pub fn surface_publication(&self, which: MenuSurfaceKind) -> Option<&Publication> {
+        match which {
+            MenuSurfaceKind::BootLoading => self.boot_loading.as_ref().map(|(_, s)| &s.publication),
+            MenuSurfaceKind::Dashboard => self.dashboard.as_ref().map(|(_, s)| &s.publication),
+            MenuSurfaceKind::Settings => self.settings.as_ref().map(|(_, s)| &s.publication),
+            MenuSurfaceKind::Selection => self.selection.as_ref().map(|(_, s)| &s.publication),
+        }
+    }
+
+    #[must_use]
+    pub fn surface_fresh_atlas_baseline(&self, which: MenuSurfaceKind) -> bool {
+        match which {
+            MenuSurfaceKind::BootLoading => self
+                .boot_loading
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+            MenuSurfaceKind::Dashboard => self
+                .dashboard
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+            MenuSurfaceKind::Settings => self
+                .settings
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+            MenuSurfaceKind::Selection => self
+                .selection
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+        }
+    }
+
+    #[must_use]
+    pub fn surface_glyph_atlas_side(&self, which: MenuSurfaceKind) -> Option<u32> {
+        match which {
+            MenuSurfaceKind::BootLoading => self
+                .boot_loading
+                .as_ref()
+                .map(|(_, s)| s.glyph_atlas_side()),
+            MenuSurfaceKind::Dashboard => {
+                self.dashboard.as_ref().map(|(_, s)| s.glyph_atlas_side())
+            }
+            MenuSurfaceKind::Settings => self.settings.as_ref().map(|(_, s)| s.glyph_atlas_side()),
+            MenuSurfaceKind::Selection => {
+                self.selection.as_ref().map(|(_, s)| s.glyph_atlas_side())
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn surface_glyph_atlas_stats(
+        &self,
+        which: MenuSurfaceKind,
+    ) -> Option<(gemdota_engine::api::GlyphAtlasStats, u64)> {
+        match which {
+            MenuSurfaceKind::BootLoading => self
+                .boot_loading
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            MenuSurfaceKind::Dashboard => self
+                .dashboard
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            MenuSurfaceKind::Settings => self
+                .settings
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            MenuSurfaceKind::Selection => self
+                .selection
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+        }
+    }
+
+    pub fn publication(&self, phase: Phase) -> Option<&Publication> {
+        if self.settings_open() {
+            return self.settings.as_ref().map(|(_, s)| &s.publication);
+        }
+        if phase == Phase::Selecting {
+            return self.selection.as_ref().map(|(_, s)| &s.publication);
+        }
+        if self.shows_dashboard(phase) {
+            return self.dashboard.as_ref().map(|(_, s)| &s.publication);
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn clamped_frames(&self) -> u64 {
+        self.dashboard.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+            + self.settings.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+            + self.selection.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+    }
+
+    #[must_use]
+    pub fn complex_clip_fallbacks(&self) -> u64 {
+        self.dashboard
+            .as_ref()
+            .map_or(0, |(_, s)| s.complex_clip_fallbacks)
+            + self
+                .settings
+                .as_ref()
+                .map_or(0, |(_, s)| s.complex_clip_fallbacks)
+            + self
+                .selection
+                .as_ref()
+                .map_or(0, |(_, s)| s.complex_clip_fallbacks)
+    }
+
+    fn bump_dashboard_revision(&mut self) {
+        self.dashboard_revision = self.dashboard_revision.wrapping_add(1).max(1);
+    }
+
+    /// Handle keyboard input when Settings modal (or keybind listener) is active.
+    pub fn on_settings_key(
+        &mut self,
+        code: &str,
+        modifiers: crate::Modifiers,
+        down: bool,
+        keys: &mut Keys,
+        camera: &CameraRig,
+        audio: &AudioStage,
+    ) -> Result<bool, ClientError> {
+        if !self.settings_open() {
+            return Ok(false);
+        }
+        if !down {
+            return Ok(true);
+        }
+        if code == "Escape" {
+            if self.listening_key.take().is_some() {
+                if let Some((settings, _)) = &mut self.settings {
+                    settings.set_listening(None)?;
+                    settings.ui.flush();
+                }
+            } else if let Some((settings, _)) = &mut self.settings
+                && !settings.search_query().is_empty()
+            {
+                settings.set_search("")?;
+                settings.ui.set_focus(None)?;
+                settings.ui.flush();
+            } else {
+                self.open_settings(false);
+            }
+            return Ok(true);
+        }
+        if self.listening_key.is_some() {
+            let Some(chord) =
+                Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
+            else {
+                return Ok(true);
+            };
+            if let Some((_, name)) = self.listening_key.take()
+                && keys.rebind_action(&name, chord).is_err()
+            {
+                self.rebind_errors = self.rebind_errors.saturating_add(1);
+            }
+            if let Some((settings, _)) = &mut self.settings {
+                settings.set_listening(None)?;
+            }
+            self.sync_settings_values(camera, audio, keys)?;
+            return Ok(true);
+        }
+        if let Some((settings, _)) = &mut self.settings
+            && settings.search_focused()
+        {
+            match code {
+                "Enter" | "NumpadEnter" => {
+                    settings.ui.set_focus(None)?;
+                    settings.ui.flush();
+                }
+                "Backspace" => {
+                    let mut next = settings.search_query().to_owned();
+                    next.pop();
+                    settings.set_search(&next)?;
+                    settings.ui.flush();
+                }
+                _ => {
+                    if let Some(ch) = crate::w3c_printable_char(code, modifiers) {
+                        let mut next = settings.search_query().to_owned();
+                        if next.chars().count() < 64 {
+                            next.push(ch);
+                            settings.set_search(&next)?;
+                            settings.ui.flush();
+                        }
+                    }
+                }
+            }
+            return Ok(true);
+        }
+        Ok(true)
+    }
+
+    /// Handle pointer input on the Settings modal.
+    pub fn on_settings_pointer(
+        &mut self,
+        at: Instant,
+        pointer: SettingsPointer,
+        camera: &mut CameraRig,
+        audio: &mut AudioStage,
+        keys: &mut Keys,
+    ) -> Result<(), ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(());
+        };
+        let pt = settings
+            .ui
+            .viewport()
+            .point(pointer.cursor[0] as i32, pointer.cursor[1] as i32);
+        let event = match pointer.gesture {
+            Gesture::Down => PointerEvent::Down(pt),
+            Gesture::Up => PointerEvent::Up(pt),
+            Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
+        };
+        let result = settings.ui.pointer(
+            UiTime::from_micros(at.nanos() / 1000),
+            pointer.source,
+            event,
+        )?;
+        settings.follow_pointer()?;
+        let Some(action) = result.activate.and_then(|t| settings.action(t)) else {
+            return Ok(());
+        };
+        match action {
+            SettingAction::Close => {
+                self.open_settings(false);
+            }
+            SettingAction::Section(section) => {
+                settings.select(section)?;
+                settings.ui.flush();
+            }
+            SettingAction::SubSection {
+                section, target, ..
+            } => {
+                settings.select_subsection(section, target)?;
+                settings.ui.flush();
+            }
+            SettingAction::ClearSearch => {
+                settings.set_search("")?;
+                settings.ui.flush();
+            }
+            SettingAction::ApplyResolution => {
+                self.sync_settings_values(camera, audio, keys)?;
+            }
+            SettingAction::ClearKey(panel) => {
+                if let Some(field) = settings.fields().iter().find(|f| f.panel == panel).cloned() {
+                    keys.unbind_action(&field.name);
+                    self.sync_settings_values(camera, audio, keys)?;
+                }
+            }
+            SettingAction::ResetDefaults(scope) => {
+                match scope {
+                    ResetScope::Hotkeys => {
+                        keys.reset_defaults();
+                        self.settings_store.reset_hotkeys();
+                    }
+                    ResetScope::Video => {
+                        self.settings_store.reset_video();
+                        if let Some(mode) = self.capabilities.fresh_present_mode()
+                            && self.present_mode != mode
+                        {
+                            self.present_mode = mode;
+                            self.push_command(HostCommand::SetPresentMode(mode));
+                        }
+                    }
+                    ResetScope::Audio => {
+                        audio.set_gains(AudioGains::default());
+                        self.settings_store.reset_audio();
+                    }
+                }
+                self.sync_settings_values(camera, audio, keys)?;
+            }
+            SettingAction::Choose { field, option } => {
+                let entry = settings.fields().iter().find(|f| f.panel == field).cloned();
+                if let Some(entry) = entry {
+                    match &entry.kind {
+                        FieldKind::Choice(opts) => {
+                            if let Some((_, val)) = opts.iter().find(|(id, _)| *id == option) {
+                                self.settings_store
+                                    .choices
+                                    .insert(entry.name.clone(), val.clone());
+                                self.sync_settings_values(camera, audio, keys)?;
+                            }
+                        }
+                        FieldKind::DropDown => {
+                            if let Ok(opt_panel) = settings.ui.panel(option)
+                                && let Some(val) = opt_panel
+                                    .attr("value")
+                                    .or(opt_panel.name.as_deref())
+                                    .map(str::to_owned)
+                            {
+                                if entry.name == "DisplayModeDropDown" {
+                                    self.push_command(HostCommand::SetFullscreen(val != "window"));
+                                }
+                                self.settings_store.dropdowns.insert(entry.name, val);
+                            }
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            SettingAction::Change(panel) => {
+                let field = settings.fields().iter().find(|f| f.panel == panel).cloned();
+                let Some(field) = field else {
+                    return Ok(());
+                };
+                match field.kind {
+                    FieldKind::Key => {
+                        self.listening_key = Some((panel, field.name.clone()));
+                        settings.set_listening(Some(panel))?;
+                        settings.ui.flush();
+                    }
+                    FieldKind::Check => match field.name.as_str() {
+                        "VSyncToggle" => {
+                            let target = if self.present_mode.is_vsync() {
+                                self.capabilities.vsync_off_mode()
+                            } else {
+                                self.capabilities.vsync_on_mode()
+                            };
+                            if let Some(mode) = target {
+                                self.present_mode = mode;
+                                self.push_command(HostCommand::SetPresentMode(mode));
+                            }
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                        "dota_camera_edgemove" => {
+                            let next = !camera.edge_pan_enabled();
+                            camera.set_edge_pan_enabled(at, next);
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                        "dota_camera_disable_zoom" => {
+                            let next_zoom_enabled = !camera.zoom_enabled();
+                            camera.set_zoom_enabled(next_zoom_enabled);
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                        "dota_camera_hold_select_to_follow" => {
+                            let next = !camera.hold_select_to_follow();
+                            camera.set_hold_select_to_follow(next);
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                        other => {
+                            let cur = self
+                                .settings_store
+                                .bools
+                                .get(other)
+                                .copied()
+                                .unwrap_or(false);
+                            self.settings_store.bools.insert(other.to_owned(), !cur);
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                    },
+                    FieldKind::Slider { .. } => {
+                        if let Some(amount) = settings.slider_value_at(panel, pt) {
+                            let millis = amount.millis().max(0) as u32;
+                            match field.name.as_str() {
+                                "volume" => {
+                                    let mut g = audio.gains();
+                                    g.master = millis.min(1000);
+                                    audio.set_gains(g);
+                                }
+                                "snd_gamevolume" => {
+                                    let mut g = audio.gains();
+                                    g.game = millis.min(1000);
+                                    audio.set_gains(g);
+                                }
+                                "snd_musicvolume" => {
+                                    let mut g = audio.gains();
+                                    g.music = millis.min(1000);
+                                    audio.set_gains(g);
+                                }
+                                "snd_voipvolume" | "snd_gamevoicevolume" => {
+                                    let mut g = audio.gains();
+                                    g.voice = millis.min(1000);
+                                    audio.set_gains(g);
+                                }
+                                "dota_camera_speed" => {
+                                    let speed_int = (millis / 1000).clamp(2000, 8000) as i32;
+                                    camera.set_pan_speed(at, Fixed::from_int(speed_int));
+                                }
+                                other => {
+                                    self.settings_store.sliders.insert(other.to_owned(), amount);
+                                }
+                            }
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                    }
+                    FieldKind::Choice(_) | FieldKind::DropDown => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Type into the text entry that has the focus, if one has.
+    fn type_text(&mut self, code: &str, modifiers: crate::Modifiers, down: bool) -> bool {
+        let Some((dash, _)) = &self.dashboard else {
+            return false;
+        };
+        let focused = dash.ui.focused().and_then(|id| dash.ui.panel(id).ok());
+        let Some(name) = focused.and_then(|panel| panel.name.clone()) else {
+            return false;
+        };
+        let Some((text, capacity)) = self.typed_text(&name) else {
+            return false;
+        };
+        if !down {
+            return true;
+        }
+        match code {
+            "Escape" | "Enter" | "NumpadEnter" => {
+                if let Some((dash, _)) = &mut self.dashboard {
+                    let cleared = dash.ui.set_focus(None);
+                    debug_assert!(cleared.is_ok(), "clearing dashboard focus cannot fail");
+                    dash.ui.flush();
+                }
+            }
+            "Backspace" => {
+                text.pop();
+            }
+            _ => match crate::w3c_printable_char(code, modifiers) {
+                Some(letter) if text.chars().count() < capacity => text.push(letter),
+                _ => return true,
+            },
+        }
+        self.bump_dashboard_revision();
+        true
+    }
+
+    /// Handle keyboard input on focused Dashboard text entries and
+    /// stock `DOTAHeroGridNew` type-to-search / `DOTAHeroPageNewV2` Escape navigation.
+    pub fn on_dashboard_key(
+        &mut self,
+        phase: Phase,
+        code: &str,
+        modifiers: crate::Modifiers,
+        down: bool,
+    ) -> bool {
+        if !self.shows_dashboard(phase) {
+            return false;
+        }
+        if self.type_text(code, modifiers, down)
+            || self.on_lobby_key(phase, code, down)
+            || self.on_account_key(code, down)
+        {
+            return true;
+        }
+        let Some((dash, _)) = &mut self.dashboard else {
+            return false;
+        };
+        if let Some(above) = self.view.above() {
+            if code != "Escape" {
+                return false;
+            }
+            if !down {
+                return true;
+            }
+            if self.demo_menu.is_open {
+                self.demo_menu.is_open = false;
+                self.bump_dashboard_revision();
+            } else if dash.hero_fullscreen() {
+                dash.set_hero_fullscreen(false);
+                self.bump_dashboard_revision();
+            } else {
+                self.navigate_up(above);
+            }
+            return true;
+        }
+        if self.view != DashboardView::Heroes {
+            return false;
+        }
+        // Stock DOTAHeroGridNew type-to-search on the Heroes grid page.
+        match code {
+            "Escape" if !self.hero_search.is_empty() => {
+                if down {
+                    self.hero_search.clear();
+                    self.bump_dashboard_revision();
+                }
+                true
+            }
+            "Backspace" if !self.hero_search.is_empty() => {
+                if down {
+                    self.hero_search.pop();
+                    self.bump_dashboard_revision();
+                }
+                true
+            }
+            _ => {
+                if let Some(ch) = crate::w3c_printable_char(code, modifiers)
+                    && (ch.is_ascii_alphanumeric() || ch == ' ' || ch == '-')
+                {
+                    if down && self.hero_search.chars().count() < 32 {
+                        self.hero_search.push(ch);
+                        self.bump_dashboard_revision();
+                    }
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    /// Handle pointer input on the 5-page custom Panorama Dashboard.
+    pub fn on_dashboard_pointer(
+        &mut self,
+        at: Instant,
+        phase: Phase,
+        source: Pointer,
+        gesture: Gesture,
+        cursor: [u32; 2],
+    ) -> Result<DashboardOutcome, ClientError> {
+        let Some((dash, _)) = &mut self.dashboard else {
+            return Ok(DashboardOutcome::None);
+        };
+        let pt = dash.ui.viewport().point(cursor[0] as i32, cursor[1] as i32);
+        let event = match gesture {
+            Gesture::Down => PointerEvent::Down(pt),
+            Gesture::Up => PointerEvent::Up(pt),
+            Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
+        };
+        // A click beside the menu of the maps closes it, whatever else it does.
+        if self.demo_menu.is_open && gesture == Gesture::Down && !dash.is_on_demo_menu(pt) {
+            self.demo_menu.is_open = false;
+            self.dashboard_revision = self.dashboard_revision.wrapping_add(1);
+        }
+        let shown = dash.lobby_choice()?;
+        let result = dash
+            .ui
+            .pointer(UiTime::from_micros(at.nanos() / 1000), source, event)?;
+        let action = result.activate.and_then(|t| dash.action(t));
+        let chosen = dash.lobby_choice()?;
+        if chosen != shown {
+            self.sync_lobby_choice(chosen);
+        }
+        let Some(action) = action else {
+            return Ok(DashboardOutcome::None);
+        };
+        let match_locked = match self.active_match(phase) {
+            ActiveMatchDock::Running => self.dashboard_over_match,
+            ActiveMatchDock::Disconnected => true,
+            ActiveMatchDock::Idle => false,
+        };
+        if match_locked
+            && matches!(
+                action,
+                MenuAction::FindOrCancel(_)
+                    | MenuAction::DemoHero
+                    | MenuAction::JoinLocalServer
+                    | MenuAction::DirectJoin
+                    | MenuAction::CreateLobby
+                    | MenuAction::WatchRecording(_)
+                    | MenuAction::OpenReplay
+            )
+        {
+            return Ok(DashboardOutcome::None);
+        }
+        match action {
+            MenuAction::OpenPage(page) => {
+                let hero = self.view.hero().unwrap_or_default();
+                self.set_dashboard_view(match page {
+                    MenuPage::Home => DashboardView::Home,
+                    MenuPage::Heroes => DashboardView::Heroes,
+                    MenuPage::Hero => DashboardView::Hero(hero),
+                    MenuPage::HeroAbout => DashboardView::HeroAbout(hero),
+                    MenuPage::Lobbies => DashboardView::Lobbies,
+                    MenuPage::Ladder => DashboardView::Ladder,
+                    MenuPage::Watch => DashboardView::Watch,
+                    MenuPage::Profile => DashboardView::Profile(ProfileTab::History),
+                });
+            }
+            MenuAction::Back => self.navigate_back(),
+            MenuAction::Forward => self.navigate_forward(),
+            MenuAction::Settings => {
+                if self.settings.is_some() {
+                    self.open_settings(true);
+                }
+                return Ok(DashboardOutcome::OpenSettings);
+            }
+            MenuAction::Quit => {
+                if self.capabilities.can_quit {
+                    self.push_command(HostCommand::Quit);
+                }
+            }
+            MenuAction::FindOrCancel(card) => {
+                if self.searching.is_some_and(|search| search.card == card) {
+                    self.searching = None;
+                    self.status_message = None;
+                    self.status_is_error = false;
+                    self.bump_dashboard_revision();
+                    self.push_command(HostCommand::Disconnect);
+                    return Ok(DashboardOutcome::ResetOffline);
+                }
+                self.searching = Some(Search {
+                    card,
+                    allows_bots: self.allow_bots[card.index()],
+                    since: at,
+                });
+                self.status_message = None;
+                self.status_is_error = false;
+                return Ok(self.connect_to(self.accounts.service().address.clone()));
+            }
+            MenuAction::ToggleAllowBots(card) => {
+                self.allow_bots[card.index()] ^= true;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::SelectHero(idx) => self.set_dashboard_view(DashboardView::Hero(idx)),
+            MenuAction::ToggleHeroFilter(filter) => {
+                if let Some((dash, _)) = &mut self.dashboard {
+                    dash.toggle_hero_filter(filter);
+                }
+                self.bump_dashboard_revision();
+            }
+            MenuAction::HeroShowcaseToggleFullscreen => {
+                if let Some((dash, _)) = &mut self.dashboard {
+                    dash.toggle_hero_fullscreen();
+                }
+                self.bump_dashboard_revision();
+            }
+            MenuAction::HeroShowcasePrev => self.turn_to_hero(false),
+            MenuAction::HeroShowcaseNext => self.turn_to_hero(true),
+            MenuAction::DemoHero => {
+                let hero = self.preferred_hero_id();
+                self.status_message = None;
+                self.status_is_error = false;
+                self.demo_menu.is_open = false;
+                self.bump_dashboard_revision();
+                return Ok(DashboardOutcome::LaunchDemo {
+                    hero,
+                    map: self.demo_menu.map,
+                });
+            }
+            MenuAction::ToggleDemoMenu => {
+                self.demo_menu.is_open ^= true;
+                self.bump_dashboard_revision();
+            }
+            // The game leaves the menu open, so that a player sees what is chosen now.
+            MenuAction::ChooseDemoMap(map) => {
+                self.demo_menu.map = map;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::JoinLocalServer => {
+                if let Some(address) = self.capabilities.local_server_address.clone() {
+                    self.searching = None;
+                    return Ok(self.connect_to(address));
+                }
+            }
+            MenuAction::DirectJoin => {
+                let address = self.direct_address.as_deref().unwrap_or_default().trim();
+                if !address.is_empty() {
+                    let address = address.to_owned();
+                    self.searching = None;
+                    return Ok(self.connect_to(address));
+                }
+            }
+            MenuAction::OpenDirectConnect => {
+                self.status_message = None;
+                self.status_is_error = false;
+                self.direct_address = Some(self.server_address().to_owned());
+                self.bump_dashboard_revision();
+            }
+            MenuAction::CloseDirectConnect => {
+                if self.close_direct_connect(phase) {
+                    return Ok(DashboardOutcome::ResetOffline);
+                }
+            }
+            MenuAction::CreateLobby
+            | MenuAction::EditLobby
+            | MenuAction::CloseLobbyForm
+            | MenuAction::SubmitLobby
+            | MenuAction::HidePassword
+            | MenuAction::ToggleCheats
+            | MenuAction::ToggleBots
+            | MenuAction::ToggleAdvanced
+            | MenuAction::Seat(_)
+            | MenuAction::SwapTeams
+            | MenuAction::StartLobby => {
+                self.status_message = None;
+                self.status_is_error = false;
+                let outcome = self.on_lobby_action(action);
+                if action == MenuAction::CreateLobby && phase != Phase::Offline {
+                    // Whoever makes a lobby no longer waits for the server of another.
+                    self.searching = None;
+                    self.push_command(HostCommand::Disconnect);
+                    return Ok(DashboardOutcome::ResetOffline);
+                }
+                return Ok(outcome);
+            }
+            MenuAction::RefreshLobbies => {
+                self.bump_dashboard_revision();
+            }
+            MenuAction::RefreshRecordings => {
+                self.bump_dashboard_revision();
+                self.push_command(HostCommand::RefreshRecordings);
+            }
+            MenuAction::OpenReplay => {
+                self.status_message = None;
+                self.status_is_error = false;
+                self.bump_dashboard_revision();
+                self.push_command(HostCommand::ChooseRecording);
+            }
+            MenuAction::ProfileTab(tab) => {
+                self.set_dashboard_view(DashboardView::Profile(tab));
+            }
+            MenuAction::Accounts(action) => return Ok(self.on_accounts_action(action)),
+            MenuAction::WatchRecording(idx) => {
+                if let Some(rec) = self.recordings.newest.get(usize::from(idx)).cloned() {
+                    if !rec.compatible {
+                        self.set_notice(
+                            rec.status_note
+                                .unwrap_or_else(|| "Recorded with a different build".to_owned()),
+                            true,
+                        );
+                    } else if !self.capabilities.can_open_local_recordings {
+                        self.set_notice(
+                            "Local recordings require the native desktop host or in-browser file upload.",
+                            true,
+                        );
+                    } else {
+                        self.status_message = None;
+                        self.status_is_error = false;
+                        self.bump_dashboard_revision();
+                        self.push_command(HostCommand::OpenRecording {
+                            path: rec.path,
+                            perspective: self.recording_perspective,
+                        });
+                    }
+                }
+            }
+            MenuAction::LadderMode(all_pick) => {
+                self.ladder_mode_all_pick = all_pick;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::LadderFilter(filter) => {
+                self.ladder_filter = filter;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::Leave | MenuAction::DisconnectMatch | MenuAction::AbandonMatch => {
+                self.searching = None;
+                self.status_message = None;
+                self.status_is_error = false;
+                self.set_dashboard_view(if action == MenuAction::Leave {
+                    DashboardView::Lobbies
+                } else {
+                    DashboardView::Home
+                });
+                let held = self.held_seat.as_ref().map(HeldSeat::key);
+                if action == MenuAction::AbandonMatch
+                    && let Some(seat) = self.let_go_of_seat(held)
+                {
+                    self.push_command(HostCommand::GiveUpSeat(seat));
+                }
+                self.push_command(HostCommand::Disconnect);
+                if matches!(phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
+                    return Ok(DashboardOutcome::LeaveAndDisconnect);
+                }
+                return Ok(DashboardOutcome::ResetOffline);
+            }
+            MenuAction::ReturnToGame => {
+                self.set_dashboard_over_match(false);
+                return Ok(DashboardOutcome::ReturnToGame);
+            }
+            MenuAction::ReconnectMatch => {
+                let Some(seat) = self.held_seat.clone() else {
+                    return Ok(self.connect_to(self.server_address().to_owned()));
+                };
+                self.dial(seat.address().to_owned(), seat.name().to_owned());
+                return Ok(DashboardOutcome::Rejoin(seat));
+            }
+        }
+        Ok(DashboardOutcome::None)
+    }
+
+    /// Have the host connect to a server.
+    fn dial(&mut self, address: String, name: String) {
+        self.status_message = None;
+        self.status_is_error = false;
+        self.bump_dashboard_revision();
+        self.dialed = Some(address.clone());
+        self.push_command(HostCommand::Connect {
+            address,
+            name,
+            role: Role::Player,
+        });
+    }
+
+    fn connect_to(&mut self, address: String) -> DashboardOutcome {
+        let name = self.player_name().to_owned();
+        self.dial(address, name.clone());
+        DashboardOutcome::ResetAndConnect {
+            name,
+            role: Role::Player,
+        }
+    }
+
+    pub fn pointer_selection(
+        &mut self,
+        at: Instant,
+        lobby: LobbyView<'_>,
+        source: Pointer,
+        gesture: Gesture,
+        cursor: [u32; 2],
+    ) -> Result<Option<Input>, ClientError> {
+        let Some((screen, _)) = self.selection.as_mut() else {
+            return Ok(None);
+        };
+        let pt = screen
+            .ui()
+            .viewport()
+            .point(cursor[0] as i32, cursor[1] as i32);
+        let event = match gesture {
+            Gesture::Down => PointerEvent::Down(pt),
+            Gesture::Up => PointerEvent::Up(pt),
+            Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
+        };
+        match screen.pointer(at, lobby, source, event)? {
+            Some(SelectionAction::Submit(input)) => Ok(Some(input)),
+            Some(SelectionAction::Settings) => {
+                if self.settings.is_some() {
+                    self.open_settings(true);
+                } else {
+                    self.pending_settings_open = true;
+                }
+                Ok(None)
+            }
+            Some(SelectionAction::Dashboard) => {
+                self.set_dashboard_view(DashboardView::Home);
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Bind and refresh the explicit menu surface (`Settings`, `Selection`, or `Dashboard`)
+    /// so held transitions can keep presenting the previous ready surface even after `phase`
+    /// has moved on.
+    pub fn bind_surface_for_frame(
+        &mut self,
+        which: MenuSurfaceKind,
+        at: Instant,
+        phase: Phase,
+        lobby: LobbyView<'_>,
+    ) -> Result<bool, ClientError> {
+        match which {
+            MenuSurfaceKind::BootLoading => {
+                let Some((screen, _)) = &mut self.boot_loading else {
+                    return Ok(false);
+                };
+                if let Some((compiled, total)) = self.shader_loading {
+                    screen.sync(LoadingProgress::Shaders(compiled, total))?;
+                }
+                screen
+                    .ui_mut()
+                    .present(UiTime::from_micros(at.nanos() / 1000))?;
+                Ok(true)
+            }
+            MenuSurfaceKind::Settings => {
+                let Some((settings, _)) = &mut self.settings else {
+                    return Ok(false);
+                };
+                settings
+                    .ui
+                    .present(UiTime::from_micros(at.nanos() / 1000))?;
+                Ok(true)
+            }
+            MenuSurfaceKind::Selection => Ok(self.bind_selection_for_frame(at, lobby)?.is_some()),
+            MenuSurfaceKind::Dashboard => {
+                Ok(self.bind_dashboard_for_frame(at, phase, lobby)?.is_some())
+            }
+        }
+    }
+
+    pub fn refresh_bound_surface(
+        &mut self,
+        which: MenuSurfaceKind,
+        page_keys: &[ResidencyKey],
+        available: OffscreenAvailability,
+    ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
+        match which {
+            MenuSurfaceKind::BootLoading => {
+                let Some((screen, surface)) = &mut self.boot_loading else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+            MenuSurfaceKind::Settings => {
+                let Some((settings, surface)) = &mut self.settings else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+            MenuSurfaceKind::Selection => {
+                let Some((screen, surface)) = &mut self.selection else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+            MenuSurfaceKind::Dashboard => {
+                let Some((dash, surface)) = &mut self.dashboard else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+        }
+    }
+
+    pub fn bind_and_refresh_surface(
+        &mut self,
+        which: MenuSurfaceKind,
+        at: Instant,
+        phase: Phase,
+        lobby: LobbyView<'_>,
+        page_keys: &[ResidencyKey],
+        available: OffscreenAvailability,
+    ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
+        if !self.bind_surface_for_frame(which, at, phase, lobby)? {
+            return Ok(None);
+        }
+        self.refresh_bound_surface(which, page_keys, available)
+    }
+}
+
+/// Explicit menu surface selector for [`MenuStage::bind_surface_for_frame`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuSurfaceKind {
+    BootLoading,
+    Dashboard,
+    Settings,
+    Selection,
+}
+
+fn dashboard_effective_revision(
+    base: u64,
+    phase: Phase,
+    searching: Option<(QueueCard, i32)>,
+    lobby: LobbyView<'_>,
+) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&base.to_le_bytes());
+    let phase_tag: u8 = match phase {
+        Phase::Offline => 1,
+        Phase::Connecting => 2,
+        Phase::Lobby => 3,
+        Phase::Selecting => 4,
+        Phase::Starting => 5,
+        Phase::Playing => 6,
+        Phase::Ended(_) => 7,
+        Phase::Disconnected => 8,
+    };
+    mix(&[phase_tag]);
+    if let Some((card, secs)) = searching {
+        mix(&[1, card.index() as u8]);
+        mix(&secs.to_le_bytes());
+    } else {
+        mix(&[0]);
+    }
+    mix(&[u8::from(lobby.same_heroes)]);
+    mix(&[lobby.slot.map_or(u8::MAX, SlotId::index)]);
+    mix(&(lobby.seats.len() as u32).to_le_bytes());
+    for seat in lobby.seats {
+        mix(&[
+            seat.slot.index(),
+            match seat.team {
+                dotaoss_proto::Team::Radiant => 1,
+                dotaoss_proto::Team::Dire => 2,
+                _ => 0,
+            },
+            match seat.role {
+                Some(Role::Player) => 1,
+                Some(Role::Bot) => 2,
+                Some(Role::Spectator) => 3,
+                Some(Role::Referee) => 4,
+                None => 0,
+            },
+            u8::from(seat.ready),
+        ]);
+        mix(&seat.hero.map_or(u16::MAX, |h| h.0).to_le_bytes());
+        mix(&(seat.name.len() as u32).to_le_bytes());
+        mix(seat.name.as_bytes());
+    }
+    let pick_tag: u8 = match lobby.pick {
+        dotaoss_proto::PickPhase::Waiting => 0,
+        dotaoss_proto::PickPhase::Selecting { .. } => 1,
+        dotaoss_proto::PickPhase::CaptainsMode(_) => 2,
+        dotaoss_proto::PickPhase::Tactical { .. } => 3,
+        dotaoss_proto::PickPhase::Late { .. } => 4,
+        dotaoss_proto::PickPhase::AbilityDraft(_) => 5,
+    };
+    mix(&[pick_tag]);
+    hash.max(1)
+}

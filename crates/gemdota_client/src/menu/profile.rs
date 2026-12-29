@@ -1,0 +1,670 @@
+//! What a player types and chooses among the services and the profiles, and what a service is asked for.
+use super::{
+    ClientError, DashboardOutcome, HostCommand, MenuStage,
+    accounts::{
+        Accounts, Capabilities, MAX_ADDRESS, MAX_SERVICE_NAME, PlayedMatch, PlayedMode, Profile,
+        Refusal, Service, ServiceType, is_address, is_service_name,
+    },
+    avatar::{self, Avatar},
+};
+use crate::Client;
+use dotaoss_proto::RulePreset;
+use gemdota_draw::FilmPicture;
+use gemdota_engine::api::{Instant, Outcome, Phase};
+use gemdota_ui::{
+    Image, LocalMoment, Locale, PlayerText,
+    hud::HeroId,
+    menu::{
+        AccountsAction, MAX_PROFILES, MatchRow, ProfileForm, ProfileRow, ProfileTab, ProfileView,
+        Removal, ServiceForm, ServiceRow, ServiceTypeRow,
+    },
+};
+use std::fmt;
+
+/// The cell of the picture that is chosen in the form. Those before it are the profiles'.
+const FORM_CELL: usize = MAX_PROFILES;
+const _: () = assert!(FORM_CELL < avatar::CELLS);
+
+/// What must not be told: no log and no message has it, and the menu learns how long it is.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// How many letters it has.
+    fn length(&self) -> usize {
+        self.0.chars().count()
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Secret")
+    }
+}
+
+/// What a player asks of a service with accounts. Every text in it is one that the service takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountRequest {
+    Register { login: String, password: Secret },
+    LogIn { login: String, password: Secret },
+    ChangeNickname(String),
+    ChangePassword { current: Secret, new: Secret },
+    SetAvatar(Avatar),
+    RemoveAvatar,
+    DeleteAccount { password: Secret },
+}
+
+#[derive(Debug)]
+struct ServiceDraft {
+    /// The place of the service that it changes, if it is no new one.
+    place: Option<usize>,
+    service: Service,
+    problem: Option<&'static str>,
+    /// The names of the profiles that the problem is about.
+    conflict: String,
+}
+
+struct ProfileDraft {
+    place: Option<usize>,
+    profile: Profile,
+    password: Secret,
+    new_password: Secret,
+    problem: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Service(usize),
+    Profile(usize),
+}
+
+/// The forms that are open beside the lists.
+#[derive(Default)]
+pub(super) struct Forms {
+    service: Option<ServiceDraft>,
+    profile: Option<ProfileDraft>,
+    /// The entry whose removal was asked for once.
+    leaving: Option<Entry>,
+    notice: Option<&'static str>,
+}
+
+/// What the page of the player shows, in the words of the menu.
+pub(super) struct Shown {
+    services: Vec<ServiceRow>,
+    profiles: Vec<ProfileRow>,
+    matches: Vec<MatchRow>,
+    avatar: Option<Image>,
+}
+
+const SERVICE_TYPES: [ServiceTypeRow; ServiceType::ALL.len()] = {
+    let mut rows = [ServiceTypeRow {
+        name: "",
+        offers: "",
+    }; ServiceType::ALL.len()];
+    let mut n = 0;
+    while n < rows.len() {
+        rows[n] = ServiceTypeRow {
+            name: ServiceType::ALL[n].name(),
+            offers: ServiceType::ALL[n].offers(),
+        };
+        n += 1;
+    }
+    rows
+};
+
+fn named<'a>(nicknames: impl Iterator<Item = &'a str>) -> String {
+    nicknames.collect::<Vec<_>>().join(", ")
+}
+
+fn hero_id(key: &str) -> Option<HeroId> {
+    let hero = dotaoss_core::HEROES.iter().find(|hero| hero.key == key)?;
+    HeroId::new(u32::from(hero.id.0) + 1)
+}
+
+impl Shown {
+    pub(super) fn new(
+        accounts: &Accounts,
+        forms: &Forms,
+        locale: &Locale,
+    ) -> Result<Self, ClientError> {
+        let removal = |entry: Entry, can_go: bool| match can_go {
+            true if forms.leaving == Some(entry) => Removal::Asked,
+            true => Removal::Offered,
+            false => Removal::Refused,
+        };
+        let services = accounts.services().iter().enumerate();
+        let services = services.map(|(place, service)| {
+            let kind = ServiceType::ALL
+                .iter()
+                .position(|kind| *kind == service.kind);
+            Ok(ServiceRow {
+                name: PlayerText::new(&service.name)?,
+                address: PlayerText::new(&service.address)?,
+                kind: kind.unwrap_or(0),
+                is_active: accounts.profile().service == place,
+                removal: removal(
+                    Entry::Service(place),
+                    accounts.users(place).next().is_none(),
+                ),
+                users: PlayerText::new(&named(accounts.users(place)))?,
+            })
+        });
+        let services = services.collect::<Result<Vec<_>, ClientError>>()?;
+        let profiles = accounts.profiles().iter().enumerate();
+        let profiles = profiles.map(|(place, profile)| {
+            let login = (!profile.login.is_empty()).then(|| PlayerText::new(&profile.login));
+            Ok(ProfileRow {
+                nickname: PlayerText::new(&profile.nickname)?,
+                login: login.transpose()?,
+                service: PlayerText::new(&accounts.services()[profile.service].name)?,
+                avatar: profile.avatar.as_ref().and_then(|_| avatar::image(place)),
+                is_active: accounts.active() == place,
+                removal: removal(Entry::Profile(place), accounts.can_remove_profile()),
+            })
+        });
+        let profiles: Vec<ProfileRow> = profiles.collect::<Result<_, ClientError>>()?;
+        let played = accounts.profile().played.iter();
+        let matches = played.filter_map(|played| {
+            Some(MatchRow {
+                hero: hero_id(&played.hero),
+                is_won: played.is_won,
+                ended: played.ended,
+                seconds: played.seconds,
+                mode: locale.token(played.mode.token()).ok()?,
+            })
+        });
+        let avatar = profiles
+            .get(accounts.active())
+            .and_then(|profile| profile.avatar.clone());
+        Ok(Self {
+            matches: matches.collect(),
+            avatar,
+            services,
+            profiles,
+        })
+    }
+
+    pub(super) fn view<'a>(
+        &'a self,
+        forms: &'a Forms,
+        tab: ProfileTab,
+        accounts: &Accounts,
+    ) -> ProfileView<'a> {
+        let service_form = forms.service.as_ref().map(|draft| ServiceForm {
+            is_new: draft.place.is_none(),
+            kind: ServiceType::ALL
+                .iter()
+                .position(|kind| *kind == draft.service.kind)
+                .unwrap_or(0),
+            name: &draft.service.name,
+            address: &draft.service.address,
+            problem: draft.problem,
+            conflict: &draft.conflict,
+        });
+        let profile_form = forms.profile.as_ref().map(|draft| {
+            let profile = &draft.profile;
+            let knows = accounts.services()[profile.service].kind.capabilities();
+            ProfileForm {
+                is_new: draft.place.is_none(),
+                service: profile.service,
+                nickname: &profile.nickname,
+                login: knows.login.map(|_| profile.login.as_str()),
+                passwords: knows
+                    .password
+                    .map(|_| [&draft.password, &draft.new_password].map(Secret::length)),
+                has_avatar: knows.has_avatar,
+                avatar: (profile.avatar.as_ref()).and_then(|_| avatar::image(FORM_CELL)),
+                problem: draft.problem,
+            }
+        });
+        ProfileView {
+            tab,
+            avatar: self.avatar.clone(),
+            matches: &self.matches,
+            service_types: &SERVICE_TYPES,
+            services: &self.services,
+            service_form,
+            profiles: &self.profiles,
+            profile_form,
+            notice: forms.notice,
+        }
+    }
+}
+
+impl ProfileDraft {
+    fn knows(&self, accounts: &Accounts) -> Capabilities {
+        accounts.services()[self.profile.service]
+            .kind
+            .capabilities()
+    }
+
+    /// The line of the language about the first thing that the service would not take of who asks it for
+    /// something.
+    fn fault(&self, accounts: &Accounts) -> Option<&'static str> {
+        let knows = self.knows(accounts);
+        if !knows.nickname.admits(&self.profile.nickname) {
+            return Some(knows.nickname.fault);
+        }
+        let rule = knows.login.filter(|rule| !rule.admits(&self.profile.login));
+        rule.map(|rule| rule.fault)
+    }
+
+    fn secret(&self, accounts: &Accounts, typed: &Secret) -> Result<Secret, &'static str> {
+        match self.knows(accounts).password {
+            Some(rule) if rule.admits(typed.expose()) => Ok(typed.clone()),
+            Some(rule) => Err(rule.fault),
+            None => Err("DotaOSS_Accounts_Unreachable"),
+        }
+    }
+}
+
+impl MenuStage {
+    #[must_use]
+    pub fn accounts(&self) -> &Accounts {
+        &self.accounts
+    }
+
+    /// Go on with the services and the profiles that a process or a page before this one has kept.
+    /// Nothing is taken of a text that is damaged.
+    pub fn restore_accounts(&mut self, text: &str) -> bool {
+        let known = Accounts::from_text(text);
+        let is_known = known.is_some();
+        if let Some(known) = known {
+            self.accounts = known;
+            self.bump_dashboard_revision();
+        }
+        is_known
+    }
+
+    /// Have the host keep the services and the profiles as they are now.
+    fn keep_accounts(&mut self) {
+        let text = self.accounts.to_text();
+        // The next start would drop what it cannot read, all of it, and it takes the place of what it can.
+        if Accounts::from_text(&text).as_ref() == Some(&self.accounts) {
+            self.push_command(HostCommand::KeepAccounts(text));
+        } else {
+            tracing::error!("accounts are not kept: what is written of them cannot be read");
+        }
+        self.bump_dashboard_revision();
+    }
+
+    /// Write down a match that this player has just played to its end.
+    pub(crate) fn remember_match(&mut self, played: PlayedMatch) {
+        self.accounts.remember(played);
+        self.keep_accounts();
+    }
+
+    /// The local time, for hosts that know it.
+    pub fn set_local_clock(&mut self, clock: fn() -> LocalMoment) {
+        self.local_clock = Some(clock);
+    }
+
+    pub(crate) fn local_time(&self) -> Option<LocalMoment> {
+        self.local_clock.map(|clock| clock())
+    }
+
+    /// Every avatar that the menu shows, in one picture. It is made anew when the menu has changed.
+    pub(crate) fn avatars(&mut self) -> Option<FilmPicture> {
+        let revision = self.dashboard_revision;
+        if self.avatar_sheet.0 != revision {
+            self.avatar_sheet = (revision, self.draw_avatars());
+        }
+        self.avatar_sheet.1.clone()
+    }
+
+    fn draw_avatars(&self) -> Option<FilmPicture> {
+        let profiles = self.accounts.profiles().iter().enumerate();
+        let kept = profiles.filter_map(|(cell, profile)| Some((cell, profile.avatar.as_ref()?)));
+        let draft = self.forms.profile.as_ref();
+        let chosen = draft.and_then(|draft| Some((FORM_CELL, draft.profile.avatar.as_ref()?)));
+        let shown: Vec<_> = kept.chain(chosen).collect();
+        (!shown.is_empty()).then(|| avatar::sheet(shown.into_iter()))
+    }
+
+    /// Whether a form is open that takes a picture.
+    #[must_use]
+    pub fn wants_avatar(&self) -> bool {
+        let draft = self.forms.profile.as_ref();
+        draft.is_some_and(|draft| draft.knows(&self.accounts).has_avatar)
+    }
+
+    /// The host has read the picture that the player chose for an avatar.
+    pub fn on_avatar_chosen(&mut self, bytes: &[u8]) {
+        let accounts = &self.accounts;
+        let draft = self.forms.profile.as_mut();
+        if let Some(draft) = draft.filter(|draft| draft.knows(accounts).has_avatar) {
+            let avatar = Avatar::from_picture(bytes);
+            draft.problem = avatar.is_none().then_some("DotaOSS_Accounts_BadAvatar");
+            draft.profile.avatar = avatar.or(draft.profile.avatar.take());
+            self.bump_dashboard_revision();
+        }
+    }
+
+    /// The host cannot do what a service was asked for.
+    pub fn on_service_unreachable(&mut self) {
+        self.forms.notice = Some("DotaOSS_Accounts_Unreachable");
+        self.bump_dashboard_revision();
+    }
+
+    fn ask_service(&mut self, service: usize, request: AccountRequest) {
+        let Service { kind, address, .. } = &self.accounts.services()[service];
+        let (kind, address) = (*kind, address.clone());
+        self.push_command(HostCommand::AskService {
+            kind,
+            address,
+            request,
+        });
+    }
+
+    /// What is typed in the field of that name, and how long it can get.
+    pub(super) fn account_field(&mut self, name: &str) -> Option<(&mut String, usize)> {
+        let accounts = &self.accounts;
+        match name {
+            "ServiceName" => {
+                let draft = self.forms.service.as_mut()?;
+                Some((&mut draft.service.name, MAX_SERVICE_NAME))
+            }
+            "ServiceAddress" => {
+                let draft = self.forms.service.as_mut()?;
+                Some((&mut draft.service.address, MAX_ADDRESS))
+            }
+            _ => {
+                let draft = self.forms.profile.as_mut()?;
+                let knows = draft.knows(accounts);
+                match name {
+                    "NicknameEntry" => {
+                        Some((&mut draft.profile.nickname, knows.nickname.longest()))
+                    }
+                    "LoginEntry" => Some((&mut draft.profile.login, knows.login?.longest())),
+                    "PasswordEntry" => Some((&mut draft.password.0, knows.password?.longest())),
+                    "NewPasswordEntry" => {
+                        Some((&mut draft.new_password.0, knows.password?.longest()))
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Whether a form took the key: Escape closes it.
+    pub(super) fn on_account_key(&mut self, code: &str, down: bool) -> bool {
+        let is_up = self.view.shows_forms()
+            && (self.forms.service.is_some() || self.forms.profile.is_some());
+        let closes = is_up && code == "Escape";
+        if closes && down {
+            self.close_account_forms();
+        }
+        closes
+    }
+
+    /// What was typed does not outlive the page on which it was.
+    pub(super) fn close_account_forms(&mut self) {
+        self.forms = Forms::default();
+        self.bump_dashboard_revision();
+    }
+
+    pub(super) fn on_accounts_action(&mut self, action: AccountsAction) -> DashboardOutcome {
+        let leaving = self.forms.leaving.take();
+        self.forms.notice = None;
+        match action {
+            AccountsAction::AddService => self.open_service(None),
+            AccountsAction::EditService(place) => self.open_service(Some(place.into())),
+            AccountsAction::UseService(place) => {
+                if self.accounts.use_service(place.into()) {
+                    self.keep_accounts();
+                }
+            }
+            AccountsAction::RemoveService(place) => {
+                let entry = Entry::Service(place.into());
+                self.remove(entry, leaving);
+            }
+            AccountsAction::ChooseServiceType(kind) => {
+                let kind = ServiceType::ALL.get(usize::from(kind));
+                if let Some((draft, &kind)) = self.forms.service.as_mut().zip(kind) {
+                    draft.service.kind = kind;
+                    draft.problem = None;
+                    draft.conflict.clear();
+                }
+            }
+            AccountsAction::SaveService => self.save_service(),
+            AccountsAction::CancelService => self.forms.service = None,
+            AccountsAction::AddProfile => self.open_profile(None),
+            AccountsAction::EditProfile(place) => self.open_profile(Some(place.into())),
+            AccountsAction::UseProfile(place) => {
+                if self.accounts.use_profile(place.into()) {
+                    self.keep_accounts();
+                }
+            }
+            AccountsAction::RemoveProfile(place) => {
+                let entry = Entry::Profile(place.into());
+                self.remove(entry, leaving);
+            }
+            AccountsAction::ChooseService(service) => {
+                let service = usize::from(service);
+                let is_there = service < self.accounts.services().len();
+                if let Some(draft) = self.forms.profile.as_mut().filter(|_| is_there) {
+                    draft.profile.service = service;
+                    draft.problem = None;
+                }
+            }
+            AccountsAction::ChooseAvatar => self.push_command(HostCommand::ChooseAvatar),
+            AccountsAction::RemoveAvatar => {
+                if let Some(draft) = &mut self.forms.profile {
+                    draft.profile.avatar = None;
+                }
+            }
+            AccountsAction::SaveProfile => self.save_profile(),
+            AccountsAction::CancelProfile => self.forms.profile = None,
+            AccountsAction::LogIn
+            | AccountsAction::Register
+            | AccountsAction::ChangePassword
+            | AccountsAction::DeleteAccount => self.ask_about_account(action),
+        }
+        self.bump_dashboard_revision();
+        DashboardOutcome::None
+    }
+
+    fn open_service(&mut self, place: Option<usize>) {
+        let known = place.map(|place| self.accounts.services().get(place).cloned());
+        let service = match known {
+            Some(None) => return,
+            Some(Some(known)) => known,
+            None => Service {
+                name: String::new(),
+                address: String::new(),
+                kind: ServiceType::Radovid,
+            },
+        };
+        self.forms.service = Some(ServiceDraft {
+            place,
+            service,
+            problem: None,
+            conflict: String::new(),
+        });
+    }
+
+    fn save_service(&mut self) {
+        let Some(draft) = &mut self.forms.service else {
+            return;
+        };
+        draft.conflict.clear();
+        let service = &mut draft.service;
+        service.name = service.name.trim().to_owned();
+        draft.problem = if !is_service_name(&service.name) {
+            Some("DotaOSS_Services_Unnamed")
+        } else if !is_address(&service.address) {
+            Some("DotaOSS_Services_BadAddress")
+        } else {
+            None
+        };
+        if draft.problem.is_some() {
+            return;
+        }
+        let service = service.clone();
+        let saved = match draft.place {
+            Some(place) => self.accounts.change_service(place, service),
+            None if self.accounts.add_service(service) => Ok(()),
+            None => Err(Refusal::NoRoom),
+        };
+        match saved {
+            Ok(()) => {
+                self.forms.service = None;
+                self.keep_accounts();
+            }
+            Err(Refusal::NoRoom) => draft.problem = Some("DotaOSS_Services_Full"),
+            Err(Refusal::Fault { line, nicknames }) => {
+                draft.problem = Some(line);
+                draft.conflict = named(nicknames.iter().map(String::as_str));
+            }
+        }
+    }
+
+    fn open_profile(&mut self, place: Option<usize>) {
+        let known = place.map(|place| self.accounts.profiles().get(place).cloned());
+        let profile = match known {
+            Some(None) => return,
+            Some(Some(known)) => known,
+            None => Profile::new(self.accounts.profile().service, ""),
+        };
+        self.forms.profile = Some(ProfileDraft {
+            place,
+            profile,
+            password: Secret::default(),
+            new_password: Secret::default(),
+            problem: None,
+        });
+    }
+
+    fn save_profile(&mut self) {
+        let Some(draft) = &mut self.forms.profile else {
+            return;
+        };
+        let before = draft.place.map(|place| &self.accounts.profiles()[place]);
+        let before = before.cloned();
+        let profile = draft.profile.clone();
+        let saved = match draft.place {
+            Some(place) => self.accounts.change_profile(place, profile),
+            None => self.accounts.add_profile(profile),
+        };
+        if let Err(refusal) = saved {
+            draft.problem = Some(match refusal {
+                Refusal::NoRoom => "DotaOSS_Accounts_Full",
+                Refusal::Fault { line, .. } => line,
+            });
+            return;
+        }
+        let place = draft.place.unwrap_or(self.accounts.profiles().len() - 1);
+        let profile = self.accounts.profiles()[place].clone();
+        self.forms.profile = None;
+        self.keep_accounts();
+        // The service has an account of whoever told a login, and is to know what is new.
+        let known = before.filter(|before| before.service == profile.service);
+        if let Some(before) = known.filter(|_| !profile.login.is_empty()) {
+            self.tell_service(&before, profile);
+        }
+    }
+
+    fn tell_service(&mut self, before: &Profile, profile: Profile) {
+        let service = profile.service;
+        if profile.nickname != before.nickname {
+            self.ask_service(service, AccountRequest::ChangeNickname(profile.nickname));
+        }
+        if profile.avatar != before.avatar {
+            let request = profile
+                .avatar
+                .map_or(AccountRequest::RemoveAvatar, AccountRequest::SetAvatar);
+            self.ask_service(service, request);
+        }
+    }
+
+    fn ask_about_account(&mut self, action: AccountsAction) {
+        let accounts = &self.accounts;
+        let Some(draft) = &mut self.forms.profile else {
+            return;
+        };
+        let request = match draft.fault(accounts) {
+            Some(fault) => Err(fault),
+            None => draft
+                .secret(accounts, &draft.password)
+                .and_then(|password| {
+                    let login = draft.profile.login.clone();
+                    Ok(match action {
+                        AccountsAction::LogIn => AccountRequest::LogIn { login, password },
+                        AccountsAction::Register => AccountRequest::Register { login, password },
+                        AccountsAction::ChangePassword => AccountRequest::ChangePassword {
+                            current: password,
+                            new: draft.secret(accounts, &draft.new_password)?,
+                        },
+                        _ => AccountRequest::DeleteAccount { password },
+                    })
+                }),
+        };
+        draft.problem = request.as_ref().err().copied();
+        if let Ok(request) = request {
+            draft.password = Secret::default();
+            draft.new_password = Secret::default();
+            let service = draft.profile.service;
+            self.ask_service(service, request);
+        }
+    }
+
+    /// Nothing brings an entry back, so it goes when it is asked for a second time.
+    fn remove(&mut self, entry: Entry, asked: Option<Entry>) {
+        if asked != Some(entry) {
+            self.forms.leaving = Some(entry);
+            return;
+        }
+        let is_gone = match entry {
+            Entry::Service(place) => self.accounts.remove_service(place),
+            Entry::Profile(place) => self.accounts.remove_profile(place),
+        };
+        if is_gone {
+            // The places in the forms are those of the lists before.
+            self.forms = Forms::default();
+            self.keep_accounts();
+        }
+    }
+}
+
+impl Client {
+    /// Writes down a match that this player has just played to its end, once.
+    pub(crate) fn follow_end(&mut self, at: Instant) {
+        let snap = self.session.snapshot(at);
+        let Phase::Ended(Outcome::Finished(winner)) = snap.phase else {
+            self.is_end_noted = false;
+            return;
+        };
+        if self.is_end_noted {
+            return;
+        }
+        let (Some(frame), Some(seat)) = (&snap.frame, snap.authority.seat) else {
+            return;
+        };
+        let mode = match frame.preset() {
+            RulePreset::Default => PlayedMode::AllPick,
+            RulePreset::SoloMid => PlayedMode::SoloMid,
+            RulePreset::CaptainsMode => PlayedMode::CaptainsMode,
+            // Nobody wins or loses where a hero is tried out.
+            RulePreset::HeroDemo => return,
+        };
+        let player = frame.players().iter().find(|player| player.slot == seat);
+        let hero = player.and_then(|player| dotaoss_core::hero_def(player.hero));
+        let (Some(player), Some(hero), Some(ended)) = (player, hero, self.menu.local_time()) else {
+            return;
+        };
+        let played = PlayedMatch {
+            hero: hero.key.to_owned(),
+            mode,
+            is_won: player.team == winner,
+            seconds: (frame.game_time().micros().max(0) / 1_000_000) as u32,
+            ended,
+        };
+        self.is_end_noted = true;
+        self.menu.remember_match(played);
+    }
+}

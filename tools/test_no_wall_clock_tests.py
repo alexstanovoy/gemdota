@@ -39,11 +39,11 @@ class RustRules(unittest.TestCase):
     def test_a_wait_is_bounded_by_the_hang_guard_alone(self):
         self.assertEqual(rules(rust("fn t() { rx.recv_timeout(Duration::from_secs(300)); }")), ["bounded-wait"])
         self.assertEqual(rules(rust("fn t() { stream.set_read_timeout(Some(Duration::from_secs(5))); }")), ["bounded-wait"])
-        self.assertEqual(rust("fn t() { rx.recv_timeout(gemdota2_scratch::hang_guard()); }"), [])
+        self.assertEqual(rust("fn t() { rx.recv_timeout(gemdota_scratch::hang_guard()); }"), [])
         self.assertEqual(rust("fn t() { stream.set_read_timeout(None); }"), [])
 
     def test_a_constant_is_the_hang_guard_when_its_definition_is(self):
-        guard = "pub const IO_GUARD: Duration = gemdota2_scratch::hang_guard();"
+        guard = "pub const IO_GUARD: Duration = gemdota_scratch::hang_guard();"
         use = "const WAIT: Duration = crate::common::IO_GUARD;\nfn t() { stream.set_read_timeout(Some(WAIT)); }"
         self.assertEqual(rust(use, common=guard), [])
         self.assertEqual(rules(rust(use, common="pub const IO_GUARD: Duration = Duration::from_secs(300);")), ["bounded-wait"])
@@ -69,14 +69,14 @@ class RustRules(unittest.TestCase):
         self.assertEqual(rules(rust(body % "SHORT")), ["clock-read", "clock-read"], "neither the deadline nor the look at it")
 
     def test_a_simulated_clock_may_be_compared(self):
-        self.assertEqual(rust("use gemdota2_engine::api::Instant;\nfn t() { assert!(game.elapsed() < LIMIT); Instant::now(); }"), [])
+        self.assertEqual(rust("use gemdota_engine::api::Instant;\nfn t() { assert!(game.elapsed() < LIMIT); Instant::now(); }"), [])
 
     def test_only_test_code_is_judged(self):
         product = "fn run() { thread::sleep(TICK); }\n"
         self.assertEqual(rust(product, "crates/one/src/lib.rs"), [])
         self.assertEqual(rules(rust(product, "crates/one/src/net/tests.rs")), ["sleep"])
         self.assertEqual(rules(rust(product, "crates/one/src/transport_tests.rs")), ["sleep"])
-        self.assertEqual(rules(rust(product, "crates/gemdota2_testkit/src/server.rs")), ["sleep"])
+        self.assertEqual(rules(rust(product, "crates/gemdota_testkit/src/server.rs")), ["sleep"])
         marked = product + "#[cfg(test)]\nmod checks { fn t() { thread::sleep(TICK); } }\n" + product
         self.assertEqual([found.line for found in rust(marked, "crates/one/src/lib.rs")], [3])
         self.assertEqual(rust("#[cfg(not(test))]\n" + product, "crates/one/src/lib.rs"), [])
@@ -199,7 +199,7 @@ class Repository(unittest.TestCase):
         self.assertEqual(scanner.judge(findings, ledger, scanner.main_branch_cap(scanner.ROOT)), [])
 
     def test_the_hang_guard_is_what_a_busy_machine_never_reaches(self):
-        helper = (scanner.ROOT / "crates/gemdota2_scratch/src/lib.rs").read_text()
+        helper = (scanner.ROOT / "crates/gemdota_scratch/src/lib.rs").read_text()
         guard = re.search(r"pub const fn hang_guard\(\) -> Duration \{\s*Duration::from_secs\((\d+)\)", helper)
         self.assertGreaterEqual(int(guard[1]), scanner.SHORTEST_GUARD_SECONDS)
 

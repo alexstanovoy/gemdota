@@ -27,17 +27,17 @@ TOOLS = "tools"
 LANES = ("scenarios", "tests", "release")
 WASM = "wasm32-unknown-unknown"
 CAPTURE = ("--features", "snapshot,deterministic-render")
-END_TO_END, AUDIO, WEB, COOKER, TESTKIT = "gemdota2_e2e", "gemdota2_audio", "gemdota2_web", "gemdota2_cooker", "gemdota2_testkit"
+END_TO_END, AUDIO, WEB, COOKER, TESTKIT = "gemdota_e2e", "gemdota_audio", "gemdota_web", "gemdota_cooker", "gemdota_testkit"
 # The module that every test which starts a browser is in: among the scenarios, or in the library of the test kit, which starts it.
 IN_A_BROWSER = "::chromium::"
 # What some steps take from the machine that others do not. tools/gate_machine.py tells one from another.
 BROWSER, BINDGEN, PICTURES = "browser", "wasm-bindgen", "pictures"
 SOUND_COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
-SCENARIOS = "scenarios"  # the test target of gemdota2_e2e
+SCENARIOS = "scenarios"  # the test target of gemdota_e2e
 # Each native scenario module runs in its own process with bounded threads so intra-module OnceLock caches stay warm
 # while RAM and Vulkan VRAM are reclaimed as each module exits.
 NATIVE_SCENARIO_THREADS = 4
-BROWSER_SCENARIOS_AT_ONCE = "--test-threads=2"  # for browser-units in gemdota2_testkit
+BROWSER_SCENARIOS_AT_ONCE = "--test-threads=2"  # for browser-units in gemdota_testkit
 # Cold-start memory lower bounds (and explicit VRAM where known) per child test process under heavy.py.
 # Omitting --vram (None) lets heavy use cold_vram_gib on run #1 and learn exact peak VRAM per module/crate afterwards.
 BROWSER_SCENE_MEMORY = "5G"
@@ -75,7 +75,7 @@ class Module:
 class Wanted:
     """A few tests of a test binary."""
 
-    binary: str  # as tools/run_scenarios.py names it: gemdota2_ui/test:ui
+    binary: str  # as tools/run_scenarios.py names it: gemdota_ui/test:ui
     modules: tuple[Module, ...] = ()  # all tests of the binary if there are none
 
 
@@ -308,7 +308,7 @@ def audio_probe_steps() -> list[Step]:
     return [
         probe("probe-media", "-p", AUDIO, "--example", "probe_media"),
         probe("probe-page", "-p", WEB, "--target", WASM, *CAPTURE, "--example", "browser_probe"),
-        Step("audio-probe", "release", ("python3", "-B", "crates/gemdota2_web/audio/probe/check.py"), takes=(BROWSER, BINDGEN), memory="2G"),
+        Step("audio-probe", "release", ("python3", "-B", "crates/gemdota_web/audio/probe/check.py"), takes=(BROWSER, BINDGEN), memory="2G"),
     ]
 
 
@@ -323,7 +323,7 @@ def extended_steps(scope: "Scope", dota_directory: str) -> list[Step]:
 
 def full_steps(scope: "Scope", target: Path) -> list[Step]:
     transitions = ("transitions",)
-    module = target / WASM / "release/gemdota2_web.wasm"
+    module = target / WASM / "release/gemdota_web.wasm"
     # As the other tests are built, so that nothing is left to compile here.
     cost = (*cargo_test(scope, tuple(crate.name for crate in scope.crates)), "--test", "audio", "--", "--include-ignored", "--nocapture", SOUND_COST)
     return [

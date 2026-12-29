@@ -3,7 +3,7 @@
 
 A busy machine stalls any thread for seconds, so a test may not sleep, compare elapsed time, or give something a short
 while to happen. It waits for the event itself, or moves a clock of its own (`HostTime`). A wait that could hang is bounded by
-`hang_guard()` (`gemdota2_scratch`), which only ends a deadlock.
+`hang_guard()` (`gemdota_scratch`), which only ends a deadlock.
 
 Rust test code is a `tests/` directory, a `tests.rs` or `*_tests.rs` file, the test kit, and what `#[cfg(test)]` or
 `#[test]` marks. Python test code is `test_*.py`. The rules:
@@ -34,7 +34,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ESCAPES = Path("tools/wall_clock_escapes.json")
-TEST_KIT = ("crates", "gemdota2_testkit")
+TEST_KIT = ("crates", "gemdota_testkit")
 SHORTEST_GUARD_SECONDS = 60
 SHORTEST_PYTHON_GUARD_SECONDS = 600
 MIN_REASON_LENGTH = 40

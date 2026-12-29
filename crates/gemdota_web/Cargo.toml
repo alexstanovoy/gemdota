@@ -1,0 +1,37 @@
+[package]
+name = "gemdota_web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+snapshot = ["gemdota_present/snapshot"]
+deterministic-render = ["gemdota_present/deterministic-render"]
+
+[dependencies]
+gemdota_assets.workspace = true
+gemdota_present.workspace = true
+
+[lib]
+crate-type = ["cdylib","rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+tracing = { workspace = true, features = ["std"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement", "console"] }
+wgpu = { workspace = true, features = ["std", "webgpu"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+gemdota_audio = { workspace = true, features = ["cook"] }
+
+[[example]]
+name = "browser_probe"
+crate-type = ["cdylib"]
+required-features = ["snapshot"]

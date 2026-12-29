@@ -39,35 +39,35 @@ class ArtifactParsing(unittest.TestCase):
     def test_parse_test_binaries_filters_non_test_artifacts(self):
         output = "\n".join([
             # Non-test production binary (`profile.test == False`) must never be executed as a test harness.
-            artifact_json("gemdota2_native", "bin", "gemdota2_native", Path("/target/test-release/gemdota2_native"), test=False),
+            artifact_json("gemdota_native", "bin", "gemdota_native", Path("/target/test-release/gemdota_native"), test=False),
             # Example / bench targets are excluded.
-            artifact_json("gemdota2_audio", "example", "probe_media", Path("/target/examples/probe_media"), test=True),
-            artifact_json("gemdota2_audio", "bench", "mix", Path("/target/deps/mix-1"), test=True),
+            artifact_json("gemdota_audio", "example", "probe_media", Path("/target/examples/probe_media"), test=True),
+            artifact_json("gemdota_audio", "bench", "mix", Path("/target/deps/mix-1"), test=True),
             # Valid test binaries (including `package_id` with explicit `@version` and duplicate re-emitted entry).
-            artifact_json("gemdota2_native", "bin", "gemdota2_native", Path("/target/deps/gemdota2_native-old"), test=True),
-            artifact_json("gemdota2_native", "bin", "gemdota2_native", Path("/target/deps/gemdota2_native-new"), test=True),
-            artifact_json("gemdota2_web", "cdylib", "gemdota2_web", Path("/target/deps/gemdota2_web-1"), test=True,
-                          package_id="path+file:///repo/crates/web_dir#gemdota2_web@0.1.0"),
-            artifact_json("gemdota2_e2e", "test", "scenarios", Path("/target/deps/scenarios-1"), test=True),
-            artifact_json("gemdota2_ui", "test", "ui", Path("/target/deps/ui-1"), test=True),
+            artifact_json("gemdota_native", "bin", "gemdota_native", Path("/target/deps/gemdota_native-old"), test=True),
+            artifact_json("gemdota_native", "bin", "gemdota_native", Path("/target/deps/gemdota_native-new"), test=True),
+            artifact_json("gemdota_web", "cdylib", "gemdota_web", Path("/target/deps/gemdota_web-1"), test=True,
+                          package_id="path+file:///repo/crates/web_dir#gemdota_web@0.1.0"),
+            artifact_json("gemdota_e2e", "test", "scenarios", Path("/target/deps/scenarios-1"), test=True),
+            artifact_json("gemdota_ui", "test", "ui", Path("/target/deps/ui-1"), test=True),
         ])
         binaries = run_scenarios.parse_test_binaries(output, exclude_targets=("scenarios",))
         self.assertEqual(
             [(b.crate, b.target_kind, b.target_name, str(b.path), str(b.manifest_dir)) for b in binaries],
             [
-                ("gemdota2_native", "bin", "gemdota2_native", "/target/deps/gemdota2_native-new", "/repo/crates/gemdota2_native"),
-                ("gemdota2_ui", "test", "ui", "/target/deps/ui-1", "/repo/crates/gemdota2_ui"),
-                ("gemdota2_web", "lib", "gemdota2_web", "/target/deps/gemdota2_web-1", "/repo/crates/gemdota2_web"),
+                ("gemdota_native", "bin", "gemdota_native", "/target/deps/gemdota_native-new", "/repo/crates/gemdota_native"),
+                ("gemdota_ui", "test", "ui", "/target/deps/ui-1", "/repo/crates/gemdota_ui"),
+                ("gemdota_web", "lib", "gemdota_web", "/target/deps/gemdota_web-1", "/repo/crates/gemdota_web"),
             ],
         )
-        only_ui = run_scenarios.parse_test_binaries(output, crates={"gemdota2_ui"}, exclude_targets=("scenarios",))
-        self.assertEqual([b.key for b in only_ui], ["gemdota2_ui/test:ui"])
+        only_ui = run_scenarios.parse_test_binaries(output, crates={"gemdota_ui"}, exclude_targets=("scenarios",))
+        self.assertEqual([b.key for b in only_ui], ["gemdota_ui/test:ui"])
 
     def test_parse_test_binaries_fails_loudly_on_corrupted_or_interleaved_json(self):
         interleaved = "\n".join([
-            artifact_json("gemdota2_ui", "test", "ui", Path("/target/deps/ui-1")),
-            '{"reason":"compiler-artifact","package_id":"gemdota2_anim"warning: interleaved stderr',
-            artifact_json("gemdota2_anim", "lib", "gemdota2_anim", Path("/target/deps/gemdota2_anim-1")),
+            artifact_json("gemdota_ui", "test", "ui", Path("/target/deps/ui-1")),
+            '{"reason":"compiler-artifact","package_id":"gemdota_anim"warning: interleaved stderr',
+            artifact_json("gemdota_anim", "lib", "gemdota_anim", Path("/target/deps/gemdota_anim-1")),
         ])
         with self.assertRaisesRegex(RuntimeError, "corrupted JSON on line 2"):
             run_scenarios.parse_test_binaries(interleaved)
@@ -81,25 +81,25 @@ class ArtifactParsing(unittest.TestCase):
                 "import json, sys\n"
                 "print('heavy: ignored RUSTFLAGS', file=sys.stderr)\n"
                 "print('warning: compiler diagnostic on stderr', file=sys.stderr)\n"
-                "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///r/crates/gemdota2_anim#0.1.0', "
-                "'manifest_path': '/r/crates/gemdota2_anim/Cargo.toml', 'target': {'name': 'anim', 'kind': ['test']}, "
+                "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///r/crates/gemdota_anim#0.1.0', "
+                "'manifest_path': '/r/crates/gemdota_anim/Cargo.toml', 'target': {'name': 'anim', 'kind': ['test']}, "
                 "'profile': {'test': True}, 'executable': '/target/deps/anim-1'}))\n"
             )
             fake.chmod(0o755)
             log_path = root / "build.log"
             stdout_json, _secs, _q = run_scenarios.run_build_step((str(fake),), log_path, root=root, env=dict(os.environ), json_stdout=True)
             binaries = run_scenarios.parse_test_binaries(stdout_json)
-            self.assertEqual([b.key for b in binaries], ["gemdota2_anim/test:anim"])
+            self.assertEqual([b.key for b in binaries], ["gemdota_anim/test:anim"])
             self.assertIn("compiler diagnostic on stderr", log_path.read_text())
 
     def test_parse_scenarios_binary_extracts_path_and_fails_loudly_when_missing(self):
         output = "\n".join([
-            artifact_json("gemdota2_ui", "test", "ui", Path("/target/deps/ui-1")),
-            artifact_json("gemdota2_e2e", "test", "scenarios", Path("/target/deps/scenarios-abc")),
+            artifact_json("gemdota_ui", "test", "ui", Path("/target/deps/ui-1")),
+            artifact_json("gemdota_e2e", "test", "scenarios", Path("/target/deps/scenarios-abc")),
         ])
         artifact = run_scenarios.parse_scenarios_artifact(output)
         self.assertEqual(artifact.path, Path("/target/deps/scenarios-abc"))
-        self.assertEqual(artifact.manifest_dir, Path("/repo/crates/gemdota2_e2e"))
+        self.assertEqual(artifact.manifest_dir, Path("/repo/crates/gemdota_e2e"))
         self.assertEqual(run_scenarios.parse_scenarios_binary(output), Path("/target/deps/scenarios-abc"))
         with self.assertRaisesRegex(RuntimeError, "no compiled `scenarios` test binary"):
             run_scenarios.parse_scenarios_binary(json.dumps({"reason": "build-finished", "success": True}) + "\n")
@@ -213,42 +213,42 @@ class DiscoveryAndGrouping(unittest.TestCase):
                 path.chmod(0o755)
                 return path
 
-            cooker = make_bin("gemdota2_cooker", ["pack::cooks"])
+            cooker = make_bin("gemdota_cooker", ["pack::cooks"])
             ui = make_bin("ui", ["hud::draws"])
-            testkit = make_bin("gemdota2_testkit", ["capture::local", "capture::chromium::opens"])
+            testkit = make_bin("gemdota_testkit", ["capture::local", "capture::chromium::opens"])
             audio = make_bin("audio", ["mix::plays", gate_steps.SOUND_COST])
-            empty_bin = make_bin("gemdota2_native_bin", [])
+            empty_bin = make_bin("gemdota_native_bin", [])
             chromium_only = make_bin("only_web", ["page::chromium::boots"])
 
             build_out = "\n".join([
-                artifact_json("gemdota2_cooker", "lib", "gemdota2_cooker", cooker),
-                artifact_json("gemdota2_ui", "test", "ui", ui),
-                artifact_json("gemdota2_testkit", "lib", "gemdota2_testkit", testkit),
-                artifact_json("gemdota2_audio", "test", "audio", audio),
-                artifact_json("gemdota2_native", "bin", "gemdota2_native", empty_bin),
-                artifact_json("gemdota2_web", "lib", "gemdota2_web", chromium_only),
-                artifact_json("gemdota2_e2e", "lib", "gemdota2_e2e", ui),
+                artifact_json("gemdota_cooker", "lib", "gemdota_cooker", cooker),
+                artifact_json("gemdota_ui", "test", "ui", ui),
+                artifact_json("gemdota_testkit", "lib", "gemdota_testkit", testkit),
+                artifact_json("gemdota_audio", "test", "audio", audio),
+                artifact_json("gemdota_native", "bin", "gemdota_native", empty_bin),
+                artifact_json("gemdota_web", "lib", "gemdota_web", chromium_only),
+                artifact_json("gemdota_e2e", "lib", "gemdota_e2e", ui),
             ])
-            crates = ("gemdota2_cooker", "gemdota2_ui", "gemdota2_testkit", "gemdota2_audio", "gemdota2_native", "gemdota2_web")
+            crates = ("gemdota_cooker", "gemdota_ui", "gemdota_testkit", "gemdota_audio", "gemdota_native", "gemdota_web")
             units = {u.key: u for u in run_scenarios.crate_test_units(build_out, crates=crates, root=root)}
             self.assertEqual(sorted(units), [
-                "gemdota2_audio/test:audio",
-                "gemdota2_cooker/lib:gemdota2_cooker",
-                "gemdota2_testkit/lib:gemdota2_testkit",
-                "gemdota2_ui/test:ui",
+                "gemdota_audio/test:audio",
+                "gemdota_cooker/lib:gemdota_cooker",
+                "gemdota_testkit/lib:gemdota_testkit",
+                "gemdota_ui/test:ui",
             ])
-            self.assertEqual(units["gemdota2_cooker/lib:gemdota2_cooker"].command, (str(cooker), "--include-ignored"))
-            self.assertEqual((units["gemdota2_cooker/lib:gemdota2_cooker"].memory, units["gemdota2_cooker/lib:gemdota2_cooker"].gpu_memory), ("6G", "0"))
-            self.assertEqual(units["gemdota2_ui/test:ui"].command, (str(ui), "--include-ignored"))
-            self.assertEqual((units["gemdota2_ui/test:ui"].memory, units["gemdota2_ui/test:ui"].gpu_memory), ("2G", None))
-            self.assertEqual(units["gemdota2_testkit/lib:gemdota2_testkit"].command, (str(testkit), "--include-ignored", "--skip", "::chromium::"))
-            self.assertEqual(units["gemdota2_audio/test:audio"].command, (str(audio), "--include-ignored", "--skip", gate_steps.SOUND_COST))
+            self.assertEqual(units["gemdota_cooker/lib:gemdota_cooker"].command, (str(cooker), "--include-ignored"))
+            self.assertEqual((units["gemdota_cooker/lib:gemdota_cooker"].memory, units["gemdota_cooker/lib:gemdota_cooker"].gpu_memory), ("6G", "0"))
+            self.assertEqual(units["gemdota_ui/test:ui"].command, (str(ui), "--include-ignored"))
+            self.assertEqual((units["gemdota_ui/test:ui"].memory, units["gemdota_ui/test:ui"].gpu_memory), ("2G", None))
+            self.assertEqual(units["gemdota_testkit/lib:gemdota_testkit"].command, (str(testkit), "--include-ignored", "--skip", "::chromium::"))
+            self.assertEqual(units["gemdota_audio/test:audio"].command, (str(audio), "--include-ignored", "--skip", gate_steps.SOUND_COST))
 
             # Expected target cross-check catches a missing integration test target (e.g. `anim`) even when the crate's lib exists.
-            anim_lib = make_bin("gemdota2_anim", ["clip::runs"])
-            partial_anim = artifact_json("gemdota2_anim", "lib", "gemdota2_anim", anim_lib)
-            expected_anim = gate_scope.Crate("gemdota2_anim", "crates/gemdota2_anim", frozenset(), True, False, True, ("anim",), ())
-            with self.assertRaisesRegex(RuntimeError, r"missing compiled test target\(s\) in cargo output: gemdota2_anim/test:anim"):
+            anim_lib = make_bin("gemdota_anim", ["clip::runs"])
+            partial_anim = artifact_json("gemdota_anim", "lib", "gemdota_anim", anim_lib)
+            expected_anim = gate_scope.Crate("gemdota_anim", "crates/gemdota_anim", frozenset(), True, False, True, ("anim",), ())
+            with self.assertRaisesRegex(RuntimeError, r"missing compiled test target\(s\) in cargo output: gemdota_anim/test:anim"):
                 run_scenarios.crate_test_units(partial_anim, expected_crates=(expected_anim,), root=root)
 
 
@@ -262,8 +262,8 @@ class GovernorAndCapturePkg(unittest.TestCase):
         )
         self.assertEqual(
             run_scenarios.governed_command(cmd, governor=gov, memory="4G", gpu_memory=None, env={},
-                                           extra_env=(("CARGO_MANIFEST_DIR", "/repo/crates/gemdota2_e2e"),)),
-            ["/opt/heavy.py", "--mem", "4G", "--", "env", "-v", "CARGO_MANIFEST_DIR=/repo/crates/gemdota2_e2e", *cmd],
+                                           extra_env=(("CARGO_MANIFEST_DIR", "/repo/crates/gemdota_e2e"),)),
+            ["/opt/heavy.py", "--mem", "4G", "--", "env", "-v", "CARGO_MANIFEST_DIR=/repo/crates/gemdota_e2e", *cmd],
         )
         self.assertEqual(run_scenarios.governed_command(cmd, governor=gov, memory="5G", gpu_memory="4G", env={"HEAVY_ACTIVE": "1"}), list(cmd))
         self.assertEqual(run_scenarios.governed_command(cmd, governor=None, memory="5G", gpu_memory="4G", env={}), list(cmd))
@@ -279,7 +279,7 @@ class GovernorAndCapturePkg(unittest.TestCase):
     def test_ensure_capture_pkg_runs_atomically_and_recovers_from_mid_write_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            wasm = root / "target/wasm32-unknown-unknown/test-release/gemdota2_web.wasm"
+            wasm = root / "target/wasm32-unknown-unknown/test-release/gemdota_web.wasm"
             wasm.parent.mkdir(parents=True)
             wasm.write_bytes(b"\x00asm")
             os.utime(wasm, (1000, 1000))
@@ -292,13 +292,13 @@ class GovernorAndCapturePkg(unittest.TestCase):
                 "from pathlib import Path\n"
                 "out = Path(sys.argv[sys.argv.index('--out-dir') + 1])\n"
                 "out.mkdir(parents=True, exist_ok=True)\n"
-                "(out / 'gemdota2_web.js').write_text('export default 1;')\n"
+                "(out / 'gemdota_web.js').write_text('export default 1;')\n"
                 "if os.environ.get('BINDGEN_CRASH_HALFWAY') == '1':\n"
                 "    sys.exit(1)\n"
-                "bg = out / 'gemdota2_web_bg.wasm'\n"
+                "bg = out / 'gemdota_web_bg.wasm'\n"
                 "bg.write_bytes(b'wasm')\n"
                 "os.utime(bg, (2000, 2000))\n"
-                "os.utime(out / 'gemdota2_web.js', (2000, 2000))\n"
+                "os.utime(out / 'gemdota_web.js', (2000, 2000))\n"
                 f"with open({str(trace)!r}, 'a') as f: f.write(' '.join(sys.argv[1:]) + '\\n')\n"
             )
             bindgen.chmod(0o755)
@@ -314,15 +314,15 @@ class GovernorAndCapturePkg(unittest.TestCase):
             # Subsequent healthy run populates `web-pkg-capture` atomically; a second run is a no-op.
             self.assertIsNone(run_scenarios.ensure_capture_pkg(root, env))
             self.assertEqual(len(trace.read_text().splitlines()), 1)
-            self.assertTrue((root / "target/web-pkg-capture/gemdota2_web.js").is_file())
-            self.assertTrue((root / "target/web-pkg-capture/gemdota2_web_bg.wasm").is_file())
+            self.assertTrue((root / "target/web-pkg-capture/gemdota_web.js").is_file())
+            self.assertTrue((root / "target/web-pkg-capture/gemdota_web_bg.wasm").is_file())
             self.assertIsNone(run_scenarios.ensure_capture_pkg(root, env))
             self.assertEqual(len(trace.read_text().splitlines()), 1)
 
-            # Updating `gemdota2_web.wasm` triggers an atomic swap; a failed swap leaves the prior good package untouched.
+            # Updating `gemdota_web.wasm` triggers an atomic swap; a failed swap leaves the prior good package untouched.
             os.utime(wasm, (3000, 3000))
             self.assertIsNotNone(run_scenarios.ensure_capture_pkg(root, env | {"BINDGEN_CRASH_HALFWAY": "1"}))
-            self.assertTrue((root / "target/web-pkg-capture/gemdota2_web_bg.wasm").is_file())
+            self.assertTrue((root / "target/web-pkg-capture/gemdota_web_bg.wasm").is_file())
             self.assertIsNone(run_scenarios.ensure_capture_pkg(root, env))
             self.assertEqual(len(trace.read_text().splitlines()), 2)
 
@@ -630,7 +630,7 @@ class StandaloneCli(unittest.TestCase):
         )
 
     def test_dry_run_with_bin_prints_per_unit_commands_and_runs_nothing(self):
-        e2e_dir = f"CARGO_MANIFEST_DIR={TOOLS.parent / 'crates/gemdota2_e2e'}"
+        e2e_dir = f"CARGO_MANIFEST_DIR={TOOLS.parent / 'crates/gemdota_e2e'}"
         done = self.run_cli("--mode", "all", "--bin", str(self.mock_bin), "--dry-run", HEAVY=str(self.fake_heavy))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.trace.read_text(), "")
@@ -654,7 +654,7 @@ class StandaloneCli(unittest.TestCase):
         self.assertNotIn("would build (capture):", no_build.stdout)
 
     def test_cli_runs_governed_per_unit_and_skips_heavy_when_active_or_disabled(self):
-        e2e_dir = f"CARGO_MANIFEST_DIR={TOOLS.parent / 'crates/gemdota2_e2e'}"
+        e2e_dir = f"CARGO_MANIFEST_DIR={TOOLS.parent / 'crates/gemdota_e2e'}"
         done = self.run_cli(
             "--mode", "all", "--bin", str(self.mock_bin), "--log-dir", str(self.root / "logs"),
             "menu_screens", HEAVY=str(self.fake_heavy),
@@ -699,7 +699,7 @@ class StandaloneCli(unittest.TestCase):
     def test_cli_builds_capture_wasm_and_scenarios_via_cargo_json(self):
         bin_dir = self.root / "fake-bin"
         bin_dir.mkdir()
-        cooker_bin = self.root / f"gemdota2_cooker-{BUILD_HASH}"
+        cooker_bin = self.root / f"gemdota_cooker-{BUILD_HASH}"
         cooker_bin.write_text(
             "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
@@ -716,32 +716,32 @@ class StandaloneCli(unittest.TestCase):
             "import json, sys\n"
             "args = sys.argv[1:]\n"
             "if args[:1] == ['metadata']:\n"
-            "    print(json.dumps({'packages': [{'name': 'gemdota2_cooker', 'manifest_path': "
-            f"{str((TOOLS.parent / 'crates/gemdota2_cooker/Cargo.toml').resolve())!r}, "
-            "'targets': [{'kind': ['lib'], 'doctest': True, 'name': 'gemdota2_cooker'}], 'dependencies': []}]}))\n"
+            "    print(json.dumps({'packages': [{'name': 'gemdota_cooker', 'manifest_path': "
+            f"{str((TOOLS.parent / 'crates/gemdota_cooker/Cargo.toml').resolve())!r}, "
+            "'targets': [{'kind': ['lib'], 'doctest': True, 'name': 'gemdota_cooker'}], 'dependencies': []}]}))\n"
             "    sys.exit(0)\n"
             "if args[:1] == ['build']:\n"
             "    sys.exit(0)\n"
             "if '--test' in args and 'scenarios' in args:\n"
-            "    print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota2_e2e#0.1.0', "
-            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota2_e2e/Cargo.toml').resolve())!r}, "
+            "    print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota_e2e#0.1.0', "
+            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota_e2e/Cargo.toml').resolve())!r}, "
             "'target': {'name': 'scenarios', 'kind': ['test']}, "
             f"'profile': {{'test': True}}, 'executable': {str(self.mock_bin)!r}}}))\n"
             "    sys.exit(0)\n"
-            "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota2_cooker#0.1.0', "
-            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota2_cooker/Cargo.toml').resolve())!r}, "
-            "'target': {'name': 'gemdota2_cooker', 'kind': ['lib']}, "
+            "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota_cooker#0.1.0', "
+            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota_cooker/Cargo.toml').resolve())!r}, "
+            "'target': {'name': 'gemdota_cooker', 'kind': ['lib']}, "
             f"'profile': {{'test': True}}, 'executable': {str(cooker_bin)!r}}}))\n"
         )
         fake_cargo.chmod(0o755)
         env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HEAVY": str(self.fake_heavy)}
 
-        # Default `--mode browser` builds BOTH `scenarios` AND `gemdota2_web` capture wasm before running scenes.
+        # Default `--mode browser` builds BOTH `scenarios` AND `gemdota_web` capture wasm before running scenes.
         done_browser = self.run_cli("--mode", "browser", "--log-dir", str(self.root / "b-logs"), "hud", **env)
         self.assertEqual(done_browser.returncode, 0, done_browser.stdout + done_browser.stderr)
         heavy_browser = self.heavy_trace.read_text().splitlines()
         self.assertTrue(any("--mem 4G --vram 0 -- env -v cargo test" in line and "--test scenarios --no-run" in line for line in heavy_browser))
-        self.assertTrue(any("--mem 4G --vram 0 -- env -v cargo build" in line and "gemdota2_web" in line for line in heavy_browser))
+        self.assertTrue(any("--mem 4G --vram 0 -- env -v cargo build" in line and "gemdota_web" in line for line in heavy_browser))
         self.assertTrue(any("--mem 5G --vram 4G -- env -v" in line and "scenarios::hud::chromium::draws" in line for line in heavy_browser))
 
         # `--no-build` skips building capture wasm.
@@ -753,10 +753,10 @@ class StandaloneCli(unittest.TestCase):
         # `--mode tests` builds and runs cooker binary with `--mem 6G --vram 0` and `CARGO_MANIFEST_DIR`.
         self.heavy_trace.write_text("")
         self.trace.write_text("")
-        done_tests = self.run_cli("--mode", "tests", "-p", "gemdota2_cooker", "--log-dir", str(self.root / "t-logs"), **env)
+        done_tests = self.run_cli("--mode", "tests", "-p", "gemdota_cooker", "--log-dir", str(self.root / "t-logs"), **env)
         self.assertEqual(done_tests.returncode, 0, done_tests.stdout + done_tests.stderr)
         heavy_tests = self.heavy_trace.read_text().splitlines()
-        cooker_dir = f"CARGO_MANIFEST_DIR={(TOOLS.parent / 'crates/gemdota2_cooker').resolve()}"
+        cooker_dir = f"CARGO_MANIFEST_DIR={(TOOLS.parent / 'crates/gemdota_cooker').resolve()}"
         self.assertTrue(any("--mem 4G --vram 0 -- env -v cargo test" in line and "--lib --no-run" in line for line in heavy_tests))
         self.assertTrue(any(f"--mem 6G --vram 0 -- env -v {cooker_dir} {cooker_bin} --include-ignored" == line for line in heavy_tests))
         runs = [json.loads(line) for line in self.trace.read_text().splitlines()]

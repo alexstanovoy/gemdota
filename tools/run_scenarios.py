@@ -305,7 +305,7 @@ def wait_process(process: subprocess.Popen, stop_fds: Sequence[int] = (), queue:
 
 
 def find_wasm_bindgen(env: Mapping[str, str]) -> Path | None:
-    """Locates `wasm-bindgen` in the same order as `gemdota2_testkit`'s capture harness."""
+    """Locates `wasm-bindgen` in the same order as `gemdota_testkit`'s capture harness."""
     candidates: list[Path] = []
     if named := env.get("WASM_BINDGEN"):
         candidates.append(Path(named))
@@ -319,7 +319,7 @@ def find_wasm_bindgen(env: Mapping[str, str]) -> Path | None:
 
 
 def _capture_pkg_is_fresh(pkg_dir: Path, wasm_mtime_ns: int) -> bool:
-    js_file, bg_file = pkg_dir / "gemdota2_web.js", pkg_dir / "gemdota2_web_bg.wasm"
+    js_file, bg_file = pkg_dir / "gemdota_web.js", pkg_dir / "gemdota_web_bg.wasm"
     if not (js_file.is_file() and bg_file.is_file()):
         return False
     js_stat, bg_stat = js_file.stat(), bg_file.stat()
@@ -354,9 +354,9 @@ def ensure_capture_pkg(root: Path, env: Mapping[str, str], *, stop_fds: Sequence
         return None
     target_dir = root / (env.get("CARGO_TARGET_DIR") or "target")
     wasm_candidates = (
-        target_dir / "wasm32-unknown-unknown/test-release/gemdota2_web.wasm",
-        target_dir / "wasm32-unknown-unknown/release/gemdota2_web.wasm",
-        target_dir / "wasm32-unknown-unknown/debug/gemdota2_web.wasm",
+        target_dir / "wasm32-unknown-unknown/test-release/gemdota_web.wasm",
+        target_dir / "wasm32-unknown-unknown/release/gemdota_web.wasm",
+        target_dir / "wasm32-unknown-unknown/debug/gemdota_web.wasm",
     )
     wasm = next((path for path in wasm_candidates if path.is_file()), None)
     if wasm is None:
@@ -396,9 +396,9 @@ def ensure_capture_pkg(root: Path, env: Mapping[str, str], *, stop_fds: Sequence
         if status != 0:
             detail = b"".join(output_chunks).decode(errors="replace").strip()
             return f"wasm-bindgen failed (exit status {status}){f': {detail}' if detail else ''}"
-        if not ((stage_dir / "gemdota2_web.js").is_file() and (stage_dir / "gemdota2_web_bg.wasm").is_file()
-                and (stage_dir / "gemdota2_web.js").stat().st_size > 0 and (stage_dir / "gemdota2_web_bg.wasm").stat().st_size > 0):
-            return "wasm-bindgen produced incomplete web-pkg-capture output (missing or empty gemdota2_web.js / gemdota2_web_bg.wasm)"
+        if not ((stage_dir / "gemdota_web.js").is_file() and (stage_dir / "gemdota_web_bg.wasm").is_file()
+                and (stage_dir / "gemdota_web.js").stat().st_size > 0 and (stage_dir / "gemdota_web_bg.wasm").stat().st_size > 0):
+            return "wasm-bindgen produced incomplete web-pkg-capture output (missing or empty gemdota_web.js / gemdota_web_bg.wasm)"
         _swap_directory(stage_dir, pkg_dir, target_dir)
         stage_dir = None
         return None

@@ -30,7 +30,7 @@ PLACES = ("GEMDOTA_PACK_CACHE", "GEMDOTA_PACK_CACHE_MAX_BYTES", "GEMDOTA_PACK_CA
 # which GPU and driver, with which switches of the browser, and whether Python keeps its assertions. What passes with any of it
 # does not pass for anybody else, so none of it reaches a step.
 SCRUBBED = re.compile(
-    rf"(?!(?:{'|'.join(PLACES)})$)GEMDOTA2?_|DOTAOSS_|GATE_|RENDER_CAPTURE$|AUDIO_TARGET$|WASM_BINDGEN$|PYTHON|RUST_TEST_|RUST_MIN_STACK$"
+    rf"(?!(?:{'|'.join(PLACES)})$)GEMDOTA_|DOTAOSS_|GATE_|RENDER_CAPTURE$|AUDIO_TARGET$|WASM_BINDGEN$|PYTHON|RUST_TEST_|RUST_MIN_STACK$"
     r"|(?:RUSTC|RUSTDOC|CARGO|RUSTC_BOOTSTRAP|RUSTC_WORKSPACE_WRAPPER)$"
     r"|CARGO_(?:PROFILE|BUILD|UNSTABLE)_|CARGO_TARGET_\w+_(?:RUNNER|LINKER)$"
     r"|(?:CARGO_(?:ENCODED|TARGET_\w+)_|HEAVY_EXTRA_)?RUST(?:DOC)?FLAGS$"

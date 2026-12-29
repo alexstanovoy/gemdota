@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal localhost HTTP/1.1 static server for gemdota2_web and unified Pack v13 CAS stores."""
+"""Minimal localhost HTTP/1.1 static server for gemdota_web and unified Pack v13 CAS stores."""
 import argparse
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -96,8 +96,8 @@ class StoreHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     repo = Path(__file__).resolve().parents[1]
-    parser = argparse.ArgumentParser(description="Serve gemdota2_web and Pack v13 unified CAS store.")
-    parser.add_argument("--pkg", type=Path, required=True, help="wasm-bindgen output directory containing gemdota2_web.js and .wasm")
+    parser = argparse.ArgumentParser(description="Serve gemdota_web and Pack v13 unified CAS store.")
+    parser.add_argument("--pkg", type=Path, required=True, help="wasm-bindgen output directory containing gemdota_web.js and .wasm")
     parser.add_argument("--replay", type=Path, help="optional .drp replay mounted at /replay.drp")
     parser.add_argument("--store", "--pack", dest="store", type=Path, help="optional Pack v13 CAS store mounted at /store/ and /pack/")
     parser.add_argument("--bind", default="127.0.0.1", help="bind host (default 127.0.0.1)")
@@ -105,7 +105,7 @@ def main() -> None:
     args = parser.parse_args()
 
     server = ThreadingHTTPServer((args.bind, args.port), StoreHandler)
-    server.web_root = (repo / "crates" / "gemdota2_web").resolve(strict=True)
+    server.web_root = (repo / "crates" / "gemdota_web").resolve(strict=True)
     server.audio_dir = (server.web_root / "audio").resolve(strict=True)
     server.pkg_dir = args.pkg.resolve(strict=True)
     server.replay_file = args.replay.resolve(strict=True) if args.replay else None
@@ -121,7 +121,7 @@ def main() -> None:
         url += "?" + "&".join(query)
     try:
         with in_use(server.store_dir) if server.store_dir else contextlib.nullcontext():
-            print(f"Serving gemdota2_web at {url}", flush=True)
+            print(f"Serving gemdota_web at {url}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass

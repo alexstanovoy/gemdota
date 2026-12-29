@@ -17,7 +17,7 @@ class AudioProbe(unittest.TestCase):
     def target(self, **environment: str) -> Path:
         """What the probe finds when it starts in another directory."""
         kept = {name: value for name, value in os.environ.items() if name not in ("AUDIO_TARGET", "CARGO_TARGET_DIR")}
-        script = ROOT / "crates/gemdota2_web/audio/probe/check.py"
+        script = ROOT / "crates/gemdota_web/audio/probe/check.py"
         with mock.patch.dict(os.environ, kept | environment, clear=True):
             specification = importlib.util.spec_from_file_location("audio_probe", script)
             probe = importlib.util.module_from_spec(specification)

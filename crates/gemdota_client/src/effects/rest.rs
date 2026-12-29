@@ -1,0 +1,85 @@
+//! What goes on far from the view. A match is full of it, and none of it would be seen, so it rests:
+//! it is followed as all the rest is, but nothing of it is worked out until the view comes near.
+use super::{
+    EffectBinding, LiveEffect,
+    acts::MOST_MISSED_MICROS,
+    flight::{BODY, LANDING, place_unguided, velocity_of},
+    missile::Path,
+    view::MapView,
+};
+use gemdota_engine::api::GameTime;
+use gemdota_particles::CpIndex;
+
+impl LiveEffect {
+    /// Has it rest or go on. False for one that is over and that nobody looks at: started once more
+    /// it would begin again, not go on to fade.
+    pub(super) fn follow_view(&mut self, view: MapView<'_>, micros: i64) -> bool {
+        // What has not begun has no place yet.
+        if self.last_sync_micros.is_none() {
+            return true;
+        }
+        let rests = !self.is_near(view);
+        let rested = std::mem::replace(&mut self.run.rests, rests);
+        if !rested && !rests {
+            return true;
+        }
+        let since = micros - self.start.at.micros();
+        if self.run.is_let_go || !self.start.held && since >= MOST_MISSED_MICROS {
+            return false;
+        }
+        if !rests {
+            self.go_on(micros);
+        }
+        true
+    }
+
+    fn is_near(&self, view: MapView<'_>) -> bool {
+        let is_near = |place| view.is_near(place, !self.run.rests);
+        let is_there = |point: CpIndex| is_near(self.points[point].pos);
+        match &self.binding {
+            EffectBinding::Act(tie) => tie.places().any(is_there),
+            // Where it was let go it has left a trail.
+            EffectBinding::Projectile { path, .. } => {
+                is_there(CpIndex::ORIGIN)
+                    || match path {
+                        Path::Homing(_) => is_there(BODY) || is_there(LANDING),
+                        Path::Straight { place, .. } => is_near(*place),
+                    }
+            }
+            EffectBinding::Windup(_) | EffectBinding::Burst => is_there(CpIndex::ORIGIN),
+            EffectBinding::Worn(worn) => worn.places().any(is_there),
+            // These are asked for by who looks, or have a rule of their own.
+            EffectBinding::Selection { .. }
+            | EffectBinding::SelectionFlash { .. }
+            | EffectBinding::Marker { .. }
+            | EffectBinding::WorldProp { .. }
+            | EffectBinding::CastRange(_)
+            | EffectBinding::Aim
+            | EffectBinding::Ambient { .. } => true,
+        }
+    }
+
+    /// Goes on as one that is first seen late. What flies has left nothing on the way that was not
+    /// followed, and one that its system moves by itself sets out from where it is by now.
+    fn go_on(&mut self, micros: i64) {
+        let flies = match &self.binding {
+            EffectBinding::Act(tie) => tie.flies(),
+            EffectBinding::Projectile { .. } => true,
+            _ => false,
+        };
+        let earliest = micros - if flies { 0 } else { MOST_MISSED_MICROS };
+        if self.start.at.micros() >= earliest {
+            return;
+        }
+        self.start.at = GameTime::from_micros(earliest);
+        self.launch = None;
+        if let EffectBinding::Projectile {
+            path: Path::Straight { place, .. },
+            ..
+        } = &self.binding
+        {
+            let velocity = velocity_of(&self.points);
+            place_unguided(*place, velocity, &mut self.points);
+        }
+    }
+}

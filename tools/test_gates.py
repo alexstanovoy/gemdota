@@ -39,8 +39,8 @@ class Gates(unittest.TestCase):
     def test_particle_compute_cannot_reach_the_engine_through_unified_features(self):
         def graph(crate, target):
             if crate == "engine":
-                yield "gemdota2_particles", set()
-        with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "engine reaches gemdota2_particles"):
+                yield "gemdota_particles", set()
+        with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "engine reaches gemdota_particles"):
             gates.graphs()
 
     def test_unordered_shader_operations_and_ambient_js_clocks_are_rejected(self):
@@ -72,7 +72,7 @@ class Gates(unittest.TestCase):
                 gates.check_non_rust(path, source * count + "Date.now();")
 
     def test_modifier_edge_labels_are_not_registry_keys(self):
-        path = "crates/gemdota2_audio/src/bindings.rs"
+        path = "crates/gemdota_audio/src/bindings.rs"
         for edge, role in (("add", "Applied"), ("remove", "Removed")):
             label = f'"modifier_{edge}" => Trigger::Modifier{role},'
             gates.runtime_keys(path, label)
@@ -97,8 +97,8 @@ class Gates(unittest.TestCase):
 
     def test_product_rejects_dependency_features(self):
         def graph(crate, target):
-            yield "gemdota2_audio", {"deterministic-render"}
-        with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "product reaches gemdota2_audio"):
+            yield "gemdota_audio", {"deterministic-render"}
+        with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "product reaches gemdota_audio"):
             gates.graphs()
 
     def test_g21a_forbids_session_mode_and_replay_feed_outside_feed(self):
@@ -109,10 +109,10 @@ class Gates(unittest.TestCase):
             "hud.pointer_spectator(at, src, ev, &frame);",
             "build_actors_from_app(&mut upload, app, frame, 64);",
         ):
-            gates.single_session_path("feed", "crates/gemdota2_feed/src/lib.rs", symbol)
+            gates.single_session_path("feed", "crates/gemdota_feed/src/lib.rs", symbol)
             for crate in ("present", "native", "web", "e2e", "engine"):
                 with self.subTest(crate=crate, symbol=symbol), self.assertRaisesRegex(SystemExit, "G21a"):
-                    gates.single_session_path(crate, f"crates/gemdota2_{crate}/src/lib.rs", symbol)
+                    gates.single_session_path(crate, f"crates/gemdota_{crate}/src/lib.rs", symbol)
 
     def test_g21b_forbids_mode_symbols_in_present_native_and_web(self):
         for bad in (
@@ -122,10 +122,10 @@ class Gates(unittest.TestCase):
             "Presenter::live();",
             "Client::replay();",
         ):
-            gates.single_session_path("engine", "crates/gemdota2_engine/src/lib.rs", bad)
+            gates.single_session_path("engine", "crates/gemdota_engine/src/lib.rs", bad)
             for crate in ("client", "present", "native", "web"):
                 with self.subTest(crate=crate, bad=bad), self.assertRaisesRegex(SystemExit, "G21b"):
-                    gates.single_session_path(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
+                    gates.single_session_path(crate, f"crates/gemdota_{crate}/src/lib.rs", bad)
 
     def test_g26_enforces_decoder_boundary_outside_client_hydrate(self):
         for symbol in (
@@ -134,15 +134,15 @@ class Gates(unittest.TestCase):
             "let l = read_layout(bytes);",
             "let g = SequenceGraph::read(&res);",
         ):
-            gates.decoder_boundary("client", "crates/gemdota2_client/src/hydrate/mod.rs", symbol)
-            gates.decoder_boundary("render", "crates/gemdota2_render/tests/render.rs", symbol)
+            gates.decoder_boundary("client", "crates/gemdota_client/src/hydrate/mod.rs", symbol)
+            gates.decoder_boundary("render", "crates/gemdota_render/tests/render.rs", symbol)
             for crate, path in (
-                ("draw", "crates/gemdota2_draw/src/digest.rs"),
-                ("client", "crates/gemdota2_client/src/cast.rs"),
-                ("present", "crates/gemdota2_present/src/lib.rs"),
-                ("render", "crates/gemdota2_render/src/upload.rs"),
-                ("native", "crates/gemdota2_native/src/main.rs"),
-                ("web", "crates/gemdota2_web/src/lib.rs"),
+                ("draw", "crates/gemdota_draw/src/digest.rs"),
+                ("client", "crates/gemdota_client/src/cast.rs"),
+                ("present", "crates/gemdota_present/src/lib.rs"),
+                ("render", "crates/gemdota_render/src/upload.rs"),
+                ("native", "crates/gemdota_native/src/main.rs"),
+                ("web", "crates/gemdota_web/src/lib.rs"),
             ):
                 with self.subTest(path=path, symbol=symbol), self.assertRaisesRegex(SystemExit, "G26"):
                     gates.decoder_boundary(crate, path, symbol)
@@ -153,28 +153,28 @@ class Gates(unittest.TestCase):
             "let cap = limits.max_buffer_size;",
             "let lim = Limits::from_device(&device);",
         ):
-            gates.no_device_limits("present", "crates/gemdota2_present/src/gpu.rs", bad)
-            gates.no_device_limits("render", "crates/gemdota2_render/src/device.rs", bad)
-            gates.no_device_limits("render", "crates/gemdota2_render/examples/web_probe.rs", bad)
+            gates.no_device_limits("present", "crates/gemdota_present/src/gpu.rs", bad)
+            gates.no_device_limits("render", "crates/gemdota_render/src/device.rs", bad)
+            gates.no_device_limits("render", "crates/gemdota_render/examples/web_probe.rs", bad)
             for crate, path in (
-                ("client", "crates/gemdota2_client/src/lib.rs"),
-                ("present", "crates/gemdota2_present/src/lib.rs"),
-                ("render", "crates/gemdota2_render/src/renderer.rs"),
-                ("native", "crates/gemdota2_native/src/main.rs"),
-                ("web", "crates/gemdota2_web/src/lib.rs"),
+                ("client", "crates/gemdota_client/src/lib.rs"),
+                ("present", "crates/gemdota_present/src/lib.rs"),
+                ("render", "crates/gemdota_render/src/renderer.rs"),
+                ("native", "crates/gemdota_native/src/main.rs"),
+                ("web", "crates/gemdota_web/src/lib.rs"),
             ):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G28"):
                     gates.no_device_limits(crate, path, bad)
 
     def test_g24_enforces_single_pack_residency_owner(self):
-        gates.single_pack_residency("engine", "crates/gemdota2_engine/src/assets.rs", "Assets::new(&pack, e);")
-        gates.single_pack_residency("assets", "crates/gemdota2_assets/src/assets.rs", "Assets::new(&pack, e);")
-        gates.single_pack_residency("render", "crates/gemdota2_render/tests/render.rs", "Assets::new(&pack, e);")
+        gates.single_pack_residency("engine", "crates/gemdota_engine/src/assets.rs", "Assets::new(&pack, e);")
+        gates.single_pack_residency("assets", "crates/gemdota_assets/src/assets.rs", "Assets::new(&pack, e);")
+        gates.single_pack_residency("render", "crates/gemdota_render/tests/render.rs", "Assets::new(&pack, e);")
         for crate, path, bad in (
-            ("present", "crates/gemdota2_present/src/pack.rs", "struct MountedPack;"),
-            ("present", "crates/gemdota2_present/src/pack.rs", "Assets::new(&pack, epoch);"),
-            ("e2e", "crates/gemdota2_e2e/tests/scenarios/world_parity.rs", "Assets::new(&pack, epoch);"),
-            ("render", "crates/gemdota2_render/src/upload.rs", "Assets::new(&pack, epoch);"),
+            ("present", "crates/gemdota_present/src/pack.rs", "struct MountedPack;"),
+            ("present", "crates/gemdota_present/src/pack.rs", "Assets::new(&pack, epoch);"),
+            ("e2e", "crates/gemdota_e2e/tests/scenarios/world_parity.rs", "Assets::new(&pack, epoch);"),
+            ("render", "crates/gemdota_render/src/upload.rs", "Assets::new(&pack, epoch);"),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G24"):
                 gates.single_pack_residency(crate, path, bad)
@@ -186,11 +186,11 @@ class Gates(unittest.TestCase):
                 ("dotaoss_server", set()),
                 ("tokio", set()),
                 ("heatel_dota", set()),
-                ("gemdota2_cooker", set()),
+                ("gemdota_cooker", set()),
                 ("ctt-astcenc", set()),
                 ("ctt-future", set()),
-                ("gemdota2_assets", {"cook"}),
-                ("gemdota2_testkit", {"capture"}),
+                ("gemdota_assets", {"cook"}),
+                ("gemdota_testkit", {"capture"}),
             ):
                 def graph(crate, t, want_host=host, want_target=target, pkg=bad_pkg, feat=bad_feat):
                     if crate == want_host and t == want_target:
@@ -204,16 +204,16 @@ class Gates(unittest.TestCase):
                     gates.graphs()
 
     def test_g31_enforces_thin_hosts_and_no_js_key_map(self):
-        gates.thin_hosts("native", "crates/gemdota2_native/src/main.rs", "use gemdota2_present::api::Presenter;")
-        gates.thin_hosts("web", "crates/gemdota2_web/src/lib.rs", "use gemdota2_present::api::Keys;")
+        gates.thin_hosts("native", "crates/gemdota_native/src/main.rs", "use gemdota_present::api::Presenter;")
+        gates.thin_hosts("web", "crates/gemdota_web/src/lib.rs", "use gemdota_present::api::Keys;")
         for bad in (
-            "use gemdota2_engine::api::Keys;",
-            "use gemdota2_feed::Match;",
-            "use gemdota2_render::Tier;",
-            "use gemdota2_ui::Pointer;",
-            "use gemdota2_audio::DeviceReader;",
-            "use gemdota2_client::Client;",
-            "use gemdota2_draw::DrawFrame;",
+            "use gemdota_engine::api::Keys;",
+            "use gemdota_feed::Match;",
+            "use gemdota_render::Tier;",
+            "use gemdota_ui::Pointer;",
+            "use gemdota_audio::DeviceReader;",
+            "use gemdota_client::Client;",
+            "use gemdota_draw::DrawFrame;",
             "fn key_name(c: KeyCode) {}",
             "fn parse_perspective(s: &str) {}",
             "fn format_replay_title() {}",
@@ -225,33 +225,33 @@ class Gates(unittest.TestCase):
             "let s = Speed::from_quarters(4);",
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G31"):
-                gates.thin_hosts("native", "crates/gemdota2_native/src/main.rs", bad)
+                gates.thin_hosts("native", "crates/gemdota_native/src/main.rs", bad)
         for bad_js in ("const KEY_MAP = { ArrowLeft: 'LEFT' };", "const t = { 'KeyA': 'A' };"):
             with self.subTest(bad_js=bad_js), self.assertRaisesRegex(SystemExit, "G31"):
-                gates.check_non_rust("crates/gemdota2_web/client.js", bad_js)
+                gates.check_non_rust("crates/gemdota_web/client.js", bad_js)
 
     def test_g32_enforces_single_gpu_bootstrap(self):
-        gates.single_gpu_bootstrap("present", "crates/gemdota2_present/src/gpu.rs", "instance.request_adapter(&o);")
-        gates.single_gpu_bootstrap("testkit", "crates/gemdota2_testkit/src/capture/native.rs", "adapter.request_device(&d);")
-        gates.single_gpu_bootstrap("render", "crates/gemdota2_render/tests/support/gpu.rs", "adapter.request_device(&d);")
-        gates.single_gpu_bootstrap("particles", "crates/gemdota2_particles/tests/support/device.rs", "instance.request_adapter(&o);")
+        gates.single_gpu_bootstrap("present", "crates/gemdota_present/src/gpu.rs", "instance.request_adapter(&o);")
+        gates.single_gpu_bootstrap("testkit", "crates/gemdota_testkit/src/capture/native.rs", "adapter.request_device(&d);")
+        gates.single_gpu_bootstrap("render", "crates/gemdota_render/tests/support/gpu.rs", "adapter.request_device(&d);")
+        gates.single_gpu_bootstrap("particles", "crates/gemdota_particles/tests/support/device.rs", "instance.request_adapter(&o);")
         for crate, path, bad in (
-            ("native", "crates/gemdota2_native/src/main.rs", "instance.request_adapter(&o);"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "adapter.request_device(&d);"),
-            ("web", "crates/gemdota2_web/src/capture.rs", "instance.request_adapter(&o);"),
-            ("e2e", "crates/gemdota2_e2e/tests/scenarios/device.rs", "adapter.request_device(&d);"),
-            ("present", "crates/gemdota2_present/src/lib.rs", "instance.request_adapter(&o);"),
-            ("render", "crates/gemdota2_render/src/device.rs", "adapter.request_device(&d);"),
-            ("particles", "crates/gemdota2_particles/src/compute.rs", "instance.request_adapter(&o);"),
+            ("native", "crates/gemdota_native/src/main.rs", "instance.request_adapter(&o);"),
+            ("web", "crates/gemdota_web/src/lib.rs", "adapter.request_device(&d);"),
+            ("web", "crates/gemdota_web/src/capture.rs", "instance.request_adapter(&o);"),
+            ("e2e", "crates/gemdota_e2e/tests/scenarios/device.rs", "adapter.request_device(&d);"),
+            ("present", "crates/gemdota_present/src/lib.rs", "instance.request_adapter(&o);"),
+            ("render", "crates/gemdota_render/src/device.rs", "adapter.request_device(&d);"),
+            ("particles", "crates/gemdota_particles/src/compute.rs", "instance.request_adapter(&o);"),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G32"):
                 gates.single_gpu_bootstrap(crate, path, bad)
 
     def test_g22_enforces_crate_private_world_ownership(self):
-        gates.world_ownership("engine", "crates/gemdota2_engine/src/app.rs", "World::start(&start, at);")
+        gates.world_ownership("engine", "crates/gemdota_engine/src/app.rs", "World::start(&start, at);")
         gates.world_ownership(
             "engine",
-            "crates/gemdota2_engine/src/world.rs",
+            "crates/gemdota_engine/src/world.rs",
             "pub(crate) fn start() {} pub(crate) fn ingest() {} pub(crate) fn control() {} pub(crate) fn set_perspective() {}",
         )
         for bad in (
@@ -263,7 +263,7 @@ class Gates(unittest.TestCase):
             "world.ingest_replay(x)",
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G22"):
-                gates.world_ownership("e2e", "crates/gemdota2_e2e/tests/world.rs", bad)
+                gates.world_ownership("e2e", "crates/gemdota_e2e/tests/world.rs", bad)
         for bad_pub in (
             "pub fn new() {}",
             "pub fn start() {}",
@@ -275,7 +275,7 @@ class Gates(unittest.TestCase):
             "pub fn set_perspective() {}",
         ):
             with self.subTest(bad_pub=bad_pub), self.assertRaisesRegex(SystemExit, "G22"):
-                gates.world_ownership("engine", "crates/gemdota2_engine/src/world.rs", bad_pub)
+                gates.world_ownership("engine", "crates/gemdota_engine/src/world.rs", bad_pub)
 
     def test_g23_forbids_clocks_in_feed_and_present_src(self):
         for source in (
@@ -283,13 +283,13 @@ class Gates(unittest.TestCase):
             "let c = Clock::new(Manual::default());",
             "let c = Clock::<Manual>::new(Manual::default());",
         ):
-            gates.single_host_clock("native", "crates/gemdota2_native/src/main.rs", source)
-            gates.single_host_clock("web", "crates/gemdota2_web/src/capture.rs", source)
-            gates.single_host_clock("testkit", "crates/gemdota2_testkit/src/capture/native.rs", source)
+            gates.single_host_clock("native", "crates/gemdota_native/src/main.rs", source)
+            gates.single_host_clock("web", "crates/gemdota_web/src/capture.rs", source)
+            gates.single_host_clock("testkit", "crates/gemdota_testkit/src/capture/native.rs", source)
             for crate, path in (
-                ("feed", "crates/gemdota2_feed/src/lib.rs"),
-                ("present", "crates/gemdota2_present/src/lib.rs"),
-                ("present", "crates/gemdota2_present/src/capture.rs"),
+                ("feed", "crates/gemdota_feed/src/lib.rs"),
+                ("present", "crates/gemdota_present/src/lib.rs"),
+                ("present", "crates/gemdota_present/src/capture.rs"),
             ):
                 with self.subTest(path=path, source=source), self.assertRaisesRegex(SystemExit, "G23"):
                     gates.single_host_clock(crate, path, source)
@@ -301,20 +301,20 @@ class Gates(unittest.TestCase):
             "match bar() { Ok(v) => v, Err(_) => {} }",
             "match bar() { Ok(_) => (), Err(_err) => () }",
         ):
-            gates.no_empty_err_discard("crates/gemdota2_e2e/tests/scenarios/frame_determinism.rs", bad)
+            gates.no_empty_err_discard("crates/gemdota_e2e/tests/scenarios/frame_determinism.rs", bad)
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "L1"):
-                gates.no_empty_err_discard("crates/gemdota2_client/src/lib.rs", bad)
+                gates.no_empty_err_discard("crates/gemdota_client/src/lib.rs", bad)
         gates.no_empty_err_discard(
-            "crates/gemdota2_client/src/lib.rs",
+            "crates/gemdota_client/src/lib.rs",
             "if foo().is_err() { self.errors += 1; }",
         )
 
     def test_g27b_forbids_floats_in_feed_src(self):
         for source in ("let x: f32 = 1.0;", "let y: f64 = 2.0;", "fn step(dt: f64) {}"):
-            gates.feed_no_floats("present", "crates/gemdota2_present/src/lib.rs", source)
+            gates.feed_no_floats("present", "crates/gemdota_present/src/lib.rs", source)
             with self.subTest(source=source), self.assertRaisesRegex(SystemExit, "G27b"):
-                gates.feed_no_floats("feed", "crates/gemdota2_feed/src/replay.rs", source)
-        gates.feed_no_floats("feed", "crates/gemdota2_feed/src/replay.rs", "let tick: u32 = 1;")
+                gates.feed_no_floats("feed", "crates/gemdota_feed/src/replay.rs", source)
+        gates.feed_no_floats("feed", "crates/gemdota_feed/src/replay.rs", "let tick: u32 = 1;")
 
     def test_g25_forbids_hardcoded_map_frame_constants_in_src(self):
         for bad in (
@@ -322,11 +322,11 @@ class Gates(unittest.TestCase):
             "let shift = dotaoss_core::rules::MAP_SIZE / 2;",
             "const UNMOUNTED_FOG_BOUNDS: [f32; 4] = [0.0, 0.0, 1.0, 1.0];",
         ):
-            gates.map_frame_constants("crates/gemdota2_e2e/tests/scenarios/camera.rs", bad)
+            gates.map_frame_constants("crates/gemdota_e2e/tests/scenarios/camera.rs", bad)
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G25"):
-                gates.map_frame_constants("crates/gemdota2_present/src/pack.rs", bad)
+                gates.map_frame_constants("crates/gemdota_present/src/pack.rs", bad)
         gates.map_frame_constants(
-            "crates/gemdota2_present/src/lib.rs",
+            "crates/gemdota_present/src/lib.rs",
             "let offset = map_frame.sim_offset_q16();",
         )
 
@@ -356,10 +356,10 @@ class Gates(unittest.TestCase):
     def test_g30_enforces_layer_boundaries(self):
         for crate, bad in (
             ("draw", "wgpu"),
-            ("draw", "gemdota2_engine"),
-            ("draw", "gemdota2_feed"),
-            ("draw", "gemdota2_client"),
-            ("draw", "gemdota2_render"),
+            ("draw", "gemdota_engine"),
+            ("draw", "gemdota_feed"),
+            ("draw", "gemdota_client"),
+            ("draw", "gemdota_render"),
             ("draw", "heatel"),
             ("draw", "heatel_dota"),
             ("client", "wgpu"),
@@ -367,29 +367,29 @@ class Gates(unittest.TestCase):
             ("client", "web-sys"),
             ("client", "js-sys"),
             ("client", "cpal"),
-            ("client", "gemdota2_render"),
-            ("client", "gemdota2_present"),
+            ("client", "gemdota_render"),
+            ("client", "gemdota_present"),
             ("client", "dotaoss_server"),
             ("client", "tokio"),
             ("client", "heatel_dota"),
-            ("render", "gemdota2_client"),
+            ("render", "gemdota_client"),
             ("render", "heatel_dota"),
             ("ui", "wgpu"),
-            ("ui", "gemdota2_render"),
-            ("ui", "gemdota2_draw"),
-            ("ui", "gemdota2_client"),
+            ("ui", "gemdota_render"),
+            ("ui", "gemdota_draw"),
+            ("ui", "gemdota_client"),
             ("ui", "heatel_dota"),
             ("feed", "wgpu"),
-            ("feed", "gemdota2_client"),
-            ("feed", "gemdota2_render"),
+            ("feed", "gemdota_client"),
+            ("feed", "gemdota_render"),
             ("feed", "socket2"),
             ("feed", "getrandom"),
             ("feed", "dotaoss_wire"),
             ("feed", "heatel_dota"),
             ("engine", "dotaoss_replay"),
             ("engine", "dotaoss_wire"),
-            ("engine", "gemdota2_client"),
-            ("engine", "gemdota2_feed"),
+            ("engine", "gemdota_client"),
+            ("engine", "gemdota_feed"),
             ("engine", "heatel_dota"),
         ):
             def graph(c, target, target_crate=crate, dep=bad):
@@ -407,100 +407,100 @@ class Gates(unittest.TestCase):
             ("draw", "wgpu"),
             ("draw", "heatel"),
             ("client", "wgpu"),
-            ("client", "gemdota2_render"),
-            ("client", "gemdota2_present"),
+            ("client", "gemdota_render"),
+            ("client", "gemdota_present"),
             ("present", "heatel"),
-            ("present", "gemdota2_anim"),
-            ("present", "gemdota2_particles"),
+            ("present", "gemdota_anim"),
+            ("present", "gemdota_particles"),
             ("engine", "heatel"),
             ("engine", "heatel_dota"),
             ("feed", "heatel"),
-            ("feed", "gemdota2_ui"),
+            ("feed", "gemdota_ui"),
             ("render", "heatel"),
             ("ui", "wgpu"),
-            ("ui", "gemdota2_render"),
-            ("ui", "gemdota2_draw"),
+            ("ui", "gemdota_render"),
+            ("ui", "gemdota_draw"),
         ):
             with self.subTest(direct=(crate, dep)), self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {dep}"):
                 gates.direct_layer_deps(crate, {"dependencies": {dep: {"workspace": True}}})
-        gates.direct_layer_deps("engine", {"dependencies": {"gemdota2_assets": {"workspace": True}}})
+        gates.direct_layer_deps("engine", {"dependencies": {"gemdota_assets": {"workspace": True}}})
         gates.direct_layer_deps("draw", {"dependencies": {"blake3": {"workspace": True}}})
-        gates.direct_layer_deps("client", {"dependencies": {"gemdota2_draw": {"workspace": True}}})
+        gates.direct_layer_deps("client", {"dependencies": {"gemdota_draw": {"workspace": True}}})
 
     def test_g33_forbids_host_transport_chrome_and_titlebars(self):
         gates.no_host_transport_chrome(
             "native",
-            "crates/gemdota2_native/src/main.rs",
+            "crates/gemdota_native/src/main.rs",
             'Window::default_attributes().with_title("DotaOSS");',
         )
         gates.no_host_transport_chrome(
             "web",
-            "crates/gemdota2_web/src/lib.rs",
+            "crates/gemdota_web/src/lib.rs",
             "pub fn pointer_event(&mut self, micros: u64) {}",
         )
         gates.no_host_transport_chrome(
             "web",
-            "crates/gemdota2_web/src/capture.rs",
+            "crates/gemdota_web/src/capture.rs",
             "let _ = presenter.transport_status(at);",
         )
         gates.no_host_transport_chrome(
             "web",
-            "crates/gemdota2_web/src/audio.rs",
+            "crates/gemdota_web/src/audio.rs",
             "pub fn play(&mut self) {} pub(crate) fn helper() {}",
         )
         gates.no_host_transport_chrome(
             "web",
-            "crates/gemdota2_web/src/extra.rs",
+            "crates/gemdota_web/src/extra.rs",
             "pub(crate) fn internal_helper() {}",
         )
         gates.check_non_rust(
-            "crates/gemdota2_web/index.html",
+            "crates/gemdota_web/index.html",
             '<canvas id="canvas"></canvas><button id="loadBtn">Load</button>',
         )
         for crate, path, bad in (
-            ("native", "crates/gemdota2_native/src/main.rs", "fn update_title(&mut self) {}"),
-            ("native", "crates/gemdota2_native/src/main.rs", "window.set_title(&title);"),
-            ("native", "crates/gemdota2_native/src/main.rs", "let s = self.presenter.transport_status(at);"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_pause(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_resume(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_speed(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_seek(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn set_perspective(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_status(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn center_hero(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn secret_chrome_button(&mut self) {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub unsafe fn secret_unsafe() {}"),
-            ("web", "crates/gemdota2_web/src/lib.rs", 'pub extern "C" fn secret_extern() {}'),
-            ("web", "crates/gemdota2_web/src/lib.rs", "pub const SECRET_FLAG: u32 = 1;"),
-            ("web", "crates/gemdota2_web/src/extra.rs", "pub fn sneaked_export() {}"),
-            ("web", "crates/gemdota2_web/src/audio.rs", "pub fn sneaked_audio_export() {}"),
+            ("native", "crates/gemdota_native/src/main.rs", "fn update_title(&mut self) {}"),
+            ("native", "crates/gemdota_native/src/main.rs", "window.set_title(&title);"),
+            ("native", "crates/gemdota_native/src/main.rs", "let s = self.presenter.transport_status(at);"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn transport_pause(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn transport_resume(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn transport_speed(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn transport_seek(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn set_perspective(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn transport_status(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn center_hero(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub fn secret_chrome_button(&mut self) {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub unsafe fn secret_unsafe() {}"),
+            ("web", "crates/gemdota_web/src/lib.rs", 'pub extern "C" fn secret_extern() {}'),
+            ("web", "crates/gemdota_web/src/lib.rs", "pub const SECRET_FLAG: u32 = 1;"),
+            ("web", "crates/gemdota_web/src/extra.rs", "pub fn sneaked_export() {}"),
+            ("web", "crates/gemdota_web/src/audio.rs", "pub fn sneaked_audio_export() {}"),
             (
                 "web",
-                "crates/gemdota2_web/src/audio.rs",
+                "crates/gemdota_web/src/audio.rs",
                 "#[wasm_bindgen(method)]\nfn sneaked_call(this: &BrowserOutlet);",
             ),
             (
                 "web",
-                "crates/gemdota2_web/src/lib.rs",
+                "crates/gemdota_web/src/lib.rs",
                 "#[wasm_bindgen]\npub struct Sneaky { pub leaked_getter: u32 }",
             ),
             (
                 "web",
-                "crates/gemdota2_web/src/extra.rs",
+                "crates/gemdota_web/src/extra.rs",
                 "#[wasm_bindgen(getter)]\nfn private_getter() -> u32 { 0 }",
             ),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
                 gates.no_host_transport_chrome(crate, path, bad)
         for path, bad in (
-            ("crates/gemdota2_web/index.html", '<button id="playPause">Pause</button>'),
-            ("crates/gemdota2_web/index.html", '<button id="seekBack">-5s</button>'),
-            ("crates/gemdota2_web/index.html", '<button data-side="radiant">Radiant</button>'),
-            ("crates/gemdota2_web/index.html", '<input id="scrubber" type="range">'),
-            ("crates/gemdota2_web/index.html", "client.transport_seek(t, 10);"),
-            ("crates/gemdota2_web/client.js", "client.set_perspective(t, side);"),
-            ("crates/gemdota2_web/client.js", "function fmtClock(ms) { return ''; }"),
-            ("crates/gemdota2_web/client.js", "document.title = 'Paused';"),
+            ("crates/gemdota_web/index.html", '<button id="playPause">Pause</button>'),
+            ("crates/gemdota_web/index.html", '<button id="seekBack">-5s</button>'),
+            ("crates/gemdota_web/index.html", '<button data-side="radiant">Radiant</button>'),
+            ("crates/gemdota_web/index.html", '<input id="scrubber" type="range">'),
+            ("crates/gemdota_web/index.html", "client.transport_seek(t, 10);"),
+            ("crates/gemdota_web/client.js", "client.set_perspective(t, side);"),
+            ("crates/gemdota_web/client.js", "function fmtClock(ms) { return ''; }"),
+            ("crates/gemdota_web/client.js", "document.title = 'Paused';"),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
                 gates.check_non_rust(path, bad)
@@ -512,7 +512,7 @@ class Gates(unittest.TestCase):
             'keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]); '
             'let _ = (MenuPage::Ladder, "TopBarWatch"),;'
         )
-        gates.dashboard_scope("crates/gemdota2_ui/src/menu/dashboard.rs", good)
+        gates.dashboard_scope("crates/gemdota_ui/src/menu/dashboard.rs", good)
         for bad in (
             '"TopBarWatch"',
             '"TopBarMods"',
@@ -527,11 +527,11 @@ class Gates(unittest.TestCase):
             '"PlaySlideOut"',
         ):
             # Other files are unaffected by G34.
-            gates.dashboard_scope("crates/gemdota2_ui/src/menu/pick.rs", bad)
+            gates.dashboard_scope("crates/gemdota_ui/src/menu/pick.rs", bad)
             for scoped in (
-                "crates/gemdota2_ui/src/menu/dashboard.rs",
-                "crates/gemdota2_client/src/menu.rs",
-                "crates/gemdota2_ui/assets/menu/queue.xml",
+                "crates/gemdota_ui/src/menu/dashboard.rs",
+                "crates/gemdota_client/src/menu.rs",
+                "crates/gemdota_ui/assets/menu/queue.xml",
             ):
                 with self.subTest(scoped=scoped, bad=bad), self.assertRaisesRegex(SystemExit, "G34"):
                     gates.dashboard_scope(scoped, bad)
@@ -543,9 +543,9 @@ class Gates(unittest.TestCase):
             "let sheet = stock.layout(\"DOTAHUDShop\")?;\n"
         )
         for path in (
-            "crates/gemdota2_ui/src/hud.rs",
-            "crates/gemdota2_ui/src/hud/shop.rs",
-            "crates/gemdota2_ui/src/menu/pick.rs",
+            "crates/gemdota_ui/src/hud.rs",
+            "crates/gemdota_ui/src/hud/shop.rs",
+            "crates/gemdota_ui/src/menu/pick.rs",
         ):
             gates.no_hud_draft_pruning(path, good)
         for bad in (
@@ -562,11 +562,11 @@ class Gates(unittest.TestCase):
             'set_optional_var(ui.number(id, "x", 1))?;',
         ):
             # Dashboard scope pruning under G34 stays outside G35.
-            gates.no_hud_draft_pruning("crates/gemdota2_ui/src/menu/dashboard.rs", bad)
+            gates.no_hud_draft_pruning("crates/gemdota_ui/src/menu/dashboard.rs", bad)
             for path in (
-                "crates/gemdota2_ui/src/hud.rs",
-                "crates/gemdota2_ui/src/hud/status.rs",
-                "crates/gemdota2_ui/src/menu/pick.rs",
+                "crates/gemdota_ui/src/hud.rs",
+                "crates/gemdota_ui/src/hud/status.rs",
+                "crates/gemdota_ui/src/menu/pick.rs",
             ):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G35"):
                     gates.no_hud_draft_pruning(path, bad)
@@ -574,26 +574,26 @@ class Gates(unittest.TestCase):
     def test_g36_enforces_incremental_residency_and_single_render_device(self):
         good_present = "fn attach_gpu() { let rd = RenderDevice::new(device, queue); }\nfn sync_residency() {}"
         good_renderer = '#[cfg(any(test, feature = "snapshot", feature = "fixture"))]\nfn standalone_device() { RenderDevice::new(d, q) }'
-        gates.incremental_residency("present", "crates/gemdota2_present/src/lib.rs", good_present)
-        gates.incremental_residency("present", "crates/gemdota2_present/src/capture.rs", "let rd = RenderDevice::new(d, q);")
-        gates.incremental_residency("render", "crates/gemdota2_render/src/renderer.rs", good_renderer)
-        gates.incremental_residency("render", "crates/gemdota2_render/src/resident.rs", "fn admit_model() {}")
-        gates.incremental_residency("native", "crates/gemdota2_native/src/main.rs", "presenter.attach_gpu(d, q, f, s, b);")
-        gates.incremental_residency("web", "crates/gemdota2_web/src/lib.rs", "presenter.attach_gpu(d, q, f, s, b);")
+        gates.incremental_residency("present", "crates/gemdota_present/src/lib.rs", good_present)
+        gates.incremental_residency("present", "crates/gemdota_present/src/capture.rs", "let rd = RenderDevice::new(d, q);")
+        gates.incremental_residency("render", "crates/gemdota_render/src/renderer.rs", good_renderer)
+        gates.incremental_residency("render", "crates/gemdota_render/src/resident.rs", "fn admit_model() {}")
+        gates.incremental_residency("native", "crates/gemdota_native/src/main.rs", "presenter.attach_gpu(d, q, f, s, b);")
+        gates.incremental_residency("web", "crates/gemdota_web/src/lib.rs", "presenter.attach_gpu(d, q, f, s, b);")
 
         for crate, path, bad in (
-            ("present", "crates/gemdota2_present/src/lib.rs", "fn rebuild_scene(&mut self) {} let rd = RenderDevice::new(d, q);"),
-            ("present", "crates/gemdota2_present/src/lib.rs", "fn rebuild_gpu_scene(&mut self) {} let rd = RenderDevice::new(d, q);"),
-            ("render", "crates/gemdota2_render/src/renderer.rs", "pub fn rebuild_scene(&mut self) {} " + good_renderer),
-            ("render", "crates/gemdota2_render/src/renderer.rs", "fn ungated() { RenderDevice::new(d, q) }"),
-            ("present", "crates/gemdota2_present/src/lib.rs", "fn no_device_construction() {}"),
-            ("present", "crates/gemdota2_present/src/lib.rs", "let a = RenderDevice::new(d, q); let b = RenderDevice::new(d, q);"),
-            ("present", "crates/gemdota2_present/src/gpu.rs", "let rd = RenderDevice::new(d, q);"),
-            ("present", "crates/gemdota2_present/src/capture.rs", "let a = RenderDevice::new(d, q); let b = RenderDevice::new(d, q);"),
-            ("render", "crates/gemdota2_render/src/offscreen.rs", "let rd = RenderDevice::new(d, q);"),
-            ("render", "crates/gemdota2_render/src/renderer.rs", good_renderer + "\nfn extra() { RenderDevice::new(d, q) }"),
-            ("native", "crates/gemdota2_native/src/main.rs", "let rd = RenderDevice::new(d, q);"),
-            ("web", "crates/gemdota2_web/src/lib.rs", "let rd = RenderDevice::new(d, q);"),
+            ("present", "crates/gemdota_present/src/lib.rs", "fn rebuild_scene(&mut self) {} let rd = RenderDevice::new(d, q);"),
+            ("present", "crates/gemdota_present/src/lib.rs", "fn rebuild_gpu_scene(&mut self) {} let rd = RenderDevice::new(d, q);"),
+            ("render", "crates/gemdota_render/src/renderer.rs", "pub fn rebuild_scene(&mut self) {} " + good_renderer),
+            ("render", "crates/gemdota_render/src/renderer.rs", "fn ungated() { RenderDevice::new(d, q) }"),
+            ("present", "crates/gemdota_present/src/lib.rs", "fn no_device_construction() {}"),
+            ("present", "crates/gemdota_present/src/lib.rs", "let a = RenderDevice::new(d, q); let b = RenderDevice::new(d, q);"),
+            ("present", "crates/gemdota_present/src/gpu.rs", "let rd = RenderDevice::new(d, q);"),
+            ("present", "crates/gemdota_present/src/capture.rs", "let a = RenderDevice::new(d, q); let b = RenderDevice::new(d, q);"),
+            ("render", "crates/gemdota_render/src/offscreen.rs", "let rd = RenderDevice::new(d, q);"),
+            ("render", "crates/gemdota_render/src/renderer.rs", good_renderer + "\nfn extra() { RenderDevice::new(d, q) }"),
+            ("native", "crates/gemdota_native/src/main.rs", "let rd = RenderDevice::new(d, q);"),
+            ("web", "crates/gemdota_web/src/lib.rs", "let rd = RenderDevice::new(d, q);"),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G36"):
                 gates.incremental_residency(crate, path, bad)
@@ -601,7 +601,7 @@ class Gates(unittest.TestCase):
     def test_g37_forbids_sentinel_world_instance_keys(self):
         good = "let handle = upload.admit_world(&mut renderer, world, b\"world.\", None, [0, 0], false)?;"
         for crate in ("client", "present", "render", "draw"):
-            gates.no_sentinel_world_keys(crate, f"crates/gemdota2_{crate}/src/lib.rs", good)
+            gates.no_sentinel_world_keys(crate, f"crates/gemdota_{crate}/src/lib.rs", good)
         for bad in (
             "const WORLD_KEY: InstanceKey = InstanceKey { slot: 0, generation: 0 };",
             "const WORLD_PROP_KEY: InstanceKey = InstanceKey { slot: 1, generation: 0 };",
@@ -609,50 +609,50 @@ class Gates(unittest.TestCase):
             "InstanceKey { slot: u32::MAX - 1, generation: 0 }",
             "InstanceKey { slot: u32::MAX, generation: 0 }",
         ):
-            gates.no_sentinel_world_keys("assets", "crates/gemdota2_assets/src/world.rs", bad)
+            gates.no_sentinel_world_keys("assets", "crates/gemdota_assets/src/world.rs", bad)
             for crate in ("client", "present", "render", "draw"):
                 with self.subTest(crate=crate, bad=bad), self.assertRaisesRegex(SystemExit, "G37"):
-                    gates.no_sentinel_world_keys(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
+                    gates.no_sentinel_world_keys(crate, f"crates/gemdota_{crate}/src/lib.rs", bad)
 
     def test_g38_forbids_runtime_placements_traversal(self):
         good = "for chunk in &world.chunks { admit(chunk); }"
         for crate in ("render", "client", "present", "draw", "engine", "native", "web"):
-            gates.no_runtime_world_placements(crate, f"crates/gemdota2_{crate}/src/lib.rs", good)
+            gates.no_runtime_world_placements(crate, f"crates/gemdota_{crate}/src/lib.rs", good)
         for bad in (
             "for p in &world.placements { visit(p); }",
             "for p in world.iter_placements() { visit(p); }",
         ):
             # Assets/cooker world and audio soundscape placements remain allowed.
-            gates.no_runtime_world_placements("assets", "crates/gemdota2_assets/src/world.rs", bad)
-            gates.no_runtime_world_placements("cooker", "crates/gemdota2_cooker/src/world.rs", bad)
-            gates.no_runtime_world_placements("audio", "crates/gemdota2_audio/src/engine/ambient.rs", bad)
+            gates.no_runtime_world_placements("assets", "crates/gemdota_assets/src/world.rs", bad)
+            gates.no_runtime_world_placements("cooker", "crates/gemdota_cooker/src/world.rs", bad)
+            gates.no_runtime_world_placements("audio", "crates/gemdota_audio/src/engine/ambient.rs", bad)
             for crate in ("render", "client", "present", "draw", "engine", "native", "web"):
                 with self.subTest(crate=crate, bad=bad), self.assertRaisesRegex(SystemExit, "G38"):
-                    gates.no_runtime_world_placements(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
+                    gates.no_runtime_world_placements(crate, f"crates/gemdota_{crate}/src/lib.rs", bad)
 
     def test_g39_enforces_shader_provenance_allowlist(self):
         allowed = sorted(gates.ALLOWED_SHADERS)
         gates.shader_provenance(allowed)
-        self.assertNotIn("crates/gemdota2_render/src/shaders/groundring.wgsl", gates.ALLOWED_SHADERS)
+        self.assertNotIn("crates/gemdota_render/src/shaders/groundring.wgsl", gates.ALLOWED_SHADERS)
         # Probe 8: shader in render/shaders OR anywhere else in the workspace is caught.
         for extra in (
-            "crates/gemdota2_render/src/shaders/groundring.wgsl",
-            "crates/gemdota2_anim/src/gpu/extra.wgsl",
-            "crates/gemdota2_ui/src/custom.wgsl",
+            "crates/gemdota_render/src/shaders/groundring.wgsl",
+            "crates/gemdota_anim/src/gpu/extra.wgsl",
+            "crates/gemdota_ui/src/custom.wgsl",
         ):
             with self.subTest(extra=extra), self.assertRaisesRegex(SystemExit, "G39"):
                 gates.shader_provenance(allowed + [extra])
         with self.assertRaisesRegex(SystemExit, "G39.*stale"):
             gates.shader_provenance(allowed[:-1])
         # Probe 9: inline WGSL inside Rust source is caught.
-        gates.no_inline_wgsl("render", "crates/gemdota2_render/src/lib.rs", "let src = include_str!(\"shaders/post.wgsl\");")
+        gates.no_inline_wgsl("render", "crates/gemdota_render/src/lib.rs", "let src = include_str!(\"shaders/post.wgsl\");")
         for inline in (
             'const WGSL: &str = "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4(1.0); }";',
             'const VS: &str = "@vertex fn vs_main() {}";',
             'const CS: &str = "@compute @workgroup_size(64) fn cs_main() {}";',
         ):
             with self.subTest(inline=inline), self.assertRaisesRegex(SystemExit, "G39"):
-                gates.no_inline_wgsl("render", "crates/gemdota2_render/src/lib.rs", inline)
+                gates.no_inline_wgsl("render", "crates/gemdota_render/src/lib.rs", inline)
 
     def test_g40_forbids_raw_ui_painters_rgba_literals_and_inline_styles(self):
         good = (
@@ -662,21 +662,21 @@ class Gates(unittest.TestCase):
             "#[cfg(test)]\nmod tests { const TEST_RGBA: [u8; 4] = [1, 2, 3, 4]; }"
         )
         for crate, path in (
-            ("client", "crates/gemdota2_client/src/lib.rs"),
-            ("engine", "crates/gemdota2_engine/src/ui.rs"),
-            ("present", "crates/gemdota2_present/src/lib.rs"),
-            ("draw", "crates/gemdota2_draw/src/lib.rs"),
-            ("render", "crates/gemdota2_render/src/lib.rs"),
-            ("web", "crates/gemdota2_web/src/lib.rs"),
-            ("native", "crates/gemdota2_native/src/main.rs"),
-            ("ui", "crates/gemdota2_ui/src/draw.rs"),
-            ("ui", "crates/gemdota2_ui/src/hud/shop.rs"),
-            ("ui", "crates/gemdota2_ui/src/menu/dashboard.rs"),
+            ("client", "crates/gemdota_client/src/lib.rs"),
+            ("engine", "crates/gemdota_engine/src/ui.rs"),
+            ("present", "crates/gemdota_present/src/lib.rs"),
+            ("draw", "crates/gemdota_draw/src/lib.rs"),
+            ("render", "crates/gemdota_render/src/lib.rs"),
+            ("web", "crates/gemdota_web/src/lib.rs"),
+            ("native", "crates/gemdota_native/src/main.rs"),
+            ("ui", "crates/gemdota_ui/src/draw.rs"),
+            ("ui", "crates/gemdota_ui/src/hud/shop.rs"),
+            ("ui", "crates/gemdota_ui/src/menu/dashboard.rs"),
         ):
             gates.no_raw_ui_painters(crate, path, good)
         # Canonical constants file and CSS named-color parser function stay outside G40.
         gates.no_raw_ui_painters("assets", gates.CONSTANTS_PATH, "pub const MINIMAP_RADIANT_RGBA: [u8; 4] = [0, 255, 0, 255];")
-        gates.no_raw_ui_painters("ui", "crates/gemdota2_ui/src/style.rs", 'fn color_base(s: &str) -> Option<[u8; 4]> { Some([255, 0, 0, 255]) }')
+        gates.no_raw_ui_painters("ui", "crates/gemdota_ui/src/style.rs", 'fn color_base(s: &str) -> Option<[u8; 4]> { Some([255, 0, 0, 255]) }')
         # Probes 1-5: _TINT: [f32; 3], unnamed [u8; 4], u32 hex, helper-returned color, and raw painters in ALL crates incl. ui/draw.rs.
         for bad in (
             "let mut b = OverlayBuilder::new();",
@@ -697,22 +697,22 @@ class Gates(unittest.TestCase):
             "let c = Color::rgba(1.0, 0.0, 0.0, 1.0);",
         ):
             for crate, path in (
-                ("client", "crates/gemdota2_client/src/world_overlay.rs"),
-                ("engine", "crates/gemdota2_engine/src/ui.rs"),
-                ("present", "crates/gemdota2_present/src/lib.rs"),
-                ("web", "crates/gemdota2_web/src/lib.rs"),
-                ("native", "crates/gemdota2_native/src/main.rs"),
-                ("ui", "crates/gemdota2_ui/src/draw.rs"),
-                ("ui", "crates/gemdota2_ui/src/cascade.rs"),
-                ("ui", "crates/gemdota2_ui/src/native.rs"),
-                ("ui", "crates/gemdota2_ui/src/style.rs"),
-                ("ui", "crates/gemdota2_ui/src/text.rs"),
-                ("ui", "crates/gemdota2_ui/src/hud/shop.rs"),
+                ("client", "crates/gemdota_client/src/world_overlay.rs"),
+                ("engine", "crates/gemdota_engine/src/ui.rs"),
+                ("present", "crates/gemdota_present/src/lib.rs"),
+                ("web", "crates/gemdota_web/src/lib.rs"),
+                ("native", "crates/gemdota_native/src/main.rs"),
+                ("ui", "crates/gemdota_ui/src/draw.rs"),
+                ("ui", "crates/gemdota_ui/src/cascade.rs"),
+                ("ui", "crates/gemdota_ui/src/native.rs"),
+                ("ui", "crates/gemdota_ui/src/style.rs"),
+                ("ui", "crates/gemdota_ui/src/text.rs"),
+                ("ui", "crates/gemdota_ui/src/hud/shop.rs"),
             ):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G40"):
                     gates.no_raw_ui_painters(crate, path, bad)
         # Also verify raw painters / unnamed colors fail in `render` and `draw`.
-        for crate, path in (("render", "crates/gemdota2_render/src/lib.rs"), ("draw", "crates/gemdota2_draw/src/lib.rs")):
+        for crate, path in (("render", "crates/gemdota_render/src/lib.rs"), ("draw", "crates/gemdota_draw/src/lib.rs")):
             for bad in (
                 "builder.push_rect(r, c);",
                 "const MY_TINT: [f32; 3] = [0.2, 0.8, 0.3];",
@@ -728,36 +728,36 @@ class Gates(unittest.TestCase):
             for rel, count in gates.ALLOWED_CUSTOM_CSS_RULE_COUNTS.items()
         }
         xml_ok = {
-            "crates/gemdota2_ui/assets/hud/world_bars.xml": '<root><Panel class="WorldOverlayRoot" /></root>',
-            "crates/gemdota2_ui/assets/menu/queue.xml": '<root><Label text="#DOTA_FindMatch" /><Label text="--" /></root>',
+            "crates/gemdota_ui/assets/hud/world_bars.xml": '<root><Panel class="WorldOverlayRoot" /></root>',
+            "crates/gemdota_ui/assets/menu/queue.xml": '<root><Label text="#DOTA_FindMatch" /><Label text="--" /></root>',
         }
         gates.custom_ui_assets(allowed, css_ok, xml_ok)
         self.assertNotIn(
-            "crates/gemdota2_ui/assets/menu/heroes.xml",
+            "crates/gemdota_ui/assets/menu/heroes.xml",
             gates.ALLOWED_CUSTOM_UI_ASSETS,
         )
         with self.assertRaisesRegex(SystemExit, "G41.*unreviewed"):
-            gates.custom_ui_assets(allowed + ["crates/gemdota2_ui/assets/hud/custom_bars.xml"])
-        # n07: custom CSS file anywhere outside crates/gemdota2_ui/assets/ fails G41.
+            gates.custom_ui_assets(allowed + ["crates/gemdota_ui/assets/hud/custom_bars.xml"])
+        # n07: custom CSS file anywhere outside crates/gemdota_ui/assets/ fails G41.
         with self.assertRaisesRegex(SystemExit, "G41.*unreviewed"):
-            gates.custom_ui_assets(allowed + ["crates/gemdota2_client/assets/bars.css"])
+            gates.custom_ui_assets(allowed + ["crates/gemdota_client/assets/bars.css"])
         with self.assertRaisesRegex(SystemExit, "G41.*stale"):
             gates.custom_ui_assets(allowed[:-1])
         # Probe 13: adding a new CSS rule to hud.css fails G41.
         css_extra = dict(css_ok)
-        css_extra["crates/gemdota2_ui/assets/hud/hud.css"] += "\n#SneakyRule { width: 100px; }\n"
+        css_extra["crates/gemdota_ui/assets/hud/hud.css"] += "\n#SneakyRule { width: 100px; }\n"
         with self.assertRaisesRegex(SystemExit, "G41.*rule count"):
             gates.custom_ui_assets(allowed, css_extra, xml_ok)
         # n04: inline style= in custom Panorama XML fails G41.
         xml_inline = dict(xml_ok)
-        xml_inline["crates/gemdota2_ui/assets/hud/world_bars.xml"] = (
+        xml_inline["crates/gemdota_ui/assets/hud/world_bars.xml"] = (
             '<root><Panel style="width: 40px; background-color: #ff00ff;" /></root>'
         )
         with self.assertRaisesRegex(SystemExit, "G41.*inline style"):
             gates.custom_ui_assets(allowed, css_ok, xml_inline)
         # n05: raw hardcoded English text= in custom Panorama XML fails G41.
         xml_text = dict(xml_ok)
-        xml_text["crates/gemdota2_ui/assets/menu/queue.xml"] = (
+        xml_text["crates/gemdota_ui/assets/menu/queue.xml"] = (
             '<root><Label text="Smuggled English text" /></root>'
         )
         with self.assertRaisesRegex(SystemExit, "G41.*hardcoded English text"):
@@ -774,13 +774,13 @@ class Gates(unittest.TestCase):
             "#[cfg(test)]\nuse std::collections::BTreeSet as _T;\n"
             "#[cfg(test)]\nmod tests { const X: &str = \"npc_dota_hero_nevermore\"; }"
         )
-        gates.no_per_entity_literals("engine", "crates/gemdota2_engine/src/ui.rs", good)
-        gates.no_per_entity_literals("cooker", "crates/gemdota2_cooker/src/scoped.rs", 'let k = "npc_dota_hero_nevermore";')
-        gates.no_per_entity_literals("testkit", "crates/gemdota2_testkit/src/capture/cases.rs", "let h = HeroId::SHADOW_FIEND;")
+        gates.no_per_entity_literals("engine", "crates/gemdota_engine/src/ui.rs", good)
+        gates.no_per_entity_literals("cooker", "crates/gemdota_cooker/src/scoped.rs", 'let k = "npc_dota_hero_nevermore";')
+        gates.no_per_entity_literals("testkit", "crates/gemdota_testkit/src/capture/cases.rs", "let h = HeroId::SHADOW_FIEND;")
         with self.assertRaisesRegex(SystemExit, "G42"):
             gates.no_per_entity_literals(
                 "cooker",
-                "crates/gemdota2_cooker/src/bin/gemdota2_cooker.rs",
+                "crates/gemdota_cooker/src/bin/gemdota_cooker.rs",
                 'let k = "npc_dota_hero_nevermore";',
             )
         # Probes 10-12: per-entity strings, ability/item keys, numeric IDs, and hardcoded English UI text.
@@ -809,10 +809,10 @@ class Gates(unittest.TestCase):
             'let s = match kind { StatusKind::Stunned => "STUNNED" };',
         ):
             for crate, path in (
-                ("client", "crates/gemdota2_client/src/effects.rs"),
-                ("engine", "crates/gemdota2_engine/src/ui.rs"),
-                ("render", "crates/gemdota2_render/src/material.rs"),
-                ("ui", "crates/gemdota2_ui/src/hud.rs"),
+                ("client", "crates/gemdota_client/src/effects.rs"),
+                ("engine", "crates/gemdota_engine/src/ui.rs"),
+                ("render", "crates/gemdota_render/src/material.rs"),
+                ("ui", "crates/gemdota_ui/src/hud.rs"),
             ):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G42"):
                     gates.no_per_entity_literals(crate, path, bad)
@@ -857,7 +857,7 @@ class Gates(unittest.TestCase):
                 gates.verify_provenance_against_install(
                     dota_install,
                     constants_text="",
-                    shaders_map={"crates/gemdota2_render/src/shaders/bloom.wgsl": "bloom_vulkan_50_ps.vcs"},
+                    shaders_map={"crates/gemdota_render/src/shaders/bloom.wgsl": "bloom_vulkan_50_ps.vcs"},
                 )
             with self.assertRaisesRegex(SystemExit, "provenance:.*nonexistent VPK asset"):
                 gates.verify_provenance_against_install(
@@ -895,15 +895,15 @@ class Gates(unittest.TestCase):
                 )
 
     def test_g43_enforces_cooker_isolation(self):
-        # Runtime gemdota2_assets/Cargo.toml must obey strict dependency allowlist, zero
+        # Runtime gemdota_assets/Cargo.toml must obey strict dependency allowlist, zero
         # cooker features, and zero build scripts (including [package] build and target sections).
         clean_manifest = {
-            "package": {"name": "gemdota2_assets"},
+            "package": {"name": "gemdota_assets"},
             "features": {"default": [], "cache": []},
             "dependencies": {
                 "blake3": {"workspace": True},
                 "bytemuck": {"workspace": True},
-                "gemdota2_wire": {"workspace": True},
+                "gemdota_wire": {"workspace": True},
                 "libm": {"workspace": True},
                 "lz4_flex": {"workspace": True},
                 "ruzstd": {"workspace": True},
@@ -918,13 +918,13 @@ class Gates(unittest.TestCase):
         }
         gates.cooker_isolation_manifest(clean_manifest, has_build_rs=False)
         gates.cooker_isolation_manifest(
-            dict(clean_manifest, package={"name": "gemdota2_assets", "build": False}),
+            dict(clean_manifest, package={"name": "gemdota_assets", "build": False}),
             has_build_rs=False,
         )
         with self.assertRaisesRegex(SystemExit, "G43.*build script"):
             gates.cooker_isolation_manifest(clean_manifest, has_build_rs=True)
         for bad_build in ("custom_build.rs", True):
-            bad_pkg = dict(clean_manifest, package={"name": "gemdota2_assets", "build": bad_build})
+            bad_pkg = dict(clean_manifest, package={"name": "gemdota_assets", "build": bad_build})
             with self.subTest(build=bad_build), self.assertRaisesRegex(SystemExit, "G43.*build script"):
                 gates.cooker_isolation_manifest(bad_pkg)
         for bad_feat in ("cook", "match-data"):
@@ -932,9 +932,9 @@ class Gates(unittest.TestCase):
             with self.subTest(feat=bad_feat), self.assertRaisesRegex(SystemExit, "G43.*feature"):
                 gates.cooker_isolation_manifest(bad_manifest)
         for bad_dep in (
-            "gemdota2_cooker",
-            "gemdota2_anim",
-            "gemdota2_ui",
+            "gemdota_cooker",
+            "gemdota_anim",
+            "gemdota_ui",
             "image",
             "heatel",
             "heatel_dota",
@@ -969,7 +969,7 @@ class Gates(unittest.TestCase):
             with self.subTest(scope="target", dep=bad_dep), self.assertRaisesRegex(SystemExit, "G43"):
                 gates.cooker_isolation_manifest(bad_target)
         # Transitive assets layer rule rejects cooker, miniz_oxide, C zstd, and indirect heavy deps.
-        for bad in ("gemdota2_cooker", "heatel", "heatel_dota", "miniz_oxide", "zstd", "zstd-sys", "resvg", "ctt-astcenc", "wgpu"):
+        for bad in ("gemdota_cooker", "heatel", "heatel_dota", "miniz_oxide", "zstd", "zstd-sys", "resvg", "ctt-astcenc", "wgpu"):
             def assets_graph(c, _t, dep=bad):
                 if c == "assets":
                     yield dep, set()
@@ -980,45 +980,45 @@ class Gates(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, f"G30 assets reaches {bad}"),
             ):
                 gates.graphs()
-        # Direct and transitive layer rules forbid gemdota2_cooker across all runtime crates.
+        # Direct and transitive layer rules forbid gemdota_cooker across all runtime crates.
         for crate in ("draw", "client", "present", "render", "ui", "feed", "engine"):
             with self.subTest(direct_cooker=crate), self.assertRaisesRegex(SystemExit, "G30"):
-                gates.direct_layer_deps(crate, {"dependencies": {"gemdota2_cooker": {"workspace": True}}})
+                gates.direct_layer_deps(crate, {"dependencies": {"gemdota_cooker": {"workspace": True}}})
         for crate in ("assets", "draw", "client", "render", "ui", "feed", "engine"):
             def layer_graph(c, _t, target_crate=crate):
                 if c == target_crate:
-                    yield "gemdota2_cooker", set()
+                    yield "gemdota_cooker", set()
 
             with (
                 self.subTest(transitive_cooker=crate),
                 patch.object(gates, "tree", layer_graph),
-                self.assertRaisesRegex(SystemExit, f"G30 {crate} reaches gemdota2_cooker"),
+                self.assertRaisesRegex(SystemExit, f"G30 {crate} reaches gemdota_cooker"),
             ):
                 gates.graphs()
 
     def test_g44_forbids_frame_path_io(self):
         # Clean native main.rs using NativePackLoader and clean present/src/lib.rs pass.
         clean_native = (
-            "use gemdota2_native::loader::NativePackLoader;\n"
+            "use gemdota_native::loader::NativePackLoader;\n"
             "impl ApplicationHandler for WindowHost {\n"
             "    fn window_event(&mut self, event: WindowEvent) {\n"
             "        self.pump_pack_loader();\n"
             "    }\n"
             "}\n"
         )
-        gates.no_frame_path_io("crates/gemdota2_native/src/main.rs", clean_native)
+        gates.no_frame_path_io("crates/gemdota_native/src/main.rs", clean_native)
         gates.no_frame_path_io(
-            "crates/gemdota2_present/src/lib.rs",
+            "crates/gemdota_present/src/lib.rs",
             "pub fn desired_shard_requests(&self) -> Vec<Request> { self.client.desired_shard_requests() }\n",
         )
         # Native loader.rs itself is explicitly allowed to use Cache::load.
         gates.no_frame_path_io(
-            "crates/gemdota2_native/src/loader.rs",
-            "use gemdota2_assets::Cache;\nfn f(c: &Cache, p: &Pack, req: Request) { let _ = c.load(p, req); }\n",
+            "crates/gemdota_native/src/loader.rs",
+            "use gemdota_assets::Cache;\nfn f(c: &Cache, p: &Pack, req: Request) { let _ = c.load(p, req); }\n",
         )
         # Negative controls: Cache::*, feed_needed_shards, and frame-path File::open/fs::read fail G44.
         for bad in (
-            "use gemdota2_assets::{Cache, Pack};\n",
+            "use gemdota_assets::{Cache, Pack};\n",
             "let cache = Cache::new(dir);\n",
             "let _ = Cache::load(&cache, &pack, req);\n",
             "let _ = presenter.feed_needed_shards(at, &pack, f);\n",
@@ -1029,7 +1029,7 @@ class Gates(unittest.TestCase):
             "impl ApplicationHandler for WindowHost { fn window_event(&mut self) { let _ = File::open(p); } }\n",
         ):
             with self.subTest(native_bad=bad), self.assertRaisesRegex(SystemExit, "G44"):
-                gates.no_frame_path_io("crates/gemdota2_native/src/main.rs", bad)
+                gates.no_frame_path_io("crates/gemdota_native/src/main.rs", bad)
         for bad in (
             "pub fn feed_needed_shards(&mut self) {}\n",
             "let _ = Cache::load(&c, &p, req);\n",
@@ -1037,74 +1037,74 @@ class Gates(unittest.TestCase):
             "let _ = File::open(path);\n",
         ):
             with self.subTest(present_bad=bad), self.assertRaisesRegex(SystemExit, "G44"):
-                gates.no_frame_path_io("crates/gemdota2_present/src/lib.rs", bad)
+                gates.no_frame_path_io("crates/gemdota_present/src/lib.rs", bad)
 
     def test_g44_blocks_all_13_allowlist_bypass_probes(self):
         # All 13 known bypass probes must fail G44.
         probes = [
             # 1. .load(&pack, request) with non-'req' variable name
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(cache: &C, pack: &Pack, request: Request) { let _ = cache.load(pack, request); }\n",
             ),
             # 2. feed_all_shards(.., |p, r| c.load(p, r))
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "impl WindowHost { fn h(&mut self) { let _ = self.presenter.feed_all_shards(at, &p, |p, r| c.load(p, r)); } }\n",
             ),
             # 3. getter bypass loader.cache().load(..)
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(loader: &L, p: &Pack, r: Request) { let _ = loader.cache().load(p, r); }\n",
             ),
             # 4. fs::read inside impl WindowHost
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "impl WindowHost { fn open_rec(&mut self, p: &str) { let _ = fs::read(p); } }\n",
             ),
             # 5. NativePackLoader::open reached from an event/WindowHost handler
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "impl WindowHost { fn open_rec(&mut self, d: &str) { let _ = NativePackLoader::open(d); } }\n",
             ),
             # 6. fs::read_dir / fs::metadata / OpenOptions in main.rs
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn scan(d: &Path) { let _ = fs::read_dir(d); let _ = fs::metadata(d); let _ = OpenOptions::new().read(true).open(d); }\n",
             ),
             # 7. bare read(...) after use std::fs::read
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "use std::fs::read;\nfn f(p: &Path) { let _ = read(p); }\n",
             ),
             # 8. fs::read(dir.join(name))
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(dir: &Path, name: &str) { let _ = std::fs::read(dir.join(name)); }\n",
             ),
-            # 9. type alias PackCache = gemdota2_assets::Cache
+            # 9. type alias PackCache = gemdota_assets::Cache
             (
-                "crates/gemdota2_native/src/main.rs",
-                "type PackCache = gemdota2_assets::Cache;\n",
+                "crates/gemdota_native/src/main.rs",
+                "type PackCache = gemdota_assets::Cache;\n",
             ),
             # 10. Frame-path I/O in present/src/*.rs other than lib.rs
             (
-                "crates/gemdota2_present/src/gpu.rs",
+                "crates/gemdota_present/src/gpu.rs",
                 "fn f(p: &std::path::Path) { let _ = std::fs::read(p); }\n",
             ),
-            # 11. Frame-path I/O in gemdota2_client/src/**
+            # 11. Frame-path I/O in gemdota_client/src/**
             (
-                "crates/gemdota2_client/src/lib.rs",
+                "crates/gemdota_client/src/lib.rs",
                 "fn f(p: &std::path::Path) { let _ = std::fs::File::open(p); }\n",
             ),
-            # 12. Frame-path I/O in gemdota2_web/src/**
+            # 12. Frame-path I/O in gemdota_web/src/**
             (
-                "crates/gemdota2_web/src/lib.rs",
-                "type C = gemdota2_assets::Cache;\n",
+                "crates/gemdota_web/src/lib.rs",
+                "type C = gemdota_assets::Cache;\n",
             ),
             # 13. mount_pack_dir in WindowHost / ApplicationHandler handler path
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "impl WindowHost { fn h(&mut self, dir: &str) { let _ = mount_pack_dir(&mut self.presenter, dir, at); } }\n",
             ),
         ]
@@ -1116,47 +1116,47 @@ class Gates(unittest.TestCase):
         probes = [
             # 1. Method-form Path::read_dir()
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(p: &std::path::Path) { let _ = p.read_dir(); }\n",
             ),
             # 2. Method-form Path::metadata()
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(p: &std::path::Path) { let _ = p.metadata(); }\n",
             ),
             # 3. Method-form Path::is_dir()
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(p: &std::path::Path) { let _ = p.is_dir(); }\n",
             ),
             # 4. Braced import `use std::{fs as x};`
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "use std::{fs as x, path::Path};\nfn f(p: &Path) { let _ = x::read(p); }\n",
             ),
             # 5. Sync loader helper `scan_recordings_dir` called inside WindowHost
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "impl WindowHost { fn refresh(&mut self, d: &Path) { let _ = scan_recordings_dir(d); } }\n",
             ),
             # 6. Sync loader helper `read_recording_sync` called inside ApplicationHandler
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "impl ApplicationHandler for WindowHost { fn open(&mut self, p: &str) { let _ = read_recording_sync(p); } }\n",
             ),
             # 7. Method-form Path::exists()
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(p: &std::path::Path) -> bool { p.exists() }\n",
             ),
             # 8. Method-form Path::is_file()
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(p: &std::path::Path) -> bool { p.is_file() }\n",
             ),
             # 9. Method-form Path::canonicalize()
             (
-                "crates/gemdota2_native/src/main.rs",
+                "crates/gemdota_native/src/main.rs",
                 "fn f(p: &std::path::Path) { let _ = p.canonicalize(); }\n",
             ),
         ]
@@ -1172,18 +1172,18 @@ class Gates(unittest.TestCase):
             'let anim = node.trimmed("AbilityCastAnimation");\n'
             '#[cfg(test)]\nmod tests { const OK: &str = "AbilityValues"; }\n'
         )
-        gates.no_cooker_gameplay_stats("cooker", "crates/gemdota2_cooker/src/catalog.rs", good)
-        gates.no_cooker_gameplay_stats("assets", "crates/gemdota2_assets/src/descriptor.rs", good)
+        gates.no_cooker_gameplay_stats("cooker", "crates/gemdota_cooker/src/catalog.rs", good)
+        gates.no_cooker_gameplay_stats("assets", "crates/gemdota_assets/src/descriptor.rs", good)
         gates.no_cooker_gameplay_stats(
             "cooker",
-            "crates/gemdota2_cooker/tests/scenarios/world.rs",
+            "crates/gemdota_cooker/tests/scenarios/world.rs",
             'let _ = "AbilityValues";',
         )
         for crate, path in (
-            ("cooker", "crates/gemdota2_cooker/src/hud.rs"),
-            ("cooker", "crates/gemdota2_cooker/src/scoped.rs"),
-            ("assets", "crates/gemdota2_assets/src/descriptor.rs"),
-            ("assets", "crates/gemdota2_assets/src/hud.rs"),
+            ("cooker", "crates/gemdota_cooker/src/hud.rs"),
+            ("cooker", "crates/gemdota_cooker/src/scoped.rs"),
+            ("assets", "crates/gemdota_assets/src/descriptor.rs"),
+            ("assets", "crates/gemdota_assets/src/hud.rs"),
         ):
             for bad in (
                 'use heatel_dota::tooltips::TooltipData;\n',
@@ -1249,8 +1249,8 @@ class Gates(unittest.TestCase):
                 gates.public_notes("docs/a.md", good)
 
     def test_g50_runs_on_docs_tools_scripts_and_crates(self):
-        unseen = {"README.md", "tools/gates.py", "tools/precheck", "crates/gemdota2_web/client.js",
-                  "crates/gemdota2_e2e/tests/scenarios.rs"}
+        unseen = {"README.md", "tools/gates.py", "tools/precheck", "crates/gemdota_web/client.js",
+                  "crates/gemdota_e2e/tests/scenarios.rs"}
 
         def scan(path, text):
             if text:
@@ -1275,8 +1275,8 @@ class Gates(unittest.TestCase):
             "let matched = match install.read(path) { Ok(b) => b, Err(e) => return Err(e) };\n"
             "#[cfg(test)]\nmod tests { fn ok() { let _ = install.read(p).ok(); } }\n"
         )
-        gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", good)
-        gates.cook_is_loud("client", "crates/gemdota2_client/src/lib.rs", "let _ = install.read(p).ok();")
+        gates.cook_is_loud("cooker", "crates/gemdota_cooker/src/scoped.rs", good)
+        gates.cook_is_loud("client", "crates/gemdota_client/src/lib.rs", "let _ = install.read(p).ok();")
         for bad in (
             "if let Ok(app) = cosmetics.assemble(&install, tpl, &[], &mut plan) {}",
             "let Ok(set) = AnimationSet::read(&res) else { return Ok(default); };",
@@ -1309,7 +1309,7 @@ class Gates(unittest.TestCase):
             "let bytes = install.read(path).or(Ok(Vec::new()))?;",
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "cook_is_loud"):
-                gates.cook_is_loud("cooker", "crates/gemdota2_cooker/src/scoped.rs", bad)
+                gates.cook_is_loud("cooker", "crates/gemdota_cooker/src/scoped.rs", bad)
 
     def test_numbers_have_reasons_ratchets_unexplained_constants(self):
         src = (
@@ -1325,32 +1325,32 @@ class Gates(unittest.TestCase):
             "#[cfg(test)]\n"
             "mod tests { const TEST_ONLY: u32 = 99; }\n"
         )
-        found = gates.find_unexplained_constants("crates/gemdota2_client/src/lib.rs", src)
+        found = gates.find_unexplained_constants("crates/gemdota_client/src/lib.rs", src)
         self.assertEqual(
             found,
             [
-                ("crates/gemdota2_client/src/lib.rs", "INHERITED_NOT_EXPLAINED"),
-                ("crates/gemdota2_client/src/lib.rs", "EMPTY_COMMENT"),
-                ("crates/gemdota2_client/src/lib.rs", "MYSTERY"),
+                ("crates/gemdota_client/src/lib.rs", "INHERITED_NOT_EXPLAINED"),
+                ("crates/gemdota_client/src/lib.rs", "EMPTY_COMMENT"),
+                ("crates/gemdota_client/src/lib.rs", "MYSTERY"),
             ],
         )
         # Test/bench crates and tests are excluded.
         self.assertEqual(
-            gates.find_unexplained_constants("crates/gemdota2_testkit/src/lib.rs", src),
+            gates.find_unexplained_constants("crates/gemdota_testkit/src/lib.rs", src),
             [],
         )
         baseline = (
             "# file\tname\n"
-            "crates/gemdota2_client/src/lib.rs\tINHERITED_NOT_EXPLAINED\n"
-            "crates/gemdota2_client/src/lib.rs\tEMPTY_COMMENT\n"
-            "crates/gemdota2_client/src/lib.rs\tMYSTERY\n"
+            "crates/gemdota_client/src/lib.rs\tINHERITED_NOT_EXPLAINED\n"
+            "crates/gemdota_client/src/lib.rs\tEMPTY_COMMENT\n"
+            "crates/gemdota_client/src/lib.rs\tMYSTERY\n"
         )
         gates.numbers_have_reasons(gates.collections.Counter(found), baseline)
         # Adding a new unexplained constant fails closed.
         with self.assertRaisesRegex(SystemExit, "numbers_have_reasons.*new numeric"):
             gates.numbers_have_reasons(
                 gates.collections.Counter(
-                    found + [("crates/gemdota2_client/src/lib.rs", "NEW_MAGIC")]
+                    found + [("crates/gemdota_client/src/lib.rs", "NEW_MAGIC")]
                 ),
                 baseline,
             )
@@ -1374,21 +1374,21 @@ class Gates(unittest.TestCase):
 
         # Removing `# until:` from any workaround table fails closed.
         missing_header = dict(tables)
-        missing_header["crates/gemdota2_engine/data/latches.tsv"] = "row\t1\n"
+        missing_header["crates/gemdota_engine/data/latches.tsv"] = "row\t1\n"
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*requires"):
             gates.workarounds_end(missing_header, proto_symbols=proto_syms)
 
         # Adding an unclassified table or renaming a workaround table fails closed.
         renamed = dict(tables)
-        renamed["crates/gemdota2_engine/data/latches_extra.tsv"] = renamed.pop(
-            "crates/gemdota2_engine/data/latches.tsv"
+        renamed["crates/gemdota_engine/data/latches_extra.tsv"] = renamed.pop(
+            "crates/gemdota_engine/data/latches.tsv"
         )
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*unclassified"):
             gates.workarounds_end(renamed, proto_symbols=proto_syms)
 
         # Trailing whitespace on the `arc` cell must NOT bypass header enforcement.
         trailing_arc = dict(tables)
-        trailing_arc["crates/gemdota2_engine/data/visual_lift.tsv"] = "row\t187\tarc \n"
+        trailing_arc["crates/gemdota_engine/data/visual_lift.tsv"] = "row\t187\tarc \n"
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*requires"):
             gates.workarounds_end(trailing_arc, proto_symbols=proto_syms)
 
@@ -1401,7 +1401,7 @@ class Gates(unittest.TestCase):
 
         # Once the workaround table is emptied/removed, the landed symbol passes cleanly.
         cleaned = dict(tables)
-        cleaned.pop("crates/gemdota2_client/data/hero_mimic.tsv")
+        cleaned.pop("crates/gemdota_client/data/hero_mimic.tsv")
         gates.workarounds_end(
             cleaned,
             proto_symbols=proto_syms | {"UnitView.visual_template"},
@@ -1415,7 +1415,7 @@ class Gates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "workarounds_end.*now exists in dotaoss_proto"):
             gates.workarounds_end(tables, proto_symbols=proto_syms, partially_populated=fewer_partial)
         no_arc = dict(tables)
-        no_arc["crates/gemdota2_engine/data/visual_lift.tsv"] = "perch\t192\t350\n"
+        no_arc["crates/gemdota_engine/data/visual_lift.tsv"] = "perch\t192\t350\n"
         gates.workarounds_end(no_arc, proto_symbols=proto_syms, partially_populated=fewer_partial)
 
     def test_particle_coverage_table_enforces_bindings_and_ratchet(self):

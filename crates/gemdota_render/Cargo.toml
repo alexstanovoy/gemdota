@@ -1,0 +1,83 @@
+[package]
+name = "gemdota_render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+deterministic-render = [
+    "gemdota_draw/deterministic-render",
+    "gemdota_anim/deterministic-render",
+    "gemdota_particles/deterministic-render",
+]
+snapshot = ["gemdota_draw/snapshot", "dep:futures-channel"]
+fixture = ["gemdota_draw/fixture", "dep:serde", "wgpu/serde"]
+
+[dependencies]
+libm.workspace = true
+gemdota_draw.workspace = true
+gemdota_gpu_types.workspace = true
+gemdota_video.workspace = true
+serde = { workspace = true, features = ["derive", "std"], optional = true }
+gemdota_anim.workspace = true
+gemdota_assets.workspace = true
+gemdota_particles = { workspace = true, features = ["compute"] }
+futures-channel = { workspace = true, features = ["std"], optional = true }
+bytemuck = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+wgpu = { workspace = true, features = ["std", "wgsl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan", "dx12", "metal"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+gemdota_cooker.workspace = true
+gemdota_ui.workspace = true
+resvg.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+heatel_dota.workspace = true
+glam = { workspace = true, features = ["std"] }
+pollster.workspace = true
+png.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
+console_error_panic_hook.workspace = true
+
+[[example]]
+name = "frame_time"
+required-features = ["fixture"]
+
+[[example]]
+name = "web_probe"
+crate-type = ["cdylib"]
+required-features = ["snapshot"]
+
+[[example]]
+name = "match_scene"
+required-features = ["fixture"]
+
+[[example]]
+name = "web_match"
+crate-type = ["cdylib"]
+required-features = ["fixture"]
+
+[dev-dependencies]
+heatel = { workspace = true, features = ["world", "panorama", "particle", "locate"] }
+postcard = { workspace = true, features = ["alloc"] }
+serde_bytes = { workspace = true, features = ["std"] }
+
+[build-dependencies]
+gemdota_anim.workspace = true
+naga = { workspace = true, features = ["wgsl-in", "wgsl-out"] }
