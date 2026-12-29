@@ -127,7 +127,7 @@ impl Trigger {
         Self::Animated,
     ];
     /// Roles raised from a fact that names an ability.
-    pub const ABILITY: [Self; 18] = [
+    pub const ABILITY: [Self; 19] = [
         Self::AbilityCast,
         Self::CastStart,
         Self::ChannelStart,
@@ -142,6 +142,7 @@ impl Trigger {
         Self::AbilityNoKill,
         Self::AbilityProc,
         Self::AbilityCrit,
+        Self::Return,
         Self::Release,
         Self::ChainStart,
         Self::ItemAlly,
@@ -602,6 +603,7 @@ impl Bindings {
                 "channel_from" => ChannelOrigin,
                 "channel_to" => ChannelDestination,
                 "contact" => Contact,
+                "damage" => Damaged,
                 "return" => Return,
                 "release" => Release,
                 "rune" => RuneActivated,
@@ -634,7 +636,7 @@ impl Bindings {
             // A measured conditional edge owns this event instead of the generic cast.
             if matches!(
                 trigger,
-                AbilityKill | Contact | Return | Release | CastStart | Strike
+                AbilityKill | Contact | Damaged | Return | Release | CastStart | Strike
             ) && let Some(cast) = self.rows.get_mut(&AbilityCast).and_then(|m| m.get_mut(key))
             {
                 cast.retain(|r| !r.event.eq_ignore_ascii_case(event));

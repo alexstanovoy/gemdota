@@ -272,6 +272,11 @@ impl Tick<'_> {
                 reason: FlightEnd::Impact,
                 ..
             } => self.impact(id, *missile, *at, *target),
+            EventKind::ProjectileEnded { missile, .. } => {
+                self.scene.missiles.remove(missile);
+                self.scene.contacted_missiles.remove(missile);
+                Ok(())
+            }
             EventKind::Damaged {
                 source,
                 target,
@@ -358,15 +363,31 @@ impl Tick<'_> {
                 self.fire(by_reach, id, Part::Side, origins)
             }
             EventKind::Landed {
+                missile,
                 inflictor,
                 caster,
                 at,
-                ..
             } => {
                 let mut origins = self.between(*caster, None);
                 origins.point = self.point(*at);
                 let struck = self.desk.inflictor(*inflictor, Trigger::PointStrike);
-                self.fire(struck, id, Part::Impact, origins)
+                self.fire(struck, id, Part::Impact, origins)?;
+                if let Some(missile_id) = *missile
+                    && !self.digest.ended_missiles.contains(&missile_id)
+                    && let Some(contact) = self.desk.inflictor(*inflictor, Trigger::Contact)
+                {
+                    let target = self
+                        .view
+                        .tethers
+                        .iter()
+                        .find(|t| t.id == missile_id)
+                        .and_then(|t| t.head.and_then(|h| h.caught));
+                    let mut contact_origins = self.between(None, target);
+                    contact_origins.point = self.point(*at);
+                    self.scene.contacted_missiles.insert(missile_id);
+                    self.fire(Some(contact), id, Part::Outcome, contact_origins)?;
+                }
+                Ok(())
             }
             EventKind::UnitSpawned {
                 unit,
@@ -672,6 +693,7 @@ impl Tick<'_> {
         at: Vec2,
         target: Option<EntityId>,
     ) -> Result<(), Error> {
+        let already_contacted = self.scene.contacted_missiles.remove(&missile);
         let landed = self.digest.landed_missiles.get(&missile).copied();
         let missile = self.scene.missiles.remove(&missile).or_else(|| {
             landed.map(|inflictor| Missile {
@@ -679,6 +701,9 @@ impl Tick<'_> {
                 kind: MissileKind::Spell(inflictor),
             })
         });
+        if already_contacted {
+            return Ok(());
+        }
         let Some(missile) = missile else {
             return Ok(());
         };
@@ -1110,6 +1135,30 @@ impl Tick<'_> {
                 wanted.insert(Loop::Flight(missile.id), (hook, origins));
             }
         }
+        for tether in &view.tethers {
+            let Some(head) = tether.head.filter(|head| head.returning) else {
+                continue;
+            };
+            let Some(hook) = self.desk.inflictor(tether.inflictor, Trigger::Return) else {
+                continue;
+            };
+            let spot = head
+                .origin
+                .or_else(|| tether.spans.first().map(|s| s.start));
+            self.scene
+                .tether_origins
+                .insert(tether.id, (tether.source, spot));
+            let origins = if let Some(src) = tether.source {
+                self.at_unit(src)
+            } else if let Some(pos) = spot {
+                self.spot(pos)
+            } else {
+                Origins::default()
+            };
+            wanted
+                .entry(Loop::Return(tether.id, tether.inflictor))
+                .or_insert((hook, origins));
+        }
         for (follow, course) in self.scene.aftermath.courses(self.game_tick, 0) {
             let emitter = Some(Source::Follow(follow));
             let origins = Origins {
@@ -1140,6 +1189,22 @@ impl Tick<'_> {
             {
                 let origins = self.at_unit(unit);
                 self.fire(Some(hook), self.moment_of(unit), Part::Outcome, origins)?;
+            }
+            if let Loop::Return(tether_id, inflictor) = cause {
+                let saved = self.scene.tether_origins.remove(&tether_id);
+                if let Some(hook) = self.desk.inflictor(inflictor, Trigger::Release) {
+                    let origins = match saved {
+                        Some((Some(src), _)) => self.at_unit(src),
+                        Some((None, Some(pos))) => self.spot(pos),
+                        _ => Origins::default(),
+                    };
+                    self.fire(
+                        Some(hook),
+                        self.moment_of(tether_id),
+                        Part::Outcome,
+                        origins,
+                    )?;
+                }
             }
         }
         for (&cause, &(hook, origins)) in wanted {

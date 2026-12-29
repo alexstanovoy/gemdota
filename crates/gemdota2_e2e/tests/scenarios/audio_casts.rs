@@ -1898,3 +1898,812 @@ fn silencer_bounced_glaive_without_attack_launched_plays_impact_sound() {
         ),
     );
 }
+
+#[test]
+fn pudge_meat_hook_plays_impact_on_exact_latch_tick_retract_during_return_and_stop_at_end() {
+    use dotaoss_proto::Inflictor;
+    use gemdota2_client::{
+        cast::{ActorPoses, Cast},
+        effects::{
+            EffectHydrationScope, EffectStage, EffectSyncContext, MapView, SelectionRingInputs,
+        },
+        fog::FogGrid,
+        hydrate::Hydrated,
+    };
+    use gemdota2_engine::api::GameTime;
+
+    let server = Server::solo_cheats();
+    let [pudge, axe] = server.playing([HeroId::PUDGE, HeroId::AXE]);
+    let mut duel = Duel::between([pudge, axe], server, &["pudge_meat_hook"]);
+    let pudge_unit = duel.clients[0]
+        .frame()
+        .hero(SlotId::of::<0>())
+        .expect("pudge in view")
+        .observation()
+        .clone();
+    let axe_unit = duel.clients[0]
+        .frame()
+        .hero(SlotId::of::<1>())
+        .expect("axe in view")
+        .observation()
+        .clone();
+    let pudge_at = pudge_unit.pos;
+    let axe_at = axe_unit.pos;
+    let pudge_id = pudge_unit.id;
+    let axe_id = axe_unit.id;
+
+    // Prepare a real EffectStage loaded with the pudge_meat_hook impact cue to verify VFX timing too.
+    let native = super::deterministic_capture::native_harness();
+    let mut fx_options = gemdota2_cooker::CookOptions::for_map(
+        gemdota2_testkit::resolve_dota_dir(),
+        gemdota2_cooker::MapChoice::Demo,
+        gemdota2_cooker::HeroSelection::List(vec!["npc_dota_hero_pudge".to_owned()]),
+    );
+    fx_options.tier = native.asset_tier();
+    fx_options.include_world = false;
+    fx_options.include_hud = false;
+    fx_options.include_audio = false;
+    fx_options.include_all_units = false;
+    let pack_dir = super::pack_cache::ensure_dual_pack(&fx_options);
+    let now = Clock::new(Manual::default()).now().unwrap();
+    let mut fx_client =
+        gemdota2_client::Client::new(gemdota2_feed::Match::network(), now, [640, 360]);
+    native
+        .mount_pack_cached(&mut fx_client, now, &pack_dir)
+        .expect("mount pudge fx pack");
+    let mut hydrated = Hydrated::default();
+    let mut fx_stage = EffectStage::default();
+    {
+        let app = fx_client.session().app();
+        let pack = app.pack().expect("pack");
+        let assets = app.assets().expect("assets");
+        let desc = app.match_descriptor().expect("match_descriptor");
+        fx_stage.hydrate_scoped(
+            pack,
+            assets,
+            desc,
+            EffectHydrationScope::default(),
+            &mut hydrated,
+        );
+    }
+
+    // 1. Hit case: Pudge hooks Axe at 650 range.
+    let mut latch_tick: Option<u64> = None;
+    let mut end_tick: Option<u64> = None;
+    let mut saw_returning = false;
+    let mut fx_impact_tick: Option<u64> = None;
+    let terrain = TerrainGrid::default();
+    let fog = FogGrid::new(4);
+    let cast = Cast::default();
+    let combat_meta = BTreeMap::new();
+    let mut seen_events: Vec<(u64, String, gemdota2_audio::Source)> = Vec::new();
+    let mut prev_count = 0usize;
+
+    let rate = duel.clients[0].app().rate().expect("rate");
+    let at_mm = PLACE.map(|v| v * 1000);
+    let listener = Listener::new(Point([at_mm[0], at_mm[1], 0]), [1, 0, 0]).expect("listener");
+    let mut track: Option<Soundtrack> = None;
+    let mut end = Sample(0);
+    for tick in 1..=90_u64 {
+        if tick == 1 {
+            let stamp = duel.clients[0].frame().presented();
+            let slot = duel.clients[0]
+                .frame()
+                .hero(SlotId::of::<0>())
+                .expect("pudge in view")
+                .observation()
+                .abilities
+                .iter()
+                .position(|a| a.id == AbilityId::MEAT_HOOK)
+                .expect("pudge has meat hook");
+            duel.clients[0].act(Input::Play(
+                stamp,
+                Order::Cast(AbilitySlot::new(slot as u8).unwrap(), Target::Pos(axe_at)),
+            ));
+        }
+        let [caster, foe] = &mut duel.clients;
+        Client::step_observing(caster, foe, |context| {
+            let t = track.get_or_insert_with(|| {
+                let from = context.game_tick().expect("game tick");
+                let who = Perspective::Player { seat: 0, team: 0 };
+                let seed = Seed {
+                    match_id: 1,
+                    perspective: 0,
+                };
+                let mut st = Soundtrack::new(
+                    duel.bank.catalog.clone(),
+                    Epoch::default(),
+                    who,
+                    seed,
+                    rate,
+                    from,
+                );
+                st.bind(&duel.bank.bindings).expect("bind");
+                st
+            });
+            t.project_tick(context, listener, &terrain)
+                .expect("project");
+            t.commits(context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+                .expect("commits");
+            fx_stage.observe_tick(&terrain, context);
+            if let Some(view) = context.view() {
+                let returning_caught = view.tethers.iter().any(|te| {
+                    te.inflictor == Inflictor::Ability(AbilityId::MEAT_HOOK)
+                        && te.head.is_some_and(|h| h.returning && h.caught.is_some())
+                });
+                if returning_caught && latch_tick.is_none() {
+                    latch_tick = Some(tick);
+                    saw_returning = true;
+                }
+                let any_hook = view
+                    .tethers
+                    .iter()
+                    .any(|te| te.inflictor == Inflictor::Ability(AbilityId::MEAT_HOOK));
+                if saw_returning && !any_hook && end_tick.is_none() {
+                    end_tick = Some(tick);
+                }
+            }
+        });
+        end = Sample(tick * 48_000 / u64::from(rate.per_second()));
+        let t = track.as_mut().expect("track");
+        t.commit_until(end, &duel.media).expect("commit samples");
+        let timeline = started_timeline(&duel.bank, t);
+        for (name, _, source) in timeline.iter().skip(prev_count) {
+            seen_events.push((tick, name.clone(), *source));
+        }
+        prev_count = timeline.len();
+
+        let frame = duel.clients[0].frame();
+        let gm = frame.game_time().micros();
+        let poses = ActorPoses::new(&cast, GameTime::from_micros(gm));
+        let _ = fx_stage.sync_frame(EffectSyncContext {
+            frame: Some(&frame),
+            terrain: &terrain,
+            game_micros: gm,
+            selection: SelectionRingInputs {
+                seat: Some(SlotId::of::<0>()),
+                viewer_team: Some(Team::Radiant),
+                primary_unit: None,
+                selected_units: &[],
+                hovered_unit: None,
+                combat_meta: &combat_meta,
+            },
+            cast_range: None,
+            cast_aims: Vec::new(),
+            poses: &poses,
+            cues: Vec::new(),
+            markers: Vec::new(),
+            world_props: Vec::new(),
+            view: MapView {
+                focus: pudge_at,
+                fog: &fog,
+                bounds: None,
+            },
+            falls: Vec::new(),
+            pings: Vec::new(),
+        });
+        if fx_impact_tick.is_none()
+            && fx_stage.live_effects().any(|e| {
+                e.tree
+                    .definition
+                    .path
+                    .ends_with("pudge_meathook_impact.vpcf")
+            })
+        {
+            fx_impact_tick = Some(tick);
+        }
+    }
+    let track = track.expect("track");
+    let ((_, loud), endless) = take(&duel.bank, &duel.media, &track, end);
+    let ticks_of = |ev: &str| -> Vec<u64> {
+        seen_events
+            .iter()
+            .filter(|(_, n, _)| n == ev)
+            .map(|(tk, _, _)| *tk)
+            .collect()
+    };
+    let source_is_at = |source: gemdota2_audio::Source,
+                        expected_id: Option<dotaoss_proto::EntityId>,
+                        expected_pos: Vec2,
+                        caster_id: dotaoss_proto::EntityId|
+     -> bool {
+        match source {
+            gemdota2_audio::Source::Follow(follow) => {
+                follow != Soundtrack::emitter(caster_id, 0)
+                    && expected_id.is_some_and(|id| follow == Soundtrack::emitter(id, 0))
+            }
+            gemdota2_audio::Source::WorldPoint(pt) => {
+                let dx = (pt.0[0] as f64 / 1000.0) - (expected_pos.x.raw as f64 / 65536.0);
+                let dy = (pt.0[1] as f64 / 1000.0) - (expected_pos.y.raw as f64 / 65536.0);
+                dx.hypot(dy) < 120.0
+            }
+            gemdota2_audio::Source::Listener => false,
+        }
+    };
+    let extend_ticks = ticks_of("Hero_Pudge.AttackHookExtend");
+    let impact_ticks = ticks_of("Hero_Pudge.AttackHookImpact");
+    let impact_sources: Vec<_> = seen_events
+        .iter()
+        .filter(|(_, n, _)| n == "Hero_Pudge.AttackHookImpact")
+        .map(|(_, _, src)| *src)
+        .collect();
+    let impact_at_victim = impact_sources.len() == 1
+        && source_is_at(impact_sources[0], Some(axe_id), axe_at, pudge_id);
+    let retract_ticks = ticks_of("Hero_Pudge.AttackHookRetract");
+    let stop_ticks = ticks_of("Hero_Pudge.AttackHookRetractStop");
+    let latch = latch_tick.expect("Meat Hook must latch onto Axe");
+    let finished = end_tick.expect("Meat Hook must finish retracting");
+    expect(
+        (
+            finished >= latch + 2,
+            extend_ticks.len(),
+            impact_ticks == vec![latch],
+            impact_at_victim,
+            retract_ticks == vec![latch],
+            stop_ticks == vec![finished],
+            fx_impact_tick == Some(latch),
+            loud,
+            endless,
+        ),
+        Expected::contract(
+            "Pudge Meat Hook plays AttackHookImpact once at the victim's position and spawns pudge_meathook_impact.vpcf on the exact latch tick, starts AttackHookRetract on return, and plays AttackHookRetractStop cleanly at end",
+            (
+                true,
+                1,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+
+    // 2. Miss case: Pudge casts west away from Axe and retracts empty from max range.
+    duel.refresh();
+    duel.cheat(0, Cheat::Teleport { at: pudge_at });
+    duel.cheat(1, Cheat::Teleport { at: axe_at });
+    duel.wait(4);
+    let miss_target = Vec2::from_ints(PLACE[0] - 900, PLACE[1]);
+    let mut miss_return_tick: Option<u64> = None;
+    let mut miss_end_tick: Option<u64> = None;
+    let mut miss_saw_ret = false;
+    let mut miss_events: Vec<(u64, String)> = Vec::new();
+    let mut miss_prev = 0usize;
+    let mut miss_track: Option<Soundtrack> = None;
+    let mut miss_end = Sample(0);
+    for tick in 1..=90_u64 {
+        if tick == 1 {
+            let stamp = duel.clients[0].frame().presented();
+            let slot = duel.clients[0]
+                .frame()
+                .hero(SlotId::of::<0>())
+                .unwrap()
+                .observation()
+                .abilities
+                .iter()
+                .position(|a| a.id == AbilityId::MEAT_HOOK)
+                .unwrap();
+            duel.clients[0].act(Input::Play(
+                stamp,
+                Order::Cast(
+                    AbilitySlot::new(slot as u8).unwrap(),
+                    Target::Pos(miss_target),
+                ),
+            ));
+        }
+        let [caster, foe] = &mut duel.clients;
+        Client::step_observing(caster, foe, |context| {
+            let t = miss_track.get_or_insert_with(|| {
+                let from = context.game_tick().expect("game tick");
+                let who = Perspective::Player { seat: 0, team: 0 };
+                let seed = Seed {
+                    match_id: 2,
+                    perspective: 0,
+                };
+                let mut st = Soundtrack::new(
+                    duel.bank.catalog.clone(),
+                    Epoch::default(),
+                    who,
+                    seed,
+                    rate,
+                    from,
+                );
+                st.bind(&duel.bank.bindings).expect("bind");
+                st
+            });
+            t.project_tick(context, listener, &terrain)
+                .expect("project");
+            t.commits(context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+                .expect("commits");
+            if let Some(view) = context.view() {
+                let returning_empty = view.tethers.iter().any(|te| {
+                    te.inflictor == Inflictor::Ability(AbilityId::MEAT_HOOK)
+                        && te.head.is_some_and(|h| h.returning && h.caught.is_none())
+                });
+                if returning_empty && miss_return_tick.is_none() {
+                    miss_return_tick = Some(tick);
+                    miss_saw_ret = true;
+                }
+                let any_hook = view
+                    .tethers
+                    .iter()
+                    .any(|te| te.inflictor == Inflictor::Ability(AbilityId::MEAT_HOOK));
+                if miss_saw_ret && !any_hook && miss_end_tick.is_none() {
+                    miss_end_tick = Some(tick);
+                }
+            }
+        });
+        miss_end = Sample(tick * 48_000 / u64::from(rate.per_second()));
+        let t = miss_track.as_mut().expect("miss_track");
+        t.commit_until(miss_end, &duel.media).expect("commit");
+        let timeline = started_timeline(&duel.bank, t);
+        for (name, _, _) in timeline.iter().skip(miss_prev) {
+            miss_events.push((tick, name.clone()));
+        }
+        miss_prev = timeline.len();
+    }
+    let miss_track = miss_track.expect("miss_track");
+    let ((_, miss_loud), miss_endless) = take(&duel.bank, &duel.media, &miss_track, miss_end);
+    let miss_ticks_of = |ev: &str| -> Vec<u64> {
+        miss_events
+            .iter()
+            .filter(|(_, n)| n == ev)
+            .map(|(tk, _)| *tk)
+            .collect()
+    };
+    let miss_ret = miss_return_tick.expect("missed Meat Hook must begin returning at max range");
+    let miss_done = miss_end_tick.expect("missed Meat Hook must finish retracting");
+    expect(
+        (
+            miss_ticks_of("Hero_Pudge.AttackHookExtend").len(),
+            miss_ticks_of("Hero_Pudge.AttackHookImpact"),
+            miss_ticks_of("Hero_Pudge.AttackHookRetract") == vec![miss_ret],
+            miss_ticks_of("Hero_Pudge.AttackHookRetractStop") == vec![miss_done],
+            miss_loud,
+            miss_endless,
+        ),
+        Expected::contract(
+            "missed Meat Hook plays Extend, never plays Impact, starts Retract at max range, and stops cleanly with RetractStop",
+            (1, Vec::<u64>::new(), true, true, true, Vec::<String>::new()),
+        ),
+    );
+
+    // 3. Executed lane creep case: Meat Hook kills an enemy lane creep via HP removal (no Damaged
+    //    event, caught == None); both AttackHookImpact (at creep position) and
+    //    pudge_meathook_impact.vpcf must fire on the exact hit tick.
+    duel.refresh();
+    duel.cheat(0, Cheat::Teleport { at: pudge_at });
+    duel.cheat(
+        1,
+        Cheat::Teleport {
+            at: Vec2::from_ints(PLACE[0] - 900, PLACE[1]),
+        },
+    );
+    let creep_spawn_at = Vec2::from_ints(PLACE[0] + 450, PLACE[1]);
+    duel.cheat(
+        0,
+        Cheat::SpawnUnit {
+            unit: dotaoss_proto::DemoUnit::LaneCreep {
+                kind: dotaoss_proto::LaneCreepKind::MELEE,
+                tier: dotaoss_proto::CreepTier::Normal,
+            },
+            team: Team::Dire,
+            at: creep_spawn_at,
+        },
+    );
+    duel.wait(4);
+    let creep = duel.clients[0]
+        .frame()
+        .units()
+        .find(|u| {
+            let obs = u.observation();
+            obs.team == Team::Dire && obs.kind == dotaoss_proto::UnitKind::CreepMelee && obs.hp > 0
+        })
+        .expect("spawned enemy lane creep")
+        .observation()
+        .clone();
+    let creep_id = creep.id;
+    let creep_at = creep.pos;
+    let mut creep_fx_stage = EffectStage::default();
+    {
+        let app = fx_client.session().app();
+        let pack = app.pack().expect("pack");
+        let assets = app.assets().expect("assets");
+        let desc = app.match_descriptor().expect("match_descriptor");
+        creep_fx_stage.hydrate_scoped(
+            pack,
+            assets,
+            desc,
+            EffectHydrationScope::default(),
+            &mut hydrated,
+        );
+    }
+    let mut creep_hit_tick: Option<u64> = None;
+    let mut creep_fx_tick: Option<u64> = None;
+    let mut creep_events: Vec<(u64, String, gemdota2_audio::Source)> = Vec::new();
+    let mut creep_prev = 0usize;
+    let mut creep_track: Option<Soundtrack> = None;
+    for tick in 1..=70_u64 {
+        if tick == 1 {
+            let stamp = duel.clients[0].frame().presented();
+            let slot = duel.clients[0]
+                .frame()
+                .hero(SlotId::of::<0>())
+                .unwrap()
+                .observation()
+                .abilities
+                .iter()
+                .position(|a| a.id == AbilityId::MEAT_HOOK)
+                .unwrap();
+            duel.clients[0].act(Input::Play(
+                stamp,
+                Order::Cast(AbilitySlot::new(slot as u8).unwrap(), Target::Pos(creep_at)),
+            ));
+        }
+        let [caster, foe] = &mut duel.clients;
+        Client::step_observing(caster, foe, |context| {
+            let t = creep_track.get_or_insert_with(|| {
+                let from = context.game_tick().expect("game tick");
+                let who = Perspective::Player { seat: 0, team: 0 };
+                let seed = Seed {
+                    match_id: 3,
+                    perspective: 0,
+                };
+                let mut st = Soundtrack::new(
+                    duel.bank.catalog.clone(),
+                    Epoch::default(),
+                    who,
+                    seed,
+                    rate,
+                    from,
+                );
+                st.bind(&duel.bank.bindings).expect("bind");
+                st
+            });
+            t.project_tick(context, listener, &terrain)
+                .expect("project");
+            t.commits(context, Audience::Player(0), 0, |_| Some(Fixed::ZERO))
+                .expect("commits");
+            creep_fx_stage.observe_tick(&terrain, context);
+            if creep_hit_tick.is_none()
+                && context.facts().any(|f| {
+                    matches!(
+                        f.event(),
+                        EventKind::Landed {
+                            inflictor: Inflictor::Ability(AbilityId::MEAT_HOOK),
+                            ..
+                        }
+                    )
+                })
+            {
+                creep_hit_tick = Some(tick);
+            }
+        });
+        let creep_end = Sample(tick * 48_000 / u64::from(rate.per_second()));
+        let t = creep_track.as_mut().expect("creep_track");
+        t.commit_until(creep_end, &duel.media).expect("commit");
+        let timeline = started_timeline(&duel.bank, t);
+        for (name, _, source) in timeline.iter().skip(creep_prev) {
+            creep_events.push((tick, name.clone(), *source));
+        }
+        creep_prev = timeline.len();
+
+        let frame = duel.clients[0].frame();
+        let gm = frame.game_time().micros();
+        let poses = ActorPoses::new(&cast, GameTime::from_micros(gm));
+        let _ = creep_fx_stage.sync_frame(EffectSyncContext {
+            frame: Some(&frame),
+            terrain: &terrain,
+            game_micros: gm,
+            selection: SelectionRingInputs {
+                seat: Some(SlotId::of::<0>()),
+                viewer_team: Some(Team::Radiant),
+                primary_unit: None,
+                selected_units: &[],
+                hovered_unit: None,
+                combat_meta: &combat_meta,
+            },
+            cast_range: None,
+            cast_aims: Vec::new(),
+            poses: &poses,
+            cues: Vec::new(),
+            markers: Vec::new(),
+            world_props: Vec::new(),
+            view: MapView {
+                focus: pudge_at,
+                fog: &fog,
+                bounds: None,
+            },
+            falls: Vec::new(),
+            pings: Vec::new(),
+        });
+        if creep_fx_tick.is_none()
+            && creep_fx_stage.live_effects().any(|e| {
+                e.tree
+                    .definition
+                    .path
+                    .ends_with("pudge_meathook_impact.vpcf")
+            })
+        {
+            creep_fx_tick = Some(tick);
+        }
+    }
+    let creep_executed = duel.clients[0].frame().unit(creep_id).is_none();
+    let creep_hit = creep_hit_tick.expect("Meat Hook must execute the lane creep");
+    let creep_impacts: Vec<_> = creep_events
+        .iter()
+        .filter(|(_, n, _)| n == "Hero_Pudge.AttackHookImpact")
+        .collect();
+    let creep_impact_at_creep = creep_impacts.len() == 1
+        && creep_impacts[0].0 == creep_hit
+        && source_is_at(creep_impacts[0].2, Some(creep_id), creep_at, pudge_id);
+    expect(
+        (
+            creep_executed,
+            creep_impact_at_creep,
+            creep_fx_tick == Some(creep_hit),
+        ),
+        Expected::contract(
+            "executing an enemy lane creep with Meat Hook plays AttackHookImpact once at the creep and spawns pudge_meathook_impact.vpcf on the exact hit tick",
+            (true, true, true),
+        ),
+    );
+    duel.finish();
+}
+
+#[test]
+fn phantom_assassin_stifling_dagger_and_audited_homing_spells_play_impact_audio() {
+    let cases: &[(HeroId, &str, Aim, u64, &str, &str)] = &[
+        (
+            HeroId::PHANTOM_ASSASSIN,
+            "phantom_assassin_stifling_dagger",
+            Aim::Foe,
+            60,
+            "Hero_PhantomAssassin.Dagger.Cast",
+            "Hero_PhantomAssassin.Dagger.Target",
+        ),
+        (
+            HeroId::VENGEFUL_SPIRIT,
+            "vengefulspirit_magic_missile",
+            Aim::Foe,
+            60,
+            "Hero_VengefulSpirit.MagicMissile",
+            "Hero_VengefulSpirit.MagicMissileImpact",
+        ),
+        (
+            HeroId::CHAOS_KNIGHT,
+            "chaos_knight_chaos_bolt",
+            Aim::Foe,
+            60,
+            "Hero_ChaosKnight.ChaosBolt.Cast",
+            "Hero_ChaosKnight.ChaosBolt.Impact",
+        ),
+        (
+            HeroId::ABADDON,
+            "abaddon_death_coil",
+            Aim::Foe,
+            60,
+            "Hero_Abaddon.DeathCoil.Cast",
+            "Hero_Abaddon.DeathCoil.Target",
+        ),
+        (
+            HeroId::BOUNTY_HUNTER,
+            "bounty_hunter_shuriken_toss",
+            Aim::Foe,
+            60,
+            "Hero_BountyHunter.Shuriken",
+            "Hero_BountyHunter.Shuriken.Impact",
+        ),
+        (
+            HeroId::BRISTLEBACK,
+            "bristleback_viscous_nasal_goo",
+            Aim::Foe,
+            60,
+            "Hero_Bristleback.ViscousGoo.Cast",
+            "Hero_Bristleback.ViscousGoo.Target",
+        ),
+        (
+            HeroId::CHEN,
+            "chen_penitence",
+            Aim::Foe,
+            60,
+            "Hero_Chen.PenitenceCast",
+            "Hero_Chen.PenitenceImpact",
+        ),
+        (
+            HeroId::MEDUSA,
+            "medusa_mystic_snake",
+            Aim::Foe,
+            90,
+            "Hero_Medusa.MysticSnake.Cast",
+            "Hero_Medusa.MysticSnake.Target",
+        ),
+        (
+            HeroId::NAGA_SIREN,
+            "naga_siren_ensnare",
+            Aim::Foe,
+            60,
+            "Hero_NagaSiren.Ensnare.Cast",
+            "Hero_NagaSiren.Ensnare.Target",
+        ),
+        (
+            HeroId::OGRE_MAGI,
+            "ogre_magi_ignite",
+            Aim::Foe,
+            60,
+            "Hero_OgreMagi.Ignite.Cast",
+            "Hero_OgreMagi.Ignite.Target",
+        ),
+        (
+            HeroId::PHANTOM_LANCER,
+            "phantom_lancer_spirit_lance",
+            Aim::Foe,
+            60,
+            "Hero_PhantomLancer.SpiritLance.Throw",
+            "Hero_PhantomLancer.SpiritLance.Impact",
+        ),
+        (
+            HeroId::WRAITH_KING,
+            "skeleton_king_hellfire_blast",
+            Aim::Foe,
+            60,
+            "Hero_SkeletonKing.Hellfire_Blast",
+            "Hero_SkeletonKing.Hellfire_BlastImpact",
+        ),
+        (
+            HeroId::SKYWRATH_MAGE,
+            "skywrath_mage_arcane_bolt",
+            Aim::Foe,
+            60,
+            "Hero_SkywrathMage.ArcaneBolt.Cast",
+            "Hero_SkywrathMage.ArcaneBolt.Impact",
+        ),
+        (
+            HeroId::SKYWRATH_MAGE,
+            "skywrath_mage_concussive_shot",
+            Aim::Nobody,
+            60,
+            "Hero_SkywrathMage.ConcussiveShot.Cast",
+            "Hero_SkywrathMage.ConcussiveShot.Target",
+        ),
+        (
+            HeroId::SNIPER,
+            "sniper_assassinate",
+            Aim::Foe,
+            110,
+            "Ability.Assassinate",
+            "Hero_Sniper.AssassinateDamage",
+        ),
+        (
+            HeroId::SPECTRE,
+            "spectre_spectral_dagger",
+            Aim::Foe,
+            60,
+            "Hero_Spectre.DaggerCast",
+            "Hero_Spectre.DaggerImpact",
+        ),
+        (
+            HeroId::TIDEHUNTER,
+            "tidehunter_gush",
+            Aim::Foe,
+            60,
+            "Ability.GushCast",
+            "Ability.GushImpact",
+        ),
+        (
+            HeroId::VENOMANCER,
+            "venomancer_noxious_plague",
+            Aim::Foe,
+            60,
+            "Hero_Venomancer.NoxiousPlague.Cast",
+            "Hero_Venomancer.NoxiousPlague.Target",
+        ),
+        (
+            HeroId::WINTER_WYVERN,
+            "winter_wyvern_splinter_blast",
+            Aim::Foe,
+            90,
+            "Hero_Winter_Wyvern.SplinterBlast.Cast",
+            "Hero_Winter_Wyvern.SplinterBlast.Target",
+        ),
+    ];
+    let mut results = Vec::new();
+    for &(hero, ability, aim, ticks, expected_cast, expected_impact) in cases {
+        let mut duel = Duel::new(hero, &[ability]);
+        let caster_id = duel.clients[0]
+            .frame()
+            .hero(SlotId::of::<0>())
+            .expect("caster in view")
+            .observation()
+            .id;
+        let foe_obs = duel.clients[0]
+            .frame()
+            .hero(SlotId::of::<1>())
+            .expect("foe in view")
+            .observation()
+            .clone();
+        let foe_id = foe_obs.id;
+        let foe_pos = foe_obs.pos;
+        let (track, end) = duel.follow(0, ticks, &[(1, ability, aim)], |_, _, _| {});
+        let timeline = started_timeline(&duel.bank, &track);
+        let ((_, loud), endless) = take(&duel.bank, &duel.media, &track, end);
+        let cast_at = timeline
+            .iter()
+            .find(|(n, _, _)| n == expected_cast)
+            .map(|(_, at, _)| *at);
+        let impacts: Vec<_> = timeline
+            .iter()
+            .filter(|(n, _, _)| n == expected_impact)
+            .collect();
+        let distinct_samples: BTreeSet<u64> = impacts.iter().map(|(_, at, _)| *at).collect();
+        // Level-29 Ogre Magi triggers Multicast on Ignite, sending multiple missiles that land at
+        // distinct ticks; every other ability lands once, and no missile may ever double-fire on
+        // the same sample or sound from the caster.
+        let single_per_missile = if ability == "ogre_magi_ignite" {
+            !impacts.is_empty() && impacts.len() == distinct_samples.len()
+        } else {
+            impacts.len() == 1
+        };
+        let all_impacts_at_target = !impacts.is_empty()
+            && impacts.iter().all(|(_, _, source)| match *source {
+                gemdota2_audio::Source::Follow(follow) => {
+                    follow == Soundtrack::emitter(foe_id, 0)
+                        && follow != Soundtrack::emitter(caster_id, 0)
+                }
+                gemdota2_audio::Source::WorldPoint(pt) => {
+                    let dx = (pt.0[0] as f64 / 1000.0) - (foe_pos.x.raw as f64 / 65536.0);
+                    let dy = (pt.0[1] as f64 / 1000.0) - (foe_pos.y.raw as f64 / 65536.0);
+                    dx.hypot(dy) < 120.0
+                }
+                gemdota2_audio::Source::Listener => false,
+            });
+        let after_cast = cast_at
+            .zip(impacts.first().map(|(_, at, _)| *at))
+            .is_some_and(|(c, i)| i > c);
+        results.push((
+            ability,
+            cast_at.is_some(),
+            single_per_missile,
+            all_impacts_at_target,
+            after_cast,
+            loud,
+            endless,
+        ));
+        duel.finish();
+    }
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(_, ability, ..)| (ability, true, true, true, true, true, Vec::<String>::new()))
+        .collect();
+    expect(
+        results,
+        Expected::contract(
+            "every audited homing spell plays its cast sound and exactly one impact sound per missile strictly later at the target's position (never doubled at caster)",
+            expected,
+        ),
+    );
+    // Also verify dead/duplicate bindings were removed cleanly.
+    let stock_bindings = &stock().bindings;
+    expect(
+        (
+            stock_bindings
+                .events(Trigger::Contact, "mud_golem_hurl_boulder")
+                .next()
+                .is_none(),
+            stock_bindings
+                .events(Trigger::Damaged, "mud_golem_hurl_boulder")
+                .count(),
+            stock_bindings
+                .events(Trigger::Contact, "queenofpain_shadow_strike")
+                .next()
+                .is_none(),
+        ),
+        Expected::contract(
+            "mud_golem_hurl_boulder stays bound only on damage (never duplicated on contact) and silent dota_null_start queenofpain_shadow_strike contact row is absent",
+            (true, 1, true),
+        ),
+    );
+}

@@ -283,9 +283,22 @@ impl EffectStage {
         };
         self.note_ends(view, at.micros());
         self.arms.observe_tick(ctx, &self.book, at.micros());
+        let damaged_hits: BTreeSet<(Inflictor, EntityId)> = ctx
+            .facts()
+            .filter_map(|fact| match fact.event() {
+                EventKind::Damaged {
+                    inflictor: Some(inflictor),
+                    target,
+                    ..
+                } => Some((*inflictor, *target)),
+                _ => None,
+            })
+            .collect();
         let mut hits = 0;
         for fact in ctx.facts() {
-            let Some((on, inflictor, mut parties)) = act_of(fact.event(), view, terrain) else {
+            let Some((on, inflictor, mut parties)) =
+                act_of(fact.event(), view, terrain, &damaged_hits)
+            else {
                 continue;
             };
             let struck = parties.target.and_then(|unit| self.known_units.get(&unit));
@@ -1783,6 +1796,7 @@ fn act_of(
     event: &EventKind,
     view: &WorldView,
     terrain: &TerrainGrid,
+    damaged_hits: &BTreeSet<(Inflictor, EntityId)>,
 ) -> Option<(Trigger, Inflictor, Parties)> {
     let ground = |at: Vec2| world_pos(WorldPoint::at(at, terrain.height_at(at)));
     let place = |unit| Some(view.unit(unit)?.pos);
@@ -1852,6 +1866,32 @@ fn act_of(
                 level: level_of(source_unit, Some(*inflictor)),
                 levels: AbilityLevels::of_unit(source_unit),
                 has_shard: has_shard_for(&view.players, source_unit),
+                ..Parties::default()
+            };
+            Some((Trigger::Hit, *inflictor, parties))
+        }
+        EventKind::Landed {
+            missile: Some(missile_id),
+            inflictor,
+            caster,
+            at,
+        } => {
+            let tether = view.tethers.iter().find(|t| t.id == *missile_id)?;
+            let caught = tether.head.and_then(|h| h.caught);
+            if let Some(caught) = caught
+                && damaged_hits.contains(&(*inflictor, caught))
+            {
+                return None;
+            }
+            let caster_unit = caster.and_then(|unit| view.unit(unit));
+            let parties = Parties {
+                caster: *caster,
+                target: caught,
+                bearer: caught,
+                point: Some(ground(*at)),
+                level: level_of(caster_unit, Some(*inflictor)),
+                levels: AbilityLevels::of_unit(caster_unit),
+                has_shard: has_shard_for(&view.players, caster_unit),
                 ..Parties::default()
             };
             Some((Trigger::Hit, *inflictor, parties))

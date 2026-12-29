@@ -101,6 +101,8 @@ pub(super) enum Loop {
     /// whose visible endpoints shift as the viewer moves continues playing without restarting.
     Zone(u32, AbilityId),
     Flight(EntityId),
+    /// Returning tethered projectile (e.g. retracting Meat Hook) held until release.
+    Return(EntityId, Inflictor),
     /// By what follows the course.
     Course(Follow),
     Depart(SlotId),
@@ -297,6 +299,12 @@ pub(super) struct Scene {
     /// The board as the last tick showed it, once one has.
     board: BTreeMap<SlotId, Standing>,
     pub missiles: BTreeMap<EntityId, Missile>,
+    /// Missiles whose `Trigger::Contact` already fired on `EventKind::Landed`, so a later
+    /// `EventKind::ProjectileEnded` does not replay the impact sound.
+    pub contacted_missiles: BTreeSet<EntityId>,
+    /// Last known `(source_unit, world_pos)` for active returning tethers so `Trigger::Release`
+    /// plays at the caster's position when the tether disappears.
+    pub tether_origins: BTreeMap<EntityId, (Option<EntityId>, Option<Vec2>)>,
     pub loops: BTreeMap<Loop, audio::Key>,
     pub aftermath: Aftermath,
     windups: Vec<Windup>,
@@ -538,6 +546,10 @@ pub(super) struct Digest {
     pub launched: BTreeSet<Inflictor>,
     /// Homing projectiles whose landing fact arrived on this tick, by missile entity.
     pub landed_missiles: BTreeMap<EntityId, Inflictor>,
+    /// All projectiles whose `EventKind::ProjectileEnded` arrived on this tick.
+    pub ended_missiles: BTreeSet<EntityId>,
+    /// Target entities carried by `EventKind::ProjectileEnded` on this tick, by missile entity.
+    pub ended_targets: BTreeMap<EntityId, EntityId>,
     /// Units an attack missile reached.
     pub shot: BTreeSet<EntityId>,
     pub bought: BTreeSet<ItemId>,
@@ -618,11 +630,15 @@ impl Digest {
                     }
                 }
                 EventKind::ProjectileEnded {
-                    missile,
-                    target: Some(target),
-                    ..
-                } if scene.missiles.get(missile).is_some_and(Missile::is_attack) => {
-                    out.shot.insert(*target);
+                    missile, target, ..
+                } => {
+                    out.ended_missiles.insert(*missile);
+                    if let Some(target) = *target {
+                        out.ended_targets.insert(*missile, target);
+                        if scene.missiles.get(missile).is_some_and(Missile::is_attack) {
+                            out.shot.insert(target);
+                        }
+                    }
                 }
                 EventKind::ItemBought { item, .. } => {
                     out.bought.insert(*item);
