@@ -2,13 +2,14 @@
 use super::{
     ClientError, DashboardOutcome, HostCommand, MenuStage,
     accounts::{
-        Accounts, Capabilities, MAX_ADDRESS, MAX_SERVICE_NAME, PlayedMatch, PlayedMode, Profile,
-        Refusal, Service, ServiceType, is_address, is_service_name,
+        Accounts, MAX_ADDRESS, MAX_SERVICE_NAME, PLAIN_SERVER, PlayedMatch, PlayedMode, Profile,
+        Refusal, Service, is_address, is_service_name,
     },
     avatar::{self, Avatar},
 };
 use crate::Client;
 use dotaoss_proto::RulePreset;
+use gemdota_coordinator::{Command, Descriptor, Secret, Target};
 use gemdota_draw::FilmPicture;
 use gemdota_engine::api::{Instant, Outcome, Phase};
 use gemdota_ui::{
@@ -19,45 +20,10 @@ use gemdota_ui::{
         Removal, ServiceForm, ServiceRow, ServiceTypeRow,
     },
 };
-use std::fmt;
 
 /// The cell of the picture that is chosen in the form. Those before it are the profiles'.
 const FORM_CELL: usize = MAX_PROFILES;
 const _: () = assert!(FORM_CELL < avatar::CELLS);
-
-/// What must not be told: no log and no message has it, and the menu learns how long it is.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-
-    /// How many letters it has.
-    fn length(&self) -> usize {
-        self.0.chars().count()
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Secret")
-    }
-}
-
-/// What a player asks of a service with accounts. Every text in it is one that the service takes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AccountRequest {
-    Register { login: String, password: Secret },
-    LogIn { login: String, password: Secret },
-    ChangeNickname(String),
-    ChangePassword { current: Secret, new: Secret },
-    SetAvatar(Avatar),
-    RemoveAvatar,
-    DeleteAccount { password: Secret },
-}
 
 #[derive(Debug)]
 struct ServiceDraft {
@@ -93,29 +59,20 @@ pub(super) struct Forms {
     notice: Option<&'static str>,
 }
 
+impl Forms {
+    pub(super) fn set_notice(&mut self, token: &'static str) {
+        self.notice = Some(token);
+    }
+}
+
 /// What the page of the player shows, in the words of the menu.
 pub(super) struct Shown {
+    service_types: Vec<ServiceTypeRow>,
     services: Vec<ServiceRow>,
     profiles: Vec<ProfileRow>,
     matches: Vec<MatchRow>,
     avatar: Option<Image>,
 }
-
-const SERVICE_TYPES: [ServiceTypeRow; ServiceType::ALL.len()] = {
-    let mut rows = [ServiceTypeRow {
-        name: "",
-        offers: "",
-    }; ServiceType::ALL.len()];
-    let mut n = 0;
-    while n < rows.len() {
-        rows[n] = ServiceTypeRow {
-            name: ServiceType::ALL[n].name(),
-            offers: ServiceType::ALL[n].offers(),
-        };
-        n += 1;
-    }
-    rows
-};
 
 fn named<'a>(nicknames: impl Iterator<Item = &'a str>) -> String {
     nicknames.collect::<Vec<_>>().join(", ")
@@ -129,6 +86,7 @@ fn hero_id(key: &str) -> Option<HeroId> {
 impl Shown {
     pub(super) fn new(
         accounts: &Accounts,
+        descriptors: &[&'static Descriptor],
         forms: &Forms,
         locale: &Locale,
     ) -> Result<Self, ClientError> {
@@ -137,11 +95,18 @@ impl Shown {
             true => Removal::Offered,
             false => Removal::Refused,
         };
+        let service_types: Vec<ServiceTypeRow> = descriptors
+            .iter()
+            .map(|desc| ServiceTypeRow {
+                name: desc.id,
+                offers: desc.offers,
+            })
+            .collect();
         let services = accounts.services().iter().enumerate();
         let services = services.map(|(place, service)| {
-            let kind = ServiceType::ALL
+            let kind = descriptors
                 .iter()
-                .position(|kind| *kind == service.kind);
+                .position(|desc| desc.id == service.kind.id);
             Ok(ServiceRow {
                 name: PlayerText::new(&service.name)?,
                 address: PlayerText::new(&service.address)?,
@@ -182,6 +147,7 @@ impl Shown {
             .get(accounts.active())
             .and_then(|profile| profile.avatar.clone());
         Ok(Self {
+            service_types,
             matches: matches.collect(),
             avatar,
             services,
@@ -194,12 +160,13 @@ impl Shown {
         forms: &'a Forms,
         tab: ProfileTab,
         accounts: &Accounts,
+        descriptors: &[&'static Descriptor],
     ) -> ProfileView<'a> {
         let service_form = forms.service.as_ref().map(|draft| ServiceForm {
             is_new: draft.place.is_none(),
-            kind: ServiceType::ALL
+            kind: descriptors
                 .iter()
-                .position(|kind| *kind == draft.service.kind)
+                .position(|desc| desc.id == draft.service.kind.id)
                 .unwrap_or(0),
             name: &draft.service.name,
             address: &draft.service.address,
@@ -208,16 +175,15 @@ impl Shown {
         });
         let profile_form = forms.profile.as_ref().map(|draft| {
             let profile = &draft.profile;
-            let knows = accounts.services()[profile.service].kind.capabilities();
+            let account = accounts.services()[profile.service].kind.account;
             ProfileForm {
                 is_new: draft.place.is_none(),
                 service: profile.service,
                 nickname: &profile.nickname,
-                login: knows.login.map(|_| profile.login.as_str()),
-                passwords: knows
-                    .password
-                    .map(|_| [&draft.password, &draft.new_password].map(Secret::length)),
-                has_avatar: knows.has_avatar,
+                login: account.map(|_| profile.login.as_str()),
+                passwords: account
+                    .map(|_| [&draft.password, &draft.new_password].map(Secret::char_count)),
+                has_avatar: account.is_some_and(|rules| rules.has_avatar),
                 avatar: (profile.avatar.as_ref()).and_then(|_| avatar::image(FORM_CELL)),
                 problem: draft.problem,
             }
@@ -226,7 +192,7 @@ impl Shown {
             tab,
             avatar: self.avatar.clone(),
             matches: &self.matches,
-            service_types: &SERVICE_TYPES,
+            service_types: &self.service_types,
             services: &self.services,
             service_form,
             profiles: &self.profiles,
@@ -237,26 +203,27 @@ impl Shown {
 }
 
 impl ProfileDraft {
-    fn knows(&self, accounts: &Accounts) -> Capabilities {
-        accounts.services()[self.profile.service]
-            .kind
-            .capabilities()
+    fn kind(&self, accounts: &Accounts) -> &'static Descriptor {
+        accounts.services()[self.profile.service].kind
     }
 
     /// The line of the language about the first thing that the service would not take of who asks it for
     /// something.
     fn fault(&self, accounts: &Accounts) -> Option<&'static str> {
-        let knows = self.knows(accounts);
-        if !knows.nickname.admits(&self.profile.nickname) {
-            return Some(knows.nickname.fault);
+        let kind = self.kind(accounts);
+        if !kind.nickname.accepts(&self.profile.nickname) {
+            return Some(kind.nickname.fault);
         }
-        let rule = knows.login.filter(|rule| !rule.admits(&self.profile.login));
+        let rule = kind
+            .account
+            .map(|account| account.login)
+            .filter(|rule| !rule.accepts(&self.profile.login));
         rule.map(|rule| rule.fault)
     }
 
     fn secret(&self, accounts: &Accounts, typed: &Secret) -> Result<Secret, &'static str> {
-        match self.knows(accounts).password {
-            Some(rule) if rule.admits(typed.expose()) => Ok(typed.clone()),
+        match self.kind(accounts).account.map(|account| account.password) {
+            Some(rule) if rule.accepts(typed.expose()) => Ok(typed.clone()),
             Some(rule) => Err(rule.fault),
             None => Err("DotaOSS_Accounts_Unreachable"),
         }
@@ -272,7 +239,7 @@ impl MenuStage {
     /// Go on with the services and the profiles that a process or a page before this one has kept.
     /// Nothing is taken of a text that is damaged.
     pub fn restore_accounts(&mut self, text: &str) -> bool {
-        let known = Accounts::from_text(text);
+        let known = Accounts::from_text(text, self.desk.descriptor_slice());
         let is_known = known.is_some();
         if let Some(known) = known {
             self.accounts = known;
@@ -285,7 +252,8 @@ impl MenuStage {
     fn keep_accounts(&mut self) {
         let text = self.accounts.to_text();
         // The next start would drop what it cannot read, all of it, and it takes the place of what it can.
-        if Accounts::from_text(&text).as_ref() == Some(&self.accounts) {
+        if Accounts::from_text(&text, self.desk.descriptor_slice()).as_ref() == Some(&self.accounts)
+        {
             self.push_command(HostCommand::KeepAccounts(text));
         } else {
             tracing::error!("accounts are not kept: what is written of them cannot be read");
@@ -330,14 +298,24 @@ impl MenuStage {
     #[must_use]
     pub fn wants_avatar(&self) -> bool {
         let draft = self.forms.profile.as_ref();
-        draft.is_some_and(|draft| draft.knows(&self.accounts).has_avatar)
+        draft.is_some_and(|draft| {
+            draft
+                .kind(&self.accounts)
+                .account
+                .is_some_and(|rules| rules.has_avatar)
+        })
     }
 
     /// The host has read the picture that the player chose for an avatar.
     pub fn on_avatar_chosen(&mut self, bytes: &[u8]) {
         let accounts = &self.accounts;
         let draft = self.forms.profile.as_mut();
-        if let Some(draft) = draft.filter(|draft| draft.knows(accounts).has_avatar) {
+        if let Some(draft) = draft.filter(|draft| {
+            draft
+                .kind(accounts)
+                .account
+                .is_some_and(|rules| rules.has_avatar)
+        }) {
             let avatar = Avatar::from_picture(bytes);
             draft.problem = avatar.is_none().then_some("DotaOSS_Accounts_BadAvatar");
             draft.profile.avatar = avatar.or(draft.profile.avatar.take());
@@ -351,14 +329,20 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
-    fn ask_service(&mut self, service: usize, request: AccountRequest) {
-        let Service { kind, address, .. } = &self.accounts.services()[service];
-        let (kind, address) = (*kind, address.clone());
-        self.push_command(HostCommand::AskService {
-            kind,
-            address,
-            request,
-        });
+    fn ask_service(
+        &mut self,
+        at: Instant,
+        service: usize,
+        nickname: String,
+        command: Command,
+    ) -> DashboardOutcome {
+        let svc = &self.accounts.services()[service];
+        let target = Target {
+            kind: svc.kind,
+            address: svc.address.clone(),
+            nickname,
+        };
+        self.submit_account_command(at, service, target, command)
     }
 
     /// What is typed in the field of that name, and how long it can get.
@@ -375,16 +359,17 @@ impl MenuStage {
             }
             _ => {
                 let draft = self.forms.profile.as_mut()?;
-                let knows = draft.knows(accounts);
+                let kind = draft.kind(accounts);
                 match name {
-                    "NicknameEntry" => {
-                        Some((&mut draft.profile.nickname, knows.nickname.longest()))
+                    "NicknameEntry" => Some((&mut draft.profile.nickname, kind.nickname.longest)),
+                    "LoginEntry" => Some((&mut draft.profile.login, kind.account?.login.longest)),
+                    "PasswordEntry" => {
+                        Some((draft.password.expose_mut(), kind.account?.password.longest))
                     }
-                    "LoginEntry" => Some((&mut draft.profile.login, knows.login?.longest())),
-                    "PasswordEntry" => Some((&mut draft.password.0, knows.password?.longest())),
-                    "NewPasswordEntry" => {
-                        Some((&mut draft.new_password.0, knows.password?.longest()))
-                    }
+                    "NewPasswordEntry" => Some((
+                        draft.new_password.expose_mut(),
+                        kind.account?.password.longest,
+                    )),
                     _ => None,
                 }
             }
@@ -408,9 +393,14 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
-    pub(super) fn on_accounts_action(&mut self, action: AccountsAction) -> DashboardOutcome {
+    pub(super) fn on_accounts_action(
+        &mut self,
+        at: Instant,
+        action: AccountsAction,
+    ) -> DashboardOutcome {
         let leaving = self.forms.leaving.take();
         self.forms.notice = None;
+        let mut outcome = DashboardOutcome::None;
         match action {
             AccountsAction::AddService => self.open_service(None),
             AccountsAction::EditService(place) => self.open_service(Some(place.into())),
@@ -424,8 +414,8 @@ impl MenuStage {
                 self.remove(entry, leaving);
             }
             AccountsAction::ChooseServiceType(kind) => {
-                let kind = ServiceType::ALL.get(usize::from(kind));
-                if let Some((draft, &kind)) = self.forms.service.as_mut().zip(kind) {
+                let kind = self.desk.descriptor_slice().get(usize::from(kind)).copied();
+                if let Some((draft, kind)) = self.forms.service.as_mut().zip(kind) {
                     draft.service.kind = kind;
                     draft.problem = None;
                     draft.conflict.clear();
@@ -458,26 +448,32 @@ impl MenuStage {
                     draft.profile.avatar = None;
                 }
             }
-            AccountsAction::SaveProfile => self.save_profile(),
+            AccountsAction::SaveProfile => outcome = self.save_profile(at),
             AccountsAction::CancelProfile => self.forms.profile = None,
             AccountsAction::LogIn
             | AccountsAction::Register
             | AccountsAction::ChangePassword
-            | AccountsAction::DeleteAccount => self.ask_about_account(action),
+            | AccountsAction::DeleteAccount => outcome = self.ask_about_account(at, action),
         }
         self.bump_dashboard_revision();
-        DashboardOutcome::None
+        outcome
     }
 
     fn open_service(&mut self, place: Option<usize>) {
         let known = place.map(|place| self.accounts.services().get(place).cloned());
+        let default_kind = self
+            .desk
+            .descriptors()
+            .find(|desc| desc.account.is_some())
+            .or_else(|| self.desk.descriptors().next())
+            .unwrap_or(&PLAIN_SERVER);
         let service = match known {
             Some(None) => return,
             Some(Some(known)) => known,
             None => Service {
                 name: String::new(),
                 address: String::new(),
-                kind: ServiceType::Radovid,
+                kind: default_kind,
             },
         };
         self.forms.service = Some(ServiceDraft {
@@ -540,9 +536,9 @@ impl MenuStage {
         });
     }
 
-    fn save_profile(&mut self) {
+    fn save_profile(&mut self, at: Instant) -> DashboardOutcome {
         let Some(draft) = &mut self.forms.profile else {
-            return;
+            return DashboardOutcome::None;
         };
         let before = draft.place.map(|place| &self.accounts.profiles()[place]);
         let before = before.cloned();
@@ -556,7 +552,7 @@ impl MenuStage {
                 Refusal::NoRoom => "DotaOSS_Accounts_Full",
                 Refusal::Fault { line, .. } => line,
             });
-            return;
+            return DashboardOutcome::None;
         }
         let place = draft.place.unwrap_or(self.accounts.profiles().len() - 1);
         let profile = self.accounts.profiles()[place].clone();
@@ -565,52 +561,76 @@ impl MenuStage {
         // The service has an account of whoever told a login, and is to know what is new.
         let known = before.filter(|before| before.service == profile.service);
         if let Some(before) = known.filter(|_| !profile.login.is_empty()) {
-            self.tell_service(&before, profile);
+            return self.tell_service(at, &before, profile);
         }
+        DashboardOutcome::None
     }
 
-    fn tell_service(&mut self, before: &Profile, profile: Profile) {
+    fn tell_service(
+        &mut self,
+        at: Instant,
+        before: &Profile,
+        profile: Profile,
+    ) -> DashboardOutcome {
         let service = profile.service;
+        let nickname = profile.nickname.clone();
+        let mut outcome = DashboardOutcome::None;
         if profile.nickname != before.nickname {
-            self.ask_service(service, AccountRequest::ChangeNickname(profile.nickname));
+            outcome = self.ask_service(
+                at,
+                service,
+                nickname.clone(),
+                Command::ChangeNickname(profile.nickname),
+            );
         }
         if profile.avatar != before.avatar {
-            let request = profile
-                .avatar
-                .map_or(AccountRequest::RemoveAvatar, AccountRequest::SetAvatar);
-            self.ask_service(service, request);
+            let command = profile.avatar.map_or(Command::RemoveAvatar, |avatar| {
+                Command::SetAvatar(avatar.png().to_vec())
+            });
+            let next = self.ask_service(at, service, nickname, command);
+            if !matches!(next, DashboardOutcome::None) {
+                outcome = next;
+            }
         }
+        outcome
     }
 
-    fn ask_about_account(&mut self, action: AccountsAction) {
+    fn ask_about_account(&mut self, at: Instant, action: AccountsAction) -> DashboardOutcome {
         let accounts = &self.accounts;
         let Some(draft) = &mut self.forms.profile else {
-            return;
+            return DashboardOutcome::None;
         };
-        let request = match draft.fault(accounts) {
+        let command = match draft.fault(accounts) {
             Some(fault) => Err(fault),
             None => draft
                 .secret(accounts, &draft.password)
                 .and_then(|password| {
                     let login = draft.profile.login.clone();
+                    let nickname = draft.profile.nickname.clone();
                     Ok(match action {
-                        AccountsAction::LogIn => AccountRequest::LogIn { login, password },
-                        AccountsAction::Register => AccountRequest::Register { login, password },
-                        AccountsAction::ChangePassword => AccountRequest::ChangePassword {
+                        AccountsAction::LogIn => Command::LogIn { login, password },
+                        AccountsAction::Register => Command::Register {
+                            login,
+                            password,
+                            nickname,
+                        },
+                        AccountsAction::ChangePassword => Command::ChangePassword {
                             current: password,
                             new: draft.secret(accounts, &draft.new_password)?,
                         },
-                        _ => AccountRequest::DeleteAccount { password },
+                        _ => Command::DeleteAccount { password },
                     })
                 }),
         };
-        draft.problem = request.as_ref().err().copied();
-        if let Ok(request) = request {
+        draft.problem = command.as_ref().err().copied();
+        if let Ok(command) = command {
             draft.password = Secret::default();
             draft.new_password = Secret::default();
             let service = draft.profile.service;
-            self.ask_service(service, request);
+            let nickname = draft.profile.nickname.clone();
+            return self.ask_service(at, service, nickname, command);
         }
+        DashboardOutcome::None
     }
 
     /// Nothing brings an entry back, so it goes when it is asked for a second time.

@@ -57,10 +57,25 @@ impl Screen {
 
     /// With something that is already on, such as a recording that the client was started with.
     pub fn of(session: Match, pack_dir: &Path, size: [u32; 2]) -> Self {
+        Self::of_with_coordinators(
+            session,
+            pack_dir,
+            size,
+            vec![gemdota_present::api::plain_server()],
+        )
+    }
+
+    /// With custom coordinator connectors registered before the menu boots.
+    pub fn of_with_coordinators(
+        session: Match,
+        pack_dir: &Path,
+        size: [u32; 2],
+        connectors: Vec<Box<dyn gemdota_coordinator::Connector>>,
+    ) -> Self {
         let native = native_harness();
         let cache = Cache::new(pack_dir);
         let pack = Arc::new(cache.open_current().expect("open the pack"));
-        let mut presenter = Presenter::new(session, at(0), size);
+        let mut presenter = Presenter::with_coordinators(session, at(0), size, connectors);
         presenter
             .attach_render_device(native.render_device(), FORMAT, size, Batching::Indirect)
             .expect("attach a headless GPU");
@@ -97,6 +112,19 @@ impl Screen {
     /// The menu once it is there and nothing on it moves any more.
     pub fn with_menu(pack_dir: &Path, size: [u32; 2]) -> Self {
         let mut screen = Self::new(pack_dir, size);
+        for _ in 0..60 {
+            screen.settle();
+        }
+        screen
+    }
+
+    /// The settled menu with custom coordinator connectors registered.
+    pub fn with_coordinators(
+        pack_dir: &Path,
+        size: [u32; 2],
+        connectors: Vec<Box<dyn gemdota_coordinator::Connector>>,
+    ) -> Self {
+        let mut screen = Self::of_with_coordinators(Match::network(), pack_dir, size, connectors);
         for _ in 0..60 {
             screen.settle();
         }

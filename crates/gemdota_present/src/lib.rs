@@ -287,6 +287,17 @@ impl Presenter {
         Self::from_client(Client::new(session, at, viewport))
     }
 
+    /// Creates a presenter backed by the host-registered coordinator `connectors`.
+    #[must_use]
+    pub fn with_coordinators(
+        session: Match,
+        at: Instant,
+        viewport: [u32; 2],
+        connectors: Vec<Box<dyn gemdota_coordinator::Connector>>,
+    ) -> Self {
+        Self::from_client(Client::with_coordinators(session, at, viewport, connectors))
+    }
+
     #[must_use]
     pub fn from_client(client: Client) -> Self {
         Self {
@@ -1025,6 +1036,40 @@ impl Presenter {
     /// Tell the player that this host cannot reach the service that was asked for something.
     pub fn on_service_unreachable(&mut self) {
         self.client.on_service_unreachable();
+    }
+
+    /// Registered coordinator service descriptors.
+    #[must_use]
+    pub fn service_descriptors(&self) -> &[&'static gemdota_coordinator::Descriptor] {
+        self.client.service_descriptors()
+    }
+
+    /// Delivers one binary frame received on host-managed coordinator socket `link`.
+    pub fn on_coordinator_message(
+        &mut self,
+        at: Instant,
+        link: gemdota_coordinator::LinkId,
+        bytes: &[u8],
+    ) -> Result<(), PresentError> {
+        Ok(self.client.on_coordinator_message(at, link, bytes)?)
+    }
+
+    /// Reports that host-managed coordinator socket `link` closed or failed to connect.
+    pub fn on_coordinator_closed(
+        &mut self,
+        at: Instant,
+        link: gemdota_coordinator::LinkId,
+        why: gemdota_coordinator::LinkEnd,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.on_coordinator_closed(at, link, why)?)
+    }
+
+    /// Pulls the next outgoing binary frame queued for host-managed coordinator socket `link`.
+    pub fn next_coordinator_outgoing(
+        &mut self,
+        link: gemdota_coordinator::LinkId,
+    ) -> Option<Vec<u8>> {
+        self.client.next_coordinator_outgoing(link)
     }
 
     /// How the host reads its local time.

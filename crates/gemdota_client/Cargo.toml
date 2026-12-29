@@ -30,6 +30,7 @@ dotaoss_proto.workspace = true
 gemdota_anim.workspace = true
 gemdota_assets.workspace = true
 gemdota_audio.workspace = true
+gemdota_coordinator.workspace = true
 gemdota_draw.workspace = true
 gemdota_engine.workspace = true
 gemdota_feed.workspace = true

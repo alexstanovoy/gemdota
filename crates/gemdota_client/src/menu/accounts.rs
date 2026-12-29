@@ -1,5 +1,6 @@
 //! The services on which a player looks for matches, and who the player is on each of them.
 use super::avatar::Avatar;
+use gemdota_coordinator::{Connector, Descriptor, Direct, Features, TextRule};
 use gemdota_ui::{
     LocalMoment,
     menu::{MAX_MATCHES, MAX_PROFILES, MAX_SERVICES},
@@ -15,133 +16,40 @@ const NOBODY: &str = "Player";
 /// Far more than all entries take.
 pub const MAX_KEPT_BYTES: usize = 2 << 20;
 
-/// What a service speaks, which is what a player can do there.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ServiceType {
-    /// A server of matches. It knows a player by a name and nothing else.
-    #[default]
-    Dotaoss,
-    /// A matchmaking service with accounts.
-    Radovid,
+fn admits_server_nickname(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= dotaoss_core::rules::MAX_ANNOUNCED_NAME_BYTES
+        && dotaoss_core::name_fault(text).is_none()
 }
 
-/// What the profiles of a service have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Capabilities {
-    pub nickname: TextRule,
-    pub login: Option<TextRule>,
-    pub password: Option<TextRule>,
-    pub has_avatar: bool,
-}
+/// Static description of a plain match server dialed directly by its address.
+pub static PLAIN_SERVER: Descriptor = Descriptor {
+    id: "dotaoss",
+    offers: "DotaOSS_Services_OffersName",
+    nickname: TextRule {
+        longest: dotaoss_core::rules::MAX_ANNOUNCED_NAME_BYTES,
+        admits: admits_server_nickname,
+        fault: "DotaOSS_Accounts_BadServerNickname",
+    },
+    account: None,
+    features: Features {
+        queues: true,
+        ladder: false,
+        lobbies: false,
+    },
+};
 
-/// Which texts a service takes, and which line of the language says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextRule {
-    /// In bytes.
-    length: [usize; 2],
-    letters: Letters,
-    pub fault: &'static str,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Letters {
-    /// What a server announces to others.
-    Announced,
-    /// Letters, digits and underscores.
-    Word,
-    /// Those without capitals.
-    LowerWord,
-    Any,
-}
-
-impl TextRule {
-    #[must_use]
-    pub fn admits(&self, text: &str) -> bool {
-        let [shortest, longest] = self.length;
-        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-        (shortest..=longest).contains(&text.len())
-            && match self.letters {
-                Letters::Announced => dotaoss_core::name_fault(text).is_none(),
-                Letters::Word => text.bytes().all(is_word),
-                Letters::LowerWord => {
-                    let is_lower = |byte: u8| is_word(byte) && !byte.is_ascii_uppercase();
-                    text.bytes().all(is_lower)
-                }
-                Letters::Any => true,
-            }
-    }
-
-    #[must_use]
-    pub fn longest(&self) -> usize {
-        self.length[1]
-    }
-}
-
-impl ServiceType {
-    pub const ALL: [Self; 2] = [Self::Dotaoss, Self::Radovid];
-
-    /// What the menu calls it, and what stands for it where it is kept.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Dotaoss => "dotaoss",
-            Self::Radovid => "radovid",
-        }
-    }
-
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
-    }
-
-    #[must_use]
-    pub const fn capabilities(self) -> Capabilities {
-        match self {
-            Self::Dotaoss => Capabilities {
-                nickname: TextRule {
-                    length: [1, dotaoss_core::rules::MAX_ANNOUNCED_NAME_BYTES],
-                    letters: Letters::Announced,
-                    fault: "DotaOSS_Accounts_BadServerNickname",
-                },
-                login: None,
-                password: None,
-                has_avatar: false,
-            },
-            Self::Radovid => Capabilities {
-                nickname: TextRule {
-                    length: [3, 20],
-                    letters: Letters::Word,
-                    fault: "DotaOSS_Accounts_BadNickname",
-                },
-                login: Some(TextRule {
-                    length: [3, 20],
-                    letters: Letters::LowerWord,
-                    fault: "DotaOSS_Accounts_BadLogin",
-                }),
-                password: Some(TextRule {
-                    length: [8, 128],
-                    letters: Letters::Any,
-                    fault: "DotaOSS_Accounts_BadPassword",
-                }),
-                has_avatar: true,
-            },
-        }
-    }
-
-    /// The line of the language that tells what its profiles have.
-    pub(super) const fn offers(self) -> &'static str {
-        match self {
-            Self::Dotaoss => "DotaOSS_Services_OffersName",
-            Self::Radovid => "DotaOSS_Services_OffersAccount",
-        }
-    }
+/// Connector for a plain match server dialed directly by its address.
+#[must_use]
+pub fn plain_server() -> Box<dyn Connector> {
+    Box::new(Direct(&PLAIN_SERVER))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Service {
     pub name: String,
     pub address: String,
-    pub kind: ServiceType,
+    pub kind: &'static Descriptor,
 }
 
 /// A match that was played to its end.
@@ -213,18 +121,21 @@ impl Service {
     /// The profile as this service has it, at its `place` among the services. What the service does not know
     /// is let go of. This is the only way onto a service: whatever comes through it can be read again.
     fn admit(&self, place: usize, mut profile: Profile) -> Result<Profile, &'static str> {
-        let knows = self.kind.capabilities();
-        if !knows.nickname.admits(&profile.nickname) {
-            return Err(knows.nickname.fault);
+        if !self.kind.nickname.accepts(&profile.nickname) {
+            return Err(self.kind.nickname.fault);
         }
-        match knows.login {
-            None => profile.login.clear(),
-            Some(rule) if !profile.login.is_empty() && !rule.admits(&profile.login) => {
-                return Err(rule.fault);
+        match self.kind.account {
+            None => {
+                profile.login.clear();
+                profile.avatar = None;
             }
-            Some(_) => {}
+            Some(account) => {
+                if !profile.login.is_empty() && !account.login.accepts(&profile.login) {
+                    return Err(account.login.fault);
+                }
+                profile.avatar.take_if(|_| !account.has_avatar);
+            }
         }
-        profile.avatar.take_if(|_| !knows.has_avatar);
         profile.service = place;
         Ok(profile)
     }
@@ -256,7 +167,7 @@ impl Default for Accounts {
             services: vec![Service {
                 name: "Local server".into(),
                 address: "127.0.0.1:7420".into(),
-                kind: ServiceType::Dotaoss,
+                kind: &PLAIN_SERVER,
             }],
             profiles: vec![Profile::new(0, NOBODY)],
             active: 0,
@@ -453,15 +364,15 @@ impl Accounts {
             && self.add_service(Service {
                 name: address.chars().take(MAX_SERVICE_NAME).collect(),
                 address: address.to_owned(),
-                kind: ServiceType::Dotaoss,
+                kind: &PLAIN_SERVER,
             });
         let Some(service) = place.or(is_added.then(|| self.services.len() - 1)) else {
             return;
         };
-        let rule = self.services[service].kind.capabilities().nickname;
+        let rule = self.services[service].kind.nickname;
         let wanted = [nickname, &known]
             .into_iter()
-            .find(|name| rule.admits(name));
+            .find(|name| rule.accepts(name));
         let is_there = |profile: &Profile| {
             profile.service == service && wanted.is_none_or(|name| profile.nickname == name)
         };
@@ -480,7 +391,7 @@ impl Accounts {
             kind,
         } in &self.services
         {
-            line(&mut text, &["service", kind.name(), name, address]);
+            line(&mut text, &["service", kind.id, name, address]);
         }
         for profile in &self.profiles {
             let service = profile.service.to_string();
@@ -505,9 +416,10 @@ impl Accounts {
         text
     }
 
-    /// What [`Self::to_text`] wrote. Nothing of a text that is damaged is taken.
+    /// What [`Self::to_text`] wrote, resolved against the registered coordinator `descriptors`.
+    /// Nothing of a text that is damaged or names an unknown service type is taken.
     #[must_use]
-    pub fn from_text(text: &str) -> Option<Self> {
+    pub fn from_text(text: &str, descriptors: &[&'static Descriptor]) -> Option<Self> {
         if text.len() > MAX_KEPT_BYTES {
             return None;
         }
@@ -518,18 +430,19 @@ impl Accounts {
             active: usize::MAX,
         };
         for row in rows {
-            read.read_line(&row.cols)?;
+            read.read_line(&row.cols, descriptors)?;
         }
         (read.active < read.profiles.len()).then_some(read)
     }
 
-    fn read_line(&mut self, fields: &[&str]) -> Option<()> {
+    fn read_line(&mut self, fields: &[&str], descriptors: &[&'static Descriptor]) -> Option<()> {
         match *fields {
             ["service", kind, name, address] => {
+                let descriptor = descriptors.iter().copied().find(|desc| desc.id == kind)?;
                 let service = Service {
                     name: is_service_name(name).then(|| name.to_owned())?,
                     address: is_address(address).then(|| address.to_owned())?,
-                    kind: ServiceType::from_name(kind)?,
+                    kind: descriptor,
                 };
                 self.add_service(service).then_some(())
             }
@@ -636,7 +549,55 @@ fn from_digits(digits: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemdota_coordinator::AccountRules;
 
+    fn admits_word(text: &str) -> bool {
+        (3..=20).contains(&text.len())
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }
+
+    fn admits_lower_word(text: &str) -> bool {
+        (3..=20).contains(&text.len())
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    }
+
+    fn admits_password(text: &str) -> bool {
+        (8..=128).contains(&text.len())
+    }
+
+    static LEAGUE: Descriptor = Descriptor {
+        id: "league",
+        offers: "DotaOSS_Services_OffersAccount",
+        nickname: TextRule {
+            longest: 20,
+            admits: admits_word,
+            fault: "DotaOSS_Accounts_BadNickname",
+        },
+        account: Some(AccountRules {
+            login: TextRule {
+                longest: 20,
+                admits: admits_lower_word,
+                fault: "DotaOSS_Accounts_BadLogin",
+            },
+            password: TextRule {
+                longest: 128,
+                admits: admits_password,
+                fault: "DotaOSS_Accounts_BadPassword",
+            },
+            has_avatar: true,
+        }),
+        features: Features {
+            queues: true,
+            ladder: true,
+            lobbies: true,
+        },
+    };
+
+    const ALL_KINDS: [&Descriptor; 2] = [&PLAIN_SERVER, &LEAGUE];
     const ADDRESSES: [&str; 2] = ["10.0.0.7:7420", "play.example.org:7070"];
     /// One that every type takes, and some that only a server does.
     const NICKNAMES: [&str; 5] = [
@@ -649,27 +610,29 @@ mod tests {
 
     /// What the next start makes of it.
     fn read_again(accounts: &Accounts) -> Option<Accounts> {
-        Accounts::from_text(&accounts.to_text())
+        Accounts::from_text(&accounts.to_text(), &ALL_KINDS)
     }
 
     /// A service of each of the two types, with a profile on the first one.
-    fn of_types([first, second]: [ServiceType; 2], nickname: &str) -> Option<Accounts> {
+    fn of_types([first, second]: [&'static Descriptor; 2], nickname: &str) -> Option<Accounts> {
         let [here, there] = ADDRESSES;
-        Accounts::from_text(&format!(
-            "{HEADER}\nservice\t{}\tHere\t{here}\nservice\t{}\tThere\t{there}\n\
-             profile\t0\t{nickname}\t\nactive\t0\n",
-            first.name(),
-            second.name(),
-        ))
+        Accounts::from_text(
+            &format!(
+                "{HEADER}\nservice\t{}\tHere\t{here}\nservice\t{}\tThere\t{there}\n\
+                 profile\t0\t{nickname}\t\nactive\t0\n",
+                first.id, second.id,
+            ),
+            &ALL_KINDS,
+        )
     }
 
-    fn pairs() -> impl Iterator<Item = [ServiceType; 2]> {
-        let all = ServiceType::ALL.into_iter();
-        all.flat_map(|first| ServiceType::ALL.map(|second| [first, second]))
+    fn pairs() -> impl Iterator<Item = [&'static Descriptor; 2]> {
+        let all = ALL_KINDS.into_iter();
+        all.flat_map(|first| ALL_KINDS.map(|second| [first, second]))
     }
 
     /// Every pair of types with every name that the first of them takes.
-    fn starts() -> Vec<([ServiceType; 2], &'static str, Accounts)> {
+    fn starts() -> Vec<([&'static Descriptor; 2], &'static str, Accounts)> {
         let starts: Vec<_> = pairs()
             .flat_map(|types| NICKNAMES.map(|nickname| (types, nickname)))
             .filter_map(|(types, nickname)| Some((types, nickname, of_types(types, nickname)?)))
@@ -680,7 +643,7 @@ mod tests {
 
     #[test]
     fn a_profile_comes_only_onto_a_service_that_takes_its_name() {
-        type Way = fn(&mut Accounts, ServiceType) -> Result<(), Refusal>;
+        type Way = fn(&mut Accounts, &'static Descriptor) -> Result<(), Refusal>;
         let ways: [(&str, Way); 3] = [
             (
                 "its service becomes one of another type",
@@ -702,12 +665,12 @@ mod tests {
             }),
         ];
         for (types, nickname, start) in starts() {
-            let rule = types[1].capabilities().nickname;
+            let rule = types[1].nickname;
             for (way, go) in ways {
                 let mut accounts = start.clone();
                 let went = go(&mut accounts, types[1]);
-                let context = format!("{nickname}, {types:?}: {way}");
-                if rule.admits(nickname) {
+                let context = format!("{nickname}, {:?}: {way}", types.map(|d| d.id));
+                if rule.accepts(nickname) {
                     assert_eq!(went, Ok(()), "{context}");
                     let is_there = accounts.users(1).any(|name| name == nickname);
                     let is_turned = accounts.services()[0].kind == types[1];
@@ -736,12 +699,12 @@ mod tests {
             }),
         ];
         for (types, nickname, start) in starts() {
-            let is_taken = types[1].capabilities().nickname.admits(nickname);
+            let is_taken = types[1].nickname.accepts(nickname);
             let wanted = if is_taken { nickname } else { NOBODY };
             for (way, go) in ways {
                 let mut accounts = start.clone();
                 go(&mut accounts, nickname);
-                let context = format!("{nickname}, {types:?}: {way}");
+                let context = format!("{nickname}, {:?}: {way}", types.map(|d| d.id));
                 let shown = (accounts.service(), accounts.profile().nickname.as_str());
                 assert_eq!(shown, (&start.services()[1], wanted), "{context}");
                 assert_eq!(accounts.profiles()[0], start.profiles()[0], "{context}");
@@ -753,7 +716,7 @@ mod tests {
     /// A name that the service of the command line does not take must not make a second nobody there.
     #[test]
     fn a_command_line_with_an_unusable_name_plays_as_who_is_there() {
-        let types = [ServiceType::Dotaoss, ServiceType::Radovid];
+        let types = [&PLAIN_SERVER, &LEAGUE];
         let mut accounts = of_types(types, "ab").expect("a whole text");
         assert_eq!(accounts.add_profile(Profile::new(1, "June")), Ok(()));
         accounts.aim_at(ADDRESSES[1], "with space");
@@ -763,18 +726,18 @@ mod tests {
 
     #[test]
     fn a_change_of_type_names_all_whom_the_service_would_not_take() {
-        let types = [ServiceType::Dotaoss; 2];
+        let types = [&PLAIN_SERVER; 2];
         let mut accounts = of_types(types, "ab").expect("a whole text");
         for nickname in ["June", "with space"] {
             assert_eq!(accounts.add_profile(Profile::new(0, nickname)), Ok(()));
         }
         let before = accounts.clone();
         let service = Service {
-            kind: ServiceType::Radovid,
+            kind: &LEAGUE,
             ..accounts.services()[0].clone()
         };
         let refusal = Refusal::Fault {
-            line: ServiceType::Radovid.capabilities().nickname.fault,
+            line: LEAGUE.nickname.fault,
             nicknames: ["ab", "with space"].map(str::to_owned).to_vec(),
         };
         assert_eq!(accounts.change_service(0, service), Err(refusal));
@@ -783,7 +746,7 @@ mod tests {
 
     #[test]
     fn a_change_of_type_lets_go_of_what_the_service_does_not_know() {
-        let types = [ServiceType::Radovid; 2];
+        let types = [&LEAGUE; 2];
         let mut accounts = of_types(types, "Midnight").expect("a whole text");
         let profile = Profile {
             login: "midnight_01".into(),
@@ -791,7 +754,7 @@ mod tests {
         };
         assert_eq!(accounts.change_profile(0, profile), Ok(()));
         let service = Service {
-            kind: ServiceType::Dotaoss,
+            kind: &PLAIN_SERVER,
             ..accounts.services()[0].clone()
         };
         assert_eq!(accounts.change_service(0, service), Ok(()));
@@ -802,13 +765,13 @@ mod tests {
     /// Nobody of ours writes these, and whoever does loses nothing silently: the text is refused.
     #[test]
     fn a_profile_that_its_service_does_not_take_is_not_read() {
-        let types = [ServiceType::Radovid, ServiceType::Dotaoss];
+        let types = [&LEAGUE, &PLAIN_SERVER];
         assert_eq!(of_types(types, "ab"), None);
         let text = of_types(types, "Midnight").expect("a whole text").to_text();
         let with_login = text.replace(
             "profile\t0\tMidnight\t",
             "profile\t1\tMidnight\tmidnight_01",
         );
-        assert_eq!(Accounts::from_text(&with_login), None);
+        assert_eq!(Accounts::from_text(&with_login, &ALL_KINDS), None);
     }
 }

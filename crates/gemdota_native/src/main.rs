@@ -15,12 +15,13 @@ use gemdota_native::{
     seat_file::{AccountsFile, KeptAccounts, SeatFile},
 };
 use gemdota_present::api::{
-    AllyClick, Batching, Clock, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeldSeat,
-    HeroId, HostCommand, HostEvent, HostTime, Input, Instant as EngineInstant, LocalMoment,
-    LocalRecordings, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer,
-    Presenter, Role, TransitionState,
+    AccountRules, AllyClick, Batching, Clock, Connector, CursorKind,
+    DEFAULT_SHADER_PRECOMPILE_BATCH, Descriptor, Features, Gesture, HeldSeat, HeroId, HostCommand,
+    HostEvent, HostTime, Input, Instant as EngineInstant, LinkEnd, LocalMoment, LocalRecordings,
+    Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
+    TextRule, TransitionState, Unavailable,
     gpu::{self, SurfaceState},
-    present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
+    plain_server, present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
 use std::{
     collections::BTreeMap,
@@ -524,11 +525,18 @@ impl WindowHost {
                         file.keep(Some(KeptAccounts(text)));
                     }
                 }
-                // No client of a matchmaking service is in this build.
-                HostCommand::AskService { kind, .. } => {
-                    tracing::warn!(kind = kind.name(), "no client for this type of service");
-                    self.presenter.on_service_unreachable();
+                // No coordinator transport is linked into this build yet.
+                HostCommand::Dial { link, dial } => {
+                    tracing::warn!(%link, url = %dial.url, "no coordinator transport in this build");
+                    let at = self.now();
+                    if let Err(err) =
+                        self.presenter
+                            .on_coordinator_closed(at, link, LinkEnd::Unreachable)
+                    {
+                        tracing::warn!(error = %err, "coordinator closed error");
+                    }
                 }
+                HostCommand::HangUp(_) => {}
             }
         }
     }
@@ -877,7 +885,8 @@ fn open_presenter(
             session
         }
     };
-    let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
+    let coordinators = vec![plain_server(), unavailable_matchmaker()];
+    let mut presenter = Presenter::with_coordinators(session, start, INITIAL_SIZE, coordinators);
     let accounts_file = open_accounts_file(&mut presenter);
     // What the command line says goes before what was kept.
     if let Some((address, name)) = target {
@@ -891,6 +900,58 @@ fn open_presenter(
             .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
     }
     Ok((presenter, link, demo_hero, accounts_file))
+}
+
+/// Placeholder descriptor for saved radovid profiles until the concrete coordinator client is linked.
+fn unavailable_matchmaker() -> Box<dyn Connector> {
+    fn admits_nickname(text: &str) -> bool {
+        (3..=20).contains(&text.len())
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }
+
+    fn admits_login(text: &str) -> bool {
+        (3..=20).contains(&text.len())
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    }
+
+    fn admits_password(text: &str) -> bool {
+        (8..=128).contains(&text.len())
+    }
+
+    /// Recognized account-service descriptor backed by [`Unavailable`] until linked.
+    static RADOVID_PLACEHOLDER: Descriptor = Descriptor {
+        id: "radovid",
+        offers: "DotaOSS_Services_OffersAccount",
+        nickname: TextRule {
+            longest: 20,
+            admits: admits_nickname,
+            fault: "DotaOSS_Accounts_BadNickname",
+        },
+        account: Some(AccountRules {
+            login: TextRule {
+                longest: 20,
+                admits: admits_login,
+                fault: "DotaOSS_Accounts_BadLogin",
+            },
+            password: TextRule {
+                longest: 128,
+                admits: admits_password,
+                fault: "DotaOSS_Accounts_BadPassword",
+            },
+            has_avatar: true,
+        }),
+        features: Features {
+            queues: true,
+            ladder: true,
+            lobbies: true,
+        },
+    };
+
+    Box::new(Unavailable(&RADOVID_PLACEHOLDER))
 }
 
 /// Go on with the services and the profiles that the process before this one kept.

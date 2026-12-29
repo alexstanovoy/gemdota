@@ -32,15 +32,22 @@ pub mod view;
 pub mod world_overlay;
 
 pub use gemdota_audio::AudioGains;
+pub use gemdota_coordinator::{
+    AccountRules, Command as CoordinatorCommand, Connector, Coordinator, Descriptor, Dial,
+    Features, GameAddress, GameEndpoint, GameTransport, LinkEnd, LinkId, Secret, TextRule,
+    Unavailable,
+};
 pub use input::{HostEvent, Modifiers, TransportStatus};
 pub use menu::{
     DashboardView, HostCommand, LocalRecording, LocalRecordings, MAX_HOST_COMMANDS,
     MenuCapabilities, PresentModeSetting, Search,
-    accounts::{Accounts, MAX_KEPT_BYTES, ServiceType},
+    accounts::{Accounts, MAX_KEPT_BYTES, PLAIN_SERVER, plain_server},
     avatar::{Avatar, MAX_PICTURE_BYTES},
-    profile::AccountRequest,
 };
 pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
+
+/// 64-bit game wire fingerprint identifying this build to external coordinators.
+pub const BUILD_FINGERPRINT: u64 = dotaoss_core::BUILD_FINGERPRINT;
 
 use dotaoss_proto::{
     Aim, ClientMsg, EntityId, EventKind, Inflictor, SeatKey, ServerMsg, SlotId, Target,
@@ -514,6 +521,17 @@ pub struct Client {
 impl Client {
     #[must_use]
     pub fn new(session: Match, at: Instant, viewport: [u32; 2]) -> Self {
+        Self::with_coordinators(session, at, viewport, vec![plain_server()])
+    }
+
+    /// Creates a client backed by the host-registered coordinator `connectors`.
+    #[must_use]
+    pub fn with_coordinators(
+        session: Match,
+        at: Instant,
+        viewport: [u32; 2],
+        connectors: Vec<Box<dyn Connector>>,
+    ) -> Self {
         let clamped = [viewport[0].max(1), viewport[1].max(1)];
         Self {
             is_end_noted: false,
@@ -526,7 +544,7 @@ impl Client {
             custom_terrain: false,
             hud: hud::HudStage::default(),
             world_overlay: world_overlay::WorldOverlayStage::default(),
-            menu: menu::MenuStage::default(),
+            menu: menu::MenuStage::new(connectors),
             modal_surface: None,
             last_active_surface: ActiveSurface::None,
             last_ready_surface: ActiveSurface::None,
@@ -3329,6 +3347,39 @@ impl Client {
         self.menu.on_service_unreachable();
     }
 
+    /// Registered coordinator service descriptors.
+    #[must_use]
+    pub fn service_descriptors(&self) -> &[&'static Descriptor] {
+        self.menu.service_descriptors()
+    }
+
+    /// Delivers one binary frame received on host-managed coordinator socket `link`.
+    pub fn on_coordinator_message(
+        &mut self,
+        at: Instant,
+        link: LinkId,
+        bytes: &[u8],
+    ) -> Result<(), ClientError> {
+        let outcome = self.menu.on_coordinator_message(at, link, bytes);
+        self.apply_dashboard_outcome(at, outcome)
+    }
+
+    /// Reports that host-managed coordinator socket `link` closed or failed to connect.
+    pub fn on_coordinator_closed(
+        &mut self,
+        at: Instant,
+        link: LinkId,
+        why: LinkEnd,
+    ) -> Result<(), ClientError> {
+        let outcome = self.menu.on_coordinator_closed(at, link, why);
+        self.apply_dashboard_outcome(at, outcome)
+    }
+
+    /// Pulls the next outgoing binary frame queued for host-managed coordinator socket `link`.
+    pub fn next_coordinator_outgoing(&mut self, link: LinkId) -> Option<Vec<u8>> {
+        self.menu.next_coordinator_outgoing(link)
+    }
+
     /// How the host reads its local time.
     pub fn set_local_clock(&mut self, clock: fn() -> gemdota_ui::LocalMoment) {
         self.menu.set_local_clock(clock);
@@ -4954,58 +5005,7 @@ impl Client {
             if self.menu.settings_open() {
                 self.settings_requested = true;
             }
-            let match_locked = self.menu.dashboard_over_match()
-                && matches!(self.phase(), Phase::Starting | Phase::Playing);
-            match outcome {
-                menu::DashboardOutcome::None => {}
-                menu::DashboardOutcome::OpenSettings => {
-                    if !self.menu.settings_open() {
-                        self.open_settings(true);
-                    }
-                }
-                menu::DashboardOutcome::ReturnToGame => {
-                    self.menu.set_dashboard_over_match(false);
-                }
-                menu::DashboardOutcome::ResetOffline if !match_locked => {
-                    self.reset_network(at);
-                }
-                menu::DashboardOutcome::ResetAndConnect { name, role } if !match_locked => {
-                    if self.phase() != Phase::Offline {
-                        self.reset_network(at);
-                    }
-                    self.input(at, Input::Connect { name, role })?;
-                }
-                menu::DashboardOutcome::Rejoin(seat) if !match_locked => {
-                    self.reset_network(at);
-                    self.session.rejoin(at, &seat)?;
-                }
-                menu::DashboardOutcome::LaunchDemo { hero, map } if !match_locked => {
-                    self.launch_demo_on(at, hero, menu::lobby::map_of(map))?;
-                }
-                menu::DashboardOutcome::HostLobby(settings) if !match_locked => {
-                    self.reset_network(at);
-                    let name = self.menu.player_name().to_owned();
-                    self.session.host_lobby(settings, name, at)?;
-                }
-                menu::DashboardOutcome::ChangeLobby(settings) => {
-                    self.session.change_lobby(settings, at)?;
-                }
-                menu::DashboardOutcome::TakeSeat(seat) => self.session.take_seat(seat, at)?,
-                menu::DashboardOutcome::SwapTeams => self.session.swap_teams(at)?,
-                menu::DashboardOutcome::StartLobby => self.session.start_lobby(at)?,
-                menu::DashboardOutcome::LeaveAndDisconnect => {
-                    if matches!(self.phase(), Phase::Starting | Phase::Playing) {
-                        self.leave_to_dashboard(at);
-                    } else {
-                        self.ask(at, Input::Leave)?;
-                    }
-                }
-                menu::DashboardOutcome::ResetOffline
-                | menu::DashboardOutcome::ResetAndConnect { .. }
-                | menu::DashboardOutcome::Rejoin(_)
-                | menu::DashboardOutcome::LaunchDemo { .. }
-                | menu::DashboardOutcome::HostLobby(_) => {}
-            }
+            self.apply_dashboard_outcome(at, outcome)?;
             return Ok(None);
         }
         if !matches!(phase, Phase::Playing | Phase::Ended(_)) || self.holding_live_match_surface() {
@@ -5464,6 +5464,8 @@ impl Client {
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
         let _span = tracing::trace_span!("replay").entered();
+        let coordinator_outcome = self.menu.step_coordinator(at);
+        self.apply_dashboard_outcome(at, coordinator_outcome)?;
         // A frame that drew nothing still sounds, so music plays on behind a loading screen.
         if std::mem::replace(&mut self.unsounded, true) {
             self.sound_frame(at)?;
@@ -5804,6 +5806,66 @@ impl Client {
             self.effects.retire_before(frame.game_time());
         }
         self.sound_frame(at)
+    }
+
+    fn apply_dashboard_outcome(
+        &mut self,
+        at: Instant,
+        outcome: menu::DashboardOutcome,
+    ) -> Result<(), ClientError> {
+        let match_locked = self.menu.dashboard_over_match()
+            && matches!(self.phase(), Phase::Starting | Phase::Playing);
+        match outcome {
+            menu::DashboardOutcome::None => {}
+            menu::DashboardOutcome::OpenSettings => {
+                if !self.menu.settings_open() {
+                    self.open_settings(true);
+                }
+            }
+            menu::DashboardOutcome::ReturnToGame => {
+                self.menu.set_dashboard_over_match(false);
+            }
+            menu::DashboardOutcome::ResetOffline if !match_locked => {
+                self.reset_network(at);
+            }
+            menu::DashboardOutcome::ResetAndConnect { name, role } if !match_locked => {
+                if self.phase() != Phase::Offline {
+                    self.reset_network(at);
+                }
+                self.input(at, Input::Connect { name, role })?;
+            }
+            menu::DashboardOutcome::Rejoin(seat) if !match_locked => {
+                self.reset_network(at);
+                self.session.rejoin(at, &seat)?;
+            }
+            menu::DashboardOutcome::LaunchDemo { hero, map } if !match_locked => {
+                self.launch_demo_on(at, hero, menu::lobby::map_of(map))?;
+            }
+            menu::DashboardOutcome::HostLobby(settings) if !match_locked => {
+                self.reset_network(at);
+                let name = self.menu.player_name().to_owned();
+                self.session.host_lobby(settings, name, at)?;
+            }
+            menu::DashboardOutcome::ChangeLobby(settings) => {
+                self.session.change_lobby(settings, at)?;
+            }
+            menu::DashboardOutcome::TakeSeat(seat) => self.session.take_seat(seat, at)?,
+            menu::DashboardOutcome::SwapTeams => self.session.swap_teams(at)?,
+            menu::DashboardOutcome::StartLobby => self.session.start_lobby(at)?,
+            menu::DashboardOutcome::LeaveAndDisconnect => {
+                if matches!(self.phase(), Phase::Starting | Phase::Playing) {
+                    self.leave_to_dashboard(at);
+                } else {
+                    self.ask(at, Input::Leave)?;
+                }
+            }
+            menu::DashboardOutcome::ResetOffline
+            | menu::DashboardOutcome::ResetAndConnect { .. }
+            | menu::DashboardOutcome::Rejoin(_)
+            | menu::DashboardOutcome::LaunchDemo { .. }
+            | menu::DashboardOutcome::HostLobby(_) => {}
+        }
+        Ok(())
     }
 
     fn project_minimap_frustum(

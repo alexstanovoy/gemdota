@@ -6,7 +6,12 @@ use super::{
     menu_screens::menu_pack_dir,
     screen::Screen,
 };
-use gemdota_client::{AccountRequest, Accounts, ServiceType};
+use gemdota_client::{Accounts, PLAIN_SERVER, plain_server};
+use gemdota_coordinator::{
+    AccountRules, Command as CoordinatorCommand, Connector, Descriptor, FaultKind, Features,
+    TextRule, Unavailable,
+    fixture::{RecordedCommand, ScriptHandle, Scripted},
+};
 use gemdota_engine::api::Gesture;
 use gemdota_present::{Modifiers, api::HostCommand};
 use gemdota_scratch::Scratch;
@@ -15,6 +20,63 @@ use std::fs;
 
 const SCREEN: [u32; 2] = [1920, 1080];
 const NOWHERE: [u32; 2] = [960, 1070];
+
+fn admits_account_nickname(text: &str) -> bool {
+    (3..=20).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn admits_account_login(text: &str) -> bool {
+    (3..=20).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn admits_account_password(text: &str) -> bool {
+    (8..=128).contains(&text.len())
+}
+
+static ACCOUNT_SERVICE: Descriptor = Descriptor {
+    id: "radovid",
+    offers: "DotaOSS_Services_OffersAccount",
+    nickname: TextRule {
+        longest: 20,
+        admits: admits_account_nickname,
+        fault: "DotaOSS_Accounts_BadNickname",
+    },
+    account: Some(AccountRules {
+        login: TextRule {
+            longest: 20,
+            admits: admits_account_login,
+            fault: "DotaOSS_Accounts_BadLogin",
+        },
+        password: TextRule {
+            longest: 128,
+            admits: admits_account_password,
+            fault: "DotaOSS_Accounts_BadPassword",
+        },
+        has_avatar: true,
+    }),
+    features: Features {
+        queues: true,
+        ladder: true,
+        lobbies: true,
+    },
+};
+
+const TEST_DESCRIPTORS: [&Descriptor; 2] = [&PLAIN_SERVER, &ACCOUNT_SERVICE];
+
+fn unavailable_coordinators() -> Vec<Box<dyn Connector>> {
+    vec![plain_server(), Box::new(Unavailable(&ACCOUNT_SERVICE))]
+}
+
+fn scripted_coordinators() -> (Vec<Box<dyn Connector>>, ScriptHandle) {
+    let (scripted, handle) = Scripted::new(&ACCOUNT_SERVICE);
+    (vec![plain_server(), Box::new(scripted)], handle)
+}
 
 /// Two services and a profile on each, one of which has played.
 const KEPT: &str = "gemdota accounts 1
@@ -38,19 +100,31 @@ fn rest(screen: &mut Screen) {
 
 /// The page of the player on one of its tabs, with what a process before this one kept.
 fn profile(kept: &str, tab: &str) -> Screen {
-    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SCREEN);
+    profile_scripted(kept, tab).0
+}
+
+/// The page of the player backed by a scripted coordinator handle for inspecting submitted commands.
+fn profile_scripted(kept: &str, tab: &str) -> (Screen, ScriptHandle) {
+    let (coordinators, handle) = scripted_coordinators();
+    let mut screen =
+        Screen::with_coordinators(menu_pack_dir(native_harness()), SCREEN, coordinators);
     let is_taken = screen.presenter.restore_accounts(kept);
     expect(is_taken, Expected::contract("the text is whole", true));
     screen.click(&["FriendlistBottom"], 30);
     screen.click(&[tab], 0);
     rest(&mut screen);
     screen.presenter.drain_host_commands();
-    screen
+    drop(handle.take_recorded());
+    (screen, handle)
 }
 
 /// The menu at home with what a process before this one kept.
 fn home(kept: &str) -> Screen {
-    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SCREEN);
+    let mut screen = Screen::with_coordinators(
+        menu_pack_dir(native_harness()),
+        SCREEN,
+        unavailable_coordinators(),
+    );
     let is_taken = screen.presenter.restore_accounts(kept);
     expect(is_taken, Expected::contract("the text is whole", true));
     rest(&mut screen);
@@ -96,18 +170,9 @@ fn problem(screen: &Screen, form: &str) -> Option<String> {
     screen.says(&[form]).into_iter().next()
 }
 
-/// Every service that was asked for something, with what.
-fn asked(screen: &mut Screen) -> Vec<(ServiceType, String, AccountRequest)> {
-    let commands = screen.presenter.drain_host_commands().into_iter();
-    let asked = commands.filter_map(|command| match command {
-        HostCommand::AskService {
-            kind,
-            address,
-            request,
-        } => Some((kind, address, request)),
-        _ => None,
-    });
-    asked.collect()
+/// Every command submitted to the scripted coordinator since the last check.
+fn asked(handle: &ScriptHandle) -> Vec<RecordedCommand> {
+    handle.take_recorded()
 }
 
 /// The text that the host is told to keep last.
@@ -558,7 +623,8 @@ fn a_service_does_not_become_one_that_does_not_take_its_profiles() {
     fill(&mut screen, "ServiceName", "Office");
     screen.click(&["SaveService"], 5);
     let text = kept(&mut screen).expect("the host keeps the services");
-    let accounts = Accounts::from_text(&text).expect("the next start can read it");
+    let accounts =
+        Accounts::from_text(&text, &TEST_DESCRIPTORS).expect("the next start can read it");
     let nicknames = accounts.profiles().iter();
     let nicknames: Vec<_> = nicknames.map(|one| one.nickname.as_str()).collect();
     expect(
@@ -783,7 +849,7 @@ fn profiles_are_added_chosen_and_removed() {
 #[test]
 fn an_account_is_asked_for_only_with_what_the_service_takes() {
     let _gpu = super::gpu_permit();
-    let mut screen = profile(KEPT, "AccountsTab");
+    let (mut screen, handle) = profile_scripted(KEPT, "AccountsTab");
     screen.click(&["Profile1", "Edit"], 5);
     let mut told = Vec::new();
     for (field, text) in [
@@ -803,7 +869,7 @@ fn an_account_is_asked_for_only_with_what_the_service_takes() {
     let login = Some("A login has 3 to 20 small letters, digits and underscores.".to_owned());
     let password = Some("A password has 8 to 128 bytes.".to_owned());
     expect(
-        (told, asked(&mut screen)),
+        (told, asked(&handle)),
         Expected::contract(
             "each is told of until it is right, and the service hears nothing",
             (
@@ -832,18 +898,21 @@ fn an_account_is_asked_for_only_with_what_the_service_takes() {
         }
         let field = screen.says(&["PasswordEntry"]).concat();
         screen.click(&[button], 2);
-        for (kind, address, request) in asked(&mut screen) {
-            let secret = match &request {
-                AccountRequest::LogIn { password, .. }
-                | AccountRequest::Register { password, .. }
-                | AccountRequest::DeleteAccount { password } => vec![password.expose().to_owned()],
-                AccountRequest::ChangePassword { current, new } => {
+        for rec in asked(&handle) {
+            let secret = match &rec.command {
+                CoordinatorCommand::LogIn { password, .. }
+                | CoordinatorCommand::Register { password, .. }
+                | CoordinatorCommand::DeleteAccount { password } => {
+                    vec![password.expose().to_owned()]
+                }
+                CoordinatorCommand::ChangePassword { current, new } => {
                     vec![current.expose().to_owned(), new.expose().to_owned()]
                 }
                 _ => vec![],
             };
-            let is_secret = !format!("{request:?}").contains("horse") && !field.contains("horse");
-            requests.push((kind, address, secret, is_secret));
+            let is_secret =
+                !format!("{:?}", rec.command).contains("horse") && !field.contains("horse");
+            requests.push((ACCOUNT_SERVICE.id, rec.address, secret, is_secret));
         }
         let left = screen.says(&["PasswordEntry"]).concat();
         expect(
@@ -853,7 +922,7 @@ fn an_account_is_asked_for_only_with_what_the_service_takes() {
     }
     let to_league = |secrets: &[&str]| {
         (
-            ServiceType::Radovid,
+            "radovid",
             "play.example.org:7070".to_owned(),
             texts_of(secrets),
             true,
@@ -871,12 +940,13 @@ fn an_account_is_asked_for_only_with_what_the_service_takes() {
             ],
         ),
     );
-    screen.presenter.on_service_unreachable();
-    screen.settle();
+    handle.queue_reply(Err(FaultKind::Unreachable.into()));
+    fill(&mut screen, "PasswordEntry", "correct horse");
+    screen.click(&["EnterAccount"], 2);
     let notice = problem(&screen, "AccountsNotice");
     expect(
         notice.is_some_and(|notice| notice.starts_with("This build cannot reach services")),
-        Expected::contract("a host that cannot ask says so", true),
+        Expected::contract("a service that cannot be reached says so", true),
     );
     let text = kept(&mut screen).unwrap_or_default();
     expect(
@@ -898,7 +968,7 @@ fn an_avatar_is_chosen_shown_kept_and_taken_away() {
     const ORANGE: [u8; 4] = [240, 120, 20, 255];
     let _gpu = super::gpu_permit();
     let scratch = Scratch::new("avatars");
-    let mut screen = profile(KEPT, "AccountsTab");
+    let (mut screen, handle) = profile_scripted(KEPT, "AccountsTab");
     let is_orange = |screen: &Screen, path: &[&str]| {
         let [x, y, width, height] = place(screen.ui(), path);
         let middle = screen.colours([x + width / 4, y + height / 4, width / 2, height / 2]);
@@ -943,13 +1013,10 @@ fn an_avatar_is_chosen_shown_kept_and_taken_away() {
     rest(&mut screen);
     screen.save("profile_avatar_saved");
     let commands = screen.presenter.drain_host_commands();
-    let is_told = commands.iter().any(|command| {
+    let is_told = asked(&handle).iter().any(|rec| {
         matches!(
-            command,
-            HostCommand::AskService {
-                request: AccountRequest::SetAvatar(_),
-                ..
-            }
+            &rec.command,
+            CoordinatorCommand::SetAvatar(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         )
     });
     let text = commands.iter().find_map(|command| match command {
@@ -977,7 +1044,8 @@ fn an_avatar_is_chosen_shown_kept_and_taken_away() {
         is_orange(&screen, &["FriendlistBottom", "@first:DOTAAvatarImage"]),
         Expected::contract("and in the dock of every other page", true),
     );
-    let mut again = profile(&text.expect("the host keeps it"), "AccountsTab");
+    let (mut again, again_handle) =
+        profile_scripted(&text.expect("the host keeps it"), "AccountsTab");
     expect(
         shown(&again),
         Expected::contract("it is there at the next start", [true; 2]),
@@ -986,9 +1054,9 @@ fn an_avatar_is_chosen_shown_kept_and_taken_away() {
     again.click(&["RemoveAvatar"], 5);
     again.click(&["SaveProfile"], 0);
     rest(&mut again);
-    let is_told = asked(&mut again)
+    let is_told = asked(&again_handle)
         .iter()
-        .any(|(.., request)| *request == AccountRequest::RemoveAvatar);
+        .any(|rec| rec.command == CoordinatorCommand::RemoveAvatar);
     expect(
         (is_told, shown(&again)),
         Expected::contract("and is gone when it is taken away", (true, [false; 2])),
@@ -999,7 +1067,11 @@ fn an_avatar_is_chosen_shown_kept_and_taken_away() {
 #[test]
 fn a_damaged_text_is_left_alone() {
     let _gpu = super::gpu_permit();
-    let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), SCREEN);
+    let mut screen = Screen::with_coordinators(
+        menu_pack_dir(native_harness()),
+        SCREEN,
+        unavailable_coordinators(),
+    );
     let before = screen.presenter.client().accounts().clone();
     let damaged = [
         String::new(),
@@ -1041,7 +1113,8 @@ fn a_server_of_the_command_line_is_kept_with_a_name_that_it_takes() {
     let of = |address: &str, nickname: &str| {
         let mut accounts = Accounts::default();
         accounts.aim_at(address, nickname);
-        let is_whole = Accounts::from_text(&accounts.to_text()).as_ref() == Some(&accounts);
+        let is_whole =
+            Accounts::from_text(&accounts.to_text(), &TEST_DESCRIPTORS).as_ref() == Some(&accounts);
         let service = accounts.service().address.clone();
         (service, accounts.profile().nickname.clone(), is_whole)
     };
@@ -1068,7 +1141,7 @@ fn a_server_of_the_command_line_is_kept_with_a_name_that_it_takes() {
             ],
         ),
     );
-    let mut accounts = Accounts::from_text(KEPT).expect("a whole text");
+    let mut accounts = Accounts::from_text(KEPT, &TEST_DESCRIPTORS).expect("a whole text");
     accounts.aim_at("10.0.0.7:7420", "June");
     accounts.aim_at("127.0.0.1:7420", "Player");
     expect(
@@ -1127,7 +1200,7 @@ mod chromium {
         let _gpu = super::super::gpu_permit();
         let pack = menu_pack_dir(native_harness());
         let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu in a browser");
-        let mut twin = Screen::with_menu(pack, SCREEN);
+        let mut twin = Screen::with_coordinators(pack, SCREEN, unavailable_coordinators());
         let mut seen = Vec::new();
         for (key, text) in [
             ("", KEPT.replace("accounts 1", "accounts 2")),
@@ -1162,10 +1235,10 @@ mod chromium {
                 read.as_str().unwrap_or_default().to_owned()
             };
             let is_aside = read(&format!(".damaged{key}")) == text;
-            let now = Accounts::from_text(&read(""));
+            let now = Accounts::from_text(&read(""), &TEST_DESCRIPTORS);
             let names = now.map(|now| now.services().iter().map(|one| one.name.clone()).collect());
             seen.push((is_aside, names));
-            twin = Screen::with_menu(pack, SCREEN);
+            twin = Screen::with_coordinators(pack, SCREEN, unavailable_coordinators());
         }
         let first = ["Local server", "friends"].map(str::to_owned).to_vec();
         expect(
@@ -1190,7 +1263,7 @@ mod chromium {
         page.eval(&keep).expect("keep what a page before kept");
         page.reload().expect("load the page anew");
         // It is where the page is, and tells where everything is.
-        let mut twin = Screen::with_menu(pack, SCREEN);
+        let mut twin = Screen::with_coordinators(pack, SCREEN, unavailable_coordinators());
         twin.presenter.restore_accounts(KEPT);
         let mut click = |page: &mut PlayedPage, path: &[&str]| {
             page.click(twin.middle_of(path)).expect("click");

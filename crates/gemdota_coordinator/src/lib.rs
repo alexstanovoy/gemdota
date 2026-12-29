@@ -132,7 +132,7 @@ pub struct Opened {
 }
 
 /// Factory for one kind of coordinator plugged into the client by a host.
-pub trait Connector {
+pub trait Connector: Send {
     fn descriptor(&self) -> &'static Descriptor;
     fn open(&self, address: &str, nickname: &str) -> Result<Opened, Fault>;
 }
@@ -143,7 +143,7 @@ pub trait Connector {
 /// exchange frames via [`Self::receive`] and [`Self::next_outgoing`].
 /// Implementations that drive their own transport or local schedule can override
 /// [`Self::poll`] and return `dial: None` from [`Connector::open`].
-pub trait Coordinator {
+pub trait Coordinator: Send {
     fn submit(&mut self, request: RequestId, command: Command) -> Result<(), Fault>;
 
     /// Delivers one complete binary message from the host-managed socket.

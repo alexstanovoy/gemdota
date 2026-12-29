@@ -14,6 +14,11 @@ use crate::{
 use dotaoss_proto::{AbilityId, Fixed, HeroId, Role, SeatKey, SlotId};
 use gemdota_assets::{CursorKind, Link, Texture};
 use gemdota_audio::AudioGains;
+use gemdota_coordinator::{
+    Assignment, Command, Connector, Descriptor, Desk, Dial, Errand, Event, FaultKind,
+    GameTransport, LinkEnd, LinkId, Mode as CoordinatorMode, NATIVE_TRANSPORTS,
+    Queue as CoordinatorQueue, RequestId, Target, WEB_TRANSPORTS,
+};
 use gemdota_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota_engine::api::{
     CameraRig, ChatLine, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective,
@@ -31,8 +36,9 @@ use gemdota_ui::{
     },
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
+    time::Duration as StdDuration,
 };
 
 pub(crate) use store::SettingsStore;
@@ -96,6 +102,16 @@ impl MenuCapabilities {
     #[must_use]
     pub fn owns_window(&self) -> bool {
         self.can_quit
+    }
+
+    /// Preferred game-server transport order for coordinator match handoffs on this host.
+    #[must_use]
+    pub const fn game_transports(&self) -> &'static [GameTransport] {
+        if self.can_quit {
+            NATIVE_TRANSPORTS
+        } else {
+            WEB_TRANSPORTS
+        }
     }
 
     #[must_use]
@@ -193,12 +209,13 @@ pub enum HostCommand {
     /// Keep the services and the profiles where another process or page finds them, for
     /// [`MenuStage::restore_accounts`].
     KeepAccounts(String),
-    /// Ask a service for something that only it can do.
-    AskService {
-        kind: accounts::ServiceType,
-        address: String,
-        request: profile::AccountRequest,
+    /// Open a binary message socket to a coordinator on behalf of [`Desk`].
+    Dial {
+        link: LinkId,
+        dial: Dial,
     },
+    /// Close a coordinator socket previously opened by [`HostCommand::Dial`].
+    HangUp(LinkId),
     SetPresentMode(PresentModeSetting),
     SetFullscreen(bool),
     /// Show another cursor. `Client::cursor_image` has its picture.
@@ -348,6 +365,10 @@ pub struct MenuStage {
     history_cursor: usize,
     dashboard_revision: u64,
     accounts: accounts::Accounts,
+    desk: Desk,
+    active_target: Option<Target>,
+    search_request: Option<RequestId>,
+    account_requests: BTreeSet<RequestId>,
     forms: profile::Forms,
     local_clock: Option<fn() -> LocalMoment>,
     /// The picture of the avatars and the revision that it was made for.
@@ -384,6 +405,21 @@ pub struct MenuStage {
 
 impl Default for MenuStage {
     fn default() -> Self {
+        Self::new(vec![accounts::plain_server()])
+    }
+}
+
+impl MenuStage {
+    /// Creates a menu stage backed by the host-registered coordinator `connectors`.
+    /// Always keeps [`accounts::PLAIN_SERVER`] available so direct match servers work.
+    #[must_use]
+    pub fn new(mut connectors: Vec<Box<dyn Connector>>) -> Self {
+        if !connectors
+            .iter()
+            .any(|connector| connector.descriptor().id == accounts::PLAIN_SERVER.id)
+        {
+            connectors.insert(0, accounts::plain_server());
+        }
         Self {
             boot_loading: None,
             dashboard: None,
@@ -405,6 +441,10 @@ impl Default for MenuStage {
             history_cursor: 0,
             dashboard_revision: 1,
             accounts: accounts::Accounts::default(),
+            desk: Desk::new(connectors),
+            active_target: None,
+            search_request: None,
+            account_requests: BTreeSet::new(),
             forms: profile::Forms::default(),
             local_clock: None,
             avatar_sheet: (0, None),
@@ -432,6 +472,213 @@ impl Default for MenuStage {
             told_cursor: ToldCursor::default(),
             rebind_errors: 0,
         }
+    }
+
+    /// Coordinator descriptors registered with this menu stage.
+    #[must_use]
+    pub fn service_descriptors(&self) -> &[&'static Descriptor] {
+        self.desk.descriptor_slice()
+    }
+
+    /// Advances coordinator reconnect timers and polls active coordinator sessions.
+    pub(crate) fn step_coordinator(&mut self, at: Instant) -> DashboardOutcome {
+        self.sync_primary_target(at);
+        self.desk.step(at_duration(at));
+        self.pump_coordinator()
+    }
+
+    /// Delivers one binary frame from a host-managed coordinator socket.
+    pub(crate) fn on_coordinator_message(
+        &mut self,
+        at: Instant,
+        link: LinkId,
+        bytes: &[u8],
+    ) -> DashboardOutcome {
+        self.desk.message(at_duration(at), link, bytes);
+        self.pump_coordinator()
+    }
+
+    /// Reports that a host-managed coordinator socket closed or failed to connect.
+    pub(crate) fn on_coordinator_closed(
+        &mut self,
+        at: Instant,
+        link: LinkId,
+        why: LinkEnd,
+    ) -> DashboardOutcome {
+        self.desk.closed(at_duration(at), link, why);
+        self.pump_coordinator()
+    }
+
+    /// Pulls the next outgoing binary frame queued for a host-managed coordinator socket.
+    pub(crate) fn next_coordinator_outgoing(&mut self, link: LinkId) -> Option<Vec<u8>> {
+        self.desk.outgoing(link)
+    }
+
+    pub(super) fn submit_account_command(
+        &mut self,
+        at: Instant,
+        service: usize,
+        target: Target,
+        command: Command,
+    ) -> DashboardOutcome {
+        let request = if service == self.accounts.profile().service {
+            self.sync_primary_target(at);
+            self.desk.ask(at_duration(at), command)
+        } else {
+            self.desk.ask_at(at_duration(at), target, command)
+        };
+        self.account_requests.insert(request);
+        self.pump_coordinator()
+    }
+
+    fn sync_primary_target(&mut self, at: Instant) {
+        let service = self.accounts.service();
+        let wanted = Target {
+            kind: service.kind,
+            address: service.address.clone(),
+            nickname: self.accounts.profile().nickname.clone(),
+        };
+        if self.active_target.as_ref() != Some(&wanted) {
+            self.active_target = Some(wanted.clone());
+            self.desk.turn_to(at_duration(at), wanted, None);
+        }
+    }
+
+    fn pump_coordinator(&mut self) -> DashboardOutcome {
+        self.drain_coordinator_errands();
+        let mut outcome = DashboardOutcome::None;
+        while let Some(event) = self.desk.next_event() {
+            match event {
+                Event::Assigned(assignment) => {
+                    let next = self.apply_assignment(assignment);
+                    if !matches!(next, DashboardOutcome::None) {
+                        outcome = next;
+                    }
+                }
+                Event::Answered { request, result } => {
+                    if self.search_request == Some(request) {
+                        self.search_request = None;
+                        if let Err(fault) = &result {
+                            self.searching = None;
+                            self.set_notice_of(fault_notice_token(fault.kind));
+                        }
+                    }
+                    if self.account_requests.remove(&request)
+                        && let Err(fault) = &result
+                    {
+                        self.forms.set_notice(fault_notice_token(fault.kind));
+                        self.bump_dashboard_revision();
+                    }
+                }
+                Event::SearchEnded { .. } => {
+                    self.searching = None;
+                    self.bump_dashboard_revision();
+                }
+                Event::OfferFailed {
+                    still_searching: false,
+                    ..
+                } => {
+                    self.searching = None;
+                    self.bump_dashboard_revision();
+                }
+                Event::Ended(fault) => {
+                    if self.searching.is_some() && fault.kind.stops_reconnect() {
+                        self.searching = None;
+                        self.set_notice_of(fault_notice_token(fault.kind));
+                    }
+                    self.bump_dashboard_revision();
+                }
+                Event::Welcome { .. }
+                | Event::LoggedIn { .. }
+                | Event::Searching(_)
+                | Event::Offered(_)
+                | Event::OfferFailed {
+                    still_searching: true,
+                    ..
+                }
+                | Event::AwaitingServer { .. }
+                | Event::MatchOver(_)
+                | Event::Lobby(_)
+                | Event::LobbyLeft(_) => {
+                    self.bump_dashboard_revision();
+                }
+            }
+        }
+        self.drain_coordinator_errands();
+        outcome
+    }
+
+    fn drain_coordinator_errands(&mut self) {
+        while let Some(errand) = self.desk.next_errand() {
+            match errand {
+                Errand::Dial { link, dial } => self.push_command(HostCommand::Dial { link, dial }),
+                Errand::HangUp(link) => self.push_command(HostCommand::HangUp(link)),
+            }
+        }
+    }
+
+    fn apply_assignment(&mut self, assignment: Assignment) -> DashboardOutcome {
+        let Some(address) = assignment
+            .address
+            .preferred(self.capabilities.game_transports())
+        else {
+            self.searching = None;
+            self.set_notice_of("DotaOSS_Accounts_Unreachable");
+            return DashboardOutcome::None;
+        };
+        let address = address.to_owned();
+        let nickname = assignment.nickname;
+        if let Some(key) = assignment.key {
+            let seat_key = SeatKey(key.0);
+            let Some(seat) = HeldSeat::new(&address, &nickname, seat_key) else {
+                self.searching = None;
+                self.set_notice_of("DotaOSS_Accounts_Unreachable");
+                return DashboardOutcome::None;
+            };
+            self.held_seat = Some(seat.clone());
+            self.push_command(HostCommand::KeepSeat(Some(seat.clone())));
+            self.dial(address, nickname);
+            DashboardOutcome::Rejoin(seat)
+        } else {
+            self.dial(address, nickname.clone());
+            DashboardOutcome::ResetAndConnect {
+                name: nickname,
+                role: Role::Player,
+            }
+        }
+    }
+}
+
+fn at_duration(at: Instant) -> StdDuration {
+    StdDuration::from_nanos(at.nanos())
+}
+
+const fn queue_of(card: QueueCard) -> CoordinatorQueue {
+    match card {
+        QueueCard::SoloMidUnranked => CoordinatorQueue {
+            mode: CoordinatorMode::SoloMid,
+            is_ranked: false,
+        },
+        QueueCard::AllPickUnranked => CoordinatorQueue {
+            mode: CoordinatorMode::AllPick,
+            is_ranked: false,
+        },
+        QueueCard::SoloMidRanked => CoordinatorQueue {
+            mode: CoordinatorMode::SoloMid,
+            is_ranked: true,
+        },
+        QueueCard::AllPickRanked => CoordinatorQueue {
+            mode: CoordinatorMode::AllPick,
+            is_ranked: true,
+        },
+    }
+}
+
+const fn fault_notice_token(kind: FaultKind) -> &'static str {
+    match kind {
+        FaultKind::BadAvatar => "DotaOSS_Accounts_BadAvatar",
+        FaultKind::BadAddress => "DotaOSS_Services_BadAddress",
+        _ => "DotaOSS_Accounts_Unreachable",
     }
 }
 
@@ -1674,7 +1921,12 @@ impl MenuStage {
         };
         let ladder_rows = self.ladder_rows.iter().filter(has_name);
         let ladder_rows: Vec<LadderRow> = ladder_rows.take(MAX_LADDER_ROWS).cloned().collect();
-        let shown_accounts = profile::Shown::new(&self.accounts, &self.forms, dash.ui.locale())?;
+        let shown_accounts = profile::Shown::new(
+            &self.accounts,
+            self.desk.descriptor_slice(),
+            &self.forms,
+            dash.ui.locale(),
+        )?;
 
         let player_name = PlayerText::new(&self.accounts.profile().nickname)?;
         let room = if phase == Phase::Lobby && !lobby.seats.is_empty() {
@@ -1738,7 +1990,12 @@ impl MenuStage {
             lobby_maps: self.lobbies.maps(),
             direct_connect,
             room: room.as_ref(),
-            profile: shown_accounts.view(&self.forms, profile_tab, &self.accounts),
+            profile: shown_accounts.view(
+                &self.forms,
+                profile_tab,
+                &self.accounts,
+                self.desk.descriptor_slice(),
+            ),
             recordings: &recording_rows,
             recordings_on_disk: self.recordings.on_disk,
             ladder_mode_all_pick: self.ladder_mode_all_pick,
@@ -2384,11 +2641,17 @@ impl MenuStage {
             MenuAction::FindOrCancel(card) => {
                 if self.searching.is_some_and(|search| search.card == card) {
                     self.searching = None;
+                    self.search_request = None;
                     self.status_message = None;
                     self.status_is_error = false;
                     self.bump_dashboard_revision();
-                    self.push_command(HostCommand::Disconnect);
-                    return Ok(DashboardOutcome::ResetOffline);
+                    let _cancel_req = self.desk.ask(at_duration(at), Command::CancelSearch);
+                    let _cancel_out = self.pump_coordinator();
+                    if phase != Phase::Offline {
+                        self.push_command(HostCommand::Disconnect);
+                        return Ok(DashboardOutcome::ResetOffline);
+                    }
+                    return Ok(DashboardOutcome::None);
                 }
                 self.searching = Some(Search {
                     card,
@@ -2397,7 +2660,17 @@ impl MenuStage {
                 });
                 self.status_message = None;
                 self.status_is_error = false;
-                return Ok(self.connect_to(self.accounts.service().address.clone()));
+                self.sync_primary_target(at);
+                let request = self.desk.ask(
+                    at_duration(at),
+                    Command::Search {
+                        queue: queue_of(card),
+                        allows_bots: self.allow_bots[card.index()],
+                    },
+                );
+                self.search_request = Some(request);
+                self.bump_dashboard_revision();
+                return Ok(self.pump_coordinator());
             }
             MenuAction::ToggleAllowBots(card) => {
                 self.allow_bots[card.index()] ^= true;
@@ -2501,7 +2774,7 @@ impl MenuStage {
             MenuAction::ProfileTab(tab) => {
                 self.set_dashboard_view(DashboardView::Profile(tab));
             }
-            MenuAction::Accounts(action) => return Ok(self.on_accounts_action(action)),
+            MenuAction::Accounts(action) => return Ok(self.on_accounts_action(at, action)),
             MenuAction::WatchRecording(idx) => {
                 if let Some(rec) = self.recordings.newest.get(usize::from(idx)).cloned() {
                     if !rec.compatible {

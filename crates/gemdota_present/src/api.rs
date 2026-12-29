@@ -27,8 +27,14 @@ pub use gemdota_engine::api::{
 #[cfg(feature = "snapshot")]
 pub use gemdota_engine::api::Manual;
 
-pub use gemdota_client::resolve_hero_name;
-pub use gemdota_client::{MAX_KEPT_BYTES, MAX_PICTURE_BYTES};
+pub use gemdota_client::{
+    BUILD_FINGERPRINT, MAX_KEPT_BYTES, MAX_PICTURE_BYTES, PLAIN_SERVER, plain_server,
+    resolve_hero_name,
+};
+pub use gemdota_coordinator::{
+    AccountRules, Connector, Coordinator, Descriptor, Dial, Features, GameAddress, GameEndpoint,
+    GameTransport, LinkEnd, LinkId, TextRule, Unavailable,
+};
 pub use gemdota_feed::{
     Farewell, FarewellStep, HeldSeat, LocalConfig, MAX_RECORDING_BYTES, Match, MatchError,
     RECORDING_HEADER_LEN, RecordingCompatibility, Redials, check_recording_size,
