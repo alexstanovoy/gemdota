@@ -2,6 +2,7 @@
 import collections
 import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -459,15 +460,71 @@ class Gates(unittest.TestCase):
         for bad in ("dotaoss_core", "gemdota_client", "tokio", "png", "web-sys"):
             with self.subTest(radovid_bad=bad), self.assertRaisesRegex(SystemExit, f"G30 radovid directly depends on {bad}"):
                 gates.direct_layer_deps("radovid", {"dependencies": {bad: {"workspace": True}}})
+        with self.assertRaisesRegex(SystemExit, "G30 radovid directly depends on dotaoss_core"):
+            gates.direct_layer_deps(
+                "radovid",
+                {"dependencies": {"sneaky": {"package": "dotaoss_core", "path": "../x"}}},
+            )
+        with self.assertRaisesRegex(SystemExit, "G30 coordinator directly depends on serde"):
+            gates.direct_layer_deps(
+                "coordinator",
+                {"dependencies": {"sneaky": {"package": "serde", "version": "1"}}},
+            )
 
-        # radovid_proto and gemdota_radovid are forbidden from client, present, ui, engine, feed, draw, render, assets.
+        # gemdota_radovid must also respect transitive isolation in graphs().
+        with tempfile.TemporaryDirectory() as tmp:
+            crates_dir = Path(tmp)
+            (crates_dir / "gemdota_radovid").mkdir()
+
+            def ok_radovid_graph(crate, target):
+                if crate == "radovid":
+                    for pkg in ("gemdota_radovid", "gemdota_coordinator", "radovid_proto", "postcard", "serde"):
+                        yield pkg, set()
+
+            with patch.object(gates, "CRATES", crates_dir), patch.object(gates, "tree", ok_radovid_graph):
+                gates.graphs()
+
+            for forbidden in ("gemdota_client", "dotaoss_proto", "tokio", "png", "web-sys"):
+                def bad_radovid_graph(crate, target, dep=forbidden):
+                    if crate == "radovid":
+                        yield "gemdota_radovid", set()
+                        yield dep, set()
+
+                with (
+                    self.subTest(radovid_trans=forbidden),
+                    patch.object(gates, "CRATES", crates_dir),
+                    patch.object(gates, "tree", bad_radovid_graph),
+                    self.assertRaisesRegex(SystemExit, f"G30 radovid reaches {forbidden}"),
+                ):
+                    gates.graphs()
+
+        # radovid_proto and gemdota_radovid are forbidden from client, present, ui, engine, feed, draw, render, assets
+        # across dependencies, dev-dependencies, build-dependencies, target cfg(...) tables, and renamed packages.
         for crate in ("assets", "draw", "client", "present", "render", "ui", "feed", "engine"):
             for bad in ("radovid_proto", "gemdota_radovid"):
+                for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    with (
+                        self.subTest(direct_radovid=(crate, bad, group)),
+                        self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {bad}"),
+                    ):
+                        gates.direct_layer_deps(crate, {group: {bad: {"workspace": True}}})
+                    with (
+                        self.subTest(renamed_target_radovid=(crate, bad, group)),
+                        self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {bad}"),
+                    ):
+                        gates.direct_layer_deps(
+                            crate,
+                            {"target": {"cfg(windows)": {group: {"alias": {"package": bad, "path": "../x"}}}}},
+                        )
                 with (
-                    self.subTest(direct_radovid=(crate, bad)),
+                    self.subTest(workspace_alias_radovid=(crate, bad)),
                     self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {bad}"),
                 ):
-                    gates.direct_layer_deps(crate, {"dependencies": {bad: {"workspace": True}}})
+                    gates.direct_layer_deps(
+                        crate,
+                        {"dependencies": {"alias": {"workspace": True}}},
+                        workspace_deps={"alias": {"package": bad, "path": "../x"}},
+                    )
 
                 def radovid_graph(c, target, target_crate=crate, dep=bad):
                     if c == target_crate:

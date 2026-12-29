@@ -1624,7 +1624,19 @@ STRICT_DIRECT_DEP_ALLOWLIST = {
 }
 
 
-def direct_layer_deps(name, package):
+def _resolved_dep_name(dep, spec, workspace_deps=None):
+    """Return the actual Cargo package name of a manifest dependency entry."""
+    if isinstance(spec, dict):
+        if "package" in spec:
+            return spec["package"]
+        if spec.get("workspace") and workspace_deps is not None:
+            ws_spec = workspace_deps.get(dep)
+            if isinstance(ws_spec, dict) and "package" in ws_spec:
+                return ws_spec["package"]
+    return dep
+
+
+def direct_layer_deps(name, package, workspace_deps=None):
     allowlist = STRICT_DIRECT_DEP_ALLOWLIST.get(name)
     if allowlist is not None:
         groups = (
@@ -1634,25 +1646,36 @@ def direct_layer_deps(name, package):
         )
         for section in [package, *package.get("target", {}).values()]:
             for group in groups:
-                for dep in section.get(group, {}):
-                    if dep not in allowlist:
-                        raise SystemExit(f"G30 {name} directly depends on {dep}")
+                for dep, spec in section.get(group, {}).items():
+                    resolved = _resolved_dep_name(dep, spec, workspace_deps)
+                    if dep not in allowlist or resolved not in allowlist:
+                        raise SystemExit(f"G30 {name} directly depends on {resolved}")
     if name not in NON_PRODUCT_CRATES:
         for section in [package, *package.get("target", {}).values()]:
-            for dep, spec in section.get("dependencies", {}).items():
-                if isinstance(spec, dict):
-                    feats = set(spec.get("features", [])) & PROBES
-                    if feats:
-                        raise SystemExit(
-                            f"G29 {name} enables test feature {sorted(feats)} on {dep}"
-                        )
+            for group in ("dependencies", "build-dependencies"):
+                for dep, spec in section.get(group, {}).items():
+                    if isinstance(spec, dict):
+                        feats = set(spec.get("features", [])) & PROBES
+                        if feats:
+                            resolved = _resolved_dep_name(dep, spec, workspace_deps)
+                            raise SystemExit(
+                                f"G29 {name} enables test feature {sorted(feats)} on {resolved}"
+                            )
     excluded = DIRECT_LAYER_RULES.get(name)
     if not excluded:
         return
+    forbids_radovid = RADOVID_FORBIDDEN <= excluded
     for section in [package, *package.get("target", {}).values()]:
-        for dep in section.get("dependencies", {}):
-            if dep in excluded:
-                raise SystemExit(f"G30 {name} directly depends on {dep}")
+        for group in ("dependencies", "build-dependencies"):
+            for dep, spec in section.get(group, {}).items():
+                resolved = _resolved_dep_name(dep, spec, workspace_deps)
+                if dep in excluded or resolved in excluded:
+                    raise SystemExit(f"G30 {name} directly depends on {resolved}")
+        if forbids_radovid:
+            for dep, spec in section.get("dev-dependencies", {}).items():
+                resolved = _resolved_dep_name(dep, spec, workspace_deps)
+                if dep in RADOVID_FORBIDDEN or resolved in RADOVID_FORBIDDEN:
+                    raise SystemExit(f"G30 {name} directly depends on {resolved}")
 
 
 def cooker_isolation_manifest(package, has_build_rs=False):
@@ -2672,7 +2695,7 @@ def sources():
         if package.get("lints") != {"workspace": True} or "workspace" in package:
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
         name = manifest.parent.name.removeprefix("gemdota_")
-        direct_layer_deps(name, package)
+        direct_layer_deps(name, package, workspace_deps=root["dependencies"])
         if name == "assets":
             cooker_isolation_manifest(
                 package, has_build_rs=(manifest.parent / "build.rs").exists()
@@ -2753,6 +2776,23 @@ RADOVID_FORBIDDEN = {
     "radovid_proto",
     "gemdota_radovid",
 }
+
+RADOVID_TRANSITIVE_DENY = frozenset({
+    "wgpu",
+    "winit",
+    "web-sys",
+    "js-sys",
+    "cpal",
+    "tokio",
+    "socket2",
+    "getrandom",
+    "rand",
+    "png",
+    "image",
+    "miniz_oxide",
+    "heatel",
+    "heatel_dota",
+})
 
 DIRECT_LAYER_RULES = {
     "assets": ASSETS_LAYER_DENY,
@@ -2906,6 +2946,17 @@ def graphs():
             for name, _ in tree("coordinator", target):
                 if name != "gemdota_coordinator":
                     raise SystemExit(f"G30 coordinator reaches {name} for {host}")
+        if (CRATES / "gemdota_radovid").is_dir():
+            for name, _ in tree("radovid", target):
+                if (
+                    (
+                        name.startswith("gemdota_")
+                        and name not in ("gemdota_radovid", "gemdota_coordinator")
+                    )
+                    or name.startswith("dotaoss_")
+                    or name in RADOVID_TRANSITIVE_DENY
+                ):
+                    raise SystemExit(f"G30 radovid reaches {name} for {host}")
         for crate, excluded in LAYER_RULES.items():
             if (CRATES / ("gemdota_" + crate)).is_dir():
                 for name, _ in tree(crate, target):
