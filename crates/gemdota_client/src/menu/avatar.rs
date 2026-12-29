@@ -8,9 +8,9 @@ use miniz_oxide::{
 use std::{fmt, sync::Arc};
 
 /// How many pixels an avatar is wide and high.
-pub const AVATAR_SIDE: usize = 256;
+pub const AVATAR_SIDE: usize = gemdota_coordinator::AVATAR_SIDE as usize;
 /// The longest file that a service takes.
-pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
+pub const MAX_AVATAR_BYTES: usize = gemdota_coordinator::MAX_AVATAR_BYTES;
 /// The longest file that a player can choose. What is not of the picture in it is left out.
 pub const MAX_PICTURE_BYTES: usize = 4 << 20;
 

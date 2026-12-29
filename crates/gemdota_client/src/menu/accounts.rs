@@ -1,6 +1,6 @@
 //! The services on which a player looks for matches, and who the player is on each of them.
 use super::avatar::Avatar;
-use gemdota_coordinator::{Connector, Descriptor, Direct, Features, TextRule};
+use gemdota_coordinator::{AccountRules, Connector, Descriptor, Direct, Features, TextRule};
 use gemdota_ui::{
     LocalMoment,
     menu::{MAX_MATCHES, MAX_PROFILES, MAX_SERVICES},
@@ -43,6 +43,56 @@ pub static PLAIN_SERVER: Descriptor = Descriptor {
 #[must_use]
 pub fn plain_server() -> Box<dyn Connector> {
     Box::new(Direct(&PLAIN_SERVER))
+}
+
+fn admits_account_nickname(text: &str) -> bool {
+    (3..=20).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn admits_account_login(text: &str) -> bool {
+    (3..=20).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn admits_account_password(text: &str) -> bool {
+    (8..=128).contains(&text.len())
+}
+
+/// Standard descriptor for an account-backed matchmaking service with the given stable `id`.
+#[must_use]
+pub const fn account_service_descriptor(id: &'static str) -> Descriptor {
+    Descriptor {
+        id,
+        offers: "DotaOSS_Services_OffersAccount",
+        nickname: TextRule {
+            longest: 20,
+            admits: admits_account_nickname,
+            fault: "DotaOSS_Accounts_BadNickname",
+        },
+        account: Some(AccountRules {
+            login: TextRule {
+                longest: 20,
+                admits: admits_account_login,
+                fault: "DotaOSS_Accounts_BadLogin",
+            },
+            password: TextRule {
+                longest: 128,
+                admits: admits_account_password,
+                fault: "DotaOSS_Accounts_BadPassword",
+            },
+            has_avatar: true,
+        }),
+        features: Features {
+            queues: true,
+            ladder: true,
+            lobbies: true,
+        },
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -549,53 +599,8 @@ fn from_digits(digits: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gemdota_coordinator::AccountRules;
 
-    fn admits_word(text: &str) -> bool {
-        (3..=20).contains(&text.len())
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    }
-
-    fn admits_lower_word(text: &str) -> bool {
-        (3..=20).contains(&text.len())
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    }
-
-    fn admits_password(text: &str) -> bool {
-        (8..=128).contains(&text.len())
-    }
-
-    static LEAGUE: Descriptor = Descriptor {
-        id: "league",
-        offers: "DotaOSS_Services_OffersAccount",
-        nickname: TextRule {
-            longest: 20,
-            admits: admits_word,
-            fault: "DotaOSS_Accounts_BadNickname",
-        },
-        account: Some(AccountRules {
-            login: TextRule {
-                longest: 20,
-                admits: admits_lower_word,
-                fault: "DotaOSS_Accounts_BadLogin",
-            },
-            password: TextRule {
-                longest: 128,
-                admits: admits_password,
-                fault: "DotaOSS_Accounts_BadPassword",
-            },
-            has_avatar: true,
-        }),
-        features: Features {
-            queues: true,
-            ladder: true,
-            lobbies: true,
-        },
-    };
+    static LEAGUE: Descriptor = account_service_descriptor("league");
 
     const ALL_KINDS: [&Descriptor; 2] = [&PLAIN_SERVER, &LEAGUE];
     const ADDRESSES: [&str; 2] = ["10.0.0.7:7420", "play.example.org:7070"];

@@ -6,10 +6,9 @@ use super::{
     menu_screens::menu_pack_dir,
     screen::Screen,
 };
-use gemdota_client::{Accounts, PLAIN_SERVER, plain_server};
+use gemdota_client::{Accounts, PLAIN_SERVER, account_service_descriptor, plain_server};
 use gemdota_coordinator::{
-    AccountRules, Command as CoordinatorCommand, Connector, Descriptor, FaultKind, Features,
-    TextRule, Unavailable,
+    Command as CoordinatorCommand, Connector, Descriptor, FaultKind, Unavailable,
     fixture::{RecordedCommand, ScriptHandle, Scripted},
 };
 use gemdota_engine::api::Gesture;
@@ -21,51 +20,7 @@ use std::fs;
 const SCREEN: [u32; 2] = [1920, 1080];
 const NOWHERE: [u32; 2] = [960, 1070];
 
-fn admits_account_nickname(text: &str) -> bool {
-    (3..=20).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn admits_account_login(text: &str) -> bool {
-    (3..=20).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
-fn admits_account_password(text: &str) -> bool {
-    (8..=128).contains(&text.len())
-}
-
-static ACCOUNT_SERVICE: Descriptor = Descriptor {
-    id: "radovid",
-    offers: "DotaOSS_Services_OffersAccount",
-    nickname: TextRule {
-        longest: 20,
-        admits: admits_account_nickname,
-        fault: "DotaOSS_Accounts_BadNickname",
-    },
-    account: Some(AccountRules {
-        login: TextRule {
-            longest: 20,
-            admits: admits_account_login,
-            fault: "DotaOSS_Accounts_BadLogin",
-        },
-        password: TextRule {
-            longest: 128,
-            admits: admits_account_password,
-            fault: "DotaOSS_Accounts_BadPassword",
-        },
-        has_avatar: true,
-    }),
-    features: Features {
-        queues: true,
-        ladder: true,
-        lobbies: true,
-    },
-};
+static ACCOUNT_SERVICE: Descriptor = account_service_descriptor("radovid");
 
 const TEST_DESCRIPTORS: [&Descriptor; 2] = [&PLAIN_SERVER, &ACCOUNT_SERVICE];
 
@@ -1016,7 +971,7 @@ fn an_avatar_is_chosen_shown_kept_and_taken_away() {
     let is_told = asked(&handle).iter().any(|rec| {
         matches!(
             &rec.command,
-            CoordinatorCommand::SetAvatar(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            CoordinatorCommand::SetAvatar(bytes) if bytes.as_bytes().starts_with(b"\x89PNG\r\n\x1a\n")
         )
     });
     let text = commands.iter().find_map(|command| match command {

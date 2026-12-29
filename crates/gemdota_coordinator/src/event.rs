@@ -4,10 +4,10 @@
 //! own monotonic clock and tests stay deterministic.
 
 use crate::{
-    AvatarVersion, Fault, GameAddress, Group, LobbyId, LobbyTerms, MatchId, Mode, OfferId,
-    PlayerId, Queue, RequestId, SeatKey, Secret,
+    AvatarBytes, AvatarVersion, Fault, GameAddress, Group, LobbyId, LobbyTerms, MatchId, Mode,
+    OfferId, PlayerId, Queue, RequestId, SeatKey, Secret,
 };
-use std::{fmt, time::Duration};
+use std::time::Duration;
 
 /// Asynchronous notification or request reply emitted by a [`Coordinator`](crate::Coordinator).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,19 +137,10 @@ pub struct PlayerCard {
 ///
 /// Clients must treat [`Self::bytes`] as untrusted image input and decode
 /// defensively.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvatarData {
     pub version: AvatarVersion,
-    pub bytes: Vec<u8>,
-}
-
-impl fmt::Debug for AvatarData {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AvatarData")
-            .field("version", &self.version)
-            .field("len", &self.bytes.len())
-            .finish()
-    }
+    pub bytes: AvatarBytes,
 }
 
 /// One player's updated or cleared raw avatar in [`Answer::Avatars`].

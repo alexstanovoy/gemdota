@@ -16,10 +16,10 @@ use gemdota_assets::{
     pack::bundle::{FLAT_HEADER_LEN, parse_flat_header},
 };
 use gemdota_present::api::{
-    AccountRules, AllyClick, Clock, Connector, CursorKind, Descriptor, Farewell, Features, Gesture,
-    HeldSeat, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, LinkEnd, Match,
-    MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Redials,
-    Role, SlotId, TextRule, Unavailable, WEBSOCKET_IDLE_CLOSE, check_recording_size, plain_server,
+    AllyClick, Clock, Connector, CursorKind, Descriptor, Farewell, Gesture, HeldSeat, HeroId,
+    HostCommand, HostEvent, HostTime, Input, Instant, LinkEnd, Match, MenuCapabilities, Modifiers,
+    PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Redials, Role, SlotId, Unavailable,
+    WEBSOCKET_IDLE_CLOSE, account_service_descriptor, check_recording_size, plain_server,
     resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
@@ -85,57 +85,8 @@ fn local_time() -> LocalMoment {
     }
 }
 
-/// Placeholder descriptor for saved radovid profiles until the concrete coordinator client is linked.
-fn unavailable_matchmaker() -> Box<dyn Connector> {
-    fn admits_nickname(text: &str) -> bool {
-        (3..=20).contains(&text.len())
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    }
-
-    fn admits_login(text: &str) -> bool {
-        (3..=20).contains(&text.len())
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    }
-
-    fn admits_password(text: &str) -> bool {
-        (8..=128).contains(&text.len())
-    }
-
-    /// Recognized account-service descriptor backed by [`Unavailable`] until linked.
-    static RADOVID_PLACEHOLDER: Descriptor = Descriptor {
-        id: "radovid",
-        offers: "DotaOSS_Services_OffersAccount",
-        nickname: TextRule {
-            longest: 20,
-            admits: admits_nickname,
-            fault: "DotaOSS_Accounts_BadNickname",
-        },
-        account: Some(AccountRules {
-            login: TextRule {
-                longest: 20,
-                admits: admits_login,
-                fault: "DotaOSS_Accounts_BadLogin",
-            },
-            password: TextRule {
-                longest: 128,
-                admits: admits_password,
-                fault: "DotaOSS_Accounts_BadPassword",
-            },
-            has_avatar: true,
-        }),
-        features: Features {
-            queues: true,
-            ladder: true,
-            lobbies: true,
-        },
-    };
-
-    Box::new(Unavailable(&RADOVID_PLACEHOLDER))
-}
+/// Recognized account-service descriptor backed by [`Unavailable`] until linked.
+static RADOVID_PLACEHOLDER: Descriptor = account_service_descriptor("radovid");
 
 impl WebClient {
     fn from_session(
@@ -146,7 +97,8 @@ impl WebClient {
         log::init();
         let mut clock = Clock::new(HostTime::measured(Duration::from_micros(micros)));
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        let coordinators = vec![plain_server(), unavailable_matchmaker()];
+        let coordinators: Vec<Box<dyn Connector>> =
+            vec![plain_server(), Box::new(Unavailable(&RADOVID_PLACEHOLDER))];
         let mut presenter = Presenter::with_coordinators(make(at)?, at, DEFAULT_SIZE, coordinators);
         presenter.set_menu_capabilities(MenuCapabilities::web());
         #[cfg(target_arch = "wasm32")]

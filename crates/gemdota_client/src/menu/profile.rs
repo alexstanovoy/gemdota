@@ -9,7 +9,7 @@ use super::{
 };
 use crate::Client;
 use dotaoss_proto::RulePreset;
-use gemdota_coordinator::{Command, Descriptor, Secret, Target};
+use gemdota_coordinator::{AvatarBytes, Command, Descriptor, Secret, Target};
 use gemdota_draw::FilmPicture;
 use gemdota_engine::api::{Instant, Outcome, Phase};
 use gemdota_ui::{
@@ -225,7 +225,7 @@ impl ProfileDraft {
         match self.kind(accounts).account.map(|account| account.password) {
             Some(rule) if rule.accepts(typed.expose()) => Ok(typed.clone()),
             Some(rule) => Err(rule.fault),
-            None => Err("DotaOSS_Accounts_Unreachable"),
+            None => Err("DotaOSS_Services_NotOffered"),
         }
     }
 }
@@ -239,7 +239,7 @@ impl MenuStage {
     /// Go on with the services and the profiles that a process or a page before this one has kept.
     /// Nothing is taken of a text that is damaged.
     pub fn restore_accounts(&mut self, text: &str) -> bool {
-        let known = Accounts::from_text(text, self.desk.descriptor_slice());
+        let known = Accounts::from_text(text, self.desk.descriptors());
         let is_known = known.is_some();
         if let Some(known) = known {
             self.accounts = known;
@@ -252,8 +252,7 @@ impl MenuStage {
     fn keep_accounts(&mut self) {
         let text = self.accounts.to_text();
         // The next start would drop what it cannot read, all of it, and it takes the place of what it can.
-        if Accounts::from_text(&text, self.desk.descriptor_slice()).as_ref() == Some(&self.accounts)
-        {
+        if Accounts::from_text(&text, self.desk.descriptors()).as_ref() == Some(&self.accounts) {
             self.push_command(HostCommand::KeepAccounts(text));
         } else {
             tracing::error!("accounts are not kept: what is written of them cannot be read");
@@ -405,8 +404,16 @@ impl MenuStage {
             AccountsAction::AddService => self.open_service(None),
             AccountsAction::EditService(place) => self.open_service(Some(place.into())),
             AccountsAction::UseService(place) => {
-                if self.accounts.use_service(place.into()) {
-                    self.keep_accounts();
+                let place = usize::from(place);
+                if place < self.accounts.services().len()
+                    && self.accounts.profile().service != place
+                {
+                    let cancel_out = self.stop_searching(at);
+                    if !matches!(cancel_out, DashboardOutcome::None) {
+                        outcome = cancel_out;
+                    } else if self.accounts.use_service(place) {
+                        self.keep_accounts();
+                    }
                 }
             }
             AccountsAction::RemoveService(place) => {
@@ -414,7 +421,7 @@ impl MenuStage {
                 self.remove(entry, leaving);
             }
             AccountsAction::ChooseServiceType(kind) => {
-                let kind = self.desk.descriptor_slice().get(usize::from(kind)).copied();
+                let kind = self.desk.descriptors().get(usize::from(kind)).copied();
                 if let Some((draft, kind)) = self.forms.service.as_mut().zip(kind) {
                     draft.service.kind = kind;
                     draft.problem = None;
@@ -426,7 +433,20 @@ impl MenuStage {
             AccountsAction::AddProfile => self.open_profile(None),
             AccountsAction::EditProfile(place) => self.open_profile(Some(place.into())),
             AccountsAction::UseProfile(place) => {
-                if self.accounts.use_profile(place.into()) {
+                let place = usize::from(place);
+                let changes_service = self
+                    .accounts
+                    .profiles()
+                    .get(place)
+                    .is_some_and(|p| p.service != self.accounts.profile().service);
+                let cancel_out = if changes_service {
+                    self.stop_searching(at)
+                } else {
+                    DashboardOutcome::None
+                };
+                if !matches!(cancel_out, DashboardOutcome::None) {
+                    outcome = cancel_out;
+                } else if self.accounts.use_profile(place) {
                     self.keep_accounts();
                 }
             }
@@ -464,8 +484,10 @@ impl MenuStage {
         let default_kind = self
             .desk
             .descriptors()
+            .iter()
+            .copied()
             .find(|desc| desc.account.is_some())
-            .or_else(|| self.desk.descriptors().next())
+            .or_else(|| self.desk.descriptors().first().copied())
             .unwrap_or(&PLAIN_SERVER);
         let service = match known {
             Some(None) => return,
@@ -584,12 +606,15 @@ impl MenuStage {
             );
         }
         if profile.avatar != before.avatar {
-            let command = profile.avatar.map_or(Command::RemoveAvatar, |avatar| {
-                Command::SetAvatar(avatar.png().to_vec())
-            });
-            let next = self.ask_service(at, service, nickname, command);
-            if !matches!(next, DashboardOutcome::None) {
-                outcome = next;
+            let command = match profile.avatar {
+                None => Some(Command::RemoveAvatar),
+                Some(avatar) => AvatarBytes::new(avatar.png().to_vec()).map(Command::SetAvatar),
+            };
+            if let Some(command) = command {
+                let next = self.ask_service(at, service, nickname, command);
+                if !matches!(next, DashboardOutcome::None) {
+                    outcome = next;
+                }
             }
         }
         outcome

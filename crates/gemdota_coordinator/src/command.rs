@@ -101,22 +101,55 @@ impl fmt::Debug for SeatKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AvatarVersion(pub [u8; 32]);
 
+/// Validated raw avatar payload (`1..=MAX_AVATAR_BYTES`) with length-only [`fmt::Debug`].
+///
+/// The coordinator crate performs no image decoding; callers supply raw image bytes
+/// and clients decode defensively.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AvatarBytes(Vec<u8>);
+
+impl AvatarBytes {
+    /// Wraps raw avatar bytes when non-empty and within [`MAX_AVATAR_BYTES`].
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        (1..=MAX_AVATAR_BYTES)
+            .contains(&bytes.len())
+            .then_some(Self(bytes))
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl fmt::Debug for AvatarBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AvatarBytes({} bytes)", self.0.len())
+    }
+}
+
 /// Conditional avatar fetch entry for [`Command::Avatars`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AvatarQuery {
     pub player: PlayerId,
     /// Already-cached version tag, or `None` to fetch unconditionally.
     pub cached: Option<AvatarVersion>,
-}
-
-impl AvatarQuery {
-    #[must_use]
-    pub const fn unconditional(player: PlayerId) -> Self {
-        Self {
-            player,
-            cached: None,
-        }
-    }
 }
 
 /// Configuration of a coordinator-managed custom lobby.
@@ -149,7 +182,7 @@ pub enum Command {
         new: Secret,
     },
     /// Upload raw avatar image bytes (`1..=MAX_AVATAR_BYTES`); the coordinator performs no decoding.
-    SetAvatar(Vec<u8>),
+    SetAvatar(AvatarBytes),
     RemoveAvatar,
     DeleteAccount {
         password: Secret,
@@ -201,5 +234,23 @@ mod tests {
         let key = SeatKey([0xab; 32]);
         assert_eq!(format!("{key:?}"), "SeatKey");
         assert!(!format!("{key:?}").contains("171"));
+    }
+
+    #[test]
+    fn avatar_bytes_enforces_size_bounds_and_redacts_debug() {
+        assert_eq!(AvatarBytes::new(Vec::new()), None);
+        assert_eq!(AvatarBytes::new(vec![0; MAX_AVATAR_BYTES + 1]), None);
+
+        let exact = AvatarBytes::new(vec![0xab; MAX_AVATAR_BYTES]).expect("exact upper bound");
+        assert_eq!(exact.len(), MAX_AVATAR_BYTES);
+        assert!(!exact.is_empty());
+
+        let small = AvatarBytes::new(vec![0xde, 0xad, 0xbe, 0xef]).expect("valid bytes");
+        assert_eq!(small.as_bytes(), &[0xde, 0xad, 0xbe, 0xef]);
+        let cmd = Command::SetAvatar(small.clone());
+        let formatted = format!("{cmd:?}");
+        assert_eq!(formatted, "SetAvatar(AvatarBytes(4 bytes))");
+        assert!(!formatted.contains("222"));
+        assert_eq!(small.into_bytes(), vec![0xde, 0xad, 0xbe, 0xef]);
     }
 }

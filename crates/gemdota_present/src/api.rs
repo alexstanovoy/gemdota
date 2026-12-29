@@ -28,12 +28,12 @@ pub use gemdota_engine::api::{
 pub use gemdota_engine::api::Manual;
 
 pub use gemdota_client::{
-    BUILD_FINGERPRINT, MAX_KEPT_BYTES, MAX_PICTURE_BYTES, PLAIN_SERVER, plain_server,
-    resolve_hero_name,
+    BUILD_FINGERPRINT, MAX_KEPT_BYTES, MAX_PICTURE_BYTES, PLAIN_SERVER, account_service_descriptor,
+    plain_server, resolve_hero_name,
 };
 pub use gemdota_coordinator::{
-    AccountRules, Connector, Coordinator, Descriptor, Dial, Features, GameAddress, GameEndpoint,
-    GameTransport, LinkEnd, LinkId, TextRule, Unavailable,
+    AccountRules, AvatarBytes, Connector, Coordinator, Descriptor, Dial, Features, GameAddress,
+    GameEndpoint, GameTransport, LinkEnd, LinkId, TextRule, Unavailable,
 };
 pub use gemdota_feed::{
     Farewell, FarewellStep, HeldSeat, LocalConfig, MAX_RECORDING_BYTES, Match, MatchError,

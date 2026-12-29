@@ -15,11 +15,11 @@ use gemdota_native::{
     seat_file::{AccountsFile, KeptAccounts, SeatFile},
 };
 use gemdota_present::api::{
-    AccountRules, AllyClick, Batching, Clock, Connector, CursorKind,
-    DEFAULT_SHADER_PRECOMPILE_BATCH, Descriptor, Features, Gesture, HeldSeat, HeroId, HostCommand,
-    HostEvent, HostTime, Input, Instant as EngineInstant, LinkEnd, LocalMoment, LocalRecordings,
-    Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
-    TextRule, TransitionState, Unavailable,
+    AllyClick, Batching, Clock, Connector, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Descriptor,
+    GameTransport, Gesture, HeldSeat, HeroId, HostCommand, HostEvent, HostTime, Input,
+    Instant as EngineInstant, LinkEnd, LocalMoment, LocalRecordings, Match, MenuCapabilities,
+    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, TransitionState, Unavailable,
+    account_service_descriptor,
     gpu::{self, SurfaceState},
     plain_server, present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
@@ -592,6 +592,7 @@ impl ApplicationHandler for WindowHost {
             can_open_local_recordings: true,
             local_server_address: self.local_server.clone(),
             supported_present_modes,
+            game_transports: DIALABLE_GAME_TRANSPORTS,
         });
         state.set_present_mode(present_mode_to_wgpu(self.presenter.present_mode_setting()));
         self.refresh_recordings();
@@ -885,8 +886,13 @@ fn open_presenter(
             session
         }
     };
-    let coordinators = vec![plain_server(), unavailable_matchmaker()];
+    let coordinators: Vec<Box<dyn Connector>> =
+        vec![plain_server(), Box::new(Unavailable(&RADOVID_PLACEHOLDER))];
     let mut presenter = Presenter::with_coordinators(session, start, INITIAL_SIZE, coordinators);
+    presenter.set_menu_capabilities(MenuCapabilities {
+        game_transports: DIALABLE_GAME_TRANSPORTS,
+        ..MenuCapabilities::default()
+    });
     let accounts_file = open_accounts_file(&mut presenter);
     // What the command line says goes before what was kept.
     if let Some((address, name)) = target {
@@ -902,57 +908,13 @@ fn open_presenter(
     Ok((presenter, link, demo_hero, accounts_file))
 }
 
-/// Placeholder descriptor for saved radovid profiles until the concrete coordinator client is linked.
-fn unavailable_matchmaker() -> Box<dyn Connector> {
-    fn admits_nickname(text: &str) -> bool {
-        (3..=20).contains(&text.len())
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    }
+/// Game-server transports currently dialable by `gemdota_native`.
+/// Native `tls://` and `dotaoss_client_sdk/websocket` (`wss://`, `ws://`) support will extend
+/// this list once those transports are linked into the native host.
+const DIALABLE_GAME_TRANSPORTS: &[GameTransport] = &[GameTransport::Tcp];
 
-    fn admits_login(text: &str) -> bool {
-        (3..=20).contains(&text.len())
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    }
-
-    fn admits_password(text: &str) -> bool {
-        (8..=128).contains(&text.len())
-    }
-
-    /// Recognized account-service descriptor backed by [`Unavailable`] until linked.
-    static RADOVID_PLACEHOLDER: Descriptor = Descriptor {
-        id: "radovid",
-        offers: "DotaOSS_Services_OffersAccount",
-        nickname: TextRule {
-            longest: 20,
-            admits: admits_nickname,
-            fault: "DotaOSS_Accounts_BadNickname",
-        },
-        account: Some(AccountRules {
-            login: TextRule {
-                longest: 20,
-                admits: admits_login,
-                fault: "DotaOSS_Accounts_BadLogin",
-            },
-            password: TextRule {
-                longest: 128,
-                admits: admits_password,
-                fault: "DotaOSS_Accounts_BadPassword",
-            },
-            has_avatar: true,
-        }),
-        features: Features {
-            queues: true,
-            ladder: true,
-            lobbies: true,
-        },
-    };
-
-    Box::new(Unavailable(&RADOVID_PLACEHOLDER))
-}
+/// Recognized account-service descriptor backed by [`Unavailable`] until linked.
+static RADOVID_PLACEHOLDER: Descriptor = account_service_descriptor("radovid");
 
 /// Go on with the services and the profiles that the process before this one kept.
 fn open_accounts_file(presenter: &mut Presenter) -> Option<AccountsFile> {

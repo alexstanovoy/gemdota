@@ -17,21 +17,17 @@ pub const MAX_ENDPOINTS: usize = 8;
 /// Maximum UTF-8 byte length of a single advertised game endpoint URL.
 pub const MAX_ENDPOINT_URL_LEN: usize = 512;
 
-/// Preferred game-server transport order for native desktop hosts.
+/// Preferred game-server transport order for native desktop hosts with TLS TCP and WebSocket
+/// transport support.
 pub const NATIVE_TRANSPORTS: &[GameTransport] = &[
     GameTransport::TlsTcp,
-    GameTransport::Quic,
     GameTransport::Wss,
     GameTransport::Tcp,
     GameTransport::Ws,
 ];
 
 /// Preferred game-server transport order for web browser hosts.
-pub const WEB_TRANSPORTS: &[GameTransport] = &[
-    GameTransport::Wss,
-    GameTransport::WebTransport,
-    GameTransport::Ws,
-];
+pub const WEB_TRANSPORTS: &[GameTransport] = &[GameTransport::Wss, GameTransport::Ws];
 
 /// Transport protocol spoken by a [`GameEndpoint`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,12 +54,6 @@ impl GameTransport {
             self,
             Self::TlsTcp | Self::Wss | Self::Quic | Self::WebTransport
         )
-    }
-
-    /// Returns `true` if a standard web browser can connect to this transport directly.
-    #[must_use]
-    pub const fn is_browser_compatible(self) -> bool {
-        matches!(self, Self::Wss | Self::Ws | Self::WebTransport)
     }
 }
 
@@ -237,10 +227,10 @@ impl GameAddress {
     }
 }
 
-/// Returns `true` when `address` (with or without a URL scheme, port, or path)
+/// Returns `true` when `address` (with or without a known URL scheme, port, or path)
 /// syntactically parses as a loopback IP literal (`127.0.0.0/8` or `::1`).
 ///
-/// Never performs DNS resolution.
+/// Rejects unknown URL schemes and never performs DNS resolution.
 #[must_use]
 pub fn is_loopback_address(address: &str) -> bool {
     let trimmed = address.trim();
@@ -253,13 +243,25 @@ pub fn is_loopback_address(address: &str) -> bool {
     }
     let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
     let rest = match trimmed.find("://") {
-        Some(pos) if pos < first_delim => &trimmed[pos + 3..],
+        Some(pos) if pos < first_delim => {
+            if !is_known_scheme(&trimmed[..pos]) {
+                return false;
+            }
+            &trimmed[pos + 3..]
+        }
         Some(_) => return false,
         None => trimmed,
     };
     let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..split];
     parse_authority(authority).is_some_and(|(host, _)| host.is_loopback())
+}
+
+fn is_known_scheme(scheme: &str) -> bool {
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "wss" | "ws" | "https" | "http" | "tls" | "tcp" | "quic"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -543,6 +545,102 @@ mod tests {
             ("", false),
         ] {
             assert_eq!(is_loopback_address(addr), expected, "{addr:?}");
+        }
+    }
+
+    #[test]
+    fn hosts_never_prefer_a_transport_they_cannot_dial() {
+        let game = GameAddress::told_endpoints(
+            [
+                (GameTransport::Quic, "quic://g.example.org:20005"),
+                (GameTransport::WebTransport, "https://g.example.org/wt"),
+                (GameTransport::Wss, "wss://g.example.org/m"),
+            ],
+            false,
+        )
+        .expect("valid endpoints");
+        assert_eq!(
+            game.preferred(NATIVE_TRANSPORTS),
+            Some("wss://g.example.org/m")
+        );
+        assert!(!NATIVE_TRANSPORTS.contains(&GameTransport::Quic));
+        assert!(!WEB_TRANSPORTS.contains(&GameTransport::WebTransport));
+    }
+
+    #[test]
+    fn hostile_loopback_spellings_never_admit_plaintext() {
+        for host in [
+            "localhost",
+            "localhost.evil.com",
+            "127.0.0.1.evil.com",
+            "127.0.0.1.",
+            "127.1",
+            "0177.0.0.1",
+            "0x7f.0.0.1",
+            "0x7f000001",
+            "2130706433",
+            "127.0.0.01",
+            "0.0.0.0",
+            "[::]",
+            "[::ffff:127.0.0.1]",
+            "[::ffff:7f00:1]",
+            "[::127.0.0.1]",
+            "[fe80::1%25lo]",
+            "evil@127.0.0.1",
+            "127.0.0.1%2eevil.com",
+            "127.0.0.1\\.evil.com",
+            "[::1].evil.com",
+            "[::1]evil.com",
+            "１２７.0.0.1",
+            "127。0.0.1",
+            "10.0.0.1",
+            "",
+            "xn--127-0-0-1",
+        ] {
+            for (transport, url) in [
+                (GameTransport::Ws, format!("ws://{host}:7000/m")),
+                (GameTransport::Tcp, format!("tcp://{host}:7000")),
+                (GameTransport::Tcp, format!("{host}:7000")),
+            ] {
+                assert_eq!(
+                    GameEndpoint::told_by(transport, &url, true),
+                    None,
+                    "{url:?}"
+                );
+            }
+            assert!(
+                !is_loopback_address(&format!("wss://{host}:4460/control")),
+                "{host:?}"
+            );
+        }
+        for host in [
+            "127.0.0.1",
+            "127.0.0.2",
+            "127.255.255.254",
+            "[::1]",
+            "[0:0:0:0:0:0:0:1]",
+        ] {
+            assert!(
+                GameEndpoint::told_by(GameTransport::Ws, &format!("ws://{host}:7000/m"), true)
+                    .is_some()
+            );
+            assert!(
+                GameEndpoint::told_by(GameTransport::Ws, &format!("ws://{host}:7000/m"), false)
+                    .is_none()
+            );
+            assert!(is_loopback_address(&format!("wss://{host}:4460")));
+        }
+    }
+
+    #[test]
+    fn loopback_detection_ignores_text_that_is_no_service_address() {
+        for odd in [
+            "evil.com://127.0.0.1",
+            "evil.com:80://127.0.0.1",
+            "x?y://127.0.0.1",
+            "://127.0.0.1",
+        ] {
+            assert!(!is_loopback_address(odd), "{odd:?} is taken for loopback");
         }
     }
 }

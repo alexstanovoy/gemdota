@@ -41,7 +41,7 @@ pub use input::{HostEvent, Modifiers, TransportStatus};
 pub use menu::{
     DashboardView, HostCommand, LocalRecording, LocalRecordings, MAX_HOST_COMMANDS,
     MenuCapabilities, PresentModeSetting, Search,
-    accounts::{Accounts, MAX_KEPT_BYTES, PLAIN_SERVER, plain_server},
+    accounts::{Accounts, MAX_KEPT_BYTES, PLAIN_SERVER, account_service_descriptor, plain_server},
     avatar::{Avatar, MAX_PICTURE_BYTES},
 };
 pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
@@ -3347,12 +3347,6 @@ impl Client {
         self.menu.on_service_unreachable();
     }
 
-    /// Registered coordinator service descriptors.
-    #[must_use]
-    pub fn service_descriptors(&self) -> &[&'static Descriptor] {
-        self.menu.service_descriptors()
-    }
-
     /// Delivers one binary frame received on host-managed coordinator socket `link`.
     pub fn on_coordinator_message(
         &mut self,
@@ -5828,13 +5822,30 @@ impl Client {
             menu::DashboardOutcome::ResetOffline if !match_locked => {
                 self.reset_network(at);
             }
-            menu::DashboardOutcome::ResetAndConnect { name, role } if !match_locked => {
+            menu::DashboardOutcome::ResetAndConnect {
+                address,
+                name,
+                role,
+            } if !match_locked => {
+                self.menu.dial(address, name.clone(), role);
                 if self.phase() != Phase::Offline {
                     self.reset_network(at);
                 }
                 self.input(at, Input::Connect { name, role })?;
             }
-            menu::DashboardOutcome::Rejoin(seat) if !match_locked => {
+            menu::DashboardOutcome::Rejoin {
+                seat,
+                replaces_seat,
+            } if !match_locked || (replaces_seat && !self.session.is_network()) => {
+                if replaces_seat {
+                    self.menu.set_dashboard_over_match(false);
+                    self.menu.accept_assigned_seat(seat.clone());
+                }
+                self.menu.dial(
+                    seat.address().to_owned(),
+                    seat.name().to_owned(),
+                    dotaoss_proto::Role::Player,
+                );
                 self.reset_network(at);
                 self.session.rejoin(at, &seat)?;
             }
@@ -5861,7 +5872,7 @@ impl Client {
             }
             menu::DashboardOutcome::ResetOffline
             | menu::DashboardOutcome::ResetAndConnect { .. }
-            | menu::DashboardOutcome::Rejoin(_)
+            | menu::DashboardOutcome::Rejoin { .. }
             | menu::DashboardOutcome::LaunchDemo { .. }
             | menu::DashboardOutcome::HostLobby(_) => {}
         }

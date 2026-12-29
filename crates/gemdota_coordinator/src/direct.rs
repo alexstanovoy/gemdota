@@ -81,6 +81,11 @@ impl Coordinator for DirectSession {
         Err(FaultKind::NotThisService.into())
     }
 
+    fn set_nickname(&mut self, nickname: &str) {
+        self.nickname.clear();
+        self.nickname.push_str(nickname);
+    }
+
     fn next_outgoing(&mut self) -> Option<Vec<u8>> {
         None
     }

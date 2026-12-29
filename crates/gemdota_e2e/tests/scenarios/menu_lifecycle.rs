@@ -388,6 +388,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         can_open_local_recordings: true,
         local_server_address: None,
         supported_present_modes: vec![PresentModeSetting::Fifo, PresentModeSetting::Immediate],
+        ..MenuCapabilities::default()
     };
     let mut menu = MenuStage::default();
     menu.set_capabilities(native_caps.clone());

@@ -925,6 +925,7 @@ impl Presenter {
             can_open_local_recordings: prev.can_open_local_recordings,
             local_server_address: prev.local_server_address,
             supported_present_modes,
+            game_transports: prev.game_transports,
         });
     }
 
@@ -1036,12 +1037,6 @@ impl Presenter {
     /// Tell the player that this host cannot reach the service that was asked for something.
     pub fn on_service_unreachable(&mut self) {
         self.client.on_service_unreachable();
-    }
-
-    /// Registered coordinator service descriptors.
-    #[must_use]
-    pub fn service_descriptors(&self) -> &[&'static gemdota_coordinator::Descriptor] {
-        self.client.service_descriptors()
     }
 
     /// Delivers one binary frame received on host-managed coordinator socket `link`.

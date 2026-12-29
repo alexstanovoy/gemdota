@@ -15,9 +15,9 @@ use dotaoss_proto::{AbilityId, Fixed, HeroId, Role, SeatKey, SlotId};
 use gemdota_assets::{CursorKind, Link, Texture};
 use gemdota_audio::AudioGains;
 use gemdota_coordinator::{
-    Assignment, Command, Connector, Descriptor, Desk, Dial, Errand, Event, FaultKind,
-    GameTransport, LinkEnd, LinkId, Mode as CoordinatorMode, NATIVE_TRANSPORTS,
-    Queue as CoordinatorQueue, RequestId, Target, WEB_TRANSPORTS,
+    Assignment, Command, Connector, Desk, Dial, Errand, Event, FaultKind, GameTransport, LinkEnd,
+    LinkId, Mode as CoordinatorMode, NATIVE_TRANSPORTS, Queue as CoordinatorQueue, RequestId,
+    Target, WEB_TRANSPORTS,
 };
 use gemdota_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota_engine::api::{
@@ -73,6 +73,8 @@ pub struct MenuCapabilities {
     pub can_open_local_recordings: bool,
     pub local_server_address: Option<String>,
     pub supported_present_modes: Vec<PresentModeSetting>,
+    /// Ordered game-server transports this host build can dial directly.
+    pub game_transports: &'static [GameTransport],
 }
 
 impl Default for MenuCapabilities {
@@ -82,6 +84,7 @@ impl Default for MenuCapabilities {
             can_open_local_recordings: true,
             local_server_address: None,
             supported_present_modes: vec![PresentModeSetting::Fifo, PresentModeSetting::Immediate],
+            game_transports: NATIVE_TRANSPORTS,
         }
     }
 }
@@ -95,6 +98,7 @@ impl MenuCapabilities {
             can_open_local_recordings: true,
             local_server_address: None,
             supported_present_modes: Vec::new(),
+            game_transports: WEB_TRANSPORTS,
         }
     }
 
@@ -104,14 +108,10 @@ impl MenuCapabilities {
         self.can_quit
     }
 
-    /// Preferred game-server transport order for coordinator match handoffs on this host.
+    /// Preferred game-server transport order supplied by this host for coordinator match handoffs.
     #[must_use]
     pub const fn game_transports(&self) -> &'static [GameTransport] {
-        if self.can_quit {
-            NATIVE_TRANSPORTS
-        } else {
-            WEB_TRANSPORTS
-        }
+        self.game_transports
     }
 
     #[must_use]
@@ -230,11 +230,16 @@ pub enum DashboardOutcome {
     OpenSettings,
     ResetOffline,
     ResetAndConnect {
+        address: String,
         name: String,
         role: Role,
     },
-    /// Take back the seat of a match that goes on.
-    Rejoin(HeldSeat),
+    /// Take back the seat of a match that goes on (or join a coordinator-assigned match seat).
+    Rejoin {
+        seat: HeldSeat,
+        /// `true` when replacing the active seat from a coordinator match assignment.
+        replaces_seat: bool,
+    },
     LaunchDemo {
         hero: HeroId,
         map: DemoMap,
@@ -474,12 +479,6 @@ impl MenuStage {
         }
     }
 
-    /// Coordinator descriptors registered with this menu stage.
-    #[must_use]
-    pub fn service_descriptors(&self) -> &[&'static Descriptor] {
-        self.desk.descriptor_slice()
-    }
-
     /// Advances coordinator reconnect timers and polls active coordinator sessions.
     pub(crate) fn step_coordinator(&mut self, at: Instant) -> DashboardOutcome {
         self.sync_primary_target(at);
@@ -531,16 +530,48 @@ impl MenuStage {
         self.pump_coordinator()
     }
 
+    /// Cancels any active matchmaking search on the coordinator and pumps immediate replies.
+    pub(super) fn stop_searching(&mut self, at: Instant) -> DashboardOutcome {
+        if self.searching.take().is_none() && self.search_request.is_none() {
+            return DashboardOutcome::None;
+        }
+        self.search_request = None;
+        self.bump_dashboard_revision();
+        let _ = self.desk.ask(at_duration(at), Command::CancelSearch);
+        self.pump_coordinator()
+    }
+
+    /// Commits a coordinator-assigned seat right before transitioning the session to rejoin it.
+    pub(crate) fn accept_assigned_seat(&mut self, seat: HeldSeat) {
+        self.searching = None;
+        self.search_request = None;
+        self.held_seat = Some(seat.clone());
+        self.push_command(HostCommand::KeepSeat(Some(seat)));
+        self.bump_dashboard_revision();
+    }
+
     fn sync_primary_target(&mut self, at: Instant) {
         let service = self.accounts.service();
-        let wanted = Target {
-            kind: service.kind,
-            address: service.address.clone(),
-            nickname: self.accounts.profile().nickname.clone(),
-        };
-        if self.active_target.as_ref() != Some(&wanted) {
+        let nickname = self.accounts.profile().nickname.as_str();
+        let same_endpoint = self.active_target.as_ref().is_some_and(|current| {
+            current.kind.id == service.kind.id && current.address == service.address
+        });
+        if !same_endpoint {
+            let wanted = Target {
+                kind: service.kind,
+                address: service.address.clone(),
+                nickname: nickname.to_owned(),
+            };
             self.active_target = Some(wanted.clone());
             self.desk.turn_to(at_duration(at), wanted, None);
+            return;
+        }
+        if let Some(current) = &mut self.active_target
+            && current.nickname != nickname
+        {
+            current.nickname.clear();
+            current.nickname.push_str(nickname);
+            self.desk.set_nickname(nickname);
         }
     }
 
@@ -572,6 +603,7 @@ impl MenuStage {
                 }
                 Event::SearchEnded { .. } => {
                     self.searching = None;
+                    self.search_request = None;
                     self.bump_dashboard_revision();
                 }
                 Event::OfferFailed {
@@ -579,11 +611,12 @@ impl MenuStage {
                     ..
                 } => {
                     self.searching = None;
+                    self.search_request = None;
                     self.bump_dashboard_revision();
                 }
                 Event::Ended(fault) => {
-                    if self.searching.is_some() && fault.kind.stops_reconnect() {
-                        self.searching = None;
+                    if self.searching.take().is_some() {
+                        self.search_request = None;
                         self.set_notice_of(fault_notice_token(fault.kind));
                     }
                     self.bump_dashboard_revision();
@@ -623,7 +656,8 @@ impl MenuStage {
             .preferred(self.capabilities.game_transports())
         else {
             self.searching = None;
-            self.set_notice_of("DotaOSS_Accounts_Unreachable");
+            self.search_request = None;
+            self.set_notice_of("DotaOSS_Services_NoCompatibleEndpoint");
             return DashboardOutcome::None;
         };
         let address = address.to_owned();
@@ -632,16 +666,17 @@ impl MenuStage {
             let seat_key = SeatKey(key.0);
             let Some(seat) = HeldSeat::new(&address, &nickname, seat_key) else {
                 self.searching = None;
-                self.set_notice_of("DotaOSS_Accounts_Unreachable");
+                self.search_request = None;
+                self.set_notice_of("DotaOSS_Services_InvalidAssignment");
                 return DashboardOutcome::None;
             };
-            self.held_seat = Some(seat.clone());
-            self.push_command(HostCommand::KeepSeat(Some(seat.clone())));
-            self.dial(address, nickname);
-            DashboardOutcome::Rejoin(seat)
+            DashboardOutcome::Rejoin {
+                seat,
+                replaces_seat: true,
+            }
         } else {
-            self.dial(address, nickname.clone());
             DashboardOutcome::ResetAndConnect {
+                address,
                 name: nickname,
                 role: Role::Player,
             }
@@ -676,9 +711,31 @@ const fn queue_of(card: QueueCard) -> CoordinatorQueue {
 
 const fn fault_notice_token(kind: FaultKind) -> &'static str {
     match kind {
-        FaultKind::BadAvatar => "DotaOSS_Accounts_BadAvatar",
         FaultKind::BadAddress => "DotaOSS_Services_BadAddress",
-        _ => "DotaOSS_Accounts_Unreachable",
+        FaultKind::Unreachable => "DotaOSS_Accounts_Unreachable",
+        FaultKind::NotTrusted => "DotaOSS_Services_NotTrusted",
+        FaultKind::NotThisService => "DotaOSS_Services_NotThisService",
+        FaultKind::ServiceIsNewer => "DotaOSS_Services_Newer",
+        FaultKind::ServiceIsOlder => "DotaOSS_Services_Older",
+        FaultKind::OtherBuild => "DotaOSS_Services_OtherBuild",
+        FaultKind::Busy => "DotaOSS_Services_Busy",
+        FaultKind::Throttled => "DotaOSS_Services_Throttled",
+        FaultKind::NotLoggedIn => "DotaOSS_Accounts_NotLoggedIn",
+        FaultKind::BadCredentials => "DotaOSS_Accounts_BadCredentials",
+        FaultKind::SessionEnded => "DotaOSS_Accounts_SessionEnded",
+        FaultKind::Banned => "DotaOSS_Accounts_Banned",
+        FaultKind::LoginTaken => "DotaOSS_Accounts_LoginTaken",
+        FaultKind::BadText => "DotaOSS_Accounts_BadText",
+        FaultKind::BadAvatar => "DotaOSS_Accounts_BadAvatar",
+        FaultKind::AlreadyPlaying => "DotaOSS_Services_AlreadyPlaying",
+        FaultKind::NoSuchQueue => "DotaOSS_Services_NoSuchQueue",
+        FaultKind::OfferGone => "DotaOSS_Services_OfferGone",
+        FaultKind::NoSuchLobby => "DotaOSS_Services_NoSuchLobby",
+        FaultKind::LobbyFull => "DotaOSS_Services_LobbyFull",
+        FaultKind::BadLobbyPassword => "DotaOSS_Services_BadLobbyPassword",
+        FaultKind::NotAllowed => "DotaOSS_Services_NotAllowed",
+        FaultKind::NotOffered => "DotaOSS_Services_NotOffered",
+        FaultKind::ServiceFault => "DotaOSS_Services_Fault",
     }
 }
 
@@ -1923,7 +1980,7 @@ impl MenuStage {
         let ladder_rows: Vec<LadderRow> = ladder_rows.take(MAX_LADDER_ROWS).cloned().collect();
         let shown_accounts = profile::Shown::new(
             &self.accounts,
-            self.desk.descriptor_slice(),
+            self.desk.descriptors(),
             &self.forms,
             dash.ui.locale(),
         )?;
@@ -1994,7 +2051,7 @@ impl MenuStage {
                 &self.forms,
                 profile_tab,
                 &self.accounts,
-                self.desk.descriptor_slice(),
+                self.desk.descriptors(),
             ),
             recordings: &recording_rows,
             recordings_on_disk: self.recordings.on_disk,
@@ -2640,13 +2697,12 @@ impl MenuStage {
             }
             MenuAction::FindOrCancel(card) => {
                 if self.searching.is_some_and(|search| search.card == card) {
-                    self.searching = None;
-                    self.search_request = None;
                     self.status_message = None;
                     self.status_is_error = false;
-                    self.bump_dashboard_revision();
-                    let _cancel_req = self.desk.ask(at_duration(at), Command::CancelSearch);
-                    let _cancel_out = self.pump_coordinator();
+                    let cancel_out = self.stop_searching(at);
+                    if !matches!(cancel_out, DashboardOutcome::None) {
+                        return Ok(cancel_out);
+                    }
                     if phase != Phase::Offline {
                         self.push_command(HostCommand::Disconnect);
                         return Ok(DashboardOutcome::ResetOffline);
@@ -2713,7 +2769,10 @@ impl MenuStage {
             }
             MenuAction::JoinLocalServer => {
                 if let Some(address) = self.capabilities.local_server_address.clone() {
-                    self.searching = None;
+                    let cancel_out = self.stop_searching(at);
+                    if !matches!(cancel_out, DashboardOutcome::None) {
+                        return Ok(cancel_out);
+                    }
                     return Ok(self.connect_to(address));
                 }
             }
@@ -2721,7 +2780,10 @@ impl MenuStage {
                 let address = self.direct_address.as_deref().unwrap_or_default().trim();
                 if !address.is_empty() {
                     let address = address.to_owned();
-                    self.searching = None;
+                    let cancel_out = self.stop_searching(at);
+                    if !matches!(cancel_out, DashboardOutcome::None) {
+                        return Ok(cancel_out);
+                    }
                     return Ok(self.connect_to(address));
                 }
             }
@@ -2749,10 +2811,15 @@ impl MenuStage {
             | MenuAction::StartLobby => {
                 self.status_message = None;
                 self.status_is_error = false;
+                if matches!(action, MenuAction::CreateLobby | MenuAction::SubmitLobby) {
+                    // Whoever makes a lobby no longer waits in matchmaking queue.
+                    let cancel_out = self.stop_searching(at);
+                    if !matches!(cancel_out, DashboardOutcome::None) {
+                        return Ok(cancel_out);
+                    }
+                }
                 let outcome = self.on_lobby_action(action);
                 if action == MenuAction::CreateLobby && phase != Phase::Offline {
-                    // Whoever makes a lobby no longer waits for the server of another.
-                    self.searching = None;
                     self.push_command(HostCommand::Disconnect);
                     return Ok(DashboardOutcome::ResetOffline);
                 }
@@ -2808,7 +2875,7 @@ impl MenuStage {
                 self.bump_dashboard_revision();
             }
             MenuAction::Leave | MenuAction::DisconnectMatch | MenuAction::AbandonMatch => {
-                self.searching = None;
+                let _ = self.stop_searching(at);
                 self.status_message = None;
                 self.status_is_error = false;
                 self.set_dashboard_view(if action == MenuAction::Leave {
@@ -2836,15 +2903,17 @@ impl MenuStage {
                 let Some(seat) = self.held_seat.clone() else {
                     return Ok(self.connect_to(self.server_address().to_owned()));
                 };
-                self.dial(seat.address().to_owned(), seat.name().to_owned());
-                return Ok(DashboardOutcome::Rejoin(seat));
+                return Ok(DashboardOutcome::Rejoin {
+                    seat,
+                    replaces_seat: false,
+                });
             }
         }
         Ok(DashboardOutcome::None)
     }
 
     /// Have the host connect to a server.
-    fn dial(&mut self, address: String, name: String) {
+    pub(crate) fn dial(&mut self, address: String, name: String, role: Role) {
         self.status_message = None;
         self.status_is_error = false;
         self.bump_dashboard_revision();
@@ -2852,14 +2921,14 @@ impl MenuStage {
         self.push_command(HostCommand::Connect {
             address,
             name,
-            role: Role::Player,
+            role,
         });
     }
 
     fn connect_to(&mut self, address: String) -> DashboardOutcome {
         let name = self.player_name().to_owned();
-        self.dial(address, name.clone());
         DashboardOutcome::ResetAndConnect {
+            address,
             name,
             role: Role::Player,
         }

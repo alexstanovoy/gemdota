@@ -45,7 +45,6 @@ struct Shared {
     outgoing: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
     reactions: VecDeque<Reaction>,
-    default_reaction: Option<Reaction>,
     last_poll: Option<Duration>,
 }
 
@@ -130,11 +129,6 @@ impl ScriptHandle {
         });
     }
 
-    /// Sets the fallback reaction used when the FIFO reaction queue is empty.
-    pub fn set_default_reaction(&self, reaction: Reaction) {
-        self.shared.lock().expect("scripted lock").default_reaction = Some(reaction);
-    }
-
     /// Configures subsequent [`Connector::open`] calls to fail with `fault` (or succeed if `None`).
     pub fn set_open_fault(&self, fault: Option<Fault>) {
         self.shared.lock().expect("scripted lock").open_fault = fault;
@@ -165,13 +159,6 @@ impl Scripted {
     #[must_use]
     pub fn with_dial(self, dial: Dial) -> Self {
         self.shared.lock().expect("scripted lock").dial = Some(dial);
-        self
-    }
-
-    /// Configures [`Connector::open`] to fail immediately with `fault`.
-    #[must_use]
-    pub fn with_open_fault(self, fault: Fault) -> Self {
-        self.shared.lock().expect("scripted lock").open_fault = Some(fault);
         self
     }
 }
@@ -215,11 +202,7 @@ impl Coordinator for ScriptedSession {
             request,
             command,
         });
-        let reaction = state
-            .reactions
-            .pop_front()
-            .or_else(|| state.default_reaction.clone())
-            .unwrap_or(Reaction::Hold);
+        let reaction = state.reactions.pop_front().unwrap_or(Reaction::Hold);
         match reaction {
             Reaction::Hold => Ok(()),
             Reaction::RejectSubmit(fault) => Err(fault),

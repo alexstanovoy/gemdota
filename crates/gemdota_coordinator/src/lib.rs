@@ -43,8 +43,8 @@ pub use address::{
     NATIVE_TRANSPORTS, WEB_TRANSPORTS, is_loopback_address,
 };
 pub use command::{
-    AVATAR_SIDE, AvatarQuery, AvatarVersion, Command, Group, LobbyId, LobbyTerms, MAX_AVATAR_BYTES,
-    MatchId, Mode, OfferId, PlayerId, Queue, RequestId, SeatKey, Secret,
+    AVATAR_SIDE, AvatarBytes, AvatarQuery, AvatarVersion, Command, Group, LobbyId, LobbyTerms,
+    MAX_AVATAR_BYTES, MatchId, Mode, OfferId, PlayerId, Queue, RequestId, SeatKey, Secret,
 };
 pub use desk::{Desk, Errand, LinkEnd, LinkId, MAX_PENDING_REQUESTS, MAX_QUEUED_EVENTS, Target};
 pub use direct::{Direct, Unavailable};
@@ -152,6 +152,9 @@ pub trait Coordinator: Send {
 
     /// Advances time-sensitive or self-driven transport state at monotonic time `at`.
     fn poll(&mut self, _at: Duration) {}
+
+    /// Updates the local player nickname in place without reconnecting.
+    fn set_nickname(&mut self, _nickname: &str) {}
 
     fn next_outgoing(&mut self) -> Option<Vec<u8>>;
     fn next_event(&mut self) -> Option<Event>;
