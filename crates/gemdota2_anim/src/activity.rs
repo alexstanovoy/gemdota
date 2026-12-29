@@ -80,6 +80,14 @@ impl Activities {
     }
 }
 
+/// Resting portrait activities that always loop continuously whenever held.
+const PORTRAIT_LOOP_ACTIVITIES: [&str; 2] = ["ACT_DOTA_CAPTURE", "ACT_DOTA_LOADOUT"];
+
+/// Resting activities (portraits + world idle) whose single-sequence playback must loop
+/// continuously even when a Source 2 `.vmdl`/`.vseq` clip omits the looping flag.
+const RESTING_LOOP_ACTIVITIES: [&str; 3] =
+    ["ACT_DOTA_CAPTURE", "ACT_DOTA_LOADOUT", "ACT_DOTA_IDLE"];
+
 impl SequenceGraph {
     /// Names in lexical order with model-local handles. Variant order remains ASEQ order.
     pub fn activities(&self) -> impl Iterator<Item = (&str, ActivityId)> {
@@ -91,6 +99,41 @@ impl SequenceGraph {
 
     pub fn activity(&self, name: &str) -> Option<ActivityId> {
         self.activities.names.get(name).copied()
+    }
+
+    /// Whether `activity` should force-loop when started via `Selection::Activity`:
+    /// - `ACT_DOTA_CAPTURE` and `ACT_DOTA_LOADOUT` always loop.
+    /// - `ACT_DOTA_IDLE` force-loops when none of its active candidates are authored looping
+    ///   (preserving authored non-looping weighted rare-idle variants when a looping primary
+    ///   idle exists for `Animator::vary` to return to).
+    #[must_use]
+    pub fn should_force_loop_activity(&self, activity: ActivityId, active: &[ModifierId]) -> bool {
+        if PORTRAIT_LOOP_ACTIVITIES
+            .iter()
+            .any(|name| self.activity(name) == Some(activity))
+        {
+            return true;
+        }
+        if self.activity("ACT_DOTA_IDLE") == Some(activity) {
+            return self.candidates(activity, active).is_some_and(|mut cands| {
+                !cands.any(|v| {
+                    self.sequence(v.sequence)
+                        .is_some_and(|seq| seq.flags.looping)
+                })
+            });
+        }
+        false
+    }
+
+    /// Whether `sequence` is bound to any resting portrait or idle activity that must loop
+    /// when played directly as a named resting clip (`Selection::Named` + `Phase::Rest`).
+    #[must_use]
+    pub fn is_resting_loop_sequence(&self, sequence: SequenceId) -> bool {
+        RESTING_LOOP_ACTIVITIES.iter().any(|name| {
+            self.activity(name)
+                .and_then(|act| self.variants(act))
+                .is_some_and(|variants| variants.iter().any(|v| v.sequence == sequence))
+        })
     }
 
     pub fn modifier(&self, name: &str) -> Option<ModifierId> {

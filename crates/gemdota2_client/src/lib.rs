@@ -258,7 +258,17 @@ impl PortraitAnim {
             began: request.anim_time,
         };
         let at = request.anim_time;
-        portrait.play(request.panel_id, entrance.unwrap_or(sequence), at)?;
+        let initial_phase = if entrance.is_some() {
+            AnimPhase::Gesture
+        } else {
+            AnimPhase::Rest
+        };
+        portrait.play(
+            request.panel_id,
+            entrance.unwrap_or(sequence),
+            initial_phase,
+            at,
+        )?;
         if entrance.is_some() {
             let length = portrait.animator.current(AnimSlot::Base)?.duration;
             let end = GameTime(at.0.saturating_add(i64::from(length.0)));
@@ -281,7 +291,13 @@ impl PortraitAnim {
         Some(segment.sequence)
     }
 
-    fn play(&mut self, panel: u32, sequence: SequenceId, at: GameTime) -> Option<()> {
+    fn play(
+        &mut self,
+        panel: u32,
+        sequence: SequenceId,
+        phase: AnimPhase,
+        at: GameTime,
+    ) -> Option<()> {
         let key = AnimDrawKey {
             match_id: AnimMatchId(0),
             perspective: AnimPerspective(0),
@@ -293,7 +309,7 @@ impl PortraitAnim {
         };
         let intent = AnimIntent {
             selection: Selection::Named(sequence),
-            phase: AnimPhase::Rest,
+            phase,
             key,
             timing: AnimTiming {
                 at,
@@ -316,7 +332,7 @@ impl PortraitAnim {
             }
         }
         self.next = None;
-        if self.play(panel, sequence, at).is_some() {
+        if self.play(panel, sequence, AnimPhase::Rest, at).is_some() {
             self.program_revision = self.program_revision.wrapping_add(1);
         }
     }

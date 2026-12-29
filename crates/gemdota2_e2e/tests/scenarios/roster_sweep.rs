@@ -543,6 +543,22 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
                 .push(format!("{key}: animator.start failed: {err:?}"));
             return out;
         }
+        if let Some(seg) = animator.current(AnimSlot::Base) {
+            if !seg.looping {
+                out.failures.push(format!(
+                    "{key}: resting portrait segment must loop continuously"
+                ));
+            } else if seg.duration.0 > 0 {
+                let dur = i64::from(seg.duration.0);
+                let q1 = seg.sample(AnimGameTime(dur / 4)).map(|s| s.cycle);
+                let past_two = seg.sample(AnimGameTime(dur * 2 + dur / 4)).map(|s| s.cycle);
+                if q1 != past_two {
+                    out.failures.push(format!(
+                        "{key}: resting portrait froze past 2x duration ({q1:?} != {past_two:?})"
+                    ));
+                }
+            }
+        }
         let posed_bones = animator.state(AnimGameTime(350_000)).and_then(|state| {
             let mut sampler = PoseSampler::new(&graph);
             sampler.sample(state).ok()?;
@@ -631,6 +647,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
                 },
             )
             .ok()
+            .filter(|_| la.current(AnimSlot::Base).is_some_and(|seg| seg.looping))
             .and_then(|_| la.state(AnimGameTime(350_000)))
             .and_then(|state| {
                 let mut sampler = PoseSampler::new(&graph);

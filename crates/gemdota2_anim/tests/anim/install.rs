@@ -1666,3 +1666,188 @@ fn fixed_blend_grip_models_decode_with_sequences_and_balanced_blend() {
         );
     }
 }
+
+#[test]
+fn all_heroes_and_summons_resting_portrait_and_idle_activities_loop_past_two_cycles() {
+    let install = install();
+    let mut hero_models: Vec<(String, String)> = enabled_units(install)
+        .filter_map(|(file, key)| {
+            let model = file
+                .get("DOTAHeroes")?
+                .get(&key)?
+                .get("Model")?
+                .as_str()?
+                .to_owned();
+            Some((key, format!("{model}_c")))
+        })
+        .collect();
+    // Include summons known to author non-looping portrait clips as well.
+    for extra in [
+        "models/heroes/lycan/summon_wolves.vmdl_c",
+        "models/heroes/brewmaster/brewmaster_voidspirit.vmdl_c",
+    ] {
+        if install.pak.get(extra).is_some() {
+            hero_models.push((extra.to_owned(), extra.to_owned()));
+        }
+    }
+    assert!(
+        hero_models.len() >= 120,
+        "expected full hero roster sweep, got {}",
+        hero_models.len()
+    );
+
+    let mut saw_nyx = false;
+    let mut saw_kotl = false;
+    let mut raw_non_looping_fixed = 0usize;
+
+    for (label, vmdl_path) in &hero_models {
+        let bytes = install.bytes(vmdl_path);
+        let resource = heatel::Resource::parse(&bytes).expect(vmdl_path);
+        let graph = SequenceGraph::read_lazy(&resource).expect(vmdl_path);
+        let is_nyx = label == "npc_dota_hero_nyx_assassin";
+        let is_kotl = label == "npc_dota_hero_keeper_of_the_light";
+        saw_nyx |= is_nyx;
+        saw_kotl |= is_kotl;
+
+        for act_name in ["ACT_DOTA_CAPTURE", "ACT_DOTA_LOADOUT", "ACT_DOTA_IDLE"] {
+            let Some(act) = graph.activity(act_name) else {
+                continue;
+            };
+            let Some(variants) = graph.variants(act) else {
+                continue;
+            };
+            for variant in variants.iter().filter(|v| v.weight > 0) {
+                let seq = graph.sequence(variant.sequence).expect("variant sequence");
+                if seq.bind_pose || seq.flags.delta {
+                    continue;
+                }
+                let raw_looping = seq.flags.looping;
+                if !raw_looping {
+                    raw_non_looping_fixed += 1;
+                }
+
+                // 1. Portrait path (`Selection::Named` + `Phase::Rest` on `Slot::Base`).
+                let mut portrait_anim = Animator::new(&graph);
+                portrait_anim
+                    .start(
+                        Slot::Base,
+                        AnimIntent {
+                            selection: Selection::Named(variant.sequence),
+                            phase: Phase::Rest,
+                            key: KEY,
+                            timing: Timing {
+                                at: GameTime(0),
+                                age: Age::ZERO,
+                                rate: Rate::NORMAL,
+                            },
+                        },
+                    )
+                    .expect("start named resting clip");
+                let seg = portrait_anim.current(Slot::Base).expect("base segment");
+                assert!(
+                    seg.looping,
+                    "{label} {act_name} ({}) must loop in portrait mode even when raw looping={raw_looping}",
+                    seq.name
+                );
+                let dur = i64::from(seg.duration.0);
+                if dur > 0 {
+                    let q1 = seg.sample(GameTime(dur / 4)).expect("cycle 0 sample");
+                    let past_two = seg
+                        .sample(GameTime(dur * 2 + dur / 4))
+                        .expect("cycle 2 sample");
+                    assert_eq!(
+                        past_two.cycle, q1.cycle,
+                        "{label} {act_name} ({}) froze instead of wrapping past 2x duration",
+                        seq.name
+                    );
+                    if (is_nyx || is_kotl)
+                        && act_name == "ACT_DOTA_CAPTURE"
+                        && variant.required.is_empty()
+                    {
+                        let mut sampler = PoseSampler::new(&graph);
+                        sampler
+                            .sample(portrait_anim.state(GameTime(dur * 2 + dur / 4)).unwrap())
+                            .unwrap();
+                        let pose_a = sampler.local().to_vec();
+                        sampler
+                            .sample(
+                                portrait_anim
+                                    .state(GameTime(dur * 2 + dur * 3 / 4))
+                                    .unwrap(),
+                            )
+                            .unwrap();
+                        let pose_b = sampler.local().to_vec();
+                        assert_ne!(
+                            pose_a, pose_b,
+                            "{label} {act_name} ({}) body pose must keep animating past 2x clip duration",
+                            seq.name
+                        );
+                    }
+                }
+            }
+
+            // 2. World activity path (`Selection::Activity` on `Slot::Base`): either loops
+            //    directly or exposes a variation deadline back to a looping primary idle.
+            if graph.select(act, &[], KEY).is_some() {
+                let mut world_anim = Animator::new(&graph);
+                world_anim
+                    .start(Slot::Base, intent(act, 0, 1))
+                    .expect("start resting activity");
+                let seg = world_anim.current(Slot::Base).expect("world base segment");
+                assert!(
+                    seg.looping
+                        || (act_name == "ACT_DOTA_IDLE"
+                            && world_anim.next_variation(Slot::Base).is_some()
+                            && graph.candidates(act, &[]).is_some_and(|mut c| {
+                                c.any(|v| {
+                                    graph.sequence(v.sequence).is_some_and(|s| s.flags.looping)
+                                })
+                            })),
+                    "{label} {act_name} must loop or have a looping primary idle via vary"
+                );
+            }
+        }
+
+        // 3. One-shot activities (`ACT_DOTA_SPAWN`, `ACT_DOTA_DIE`, `ACT_DOTA_IDLE_RARE`) must
+        //    keep their authored non-looping flag when started with non-resting phase/activity.
+        for one_shot in ["ACT_DOTA_SPAWN", "ACT_DOTA_DIE", "ACT_DOTA_IDLE_RARE"] {
+            let Some(act) = graph.activity(one_shot) else {
+                continue;
+            };
+            let Some(seq_id) = graph.select(act, &[], KEY) else {
+                continue;
+            };
+            let seq = graph.sequence(seq_id).unwrap();
+            if seq.flags.looping || graph.is_resting_loop_sequence(seq_id) {
+                continue;
+            }
+            let mut anim = Animator::new(&graph);
+            anim.start(
+                Slot::Base,
+                AnimIntent {
+                    selection: Selection::Named(seq_id),
+                    phase: Phase::Gesture,
+                    key: KEY,
+                    timing: Timing {
+                        at: GameTime(0),
+                        age: Age::ZERO,
+                        rate: Rate::NORMAL,
+                    },
+                },
+            )
+            .expect("start one-shot clip");
+            assert!(
+                !anim.current(Slot::Base).unwrap().looping,
+                "{label} one-shot {one_shot} ({}) must not be forced to loop",
+                seq.name
+            );
+        }
+    }
+
+    assert!(saw_nyx, "Nyx Assassin must be covered in the sweep");
+    assert!(saw_kotl, "Keeper of the Light must be covered in the sweep");
+    assert!(
+        raw_non_looping_fixed >= 10,
+        "expected >=10 authored non-looping resting clips fixed across roster, saw {raw_non_looping_fixed}"
+    );
+}

@@ -486,6 +486,14 @@ impl<'a> Animator<'a> {
             return Err(AnimError::TooManyTransitions);
         }
         track.fade_out(at, fade);
+        let resting_loop = match intent.selection {
+            Selection::Activity(act, active) => self.graph.should_force_loop_activity(act, active),
+            Selection::Named(seq_id) => {
+                slot == Slot::Base
+                    && intent.phase == Phase::Rest
+                    && self.graph.is_resting_loop_sequence(seq_id)
+            }
+        };
         let segment = Segment {
             handle,
             activity,
@@ -493,7 +501,7 @@ impl<'a> Animator<'a> {
             phase: intent.phase,
             sequence: id,
             duration,
-            looping: seq.flags.looping,
+            looping: seq.flags.looping || resting_loop,
             timing: Timing {
                 at,
                 ..intent.timing

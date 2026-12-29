@@ -1275,6 +1275,35 @@ impl ActorAnim {
             }
         }
         if self.base_mode == desired && !moving {
+            // If a weighted `ACT_DOTA_IDLE` rolled a non-looping rare variant (e.g. Gyrocopter),
+            // advance to the next variation at its cycle boundary so the unit never freezes in-world.
+            if !self.fidgeting
+                && let Some(current) = self.animator.current(Slot::Base)
+                && !current.looping
+                && let Some(due) = self.animator.next_variation(Slot::Base)
+                && due.at <= at
+            {
+                let mut due = due;
+                for _ in 0..8 {
+                    if self.animator.vary(due, mods).is_err() {
+                        break;
+                    }
+                    self.bump_program();
+                    let Some(next_cur) = self.animator.current(Slot::Base) else {
+                        break;
+                    };
+                    if next_cur.looping {
+                        break;
+                    }
+                    let Some(next_due) = self.animator.next_variation(Slot::Base) else {
+                        break;
+                    };
+                    if next_due.at > at {
+                        break;
+                    }
+                    due = next_due;
+                }
+            }
             self.fidget(rig, gait, mods, timing, pose_errors);
         }
     }
