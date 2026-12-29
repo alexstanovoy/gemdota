@@ -5,6 +5,8 @@ mod subjects;
 mod surface;
 mod world;
 
+pub use world::collect_world_prop_effects;
+
 use crate::{Client, ClientError, PreparedFrame};
 use gemdota2_engine::api::Instant;
 

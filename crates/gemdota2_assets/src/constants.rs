@@ -523,11 +523,199 @@ pub const HUD_PORTRAIT_INSETS: [u8; 4] = [2, 2, 3, 0];
 /// The coins that fly up from a creep for its last hit, from CP1. [source: vpk:particles/generic_gameplay/lasthit_coins.vpcf_c]
 pub const LAST_HIT_COINS_PARTICLE: &str = "particles/generic_gameplay/lasthit_coins.vpcf";
 
-/// What Alt lays over the world, and what the match itself throws up from it. [source: derived:TOWER_RANGE_PARTICLE, CAMP_BOX_PARTICLE and LAST_HIT_COINS_PARTICLE]
+// --- Runes, Dropped Items, and Lotus Pools (`pak01_dir.vpk` & `scripts/npc/items.txt`) ---
+
+/// Water rune world model. [source: vpk:models/props_gameplay/rune_water.vmdl_c]
+pub const RUNE_WATER_MODEL: &str = "models/props_gameplay/rune_water.vmdl";
+/// Bounty rune world model. [source: vpk:models/props_gameplay/rune_goldxp.vmdl_c]
+pub const RUNE_BOUNTY_MODEL: &str = "models/props_gameplay/rune_goldxp.vmdl";
+/// Haste rune world model. [source: vpk:models/props_gameplay/rune_haste01.vmdl_c]
+pub const RUNE_HASTE_MODEL: &str = "models/props_gameplay/rune_haste01.vmdl";
+/// Amplify Damage (Double Damage) rune world model. [source: vpk:models/props_gameplay/rune_doubledamage01.vmdl_c]
+pub const RUNE_DOUBLE_DAMAGE_MODEL: &str = "models/props_gameplay/rune_doubledamage01.vmdl";
+/// Arcane rune world model. [source: vpk:models/props_gameplay/rune_arcane.vmdl_c]
+pub const RUNE_ARCANE_MODEL: &str = "models/props_gameplay/rune_arcane.vmdl";
+/// Regeneration rune world model. [source: vpk:models/props_gameplay/rune_regeneration01.vmdl_c]
+pub const RUNE_REGENERATION_MODEL: &str = "models/props_gameplay/rune_regeneration01.vmdl";
+/// Illusion rune world model. [source: vpk:models/props_gameplay/rune_illusion01.vmdl_c]
+pub const RUNE_ILLUSION_MODEL: &str = "models/props_gameplay/rune_illusion01.vmdl";
+/// Invisibility rune world model. [source: vpk:models/props_gameplay/rune_invisibility01.vmdl_c]
+pub const RUNE_INVISIBILITY_MODEL: &str = "models/props_gameplay/rune_invisibility01.vmdl";
+/// Shield rune world model. [source: vpk:models/props_gameplay/rune_shield01.vmdl_c]
+pub const RUNE_SHIELD_MODEL: &str = "models/props_gameplay/rune_shield01.vmdl";
+
+/// Water rune ambient particle. [source: vpk:particles/generic_gameplay/rune_water.vpcf_c]
+pub const RUNE_WATER_PARTICLE: &str = "particles/generic_gameplay/rune_water.vpcf";
+/// Bounty rune ambient particle. [source: vpk:particles/generic_gameplay/rune_bounty.vpcf_c]
+pub const RUNE_BOUNTY_PARTICLE: &str = "particles/generic_gameplay/rune_bounty.vpcf";
+/// Haste rune ambient particle. [source: vpk:particles/generic_gameplay/rune_haste.vpcf_c]
+pub const RUNE_HASTE_PARTICLE: &str = "particles/generic_gameplay/rune_haste.vpcf";
+/// Amplify Damage rune ambient particle. [source: vpk:particles/generic_gameplay/rune_doubledamage.vpcf_c]
+pub const RUNE_DOUBLE_DAMAGE_PARTICLE: &str = "particles/generic_gameplay/rune_doubledamage.vpcf";
+/// Arcane rune ambient particle. [source: vpk:particles/generic_gameplay/rune_arcane.vpcf_c]
+pub const RUNE_ARCANE_PARTICLE: &str = "particles/generic_gameplay/rune_arcane.vpcf";
+/// Regeneration rune ambient particle. [source: vpk:particles/generic_gameplay/rune_regeneration.vpcf_c]
+pub const RUNE_REGENERATION_PARTICLE: &str = "particles/generic_gameplay/rune_regeneration.vpcf";
+/// Illusion rune ambient particle. [source: vpk:particles/generic_gameplay/rune_illusion.vpcf_c]
+pub const RUNE_ILLUSION_PARTICLE: &str = "particles/generic_gameplay/rune_illusion.vpcf";
+/// Invisibility rune ambient particle. [source: vpk:particles/generic_gameplay/rune_invisibility.vpcf_c]
+pub const RUNE_INVISIBILITY_PARTICLE: &str = "particles/generic_gameplay/rune_invisibility.vpcf";
+/// Shield rune ambient particle. [source: vpk:particles/generic_gameplay/rune_shield.vpcf_c]
+pub const RUNE_SHIELD_PARTICLE: &str = "particles/generic_gameplay/rune_shield.vpcf";
+/// Wisdom rune ambient particle. [source: vpk:particles/generic_gameplay/rune_wisdom.vpcf_c]
+pub const RUNE_WISDOM_PARTICLE: &str = "particles/generic_gameplay/rune_wisdom.vpcf";
+
+/// Default dropped ground item crate model. [source: vpk:models/props_gameplay/red_box.vmdl_c]
+pub const DROPPED_ITEM_BOX_MODEL: &str = "models/props_gameplay/red_box.vmdl";
+/// Dropped neutral item crate model. [source: vpk:models/props_gameplay/neutral_box.vmdl_c]
+pub const DROPPED_NEUTRAL_BOX_MODEL: &str = "models/props_gameplay/neutral_box.vmdl";
+/// Dropped recipe scroll model. [source: vpk:models/props_gameplay/recipe.vmdl_c]
+pub const DROPPED_RECIPE_MODEL: &str = "models/props_gameplay/recipe.vmdl";
+
+/// Default dropped ground item ambient particle. [source: vpk:particles/generic_gameplay/dropped_item.vpcf_c]
+pub const DROPPED_ITEM_PARTICLE: &str = "particles/generic_gameplay/dropped_item.vpcf";
+/// Dropped Aegis of the Immortal ambient particle. [source: vpk:particles/generic_gameplay/dropped_aegis.vpcf_c]
+pub const DROPPED_AEGIS_PARTICLE: &str = "particles/generic_gameplay/dropped_aegis.vpcf";
+/// Dropped Gem of True Sight ambient particle. [source: vpk:particles/generic_gameplay/dropped_gem.vpcf_c]
+pub const DROPPED_GEM_PARTICLE: &str = "particles/generic_gameplay/dropped_gem.vpcf";
+/// Dropped Divine Rapier ambient particle. [source: vpk:particles/generic_gameplay/dropped_item_rapier.vpcf_c]
+pub const DROPPED_RAPIER_PARTICLE: &str = "particles/generic_gameplay/dropped_item_rapier.vpcf";
+/// Dropped Refresher Shard ambient particle. [source: vpk:particles/generic_gameplay/dropped_refresher_shard.vpcf_c]
+pub const DROPPED_REFRESHER_SHARD_PARTICLE: &str =
+    "particles/generic_gameplay/dropped_refresher_shard.vpcf";
+/// Dropped Dust of Appearance ambient particle. [source: vpk:particles/generic_gameplay/dropped_dust.vpcf_c]
+pub const DROPPED_DUST_PARTICLE: &str = "particles/generic_gameplay/dropped_dust.vpcf";
+/// Dropped Smoke of Deceit ambient particle. [source: vpk:particles/generic_gameplay/dropped_smoke.vpcf_c]
+pub const DROPPED_SMOKE_PARTICLE: &str = "particles/generic_gameplay/dropped_smoke.vpcf";
+/// Dropped Tango ambient particle. [source: vpk:particles/generic_gameplay/dropped_tango.vpcf_c]
+pub const DROPPED_TANGO_PARTICLE: &str = "particles/generic_gameplay/dropped_tango.vpcf";
+
+/// Lotus Pool (Fountain of Life) structure model used by the map entities. [source: vpk:models/props_gameplay/fountain_of_life/fountain_of_life_update.vmdl_c]
+pub const LOTUS_POOL_MODEL: &str =
+    "models/props_gameplay/fountain_of_life/fountain_of_life_update.vmdl";
+/// Authored mesh names on `fountain_of_life_update.vmdl` marking the six Healing Lotus flower placements. [source: vpk:models/props_gameplay/fountain_of_life/fountain_of_life_update.vmdl_c]
+pub const LOTUS_POOL_ORB_MESH_NAMES: [&str; 6] =
+    ["mango1", "mango2", "mango3", "mango4", "mango5", "mango6"];
+/// Healing Lotus orb world prop model. [source: vpk:models/props_gameplay/fountain_of_life/fountain_of_life_consumable.vmdl_c]
+pub const LOTUS_ORB_MODEL: &str =
+    "models/props_gameplay/fountain_of_life/fountain_of_life_consumable.vmdl";
+/// Lotus Pool active lotus-ready glow particle. [source: vpk:particles/world_fountain_of_life/fol_active.vpcf_c]
+pub const LOTUS_POOL_ACTIVE_PARTICLE: &str = "particles/world_fountain_of_life/fol_active.vpcf";
+
+/// Canonical `BootDescriptor::appearances` key prefix for world rune props. [source: derived:internal pack appearance namespace]
+pub const WORLD_RUNE_APPEARANCE_PREFIX: &str = "world_rune/";
+/// Canonical `BootDescriptor::appearances` key prefix for dropped ground loot props. [source: derived:internal pack appearance namespace]
+pub const WORLD_LOOT_APPEARANCE_PREFIX: &str = "world_loot/";
+/// Canonical `BootDescriptor::appearances` name for default dropped ground loot box. [source: derived:WORLD_LOOT_APPEARANCE_PREFIX and DROPPED_ITEM_BOX_MODEL]
+pub const WORLD_LOOT_DEFAULT_APPEARANCE: &str = "world_loot/default";
+/// Canonical `BootDescriptor::appearances` name for neutral dropped ground loot box. [source: derived:WORLD_LOOT_APPEARANCE_PREFIX and DROPPED_NEUTRAL_BOX_MODEL]
+pub const WORLD_LOOT_NEUTRAL_APPEARANCE: &str = "world_loot/neutral";
+/// Canonical `BootDescriptor::appearances` name for dropped recipe scroll. [source: derived:WORLD_LOOT_APPEARANCE_PREFIX and DROPPED_RECIPE_MODEL]
+pub const WORLD_LOOT_RECIPE_APPEARANCE: &str = "world_loot/recipe";
+/// Canonical `BootDescriptor::appearances` name for the Lotus Pool fallback basin model. [source: derived:LOTUS_POOL_MODEL]
+pub const WORLD_LOTUS_POOL_APPEARANCE: &str = "world_prop/lotus_pool";
+/// Canonical `BootDescriptor::appearances` name for floating Healing Lotus orbs inside a Lotus Pool. [source: derived:LOTUS_ORB_MODEL]
+pub const WORLD_LOTUS_ORB_APPEARANCE: &str = "world_prop/lotus_orb";
+
+/// Static world-prop appearances cooked into on-demand unit buckets: `(appearance_key, model_path, particle_path)`. [source: derived:RUNE_*_MODEL, RUNE_*_PARTICLE, DROPPED_*_MODEL, DROPPED_ITEM_PARTICLE, LOTUS_POOL_MODEL, LOTUS_ORB_MODEL, LOTUS_POOL_ACTIVE_PARTICLE]
+pub const WORLD_PROP_APPEARANCES: &[(&str, &str, Option<&str>)] = &[
+    (
+        "world_rune/water",
+        RUNE_WATER_MODEL,
+        Some(RUNE_WATER_PARTICLE),
+    ),
+    (
+        "world_rune/bounty",
+        RUNE_BOUNTY_MODEL,
+        Some(RUNE_BOUNTY_PARTICLE),
+    ),
+    (
+        "world_rune/haste",
+        RUNE_HASTE_MODEL,
+        Some(RUNE_HASTE_PARTICLE),
+    ),
+    (
+        "world_rune/doubledamage",
+        RUNE_DOUBLE_DAMAGE_MODEL,
+        Some(RUNE_DOUBLE_DAMAGE_PARTICLE),
+    ),
+    (
+        "world_rune/arcane",
+        RUNE_ARCANE_MODEL,
+        Some(RUNE_ARCANE_PARTICLE),
+    ),
+    (
+        "world_rune/regeneration",
+        RUNE_REGENERATION_MODEL,
+        Some(RUNE_REGENERATION_PARTICLE),
+    ),
+    (
+        "world_rune/illusion",
+        RUNE_ILLUSION_MODEL,
+        Some(RUNE_ILLUSION_PARTICLE),
+    ),
+    (
+        "world_rune/invisibility",
+        RUNE_INVISIBILITY_MODEL,
+        Some(RUNE_INVISIBILITY_PARTICLE),
+    ),
+    (
+        "world_rune/shield",
+        RUNE_SHIELD_MODEL,
+        Some(RUNE_SHIELD_PARTICLE),
+    ),
+    (
+        WORLD_LOOT_DEFAULT_APPEARANCE,
+        DROPPED_ITEM_BOX_MODEL,
+        Some(DROPPED_ITEM_PARTICLE),
+    ),
+    (
+        WORLD_LOOT_NEUTRAL_APPEARANCE,
+        DROPPED_NEUTRAL_BOX_MODEL,
+        Some(DROPPED_ITEM_PARTICLE),
+    ),
+    (
+        WORLD_LOOT_RECIPE_APPEARANCE,
+        DROPPED_RECIPE_MODEL,
+        Some(DROPPED_ITEM_PARTICLE),
+    ),
+    (
+        WORLD_LOTUS_POOL_APPEARANCE,
+        LOTUS_POOL_MODEL,
+        Some(LOTUS_POOL_ACTIVE_PARTICLE),
+    ),
+    (WORLD_LOTUS_ORB_APPEARANCE, LOTUS_ORB_MODEL, None),
+];
+
+/// What Alt lays over the world and what the match itself throws up from it. [source: derived:TOWER_RANGE_PARTICLE, CAMP_BOX_PARTICLE, LAST_HIT_COINS_PARTICLE]
 pub const WORLD_PARTICLE_PATHS: [&str; 3] = [
     TOWER_RANGE_PARTICLE,
     CAMP_BOX_PARTICLE,
     LAST_HIT_COINS_PARTICLE,
+];
+
+/// Ambient particles cooked on world-prop appearances (runes, dropped loot, Lotus Pools) and
+/// hydrated strictly on demand when their backing world entity appears in a match. [source: derived:RUNE_WATER_PARTICLE, RUNE_BOUNTY_PARTICLE, RUNE_HASTE_PARTICLE, RUNE_DOUBLE_DAMAGE_PARTICLE, RUNE_ARCANE_PARTICLE, RUNE_REGENERATION_PARTICLE, RUNE_ILLUSION_PARTICLE, RUNE_INVISIBILITY_PARTICLE, RUNE_SHIELD_PARTICLE, RUNE_WISDOM_PARTICLE, DROPPED_ITEM_PARTICLE, DROPPED_AEGIS_PARTICLE, DROPPED_GEM_PARTICLE, DROPPED_RAPIER_PARTICLE, DROPPED_REFRESHER_SHARD_PARTICLE, DROPPED_DUST_PARTICLE, DROPPED_SMOKE_PARTICLE, DROPPED_TANGO_PARTICLE, LOTUS_POOL_ACTIVE_PARTICLE]
+pub const WORLD_PROP_PARTICLE_PATHS: [&str; 19] = [
+    RUNE_WATER_PARTICLE,
+    RUNE_BOUNTY_PARTICLE,
+    RUNE_HASTE_PARTICLE,
+    RUNE_DOUBLE_DAMAGE_PARTICLE,
+    RUNE_ARCANE_PARTICLE,
+    RUNE_REGENERATION_PARTICLE,
+    RUNE_ILLUSION_PARTICLE,
+    RUNE_INVISIBILITY_PARTICLE,
+    RUNE_SHIELD_PARTICLE,
+    RUNE_WISDOM_PARTICLE,
+    DROPPED_ITEM_PARTICLE,
+    DROPPED_AEGIS_PARTICLE,
+    DROPPED_GEM_PARTICLE,
+    DROPPED_RAPIER_PARTICLE,
+    DROPPED_REFRESHER_SHARD_PARTICLE,
+    DROPPED_DUST_PARTICLE,
+    DROPPED_SMOKE_PARTICLE,
+    DROPPED_TANGO_PARTICLE,
+    LOTUS_POOL_ACTIVE_PARTICLE,
 ];
 
 // --- Units ---

@@ -343,6 +343,7 @@ impl Driver {
             poses: &poses,
             cues: Vec::new(),
             markers: Vec::new(),
+            world_props: Vec::new(),
             view: MapView {
                 focus,
                 fog: &self.fog,

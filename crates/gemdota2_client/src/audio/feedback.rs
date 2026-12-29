@@ -226,9 +226,11 @@ impl Client {
             Action::Learn(_) | Action::LearnTalent(_) | Action::LearnAttributeBonus => {
                 return Some(Spoken::Learn);
             }
-            Action::Move(_) | Action::MoveDirection(_) | Action::Patrol(_) | Action::Follow(_) => {
-                VoiceOrder::Move
-            }
+            Action::Move(_)
+            | Action::MoveDirection(_)
+            | Action::Patrol(_)
+            | Action::Follow(_)
+            | Action::Take(_) => VoiceOrder::Move,
             Action::Attack(Target::Pos(_) | Target::Unit(_)) => VoiceOrder::Attack,
             Action::Cast(slot, _) => {
                 let ability = unit.abilities.get(usize::from(slot.index()))?;

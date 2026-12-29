@@ -8,8 +8,8 @@ use crate::{
 use dotaoss_core::Behavior;
 use dotaoss_proto::{
     AbilityId, ActionPhase, ActivityFlags, Angle, Beat, EntityId, EventKind, Fixed, ForcedPhase,
-    ForcedView, GameSpan, Inflictor, PlayerView, SlotId, StatusFlags, Team, TetherView, TickRate,
-    UnitKind, UnitTemplateId, UnitView, Vec2,
+    ForcedView, GameSpan, Inflictor, ItemId, PlayerView, RuneKind, SlotId, StatusFlags, Team,
+    TetherView, TickRate, UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
@@ -24,8 +24,14 @@ use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Link, MatchDescriptor, Model, ObjectivePose,
     ObjectiveState, Pack, Scale, UnitCombatMeta,
     constants::{
-        ATTACK_ACTIVITY, ATTACK_ATTACHMENT, IDLE_RARE_LEAST_SECS, IDLE_RARE_MOST_SECS,
-        IDLE_RARE_TOWER_SCALE, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
+        ATTACK_ACTIVITY, ATTACK_ATTACHMENT, DROPPED_ITEM_PARTICLE, IDLE_RARE_LEAST_SECS,
+        IDLE_RARE_MOST_SECS, IDLE_RARE_TOWER_SCALE, LOTUS_POOL_ORB_MESH_NAMES,
+        RUNE_ARCANE_PARTICLE, RUNE_BOUNTY_PARTICLE, RUNE_DOUBLE_DAMAGE_PARTICLE,
+        RUNE_HASTE_PARTICLE, RUNE_ILLUSION_PARTICLE, RUNE_INVISIBILITY_PARTICLE,
+        RUNE_REGENERATION_PARTICLE, RUNE_SHIELD_PARTICLE, RUNE_WATER_PARTICLE,
+        RUNE_WISDOM_PARTICLE, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
+        WORLD_LOOT_APPEARANCE_PREFIX, WORLD_LOOT_DEFAULT_APPEARANCE, WORLD_LOOT_NEUTRAL_APPEARANCE,
+        WORLD_LOOT_RECIPE_APPEARANCE, WORLD_LOTUS_ORB_APPEARANCE, WORLD_LOTUS_POOL_APPEARANCE,
     },
 };
 #[cfg(any(test, feature = "snapshot"))]
@@ -35,8 +41,8 @@ use gemdota2_draw::{
     overlay::srgb_to_linear,
 };
 use gemdota2_engine::api::{
-    ClientApp, PickMesh, Picker, RecentCast, TerrainGrid, TickContext, UnitSample, WorldFrame,
-    ability_key,
+    ClientApp, PickMesh, Picker, PickupKind, RecentCast, TerrainGrid, TickContext, UnitSample,
+    WorldFrame, ability_key,
 };
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -59,6 +65,18 @@ const MAX_ACTIVE_CORPSES: usize = 64;
 /// Bounded per-epoch metadata cache mapping live non-illusion/non-structure units to their
 /// template and activity modifiers so `EventKind::UnitDeathPose` spawns the matching rig.
 const MAX_TRACKED_UNIT_META: usize = 1024;
+/// Ray-picking half-extent for a ground rune (world units).
+const RUNE_PICK_RADIUS: i32 = 48;
+/// Ray-picking vertical extent for a floating ground rune (world units).
+const RUNE_PICK_HEIGHT: i32 = 96;
+/// Ray-picking half-extent for a dropped ground item (world units).
+const LOOT_PICK_RADIUS: i32 = 40;
+/// Ray-picking vertical extent for a dropped ground item (world units).
+const LOOT_PICK_HEIGHT: i32 = 64;
+/// High-bit tag separating synthetic per-lotus-orb `InstanceKey` generations from live entity ids.
+const LOTUS_ORB_INSTANCE_TAG: u32 = 1_u32 << 31;
+/// Low 24-bit generation mask kept inside synthetic per-lotus-orb `InstanceKey` generations.
+const LOTUS_ORB_GENERATION_MASK: u32 = (1_u32 << 24) - 1;
 
 // Overlay slots 0..=2 belong to CastBindings gestures (Default, Absolute, Attack);
 // slot 3 belongs to ACT_DOTA_CONSTANT_LAYER.
@@ -222,6 +240,8 @@ pub struct ActorRig {
     pub hitboxes: Option<Arc<Hitboxes>>,
     pub wearables: Vec<WearableSpec>,
     pub portrait: Option<PortraitSpec>,
+    /// Authored bind-pose local `[x, y, z]` offsets of Lotus Pool `mango1..mango6` flower slots.
+    pub lotus_orb_slots: Vec<[f32; 3]>,
 }
 
 impl ActorRig {
@@ -2146,17 +2166,74 @@ fn push_staged_actor_draws(
     true
 }
 
+struct PropAnim {
+    prop_key: String,
+    instance_key: InstanceKey,
+    animator: Animator<'static>,
+    program_revision: u64,
+    started: bool,
+}
+
+impl PropAnim {
+    fn new(prop_key: String, instance_key: InstanceKey, rig: &ActorRig) -> Self {
+        Self {
+            prop_key,
+            instance_key,
+            animator: Animator::new_shared(Arc::clone(&rig.graph)),
+            program_revision: 1,
+            started: false,
+        }
+    }
+
+    fn ensure_idle(&mut self, rig: &ActorRig, at: GameTime) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        let selection = if let Some(idle) = rig.activities.idle {
+            Selection::Activity(idle, &[])
+        } else if let Some((seq, _)) = rig.graph.sequences().next() {
+            Selection::Named(seq)
+        } else {
+            return;
+        };
+        let key = draw_key(
+            EntityId::new(self.instance_key.slot, self.instance_key.generation),
+            0,
+            1,
+        );
+        let intent = AnimIntent {
+            selection,
+            phase: Phase::Rest,
+            key,
+            timing: Timing {
+                at,
+                age: Age::ZERO,
+                rate: Rate::NORMAL,
+            },
+        };
+        if self.animator.start(Slot::Base, intent).is_ok() {
+            self.program_revision = self.program_revision.wrapping_add(1);
+        }
+    }
+}
+
 /// CPU actor stage owning shared per-template `ActorRig`s and `EntityId`-keyed GPU `Animator`s.
 #[derive(Default)]
 pub struct Cast {
     rigs: BTreeMap<Look, ActorRig>,
+    prop_rigs: BTreeMap<String, ActorRig>,
     forms: Forms,
     anims: BTreeMap<EntityId, ActorAnim>,
+    prop_anims: BTreeMap<InstanceKey, PropAnim>,
     unit_meta: BTreeMap<EntityId, CorpseUnitMeta>,
     corpses: BTreeMap<EntityId, CorpseState>,
     last_observed_epoch: Option<u64>,
     last_observed_time: Option<GameTime>,
     attempted: BTreeSet<Look>,
+    attempted_props: BTreeSet<String>,
+    lotus_orb_slots: Vec<[f32; 3]>,
+    wisdom_shrine_ready: bool,
     last_residency_version: u64,
     rigs_built: u64,
     actors_capped: u64,
@@ -2173,24 +2250,50 @@ impl Cast {
 
     pub fn reset(&mut self) {
         self.rigs.clear();
+        self.prop_rigs.clear();
         self.anims.clear();
+        self.prop_anims.clear();
         self.unit_meta.clear();
         self.corpses.clear();
         self.last_observed_epoch = None;
         self.last_observed_time = None;
         self.attempted.clear();
+        self.attempted_props.clear();
+        self.lotus_orb_slots.clear();
+        self.wisdom_shrine_ready = false;
         self.last_residency_version = 0;
         self.actors_capped = 0;
         self.pose_errors = 0;
         self.pick_errors = 0;
     }
 
+    /// Cached local `[x, y, z]` offsets of the six `mango1..mango6` Healing Lotus flower slots
+    /// extracted from `fountain_of_life_update.vmdl`.
+    #[must_use]
+    pub fn lotus_orb_slots(&self) -> &[[f32; 3]] {
+        &self.lotus_orb_slots
+    }
+
+    /// Extract and cache `mango1..mango6` Healing Lotus flower slots from `model` while its vertex
+    /// buffers are resident, so subsequent CPU blob release never loses the authored positions.
+    pub(crate) fn capture_lotus_orb_slots(&mut self, model: &Model) {
+        if !self.lotus_orb_slots.is_empty() {
+            return;
+        }
+        let slots = extract_lotus_orb_slots(model);
+        if slots.len() == LOTUS_POOL_ORB_MESH_NAMES.len() {
+            self.lotus_orb_slots = slots;
+        }
+    }
+
     /// Clear per-match entity pose animators while retaining already-warmed `ActorRig`s
     /// across match transitions so commit frames incur zero rig re-parsing.
     pub fn reset_match_entities(&mut self) {
         self.anims.clear();
+        self.prop_anims.clear();
         self.unit_meta.clear();
         self.corpses.clear();
+        self.wisdom_shrine_ready = false;
         self.last_observed_epoch = None;
         self.last_observed_time = None;
         self.actors_capped = 0;
@@ -2515,19 +2618,30 @@ impl Cast {
         &'a self,
         combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
     ) -> impl Iterator<Item = &'a str> {
-        self.rigs.iter().flat_map(|(look, rig)| {
+        let unit_attached = self.rigs.iter().flat_map(|(look, rig)| {
             let meta = combat_meta_of(look.template, combat_meta);
             let classed = meta.map_or(&[][..], |meta| &meta.windup_particles);
             let worn = rig.worn.iter().map(|worn| &worn.system);
             let own = rig.attack_particles.iter();
             own.chain(classed).chain(worn).map(String::as_str)
-        })
+        });
+        let prop_attached = self
+            .prop_rigs
+            .values()
+            .flat_map(|rig| rig.worn.iter().map(|worn| worn.system.as_str()));
+        let shrine_ready = self
+            .wisdom_shrine_ready
+            .then_some(RUNE_WISDOM_PARTICLE)
+            .into_iter();
+        unit_attached.chain(prop_attached).chain(shrine_ready)
     }
 
-    /// Iterate all currently staged live and dying actors with their `Animator<'static>` and
-    /// staged wearable merge bindings for `Renderer::set_animation_with_wearables`.
+    /// Iterate all currently staged live and dying actors (plus animated world props: runes,
+    /// dropped items, and Lotus Pool orbs) with their `Animator<'static>` and staged wearable
+    /// merge bindings for `Renderer::set_animation_with_wearables`.
     pub fn animated_actors(&self) -> impl Iterator<Item = LiveAnimatedActor<'_>> {
-        self.anims
+        let units_and_corpses = self
+            .anims
             .values()
             .chain(self.corpses.values().filter_map(|c| c.anim.as_ref()))
             .filter_map(|anim| {
@@ -2539,7 +2653,18 @@ impl Cast {
                     rig,
                     staged_wearables: &anim.staged_wearables,
                 })
+            });
+        let props = self.prop_anims.values().filter_map(|anim| {
+            let rig = self.prop_rigs.get(&anim.prop_key)?;
+            Some(LiveAnimatedActor {
+                instance_key: anim.instance_key,
+                program_revision: anim.program_revision,
+                animator: &anim.animator,
+                rig,
+                staged_wearables: &[],
             })
+        });
+        units_and_corpses.chain(props)
     }
 
     /// Resolve the currently inspected hero's live rig and cooked portrait framing for `<DOTAPortrait>`.
@@ -2574,11 +2699,184 @@ impl Cast {
             .map(|(look, rig)| (look.template, rig))
     }
 
-    /// The same, and after them those of what units turn into for a while.
-    pub fn every_rig(&self) -> impl Iterator<Item = (UnitTemplateId, &ActorRig)> {
-        let forms = self.rigs.iter().filter(|(look, _)| look.form.is_some());
-        let forms = forms.map(|(look, rig)| (look.template, rig));
-        self.ordered_rigs().chain(forms)
+    /// The same, and after them those of what units turn into for a while plus world prop rigs
+    /// (runes, dropped loot, and Lotus Pool props).
+    pub fn every_rig(&self) -> impl Iterator<Item = (Option<UnitTemplateId>, &ActorRig)> {
+        let plain = self.ordered_rigs().map(|(tpl, rig)| (Some(tpl), rig));
+        let forms = self
+            .rigs
+            .iter()
+            .filter(|(look, _)| look.form.is_some())
+            .map(|(look, rig)| (Some(look.template), rig));
+        let props = self.prop_rigs.values().map(|rig| (None, rig));
+        plain.chain(forms).chain(props)
+    }
+
+    /// Look up a hydrated world-prop rig by its canonical `BootDescriptor::appearances` name.
+    #[must_use]
+    pub fn prop_rig(&self, name: &str) -> Option<&ActorRig> {
+        self.prop_rigs.get(name)
+    }
+
+    /// Canonical `BootDescriptor::appearances` key for a ground rune of `kind`.
+    #[must_use]
+    pub fn rune_prop_key(kind: RuneKind) -> &'static str {
+        match kind {
+            RuneKind::Water => "world_rune/water",
+            RuneKind::Bounty => "world_rune/bounty",
+            RuneKind::Haste => "world_rune/haste",
+            RuneKind::AmplifyDamage => "world_rune/doubledamage",
+            RuneKind::Arcane => "world_rune/arcane",
+            RuneKind::Regeneration => "world_rune/regeneration",
+            RuneKind::Illusion => "world_rune/illusion",
+            RuneKind::Invisibility => "world_rune/invisibility",
+            RuneKind::Shield => "world_rune/shield",
+        }
+    }
+
+    /// Stock Dota 2 ambient `.vpcf` path for a ground rune of `kind`.
+    #[must_use]
+    pub fn rune_particle(kind: RuneKind) -> &'static str {
+        match kind {
+            RuneKind::Water => RUNE_WATER_PARTICLE,
+            RuneKind::Bounty => RUNE_BOUNTY_PARTICLE,
+            RuneKind::Haste => RUNE_HASTE_PARTICLE,
+            RuneKind::AmplifyDamage => RUNE_DOUBLE_DAMAGE_PARTICLE,
+            RuneKind::Arcane => RUNE_ARCANE_PARTICLE,
+            RuneKind::Regeneration => RUNE_REGENERATION_PARTICLE,
+            RuneKind::Illusion => RUNE_ILLUSION_PARTICLE,
+            RuneKind::Invisibility => RUNE_INVISIBILITY_PARTICLE,
+            RuneKind::Shield => RUNE_SHIELD_PARTICLE,
+        }
+    }
+
+    pub(crate) fn resolve_loot_prop_key(
+        item: ItemId,
+        has: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if let Some(def) = dotaoss_core::item_def(item) {
+            let exact = format!("{WORLD_LOOT_APPEARANCE_PREFIX}{}", def.key);
+            if has(&exact) {
+                return Some(exact);
+            }
+            if def.key.starts_with("item_recipe_") && has(WORLD_LOOT_RECIPE_APPEARANCE) {
+                return Some(WORLD_LOOT_RECIPE_APPEARANCE.to_owned());
+            }
+        }
+        if dotaoss_core::is_neutral_item(item) && has(WORLD_LOOT_NEUTRAL_APPEARANCE) {
+            return Some(WORLD_LOOT_NEUTRAL_APPEARANCE.to_owned());
+        }
+        has(WORLD_LOOT_DEFAULT_APPEARANCE).then(|| WORLD_LOOT_DEFAULT_APPEARANCE.to_owned())
+    }
+
+    /// Resolve the hydrated world-prop appearance key for a dropped item on the ground.
+    #[must_use]
+    pub fn loot_prop_key(&self, item: ItemId) -> Option<String> {
+        Self::resolve_loot_prop_key(item, |name| self.prop_rigs.contains_key(name))
+    }
+
+    /// Resolve the ambient `.vpcf` particle path for a dropped item from its cooked `WornEffect`
+    /// (falling back to `DROPPED_ITEM_PARTICLE`).
+    #[must_use]
+    pub fn loot_particle(&self, item: ItemId) -> String {
+        if let Some(key) = self.loot_prop_key(item)
+            && let Some(rig) = self.prop_rigs.get(&key)
+            && let Some(worn) = rig.worn.first()
+        {
+            return worn
+                .system
+                .strip_suffix("_c")
+                .unwrap_or(&worn.system)
+                .to_owned();
+        }
+        DROPPED_ITEM_PARTICLE.to_owned()
+    }
+
+    /// Build world-prop rigs strictly on demand for runes, dropped loot, Lotus Pool orbs/basins,
+    /// and ready Wisdom Shrines actually present in `frame`, avoiding upfront GPU residency bloat.
+    fn sync_prop_rigs(
+        &mut self,
+        hydrated: &mut Hydrated,
+        app: &ClientApp<Session>,
+        frame: &WorldFrame<'_>,
+    ) -> bool {
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return false;
+        };
+        let mut needed: BTreeSet<String> = BTreeSet::new();
+        for rune in frame.runes() {
+            needed.insert(Self::rune_prop_key(rune.kind).to_owned());
+        }
+        for drop in frame.loot() {
+            if let Some(key) = Self::resolve_loot_prop_key(drop.item, |name| {
+                app.appearance_key_by_name(name).is_some()
+            }) {
+                needed.insert(key);
+            }
+        }
+        for pool in frame.pools() {
+            if pool.lotuses > 0 {
+                needed.insert(WORLD_LOTUS_ORB_APPEARANCE.to_owned());
+                needed.insert(WORLD_LOTUS_POOL_APPEARANCE.to_owned());
+            } else if frame.map_id() != dotaoss_core::DOTA_ID
+                && frame.units().all(|u| {
+                    u.observation().id != pool.id || u.observation().kind != UnitKind::LotusPool
+                })
+            {
+                needed.insert(WORLD_LOTUS_POOL_APPEARANCE.to_owned());
+            }
+        }
+        let ready_shrine = frame.units().any(|u| {
+            let obs = u.observation();
+            obs.kind == UnitKind::Shrine && obs.objective_ready.is_some_and(|r| r.radiant || r.dire)
+        });
+        let mut added = ready_shrine && !self.wisdom_shrine_ready;
+        self.wisdom_shrine_ready = ready_shrine;
+        for name in needed {
+            if self.attempted_props.contains(&name) {
+                continue;
+            }
+            let chosen_key = app.appearance_key_by_name(&name);
+            if self
+                .prop_rigs
+                .get(&name)
+                .is_some_and(|existing| existing.appearance_key == chosen_key)
+            {
+                continue;
+            }
+            let Some(AssetState::Ready(appearance)) = chosen_key.map(|k| assets.get(k)) else {
+                continue;
+            };
+            let Some(model_key) = pack.key(appearance.base.model) else {
+                self.attempted_props.insert(name);
+                continue;
+            };
+            if !matches!(assets.get(model_key), AssetState::Ready(_)) {
+                continue;
+            }
+            self.attempted_props.insert(name.clone());
+            let Some(mut rig) = build_prop_rig(hydrated, pack, assets, appearance, chosen_key)
+            else {
+                continue;
+            };
+            if name == WORLD_LOTUS_POOL_APPEARANCE {
+                if !rig.lotus_orb_slots.is_empty() {
+                    if self.lotus_orb_slots.is_empty() {
+                        self.lotus_orb_slots = rig.lotus_orb_slots.clone();
+                    }
+                } else if !self.lotus_orb_slots.is_empty() {
+                    rig.lotus_orb_slots = self.lotus_orb_slots.clone();
+                } else {
+                    tracing::warn!(
+                        "Lotus Pool model is missing authored mango1..mango6 flower slots; lotus orbs will not be placed"
+                    );
+                }
+            }
+            self.rigs_built += 1;
+            self.prop_rigs.insert(name, rig);
+            added = true;
+        }
+        added
     }
 
     fn try_build_and_insert_rig(
@@ -2714,9 +3012,10 @@ impl Cast {
         let version = app.residency_version();
         if version != self.last_residency_version {
             self.attempted.clear();
+            self.attempted_props.clear();
             self.last_residency_version = version;
         }
-        let mut added = false;
+        let mut added = self.sync_prop_rigs(hydrated, app, frame);
         // Stage hero templates first so heroes (and wearables) always come before creeps/structures.
         for heroes_only in [true, false] {
             for unit in frame.units() {
@@ -2781,6 +3080,7 @@ impl Cast {
         let version = app.residency_version();
         if version != self.last_residency_version {
             self.attempted.clear();
+            self.attempted_props.clear();
             self.last_residency_version = version;
         }
         let mut added = false;
@@ -3033,6 +3333,176 @@ impl Cast {
         }
 
         self.anims.retain(|id, _| active_entities.contains(id));
+
+        // Stage 3D world props: visible runes, dropped ground items, and Lotus Pool orbs.
+        let loot_keys: Vec<Option<String>> = frame
+            .loot()
+            .iter()
+            .map(|loot| self.loot_prop_key(loot.item))
+            .collect();
+        let mut active_props: BTreeSet<InstanceKey> = BTreeSet::new();
+        let prop_rigs = &self.prop_rigs;
+        let prop_anims = &mut self.prop_anims;
+        let actors_capped = &mut self.actors_capped;
+        let mut stage_prop = |prop_key: &str,
+                              instance_key: InstanceKey,
+                              pos: Vec2,
+                              z_raw: i32,
+                              facing_brads: u16,
+                              scale_mul: f32| {
+            let Some(rig) = prop_rigs.get(prop_key) else {
+                return;
+            };
+            let base_count = per_model_counts.entry((rig.model, rig.skin)).or_insert(0);
+            if *base_count >= UNIT_MODEL_POOL_CAPACITY {
+                *actors_capped = actors_capped.saturating_add(1);
+                return;
+            }
+            *base_count += 1;
+            active_props.insert(instance_key);
+            let anim = prop_anims
+                .entry(instance_key)
+                .or_insert_with(|| PropAnim::new(prop_key.to_owned(), instance_key, rig));
+            if anim.prop_key != prop_key {
+                *anim = PropAnim::new(prop_key.to_owned(), instance_key, rig);
+            }
+            anim.ensure_idle(rig, at);
+            let bt = BracketTransform {
+                xy: [pos.x.raw, pos.y.raw],
+                facing: facing_brads,
+            };
+            let mut transform = DrawTransform::IDENTITY;
+            transform.origin[2] = z_raw;
+            transform.scale = rig.scale * scale_mul;
+            let base_bones = u16::try_from(rig.bone_count).unwrap_or(u16::MAX);
+            let base_digest = animator_digest(rig.model, base_bones, &anim.animator, at);
+            actors.push(ActorDraw {
+                draw_key: DrawKey {
+                    pass: DrawPass::Opaque,
+                    variant: rig.skin,
+                    material_key: ResidencyKey::ZERO,
+                    mesh_key: ResidencyKey::from_link(rig.model),
+                    instance_key,
+                    part: 0,
+                },
+                model: rig.model,
+                skin: rig.skin,
+                is_hero: false,
+                offscreen: false,
+                bracket: [bt, bt],
+                instance: Instance {
+                    from: transform,
+                    to: transform,
+                    radius: 128,
+                    tint: [1.0; 4],
+                    cut: None,
+                },
+                bone_count: base_bones,
+                anim_digest: base_digest,
+                face: Vec::new(),
+            });
+        };
+
+        for rune in frame.runes() {
+            let key = InstanceKey {
+                slot: rune.id.index(),
+                generation: rune.id.generation(),
+            };
+            let z = terrain.height_at(rune.pos).raw;
+            stage_prop(Self::rune_prop_key(rune.kind), key, rune.pos, z, 0, 1.0);
+        }
+
+        for (loot, prop_key) in frame.loot().iter().zip(&loot_keys) {
+            let Some(prop_key) = prop_key.as_deref() else {
+                continue;
+            };
+            let key = InstanceKey {
+                slot: loot.id.index(),
+                generation: loot.id.generation(),
+            };
+            let z = terrain.height_at(loot.pos).raw;
+            stage_prop(prop_key, key, loot.pos, z, 0, 1.0);
+        }
+
+        let pool_slots: Vec<[f32; 3]> = if !self.lotus_orb_slots.is_empty() {
+            self.lotus_orb_slots.clone()
+        } else {
+            self.prop_rigs
+                .get(WORLD_LOTUS_POOL_APPEARANCE)
+                .map(|rig| rig.lotus_orb_slots.clone())
+                .unwrap_or_default()
+        };
+        let map_draws_lotus_pools = frame.map_id() == dotaoss_core::DOTA_ID;
+        for pool in frame.pools() {
+            let Some(pool_unit) = frame.unit(pool.id) else {
+                continue;
+            };
+            let pool_tf = pool_unit.transform();
+            let pool_pos = Vec2 {
+                x: Fixed { raw: pool_tf.xy[0] },
+                y: Fixed { raw: pool_tf.xy[1] },
+            };
+            let pool_z = pool_unit.elevation(terrain).raw;
+            if !map_draws_lotus_pools && !active_entities.contains(&pool.id) {
+                let pool_key = InstanceKey {
+                    slot: pool.id.index(),
+                    generation: LOTUS_ORB_INSTANCE_TAG
+                        | (pool.id.generation() & LOTUS_ORB_GENERATION_MASK),
+                };
+                stage_prop(
+                    WORLD_LOTUS_POOL_APPEARANCE,
+                    pool_key,
+                    pool_pos,
+                    pool_z,
+                    pool_tf.facing,
+                    1.0,
+                );
+            }
+            if pool_slots.is_empty() {
+                continue;
+            }
+            let pool_yaw = (pool_tf.facing as f32) * (core::f32::consts::TAU / 65536.0);
+            let (sin_y, cos_y) = (libm::sinf(pool_yaw), libm::cosf(pool_yaw));
+            let count = usize::from(pool.lotuses);
+            for idx in 0..count {
+                let slot = pool_slots[idx % pool_slots.len()];
+                let dx = slot[0] * cos_y - slot[1] * sin_y;
+                let dy = slot[0] * sin_y + slot[1] * cos_y;
+                let orb_pos = Vec2 {
+                    x: Fixed {
+                        raw: pool_pos
+                            .x
+                            .raw
+                            .saturating_add(libm::roundf(dx * 65536.0) as i32),
+                    },
+                    y: Fixed {
+                        raw: pool_pos
+                            .y
+                            .raw
+                            .saturating_add(libm::roundf(dy * 65536.0) as i32),
+                    },
+                };
+                let orb_z = pool_z.saturating_add(libm::roundf(slot[2] * 65536.0) as i32);
+                let orb_key = InstanceKey {
+                    slot: pool.id.index(),
+                    generation: LOTUS_ORB_INSTANCE_TAG
+                        | (((idx as u32) + 1) << 24)
+                        | (pool.id.generation() & LOTUS_ORB_GENERATION_MASK),
+                };
+                let facing = ((libm::atan2f(dy, dx).rem_euclid(core::f32::consts::TAU))
+                    * (65536.0 / core::f32::consts::TAU)) as u16;
+                stage_prop(
+                    WORLD_LOTUS_ORB_APPEARANCE,
+                    orb_key,
+                    orb_pos,
+                    orb_z,
+                    facing,
+                    1.0,
+                );
+            }
+        }
+        self.prop_anims.retain(|key, _| active_props.contains(key));
+
         actors.sort_by_key(|a| a.draw_key);
         actors
     }
@@ -3110,6 +3580,26 @@ impl Cast {
                     .unwrap_or_else(|| (radius.raw >> 16).saturating_mul(2).max(1));
                 picker.consider_bounds(obs.id, z, radius, Fixed::from_int(cooked_h));
             }
+        }
+        for rune in frame.runes() {
+            picker.consider_pickup(
+                rune.id,
+                PickupKind::Rune,
+                rune.pos,
+                terrain.height_at(rune.pos),
+                Fixed::from_int(RUNE_PICK_RADIUS),
+                Fixed::from_int(RUNE_PICK_HEIGHT),
+            );
+        }
+        for loot in frame.loot() {
+            picker.consider_pickup(
+                loot.id,
+                PickupKind::Loot,
+                loot.pos,
+                terrain.height_at(loot.pos),
+                Fixed::from_int(LOOT_PICK_RADIUS),
+                Fixed::from_int(LOOT_PICK_HEIGHT),
+            );
         }
     }
 }
@@ -4208,7 +4698,102 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         hitboxes,
         wearables,
         portrait,
+        lotus_orb_slots: Vec::new(),
     })
+}
+
+/// Build an immutable CPU rig for a world prop appearance (rune, dropped item, or Lotus Pool prop).
+fn build_prop_rig(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    appearance: &Appearance,
+    appearance_key: Option<AssetKey<Appearance>>,
+) -> Option<ActorRig> {
+    let model_key = pack.key(appearance.base.model)?;
+    let AssetState::Ready(model) = assets.get(model_key) else {
+        return None;
+    };
+    let graph = hydrate::sequence_graph(hydrated, pack, assets, model)?;
+    let lod = model.levels().next()?;
+    let scale = appearance.scale.q16() as f32 / 65536.0;
+    let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
+    let (cast_bindings, leap_activities, attack_binding) =
+        build_cooked_bindings(&graph, &appearance.anim, None);
+    let activities = StandardActivities::resolve(&graph);
+    let bounds_height = model_top_height(model, lod, scale);
+    Some(ActorRig {
+        appearance_key,
+        model: appearance.base.model,
+        skin: appearance.base.skin,
+        is_hero: false,
+        scale,
+        lift: 0.0,
+        bounds_height,
+        graph,
+        bone_count: model.bones.len(),
+        activities,
+        cast_bindings,
+        leap_activities,
+        attack_binding,
+        attack_particles: BTreeSet::new(),
+        worn: worn_systems(appearance),
+        pick_mesh: None,
+        hitboxes,
+        wearables: Vec::new(),
+        portrait: None,
+        lotus_orb_slots: extract_lotus_orb_slots(model),
+    })
+}
+
+/// Extract the six authored Healing Lotus flower placement coordinates (`mango1..mango6` meshes)
+/// directly from `fountain_of_life_update.vmdl`.
+fn extract_lotus_orb_slots(model: &Model) -> Vec<[f32; 3]> {
+    let Some(lod) = model.levels().next() else {
+        return Vec::new();
+    };
+    let mut from_meshes = Vec::with_capacity(LOTUS_POOL_ORB_MESH_NAMES.len());
+    for mesh_name in LOTUS_POOL_ORB_MESH_NAMES {
+        let Some(mesh) = model.visible(lod, u64::MAX).find(|m| m.name == mesh_name) else {
+            continue;
+        };
+        let mut sum_x = 0.0_f64;
+        let mut sum_y = 0.0_f64;
+        let mut min_z = f32::INFINITY;
+        let mut count = 0_u64;
+        for vb in &mesh.buffers {
+            match &vb.positions {
+                gemdota2_assets::model::Positions::Compact(pts) => {
+                    for p in pts.as_slice() {
+                        sum_x += f64::from(p[0]) / 65536.0;
+                        sum_y += f64::from(p[1]) / 65536.0;
+                        min_z = min_z.min(p[2] as f32 / 65536.0);
+                        count += 1;
+                    }
+                }
+                gemdota2_assets::model::Positions::Wide(pts) => {
+                    for p in pts.as_slice() {
+                        sum_x += p[0] as f64 / 65536.0;
+                        sum_y += p[1] as f64 / 65536.0;
+                        min_z = min_z.min(p[2] as f32 / 65536.0);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        if count > 0 && min_z.is_finite() {
+            from_meshes.push([
+                (sum_x / count as f64) as f32,
+                (sum_y / count as f64) as f32,
+                min_z,
+            ]);
+        }
+    }
+    if from_meshes.len() == LOTUS_POOL_ORB_MESH_NAMES.len() {
+        from_meshes
+    } else {
+        Vec::new()
+    }
 }
 
 /// Derive the scaled world-space upper Z extent of `model` directly from its cooked LOD vertex
@@ -4490,6 +5075,7 @@ mod bonemerge_tests {
             hitboxes: None,
             wearables: Vec::new(),
             portrait: None,
+            lotus_orb_slots: Vec::new(),
             graph: Arc::clone(&graph),
         };
 
@@ -4633,5 +5219,80 @@ mod bonemerge_tests {
             .err()
             .expect("short mimic row must error");
         assert_eq!(short_mimic.line, 1);
+    }
+
+    #[test]
+    fn extract_lotus_orb_slots_reads_lod0_mango_meshes_without_bone_fallback() {
+        use gemdota2_assets::{
+            BulkSlice,
+            model::{Bone, Mesh, Positions, VertexBuffer},
+        };
+
+        let bones: Vec<Bone> = ["A", "B", "C", "D", "E", "F"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, letter)| Bone {
+                name: format!("consumable{letter}_0"),
+                parent: None,
+                position: [191.0, i as f32, 36.1],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                flags: 0,
+            })
+            .collect();
+        let meshes: Vec<Mesh> = LOTUS_POOL_ORB_MESH_NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, &name)| {
+                let x = (192 + i as i32) << 16;
+                let y = (i as i32 * 10) << 16;
+                let z_lo = 122_i32 << 16;
+                let z_hi = 150_i32 << 16;
+                Mesh {
+                    name: name.to_owned(),
+                    lod_mask: 1u64 << 0,
+                    group_mask: 1u64 << (i + 1),
+                    bindings: Vec::new(),
+                    buffers: vec![VertexBuffer {
+                        positions: Positions::Compact(BulkSlice::from_slice(&[
+                            [x, y, z_lo],
+                            [x, y, z_hi],
+                        ])),
+                        normals: BulkSlice::empty(),
+                        tangents: BulkSlice::empty(),
+                        attributes: Vec::new(),
+                        skin: BulkSlice::empty(),
+                        secondary: BulkSlice::empty(),
+                    }],
+                    primitives: Vec::new(),
+                    hitboxes: Vec::new(),
+                    face: None,
+                }
+            })
+            .collect();
+        let mut model = Model {
+            source: None,
+            bones,
+            attachments: Vec::new(),
+            groups: Vec::new(),
+            default_mask: 1,
+            skins: Vec::new(),
+            switch_distances: Vec::new(),
+            meshes,
+            cloth: None,
+        };
+
+        let slots = extract_lotus_orb_slots(&model);
+        assert_eq!(slots.len(), 6);
+        for (i, slot) in slots.iter().enumerate() {
+            assert!((slot[0] - (192 + i) as f32).abs() < 0.01);
+            assert!((slot[1] - (i * 10) as f32).abs() < 0.01);
+            assert!((slot[2] - 122.0).abs() < 0.01);
+        }
+
+        // Once vertex bulk is released, extraction must return empty rather than silently
+        // falling back to stem-root bones at z = 36.1.
+        let _ = model.release_blobs();
+        assert!(extract_lotus_orb_slots(&model).is_empty());
     }
 }

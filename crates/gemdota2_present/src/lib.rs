@@ -3441,7 +3441,9 @@ impl GpuScene {
         let actor_cap = budget.remaining_bytes.min(32 << 20);
         let mut actor_used_bytes = 0_u64;
         for (tpl, rig) in client.cast().every_rig() {
-            if !client.is_template_planned_for_pending(tpl) {
+            if let Some(tpl) = tpl
+                && !client.is_template_planned_for_pending(tpl)
+            {
                 continue;
             }
             let needs_base = !self.actor_models.contains_key(&(rig.model, rig.skin))

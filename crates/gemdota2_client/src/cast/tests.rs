@@ -147,6 +147,7 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         hitboxes: None,
         wearables: Vec::new(),
         portrait: None,
+        lotus_orb_slots: Vec::new(),
         graph: Arc::clone(&graph),
     };
     let look = Look::plain(UnitTemplateId(0));

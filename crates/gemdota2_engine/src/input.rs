@@ -302,6 +302,8 @@ pub enum Action {
     SwitchWard(ItemSlot),
     /// Lay an item on the ground, or hand it to a unit.
     Put(ItemSlot, Target),
+    /// Pick up a rune or item lying on the ground.
+    Take(EntityId),
     /// Move an item to another slot. What lies there comes back in its place.
     MoveItem(ItemSlot, ItemSlot),
     /// Sell an item, or away from a shop mark it to be sold there, or take the mark off.
@@ -368,6 +370,9 @@ impl Action {
                 slot,
                 target: PutTarget::try_from(target).map_err(|_| InputError::InvalidTarget)?,
             }),
+            Self::Take(target) => unit_order(Order::Take {
+                target: dotaoss_proto::TakeTarget(target),
+            }),
             Self::MoveItem(from, to) => unit_order(Order::Swap { from, to }),
             Self::Sell(slot) => unit_order(Order::Sell { slot }),
             Self::Disassemble(slot) => unit_order(Order::Disassemble { slot }),
@@ -395,7 +400,7 @@ impl Action {
     #[must_use]
     pub fn target(self) -> Option<EntityId> {
         match self {
-            Self::Follow(unit) => Some(unit),
+            Self::Follow(unit) | Self::Take(unit) => Some(unit),
             Self::Attack(target)
             | Self::Cast(_, target)
             | Self::Use(_, target)

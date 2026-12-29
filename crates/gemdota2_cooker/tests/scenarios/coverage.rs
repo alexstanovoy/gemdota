@@ -142,13 +142,16 @@ fn checked_in_particle_coverage_matches_live_install_and_player() {
     for path in gemdota2_assets::constants::SELECTION_PARTICLE_PATHS {
         bound.insert(path.to_owned());
     }
+    for path in gemdota2_assets::constants::WORLD_PARTICLE_PATHS {
+        bound.insert(path.to_owned());
+    }
+    for path in gemdota2_assets::constants::WORLD_PROP_PARTICLE_PATHS {
+        bound.insert(path.to_owned());
+    }
     for path in [
         gemdota2_assets::constants::TOWER_ANTICIPATION_PARTICLE,
         gemdota2_assets::constants::TOWER_ANTICIPATION_DIRE_PARTICLE,
         gemdota2_assets::constants::TREE_FALL_PARTICLE,
-        gemdota2_assets::constants::TOWER_RANGE_PARTICLE,
-        gemdota2_assets::constants::CAMP_BOX_PARTICLE,
-        gemdota2_assets::constants::LAST_HIT_COINS_PARTICLE,
     ] {
         bound.insert(path.to_owned());
     }
@@ -236,8 +239,8 @@ fn checked_in_particle_coverage_matches_live_install_and_player() {
         .expect("live-derived particle coverage must satisfy monotonic ratchet");
     assert_eq!(
         report.rows.len(),
-        2608,
-        "build 7029 tracked particle denominator must stay at 2,608 systems"
+        2618,
+        "tracked particle denominator must stay in sync with coverage/particles.tsv"
     );
     assert!(
         report.count_status(ParticleStatus::UnboundOpen) <= 190,

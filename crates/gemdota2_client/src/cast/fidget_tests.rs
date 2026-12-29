@@ -39,6 +39,7 @@ fn rig(rare: Option<(&'static str, &'static str, u32, bool)>) -> ActorRig {
         hitboxes: None,
         wearables: Vec::new(),
         portrait: None,
+        lotus_orb_slots: Vec::new(),
         graph,
     }
 }

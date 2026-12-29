@@ -16,6 +16,7 @@ mod films;
 pub mod fog;
 pub mod forms;
 mod frame;
+pub use frame::collect_world_prop_effects;
 pub mod hud;
 pub mod hydrate;
 pub mod input;
@@ -1031,6 +1032,26 @@ impl Client {
             .is_some_and(gemdota2_assets::Assets::has_pending_repacks);
         if consumed_slots.is_empty() && !has_pending_repacks {
             return 0;
+        }
+        // Capture authored `mango1..mango6` Lotus Pool flower positions while vertex bulk is
+        // still resident in case the static map uploads and releases the pool model before the
+        // first lotus grows.
+        if self.cast.lotus_orb_slots().is_empty()
+            && let (Some(pack), Some(assets)) =
+                (self.session.app().pack(), self.session.app().assets())
+        {
+            for &slot in &consumed_slots {
+                if let Some(id) = pack.entry_id(slot)
+                    && id.kind() == gemdota2_assets::Kind::Model
+                    && let Some(key) = pack.key(Link::<Model>::from_digest(id.digest()))
+                    && let AssetState::Ready(model) = assets.get(key)
+                {
+                    self.cast.capture_lotus_orb_slots(model);
+                    if !self.cast.lotus_orb_slots().is_empty() {
+                        break;
+                    }
+                }
+            }
         }
         let before = self
             .session
@@ -5557,6 +5578,37 @@ impl Client {
                             }
                             _ => {}
                         }
+                    }
+                }
+                for rune in frame.runes() {
+                    changed |= self
+                        .requested_templates
+                        .insert(cast::Cast::rune_prop_key(rune.kind).to_owned());
+                }
+                for drop in frame.loot() {
+                    if let Some(key) = cast::Cast::resolve_loot_prop_key(drop.item, |name| {
+                        self.session.app().appearance_key_by_name(name).is_some()
+                    }) {
+                        changed |= self.requested_templates.insert(key);
+                    }
+                }
+                for pool in frame.pools() {
+                    if pool.lotuses > 0 {
+                        changed |= self.requested_templates.insert(
+                            gemdota2_assets::constants::WORLD_LOTUS_ORB_APPEARANCE.to_owned(),
+                        );
+                        changed |= self.requested_templates.insert(
+                            gemdota2_assets::constants::WORLD_LOTUS_POOL_APPEARANCE.to_owned(),
+                        );
+                    } else if frame.map_id() != dotaoss_core::DOTA_ID
+                        && frame.units().all(|u| {
+                            u.observation().id != pool.id
+                                || u.observation().kind != dotaoss_proto::UnitKind::LotusPool
+                        })
+                    {
+                        changed |= self.requested_templates.insert(
+                            gemdota2_assets::constants::WORLD_LOTUS_POOL_APPEARANCE.to_owned(),
+                        );
                     }
                 }
                 for player in frame.players() {

@@ -340,6 +340,7 @@ pub struct Picker<'f, 'w> {
     point: [i64; 2],
     end: Vector,
     nearest: Option<(u64, EntityId)>,
+    nearest_pickup: Option<(u64, EntityId, PickupKind)>,
     active_unit: Option<EntityId>,
 }
 
@@ -368,6 +369,7 @@ impl<'w> WorldFrame<'w> {
             point,
             end,
             nearest: None,
+            nearest_pickup: None,
             active_unit: None,
         })
     }
@@ -439,6 +441,9 @@ impl Picker<'_, '_> {
     }
 
     pub fn attack(&self) -> Result<Input, PickError> {
+        if let Some(pickup) = self.pickup() {
+            return Ok(pickup.attack());
+        }
         if let Some(hit) = self.hit() {
             return Ok(hit.attack());
         }
@@ -471,22 +476,28 @@ impl Picker<'_, '_> {
             .map(|u| u.observation())
             .filter(|u| self.frame.unit_controllable_by(u, seat))
             .or_else(|| self.frame.hero(seat).map(|h| h.observation()));
-        if let Some(actor) = actor
-            && let Some(hit) = self.hit()
+        let Some(actor) = actor else {
+            return Err(PickError::NoHero);
+        };
+        if let Some(pickup) = self.pickup() {
+            return Ok(pickup.take());
+        }
+        if let Some(hit) = self.hit()
             && hit.id != actor.id
         {
             let target = self
                 .frame
                 .unit(hit.id)
                 .expect("picker retains its immutable cut");
+            if target.observation().kind == dotaoss_proto::UnitKind::LotusPool {
+                return Ok(Input::Play(hit.stamp, Action::Follow(hit.id)));
+            }
             if target.observation().team != actor.team || allies == AllyClick::FollowOrDeny {
                 return Ok(hit.attack());
             }
             if allies == AllyClick::Follow {
                 return Ok(Input::Play(hit.stamp, Action::Follow(hit.id)));
             }
-        } else if actor.is_none() {
-            return Err(PickError::NoHero);
         }
         Ok(Input::Play(
             self.frame.presented(),
@@ -590,6 +601,33 @@ impl Picker<'_, '_> {
         }
     }
 
+    /// World-space bounding box picking for visible ground runes and dropped items.
+    pub fn consider_pickup(
+        &mut self,
+        id: EntityId,
+        kind: PickupKind,
+        pos: Vec2,
+        height: Fixed,
+        radius: Fixed,
+        vertical_extent: Fixed,
+    ) {
+        let origin = [pos.x.raw, pos.y.raw, height.raw].map(i64::from);
+        let r = i64::from(radius.raw.max(32 << 16));
+        let h = i64::from(vertical_extent.raw.max(48 << 16));
+        let corners = [[-r, -r, 0], [r, r, h]];
+        let local_eye = sub(self.camera.eye.0, origin);
+        let local_end = sub(self.end, origin);
+        if let Some(depth) = entry(local_eye, local_end, corners) {
+            let hit = (depth, id, kind);
+            if self
+                .nearest_pickup
+                .is_none_or(|(best_depth, best_id, _)| (depth, id) < (best_depth, best_id))
+            {
+                self.nearest_pickup = Some(hit);
+            }
+        }
+    }
+
     fn record_hit(&mut self, id: EntityId, depth: u64) {
         let hit = (depth, id);
         if self.nearest.is_none_or(|nearest| hit < nearest) {
@@ -603,6 +641,53 @@ impl Picker<'_, '_> {
             stamp: self.frame.presented(),
             id,
         })
+    }
+
+    /// Nearest picked ground rune or dropped item, when closer to the camera than any picked unit.
+    pub fn pickup(&self) -> Option<PickedPickup> {
+        let (depth, id, kind) = self.nearest_pickup?;
+        if self
+            .nearest
+            .is_some_and(|(unit_depth, _)| unit_depth <= depth)
+        {
+            return None;
+        }
+        Some(PickedPickup {
+            stamp: self.frame.presented(),
+            id,
+            kind,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickupKind {
+    Rune,
+    Loot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickedPickup {
+    stamp: Presented,
+    id: EntityId,
+    kind: PickupKind,
+}
+
+impl PickedPickup {
+    pub fn id(self) -> EntityId {
+        self.id
+    }
+    pub fn kind(self) -> PickupKind {
+        self.kind
+    }
+    pub fn take(self) -> Input {
+        Input::Play(self.stamp, crate::api::Action::Take(self.id))
+    }
+    pub fn attack(self) -> Input {
+        Input::Play(
+            self.stamp,
+            crate::api::Action::Attack(dotaoss_proto::Target::Unit(self.id)),
+        )
     }
 }
 

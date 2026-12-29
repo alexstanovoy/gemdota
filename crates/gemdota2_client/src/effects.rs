@@ -12,7 +12,7 @@ use dotaoss_proto::{
     Team, UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::{
-    AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, UnitCombatMeta,
+    AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, Trigger, UnitCombatMeta,
     constants::{
         SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA,
         SELECTION_RING_CP2_HERO_FLAG, SELECTION_RING_CP2_NON_HERO_FLAG,
@@ -88,6 +88,8 @@ const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
 /// More than the towers and camps of a map.
 const MAX_ACTIVE_MARKERS: usize = 64;
+/// Bounded simultaneous ambient particles for visible runes, dropped ground items, and Lotus Pools.
+const MAX_ACTIVE_WORLD_PROPS: usize = 128;
 /// Longer than any mark takes to come up: a second and a half for the box of a camp.
 const MARK_SETTLES_MICROS: i64 = 1_600_000;
 const MAX_ACTIVE_BURSTS: usize = 32;
@@ -128,6 +130,10 @@ enum EffectBinding {
     Marker {
         key: (&'static str, u64),
     },
+    /// Ambient particle owned by a visible rune, dropped item, or Lotus Pool.
+    WorldProp {
+        key: (String, u64),
+    },
     /// Of the map, by its number there.
     Ambient {
         source: u32,
@@ -144,6 +150,15 @@ pub struct Marker {
     pub system: &'static str,
     /// Its control points by number.
     pub points: Vec<(u8, [f32; 3])>,
+}
+
+/// An ambient world-prop particle (rune, dropped item, Lotus Pool, or ready Wisdom Shrine) kept
+/// active while the backing world entity remains visible.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldPropEffect {
+    pub key: u64,
+    pub system: String,
+    pub pos: [f32; 3],
 }
 
 /// Active unit selection/hover inputs used to drive stock Dota 7029 selection ring `.vpcf`s.
@@ -168,6 +183,7 @@ pub struct EffectSyncContext<'a> {
     /// What windups have started since the last frame.
     pub cues: Vec<WindupCue>,
     pub markers: Vec<Marker>,
+    pub world_props: Vec<WorldPropEffect>,
     pub view: MapView<'a>,
     /// The trees that came down since the last frame.
     pub falls: Vec<Fall>,
@@ -265,6 +281,11 @@ impl LiveEffect {
     #[must_use]
     pub fn is_marker(&self) -> bool {
         matches!(self.binding, EffectBinding::Marker { .. })
+    }
+
+    #[must_use]
+    pub fn is_world_prop(&self) -> bool {
+        matches!(self.binding, EffectBinding::WorldProp { .. })
     }
 
     /// What of the map it is of.
@@ -482,14 +503,17 @@ pub struct EffectHydrationScope<'a> {
 }
 
 impl EffectHydrationScope<'_> {
-    /// Whether it has what is of an ability or an item. What is of neither belongs to every match.
-    fn has(&self, of: Option<Inflictor>) -> bool {
+    /// Whether it has what is of an ability, item, or unit template. What is of none belongs to
+    /// every match.
+    fn has(&self, of: Option<Inflictor>, on: Trigger, subject: &str) -> bool {
         match of {
             Some(Inflictor::Ability(ability)) => {
                 self.abilities.is_none_or(|some| some.contains(&ability))
             }
             Some(Inflictor::Item(item)) => self.items.is_none_or(|some| some.contains(&item)),
-            Some(Inflictor::MapRule(_)) | None => true,
+            Some(Inflictor::MapRule(_)) => true,
+            None if on == Trigger::Unit => self.units.is_none_or(|some| some.contains(subject)),
+            None => true,
         }
     }
 }
@@ -612,6 +636,14 @@ impl EffectStage {
     }
 
     #[must_use]
+    pub fn active_world_prop_effect_count(&self) -> usize {
+        self.active
+            .iter()
+            .filter(|e| e.is_world_prop() && !e.is_let_go())
+            .count()
+    }
+
+    #[must_use]
     pub fn active_particle_count(&self) -> usize {
         self.active.len()
     }
@@ -655,7 +687,7 @@ impl EffectStage {
         scope: EffectHydrationScope<'_>,
         hydrated: &mut Hydrated,
     ) -> bool {
-        let wanted = |of| scope.has(of);
+        let wanted = |of, on, subject: &str| scope.has(of, on, subject);
         let saw_pending = self.book.read(pack, assets, desc, wanted, hydrated);
         let proj_pending = hydrate::compile_unit_projectiles_scoped(
             pack,
@@ -738,7 +770,9 @@ impl EffectStage {
         &'a self,
         scope: EffectHydrationScope<'a>,
     ) -> impl Iterator<Item = &'a ParticleTree> {
-        let acts = self.book.trees(move |of| scope.has(of));
+        let acts = self
+            .book
+            .trees(move |of, on, subject| scope.has(of, on, subject));
         let projectiles = self
             .unit_projectiles
             .iter()
@@ -789,6 +823,7 @@ impl EffectStage {
             | EffectBinding::CastRange(_)
             | EffectBinding::Aim => (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection),
             EffectBinding::Marker { .. } => (MAX_ACTIVE_MARKERS, LiveEffect::is_marker),
+            EffectBinding::WorldProp { .. } => (MAX_ACTIVE_WORLD_PROPS, LiveEffect::is_world_prop),
             EffectBinding::Ambient { .. } => (MAX_ACTIVE_AMBIENT, LiveEffect::is_ambient),
             EffectBinding::Burst => (MAX_ACTIVE_BURSTS, LiveEffect::is_burst),
         };
@@ -835,6 +870,7 @@ impl EffectStage {
             poses,
             cues,
             markers,
+            world_props,
             view,
             falls,
             pings,
@@ -1078,6 +1114,7 @@ impl EffectStage {
         }
 
         let live_markers = self.sync_markers(&markers, marked_at);
+        let live_world_props = self.sync_world_props(&world_props, marked_at);
         self.start_falls(&falls, terrain);
         self.sync_ambient(
             frame.map(|frame| (view, frame.night())),
@@ -1149,6 +1186,11 @@ impl EffectStage {
                         item.run.let_go(CUT, game_micros);
                     }
                 }
+                EffectBinding::WorldProp { key } => {
+                    if !live_world_props.contains(key) {
+                        item.run.let_go(FADE, game_micros);
+                    }
+                }
                 EffectBinding::Ambient { .. } | EffectBinding::Burst => {}
                 EffectBinding::SelectionFlash { unit_id } => {
                     if let Some(frame) = frame
@@ -1208,6 +1250,36 @@ impl EffectStage {
             .collect()
     }
 
+    /// Keeps world-prop ambient particles (runes, dropped loot, Lotus Pools, ready shrines) alive
+    /// at their world positions and returns the active set so vanished props fade cleanly.
+    fn sync_world_props(
+        &mut self,
+        props: &[WorldPropEffect],
+        at: GameTime,
+    ) -> BTreeSet<(String, u64)> {
+        let mut live = BTreeSet::new();
+        for prop in props {
+            let key = (prop.system.clone(), prop.key);
+            live.insert(key.clone());
+            let place = FxVec3::from_array(prop.pos);
+            let shown = self.active.iter_mut().find(|item| {
+                !item.run.is_let_go
+                    && matches!(&item.binding, EffectBinding::WorldProp { key: own } if *own == key)
+            });
+            if let Some(shown) = shown {
+                shown
+                    .points
+                    .set_transform(CpIndex::ORIGIN, place, Quat::IDENTITY);
+                continue;
+            }
+            let mut points = ControlPoints::default();
+            points.set_transform(CpIndex::ORIGIN, place, Quat::IDENTITY);
+            let binding = EffectBinding::WorldProp { key };
+            self.start_named(&prop.system, at, prop.key, points, binding);
+        }
+        live
+    }
+
     fn start_falls(&mut self, falls: &[Fall], terrain: &TerrainGrid) {
         for fall in falls {
             let place = world_pos(WorldPoint::at(fall.at, terrain.height_at(fall.at)));
@@ -1235,7 +1307,17 @@ impl EffectStage {
         points: ControlPoints,
         binding: EffectBinding,
     ) {
-        let Some(tree) = self.selection_defs.get(system).cloned() else {
+        let Some(tree) = self
+            .selection_defs
+            .get(system)
+            .or_else(|| self.attached.get(system).map(|e| &e.tree))
+            .or_else(|| {
+                (!system.ends_with("_c"))
+                    .then(|| format!("{system}_c"))
+                    .and_then(|compiled| self.attached.get(&compiled).map(|e| &e.tree))
+            })
+            .cloned()
+        else {
             return;
         };
         self.next_selection_id = self.next_selection_id.saturating_add(1);
@@ -1251,7 +1333,9 @@ impl EffectStage {
                 variation,
                 held: matches!(
                     binding,
-                    EffectBinding::Marker { .. } | EffectBinding::Ambient { .. }
+                    EffectBinding::Marker { .. }
+                        | EffectBinding::WorldProp { .. }
+                        | EffectBinding::Ambient { .. }
                 ),
             },
             tree,

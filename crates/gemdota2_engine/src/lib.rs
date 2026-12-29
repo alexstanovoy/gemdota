@@ -39,7 +39,10 @@ pub mod api {
         AbilityKeybind, Chord, Hotkey, KeyError, Keys, PlaybackKey, TalentPick, WHEEL_DOWN,
         WHEEL_UP, action_hotkey,
     };
-    pub use super::picking::{AllyClick, Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
+    pub use super::picking::{
+        AllyClick, Camera, PickError, PickMesh, Picked, PickedPickup, Picker, PickupKind,
+        WorldPoint,
+    };
     pub use super::playout::{
         Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, Timeline,
         TimingError,

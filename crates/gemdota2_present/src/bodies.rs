@@ -213,7 +213,8 @@ impl Presenter {
         if let Some(desc) = app.boot_descriptor() {
             for entry in &desc.appearances {
                 let rig = dotaoss_proto::UnitTemplateId::of_key(&entry.name)
-                    .and_then(|tpl| built_rigs.get(&tpl).copied());
+                    .and_then(|tpl| built_rigs.get(&tpl).copied())
+                    .or_else(|| client.cast().prop_rig(&entry.name));
                 if let Some(rig) = rig {
                     if !scene.actor_models.contains_key(&(rig.model, rig.skin))
                         && let Some(mslot) = pack.lookup(rig.model.id())

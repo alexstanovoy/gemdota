@@ -788,10 +788,24 @@ impl World {
         });
 
         // Revoke immediately. A reappearing handle cannot resurrect a hidden sample.
-        self.visible_since.retain(|id, _| view.unit(*id).is_some());
+        self.visible_since.retain(|id, _| {
+            view.unit(*id).is_some()
+                || view.runes.iter().any(|rune| rune.id == *id)
+                || view.loot.iter().any(|item| item.id == *id)
+        });
         for unit in &view.units {
             self.visible_since
                 .entry(unit.id)
+                .or_insert(view.tick.index());
+        }
+        for rune in &view.runes {
+            self.visible_since
+                .entry(rune.id)
+                .or_insert(view.tick.index());
+        }
+        for item in &view.loot {
+            self.visible_since
+                .entry(item.id)
                 .or_insert(view.tick.index());
         }
         let skipped = view.skipped_ticks.iter().flat_map(|tick| &tick.events);
@@ -1054,6 +1068,21 @@ impl<'a> WorldFrame<'a> {
     /// Temporary planted trees currently standing in this view.
     pub fn planted_trees(&self) -> &'a [dotaoss_proto::PlantedTreeView] {
         &self.earlier.planted_trees
+    }
+
+    /// Visible ground runes currently lying on the map.
+    pub fn runes(&self) -> &'a [dotaoss_proto::RuneView] {
+        &self.earlier.runes
+    }
+
+    /// Visible dropped items currently lying on the ground.
+    pub fn loot(&self) -> &'a [dotaoss_proto::LootView] {
+        &self.earlier.loot
+    }
+
+    /// Lotus Pools and how many Healing Lotuses each currently holds.
+    pub fn pools(&self) -> &'a [dotaoss_proto::PoolView] {
+        &self.earlier.pools
     }
 
     /// Disclosed in-flight spell and attack projectiles for this sampled frame.

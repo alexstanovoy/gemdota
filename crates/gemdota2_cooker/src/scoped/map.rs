@@ -213,9 +213,7 @@ fn cook_map(
     let simulated = partition::map_spawnable_unit_templates(map_id);
     catalog.worn.extend(worn_effects(&lumps, &simulated));
     for unit in standing_units(&lumps, &simulated, frame.sim_offset) {
-        if unit.model.is_some() {
-            placed_units.push(unit.placed.clone());
-        }
+        placed_units.push(unit.placed.clone());
         catalog.stand(&unit.placed.name, unit.model);
     }
     Ok(Some(MapAssets {

@@ -67,6 +67,15 @@ impl Server {
         })
     }
 
+    /// A whole match for two on the main map with cheats and default rules (runes, loot, pools).
+    pub fn match_cheats() -> Self {
+        Self::start(ServerOpts {
+            cheats: true,
+            rules: RulePreset::Default,
+            ..solo_options()
+        })
+    }
+
     /// A whole match for two on the main map, which only an Ancient ends.
     pub fn match_cheats_recording(replay: std::path::PathBuf) -> Self {
         Self::start(ServerOpts {

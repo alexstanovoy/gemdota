@@ -52,6 +52,7 @@ impl LiveEffect {
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
             | EffectBinding::Marker { .. }
+            | EffectBinding::WorldProp { .. }
             | EffectBinding::CastRange(_)
             | EffectBinding::Aim
             | EffectBinding::Ambient { .. } => true,

@@ -5,8 +5,11 @@ use crate::{
     ActiveSurface, Client, ClientError, PreparedFrame, alt_overlay, cast, combat_floaters, effects,
     face, hydrate, view, world_overlay,
 };
-use dotaoss_proto::EntityId;
-use gemdota2_assets::MapFrame;
+use dotaoss_proto::{EntityId, UnitKind};
+use gemdota2_assets::{
+    MapFrame,
+    constants::{LOTUS_POOL_ACTIVE_PARTICLE, RUNE_WISDOM_PARTICLE},
+};
 use gemdota2_draw::{ActorDraw, DrawFrame, OverlayFrame, ResidencyKey};
 use gemdota2_engine::api::Instant;
 use gemdota2_gpu_types::{GameTime, InstanceKey};
@@ -183,6 +186,9 @@ impl Client {
                 overlay.markers(frame, &self.terrain, viewer_team, looked_at, shown)
             });
             let markers = markers.unwrap_or_default();
+            let world_props = shown_match
+                .map(|frame| collect_world_prop_effects(&self.cast, frame, &self.terrain))
+                .unwrap_or_default();
             let particles = self.effects.sync_frame(effects::EffectSyncContext {
                 frame: if suppress_world {
                     None
@@ -208,6 +214,7 @@ impl Client {
                 poses: &poses,
                 cues,
                 markers,
+                world_props,
                 view: effects::MapView {
                     focus: looked_at,
                     fog: &self.fog,
@@ -295,5 +302,240 @@ impl Client {
             world_overlay_ready,
             camera,
         }))
+    }
+}
+
+/// World-prop particle key tag for ground runes.
+const PROP_FX_TAG_RUNE: u64 = 1 << 60;
+/// World-prop particle key tag for dropped ground items.
+const PROP_FX_TAG_LOOT: u64 = 2 << 60;
+/// World-prop particle key tag for active Lotus Pool glow.
+const PROP_FX_TAG_POOL_ACTIVE: u64 = 3 << 60;
+/// World-prop particle key tag for ready Wisdom Shrines.
+const PROP_FX_TAG_WISDOM_SHRINE: u64 = 4 << 60;
+
+/// Low 28-bit generation mask kept inside tagged world-prop particle keys.
+const PROP_FX_GENERATION_MASK: u32 = (1_u32 << 28) - 1;
+
+fn entity_prop_key(tag: u64, id: EntityId) -> u64 {
+    tag | (u64::from(id.generation() & PROP_FX_GENERATION_MASK) << 32) | u64::from(id.index())
+}
+
+fn fixed_xyz(x_raw: i32, y_raw: i32, z_raw: i32) -> [f32; 3] {
+    [
+        x_raw as f32 / 65536.0,
+        y_raw as f32 / 65536.0,
+        z_raw as f32 / 65536.0,
+    ]
+}
+
+pub fn collect_world_prop_effects(
+    cast: &cast::Cast,
+    frame: &gemdota2_engine::api::WorldFrame<'_>,
+    terrain: &gemdota2_engine::api::TerrainGrid,
+) -> Vec<effects::WorldPropEffect> {
+    let mut out = Vec::new();
+    for rune in frame.runes() {
+        let z = terrain.height_at(rune.pos).raw;
+        out.push(effects::WorldPropEffect {
+            key: entity_prop_key(PROP_FX_TAG_RUNE, rune.id),
+            system: cast::Cast::rune_particle(rune.kind).to_owned(),
+            pos: fixed_xyz(rune.pos.x.raw, rune.pos.y.raw, z),
+        });
+    }
+    for loot in frame.loot() {
+        let z = terrain.height_at(loot.pos).raw;
+        out.push(effects::WorldPropEffect {
+            key: entity_prop_key(PROP_FX_TAG_LOOT, loot.id),
+            system: cast.loot_particle(loot.item),
+            pos: fixed_xyz(loot.pos.x.raw, loot.pos.y.raw, z),
+        });
+    }
+    for pool in frame.pools() {
+        let Some(unit) = frame.unit(pool.id) else {
+            continue;
+        };
+        if pool.lotuses > 0 {
+            let tf = unit.transform();
+            let z = unit.elevation(terrain).raw;
+            let pos = fixed_xyz(tf.xy[0], tf.xy[1], z);
+            out.push(effects::WorldPropEffect {
+                key: entity_prop_key(PROP_FX_TAG_POOL_ACTIVE, pool.id),
+                system: LOTUS_POOL_ACTIVE_PARTICLE.to_owned(),
+                pos,
+            });
+        }
+    }
+    for unit in frame.units() {
+        let obs = unit.observation();
+        if obs.kind == UnitKind::Shrine && obs.objective_ready.is_some_and(|r| r.radiant || r.dire)
+        {
+            let tf = unit.transform();
+            let z = unit.elevation(terrain).raw;
+            out.push(effects::WorldPropEffect {
+                key: entity_prop_key(PROP_FX_TAG_WISDOM_SHRINE, obs.id),
+                system: RUNE_WISDOM_PARTICLE.to_owned(),
+                pos: fixed_xyz(tf.xy[0], tf.xy[1], z),
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use dotaoss_proto::WorldView;
+
+    /// Exhaustive compile-time gate over every field of `WorldView` (NO `..` wildcard!).
+    /// Whenever a new spatial world collection is added to `WorldView`, this destructuring
+    /// fails to compile until the collection is explicitly classified and wired into
+    /// `assemble_world_frame` (actors, props, particles, trees, or overlays).
+    #[test]
+    fn world_view_spatial_collections_are_exhaustively_accounted_for() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum FieldDisposition {
+            WorldActorsAndProps,
+            WorldParticles,
+            WorldTrees,
+            HudOrMinimapOnly,
+            MetadataOrAudioOnly,
+        }
+
+        let view = WorldView::default();
+        let WorldView {
+            tick,
+            viewer,
+            units,
+            projectiles,
+            players,
+            felled_trees,
+            planted_trees,
+            loot,
+            aggro,
+            order_delays,
+            skipped_ticks,
+            stock,
+            talents,
+            teleports,
+            glyphs,
+            clock,
+            scores,
+            runes,
+            pools,
+            lairs,
+            tethers,
+            cheats,
+            predicted_power_rune,
+            relocate_warnings,
+            ground_zones,
+            portals,
+            sights,
+            pause,
+            scans,
+            later,
+        } = &view;
+
+        let audit: &[(&str, FieldDisposition, usize)] = &[
+            // 3D actors & world props staged by `Cast::stage_actors` + `collect_world_prop_effects`
+            ("units", FieldDisposition::WorldActorsAndProps, units.len()),
+            ("runes", FieldDisposition::WorldActorsAndProps, runes.len()),
+            ("loot", FieldDisposition::WorldActorsAndProps, loot.len()),
+            ("pools", FieldDisposition::WorldActorsAndProps, pools.len()),
+            // World particles driven by `EffectStage::sync_frame`
+            (
+                "projectiles",
+                FieldDisposition::WorldParticles,
+                projectiles.len(),
+            ),
+            ("tethers", FieldDisposition::WorldParticles, tethers.len()),
+            (
+                "ground_zones",
+                FieldDisposition::WorldParticles,
+                ground_zones.len(),
+            ),
+            (
+                "teleports",
+                FieldDisposition::WorldParticles,
+                teleports.len(),
+            ),
+            ("portals", FieldDisposition::WorldParticles, portals.len()),
+            (
+                "relocate_warnings",
+                FieldDisposition::WorldParticles,
+                relocate_warnings.len(),
+            ),
+            // Dynamic forest state driven by `Trees::forest`
+            (
+                "felled_trees",
+                FieldDisposition::WorldTrees,
+                felled_trees.len(),
+            ),
+            (
+                "planted_trees",
+                FieldDisposition::WorldTrees,
+                planted_trees.len(),
+            ),
+            // HUD / Minimap / FoW overlays
+            ("players", FieldDisposition::HudOrMinimapOnly, players.len()),
+            ("stock", FieldDisposition::HudOrMinimapOnly, stock.len()),
+            ("talents", FieldDisposition::HudOrMinimapOnly, talents.len()),
+            ("glyphs", FieldDisposition::HudOrMinimapOnly, glyphs.len()),
+            ("scores", FieldDisposition::HudOrMinimapOnly, scores.len()),
+            ("lairs", FieldDisposition::HudOrMinimapOnly, lairs.len()),
+            ("sights", FieldDisposition::HudOrMinimapOnly, sights.len()),
+            ("scans", FieldDisposition::HudOrMinimapOnly, scans.len()),
+            (
+                "predicted_power_rune",
+                FieldDisposition::HudOrMinimapOnly,
+                usize::from(predicted_power_rune.is_some()),
+            ),
+            (
+                "pause",
+                FieldDisposition::HudOrMinimapOnly,
+                usize::from(pause.is_some()),
+            ),
+            // Match metadata, timing, and audio
+            (
+                "tick",
+                FieldDisposition::MetadataOrAudioOnly,
+                usize::from(tick.index() > 0),
+            ),
+            (
+                "viewer",
+                FieldDisposition::MetadataOrAudioOnly,
+                usize::from(viewer.is_some()),
+            ),
+            ("aggro", FieldDisposition::MetadataOrAudioOnly, aggro.len()),
+            (
+                "order_delays",
+                FieldDisposition::MetadataOrAudioOnly,
+                order_delays.len(),
+            ),
+            (
+                "skipped_ticks",
+                FieldDisposition::MetadataOrAudioOnly,
+                skipped_ticks.len(),
+            ),
+            (
+                "clock",
+                FieldDisposition::MetadataOrAudioOnly,
+                usize::from(clock.game > 0),
+            ),
+            (
+                "cheats",
+                FieldDisposition::MetadataOrAudioOnly,
+                usize::from(cheats.is_some()),
+            ),
+            ("later", FieldDisposition::MetadataOrAudioOnly, later.len()),
+        ];
+        assert_eq!(audit.len(), 30);
+        assert!(
+            audit
+                .iter()
+                .filter(|(_, d, _)| *d == FieldDisposition::WorldActorsAndProps)
+                .count()
+                == 4,
+            "units, runes, loot, and pools must all be rendered as 3D world actors/props"
+        );
     }
 }

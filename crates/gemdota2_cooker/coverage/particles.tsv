@@ -2,9 +2,9 @@
 # Columns: system	status	support	owner_or_reason
 #   status:  bound | unbound_needed | unbound_open | deprecated | seasonal
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
-# tracked_systems: 2608
-# max_unbound_needed: 508
-# max_unbound_open: 190
+# tracked_systems: 2618
+# max_unbound_needed: 503
+# max_unbound_open: 186
 # max_deprecated: 128
 # max_seasonal: 26
 # max_missing_ops: 412
@@ -30,9 +30,14 @@ particles/generic_gameplay/damage_flash.vpcf	unbound_needed	playable	obsidian_de
 particles/generic_gameplay/damage_flash_big.vpcf	unbound_needed	playable	obsidian_destroyer_arcane_orb hit; storm_spirit_overload hit; windrunner_shackleshot hit; windrunner_shackleshot_dc hit
 particles/generic_gameplay/damage_flash_creep.vpcf	unbound_needed	playable	obsidian_destroyer_arcane_orb hit; storm_spirit_overload hit; windrunner_shackleshot hit; windrunner_shackleshot_dc hit
 particles/generic_gameplay/disable_resist.vpcf	unbound_open	playable	status resistance proc indicator (libclient.so)
-particles/generic_gameplay/dropped_aegis.vpcf	unbound_needed	playable	modifier_monkey_king_transform effect
-particles/generic_gameplay/dropped_item.vpcf	unbound_needed	playable	modifier_monkey_king_transform effect
-particles/generic_gameplay/dropped_refresher_shard.vpcf	unbound_needed	playable	modifier_monkey_king_transform effect
+particles/generic_gameplay/dropped_aegis.vpcf	bound	playable	client_constant
+particles/generic_gameplay/dropped_dust.vpcf	bound	playable	client_constant
+particles/generic_gameplay/dropped_gem.vpcf	bound	playable	client_constant
+particles/generic_gameplay/dropped_item.vpcf	bound	playable	client_constant
+particles/generic_gameplay/dropped_item_rapier.vpcf	bound	playable	client_constant
+particles/generic_gameplay/dropped_refresher_shard.vpcf	bound	playable	client_constant
+particles/generic_gameplay/dropped_smoke.vpcf	bound	playable	client_constant
+particles/generic_gameplay/dropped_tango.vpcf	bound	playable	client_constant
 particles/generic_gameplay/dust_impact_large.vpcf	bound	playable	effects: roshan_grab_and_throw hit
 particles/generic_gameplay/effigy_channel/effigy_channel.vpcf	seasonal	playable	event_mode
 particles/generic_gameplay/generic_bashed.vpcf	bound	playable	effects: modifier_bashed effect
@@ -64,19 +69,23 @@ particles/generic_gameplay/radiant_fountain_regen.vpcf	bound	playable	effects: m
 particles/generic_gameplay/rain_effects_creep.vpcf	unbound_open	missing_ops:C_INIT_CreateOnModelAtHeight	map weather rain overlay on creeps (libclient.so)
 particles/generic_gameplay/rain_effects_hero.vpcf	unbound_open	missing_ops:C_INIT_CreateOnModelAtHeight	map weather rain overlay on heroes (libclient.so)
 particles/generic_gameplay/roshan_splash/roshan_splash_base.vpcf	unbound_open	missing_ops:InitFloat	river footstep splash for Roshan (libclient.so)
+particles/generic_gameplay/rune_arcane.vpcf	bound	playable	client_constant
 particles/generic_gameplay/rune_arcane_owner.vpcf	bound	missing_ops:C_INIT_CreateOnModelAtHeight	effects: modifier_rune_arcane effect
-particles/generic_gameplay/rune_bounty.vpcf	unbound_open	playable	dota_item_mutation_death_gold_dropped ?; dota_item_rune ?
+particles/generic_gameplay/rune_bounty.vpcf	bound	playable	client_constant
 particles/generic_gameplay/rune_bounty_first.vpcf	unbound_needed	playable	modifier_monkey_king_transform effect
 particles/generic_gameplay/rune_bounty_owner.vpcf	unbound_open	playable	modifier_special_bonus_gold effect
 particles/generic_gameplay/rune_bounty_prespawn.vpcf	unbound_open	playable	dota_item_rune ?
+particles/generic_gameplay/rune_doubledamage.vpcf	bound	playable	client_constant
 particles/generic_gameplay/rune_doubledamage_owner.vpcf	bound	playable	effects: modifier_rune_doubledamage effect
+particles/generic_gameplay/rune_haste.vpcf	bound	playable	client_constant
 particles/generic_gameplay/rune_haste_owner.vpcf	bound	playable	effects: modifier_rune_haste effect
-particles/generic_gameplay/rune_illusion.vpcf	unbound_needed	playable	modifier_monkey_king_transform effect
-particles/generic_gameplay/rune_invisibility.vpcf	unbound_needed	playable	modifier_monkey_king_transform effect
+particles/generic_gameplay/rune_illusion.vpcf	bound	playable	client_constant
+particles/generic_gameplay/rune_invisibility.vpcf	bound	playable	client_constant
 particles/generic_gameplay/rune_regen_owner.vpcf	bound	playable	effects: modifier_aegis_regen effect; modifier_rune_regen effect
-particles/generic_gameplay/rune_regeneration.vpcf	unbound_open	playable	dota_item_rune ?
-particles/generic_gameplay/rune_water.vpcf	unbound_open	playable	dota_item_rune ?
-particles/generic_gameplay/rune_wisdom.vpcf	unbound_open	playable	dota_item_rune ?
+particles/generic_gameplay/rune_regeneration.vpcf	bound	playable	client_constant
+particles/generic_gameplay/rune_shield.vpcf	bound	playable	client_constant
+particles/generic_gameplay/rune_water.vpcf	bound	playable	client_constant
+particles/generic_gameplay/rune_wisdom.vpcf	bound	playable	client_constant
 particles/generic_gameplay/scan_preview/scan_preview.vpcf	unbound_open	playable	team scan targeting preview ring (libclient.so)
 particles/generic_gameplay/screen_damage_indicator.vpcf	unbound_open	playable	screen-edge damage vignette (libclient.so)
 particles/generic_gameplay/screen_death_indicator.vpcf	unbound_open	playable	screen-edge death vignette (libclient.so)
@@ -2615,4 +2624,5 @@ particles/units/heroes/heroes_underlord/underlord_pit_cast.vpcf	bound	playable	e
 particles/units/heroes/heroes_underlord/underlord_pitofmalice.vpcf	bound	missing_ops:C_OP_RemapScalarOnceTimed	effects: abyssal_underlord_pit_of_malice cast
 particles/units/heroes/heroes_underlord/underlord_pitofmalice_pre.vpcf	bound	playable	effects: abyssal_underlord_pit_of_malice windup
 particles/world_destruction_fx/tree_destroy.vpcf	bound	playable	client_constant
+particles/world_fountain_of_life/fol_active.vpcf	bound	playable	client_constant
 particles/world_outpost/world_outpost_channel.vpcf	bound	playable	effects: ability_capture channel

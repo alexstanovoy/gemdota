@@ -168,10 +168,11 @@ impl Book {
     /// The systems of what `wanted` picks.
     pub fn trees(
         &self,
-        wanted: impl Fn(Option<Inflictor>) -> bool,
+        wanted: impl Fn(Option<Inflictor>, Trigger, &str) -> bool,
     ) -> impl Iterator<Item = &ParticleTree> {
         let entries = self.entries.values().flatten();
-        let entries = entries.filter(move |entry| wanted(entry.of));
+        let entries =
+            entries.filter(move |entry| wanted(entry.of, entry.cue.on, &entry.cue.subject));
         entries.map(|entry| &entry.tree)
     }
 
@@ -181,7 +182,7 @@ impl Book {
         pack: &Pack,
         assets: &Assets,
         desc: &MatchDescriptor,
-        wanted: impl Fn(Option<Inflictor>) -> bool,
+        wanted: impl Fn(Option<Inflictor>, Trigger, &str) -> bool,
         hydrated: &mut Hydrated,
     ) -> bool {
         let bindings = &desc.ability_particles;
@@ -195,7 +196,7 @@ impl Book {
         let mut waits = false;
         for (number, binding) in bindings.iter().enumerate() {
             let of = self.acts[number];
-            if self.read.contains(&number) || !wanted(of) {
+            if self.read.contains(&number) || !wanted(of, binding.cue.on, &binding.cue.subject) {
                 continue;
             }
             let (tree, pending) = self.tree(pack, assets, binding, hydrated);
