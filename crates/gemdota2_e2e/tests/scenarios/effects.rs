@@ -247,3 +247,230 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
         ),
     );
 }
+
+#[test]
+fn flagbearer_creeps_spawn_banner_and_ring_vfx_for_both_sides_and_all_tiers() {
+    use dotaoss_proto::{Fixed, HeroId, MatchClock, SlotId, Tick, Ticks, UnitKind, UnitTemplateId};
+    use gemdota2_client::{
+        Client,
+        cast::{ActorPoses, Cast},
+        effects::{
+            EffectHydrationScope, EffectStage, EffectSyncContext, MapView, SelectionRingInputs,
+        },
+        fog::FogGrid,
+        hydrate::Hydrated,
+    };
+    use gemdota2_engine::api::{Duration, GameTime, TerrainGrid};
+    use gemdota2_feed::Match;
+    use gemdota2_particles::CpIndex;
+    use gemdota2_testkit::Server;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let templates = [
+        (
+            "npc_dota_creep_goodguys_flagbearer",
+            Team::Radiant,
+            "particles/props/creep_banners/radiant_creep_banner.vpcf",
+            "particles/props/creep_banners/radiant_creep_banner_ring.vpcf",
+        ),
+        (
+            "npc_dota_creep_goodguys_flagbearer_upgraded",
+            Team::Radiant,
+            "particles/props/creep_banners/radiant_creep_banner.vpcf",
+            "particles/props/creep_banners/radiant_creep_banner_ring.vpcf",
+        ),
+        (
+            "npc_dota_creep_goodguys_flagbearer_upgraded_mega",
+            Team::Radiant,
+            "particles/props/creep_banners/radiant_creep_banner.vpcf",
+            "particles/props/creep_banners/radiant_creep_banner_ring.vpcf",
+        ),
+        (
+            "npc_dota_creep_badguys_flagbearer",
+            Team::Dire,
+            "particles/props/creep_banners/dire_creep_banner.vpcf",
+            "particles/props/creep_banners/dire_creep_banner_ring.vpcf",
+        ),
+        (
+            "npc_dota_creep_badguys_flagbearer_upgraded",
+            Team::Dire,
+            "particles/props/creep_banners/dire_creep_banner.vpcf",
+            "particles/props/creep_banners/dire_creep_banner_ring.vpcf",
+        ),
+        (
+            "npc_dota_creep_badguys_flagbearer_upgraded_mega",
+            Team::Dire,
+            "particles/props/creep_banners/dire_creep_banner.vpcf",
+            "particles/props/creep_banners/dire_creep_banner_ring.vpcf",
+        ),
+    ];
+
+    let native = super::deterministic_capture::native_harness();
+    let mut options = gemdota2_cooker::CookOptions::for_map(
+        gemdota2_testkit::resolve_dota_dir(),
+        gemdota2_cooker::MapChoice::Demo,
+        gemdota2_cooker::HeroSelection::List(Vec::new()),
+    );
+    options.tier = native.asset_tier();
+    options.include_world = false;
+    options.include_hud = false;
+    options.include_audio = false;
+    options.include_all_units = false;
+    options.extra_templates = templates
+        .iter()
+        .map(|&(name, _, _, _)| name.to_owned())
+        .collect();
+    let pack_dir = super::pack_cache::ensure_dual_pack(&options);
+    let now = Clock::new(Manual::default()).now().unwrap();
+    let mut client = Client::new(Match::network(), now, [640, 360]);
+    native
+        .mount_pack_cached(&mut client, now, &pack_dir)
+        .expect("mount flagbearer pack");
+
+    let mut hydrated = Hydrated::default();
+    let mut stage = EffectStage::default();
+    {
+        let app = client.session().app();
+        let pack = app.pack().expect("pack mounted");
+        let assets = app.assets().expect("assets mounted");
+        let desc = app.match_descriptor().expect("match descriptor mounted");
+        stage.hydrate_scoped(
+            pack,
+            assets,
+            desc,
+            EffectHydrationScope::default(),
+            &mut hydrated,
+        );
+    }
+
+    let (base_unit, players) = {
+        let server = Server::demo();
+        let [mut radiant, _dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+        let snap = radiant.frame().snapshot().clone();
+        let unit = snap
+            .units
+            .iter()
+            .find(|u| u.team == Team::Radiant && u.kind == UnitKind::Hero)
+            .expect("base unit")
+            .clone();
+        (unit, snap.players)
+    };
+
+    let units: Vec<_> = templates
+        .iter()
+        .enumerate()
+        .map(|(idx, &(key, team, _, _))| {
+            let mut u = base_unit.clone();
+            u.id = EntityId::new(9400 + idx as u32, 1);
+            u.kind = UnitKind::CreepFlagbearer;
+            u.team = team;
+            u.owner = None;
+            u.hero = None;
+            u.template = UnitTemplateId::of_key(key);
+            u.pos = Vec2::from_ints(-250 + (idx as i32) * 100, 0);
+            u
+        })
+        .collect();
+
+    let rate = TickRate::new(30).unwrap();
+    let mut world = start_live_seat(rate, Team::Radiant, 1, now);
+    let t1 = now.after(Duration::from_nanos(100_000_000)).unwrap();
+    let view = WorldView {
+        tick: Tick::new(1),
+        clock: MatchClock {
+            game: 60 * 30,
+            day: Ticks::new(1),
+            ..Default::default()
+        },
+        viewer: Some(Team::Radiant),
+        players,
+        units: units.clone(),
+        ..Default::default()
+    };
+    let terrain = TerrainGrid::flat(Fixed::from_int(128));
+    ingest_tick(&mut world, t1, view, Vec::new(), |ctx| {
+        stage.observe_tick(&terrain, &ctx);
+    })
+    .expect("ingest flagbearer tick");
+
+    let frame = world.sample(t1).expect("sampled flagbearer frame");
+    let mut cast = Cast::default();
+    cast.sync_rigs(&mut hydrated, client.session().app(), &frame);
+    let combat_meta = BTreeMap::new();
+    let _ = cast.stage_actors(&frame, &terrain, &combat_meta, &mut |_| {});
+
+    let fog = FogGrid::new(4);
+    let game_micros = frame.game_time().micros();
+    let poses = ActorPoses::new(&cast, GameTime::from_micros(game_micros));
+    let _ = stage.sync_frame(EffectSyncContext {
+        frame: Some(&frame),
+        terrain: &terrain,
+        game_micros,
+        selection: SelectionRingInputs {
+            seat: Some(SlotId::of::<0>()),
+            viewer_team: Some(Team::Radiant),
+            primary_unit: None,
+            selected_units: &[],
+            hovered_unit: None,
+            combat_meta: &combat_meta,
+        },
+        cast_range: None,
+        cast_aims: Vec::new(),
+        poses: &poses,
+        cues: Vec::new(),
+        markers: Vec::new(),
+        world_props: Vec::new(),
+        view: MapView {
+            focus: Vec2::ZERO,
+            fog: &fog,
+            bounds: None,
+        },
+        falls: Vec::new(),
+        pings: Vec::new(),
+    });
+
+    let mut banner_count = 0usize;
+    let mut ring_count = 0usize;
+    let mut banner_has_model_renderer = true;
+    let mut banner_above_feet = true;
+    let mut ring_at_ground = true;
+    let mut seen_systems: BTreeSet<String> = BTreeSet::new();
+    for eff in stage.live_effects() {
+        let path = &*eff.tree.definition.path;
+        seen_systems.insert(path.to_owned());
+        let cp0 = eff.points[CpIndex::ORIGIN].pos;
+        if path.ends_with("_creep_banner.vpcf") {
+            banner_count += 1;
+            banner_has_model_renderer &= !eff.tree.models.is_empty();
+            banner_above_feet &= cp0.z > 128.0;
+        } else if path.ends_with("_creep_banner_ring.vpcf") {
+            ring_count += 1;
+            ring_at_ground &= (cp0.z - 128.0).abs() < 1.0;
+        }
+    }
+
+    let expected_systems: BTreeSet<String> = [
+        "particles/props/creep_banners/radiant_creep_banner.vpcf",
+        "particles/props/creep_banners/radiant_creep_banner_ring.vpcf",
+        "particles/props/creep_banners/dire_creep_banner.vpcf",
+        "particles/props/creep_banners/dire_creep_banner_ring.vpcf",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+
+    expect(
+        (
+            banner_count,
+            ring_count,
+            banner_has_model_renderer,
+            banner_above_feet,
+            ring_at_ground,
+            expected_systems.is_subset(&seen_systems),
+        ),
+        Expected::contract(
+            "all 6 Radiant & Dire flagbearer creep templates emit both their banner particle on attach_banner (with banner 3D model) and ground ring particle at origin",
+            (6, 6, true, true, true, true),
+        ),
+    );
+}

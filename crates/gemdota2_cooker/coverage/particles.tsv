@@ -2,7 +2,7 @@
 # Columns: system	status	support	owner_or_reason
 #   status:  bound | unbound_needed | unbound_open | deprecated | seasonal
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
-# tracked_systems: 2618
+# tracked_systems: 2622
 # max_unbound_needed: 503
 # max_unbound_open: 186
 # max_deprecated: 128
@@ -460,6 +460,10 @@ particles/neutral_fx/ursa_thunderclap.vpcf	bound	playable	effects: big_thunder_l
 particles/neutral_fx/wildkin_ripper_hurricane_ambient.vpcf	bound	missing_ops:C_INIT_CreatePhyllotaxis,C_OP_CalculateVectorAttribute,C_OP_PointVectorAtNextParticle	effects: enraged_wildkin_hurricane cast
 particles/neutral_fx/wildkin_ripper_hurricane_cast.vpcf	bound	playable	effects: enraged_wildkin_hurricane cast
 particles/neutral_fx/wolf_intimidate_howl_cast_dmg_debuff.vpcf	bound	playable	effects: modifier_giant_wolf_intimidate effect
+particles/props/creep_banners/dire_creep_banner.vpcf	bound	playable	effects: npc_dota_creep_badguys_flagbearer unit
+particles/props/creep_banners/dire_creep_banner_ring.vpcf	bound	playable	effects: npc_dota_creep_badguys_flagbearer unit
+particles/props/creep_banners/radiant_creep_banner.vpcf	bound	playable	effects: npc_dota_creep_goodguys_flagbearer unit
+particles/props/creep_banners/radiant_creep_banner_ring.vpcf	bound	playable	effects: npc_dota_creep_goodguys_flagbearer unit
 particles/status_fx/chaos_knight_armageddon_illusion_status_effect.vpcf	bound	playable	effects: modifier_illusion effect
 particles/status_fx/crystal_maiden_crystal_clone.vpcf	bound	playable	effects: modifier_crystal_maiden_crystal_clone_statue effect
 particles/status_fx/status_effect_abaddon_borrowed_time.vpcf	bound	playable	effects: modifier_abaddon_borrowed_time effect

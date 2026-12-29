@@ -239,7 +239,7 @@ fn checked_in_particle_coverage_matches_live_install_and_player() {
         .expect("live-derived particle coverage must satisfy monotonic ratchet");
     assert_eq!(
         report.rows.len(),
-        2618,
+        2622,
         "tracked particle denominator must stay in sync with coverage/particles.tsv"
     );
     assert!(

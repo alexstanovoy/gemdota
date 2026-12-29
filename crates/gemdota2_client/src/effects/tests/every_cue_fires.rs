@@ -14,8 +14,8 @@ use crate::{
 use dotaoss_core::{Behavior, TargetTeam};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, ActionPhase, Aim, Cheat, CheatDamage, CheatHp, CheatNeutralTier,
-    DamageKind, DemoUnit, EffectId, EntityId, Fixed, HeroId, Inflictor, ItemId, ItemSlot,
-    NeutralId, SlotId, Target, Team, UnitTemplateId, Vec2, WorldView,
+    CreepTier, DamageKind, DemoUnit, EffectId, EntityId, Fixed, HeroId, Inflictor, ItemId,
+    ItemSlot, LaneCreepKind, NeutralId, SlotId, Target, Team, UnitTemplateId, Vec2, WorldView,
 };
 use gemdota2_assets::{CueRow, Trigger, parse_cue_row};
 use gemdota2_engine::api::{
@@ -1782,6 +1782,18 @@ fn exercise_neutrals_and_world(driver: &mut Driver) {
         arena.cheat_step(Cheat::DemoCreeps { on: true });
         arena.cheat_step(Cheat::DemoDummy);
         arena.cheat_step(Cheat::SpawnNeutrals);
+        for team in [Team::Radiant, Team::Dire] {
+            for tier in [CreepTier::Normal, CreepTier::Super, CreepTier::Mega] {
+                arena.cheat_step(Cheat::SpawnUnit {
+                    unit: DemoUnit::LaneCreep {
+                        kind: LaneCreepKind::FLAGBEARER,
+                        tier,
+                    },
+                    team,
+                    at: arena.stage_pos,
+                });
+            }
+        }
         arena.try_input(|stamp| Input::Courier(stamp, CourierCommand::SpeedBurst));
         arena.try_input(|stamp| Input::Courier(stamp, CourierCommand::Shield));
         arena.step(20);
