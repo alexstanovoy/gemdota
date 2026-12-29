@@ -2,17 +2,18 @@
 //! direct-connect parity, unavailable service honesty, multi-endpoint native vs web match
 //! handoffs with seat keys, host-managed socket framing/reconnect, and account/avatar flows.
 use super::menu_lifecycle::{click_panel, mount_stock_menu_and_hud};
-use dotaoss_proto::{ClientMsg, FrameReader, Role, SeatKey as WireSeatKey};
+use dotaoss_proto::{ClientMsg, FrameReader, HeroId, Role, SeatKey as WireSeatKey};
 use gemdota_client::{
-    Accounts, Client as PresentationClient, HostCommand, HostEvent, MenuCapabilities, Modifiers,
-    PLAIN_SERVER, plain_server,
+    Accounts, Client as PresentationClient, DashboardView, HostCommand, HostEvent,
+    MenuCapabilities, Modifiers, PLAIN_SERVER, account_service_descriptor, plain_server,
 };
 use gemdota_coordinator::{
-    AccountRules, Assignment, Command as CoordinatorCommand, Connector, Descriptor, Dial, Event,
-    FaultKind, Features, GameAddress, GameTransport, LinkEnd, MatchId, Mode, Offer, OfferId, Queue,
-    Searching, SeatKey, TextRule, Unavailable, fixture::Scripted,
+    Answer, Assignment, Command as CoordinatorCommand, Connector, Descriptor, Dial, Event,
+    FaultKind, GameAddress, GameTransport, LinkEnd, LinkId, MatchId, Me, Mode, Offer, OfferId,
+    PlayerId, Queue, Searching, SeatKey, Secret, Unavailable,
+    fixture::{Reaction, ScriptHandle, Scripted},
 };
-use gemdota_engine::api::{Clock, Gesture, Instant, Phase};
+use gemdota_engine::api::{Clock, Gesture, Input, Instant, Phase};
 use gemdota_feed::Match;
 use gemdota_present::Presenter;
 use gemdota_testkit::{Expected, Manual, expect};
@@ -28,51 +29,7 @@ profile\t1\tMidnight\tmidnight_01
 active\t1
 ";
 
-fn admits_word(text: &str) -> bool {
-    (3..=20).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn admits_lower_word(text: &str) -> bool {
-    (3..=20).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
-fn admits_password(text: &str) -> bool {
-    (8..=128).contains(&text.len())
-}
-
-static ACCOUNT_DESC: Descriptor = Descriptor {
-    id: "radovid",
-    offers: "DotaOSS_Services_OffersAccount",
-    nickname: TextRule {
-        longest: 20,
-        admits: admits_word,
-        fault: "DotaOSS_Accounts_BadNickname",
-    },
-    account: Some(AccountRules {
-        login: TextRule {
-            longest: 20,
-            admits: admits_lower_word,
-            fault: "DotaOSS_Accounts_BadLogin",
-        },
-        password: TextRule {
-            longest: 128,
-            admits: admits_password,
-            fault: "DotaOSS_Accounts_BadPassword",
-        },
-        has_avatar: true,
-    }),
-    features: Features {
-        queues: true,
-        ladder: true,
-        lobbies: true,
-    },
-};
+static ACCOUNT_DESC: Descriptor = account_service_descriptor("radovid");
 
 const ALL_DESCRIPTORS: [&Descriptor; 2] = [&PLAIN_SERVER, &ACCOUNT_DESC];
 
@@ -556,13 +513,18 @@ fn scripted_coordinator_selects_native_vs_web_endpoints_and_rejoins_with_seat_ke
         (
             rejected_connects,
             web_reject.phase(),
-            web_reject
-                .menu_status_message()
-                .is_some_and(|line| line.starts_with("This build cannot reach services")),
+            web_reject.menu_status_message().map(str::to_owned),
         ),
         Expected::contract(
-            "web refuses unsupported TlsTcp-only assignment cleanly",
-            (vec![], Phase::Offline, true),
+            "web refuses unsupported TlsTcp-only assignment with a specific transport notice",
+            (
+                vec![],
+                Phase::Offline,
+                Some(
+                    "This build cannot connect to any transport offered by the match server."
+                        .to_owned(),
+                ),
+            ),
         ),
     );
 }
@@ -744,6 +706,435 @@ fn scripted_coordinator_records_account_commands_and_honors_service_rules() {
                     "This build cannot reach services of this type yet. The service was told nothing."
                         .to_owned(),
                 ],
+            ),
+        ),
+    );
+}
+
+fn league_client(
+    doc: u32,
+    caps: MenuCapabilities,
+) -> (PresentationClient, Clock<Manual>, ScriptHandle) {
+    let (scripted, handle) = Scripted::new(&ACCOUNT_DESC);
+    let scripted = scripted.with_dial(Dial {
+        url: "wss://play.example.org:7070/control".into(),
+        max_message_bytes: 4096,
+    });
+    let (mut client, mut clock) = make_client(vec![plain_server(), Box::new(scripted)], caps, doc);
+    expect(
+        client.restore_accounts(LEGACY_ACCOUNTS),
+        Expected::contract("restore legacy accounts for league client", true),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    (client, clock, handle)
+}
+
+fn dial_links(cmds: &[HostCommand]) -> Vec<LinkId> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            HostCommand::Dial { link, .. } => Some(*link),
+            _ => None,
+        })
+        .collect()
+}
+
+fn connect_addresses(cmds: &[HostCommand]) -> Vec<String> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            HostCommand::Connect { address, .. } => Some(address.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Mirrors `gemdota_native::link::ServerLink::connect` when a host receives `HostCommand::Connect`.
+fn simulate_host_connect(client: &mut PresentationClient, at: Instant) {
+    if client.phase() != Phase::Connecting {
+        if client.phase() != Phase::Offline {
+            client.reset_network(at);
+        }
+        client
+            .input(
+                at,
+                Input::Connect {
+                    name: "Midnight".into(),
+                    role: Role::Player,
+                },
+            )
+            .expect("host connect fallback greeting");
+    }
+}
+
+#[test]
+fn renaming_the_active_profile_keeps_the_logged_in_connection() {
+    let (mut client, mut clock, handle) = league_client(7300, MenuCapabilities::default());
+    let link = dial_links(&client.drain_host_commands())[0];
+    handle.push_event(Event::LoggedIn {
+        me: Me {
+            player: PlayerId(1),
+            login: "midnight_01".into(),
+            nickname: "Midnight".into(),
+        },
+        session: Secret::new("tok".into()),
+    });
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"x")
+        .expect("message");
+    click_panel_path(&mut client, &mut clock, &["FriendlistBottom"], 30);
+    click_panel_path(&mut client, &mut clock, &["AccountsTab"], 5);
+    click_panel_path(&mut client, &mut clock, &["Profile1", "Edit"], 5);
+    type_into(&mut client, &mut clock, "NicknameEntry", "June");
+    drop(client.drain_host_commands());
+    click_panel_path(&mut client, &mut clock, &["SaveProfile"], 5);
+    let socket_cmds: Vec<HostCommand> = client
+        .drain_host_commands()
+        .into_iter()
+        .filter(|cmd| matches!(cmd, HostCommand::HangUp(_) | HostCommand::Dial { .. }))
+        .collect();
+    let told: Vec<CoordinatorCommand> = handle
+        .take_recorded()
+        .into_iter()
+        .map(|rec| rec.command)
+        .collect();
+    expect(
+        (socket_cmds, handle.open_count(), told),
+        Expected::contract(
+            "renaming the active profile updates in place and sends ChangeNickname on the live session",
+            (
+                vec![],
+                1,
+                vec![CoordinatorCommand::ChangeNickname("June".into())],
+            ),
+        ),
+    );
+}
+
+#[test]
+fn an_assignment_during_a_demo_under_the_dashboard_joins_with_the_seat_key() {
+    let (mut client, mut clock, handle) = league_client(7320, MenuCapabilities::default());
+    let link = dial_links(&client.drain_host_commands())[0];
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let at = tick(&mut clock, 16_000_000);
+    client.open_dashboard_over_match(at);
+    drop(client.drain_host_commands());
+    handle.push_event(Event::Assigned(dual_endpoint_assignment()));
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .on_coordinator_message(at, link, b"x")
+        .expect("message");
+    let asked = connect_addresses(&client.drain_host_commands());
+    simulate_host_connect(&mut client, at);
+    let hellos = decode_outgoing_hellos(&mut client);
+    expect(
+        (asked, client.is_dashboard_over_match(), hellos),
+        Expected::contract(
+            "match assignment during Hero Demo closes overlay and greets with the seat key",
+            (
+                vec!["tls://game.example.org:20003".to_owned()],
+                false,
+                vec![("Midnight".to_owned(), Some(WireSeatKey([0x5a; 32])))],
+            ),
+        ),
+    );
+}
+
+#[test]
+fn a_cancel_that_lost_the_race_joins_with_the_seat_key_or_not_at_all() {
+    let (mut client, mut clock, handle) = league_client(7340, MenuCapabilities::default());
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(client.drain_host_commands());
+    handle.queue_reaction(Reaction::Answer {
+        result: Ok(Answer::Done),
+        events: vec![Event::Assigned(dual_endpoint_assignment())],
+    });
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    let asked = connect_addresses(&client.drain_host_commands());
+    let at = tick(&mut clock, 1_000_000);
+    if !asked.is_empty() {
+        simulate_host_connect(&mut client, at);
+    }
+    let hellos = decode_outgoing_hellos(&mut client);
+    let all_keyed = !hellos.is_empty() && hellos.iter().all(|(_, key)| key.is_some());
+    expect(
+        (asked, all_keyed),
+        Expected::contract(
+            "cancel losing race to match assignment connects with the seat key",
+            (vec!["tls://game.example.org:20003".to_owned()], true),
+        ),
+    );
+}
+
+#[test]
+fn joining_another_server_leaves_the_queue() {
+    // 1. Join local server cancels the coordinator search.
+    let caps = MenuCapabilities {
+        local_server_address: Some("127.0.0.1:7999".to_owned()),
+        ..MenuCapabilities::default()
+    };
+    let (mut client, mut clock, handle) = league_client(7360, caps);
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    client.set_dashboard_view(DashboardView::Lobbies);
+    for _ in 0..30 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    click_panel_path(&mut client, &mut clock, &["DirectConnectButton"], 10);
+    click_panel_path(
+        &mut client,
+        &mut clock,
+        &["DirectConnect", "JoinLocalServer"],
+        5,
+    );
+    let joined = connect_addresses(&client.drain_host_commands());
+    let told: Vec<CoordinatorCommand> = handle
+        .take_recorded()
+        .into_iter()
+        .map(|rec| rec.command)
+        .collect();
+    expect(
+        (
+            joined,
+            client.is_menu_searching(),
+            told.contains(&CoordinatorCommand::CancelSearch),
+        ),
+        Expected::contract(
+            "joining local server clears searching and submits CancelSearch",
+            (vec!["127.0.0.1:7999".to_owned()], false, true),
+        ),
+    );
+
+    // 2. Direct connect by typed address cancels the coordinator search.
+    let (mut client2, mut clock2, handle2) = league_client(7364, MenuCapabilities::default());
+    handle2.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client2, &mut clock2, "QueueAction3");
+    client2.set_dashboard_view(DashboardView::Lobbies);
+    for _ in 0..30 {
+        step_frame(&mut client2, &mut clock2, 16_000_000);
+    }
+    click_panel_path(&mut client2, &mut clock2, &["DirectConnectButton"], 10);
+    type_into(&mut client2, &mut clock2, "ServerAddress", "127.0.0.1:7888");
+    click_panel_path(
+        &mut client2,
+        &mut clock2,
+        &["DirectConnect", "JoinServer"],
+        5,
+    );
+    let joined_direct = connect_addresses(&client2.drain_host_commands());
+    let told_direct: Vec<CoordinatorCommand> = handle2
+        .take_recorded()
+        .into_iter()
+        .map(|rec| rec.command)
+        .collect();
+    expect(
+        (
+            joined_direct,
+            client2.is_menu_searching(),
+            told_direct.contains(&CoordinatorCommand::CancelSearch),
+        ),
+        Expected::contract(
+            "direct connect clears searching and submits CancelSearch",
+            (vec!["127.0.0.1:7888".to_owned()], false, true),
+        ),
+    );
+
+    // 3. Opening Create Lobby while searching cancels the coordinator search.
+    let (mut client3, mut clock3, handle3) = league_client(7368, MenuCapabilities::default());
+    handle3.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client3, &mut clock3, "QueueAction3");
+    client3.set_dashboard_view(DashboardView::Lobbies);
+    for _ in 0..30 {
+        step_frame(&mut client3, &mut clock3, 16_000_000);
+    }
+    click_panel_path(&mut client3, &mut clock3, &["CreateLobbyButton"], 5);
+    let told_lobby: Vec<CoordinatorCommand> = handle3
+        .take_recorded()
+        .into_iter()
+        .map(|rec| rec.command)
+        .collect();
+    expect(
+        (
+            client3.is_menu_searching(),
+            told_lobby.contains(&CoordinatorCommand::CancelSearch),
+        ),
+        Expected::contract(
+            "creating a lobby clears searching and submits CancelSearch",
+            (false, true),
+        ),
+    );
+}
+
+#[test]
+fn a_stopped_service_is_dialed_again_when_the_player_asks() {
+    let (mut client, mut clock, _handle) = league_client(7380, MenuCapabilities::default());
+    let link = dial_links(&client.drain_host_commands())[0];
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_closed(at, link, LinkEnd::NotThisService)
+        .expect("closed");
+    step_frame(&mut client, &mut clock, 600_000_000_000);
+    drop(client.drain_host_commands());
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let redials = dial_links(&client.drain_host_commands());
+    expect(
+        !redials.is_empty(),
+        Expected::contract("stopped service is redialed when player asks again", true),
+    );
+}
+
+#[test]
+fn a_dropped_queue_is_not_shown_as_searching_for_ever() {
+    // 1. Transient socket close ends the search with a clear notice instead of hanging forever.
+    let (mut client, mut clock, handle) = league_client(7400, MenuCapabilities::default());
+    let link = dial_links(&client.drain_host_commands())[0];
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_closed(at, link, LinkEnd::Closed)
+        .expect("closed");
+    step_frame(&mut client, &mut clock, 5_000_000_000);
+    let again = dial_links(&client.drain_host_commands());
+    handle.push_event(Event::Welcome {
+        name: "League".into(),
+        queues: vec![],
+    });
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, again[0], b"x")
+        .expect("message");
+    step_frame(&mut client, &mut clock, 600_000_000_000);
+    let searches = handle
+        .take_recorded()
+        .into_iter()
+        .filter(|rec| matches!(rec.command, CoordinatorCommand::Search { .. }))
+        .count();
+    expect(
+        (
+            !client.is_menu_searching() || searches > 1,
+            client.menu_status_message().is_some(),
+        ),
+        Expected::contract(
+            "dropped queue does not stay searching forever after reconnect",
+            (true, true),
+        ),
+    );
+
+    // 2. Flood stop (ServiceFault) also ends searching with a specific service fault notice.
+    let (mut client2, mut clock2, handle2) = league_client(7404, MenuCapabilities::default());
+    let link2 = dial_links(&client2.drain_host_commands())[0];
+    handle2.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client2, &mut clock2, "QueueAction3");
+    for ahead in 0..300 {
+        handle2.push_event(Event::AwaitingServer { ahead });
+    }
+    let at = tick(&mut clock2, 1_000_000);
+    client2
+        .on_coordinator_message(at, link2, b"flood")
+        .expect("flood");
+    expect(
+        (
+            client2.is_menu_searching(),
+            client2.menu_status_message().map(str::to_owned),
+        ),
+        Expected::contract(
+            "flood stop ends searching and surfaces service fault notice",
+            (
+                false,
+                Some("The service encountered an unexpected error.".to_owned()),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn every_endpoint_that_validation_admits_can_be_joined() {
+    for pad in [400, 488] {
+        let (mut client, mut clock, handle) = league_client(7420, MenuCapabilities::web());
+        let link = dial_links(&client.drain_host_commands())[0];
+        let long = format!("wss://game.example.org/{}", "m".repeat(pad));
+        handle.push_event(Event::Assigned(Assignment {
+            match_id: Some(MatchId(1)),
+            address: GameAddress::told_by(&long, false).expect("admitted long endpoint"),
+            nickname: "Midnight".into(),
+            key: Some(SeatKey([1; 32])),
+        }));
+        let at = tick(&mut clock, 1_000_000);
+        client
+            .on_coordinator_message(at, link, b"x")
+            .expect("message");
+        let asked = connect_addresses(&client.drain_host_commands());
+        expect(
+            (asked, client.held_seat().map(|s| s.address().to_owned())),
+            Expected::contract(
+                "long validated wss endpoint fits HeldSeat and emits Connect",
+                (vec![long.clone()], Some(long)),
+            ),
+        );
+    }
+}
+
+#[test]
+fn distinct_coordinator_faults_surface_specific_notices() {
+    for (fault, expected_notice) in [
+        (FaultKind::Banned, "This account is banned on this service."),
+        (FaultKind::BadCredentials, "Wrong login or password."),
+        (FaultKind::LoginTaken, "That login is already taken."),
+        (FaultKind::NotLoggedIn, "Log in first to do that."),
+        (
+            FaultKind::ServiceIsNewer,
+            "The service requires a newer version of the game.",
+        ),
+    ] {
+        let (mut client, mut clock, handle) = league_client(7440, MenuCapabilities::default());
+        handle.queue_reply(Err(fault.into()));
+        click_panel(&mut client, &mut clock, "QueueAction3");
+        step_frame(&mut client, &mut clock, 16_000_000);
+        expect(
+            client.menu_status_message().map(str::to_owned),
+            Expected::contract(
+                "distinct fault kind renders its specific localized notice",
+                Some(expected_notice.to_owned()),
+            ),
+        );
+    }
+}
+
+#[test]
+fn host_supplied_game_transports_filter_match_assignments() {
+    let tcp_only_caps = MenuCapabilities {
+        game_transports: &[GameTransport::Tcp],
+        ..MenuCapabilities::default()
+    };
+    let (mut client, mut clock, handle) = league_client(7460, tcp_only_caps);
+    let link = dial_links(&client.drain_host_commands())[0];
+    handle.push_event(Event::Assigned(dual_endpoint_assignment()));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"x")
+        .expect("message");
+    let asked = connect_addresses(&client.drain_host_commands());
+    expect(
+        (
+            asked,
+            client.phase(),
+            client.menu_status_message().map(str::to_owned),
+        ),
+        Expected::contract(
+            "host with Tcp-only game_transports refuses remote TlsTcp/Wss handoff cleanly",
+            (
+                vec![],
+                Phase::Offline,
+                Some(
+                    "This build cannot connect to any transport offered by the match server."
+                        .to_owned(),
+                ),
             ),
         ),
     );
