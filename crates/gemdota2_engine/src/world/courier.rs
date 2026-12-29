@@ -38,7 +38,7 @@ impl CourierCommand {
             .abilities
             .iter()
             .enumerate()
-            .filter(|(_, a)| dotaoss_core::courier_ability_role(a.id) == Some(self.role()));
+            .filter(|(_, a)| self.matches_role(dotaoss_core::courier_ability_role(a.id)));
         let (index, button) = matches.next()?;
         if matches.next().is_some() {
             return None;
@@ -52,11 +52,18 @@ impl CourierCommand {
         self.button(actor).map(|(_, button)| button.on)
     }
 
+    fn matches_role(self, role: Option<Role>) -> bool {
+        match self {
+            Self::Return => matches!(role, Some(Role::ReturnStash | Role::ReturnToBase)),
+            _ => role == Some(self.role()),
+        }
+    }
+
     fn role(self) -> Role {
         match self {
             Self::Deliver => Role::Deliver,
             Self::Retrieve => Role::RetrieveAndDeliver,
-            Self::Return => Role::ReturnToBase,
+            Self::Return => Role::ReturnStash,
             Self::SecretShop => Role::GoToSecretShop,
             Self::SpeedBurst => Role::SpeedBurst,
             Self::Shield => Role::Shield,

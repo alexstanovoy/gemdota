@@ -482,7 +482,10 @@ fn infer_courier_state(
                             dotaoss_core::CourierAbilityRole::Deliver
                             | dotaoss_core::CourierAbilityRole::RetrieveAndDeliver,
                         ) => return hud::CourierState::DeliveringToHero,
-                        Some(dotaoss_core::CourierAbilityRole::ReturnToBase) => {
+                        Some(
+                            dotaoss_core::CourierAbilityRole::ReturnToBase
+                            | dotaoss_core::CourierAbilityRole::ReturnStash,
+                        ) => {
                             return hud::CourierState::GoingToFountain;
                         }
                         Some(dotaoss_core::CourierAbilityRole::GoToSecretShop) => {
