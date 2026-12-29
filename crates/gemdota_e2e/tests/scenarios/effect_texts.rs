@@ -611,7 +611,7 @@ const EXPLAINED: [(&str, &str); 21] = [
 
 /// The texts of effects that the game showed no icon for when they were laid by hand, with the numbers
 /// of their scripts.
-const UNSEEN: [(&str, &str); 23] = [
+const UNSEEN: [(&str, &str); 25] = [
     ("modifier_item_assault_positive_armor", "5 30"),
     ("modifier_item_dustofappearance", "20"),
     ("modifier_item_orb_of_corrosion_debuff", "18 8 2"),
@@ -635,6 +635,8 @@ const UNSEEN: [(&str, &str); 23] = [
     ("modifier_oracle_fates_edict_resistance", "100"),
     ("modifier_arc_warden_runic_infusion", "1.5"),
     ("modifier_brewmaster_cinder_brew_ignite", "24"),
+    ("modifier_necronomicon_archer_purge", "100"),
+    ("modifier_ogre_magi_frost_armor", "4"),
 ];
 
 /// Every text that names a change and is shown at all reads as it was filmed. One that cannot be told
