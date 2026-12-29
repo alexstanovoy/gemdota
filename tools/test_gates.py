@@ -427,6 +427,85 @@ class Gates(unittest.TestCase):
         gates.direct_layer_deps("draw", {"dependencies": {"blake3": {"workspace": True}}})
         gates.direct_layer_deps("client", {"dependencies": {"gemdota_draw": {"workspace": True}}})
 
+    def test_g30_coordinator_zero_deps_and_radovid_isolation_and_fixture_guard(self):
+        # gemdota_coordinator must have zero direct dependencies of any kind.
+        gates.direct_layer_deps("coordinator", {"dependencies": {}})
+        for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+            with self.subTest(coord_group=group), self.assertRaisesRegex(SystemExit, "G30 coordinator directly depends on serde"):
+                gates.direct_layer_deps("coordinator", {group: {"serde": {"workspace": True}}})
+        with self.assertRaisesRegex(SystemExit, "G30 coordinator directly depends on radovid_proto"):
+            gates.direct_layer_deps(
+                "coordinator",
+                {"target": {'cfg(unix)': {"dependencies": {"radovid_proto": {"workspace": True}}}}},
+            )
+
+        # gemdota_coordinator must also have zero transitive dependencies in graphs().
+        def coord_graph(crate, target):
+            if crate == "coordinator":
+                yield "gemdota_coordinator", set()
+                yield "serde", set()
+
+        with (
+            patch.object(gates, "tree", coord_graph),
+            self.assertRaisesRegex(SystemExit, "G30 coordinator reaches serde"),
+        ):
+            gates.graphs()
+
+        # gemdota_radovid may depend only on gemdota_coordinator and radovid_proto.
+        gates.direct_layer_deps(
+            "radovid",
+            {"dependencies": {"gemdota_coordinator": {"workspace": True}, "radovid_proto": {"workspace": True}}},
+        )
+        for bad in ("dotaoss_core", "gemdota_client", "tokio", "png", "web-sys"):
+            with self.subTest(radovid_bad=bad), self.assertRaisesRegex(SystemExit, f"G30 radovid directly depends on {bad}"):
+                gates.direct_layer_deps("radovid", {"dependencies": {bad: {"workspace": True}}})
+
+        # radovid_proto and gemdota_radovid are forbidden from client, present, ui, engine, feed, draw, render, assets.
+        for crate in ("assets", "draw", "client", "present", "render", "ui", "feed", "engine"):
+            for bad in ("radovid_proto", "gemdota_radovid"):
+                with (
+                    self.subTest(direct_radovid=(crate, bad)),
+                    self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {bad}"),
+                ):
+                    gates.direct_layer_deps(crate, {"dependencies": {bad: {"workspace": True}}})
+
+                def radovid_graph(c, target, target_crate=crate, dep=bad):
+                    if c == target_crate:
+                        yield dep, set()
+
+                with (
+                    self.subTest(trans_radovid=(crate, bad)),
+                    patch.object(gates, "tree", radovid_graph),
+                    self.assertRaisesRegex(SystemExit, f"G30 {crate} reaches {bad}"),
+                ):
+                    gates.graphs()
+
+        # Product crates must never enable the `fixture` feature on gemdota_coordinator.
+        for crate in ("client", "present", "native", "web"):
+            with (
+                self.subTest(fixture_manifest=crate),
+                self.assertRaisesRegex(SystemExit, f"G29 {crate} enables test feature \\['fixture'\\] on gemdota_coordinator"),
+            ):
+                gates.direct_layer_deps(
+                    crate,
+                    {"dependencies": {"gemdota_coordinator": {"workspace": True, "features": ["fixture"]}}},
+                )
+        gates.direct_layer_deps(
+            "e2e",
+            {"dependencies": {"gemdota_coordinator": {"workspace": True, "features": ["fixture"]}}},
+        )
+        for host in ("native", "web"):
+            def fixture_graph(c, target, target_host=host):
+                if c == target_host:
+                    yield "gemdota_coordinator", {"fixture"}
+
+            with (
+                self.subTest(fixture_graph=host),
+                patch.object(gates, "tree", fixture_graph),
+                self.assertRaisesRegex(SystemExit, f"G29 {host}.*gemdota_coordinator.*fixture"),
+            ):
+                gates.graphs()
+
     def test_g33_forbids_host_transport_chrome_and_titlebars(self):
         gates.no_host_transport_chrome(
             "native",

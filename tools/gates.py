@@ -87,6 +87,8 @@ ASSETS_LAYER_DENY = {
     "serde_json",
     "dotadem",
     "wgpu",
+    "radovid_proto",
+    "gemdota_radovid",
 }
 PORTABLE_MATH_METHODS = (
     "powf",
@@ -1612,7 +1614,38 @@ def portable_math(root_deps, clippy_cfg):
         raise SystemExit(f"G27a clippy.toml missing portable math rules: {missing}")
 
 
+# Product crates that must never enable test/fixture features in normal dependencies.
+NON_PRODUCT_CRATES = frozenset({"e2e", "testkit", "scratch", "cooker"})
+
+# Crates whose direct dependencies are strictly allowlisted rather than denylisted (G30).
+STRICT_DIRECT_DEP_ALLOWLIST = {
+    "coordinator": frozenset(),
+    "radovid": frozenset({"gemdota_coordinator", "radovid_proto"}),
+}
+
+
 def direct_layer_deps(name, package):
+    allowlist = STRICT_DIRECT_DEP_ALLOWLIST.get(name)
+    if allowlist is not None:
+        groups = (
+            ("dependencies", "dev-dependencies", "build-dependencies")
+            if name == "coordinator"
+            else ("dependencies", "build-dependencies")
+        )
+        for section in [package, *package.get("target", {}).values()]:
+            for group in groups:
+                for dep in section.get(group, {}):
+                    if dep not in allowlist:
+                        raise SystemExit(f"G30 {name} directly depends on {dep}")
+    if name not in NON_PRODUCT_CRATES:
+        for section in [package, *package.get("target", {}).values()]:
+            for dep, spec in section.get("dependencies", {}).items():
+                if isinstance(spec, dict):
+                    feats = set(spec.get("features", [])) & PROBES
+                    if feats:
+                        raise SystemExit(
+                            f"G29 {name} enables test feature {sorted(feats)} on {dep}"
+                        )
     excluded = DIRECT_LAYER_RULES.get(name)
     if not excluded:
         return
@@ -2716,6 +2749,11 @@ def tree(crate, target):
 # Note: `heatel` remains an intentional permanent dependency of `anim`, `audio`, `ui`,
 # and `particles`, so it still appears transitively below crates that depend on them;
 # `DIRECT_LAYER_RULES` guarantees `render`, `feed`, and `engine` never re-add it directly.
+RADOVID_FORBIDDEN = {
+    "radovid_proto",
+    "gemdota_radovid",
+}
+
 DIRECT_LAYER_RULES = {
     "assets": ASSETS_LAYER_DENY,
     "draw": {
@@ -2728,7 +2766,7 @@ DIRECT_LAYER_RULES = {
         "gemdota_cooker",
         "heatel",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
     "client": {
         "wgpu",
         "winit",
@@ -2741,15 +2779,15 @@ DIRECT_LAYER_RULES = {
         "dotaoss_server",
         "tokio",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
     "present": {
         "heatel",
         "heatel_dota",
         "gemdota_anim",
         "gemdota_particles",
         "gemdota_cooker",
-    },
-    "render": {"gemdota_client", "gemdota_cooker", "heatel", "heatel_dota"},
+    } | RADOVID_FORBIDDEN,
+    "render": {"gemdota_client", "gemdota_cooker", "heatel", "heatel_dota"} | RADOVID_FORBIDDEN,
     "ui": {
         "wgpu",
         "gemdota_render",
@@ -2760,9 +2798,9 @@ DIRECT_LAYER_RULES = {
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
-    },
-    "feed": {"gemdota_client", "gemdota_ui", "gemdota_cooker", "heatel", "heatel_dota"},
-    "engine": {"gemdota_client", "gemdota_cooker", "heatel", "heatel_dota"},
+    } | RADOVID_FORBIDDEN,
+    "feed": {"gemdota_client", "gemdota_ui", "gemdota_cooker", "heatel", "heatel_dota"} | RADOVID_FORBIDDEN,
+    "engine": {"gemdota_client", "gemdota_cooker", "heatel", "heatel_dota"} | RADOVID_FORBIDDEN,
 }
 
 LAYER_RULES = {
@@ -2777,7 +2815,7 @@ LAYER_RULES = {
         "gemdota_cooker",
         "heatel",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
     "client": {
         "wgpu",
         "winit",
@@ -2790,7 +2828,11 @@ LAYER_RULES = {
         "dotaoss_server",
         "tokio",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
+    "present": {
+        "gemdota_cooker",
+        "heatel_dota",
+    } | RADOVID_FORBIDDEN,
     "render": {
         "gemdota_client",
         "gemdota_engine",
@@ -2800,7 +2842,7 @@ LAYER_RULES = {
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
     "ui": {
         "wgpu",
         "gemdota_render",
@@ -2811,7 +2853,7 @@ LAYER_RULES = {
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
     "feed": {
         "wgpu",
         "gemdota_client",
@@ -2823,7 +2865,7 @@ LAYER_RULES = {
         "getrandom",
         "dotaoss_wire",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
     "engine": {
         "wgpu",
         "winit",
@@ -2843,7 +2885,7 @@ LAYER_RULES = {
         "gemdota_feed",
         "gemdota_cooker",
         "heatel_dota",
-    },
+    } | RADOVID_FORBIDDEN,
 }
 
 
@@ -2860,6 +2902,10 @@ def graphs():
                     f"G29 {host} ({label}) product reaches {name} {features & PROBES}"
                 )
     for host, target in [("native", None), ("web", WASM)]:
+        if (CRATES / "gemdota_coordinator").is_dir():
+            for name, _ in tree("coordinator", target):
+                if name != "gemdota_coordinator":
+                    raise SystemExit(f"G30 coordinator reaches {name} for {host}")
         for crate, excluded in LAYER_RULES.items():
             if (CRATES / ("gemdota_" + crate)).is_dir():
                 for name, _ in tree(crate, target):

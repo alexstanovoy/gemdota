@@ -38,7 +38,7 @@ import run_scenarios
 
 SCRATCH = gate_steps.target_directory(ROOT) / "gate"
 # Repositories beside this one that count even where no manifest here names them.
-BESIDE = ("dotaoss", "heatel", "dotadem", "luagee", "radovid")
+BESIDE = ("dotaoss", "heatel", "dotadem", "luagee", "radovid_proto")
 TREES_KEPT = 200
 STATIC_AT_ONCE = 8
 TOLD_TOGETHER = (STATIC, *LINT)  # the lanes in which one failure does not stop the others
