@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 
 /// The first line of a seat that was written down. Another version of it is another line.
 const FORMAT: &str = "dotaoss-seat 1";
-/// The longest address, which is that of a host name with some room for its scheme and port.
-const MAX_ADDRESS_BYTES: usize = 300;
+/// The longest address, matching coordinator endpoint URL bounds (`MAX_ENDPOINT_URL_LEN`).
+const MAX_ADDRESS_BYTES: usize = 512;
 
 /// The seat of a player in a match that has begun, and where to ask for it.
 ///
@@ -24,8 +24,8 @@ pub struct HeldSeat {
 }
 
 impl HeldSeat {
-    /// The longest text of a seat. A host reads no more than this of what it kept.
-    pub const MAX_TEXT_BYTES: usize = 512;
+    /// The longest text of a seat (format, hex key, 512-byte address, and 64-byte name).
+    pub const MAX_TEXT_BYTES: usize = 1024;
 
     /// Nothing for an address or a name that no server could have been asked with.
     #[must_use]
