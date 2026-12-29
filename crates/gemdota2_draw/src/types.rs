@@ -994,6 +994,21 @@ pub struct Environment {
     pub cloud_scale: f32,
     pub cloud1_dir_speed: [f32; 3],
     pub cloud2_dir_speed: [f32; 3],
+    /// Suppress drifting Fog-of-War cloud haze while leaving FoW sight darkening intact.
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub suppress_fow_clouds: bool,
+}
+
+impl Environment {
+    /// Disable visual atmospheric haze (distance fog, height fog, and drifting FoW clouds)
+    /// while leaving Fog of War darkening (`veil_tint`, `veil_darkness`, sight texture) intact.
+    pub fn disable_atmospheric_haze(&mut self) {
+        self.fog_start = 0.0;
+        self.fog_end = 0.0;
+        self.fog_max_density = 0.0;
+        self.height_fog_density = 0.0;
+        self.suppress_fow_clouds = true;
+    }
 }
 
 impl Default for Environment {
@@ -1040,6 +1055,7 @@ impl Default for Environment {
             cloud_scale: 0.0,
             cloud1_dir_speed: [1.0, 0.0, 0.0],
             cloud2_dir_speed: [0.0, 1.0, 0.0],
+            suppress_fow_clouds: false,
         }
     }
 }

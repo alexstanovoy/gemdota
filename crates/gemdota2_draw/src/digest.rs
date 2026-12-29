@@ -431,6 +431,7 @@ impl CanonicalHasher {
             cloud_scale,
             cloud1_dir_speed,
             cloud2_dir_speed,
+            suppress_fow_clouds,
         } = env;
         self.f32_slice("environment.sky_tint", sky_tint)?;
         self.f32_slice("environment.ambient_direction", ambient_direction)?;
@@ -479,6 +480,7 @@ impl CanonicalHasher {
         self.f32("environment.cloud_scale", *cloud_scale)?;
         self.f32_slice("environment.cloud1_dir_speed", cloud1_dir_speed)?;
         self.f32_slice("environment.cloud2_dir_speed", cloud2_dir_speed)?;
+        self.bool(*suppress_fow_clouds);
         Ok(())
     }
 

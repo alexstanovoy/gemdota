@@ -293,8 +293,18 @@ impl WebCaptureRunner {
             .now()
             .map_err(|e| JsValue::from_str(&format!("clock: {e:?}")))?;
         let session = if spec.scene.is_match() {
-            Match::recording(recording_bytes.to_vec(), base, spec.perspective.to_engine())
-                .map_err(|e| JsValue::from_str(&format!("open recording: {e}")))?
+            match spec.perspective.seat() {
+                Some(seat) => Match::recording_as_seat(
+                    recording_bytes.to_vec(),
+                    base,
+                    spec.perspective.to_engine(),
+                    seat,
+                ),
+                None => {
+                    Match::recording(recording_bytes.to_vec(), base, spec.perspective.to_engine())
+                }
+            }
+            .map_err(|e| JsValue::from_str(&format!("open recording: {e}")))?
         } else {
             Match::network()
         };

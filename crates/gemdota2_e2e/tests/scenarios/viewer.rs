@@ -43,6 +43,10 @@ impl Viewer {
         let replay = spec.replay_bytes.clone().expect("a recorded match");
         let session = Match::recording(replay, at(0), Perspective::Spectator);
         let mut presenter = Presenter::new(session.expect("open it"), at(0), size);
+        // The spell and combat reference films were captured from Dota 2's observer camera with
+        // stock map atmospheric haze and combat numbers enabled (without seated-player HUD bars).
+        presenter.client_mut().set_spectator_atmospheric_haze(true);
+        presenter.client_mut().set_spectator_all_floaters(true);
         native
             .mount_pack_cached(presenter.client_mut(), at(0), &spec.pack_dir)
             .expect("mount the pack");

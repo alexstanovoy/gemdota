@@ -55,11 +55,16 @@ const SPREAD: [i64; 2] = [5, 3];
 /// Whose numbers are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Audience {
-    /// The seat whose units alone count, by the damage they deal and take. Without one all that is
-    /// seen does.
+    /// The seat whose units alone count, by the damage they deal and take (and heals in spectator
+    /// mode). `None` (an unselected spectator) suppresses all floating damage and heal numbers.
     pub hitter: Option<SlotId>,
     /// The seat whose gold is shown.
     pub earner: Option<SlotId>,
+    /// Whether the viewer is a seated player (as opposed to a spectator/observer).
+    pub is_seated: bool,
+    /// Reference-capture override: show all visible combat damage/heal numbers even when no seat
+    /// is seated or focused. Always `false` in normal gameplay and spectator viewing.
+    pub show_all: bool,
     /// Whether the settings show damage at all.
     pub damage: bool,
 }
@@ -124,6 +129,7 @@ struct Pose {
 #[derive(Default)]
 pub struct CombatFloaters {
     epoch: Option<(u64, u64)>,
+    audience: Option<(bool, bool, Option<SlotId>)>,
     ahead: VecDeque<Strike>,
     numbers: Vec<Number>,
     /// The units of the last picture, and those a strike that is still ahead needs the place of.
@@ -165,22 +171,31 @@ fn ratio(raw: i64) -> Ratio {
     Ratio::from_raw(raw.clamp(0, 4 * 65536) as i32)
 }
 
-/// Whether something between `source` and `target` is about the units of the player who looks on.
+/// Whether something between `source` and `target` is about the units of the seat being watched.
+/// Without a seat (`None`, e.g. an unselected spectator), nothing matches.
 fn concerns(
     audience: Audience,
     [source, target]: [Option<EntityId>; 2],
     known: impl Fn(EntityId) -> Option<(Option<SlotId>, Team)>,
 ) -> bool {
-    audience.hitter.is_none_or(|seat| {
+    if audience.show_all {
+        return true;
+    }
+    audience.hitter.is_some_and(|seat| {
         let owner = |unit: Option<EntityId>| unit.and_then(&known).and_then(|(owner, _)| owner);
         owner(source) == Some(seat) || owner(target) == Some(seat)
     })
 }
 
-/// What a mend gives back of health and of mana. It is shown over any unit in sight, whoever's
-/// that is and whoever mends it.
-fn mend(event: &EventKind) -> Option<(EntityId, [(FloaterKind, u32); 2])> {
+/// What a mend gives back of health and of mana. Seated players see mends over any unit in sight;
+/// spectators see mends strictly filtered to the selected hero's seat (and none when unselected).
+fn mend(
+    event: &EventKind,
+    audience: Audience,
+    known: impl Fn(EntityId) -> Option<(Option<SlotId>, Team)>,
+) -> Option<(EntityId, [(FloaterKind, u32); 2])> {
     let &EventKind::Healed {
+        source,
         target,
         amount,
         mana,
@@ -189,6 +204,15 @@ fn mend(event: &EventKind) -> Option<(EntityId, [(FloaterKind, u32); 2])> {
     else {
         return None;
     };
+    if !audience.damage {
+        return None;
+    }
+    if !audience.is_seated
+        && !audience.show_all
+        && !concerns(audience, [source, Some(target)], known)
+    {
+        return None;
+    }
     let given = [(FloaterKind::Heal, amount), (FloaterKind::Mana, mana)];
     let given = given.map(|(kind, amount)| (kind, amount.max(0).unsigned_abs()));
     Some((target, given))
@@ -426,6 +450,13 @@ impl CombatFloaters {
             return;
         };
         self.enter((tick.match_id(), tick.epoch()));
+        let key = (audience.is_seated, audience.show_all, audience.hitter);
+        if self.audience != Some(key) {
+            self.ahead.clear();
+            self.numbers.clear();
+            self.shown.clear();
+            self.audience = Some(key);
+        }
         let known = |id: EntityId| {
             let seen = view.unit(id).map(|unit| (unit.owner, unit.team));
             seen.or_else(|| self.body(id).map(|body| (body.owner, body.team)))
@@ -444,9 +475,7 @@ impl CombatFloaters {
                     earner: None,
                 });
             }
-            if audience.damage
-                && let Some((target, given)) = mend(event)
-            {
+            if let Some((target, given)) = mend(event, audience, known) {
                 let given = given.into_iter().filter(|&(_, amount)| amount > 0);
                 told.extend(given.map(|(kind, amount)| Strike {
                     at: at.micros(),
@@ -778,6 +807,13 @@ mod tests {
 
     #[test]
     fn a_mend_has_a_number_of_its_own_and_mana_another() {
+        let seated = Audience {
+            hitter: Some(SEAT),
+            earner: Some(SEAT),
+            is_seated: true,
+            damage: true,
+            ..Audience::default()
+        };
         let healed = EventKind::Healed {
             source: Some(TARGET),
             target: TARGET,
@@ -786,7 +822,7 @@ mod tests {
             inflictor: None,
         };
         let given = [(FloaterKind::Heal, 250), (FloaterKind::Mana, 150)];
-        assert_eq!(mend(&healed), Some((TARGET, given)));
+        assert_eq!(mend(&healed, seated, owner_of), Some((TARGET, given)));
         let mut bench = Bench::new();
         bench.land(strike(0, FloaterKind::Heal, 250));
         bench.land(strike(100, FloaterKind::Heal, 100));
@@ -1196,35 +1232,73 @@ mod tests {
     }
 
     #[test]
-    fn the_player_sees_the_damage_of_their_own_units_and_a_spectator_all_of_it() {
-        let own = Audience {
+    fn unselected_spectator_sees_no_damage_or_heal_and_selected_hero_spectator_filters_both() {
+        let seated = Audience {
             hitter: Some(SlotId::of::<0>()),
             earner: Some(SlotId::of::<0>()),
+            is_seated: true,
             damage: true,
+            ..Audience::default()
         };
-        let spectator = Audience {
+        let spectator_unselected = Audience {
             hitter: None,
-            ..own
+            earner: None,
+            is_seated: false,
+            damage: true,
+            ..Audience::default()
         };
-        let shown = |audience| {
+        let spectator_selected = Audience {
+            hitter: Some(SlotId::of::<0>()),
+            earner: Some(SlotId::of::<0>()),
+            is_seated: false,
+            damage: true,
+            ..Audience::default()
+        };
+        let shown_damage = |audience| {
             let sources = [Some(1), Some(2), Some(3), Some(9), None];
             sources.map(|source| {
                 let event = damaged(source, 7, 30, DamageKind::Physical);
                 hit(&event, audience, known).is_some()
             })
         };
-        assert_eq!(shown(own), [true, true, false, false, false]);
-        assert_eq!(shown(spectator), [true; 5]);
+        assert_eq!(shown_damage(seated), [true, true, false, false, false]);
+        assert_eq!(shown_damage(spectator_unselected), [false; 5]);
+        assert_eq!(
+            shown_damage(spectator_selected),
+            [true, true, false, false, false]
+        );
+        let heal = |source: Option<u32>, target: u32| EventKind::Healed {
+            source: source.map(|id| EntityId::new(id, 1)),
+            target: EntityId::new(target, 1),
+            amount: 120,
+            mana: 45,
+            inflictor: None,
+        };
+        // Unselected spectator sees zero heals/mana for any unit.
+        assert_eq!(mend(&heal(Some(1), 1), spectator_unselected, known), None);
+        assert_eq!(mend(&heal(Some(3), 3), spectator_unselected, known), None);
+        // Selected hero spectator sees heals involving selected seat (dealt or received) and hides others.
+        assert!(mend(&heal(Some(1), 1), spectator_selected, known).is_some());
+        assert!(mend(&heal(Some(3), 1), spectator_selected, known).is_some());
+        assert!(mend(&heal(Some(1), 3), spectator_selected, known).is_some());
+        assert_eq!(mend(&heal(Some(3), 3), spectator_selected, known), None);
+        assert_eq!(mend(&heal(Some(9), 7), spectator_selected, known), None);
+        // Seated player still sees enemy mends in sight.
+        assert!(mend(&heal(Some(3), 3), seated, known).is_some());
         let hidden = Audience {
             damage: false,
-            ..spectator
+            ..spectator_selected
         };
-        assert_eq!(shown(hidden), [false; 5]);
+        assert_eq!(shown_damage(hidden), [false; 5]);
+        assert_eq!(mend(&heal(Some(1), 1), hidden, known), None);
     }
 
     #[test]
     fn nothing_and_what_a_unit_does_to_itself_are_no_hits() {
-        let all = Audience {
+        let own = Audience {
+            hitter: Some(SlotId::of::<0>()),
+            earner: Some(SlotId::of::<0>()),
+            is_seated: true,
             damage: true,
             ..Audience::default()
         };
@@ -1233,17 +1307,20 @@ mod tests {
             damaged(Some(1), 7, -4, DamageKind::Physical),
             damaged(Some(1), 1, 40, DamageKind::Physical),
         ];
-        assert!(hits.iter().all(|event| hit(event, all, known).is_none()));
+        assert!(hits.iter().all(|event| hit(event, own, known).is_none()));
     }
 
     #[test]
     fn each_kind_of_damage_has_its_own_colour() {
-        let all = Audience {
+        let own = Audience {
+            hitter: Some(SlotId::of::<0>()),
+            earner: Some(SlotId::of::<0>()),
+            is_seated: true,
             damage: true,
             ..Audience::default()
         };
         let kinds = [DamageKind::Physical, DamageKind::Magical, DamageKind::Pure];
-        let colours = kinds.map(|kind| hit(&damaged(Some(1), 7, 5, kind), all, known));
+        let colours = kinds.map(|kind| hit(&damaged(Some(1), 7, 5, kind), own, known));
         let expected = [
             FloaterKind::Physical,
             FloaterKind::Magical,

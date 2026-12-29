@@ -391,6 +391,7 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
                 lighting.cloud2_dir[1],
                 lighting.cloud2_speed,
             ],
+            suppress_fow_clouds: false,
         },
     }
 }

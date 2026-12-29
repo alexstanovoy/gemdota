@@ -415,6 +415,7 @@ pub fn ground_spec(id: &str, pack: &Path) -> FrameSpec {
     let (id, place) = stages.find(|(own, _)| *own == id).expect("a known stage");
     FrameSpec {
         id: format!("ground_{id}"),
+        perspective: CapturePerspective::RadiantPlayer,
         ..playback(recording().fell - 2, LEAD_TICKS, on_map(*place), pack)
     }
 }

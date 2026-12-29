@@ -498,10 +498,13 @@ impl Keys {
         bind("MINUS", Hotkey::Playback(PlaybackKey::Slower));
         bind("]", Hotkey::Playback(PlaybackKey::Faster));
         bind("EQUALS", Hotkey::Playback(PlaybackKey::Faster));
-        bind("LEFT", Hotkey::Playback(PlaybackKey::SeekBack));
-        bind("LEFTARROW", Hotkey::Playback(PlaybackKey::SeekBack));
-        bind("RIGHT", Hotkey::Playback(PlaybackKey::SeekForward));
-        bind("RIGHTARROW", Hotkey::Playback(PlaybackKey::SeekForward));
+        bind("SHIFT+LEFT", Hotkey::Playback(PlaybackKey::SeekBack));
+        bind("SHIFT+LEFTARROW", Hotkey::Playback(PlaybackKey::SeekBack));
+        bind("SHIFT+RIGHT", Hotkey::Playback(PlaybackKey::SeekForward));
+        bind(
+            "SHIFT+RIGHTARROW",
+            Hotkey::Playback(PlaybackKey::SeekForward),
+        );
         bind("MWHEELUP", Hotkey::Zoom { is_nearer: true });
         bind("MWHEELDOWN", Hotkey::Zoom { is_nearer: false });
         bind("F1", Hotkey::SelectHero);
@@ -784,5 +787,24 @@ mod tests {
         assert_eq!(keys.chord_for_action("HeroAttack").unwrap().display(), "A");
         assert_eq!(keys.chord_for_action("HeroStop").unwrap().display(), "S");
         assert_eq!(keys.chord_for_action("ShopToggle").unwrap().display(), "B");
+    }
+
+    #[test]
+    fn replay_seek_defaults_require_shift_leaving_bare_arrows_for_camera_pan() {
+        let keys = Keys::default().with_playback_defaults();
+        let bare_left = Chord::from_w3c_code("ArrowLeft", false, false, false).unwrap();
+        let bare_right = Chord::from_w3c_code("ArrowRight", false, false, false).unwrap();
+        let shift_left = Chord::from_w3c_code("ArrowLeft", false, false, true).unwrap();
+        let shift_right = Chord::from_w3c_code("ArrowRight", false, false, true).unwrap();
+        assert_eq!(keys.lookup_playback(bare_left), None);
+        assert_eq!(keys.lookup_playback(bare_right), None);
+        assert_eq!(
+            keys.lookup_playback(shift_left),
+            Some(PlaybackKey::SeekBack)
+        );
+        assert_eq!(
+            keys.lookup_playback(shift_right),
+            Some(PlaybackKey::SeekForward)
+        );
     }
 }

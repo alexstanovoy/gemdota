@@ -156,6 +156,8 @@ impl MinimapIcons {
                     MINIMAP_NEUTRAL_RGBA,
                 );
                 [arrow("minimap_herocircle_self", ring_size, tint), light]
+            } else if viewer.is_foe(hero.unit.team) {
+                [arrow("minimap_enemyicon", ring_size, tint), None]
             } else {
                 [arrow("minimap_herocircle", ring_size, tint), None]
             }
@@ -493,5 +495,133 @@ mod tests {
         assert_eq!(told(round - 1, false), 0, "in the fog again");
         assert_eq!(told(round, false), 1, "the next may be there");
         assert_eq!(told(10, false), 1, "a recording went back");
+    }
+
+    #[test]
+    fn hero_arrows_distinguish_allies_enemies_and_own_hero_hollow_marker() {
+        use alloc::vec;
+        use dotaoss_proto::{ActivityView, Angle, Attributes, EntityId, GameSpan, StatusFlags};
+        use gemdota2_ui::TextureId;
+
+        let icon = |id| Image::loaded(TextureId::new(id).unwrap(), [64, 64]).unwrap();
+        let ally_img = icon(1);
+        let enemy_img = icon(2);
+        let self_img = icon(3);
+        let self_hi_img = icon(4);
+        let marks = MinimapIcons {
+            icons: BTreeMap::from([
+                ("minimap_herocircle".into(), ally_img.clone()),
+                ("minimap_enemyicon".into(), enemy_img.clone()),
+                ("minimap_herocircle_self".into(), self_img.clone()),
+                (
+                    "minimap_herocircle_self_highlight".into(),
+                    self_hi_img.clone(),
+                ),
+            ]),
+            ..MinimapIcons::default()
+        };
+        let hero_unit = |id, team| UnitView {
+            id: EntityId::new(id, 0),
+            kind: UnitKind::Hero,
+            team,
+            pos: Vec2::ZERO,
+            facing: Angle::default(),
+            hp: 600,
+            max_hp: 600,
+            mana: 200,
+            max_mana: 200,
+            move_speed: Fixed::from_int(300),
+            attack_damage: 50,
+            attack_range: Fixed::from_int(150),
+            attack_time: GameSpan::ZERO,
+            attack_point: GameSpan::ZERO,
+            attack_speed: Fixed::from_int(100),
+            armor: Fixed::ZERO,
+            magic_resist: Fixed::ZERO,
+            collision: Fixed::ZERO,
+            bound: Fixed::ZERO,
+            statuses: StatusFlags::default(),
+            attributes: Attributes::all(20),
+            primary: None,
+            hero: Some(dotaoss_proto::HeroId::AXE),
+            owner: None,
+            level: 1,
+            abilities: Vec::new(),
+            items: Vec::new(),
+            effects: Vec::new(),
+            attack_damage_min: 50,
+            attack_damage_max: 50,
+            hp_regen: Fixed::ZERO,
+            mana_regen: Fixed::ZERO,
+            town_portal: None,
+            neutral_creep: None,
+            status_resist: Fixed::ZERO,
+            evasion: Fixed::ZERO,
+            seen_by: None,
+            hit_health: None,
+            vision_grant: None,
+            gathering: None,
+            lit_for: None,
+            forced: None,
+            creep_tier: None,
+            action: None,
+            neutral: None,
+            is_illusion: false,
+            barriers: Vec::new(),
+            activity: ActivityView::default(),
+            summoned_by: None,
+            host: None,
+            template: None,
+            objective_ready: None,
+            look: 0,
+            upgrades: dotaoss_proto::UnitUpgrades::default(),
+            own: None,
+        };
+        let radiant = hero_unit(1, Team::Radiant);
+        let dire = hero_unit(2, Team::Dire);
+        let center = [Ratio::ZERO, Ratio::ZERO];
+        let imgs = |unit: &UnitView, viewer: Viewer, is_own: bool| -> Vec<Image> {
+            marks
+                .hero(
+                    ShownHero {
+                        unit,
+                        place: if unit.team == Team::Radiant { 0 } else { 5 },
+                        is_own,
+                        face: None,
+                    },
+                    viewer,
+                    (HeroMark::ArrowOfPlayer, 600),
+                    center,
+                )
+                .into_iter()
+                .map(|m| m.image)
+                .collect()
+        };
+        let spectator = Viewer {
+            team: None,
+            is_colorblind: false,
+        };
+        assert_eq!(imgs(&radiant, spectator, false), vec![ally_img.clone()]);
+        assert_eq!(imgs(&dire, spectator, false), vec![enemy_img.clone()]);
+
+        let rad_viewer = Viewer {
+            team: Some(Team::Radiant),
+            is_colorblind: false,
+        };
+        assert_eq!(
+            imgs(&radiant, rad_viewer, true),
+            vec![self_img.clone(), self_hi_img.clone()]
+        );
+        assert_eq!(imgs(&radiant, rad_viewer, false), vec![ally_img.clone()]);
+        assert_eq!(imgs(&dire, rad_viewer, false), vec![enemy_img.clone()]);
+
+        // Dire player swaps ally/enemy arrow shapes.
+        let dire_viewer = Viewer {
+            team: Some(Team::Dire),
+            is_colorblind: false,
+        };
+        assert_eq!(imgs(&dire, dire_viewer, true), vec![self_img, self_hi_img]);
+        assert_eq!(imgs(&dire, dire_viewer, false), vec![ally_img]);
+        assert_eq!(imgs(&radiant, dire_viewer, false), vec![enemy_img]);
     }
 }

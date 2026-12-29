@@ -51,6 +51,8 @@ pub enum CapturePerspective {
     Spectator,
     Radiant,
     Dire,
+    /// Seated Radiant player view over a recording (keeps full player atmospheric haze).
+    RadiantPlayer,
 }
 
 impl CapturePerspective {
@@ -58,8 +60,16 @@ impl CapturePerspective {
     pub const fn to_engine(self) -> Perspective {
         match self {
             Self::Spectator => Perspective::Spectator,
-            Self::Radiant => Perspective::Team(Team::Radiant),
+            Self::Radiant | Self::RadiantPlayer => Perspective::Team(Team::Radiant),
             Self::Dire => Perspective::Team(Team::Dire),
+        }
+    }
+
+    #[must_use]
+    pub const fn seat(self) -> Option<SlotId> {
+        match self {
+            Self::RadiantPlayer => Some(SlotId::of::<0>()),
+            Self::Spectator | Self::Radiant | Self::Dire => None,
         }
     }
 

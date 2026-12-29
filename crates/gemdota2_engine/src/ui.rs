@@ -1046,7 +1046,7 @@ impl MatchHud {
         let has_innate = displayed_hero.is_some_and(|hero| bar::innate_of(hero).is_some());
         let upgrades = tooltip::HeroBonusContext::from_views(frame, unit_player, unit);
         let (scepter, shard) = aghs::shown(&self.scripts, &upgrades);
-        let map = self.build_minimap(frame, inspected_seat, snap.at);
+        let map = self.build_minimap(frame, snap.authority.seat, snap.at);
         let shop_seat = snap.authority.seat.or(inspected_seat);
         let own_hero = shop_seat.and_then(|seat| frame.own_hero_entity(seat));
         // The demo gives to the heroes of its players. With an illusion or a courier selected, what is
@@ -1747,8 +1747,12 @@ impl MatchHud {
             };
             let ping = self.minimap_marks.icons.get("minimap_ping").cloned();
             let map = dotaoss_core::map_of(frame.map_id());
+            let viewer_team = own_seat
+                .and_then(|seat| frame.players().iter().find(|p| p.slot == seat))
+                .map(|p| p.team)
+                .or_else(|| own_seat.and(snap_view.viewer));
             let viewer = minimap::Viewer {
-                team: snap_view.viewer,
+                team: viewer_team,
                 is_colorblind: self.colorblind,
             };
             let marks = &self.minimap_marks;

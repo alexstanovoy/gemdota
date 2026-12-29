@@ -195,7 +195,11 @@ impl Moment {
             tick,
             play_from_tick,
             fraction_q16: part * (u16::MAX / PARTS as u16 + 1),
-            perspective: CapturePerspective::Radiant,
+            perspective: if is_fog {
+                CapturePerspective::RadiantPlayer
+            } else {
+                CapturePerspective::Radiant
+            },
             viewport: VIEWPORT,
             camera: match self {
                 Self::WalkFollowed(_) => CameraTarget::FocusSeat(0),

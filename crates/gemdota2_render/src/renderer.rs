@@ -2337,8 +2337,10 @@ impl Renderer {
         {
             return Err(Error::Invalid("output attachment"));
         }
+        let fow_clouds = self.view_state.has_fow_clouds
+            && view.environment.is_none_or(|e| !e.suppress_fow_clouds);
         let mut frame = cull::view_uniform(view, self.config.size)?;
-        frame.light[3] = f32::from(self.view_state.has_fow_clouds);
+        frame.light[3] = f32::from(fow_clouds);
         frame.spec_sky[3] = f32::from(self.view_state.has_hf_flow);
         frame.counts[0] = self.point_lights.len().min(MAX_VISIBLE_POINT_LIGHTS) as u32;
         frame.sim_offset = [
@@ -2351,7 +2353,7 @@ impl Renderer {
         if self.resident.water.is_some()
             || self.resident.materials.scrolling
             || frame.height_fog_color[3] > 0.0
-            || self.view_state.has_fow_clouds
+            || fow_clouds
             || frame.cloud_params[0] > 0.0
         {
             frame.time[0] = time_secs;

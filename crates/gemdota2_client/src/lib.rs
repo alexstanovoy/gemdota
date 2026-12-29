@@ -432,6 +432,13 @@ pub struct Client {
     last_select_key_tap: Option<(SelectKey, Instant)>,
     unit_combat_meta: BTreeMap<String, gemdota2_assets::UnitCombatMeta>,
     pan_keys: [bool; 4],
+    /// Whether spectator/observer views (`authority.seat.is_none()`) keep atmospheric haze enabled.
+    /// Defaults to `false` across Both Teams, Radiant, and Dire spectator FoW; seated players always
+    /// keep full haze.
+    spectator_atmospheric_haze: bool,
+    /// Reference-capture override allowing unselected spectators to render all visible damage/heal
+    /// floaters. Always `false` in normal spectator viewing.
+    spectator_all_floaters: bool,
     ally_click: AllyClick,
     last_epoch: Option<u64>,
     /// The last frame was advanced and has not sounded yet.
@@ -546,6 +553,8 @@ impl Client {
             last_select_key_tap: None,
             unit_combat_meta: BTreeMap::new(),
             pan_keys: [false; 4],
+            spectator_atmospheric_haze: false,
+            spectator_all_floaters: false,
             ally_click: AllyClick::Follow,
             last_epoch: None,
             unsounded: false,
@@ -659,13 +668,12 @@ impl Client {
         f: impl FnOnce(&mut Match, &mut dyn FnMut(TickContext<'_>)) -> R,
     ) -> R {
         self.audio.seat = seat;
-        let audience = combat_floaters::Audience {
-            hitter: seat,
-            earner: seat.or(self.session.app().viewpoint().focus),
-            damage: self.menu.shows_damage_numbers(),
-        };
-        let hitters = audience
-            .earner
+        let selected_unit = self.session.app().selected();
+        let focus = self.session.app().viewpoint().focus;
+        let shows_damage = self.menu.shows_damage_numbers();
+        let spectator_all_floaters = self.spectator_all_floaters;
+        let hitters = seat
+            .or(focus)
             .map_or(effects::Hitters::All, effects::Hitters::One);
         let floaters = &mut self.floaters;
         let audio = &mut self.audio;
@@ -693,6 +701,29 @@ impl Client {
             effects.observe_tick(terrain, &ctx);
             effects.observe_last_hits(terrain, &ctx, hitters, |unit| cast.fallen(unit));
             audio.observe_tick(terrain, &ctx);
+            let active_seat = seat.or_else(|| {
+                if let Some(id) = selected_unit
+                    && let Some(view) = ctx.view()
+                    && let Some(unit) = view.unit(id)
+                {
+                    return unit.hero.and_then(|_| {
+                        unit.owner.or_else(|| {
+                            view.players
+                                .iter()
+                                .find(|player| player.unit == Some(id))
+                                .map(|player| player.slot)
+                        })
+                    });
+                }
+                focus
+            });
+            let audience = combat_floaters::Audience {
+                hitter: active_seat,
+                earner: active_seat,
+                is_seated: seat.is_some(),
+                show_all: seat.is_none() && spectator_all_floaters,
+                damage: shows_damage,
+            };
             floaters.observe(&ctx, audience);
         };
         let out = f(&mut self.session, &mut on_tick);
@@ -3074,6 +3105,18 @@ impl Client {
         self.menu.set_local_recordings(recordings);
     }
 
+    /// Configure whether spectator/observer views (`authority.seat.is_none()`) keep map atmospheric
+    /// haze enabled. Defaults to `false`; seated players always render full atmospheric haze.
+    pub fn set_spectator_atmospheric_haze(&mut self, enabled: bool) {
+        self.spectator_atmospheric_haze = enabled;
+    }
+
+    /// Configure whether unselected spectator views render all visible combat damage/heal floaters
+    /// (used only by reference-capture harnesses matching stock game spectator recordings).
+    pub fn set_spectator_all_floaters(&mut self, enabled: bool) {
+        self.spectator_all_floaters = enabled;
+    }
+
     pub fn set_recording_perspective(&mut self, perspective: gemdota2_engine::api::Perspective) {
         self.menu.set_recording_perspective(perspective);
     }
@@ -4562,7 +4605,21 @@ impl Client {
         let (auth, route) = {
             let snap = self.session.snapshot(at);
             let auth = snap.authority;
-            if let Some(slot) = input::pan_key_slot(code, modifiers, auth, self.router.keys()) {
+            let pan_slot =
+                input::pan_key_slot(code, modifiers, auth, self.router.keys()).or_else(|| {
+                    (!down)
+                        .then(|| {
+                            input::pan_key_slot(
+                                code,
+                                Modifiers::default(),
+                                auth,
+                                self.router.keys(),
+                            )
+                        })
+                        .flatten()
+                        .filter(|&slot| self.pan_keys[slot])
+                });
+            if let Some(slot) = pan_slot {
                 self.pan_keys[slot] = down;
                 self.initial_camera_framed = true;
                 let dx = i8::from(self.pan_keys[1]) - i8::from(self.pan_keys[0]);
@@ -5046,10 +5103,7 @@ impl Client {
                     };
                     match gesture {
                         Gesture::Down => {
-                            if !router_busy
-                                && !matches!(hover, Some(Hover::Panel(_)))
-                                && snap.authority.seat.is_some()
-                            {
+                            if !router_busy && !matches!(hover, Some(Hover::Panel(_))) {
                                 self.marquee = Some(MarqueeDrag {
                                     start: self.cursor,
                                     current: self.cursor,
@@ -5074,7 +5128,6 @@ impl Client {
                             // A cast or an order that was called up since the press has it.
                             if let Some(drag) = self.marquee.take()
                                 && !router_busy
-                                && let Some(seat) = snap.authority.seat
                             {
                                 let boxed = if drag.active {
                                     world_overlay::collect_marquee_units(
@@ -5082,7 +5135,7 @@ impl Client {
                                         &cam,
                                         &self.terrain,
                                         &self.unit_combat_meta,
-                                        seat,
+                                        snap.authority.seat,
                                         drag.start,
                                         drag.current,
                                     )
@@ -5099,7 +5152,9 @@ impl Client {
                                     })
                                 };
                                 match (boxed, pressed) {
-                                    (world_overlay::Boxed::Own(mut ids), _) => {
+                                    (world_overlay::Boxed::Own(mut ids), _)
+                                        if let Some(seat) = snap.authority.seat =>
+                                    {
                                         if shift {
                                             let kept = snap.selected_units.iter().copied();
                                             ids.extend(kept.filter(|&id| {
@@ -5112,10 +5167,29 @@ impl Client {
                                         let stamp = frame.presented();
                                         route = KeyRoute::Issue(Input::SelectGroup(stamp, ids));
                                     }
-                                    (_, Some(id)) | (world_overlay::Boxed::Other(id), None) => {
+                                    (_, Some(id)) if snap.authority.seat.is_some() => {
                                         route = look_at(id);
                                     }
-                                    (world_overlay::Boxed::Nothing, None) => {}
+                                    (world_overlay::Boxed::Other(id), None)
+                                        if snap.authority.seat.is_some() =>
+                                    {
+                                        route = look_at(id);
+                                    }
+                                    (world_overlay::Boxed::Other(id), _)
+                                    | (world_overlay::Boxed::Nothing, Some(id)) => {
+                                        follow_focus = frame
+                                            .players()
+                                            .iter()
+                                            .find(|p| {
+                                                frame
+                                                    .hero(p.slot)
+                                                    .is_some_and(|h| h.observation().id == id)
+                                            })
+                                            .map(|p| p.slot);
+                                        route = look_at(id);
+                                    }
+                                    (world_overlay::Boxed::Own(_), _)
+                                    | (world_overlay::Boxed::Nothing, None) => {}
                                 }
                             }
                         }
@@ -5289,6 +5363,9 @@ impl Client {
             self.hero_was_dead = false;
             return Ok(());
         };
+        if snap.authority.seek.is_some() {
+            return Ok(());
+        }
         let mut players = frame.players().iter();
         let own = players.find(|player| player.slot == seat);
         let is_dead = own.is_some_and(|player| !player.respawn_left.is_zero());

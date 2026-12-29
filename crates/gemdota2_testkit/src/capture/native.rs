@@ -200,8 +200,13 @@ impl NativeHarness {
             .map_err(|e| CaptureError::Present(format!("clock: {e:?}")))?;
         let session = if spec.scene.is_match() {
             let replay_bytes = spec.load_replay_bytes()?;
-            Match::recording(replay_bytes, base, spec.perspective.to_engine())
-                .map_err(|e| CaptureError::Replay(e.to_string()))?
+            match spec.perspective.seat() {
+                Some(seat) => {
+                    Match::recording_as_seat(replay_bytes, base, spec.perspective.to_engine(), seat)
+                }
+                None => Match::recording(replay_bytes, base, spec.perspective.to_engine()),
+            }
+            .map_err(|e| CaptureError::Replay(e.to_string()))?
         } else {
             Match::network()
         };
@@ -234,8 +239,13 @@ impl CaptureBackend for NativeHarness {
             .map_err(|e| CaptureError::Present(format!("clock: {e:?}")))?;
         let session = if spec.scene.is_match() {
             let replay_bytes = spec.load_replay_bytes()?;
-            Match::recording(replay_bytes, base, spec.perspective.to_engine())
-                .map_err(|e| CaptureError::Replay(e.to_string()))?
+            match spec.perspective.seat() {
+                Some(seat) => {
+                    Match::recording_as_seat(replay_bytes, base, spec.perspective.to_engine(), seat)
+                }
+                None => Match::recording(replay_bytes, base, spec.perspective.to_engine()),
+            }
+            .map_err(|e| CaptureError::Replay(e.to_string()))?
         } else {
             Match::network()
         };
@@ -295,8 +305,16 @@ impl CaptureBackend for NativeHarness {
                 } else {
                     spec.load_replay_bytes()?
                 };
-                Match::recording(replay_bytes, base, spec.perspective.to_engine())
-                    .map_err(|e| CaptureError::Replay(e.to_string()))?
+                match spec.perspective.seat() {
+                    Some(seat) => Match::recording_as_seat(
+                        replay_bytes,
+                        base,
+                        spec.perspective.to_engine(),
+                        seat,
+                    ),
+                    None => Match::recording(replay_bytes, base, spec.perspective.to_engine()),
+                }
+                .map_err(|e| CaptureError::Replay(e.to_string()))?
             } else {
                 Match::network()
             };

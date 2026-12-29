@@ -635,6 +635,13 @@ fn numbers_go_when_a_recording_jumps_back() {
     let struck = struck.expect("a blow of the hero").0;
     let mut ear = Ear::at_menu();
     ear.open(duel.recording.clone(), RADIANT);
+    let focus_at = ear.now();
+    ear.client
+        .input(
+            focus_at,
+            Input::Focus(Some(dotaoss_proto::SlotId::of::<0>())),
+        )
+        .expect("focus hero");
     let jump = |ear: &mut Ear, tick: u32| {
         let at = ear.now();
         let seek = Input::Transport(Control::Seek(Tick::new(tick)));
@@ -650,6 +657,63 @@ fn numbers_go_when_a_recording_jumps_back() {
     expect(
         (before, after > 0, numbers(&ear)),
         Expected::owner("what is on screen has not happened yet", (0, true, 0)),
+    );
+}
+
+#[test]
+fn spectator_floaters_are_silent_unselected_and_filtered_for_selected_hero() {
+    let duel = duel();
+    let fiend = duel.fiend;
+    let struck = duel
+        .told
+        .iter()
+        .find(|(_, event)| {
+            matches!(event, EventKind::Damaged { source: Some(by), amount: 1.., .. } if *by == fiend)
+        })
+        .expect("a blow of the hero")
+        .0;
+
+    let mut unselected = Ear::at_menu();
+    unselected.open(duel.recording.clone(), RADIANT);
+    let seek_at = unselected.now();
+    unselected
+        .client
+        .input(
+            seek_at,
+            Input::Transport(Control::Seek(Tick::new(struck - 20))),
+        )
+        .expect("seek unselected");
+    unselected.frame();
+    let mut max_unselected = 0;
+    for _ in 0..30 {
+        unselected.frame();
+        max_unselected = max_unselected.max(unselected.client.floaters().shown().len());
+    }
+
+    let mut selected = Ear::at_menu();
+    selected.open(duel.recording.clone(), RADIANT);
+    let at0 = selected.now();
+    selected
+        .client
+        .input(at0, Input::Focus(Some(dotaoss_proto::SlotId::of::<0>())))
+        .expect("focus shadow fiend");
+    selected
+        .client
+        .input(at0, Input::Transport(Control::Seek(Tick::new(struck - 20))))
+        .expect("seek selected");
+    selected.frame();
+    let mut max_selected = 0;
+    for _ in 0..30 {
+        selected.frame();
+        max_selected = max_selected.max(selected.client.floaters().shown().len());
+    }
+
+    expect(
+        (max_unselected, max_selected > 0),
+        Expected::contract(
+            "spectator emits zero floaters with no hero selected and shows floaters for a selected hero",
+            (0, true),
+        ),
     );
 }
 

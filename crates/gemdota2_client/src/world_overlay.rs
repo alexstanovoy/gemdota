@@ -247,10 +247,11 @@ pub fn collect_marquee_units(
     camera: &Camera,
     terrain: &TerrainGrid,
     combat_meta: &BTreeMap<String, UnitCombatMeta>,
-    seat: SlotId,
+    seat: impl Into<Option<SlotId>>,
     start: [u32; 2],
     end: [u32; 2],
 ) -> Boxed {
+    let seat = seat.into();
     let from = start.map(|at| i64::from(at) * 64);
     let min_x = i64::from(start[0].min(end[0])) * 64;
     let max_x = i64::from(start[0].max(end[0])) * 64;
@@ -287,7 +288,7 @@ pub fn collect_marquee_units(
         let Some([across, down]) = inside else {
             continue;
         };
-        if frame.unit_controllable_by(obs, seat) {
+        if seat.is_some_and(|seat| frame.unit_controllable_by(obs, seat)) {
             own.push(obs.id);
         } else if has_living_body(obs) {
             let rank = (obs.hero.is_none(), across * across + down * down, obs.id);

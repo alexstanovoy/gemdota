@@ -488,4 +488,54 @@ mod tests {
         let reflected = super::reflect_view_uniform(&frame, view, [32, 32]);
         assert_eq!(reflected.sim_offset, frame.sim_offset);
     }
+
+    #[test]
+    fn spectator_haze_disable_zeroes_fog_and_clouds_while_preserving_fow_darkening() {
+        let matrix = std::array::from_fn(|i| std::array::from_fn(|j| f32::from(i == j)));
+        let mut player_env = Environment {
+            distance_fog: [0.25, 0.35, 0.5],
+            fog_start: 1500.0,
+            fog_end: 4500.0,
+            fog_exponent: 1.5,
+            fog_max_density: 0.85,
+            height_fog_color: [0.1, 0.2, 0.3],
+            height_fog_density: 0.4,
+            veil_tint: [0.05, 0.08, 0.14],
+            veil_darkness: 1.8,
+            ..Environment::default()
+        };
+        let player_view = View {
+            sample: Sample::START,
+            view_projection: matrix,
+            light_projection: matrix,
+            eye: [0; 3],
+            light_direction: [0., 0., 1.],
+            sun: [1.; 3],
+            ambient: [0.3; 3],
+            fog_bounds: [0., 0., 1., 1.],
+            fog_light: 0.063,
+            exposure: 1.,
+            environment: Some(player_env),
+        };
+        let player_gpu = super::view_uniform(player_view, [64, 64]).unwrap();
+        assert_eq!(player_gpu.sky[3], 0.85);
+        assert_eq!(player_gpu.height_fog_color[3], 0.4);
+        assert!(!player_env.suppress_fow_clouds);
+
+        player_env.disable_atmospheric_haze();
+        let spectator_view = View {
+            environment: Some(player_env),
+            ..player_view
+        };
+        let spectator_gpu = super::view_uniform(spectator_view, [64, 64]).unwrap();
+        assert_eq!(spectator_gpu.sky[3], 0.0);
+        assert_eq!(spectator_gpu.fog[3], 0.0);
+        assert_eq!(spectator_gpu.veil[3], 0.0);
+        assert_eq!(spectator_gpu.height_fog_color[3], 0.0);
+        assert!(player_env.suppress_fow_clouds);
+        // FoW darkening inputs remain completely intact.
+        assert_eq!(spectator_gpu.veil[..3], player_gpu.veil[..3]);
+        assert_eq!(spectator_gpu.spec_sky[2], player_gpu.spec_sky[2]);
+        assert_eq!(spectator_gpu.ambient_fog[3], player_gpu.ambient_fog[3]);
+    }
 }

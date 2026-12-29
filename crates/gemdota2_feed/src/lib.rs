@@ -193,7 +193,11 @@ impl From<WorldError> for MatchError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SessionKind {
     Network,
-    Recorded { first: Tick, last: Tick },
+    Recorded {
+        first: Tick,
+        last: Tick,
+        seat: Option<SlotId>,
+    },
 }
 
 pub struct Session {
@@ -236,9 +240,24 @@ impl Session {
 
     #[must_use]
     pub fn watching(timeline: Timeline, perspective: Perspective) -> Self {
+        Self::watching_with_seat(timeline, perspective, None)
+    }
+
+    /// Watch a recorded match from a player seat's perspective (preserving player rendering while
+    /// retaining local replay transport controls).
+    #[must_use]
+    pub fn watching_as_seat(timeline: Timeline, perspective: Perspective, seat: SlotId) -> Self {
+        Self::watching_with_seat(timeline, perspective, Some(seat))
+    }
+
+    fn watching_with_seat(
+        timeline: Timeline,
+        perspective: Perspective,
+        seat: Option<SlotId>,
+    ) -> Self {
         let kind = match timeline {
             Timeline::Arrival => SessionKind::Network,
-            Timeline::Recorded { first, last } => SessionKind::Recorded { first, last },
+            Timeline::Recorded { first, last } => SessionKind::Recorded { first, last, seat },
         };
         Self {
             kind,
@@ -374,8 +393,8 @@ impl SessionPort for Session {
 
     fn authority(&self) -> Authority {
         match self.kind {
-            SessionKind::Recorded { first, last } => Authority {
-                seat: None,
+            SessionKind::Recorded { first, last, seat } => Authority {
+                seat,
                 pause: PauseRight::Local,
                 rate: true,
                 seek: Some((first, last)),
@@ -499,7 +518,7 @@ impl SessionPort for Session {
                 };
                 let timeline = match self.kind {
                     SessionKind::Network => Timeline::Arrival,
-                    SessionKind::Recorded { first, last } => Timeline::Recorded { first, last },
+                    SessionKind::Recorded { first, last, .. } => Timeline::Recorded { first, last },
                 };
                 Update::Start(Start {
                     match_id,
@@ -703,7 +722,23 @@ impl Match {
         perspective: Perspective,
     ) -> Result<Self, MatchError> {
         check_recording_size(bytes.len() as u64)?;
-        let (app, recording) = replay::Recording::open(bytes, at, perspective)?;
+        let (app, recording) = replay::Recording::open(bytes, at, perspective, None)?;
+        Ok(Self {
+            app,
+            link: Link::Recording(Box::new(recording)),
+        })
+    }
+
+    /// Open a `.drp` recording from a player seat's perspective (retaining full player visual
+    /// fidelity such as atmospheric haze alongside local replay seeking).
+    pub fn recording_as_seat(
+        bytes: Vec<u8>,
+        at: Instant,
+        perspective: Perspective,
+        seat: SlotId,
+    ) -> Result<Self, MatchError> {
+        check_recording_size(bytes.len() as u64)?;
+        let (app, recording) = replay::Recording::open(bytes, at, perspective, Some(seat))?;
         Ok(Self {
             app,
             link: Link::Recording(Box::new(recording)),

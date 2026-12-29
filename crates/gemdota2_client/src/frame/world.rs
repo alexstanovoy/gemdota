@@ -242,6 +242,13 @@ impl Client {
                 env.water_z = world.water_z.unwrap_or(0.0);
                 env.sky_yaw_rad = world.sky_yaw_deg.to_radians();
             }
+            if snap.frame.is_some()
+                && snap.authority.seat.is_none()
+                && !self.spectator_atmospheric_haze
+                && let Some(env) = render_view.environment.as_mut()
+            {
+                env.disable_atmospheric_haze();
+            }
             let point_lights = ready_world.map_or_else(Vec::new, |world| {
                 view::select_visible_point_lights(&camera, &world.point_lights, lighting_origin)
             });

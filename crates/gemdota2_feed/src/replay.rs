@@ -3,7 +3,7 @@
 //! `Heard`, `SeatIdentity`, `WorkshopCastability`, and `ScanView`).
 use crate::{MatchError, Session};
 use dotaoss_core::projection::SideProjector;
-use dotaoss_proto::{ReplayRecord, ServerMsg};
+use dotaoss_proto::{ReplayRecord, ServerMsg, SlotId};
 use dotaoss_replay::reader::{ReplayPlayer, ReplayStatus, scan_keyframes};
 use gemdota2_engine::api::{
     ClientApp, Instant, Perspective, Reposition, Tick, TickContext, Timeline,
@@ -167,6 +167,7 @@ impl Recording {
         bytes: Vec<u8>,
         at: Instant,
         perspective: Perspective,
+        seat: Option<SlotId>,
     ) -> Result<(ClientApp<Session>, Self), MatchError> {
         let bytes: Arc<[u8]> = bytes.into();
         let keyframes = collect_keyframes(&bytes)?;
@@ -179,7 +180,11 @@ impl Recording {
             first: Tick::new(first_tick),
             last: Tick::new(last_keyframe),
         };
-        let mut app = ClientApp::new(Session::watching(timeline, perspective));
+        let session = match seat {
+            Some(slot) => Session::watching_as_seat(timeline, perspective, slot),
+            None => Session::watching(timeline, perspective),
+        };
+        let mut app = ClientApp::new(session);
         let mut recording = Self {
             stream: StreamState::open(&bytes, None, perspective)?,
             bytes,

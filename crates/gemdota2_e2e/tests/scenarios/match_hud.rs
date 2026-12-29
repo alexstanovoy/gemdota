@@ -1532,3 +1532,179 @@ fn hud_tooltips_update_live_for_talents_scepter_and_shard_and_render_upgrade_sec
         ),
     );
 }
+
+#[test]
+fn minimap_arrows_and_self_hollow_marker_respect_team_and_spectator_mode() {
+    let server = Server::solo_cheats_with_spectators();
+    let mut radiant = server.connect("radiant");
+    radiant.until("radiant seated", |a| {
+        a.lobby().slot == Some(SlotId::of::<0>())
+    });
+    let mut spectator = server.connect_spectator("observer");
+    spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
+    let mut dire = server.connect("dire");
+    for (c, h) in [(&mut radiant, HeroId::AXE), (&mut dire, HeroId::PUDGE)] {
+        c.until("selecting", |a| a.phase() == Phase::Selecting);
+        c.act(Input::LockIn(h));
+    }
+    for c in [&mut radiant, &mut dire, &mut spectator] {
+        c.until("playing", |a| a.phase() == Phase::Playing);
+    }
+    let sync = |r: &mut Client, d: &mut Client, s: &mut Client| {
+        Client::step(r, d);
+        let target = r.app().latest_tick().unwrap();
+        s.until("spec tick", |a| {
+            a.latest_tick().is_some_and(|t| t >= target)
+        });
+        s.elapse(Duration::from_nanos(100_000_000));
+    };
+    for _ in 0..4 {
+        sync(&mut radiant, &mut dire, &mut spectator);
+    }
+    let rad_seat = radiant.app().authority().seat.expect("radiant seat");
+    let dire_seat = dire.app().authority().seat.expect("dire seat");
+    // Teleport both heroes beside each other in the flat center of mid river (no towers nearby)
+    // so both teams and the spectator maintain mutual vision.
+    let mid_rad = Vec2::from_ints(9216, 9216);
+    let mid_dire = Vec2::from_ints(9366, 9216);
+    let r_st0 = radiant.frame().presented();
+    radiant
+        .try_act(Input::Play(
+            r_st0,
+            Action::Setup(Cheat::Teleport { at: mid_rad }),
+        ))
+        .expect("teleport radiant");
+    let d_st0 = dire.frame().presented();
+    dire.try_act(Input::Play(
+        d_st0,
+        Action::Setup(Cheat::Teleport { at: mid_dire }),
+    ))
+    .expect("teleport dire");
+    for _ in 0..40 {
+        sync(&mut radiant, &mut dire, &mut spectator);
+        if radiant.frame().hero(dire_seat).is_some()
+            && dire.frame().hero(rad_seat).is_some()
+            && spectator.frame().hero(rad_seat).is_some()
+            && spectator.frame().hero(dire_seat).is_some()
+        {
+            break;
+        }
+    }
+    let spec_rad_id = spectator
+        .frame()
+        .hero(rad_seat)
+        .expect("spectator must see radiant hero")
+        .observation()
+        .id;
+    let rad_dire_id = radiant
+        .frame()
+        .hero(dire_seat)
+        .expect("radiant must see dire hero")
+        .observation()
+        .id;
+    let dire_rad_id = dire
+        .frame()
+        .hero(rad_seat)
+        .expect("dire must see radiant hero")
+        .observation()
+        .id;
+
+    let tex = |id| Image::loaded(gemdota2_ui::TextureId::new(id).unwrap(), [64, 64]).unwrap();
+    let ally_img = tex(10);
+    let enemy_img = tex(11);
+    let self_img = tex(12);
+    let self_hi_img = tex(13);
+    let make_hud = || {
+        let mut hud = mount_full_hud();
+        hud.set_minimap_marks(gemdota2_engine::api::MinimapIcons {
+            icons: std::collections::BTreeMap::from([
+                ("minimap_herocircle".into(), ally_img.clone()),
+                ("minimap_enemyicon".into(), enemy_img.clone()),
+                ("minimap_herocircle_self".into(), self_img.clone()),
+                (
+                    "minimap_herocircle_self_highlight".into(),
+                    self_hi_img.clone(),
+                ),
+            ]),
+            ..Default::default()
+        });
+        hud
+    };
+    let count_icons = |hud: &mut MatchHud, client: &mut Client| -> (usize, usize, usize, usize) {
+        let now = client.now();
+        super::bind_hud(hud, now, client.app()).unwrap();
+        let panel = hud.ui().panel(hud.hud().minimap()).unwrap();
+        let markers = &panel.map.as_ref().expect("minimap").markers;
+        let count = |img: &Image| markers.iter().filter(|m| &m.image == img).count();
+        (
+            count(&ally_img),
+            count(&enemy_img),
+            count(&self_img),
+            count(&self_hi_img),
+        )
+    };
+
+    // 1. Spectator (unselected, focused, and with a hero selected): Radiant=ally rounded arrow,
+    // Dire=enemy sharp arrow, ZERO hollow self markers even when a hero is selected/focused.
+    let mut spec_hud = make_hud();
+    let spec_unselected = count_icons(&mut spec_hud, &mut spectator);
+    spectator
+        .try_act(Input::Focus(Some(rad_seat)))
+        .expect("spectator focus");
+    let spec_stamp = spectator.frame().presented();
+    spectator
+        .try_act(Input::Select(spec_stamp, spec_rad_id))
+        .expect("spectator select radiant");
+    sync(&mut radiant, &mut dire, &mut spectator);
+    let spec_selected = count_icons(&mut spec_hud, &mut spectator);
+    // Switching spectator FoW to Dire keeps Radiant rounded and Dire sharp with zero hollow markers.
+    spectator
+        .try_act(Input::Perspective(Perspective::Team(Team::Dire)))
+        .expect("spectator perspective dire");
+    sync(&mut radiant, &mut dire, &mut spectator);
+    let spec_dire_fow = count_icons(&mut spec_hud, &mut spectator);
+
+    // 2. Radiant player: own hero gets hollow marker, enemy Dire hero gets sharp arrow;
+    // selecting the enemy hero does NOT move or remove the hollow marker on own hero!
+    let mut rad_hud = make_hud();
+    let rad_own = count_icons(&mut rad_hud, &mut radiant);
+    let r_stamp = radiant.frame().presented();
+    radiant
+        .try_act(Input::Select(r_stamp, rad_dire_id))
+        .expect("radiant select dire");
+    sync(&mut radiant, &mut dire, &mut spectator);
+    let rad_enemy_selected = count_icons(&mut rad_hud, &mut radiant);
+
+    // 3. Dire player: ally/enemy swap -> own Dire hero gets hollow marker, enemy Radiant hero gets sharp arrow!
+    let mut dire_hud = make_hud();
+    let dire_own = count_icons(&mut dire_hud, &mut dire);
+    let d_stamp = dire.frame().presented();
+    dire.try_act(Input::Select(d_stamp, dire_rad_id))
+        .expect("dire select radiant");
+    sync(&mut radiant, &mut dire, &mut spectator);
+    let dire_enemy_selected = count_icons(&mut dire_hud, &mut dire);
+
+    expect(
+        (
+            spec_unselected,
+            spec_selected,
+            spec_dire_fow,
+            rad_own,
+            rad_enemy_selected,
+            dire_own,
+            dire_enemy_selected,
+        ),
+        Expected::contract(
+            "spectator renders Radiant rounded + Dire sharp arrows with zero hollow markers even when a hero is selected; players render one hollow marker on their own seat (never on selected non-self units) and enemies as sharp arrows on both sides",
+            (
+                (1, 1, 0, 0),
+                (1, 1, 0, 0),
+                (1, 1, 0, 0),
+                (0, 1, 1, 1),
+                (0, 1, 1, 1),
+                (0, 1, 1, 1),
+                (0, 1, 1, 1),
+            ),
+        ),
+    );
+}

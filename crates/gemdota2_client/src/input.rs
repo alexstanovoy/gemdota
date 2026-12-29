@@ -70,16 +70,46 @@ pub(crate) fn pan_key_slot(
         return None;
     }
     if auth.seat.is_none() {
+        if modifiers.shift {
+            return None;
+        }
         match code {
-            "KeyA" => Some(0),
-            "KeyD" => Some(1),
+            "KeyA" | "ArrowLeft" => Some(0),
+            "KeyD" | "ArrowRight" => Some(1),
             "KeyW" | "ArrowUp" => Some(2),
             "KeyS" | "ArrowDown" => Some(3),
-            "ArrowLeft" if auth.seek.is_none() => Some(0),
-            "ArrowRight" if auth.seek.is_none() => Some(1),
             _ => None,
         }
     } else {
         keys.pan_of_code(code).map(usize::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gemdota2_engine::api::{PauseRight, Perspectives, Tick};
+
+    #[test]
+    fn spectator_and_seekable_bare_arrows_pan_while_shift_arrows_yield_to_seek() {
+        let keys = Keys::default().with_playback_defaults();
+        let seekable = Authority {
+            seat: None,
+            perspectives: Perspectives::ALL,
+            pause: PauseRight::Local,
+            rate: true,
+            seek: Some((Tick::new(0), Tick::new(1000))),
+        };
+        let bare = Modifiers::default();
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(pan_key_slot("ArrowLeft", bare, seekable, &keys), Some(0));
+        assert_eq!(pan_key_slot("ArrowRight", bare, seekable, &keys), Some(1));
+        assert_eq!(pan_key_slot("ArrowUp", bare, seekable, &keys), Some(2));
+        assert_eq!(pan_key_slot("ArrowDown", bare, seekable, &keys), Some(3));
+        assert_eq!(pan_key_slot("ArrowLeft", shift, seekable, &keys), None);
+        assert_eq!(pan_key_slot("ArrowRight", shift, seekable, &keys), None);
     }
 }

@@ -87,7 +87,7 @@ impl LightStage {
             // Who lit it and with what is told but once.
             play_from_tick: Some(recording.ordered - LEAD_TICKS),
             fraction_q16: 0,
-            perspective: CapturePerspective::Radiant,
+            perspective: CapturePerspective::RadiantPlayer,
             viewport: VIEWPORT,
             camera: CameraTarget::FocusPoint(DARK),
             zoom_steps: 0,

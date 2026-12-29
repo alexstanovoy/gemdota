@@ -756,6 +756,416 @@ fn camera_edge_pan_works_over_hud_borders_suppresses_during_drags_and_tracks_cur
     );
 }
 
+#[test]
+fn spectator_arrows_pan_shift_arrows_seek_marquee_drags_and_haze_only_is_disabled() {
+    use dotaoss_proto::{Team, UnitKind};
+    use gemdota2_client::Client;
+    use gemdota2_engine::api::Perspective;
+    use gemdota2_present::Modifiers;
+
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let duel = super::sounds::duel::duel();
+
+    let mut spectator = Client::new(Match::network(), at(0), [1280, 720]);
+    spectator
+        .open_recording(at(0), duel.recording.clone(), Perspective::Spectator)
+        .expect("open recording");
+    gemdota2_testkit::capture::native::mount_pack_any(&mut spectator, at(0), pack_dir)
+        .expect("mount pack");
+    spectator.hydrate_pack(at(0));
+
+    let mut now_ns = 16_000_000_u64;
+    let step_spec = |c: &mut Client, t: &mut u64| {
+        *t += 33_333_333;
+        c.prepare_frame(at(*t)).expect("prepare spectator")
+    };
+    let mut spec_frame = None;
+    for _ in 0..10 {
+        spec_frame = step_spec(&mut spectator, &mut now_ns);
+    }
+    let spec_draw = spec_frame.expect("spectator frame").draw;
+    let spec_env = spec_draw.view.environment.expect("spectator environment");
+    let spec_fow_has_dark = spec_draw.fog_visibility.iter().any(|&v| v < 255);
+    let spec_fow_has_lit = spec_draw.fog_visibility.iter().any(|&v| v > 0);
+
+    // Switching spectator FoW to Radiant or Dire must keep atmospheric haze disabled while
+    // keeping Fog of War darkening active in every spectator FoW mode.
+    let mut team_fow_haze_disabled = Vec::new();
+    for team in [Team::Radiant, Team::Dire] {
+        spectator
+            .input(at(now_ns), Input::Perspective(Perspective::Team(team)))
+            .expect("switch spectator FoW perspective");
+        let mut team_frame = None;
+        for _ in 0..4 {
+            team_frame = step_spec(&mut spectator, &mut now_ns);
+        }
+        let team_draw = team_frame.expect("spectator team-FoW frame").draw;
+        let team_env = team_draw
+            .view
+            .environment
+            .expect("spectator team-FoW environment");
+        let has_dark = team_draw.fog_visibility.iter().any(|&v| v < 255);
+        let has_lit = team_draw.fog_visibility.iter().any(|&v| v > 0);
+        team_fow_haze_disabled.push((
+            team,
+            team_env.fog_max_density == 0.0
+                && team_env.height_fog_density == 0.0
+                && team_env.suppress_fow_clouds
+                && team_env.veil_darkness > 0.0
+                && has_dark
+                && has_lit,
+        ));
+    }
+    spectator
+        .input(at(now_ns), Input::Perspective(Perspective::Spectator))
+        .expect("restore spectator Both Teams perspective");
+    for _ in 0..4 {
+        let _ = step_spec(&mut spectator, &mut now_ns);
+    }
+
+    // Compare against a live seated player frame using the same pack: player keeps full haze.
+    let mut player = Client::new(Match::network(), at(0), [1280, 720]);
+    gemdota2_testkit::capture::native::mount_pack_any(&mut player, at(0), pack_dir)
+        .expect("mount player pack");
+    player.hydrate_pack(at(0));
+    player
+        .launch_demo(at(16_000_000), HeroId::AXE)
+        .expect("launch player demo");
+    let mut p_ns = 32_000_000_u64;
+    let mut player_frame = None;
+    for _ in 0..8 {
+        p_ns += 33_333_333;
+        player_frame = player.prepare_frame(at(p_ns)).expect("prepare player");
+    }
+    let player_env = player_frame
+        .expect("player frame")
+        .draw
+        .view
+        .environment
+        .expect("player environment");
+
+    // 1. Bare ArrowRight pans the spectator/replay camera without seeking!
+    let focus_before = spectator.camera().focus_at(at(now_ns));
+    let tick_before_pan = spectator.transport_status(at(now_ns)).expect("status").tick;
+    spectator
+        .on_key(at(now_ns), "ArrowRight", Modifiers::default(), true, false)
+        .expect("bare ArrowRight down");
+    now_ns += 500_000_000;
+    let focus_after = spectator.camera().focus_at(at(now_ns));
+    spectator
+        .on_key(at(now_ns), "ArrowRight", Modifiers::default(), false, false)
+        .expect("bare ArrowRight up");
+    let tick_after_pan = spectator.transport_status(at(now_ns)).expect("status").tick;
+    let panned_right = focus_after.x.to_int() > focus_before.x.to_int() + 500;
+
+    // 2. Shift+ArrowRight seeks the replay forward without panning the camera!
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let focus_before_seek = spectator.camera().focus_at(at(now_ns));
+    spectator
+        .on_key(at(now_ns), "ArrowRight", shift, true, false)
+        .expect("Shift+ArrowRight down");
+    spectator
+        .on_key(at(now_ns), "ArrowRight", shift, false, false)
+        .expect("Shift+ArrowRight up");
+    let _ = step_spec(&mut spectator, &mut now_ns);
+    let tick_after_seek = spectator.transport_status(at(now_ns)).expect("status").tick;
+    let focus_after_seek = spectator.camera().focus_at(at(now_ns));
+
+    // 3. LMB drag in spectator mode draws a marquee box AND actually selects + focuses the boxed hero!
+    let (target_hero_id, target_hero_slot, target_hero_pos) = {
+        let snap = spectator.match_snapshot(at(now_ns));
+        let frame = snap.frame.expect("spectator frame");
+        frame
+            .players()
+            .iter()
+            .find_map(|p| {
+                let h = frame.hero(p.slot)?;
+                let obs = h.observation();
+                (obs.kind == UnitKind::Hero && obs.hp > 0).then_some((obs.id, p.slot, h.position()))
+            })
+            .expect("visible hero in replay")
+    };
+    spectator.focus_point(at(now_ns), target_hero_pos);
+    let _ = step_spec(&mut spectator, &mut now_ns);
+    let hero_px = {
+        let cam = spectator
+            .camera()
+            .camera(at(now_ns), [1280, 720], spectator.terrain(), None)
+            .expect("spectator camera");
+        let z = spectator.terrain().height_at(target_hero_pos);
+        let ([sx, sy], _) = cam
+            .project_screen_q6([
+                i64::from(target_hero_pos.x.raw),
+                i64::from(target_hero_pos.y.raw),
+                i64::from(z.raw),
+            ])
+            .expect("project hero to screen");
+        [(sx / 64) as u32, (sy / 64) as u32]
+    };
+    // Start well off the hero (empty ground) and drag a marquee box enclosing the hero.
+    let drag_start = [
+        hero_px[0].saturating_sub(140),
+        hero_px[1].saturating_sub(110),
+    ];
+    let drag_end = [(hero_px[0] + 140).min(1260), (hero_px[1] + 110).min(700)];
+    let base_quads = spectator
+        .world_overlay_publication()
+        .map_or(0, |p| p.length);
+    for (gesture, pixel) in [
+        (Gesture::Move, drag_start),
+        (Gesture::Down, drag_start),
+        (Gesture::Move, drag_end),
+    ] {
+        now_ns += 16_000_000;
+        let _ = spectator
+            .on_pointer(at(now_ns), Pointer::Mouse, gesture, pixel, false)
+            .expect("spectator marquee drag");
+    }
+    let _ = step_spec(&mut spectator, &mut now_ns);
+    let marquee_quads = spectator
+        .world_overlay_publication()
+        .map_or(0, |p| p.length);
+    now_ns += 16_000_000;
+    let _ = spectator
+        .on_pointer(at(now_ns), Pointer::Mouse, Gesture::Up, drag_end, false)
+        .expect("spectator marquee release");
+    let _ = step_spec(&mut spectator, &mut now_ns);
+    let after_release_quads = spectator
+        .world_overlay_publication()
+        .map_or(0, |p| p.length);
+    let (selected_after_marquee, focus_after_marquee) = {
+        let snap = spectator.match_snapshot(at(now_ns));
+        (snap.selected_unit, snap.viewpoint.focus)
+    };
+
+    expect(
+        (
+            spec_env.fog_max_density == 0.0
+                && spec_env.height_fog_density == 0.0
+                && spec_env.suppress_fow_clouds,
+            spec_env.veil_darkness > 0.0 && spec_fow_has_dark && spec_fow_has_lit,
+            team_fow_haze_disabled,
+            player_env.fog_max_density > 0.0 && !player_env.suppress_fow_clouds,
+            panned_right,
+            tick_after_pan <= tick_before_pan + 20,
+            tick_after_seek >= tick_after_pan + 100,
+            focus_after_seek == focus_before_seek,
+            marquee_quads > base_quads && after_release_quads <= base_quads,
+            selected_after_marquee == Some(target_hero_id),
+            focus_after_marquee == Some(target_hero_slot),
+        ),
+        Expected::contract(
+            "spectator suppresses haze across Both Teams, Radiant, and Dire FoW while keeping FoW darkening (player keeps haze), bare ArrowRight pans, Shift+ArrowRight seeks replay, and LMB marquee drag draws a box and selects + focuses the enclosed hero",
+            (
+                true,
+                true,
+                vec![(Team::Radiant, true), (Team::Dire, true)],
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn seated_player_shaky_click_on_non_own_unit_keeps_pressed_unit_over_boxed_enemy() {
+    use dotaoss_proto::{Cheat, Pick, RulePreset, Team, UnitKind};
+    use gemdota2_client::Client;
+    use gemdota2_engine::api::Action;
+    use gemdota2_feed::LocalConfig;
+
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+
+    let cfg = LocalConfig {
+        map: dotaoss_core::DOTA_ID,
+        preset: RulePreset::Default,
+        picks: vec![
+            Pick {
+                slot: SlotId::of::<0>(),
+                team: Team::Radiant,
+                hero: HeroId::AXE,
+            },
+            Pick {
+                slot: SlotId::of::<1>(),
+                team: Team::Dire,
+                hero: HeroId::LION,
+            },
+        ],
+        seat: SlotId::of::<0>(),
+        has_cheats: true,
+        gold_lost: Vec::new(),
+        player_name: "pilot".into(),
+    };
+    let mut player = Client::new(
+        Match::local(cfg, at(16_000_000)).expect("start local default match"),
+        at(16_000_000),
+        [1280, 720],
+    );
+    gemdota2_testkit::capture::native::mount_pack_any(&mut player, at(16_000_000), pack_dir)
+        .expect("mount player pack");
+    player.hydrate_pack(at(16_000_000));
+
+    let mut now_ns = 32_000_000_u64;
+    let step = |c: &mut Client, t: &mut u64| {
+        *t += 33_333_333;
+        let _ = c.prepare_frame(at(*t)).expect("prepare player");
+    };
+    for _ in 0..8 {
+        step(&mut player, &mut now_ns);
+    }
+    let send_cheat = |c: &mut Client, t: u64, cheat: Cheat| {
+        let stamp = c.match_snapshot(at(t)).frame.expect("frame").presented();
+        c.input(at(t), Input::Play(stamp, Action::Setup(cheat)))
+            .expect("submit cheat");
+    };
+    send_cheat(&mut player, now_ns, Cheat::AllVision { on: true });
+    send_cheat(&mut player, now_ns, Cheat::StartGame);
+    send_cheat(&mut player, now_ns, Cheat::CreepSpawning { on: false });
+    for _ in 0..6 {
+        step(&mut player, &mut now_ns);
+    }
+
+    // Use seat 1's real Dire Lion hero (strictly owned by seat 1, never controllable by seat 0)
+    // and spawn a Dire melee creep right beside him while keeping Axe safely in Radiant base.
+    let enemy_spot = {
+        let snap = player.match_snapshot(at(now_ns));
+        let frame = snap.frame.expect("frame");
+        frame.hero(SlotId::of::<1>()).expect("dire lion").position()
+    };
+    let creep_spot = Vec2::from_ints(enemy_spot.x.to_int() - 120, enemy_spot.y.to_int());
+    send_cheat(
+        &mut player,
+        now_ns,
+        Cheat::CreateCreeps {
+            enemy: true,
+            at: creep_spot,
+        },
+    );
+    let mid = Vec2::from_ints(enemy_spot.x.to_int() - 60, enemy_spot.y.to_int());
+    player.focus_point(at(now_ns), mid);
+    for _ in 0..8 {
+        step(&mut player, &mut now_ns);
+    }
+
+    let (axe_pos, creep_id, creep_pos, enemy_id, enemy_pos) = {
+        let snap = player.match_snapshot(at(now_ns));
+        let frame = snap.frame.expect("frame");
+        let axe_pos = frame.hero(SlotId::of::<0>()).expect("axe").position();
+        let enemy = frame.hero(SlotId::of::<1>()).expect("dire lion");
+        let enemy_not_controllable =
+            !frame.unit_controllable_by(enemy.observation(), SlotId::of::<0>());
+        expect(
+            enemy_not_controllable,
+            Expected::contract(
+                "enemy hero must not be controllable by seat 0 in a default match",
+                true,
+            ),
+        );
+        let enemy_pos = enemy.position();
+        let creep = frame
+            .units()
+            .filter(|u| {
+                let obs = u.observation();
+                obs.team == Team::Dire && obs.kind == UnitKind::CreepMelee && obs.hp > 0
+            })
+            .min_by_key(|u| {
+                let dx = i64::from(u.position().x.to_int() - enemy_pos.x.to_int());
+                let dy = i64::from(u.position().y.to_int() - enemy_pos.y.to_int());
+                dx * dx + dy * dy
+            })
+            .expect("enemy melee creep");
+        (
+            axe_pos,
+            creep.observation().id,
+            creep.position(),
+            enemy.observation().id,
+            enemy_pos,
+        )
+    };
+    let project = |c: &Client, pos: Vec2, z_lift: i32| -> [u32; 2] {
+        let cam = c
+            .camera()
+            .camera(at(now_ns), [1280, 720], c.terrain(), Some(axe_pos))
+            .expect("camera");
+        let z = c.terrain().height_at(pos);
+        let ([sx, sy], _) = cam
+            .project_screen_q6([
+                i64::from(pos.x.raw),
+                i64::from(pos.y.raw),
+                i64::from(z.raw).saturating_add(i64::from(z_lift << 16)),
+            ])
+            .expect("project");
+        [(sx / 64) as u32, (sy / 64) as u32]
+    };
+    let creep_px = project(&player, creep_pos, 32);
+    let enemy_px = project(&player, enemy_pos, 32);
+    let drag_end = [
+        if enemy_px[0] >= creep_px[0] {
+            (enemy_px[0] + 24).min(1260)
+        } else {
+            enemy_px[0].saturating_sub(24)
+        },
+        if enemy_px[1] >= creep_px[1] {
+            (enemy_px[1] + 24).min(700)
+        } else {
+            enemy_px[1].saturating_sub(24)
+        },
+    ];
+
+    // Confirm a clean click at `creep_px` hits the creep (proving `drag.pressed == Some(creep_id)`),
+    // then clear selection back to Axe before testing the shaky drag across the enemy hero.
+    for (gesture, pixel) in [
+        (Gesture::Move, creep_px),
+        (Gesture::Down, creep_px),
+        (Gesture::Up, creep_px),
+    ] {
+        now_ns += 1_000_000;
+        let _ = player
+            .on_pointer(at(now_ns), Pointer::Mouse, gesture, pixel, false)
+            .expect("clean click on creep");
+    }
+    let clean_selected = player.match_snapshot(at(now_ns)).selected_unit;
+    expect(
+        clean_selected,
+        Expected::contract(
+            "baseline click at creep_px must hit the enemy melee creep",
+            Some(creep_id),
+        ),
+    );
+
+    // Press LMB directly on the creep and shake the pointer past the enemy hero on the same tick.
+    for (gesture, pixel) in [
+        (Gesture::Move, creep_px),
+        (Gesture::Down, creep_px),
+        (Gesture::Move, drag_end),
+        (Gesture::Up, drag_end),
+    ] {
+        now_ns += 1_000_000;
+        let _ = player
+            .on_pointer(at(now_ns), Pointer::Mouse, gesture, pixel, false)
+            .expect("player shaky click");
+    }
+    let selected = player.match_snapshot(at(now_ns)).selected_unit;
+    expect(
+        (selected == Some(creep_id), selected == Some(enemy_id)),
+        Expected::contract(
+            "when a seated player's slight LMB drag holds no own units, the pressed creep retains priority over a boxed enemy hero",
+            (true, false),
+        ),
+    );
+}
+
 /// These start a browser. Gates find them by the name of this module.
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 mod chromium {
