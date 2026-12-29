@@ -72,7 +72,12 @@ pub(super) fn cook_effects(
             } else if dotaoss_core::item_by_key(of).is_some() {
                 roots.items.entry(of.to_owned()).or_default().insert(set);
             } else if creeps.is_empty() {
-                roots.match_core.insert(set);
+                let key = if of.is_empty() {
+                    binding.path.clone()
+                } else {
+                    format!("{of}/{}", binding.path)
+                };
+                roots.insert_match_core(key, set);
             } else {
                 for unit in creeps {
                     roots.own(None, unit, set);
@@ -87,7 +92,7 @@ pub(super) fn cook_effects(
             let norm = normalize_asset_path(raw_path);
             if install.contains_resource(&norm) {
                 let set = plan.distant_particle(&norm, Class::Hero)?;
-                roots.match_core.insert(set.id());
+                roots.insert_match_core(norm.clone(), set.id());
                 selection_particles.push(NamedParticle {
                     path: compiled(&norm),
                     set,

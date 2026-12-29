@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotaoss_proto::{MapId, Team};
 use gemdota_assets::{
-    BootDescriptor, BucketId, BucketRole, EncodedStore, HeroBuckets, Id, Link, MapBuckets,
+    BootDescriptor, BucketId, BucketRole, EncodedStore, HeroBuckets, Id, Kind, Link, MapBuckets,
     MatchDescriptor, Pack, PartitionLayout, SceneBuckets, Screen, ScreenPlan, TemplateId,
     UiParticleBucket, UnitBucket, Writer,
 };
@@ -14,6 +14,11 @@ use crate::{Error, Result};
 /// Maximum raw size of a single sub-bundle before splitting into parallel chunks so
 /// 4–8 native threads or 4 Web Workers can pipeline fetch/verify/decode cleanly.
 pub const SUB_BUNDLE_RAW_TARGET: u64 = 36 << 20;
+
+/// Maximum raw size for incrementally spawned unit groups (`UnitsNeutrals`, `UnitsExtras`),
+/// sized to hold the largest single neutral tier closure (~25 MiB) atomically while staying >3x
+/// `MAX_ZSTD_WINDOW` (8 MiB) for full compression and bounding mid-match arena repack copies.
+pub const INCREMENTAL_UNIT_RAW_TARGET: u64 = 26 << 20;
 
 /// Maximum raw size of a sub-closure shared by 2–5 heroes that is duplicated via `extra`
 /// into each hero bucket instead of put into a `hero_shared` one. The same goes for scenes.
@@ -56,7 +61,8 @@ pub struct PartitionRoots {
     pub settings: BTreeSet<Id>,
     pub hud_icons: BTreeSet<Id>,
     pub ui_extras: BTreeSet<Id>,
-    pub match_core: BTreeSet<Id>,
+    /// Stable asset-path / logical key -> `match_core` root entry IDs.
+    pub match_core: BTreeMap<String, BTreeSet<Id>>,
     pub map_demo: BTreeSet<Id>,
     pub map_dota: BTreeSet<Id>,
     /// Map ID -> non-hero spawnable unit template keys derived from `dotaoss_core`.
@@ -76,6 +82,9 @@ pub struct PartitionRoots {
     /// Theme -> its on-demand sounds. Themes never share a bundle, so the clip of one cue brings
     /// others like it and nothing else.
     pub audio: BTreeMap<String, BTreeSet<Id>>,
+    /// Entry ID -> digest-free canonical path/key populated by [`crate::Plan`] so multi-chunk
+    /// bucket layout and oversized-group splits never depend on BLAKE3 `Id` digest order.
+    pub entry_keys: BTreeMap<Id, String>,
 }
 
 impl PartitionRoots {
@@ -86,6 +95,11 @@ impl PartitionRoots {
         } else {
             self.units.entry(name.to_owned()).or_default().insert(root);
         }
+    }
+
+    /// Register a `match_core` root under a stable logical asset path / key.
+    pub fn insert_match_core(&mut self, key: impl Into<String>, root: Id) {
+        self.match_core.entry(key.into()).or_default().insert(root);
     }
 }
 
@@ -264,10 +278,13 @@ pub fn classify_core_unit_templates() -> BTreeMap<String, BucketRole> {
             );
         }
     }
-    for roster in &dotaoss_core::ROSTERS {
-        for &kind in roster.creeps {
-            groups.insert(kind.neutral().unit.to_owned(), BucketRole::UnitsNeutrals);
-        }
+    for neutral in &dotaoss_core::NEUTRALS {
+        let role = if neutral.kind == dotaoss_core::NeutralKind::Roshan {
+            BucketRole::UnitsRoshan
+        } else {
+            BucketRole::UnitsNeutrals
+        };
+        groups.insert(neutral.unit.to_owned(), role);
     }
     mark_def(
         &mut groups,
@@ -360,18 +377,9 @@ pub fn map_spawnable_unit_templates(map_id: MapId) -> BTreeSet<String> {
                 }
             }
         } else {
-            let mut idx_in_kind = 0u8;
-            for roster in &dotaoss_core::ROSTERS {
-                if roster.kind != camp.kind {
-                    continue;
-                }
-                idx_in_kind = idx_in_kind.saturating_add(1);
-                let in_range = camp.rosters == (0, 0)
-                    || (idx_in_kind >= camp.rosters.0 && idx_in_kind <= camp.rosters.1);
-                if in_range {
-                    for &kind in roster.creeps {
-                        names.insert(kind.neutral().unit.to_owned());
-                    }
+            for (_, roster) in dotaoss_core::rosters_of(camp) {
+                for &kind in roster.creeps {
+                    names.insert(kind.neutral().unit.to_owned());
                 }
             }
         }
@@ -429,10 +437,11 @@ pub fn map_spawnable_unit_templates(map_id: MapId) -> BTreeSet<String> {
 struct GraphView<'a> {
     refs: BTreeMap<Id, &'a [Id]>,
     raw_bytes: BTreeMap<Id, u64>,
+    entry_keys: &'a BTreeMap<Id, String>,
 }
 
 impl<'a> GraphView<'a> {
-    fn from_writer(writer: &'a Writer) -> Self {
+    fn from_writer(writer: &'a Writer, entry_keys: &'a BTreeMap<Id, String>) -> Self {
         let mut refs = BTreeMap::new();
         let mut raw_bytes = BTreeMap::new();
         for (id, deps) in writer.entries_graph() {
@@ -441,7 +450,43 @@ impl<'a> GraphView<'a> {
                 raw_bytes.insert(id, writer.entry_raw_bytes(id).unwrap_or(0));
             }
         }
-        Self { refs, raw_bytes }
+        Self {
+            refs,
+            raw_bytes,
+            entry_keys,
+        }
+    }
+
+    fn order_key(&self, id: Id) -> (Kind, &str, Id) {
+        (
+            id.kind(),
+            self.entry_keys.get(&id).map_or("", String::as_str),
+            id,
+        )
+    }
+
+    fn closure_where(
+        &self,
+        seeds: impl IntoIterator<Item = Id>,
+        mut allow: impl FnMut(Id) -> bool,
+    ) -> BTreeSet<Id> {
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<Id> = Vec::new();
+        for id in seeds {
+            if self.refs.contains_key(&id) && allow(id) && visited.insert(id) {
+                stack.push(id);
+            }
+        }
+        while let Some(id) = stack.pop() {
+            if let Some(&deps) = self.refs.get(&id) {
+                for &dep in deps {
+                    if self.refs.contains_key(&dep) && allow(dep) && visited.insert(dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
+        }
+        visited
     }
 
     fn closure_excluding(
@@ -449,26 +494,7 @@ impl<'a> GraphView<'a> {
         seeds: impl IntoIterator<Item = Id>,
         excluded: &BTreeSet<Id>,
     ) -> BTreeSet<Id> {
-        let mut visited = BTreeSet::new();
-        let mut stack: Vec<Id> = Vec::new();
-        for id in seeds {
-            if self.refs.contains_key(&id) && !excluded.contains(&id) && visited.insert(id) {
-                stack.push(id);
-            }
-        }
-        while let Some(id) = stack.pop() {
-            if let Some(&deps) = self.refs.get(&id) {
-                for &dep in deps {
-                    if self.refs.contains_key(&dep)
-                        && !excluded.contains(&dep)
-                        && visited.insert(dep)
-                    {
-                        stack.push(dep);
-                    }
-                }
-            }
-        }
-        visited
+        self.closure_where(seeds, |id| !excluded.contains(&id))
     }
 
     fn sum_raw(&self, ids: &BTreeSet<Id>) -> u64 {
@@ -493,34 +519,46 @@ struct DraftBucket {
     deps: Vec<BucketId>,
 }
 
-/// Partition every present entry in `writer` deterministically into Pack v13 logical buckets,
-/// cooked `ScreenPlan`s, and direct lookup tables, enforcing 0 orphans and 1.0x fetch amplification.
-pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result<PartitionLayout> {
-    let graph = GraphView::from_writer(writer);
-    let mut claimed: BTreeSet<Id> = BTreeSet::new();
-    let mut drafts: Vec<DraftBucket> = Vec::new();
+struct GroupedSpec<'a, G> {
+    primary: &'a BTreeSet<Id>,
+    pinned_first: &'a [Id],
+    seed_groups: G,
+    limit: u64,
+}
 
-    let mut emit_group = |role: BucketRole,
-                          base_name: &str,
-                          primary_set: BTreeSet<Id>,
-                          extra_set: BTreeSet<Id>,
-                          split_target: Option<u64>|
-     -> Vec<BucketId> {
-        if primary_set.is_empty() && extra_set.is_empty() {
-            return Vec::new();
+struct DraftEmitter<'a> {
+    drafts: Vec<DraftBucket>,
+    graph: &'a GraphView<'a>,
+}
+
+impl<'a> DraftEmitter<'a> {
+    fn new(graph: &'a GraphView<'a>) -> Self {
+        Self {
+            drafts: Vec::new(),
+            graph,
         }
-        let mut ordered: Vec<Id> = primary_set.into_iter().collect();
-        ordered.sort_by_key(|id| (id.kind(), *id));
-        let extra_vec: Vec<Id> = extra_set.into_iter().collect();
+    }
 
-        let chunks: Vec<Vec<Id>> = match split_target {
-            Some(limit) if !ordered.is_empty() => split_entries_by_raw(&ordered, &graph, limit),
-            _ => vec![ordered],
+    fn emit_chunks(
+        &mut self,
+        role: BucketRole,
+        base_name: &str,
+        chunks: Vec<Vec<Id>>,
+        extra_set: BTreeSet<Id>,
+    ) -> Vec<BucketId> {
+        let extra_vec: Vec<Id> = extra_set.into_iter().collect();
+        let chunks = if chunks.is_empty() {
+            if extra_vec.is_empty() {
+                return Vec::new();
+            }
+            vec![Vec::new()]
+        } else {
+            chunks
         };
         let multi = chunks.len() > 1;
         let mut ids = Vec::with_capacity(chunks.len());
         for (idx, chunk) in chunks.into_iter().enumerate() {
-            let bid = BucketId(drafts.len() as u16);
+            let bid = BucketId(self.drafts.len() as u16);
             let name = if multi {
                 format!("{base_name}_{idx}")
             } else {
@@ -531,7 +569,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             } else {
                 Vec::new()
             };
-            drafts.push(DraftBucket {
+            self.drafts.push(DraftBucket {
                 role,
                 name,
                 primary: chunk,
@@ -541,7 +579,50 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             ids.push(bid);
         }
         ids
-    };
+    }
+
+    fn emit_group(
+        &mut self,
+        role: BucketRole,
+        base_name: &str,
+        primary_set: BTreeSet<Id>,
+        extra_set: BTreeSet<Id>,
+        split_target: Option<u64>,
+    ) -> Vec<BucketId> {
+        if primary_set.is_empty() && extra_set.is_empty() {
+            return Vec::new();
+        }
+        let mut ordered: Vec<Id> = primary_set.into_iter().collect();
+        ordered.sort_by_key(|&id| self.graph.order_key(id));
+        let chunks: Vec<Vec<Id>> = match split_target {
+            Some(limit) if !ordered.is_empty() => split_entries_by_raw(&ordered, self.graph, limit),
+            _ => vec![ordered],
+        };
+        self.emit_chunks(role, base_name, chunks, extra_set)
+    }
+
+    fn emit_grouped<G, I>(
+        &mut self,
+        role: BucketRole,
+        base_name: &str,
+        spec: GroupedSpec<'_, G>,
+        extra_set: BTreeSet<Id>,
+    ) -> Vec<BucketId>
+    where
+        G: IntoIterator<Item = I>,
+        I: IntoIterator<Item = Id>,
+    {
+        let chunks = split_grouped_entries_by_raw(spec, self.graph);
+        self.emit_chunks(role, base_name, chunks, extra_set)
+    }
+}
+
+/// Partition every present entry in `writer` deterministically into Pack v13 logical buckets,
+/// cooked `ScreenPlan`s, and direct lookup tables, enforcing 0 orphans and 1.0x fetch amplification.
+pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result<PartitionLayout> {
+    let graph = GraphView::from_writer(writer, &roots.entry_keys);
+    let mut claimed: BTreeSet<Id> = BTreeSet::new();
+    let mut emitter = DraftEmitter::new(&graph);
 
     // 1. `boot`
     let mut boot_seeds = roots.boot.clone();
@@ -551,7 +632,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     let boot_entries = graph.closure_excluding(boot_seeds, &claimed);
     let mut menu_safe_set: BTreeSet<Id> = boot_entries.clone();
     claimed.extend(boot_entries.iter().copied());
-    let boot_bids = emit_group(
+    let boot_bids = emitter.emit_group(
         BucketRole::Boot,
         "boot",
         boot_entries,
@@ -562,7 +643,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     // 2. `fonts_fallback`
     let fb_entries = graph.closure_excluding(roots.fonts_fallback.iter().copied(), &claimed);
     claimed.extend(fb_entries.iter().copied());
-    let fonts_fallback_bids = emit_group(
+    let fonts_fallback_bids = emitter.emit_group(
         BucketRole::FontsFallback,
         "fonts_fallback",
         fb_entries,
@@ -580,7 +661,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     let menu_entries = graph.closure_excluding(menu_seeds, &claimed);
     menu_safe_set.extend(menu_entries.iter().copied());
     claimed.extend(menu_entries.iter().copied());
-    let menu_bids = emit_group(
+    let menu_bids = emitter.emit_group(
         BucketRole::Menu,
         "menu",
         menu_entries,
@@ -593,7 +674,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     // `PopupSettingsReborn` never steal Match HUD/WorldBars icons out of `hud_icons`.
     let hud_icons_entries = graph.closure_excluding(roots.hud_icons.iter().copied(), &claimed);
     claimed.extend(hud_icons_entries.iter().copied());
-    let hud_icons_bids = emit_group(
+    let hud_icons_bids = emitter.emit_group(
         BucketRole::HudIcons,
         "hud_icons",
         hud_icons_entries,
@@ -614,7 +695,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             settings_entries.insert(id);
         }
     }
-    let settings_bids = emit_group(
+    let settings_bids = emitter.emit_group(
         BucketRole::Settings,
         "settings",
         settings_entries,
@@ -626,7 +707,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     // 100% present in the store for on-demand lookup without bloating `menu`/`settings`/`match_core`).
     let ui_extras_entries = graph.closure_excluding(roots.ui_extras.iter().copied(), &claimed);
     claimed.extend(ui_extras_entries.iter().copied());
-    let _ui_extras_bids = emit_group(
+    let _ui_extras_bids = emitter.emit_group(
         BucketRole::UiExtras,
         "ui_extras",
         ui_extras_entries,
@@ -635,7 +716,11 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     );
 
     // 6. `match_core` (base HUD/match assets + shared multi-hero / hero-core-unit entries)
-    let mut match_core_seeds = roots.match_core.clone();
+    let mut match_core_seeds: BTreeSet<Id> = roots
+        .match_core
+        .values()
+        .flat_map(|ids| ids.iter().copied())
+        .collect();
     if let Some(md) = roots.match_descriptor {
         match_core_seeds.insert(md.id());
     }
@@ -657,6 +742,8 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         .collect();
 
     let mut non_summon_unit_seeds: BTreeMap<BucketRole, BTreeSet<Id>> = BTreeMap::new();
+    let mut non_summon_templates_by_role: BTreeMap<BucketRole, Vec<&BTreeSet<Id>>> =
+        BTreeMap::new();
     for (tpl, tpl_roots) in &roots.units {
         if summon_templates.contains(tpl.as_str()) {
             continue;
@@ -670,14 +757,28 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             .entry(role)
             .or_default()
             .extend(tpl_roots.iter().copied());
+        non_summon_templates_by_role
+            .entry(role)
+            .or_default()
+            .push(tpl_roots);
     }
-    let core_unit_ids: BTreeSet<Id> = graph.closure_excluding(
+    let t0_unit_ids: BTreeSet<Id> = graph.closure_excluding(
         non_summon_unit_seeds
             .iter()
-            .filter(|&(&role, _)| role != BucketRole::UnitsExtras)
+            .filter(|&(&role, _)| matches!(role, BucketRole::UnitsCommon | BucketRole::UnitsLane))
             .flat_map(|(_, s)| s.iter().copied()),
         &pre_hero_claimed,
     );
+    let late_unit_ids: BTreeSet<Id> = graph.closure_excluding(
+        non_summon_unit_seeds
+            .iter()
+            .filter(|&(&role, _)| {
+                matches!(role, BucketRole::UnitsNeutrals | BucketRole::UnitsRoshan)
+            })
+            .flat_map(|(_, s)| s.iter().copied()),
+        &pre_hero_claimed,
+    );
+    let core_unit_ids: BTreeSet<Id> = t0_unit_ids.union(&late_unit_ids).copied().collect();
 
     let mut user_closures: BTreeMap<User<'_>, BTreeSet<Id>> = BTreeMap::new();
     let mut users_of: BTreeMap<Id, Vec<User<'_>>> = BTreeMap::new();
@@ -714,13 +815,27 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         pre_demo_closure.union(&pre_dota_closure).copied().collect();
 
     let mut promote_to_match_core: BTreeSet<Id> = BTreeSet::new();
+    let mut promote_from_map: BTreeSet<Id> = BTreeSet::new();
+    let mut promote_from_t0_units: BTreeSet<Id> = BTreeSet::new();
+    let mut promote_from_late_units: BTreeSet<Id> = BTreeSet::new();
+    let mut promote_from_heroes: BTreeSet<Id> = BTreeSet::new();
     let mut shared_by_few: BTreeSet<Id> = BTreeSet::new();
-    for (&id, users) in &users_of {
+    let mut shared_ids: Vec<Id> = users_of.keys().copied().collect();
+    shared_ids.sort_by_key(|&id| graph.order_key(id));
+    for id in shared_ids {
+        let users = &users_of[&id];
         if promote_to_match_core.contains(&id) {
             continue;
         }
         if core_unit_ids.contains(&id) || all_map_entries.contains(&id) {
             let sub = graph.closure_excluding([id], &pre_hero_claimed);
+            if all_map_entries.contains(&id) {
+                promote_from_map.insert(id);
+            } else if t0_unit_ids.contains(&id) {
+                promote_from_t0_units.insert(id);
+            } else {
+                promote_from_late_units.insert(id);
+            }
             promote_to_match_core.extend(sub);
             continue;
         }
@@ -731,6 +846,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         let is_large = graph.sum_raw(&sub) >= HERO_DUP_MAX_BYTES;
         let heroes = users.iter().filter(|user| matches!(user, User::Hero(_)));
         if heroes.count() >= MATCH_CORE_HEROES || !is_large && users.len() >= 6 {
+            promote_from_heroes.insert(id);
             promote_to_match_core.extend(sub);
         } else if is_large {
             shared_by_few.extend(sub);
@@ -738,12 +854,31 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     }
     match_core_entries.extend(promote_to_match_core);
     claimed.extend(match_core_entries.iter().copied());
-    let match_core_bids = emit_group(
+    let match_core_groups = build_match_core_groups(
+        roots,
+        &graph,
+        [
+            promote_from_map,
+            promote_from_t0_units,
+            promote_from_late_units,
+            promote_from_heroes,
+        ],
+    );
+    let match_core_pinned: Vec<Id> = roots
+        .match_descriptor
+        .map(|md| md.id())
+        .into_iter()
+        .collect();
+    let match_core_bids = emitter.emit_grouped(
         BucketRole::MatchCore,
         "match_core",
-        match_core_entries,
+        GroupedSpec {
+            primary: &match_core_entries,
+            pinned_first: &match_core_pinned,
+            seed_groups: match_core_groups,
+            limit: SUB_BUNDLE_RAW_TARGET,
+        },
         BTreeSet::new(),
-        Some(SUB_BUNDLE_RAW_TARGET),
     );
 
     // 7. `map_common` (demo ∩ dota), then core unit buckets BEFORE `map_demo`/`map_dota` so
@@ -755,7 +890,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     let map_common_entries: BTreeSet<Id> =
         demo_closure.intersection(&dota_closure).copied().collect();
     claimed.extend(map_common_entries.iter().copied());
-    let map_common_bids = emit_group(
+    let map_common_bids = emitter.emit_group(
         BucketRole::MapCommon,
         "map_common",
         map_common_entries,
@@ -810,12 +945,20 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     let mut unit_role_bids: BTreeMap<BucketRole, Vec<BucketId>> = BTreeMap::new();
     unit_role_bids.insert(
         BucketRole::UnitsCommon,
-        emit_group(
+        emitter.emit_grouped(
             BucketRole::UnitsCommon,
             "units_common",
-            units_common_entries,
+            GroupedSpec {
+                primary: &units_common_entries,
+                pinned_first: &[],
+                seed_groups: non_summon_templates_by_role
+                    .get(&BucketRole::UnitsCommon)
+                    .into_iter()
+                    .flatten()
+                    .map(|seeds| seeds.iter().copied()),
+                limit: SUB_BUNDLE_RAW_TARGET,
+            },
             BTreeSet::new(),
-            Some(SUB_BUNDLE_RAW_TARGET),
         ),
     );
     for &(role, name) in &core_unit_roles[1..] {
@@ -826,14 +969,27 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             .filter(|id| !claimed.contains(id))
             .collect();
         claimed.extend(entries.iter().copied());
+        let chunk_limit = if role == BucketRole::UnitsNeutrals {
+            INCREMENTAL_UNIT_RAW_TARGET
+        } else {
+            SUB_BUNDLE_RAW_TARGET
+        };
         unit_role_bids.insert(
             role,
-            emit_group(
+            emitter.emit_grouped(
                 role,
                 name,
-                entries,
+                GroupedSpec {
+                    primary: &entries,
+                    pinned_first: &[],
+                    seed_groups: non_summon_templates_by_role
+                        .get(&role)
+                        .into_iter()
+                        .flatten()
+                        .map(|seeds| seeds.iter().copied()),
+                    limit: chunk_limit,
+                },
                 BTreeSet::new(),
-                Some(SUB_BUNDLE_RAW_TARGET),
             ),
         );
     }
@@ -845,7 +1001,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         .filter(|id| !claimed.contains(id))
         .collect();
     claimed.extend(map_demo_entries.iter().copied());
-    let map_demo_bids = emit_group(
+    let map_demo_bids = emitter.emit_group(
         BucketRole::MapDemo,
         "map_demo",
         map_demo_entries,
@@ -858,7 +1014,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         .filter(|id| !claimed.contains(id))
         .collect();
     claimed.extend(map_dota_entries.iter().copied());
-    let map_dota_bids = emit_group(
+    let map_dota_bids = emitter.emit_group(
         BucketRole::MapDota,
         "map_dota",
         map_dota_entries,
@@ -881,7 +1037,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         } else {
             (BucketRole::Item, "item_shared")
         };
-        emit_group(
+        emitter.emit_group(
             role,
             &format!("{name}_{number:03}"),
             shared,
@@ -912,7 +1068,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             }
         }
         let bucket_name = format!("hero_{}", hero.slug);
-        let bids = emit_group(
+        let bids = emitter.emit_group(
             BucketRole::Hero,
             &bucket_name,
             primary,
@@ -931,7 +1087,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         let own = closure.into_iter().filter(|id| !claimed.contains(id));
         let (extra, primary) = own.partition(|id| hero_claimed.contains(id));
         hero_claimed.extend(&primary);
-        emit_group(BucketRole::Item, item, primary, extra, None);
+        emitter.emit_group(BucketRole::Item, item, primary, extra, None);
     }
     claimed.extend(hero_claimed.iter().copied());
 
@@ -953,12 +1109,20 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     }
     unit_role_bids.insert(
         BucketRole::UnitsExtras,
-        emit_group(
+        emitter.emit_grouped(
             BucketRole::UnitsExtras,
             "units_extras",
-            extras_primary,
+            GroupedSpec {
+                primary: &extras_primary,
+                pinned_first: &[],
+                seed_groups: non_summon_templates_by_role
+                    .get(&BucketRole::UnitsExtras)
+                    .into_iter()
+                    .flatten()
+                    .map(|seeds| seeds.iter().copied()),
+                limit: INCREMENTAL_UNIT_RAW_TARGET,
+            },
             extras_extra,
-            Some(SUB_BUNDLE_RAW_TARGET),
         ),
     );
 
@@ -985,7 +1149,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     let mut scene_shared: BTreeSet<Id> = BTreeSet::new();
     for (number, shared) in shared_by.into_values().enumerate() {
         scene_shared.extend(&shared);
-        emit_group(
+        emitter.emit_group(
             BucketRole::Scene,
             &format!("scene_shared_{number:03}"),
             shared,
@@ -1013,7 +1177,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             }
         }
         let bucket_name = format!("scene_{}", sanitize_bucket_name(name));
-        let bids = emit_group(
+        let bids = emitter.emit_group(
             BucketRole::Scene,
             &bucket_name,
             primary,
@@ -1028,7 +1192,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     for (theme, sounds) in &roots.audio {
         let entries = graph.closure_excluding(sounds.iter().copied(), &claimed);
         claimed.extend(entries.iter().copied());
-        emit_group(
+        emitter.emit_group(
             BucketRole::Audio,
             &format!("audio_{}", sanitize_bucket_name(theme)),
             entries,
@@ -1036,6 +1200,8 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             Some(AUDIO_BUNDLE_RAW_TARGET),
         );
     }
+
+    let mut drafts = emitter.drafts;
 
     // 11. Zero-orphan assertion: every present entry in `writer` MUST be claimed.
     let orphans: Vec<Id> = graph
@@ -1664,7 +1830,11 @@ pub fn audit_partition(
             &roots.hud_icons,
             &mut audit.uncovered_lookup_roots,
         );
-        let mut match_roots = roots.match_core.clone();
+        let mut match_roots: BTreeSet<Id> = roots
+            .match_core
+            .values()
+            .flat_map(|ids| ids.iter().copied())
+            .collect();
         if let Some(md) = roots.match_descriptor {
             match_roots.insert(md.id());
         }
@@ -1678,23 +1848,169 @@ pub fn audit_partition(
     audit
 }
 
-fn split_entries_by_raw(ordered: &[Id], graph: &GraphView<'_>, limit: u64) -> Vec<Vec<Id>> {
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    let mut cur_bytes = 0_u64;
-    for &id in ordered {
-        let sz = graph.raw_bytes.get(&id).copied().unwrap_or(0);
-        if !cur.is_empty() && cur_bytes.saturating_add(sz) > limit {
-            out.push(std::mem::take(&mut cur));
-            cur_bytes = 0;
+/// Group `match_core` sub-bundles by lifecycle and stable asset-path key order (t=0 HUD &
+/// map/lane-shared entries first, then Hero Demo addon & on-demand particle closures and
+/// multi-hero shared entries, then on-demand forms and late neutral/Roshan-shared entries)
+/// without depending on BLAKE3 `Id` digests.
+fn build_match_core_groups(
+    roots: &PartitionRoots,
+    graph: &GraphView<'_>,
+    promoted_stages: [BTreeSet<Id>; 4],
+) -> Vec<Vec<Id>> {
+    let [from_map, from_t0_units, from_late_units, from_heroes] = promoted_stages;
+    let mut groups: Vec<Vec<Id>> = Vec::new();
+    let is_fx = |id: &Id| matches!(id.kind(), Kind::ParticleSet | Kind::SourceParticle);
+    let push_filtered = |out: &mut Vec<Vec<Id>>, pred: &dyn Fn(&str, &Id) -> bool| {
+        for (key, ids) in &roots.match_core {
+            let mut matched: Vec<Id> = ids.iter().copied().filter(|id| pred(key, id)).collect();
+            if !matched.is_empty() {
+                matched.sort_by_key(|&id| graph.order_key(id));
+                out.push(matched);
+            }
         }
-        cur.push(id);
-        cur_bytes = cur_bytes.saturating_add(sz);
+    };
+    let push_stage = |out: &mut Vec<Vec<Id>>, stage: BTreeSet<Id>| {
+        if !stage.is_empty() {
+            let mut sorted: Vec<Id> = stage.into_iter().collect();
+            sorted.sort_by_key(|&id| graph.order_key(id));
+            out.push(sorted);
+        }
+    };
+
+    // 1. Core t=0 match HUD images, UI particles, and map/t0-unit shared entries.
+    push_filtered(&mut groups, &|key, id| {
+        !is_fx(id) && !key.starts_with("hero_demo/") && !key.starts_with("form/")
+    });
+    for &(dash, set_id) in roots.ui_particles.values() {
+        if !dash {
+            groups.push(vec![set_id]);
+        }
     }
-    if !cur.is_empty() {
-        out.push(cur);
+    push_stage(&mut groups, from_map);
+    push_stage(&mut groups, from_t0_units);
+
+    // 2. Hero Demo addon icons/emoticons (kept off `match_core_0`), FX particles, and multi-hero shared.
+    push_filtered(&mut groups, &|key, id| {
+        !is_fx(id) && key.starts_with("hero_demo/")
+    });
+    push_filtered(&mut groups, &|_, id| is_fx(id));
+    push_stage(&mut groups, from_heroes);
+
+    // 3. On-demand unit forms and late neutral/Roshan-shared entries.
+    push_filtered(&mut groups, &|key, id| {
+        !is_fx(id) && key.starts_with("form/")
+    });
+    push_stage(&mut groups, from_late_units);
+    groups
+}
+
+struct ChunkAcc {
+    chunks: Vec<Vec<Id>>,
+    cur: Vec<Id>,
+    cur_bytes: u64,
+    limit: u64,
+}
+
+impl ChunkAcc {
+    fn new(limit: u64) -> Self {
+        Self {
+            chunks: Vec::new(),
+            cur: Vec::new(),
+            cur_bytes: 0,
+            limit,
+        }
     }
-    out
+
+    fn flush(&mut self) {
+        if !self.cur.is_empty() {
+            self.chunks.push(std::mem::take(&mut self.cur));
+            self.cur_bytes = 0;
+        }
+    }
+
+    fn push_split(&mut self, ordered: &[Id], graph: &GraphView<'_>) {
+        for &id in ordered {
+            let sz = graph.raw_bytes.get(&id).copied().unwrap_or(0);
+            if !self.cur.is_empty() && self.cur_bytes.saturating_add(sz) > self.limit {
+                self.flush();
+            }
+            self.cur.push(id);
+            self.cur_bytes = self.cur_bytes.saturating_add(sz);
+        }
+    }
+
+    fn push_group(&mut self, local: Vec<Id>, keep_atomic: bool, graph: &GraphView<'_>) {
+        if local.is_empty() {
+            return;
+        }
+        let group_bytes: u64 = local
+            .iter()
+            .map(|id| graph.raw_bytes.get(id).copied().unwrap_or(0))
+            .sum();
+        if keep_atomic && self.cur_bytes.saturating_add(group_bytes) > self.limit {
+            self.flush();
+        }
+        if keep_atomic && group_bytes <= self.limit {
+            self.cur.extend(local);
+            self.cur_bytes = self.cur_bytes.saturating_add(group_bytes);
+        } else {
+            self.push_split(&local, graph);
+        }
+    }
+
+    fn finish(mut self) -> Vec<Vec<Id>> {
+        self.flush();
+        self.chunks
+    }
+}
+
+fn split_grouped_entries_by_raw<G, I>(
+    spec: GroupedSpec<'_, G>,
+    graph: &GraphView<'_>,
+) -> Vec<Vec<Id>>
+where
+    G: IntoIterator<Item = I>,
+    I: IntoIterator<Item = Id>,
+{
+    if spec.primary.is_empty() {
+        return Vec::new();
+    }
+    let mut acc = ChunkAcc::new(spec.limit);
+    let mut placed: BTreeSet<Id> = BTreeSet::new();
+    for &id in spec.pinned_first {
+        if spec.primary.contains(&id) && placed.insert(id) {
+            acc.cur.push(id);
+            acc.cur_bytes = acc
+                .cur_bytes
+                .saturating_add(graph.raw_bytes.get(&id).copied().unwrap_or(0));
+        }
+    }
+    for seeds in spec.seed_groups {
+        let mut local: Vec<Id> = graph
+            .closure_where(seeds, |id| {
+                spec.primary.contains(&id) && !placed.contains(&id)
+            })
+            .into_iter()
+            .collect();
+        placed.extend(local.iter().copied());
+        local.sort_by_key(|&id| graph.order_key(id));
+        acc.push_group(local, true, graph);
+    }
+    let mut tail: Vec<Id> = spec
+        .primary
+        .iter()
+        .copied()
+        .filter(|id| !placed.contains(id))
+        .collect();
+    tail.sort_by_key(|&id| graph.order_key(id));
+    acc.push_group(tail, false, graph);
+    acc.finish()
+}
+
+fn split_entries_by_raw(ordered: &[Id], graph: &GraphView<'_>, limit: u64) -> Vec<Vec<Id>> {
+    let mut acc = ChunkAcc::new(limit);
+    acc.push_split(ordered, graph);
+    acc.finish()
 }
 
 fn sanitize_bucket_name(raw: &str) -> String {
@@ -1717,4 +2033,458 @@ fn strip_numeric_suffix(name: &str) -> &str {
         return prefix;
     }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dotaoss_core::NeutralKind;
+    use gemdota_assets::{
+        Appearance, Identity, Material, Model, NamedParticle, ParticleSet, Scale, SourceParticle,
+        Texture, TextureParts, Tier,
+        appearance::Part,
+        material::{Parameter, Value},
+        model::{Mesh, Positions, Primitive, VertexBuffer},
+        pack::bundle::compress_frame_lz4,
+        texture::{Format, Packing},
+    };
+
+    fn make_test_bc7_tex(extent: [u32; 2], tag: u8) -> Texture {
+        let byte_len = (extent[0] as usize) * (extent[1] as usize);
+        Texture::new(TextureParts {
+            format: Format::Bc7,
+            packing: Packing::Plain,
+            srgb: true,
+            extent,
+            display: extent,
+            layers: 1,
+            cube: false,
+            volume: false,
+            levels: vec![vec![tag; byte_len]],
+            sequences: Vec::new(),
+        })
+        .expect("texture")
+    }
+
+    fn make_test_model(mat: Link<Material>) -> Model {
+        Model {
+            source: None,
+            bones: Vec::new(),
+            attachments: Vec::new(),
+            groups: Vec::new(),
+            default_mask: 0,
+            skins: Vec::new(),
+            switch_distances: Vec::new(),
+            meshes: vec![Mesh {
+                name: "body".into(),
+                lod_mask: 1,
+                group_mask: 0,
+                bindings: Vec::new(),
+                buffers: vec![VertexBuffer {
+                    positions: Positions::Compact(vec![[0, 0, 0], [1, 0, 0], [0, 1, 0]].into()),
+                    normals: vec![[0.0, 0.0, 1.0]; 3].into(),
+                    tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3].into(),
+                    attributes: Vec::new(),
+                    skin: Vec::new().into(),
+                    secondary: Vec::new().into(),
+                }],
+                primitives: vec![Primitive {
+                    vertices: 0,
+                    material: mat,
+                    indices: vec![0_u32, 1, 2].into(),
+                    tint: [1.0; 4],
+                }],
+                hitboxes: Vec::new(),
+                face: None,
+            }],
+            cloth: None,
+        }
+    }
+
+    fn make_test_appearance(name: &str, model: Link<Model>) -> Appearance {
+        Appearance {
+            template: TemplateId::named(name),
+            hero: None,
+            placement: None,
+            scale: Scale::ONE,
+            base: Part {
+                model,
+                skin: 0,
+                groups: Vec::new(),
+                bone_merge: Vec::new(),
+            },
+            equipment: Vec::new(),
+            changes: Vec::new(),
+            worn_effects: Vec::new(),
+            portrait: None,
+            expression: None,
+            anim: Default::default(),
+        }
+    }
+
+    #[test]
+    fn active_camp_neutrals_classify_into_units_neutrals_and_map_spawnables() {
+        let groups = classify_core_unit_templates();
+        let dota_units = map_spawnable_unit_templates(dotaoss_core::DOTA_ID);
+        let active_camp_creeps = [
+            NeutralKind::Eimermole,
+            NeutralKind::EimermoleForeman,
+            NeutralKind::OdobenusFootman,
+            NeutralKind::OdobenusFrostmage,
+            NeutralKind::OgreSeal,
+            NeutralKind::OgreSealPup,
+            NeutralKind::Radigull,
+        ];
+        for kind in active_camp_creeps {
+            let unit = kind.neutral().unit;
+            assert_eq!(
+                groups.get(unit).copied(),
+                Some(BucketRole::UnitsNeutrals),
+                "active camp neutral {unit} must classify into UnitsNeutrals"
+            );
+            assert!(
+                dota_units.contains(unit),
+                "active camp neutral {unit} must be in Dota map_spawnable_unit_templates"
+            );
+        }
+        assert_eq!(
+            groups.get(NeutralKind::Roshan.neutral().unit).copied(),
+            Some(BucketRole::UnitsRoshan),
+        );
+        for neutral in &dotaoss_core::NEUTRALS {
+            let expected = if neutral.kind == NeutralKind::Roshan {
+                BucketRole::UnitsRoshan
+            } else {
+                BucketRole::UnitsNeutrals
+            };
+            assert_eq!(
+                groups.get(neutral.unit).copied(),
+                Some(expected),
+                "neutral {} must classify as {:?}",
+                neutral.unit,
+                expected
+            );
+        }
+        let dota_map = dotaoss_core::map_of(dotaoss_core::DOTA_ID);
+        for camp in dota_map.camps {
+            if !camp.flooded {
+                for (_, roster) in dotaoss_core::rosters_of(camp) {
+                    for &kind in roster.creeps {
+                        assert!(
+                            dota_units.contains(kind.neutral().unit),
+                            "dry camp neutral {} missing from map_spawnable_unit_templates",
+                            kind.neutral().unit
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_chunk_unit_groups_keep_each_template_closure_contiguous() {
+        // Construct 6 neutral templates (~8 MiB raw each -> ~48 MiB total) whose textures have
+        // arbitrary digests that would scatter across sub-buckets under global `(kind, id)` sort.
+        // With `INCREMENTAL_UNIT_RAW_TARGET` = 26 MiB, 3 templates (~24 MiB) fit per sub-bucket,
+        // yielding 2 contiguous sub-buckets.
+        let id = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
+        let mut writer = Writer::new(id, 1 << 20).expect("writer");
+        let (boot_desc, match_desc) = (Link::boot_descriptor(), Link::match_descriptor());
+        writer
+            .insert(boot_desc, &BootDescriptor::default())
+            .expect("boot_desc");
+        writer
+            .insert(match_desc, &MatchDescriptor::default())
+            .expect("match_desc");
+        let mut roots = PartitionRoots {
+            boot_descriptor: Some(boot_desc),
+            match_descriptor: Some(match_desc),
+            ..PartitionRoots::default()
+        };
+
+        let mut template_entries: BTreeMap<String, Vec<Id>> = BTreeMap::new();
+        for idx in 0_u8..6 {
+            let name = format!("neutral_locality_test_{idx}");
+            let ids = add_synthetic_unit(&mut writer, &mut roots, &name, 2, idx % 2 == 1);
+            template_entries.insert(name, ids);
+        }
+
+        let layout = build_partition_layout(&writer, &roots).expect("partition layout");
+        let neutral_count = layout
+            .buckets
+            .iter()
+            .filter(|b| b.role == BucketRole::UnitsNeutrals)
+            .count();
+        assert_eq!(
+            neutral_count, 2,
+            "6 x 8 MiB templates -> 2 x 26 MiB buckets"
+        );
+
+        let store = writer
+            .finish_partitioned(layout, compress_frame_lz4)
+            .expect("finish_partitioned");
+        let pack =
+            Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(id)).expect("pack");
+        let audit = audit_partition(&pack, &store, Some(&roots));
+        assert_eq!(
+            (audit.unreachable_buckets, audit.uncovered_lookup_roots),
+            (0, 0)
+        );
+
+        for (name, ids) in &template_entries {
+            let owners: BTreeSet<BucketId> = ids
+                .iter()
+                .map(|&entry_id| {
+                    pack.entry_bucket(pack.lookup(entry_id).expect("entry present"))
+                        .expect("primary bucket")
+                })
+                .collect();
+            assert_eq!(
+                owners.len(),
+                1,
+                "template {name} scattered across {owners:?}"
+            );
+            let bucket = &pack.buckets()[owners.iter().next().expect("owner").index()];
+            assert_eq!(bucket.role, BucketRole::UnitsNeutrals);
+            assert!(bucket.deps.is_empty(), "sibling sub-bucket dep on {name}");
+        }
+    }
+
+    fn test_digest(key: &str, invert: bool) -> [u8; 16] {
+        let mut bytes = *blake3::hash(key.as_bytes())
+            .as_bytes()
+            .first_chunk::<16>()
+            .expect("128 bits");
+        if invert {
+            for b in &mut bytes {
+                *b ^= 0xFF;
+            }
+        }
+        bytes
+    }
+
+    fn add_synthetic_unit(
+        writer: &mut Writer,
+        roots: &mut PartitionRoots,
+        name: &str,
+        tex_count: usize,
+        invert: bool,
+    ) -> Vec<Id> {
+        let mut params = Vec::with_capacity(tex_count);
+        let mut entry_ids = Vec::with_capacity(tex_count + 3);
+        for t in 0..tex_count {
+            let tex_key = format!("units/{name}/tex_{t:02}.vtex_c");
+            let tex = Link::<Texture>::from_digest(test_digest(&tex_key, invert));
+            writer
+                .insert(tex, &make_test_bc7_tex([2048, 2048], t as u8))
+                .expect("unit tex");
+            roots.entry_keys.insert(tex.id(), tex_key);
+            entry_ids.push(tex.id());
+            params.push(Parameter {
+                name: format!("g_tTex{t}"),
+                value: Value::Texture(tex),
+            });
+        }
+        let mat_key = format!("units/{name}/body.vmat_c");
+        let mdl_key = format!("units/{name}/body.vmdl_c");
+        let app_key = format!("appearance/{name}");
+        let mat = Link::<Material>::from_digest(test_digest(&mat_key, invert));
+        let mdl = Link::<Model>::from_digest(test_digest(&mdl_key, invert));
+        let app = Link::<Appearance>::from_digest(test_digest(&app_key, invert));
+        writer
+            .insert(
+                mat,
+                &Material {
+                    shader: "hero.vfx".into(),
+                    parameters: params,
+                    attributes: Vec::new(),
+                    render_attributes: Vec::new(),
+                },
+            )
+            .expect("unit mat");
+        writer.insert(mdl, &make_test_model(mat)).expect("unit mdl");
+        writer
+            .insert(app, &make_test_appearance(name, mdl))
+            .expect("unit app");
+        roots.entry_keys.insert(mat.id(), mat_key);
+        roots.entry_keys.insert(mdl.id(), mdl_key);
+        roots.entry_keys.insert(app.id(), app_key);
+        roots
+            .units
+            .insert(name.to_owned(), BTreeSet::from([app.id()]));
+        roots
+            .unit_groups
+            .insert(name.to_owned(), BucketRole::UnitsNeutrals);
+        entry_ids.extend([mat.id(), mdl.id(), app.id()]);
+        entry_ids
+    }
+
+    fn add_synthetic_match_core_roots(
+        writer: &mut Writer,
+        roots: &mut PartitionRoots,
+        count: u8,
+        invert: bool,
+    ) -> Vec<NamedParticle> {
+        let mut selection_particles = Vec::new();
+        for idx in 0..count {
+            let ui_key = format!("panorama/images/hud/panel_{idx:02}.vtex_c");
+            let ui_tex = Link::<Texture>::from_digest(test_digest(&ui_key, invert));
+            writer
+                .insert(ui_tex, &make_test_bc7_tex([4096, 2048], 0x20 + idx))
+                .expect("ui tex");
+            roots.entry_keys.insert(ui_tex.id(), ui_key.clone());
+            roots.insert_match_core(ui_key, ui_tex.id());
+
+            let fx_key = format!("particles/shared/spell_{idx:02}.vpcf_c");
+            let fx_src_key = format!("particles/shared/spell_{idx:02}.vpcf_src");
+            let fx_tex_key = format!("materials/particle/spell_{idx:02}.vtex_c");
+            let fx_tex = Link::<Texture>::from_digest(test_digest(&fx_tex_key, invert));
+            let fx_src = Link::<SourceParticle>::from_digest(test_digest(&fx_src_key, invert));
+            let fx_set = Link::<ParticleSet>::from_digest(test_digest(&fx_key, invert));
+            writer
+                .insert(fx_tex, &make_test_bc7_tex([4096, 2048], 0x60 + idx))
+                .expect("fx tex");
+            writer
+                .insert(
+                    fx_src,
+                    &SourceParticle {
+                        bytes: vec![idx; 64].into(),
+                    },
+                )
+                .expect("fx src");
+            writer
+                .insert(
+                    fx_set,
+                    &ParticleSet {
+                        root: fx_src,
+                        systems: vec![fx_src],
+                        snapshots: Vec::new(),
+                        materials: Vec::new(),
+                        models: Vec::new(),
+                        textures: vec![fx_tex],
+                    },
+                )
+                .expect("fx set");
+            roots.entry_keys.insert(fx_tex.id(), fx_tex_key);
+            roots.entry_keys.insert(fx_src.id(), fx_src_key);
+            roots.entry_keys.insert(fx_set.id(), fx_key.clone());
+            roots.insert_match_core(fx_key.clone(), fx_set.id());
+            selection_particles.push(NamedParticle {
+                path: fx_key,
+                set: fx_set,
+            });
+        }
+        let demo_key = "hero_demo/panorama/images/emoticons/rune.vtex_c".to_owned();
+        let demo_tex = Link::<Texture>::from_digest(test_digest(&demo_key, invert));
+        writer
+            .insert(demo_tex, &make_test_bc7_tex([2048, 2048], 0x99))
+            .expect("demo tex");
+        roots.entry_keys.insert(demo_tex.id(), demo_key.clone());
+        roots.insert_match_core(demo_key, demo_tex.id());
+        selection_particles
+    }
+
+    fn build_logical_layout_for_digest_scheme(
+        invert: bool,
+    ) -> Vec<(BucketRole, String, Vec<String>, Vec<String>)> {
+        let id = Identity::new([7; 32], [8; 32], [9; 32], Tier::Bc);
+        let mut writer = Writer::new(id, 1 << 20).expect("writer");
+        let (boot_desc, match_desc) = (Link::boot_descriptor(), Link::match_descriptor());
+        writer
+            .insert(boot_desc, &BootDescriptor::default())
+            .expect("boot_desc");
+
+        let mut roots = PartitionRoots {
+            boot_descriptor: Some(boot_desc),
+            match_descriptor: Some(match_desc),
+            ..PartitionRoots::default()
+        };
+        roots
+            .entry_keys
+            .insert(boot_desc.id(), "descriptor/boot".into());
+        roots
+            .entry_keys
+            .insert(match_desc.id(), "descriptor/match".into());
+
+        // Normal multi-chunk neutrals (4 x 8 MiB) plus one oversized neutral (7 x 4 MiB = 28 MiB
+        // > `INCREMENTAL_UNIT_RAW_TARGET` = 26 MiB) that must split across two sub-buckets.
+        for name in ["neutral_a", "neutral_b", "neutral_c", "neutral_d"] {
+            add_synthetic_unit(&mut writer, &mut roots, name, 2, invert);
+        }
+        add_synthetic_unit(&mut writer, &mut roots, "neutral_giant", 7, invert);
+        // Multi-chunk MatchCore UI (5 x 8 MiB = 40 MiB > 36 MiB), Hero Demo, and FX (5 x 8 MiB).
+        let selection_particles =
+            add_synthetic_match_core_roots(&mut writer, &mut roots, 5, invert);
+        writer
+            .insert(
+                match_desc,
+                &MatchDescriptor {
+                    selection_particles,
+                    ..MatchDescriptor::default()
+                },
+            )
+            .expect("match_desc");
+
+        let layout = build_partition_layout(&writer, &roots).expect("partition layout");
+        let label = |entry_id: Id| {
+            roots
+                .entry_keys
+                .get(&entry_id)
+                .cloned()
+                .expect("every entry has a logical key")
+        };
+        layout
+            .buckets
+            .into_iter()
+            .map(|b| {
+                (
+                    b.role,
+                    b.name,
+                    b.primary.into_iter().map(&label).collect(),
+                    b.extra.into_iter().map(&label).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn partition_grouping_is_invariant_to_asset_id_digests() {
+        let forward = build_logical_layout_for_digest_scheme(false);
+        let inverted = build_logical_layout_for_digest_scheme(true);
+
+        let match_core: Vec<_> = forward
+            .iter()
+            .filter(|(role, _, _, _)| *role == BucketRole::MatchCore)
+            .collect();
+        assert!(
+            match_core.len() >= 3,
+            "expected multi-chunk MatchCore split, got {} buckets",
+            match_core.len()
+        );
+        let mc0 = &match_core[0].2;
+        assert!(mc0.iter().any(|k| k == "descriptor/match"));
+        assert!(
+            mc0.iter()
+                .all(|k| !k.starts_with("particles/") && !k.starts_with("hero_demo/")),
+            "MatchDescriptor must not swallow FX or Hero Demo roots into match_core_0: {mc0:?}"
+        );
+        let giant_buckets: BTreeSet<&str> = forward
+            .iter()
+            .filter(|(role, _, primary, _)| {
+                *role == BucketRole::UnitsNeutrals
+                    && primary
+                        .iter()
+                        .any(|k| k.starts_with("units/neutral_giant/"))
+            })
+            .map(|(_, name, _, _)| name.as_str())
+            .collect();
+        assert!(
+            giant_buckets.len() >= 2,
+            "expected oversized neutral template (>26 MiB) to split across >=2 buckets, got {giant_buckets:?}"
+        );
+        assert_eq!(
+            forward, inverted,
+            "bucket membership and order must be invariant to BLAKE3 Id digest assignments"
+        );
+    }
 }

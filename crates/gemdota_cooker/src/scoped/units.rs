@@ -125,9 +125,13 @@ pub(super) fn cook_units(
         let looks = cosmetics.form(install, &form, unit, plan)?;
         let link = plan.appearance(looks)?;
         match owner {
-            Some(owner) => owner.roots.insert(link.id()),
-            None => roots.match_core.insert(link.id()),
-        };
+            Some(owner) => {
+                owner.roots.insert(link.id());
+            }
+            None => {
+                roots.insert_match_core(format!("form/{}/{}", form.name, form.model), link.id())
+            }
+        }
         form_bindings.push(FormBinding {
             cause: form.cause,
             name: form.name.to_owned(),
@@ -155,7 +159,7 @@ pub(super) fn cook_units(
         .as_ref()
         .and_then(|p| p.background.as_ref())
     {
-        roots.match_core.insert(bg.material.id());
+        roots.insert_match_core("portrait/default_background", bg.material.id());
     }
     cook_world_props(options, install, heroes, plan, roots)?;
     let appearances: Vec<AppearanceBinding> = std::mem::take(&mut heroes.appearance_links)

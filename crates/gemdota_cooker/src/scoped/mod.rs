@@ -459,7 +459,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         .map(|(label, path)| (label.as_str(), path.as_path()))
         .collect();
     let digest = mount_digest(&digest_refs)?;
-    let cooked = plan.cook_partitioned(&install, digest, options.codec, |writer| {
+    let cooked = plan.cook_partitioned(&install, digest, options.codec, |writer, entry_keys| {
+        roots.entry_keys = entry_keys;
         partition::build_partition_layout(writer, &roots)
     })?;
     let pack = Pack::open_manifest(

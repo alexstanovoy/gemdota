@@ -326,7 +326,7 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     roots.map_demo.insert(map_demo_only.id());
     roots.map_dota.insert(map_shared.id());
     roots.map_dota.insert(mat_dota_map.id());
-    roots.match_core.insert(unit_proj_tex.id());
+    roots.insert_match_core("unit_proj", unit_proj_tex.id());
     roots.units.insert(
         "npc_dota_creep_goodguys_melee".into(),
         BTreeSet::from([unit_body_tex.id(), unit_proj_tex.id()]),
@@ -469,7 +469,7 @@ fn what_scenes_share_is_stored_once_and_what_a_match_has_too_is_copied() {
         match_descriptor: Some(played),
         ..PartitionRoots::default()
     };
-    roots.match_core.insert(of_match);
+    roots.insert_match_core("of_match", of_match);
     for (name, own) in [("first", own_first), ("second", own_second)] {
         let scene = ScenePartitionInput {
             name: name.into(),

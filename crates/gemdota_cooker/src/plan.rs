@@ -545,7 +545,7 @@ impl Plan {
 
     pub fn cook(self, install: &Install, digest: [u8; 32]) -> Result<Cooked> {
         let identity = self.identity(install, digest);
-        let (writer, missing) = self.populate_writer(install, identity)?;
+        let (writer, _, missing) = self.populate_writer(install, identity)?;
         Ok(Cooked {
             identity,
             store: writer.finish()?,
@@ -563,11 +563,11 @@ impl Plan {
         build_layout: F,
     ) -> Result<Cooked>
     where
-        F: FnOnce(&Writer) -> Result<PartitionLayout>,
+        F: FnOnce(&Writer, BTreeMap<Id, String>) -> Result<PartitionLayout>,
     {
         let identity = self.identity_with_codec(install, digest, codec);
-        let (writer, missing) = self.populate_writer(install, identity)?;
-        let layout = build_layout(&writer)?;
+        let (writer, entry_keys, missing) = self.populate_writer(install, identity)?;
+        let layout = build_layout(&writer, entry_keys)?;
         let partition = writer.partition(layout)?;
         // The largest take longest, so they go first. Each has an encoder of its own, so that its
         // bytes do not depend on what the same thread encoded before.
@@ -593,19 +593,28 @@ impl Plan {
         mut self,
         install: &Install,
         identity: Identity,
-    ) -> Result<(Writer, Vec<String>)> {
+    ) -> Result<(Writer, BTreeMap<Id, String>, Vec<String>)> {
         let mut writer = Writer::new(identity, 8 << 20)?;
+        let mut entry_keys = BTreeMap::new();
         let mut missing = Vec::new();
         if let Some(boot_desc) = self.boot_descriptor.take() {
-            writer.insert(Link::boot_descriptor(), &boot_desc)?;
+            let link = Link::boot_descriptor();
+            entry_keys.insert(link.id(), "descriptor/boot".to_owned());
+            writer.insert(link, &boot_desc)?;
         }
         if let Some(match_desc) = self.match_descriptor.take() {
-            writer.insert(Link::match_descriptor(), &match_desc)?;
+            let link = Link::match_descriptor();
+            entry_keys.insert(link.id(), "descriptor/match".to_owned());
+            writer.insert(link, &match_desc)?;
         }
-        for (key, appearance) in std::mem::take(&mut self.ready).into_values() {
+        for (id, (key, appearance)) in std::mem::take(&mut self.ready) {
+            entry_keys.insert(id, appearance_entry_key(&appearance));
             writer.insert(key, &appearance)?;
         }
         while let Some(stratum) = self.pop_stratum() {
+            for (id, job) in &stratum {
+                entry_keys.insert(*id, canonical_job_key(job));
+            }
             let imports = in_order(stratum.into_par_iter().rev(), |(id, job)| {
                 self.import_alone(install, id, job)
             })?;
@@ -616,13 +625,14 @@ impl Plan {
                         self.absorb(*children)?;
                     }
                     Import::Absent { id, path } => {
+                        entry_keys.remove(&id);
                         writer.absent(id)?;
                         missing.push(path);
                     }
                 }
             }
         }
-        Ok((writer, missing))
+        Ok((writer, entry_keys, missing))
     }
 
     /// Take every job of the highest kind that is left. None of them can add another one to it.
@@ -888,6 +898,69 @@ impl Audit {
         self.rows
             .iter()
             .map(|(id, (path, issue))| (id.kind(), path.as_str(), issue.as_deref()))
+    }
+}
+
+/// Digest-free canonical key for an [`Appearance`] derived solely from its template identity
+/// and hero id (independent of `logical_link` domain hashes).
+fn appearance_entry_key(appearance: &Appearance) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut tpl_bytes = Vec::with_capacity(16);
+    appearance.template.write(&mut tpl_bytes);
+    let mut hex = String::with_capacity(tpl_bytes.len() * 2);
+    for byte in tpl_bytes {
+        hex.push(HEX[(byte >> 4) as usize] as char);
+        hex.push(HEX[(byte & 0x0F) as usize] as char);
+    }
+    let hero = appearance.hero.map_or(0, |h| h.value());
+    format!("appearance/{hex}:{hero}")
+}
+
+/// Digest-free canonical key for a scheduled [`Job`] used for deterministic, `logical_link`-
+/// invariant bucket partitioning and sub-bundle splitting.
+fn canonical_job_key(job: &Job) -> String {
+    match &job.task {
+        Task::WorldChunk(_, chunk) => format!(
+            "{}#{}:{}:{},{},{}:{}:{}",
+            job.path,
+            chunk.priority,
+            chunk.layer,
+            chunk.origin_q16[0],
+            chunk.origin_q16[1],
+            chunk.origin_q16[2],
+            chunk.radius,
+            chunk.byte_len(),
+        ),
+        Task::Model { class, .. } | Task::Tree(_, class) | Task::Material(_, class) => {
+            format!("{}#{}", job.path, *class as u8)
+        }
+        Task::Texture(_, class, role) => format!("{}#{}:{}", job.path, *class as u8, *role as u8),
+        Task::Addon(_, clip) => {
+            let hash = blake3::hash(&clip.bytes);
+            format!("{}#{}", job.path, &hash.to_hex()[..16])
+        }
+        Task::SoundBank(_, bank) => {
+            let hash = blake3::hash(&bank.bytes);
+            format!("{}#{}", job.path, &hash.to_hex()[..16])
+        }
+        Task::TextureBytes(_, tex) => {
+            let hash = blake3::hash(tex.data());
+            let extent = tex.extent();
+            format!(
+                "{}#{}x{}:{}",
+                job.path,
+                extent[0],
+                extent[1],
+                &hash.to_hex()[..16]
+            )
+        }
+        Task::World(_)
+        | Task::Original(_)
+        | Task::Particle(_)
+        | Task::Snapshot(_)
+        | Task::Sound(_)
+        | Task::Panorama(_)
+        | Task::PanoramaBytes(_, _) => job.path.clone(),
     }
 }
 

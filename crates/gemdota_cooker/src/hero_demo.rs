@@ -23,7 +23,7 @@ const EMOTICONS_TXT: &str = "scripts/emoticons.txt";
 pub(crate) fn cook_hero_demo_addon(
     install: &Install,
     plan: &mut Plan,
-    match_core_roots: &mut BTreeSet<Id>,
+    match_core_roots: &mut BTreeMap<String, BTreeSet<Id>>,
 ) -> Result<Option<HeroDemoAddon>> {
     if !install.contains(ADDON_GAME_MODE_LUA)
         || !install.contains(EVENTS_LUA)
@@ -86,7 +86,10 @@ pub(crate) fn cook_hero_demo_addon(
         let path = format!("panorama/images/heroes/{unit_name}_png.vtex_c");
         if install.contains(&path) {
             let link = plan.texture(&path, Class::Interface, Role::Colour)?;
-            match_core_roots.insert(link.id());
+            match_core_roots
+                .entry(format!("hero_demo/{path}"))
+                .or_default()
+                .insert(link.id());
             Ok(Some(link))
         } else {
             Ok(None)
@@ -137,7 +140,7 @@ pub(crate) fn cook_hero_demo_addon(
 fn cook_hud_emoticons(
     install: &Install,
     plan: &mut Plan,
-    match_core_roots: &mut BTreeSet<Id>,
+    match_core_roots: &mut BTreeMap<String, BTreeSet<Id>>,
 ) -> Result<Vec<HeroDemoEmoticon>> {
     if !install.contains(HUD_HERO_DEMO_VXML) || !install.contains(EMOTICONS_TXT) {
         return Ok(Vec::new());
@@ -184,7 +187,10 @@ fn cook_hud_emoticons(
         let path = format!("panorama/images/emoticons/{stem}_png.vtex_c");
         if install.contains(&path) {
             let texture = plan.texture(&path, Class::Interface, Role::Colour)?;
-            match_core_roots.insert(texture.id());
+            match_core_roots
+                .entry(format!("hero_demo/{path}"))
+                .or_default()
+                .insert(texture.id());
             out.push(HeroDemoEmoticon {
                 alias: key,
                 texture,
@@ -677,7 +683,7 @@ mod tests {
                 .push_fallback_dir(root.path())
                 .expect("mount scripts");
             let mut plan = Plan::new(gemdota_assets::Tier::Bc, 0);
-            let error = cook_hero_demo_addon(&install, &mut plan, &mut BTreeSet::new())
+            let error = cook_hero_demo_addon(&install, &mut plan, &mut BTreeMap::new())
                 .expect_err("a broken script must not cook into an empty panel");
             assert_eq!(
                 error.to_string(),
@@ -699,7 +705,7 @@ mod tests {
             .expect("mount hero_demo");
 
         let mut plan = Plan::new(gemdota_assets::Tier::Bc, 0);
-        let mut roots = BTreeSet::new();
+        let mut roots = BTreeMap::new();
         let addon = cook_hero_demo_addon(&install, &mut plan, &mut roots)
             .expect("cook addon")
             .expect("addon present");

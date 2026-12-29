@@ -140,25 +140,28 @@ pub(super) fn cook_interface(
             // Classify strictly by Panorama graph reachability: only images reached
             // exclusively via inactive seasonal/event subtrees (`mask == ROOT_EXTRAS`) go to
             // `ui_extras`; unmasked/active HUD assets stay in blocking `match_core`.
-            let target = if (mask & ROOT_BOOT) != 0 {
-                &mut roots.boot
+            if (mask & ROOT_BOOT) != 0 {
+                roots.boot.extend(ids.iter().copied());
             } else if hud_icon_paths.contains(img_path.as_str()) {
-                &mut roots.hud_icons
+                roots.hud_icons.extend(ids.iter().copied());
             } else if (mask & (ROOT_DASHBOARD | ROOT_CORE | ROOT_HERO_PICK)) != 0 {
-                &mut roots.menu
+                roots.menu.extend(ids.iter().copied());
             } else if mask == ROOT_SETTINGS {
-                &mut roots.settings
+                roots.settings.extend(ids.iter().copied());
             } else if (mask & (ROOT_SETTINGS | ROOT_TOOLTIPS)) != 0 {
                 // Images shared between Settings/Hero-Showcase tooltips and HUD live in
                 // `hud_icons` (present in `Settings`, `Selection`, Hero Showcase, and `MatchCore`)
                 // so Menu NEVER drags `match_core` into blocking loads!
-                &mut roots.hud_icons
+                roots.hud_icons.extend(ids.iter().copied());
             } else if mask == ROOT_EXTRAS {
-                &mut roots.ui_extras
+                roots.ui_extras.extend(ids.iter().copied());
             } else {
-                &mut roots.match_core
-            };
-            target.extend(ids.iter().copied());
+                roots
+                    .match_core
+                    .entry(img_path.clone())
+                    .or_default()
+                    .extend(ids.iter().copied());
+            }
         }
 
         let SceneRefs {
