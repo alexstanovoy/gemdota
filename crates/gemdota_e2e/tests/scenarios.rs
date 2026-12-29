@@ -96,6 +96,7 @@ mod scenarios {
     mod menu;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod menu_accounts;
+    mod menu_coordinator;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod menu_hands;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
