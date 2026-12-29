@@ -874,9 +874,20 @@ impl MatchHud {
         };
 
         self.kills.clear();
-        let viewer_team = match snap.viewpoint.perspective {
-            Perspective::Team(team) => Some(team),
-            Perspective::Spectator => player.map(|p| p.team),
+        let viewer_team = if let Some(own_seat) = snap.authority.seat {
+            frame
+                .players()
+                .iter()
+                .find(|p| p.slot == own_seat)
+                .map(|p| p.team)
+                .or(match snap.viewpoint.perspective {
+                    Perspective::Team(team) => Some(team),
+                    Perspective::Spectator => None,
+                })
+        } else {
+            // Spectators keep Radiant=Ally (green) and Dire=Enemy (red) regardless of
+            // which hero is focused or which FoW perspective is selected.
+            Some(Team::Radiant)
         };
         let team_token = |team: Team| -> Option<LocKey> {
             let key = match team {
@@ -954,10 +965,27 @@ impl MatchHud {
                     icon,
                 })
             };
-            let side = match (viewer_team, rec.victim.team) {
-                (Some(vt), Some(victim_t)) if vt == victim_t => hud::Side::Enemy,
-                (Some(_), Some(_)) => hud::Side::Ally,
-                _ => hud::Side::Neutral,
+            let side = match viewer_team {
+                Some(vt) => match rec.victim.team {
+                    Some(victim_t @ (Team::Radiant | Team::Dire)) => {
+                        if victim_t == vt {
+                            hud::Side::Enemy
+                        } else {
+                            hud::Side::Ally
+                        }
+                    }
+                    _ => match rec.killer.as_ref().and_then(|k| k.team) {
+                        Some(killer_t @ (Team::Radiant | Team::Dire)) => {
+                            if killer_t == vt {
+                                hud::Side::Ally
+                            } else {
+                                hud::Side::Enemy
+                            }
+                        }
+                        _ => hud::Side::Neutral,
+                    },
+                },
+                None => hud::Side::Neutral,
             };
             let killer = rec.killer.as_ref().map(make_party).transpose()?;
             let victim = make_party(&rec.victim)?;

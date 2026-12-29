@@ -18,6 +18,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PanelPlacement {
     pub margin_left: Option<LayoutUnit>,
+    pub margin_right: Option<LayoutUnit>,
     pub margin_top: Option<LayoutUnit>,
     pub width: Option<LayoutUnit>,
     pub width_fill: Option<crate::Ratio>,
@@ -40,6 +41,9 @@ impl PanelPlacement {
     fn apply(&self, style: &mut Style) {
         if let Some(left) = self.margin_left {
             style.layout.margin[3] = Length::Px(left);
+        }
+        if let Some(right) = self.margin_right {
+            style.layout.margin[1] = Length::Px(right);
         }
         if let Some(top) = self.margin_top {
             style.layout.margin[0] = Length::Px(top);

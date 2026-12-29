@@ -553,7 +553,8 @@ impl DrawList {
 }
 
 /// Whether a panel is drawn as one picture with all that is in it. The game does so with one that is
-/// seen through, or else the ground of a button would shine through its own letters.
+/// seen through, or else the ground of a button would shine through its own letters, and when an
+/// opacity mask must clip a child whose own linear transform differs from the mask owner's.
 fn is_layer(ui: &Ui, i: usize) -> bool {
     let panel = &ui.rows[i];
     let style = &panel.style;
@@ -561,6 +562,15 @@ fn is_layer(ui: &Ui, i: usize) -> bool {
         return false;
     }
     if style.blur.is_active() {
+        return true;
+    }
+    if style.opacity_mask.is_some()
+        && ui.nodes[i].children.iter().any(|&child| {
+            let child = &ui.rows[child];
+            child.geometry.visible
+                && child.geometry.transform.linear != panel.geometry.transform.linear
+        })
+    {
         return true;
     }
     let is_seen_through = Ratio::ZERO < style.opacity && style.opacity < Ratio::ONE;
@@ -962,7 +972,12 @@ fn blur_layer_bounds(quads: &[Quad], sigma_q6: i32, viewport: Viewport) -> Optio
         return None;
     }
     // Past three deviations, and the pixel that is hit in part, nothing is left of a blur.
-    let pad = (3 * sigma_q6 + 2 * 64 - 1) / 64 * 64;
+    // Unblurred masked/opacity layers stay 1:1 with their panel bounds so masks never stretch.
+    let pad = if sigma_q6 == 0 {
+        0
+    } else {
+        (3 * sigma_q6 + 2 * 64 - 1) / 64 * 64
+    };
     let ([vp_x, vp_y], [vp_w, vp_h]) = viewport.physical_bounds();
     let vp_x0 = vp_x.saturating_mul(64);
     let vp_y0 = vp_y.saturating_mul(64);

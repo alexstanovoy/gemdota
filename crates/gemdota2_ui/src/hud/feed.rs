@@ -1,5 +1,5 @@
 use crate::{
-    Document, Error, Image, LocKey, PanelId, Stock, Ui, UiText, UiTime,
+    Document, Error, Image, LayoutUnit, LocKey, PanelId, PanelPlacement, Stock, Ui, UiText, UiTime,
     sound::Reuse,
     stock::{element, root, widget},
 };
@@ -7,6 +7,15 @@ use heatel::panorama::StyleInclude;
 
 /// A kill first listed later than this is history, as after a jump in a replay.
 const NEWS_MICROS: u64 = 1_000_000;
+/// Word-space gap between adjacent inline text runs in `18px bold` `EventListLabel`
+/// (matches `.CombatEventGold`'s `5px` leading space in `hud.css`).
+const WORD_GAP_PX: i32 = 5;
+/// Full row height of `DOTACombatEventRow` / `EventListLabel` so `.CombatEventKillIcon`
+/// (with `margin-top: -4px` cancelling `padding-top: 4px`) spans edge-to-edge vertically.
+const KILL_ICON_HEIGHT_PX: i32 = 30;
+/// Horizontal spacing on each side of `.CombatEventKillIcon` (stock `2px` margin plus inline word
+/// space around `{s:killed_icon}`).
+const KILL_ICON_GAP_PX: i32 = 6;
 
 /// The stock classes that give the name of a player the colour of its seat.
 const SEAT_CLASSES: [&str; 10] = [
@@ -176,10 +185,19 @@ impl Feed {
         ] {
             let team_run = ui.resolve(host, team_id)?;
             let prefix = who.and_then(|p| p.team_prefix.clone()).map(UiText::Token);
-            ui.set_visible(team_run, prefix.is_some())?;
+            let has_prefix = prefix.is_some();
+            ui.set_visible(team_run, has_prefix)?;
             ui.native_text(team_run, prefix)?;
             let text = ui.resolve(host, name)?;
+            ui.set_visible(text, who.is_some())?;
             ui.native_text(text, who.map(|p| p.name.clone()))?;
+            ui.set_panel_placement(
+                text,
+                PanelPlacement {
+                    margin_left: has_prefix.then_some(LayoutUnit::px(WORD_GAP_PX)),
+                    ..PanelPlacement::default()
+                },
+            )?;
             let seat = who.and_then(|p| p.seat);
             for (n, class) in SEAT_CLASSES.iter().enumerate() {
                 ui.toggle(text, class, seat == Some(n))?;
@@ -191,12 +209,33 @@ impl Feed {
         }
         let streak = ui.resolve(host, "KillerStreak")?;
         let streak_text = kill.streak.clone().map(UiText::Token);
-        ui.set_visible(streak, streak_text.is_some())?;
+        let has_streak = streak_text.is_some();
+        ui.set_visible(streak, has_streak)?;
         ui.native_text(streak, streak_text)?;
-        ui.native_text(
-            ui.resolve(host, "Bounty")?,
-            kill.bounty.map(UiText::Unsigned),
+        ui.set_panel_placement(
+            streak,
+            PanelPlacement {
+                margin_left: (has_streak && kill.killer.is_some())
+                    .then_some(LayoutUnit::px(WORD_GAP_PX)),
+                ..PanelPlacement::default()
+            },
         )?;
+        let kill_icon = ui.resolve(host, "KillIcon")?;
+        ui.set_panel_placement(
+            kill_icon,
+            PanelPlacement {
+                height: Some(LayoutUnit::px(KILL_ICON_HEIGHT_PX)),
+                margin_left: kill
+                    .killer
+                    .is_some()
+                    .then_some(LayoutUnit::px(KILL_ICON_GAP_PX)),
+                margin_right: Some(LayoutUnit::px(KILL_ICON_GAP_PX)),
+                ..PanelPlacement::default()
+            },
+        )?;
+        let bounty = ui.resolve(host, "Bounty")?;
+        ui.set_visible(bounty, kill.bounty.is_some())?;
+        ui.native_text(bounty, kill.bounty.map(UiText::Unsigned))?;
         ui.set_visible(ui.resolve(host, "GoldIcon")?, kill.bounty.is_some())
     }
 }

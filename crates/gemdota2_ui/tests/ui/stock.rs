@@ -389,6 +389,265 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
 }
 
 #[test]
+fn killfeed_toast_layout_spacing_player_slot_colors_and_slash_mask() {
+    use gemdota2_ui::{
+        Image, PlayerText, TextureId, UiText,
+        draw::{OffscreenSource, Source},
+        hud::{Kill, Participant, Side},
+    };
+    const HERO_SLOT_COLORS: [[u8; 4]; 10] = [
+        [0x33, 0x75, 0xff, 0xff],
+        [0x66, 0xff, 0xbf, 0xff],
+        [0xbf, 0x00, 0xbf, 0xff],
+        [0xf3, 0xf0, 0x0b, 0xff],
+        [0xff, 0x6b, 0x00, 0xff],
+        [0xfe, 0x86, 0xc2, 0xff],
+        [0xa1, 0xb4, 0x47, 0xff],
+        [0x65, 0xd9, 0xf7, 0xff],
+        [0x00, 0x83, 0x21, 0xff],
+        [0xa4, 0x69, 0x00, 0xff],
+    ];
+    let end = |r: Rect, axis: usize| r.origin[axis] + r.size[axis];
+    let at = UiTime::from_micros;
+    let mut hud = Hud::mount(mount(5), 4).unwrap();
+    let icon = Image::loaded(TextureId::new(1).unwrap(), [32, 32]).unwrap();
+    let radiant_tok = hud.ui.token("DOTA_GoodGuysShort").unwrap();
+    let dire_tok = hud.ui.token("DOTA_BadGuysShort").unwrap();
+    let tower_tok = hud
+        .ui
+        .token("dota_page_match_details_kill_info_tower")
+        .unwrap();
+    let courier_tok = hud.ui.token("DOTA_Glossary_Items_Courier").unwrap();
+    let streak_tok = hud.ui.token("TE_MK_DOUBLE_KILL").unwrap();
+
+    // Verify all 10 stock `.PlayerSlot0..9` hero text colors resolve to `HeroSlot0..9Color`.
+    let slot_kills: Vec<Kill> = (0..5)
+        .map(|i| Kill {
+            hero: true,
+            at: at(100_000 + i as u64 * 10_000),
+            killer: Some(Participant {
+                seat: Some(i),
+                team_prefix: None,
+                name: UiText::Player(PlayerText::new(&format!("Rad{i}")).unwrap()),
+                icon: Some(icon.clone()),
+            }),
+            victim: Participant {
+                seat: Some(5 + i),
+                team_prefix: None,
+                name: UiText::Player(PlayerText::new(&format!("Dire{i}")).unwrap()),
+                icon: Some(icon.clone()),
+            },
+            bounty: Some(250),
+            side: Side::Ally,
+            streak: None,
+        })
+        .collect();
+    let slot_facts = HudFacts {
+        kills: &slot_kills,
+        ..HudFacts::default()
+    };
+    hud.bind(at(200_000), &slot_facts).unwrap();
+    hud.bind(at(1_000_000), &slot_facts).unwrap();
+    let dl_slots = hud.ui.draw_list();
+    for i in 0..5 {
+        let row = hud.ui.resolve(hud.ui.root(), &format!("Kill{i}")).unwrap();
+        let killer = hud.ui.resolve(row, "Killer").unwrap();
+        let victim = hud.ui.resolve(row, "Victim").unwrap();
+        assert_eq!(
+            hud.ui.panel(killer).unwrap().style.text.color,
+            HERO_SLOT_COLORS[i],
+            "PlayerSlot{i} killer color must match HeroSlot{i}Color"
+        );
+        assert_eq!(
+            hud.ui.panel(victim).unwrap().style.text.color,
+            HERO_SLOT_COLORS[5 + i],
+            "PlayerSlot{} victim color must match HeroSlot{}Color",
+            5 + i,
+            5 + i
+        );
+        let k_text = dl_slots.text().iter().find(|t| t.panel == killer).unwrap();
+        let v_text = dl_slots.text().iter().find(|t| t.panel == victim).unwrap();
+        assert_eq!(k_text.color, HERO_SLOT_COLORS[i]);
+        assert_eq!(v_text.color, HERO_SLOT_COLORS[5 + i]);
+    }
+
+    // Verify spacing, full-height KillIcon, collapsed empty Bounty, SlashContainer masked layer,
+    // and left-above-minimap positioning on a hero+streak kill and a team-prefix tower/courier kill.
+    let mut hud = Hud::mount(mount(6), 4).unwrap();
+    let feed = [
+        Kill {
+            hero: true,
+            at: at(500_000),
+            killer: Some(Participant {
+                seat: Some(0),
+                team_prefix: None,
+                name: UiText::Player(PlayerText::new("RadiantHero").unwrap()),
+                icon: Some(icon.clone()),
+            }),
+            victim: Participant {
+                seat: Some(5),
+                team_prefix: None,
+                name: UiText::Player(PlayerText::new("DireHero").unwrap()),
+                icon: Some(icon.clone()),
+            },
+            bounty: Some(250),
+            side: Side::Ally,
+            streak: Some(streak_tok),
+        },
+        Kill {
+            hero: false,
+            at: at(600_000),
+            killer: Some(Participant {
+                seat: None,
+                team_prefix: Some(radiant_tok),
+                name: UiText::Token(tower_tok),
+                icon: None,
+            }),
+            victim: Participant {
+                seat: None,
+                team_prefix: Some(dire_tok),
+                name: UiText::Token(courier_tok),
+                icon: None,
+            },
+            bounty: None,
+            side: Side::Enemy,
+            streak: None,
+        },
+    ];
+    let facts = HudFacts {
+        kills: &feed,
+        ..HudFacts::default()
+    };
+    hud.bind(at(600_000), &facts).unwrap();
+    hud.bind(at(1_500_000), &facts).unwrap();
+
+    let mm = hud
+        .ui
+        .panel(hud.ui.resolve(hud.ui.root(), "minimap_block").unwrap())
+        .unwrap()
+        .geometry
+        .bounds();
+    let kill0 = hud.ui.resolve(hud.ui.root(), "Kill0").unwrap();
+    let kill1 = hud.ui.resolve(hud.ui.root(), "Kill1").unwrap();
+    let b0 = hud.ui.panel(kill0).unwrap().geometry.bounds();
+    let b1 = hud.ui.panel(kill1).unwrap().geometry.bounds();
+    // Left-aligned above the minimap, oldest above newest.
+    assert_eq!(b0.origin[0], U::ZERO);
+    assert_eq!(b1.origin[0], U::ZERO);
+    assert!(end(b0, 1) < b1.origin[1], "Kill0 must stack above Kill1");
+    assert!(
+        end(b1, 1) < mm.origin[1],
+        "killfeed toasts must sit cleanly above the minimap"
+    );
+
+    let bounds = |row, id| {
+        hud.ui
+            .panel(hud.ui.resolve(row, id).unwrap())
+            .unwrap()
+            .geometry
+            .bounds()
+    };
+    // Kill0: distinct gaps between Killer -> KillerStreak -> KillIcon -> VictimIcon -> Victim -> Bounty -> GoldIcon.
+    let k0_label = bounds(kill0, "EventLabel");
+    let k0_killer = bounds(kill0, "Killer");
+    let k0_streak = bounds(kill0, "KillerStreak");
+    let k0_sword = bounds(kill0, "KillIcon");
+    let k0_vicon = bounds(kill0, "VictimIcon");
+    let k0_victim = bounds(kill0, "Victim");
+    let k0_bounty = bounds(kill0, "Bounty");
+    let k0_gold = bounds(kill0, "GoldIcon");
+    assert!(
+        k0_streak.origin[0] >= end(k0_killer, 0) + U::px(4),
+        "Killer and KillerStreak must be separated by word space"
+    );
+    assert!(
+        k0_sword.origin[0] >= end(k0_streak, 0) + U::px(4),
+        "KillerStreak and KillIcon must not touch"
+    );
+    assert!(
+        k0_vicon.origin[0] >= end(k0_sword, 0) + U::px(4),
+        "KillIcon and VictimIcon must not touch"
+    );
+    assert!(
+        k0_victim.origin[0] >= end(k0_vicon, 0) + U::px(3),
+        "VictimIcon and Victim must have margin"
+    );
+    assert!(
+        k0_bounty.origin[0] >= end(k0_victim, 0) + U::px(4),
+        "Victim and Bounty must be separated"
+    );
+    assert!(
+        k0_gold.origin[0] >= end(k0_bounty, 0) + U::px(2),
+        "Bounty and GoldIcon must be separated"
+    );
+    // KillIcon spans full 30px height of EventLabel edge-to-edge.
+    assert_eq!(k0_sword.origin[1], k0_label.origin[1]);
+    assert_eq!(end(k0_sword, 1), end(k0_label, 1));
+
+    // Kill1: team prefixes separated from entity names, and empty Bounty collapsed.
+    let k1_kteam = bounds(kill1, "KillerTeam");
+    let k1_killer = bounds(kill1, "Killer");
+    let k1_vteam = bounds(kill1, "VictimTeam");
+    let k1_victim = bounds(kill1, "Victim");
+    assert!(
+        k1_killer.origin[0] >= end(k1_kteam, 0) + U::px(4),
+        "KillerTeam and Killer must have word space"
+    );
+    assert!(
+        k1_victim.origin[0] >= end(k1_vteam, 0) + U::px(4),
+        "VictimTeam and Victim must have word space"
+    );
+    assert!(
+        !hud.ui
+            .panel(hud.ui.resolve(kill1, "Bounty").unwrap())
+            .unwrap()
+            .geometry
+            .visible,
+        "Bounty must collapse when absent"
+    );
+
+    // SlashContainer composites rotated TeamColorBar as an unblurred masked layer so the slant
+    // mask stays axis-aligned instead of rotating with TeamColorBar.
+    let slash0 = hud.ui.resolve(kill0, "SlashContainer").unwrap();
+    let dl = hud.ui.draw_list();
+    let slash_quad = dl
+        .quads()
+        .iter()
+        .find(|q| q.panel == slash0)
+        .expect("SlashContainer quad");
+    assert!(
+        matches!(
+            slash_quad.source,
+            Source::Offscreen(OffscreenSource::LayerBlur { .. })
+        ),
+        "SlashContainer with rotated TeamColorBar must composite via unblurred masked layer"
+    );
+    let mask = slash_quad
+        .opacity_mask
+        .as_ref()
+        .expect("SlashContainer slant mask");
+    assert_eq!(mask.uv_q16, [0, 0, 65536, 65536]);
+    let layer = dl
+        .blur_layers()
+        .iter()
+        .find(|l| l.panel == slash0)
+        .expect("SlashContainer blur layer");
+    assert_eq!(layer.sigma_q6, 0);
+
+    // Flipped HUD moves killfeed to the right and swaps to the right slant mask.
+    let flipped = HudFacts {
+        flipped: true,
+        ..facts
+    };
+    hud.bind(at(1_600_000), &flipped).unwrap();
+    let b0_flip = hud.ui.panel(kill0).unwrap().geometry.bounds();
+    assert!(
+        b0_flip.origin[0] > U::px(1000),
+        "flipped HUD must right-align killfeed toasts"
+    );
+}
+
+#[test]
 fn each_kill_is_heard_once_as_it_arrives_whatever_row_shows_it() {
     use gemdota2_ui::{
         Cue, PlayerText, UiText,

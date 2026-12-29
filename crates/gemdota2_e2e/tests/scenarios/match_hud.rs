@@ -1708,3 +1708,192 @@ fn minimap_arrows_and_self_hollow_marker_respect_team_and_spectator_mode() {
         ),
     );
 }
+
+#[test]
+fn killfeed_spectator_keeps_radiant_green_dire_red_and_preserves_player_slot_colors() {
+    use dotaoss_proto::{EntityId, EventKind, UnitKind};
+    use gemdota2_assets::constants::PLAYER_RGBA;
+    use gemdota2_engine::api::{Authority, Perspectives, Start, TickRate, Timeline};
+    use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
+
+    let server = Server::solo_with_spectators();
+    let mut live_radiant = server.connect("left");
+    live_radiant.until("left seated", |a| a.lobby().slot == Some(SlotId::of::<0>()));
+    let mut spectator = server.connect_spectator("observer");
+    spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
+    let mut live_dire = server.connect("right");
+    for (c, h) in [
+        (&mut live_radiant, HeroId::AXE),
+        (&mut live_dire, HeroId::PUDGE),
+    ] {
+        c.until("selecting", |a| a.phase() == Phase::Selecting);
+        c.act(Input::LockIn(h));
+    }
+    for c in [&mut live_radiant, &mut live_dire, &mut spectator] {
+        c.until("playing", |a| a.phase() == Phase::Playing);
+    }
+    let mut template_view = spectator.frame().snapshot().clone();
+    drop(server);
+
+    let rad_slot = SlotId::of::<0>();
+    let dire_slot = SlotId::of::<1>();
+    let rad_hero_id = template_view.player(rad_slot).unwrap().unit.unwrap();
+    let dire_hero_id = template_view.player(dire_slot).unwrap().unit.unwrap();
+    let roshan_id = EntityId::new(9002, 1);
+    let mut roshan = template_view
+        .units
+        .iter()
+        .find(|u| u.id == dire_hero_id)
+        .unwrap()
+        .clone();
+    roshan.id = roshan_id;
+    roshan.is_illusion = false;
+    roshan.kind = UnitKind::Roshan;
+    roshan.team = Team::Neutral;
+    roshan.owner = None;
+    roshan.hero = None;
+    template_view.units.push(roshan);
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().unwrap();
+    let t1 = t0.after(Duration::from_nanos(500_000_000)).unwrap();
+    let rate = TickRate::new(30).unwrap();
+
+    let view_at = |tick: u32, viewer: Option<Team>| {
+        let mut v = template_view.clone();
+        v.tick = Tick::new(tick);
+        v.clock.game = tick as i32 - 1;
+        v.clock.day = dotaoss_proto::Ticks::new(tick);
+        v.viewer = viewer;
+        v
+    };
+    let died = |unit: EntityId, killer: EntityId| EventKind::Died {
+        unit,
+        killer: Some(killer),
+        denied: false,
+        assists: 0,
+        credited_hero: None,
+        pose: None,
+        audience: None,
+    };
+    let events = || {
+        vec![
+            died(dire_hero_id, rad_hero_id),
+            died(rad_hero_id, dire_hero_id),
+            died(roshan_id, rad_hero_id),
+            died(roshan_id, dire_hero_id),
+        ]
+    };
+
+    let row_sides = |hud: &MatchHud| -> [(bool, bool); 4] {
+        std::array::from_fn(|i| {
+            let row = hud
+                .ui()
+                .resolve(hud.ui().root(), &format!("Kill{i}"))
+                .unwrap();
+            let classes = &hud.ui().panel(row).unwrap().classes;
+            (
+                classes.iter().any(|c| c == "AllyEvent"),
+                classes.iter().any(|c| c == "EnemyEvent"),
+            )
+        })
+    };
+
+    // 1. Spectator with NO focused/selected hero -> Radiant kills green (AllyEvent), Dire kills red (EnemyEvent),
+    //    including Neutral Roshan killed by Radiant vs Dire.
+    let mut spec = start_app(SyntheticSession::live_spectator(rate, 2), t0);
+    ingest_tick(&mut spec, t0, view_at(1, None), events(), |_| {}).unwrap();
+    let mut spec_hud = mount_full_hud();
+    spec_hud
+        .bind(&spec.snapshot(t0), MatchHud::NO_QUOTES)
+        .unwrap();
+    spec_hud
+        .bind(&spec.snapshot(t1), MatchHud::NO_QUOTES)
+        .unwrap();
+    let spec_unselected = row_sides(&spec_hud);
+
+    let kill0 = spec_hud
+        .ui()
+        .resolve(spec_hud.ui().root(), "Kill0")
+        .unwrap();
+    let k0_killer_col = spec_hud
+        .ui()
+        .panel(spec_hud.ui().resolve(kill0, "Killer").unwrap())
+        .unwrap()
+        .style
+        .text
+        .color;
+    let k0_victim_col = spec_hud
+        .ui()
+        .panel(spec_hud.ui().resolve(kill0, "Victim").unwrap())
+        .unwrap()
+        .style
+        .text
+        .color;
+
+    // 2. Spectator focusing Dire hero AND switching FoW to Dire must NOT flip Radiant/Dire killfeed colors.
+    let t2 = t1.after(Duration::from_nanos(100_000_000)).unwrap();
+    spec.push_input(t2, Input::Focus(Some(dire_slot))).unwrap();
+    spec.push_input(t2, Input::Perspective(Perspective::Team(Team::Dire)))
+        .unwrap();
+    spec.advance_to(t2, |_| {}).unwrap();
+    spec_hud
+        .bind(&spec.snapshot(t2), MatchHud::NO_QUOTES)
+        .unwrap();
+    let spec_dire_focused_and_fow = row_sides(&spec_hud);
+
+    // 3. Seated Dire player sees the exact mirror: Dire kills green (AllyEvent), Radiant kills red (EnemyEvent).
+    let dire_session = SyntheticSession::with_authority(
+        Authority {
+            seat: Some(dire_slot),
+            pause: PauseRight::Request,
+            rate: false,
+            seek: None,
+            perspectives: Perspectives::of(Perspective::Team(Team::Dire)),
+        },
+        Start {
+            match_id: 0,
+            map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate,
+            perspective: Perspective::Team(Team::Dire),
+            pregame: 2,
+            timeline: Timeline::Arrival,
+        },
+    );
+    let mut dire_app = start_app(dire_session, t0);
+    let mut dire_view = view_at(1, Some(Team::Dire));
+    dire_view.players[1].own = Some(dotaoss_proto::OwnPlayerView::default());
+    ingest_tick(&mut dire_app, t0, dire_view, events(), |_| {}).unwrap();
+    let mut dire_hud = mount_full_hud();
+    dire_hud
+        .bind(&dire_app.snapshot(t0), MatchHud::NO_QUOTES)
+        .unwrap();
+    dire_hud
+        .bind(&dire_app.snapshot(t1), MatchHud::NO_QUOTES)
+        .unwrap();
+    let dire_player_sides = row_sides(&dire_hud);
+
+    let radiant_perspective = [(true, false), (false, true), (true, false), (false, true)];
+    let dire_perspective = [(false, true), (true, false), (false, true), (true, false)];
+    expect(
+        (
+            spec_unselected,
+            spec_dire_focused_and_fow,
+            dire_player_sides,
+            k0_killer_col,
+            k0_victim_col,
+        ),
+        Expected::contract(
+            "spectator killfeed stays fixed Radiant=AllyEvent(green) / Dire=EnemyEvent(red) even unfocused, Dire-focused, Dire-FoW, or on Roshan; seated Dire player flips to Dire=AllyEvent; hero names keep HeroSlot0..9 colors",
+            (
+                radiant_perspective,
+                radiant_perspective,
+                dire_perspective,
+                PLAYER_RGBA[0],
+                PLAYER_RGBA[5],
+            ),
+        ),
+    );
+}
