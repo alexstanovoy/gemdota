@@ -1239,6 +1239,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota_coordinator"
+version = "0.1.0"
+
+[[package]]
 name = "gemdota_draw"
 version = "0.1.0"
 dependencies = [
