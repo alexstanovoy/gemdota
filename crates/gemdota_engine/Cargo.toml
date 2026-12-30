@@ -19,5 +19,6 @@ gemdota_assets.workspace = true
 gemdota_ui.workspace = true
 gemdota_audio.workspace = true
 dotaoss_core.workspace = true
+dotaoss_data.workspace = true
 dotaoss_proto.workspace = true
 gemdota_gpu_types.workspace = true

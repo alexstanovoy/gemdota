@@ -14,7 +14,7 @@ use dotaoss_core::{
 };
 use dotaoss_proto::{
     AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
-    NeutralEquipmentView, PlayerView, Talents, UnitView,
+    NeutralEquipmentView, PlayerView, UnitView,
 };
 use gemdota_assets::{Aghanim, HeroScriptMeta};
 use gemdota_ui::{Image, LocKey, Locale, PanelId, PlayerText, SpecialValue, Target, Ui, hud};
@@ -23,46 +23,29 @@ use gemdota_ui::{Image, LocKey, Locale, PanelId, PlayerText, SpecialValue, Targe
 /// tooltip value resolution directly from `dotaoss_core`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeroBonusContext {
-    pub hero: Option<HeroId>,
-    pub hero_level: u8,
-    pub learned_talents: Talents,
-    pub has_scepter: bool,
-    pub has_shard: bool,
-    pub scepter_option: Option<u8>,
-    pub shard_option: Option<u8>,
+    pub growth: Growth,
     /// Disclosed `(cooldown_rate_bp, mana_cost_rate_bp)` of the inspected unit, when non-nominal.
     pub cast_rates: Option<(i32, i32)>,
 }
 
 impl HeroBonusContext {
+    /// Tooltip context wrapping `growth` with nominal cooldown and mana-cost rates.
+    #[must_use]
+    pub const fn of_growth(growth: Growth) -> Self {
+        Self {
+            growth,
+            cast_rates: None,
+        }
+    }
+
     pub(super) fn from_views(
         frame: &WorldFrame<'_>,
         player: Option<&PlayerView>,
         unit: Option<&UnitView>,
     ) -> Self {
-        let growth = Growth::from_views(frame.shop_view(), player, unit);
         Self {
-            hero: growth.hero,
-            hero_level: growth.hero_level,
-            learned_talents: growth.learned_talents,
-            has_scepter: growth.has_scepter,
-            has_shard: growth.has_shard,
-            scepter_option: growth.scepter_option,
-            shard_option: growth.shard_option,
+            growth: Growth::from_views(frame.shop_view(), player, unit),
             cast_rates: unit.and_then(|u| u.cast_rates()),
-        }
-    }
-
-    pub(crate) fn growth(&self) -> Growth {
-        Growth {
-            hero: self.hero,
-            hero_level: self.hero_level,
-            learned_talents: self.learned_talents,
-            has_scepter: self.has_scepter,
-            has_shard: self.has_shard,
-            scepter_option: self.scepter_option,
-            shard_option: self.shard_option,
-            ..Growth::default()
         }
     }
 
@@ -77,26 +60,17 @@ impl HeroBonusContext {
 
     /// A hero that has learned nothing and holds nothing.
     pub(super) fn of_hero(hero: HeroId) -> Self {
-        Self {
-            hero: Some(hero),
-            hero_level: 1,
-            ..Self::default()
-        }
-    }
-
-    /// What `unit` and its player have learned and hold.
-    pub(crate) fn of_unit(frame: &WorldFrame<'_>, unit: &UnitView) -> Self {
-        Self::from_views(frame, None, Some(unit))
+        Self::of_growth(Growth::of_hero(hero))
     }
 
     /// A value of an ability of a unit with these bonuses, at a level counted from zero.
     pub(crate) fn value(&self, value: &AbilityValue, level: usize) -> Dec {
-        self.growth().eval_at(value, level)
+        self.growth.eval_at(value, level)
     }
 
     #[cfg(test)]
     fn holds_bonus(&self, key: &str) -> bool {
-        self.growth().holds_bonus(key)
+        self.growth.holds_bonus(key)
     }
 }
 
@@ -830,11 +804,11 @@ fn format_dec_levels(levels: &[Dec]) -> Vec<Arc<str>> {
 }
 
 fn eval_ability_value_at(val: &AbilityValue, level: usize, ctx: &HeroBonusContext) -> Dec {
-    ctx.growth().eval_at(val, level)
+    ctx.growth.eval_at(val, level)
 }
 
 fn eval_ability_value_decs(val: &AbilityValue, ctx: &HeroBonusContext) -> Vec<Dec> {
-    ctx.growth().eval_levels(val)
+    ctx.growth.eval_levels(val)
 }
 
 fn bonus_delta_levels(bonus: Bonus) -> Vec<Arc<str>> {
@@ -961,19 +935,31 @@ pub fn upgrade_specials_from_core(
     base_ctx: &HeroBonusContext,
     is_scepter: bool,
 ) -> Vec<SpecialValue> {
-    let mut upgraded = *base_ctx;
-    if is_scepter {
-        upgraded.has_scepter = true;
+    let upgrade_prefix = if is_scepter {
+        SCEPTER_BONUS
     } else {
-        upgraded.has_shard = true;
+        SHARD_BONUS
+    };
+    let mut upgraded = *base_ctx;
+    let option = ability_data(key).and_then(|data| {
+        data.values
+            .iter()
+            .flat_map(|val| val.bonuses)
+            .find_map(|&(bkey, _)| upgrade_option(bkey, upgrade_prefix).filter(|&opt| opt > 0))
+    });
+    if is_scepter {
+        upgraded.growth.has_scepter = true;
+        if upgraded.growth.scepter_option.is_none() {
+            upgraded.growth.scepter_option = option;
+        }
+    } else {
+        upgraded.growth.has_shard = true;
+        if upgraded.growth.shard_option.is_none() {
+            upgraded.growth.shard_option = option;
+        }
     }
     let mut out = ability_specials_from_core(key, &upgraded, &[], &[]);
     if let Some(data) = ability_data(key) {
-        let upgrade_prefix = if is_scepter {
-            SCEPTER_BONUS
-        } else {
-            SHARD_BONUS
-        };
         for val in data.values {
             for &(bkey, bonus) in val.bonuses {
                 if upgrade_option(bkey, upgrade_prefix).is_some() {
@@ -1290,10 +1276,10 @@ fn ability_details(
         level: q.level.filter(|&n| n > 0),
         icon: icons.get(&q.id).cloned(),
         description,
-        has_scepter: bonus_ctx.has_scepter,
+        has_scepter: bonus_ctx.growth.has_scepter,
         scepter_description,
         scepter_specials,
-        has_shard: bonus_ctx.has_shard,
+        has_shard: bonus_ctx.growth.has_shard,
         shard_description,
         shard_specials,
         lore,
@@ -1866,10 +1852,10 @@ pub fn all_effect_audit_entries(
     let shown = known.filter(|def| !def.retired && !def.hidden);
     let mut caster = wearer.clone();
     caster.id = dotaoss_proto::EntityId::new(u16::MAX.into(), 0);
-    let held = HeroBonusContext {
+    let held = HeroBonusContext::of_growth(Growth {
         hero_level: caster.level,
-        ..HeroBonusContext::default()
-    };
+        ..Growth::default()
+    });
     let entry = |def: &EffectDef| {
         let effect = EffectView {
             key: 0,
@@ -2314,6 +2300,7 @@ fn topbar_tooltip(
 mod tests {
     use super::*;
     use dotaoss_core::effect_stat;
+    use dotaoss_proto::Talents;
     use dotaoss_proto::{
         AbilityView, ActivityView, Angle, Attributes, EffectId, EntityId, GameSpan, SlotId,
         StatusFlags, Team, UnitKind, Vec2,
@@ -2431,10 +2418,10 @@ mod tests {
             }
             for lvl in [1u16, 4u16] {
                 let ev = effect_view(id, None, None);
-                let held = HeroBonusContext {
+                let held = HeroBonusContext::of_growth(Growth {
                     hero_level: 1,
-                    ..HeroBonusContext::default()
-                };
+                    ..Growth::default()
+                });
                 let values = |value: &Lv, rank| held.value(value.value, rank);
                 let laying = build_effect_laying(&unit, None, &ev, def.harmful, Some(lvl), &values);
                 let Some(stat) = effect_stat(id, &laying) else {
@@ -2541,16 +2528,14 @@ mod tests {
                 continue;
             };
             let plain_ctx = HeroBonusContext::default();
-            let boosted_ctx = HeroBonusContext {
+            let boosted_ctx = HeroBonusContext::of_growth(Growth {
                 hero: Some(hdef.id),
                 hero_level: 18,
                 learned_talents: Talents { bits: u8::MAX },
                 has_scepter: true,
                 has_shard: true,
-                scepter_option: None,
-                shard_option: None,
-                cast_rates: None,
-            };
+                ..Growth::default()
+            });
 
             for &ab_key in hdata.abilities.iter() {
                 if ab_key == "generic_hidden" || ab_key.starts_with("special_bonus_") {
@@ -2637,10 +2622,10 @@ mod tests {
                         );
                         let lv = dotaoss_core::Lv::new(val, bonus_refs);
                         for test_hero_level in [0_u8, 1, 18, 30] {
-                            let lvl_ctx = HeroBonusContext {
+                            let lvl_ctx = HeroBonusContext::of_growth(Growth {
                                 hero_level: test_hero_level,
-                                ..boosted_ctx
-                            };
+                                ..boosted_ctx.growth
+                            });
                             for lvl in 0..actual_decs.len() {
                                 let got = eval_ability_value_at(val, lvl, &lvl_ctx);
                                 let expected =
@@ -2649,15 +2634,21 @@ mod tests {
                                             dotaoss_core::BonusRef::Talent { key, .. } => {
                                                 lvl_ctx.holds_bonus(key)
                                             }
-                                            dotaoss_core::BonusRef::Scepter => lvl_ctx.has_scepter,
-                                            dotaoss_core::BonusRef::Shard => lvl_ctx.has_shard,
+                                            dotaoss_core::BonusRef::Scepter => {
+                                                lvl_ctx.growth.has_scepter
+                                            }
+                                            dotaoss_core::BonusRef::Shard => {
+                                                lvl_ctx.growth.has_shard
+                                            }
                                             dotaoss_core::BonusRef::ScepterChoice(opt) => {
-                                                lvl_ctx.has_scepter
-                                                    && lvl_ctx.scepter_option == Some(opt.get())
+                                                lvl_ctx.growth.has_scepter
+                                                    && lvl_ctx.growth.scepter_option
+                                                        == Some(opt.get())
                                             }
                                             dotaoss_core::BonusRef::ShardChoice(opt) => {
-                                                lvl_ctx.has_shard
-                                                    && lvl_ctx.shard_option == Some(opt.get())
+                                                lvl_ctx.growth.has_shard
+                                                    && lvl_ctx.growth.shard_option
+                                                        == Some(opt.get())
                                             }
                                             dotaoss_core::BonusRef::HeroLevel => false,
                                         }
@@ -2747,10 +2738,12 @@ mod tests {
         let helix = ability("axe_counter_helix");
 
         let ctx_at = |cd_bp: i32, mana_bp: i32| HeroBonusContext {
-            hero: Some(HeroId::AXE),
-            hero_level: 18,
+            growth: Growth {
+                hero: Some(HeroId::AXE),
+                hero_level: 18,
+                ..Growth::default()
+            },
             cast_rates: Some((cd_bp, mana_bp)),
-            ..HeroBonusContext::default()
         };
 
         let (mana_base, cd_base) =
@@ -2792,15 +2785,17 @@ mod tests {
             bits: 1u8 << talent_idx,
         };
         let dazzle_ctx = |with_talent: bool, cd_bp: i32, mana_bp: i32| HeroBonusContext {
-            hero: Some(HeroId::DAZZLE),
-            hero_level: 25,
-            learned_talents: if with_talent {
-                learned
-            } else {
-                Talents::default()
+            growth: Growth {
+                hero: Some(HeroId::DAZZLE),
+                hero_level: 25,
+                learned_talents: if with_talent {
+                    learned
+                } else {
+                    Talents::default()
+                },
+                ..Growth::default()
             },
             cast_rates: Some((cd_bp, mana_bp)),
-            ..HeroBonusContext::default()
         };
         assert_eq!(
             fmt(&ability_costs(grave, &dazzle_ctx(false, 10_000, 10_000), rate).1),
@@ -2828,9 +2823,8 @@ mod tests {
         let (shrap_mana, shrap_cd) = ability_costs(
             shrapnel,
             &HeroBonusContext {
-                hero: Some(HeroId::SNIPER),
+                growth: Growth::of_hero(HeroId::SNIPER),
                 cast_rates: Some((6_000, 7_000)),
-                ..HeroBonusContext::default()
             },
             rate,
         );
@@ -2839,9 +2833,8 @@ mod tests {
         let shrap_specials = ability_specials_from_core(
             shrapnel.key,
             &HeroBonusContext {
-                hero: Some(HeroId::SNIPER),
+                growth: Growth::of_hero(HeroId::SNIPER),
                 cast_rates: Some((6_000, 7_000)),
-                ..HeroBonusContext::default()
             },
             &shrap_mana,
             &shrap_cd,
@@ -2866,9 +2859,8 @@ mod tests {
             fmt(&ability_costs(
                 astral,
                 &HeroBonusContext {
-                    hero: Some(HeroId::VOID_SPIRIT),
+                    growth: Growth::of_hero(HeroId::VOID_SPIRIT),
                     cast_rates: Some((8_000, 10_000)),
-                    ..HeroBonusContext::default()
                 },
                 rate,
             )
@@ -2879,9 +2871,8 @@ mod tests {
             fmt(&ability_costs(
                 astral,
                 &HeroBonusContext {
-                    hero: Some(HeroId::VOID_SPIRIT),
+                    growth: Growth::of_hero(HeroId::VOID_SPIRIT),
                     cast_rates: Some((6_000, 7_000)),
-                    ..HeroBonusContext::default()
                 },
                 rate,
             )
@@ -2894,10 +2885,12 @@ mod tests {
             fmt(&ability_costs(
                 purge,
                 &HeroBonusContext {
-                    hero: Some(HeroId::SHADOW_DEMON),
-                    has_scepter: true,
+                    growth: Growth {
+                        hero: Some(HeroId::SHADOW_DEMON),
+                        has_scepter: true,
+                        ..Growth::default()
+                    },
                     cast_rates: Some((8_000, 10_000)),
-                    ..HeroBonusContext::default()
                 },
                 rate,
             )
@@ -2979,9 +2972,8 @@ mod tests {
             (None, Some(1_200))
         );
         let wk_oct = HeroBonusContext {
-            hero: Some(HeroId::WRAITH_KING),
+            growth: Growth::of_hero(HeroId::WRAITH_KING),
             cast_rates: Some((8_000, 10_000)),
-            ..HeroBonusContext::default()
         };
         let (wk_mana_oct, wk_cd_oct) = ability_costs(reinc, &wk_oct, rate);
         assert_eq!(wk_mana_oct, vec![220, 110, 0]);
@@ -3034,9 +3026,8 @@ mod tests {
             (Some(55), None)
         );
         let ench_oct = HeroBonusContext {
-            hero: Some(HeroId::ENCHANTRESS),
+            growth: Growth::of_hero(HeroId::ENCHANTRESS),
             cast_rates: Some((8_000, 10_000)),
-            ..HeroBonusContext::default()
         };
         let (imp_mana_oct, imp_cd_oct) = ability_costs(impetus, &ench_oct, rate);
         assert_eq!(fmt(&imp_cd_oct), vec!["4.8", "3.2", "1.6", "0"]);
@@ -3090,13 +3081,15 @@ mod tests {
             (Some(130), Some(90))
         );
         let ds_charged_oct = HeroBonusContext {
-            hero: Some(HeroId::DARK_SEER),
-            hero_level: 25,
-            learned_talents: Talents {
-                bits: 1u8 << ds_talent_idx,
+            growth: Growth {
+                hero: Some(HeroId::DARK_SEER),
+                hero_level: 25,
+                learned_talents: Talents {
+                    bits: 1u8 << ds_talent_idx,
+                },
+                ..Growth::default()
             },
             cast_rates: Some((8_000, 10_000)),
-            ..HeroBonusContext::default()
         };
         let (ds_mana_oct, ds_cd_oct) = ability_costs(ion_shell, &ds_charged_oct, rate);
         assert_eq!(fmt(&ds_cd_oct), vec!["7.2"]);
@@ -3119,14 +3112,14 @@ mod tests {
             .iter()
             .position(|&k| k == "special_bonus_unique_tiny_2")
             .unwrap() as u8;
-        let tiny_charged = HeroBonusContext {
+        let tiny_charged = HeroBonusContext::of_growth(Growth {
             hero: Some(HeroId::TINY),
             hero_level: 25,
             learned_talents: Talents {
                 bits: 1u8 << tiny_talent_idx,
             },
-            ..HeroBonusContext::default()
-        };
+            ..Growth::default()
+        });
         let (toss_mana, toss_cd) = ability_costs(toss, &tiny_charged, rate);
         assert_eq!(fmt(&toss_cd), vec!["20", "17", "14", "11"]);
         assert_eq!(
@@ -3169,12 +3162,12 @@ mod tests {
             HeroId::SVEN,
             "special_bonus_unique_sven_stormhammer_cooldown",
         );
-        let sven_talented = HeroBonusContext {
+        let sven_talented = HeroBonusContext::of_growth(Growth {
             hero: Some(HeroId::SVEN),
             hero_level: 25,
             learned_talents: sven_talents,
-            ..HeroBonusContext::default()
-        };
+            ..Growth::default()
+        });
         let (sven_mana, _) = ability_costs(storm_bolt, &sven_talented, rate);
         assert_eq!(sven_mana, vec![82]);
 
@@ -3189,12 +3182,12 @@ mod tests {
         // -> truncates to 7/8/9/9, and with 30% mana cost reduction (7000 bp) -> 4/5/6/6.
         let frost_arrows = ability("drow_ranger_frost_arrows");
         let drow_talents = talent_mask(HeroId::DROW_RANGER, "special_bonus_unique_drow_ranger_7");
-        let drow_talented = HeroBonusContext {
+        let drow_talented = HeroBonusContext::of_growth(Growth {
             hero: Some(HeroId::DROW_RANGER),
             hero_level: 25,
             learned_talents: drow_talents,
-            ..HeroBonusContext::default()
-        };
+            ..Growth::default()
+        });
         let (drow_mana, _) = ability_costs(frost_arrows, &drow_talented, rate);
         assert_eq!(drow_mana, vec![7, 8, 9, 9]);
 
@@ -3212,13 +3205,14 @@ mod tests {
                 continue;
             };
             let full_ctx = HeroBonusContext {
-                hero: Some(hdef.id),
-                hero_level: 30,
-                learned_talents: Talents { bits: u8::MAX },
-                has_scepter: true,
-                has_shard: true,
-                scepter_option: None,
-                shard_option: None,
+                growth: Growth {
+                    hero: Some(hdef.id),
+                    hero_level: 30,
+                    learned_talents: Talents { bits: u8::MAX },
+                    has_scepter: true,
+                    has_shard: true,
+                    ..Growth::default()
+                },
                 cast_rates: Some((7_500, 7_000)),
             };
             for &ab_key in hdata.abilities.iter() {

@@ -1294,7 +1294,7 @@ impl MatchHud {
             choose_upgrade,
             upgrade_picker: upgrade_picker.as_ref(),
             spell_card: spell_card.as_ref(),
-            upgrade_options: [upgrades.scepter_option, upgrades.shard_option],
+            upgrade_options: [upgrades.growth.scepter_option, upgrades.growth.shard_option],
             madstone: unit_player.and_then(|player| {
                 let seconds = neutrals::game_seconds(frame);
                 neutrals::madstone(player, frame.perspective().viewer(), seconds)
@@ -3145,7 +3145,7 @@ fn varies_by_rank<T: PartialEq>(levels: &[T]) -> bool {
 }
 
 /// Resolve total channel duration in milliseconds for `actor` channeling `ability` using
-/// `dotaoss_core` ability values, `HeroBonusContext` (Scepter/Shard/talents), and `def.duration`.
+/// `Growth` (Scepter/Shard/talents and Eldwurm's Edda rank-5 half-step) and `def.duration`.
 /// Returns `None` when `AbilityView.level` is redacted on an enemy unit and the channel duration
 /// varies by rank (hiding the bar instead of guessing rank 1).
 fn ability_channel_total_ms(
@@ -3160,14 +3160,14 @@ fn ability_channel_total_ms(
         .iter()
         .find(|a| a.id == ability)
         .and_then(|a| a.level);
-    let rank = usize::from(known_level.unwrap_or(1).saturating_sub(1));
-    let mut bonus = tooltip::HeroBonusContext::of_unit(frame, actor);
-    bonus.has_scepter |= actor.upgrades.scepter
+    let mut growth = frame.growth(actor.id);
+    growth.has_scepter |= actor.upgrades.scepter
         || actor
             .items
             .iter()
             .flatten()
             .any(|it| it.id == dotaoss_core::SCEPTER_ITEM);
+    let of = dotaoss_proto::Inflictor::Ability(ability);
 
     if let Some(data) = dotaoss_core::ability_data(def.key) {
         if let Some(val) = ["AbilityChannelTime", "channel_time", "channel_duration"]
@@ -3177,20 +3177,20 @@ fn ability_channel_total_ms(
             if known_level.is_none() && varies_by_rank(val.levels) {
                 return None;
             }
-            let mut dec = bonus.value(val, rank);
+            let mut dec = growth.eval_value(val, known_level);
             // Abilities that only channel when Scepter is held (e.g. `AbilityChannelTime` = `[0;
             // scepter set 6]`) can only appear in `UnitView.channel` while Scepter is active even
             // if `PlayerView.scepter_active` is redacted on the opposing side.
             if dec.0 <= 0
-                && !bonus.has_scepter
+                && !growth.has_scepter
                 && val
                     .bonuses
                     .iter()
                     .any(|&(k, _)| k.starts_with(dotaoss_core::SCEPTER_BONUS))
             {
-                let mut with_scepter = bonus;
+                let mut with_scepter = growth;
                 with_scepter.has_scepter = true;
-                dec = with_scepter.value(val, rank);
+                dec = with_scepter.eval_value(val, known_level);
             }
             if dec.0 > 0 {
                 return Some(u64::from(dec.secs().0));
@@ -3200,20 +3200,13 @@ fn ability_channel_total_ms(
             if known_level.is_none() && varies_by_rank(data.channel) {
                 return None;
             }
-            let base = dotaoss_core::edda_value(data.channel.len(), rank, |r| {
-                i64::from(
-                    data.channel
-                        .get(r)
-                        .or_else(|| data.channel.last())
-                        .copied()
-                        .unwrap_or(dotaoss_core::Ms(0))
-                        .0,
-                )
-            });
-            let mut ms = u64::try_from(base.max(0)).ok()?;
-            if let Some(scepter_bonus) = data.find("scepter_bonus_duration") {
-                ms = ms.saturating_add(bonus.value(scepter_bonus, rank).0.max(0) as u64);
-            }
+            let base = growth
+                .value(of, "AbilityChannelTime", known_level)
+                .map_or(0, |dec| dec.0.max(0) as u64);
+            let bonus = growth
+                .value(of, "scepter_bonus_duration", known_level)
+                .map_or(0, |dec| dec.0.max(0) as u64);
+            let ms = base.saturating_add(bonus);
             if ms > 0 {
                 return Some(ms);
             }

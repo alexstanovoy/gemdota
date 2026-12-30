@@ -490,5 +490,54 @@ mod tests {
             value(rot, "rot_radius", Some(4), scepter_pudge),
             Some(450.0)
         );
+
+        let lc = dotaoss_core::HEROES
+            .iter()
+            .find(|h| h.key.ends_with("_legion_commander"))
+            .expect("legion commander")
+            .id;
+        let odds = Inflictor::Ability(
+            AbilityId::from_key("legion_commander_overwhelming_odds").expect("odds"),
+        );
+        let base_lc = Growth::of_hero(lc);
+        let shard_lc = Growth {
+            has_shard: true,
+            ..base_lc
+        };
+        assert_eq!(width(odds, "radius", Some(4), base_lc), Some(600.0));
+        assert_eq!(width(odds, "radius", Some(4), shard_lc), Some(700.0));
+
+        // Item AoE widening: Gem, Smoke of Deceit, and Starforge widen; Roshan's Banner does not.
+        let item = |key: &str| Inflictor::Item(dotaoss_core::item_by_key(key).expect(key));
+        let aoe_bonus = Growth {
+            aoe: dotaoss_core::AoeBonus {
+                units: 60,
+                fraction: Fixed::ZERO,
+                pct: 0,
+            },
+            ..Growth::default()
+        };
+        let gem = item("item_gem");
+        let smoke = item("item_smoke_of_deceit");
+        let starforge = item("item_starforge");
+        let banner = item("item_roshans_banner");
+        assert!(is_area(gem, "active_radius"));
+        assert!(is_area(smoke, "application_radius"));
+        assert!(is_area(starforge, "impact_radius"));
+        assert!(!is_area(banner, "radius"));
+        assert_eq!(
+            width(gem, "active_radius", Some(1), Growth::default()),
+            Some(300.0)
+        );
+        assert_eq!(width(gem, "active_radius", Some(1), aoe_bonus), Some(360.0));
+        assert_eq!(
+            width(smoke, "application_radius", Some(1), aoe_bonus),
+            Some(1260.0)
+        );
+        assert_eq!(
+            width(starforge, "impact_radius", Some(1), aoe_bonus),
+            Some(460.0)
+        );
+        assert_eq!(width(banner, "radius", Some(1), aoe_bonus), Some(600.0));
     }
 }

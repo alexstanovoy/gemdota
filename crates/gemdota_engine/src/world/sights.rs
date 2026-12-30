@@ -178,7 +178,7 @@ impl Sights {
         let lights = self.lights.iter();
         let struck = lights.map(|light| (light.team, light.at, light.radius, true));
         let flying = missiles_of(view).filter_map(|(_, missile)| {
-            let (growth, level) = caster_in(view, missile.team, missile.ability);
+            let (growth, level) = Growth::caster_in(view, missile.team, missile.ability);
             let radius = units(&growth, missile.ability, &OF_FLIGHT, level)?;
             Some((missile.team, missile.at, radius, true))
         });
@@ -186,7 +186,7 @@ impl Sights {
             let Inflictor::Ability(ability) = zone.inflictor else {
                 return None;
             };
-            let (growth, level) = caster_in(view, zone.team, ability);
+            let (growth, level) = Growth::caster_in(view, zone.team, ability);
             let radius = units(&growth, ability, &OF_GROUND, level)?;
             Some((zone.team, zone.at, radius, false))
         });
@@ -258,7 +258,7 @@ fn cast_lights(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Vec<L
     let Some(light) = cast_light(now, events, cast, sub) else {
         return Vec::new();
     };
-    let (growth, level) = caster_in(now.view, light.team, light.ability);
+    let (growth, level) = Growth::caster_in(now.view, light.team, light.ability);
     let is_from_struck = units(&growth, light.ability, &[FROM_THE_STRUCK], level).is_some();
     if sub.at.is_some() || sub.on.is_some() || !is_from_struck {
         return [light].into();
@@ -349,7 +349,7 @@ fn trail_light(now: Moment<'_>, missile: &mut Missile) -> Option<Light> {
     let Missile {
         ability, team, at, ..
     } = *missile;
-    let (growth, level) = caster_in(now.view, team, ability);
+    let (growth, level) = Growth::caster_in(now.view, team, ability);
     let radius = units(&growth, ability, &OF_FLIGHT, level).filter(|_| missile.is_wave)?;
     let lasts = millis(&growth, ability, &FOR_STRIKE, level)?;
     let step = Fixed::from_int(radius / 4);
@@ -371,7 +371,7 @@ fn landing_light(now: Moment<'_>, missile: Missile) -> Option<Light> {
     let Missile {
         ability, team, at, ..
     } = missile;
-    let (growth, level) = caster_in(now.view, team, ability);
+    let (growth, level) = Growth::caster_in(now.view, team, ability);
     let is_wider = units(&growth, ability, &[SEES_MORE_AT_ITS_END], level).is_some();
     let (far, long): (&[&str], &[&str]) = if is_wider {
         (&["radius"], &["duration"])
@@ -412,18 +412,6 @@ fn millis(growth: &Growth, ability: AbilityId, names: &[&str], level: Option<u8>
 fn level_of(unit: &UnitView, ability: AbilityId) -> Option<u8> {
     let own = unit.abilities.iter().find(|own| own.id == ability);
     own.and_then(|own| own.level)
-}
-
-fn caster_in(view: &WorldView, team: Team, ability: AbilityId) -> (Growth, Option<u8>) {
-    let mut own = view.units.iter().filter(|unit| unit.team == team);
-    let unit = own
-        .clone()
-        .find(|unit| level_of(unit, ability).is_some())
-        .or_else(|| own.find(|unit| unit.abilities.iter().any(|a| a.id == ability)));
-    let Some(unit) = unit else {
-        return (Growth::default(), None);
-    };
-    (Growth::of(view, unit.id), level_of(unit, ability))
 }
 
 #[cfg(all(test, feature = "snapshot"))]

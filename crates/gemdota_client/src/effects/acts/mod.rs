@@ -1050,15 +1050,7 @@ impl Seen<'_> {
             ability,
             radius,
         };
-        let caster = self
-            .figures
-            .around
-            .frame
-            .units()
-            .map(|u| u.observation())
-            .find(|u| u.team == zone.team && u.abilities.iter().any(|a| a.id == ability));
-        let growth =
-            caster.map_or_else(Growth::default, |u| self.figures.around.frame.growth(u.id));
+        let (growth, level) = self.figures.around.frame.caster_in(zone.team, ability);
         let parties = Parties {
             point: Some(start),
             wall_end,
@@ -1066,7 +1058,7 @@ impl Seen<'_> {
             on_dire_ground: is_dire_ground(self.figures, zone.at),
             // Ground that only shows where something waits has none.
             radius: (radius > 0).then_some(radius as f32),
-            level: level_of(caster, Some(zone.inflictor)),
+            level,
             growth,
             ..Parties::default()
         };
@@ -2853,5 +2845,189 @@ mod tests {
             stage.active[0].is_let_go(),
             "removing the ground zone must let go of its live effect"
         );
+    }
+
+    #[test]
+    fn ground_zone_fx_uses_caster_with_known_rank_for_burning_trail_duration() {
+        let hammer = AbilityId::from_key("dawnbreaker_celestial_hammer").expect("hammer");
+        let db = dotaoss_core::HEROES
+            .iter()
+            .find(|h| h.key.ends_with("_dawnbreaker"))
+            .expect("dawnbreaker")
+            .id;
+
+        let make_unit = |id: EntityId, level: Option<u8>| dotaoss_proto::UnitView {
+            id,
+            kind: dotaoss_proto::UnitKind::Hero,
+            team: dotaoss_proto::Team::Radiant,
+            pos: Vec2::from_ints(1000, 2000),
+            facing: dotaoss_proto::Angle::default(),
+            hp: 1000,
+            max_hp: 1000,
+            mana: 500,
+            max_mana: 500,
+            move_speed: dotaoss_proto::Fixed::from_int(300),
+            attack_damage: 50,
+            attack_range: dotaoss_proto::Fixed::from_int(150),
+            attack_time: dotaoss_proto::GameSpan::from_millis(1700),
+            attack_point: dotaoss_proto::GameSpan::from_millis(300),
+            attack_speed: dotaoss_proto::Fixed::from_int(100),
+            armor: dotaoss_proto::Fixed::ZERO,
+            magic_resist: dotaoss_proto::Fixed::ZERO,
+            collision: dotaoss_proto::Fixed::from_int(24),
+            bound: dotaoss_proto::Fixed::from_int(24),
+            statuses: dotaoss_proto::StatusFlags::default(),
+            attributes: dotaoss_proto::Attributes::default(),
+            primary: None,
+            hero: Some(db),
+            owner: None,
+            level: 18,
+            abilities: vec![dotaoss_proto::AbilityView {
+                id: hammer,
+                level,
+                max_level: 4,
+                aim: dotaoss_proto::Aim::Point,
+                passive: false,
+                on: false,
+                own: None,
+            }],
+            items: Vec::new(),
+            effects: Vec::new(),
+            attack_damage_min: 50,
+            attack_damage_max: 50,
+            hp_regen: dotaoss_proto::Fixed::ZERO,
+            mana_regen: dotaoss_proto::Fixed::ZERO,
+            town_portal: None,
+            neutral_creep: None,
+            status_resist: dotaoss_proto::Fixed::ZERO,
+            evasion: dotaoss_proto::Fixed::ZERO,
+            seen_by: None,
+            hit_health: None,
+            vision_grant: None,
+            gathering: None,
+            lit_for: None,
+            forced: None,
+            creep_tier: None,
+            neutral: None,
+            is_illusion: false,
+            barriers: Vec::new(),
+            activity: dotaoss_proto::ActivityView::default(),
+            summoned_by: None,
+            template: None,
+            objective_ready: None,
+            action: None,
+            host: None,
+            look: 0,
+            upgrades: dotaoss_proto::UnitUpgrades::default(),
+            own: None,
+        };
+
+        let eval_cp2_x = |units: Vec<dotaoss_proto::UnitView>| -> f32 {
+            let mut cue = cue_with(
+                Trigger::Ground,
+                "dawnbreaker_celestial_hammer",
+                vec![
+                    point_cp(0, Who::Point),
+                    CuePoint {
+                        index: 2,
+                        source: Source::Numbers(gemdota_assets::Numbers {
+                            x: Amount::Value("flare_debuff_duration".to_owned()),
+                            y: Amount::Number(0.0),
+                            z: Amount::Number(0.0),
+                        }),
+                    },
+                ],
+            );
+            cue.until = Until::Zone;
+            let mut stage = EffectStage::default();
+            let entry = Arc::new(Entry {
+                cue,
+                tree: crate::hydrate::synthetic_particle_tree(0, 4),
+                of: Some(Inflictor::Ability(hammer)),
+                number: 1,
+                seed_key: 1,
+            });
+            stage
+                .book
+                .insert_test_entry(Trigger::Ground, Subject::Ability(hammer), entry);
+
+            let terrain = TerrainGrid::flat(dotaoss_proto::Fixed::from_int(128));
+            let cast = crate::cast::Cast::default();
+            let fog = crate::fog::FogGrid::new(1);
+            let look = MapView {
+                focus: Vec2::from_ints(1000, 2000),
+                fog: &fog,
+                bounds: None,
+            };
+            let combat_meta = BTreeMap::new();
+            let rate = gemdota_engine::api::TickRate::new(30).expect("30 hz");
+            let base_instant = gemdota_engine::api::Manual::instant(0);
+            let mut app = gemdota_feed::synthetic::start_app(
+                gemdota_feed::synthetic::SyntheticSession::recorded(
+                    rate,
+                    gemdota_engine::api::Perspective::Spectator,
+                    0,
+                    dotaoss_proto::Tick::new(10),
+                    dotaoss_proto::Tick::new(12),
+                ),
+                base_instant,
+            );
+            let world = WorldView {
+                tick: dotaoss_proto::Tick::new(10),
+                clock: dotaoss_proto::MatchClock {
+                    game: 10,
+                    day: Ticks::new(10),
+                    ..dotaoss_proto::MatchClock::default()
+                },
+                units,
+                ground_zones: vec![GroundZoneView {
+                    id: 9,
+                    inflictor: Inflictor::Ability(hammer),
+                    team: dotaoss_proto::Team::Radiant,
+                    at: Vec2::from_ints(1000, 2000),
+                    shape: dotaoss_proto::ZoneShape::Circle { radius: 200 },
+                    host: None,
+                    remaining: Ticks::new(120),
+                    formation: Ticks::ZERO,
+                }],
+                ..WorldView::default()
+            };
+            gemdota_feed::synthetic::ingest_tick(&mut app, base_instant, world, Vec::new(), |_| {})
+                .expect("ingest");
+            let frame = app.sample(base_instant).expect("frame");
+            let micros = 10 * 33_333;
+            let poses = crate::cast::ActorPoses::new(&cast, GameTime::from_micros(micros));
+            let around = super::super::windup::Surroundings {
+                frame: &frame,
+                terrain: &terrain,
+                poses: &poses,
+            };
+            let figures = Figures {
+                around,
+                combat_meta: &combat_meta,
+            };
+            stage.sync_lasting(figures, look, micros);
+            for item in &mut stage.active {
+                if let EffectBinding::Act(tie) = &mut item.binding {
+                    let _ = tie.place(&mut item.points, figures, micros);
+                }
+            }
+            assert_eq!(stage.active.len(), 1);
+            stage.active[0].points[CpIndex::new(2).unwrap()].pos.x
+        };
+
+        // Hidden-rank teammate first, rank-4 caster second -> must prefer known rank (4.0 s).
+        let with_ranked_caster = eval_cp2_x(vec![
+            make_unit(EntityId::new(1, 1), None),
+            make_unit(EntityId::new(2, 1), Some(4)),
+        ]);
+        assert!(
+            (with_ranked_caster - 4.0).abs() < 1e-4,
+            "got {with_ranked_caster}"
+        );
+
+        // Without any known rank, falls back to rank 1 (2.5 s).
+        let without_rank = eval_cp2_x(vec![make_unit(EntityId::new(1, 1), None)]);
+        assert!((without_rank - 2.5).abs() < 1e-4, "got {without_rank}");
     }
 }

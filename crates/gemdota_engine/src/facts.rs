@@ -65,9 +65,17 @@ impl CueSubject {
                 ..
             } => leveled(view, *i, *s, Some(*t), None),
             E::Missed {
-                source: s,
-                target: t,
-            } => plain(None, *s, Some(*t), None),
+                source: by,
+                target: on,
+            }
+            | E::Captured { unit: on, by, .. }
+            | E::ShrineActivated { unit: on, by, .. }
+            | E::LotusPlucked {
+                pool: on, unit: by, ..
+            }
+            | E::GateWarped {
+                to: on, unit: by, ..
+            } => plain(None, *by, Some(*on), None),
             E::Died {
                 unit: u,
                 killer: k,
@@ -88,9 +96,6 @@ impl CueSubject {
                 at,
                 missile: m,
             } => leveled(view, Some(*i), *c, caught(view, *m), Some(*at)),
-            E::Captured { unit: u, by, .. } | E::ShrineActivated { unit: u, by, .. } => {
-                plain(None, *by, Some(*u), None)
-            }
             E::TreeFelled { at, by } => plain(None, *by, None, Some(*at)),
             E::TreeGrew { at } => plain(None, None, None, Some(*at)),
             E::ItemUsed {
@@ -103,12 +108,6 @@ impl CueSubject {
                 plain(None, Some(*u), None, None)
             }
             E::RuneDenied { unit: u, at, .. } => plain(None, Some(*u), None, Some(*at)),
-            E::LotusPlucked {
-                pool: u, unit: by, ..
-            }
-            | E::GateWarped {
-                to: u, unit: by, ..
-            } => plain(None, *by, Some(*u), None),
             E::BossFell { killer: k, .. } => plain(None, *k, None, None),
             E::ItemDestroyed { item: i, by: s, .. } => plain(item(*i), s.and_then(who), None, None),
             E::ItemPlaced { item: i, at, .. } => plain(item(*i), None, None, Some(*at)),
@@ -220,7 +219,7 @@ fn paid(payment: Payment) -> Option<Inflictor> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{vec, vec::Vec};
+    use alloc::{collections::BTreeSet, vec, vec::Vec};
     use dotaoss_proto::{
         AbilityView, Aim, Angle, DamageKind, DeathPose, Fixed, FlightEnd, HeroId, ItemId,
         LotusTier, ObjectiveKind, PlayerView, RelocationCause, RuneKind, SlotId, Team, TetherHead,
@@ -295,13 +294,27 @@ mod tests {
         }
     }
 
-    fn fixture() -> (WorldView, EntityId, EntityId, EntityId, EntityId, SlotId) {
+    struct Fixture {
+        view: WorldView,
+        caster: EntityId,
+        victim: EntityId,
+        missile: EntityId,
+        prop: EntityId,
+        slot: SlotId,
+        ability: AbilityId,
+        item: ItemId,
+        spot: Vec2,
+        spot2: Vec2,
+    }
+
+    fn fixture() -> Fixture {
         let caster = EntityId::new(10, 1);
         let victim = EntityId::new(11, 1);
         let missile = EntityId::new(12, 1);
         let prop = EntityId::new(13, 1);
         let slot = SlotId::new(0).expect("slot 0");
         let ability = AbilityId(1);
+        let item = ItemId(2);
         let view = WorldView {
             units: vec![test_unit(caster, ability, 3)],
             players: vec![PlayerView {
@@ -336,210 +349,530 @@ mod tests {
             }],
             ..WorldView::default()
         };
-        (view, caster, victim, missile, prop, slot)
-    }
-
-    #[test]
-    fn cue_subject_extracts_combat_cast_and_landed_tether_events() {
-        let (view, caster, victim, missile, _, _) = fixture();
-        let ability = AbilityId(1);
-        let spot = Vec2::from_ints(120, 340);
-
-        let cast_ev = EventKind::AbilityCast {
+        Fixture {
+            view,
             caster,
+            victim,
+            missile,
+            prop,
+            slot,
             ability,
-            point: Some(spot),
-            aim_end: None,
-            target: Some(Box::new(victim)),
-            facing: None,
-            level: None,
-            audience: None,
-        };
-        assert_eq!(
-            CueSubject::of(&cast_ev, &view),
-            CueSubject::new(
-                Some(Inflictor::Ability(ability)),
-                Some(caster),
-                Some(victim),
-                Some(spot),
-                Some(3)
-            )
-        );
+            item,
+            spot: Vec2::from_ints(120, 340),
+            spot2: Vec2::from_ints(560, 780),
+        }
+    }
 
-        let landed = EventKind::Landed {
-            inflictor: Inflictor::Ability(ability),
-            caster: Some(caster),
-            at: spot,
-            missile: Some(missile),
-        };
-        assert_eq!(
-            CueSubject::of(&landed, &view),
-            CueSubject::new(
-                Some(Inflictor::Ability(ability)),
-                Some(caster),
-                Some(victim),
-                Some(spot),
-                Some(3)
-            )
-        );
+    /// Exhaustive discriminant helper: adding a new `EventKind` fails to compile here until a
+    /// matching test case is added to [`all_35_event_cases`].
+    fn variant_index(event: &EventKind) -> usize {
+        use EventKind as E;
+        match event {
+            E::AbilityCast { .. } => 0,
+            E::Damaged { .. } => 1,
+            E::Healed { .. } => 2,
+            E::Missed { .. } => 3,
+            E::Died { .. } => 4,
+            E::LevelUp { .. } => 5,
+            E::ItemBought { .. } => 6,
+            E::ItemTaken { .. } => 7,
+            E::StructureDestroyed { .. } => 8,
+            E::Teleported { .. } => 9,
+            E::BoughtBack { .. } => 10,
+            E::Landed { .. } => 11,
+            E::Captured { .. } => 12,
+            E::ShrineActivated { .. } => 13,
+            E::TreeFelled { .. } => 14,
+            E::TreeGrew { .. } => 15,
+            E::ItemUsed { .. } => 16,
+            E::RuneActivated { .. } => 17,
+            E::RuneBottled { .. } => 18,
+            E::RuneDenied { .. } => 19,
+            E::LotusPlucked { .. } => 20,
+            E::GateWarped { .. } => 21,
+            E::BossFell { .. } => 22,
+            E::ItemDestroyed { .. } => 23,
+            E::ItemPlaced { .. } => 24,
+            E::BossRoared { .. } => 25,
+            E::MegaCreeps { .. } => 26,
+            E::AttackLaunched { .. } => 27,
+            E::PositionDiscontinuity { .. } => 28,
+            E::ProjectileLaunched { .. } => 29,
+            E::ProjectileEnded { .. } => 30,
+            E::UnitSpawned { .. } => 31,
+            E::UnitRespawned { .. } => 32,
+            E::Paid { .. } => 33,
+            E::Proc { .. } => 34,
+        }
+    }
 
-        let dmg = EventKind::Damaged {
-            source: Some(caster),
-            target: victim,
-            amount: 50,
-            kind: DamageKind::Magical,
-            inflictor: Some(Inflictor::Ability(ability)),
-            removal: false,
-            critical: false,
-        };
-        assert_eq!(CueSubject::of(&dmg, &view).level, Some(3));
+    fn combat_cases(f: &Fixture) -> Vec<(EventKind, CueSubject)> {
+        let ab = Some(Inflictor::Ability(f.ability));
+        let it = Some(Inflictor::Item(f.item));
+        vec![
+            (
+                EventKind::AbilityCast {
+                    caster: f.caster,
+                    ability: f.ability,
+                    point: Some(f.spot),
+                    aim_end: None,
+                    target: Some(Box::new(f.victim)),
+                    facing: None,
+                    level: None,
+                    audience: None,
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), Some(f.spot), Some(3)),
+            ),
+            (
+                EventKind::Damaged {
+                    source: Some(f.caster),
+                    target: f.victim,
+                    amount: 50,
+                    kind: DamageKind::Magical,
+                    inflictor: ab,
+                    removal: false,
+                    critical: false,
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), None, Some(3)),
+            ),
+            (
+                EventKind::Healed {
+                    source: Some(f.caster),
+                    target: f.victim,
+                    amount: 90,
+                    mana: 30,
+                    inflictor: ab,
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), None, Some(3)),
+            ),
+            (
+                EventKind::Missed {
+                    source: Some(f.caster),
+                    target: f.victim,
+                },
+                CueSubject::new(None, Some(f.caster), Some(f.victim), None, None),
+            ),
+            (
+                EventKind::Died {
+                    unit: f.victim,
+                    killer: Some(f.caster),
+                    denied: false,
+                    assists: 0,
+                    credited_hero: None,
+                    pose: Some(DeathPose {
+                        at: f.spot,
+                        facing: Angle::default(),
+                    }),
+                    audience: None,
+                },
+                CueSubject::new(None, Some(f.caster), Some(f.victim), Some(f.spot), None),
+            ),
+            (
+                EventKind::LevelUp {
+                    unit: f.victim,
+                    level: 7,
+                },
+                CueSubject::new(None, Some(f.victim), Some(f.victim), None, Some(7)),
+            ),
+            (
+                EventKind::Landed {
+                    inflictor: Inflictor::Ability(f.ability),
+                    caster: Some(f.caster),
+                    at: f.spot,
+                    missile: Some(f.missile),
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), Some(f.spot), Some(3)),
+            ),
+            (
+                EventKind::AttackLaunched {
+                    attacker: f.caster,
+                    target: Some(f.victim),
+                },
+                CueSubject::new(None, Some(f.caster), Some(f.victim), None, None),
+            ),
+            (
+                EventKind::PositionDiscontinuity {
+                    entity: f.victim,
+                    from: Some(f.spot),
+                    to: Some(f.spot2),
+                    cause: RelocationCause::Blink,
+                    inflictor: it,
+                },
+                CueSubject::new(it, None, Some(f.victim), Some(f.spot2), None),
+            ),
+            (
+                EventKind::ProjectileLaunched {
+                    missile: f.missile,
+                    team: Team::Radiant,
+                    source: Some(Box::new(f.caster)),
+                    target: Some(Box::new(f.victim)),
+                    inflictor: ab,
+                    from: f.spot,
+                    facing: Angle::default(),
+                    speed: Fixed::from_int(1200),
+                    audience: None,
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), Some(f.spot), Some(3)),
+            ),
+            (
+                EventKind::ProjectileEnded {
+                    missile: f.missile,
+                    team: Team::Radiant,
+                    at: f.spot,
+                    target: Some(f.victim),
+                    reason: FlightEnd::Impact,
+                    audience: None,
+                },
+                CueSubject::new(None, None, Some(f.victim), Some(f.spot), None),
+            ),
+            (
+                EventKind::UnitSpawned {
+                    unit: f.victim,
+                    kind: UnitKind::CreepMelee,
+                    hero: None,
+                    source: Some(Box::new(f.caster)),
+                    inflictor: ab,
+                    at: f.spot,
+                    facing: Angle::default(),
+                    audience: None,
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), Some(f.spot), Some(3)),
+            ),
+            (
+                EventKind::UnitRespawned {
+                    unit: f.victim,
+                    at: f.spot,
+                    facing: Angle::default(),
+                    audience: None,
+                },
+                CueSubject::new(None, None, Some(f.victim), Some(f.spot), None),
+            ),
+            (
+                EventKind::Proc {
+                    inflictor: Inflictor::Ability(f.ability),
+                    carrier: Some(f.caster),
+                    target: Some(f.victim),
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), None, Some(3)),
+            ),
+        ]
+    }
 
-        let died = EventKind::Died {
-            unit: victim,
-            killer: Some(caster),
-            denied: false,
-            assists: 0,
-            credited_hero: None,
-            pose: Some(DeathPose {
-                at: spot,
-                facing: Angle::default(),
-            }),
-            audience: None,
-        };
-        assert_eq!(
-            CueSubject::of(&died, &view),
-            CueSubject::new(None, Some(caster), Some(victim), Some(spot), None)
-        );
+    fn item_and_seat_cases(f: &Fixture) -> Vec<(EventKind, CueSubject)> {
+        let ab = Some(Inflictor::Ability(f.ability));
+        let it = Some(Inflictor::Item(f.item));
+        vec![
+            (
+                EventKind::ItemBought {
+                    slot: f.slot,
+                    item: f.item,
+                },
+                CueSubject::new(it, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::ItemTaken {
+                    item: f.item,
+                    by: f.slot,
+                    team: Team::Radiant,
+                },
+                CueSubject::new(it, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::ItemUsed {
+                    caster: Some(f.caster),
+                    item: f.item,
+                    at: Some(f.spot),
+                    target: Some(f.victim),
+                },
+                CueSubject::new(it, Some(f.caster), Some(f.victim), Some(f.spot), None),
+            ),
+            (
+                EventKind::ItemDestroyed {
+                    item: f.item,
+                    by: Some(f.slot),
+                    team: Team::Radiant,
+                },
+                CueSubject::new(it, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::ItemPlaced {
+                    item: f.item,
+                    team: Team::Radiant,
+                    at: f.spot,
+                },
+                CueSubject::new(it, None, None, Some(f.spot), None),
+            ),
+            (
+                EventKind::Teleported {
+                    slot: f.slot,
+                    landed: true,
+                },
+                CueSubject::new(None, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::BoughtBack { slot: f.slot },
+                CueSubject::new(None, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::Paid {
+                    to: f.slot,
+                    team: Team::Radiant,
+                    payment: Payment::Gold {
+                        amount: 100,
+                        gross: 100,
+                        why: GoldWhy::Ability(f.ability),
+                    },
+                    from: Some(f.victim),
+                },
+                CueSubject::new(ab, Some(f.caster), Some(f.victim), None, None),
+            ),
+        ]
+    }
+
+    fn world_and_objective_cases(f: &Fixture) -> Vec<(EventKind, CueSubject)> {
+        vec![
+            (
+                EventKind::StructureDestroyed {
+                    unit: f.prop,
+                    team: Team::Dire,
+                    kind: UnitKind::Tower,
+                    lane: Some(0),
+                    tier: Some(1),
+                    ranged: None,
+                },
+                CueSubject::new(None, None, Some(f.prop), None, None),
+            ),
+            (
+                EventKind::Captured {
+                    unit: f.prop,
+                    team: Team::Radiant,
+                    by: Some(f.caster),
+                },
+                CueSubject::new(None, Some(f.caster), Some(f.prop), None, None),
+            ),
+            (
+                EventKind::ShrineActivated {
+                    unit: f.prop,
+                    team: Team::Radiant,
+                    xp: 280,
+                    by: Some(f.caster),
+                },
+                CueSubject::new(None, Some(f.caster), Some(f.prop), None, None),
+            ),
+            (
+                EventKind::TreeFelled {
+                    at: f.spot,
+                    by: Some(f.caster),
+                },
+                CueSubject::new(None, Some(f.caster), None, Some(f.spot), None),
+            ),
+            (
+                EventKind::TreeGrew { at: f.spot },
+                CueSubject::new(None, None, None, Some(f.spot), None),
+            ),
+            (
+                EventKind::RuneActivated {
+                    unit: f.caster,
+                    kind: RuneKind::Haste,
+                    bottled: false,
+                    gold: None,
+                },
+                CueSubject::new(None, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::RuneBottled {
+                    unit: f.caster,
+                    kind: RuneKind::AmplifyDamage,
+                },
+                CueSubject::new(None, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::RuneDenied {
+                    unit: f.caster,
+                    kind: RuneKind::Regeneration,
+                    at: f.spot,
+                    team: Team::Radiant,
+                },
+                CueSubject::new(None, Some(f.caster), None, Some(f.spot), None),
+            ),
+            (
+                EventKind::LotusPlucked {
+                    pool: f.prop,
+                    unit: Some(f.caster),
+                    tier: LotusTier::Healing,
+                },
+                CueSubject::new(None, Some(f.caster), Some(f.prop), None, None),
+            ),
+            (
+                EventKind::GateWarped {
+                    from: f.prop,
+                    to: f.missile,
+                    unit: Some(f.caster),
+                },
+                CueSubject::new(None, Some(f.caster), Some(f.missile), None, None),
+            ),
+            (
+                EventKind::BossFell {
+                    objective: ObjectiveKind::Roshan,
+                    team: Some(Team::Radiant),
+                    killer: Some(f.caster),
+                },
+                CueSubject::new(None, Some(f.caster), None, None, None),
+            ),
+            (
+                EventKind::BossRoared {
+                    objective: ObjectiveKind::Roshan,
+                    team: Team::Neutral,
+                },
+                CueSubject::default(),
+            ),
+            (
+                EventKind::MegaCreeps {
+                    team: Team::Radiant,
+                },
+                CueSubject::default(),
+            ),
+        ]
     }
 
     #[test]
-    fn cue_subject_resolves_seats_world_objectives_and_global_events() {
-        let (view, caster, victim, missile, prop, slot) = fixture();
-        let ability = AbilityId(1);
-        let item = ItemId(2);
-        let spot = Vec2::from_ints(120, 340);
+    fn cue_subject_extracts_all_35_event_kinds_with_exact_roles() {
+        let f = fixture();
+        let mut cases = combat_cases(&f);
+        cases.extend(item_and_seat_cases(&f));
+        cases.extend(world_and_objective_cases(&f));
 
-        let bought = CueSubject::of(&EventKind::ItemBought { slot, item }, &view);
-        assert_eq!(
-            bought,
-            CueSubject::new(Some(Inflictor::Item(item)), Some(caster), None, None, None)
-        );
+        let mut seen = BTreeSet::new();
+        for (event, expected) in &cases {
+            let idx = variant_index(event);
+            assert!(
+                seen.insert(idx),
+                "duplicate EventKind test case index {idx}"
+            );
+            assert_eq!(
+                CueSubject::of(event, &f.view),
+                *expected,
+                "CueSubject mismatch for EventKind index {idx}: {event:?}"
+            );
+        }
+        assert_eq!(seen.len(), 35, "expected all 35 EventKind variants covered");
+    }
 
-        let paid_ev = EventKind::Paid {
-            to: slot,
-            team: Team::Radiant,
-            payment: Payment::Gold {
-                amount: 100,
-                gross: 100,
-                why: GoldWhy::Ability(ability),
-            },
-            from: Some(victim),
+    #[test]
+    fn cue_subject_handles_optional_level_fallback_payment_and_discontinuity_edge_cases() {
+        let f = fixture();
+
+        // Explicit AbilityCast level takes precedence over unit's stored rank (3).
+        let explicit_cast = EventKind::AbilityCast {
+            caster: f.caster,
+            ability: f.ability,
+            point: None,
+            aim_end: None,
+            target: None,
+            facing: None,
+            level: Some(2),
+            audience: None,
         };
         assert_eq!(
-            CueSubject::of(&paid_ev, &view),
+            CueSubject::of(&explicit_cast, &f.view),
             CueSubject::new(
-                Some(Inflictor::Ability(ability)),
-                Some(caster),
-                Some(victim),
+                Some(Inflictor::Ability(f.ability)),
+                Some(f.caster),
                 None,
+                None,
+                Some(2)
+            )
+        );
+
+        // PositionDiscontinuity falls back to `from` when `to` is withheld.
+        let blink_into_fog = EventKind::PositionDiscontinuity {
+            entity: f.victim,
+            from: Some(f.spot),
+            to: None,
+            cause: RelocationCause::Blink,
+            inflictor: Some(Inflictor::Item(f.item)),
+        };
+        assert_eq!(
+            CueSubject::of(&blink_into_fog, &f.view),
+            CueSubject::new(
+                Some(Inflictor::Item(f.item)),
+                None,
+                Some(f.victim),
+                Some(f.spot),
                 None
             )
         );
 
-        let warped = EventKind::GateWarped {
-            from: prop,
-            to: missile,
-            unit: Some(caster),
+        // Paid maps GoldWhy::Item to Item inflictor and KillBounty / Madstone to None.
+        let paid_item = EventKind::Paid {
+            to: f.slot,
+            team: Team::Radiant,
+            payment: Payment::Gold {
+                amount: 160,
+                gross: 160,
+                why: GoldWhy::Item(f.item),
+            },
+            from: None,
         };
         assert_eq!(
-            CueSubject::of(&warped, &view),
-            CueSubject::new(None, Some(caster), Some(missile), None, None)
+            CueSubject::of(&paid_item, &f.view),
+            CueSubject::new(
+                Some(Inflictor::Item(f.item)),
+                Some(f.caster),
+                None,
+                None,
+                None
+            )
         );
-
-        let global = EventKind::BossRoared {
-            objective: ObjectiveKind::Roshan,
-            team: Team::Neutral,
+        let paid_bounty = EventKind::Paid {
+            to: f.slot,
+            team: Team::Radiant,
+            payment: Payment::Gold {
+                amount: 300,
+                gross: 300,
+                why: GoldWhy::KillBounty,
+            },
+            from: Some(f.victim),
         };
-        assert_eq!(CueSubject::of(&global, &view), CueSubject::default());
-
-        let tp = CueSubject::of(&EventKind::Teleported { slot, landed: true }, &view);
-        let lotus = CueSubject::of(
-            &EventKind::LotusPlucked {
-                pool: prop,
-                unit: Some(caster),
-                tier: LotusTier::Healing,
-            },
-            &view,
-        );
-        let rune = CueSubject::of(
-            &EventKind::RuneActivated {
-                unit: caster,
-                kind: RuneKind::Haste,
-                bottled: false,
-                gold: None,
-            },
-            &view,
-        );
-        let blink = CueSubject::of(
-            &EventKind::PositionDiscontinuity {
-                entity: caster,
-                from: Some(spot),
-                to: None,
-                cause: RelocationCause::Blink,
-                inflictor: Some(Inflictor::Item(item)),
-            },
-            &view,
-        );
-        let ended = CueSubject::of(
-            &EventKind::ProjectileEnded {
-                missile,
-                team: Team::Radiant,
-                at: spot,
-                target: Some(victim),
-                reason: FlightEnd::Impact,
-                audience: None,
-            },
-            &view,
-        );
-        let spawn = CueSubject::of(
-            &EventKind::UnitSpawned {
-                unit: victim,
-                kind: UnitKind::CreepMelee,
-                hero: None,
-                source: Some(Box::new(caster)),
-                inflictor: Some(Inflictor::Ability(ability)),
-                at: spot,
-                facing: Angle::default(),
-                audience: None,
-            },
-            &view,
-        );
-        let proc_ev = CueSubject::of(
-            &EventKind::Proc {
-                inflictor: Inflictor::Item(item),
-                carrier: Some(caster),
-                target: Some(victim),
-            },
-            &view,
-        );
         assert_eq!(
-            (
-                tp.by,
-                lotus.on,
-                rune.by,
-                blink.at,
-                ended.on,
-                spawn.level,
-                proc_ev.of
-            ),
-            (
-                Some(caster),
-                Some(prop),
-                Some(caster),
-                Some(spot),
-                Some(victim),
-                Some(3),
-                Some(Inflictor::Item(item))
+            CueSubject::of(&paid_bounty, &f.view),
+            CueSubject::new(None, Some(f.caster), Some(f.victim), None, None)
+        );
+        let paid_madstone = EventKind::Paid {
+            to: f.slot,
+            team: Team::Radiant,
+            payment: Payment::Madstone { amount: 2 },
+            from: Some(f.victim),
+        };
+        assert_eq!(
+            CueSubject::of(&paid_madstone, &f.view),
+            CueSubject::new(None, Some(f.caster), Some(f.victim), None, None)
+        );
+
+        // ItemDestroyed with `by: None` leaves `by` absent; Landed without missile leaves `on` absent.
+        let destroyed_anon = EventKind::ItemDestroyed {
+            item: f.item,
+            by: None,
+            team: Team::Dire,
+        };
+        assert_eq!(
+            CueSubject::of(&destroyed_anon, &f.view),
+            CueSubject::new(Some(Inflictor::Item(f.item)), None, None, None, None)
+        );
+        let landed_plain = EventKind::Landed {
+            inflictor: Inflictor::Item(f.item),
+            caster: Some(f.caster),
+            at: f.spot,
+            missile: None,
+        };
+        assert_eq!(
+            CueSubject::of(&landed_plain, &f.view),
+            CueSubject::new(
+                Some(Inflictor::Item(f.item)),
+                Some(f.caster),
+                None,
+                Some(f.spot),
+                None
             )
         );
     }

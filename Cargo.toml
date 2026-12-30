@@ -66,6 +66,7 @@ dotaoss_world = { path = "../dotaoss/crates/dotaoss_world", default-features = f
 dotaoss_client_sdk = { path = "../dotaoss/crates/dotaoss_client_sdk", default-features = false }
 dotaoss_replay = { path = "../dotaoss/crates/dotaoss_replay", default-features = false }
 dotaoss_core = { path = "../dotaoss/crates/dotaoss_core", default-features = false }
+dotaoss_data = { path = "../dotaoss/crates/dotaoss_data", default-features = false }
 gemdota_feed = { path = "crates/gemdota_feed", default-features = false }
 dotaoss_proto = { path = "../dotaoss/crates/dotaoss_proto", default-features = false }
 tracing = { version = "0.1.44", default-features = false }

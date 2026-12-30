@@ -1168,6 +1168,13 @@ impl<'a> WorldFrame<'a> {
         crate::values::Growth::of(self.earlier, id)
     }
 
+    /// Progression and known 1-based rank of the `team` unit holding `ability` on this frame,
+    /// preferring a unit whose rank is disclosed when several teammates hold the ability.
+    #[must_use]
+    pub fn caster_in(&self, team: Team, ability: AbilityId) -> (crate::values::Growth, Option<u8>) {
+        crate::values::Growth::caster_in(self.earlier, team, ability)
+    }
+
     pub fn units(&self) -> impl Iterator<Item = UnitSample<'a>> {
         self.earlier
             .units

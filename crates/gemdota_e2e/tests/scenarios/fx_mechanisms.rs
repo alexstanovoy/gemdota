@@ -2487,16 +2487,7 @@ fn axe_call_tooltip_and_width(caster: &mut Client) -> (String, i32) {
         )
         .expect("radius width")
         .to_int();
-    let bonus_ctx = gemdota_engine::api::HeroBonusContext {
-        hero: growth.hero,
-        hero_level: growth.hero_level,
-        learned_talents: growth.learned_talents,
-        has_scepter: growth.has_scepter,
-        has_shard: growth.has_shard,
-        scepter_option: growth.scepter_option,
-        shard_option: growth.shard_option,
-        cast_rates: None,
-    };
+    let bonus_ctx = gemdota_engine::api::HeroBonusContext::of_growth(growth);
     let tooltip_radius = gemdota_engine::api::ability_specials_from_core(
         "axe_berserkers_call",
         &bonus_ctx,

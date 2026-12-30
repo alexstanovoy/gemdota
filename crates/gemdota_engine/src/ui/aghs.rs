@@ -21,15 +21,18 @@ pub(super) fn shown(
     scripts: &BTreeMap<HeroId, HeroScriptMeta>,
     owner: &HeroBonusContext,
 ) -> (bool, bool) {
-    let script = owner.hero.and_then(|hero| scripts.get(&hero));
+    let script = owner.growth.hero.and_then(|hero| scripts.get(&hero));
     let upgrades = script.map_or(&[][..], |script| &script.upgrades);
     let chooses = |aghanim: Aghanim| {
         let mut upgrades = upgrades.iter();
         upgrades.any(|upgrade| upgrade.aghanim == aghanim && option_of(upgrade).is_some())
     };
-    let scepter = owner.scepter_option.is_some() || !chooses(Aghanim::Scepter);
-    let shard = owner.shard_option.is_some() || !chooses(Aghanim::Shard);
-    (owner.has_scepter && scepter, owner.has_shard && shard)
+    let scepter = owner.growth.scepter_option.is_some() || !chooses(Aghanim::Scepter);
+    let shard = owner.growth.shard_option.is_some() || !chooses(Aghanim::Shard);
+    (
+        owner.growth.has_scepter && scepter,
+        owner.growth.has_shard && shard,
+    )
 }
 
 /// The key by which the values of the rules name what an item of Aghanim makes of them.
@@ -114,8 +117,8 @@ impl Upgrades<'_> {
     ) -> hud::AghanimItem {
         let (scepter, shard) = shown(self.scripts, owner);
         let (owned, chosen) = match aghanim {
-            Aghanim::Scepter => (scepter, owner.scepter_option),
-            Aghanim::Shard => (shard, owner.shard_option),
+            Aghanim::Scepter => (scepter, owner.growth.scepter_option),
+            Aghanim::Shard => (shard, owner.growth.shard_option),
         };
         let sets = self.sets(hero, unit, owner, aghanim);
         let sets = sets.into_iter().map(|(option, upgrades)| hud::UpgradeSet {
@@ -175,9 +178,9 @@ impl Upgrades<'_> {
         let mut owner = *owner;
         let option = option_of(upgrade);
         if scepter {
-            owner.scepter_option = option;
+            owner.growth.scepter_option = option;
         } else {
-            owner.shard_option = option;
+            owner.growth.shard_option = option;
         }
         let prefix = format!("DOTA_Tooltip_ability_{key}");
         let changed = opt_token(self.ui, &format!("{prefix}_{text}"));

@@ -1297,6 +1297,7 @@ name = "gemdota_engine"
 version = "0.1.0"
 dependencies = [
  "dotaoss_core",
+ "dotaoss_data",
  "dotaoss_proto",
  "gemdota_anim",
  "gemdota_assets",
