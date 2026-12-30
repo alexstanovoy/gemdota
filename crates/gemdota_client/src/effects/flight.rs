@@ -53,6 +53,8 @@ pub(super) struct Sighting {
     /// The point it is seen to home on, and how near to it, over the ground, it is done.
     pub landing: AttachmentPose,
     pub reach: f32,
+    /// Target hull radius where simulated attack missiles impact before reaching `target` center.
+    pub strike_radius: f32,
     /// How fast the simulated point moves, in units a second.
     pub speed: f32,
 }
@@ -150,7 +152,7 @@ impl Flight {
     pub fn landed(&self, micros: i64, tick: f32) -> bool {
         let gone = (micros - self.seen.micros).max(0) as f32 / 1_000_000.0;
         let left = (self.seen.target - self.seen.missile).length();
-        left <= self.seen.speed * (gone + tick)
+        left <= self.seen.strike_radius + self.seen.speed * (gone + tick)
     }
 
     /// The control points as they were when it was let go. The first stays as it is.
@@ -219,6 +221,7 @@ mod tests {
             target: Vec2::new(600.0, 0.0),
             landing: pose(590.0, 20.0, 100.0),
             reach: 53.0,
+            strike_radius: 0.0,
             speed: 1200.0,
         }
     }

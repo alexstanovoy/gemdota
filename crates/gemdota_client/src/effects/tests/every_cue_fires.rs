@@ -998,14 +998,24 @@ impl<'a> Arena<'a> {
                 targets.push(Target::Pos(near_tree));
             }
             Aim::Vector => {
+                let vector_end = if (enemy_pos.x - self.enemy2_pos.x).abs() < Fixed::from_int(16)
+                    && (enemy_pos.y - self.enemy2_pos.y).abs() < Fixed::from_int(16)
+                {
+                    Vec2::from_ints(
+                        enemy_pos.x.to_f32() as i32 + 200,
+                        enemy_pos.y.to_f32() as i32,
+                    )
+                } else {
+                    self.enemy2_pos
+                };
                 targets.push(Target::Vector {
                     start: enemy_pos,
-                    end: self.enemy2_pos,
+                    end: vector_end,
                 });
                 if let Some(e) = enemy {
                     targets.push(Target::VectorUnit {
                         unit: e,
-                        end: self.enemy2_pos,
+                        end: vector_end,
                     });
                 }
                 if let Some(a) = ally {
@@ -1377,6 +1387,13 @@ impl<'a> Arena<'a> {
             }
             self.try_action(Action::Cast(invoke_slot, Target::None));
             self.step(5);
+            if orbs == [0, 0, 2] {
+                let ice_wall_pos = Vec2::from_ints(
+                    self.enemy1_pos.x.to_f32() as i32 - 200,
+                    self.enemy1_pos.y.to_f32() as i32,
+                );
+                self.cheat_step(Cheat::Teleport { at: ice_wall_pos });
+            }
             self.cast_pass(own, true, 0, st);
         }
     }

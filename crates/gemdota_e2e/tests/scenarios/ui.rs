@@ -565,14 +565,13 @@ fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
     let mut items_checked = 0usize;
     let mut failures = Vec::new();
 
-    // Upstream `dotaoss_core` currently keeps these 3 standalone passive unique talents on the
+    // Upstream `dotaoss_core` currently keeps these 2 standalone passive unique talents on the
     // talent block without imported `AbilityData` rows (see `dotaoss_core::ability_draft`).
     // Never hardcode per-talent numbers in `gemdota`; pin the exact upstream gap set so any
     // regression fails immediately and upstream fixes surface as an unexpected pass to remove!
     const UPSTREAM_DOTAOSS_CORE_TALENT_GAP: &[&str] = &[
         "special_bonus_unique_beastmaster_5",
         "special_bonus_unique_beastmaster_6",
-        "special_bonus_unique_faceless_void_4",
     ];
     let mut upstream_gap_seen = Vec::new();
     for entry in entries {

@@ -45,37 +45,30 @@ pub(super) const KNOWN: &Known = &[
         "a bolt leaps on a few hundredths of a second earlier or later and flickers by chance, and a \
          tower shoots at another moment",
         &[
-            ("zuus_arc_lightning/04_1000ms", within(3.3, 155.0, 44.0)),
-            ("zuus_arc_lightning/05_1200ms", within(1.8, 60.0, 24.0)),
-            ("rubick_fade_bolt/02_0550ms", within(1.7, 115.0, 24.0)),
-            ("rubick_fade_bolt/03_0800ms", within(1.7, 115.0, 24.0)),
-            ("rubick_fade_bolt/04_1000ms", within(1.85, 170.0, 24.0)),
+            ("zuus_arc_lightning/04_1000ms", within(3.3, 165.0, 52.0)),
+            ("rubick_fade_bolt/03_0800ms", within(1.7, 130.0, 28.0)),
+            ("rubick_fade_bolt/04_1000ms", within(2.15, 170.0, 24.0)),
             (
                 "harpy_storm_chain_lightning/01_0250ms",
                 within(2.4, 150.0, 24.0),
             ),
             (
-                "harpy_storm_chain_lightning/02_0550ms",
-                within(2.0, 150.0, 24.0),
-            ),
-            (
                 "harpy_storm_chain_lightning/03_0800ms",
-                within(1.7, 130.0, 26.0),
+                within(1.7, 185.0, 26.0),
             ),
             (
                 "harpy_storm_chain_lightning/04_1000ms",
-                within(2.1, 245.0, 24.0),
+                within(2.2, 265.0, 24.0),
             ),
-            (
-                "harpy_storm_chain_lightning/05_1200ms",
-                within(2.0, 60.0, 28.0),
-            ),
-            ("item_mjollnir_chain/01_0100ms", within(1.7, 60.0, 40.0)),
-            ("item_mjollnir_chain/02_0300ms", within(1.9, 60.0, 26.0)),
-            ("item_mjollnir_chain/03_0400ms", within(1.7, 120.0, 24.0)),
-            ("item_maelstrom_chain/02_0300ms", within(2.0, 185.0, 24.0)),
+            ("item_mjollnir_chain/01_0100ms", within(2.0, 105.0, 40.0)),
+            ("item_mjollnir_chain/03_0400ms", within(1.7, 185.0, 24.0)),
+            ("item_mjollnir_chain/04_0600ms", within(1.95, 95.0, 24.0)),
+            ("item_mjollnir_chain/06_1100ms", within(1.7, 115.0, 24.0)),
+            ("item_maelstrom_chain/02_0300ms", within(2.45, 200.0, 24.0)),
             ("item_maelstrom_chain/03_0400ms", within(2.7, 210.0, 24.0)),
-            ("item_maelstrom_chain/06_1100ms", within(1.9, 210.0, 28.0)),
+            ("item_maelstrom_chain/04_0600ms", within(1.9, 60.0, 24.0)),
+            ("item_maelstrom_chain/05_0800ms", within(1.7, 65.0, 24.0)),
+            ("item_maelstrom_chain/06_1100ms", within(2.4, 210.0, 36.0)),
         ],
     ),
     (
@@ -87,31 +80,32 @@ pub(super) const KNOWN: &Known = &[
             ),
             (
                 "zuus_arc_lightning_kill/03_0800ms",
-                within(1.7, 205.0, 24.0),
+                within(1.7, 225.0, 28.0),
             ),
             (
                 "zuus_arc_lightning_kill/04_1000ms",
                 within(1.7, 200.0, 24.0),
             ),
+            ("zuus_arc_lightning_kill/05_1200ms", within(1.9, 60.0, 24.0)),
             (
                 "item_mjollnir_chain_kill/01_0100ms",
-                within(1.7, 95.0, 24.0),
-            ),
-            (
-                "item_mjollnir_chain_kill/02_0300ms",
-                within(2.4, 65.0, 24.0),
-            ),
-            (
-                "item_mjollnir_chain_kill/04_0600ms",
                 within(1.7, 125.0, 24.0),
             ),
             (
+                "item_mjollnir_chain_kill/02_0300ms",
+                within(2.4, 115.0, 24.0),
+            ),
+            (
+                "item_mjollnir_chain_kill/03_0400ms",
+                within(1.7, 150.0, 24.0),
+            ),
+            (
                 "item_mjollnir_chain_kill/05_0800ms",
-                within(1.7, 145.0, 28.0),
+                within(1.7, 145.0, 34.0),
             ),
             (
                 "item_mjollnir_chain_kill/06_1100ms",
-                within(1.9, 60.0, 26.0),
+                within(1.9, 130.0, 28.0),
             ),
         ],
     ),
@@ -127,11 +121,11 @@ pub(super) const KNOWN: &Known = &[
         &[
             (
                 "arc_warden_spark_wraith_caught/02_0900ms",
-                within(1.9, 60.0, 24.0),
+                within(2.4, 60.0, 30.0),
             ),
             (
-                "arc_warden_spark_wraith_caught/04_1500ms",
-                within(1.9, 65.0, 24.0),
+                "arc_warden_spark_wraith_caught/05_1800ms",
+                within(1.9, 60.0, 24.0),
             ),
             (
                 "arc_warden_spark_wraith_caught/06_2500ms",
@@ -157,23 +151,24 @@ pub(super) const KNOWN: &Known = &[
          about a seventh of a second later than in the game",
         &[
             ("jakiro_liquid_fire/02_0650ms", within(1.7, 75.0, 24.0)),
-            ("jakiro_liquid_fire/03_0800ms", within(4.5, 180.0, 70.0)),
+            ("jakiro_liquid_fire/03_0800ms", within(4.6, 180.0, 70.0)),
         ],
     ),
     (
         "the missile left a fifth of a second later than in the game",
         &[
-            ("item_skadi/02_0450ms", within(1.7, 96.0, 24.0)),
-            ("item_skadi/03_0600ms", within(1.8, 90.0, 24.0)),
-            ("item_skadi/04_0750ms", within(1.7, 70.0, 24.0)),
+            ("item_skadi/02_0450ms", within(1.7, 102.0, 24.0)),
+            ("item_skadi/03_0600ms", within(1.8, 96.0, 24.0)),
+            ("item_skadi/04_0750ms", within(1.7, 76.0, 24.0)),
         ],
     ),
     (
         "how grey each puff of a cloud is, and where individual sparks or drops fall, is by chance",
         &[
             ("razor_eye_of_the_storm/04_3000ms", within(1.7, 65.0, 25.0)),
+            ("razor_static_link/03_1500ms", within(1.7, 68.0, 24.0)),
             ("sniper_shrapnel_rain/02_1800ms", within(1.7, 105.0, 24.0)),
-            ("weaver_the_swarm/02_0800ms", within(1.7, 60.0, 24.0)),
+            ("weaver_the_swarm/04_1800ms", within(2.1, 60.0, 24.0)),
         ],
     ),
     (

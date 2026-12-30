@@ -2441,13 +2441,6 @@ fn fx_mechanisms_match_build_7029_changes() {
     let game = table(include_str!("fx_mechanisms_change.tsv"));
     const KNOWN: &Known = &[
         (
-            "sim projects one modifier per learned element rather than the active orb ring (DOTAOSS-NEEDS); orbiting attach_orb1..3 plus EMP detonation slightly exceeds 5/3 changed area while centroid, spread and colour match",
-            &[(
-                "invoker_emp/02_3050ms",
-                within(1.72, USUAL.place, USUAL.colour),
-            )],
-        ),
-        (
             "falling Firestorm meteors extend slightly higher vertically on build 7029",
             &[("underlord_firestorm/02_1600ms", within(1.75, 80.0, 26.0))],
         ),

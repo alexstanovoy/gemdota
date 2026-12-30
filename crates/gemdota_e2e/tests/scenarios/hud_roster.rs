@@ -205,7 +205,6 @@ fn every_talent_of_every_hero_is_told() {
             vec![
                 "special_bonus_unique_beastmaster_5",
                 "special_bonus_unique_beastmaster_6",
-                "special_bonus_unique_faceless_void_4",
             ],
         ),
     );

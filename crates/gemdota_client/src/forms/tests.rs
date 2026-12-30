@@ -251,8 +251,7 @@ fn an_innate_ability_shows_its_form_whether_it_is_told_or_not() {
     assert_eq!(at(None, &vec![], true), None);
 }
 
-/// Of some abilities only the hero tells that it is born with them. Invoker's kit does not list
-/// the one he has, which is Invoke.
+/// Of some abilities only the hero tells that it is born with them.
 #[test]
 fn every_hero_shows_the_form_its_innate_gives() {
     let shows = |hero: &dotaoss_core::HeroDef, innate: &AbilityId| {
@@ -286,7 +285,7 @@ fn every_hero_shows_the_form_its_innate_gives() {
         !dealt.any(|innate| shows(hero, innate))
     });
     let names = without.filter_map(|hero| Some(hero.key.rsplit_once("_hero_")?.1));
-    assert_eq!(names.collect::<Vec<_>>(), ["invoker"]);
+    assert_eq!(names.collect::<Vec<_>>(), Vec::<&str>::new());
 }
 
 #[test]

@@ -4566,8 +4566,8 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 .expect("Radiant Mid T1 tower");
 
             let sf_pos = Vec2::from_ints(t1_x + 40, t1_y - 180);
-            let lina_pos = Vec2::from_ints(t1_x + 210, t1_y + 160);
-            focus_xy = [t1_x + 110, t1_y + 20];
+            let lina_pos = Vec2::from_ints(t1_x + 280, t1_y + 210);
+            focus_xy = [t1_x + 130, t1_y + 30];
 
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 7 })));
@@ -4596,7 +4596,7 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                 rs,
                 Action::Setup(Cheat::CreateCreeps {
                     enemy: true,
-                    at: Vec2::from_ints(t1_x + 270, t1_y + 230),
+                    at: Vec2::from_ints(t1_x + 330, t1_y + 270),
                 }),
             ));
             for _ in 0..3 {
@@ -4671,7 +4671,7 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
 
             projectiles_tick = selection_tick + 15;
             let mut best_score = 0usize;
-            for _ in 0..55 {
+            for _ in 0..90 {
                 crate::Client::step(&mut radiant, &mut dire);
                 let snap = radiant.frame().snapshot();
                 let auto_projs: Vec<_> = snap
@@ -4692,7 +4692,12 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
                     };
                     distinct_models.insert(tag);
                 }
-                let score = distinct_models.len() * 16 + auto_projs.len();
+                let has_all_three = distinct_models.contains(&1)
+                    && distinct_models.contains(&2)
+                    && distinct_models.contains(&3);
+                let score = usize::from(has_all_three) * 256
+                    + distinct_models.len() * 16
+                    + auto_projs.len();
                 if score > best_score {
                     best_score = score;
                     projectiles_tick = radiant.frame().header().tick;

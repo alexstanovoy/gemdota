@@ -456,9 +456,14 @@ impl Missile<'_> {
     fn thrown(&self, since: Option<i64>, definition: &SystemDefinition) -> Option<Homing> {
         let sighting = self.sight(None)?;
         let thrower = self.thrower().filter(|unit| {
+            let hand_offset = if self.is_attack {
+                self.definition(unit).map_or(0.0, |def| def.bound as f32)
+            } else {
+                0.0
+            };
             let flown = (sighting.missile - ground_plane(unit.observation().pos)).length();
             let most = since.map_or(f32::MAX, |micros| {
-                sighting.speed * (micros as f32 / 1_000_000.0 + self.interval())
+                hand_offset + sighting.speed * (micros as f32 / 1_000_000.0 + self.interval())
             });
             flown <= most
         });
@@ -516,8 +521,18 @@ impl Missile<'_> {
             .or_else(|| known.map(Flight::speed))
             .or_else(|| self.thrower_speed())?;
         let target = self.missile.target.and_then(|id| frame.unit(id));
-        let (target, landing, reach) = if let Some(unit) = &target {
-            (drawn_at(unit), self.figures.hit(unit), self.reach(unit))
+        let (target, landing, reach, strike_radius) = if let Some(unit) = &target {
+            let strike_radius = if self.is_attack {
+                self.definition(unit).map_or(0.0, |def| def.bound as f32)
+            } else {
+                0.0
+            };
+            (
+                drawn_at(unit),
+                self.figures.hit(unit),
+                self.reach(unit),
+                strike_radius,
+            )
         } else {
             // It homes on something out of sight. Follow it straight ahead, level.
             let rotation = facing_quat(self.missile.facing);
@@ -527,10 +542,10 @@ impl Missile<'_> {
                 |flight| flight.body().z,
             );
             let position = ahead.extend(height);
-            (ahead, AttachmentPose { position, rotation }, 0.0)
+            (ahead, AttachmentPose { position, rotation }, 0.0, 0.0)
         };
         // One there is no next for lands before the next snapshot, if it can.
-        let lands = (target - start).length() <= speed * self.interval() * 1.01;
+        let lands = (target - start).length() <= strike_radius + speed * self.interval() * 1.01;
         let landing_now = || lands.then(|| start.lerp(target, course.into / self.interval()));
         let missile = self.between().or_else(landing_now).unwrap_or(start);
         Some(Sighting {
@@ -539,6 +554,7 @@ impl Missile<'_> {
             target,
             landing,
             reach,
+            strike_radius,
             speed,
         })
     }

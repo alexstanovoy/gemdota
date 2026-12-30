@@ -1123,7 +1123,7 @@ impl Tick<'_> {
             let Loop::Zone(_, ability) = loop_key else {
                 continue;
             };
-            let Some(hook) = self.desk.ability(ability, Trigger::ZoneStart) else {
+            let Some(hook) = self.desk.zone(ability) else {
                 continue;
             };
             let origins = self.spot(sound_at);

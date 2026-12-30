@@ -416,8 +416,13 @@ fn record(
         let mm_slot = slot_of(&mut vs, SlotId::of::<0>(), "vengefulspirit_magic_missile");
         let totem_slot = slot_of(&mut es, SlotId::of::<1>(), "earthshaker_enchant_totem");
         let leap_dest = [base[0] + 640, base[1] + 240];
-        // Start ES's 0.69s Enchant Totem windup first, then fire Venge's 0.3s Magic Missile 12
-        // ticks later so the missile launches right as ES rockets skyward!
+        // Start Venge's 0.3s Magic Missile cast point first, then launch ES's zero-cast-point
+        // Scepter Enchant Totem leap 6 ticks later so the missile launches right as ES rockets
+        // skyward and climbs while ES ascends to peak height!
+        order(&mut vs, Action::Cast(mm_slot, Target::Unit(es_id)));
+        for _ in 0..6 {
+            Client::step(&mut vs, &mut es);
+        }
         order(
             &mut es,
             Action::Cast(
@@ -425,10 +430,6 @@ fn record(
                 Target::Pos(Vec2::from_ints(leap_dest[0], leap_dest[1])),
             ),
         );
-        for _ in 0..12 {
-            Client::step(&mut vs, &mut es);
-        }
-        order(&mut vs, Action::Cast(mm_slot, Target::Unit(es_id)));
         let mut best_mid: Option<(i32, u32)> = None;
         for _ in 0..55 {
             Client::step(&mut vs, &mut es);

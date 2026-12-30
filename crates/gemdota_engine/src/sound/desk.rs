@@ -212,6 +212,19 @@ impl Desk {
         }
     }
 
+    /// Whether this ability's lasting loop is driven by a cast-time `rolls:` course rather than
+    /// a projected ground zone or projectile.
+    fn has_rolling_course(&self, id: AbilityId) -> bool {
+        self.sequels(id).iter().any(|later| !later.stays())
+    }
+
+    /// What is heard for as long as this ground zone stands.
+    pub fn zone(&self, id: AbilityId) -> Option<HookId> {
+        (!self.has_rolling_course(id))
+            .then(|| self.ability(id, Trigger::ZoneStart))
+            .flatten()
+    }
+
     /// What is heard for as long as this very effect lasts.
     pub fn effect(&self, effect: &EffectView) -> Option<HookId> {
         self.inflictor(effect.inflictor?, *self.effects.get(&effect.id)?)
@@ -219,6 +232,10 @@ impl Desk {
 
     /// What is heard for as long as this missile flies.
     pub fn flight(&self, missile: &ProjectileView) -> Option<HookId> {
-        self.inflictor(missile.inflictor?, Trigger::ZoneStart)
+        let inflictor = missile.inflictor?;
+        if matches!(inflictor, Inflictor::Ability(id) if self.has_rolling_course(id)) {
+            return None;
+        }
+        self.inflictor(inflictor, Trigger::ZoneStart)
     }
 }

@@ -573,8 +573,7 @@ fn the_talents_of_faceless_void_are_all_told() {
     talents.sort();
     let mut wanted = [
         "+125 Chronosphere AoE",
-        // Dota says `+20% Backtrack Chance`. The rules have no number for it.
-        "Backtrack Chance",
+        "+20% Backtrack Chance",
         "-1s Time Walk Cooldown",
         "+80 Attack Speed during Chronosphere",
         "+125 Time Walk Range",

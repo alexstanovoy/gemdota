@@ -99,11 +99,14 @@ const KNOWN: &Known = &[
         ],
     ),
     (
-        "the scripts say 1200 units a second, but the front of the game's wave starts a radius ahead \
-         and goes faster, so here the fire is older once it has come as far",
+        "the scripts say 1200 units a second, and the expanding-cone centre advances faster to \
+         clear the starting radius across full distance, so the wave leads and fades earlier",
         &[
-            ("lina_dragon_slave/02_0600ms", within(1.7, 70.0, 24.0)),
-            ("lina_dragon_slave/06_1300ms", within(1.7, 60.0, 27.0)),
+            ("lina_dragon_slave/02_0600ms", within(1.7, 150.0, 24.0)),
+            ("lina_dragon_slave/03_0750ms", within(1.7, 110.0, 24.0)),
+            ("lina_dragon_slave/04_0900ms", within(1.7, 140.0, 24.0)),
+            ("lina_dragon_slave/05_1100ms", within(1.7, 60.0, 38.0)),
+            ("lina_dragon_slave/06_1300ms", within(1.7, 60.0, 50.0)),
         ],
     ),
 ];
