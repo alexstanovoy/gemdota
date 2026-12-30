@@ -135,8 +135,9 @@ fn fan(radius: i32, millidegrees: i64) -> [i32; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::aim::aim_value, *};
     use crate::values::Growth;
+    use dotaoss_core::AoeBonus;
     use dotaoss_proto::{AbilityId, Fixed, Inflictor};
 
     const FROM: [i32; 2] = [4_000, 4_000];
@@ -152,6 +153,24 @@ mod tests {
     /// What is shown for an ability at its highest level with the cursor so far to the east.
     fn shown(key: &str, range: i32, cursor: i32) -> Vec<AimShape> {
         shown_with(0, key, range, cursor)
+    }
+
+    /// What is shown for an ability or item under live `growth` (including carried AoE widening).
+    fn shown_grown(growth: Growth, key: &str, range: i32, cursor: i32) -> Vec<AimShape> {
+        let of = inflictor_of(key);
+        let figures = Figures {
+            range,
+            attack: 625,
+            value: |name: &str| aim_value(growth, of, Some(4), name),
+        };
+        let [x, y] = FROM;
+        let hand = Hand {
+            caster: Vec2::from_ints(x, y),
+            facing: Angle::from_brads(0x4000),
+            cursor: Vec2::from_ints(x + cursor, y),
+            unit: Some(Vec2::from_ints(x + cursor, y + 90)),
+        };
+        figures.shapes(key, hand)
     }
 
     /// With `more` than each value of its script says.
@@ -304,9 +323,32 @@ mod tests {
             shown("item_meteor_hammer", 600, 500),
             [AimShape::Area { at, radius: 400 }]
         );
+        let gungir = dotaoss_core::item_by_key("item_gungir").expect("item_gungir");
+        let gungir_bonus = dotaoss_core::item_def(gungir)
+            .expect("item_gungir def")
+            .carried
+            .aoe_bonus;
+        let carrying_gungir = Growth {
+            aoe: AoeBonus {
+                units: gungir_bonus,
+                ..AoeBonus::default()
+            },
+            ..Growth::default()
+        };
         assert_eq!(
-            shown("item_gungir", 1100, 500),
+            shown_grown(carrying_gungir, "item_gungir", 1100, 500),
             [AimShape::Area { at, radius: 400 }]
+        );
+        let extra_aoe = Growth {
+            aoe: AoeBonus {
+                units: gungir_bonus + 75,
+                ..AoeBonus::default()
+            },
+            ..Growth::default()
+        };
+        assert_eq!(
+            shown_grown(extra_aoe, "item_gungir", 1100, 500),
+            [AimShape::Area { at, radius: 475 }]
         );
         assert_eq!(
             shown("item_blood_grenade", 900, 500),

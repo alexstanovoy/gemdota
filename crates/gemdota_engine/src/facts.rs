@@ -363,8 +363,12 @@ mod tests {
         }
     }
 
-    /// Exhaustive discriminant helper: adding a new `EventKind` fails to compile here until a
-    /// matching test case is added to [`all_35_event_cases`].
+    /// Total number of `EventKind` variants mapped by [`variant_index`]; update alongside the
+    /// match whenever a variant is added so the coverage test requires a matching case.
+    const EVENT_KIND_COUNT: usize = 35;
+
+    /// Exhaustive discriminant helper: adding a new `EventKind` fails to compile here until it
+    /// receives an index, [`EVENT_KIND_COUNT`] is bumped, and a matching case is added to the test.
     fn variant_index(event: &EventKind) -> usize {
         use EventKind as E;
         match event {
@@ -746,6 +750,10 @@ mod tests {
         for (event, expected) in &cases {
             let idx = variant_index(event);
             assert!(
+                idx < EVENT_KIND_COUNT,
+                "EventKind index {idx} exceeds EVENT_KIND_COUNT ({EVENT_KIND_COUNT})"
+            );
+            assert!(
                 seen.insert(idx),
                 "duplicate EventKind test case index {idx}"
             );
@@ -755,7 +763,11 @@ mod tests {
                 "CueSubject mismatch for EventKind index {idx}: {event:?}"
             );
         }
-        assert_eq!(seen.len(), 35, "expected all 35 EventKind variants covered");
+        assert_eq!(
+            seen.len(),
+            EVENT_KIND_COUNT,
+            "expected all {EVENT_KIND_COUNT} EventKind variants covered"
+        );
     }
 
     #[test]

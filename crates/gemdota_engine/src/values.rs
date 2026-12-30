@@ -376,6 +376,10 @@ fn item_area_data(item: ItemId) -> Option<&'static ItemData> {
     Some(AREA_ITEMS[idx])
 }
 
+/// Item area fields belonging to passive auras or cleave rather than active casts, gated by
+/// `item_passive_read`. Drum of Endurance, Boots of Bearing, Crella's Crozier, and Gem passive
+/// `radius` fields are plain-named `radius` and therefore widen here; none are read by any FX or
+/// aim row today.
 fn is_passive_item_area(name: &str) -> bool {
     matches!(
         name,

@@ -329,22 +329,30 @@ struct Aimed {
     attack: i32,
 }
 
+/// Evaluates a script value for aim preview, applying carried AoE widening to area-marked fields.
+pub(super) fn aim_value(
+    growth: Growth,
+    of: Inflictor,
+    level: Option<u8>,
+    key: &str,
+) -> Option<Dec> {
+    if Growth::is_area(of, key) && growth.aoe != AoeBonus::default() {
+        let wide = growth.width(of, key, level)?;
+        Some(Dec(
+            ((i64::from(wide.raw) * DEC_ONE) >> Fixed::FRAC_BITS) as i32
+        ))
+    } else {
+        growth.value(of, key, level)
+    }
+}
+
 impl Aimed {
     fn figures(&self) -> Figures<impl Fn(&str) -> Option<Dec>> {
         let (of, level, growth) = (self.of, self.level, self.growth);
         Figures {
             range: self.range,
             attack: self.attack,
-            value: move |key: &str| {
-                if Growth::is_area(of, key) && growth.aoe != AoeBonus::default() {
-                    let wide = growth.width(of, key, level)?;
-                    Some(Dec(
-                        ((i64::from(wide.raw) * DEC_ONE) >> Fixed::FRAC_BITS) as i32
-                    ))
-                } else {
-                    growth.value(of, key, level)
-                }
-            },
+            value: move |key: &str| aim_value(growth, of, level, key),
         }
     }
 }

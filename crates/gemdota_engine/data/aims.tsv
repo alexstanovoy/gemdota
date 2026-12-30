@@ -48,7 +48,7 @@ area	item_blood_grenade	$radius
 area	item_bloodslinger	$radius
 area	item_fallen_sky	$impact_radius
 area	item_gem	$active_radius
-area	item_gungir	$radius_tooltip
+area	item_gungir	$radius
 area	item_heavy_blade	$radius
 area	item_meteor_hammer	$impact_radius
 area	item_roshans_banner	$radius

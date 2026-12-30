@@ -573,3 +573,49 @@ fn aoe_bonus_widens_gem_aim_circle_to_match_growth() {
         ),
     );
 }
+
+#[test]
+fn carried_gleipnir_aim_circle_matches_strike_radius_without_double_bonus() {
+    let _gpu = gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_obsidian_destroyer");
+    let gungir = dotaoss_core::item_by_key("item_gungir").expect("item_gungir");
+    let bonus = dotaoss_core::item_def(gungir)
+        .expect("def")
+        .carried
+        .aoe_bonus;
+    let [_, caster] = aim_places();
+    let [x, y] = AIMED_AT[0];
+    let center = caster + Vec2::from_ints(x, y);
+    let ring_angles = [150.0, 180.0, 210.0];
+
+    screen.act(Action::Setup(Cheat::Item { item: gungir }));
+    let aimed = aim_key_pair(&mut screen, "KeyZ", center);
+    let snap = screen.presenter.match_snapshot(at(screen.now));
+    let frame = snap.frame.as_ref().expect("match frame");
+    let od = frame
+        .units()
+        .find(|u| u.observation().hero == Some(HeroId::OBSIDIAN_DESTROYER))
+        .expect("obsidian destroyer");
+    let growth_radius = frame
+        .growth(od.observation().id)
+        .width(dotaoss_proto::Inflictor::Item(gungir), "radius", Some(1))
+        .expect("gleipnir radius")
+        .to_int();
+
+    let ring_at_400 = eclipse_ring_matches(&screen, &aimed, center, 400.0, &ring_angles, true);
+    let nothing_at_460 = eclipse_ring_matches(
+        &screen,
+        &aimed,
+        center,
+        (400 + bonus) as f32,
+        &ring_angles,
+        false,
+    );
+    expect(
+        (bonus, growth_radius, ring_at_400, nothing_at_460),
+        Expected::contract(
+            "carried Gleipnir widens its base radius once to 400 and renders its aim ring at 400 with nothing at 460",
+            (60, 400, true, true),
+        ),
+    );
+}
