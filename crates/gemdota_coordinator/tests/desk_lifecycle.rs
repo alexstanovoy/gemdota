@@ -48,10 +48,15 @@ fn dial() -> Dial {
 }
 
 fn target(kind: &'static Descriptor) -> Target {
+    target_for(kind, Some("june"), "June")
+}
+
+fn target_for(kind: &'static Descriptor, login: Option<&str>, nickname: &str) -> Target {
     Target {
         kind,
         address: "a.example.org".into(),
-        nickname: "June".into(),
+        login: login.map(str::to_owned),
+        nickname: nickname.into(),
     }
 }
 
@@ -429,4 +434,137 @@ fn a_stopped_primary_slot_reopens_on_a_new_player_request() {
             result: Ok(Answer::Done),
         }]
     );
+}
+
+#[test]
+fn a_ban_told_with_a_failed_receive_ends_once_and_is_not_redialed() {
+    let (mut desk, handle, l) = one(None);
+    handle.push_event(Event::Ended(FaultKind::Banned.into()));
+    handle.fail_next_receive(FaultKind::Unreachable.into());
+    desk.message(secs(1), l, b"x");
+    let ended = events(&mut desk);
+    for s in 2..600 {
+        desk.step(secs(s));
+    }
+    let redials = std::iter::from_fn(|| desk.next_errand())
+        .filter(|e| matches!(e, Errand::Dial { .. }))
+        .count();
+    assert_eq!(
+        (ended, redials),
+        (vec![Event::Ended(FaultKind::Banned.into())], 0)
+    );
+}
+
+#[test]
+fn a_login_on_the_side_connection_hands_its_session_over() {
+    let (ca, _a) = Scripted::new(&A);
+    let (cb, hb) = Scripted::new(&B);
+    let mut desk = Desk::new(vec![Box::new(ca), Box::new(cb.with_dial(dial()))]);
+    desk.turn_to(Duration::ZERO, target(&A), None);
+    let asked = desk.ask_at(
+        secs(1),
+        target(&B),
+        Command::LogIn {
+            login: "june".into(),
+            password: Secret::new("p".into()),
+        },
+    );
+    let side = link(&mut desk);
+    hb.push_event(logged_in());
+    hb.push_event(Event::Answered {
+        request: asked,
+        result: Ok(Answer::Done),
+    });
+    desk.message(secs(2), side, b"x");
+    let seen = events(&mut desk);
+    assert!(
+        seen.iter().any(|e| matches!(e, Event::LoggedIn { .. })),
+        "the caller sees only {seen:?}"
+    );
+    assert!(
+        seen.contains(&Event::Answered {
+            request: asked,
+            result: Ok(Answer::Done),
+        }),
+        "the login answer must also arrive: {seen:?}"
+    );
+    assert_eq!(desk.next_errand(), Some(Errand::HangUp(side)));
+
+    // An unsolicited LoggedIn on a non-auth side command must still be blocked.
+    let logout = desk.ask_at(secs(3), target(&B), Command::LogOut);
+    let side2 = link(&mut desk);
+    hb.push_event(logged_in());
+    hb.push_event(Event::Answered {
+        request: logout,
+        result: Ok(Answer::Done),
+    });
+    desk.message(secs(4), side2, b"y");
+    let seen2 = events(&mut desk);
+    assert_eq!(
+        seen2,
+        vec![Event::Answered {
+            request: logout,
+            result: Ok(Answer::Done),
+        }]
+    );
+}
+
+#[test]
+fn backoff_grows_when_a_service_resumes_and_then_drops() {
+    let (mut desk, handle, mut l) = one(Some(Secret::new("saved".into())));
+    let mut now = secs(0);
+    let mut waits = Vec::new();
+    for _ in 0..6 {
+        handle.push_event(welcome());
+        handle.push_event(logged_in());
+        desk.message(now, l, b"x");
+        desk.closed(now, l, LinkEnd::Closed);
+        let from = now;
+        loop {
+            now += Duration::from_millis(50);
+            desk.step(now);
+            if let Some(Errand::Dial { link, .. }) = desk.next_errand() {
+                l = link;
+                break;
+            }
+        }
+        waits.push((now - from).as_millis());
+    }
+    assert!(waits[5] > 4 * waits[0], "waits stay flat: {waits:?}");
+}
+
+#[test]
+fn same_service_with_different_login_routes_to_side_connection() {
+    let (connector, handle) = Scripted::new(&A);
+    let mut desk = Desk::new(vec![Box::new(connector.with_dial(dial()))]);
+    desk.turn_to(
+        Duration::ZERO,
+        target_for(&A, Some("midnight_01"), "Midnight"),
+        None,
+    );
+    let primary = link(&mut desk);
+
+    let side_req = desk.ask_at(
+        secs(1),
+        target_for(&A, Some("june_02"), "June"),
+        Command::ChangeNickname("Night_Owl".into()),
+    );
+    let side = link(&mut desk);
+    assert_ne!(side, primary);
+    let recorded = handle.take_recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].nickname, "June");
+    assert_eq!(recorded[0].request, side_req);
+
+    // Same login targets the primary connection without opening a new link.
+    let primary_req = desk.ask_at(
+        secs(2),
+        target_for(&A, Some("midnight_01"), "Midnight"),
+        Command::ChangeNickname("Midnight_Renamed".into()),
+    );
+    assert_eq!(desk.next_errand(), None);
+    let recorded_primary = handle.take_recorded();
+    assert_eq!(recorded_primary.len(), 1);
+    assert_eq!(recorded_primary[0].nickname, "Midnight");
+    assert_eq!(recorded_primary[0].request, primary_req);
 }

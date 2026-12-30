@@ -481,9 +481,13 @@ impl MenuStage {
 
     /// Advances coordinator reconnect timers and polls active coordinator sessions.
     pub(crate) fn step_coordinator(&mut self, at: Instant) -> DashboardOutcome {
-        self.sync_primary_target(at);
+        let mut outcome = self.sync_primary_target(at);
         self.desk.step(at_duration(at));
-        self.pump_coordinator()
+        let next = self.pump_coordinator();
+        if !matches!(next, DashboardOutcome::None) {
+            outcome = next;
+        }
+        outcome
     }
 
     /// Delivers one binary frame from a host-managed coordinator socket.
@@ -516,18 +520,28 @@ impl MenuStage {
     pub(super) fn submit_account_command(
         &mut self,
         at: Instant,
-        service: usize,
+        is_active_profile: bool,
         target: Target,
         command: Command,
     ) -> DashboardOutcome {
-        let request = if service == self.accounts.profile().service {
-            self.sync_primary_target(at);
+        let mut outcome = self.sync_primary_target(at);
+        let matches_primary = is_active_profile
+            && self.active_target.as_ref().is_some_and(|current| {
+                current.kind.id == target.kind.id
+                    && current.address == target.address
+                    && current.login == target.login
+            });
+        let request = if matches_primary {
             self.desk.ask(at_duration(at), command)
         } else {
             self.desk.ask_at(at_duration(at), target, command)
         };
         self.account_requests.insert(request);
-        self.pump_coordinator()
+        let next = self.pump_coordinator();
+        if !matches!(next, DashboardOutcome::None) {
+            outcome = next;
+        }
+        outcome
     }
 
     /// Cancels any active matchmaking search on the coordinator and pumps immediate replies.
@@ -550,21 +564,31 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
-    fn sync_primary_target(&mut self, at: Instant) {
+    pub(super) fn sync_primary_target(&mut self, at: Instant) -> DashboardOutcome {
         let service = self.accounts.service();
-        let nickname = self.accounts.profile().nickname.as_str();
+        let profile = self.accounts.profile();
+        let nickname = profile.nickname.as_str();
+        let login = (!profile.login.is_empty()).then_some(profile.login.as_str());
         let same_endpoint = self.active_target.as_ref().is_some_and(|current| {
-            current.kind.id == service.kind.id && current.address == service.address
+            current.kind.id == service.kind.id
+                && current.address == service.address
+                && current.login.as_deref() == login
         });
         if !same_endpoint {
             let wanted = Target {
                 kind: service.kind,
                 address: service.address.clone(),
+                login: login.map(str::to_owned),
                 nickname: nickname.to_owned(),
             };
+            let mut outcome = self.stop_searching(at);
             self.active_target = Some(wanted.clone());
             self.desk.turn_to(at_duration(at), wanted, None);
-            return;
+            let next = self.pump_coordinator();
+            if !matches!(next, DashboardOutcome::None) {
+                outcome = next;
+            }
+            return outcome;
         }
         if let Some(current) = &mut self.active_target
             && current.nickname != nickname
@@ -573,6 +597,7 @@ impl MenuStage {
             current.nickname.push_str(nickname);
             self.desk.set_nickname(nickname);
         }
+        DashboardOutcome::None
     }
 
     fn pump_coordinator(&mut self) -> DashboardOutcome {
@@ -617,7 +642,7 @@ impl MenuStage {
                 Event::Ended(fault) => {
                     if self.searching.take().is_some() {
                         self.search_request = None;
-                        self.set_notice_of(fault_notice_token(fault.kind));
+                        self.set_notice_of(ended_notice_token(fault.kind));
                     }
                     self.bump_dashboard_revision();
                 }
@@ -709,10 +734,18 @@ const fn queue_of(card: QueueCard) -> CoordinatorQueue {
     }
 }
 
+const fn ended_notice_token(kind: FaultKind) -> &'static str {
+    match kind {
+        FaultKind::Unreachable => "DotaOSS_Services_ConnectionLost",
+        other => fault_notice_token(other),
+    }
+}
+
 const fn fault_notice_token(kind: FaultKind) -> &'static str {
     match kind {
         FaultKind::BadAddress => "DotaOSS_Services_BadAddress",
-        FaultKind::Unreachable => "DotaOSS_Accounts_Unreachable",
+        FaultKind::Unavailable => "DotaOSS_Accounts_Unreachable",
+        FaultKind::Unreachable => "DotaOSS_Services_Unreachable",
         FaultKind::NotTrusted => "DotaOSS_Services_NotTrusted",
         FaultKind::NotThisService => "DotaOSS_Services_NotThisService",
         FaultKind::ServiceIsNewer => "DotaOSS_Services_Newer",
@@ -2709,14 +2742,17 @@ impl MenuStage {
                     }
                     return Ok(DashboardOutcome::None);
                 }
+                self.status_message = None;
+                self.status_is_error = false;
+                let sync_out = self.sync_primary_target(at);
+                if !matches!(sync_out, DashboardOutcome::None) {
+                    return Ok(sync_out);
+                }
                 self.searching = Some(Search {
                     card,
                     allows_bots: self.allow_bots[card.index()],
                     since: at,
                 });
-                self.status_message = None;
-                self.status_is_error = false;
-                self.sync_primary_target(at);
                 let request = self.desk.ask(
                     at_duration(at),
                     Command::Search {

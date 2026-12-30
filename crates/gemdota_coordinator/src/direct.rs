@@ -98,7 +98,7 @@ impl Coordinator for DirectSession {
 /// Connector for a recognized service type whose transport client is not linked into this build.
 ///
 /// Allows existing saved account files for that service type to load and round-trip
-/// cleanly while honestly reporting [`FaultKind::Unreachable`] whenever the player
+/// cleanly while honestly reporting [`FaultKind::Unavailable`] whenever the player
 /// tries to contact the service.
 pub struct Unavailable(pub &'static Descriptor);
 
@@ -108,7 +108,7 @@ impl Connector for Unavailable {
     }
 
     fn open(&self, _address: &str, _nickname: &str) -> Result<Opened, Fault> {
-        Err(FaultKind::Unreachable.into())
+        Err(FaultKind::Unavailable.into())
     }
 }
 
@@ -220,12 +220,12 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_connector_honestly_reports_unreachable() {
+    fn unavailable_connector_honestly_reports_unavailable() {
         let connector = Unavailable(&PLAIN);
         assert_eq!(connector.descriptor().id, "dotaoss");
         assert_eq!(
             connector.open("play.example.org", "June").err(),
-            Some(FaultKind::Unreachable.into())
+            Some(FaultKind::Unavailable.into())
         );
     }
 }

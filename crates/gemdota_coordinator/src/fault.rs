@@ -51,6 +51,7 @@ impl std::error::Error for Fault {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FaultKind {
     BadAddress,
+    Unavailable,
     Unreachable,
     NotTrusted,
     NotThisService,
@@ -84,6 +85,7 @@ impl FaultKind {
         matches!(
             self,
             Self::BadAddress
+                | Self::Unavailable
                 | Self::NotTrusted
                 | Self::NotThisService
                 | Self::ServiceIsNewer

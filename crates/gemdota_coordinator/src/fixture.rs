@@ -283,6 +283,7 @@ mod tests {
             Target {
                 kind: &FIXTURE_DESC,
                 address: "play.example.org".into(),
+                login: Some("midnight".into()),
                 nickname: "Midnight".into(),
             },
             None,
@@ -357,6 +358,7 @@ mod tests {
             Target {
                 kind: &FIXTURE_DESC,
                 address: "scripted.example.org".into(),
+                login: Some("midnight".into()),
                 nickname: "Midnight".into(),
             },
             None,

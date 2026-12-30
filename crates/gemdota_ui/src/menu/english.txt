@@ -79,6 +79,8 @@
 "DotaOSS_Accounts_Full" "There is no room for another profile."
 "DotaOSS_Accounts_Only" "Cannot be removed: the only profile"
 "DotaOSS_Accounts_Unreachable" "This build cannot reach services of this type yet. The service was told nothing."
+"DotaOSS_Services_Unreachable" "Could not reach the service."
+"DotaOSS_Services_ConnectionLost" "Connection to the service was lost."
 "DotaOSS_Accounts_NotLoggedIn" "Log in first to do that."
 "DotaOSS_Accounts_BadCredentials" "Wrong login or password."
 "DotaOSS_Accounts_SessionEnded" "Your session ended. Log in again."

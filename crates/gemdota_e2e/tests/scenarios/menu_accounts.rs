@@ -895,13 +895,13 @@ fn an_account_is_asked_for_only_with_what_the_service_takes() {
             ],
         ),
     );
-    handle.queue_reply(Err(FaultKind::Unreachable.into()));
+    handle.queue_reply(Err(FaultKind::Unavailable.into()));
     fill(&mut screen, "PasswordEntry", "correct horse");
     screen.click(&["EnterAccount"], 2);
     let notice = problem(&screen, "AccountsNotice");
     expect(
         notice.is_some_and(|notice| notice.starts_with("This build cannot reach services")),
-        Expected::contract("a service that cannot be reached says so", true),
+        Expected::contract("an unavailable service type says so", true),
     );
     let text = kept(&mut screen).unwrap_or_default();
     expect(

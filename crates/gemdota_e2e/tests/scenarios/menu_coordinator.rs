@@ -675,7 +675,7 @@ fn scripted_coordinator_records_account_commands_and_honors_service_rules() {
     );
 
     type_into(&mut client, &mut clock, "PasswordEntry", "correct horse");
-    handle.queue_reply(Err(FaultKind::Unreachable.into()));
+    handle.queue_reply(Err(FaultKind::Unavailable.into()));
     click_panel_path(&mut client, &mut clock, &["EnterAccount"], 2);
 
     let recorded = handle.take_recorded();
@@ -1018,11 +1018,11 @@ fn a_dropped_queue_is_not_shown_as_searching_for_ever() {
     expect(
         (
             !client.is_menu_searching() || searches > 1,
-            client.menu_status_message().is_some(),
+            client.menu_status_message().map(str::to_owned),
         ),
         Expected::contract(
-            "dropped queue does not stay searching forever after reconnect",
-            (true, true),
+            "dropped queue does not stay searching forever after reconnect and reports connection loss",
+            (true, Some("Connection to the service was lost.".to_owned())),
         ),
     );
 
@@ -1083,6 +1083,11 @@ fn every_endpoint_that_validation_admits_can_be_joined() {
 #[test]
 fn distinct_coordinator_faults_surface_specific_notices() {
     for (fault, expected_notice) in [
+        (
+            FaultKind::Unavailable,
+            "This build cannot reach services of this type yet. The service was told nothing.",
+        ),
+        (FaultKind::Unreachable, "Could not reach the service."),
         (FaultKind::Banned, "This account is banned on this service."),
         (FaultKind::BadCredentials, "Wrong login or password."),
         (FaultKind::LoginTaken, "That login is already taken."),
@@ -1136,6 +1141,226 @@ fn host_supplied_game_transports_filter_match_assignments() {
                         .to_owned(),
                 ),
             ),
+        ),
+    );
+}
+
+/// Two accounts of one player on the same service, the first of which is in use.
+const TWO_ACCOUNTS: &str = "gemdota accounts 1
+service\tdotaoss\tLocal server\t127.0.0.1:7420
+service\tradovid\tHome league\tplay.example.org:7070
+profile\t0\tPlayer\t
+profile\t1\tMidnight\tmidnight_01
+profile\t1\tJune\tjune_02
+active\t1
+";
+
+fn logged_in_as_midnight(doc: u32) -> (PresentationClient, Clock<Manual>, ScriptHandle, LinkId) {
+    let (mut client, mut clock, handle) = league_client(doc, MenuCapabilities::default());
+    expect(
+        client.restore_accounts(TWO_ACCOUNTS),
+        Expected::contract("restore two accounts on the same service", true),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let link = dial_links(&client.drain_host_commands())[0];
+    handle.push_event(Event::LoggedIn {
+        me: Me {
+            player: PlayerId(1),
+            login: "midnight_01".into(),
+            nickname: "Midnight".into(),
+        },
+        session: Secret::new("tok_midnight".into()),
+    });
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"x")
+        .expect("message");
+    click_panel_path(&mut client, &mut clock, &["FriendlistBottom"], 30);
+    click_panel_path(&mut client, &mut clock, &["AccountsTab"], 5);
+    drop(client.drain_host_commands());
+    drop(handle.take_recorded());
+    (client, clock, handle, link)
+}
+
+fn recorded_commands(handle: &ScriptHandle) -> Vec<CoordinatorCommand> {
+    handle
+        .take_recorded()
+        .into_iter()
+        .map(|rec| rec.command)
+        .collect()
+}
+
+fn coordinator_sockets(client: &mut PresentationClient) -> Vec<HostCommand> {
+    client
+        .drain_host_commands()
+        .into_iter()
+        .filter(|cmd| matches!(cmd, HostCommand::HangUp(_) | HostCommand::Dial { .. }))
+        .collect()
+}
+
+#[test]
+fn playing_as_another_account_does_not_search_on_the_first_ones_session() {
+    let (mut client, mut clock, handle, primary) = logged_in_as_midnight(7500);
+    click_panel_path(&mut client, &mut clock, &["Profile2", "Use"], 5);
+    client.set_dashboard_view(DashboardView::Home);
+    for _ in 0..30 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    let sockets = coordinator_sockets(&mut client);
+    let recorded = handle.take_recorded();
+    let hung_up_primary = sockets.contains(&HostCommand::HangUp(primary));
+    let dialed_fresh = sockets
+        .iter()
+        .any(|cmd| matches!(cmd, HostCommand::Dial { link, .. } if *link != primary));
+    let searched_as_june = recorded.iter().any(|rec| {
+        rec.nickname == "June" && matches!(rec.command, CoordinatorCommand::Search { .. })
+    });
+    expect(
+        (hung_up_primary, dialed_fresh, searched_as_june),
+        Expected::contract(
+            "switching to June hangs up Midnight's session, dials a new link, and searches as June",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn renaming_an_idle_account_does_not_rename_the_one_in_use() {
+    let (mut client, mut clock, handle, primary) = logged_in_as_midnight(7510);
+    click_panel_path(&mut client, &mut clock, &["Profile2", "Edit"], 5);
+    type_into(&mut client, &mut clock, "NicknameEntry", "Night_Owl");
+    click_panel_path(&mut client, &mut clock, &["SaveProfile"], 5);
+    let sockets = coordinator_sockets(&mut client);
+    let recorded = handle.take_recorded();
+    let hung_up_primary = sockets.contains(&HostCommand::HangUp(primary));
+    let dialed_side = sockets
+        .iter()
+        .any(|cmd| matches!(cmd, HostCommand::Dial { link, .. } if *link != primary));
+    let sent_on_midnight = recorded.iter().any(|rec| rec.nickname == "Midnight");
+    expect(
+        (hung_up_primary, dialed_side, sent_on_midnight),
+        Expected::contract(
+            "renaming idle June uses a side connection and leaves Midnight's session untouched",
+            (false, true, false),
+        ),
+    );
+}
+
+#[test]
+fn deleting_an_idle_account_does_not_ask_to_delete_the_one_in_use() {
+    let (mut client, mut clock, handle, primary) = logged_in_as_midnight(7520);
+    click_panel_path(&mut client, &mut clock, &["Profile2", "Edit"], 5);
+    type_into(&mut client, &mut clock, "PasswordEntry", "correct horse");
+    click_panel_path(&mut client, &mut clock, &["DeleteAccount"], 5);
+    let sockets = coordinator_sockets(&mut client);
+    let recorded = handle.take_recorded();
+    let hung_up_primary = sockets.contains(&HostCommand::HangUp(primary));
+    let dialed_side = sockets
+        .iter()
+        .any(|cmd| matches!(cmd, HostCommand::Dial { link, .. } if *link != primary));
+    let sent_on_midnight = recorded.iter().any(|rec| rec.nickname == "Midnight");
+    expect(
+        (hung_up_primary, dialed_side, sent_on_midnight),
+        Expected::contract(
+            "deleting idle June uses a side connection and leaves Midnight's session untouched",
+            (false, true, false),
+        ),
+    );
+}
+
+#[test]
+fn moving_the_service_in_use_ends_its_search() {
+    // 1. Editing the address of the active service ends the active search cleanly.
+    let (mut client, mut clock, handle, _primary) = logged_in_as_midnight(7530);
+    handle.queue_reply(Ok(Answer::Done));
+    client.set_dashboard_view(DashboardView::Home);
+    for _ in 0..30 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    expect(
+        client.is_menu_searching(),
+        Expected::contract("search begins before moving service", true),
+    );
+    drop(client.drain_host_commands());
+    drop(handle.take_recorded());
+    client.set_dashboard_view(DashboardView::Profile(
+        gemdota_ui::menu::ProfileTab::Services,
+    ));
+    for _ in 0..30 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    click_panel_path(&mut client, &mut clock, &["Service1", "Edit"], 5);
+    type_into(&mut client, &mut clock, "ServiceAddress", "10.0.0.9:7070");
+    click_panel_path(&mut client, &mut clock, &["SaveService"], 5);
+    step_frame(&mut client, &mut clock, 600_000_000_000);
+    let told = recorded_commands(&handle);
+    expect(
+        (
+            client.is_menu_searching(),
+            client.accounts().service().address.as_str(),
+            told.contains(&CoordinatorCommand::CancelSearch),
+        ),
+        Expected::contract(
+            "editing the active service address ends the search and submits CancelSearch",
+            (false, "10.0.0.9:7070", true),
+        ),
+    );
+
+    // 2. Removing the active profile while searching also ends the active search cleanly.
+    let (mut client2, mut clock2, handle2, _primary2) = logged_in_as_midnight(7534);
+    handle2.queue_reply(Ok(Answer::Done));
+    client2.set_dashboard_view(DashboardView::Home);
+    for _ in 0..30 {
+        step_frame(&mut client2, &mut clock2, 16_000_000);
+    }
+    click_panel(&mut client2, &mut clock2, "QueueAction3");
+    expect(
+        client2.is_menu_searching(),
+        Expected::contract("search begins before removing active profile", true),
+    );
+    drop(handle2.take_recorded());
+    client2.set_dashboard_view(DashboardView::Profile(
+        gemdota_ui::menu::ProfileTab::Accounts,
+    ));
+    for _ in 0..30 {
+        step_frame(&mut client2, &mut clock2, 16_000_000);
+    }
+    click_panel_path(&mut client2, &mut clock2, &["Profile1", "Remove"], 5);
+    click_panel_path(&mut client2, &mut clock2, &["Profile1", "Remove"], 5);
+    let told2 = recorded_commands(&handle2);
+    expect(
+        (
+            client2.is_menu_searching(),
+            told2.contains(&CoordinatorCommand::CancelSearch),
+        ),
+        Expected::contract(
+            "removing the active profile ends the search and submits CancelSearch",
+            (false, true),
+        ),
+    );
+}
+
+#[test]
+fn a_lost_connection_is_not_called_a_service_that_was_told_nothing() {
+    let (mut client, mut clock, handle) = league_client(7540, MenuCapabilities::default());
+    let link = dial_links(&client.drain_host_commands())[0];
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_closed(at, link, LinkEnd::Closed)
+        .expect("closed");
+    let notice = client.menu_status_message().unwrap_or_default().to_owned();
+    expect(
+        (
+            notice.as_str(),
+            !notice.contains("told nothing") && !notice.contains("of this type yet"),
+        ),
+        Expected::contract(
+            "dropped connection after an accepted search reports lost connection honestly",
+            ("Connection to the service was lost.", true),
         ),
     );
 }
