@@ -779,6 +779,7 @@ fn shop_neutrals_header_filters_by_hero_and_demo_preserves_incompatible_artifact
     // Part D: `.NeutralChoiceSelected` parity with Dota 7029.
     // In `ALL` view, ZERO `.NeutralChoiceSelected` highlight; when filtering by Axe (who crafted),
     // Axe's crafted artifact + enchantment show `.NeutralChoiceSelected` (and NOT `.Purchased`).
+    craft_tier_one(&mut screen);
     take(&mut screen, "item_chipped_vest", Some(1));
     take(&mut screen, "item_enhancement_timeless", Some(4));
     wait(&mut screen, 10);
@@ -932,13 +933,23 @@ fn the_madstone_counter_tells_when_the_tiers_open() {
     );
 }
 
+/// Earn six Madstone and craft a Tier 1 neutral item so `crafted_tier` advances to 1.
+fn craft_tier_one(screen: &mut Screen) {
+    let amount = dotaoss_proto::CheatMadstone::new(6).expect("valid madstone");
+    screen.act(Action::Setup(Cheat::Madstone { amount }));
+    wait(screen, 10);
+    screen.act(Action::CraftNeutral(
+        dotaoss_proto::ArtifactIndex::new(0).expect("artifact 0"),
+        dotaoss_proto::EnchantmentIndex::new(0).expect("enchantment 0"),
+    ));
+    wait(screen, 10);
+}
+
 #[test]
 fn the_counter_waits_for_the_next_tier_once_all_that_is_open_is_crafted() {
     let _gpu = super::gpu_permit();
     let mut screen = demo_of(HeroId::AXE);
-    open_shop(&mut screen, "GridNeutralsTab");
-    screen.click(&["shop", "ViewAllButton"], 30);
-    take(&mut screen, "item_chipped_vest", Some(1));
+    craft_tier_one(&mut screen);
     screen.save("demo_madstone_at_limit");
     let told = texts(screen.ui(), &["inventory_neutral_craft_holder"]);
     let is_countdown = |text: &String| text.starts_with("14:");

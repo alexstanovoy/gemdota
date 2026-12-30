@@ -3434,15 +3434,31 @@ fn resolve_hero_demo_addon_event(
     for cheat in &mut cheats {
         // The rules grant the upgrade at once. In Dota the hero gets the item, and one that chooses
         // what it does uses the item for that.
-        if let dotaoss_proto::Cheat::ToggleUpgrade { scepter } = *cheat {
-            let (is_to_get, item) = if scepter {
-                (ctx.upgrades_to_get[0], dotaoss_core::SCEPTER_ITEM)
-            } else {
-                (ctx.upgrades_to_get[1], dotaoss_core::SHARD_ITEM)
-            };
-            if is_to_get {
-                *cheat = dotaoss_proto::Cheat::Item { item };
+        match *cheat {
+            dotaoss_proto::Cheat::ToggleUpgrade { scepter } => {
+                let (is_to_get, item) = if scepter {
+                    (ctx.upgrades_to_get[0], dotaoss_core::SCEPTER_ITEM)
+                } else {
+                    (ctx.upgrades_to_get[1], dotaoss_core::SHARD_ITEM)
+                };
+                if is_to_get {
+                    *cheat = dotaoss_proto::Cheat::Item { item };
+                }
             }
+            dotaoss_proto::Cheat::Item { item }
+                if ctx.upgrades_to_get[0]
+                    && dotaoss_core::item_def(item)
+                        .and_then(|def| def.permanent)
+                        .is_some_and(|grant| {
+                            grant.upgrade == dotaoss_core::HeroUpgrade::Scepter
+                                && grant.on == dotaoss_core::UpgradeOn::Assemble
+                        }) =>
+            {
+                *cheat = dotaoss_proto::Cheat::Item {
+                    item: dotaoss_core::SCEPTER_ITEM,
+                };
+            }
+            _ => {}
         }
     }
     let host_command =

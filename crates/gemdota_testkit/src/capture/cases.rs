@@ -5010,10 +5010,11 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     } else {
         errs.push("missing visible portraitHUD panel in demo_hero_sf_spawn".into());
     }
-    if find_panel(&cap.ui.panels, "SpawnDummyButton").is_some_and(|p| p.visible) {
+    if !find_panel(&cap.ui.panels, "SpawnDummyButton")
+        .is_some_and(|p| p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0)
+    {
         errs.push(
-            "expected #SpawnDummyButton hidden in demo_hero_sf_spawn until target dummy has a template row"
-                .into(),
+            "expected #SpawnDummyButton visible in demo_hero_sf_spawn with non-zero rect".into(),
         );
     }
     verify_remove_button_enabled(cap, &mut errs);
@@ -5128,8 +5129,10 @@ fn verify_demo_hero_cheat_panel(cap: &FrameCapture) -> Vec<String> {
             ));
         }
     }
-    if find_panel(&cap.ui.panels, "SpawnDummyButton").is_some_and(|p| p.visible) {
-        errs.push("expected #SpawnDummyButton hidden until target dummy has a template row".into());
+    if !find_panel(&cap.ui.panels, "SpawnDummyButton")
+        .is_some_and(|p| p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0)
+    {
+        errs.push("expected #SpawnDummyButton visible with non-zero rect".into());
     }
     if find_panel(&cap.ui.panels, "MultiplayerCategory").is_some_and(|p| p.visible) {
         errs.push("expected #MultiplayerCategory hidden in solo Hero Demo".into());

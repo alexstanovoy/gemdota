@@ -1251,38 +1251,36 @@ fn ethereal_blade_and_sibling_homing_items_sound_at_cast_silence_in_flight_and_i
 }
 
 #[test]
-fn ethereal_blade_impact_into_fog_of_war_is_silent_for_caster_side() {
-    let mut duel = Duel::new(HeroId::SVEN, &["item_ethereal_blade"]);
+fn homing_item_impact_into_fog_of_war_follows_server_disclosure() {
+    let mut duel = Duel::new(HeroId::SVEN, &["item_harpoon"]);
     duel.cheat(0, Cheat::AllVision { on: false });
     // Night vision (800u hero / 800u T1 tower) keeps Radiant mid T1 at (7982, 7984) well outside
     // the river fight (1744u away), while Sven at (8716, 9216) and Pudge at PLACE (9216, 9216)
-    // share flat river elevation 500u apart (~12 ticks Ethereal Blade flight time).
+    // share flat river elevation 500u apart. Harpoon hides fogged targets on impact, so the
+    // server withholds `EventKind::Landed` and redacts `ProjectileEnded.target` once Pudge enters
+    // fog, keeping `Item.Harpoon.Target` silent for the caster's side.
     duel.cheat(0, Cheat::TimeOfDay { night: true });
     let radiant_base = Vec2::from_ints(2648, 2664);
+    let pudge_start = Vec2::from_ints(PLACE[0], PLACE[1]);
     duel.cheat(
         0,
         Cheat::Teleport {
             at: Vec2::from_ints(8716, 9216),
         },
     );
-    duel.cheat(
-        1,
-        Cheat::Teleport {
-            at: Vec2::from_ints(PLACE[0], PLACE[1]),
-        },
-    );
+    duel.cheat(1, Cheat::Teleport { at: pudge_start });
     duel.give(0, Order::Hold);
     duel.give(1, Order::Hold);
     duel.wait(8);
 
-    // Sven casts Ethereal Blade on Pudge, then Sven teleports back to Radiant base as soon as the
-    // missile launches (so it is NOT disjointed and still hits Pudge, while Radiant loses vision).
+    // Sven casts Harpoon on Pudge, then teleports back to Radiant base as soon as the missile
+    // launches (so it still lands on Pudge in fog while Radiant loses vision of Pudge).
     let mut teleported = false;
     let mut pudge_hidden_during_flight = false;
     let (track, end) = duel.follow(
         0,
         45,
-        &[(1, "item_ethereal_blade", Aim::Foe)],
+        &[(1, "item_harpoon", Aim::Foe)],
         |_tick, _, sven_client| {
             let (has_proj, pudge_vis, stamp) = {
                 let frame = sven_client.frame();
@@ -1305,10 +1303,10 @@ fn ethereal_blade_impact_into_fog_of_war_is_silent_for_caster_side() {
             }
         },
     );
-    let pudge_took_ethereal_hit = duel.clients[1]
+    let pudge_hit_by_harpoon = duel.clients[1]
         .frame()
         .hero(SlotId::of::<1>())
-        .is_some_and(|pudge| pudge.observation().hp < pudge.observation().max_hp);
+        .is_some_and(|pudge| pudge.observation().pos != pudge_start);
     let names: Vec<String> = started_timeline(&duel.bank, &track)
         .into_iter()
         .map(|(n, _, _)| n)
@@ -1317,17 +1315,93 @@ fn ethereal_blade_impact_into_fog_of_war_is_silent_for_caster_side() {
     expect(
         (
             pudge_hidden_during_flight,
-            pudge_took_ethereal_hit,
+            pudge_hit_by_harpoon,
             names,
             loud,
             endless,
         ),
         Expected::contract(
-            "caster's team losing vision of Ethereal Blade target mid-flight hears only Activate and never leaks Target impact in fog",
+            "caster's team losing vision of a fog-hiding Harpoon target mid-flight hears only Cast and never leaks Target impact in fog",
             (
                 true,
                 true,
-                vec!["DOTA_Item.EtherealBlade.Activate".to_owned()],
+                vec!["Item.Harpoon.Cast".to_owned()],
+                true,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+
+    // Ethereal Blade's impact IS disclosed through fog by server rules, so losing vision mid-flight
+    // still hears both Activate and Target impact once the missile lands on the fogged target.
+    let mut eblade = Duel::new(HeroId::SVEN, &["item_ethereal_blade"]);
+    eblade.cheat(0, Cheat::AllVision { on: false });
+    eblade.cheat(0, Cheat::TimeOfDay { night: true });
+    eblade.cheat(
+        0,
+        Cheat::Teleport {
+            at: Vec2::from_ints(8716, 9216),
+        },
+    );
+    eblade.cheat(1, Cheat::Teleport { at: pudge_start });
+    eblade.give(0, Order::Hold);
+    eblade.give(1, Order::Hold);
+    eblade.wait(8);
+
+    let mut eb_teleported = false;
+    let mut eb_pudge_hidden = false;
+    let (eb_track, eb_end) = eblade.follow(
+        0,
+        45,
+        &[(1, "item_ethereal_blade", Aim::Foe)],
+        |_tick, _, sven_client| {
+            let (has_proj, pudge_vis, stamp) = {
+                let frame = sven_client.frame();
+                let snap = frame.snapshot();
+                (
+                    !snap.projectiles.is_empty(),
+                    snap.units.iter().any(|u| u.hero == Some(HeroId::PUDGE)),
+                    frame.presented(),
+                )
+            };
+            if !eb_teleported && has_proj {
+                sven_client.act(Input::Play(
+                    stamp,
+                    Order::Setup(Cheat::Teleport { at: radiant_base }),
+                ));
+                eb_teleported = true;
+            }
+            if eb_teleported && !pudge_vis {
+                eb_pudge_hidden = true;
+            }
+        },
+    );
+    let pudge_took_ethereal_hit = eblade.clients[1]
+        .frame()
+        .hero(SlotId::of::<1>())
+        .is_some_and(|pudge| pudge.observation().hp < pudge.observation().max_hp);
+    let eb_names: Vec<String> = started_timeline(&eblade.bank, &eb_track)
+        .into_iter()
+        .map(|(n, _, _)| n)
+        .collect();
+    let ((_, eb_loud), eb_endless) = take(&eblade.bank, &eblade.media, &eb_track, eb_end);
+    expect(
+        (
+            eb_pudge_hidden,
+            pudge_took_ethereal_hit,
+            eb_names,
+            eb_loud,
+            eb_endless,
+        ),
+        Expected::contract(
+            "caster's team losing vision of a server-disclosed Ethereal Blade target mid-flight hears both Activate and Target impact",
+            (
+                true,
+                true,
+                vec![
+                    "DOTA_Item.EtherealBlade.Activate".to_owned(),
+                    "DOTA_Item.EtherealBlade.Target".to_owned(),
+                ],
                 true,
                 Vec::<String>::new(),
             ),

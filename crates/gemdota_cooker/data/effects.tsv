@@ -173,7 +173,6 @@ cast	enchantress_enchant	enchantress_enchant	particles/units/heroes/hero_enchant
 cast	enigma_black_hole	enigma_black_hole	particles/units/heroes/hero_enigma/enigma_black_hole_scepter.vpcf	zone	0=point 1=$scepter_radius,$scepter_radius,$scepter_radius	code
 cast	enigma_black_hole	enigma_black_hole	particles/units/heroes/hero_enigma/enigma_blackhole.vpcf	zone	0=point 1=200,$radius,$radius	code
 cast	enigma_midnight_pulse	enigma_midnight_pulse	particles/units/heroes/hero_enigma/enigma_midnight_pulse.vpcf	zone	0=point 1=$radius,0,0	107
-cast	enraged_wildkin_hurricane	enraged_wildkin_hurricane	particles/neutral_fx/wildkin_ripper_hurricane_ambient.vpcf	after:0.5	0=caster	54
 cast	enraged_wildkin_hurricane	enraged_wildkin_hurricane	particles/neutral_fx/wildkin_ripper_hurricane_cast.vpcf	out	0=caster	56
 cast	faceless_void_chronosphere	faceless_void_chronosphere	particles/units/heroes/hero_faceless_void/faceless_void_chronosphere.vpcf	zone	0=point 1=$radius,$radius,$radius	185
 cast	faceless_void_time_dilation	faceless_void_time_dilation	particles/units/heroes/hero_faceless_void/faceless_void_backtrack.vpcf	out	0=target	306
@@ -837,6 +836,7 @@ effect	modifier_enigma_black_hole_pull	enigma_black_hole	particles/units/heroes/
 effect	modifier_enigma_event_horizon_aura_effect	enigma_event_horizon	particles/units/heroes/hero_enigma/enigma_gravity_effect.vpcf	effect	0=bearer@attach_hitloc	code
 effect	modifier_enigma_malefice	enigma_malefice	particles/status_fx/status_effect_enigma_malefice.vpcf	effect	0=bearer	code
 effect	modifier_enigma_malefice	enigma_malefice	particles/units/heroes/hero_enigma/enigma_malefice.vpcf	effect	0=bearer	code
+effect	modifier_enraged_wildkin_hurricane	enraged_wildkin_hurricane	particles/neutral_fx/wildkin_ripper_hurricane_ambient.vpcf	effect	0=bearer	54
 effect	modifier_eul_cyclone	item_cyclone	particles/items_fx/cyclone.vpcf	effect	0=bearer	code
 effect	modifier_faceless_void_chronosphere_freeze	faceless_void_chronosphere	particles/status_fx/status_effect_faceless_chronosphere.vpcf	effect	0=bearer	code
 effect	modifier_faceless_void_time_dilation_selfbuff	faceless_void_time_dilation	particles/units/heroes/hero_faceless_void/faceless_void_time_walk_debuff.vpcf	effect	0=bearer	code

@@ -97,6 +97,9 @@ fn record<T>(name: &str, play: impl FnOnce(&mut Play) -> T) -> (Vec<u8>, T) {
 /// out of its reach by then. The recording, and the first ticks after both switches.
 fn match_with_a_radiance(name: &str) -> (Vec<u8>, [u32; 2]) {
     record(name, |play| {
+        // Hero Demo starts with creeps halted; enable lane waves so the stretch between keyframes
+        // exceeds the two-MiB initial read window for the tail-corruption seek test.
+        play.act(Action::Setup(Cheat::CreepSpawning { on: true }));
         play.part();
         play.give("item_radiance");
         [(); 2].map(|()| {

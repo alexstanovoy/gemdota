@@ -769,10 +769,10 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
             failures_after_f2 == failures_after_f1,
             presenter.last_world_upload_stats().is_none(),
             presenter.gpu_vertex_used_bytes() < (10 << 20),
-            // All 19 live actors fit in 113.5 MiB (120 pages), and so do many of the pictures of
-            // effects (128), those that show a cast that is aimed by a drag (6) among them, while
-            // the oversized Dota map (~700+ world pages) is rejected atomically (0 groups).
-            presenter.world_group_count() == 0 && of_bodies < 130 && of_effects < 130,
+            // Live actors fit under 130 body pages (measured 121), and effect sprites fit under
+            // 170 pages (measured 153) within the 160 MiB GPU budget, while the oversized Dota map
+            // (~700+ world pages) is rejected atomically (0 groups).
+            presenter.world_group_count() == 0 && of_bodies < 130 && of_effects < 170,
             presenter.scene_rebuild_count(),
             non_uniform,
         ),

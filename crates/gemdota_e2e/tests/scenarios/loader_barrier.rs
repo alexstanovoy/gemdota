@@ -2284,8 +2284,11 @@ mod chromium {
         let report = gemdota_testkit::capture::run_end_user_web_lifecycle_check(pack_dir)
             .expect("run real headless Chromium WebGPU lifecycle check");
 
+        // Hero Demo starts with lane creeps halted so unspawned UnitsLane blobs stay resident
+        // until Practice uploads them (>40% drop on Demo 1, >50% on Practice and Demo 2).
         let demo1_dropped = report.demo1_peak_resident_bytes > 0
-            && report.demo1_steady_resident_bytes * 2 < report.demo1_peak_resident_bytes;
+            && report.demo1_steady_resident_bytes * 5 < report.demo1_peak_resident_bytes * 3
+            && report.demo2_steady_resident_bytes * 2 < report.demo1_peak_resident_bytes;
         let practice_dropped = report.practice_peak_resident_bytes > 0
             && report.practice_steady_resident_bytes * 2 < report.practice_peak_resident_bytes;
         let steady_bounded = report.demo2_steady_resident_bytes
@@ -2303,7 +2306,7 @@ mod chromium {
                 report.residency_failures,
             ),
             Expected::contract(
-                "Headless Chromium WebGPU Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >50% CPU RAM via Assets::release_blobs(), keeps steady RAM bounded across map switch & re-entry, 0 pop-in, 1 GpuScene init, and 0 residency failures",
+                "Headless Chromium WebGPU Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >40% CPU RAM on Demo 1 (with creeps halted) and >50% on Practice and Demo 2 via Assets::release_blobs(), keeps steady RAM bounded across map switch & re-entry, 0 pop-in, 1 GpuScene init, and 0 residency failures",
                 (true, true, true, true, true, 0_u32, 1_u64, 0_u64),
             ),
         );
@@ -2475,7 +2478,10 @@ fn release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
     let (_demo2_peak, demo2_steady, demo2_pop, demo2_ok) =
         drive_match(&mut presenter, &mut loader, &mut t_ns);
 
-    let demo1_dropped_cpu_ram = demo1_peak > 0 && demo1_steady * 2 < demo1_peak;
+    // Hero Demo starts with lane creeps halted so unspawned UnitsLane blobs stay resident until
+    // Practice uploads them (>40% drop on Demo 1, >50% on Practice and Demo 2).
+    let demo1_dropped_cpu_ram =
+        demo1_peak > 0 && demo1_steady * 5 < demo1_peak * 3 && demo2_steady * 2 < demo1_peak;
     let practice_dropped_cpu_ram = practice_peak > 0 && practice_steady * 2 < practice_peak;
     // Steady CPU RAM after Demo 2 must stay bounded (no cumulative growth across cycles).
     let steady_bounded = demo2_steady <= demo1_steady.saturating_add(16 << 20);
@@ -2494,7 +2500,7 @@ fn release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
             presenter.residency_failures(),
         ),
         Expected::contract(
-            "Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >50% CPU RAM via Assets::release_blobs(), evicts MapDemo on map switch, re-hydrates Demo cleanly with bounded RAM, 0 pop-in, 1 GpuScene init, and 0 residency failures",
+            "Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >40% CPU RAM on Demo 1 (with creeps halted) and >50% on Practice and Demo 2 via Assets::release_blobs(), evicts MapDemo on map switch, re-hydrates Demo cleanly with bounded RAM, 0 pop-in, 1 GpuScene init, and 0 residency failures",
             (
                 true, true, true, true, true, true, true, 0_u32, 1_u64, 0_u64,
             ),

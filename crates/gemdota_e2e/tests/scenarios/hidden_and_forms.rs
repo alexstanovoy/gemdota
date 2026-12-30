@@ -528,10 +528,10 @@ fn real_match_morph_swaps_world_model_coat_and_portrait_while_keeping_morphling_
 
     let morph_after =
         unit_by_team_template(before, "Radiant", "npc_dota_hero_morphling").expect("morph after");
-    let morph_swapped = unit_by_team_template(swapped, "Radiant", "npc_dota_hero_morphling")
-        .expect("morph swapped");
-    let morph_enemy = unit_by_team_template(enemy, "Radiant", "npc_dota_hero_morphling")
-        .expect("morph enemy view");
+    let morph_swapped =
+        unit_by_team_template(swapped, "Radiant", "npc_dota_hero_axe").expect("morph swapped");
+    let morph_enemy =
+        unit_by_team_template(enemy, "Radiant", "npc_dota_hero_axe").expect("morph enemy view");
     let morph_back = unit_by_team_template(reverted, "Radiant", "npc_dota_hero_morphling")
         .expect("morph reverted");
 

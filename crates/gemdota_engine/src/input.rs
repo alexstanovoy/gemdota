@@ -4,6 +4,8 @@ use dotaoss_core::rules::INVENTORY_SLOTS;
 use dotaoss_core::{
     AllyUse, AlternateAction, ability_visible, item_def, item_view_alternate_action,
 };
+#[cfg(feature = "snapshot")]
+use dotaoss_proto::{ArtifactIndex, EnchantmentIndex};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, AttackTarget, EntityId, ItemId, ItemSlot, ItemView, MapId, MapPos,
     NavTarget, Order, PlayerView, PutTarget, QueueMode, RecordedOrder, RejectReason, SeatOrder,
@@ -314,6 +316,9 @@ pub enum Action {
     DropFromStash(ItemSlot),
     /// Choose for good which numbered option of a Scepter or a Shard the hero has.
     ChooseUpgrade(UpgradeKind, u8),
+    /// Craft a neutral item from the seat's current offer by artifact and enchantment index.
+    #[cfg(feature = "snapshot")]
+    CraftNeutral(ArtifactIndex, EnchantmentIndex),
 }
 
 impl Action {
@@ -332,6 +337,11 @@ impl Action {
                 let option = core::num::NonZeroU8::new(option).ok_or(InputError::InvalidSlot)?;
                 unit_order(Order::ChooseUpgrade { upgrade, option })
             }
+            #[cfg(feature = "snapshot")]
+            Self::CraftNeutral(artifact, enchantment) => unit_order(Order::CraftNeutral {
+                artifact,
+                enchantment,
+            }),
             Self::Glyph => Ok(RecordedOrder::seat(SeatOrder::Glyph)),
             Self::Scan(at) => Ok(RecordedOrder::seat(SeatOrder::Scan {
                 at: MapPos::clamped(at),

@@ -106,17 +106,23 @@ impl Catalog {
         for (&name, &(is_hero, entry)) in &definitions {
             let hero = if is_hero {
                 if !entry.flag("Enabled") {
-                    continue;
+                    let is_live_unit = dotaoss_proto::UnitTemplateId::from_key(name)
+                        .is_some_and(|id| !id.is_retired());
+                    if !is_live_unit {
+                        continue;
+                    }
+                    None
+                } else {
+                    let id = entry
+                        .nonempty("HeroID")
+                        .and_then(|s| s.parse().ok())
+                        .and_then(HeroId::new)
+                        .ok_or(Error::Invalid("HeroID"))?;
+                    if catalog.heroes.insert(id, catalog.templates.len()).is_some() {
+                        return Err(Error::Duplicate);
+                    }
+                    Some(id)
                 }
-                let id = entry
-                    .nonempty("HeroID")
-                    .and_then(|s| s.parse().ok())
-                    .and_then(HeroId::new)
-                    .ok_or(Error::Invalid("HeroID"))?;
-                if catalog.heroes.insert(id, catalog.templates.len()).is_some() {
-                    return Err(Error::Duplicate);
-                }
-                Some(id)
             } else {
                 None
             };

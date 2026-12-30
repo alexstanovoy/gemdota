@@ -1490,9 +1490,9 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         !ui.panel(remove).expect("remove").state.disabled
     };
 
-    // 3b. Unsupported backend controls (+DUMMY without template row, Madstone) stay hidden. REMOVE
-    // is always enabled, as in stock: pressing it skips the player's own hero.
-    let (dummy_hidden, madstone_hidden) = {
+    // 3b. +DUMMY is visible once target dummy has a template row; unsupported Madstone stays hidden.
+    // REMOVE is always enabled, as in stock: pressing it skips the player's own hero.
+    let (dummy_visible, madstone_hidden) = {
         let ui = client.hud_ui().expect("hud");
         let dummy = ui
             .resolve(demo_root_id, "SpawnDummyButton")
@@ -1504,14 +1504,14 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         )
         .expect("GiveMadstoneButtonPressed");
         (
-            !ui.panel(dummy).expect("dummy").geometry.visible,
+            ui.panel(dummy).expect("dummy").geometry.visible,
             !ui.panel(madstone).expect("madstone").geometry.visible,
         )
     };
     expect(
-        (dummy_hidden, madstone_hidden, remove_enabled(&client)),
+        (dummy_visible, madstone_hidden, remove_enabled(&client)),
         Expected::contract(
-            "unsupported +DUMMY & Madstone stay hidden and REMOVE is enabled when only own hero is selected",
+            "+DUMMY is visible, unsupported Madstone stays hidden, and REMOVE is enabled when only own hero is selected",
             (true, true, true),
         ),
     );

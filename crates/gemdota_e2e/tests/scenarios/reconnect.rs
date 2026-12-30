@@ -1908,6 +1908,9 @@ mod chromium {
             let mut has_picked = false;
             while let Some(message) = wire.recv().expect("read") {
                 match message {
+                    ServerMsg::Ping => {
+                        wire.send(&ClientMsg::Pong).expect("answer ping");
+                    }
                     ServerMsg::LobbyState { pick, .. }
                         if !has_picked && *pick != PickPhase::Waiting =>
                     {

@@ -510,8 +510,8 @@ fn expect_reach(frames: &[FrameCapture]) {
     expect(
         rings.collect::<Vec<_>>(),
         Expected::contract(
-            "one ring, 640 units wide as the item says, of an edge, the light in it and its shade",
-            vec![(640.0, 3)],
+            "one ring, 700 units wide with Dagon's cast range bonus, of an edge, the light in it and its shade",
+            vec![(700.0, 3)],
         ),
     );
     let called_off = &self::frame(frames, "dagon_called_off_in_a_pause").effects;
