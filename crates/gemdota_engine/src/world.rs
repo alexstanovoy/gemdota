@@ -1162,6 +1162,12 @@ impl<'a> WorldFrame<'a> {
         self.sample(self.earlier.unit(id)?)
     }
 
+    /// Progression and bonus state of `id` on this frame for unified ability-value evaluation.
+    #[must_use]
+    pub fn growth(&self, id: EntityId) -> crate::values::Growth {
+        crate::values::Growth::of(self.earlier, id)
+    }
+
     pub fn units(&self) -> impl Iterator<Item = UnitSample<'a>> {
         self.earlier
             .units

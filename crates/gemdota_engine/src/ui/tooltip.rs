@@ -2,14 +2,15 @@
 //! state, `dotaoss_core` metadata, and mounted stock localization tables.
 use super::worth::{Ask, Told, Worth};
 use crate::api::{TickRate, WorldFrame};
+use crate::values::Growth;
 use alloc::{
     boxed::Box, collections::BTreeMap, format, string::String, string::ToString, sync::Arc,
     vec::Vec,
 };
 use dotaoss_core::{
     AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectDef, EffectSource, EffectStat,
-    HERO_LEVELUP, Laying, Lv, Pierces, SCEPTER_BONUS, SHARD_BONUS, TargetTeam, UnitTargets,
-    ability_data, effect_source, hero_data, rules, upgrade_option,
+    Laying, Lv, Pierces, SCEPTER_BONUS, SHARD_BONUS, TargetTeam, UnitTargets, ability_data,
+    effect_source, hero_data, rules, upgrade_option,
 };
 use dotaoss_proto::{
     AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
@@ -39,39 +40,29 @@ impl HeroBonusContext {
         player: Option<&PlayerView>,
         unit: Option<&UnitView>,
     ) -> Self {
-        let owner_player = unit
-            .and_then(|u| u.owner)
-            .and_then(|slot| frame.players().iter().find(|p| p.slot == slot))
-            .or(player);
-        let hero = unit
-            .and_then(|u| u.hero)
-            .or_else(|| owner_player.map(|p| p.hero));
-        let hero_level = unit
-            .map(|u| u.level)
-            .or_else(|| owner_player.map(|p| p.level))
-            .unwrap_or(0);
-        let learned_talents = owner_player
-            .and_then(|p| frame.shop_view().talents.iter().find(|t| t.slot == p.slot))
-            .map_or(Talents::default(), |t| t.learned);
-        let has_scepter = unit.is_some_and(|u| u.upgrades.scepter)
-            || owner_player.is_some_and(|p| p.upgrades().is_some_and(|u| u.scepter_blessing));
-        let has_shard = owner_player.is_some_and(|p| p.upgrades().is_some_and(|u| u.shard));
-        let scepter_option = owner_player
-            .and_then(|p| p.upgrades())
-            .and_then(|u| (u.scepter_option > 0).then_some(u.scepter_option));
-        let shard_option = owner_player
-            .and_then(|p| p.upgrades())
-            .and_then(|u| (u.shard_option > 0).then_some(u.shard_option));
-        let cast_rates = unit.and_then(|u| u.cast_rates());
+        let growth = Growth::from_views(frame.shop_view(), player, unit);
         Self {
-            hero,
-            hero_level,
-            learned_talents,
-            has_scepter,
-            has_shard,
-            scepter_option,
-            shard_option,
-            cast_rates,
+            hero: growth.hero,
+            hero_level: growth.hero_level,
+            learned_talents: growth.learned_talents,
+            has_scepter: growth.has_scepter,
+            has_shard: growth.has_shard,
+            scepter_option: growth.scepter_option,
+            shard_option: growth.shard_option,
+            cast_rates: unit.and_then(|u| u.cast_rates()),
+        }
+    }
+
+    pub(crate) fn growth(&self) -> Growth {
+        Growth {
+            hero: self.hero,
+            hero_level: self.hero_level,
+            learned_talents: self.learned_talents,
+            has_scepter: self.has_scepter,
+            has_shard: self.has_shard,
+            scepter_option: self.scepter_option,
+            shard_option: self.shard_option,
+            ..Growth::default()
         }
     }
 
@@ -100,23 +91,12 @@ impl HeroBonusContext {
 
     /// A value of an ability of a unit with these bonuses, at a level counted from zero.
     pub(crate) fn value(&self, value: &AbilityValue, level: usize) -> Dec {
-        eval_ability_value_at(value, level, self)
+        self.growth().eval_at(value, level)
     }
 
+    #[cfg(test)]
     fn holds_bonus(&self, key: &str) -> bool {
-        if key == HERO_LEVELUP {
-            return false;
-        }
-        if let Some(opt) = upgrade_option(key, SCEPTER_BONUS) {
-            return self.has_scepter
-                && (opt == 0 || self.scepter_option.is_none_or(|chosen| chosen == opt));
-        }
-        if let Some(opt) = upgrade_option(key, SHARD_BONUS) {
-            return self.has_shard
-                && (opt == 0 || self.shard_option.is_none_or(|chosen| chosen == opt));
-        }
-        self.hero
-            .is_some_and(|h| dotaoss_core::has_talent_key_of(h, self.learned_talents, key))
+        self.growth().holds_bonus(key)
     }
 }
 
@@ -850,46 +830,11 @@ fn format_dec_levels(levels: &[Dec]) -> Vec<Arc<str>> {
 }
 
 fn eval_ability_value_at(val: &AbilityValue, level: usize, ctx: &HeroBonusContext) -> Dec {
-    let mut out = val.talented(level, |k| ctx.holds_bonus(k));
-    if ctx.hero_level > 0 {
-        let pct: i64 = val
-            .bonuses
-            .iter()
-            .filter_map(|&(k, bonus)| match bonus {
-                Bonus::Percent(p) if ctx.holds_bonus(k) => Some(i64::from(p.0)),
-                _ => None,
-            })
-            .sum();
-        for &(_, bonus) in val.bonuses {
-            if let Bonus::HeroLevels { add, every } = bonus
-                && every > 0
-            {
-                let steps = i64::from(ctx.hero_level / every);
-                let added = i64::from(add.0) * steps * (100_000 + pct) / 100_000;
-                out = Dec(out
-                    .0
-                    .saturating_add(added.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32));
-            }
-        }
-    }
-    out
+    ctx.growth().eval_at(val, level)
 }
 
 fn eval_ability_value_decs(val: &AbilityValue, ctx: &HeroBonusContext) -> Vec<Dec> {
-    let mut count = val.levels.len();
-    for &(k, bonus) in val.bonuses {
-        if ctx.holds_bonus(k) {
-            match bonus {
-                Bonus::Add(lvls) | Bonus::Set(lvls) | Bonus::PercentLevels(lvls) => {
-                    count = count.max(lvls.len());
-                }
-                _ => {}
-            }
-        }
-    }
-    (0..count)
-        .map(|lvl| eval_ability_value_at(val, lvl, ctx))
-        .collect()
+    ctx.growth().eval_levels(val)
 }
 
 fn bonus_delta_levels(bonus: Bonus) -> Vec<Arc<str>> {
@@ -2666,7 +2611,7 @@ mod tests {
                             val.bonuses
                                 .iter()
                                 .map(|&(k, _)| {
-                                    if k == HERO_LEVELUP {
+                                    if k == dotaoss_core::HERO_LEVELUP {
                                         dotaoss_core::BonusRef::HeroLevel
                                     } else if let Some(opt) = upgrade_option(k, SCEPTER_BONUS) {
                                         if opt == 0 {

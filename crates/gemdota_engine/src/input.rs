@@ -229,38 +229,14 @@ fn ability_alternate(
             dotaoss_proto::StatusFlags::default(),
         )
         .is_none()
-        && has_active_scepter_unlock(view, actor, def.key)
+        && actor
+            .owner
+            .is_some_and(|slot| view.players.iter().any(|p| p.slot == slot))
+        && crate::values::Growth::from_views(view, None, Some(actor)).has_scepter_unlock(def.key)
     {
         return Some(AlternateAction::SelfUnit);
     }
     base
-}
-
-fn has_active_scepter_unlock(view: &dotaoss_proto::WorldView, actor: &UnitView, key: &str) -> bool {
-    let Some(owner) = actor
-        .owner
-        .and_then(|slot| view.players.iter().find(|p| p.slot == slot))
-    else {
-        return false;
-    };
-    let has_scepter =
-        actor.upgrades.scepter || owner.upgrades().is_some_and(|u| u.scepter_blessing);
-    if !has_scepter {
-        return false;
-    }
-    let chosen = owner
-        .upgrades()
-        .and_then(|u| (u.scepter_option > 0).then_some(u.scepter_option));
-    let Some(data) = dotaoss_core::ability_data(key) else {
-        return false;
-    };
-    data.values.iter().any(|val| {
-        val.levels.iter().all(|d| d.0 == 0)
-            && val.bonuses.iter().any(|&(bonus_key, _)| {
-                dotaoss_core::upgrade_option(bonus_key, dotaoss_core::SCEPTER_BONUS)
-                    .is_some_and(|opt| opt == 0 || chosen == Some(opt))
-            })
-    })
 }
 
 impl CastSlot {

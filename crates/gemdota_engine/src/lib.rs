@@ -22,6 +22,7 @@ mod sound;
 mod squad;
 mod ui;
 mod upgrade;
+mod values;
 mod world;
 
 pub mod api {
@@ -71,6 +72,7 @@ pub mod api {
     pub use super::ui::{
         EffectAuditEntry, TooltipAuditEntry, all_effect_audit_entries, all_tooltip_audit_entries,
     };
+    pub use super::values::Growth;
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, LatchedRun,
         Occurrence, Perspective, RecentCast, ScanState, SceneBatch, SceneReader, SightCircle,
