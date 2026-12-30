@@ -638,11 +638,17 @@ impl LobbyPanels {
 }
 
 /// The stock host has two backdrops. These dialogs darken the page and leave it sharp.
-fn show_popup(ui: &mut Ui, host: PanelId, dialog: PanelId, is_up: bool) -> Result<(), Error> {
+pub(super) fn show_popup(
+    ui: &mut Ui,
+    host: PanelId,
+    dialog: PanelId,
+    is_up: bool,
+) -> Result<(), Error> {
     ui.set_visible(host, is_up)?;
     for (backdrop, is_shown) in [("DimBackground", is_up), ("BlurBackground", false)] {
         let backdrop = ui.resolve(host, backdrop)?;
         ui.toggle(backdrop, "Hidden", !is_shown)?;
+        ui.set_hittest(backdrop, is_shown)?;
     }
     ui.toggle(dialog, "Hidden", !is_up)
 }

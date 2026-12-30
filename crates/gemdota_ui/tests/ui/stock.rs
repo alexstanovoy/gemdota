@@ -1367,11 +1367,38 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         .resolve(screen.ui.root(), "PlayerCardHost")
         .unwrap();
     assert!(screen.ui.panel(card_host).unwrap().geometry.visible);
+    let dim_bg = screen.ui.resolve(card_host, "DimBackground").unwrap();
+    assert!(screen.ui.panel(dim_bg).unwrap().geometry.visible);
+    assert!(screen.ui.panel(dim_bg).unwrap().geometry.hittable);
     let card_name = screen.ui.resolve(card_host, "PlayerCardName").unwrap();
     assert_eq!(
         screen.ui.panel(card_name).unwrap().text.as_deref(),
         Some("Alex")
     );
+    // Backdrop clicks over the Replays tab or a ladder row left of the dialog must not pass through.
+    let replays_tab = screen
+        .ui
+        .resolve(screen.ui.root(), "TopBarReplays")
+        .unwrap();
+    let replays_rect = screen.ui.panel(replays_tab).unwrap().geometry.bounds();
+    let replays_pt = [
+        replays_rect.origin[0] + U::from_raw(replays_rect.size[0].raw() / 2),
+        replays_rect.origin[1] + U::from_raw(replays_rect.size[1].raw() / 2),
+    ];
+    let _ = screen
+        .ui
+        .pointer(
+            at(2_600_000),
+            Pointer::Mouse,
+            PointerEvent::Down(replays_pt),
+        )
+        .unwrap();
+    let replays_hit = screen
+        .ui
+        .pointer(at(2_600_000), Pointer::Mouse, PointerEvent::Up(replays_pt))
+        .unwrap()
+        .activate;
+    assert_eq!(replays_hit.and_then(|t| screen.action(t)), None);
     let close_btn = screen.ui.resolve(card_host, "ClosePlayerCard").unwrap();
     let close_rect = screen.ui.panel(close_btn).unwrap().geometry.bounds();
     let close_pt = [

@@ -242,7 +242,7 @@ ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
     "crates/gemdota_ui/assets/hud/world_bars.css": 111,
     "crates/gemdota_ui/assets/menu/boot_loading.css": 7,
     "crates/gemdota_ui/assets/menu/dock.css": 15,
-    "crates/gemdota_ui/assets/menu/pages.css": 82,
+    "crates/gemdota_ui/assets/menu/pages.css": 81,
     "crates/gemdota_ui/assets/menu/pregame.css": 3,
     "crates/gemdota_ui/assets/menu/queue.css": 43,
     "crates/gemdota_ui/assets/menu/queue_controls.css": 3,

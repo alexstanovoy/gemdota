@@ -47,6 +47,7 @@ struct RatingRowPanels {
 
 pub(super) struct PlayerCardPanels {
     host: PanelId,
+    dialog: PanelId,
     avatar: PanelId,
     name: PanelId,
     status: PanelId,
@@ -183,7 +184,7 @@ pub(super) fn host_xml() -> Xml {
     );
     let dialog = panel_box(
         Some("PlayerCardDialog"),
-        &["DashboardCard", "Column"],
+        &["PopupPanel", "DashboardCard", "Column", "Hidden"],
         vec![
             header,
             panel_box(None, &["Divider", "Spaced"], Vec::new()),
@@ -214,6 +215,7 @@ pub(super) fn host_xml() -> Xml {
 impl PlayerCardPanels {
     pub(super) fn find(ui: &mut Ui, controls: &mut Controls<MenuAction>) -> Result<Self, Error> {
         let host = ui.named("PlayerCardHost")?;
+        let dialog = ui.resolve(host, "PlayerCardDialog")?;
         let close = ui.resolve(host, "ClosePlayerCard")?;
         controls.bind(ui, close, MenuAction::ClosePlayerCard, 0)?;
         let mut rows = Vec::with_capacity(MAX_PLAYER_CARD_RATINGS);
@@ -231,6 +233,7 @@ impl PlayerCardPanels {
         }
         Ok(Self {
             host,
+            dialog,
             avatar: avatar_image(ui, host, "PlayerCardAvatar")?,
             name: ui.resolve(host, "PlayerCardName")?,
             status: ui.resolve(host, "PlayerCardStatus")?,
@@ -241,7 +244,7 @@ impl PlayerCardPanels {
     }
 
     pub(super) fn bind(&self, ui: &mut Ui, card: Option<&PlayerCardView<'_>>) -> Result<(), Error> {
-        ui.set_visible(self.host, card.is_some())?;
+        super::lobby::show_popup(ui, self.host, self.dialog, card.is_some())?;
         let Some(card) = card else {
             return Ok(());
         };
