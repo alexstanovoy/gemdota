@@ -2767,7 +2767,31 @@ pub(super) fn solid_wire_avatar_png(rgb: [u8; 3]) -> gemdota_coordinator::Avatar
     gemdota_coordinator::AvatarBytes::new(out).expect("valid bounded solid PNG")
 }
 
+/// Builds a bounded (< 400 byte) PNG whose valid zlib stream expands past the `262,400`-byte
+/// scanline ceiling (`327,936` bytes) to verify decompression-bomb rejection over the wire.
+pub(super) fn decompression_bomb_wire_png() -> Vec<u8> {
+    const PNG_SIG: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&256u32.to_be_bytes());
+    ihdr.extend_from_slice(&256u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut idat = vec![0u8; 340];
+    idat[..17].copy_from_slice(&[
+        120, 218, 237, 193, 49, 1, 0, 0, 0, 194, 160, 245, 79, 237, 111, 6, 160,
+    ]);
+    idat[334..].copy_from_slice(&[128, 55, 1, 75, 0, 1]);
+    let mut out = PNG_SIG.to_vec();
+    out.extend(png_chunk(b"IHDR", &ihdr));
+    out.extend(png_chunk(b"IDAT", &idat));
+    out.extend(png_chunk(b"IEND", &[]));
+    out
+}
+
 pub(super) fn panel_avatar_bound(client: &PresentationClient, path: &[&str]) -> bool {
+    panel_avatar_image(client, path).is_some()
+}
+
+fn panel_avatar_image(client: &PresentationClient, path: &[&str]) -> Option<gemdota_ui::Image> {
     let ui = client.active_ui().expect("active ui");
     let mut node = ui.root();
     for segment in path {
@@ -2777,12 +2801,43 @@ pub(super) fn panel_avatar_bound(client: &PresentationClient, path: &[&str]) -> 
         .expect("descendants")
         .iter()
         .find(|p| p.kind == "Image" && p.name.as_deref() == Some("AvatarImage"))
-        .is_some_and(|p| {
+        .and_then(|p| p.image.clone())
+        .filter(|img| {
             matches!(
-                p.image.as_ref().map(gemdota_ui::Image::source),
-                Some(gemdota_ui::ImageSource::Live(name)) if name.as_ref() == "avatars"
+                img.source(),
+                gemdota_ui::ImageSource::Live(name) if name.as_ref() == "avatars"
             )
         })
+}
+
+pub(super) fn panel_avatar_size(client: &PresentationClient, path: &[&str]) -> Option<[u16; 2]> {
+    panel_avatar_image(client, path)?.dimensions()
+}
+
+/// Samples the center RGB pixel of the dynamic `"avatars"` sheet cell bound to `path`.
+pub(super) fn panel_avatar_cell_rgb(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    path: &[&str],
+) -> Option<[u8; 3]> {
+    let img = panel_avatar_image(client, path)?;
+    let [u0, v0, u1, v1] = img.uv_q16()?;
+    let at = tick(clock, 1_000_000);
+    let frame = client.build_draw_frame(at).expect("build draw frame")?;
+    let pic = frame
+        .draw
+        .overlay
+        .offscreen
+        .films
+        .iter()
+        .flatten()
+        .find(|pic| pic.size == [512, 512])?;
+    let w = pic.size[0] as usize;
+    let h = pic.size[1] as usize;
+    let cx = (((u64::from(u0) + u64::from(u1)) / 2) * w as u64 / 65_536) as usize;
+    let cy = (((u64::from(v0) + u64::from(v1)) / 2) * h as u64 / 65_536) as usize;
+    let base = (cy * w + cx) * 4;
+    Some([pic.pixels[base], pic.pixels[base + 1], pic.pixels[base + 2]])
 }
 
 fn pointer_event(
@@ -3126,10 +3181,13 @@ fn verify_player_card_and_peer_removal(
     });
     deliver_msg(client, clock, link, b"card_reply");
     let card_open = panel_visible(client, &["PlayerCardHost"]);
-    let card_has_avatar = panel_avatar_bound(client, &["PlayerCardHost"]);
-    let card_text = panel_text(client, &["PlayerCardHost"]);
-    let card_has_ratings =
-        card_text.iter().any(|s| s == "2610") && card_text.iter().any(|s| s == "2420");
+    let card_rgb = panel_avatar_cell_rgb(client, clock, &["PlayerCardHost"]);
+    let card_size = panel_avatar_size(client, &["PlayerCardHost"]);
+    let card_row0 = panel_text(client, &["PlayerCardRating0"]);
+    let card_row1 = panel_text(client, &["PlayerCardRating1"]);
+    let card_has_avatar = card_rgb == Some([50, 200, 90]) && card_size == Some([128, 128]);
+    let card_has_ratings = card_row0 == ["Solo Mid", "#1", "2420", "±52", "30", "21-9"]
+        && card_row1 == ["All Pick", "#1", "2610", "±52", "30", "21-9"];
     send_key(client, clock, "Escape", true);
     send_key(client, clock, "Escape", false);
     step_frame(client, clock, 16_000_000);
@@ -3231,8 +3289,12 @@ fn scripted_ladder_profile_card_and_remote_avatars_roundtrip() {
         ])),
     });
     deliver_msg(&mut client, &mut clock, link, b"avatars_v1");
-    let row0_avatar_loaded = panel_avatar_bound(&client, &["LadderRow0"]);
-    let own_avatar_loaded = panel_avatar_bound(&client, &["LadderOwnRow"]);
+    let row0_avatar_loaded = panel_avatar_cell_rgb(&mut client, &mut clock, &["LadderRow0"])
+        == Some([210, 60, 50])
+        && panel_avatar_size(&client, &["LadderRow0"]) == Some([64, 64]);
+    let own_avatar_loaded = panel_avatar_cell_rgb(&mut client, &mut clock, &["LadderOwnRow"])
+        == Some([40, 140, 220])
+        && panel_avatar_size(&client, &["FriendlistBottom"]) == Some([128, 128]);
     let own_rank_shown = panel_text(&client, &["LadderOwnRow"]).first().cloned();
 
     // Switch mode/group, search prefix, and drop an out-of-order stale Ladder reply.
@@ -3316,6 +3378,555 @@ fn scripted_ladder_profile_card_and_remote_avatars_roundtrip() {
                 "AlphaPrime",
                 true,
                 (true, true, true, true, true, true),
+            ),
+        ),
+    );
+}
+
+fn panel_phys_rect(client: &PresentationClient, path: &[&str]) -> [u32; 4] {
+    let ui = client.active_ui().expect("active ui");
+    let mut node = ui.root();
+    for segment in path {
+        node = ui.resolve(node, segment).expect("resolve panel path");
+    }
+    let bounds = ui.panel(node).expect("panel").geometry.bounds();
+    let phys = ui.viewport().physical(bounds);
+    [
+        (i64::from(phys[0].raw()) / 64).max(0) as u32,
+        (i64::from(phys[1].raw()) / 64).max(0) as u32,
+        (i64::from(phys[2].raw()) / 64).max(0) as u32,
+        (i64::from(phys[3].raw()) / 64).max(0) as u32,
+    ]
+}
+
+fn visible_ladder_rows(client: &PresentationClient, total: usize) -> Vec<usize> {
+    let [_, top, _, height] = panel_phys_rect(client, &["LadderRows"]);
+    let mut out = Vec::new();
+    for idx in 0..total {
+        let name = format!("LadderRow{idx}");
+        if !panel_visible(client, &[&name]) {
+            continue;
+        }
+        let [_, y, _, h] = panel_phys_rect(client, &[&name]);
+        if y + h / 2 >= top && y + h / 2 < top + height {
+            out.push(idx);
+        }
+    }
+    out
+}
+
+fn player_rgb(player: PlayerId) -> [u8; 3] {
+    let i = (player.0 % 200) as u8;
+    [
+        30u8.wrapping_add(i.wrapping_mul(7)) % 210 + 25,
+        40u8.wrapping_add(i.wrapping_mul(13)) % 210 + 25,
+        50u8.wrapping_add(i.wrapping_mul(19)) % 210 + 25,
+    ]
+}
+
+fn answer_recorded_avatar_batches(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+) -> usize {
+    use gemdota_coordinator::{AvatarData, AvatarDelta, AvatarVersion};
+    let mut answered = 0usize;
+    for rec in handle.take_recorded() {
+        let CoordinatorCommand::Avatars(queries) = rec.command else {
+            continue;
+        };
+        answered += 1;
+        let deltas: Vec<AvatarDelta> = queries
+            .into_iter()
+            .filter_map(|q| {
+                let mut tag = [0u8; 32];
+                tag[..8].copy_from_slice(&q.player.0.to_le_bytes());
+                let ver = AvatarVersion(tag);
+                (q.cached != Some(ver)).then(|| AvatarDelta {
+                    player: q.player,
+                    avatar: Some(AvatarData {
+                        version: ver,
+                        bytes: solid_wire_avatar_png(player_rgb(q.player)),
+                    }),
+                })
+            })
+            .collect();
+        handle.push_event(Event::Answered {
+            request: rec.request,
+            result: Ok(Answer::Avatars(deltas)),
+        });
+        deliver_msg(client, clock, link, b"scroll_av_batch");
+    }
+    // Step enough frames to drain the per-frame avatar decode budget for a full 16-avatar batch.
+    for _ in 0..10 {
+        step_frame(client, clock, 16_000_000);
+    }
+    answered
+}
+
+fn scroll_ladder(client: &mut PresentationClient, clock: &mut Clock<Manual>, steps: i32) {
+    let [x, y, w, h] = panel_phys_rect(client, &["LadderRows"]);
+    let center = [x + w / 2, y + h / 2];
+    pointer_event(client, clock, Gesture::Move, center);
+    let at = tick(clock, 1_000_000);
+    client
+        .on_event(at, HostEvent::Wheel { steps })
+        .expect("wheel scroll");
+    for _ in 0..4 {
+        step_frame(client, clock, 16_000_000);
+    }
+}
+
+fn all_visible_rows_match_rgb(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    rows: &[usize],
+    base_player_id: u64,
+) -> bool {
+    !rows.is_empty()
+        && rows.iter().all(|&idx| {
+            let row = format!("LadderRow{idx}");
+            panel_avatar_cell_rgb(client, clock, &[&row])
+                == Some(player_rgb(PlayerId(base_player_id + idx as u64)))
+        })
+}
+
+fn open_ladder_with_rows(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+    count: u64,
+    base_id: u64,
+    prefix: &str,
+) -> Vec<gemdota_coordinator::RequestId> {
+    use gemdota_coordinator::{Group, LadderPage};
+    let rows: Vec<_> = (0..count)
+        .map(|i| {
+            scripted_ladder_row(
+                base_id + i,
+                (i + 1) as u32,
+                &format!("{prefix}_{:03}", i + 1),
+                3000 - i as i32 * 5,
+            )
+        })
+        .collect();
+    click_panel_path(client, clock, &["TopBarLearn"], 20);
+    deliver_ladder_and_check_avatars(
+        client,
+        clock,
+        handle,
+        link,
+        LadderPage {
+            mode: Mode::SoloMid,
+            group: Group::Humans,
+            prefix: String::new(),
+            rows,
+            own: None,
+        },
+    )
+}
+
+#[test]
+fn ladder_scroll_100_rows_evicts_and_refetches_visible_avatars() {
+    use gemdota_coordinator::{Group, LadderPage};
+    let (mut client, mut clock, handle, link) = league_client(8050, MenuCapabilities::default());
+    let rows: Vec<_> = (0..100u64)
+        .map(|i| {
+            scripted_ladder_row(
+                1001 + i,
+                (i + 1) as u32,
+                &format!("Player_{:03}", i + 1),
+                3000 - i as i32,
+            )
+        })
+        .collect();
+    click_panel_path(&mut client, &mut clock, &["TopBarLearn"], 20);
+    let ladder_req = handle
+        .take_recorded()
+        .into_iter()
+        .rev()
+        .find(|r| matches!(r.command, CoordinatorCommand::Ladder { .. }))
+        .expect("ladder req")
+        .request;
+    handle.push_event(Event::Answered {
+        request: ladder_req,
+        result: Ok(Answer::Ladder(LadderPage {
+            mode: Mode::SoloMid,
+            group: Group::Humans,
+            prefix: String::new(),
+            rows,
+            own: None,
+        })),
+    });
+    deliver_msg(&mut client, &mut clock, link, b"hundred_rows");
+    let _ = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+
+    let top_visible = visible_ladder_rows(&client, 100);
+    let top_initially_matched =
+        all_visible_rows_match_rgb(&mut client, &mut clock, &top_visible, 1001);
+    for _ in 0..40 {
+        scroll_ladder(&mut client, &mut clock, -5);
+        let _ = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+        if visible_ladder_rows(&client, 100).contains(&99) {
+            break;
+        }
+    }
+    let bottom_visible = visible_ladder_rows(&client, 100);
+    let bottom_matched = bottom_visible.contains(&99)
+        && all_visible_rows_match_rgb(&mut client, &mut clock, &bottom_visible, 1001);
+
+    scroll_ladder(&mut client, &mut clock, 300);
+    let refetch_batches = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+    let top_after = visible_ladder_rows(&client, 100);
+    let top_repopulated = top_after == top_visible
+        && all_visible_rows_match_rgb(&mut client, &mut clock, &top_after, 1001);
+
+    expect(
+        (
+            top_initially_matched,
+            bottom_matched,
+            refetch_batches > 0,
+            top_repopulated,
+        ),
+        Expected::contract(
+            "scrolling a 100-row ladder to bottom and back re-requests evicted avatars and repopulates every visible row with exact colors",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn throttled_avatar_batch_honors_retry_after_and_recovers() {
+    use gemdota_coordinator::Fault;
+    let (mut client, mut clock, handle, link) = league_client(8055, MenuCapabilities::default());
+    let av_reqs = open_ladder_with_rows(&mut client, &mut clock, &handle, link, 12, 2001, "Thr");
+    handle.push_event(Event::Answered {
+        request: av_reqs[0],
+        result: Err(Fault {
+            kind: FaultKind::Throttled,
+            retry_after: Some(Duration::from_millis(500)),
+        }),
+    });
+    deliver_msg(&mut client, &mut clock, link, b"av_throttled");
+    let visible = visible_ladder_rows(&client, 12);
+    let none_before_retry = visible
+        .iter()
+        .all(|&idx| !panel_avatar_bound(&client, &[&format!("LadderRow{idx}")]));
+
+    for _ in 0..18 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    let premature_retries = handle
+        .take_recorded()
+        .into_iter()
+        .filter(|r| matches!(r.command, CoordinatorCommand::Avatars(_)))
+        .count();
+
+    for _ in 0..16 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    let retry_batches = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+    let all_recovered = all_visible_rows_match_rgb(&mut client, &mut clock, &visible, 2001);
+
+    expect(
+        (
+            none_before_retry,
+            premature_retries,
+            retry_batches > 0,
+            all_recovered,
+        ),
+        Expected::contract(
+            "throttled avatar batch waits for retry_after before re-requesting and recovers all visible avatars",
+            (true, 0, true, true),
+        ),
+    );
+}
+
+fn click_pixel(client: &mut PresentationClient, clock: &mut Clock<Manual>, pixel: [u32; 2]) {
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+        pointer_event(client, clock, gesture, pixel);
+    }
+}
+
+#[test]
+fn player_card_backdrop_blocks_clicks_on_ladder_rows_and_top_tabs() {
+    use gemdota_coordinator::PlayerCard;
+    let (mut client, mut clock, handle, link) = league_client(8060, MenuCapabilities::default());
+    let _ = open_ladder_with_rows(&mut client, &mut clock, &handle, link, 10, 3000, "CardPeer");
+    click_panel_path(&mut client, &mut clock, &["LadderRow0"], 2);
+    let card_req = handle
+        .take_recorded()
+        .into_iter()
+        .find(|r| matches!(r.command, CoordinatorCommand::Player(_)))
+        .expect("initial player card request")
+        .request;
+    handle.push_event(Event::Answered {
+        request: card_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(3000),
+            nickname: "CardPeer_001".into(),
+            avatar: None,
+            ratings: vec![(
+                Mode::SoloMid,
+                scripted_ladder_row(3000, 1, "CardPeer_001", 3000),
+            )],
+        })),
+    });
+    deliver_msg(&mut client, &mut clock, link, b"card_open");
+
+    let row5 = panel_phys_rect(&client, &["LadderRow5"]);
+    let dialog = panel_phys_rect(&client, &["PlayerCardDialog"]);
+    click_pixel(
+        &mut client,
+        &mut clock,
+        [
+            (row5[0] + 20).min(dialog[0].saturating_sub(12)),
+            row5[1] + row5[3] / 2,
+        ],
+    );
+    let leaked_player_reqs = handle
+        .take_recorded()
+        .into_iter()
+        .filter(|r| matches!(r.command, CoordinatorCommand::Player(_)))
+        .count();
+    let still_peer0 = panel_visible(&client, &["PlayerCardHost"])
+        && panel_text(&client, &["PlayerCardName"]) == vec!["CardPeer_001".to_owned()];
+
+    let replays = panel_phys_rect(&client, &["TopBarReplays"]);
+    click_pixel(
+        &mut client,
+        &mut clock,
+        [replays[0] + replays[2] / 2, replays[1] + replays[3] / 2],
+    );
+    let stayed_on_ladder = client.dashboard_view() == DashboardView::Ladder
+        && panel_visible(&client, &["PlayerCardHost"])
+        && panel_text(&client, &["PlayerCardName"]) == vec!["CardPeer_001".to_owned()];
+
+    click_panel_path(&mut client, &mut clock, &["ClosePlayerCard"], 2);
+    let closed = !panel_visible(&client, &["PlayerCardHost"]);
+    click_panel_path(&mut client, &mut clock, &["TopBarReplays"], 10);
+
+    expect(
+        (
+            leaked_player_reqs,
+            still_peer0,
+            stayed_on_ladder,
+            closed,
+            client.dashboard_view() == DashboardView::Watch,
+        ),
+        Expected::contract(
+            "player card backdrop blocks clicks over ladder rows and top tabs until closed",
+            (0, true, true, true, true),
+        ),
+    );
+}
+
+fn verify_own_ratings_on_profile(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+    login_profile_req: gemdota_coordinator::RequestId,
+) -> (Vec<String>, Vec<String>, bool, bool) {
+    use gemdota_coordinator::{MatchOver, PlayerCard};
+    click_panel_path(client, clock, &["FriendlistBottom"], 30);
+    let before_solo = panel_text(client, &["RatingSoloMid", "MMRValue"]);
+    let before_all = panel_text(client, &["RatingAllPick", "MMRValue"]);
+
+    handle.push_event(Event::Answered {
+        request: login_profile_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(1),
+            nickname: "Midnight".into(),
+            avatar: None,
+            ratings: vec![
+                (Mode::SoloMid, scripted_ladder_row(1, 20, "Midnight", 1840)),
+                (Mode::AllPick, scripted_ladder_row(1, 14, "Midnight", 1925)),
+            ],
+        })),
+    });
+    deliver_msg(client, clock, link, b"own_login_ratings");
+    let synced_after_login = panel_text(client, &["RatingSoloMid", "MMRValue"])
+        == vec!["1840".to_owned()]
+        && panel_text(client, &["RatingAllPick", "MMRValue"]) == vec!["1925".to_owned()];
+
+    handle.push_event(Event::MatchOver(MatchOver {
+        match_id: MatchId(404),
+        is_won: Some(true),
+        rating: Some([1840, 1865]),
+    }));
+    deliver_msg(client, clock, link, b"match_over_sync");
+    let match_over_req = handle
+        .take_recorded()
+        .into_iter()
+        .find(|r| r.command == CoordinatorCommand::Player(PlayerId(1)))
+        .expect("MatchOver requests own profile")
+        .request;
+    handle.push_event(Event::Answered {
+        request: match_over_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(1),
+            nickname: "Midnight".into(),
+            avatar: None,
+            ratings: vec![
+                (Mode::SoloMid, scripted_ladder_row(1, 18, "Midnight", 1865)),
+                (Mode::AllPick, scripted_ladder_row(1, 11, "Midnight", 1950)),
+            ],
+        })),
+    });
+    deliver_msg(client, clock, link, b"own_match_over_ratings");
+    let synced_after_match = panel_text(client, &["RatingSoloMid", "MMRValue"])
+        == vec!["1865".to_owned()]
+        && panel_text(client, &["RatingAllPick", "MMRValue"]) == vec!["1950".to_owned()];
+    (
+        before_solo,
+        before_all,
+        synced_after_login,
+        synced_after_match,
+    )
+}
+
+fn press_escape(client: &mut PresentationClient, clock: &mut Clock<Manual>) {
+    send_key(client, clock, "Escape", true);
+    send_key(client, clock, "Escape", false);
+    step_frame(client, clock, 16_000_000);
+}
+
+fn request_card_for_row(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    row: &str,
+    player: PlayerId,
+) -> gemdota_coordinator::RequestId {
+    click_panel_path(client, clock, &[row], 2);
+    handle
+        .take_recorded()
+        .into_iter()
+        .find(|r| r.command == CoordinatorCommand::Player(player))
+        .expect("player card request")
+        .request
+}
+
+fn verify_stale_player_card_replies(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+) -> (bool, bool) {
+    use gemdota_coordinator::PlayerCard;
+    let _ = open_ladder_with_rows(client, clock, handle, link, 2, 10, "Peer");
+    let stale_req = request_card_for_row(client, clock, handle, "LadderRow0", PlayerId(10));
+    press_escape(client, clock);
+    let fresh_req = request_card_for_row(client, clock, handle, "LadderRow1", PlayerId(11));
+    handle.push_event(Event::Answered {
+        request: fresh_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(11),
+            nickname: "Beta".into(),
+            avatar: None,
+            ratings: vec![
+                (Mode::AllPick, scripted_ladder_row(11, 1, "Beta", 2510)),
+                (Mode::SoloMid, scripted_ladder_row(11, 2, "Beta", 2340)),
+            ],
+        })),
+    });
+    handle.push_event(Event::Answered {
+        request: stale_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(10),
+            nickname: "AlphaStale".into(),
+            avatar: None,
+            ratings: vec![(
+                Mode::AllPick,
+                scripted_ladder_row(10, 1, "AlphaStale", 2999),
+            )],
+        })),
+    });
+    deliver_msg(client, clock, link, b"fresh_then_stale_card");
+    let fresh_kept = panel_text(client, &["PlayerCardName"]) == vec!["Beta".to_owned()]
+        && panel_text(client, &["PlayerCardRating0"])
+            == ["All Pick", "#1", "2510", "±52", "30", "21-9"]
+        && panel_text(client, &["PlayerCardRating1"])
+            == ["Solo Mid", "#2", "2340", "±52", "30", "21-9"];
+
+    press_escape(client, clock);
+    let closed_req = request_card_for_row(client, clock, handle, "LadderRow0", PlayerId(10));
+    press_escape(client, clock);
+    handle.push_event(Event::Answered {
+        request: closed_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(10),
+            nickname: "LateGhost".into(),
+            avatar: None,
+            ratings: vec![],
+        })),
+    });
+    deliver_msg(client, clock, link, b"late_closed_card");
+    (fresh_kept, !panel_visible(client, &["PlayerCardHost"]))
+}
+
+#[test]
+fn stale_player_card_replies_rejected_and_own_ratings_sync_to_profile_page() {
+    let (scripted, handle) = Scripted::new(&ACCOUNT_DESC);
+    let scripted = scripted.with_dial(Dial {
+        url: "wss://play.example.org:7070/control".into(),
+        max_message_bytes: 4096,
+    });
+    let (mut client, mut clock) = make_client(
+        vec![plain_server(), Box::new(scripted)],
+        MenuCapabilities::default(),
+        8065,
+    );
+    expect(
+        (
+            client.restore_sessions(LEGACY_SESSIONS),
+            client.restore_accounts(LEGACY_ACCOUNTS),
+        ),
+        Expected::contract("restore sessions and accounts", (true, true)),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let link = dial_links(&client.drain_host_commands())[0];
+    handle.push_event(Event::Welcome {
+        name: "League".into(),
+        queues: vec![],
+    });
+    handle.push_event(Event::LoggedIn {
+        me: midnight_me(),
+        session: Secret::new("tok_midnight".into()),
+    });
+    deliver_msg(&mut client, &mut clock, link, b"login_with_own_sync");
+    let login_profile_req = handle
+        .take_recorded()
+        .into_iter()
+        .find(|r| r.command == CoordinatorCommand::Player(PlayerId(1)))
+        .expect("LoggedIn requests own profile")
+        .request;
+    let (before_solo, before_all, synced_after_login, synced_after_match) =
+        verify_own_ratings_on_profile(&mut client, &mut clock, &handle, link, login_profile_req);
+    let (fresh_kept, stayed_closed) =
+        verify_stale_player_card_replies(&mut client, &mut clock, &handle, link);
+
+    expect(
+        (
+            before_solo,
+            before_all,
+            synced_after_login,
+            synced_after_match,
+            fresh_kept,
+            stayed_closed,
+        ),
+        Expected::contract(
+            "own ratings sync to Profile page after LoggedIn and MatchOver and stale/late Player Card replies are rejected",
+            (
+                vec!["UNCALIBRATED".to_owned()],
+                vec!["UNCALIBRATED".to_owned()],
+                true,
+                true,
+                true,
+                true,
             ),
         ),
     );

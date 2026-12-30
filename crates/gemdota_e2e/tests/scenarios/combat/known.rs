@@ -65,7 +65,7 @@ pub(super) const KNOWN: &Known = &[
             ("item_mjollnir_chain/04_0600ms", within(1.95, 95.0, 24.0)),
             ("item_mjollnir_chain/06_1100ms", within(1.7, 115.0, 24.0)),
             ("item_maelstrom_chain/02_0300ms", within(2.45, 200.0, 24.0)),
-            ("item_maelstrom_chain/03_0400ms", within(2.7, 210.0, 24.0)),
+            ("item_maelstrom_chain/03_0400ms", within(1.7, 210.0, 24.0)),
             ("item_maelstrom_chain/04_0600ms", within(1.9, 60.0, 24.0)),
             ("item_maelstrom_chain/05_0800ms", within(1.7, 65.0, 24.0)),
             ("item_maelstrom_chain/06_1100ms", within(2.4, 210.0, 36.0)),
@@ -84,7 +84,7 @@ pub(super) const KNOWN: &Known = &[
             ),
             (
                 "zuus_arc_lightning_kill/04_1000ms",
-                within(1.7, 200.0, 24.0),
+                within(1.7, 140.0, 24.0),
             ),
             ("zuus_arc_lightning_kill/05_1200ms", within(1.9, 60.0, 24.0)),
             (
@@ -93,7 +93,7 @@ pub(super) const KNOWN: &Known = &[
             ),
             (
                 "item_mjollnir_chain_kill/02_0300ms",
-                within(2.4, 115.0, 24.0),
+                within(1.7, 115.0, 24.0),
             ),
             (
                 "item_mjollnir_chain_kill/03_0400ms",
@@ -101,11 +101,11 @@ pub(super) const KNOWN: &Known = &[
             ),
             (
                 "item_mjollnir_chain_kill/05_0800ms",
-                within(1.7, 145.0, 34.0),
+                within(1.7, 100.0, 34.0),
             ),
             (
                 "item_mjollnir_chain_kill/06_1100ms",
-                within(1.9, 130.0, 28.0),
+                within(1.7, 130.0, 28.0),
             ),
         ],
     ),

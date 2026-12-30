@@ -1298,13 +1298,17 @@ fn radovid_rejects_missing_seat_key_non_loopback_ws_and_malformed_wire_frames() 
     }
 }
 
-fn seed_radovid_ladder_server() -> (
-    LocalRadovidServer,
-    gemdota_radovid::fixture::AccountId,
-    gemdota_radovid::fixture::AccountId,
-    gemdota_radovid::fixture::AvatarVersion,
-    gemdota_radovid::fixture::AvatarVersion,
-) {
+struct SeededLadderFixture {
+    server: LocalRadovidServer,
+    valk: gemdota_radovid::fixture::AccountId,
+    glitch: gemdota_radovid::fixture::AccountId,
+    bomb: gemdota_radovid::fixture::AccountId,
+    valk_v1: gemdota_radovid::fixture::AvatarVersion,
+    glitch_bad: gemdota_radovid::fixture::AvatarVersion,
+    bomb_bad: gemdota_radovid::fixture::AvatarVersion,
+}
+
+fn seed_radovid_ladder_server() -> SeededLadderFixture {
     use gemdota_radovid::fixture::{AccountKind, SeedRating};
     let mut coord = TestCoordinator::new(BUILD_FINGERPRINT);
     let standing = |rating, deviation, games, wins, losses| SeedRating {
@@ -1316,11 +1320,15 @@ fn seed_radovid_ladder_server() -> (
     };
     let alice = coord.seed_account("alice_ld", "Alice", "password123", AccountKind::Human);
     let valk = coord.seed_account("valk_ld", "Valkyrie", "password123", AccountKind::Human);
+    let sage = coord.seed_account("sage_ld", "Sage", "password123", AccountKind::Human);
     let glitch = coord.seed_account("glitch_ld", "Glitcher", "password123", AccountKind::Human);
+    let bomb = coord.seed_account("bomb_ld", "BombPeer", "password123", AccountKind::Human);
     let bot = coord.seed_account("bot_ld", "AlphaBot", "password123", AccountKind::Bot);
     coord.set_rating(valk, "solo_mid_ranked", standing(2380.0, 48.0, 36, 26, 10));
     coord.set_rating(valk, "all_pick_ranked", standing(2520.0, 41.0, 52, 39, 13));
+    coord.set_rating(sage, "solo_mid_ranked", standing(2240.0, 50.0, 28, 18, 10));
     coord.set_rating(glitch, "solo_mid_ranked", standing(2110.0, 55.0, 22, 13, 9));
+    coord.set_rating(bomb, "solo_mid_ranked", standing(1950.0, 60.0, 18, 10, 8));
     coord.set_rating(alice, "solo_mid_ranked", standing(1640.0, 64.0, 14, 8, 6));
     coord.set_rating(alice, "all_pick_ranked", standing(1715.0, 58.0, 20, 12, 8));
     coord.set_rating(bot, "all_pick_ranked", standing(2640.0, 32.0, 110, 92, 18));
@@ -1329,22 +1337,32 @@ fn seed_radovid_ladder_server() -> (
         valk,
         super::menu_coordinator::solid_wire_avatar_png([40, 185, 110]).into_bytes(),
     );
-    // Hostile SVG payload under Glitcher: valid wire bytes (<= 48 KiB) but hostile image data.
+    let _ = coord.set_raw_avatar(
+        sage,
+        super::menu_coordinator::solid_wire_avatar_png([180, 90, 230]).into_bytes(),
+    );
+    // Hostile SVG payload and zlib decompression bomb under peer accounts.
     let glitch_bad = coord.set_raw_avatar(
         glitch,
         b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".to_vec(),
     );
+    let bomb_bad =
+        coord.set_raw_avatar(bomb, super::menu_coordinator::decompression_bomb_wire_png());
     let _ = coord.set_raw_avatar(
         bot,
         super::menu_coordinator::solid_wire_avatar_png([70, 130, 235]).into_bytes(),
     );
-    (
-        LocalRadovidServer::start(coord),
+    // Force multi-batch GetAvatars pagination over the live WebSocket transport (2 accounts/page).
+    coord.set_max_avatars_per_page(Some(2));
+    SeededLadderFixture {
+        server: LocalRadovidServer::start(coord),
         valk,
         glitch,
+        bomb,
         valk_v1,
         glitch_bad,
-    )
+        bomb_bad,
+    }
 }
 
 fn click_radovid_panel(host: &mut NativeHostHarness, path: &[&str], frames: usize) {
@@ -1424,7 +1442,7 @@ fn verify_radovid_avatar_updates_and_own_avatar(
             .any(|batch| batch.contains(&(valk, Some(valk_v2))))
     });
     let trailing_garbage_placeholder =
-        !panel_avatar_bound(host.presenter.client(), &["LadderRow1"]);
+        !panel_avatar_bound(host.presenter.client(), &["LadderRow2"]);
 
     server
         .hub
@@ -1455,14 +1473,100 @@ fn verify_radovid_avatar_updates_and_own_avatar(
     trailing_garbage_placeholder
 }
 
-#[test]
-fn radovid_ladder_profile_card_remote_avatars_and_hostile_payload_resilience() {
+fn verify_radovid_player_card(host: &mut NativeHostHarness) -> (bool, bool, bool) {
     use super::menu_coordinator::{
-        panel_avatar_bound, panel_text, panel_visible, send_key, type_into,
+        panel_avatar_cell_rgb, panel_avatar_size, panel_text, panel_visible, send_key,
     };
-    let (server, valk, glitch, valk_v1, glitch_bad) = seed_radovid_ladder_server();
-    let scratch = Scratch::new("radovid_ladder_avatars");
-    let accounts = accounts_doc(&server.ws_url(), "Alice", "alice_ld");
+    click_radovid_panel(host, &["LadderRow0"], 2);
+    host.wait_until("player card shows both rated modes in exact rows", |h| {
+        panel_visible(h.presenter.client(), &["PlayerCardHost"])
+            && panel_text(h.presenter.client(), &["PlayerCardRating0"]).len() >= 3
+            && panel_text(h.presenter.client(), &["PlayerCardRating1"]).len() >= 3
+    });
+    let card_rows = [
+        panel_text(host.presenter.client(), &["PlayerCardRating0"]),
+        panel_text(host.presenter.client(), &["PlayerCardRating1"]),
+    ];
+    let card_modes_paired = card_rows
+        .iter()
+        .any(|r| r == &["Solo Mid", "#1", "2380", "±48", "36", "26-10"])
+        && card_rows
+            .iter()
+            .any(|r| r == &["All Pick", "#1", "2520", "±41", "52", "39-13"]);
+    let card_avatar = panel_avatar_cell_rgb(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        &["PlayerCardHost"],
+    ) == Some([40, 185, 110])
+        && panel_avatar_size(host.presenter.client(), &["PlayerCardHost"]) == Some([128, 128]);
+    send_key(host.presenter.client_mut(), &mut host.clock, "Escape", true);
+    send_key(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        "Escape",
+        false,
+    );
+    host.step();
+    let card_closed = !panel_visible(host.presenter.client(), &["PlayerCardHost"]);
+    (card_modes_paired, card_avatar, card_closed)
+}
+
+fn verify_radovid_filters_and_conditional_revisit(
+    fx: &SeededLadderFixture,
+    host: &mut NativeHostHarness,
+) {
+    use super::menu_coordinator::{panel_text, type_into};
+    click_radovid_panel(host, &["LadderMode1"], 1);
+    click_radovid_panel(host, &["BotsTab"], 1);
+    type_into(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        "LadderSearch",
+        "Alpha",
+    );
+    let _ = host.tick(200_000_000);
+    host.wait_until("bot leaderboard filtered by prefix", |h| {
+        panel_text(h.presenter.client(), &["LadderRow0"])
+            .get(1)
+            .is_some_and(|name| name == "AlphaBot")
+    });
+    type_into(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        "LadderSearch",
+        "",
+    );
+    click_radovid_panel(host, &["HumansTab"], 1);
+    click_radovid_panel(host, &["LadderMode0"], 1);
+    host.wait_until(
+        "revisit sends conditional cached versions for valid, SVG, and decompression-bomb peers",
+        |_| {
+            let qs = fx
+                .server
+                .hub
+                .lock()
+                .expect("hub")
+                .coordinator
+                .peek_avatar_queries();
+            qs.iter().any(|b| b.contains(&(fx.valk, Some(fx.valk_v1))))
+                && qs
+                    .iter()
+                    .any(|b| b.contains(&(fx.glitch, Some(fx.glitch_bad))))
+                && qs.iter().any(|b| b.contains(&(fx.bomb, Some(fx.bomb_bad))))
+        },
+    );
+    drop(
+        fx.server
+            .hub
+            .lock()
+            .expect("hub")
+            .coordinator
+            .take_avatar_queries(),
+    );
+}
+
+fn open_radovid_ladder_host(fx: &SeededLadderFixture, scratch: &Scratch) -> NativeHostHarness {
+    let accounts = accounts_doc(&fx.server.ws_url(), "Alice", "alice_ld");
     let mut host = NativeHostHarness::open(
         scratch.join("accounts"),
         scratch.join("sessions"),
@@ -1482,104 +1586,100 @@ fn radovid_ladder_profile_card_remote_avatars_and_hostile_payload_resilience() {
         h.presenter.last_coordinator_answer() == Some((login, Ok(())))
             && h.presenter.coordinator_me().is_some()
     });
+    host
+}
+
+#[test]
+fn radovid_ladder_profile_card_remote_avatars_and_hostile_payload_resilience() {
+    use super::menu_coordinator::{panel_avatar_bound, panel_avatar_cell_rgb, panel_text};
+    let fx = seed_radovid_ladder_server();
+    let scratch = Scratch::new("radovid_ladder_avatars");
+    let mut host = open_radovid_ladder_host(&fx, &scratch);
 
     click_radovid_panel(&mut host, &["TopBarLearn"], 20);
-    host.wait_until("solo mid humans rows and valid avatar arrive", |h| {
-        panel_text(h.presenter.client(), &["LadderRow0"])
-            .get(1)
-            .is_some_and(|name| name == "Valkyrie")
-            && panel_avatar_bound(h.presenter.client(), &["LadderRow0"])
-    });
-    let hostile_placeholder = !panel_avatar_bound(host.presenter.client(), &["LadderRow1"]);
-    let own_rank = panel_text(host.presenter.client(), &["LadderOwnRow"])
-        .first()
-        .cloned();
-    drop(
-        server
-            .hub
-            .lock()
-            .expect("hub")
-            .coordinator
-            .take_avatar_queries(),
-    );
-
-    click_radovid_panel(&mut host, &["LadderRow0"], 2);
-    host.wait_until("player card shows both rated modes", |h| {
-        let text = panel_text(h.presenter.client(), &["PlayerCardHost"]);
-        panel_visible(h.presenter.client(), &["PlayerCardHost"])
-            && text.iter().any(|s| s == "2520")
-            && text.iter().any(|s| s == "2380")
-    });
-    let card_avatar = panel_avatar_bound(host.presenter.client(), &["PlayerCardHost"]);
-    send_key(host.presenter.client_mut(), &mut host.clock, "Escape", true);
-    send_key(
-        host.presenter.client_mut(),
-        &mut host.clock,
-        "Escape",
-        false,
-    );
-    host.step();
-    let card_closed = !panel_visible(host.presenter.client(), &["PlayerCardHost"]);
-
-    click_radovid_panel(&mut host, &["LadderMode1"], 1);
-    click_radovid_panel(&mut host, &["BotsTab"], 1);
-    type_into(
-        host.presenter.client_mut(),
-        &mut host.clock,
-        "LadderSearch",
-        "Alpha",
-    );
-    let _ = host.tick(200_000_000);
-    host.wait_until("bot leaderboard filtered by prefix", |h| {
-        panel_text(h.presenter.client(), &["LadderRow0"])
-            .get(1)
-            .is_some_and(|name| name == "AlphaBot")
-    });
-    type_into(
-        host.presenter.client_mut(),
-        &mut host.clock,
-        "LadderSearch",
-        "",
-    );
-    click_radovid_panel(&mut host, &["HumansTab"], 1);
-    click_radovid_panel(&mut host, &["LadderMode0"], 1);
     host.wait_until(
-        "revisit sends conditional cached versions for valid and hostile peers",
+        "solo mid humans rows and paginated valid avatars arrive",
+        |h| {
+            panel_text(h.presenter.client(), &["LadderRow0"])
+                .get(1)
+                .is_some_and(|name| name == "Valkyrie")
+                && panel_avatar_bound(h.presenter.client(), &["LadderRow0"])
+                && panel_avatar_bound(h.presenter.client(), &["LadderRow1"])
+        },
+    );
+    host.wait_until(
+        "multi-batch pagination sends >= 3 wire avatar pages",
         |_| {
-            let qs = server
+            fx.server
                 .hub
                 .lock()
                 .expect("hub")
                 .coordinator
-                .peek_avatar_queries();
-            qs.iter().any(|batch| {
-                batch.contains(&(valk, Some(valk_v1)))
-                    && batch.contains(&(glitch, Some(glitch_bad)))
-            })
+                .peek_avatar_queries()
+                .len()
+                >= 3
         },
     );
-    drop(
-        server
-            .hub
-            .lock()
-            .expect("hub")
-            .coordinator
-            .take_avatar_queries(),
+    for _ in 0..8 {
+        host.step();
+    }
+    let row0_rgb = panel_avatar_cell_rgb(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        &["LadderRow0"],
     );
+    let row1_rgb = panel_avatar_cell_rgb(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        &["LadderRow1"],
+    );
+    let hostile_svg = !panel_avatar_bound(host.presenter.client(), &["LadderRow2"]);
+    let hostile_bomb = !panel_avatar_bound(host.presenter.client(), &["LadderRow3"]);
+    let own_rank = panel_text(host.presenter.client(), &["LadderOwnRow"])
+        .first()
+        .cloned();
+    let paginated = fx
+        .server
+        .hub
+        .lock()
+        .expect("hub")
+        .coordinator
+        .take_avatar_queries()
+        .len()
+        >= 3;
 
-    let trailing_garbage_placeholder =
-        verify_radovid_avatar_updates_and_own_avatar(&server, &mut host, valk, glitch, valk_v1);
+    let (card_modes, card_avatar, card_closed) = verify_radovid_player_card(&mut host);
+    verify_radovid_filters_and_conditional_revisit(&fx, &mut host);
+    let trailing_placeholder = verify_radovid_avatar_updates_and_own_avatar(
+        &fx.server, &mut host, fx.valk, fx.glitch, fx.valk_v1,
+    );
     expect(
         (
-            hostile_placeholder,
+            paginated,
+            row0_rgb,
+            row1_rgb,
+            hostile_svg,
+            hostile_bomb,
             own_rank.as_deref(),
+            card_modes,
             card_avatar,
             card_closed,
-            trailing_garbage_placeholder,
+            trailing_placeholder,
         ),
         Expected::contract(
-            "real radovid v27 ladder, player card, conditional avatars, peer update/remove, hostile resilience, and own avatar roundtrip succeed",
-            (true, Some("#3"), true, true, true),
+            "real radovid v27 paginated ladder, per-row avatars, SVG & decompression-bomb resilience, paired player card, and own avatar roundtrip succeed",
+            (
+                true,
+                Some([40, 185, 110]),
+                Some([180, 90, 230]),
+                true,
+                true,
+                Some("#5"),
+                true,
+                true,
+                true,
+                true,
+            ),
         ),
     );
 }

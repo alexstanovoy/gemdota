@@ -256,18 +256,18 @@ fn gpu_ladder_entries() -> (
     gemdota_coordinator::LadderRow,
 ) {
     let entries = [
-        (10, 1, "Valkyrie", 2580, 42, 62, 45, 17),
-        (11, 2, "Sovereign", 2495, 44, 58, 40, 18),
-        (12, 3, "Ironclad", 2410, 48, 51, 34, 17),
-        (13, 4, "Tempest", 2345, 50, 47, 30, 17),
-        (14, 5, "Aegis", 2280, 52, 44, 28, 16),
-        (15, 6, "Obsidian", 2215, 54, 40, 24, 16),
-        (16, 7, "Zephyr", 2160, 55, 38, 22, 16),
-        (17, 8, "Crimson", 2105, 57, 35, 20, 15),
-        (18, 9, "Solstice", 2040, 59, 32, 18, 14),
-        (19, 10, "Meridian", 1985, 61, 29, 16, 13),
-        (20, 11, "Cinder", 1930, 62, 26, 14, 12),
-        (21, 12, "Bastion", 1875, 64, 24, 13, 11),
+        (10, 1, "Valkyrie", 2415, 46, 48, 34, 14),
+        (11, 2, "Sovereign", 2360, 48, 45, 30, 15),
+        (12, 3, "Ironclad", 2295, 50, 42, 27, 15),
+        (13, 4, "Tempest", 2240, 51, 39, 25, 14),
+        (14, 5, "Aegis", 2185, 52, 37, 23, 14),
+        (15, 6, "Obsidian", 2130, 54, 34, 21, 13),
+        (16, 7, "Zephyr", 2075, 55, 32, 19, 13),
+        (17, 8, "Crimson", 2020, 57, 30, 17, 13),
+        (18, 9, "Solstice", 1965, 59, 28, 16, 12),
+        (19, 10, "Meridian", 1910, 61, 26, 14, 12),
+        (20, 11, "Cinder", 1850, 62, 24, 13, 11),
+        (21, 12, "Bastion", 1790, 64, 22, 12, 10),
     ];
     let rows = entries
         .into_iter()
@@ -332,12 +332,83 @@ fn build_gpu_avatar_deltas(
         .collect()
 }
 
-fn has_bright_emblem_pixel(screen: &Screen, path: &[&str], min_channel: u8) -> bool {
+fn avatar_has_pixel(screen: &Screen, path: &[&str], pred: impl Fn([u8; 3]) -> bool) -> bool {
     let rect = place(screen.ui(), path);
-    screen
-        .colours(rect)
-        .iter()
-        .any(|px| px[0] >= min_channel || px[1] >= min_channel || px[2] >= min_channel)
+    screen.colours(rect).into_iter().any(pred)
+}
+
+fn is_gold_emblem(px: [u8; 3]) -> bool {
+    px[0] >= 200 && px[1] >= 140 && px[2] <= 95
+}
+
+fn is_blue_emblem(px: [u8; 3]) -> bool {
+    px[2] >= 200 && px[1] >= 170 && px[0] <= 155
+}
+
+fn is_green_emblem(px: [u8; 3]) -> bool {
+    px[1] >= 195 && px[0] <= 165 && px[2] <= 170
+}
+
+fn is_teal_emblem(px: [u8; 3]) -> bool {
+    px[1] >= 190 && px[2] >= 185 && px[0] <= 125
+}
+
+fn card_background_is_opaque(screen: &Screen) -> bool {
+    let ui = screen.ui();
+    let dialog = place(ui, &["PlayerCardDialog"]);
+    let rating = place(ui, &["LadderRow3", "Rating"]);
+    let x = rating[0].max(dialog[0] + 16);
+    let right = (rating[0] + rating[2]).min(dialog[0] + dialog[2] - 16);
+    let y = dialog[1] + 28;
+    let height = 48usize.min(dialog[3].saturating_sub(40));
+    if right <= x + 8 || height == 0 {
+        return false;
+    }
+    let width = right - x;
+    let pixels = screen.colours([x, y, width, height]);
+    pixels.chunks_exact(width).all(|row| {
+        let base = row[0];
+        row.iter().all(|px| {
+            px[0].abs_diff(base[0]) <= 1
+                && px[1].abs_diff(base[1]) <= 1
+                && px[2].abs_diff(base[2]) <= 1
+        })
+    })
+}
+
+fn verify_gpu_backdrop_blocks_clicks(
+    screen: &mut Screen,
+    handle: &gemdota_coordinator::fixture::ScriptHandle,
+) -> (bool, bool) {
+    let row5 = place(screen.ui(), &["LadderRow5"]);
+    let dialog = place(screen.ui(), &["PlayerCardDialog"]);
+    let backdrop_x = (row5[0] + 24).min(dialog[0].saturating_sub(16)) as u32;
+    let backdrop_y = (row5[1] + row5[3] / 2) as u32;
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+        screen.hand(gesture, [backdrop_x, backdrop_y]);
+        screen.settle();
+    }
+    let row_blocked = handle.take_recorded().is_empty()
+        && screen.says(&["PlayerCardName"]) == vec!["Valkyrie".to_owned()];
+
+    let replays = screen.middle_of(&["TopBarReplays"]);
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+        screen.hand(gesture, replays);
+        screen.settle();
+    }
+    let tab_blocked = screen
+        .ui()
+        .panel(panel(screen.ui(), &["PlayerCardHost"]))
+        .unwrap()
+        .geometry
+        .visible
+        && screen
+            .ui()
+            .panel(panel(screen.ui(), &["LadderPage"]))
+            .unwrap()
+            .geometry
+            .visible;
+    (row_blocked, tab_blocked)
 }
 
 fn open_signed_in_gpu_ladder() -> (
@@ -404,12 +475,26 @@ active\t1
     (screen, handle, link)
 }
 
+fn gpu_card_avatar_is_hi_res_gold(screen: &Screen) -> bool {
+    let gold = avatar_has_pixel(screen, &["PlayerCardAvatar"], is_gold_emblem)
+        && !avatar_has_pixel(screen, &["PlayerCardAvatar"], is_blue_emblem);
+    let hi_res = screen
+        .ui()
+        .descendants(panel(screen.ui(), &["PlayerCardAvatar"]))
+        .unwrap()
+        .iter()
+        .find(|p| p.kind == "Image" && p.name.as_deref() == Some("AvatarImage"))
+        .and_then(|p| p.image.as_ref()?.dimensions())
+        == Some([128, 128]);
+    gold && hi_res
+}
+
 fn deliver_gpu_player_card(
     screen: &mut Screen,
     handle: &gemdota_coordinator::fixture::ScriptHandle,
     link: gemdota_coordinator::LinkId,
-    top_row: &gemdota_coordinator::LadderRow,
-) -> (bool, bool, bool) {
+    solo_row: &gemdota_coordinator::LadderRow,
+) -> (bool, bool, bool, bool, bool, bool) {
     use gemdota_coordinator::{Answer, AvatarVersion, Command, Event, Mode, PlayerCard, PlayerId};
     screen.click(&["LadderRow0"], 5);
     let card_req = handle
@@ -421,16 +506,23 @@ fn deliver_gpu_player_card(
         .request;
     let mut valk_tag = [0u8; 32];
     valk_tag[0] = 10;
-    let mut solo_row = top_row.clone();
-    (solo_row.rank, solo_row.rating, solo_row.deviation) = (2, 2415, 46);
-    (solo_row.games, solo_row.wins, solo_row.losses) = (48, 34, 14);
+    let mut all_pick_row = solo_row.clone();
+    (
+        all_pick_row.rank,
+        all_pick_row.rating,
+        all_pick_row.deviation,
+    ) = (1, 2580, 42);
+    (all_pick_row.games, all_pick_row.wins, all_pick_row.losses) = (62, 45, 17);
     handle.push_event(Event::Answered {
         request: card_req,
         result: Ok(Answer::Player(PlayerCard {
             player: PlayerId(10),
             nickname: "Valkyrie".into(),
             avatar: Some(AvatarVersion(valk_tag)),
-            ratings: vec![(Mode::AllPick, top_row.clone()), (Mode::SoloMid, solo_row)],
+            ratings: vec![
+                (Mode::AllPick, all_pick_row),
+                (Mode::SoloMid, solo_row.clone()),
+            ],
         })),
     });
     screen
@@ -440,44 +532,64 @@ fn deliver_gpu_player_card(
         .expect("deliver player card");
     rest(screen);
     screen.save("player-profile-card");
-    let card_avatar_rendered = has_bright_emblem_pixel(screen, &["PlayerCardAvatar"], 200);
-    let card_words = screen.says(&["PlayerCardHost"]);
-    let card_has_stats =
-        card_words.iter().any(|w| w == "Valkyrie") && card_words.iter().any(|w| w == "2580");
+    let card_avatar = gpu_card_avatar_is_hi_res_gold(screen);
+    let card_modes = screen.says(&["PlayerCardName"]) == vec!["Valkyrie".to_owned()]
+        && screen.says(&["PlayerCardRating0"]) == ["All Pick", "#1", "2580", "±42", "62", "45-17"]
+        && screen.says(&["PlayerCardRating1"]) == ["Solo Mid", "#1", "2415", "±46", "48", "34-14"];
+    let opaque = card_background_is_opaque(screen);
+    let (row_blocked, tab_blocked) = verify_gpu_backdrop_blocks_clicks(screen, handle);
     screen.key("Escape", gemdota_present::Modifiers::default(), true);
     screen.key("Escape", gemdota_present::Modifiers::default(), false);
     rest(screen);
-    let card_closed = !screen
+    let closed = !screen
         .ui()
         .panel(panel(screen.ui(), &["PlayerCardHost"]))
         .unwrap()
         .geometry
         .visible;
-    (card_avatar_rendered, card_has_stats, card_closed)
+    (
+        card_avatar,
+        card_modes,
+        opaque,
+        row_blocked,
+        tab_blocked,
+        closed,
+    )
 }
 
-#[test]
-fn live_ladder_and_player_profile_card_render_decoded_remote_avatars() {
+fn deliver_gpu_ladder_and_avatars(
+    screen: &mut Screen,
+    handle: &gemdota_coordinator::fixture::ScriptHandle,
+    link: gemdota_coordinator::LinkId,
+    scratch: &gemdota_scratch::Scratch,
+    rows: &[gemdota_coordinator::LadderRow],
+    own: gemdota_coordinator::LadderRow,
+) {
     use gemdota_coordinator::{Answer, Command, Event, Group, LadderPage, Mode};
-    let _gpu = super::gpu_permit();
-    let scratch = gemdota_scratch::Scratch::new("ladder_gpu_avatars");
-    let (mut screen, handle, link) = open_signed_in_gpu_ladder();
-
-    let (rows, own) = gpu_ladder_entries();
-    let ladder_req = handle
+    let ladder_recorded = handle
         .take_recorded()
         .into_iter()
         .rev()
         .find(|r| matches!(r.command, Command::Ladder { .. }))
-        .expect("ladder query")
-        .request;
+        .expect("ladder query");
+    expect(
+        ladder_recorded.command,
+        Expected::contract(
+            "initial ladder query requests Solo Mid Humans",
+            Command::Ladder {
+                mode: Mode::SoloMid,
+                group: Group::Humans,
+                prefix: String::new(),
+            },
+        ),
+    );
     handle.push_event(Event::Answered {
-        request: ladder_req,
+        request: ladder_recorded.request,
         result: Ok(Answer::Ladder(LadderPage {
-            mode: Mode::AllPick,
+            mode: Mode::SoloMid,
             group: Group::Humans,
             prefix: String::new(),
-            rows: rows.clone(),
+            rows: rows.to_vec(),
             own: Some(own),
         })),
     });
@@ -495,24 +607,45 @@ fn live_ladder_and_player_profile_card_render_decoded_remote_avatars() {
         .request;
     handle.push_event(Event::Answered {
         request: av_req,
-        result: Ok(Answer::Avatars(build_gpu_avatar_deltas(&scratch))),
+        result: Ok(Answer::Avatars(build_gpu_avatar_deltas(scratch))),
     });
     screen
         .presenter
         .client_mut()
         .on_coordinator_message(super::screen::at(screen.now), link, b"avatars_page")
         .expect("deliver avatars");
-    rest(&mut screen);
+    rest(screen);
+}
+
+#[test]
+fn live_ladder_and_player_profile_card_render_decoded_remote_avatars() {
+    let _gpu = super::gpu_permit();
+    let scratch = gemdota_scratch::Scratch::new("ladder_gpu_avatars");
+    let (mut screen, handle, link) = open_signed_in_gpu_ladder();
+    let (rows, own) = gpu_ladder_entries();
+    deliver_gpu_ladder_and_avatars(&mut screen, &handle, link, &scratch, &rows, own);
     screen.save("ladder-with-avatars");
-    let row0_rendered = has_bright_emblem_pixel(&screen, &["LadderRow0", "Avatar"], 200);
-    let own_rendered = has_bright_emblem_pixel(&screen, &["LadderOwnRow", "Avatar"], 200);
+    let row0_gold = avatar_has_pixel(&screen, &["LadderRow0", "Avatar"], is_gold_emblem)
+        && !avatar_has_pixel(&screen, &["LadderRow0", "Avatar"], is_blue_emblem);
+    let row1_blue = avatar_has_pixel(&screen, &["LadderRow1", "Avatar"], is_blue_emblem)
+        && !avatar_has_pixel(&screen, &["LadderRow1", "Avatar"], is_gold_emblem);
+    let row2_green = avatar_has_pixel(&screen, &["LadderRow2", "Avatar"], is_green_emblem);
+    let own_teal = avatar_has_pixel(&screen, &["LadderOwnRow", "Avatar"], is_teal_emblem);
+    let dock_teal = avatar_has_pixel(&screen, &["FriendlistBottom"], is_teal_emblem);
     let card = deliver_gpu_player_card(&mut screen, &handle, link, &rows[0]);
 
     expect(
-        (row0_rendered, own_rendered, card),
+        (row0_gold, row1_blue, row2_green, own_teal, dock_teal, card),
         Expected::contract(
-            "GPU-rendered ladder rows, own rank, and player profile card display decoded remote emblem avatars and Escape closes card",
-            (true, true, (true, true, true)),
+            "GPU ladder rows, own rank, dock, and opaque modal player card render per-player colors, exact mode pairings, and block backdrop clicks",
+            (
+                true,
+                true,
+                true,
+                true,
+                true,
+                (true, true, true, true, true, true),
+            ),
         ),
     );
 }
