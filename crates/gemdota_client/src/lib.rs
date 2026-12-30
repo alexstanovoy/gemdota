@@ -850,7 +850,9 @@ impl Client {
         self.router.cancel();
         self.floaters.clear();
         self.trees.forget_falls();
-        self.menu.clear_searching();
+        if self.menu.is_plain_target() {
+            self.menu.clear_searching();
+        }
         self.menu.set_dashboard_over_match(false);
         self.modal_surface = None;
         self.last_active_surface = ActiveSurface::None;
@@ -4214,6 +4216,14 @@ impl Client {
     fn on_heard(&mut self, at: Instant, heard: Result<(), MatchError>) -> Result<(), ClientError> {
         match heard {
             Ok(()) => {
+                if self.session.is_network()
+                    && matches!(
+                        self.phase(),
+                        Phase::Selecting | Phase::Starting | Phase::Playing | Phase::Ended(_)
+                    )
+                {
+                    self.menu.clear_searching();
+                }
                 if let Some(key) = self.session.running_seat() {
                     self.menu.hold_seat(key);
                 } else if self.session.is_network() && matches!(self.phase(), Phase::Ended(_)) {
@@ -5458,7 +5468,7 @@ impl Client {
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
         let _span = tracing::trace_span!("replay").entered();
-        let coordinator_outcome = self.menu.step_coordinator(at);
+        let coordinator_outcome = self.menu.step_coordinator(at, self.phase());
         self.apply_dashboard_outcome(at, coordinator_outcome)?;
         // A frame that drew nothing still sounds, so music plays on behind a loading screen.
         if std::mem::replace(&mut self.unsounded, true) {

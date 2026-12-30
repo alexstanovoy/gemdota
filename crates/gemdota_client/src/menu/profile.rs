@@ -331,20 +331,20 @@ impl MenuStage {
     fn ask_service(
         &mut self,
         at: Instant,
+        phase: Phase,
         is_active_profile: bool,
-        service: usize,
-        login: Option<String>,
-        nickname: String,
+        profile: &Profile,
         command: Command,
     ) -> DashboardOutcome {
-        let svc = &self.accounts.services()[service];
+        let svc = &self.accounts.services()[profile.service];
+        let login = (!profile.login.is_empty()).then(|| profile.login.clone());
         let target = Target {
             kind: svc.kind,
             address: svc.address.clone(),
             login,
-            nickname,
+            nickname: profile.nickname.clone(),
         };
-        self.submit_account_command(at, is_active_profile, target, command)
+        self.submit_account_command(at, phase, is_active_profile, target, command)
     }
 
     /// What is typed in the field of that name, and how long it can get.
@@ -398,6 +398,7 @@ impl MenuStage {
     pub(super) fn on_accounts_action(
         &mut self,
         at: Instant,
+        phase: Phase,
         action: AccountsAction,
     ) -> DashboardOutcome {
         let leaving = self.forms.leaving.take();
@@ -411,18 +412,22 @@ impl MenuStage {
                 if place < self.accounts.services().len()
                     && self.accounts.profile().service != place
                 {
+                    let was_searching = self.searching.is_some();
                     let cancel_out = self.stop_searching(at);
                     if !matches!(cancel_out, DashboardOutcome::None) {
                         outcome = cancel_out;
                     } else if self.accounts.use_service(place) {
                         self.keep_accounts();
-                        outcome = self.sync_primary_target(at);
+                        outcome = self.sync_primary_target(at, phase);
+                        if matches!(outcome, DashboardOutcome::None) {
+                            outcome = self.disconnect_search_connection(was_searching, phase);
+                        }
                     }
                 }
             }
             AccountsAction::RemoveService(place) => {
                 let entry = Entry::Service(place.into());
-                outcome = self.remove(at, entry, leaving);
+                outcome = self.remove(at, phase, entry, leaving);
             }
             AccountsAction::ChooseServiceType(kind) => {
                 let kind = self.desk.descriptors().get(usize::from(kind)).copied();
@@ -432,7 +437,7 @@ impl MenuStage {
                     draft.conflict.clear();
                 }
             }
-            AccountsAction::SaveService => outcome = self.save_service(at),
+            AccountsAction::SaveService => outcome = self.save_service(at, phase),
             AccountsAction::CancelService => self.forms.service = None,
             AccountsAction::AddProfile => self.open_profile(None),
             AccountsAction::EditProfile(place) => self.open_profile(Some(place.into())),
@@ -442,6 +447,7 @@ impl MenuStage {
                     let cur = self.accounts.profile();
                     p.service != cur.service || p.login != cur.login
                 });
+                let was_searching = changes_target && self.searching.is_some();
                 let cancel_out = if changes_target {
                     self.stop_searching(at)
                 } else {
@@ -451,12 +457,15 @@ impl MenuStage {
                     outcome = cancel_out;
                 } else if self.accounts.use_profile(place) {
                     self.keep_accounts();
-                    outcome = self.sync_primary_target(at);
+                    outcome = self.sync_primary_target(at, phase);
+                    if matches!(outcome, DashboardOutcome::None) {
+                        outcome = self.disconnect_search_connection(was_searching, phase);
+                    }
                 }
             }
             AccountsAction::RemoveProfile(place) => {
                 let entry = Entry::Profile(place.into());
-                outcome = self.remove(at, entry, leaving);
+                outcome = self.remove(at, phase, entry, leaving);
             }
             AccountsAction::ChooseService(service) => {
                 let service = usize::from(service);
@@ -472,12 +481,12 @@ impl MenuStage {
                     draft.profile.avatar = None;
                 }
             }
-            AccountsAction::SaveProfile => outcome = self.save_profile(at),
+            AccountsAction::SaveProfile => outcome = self.save_profile(at, phase),
             AccountsAction::CancelProfile => self.forms.profile = None,
             AccountsAction::LogIn
             | AccountsAction::Register
             | AccountsAction::ChangePassword
-            | AccountsAction::DeleteAccount => outcome = self.ask_about_account(at, action),
+            | AccountsAction::DeleteAccount => outcome = self.ask_about_account(at, phase, action),
         }
         self.bump_dashboard_revision();
         outcome
@@ -510,7 +519,7 @@ impl MenuStage {
         });
     }
 
-    fn save_service(&mut self, at: Instant) -> DashboardOutcome {
+    fn save_service(&mut self, at: Instant, phase: Phase) -> DashboardOutcome {
         let Some(draft) = &mut self.forms.service else {
             return DashboardOutcome::None;
         };
@@ -537,7 +546,7 @@ impl MenuStage {
             Ok(()) => {
                 self.forms.service = None;
                 self.keep_accounts();
-                self.sync_primary_target(at)
+                self.sync_primary_target(at, phase)
             }
             Err(Refusal::NoRoom) => {
                 draft.problem = Some("DotaOSS_Services_Full");
@@ -567,7 +576,7 @@ impl MenuStage {
         });
     }
 
-    fn save_profile(&mut self, at: Instant) -> DashboardOutcome {
+    fn save_profile(&mut self, at: Instant, phase: Phase) -> DashboardOutcome {
         let Some(draft) = &mut self.forms.profile else {
             return DashboardOutcome::None;
         };
@@ -589,11 +598,11 @@ impl MenuStage {
         let profile = self.accounts.profiles()[place].clone();
         self.forms.profile = None;
         self.keep_accounts();
-        let mut outcome = self.sync_primary_target(at);
+        let mut outcome = self.sync_primary_target(at, phase);
         // The service has an account of whoever told a login, and is to know what is new.
         let known = before.filter(|before| before.service == profile.service);
         if let Some(before) = known.filter(|_| !profile.login.is_empty()) {
-            let next = self.tell_service(at, place, &before, profile);
+            let next = self.tell_service(at, phase, place, &before, profile);
             if !matches!(next, DashboardOutcome::None) {
                 outcome = next;
             }
@@ -604,32 +613,29 @@ impl MenuStage {
     fn tell_service(
         &mut self,
         at: Instant,
+        phase: Phase,
         place: usize,
         before: &Profile,
         profile: Profile,
     ) -> DashboardOutcome {
         let is_active = place == self.accounts.active();
-        let service = profile.service;
-        let login = (!profile.login.is_empty()).then(|| profile.login.clone());
-        let nickname = profile.nickname.clone();
         let mut outcome = DashboardOutcome::None;
         if profile.nickname != before.nickname {
             outcome = self.ask_service(
                 at,
+                phase,
                 is_active,
-                service,
-                login.clone(),
-                nickname.clone(),
-                Command::ChangeNickname(profile.nickname),
+                &profile,
+                Command::ChangeNickname(profile.nickname.clone()),
             );
         }
         if profile.avatar != before.avatar {
-            let command = match profile.avatar {
+            let command = match &profile.avatar {
                 None => Some(Command::RemoveAvatar),
                 Some(avatar) => AvatarBytes::new(avatar.png().to_vec()).map(Command::SetAvatar),
             };
             if let Some(command) = command {
-                let next = self.ask_service(at, is_active, service, login, nickname, command);
+                let next = self.ask_service(at, phase, is_active, &profile, command);
                 if !matches!(next, DashboardOutcome::None) {
                     outcome = next;
                 }
@@ -638,7 +644,12 @@ impl MenuStage {
         outcome
     }
 
-    fn ask_about_account(&mut self, at: Instant, action: AccountsAction) -> DashboardOutcome {
+    fn ask_about_account(
+        &mut self,
+        at: Instant,
+        phase: Phase,
+        action: AccountsAction,
+    ) -> DashboardOutcome {
         let accounts = &self.accounts;
         let Some(draft) = &mut self.forms.profile else {
             return DashboardOutcome::None;
@@ -670,16 +681,20 @@ impl MenuStage {
             draft.password = Secret::default();
             draft.new_password = Secret::default();
             let is_active = draft.place == Some(self.accounts.active());
-            let service = draft.profile.service;
-            let login = (!draft.profile.login.is_empty()).then(|| draft.profile.login.clone());
-            let nickname = draft.profile.nickname.clone();
-            return self.ask_service(at, is_active, service, login, nickname, command);
+            let profile = draft.profile.clone();
+            return self.ask_service(at, phase, is_active, &profile, command);
         }
         DashboardOutcome::None
     }
 
     /// Nothing brings an entry back, so it goes when it is asked for a second time.
-    fn remove(&mut self, at: Instant, entry: Entry, asked: Option<Entry>) -> DashboardOutcome {
+    fn remove(
+        &mut self,
+        at: Instant,
+        phase: Phase,
+        entry: Entry,
+        asked: Option<Entry>,
+    ) -> DashboardOutcome {
         if asked != Some(entry) {
             self.forms.leaving = Some(entry);
             return DashboardOutcome::None;
@@ -692,7 +707,7 @@ impl MenuStage {
             // The places in the forms are those of the lists before.
             self.forms = Forms::default();
             self.keep_accounts();
-            return self.sync_primary_target(at);
+            return self.sync_primary_target(at, phase);
         }
         DashboardOutcome::None
     }

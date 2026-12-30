@@ -362,6 +362,13 @@ impl Client {
             None => gemdota_feed::PreparedLocalMatch::build(cfg, seed_at)?,
         };
         // The first tick already belongs to the new match and to the seat taken in it.
+        if self.menu.is_plain_target()
+            && self.menu.is_searching()
+            && self.session.is_network()
+            && matches!(self.phase(), Phase::Connecting | Phase::Lobby)
+        {
+            self.menu.hang_up();
+        }
         self.leave_match();
         self.observe_session_from(Some(prepared.seat()), |session, obs| {
             session.start_local_prepared(prepared, at, obs)

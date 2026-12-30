@@ -16,7 +16,7 @@ use gemdota_coordinator::{
 use gemdota_engine::api::{Clock, Gesture, Input, Instant, Phase};
 use gemdota_feed::Match;
 use gemdota_present::Presenter;
-use gemdota_testkit::{Expected, Manual, expect};
+use gemdota_testkit::{Expected, Manual, RawWire, Server, expect};
 use gemdota_ui::Pointer;
 use gemdota_web::WebClient;
 use std::time::Duration;
@@ -1361,6 +1361,412 @@ fn a_lost_connection_is_not_called_a_service_that_was_told_nothing() {
         Expected::contract(
             "dropped connection after an accepted search reports lost connection honestly",
             ("Connection to the service was lost.", true),
+        ),
+    );
+}
+
+const DIRECT_SWITCH_ACCOUNTS: &str = "gemdota accounts 1
+service\tdotaoss\tLocal server\t127.0.0.1:7420
+service\tdotaoss\tFriends\t10.0.0.7:7420
+service\tradovid\tHome league\tplay.example.org:7070
+profile\t0\tPlayer\t
+profile\t1\tPlayer\t
+active\t0
+";
+
+fn open_profile_tab(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    tab: gemdota_ui::menu::ProfileTab,
+) {
+    client.set_dashboard_view(DashboardView::Profile(tab));
+    for _ in 0..30 {
+        step_frame(client, clock, 16_000_000);
+    }
+}
+
+fn searching_directly(doc: u32) -> (PresentationClient, Clock<Manual>) {
+    let connectors: Vec<Box<dyn Connector>> =
+        vec![plain_server(), Box::new(Unavailable(&ACCOUNT_DESC))];
+    let (mut client, mut clock) = make_client(connectors, MenuCapabilities::default(), doc);
+    expect(
+        client.restore_accounts(DIRECT_SWITCH_ACCOUNTS),
+        Expected::contract("restore direct-switch accounts", true),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    click_panel(&mut client, &mut clock, "QueueAction0");
+    let asked = connect_addresses(&client.drain_host_commands());
+    expect(
+        (asked, client.is_menu_searching(), client.phase()),
+        Expected::contract(
+            "direct search begins connecting to the first plain server",
+            (vec!["127.0.0.1:7420".to_owned()], true, Phase::Connecting),
+        ),
+    );
+    (client, clock)
+}
+
+fn pump_wire_to(
+    client: &mut PresentationClient,
+    link: &mut RawWire,
+    clock: &mut Clock<Manual>,
+    target_phase: Phase,
+) {
+    for _ in 0..64 {
+        if client.phase() == target_phase {
+            return;
+        }
+        let Some(msg) = link.recv().expect("server message") else {
+            return;
+        };
+        let at = tick(clock, 1_000_000);
+        client.on_server_msg(at, msg).expect("take server message");
+        client.send_all(|m| link.send(m)).expect("send client msg");
+    }
+}
+
+#[test]
+fn choosing_another_server_does_not_leave_the_player_waiting_unseen_on_the_first() {
+    let server = Server::solo();
+    let accounts = format!(
+        "gemdota accounts 1\nservice\tdotaoss\tLocal server\t{}\nservice\tdotaoss\tFriends\t10.0.0.7:7420\n\
+         profile\t0\tPlayer\t\nactive\t0\n",
+        server.address()
+    );
+    let connectors: Vec<Box<dyn Connector>> =
+        vec![plain_server(), Box::new(Unavailable(&ACCOUNT_DESC))];
+    let (mut client, mut clock) = make_client(connectors, MenuCapabilities::default(), 7700);
+    expect(
+        client.restore_accounts(&accounts),
+        Expected::contract("restore live-server accounts", true),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    click_panel(&mut client, &mut clock, "QueueAction0");
+    let mut link = server.connect_wire();
+    client.send_all(|m| link.send(m)).expect("greet");
+    pump_wire_to(&mut client, &mut link, &mut clock, Phase::Lobby);
+    let waiting = (client.phase(), client.is_menu_searching());
+
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Services,
+    );
+    drop(client.drain_host_commands());
+    click_panel_path(&mut client, &mut clock, &["Service1", "Use"], 5);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    let after = (client.phase(), client.is_menu_searching());
+
+    let _opponent = server.connect("DirePlayer");
+    if !hung_up {
+        pump_wire_to(&mut client, &mut link, &mut clock, Phase::Selecting);
+    }
+    expect(
+        (
+            waiting,
+            after,
+            hung_up,
+            client.phase(),
+            client.accounts().service().address.as_str(),
+        ),
+        Expected::contract(
+            "switching plain server while waiting in lobby disconnects and goes Offline so an opponent cannot pull the player into hero selection",
+            (
+                (Phase::Lobby, true),
+                (Phase::Offline, false),
+                true,
+                Phase::Offline,
+                "10.0.0.7:7420",
+            ),
+        ),
+    );
+}
+
+#[test]
+fn changing_or_removing_a_plain_server_during_a_direct_search_disconnects_cleanly() {
+    // 1. Using another server while searching on a plain server disconnects & resets offline.
+    let (mut client, mut clock) = searching_directly(7600);
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Services,
+    );
+    click_panel_path(&mut client, &mut clock, &["Service1", "Use"], 5);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    expect(
+        (
+            client.is_menu_searching(),
+            client.phase(),
+            hung_up,
+            client.accounts().service().address.as_str(),
+        ),
+        Expected::contract(
+            "UseService during direct search clears search, sends Disconnect, goes Offline, and switches service",
+            (false, Phase::Offline, true, "10.0.0.7:7420"),
+        ),
+    );
+
+    // 2. Using a profile of another server while searching on a plain server disconnects & resets offline.
+    let (mut client, mut clock) = searching_directly(7610);
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Accounts,
+    );
+    click_panel_path(&mut client, &mut clock, &["Profile1", "Use"], 5);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    expect(
+        (
+            client.is_menu_searching(),
+            client.phase(),
+            hung_up,
+            client.accounts().service().address.as_str(),
+        ),
+        Expected::contract(
+            "UseProfile during direct search clears search, sends Disconnect, goes Offline, and switches profile",
+            (false, Phase::Offline, true, "10.0.0.7:7420"),
+        ),
+    );
+
+    // 3. Editing the active plain server address while searching disconnects & resets offline.
+    let (mut client, mut clock) = searching_directly(7620);
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Services,
+    );
+    click_panel_path(&mut client, &mut clock, &["Service0", "Edit"], 5);
+    type_into(&mut client, &mut clock, "ServiceAddress", "10.0.0.9:7420");
+    click_panel_path(&mut client, &mut clock, &["SaveService"], 5);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    expect(
+        (
+            client.is_menu_searching(),
+            client.phase(),
+            hung_up,
+            client.accounts().service().address.as_str(),
+        ),
+        Expected::contract(
+            "editing active server address during direct search clears search, sends Disconnect, and goes Offline",
+            (false, Phase::Offline, true, "10.0.0.9:7420"),
+        ),
+    );
+
+    // 4. Removing the active profile during a plain-server search disconnects & resets offline.
+    let (mut client, mut clock) = searching_directly(7624);
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Accounts,
+    );
+    click_panel_path(&mut client, &mut clock, &["Profile0", "Remove"], 5);
+    click_panel_path(&mut client, &mut clock, &["Profile0", "Remove"], 5);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    expect(
+        (
+            client.is_menu_searching(),
+            client.phase(),
+            hung_up,
+            client.accounts().service().address.as_str(),
+        ),
+        Expected::contract(
+            "removing active profile during direct search clears search, sends Disconnect, and goes Offline",
+            (false, Phase::Offline, true, "10.0.0.7:7420"),
+        ),
+    );
+
+    // 5. Control: switching server while NOT searching (active match or direct-connect lobby)
+    // NEVER sends Disconnect or ends the connection.
+    let connectors: Vec<Box<dyn Connector>> =
+        vec![plain_server(), Box::new(Unavailable(&ACCOUNT_DESC))];
+    let (mut client, mut clock) = make_client(connectors, MenuCapabilities::default(), 7630);
+    expect(
+        client.restore_accounts(DIRECT_SWITCH_ACCOUNTS),
+        Expected::contract(
+            "restore accounts for non-searching active match control",
+            true,
+        ),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let at = tick(&mut clock, 16_000_000);
+    client.open_dashboard_over_match(at);
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Services,
+    );
+    drop(client.drain_host_commands());
+    click_panel_path(&mut client, &mut clock, &["Service1", "Use"], 5);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    expect(
+        (
+            client.is_menu_searching(),
+            client.phase(),
+            hung_up,
+            client.accounts().service().address.as_str(),
+        ),
+        Expected::contract(
+            "switching server without an active search never sends Disconnect or interrupts an active match",
+            (false, Phase::Playing, false, "10.0.0.7:7420"),
+        ),
+    );
+
+    // 6. Control: a non-searching network connection (direct-connect lobby) is also never disconnected.
+    let server = Server::solo();
+    let live_accounts = format!(
+        "gemdota accounts 1\nservice\tdotaoss\tLocal server\t{}\nservice\tdotaoss\tFriends\t10.0.0.7:7420\n\
+         profile\t0\tPlayer\t\nactive\t0\n",
+        server.address()
+    );
+    let connectors: Vec<Box<dyn Connector>> =
+        vec![plain_server(), Box::new(Unavailable(&ACCOUNT_DESC))];
+    let (mut client, mut clock) = make_client(connectors, MenuCapabilities::default(), 7634);
+    expect(
+        client.restore_accounts(&live_accounts),
+        Expected::contract(
+            "restore accounts for non-searching network lobby control",
+            true,
+        ),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .input(
+            at,
+            Input::Connect {
+                name: "Player".into(),
+                role: Role::Player,
+            },
+        )
+        .expect("direct connect");
+    let mut link = server.connect_wire();
+    client.send_all(|m| link.send(m)).expect("greet");
+    pump_wire_to(&mut client, &mut link, &mut clock, Phase::Lobby);
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Services,
+    );
+    drop(client.drain_host_commands());
+    click_panel_path(&mut client, &mut clock, &["Service1", "Use"], 5);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    expect(
+        (
+            client.is_menu_searching(),
+            client.phase(),
+            hung_up,
+            client.accounts().service().address.as_str(),
+        ),
+        Expected::contract(
+            "switching server while connected to a lobby without searching never sends Disconnect",
+            (false, Phase::Lobby, false, "10.0.0.7:7420"),
+        ),
+    );
+}
+
+#[test]
+fn a_first_login_reaches_the_service_with_what_was_typed() {
+    let text = LEGACY_ACCOUNTS.replace("midnight_01", "");
+    let (mut client, mut clock, handle) = league_client(7640, MenuCapabilities::default());
+    expect(
+        client.restore_accounts(&text),
+        Expected::contract("restore profile without saved login", true),
+    );
+    step_frame(&mut client, &mut clock, 16_000_000);
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Accounts,
+    );
+    drop(client.drain_host_commands());
+    click_panel_path(&mut client, &mut clock, &["Profile1", "Edit"], 5);
+    type_into(&mut client, &mut clock, "LoginEntry", "midnight_01");
+    type_into(&mut client, &mut clock, "PasswordEntry", "correct horse");
+    click_panel_path(&mut client, &mut clock, &["EnterAccount"], 5);
+    let told = recorded_commands(&handle);
+    let sent_typed_login = matches!(
+        &told[..],
+        [CoordinatorCommand::LogIn { login, password }]
+            if login == "midnight_01" && password.expose() == "correct horse"
+    );
+    expect(
+        sent_typed_login,
+        Expected::contract(
+            "first login of a profile without a saved login sends the typed login to the service",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn starting_a_demo_in_a_queue_keeps_the_search_visible_and_cancellable() {
+    let (mut client, mut clock, handle) = league_client(7650, MenuCapabilities::default());
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    expect(
+        client.is_menu_searching(),
+        Expected::contract("coordinator search begins before launching demo", true),
+    );
+    drop(handle.take_recorded());
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let told_on_launch = recorded_commands(&handle);
+    expect(
+        (
+            client.phase(),
+            client.is_menu_searching(),
+            told_on_launch.contains(&CoordinatorCommand::CancelSearch),
+        ),
+        Expected::contract(
+            "starting a Hero Demo keeps the coordinator search visible and queued",
+            (Phase::Playing, true, false),
+        ),
+    );
+
+    // Opening the Dashboard over the Hero Demo lets the player cancel the coordinator search
+    // cleanly without disconnecting or ending the local Hero Demo.
+    let at = tick(&mut clock, 16_000_000);
+    client.open_dashboard_over_match(at);
+    step_frame(&mut client, &mut clock, 16_000_000);
+    drop(client.drain_host_commands());
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let told_on_cancel = recorded_commands(&handle);
+    let hung_up = client
+        .drain_host_commands()
+        .contains(&HostCommand::Disconnect);
+    expect(
+        (
+            client.phase(),
+            client.is_menu_searching(),
+            told_on_cancel.contains(&CoordinatorCommand::CancelSearch),
+            hung_up,
+        ),
+        Expected::contract(
+            "cancelling coordinator search from Dashboard over Hero Demo sends CancelSearch and keeps the Hero Demo running",
+            (Phase::Playing, false, true, false),
         ),
     );
 }

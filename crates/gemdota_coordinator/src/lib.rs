@@ -46,7 +46,9 @@ pub use command::{
     AVATAR_SIDE, AvatarBytes, AvatarQuery, AvatarVersion, Command, Group, LobbyId, LobbyTerms,
     MAX_AVATAR_BYTES, MatchId, Mode, OfferId, PlayerId, Queue, RequestId, SeatKey, Secret,
 };
-pub use desk::{Desk, Errand, LinkEnd, LinkId, MAX_PENDING_REQUESTS, MAX_QUEUED_EVENTS, Target};
+pub use desk::{
+    Desk, DeskEvent, Errand, LinkEnd, LinkId, MAX_PENDING_REQUESTS, MAX_QUEUED_EVENTS, Target,
+};
 pub use direct::{Direct, Unavailable};
 pub use event::{
     Answer, Assignment, AvatarData, AvatarDelta, Event, LadderPage, LadderRow, LobbyMember,

@@ -15,9 +15,9 @@ use dotaoss_proto::{AbilityId, Fixed, HeroId, Role, SeatKey, SlotId};
 use gemdota_assets::{CursorKind, Link, Texture};
 use gemdota_audio::AudioGains;
 use gemdota_coordinator::{
-    Assignment, Command, Connector, Desk, Dial, Errand, Event, FaultKind, GameTransport, LinkEnd,
-    LinkId, Mode as CoordinatorMode, NATIVE_TRANSPORTS, Queue as CoordinatorQueue, RequestId,
-    Target, WEB_TRANSPORTS,
+    Assignment, Command, Connector, Desk, DeskEvent, Dial, Errand, Event, FaultKind, GameTransport,
+    LinkEnd, LinkId, Mode as CoordinatorMode, NATIVE_TRANSPORTS, Queue as CoordinatorQueue,
+    RequestId, Target, WEB_TRANSPORTS,
 };
 use gemdota_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota_engine::api::{
@@ -480,8 +480,8 @@ impl MenuStage {
     }
 
     /// Advances coordinator reconnect timers and polls active coordinator sessions.
-    pub(crate) fn step_coordinator(&mut self, at: Instant) -> DashboardOutcome {
-        let mut outcome = self.sync_primary_target(at);
+    pub(crate) fn step_coordinator(&mut self, at: Instant, phase: Phase) -> DashboardOutcome {
+        let mut outcome = self.sync_primary_target(at, phase);
         self.desk.step(at_duration(at));
         let next = self.pump_coordinator();
         if !matches!(next, DashboardOutcome::None) {
@@ -520,11 +520,12 @@ impl MenuStage {
     pub(super) fn submit_account_command(
         &mut self,
         at: Instant,
+        phase: Phase,
         is_active_profile: bool,
         target: Target,
         command: Command,
     ) -> DashboardOutcome {
-        let mut outcome = self.sync_primary_target(at);
+        let mut outcome = self.sync_primary_target(at, phase);
         let matches_primary = is_active_profile
             && self.active_target.as_ref().is_some_and(|current| {
                 current.kind.id == target.kind.id
@@ -544,6 +545,13 @@ impl MenuStage {
         outcome
     }
 
+    /// Whether the active primary target is a plain direct-connect match server.
+    pub(crate) fn is_plain_target(&self) -> bool {
+        self.active_target
+            .as_ref()
+            .is_some_and(|target| target.kind.id == accounts::PLAIN_SERVER.id)
+    }
+
     /// Cancels any active matchmaking search on the coordinator and pumps immediate replies.
     pub(super) fn stop_searching(&mut self, at: Instant) -> DashboardOutcome {
         if self.searching.take().is_none() && self.search_request.is_none() {
@@ -555,6 +563,21 @@ impl MenuStage {
         self.pump_coordinator()
     }
 
+    /// Disconnects a non-offline game connection that represented an active search
+    /// (e.g. a plain direct-connect server in `Connecting` or `Lobby`), without ever
+    /// ending an active match or local Hero Demo.
+    pub(super) fn disconnect_search_connection(
+        &mut self,
+        was_searching: bool,
+        phase: Phase,
+    ) -> DashboardOutcome {
+        if was_searching && matches!(phase, Phase::Connecting | Phase::Lobby) {
+            self.push_command(HostCommand::Disconnect);
+            return DashboardOutcome::ResetOffline;
+        }
+        DashboardOutcome::None
+    }
+
     /// Commits a coordinator-assigned seat right before transitioning the session to rejoin it.
     pub(crate) fn accept_assigned_seat(&mut self, seat: HeldSeat) {
         self.searching = None;
@@ -564,7 +587,7 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
-    pub(super) fn sync_primary_target(&mut self, at: Instant) -> DashboardOutcome {
+    pub(super) fn sync_primary_target(&mut self, at: Instant, phase: Phase) -> DashboardOutcome {
         let service = self.accounts.service();
         let profile = self.accounts.profile();
         let nickname = profile.nickname.as_str();
@@ -581,12 +604,16 @@ impl MenuStage {
                 login: login.map(str::to_owned),
                 nickname: nickname.to_owned(),
             };
+            let was_searching = self.searching.is_some();
             let mut outcome = self.stop_searching(at);
             self.active_target = Some(wanted.clone());
             self.desk.turn_to(at_duration(at), wanted, None);
             let next = self.pump_coordinator();
             if !matches!(next, DashboardOutcome::None) {
                 outcome = next;
+            }
+            if matches!(outcome, DashboardOutcome::None) {
+                outcome = self.disconnect_search_connection(was_searching, phase);
             }
             return outcome;
         }
@@ -603,7 +630,7 @@ impl MenuStage {
     fn pump_coordinator(&mut self) -> DashboardOutcome {
         self.drain_coordinator_errands();
         let mut outcome = DashboardOutcome::None;
-        while let Some(event) = self.desk.next_event() {
+        while let Some(DeskEvent { event, .. }) = self.desk.next_event() {
             match event {
                 Event::Assigned(assignment) => {
                     let next = self.apply_assignment(assignment);
@@ -2687,7 +2714,13 @@ impl MenuStage {
             ActiveMatchDock::Disconnected => true,
             ActiveMatchDock::Idle => false,
         };
+        let is_cancel_search = matches!(
+            action,
+            MenuAction::FindOrCancel(card)
+                if self.searching.is_some_and(|search| search.card == card)
+        );
         if match_locked
+            && !is_cancel_search
             && matches!(
                 action,
                 MenuAction::FindOrCancel(_)
@@ -2736,15 +2769,11 @@ impl MenuStage {
                     if !matches!(cancel_out, DashboardOutcome::None) {
                         return Ok(cancel_out);
                     }
-                    if phase != Phase::Offline {
-                        self.push_command(HostCommand::Disconnect);
-                        return Ok(DashboardOutcome::ResetOffline);
-                    }
-                    return Ok(DashboardOutcome::None);
+                    return Ok(self.disconnect_search_connection(true, phase));
                 }
                 self.status_message = None;
                 self.status_is_error = false;
-                let sync_out = self.sync_primary_target(at);
+                let sync_out = self.sync_primary_target(at, phase);
                 if !matches!(sync_out, DashboardOutcome::None) {
                     return Ok(sync_out);
                 }
@@ -2877,7 +2906,7 @@ impl MenuStage {
             MenuAction::ProfileTab(tab) => {
                 self.set_dashboard_view(DashboardView::Profile(tab));
             }
-            MenuAction::Accounts(action) => return Ok(self.on_accounts_action(at, action)),
+            MenuAction::Accounts(action) => return Ok(self.on_accounts_action(at, phase, action)),
             MenuAction::WatchRecording(idx) => {
                 if let Some(rec) = self.recordings.newest.get(usize::from(idx)).cloned() {
                     if !rec.compatible {

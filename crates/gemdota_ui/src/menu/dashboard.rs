@@ -1638,10 +1638,9 @@ impl Dashboard {
         let cancel_tok = self.ui.token("DOTA_Cancel")?;
         for card in QueueCard::ALL {
             let idx = card.index();
-            let is_searching_this =
-                !match_locked && state.searching.is_some_and(|(q, _)| q == card);
+            let is_searching_this = state.searching.is_some_and(|(q, _)| q == card);
             let is_searching_other = state.searching.is_some_and(|(q, _)| q != card);
-            let disabled = match_locked || is_searching_other;
+            let disabled = !is_searching_this && (match_locked || is_searching_other);
             self.ui
                 .toggle(self.queue_cards[idx], "QueueSearching", is_searching_this)?;
             self.ui

@@ -95,6 +95,15 @@ pub enum Errand {
     HangUp(LinkId),
 }
 
+/// One coordinator event delivered by [`Desk`], tagged with the service [`Target`] that emitted it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeskEvent {
+    /// Service target that emitted [`Self::event`], or `None` when a request failed before any
+    /// primary target was configured.
+    pub target: Option<Target>,
+    pub event: Event,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlotRole {
     Primary,
@@ -312,7 +321,7 @@ pub struct Desk {
     primary: Option<Slot>,
     side: Option<Slot>,
     errands: VecDeque<Errand>,
-    events: VecDeque<Event>,
+    events: VecDeque<DeskEvent>,
 }
 
 impl Desk {
@@ -375,10 +384,13 @@ impl Desk {
     pub fn ask(&mut self, at: Duration, command: Command) -> RequestId {
         let request = self.alloc_request();
         if self.primary.is_none() {
-            self.push_critical_event(Event::Answered {
-                request,
-                result: Err(FaultKind::Unreachable.into()),
-            });
+            self.push_critical_event(
+                None,
+                Event::Answered {
+                    request,
+                    result: Err(FaultKind::Unreachable.into()),
+                },
+            );
             return request;
         }
         self.step_slot(at, SlotRole::Primary);
@@ -392,8 +404,10 @@ impl Desk {
     /// Submits `command` to `service`, using the primary connection if it targets the same
     /// endpoint or the bounded single side connection otherwise.
     ///
-    /// Side connections forward only answers to their own pending requests and hang up
-    /// immediately once no side requests remain pending.
+    /// Side connections forward answers to their own pending requests plus [`Event::LoggedIn`]
+    /// emitted for an active [`Command::LogIn`] or [`Command::Register`] request (each tagged
+    /// with its [`Target`] in [`DeskEvent`]), and hang up immediately once no side requests
+    /// remain pending.
     pub fn ask_at(&mut self, at: Duration, service: Target, command: Command) -> RequestId {
         if self
             .primary
@@ -480,8 +494,8 @@ impl Desk {
         self.errands.pop_front()
     }
 
-    /// Next coordinator event for the client.
-    pub fn next_event(&mut self) -> Option<Event> {
+    /// Next coordinator event for the client, tagged with the service [`Target`] that emitted it.
+    pub fn next_event(&mut self) -> Option<DeskEvent> {
         self.events.pop_front()
     }
 
@@ -637,7 +651,10 @@ impl Desk {
                         slot.resume_gate = ResumeGate::Ready;
                         slot.suppressed_resume = None;
                         if role == SlotRole::Primary {
-                            self.push_critical_event(Event::Ended(reason.clone()));
+                            self.push_critical_event(
+                                Some(slot.target.clone()),
+                                Event::Ended(reason.clone()),
+                            );
                             slot.state = next_failed_state(at, &mut slot, reason);
                             self.primary = Some(slot);
                         }
@@ -656,10 +673,13 @@ impl Desk {
     ) {
         let outcome = {
             let Some(slot) = self.slot_mut(role).as_mut() else {
-                self.push_critical_event(Event::Answered {
-                    request,
-                    result: Err(FaultKind::Unreachable.into()),
-                });
+                self.push_critical_event(
+                    None,
+                    Event::Answered {
+                        request,
+                        result: Err(FaultKind::Unreachable.into()),
+                    },
+                );
                 return;
             };
             if slot.pending.len() + slot.queued.len() >= MAX_PENDING_REQUESTS {
@@ -692,10 +712,16 @@ impl Desk {
         };
         match outcome {
             Ok(()) => self.drain_slot_events(at, role),
-            Err(fault) => self.push_critical_event(Event::Answered {
-                request,
-                result: Err(fault),
-            }),
+            Err(fault) => {
+                let target = self.slot_mut(role).as_ref().map(|slot| slot.target.clone());
+                self.push_critical_event(
+                    target,
+                    Event::Answered {
+                        request,
+                        result: Err(fault),
+                    },
+                );
+            }
         }
     }
 
@@ -730,10 +756,11 @@ impl Desk {
                 return;
             };
             if out.forward {
+                let target = self.slot_mut(role).as_ref().map(|slot| slot.target.clone());
                 if is_critical_event(&event) {
-                    self.push_critical_event(event);
+                    self.push_critical_event(target, event);
                 } else {
-                    self.push_event(event);
+                    self.push_event(target, event);
                 }
             }
             if let Some(token) = out.resume_token
@@ -766,22 +793,28 @@ impl Desk {
 
     fn flush_queued_commands(&mut self, role: SlotRole) {
         let mut rejected = Vec::new();
-        if let Some(slot) = self.slot_mut(role).as_mut()
-            && let SlotState::Open { session, .. } = &mut slot.state
-        {
-            while let Some((request, command)) = slot.queued.pop_front() {
-                let kind = pending_kind(&command);
-                match session.submit(request, command) {
-                    Ok(()) => slot.pending.push_back(PendingRequest { id: request, kind }),
-                    Err(fault) => rejected.push((request, fault)),
+        let target = if let Some(slot) = self.slot_mut(role).as_mut() {
+            if let SlotState::Open { session, .. } = &mut slot.state {
+                while let Some((request, command)) = slot.queued.pop_front() {
+                    let kind = pending_kind(&command);
+                    match session.submit(request, command) {
+                        Ok(()) => slot.pending.push_back(PendingRequest { id: request, kind }),
+                        Err(fault) => rejected.push((request, fault)),
+                    }
                 }
             }
-        }
+            Some(slot.target.clone())
+        } else {
+            None
+        };
         for (request, fault) in rejected {
-            self.push_critical_event(Event::Answered {
-                request,
-                result: Err(fault),
-            });
+            self.push_critical_event(
+                target.clone(),
+                Event::Answered {
+                    request,
+                    result: Err(fault),
+                },
+            );
         }
     }
 
@@ -805,16 +838,22 @@ impl Desk {
         let pending = std::mem::take(&mut slot.pending);
         let queued = std::mem::take(&mut slot.queued);
         for entry in pending {
-            self.push_critical_event(Event::Answered {
-                request: entry.id,
-                result: Err(fault.clone()),
-            });
+            self.push_critical_event(
+                Some(slot.target.clone()),
+                Event::Answered {
+                    request: entry.id,
+                    result: Err(fault.clone()),
+                },
+            );
         }
         for (request, _) in queued {
-            self.push_critical_event(Event::Answered {
-                request,
-                result: Err(fault.clone()),
-            });
+            self.push_critical_event(
+                Some(slot.target.clone()),
+                Event::Answered {
+                    request,
+                    result: Err(fault.clone()),
+                },
+            );
         }
     }
 
@@ -830,11 +869,12 @@ impl Desk {
         if role == SlotRole::Side {
             return;
         }
+        let target = slot.target.clone();
         slot.state = SlotState::Stopped {
             reason: fault.clone(),
         };
         self.primary = Some(slot);
-        self.push_critical_event(Event::Ended(fault));
+        self.push_critical_event(Some(target), Event::Ended(fault));
     }
 
     fn handle_slot_failure(&mut self, at: Duration, role: SlotRole, fault: Fault, hang_up: bool) {
@@ -852,7 +892,7 @@ impl Desk {
         if role == SlotRole::Side {
             return;
         }
-        self.push_critical_event(Event::Ended(fault.clone()));
+        self.push_critical_event(Some(slot.target.clone()), Event::Ended(fault.clone()));
         slot.state = next_failed_state(at, &mut slot, fault);
         self.primary = Some(slot);
     }
@@ -864,21 +904,25 @@ impl Desk {
         self.fail_slot_requests(&mut slot, &fault);
     }
 
-    fn push_event(&mut self, event: Event) {
+    fn push_event(&mut self, target: Option<Target>, event: Event) {
         if self.events.len() < MAX_QUEUED_EVENTS {
-            self.events.push_back(event);
+            self.events.push_back(DeskEvent { target, event });
         }
     }
 
-    fn push_critical_event(&mut self, event: Event) {
+    fn push_critical_event(&mut self, target: Option<Target>, event: Event) {
         if self.events.len() >= MAX_QUEUED_EVENTS {
-            if let Some(pos) = self.events.iter().position(|ev| !is_critical_event(ev)) {
+            if let Some(pos) = self
+                .events
+                .iter()
+                .position(|ev| !is_critical_event(&ev.event))
+            {
                 self.events.remove(pos);
             } else {
                 return;
             }
         }
-        self.events.push_back(event);
+        self.events.push_back(DeskEvent { target, event });
     }
 }
 
@@ -1089,7 +1133,10 @@ mod tests {
             queues: vec![],
         });
         desk.message(Duration::from_secs(1), first_link, b"welcome");
-        assert!(matches!(desk.next_event(), Some(Event::Welcome { .. })));
+        assert!(matches!(
+            desk.next_event().map(|ev| ev.event),
+            Some(Event::Welcome { .. })
+        ));
         let cmds = log.lock().expect("lock").commands.clone();
         assert_eq!(cmds.len(), 1);
         assert_eq!(cmds[0].1, Command::Resume(Secret::new("tok_1".into())));
@@ -1107,14 +1154,14 @@ mod tests {
         );
         desk.closed(Duration::from_secs(3), first_link, LinkEnd::Closed);
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Answered {
                 request: search_req,
                 result: Err(FaultKind::Unreachable.into()),
             })
         );
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Ended(FaultKind::Unreachable.into()))
         );
 
@@ -1158,7 +1205,10 @@ mod tests {
             session: Secret::new("tok_2".into()),
         });
         desk.message(now, link, b"logged_in");
-        assert!(matches!(desk.next_event(), Some(Event::LoggedIn { .. })));
+        assert!(matches!(
+            desk.next_event().map(|ev| ev.event),
+            Some(Event::LoggedIn { .. })
+        ));
     }
 
     #[test]
@@ -1191,7 +1241,10 @@ mod tests {
                 .push_back(Event::Ended(fault.into()));
             desk.message(Duration::from_secs(1), link, b"end");
             assert_eq!(desk.next_errand(), Some(Errand::HangUp(link)));
-            assert_eq!(desk.next_event(), Some(Event::Ended(fault.into())));
+            assert_eq!(
+                desk.next_event().map(|ev| ev.event),
+                Some(Event::Ended(fault.into()))
+            );
             desk.step(Duration::from_secs(120));
             assert_eq!(
                 desk.next_errand(),
@@ -1235,7 +1288,7 @@ mod tests {
             },
         );
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Answered {
                 request: overflow,
                 result: Err(FaultKind::Busy.into()),
@@ -1257,7 +1310,7 @@ mod tests {
         let mut last = None;
         while let Some(ev) = desk.next_event() {
             count += 1;
-            last = Some(ev);
+            last = Some(ev.event);
         }
         assert!(count <= MAX_QUEUED_EVENTS);
         assert_eq!(last, Some(Event::Ended(FaultKind::ServiceFault.into())));
@@ -1299,7 +1352,7 @@ mod tests {
         });
         desk.message(Duration::from_secs(2), side_link, b"ok");
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Answered {
                 request: req,
                 result: Ok(Answer::Done),
@@ -1318,13 +1371,16 @@ mod tests {
             },
         );
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Answered {
                 request: search,
                 result: Ok(Answer::Done),
             })
         );
-        assert!(matches!(desk.next_event(), Some(Event::Assigned(_))));
+        assert!(matches!(
+            desk.next_event().map(|ev| ev.event),
+            Some(Event::Assigned(_))
+        ));
     }
 
     #[test]
@@ -1366,7 +1422,7 @@ mod tests {
         );
         assert_eq!(desk.next_errand(), Some(Errand::HangUp(link)));
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Answered {
                 request: pending,
                 result: Err(FaultKind::Unreachable.into()),
@@ -1392,7 +1448,10 @@ mod tests {
             });
         }
         desk.message(Duration::from_secs(4), link2, b"hi");
-        assert!(matches!(desk.next_event(), Some(Event::Welcome { .. })));
+        assert!(matches!(
+            desk.next_event().map(|ev| ev.event),
+            Some(Event::Welcome { .. })
+        ));
         let resume_req = log.lock().expect("lock").commands.last().expect("resume").0;
         log.lock().expect("lock").events.push_back(Event::Answered {
             request: resume_req,
@@ -1401,7 +1460,7 @@ mod tests {
         desk.message(Duration::from_secs(5), link2, b"expired");
         assert_eq!(desk.next_errand(), Some(Errand::HangUp(link2)));
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Ended(FaultKind::SessionEnded.into()))
         );
         desk.step(Duration::from_secs(120));

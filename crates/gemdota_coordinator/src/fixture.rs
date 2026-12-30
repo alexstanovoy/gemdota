@@ -310,13 +310,16 @@ mod tests {
             },
         );
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Answered {
                 request: req,
                 result: Ok(Answer::Done),
             })
         );
-        assert!(matches!(desk.next_event(), Some(Event::Offered(_))));
+        assert!(matches!(
+            desk.next_event().map(|ev| ev.event),
+            Some(Event::Offered(_))
+        ));
 
         let addr = GameAddress::told_endpoints(
             [
@@ -338,8 +341,14 @@ mod tests {
             rating: Some([1500, 1525]),
         }));
         desk.step(Duration::from_secs(2));
-        assert!(matches!(desk.next_event(), Some(Event::Assigned(_))));
-        assert!(matches!(desk.next_event(), Some(Event::MatchOver(_))));
+        assert!(matches!(
+            desk.next_event().map(|ev| ev.event),
+            Some(Event::Assigned(_))
+        ));
+        assert!(matches!(
+            desk.next_event().map(|ev| ev.event),
+            Some(Event::MatchOver(_))
+        ));
         assert_eq!(handle.take_recorded().len(), 1);
         assert_eq!(handle.last_poll(), Some(Duration::from_secs(2)));
     }
@@ -378,7 +387,7 @@ mod tests {
         assert_eq!(handle.take_received_frames(), vec![b"garbage".to_vec()]);
         assert_eq!(desk.next_errand(), Some(crate::Errand::HangUp(link)));
         assert_eq!(
-            desk.next_event(),
+            desk.next_event().map(|ev| ev.event),
             Some(Event::Ended(crate::FaultKind::NotThisService.into()))
         );
         assert_eq!(handle.open_count(), 1);

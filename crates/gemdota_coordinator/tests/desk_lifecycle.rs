@@ -3,9 +3,9 @@
 #![cfg(feature = "fixture")]
 
 use gemdota_coordinator::{
-    AccountRules, Answer, Assignment, Command, Descriptor, Desk, Dial, Errand, Event, Fault,
-    FaultKind, Features, GameAddress, LinkEnd, LinkId, Me, Mode, PlayerId, Queue, Secret, Target,
-    TextRule,
+    AccountRules, Answer, Assignment, Command, Descriptor, Desk, DeskEvent, Dial, Errand, Event,
+    Fault, FaultKind, Features, GameAddress, LinkEnd, LinkId, Me, Mode, PlayerId, Queue, Secret,
+    Target, TextRule,
     fixture::{Reaction, ScriptHandle, Scripted},
 };
 use std::time::Duration;
@@ -73,8 +73,12 @@ fn link(desk: &mut Desk) -> LinkId {
     panic!("no dial");
 }
 
-fn events(desk: &mut Desk) -> Vec<Event> {
+fn desk_events(desk: &mut Desk) -> Vec<DeskEvent> {
     std::iter::from_fn(|| desk.next_event()).collect()
+}
+
+fn events(desk: &mut Desk) -> Vec<Event> {
+    desk_events(desk).into_iter().map(|ev| ev.event).collect()
 }
 
 fn welcome() -> Event {
@@ -567,4 +571,124 @@ fn same_service_with_different_login_routes_to_side_connection() {
     assert_eq!(recorded_primary.len(), 1);
     assert_eq!(recorded_primary[0].nickname, "Midnight");
     assert_eq!(recorded_primary[0].request, primary_req);
+}
+
+#[test]
+fn a_session_says_which_service_it_belongs_to() {
+    let dial_for = |host: &str| Dial {
+        url: format!("wss://{host}/control"),
+        max_message_bytes: 4096,
+    };
+    let target_at = |kind: &'static Descriptor, address: &str| Target {
+        kind,
+        address: address.into(),
+        login: Some("june".into()),
+        nickname: "June".into(),
+    };
+    let login_cmd = || Command::LogIn {
+        login: "june".into(),
+        password: Secret::new("p".into()),
+    };
+
+    // 1. Different service descriptors with identical login and token produce distinct DeskEvents.
+    let (ca, ha) = Scripted::new(&A);
+    let (cb, hb) = Scripted::new(&B);
+    let mut desk = Desk::new(vec![
+        Box::new(ca.with_dial(dial_for("a.example.org"))),
+        Box::new(cb.with_dial(dial_for("b.example.org"))),
+    ]);
+    let target_a = target_at(&A, "a.example.org");
+    let target_b = target_at(&B, "b.example.org");
+    desk.turn_to(Duration::ZERO, target_a.clone(), None);
+    let primary = link(&mut desk);
+
+    ha.push_event(logged_in());
+    desk.message(secs(1), primary, b"x");
+    let of_primary = desk.next_event().expect("login on the primary");
+
+    let asked = desk.ask_at(secs(2), target_b.clone(), login_cmd());
+    let side = link(&mut desk);
+    hb.push_event(logged_in());
+    hb.push_event(Event::Answered {
+        request: asked,
+        result: Ok(Answer::Done),
+    });
+    desk.message(secs(3), side, b"x");
+    let of_side = desk.next_event().expect("login on the side");
+    assert_ne!(of_primary, of_side);
+    assert_eq!(of_primary.target, Some(target_a));
+    assert_eq!(of_side.target, Some(target_b));
+
+    // 2. Same service descriptor on two different endpoints with identical login also stays distinct.
+    let (ca2, ha2) = Scripted::new(&A);
+    let mut desk2 = Desk::new(vec![Box::new(ca2.with_dial(dial_for("a1.example.org")))]);
+    let target_a1 = target_at(&A, "a1.example.org");
+    let target_a2 = target_at(&A, "a2.example.org");
+    desk2.turn_to(Duration::ZERO, target_a1.clone(), None);
+    let p2 = link(&mut desk2);
+    ha2.push_event(logged_in());
+    desk2.message(secs(1), p2, b"x");
+    let ev_a1 = desk2.next_event().expect("login on a1");
+
+    let asked2 = desk2.ask_at(secs(2), target_a2.clone(), login_cmd());
+    let s2 = link(&mut desk2);
+    ha2.push_event(logged_in());
+    ha2.push_event(Event::Answered {
+        request: asked2,
+        result: Ok(Answer::Done),
+    });
+    desk2.message(secs(3), s2, b"x");
+    let ev_a2 = desk2.next_event().expect("login on a2");
+    assert_ne!(ev_a1, ev_a2);
+    assert_eq!(ev_a1.target, Some(target_a1));
+    assert_eq!(ev_a2.target, Some(target_a2));
+}
+
+#[test]
+fn a_side_login_is_handed_over_in_either_order() {
+    let (ca, _ha) = Scripted::new(&A);
+    let (cb, hb) = Scripted::new(&B);
+    let mut desk = Desk::new(vec![
+        Box::new(ca.with_dial(dial())),
+        Box::new(cb.with_dial(Dial {
+            url: "wss://b.example.org/control".into(),
+            max_message_bytes: 4096,
+        })),
+    ]);
+    desk.turn_to(Duration::ZERO, target(&A), None);
+    let _primary = link(&mut desk);
+    let target_b = Target {
+        kind: &B,
+        address: "b.example.org".into(),
+        login: Some("june".into()),
+        nickname: "June".into(),
+    };
+    let asked = desk.ask_at(
+        secs(1),
+        target_b.clone(),
+        Command::LogIn {
+            login: "june".into(),
+            password: Secret::new("p".into()),
+        },
+    );
+    let side = link(&mut desk);
+    hb.push_event(Event::Answered {
+        request: asked,
+        result: Ok(Answer::Done),
+    });
+    hb.push_event(logged_in());
+    desk.message(secs(2), side, b"x");
+    let seen = desk_events(&mut desk);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].target, Some(target_b.clone()));
+    assert_eq!(
+        seen[0].event,
+        Event::Answered {
+            request: asked,
+            result: Ok(Answer::Done),
+        }
+    );
+    assert_eq!(seen[1].target, Some(target_b));
+    assert!(matches!(seen[1].event, Event::LoggedIn { .. }));
+    assert_eq!(desk.next_errand(), Some(Errand::HangUp(side)));
 }
