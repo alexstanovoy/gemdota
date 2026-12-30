@@ -3,7 +3,7 @@
 //! covered, and casts with their aim. How far and how long is in the scripts of the game, which have
 //! only a few names for it.
 use super::SightCircle;
-use crate::api::TickRate;
+use crate::{api::TickRate, values::Growth};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -178,16 +178,16 @@ impl Sights {
         let lights = self.lights.iter();
         let struck = lights.map(|light| (light.team, light.at, light.radius, true));
         let flying = missiles_of(view).filter_map(|(_, missile)| {
-            let level = level_in(view, missile.team, missile.ability);
-            let radius = units(missile.ability, &OF_FLIGHT, level)?;
+            let (growth, level) = caster_in(view, missile.team, missile.ability);
+            let radius = units(&growth, missile.ability, &OF_FLIGHT, level)?;
             Some((missile.team, missile.at, radius, true))
         });
         let covered = view.ground_zones.iter().filter_map(|zone| {
             let Inflictor::Ability(ability) = zone.inflictor else {
                 return None;
             };
-            let level = level_in(view, zone.team, ability);
-            let radius = units(ability, &OF_GROUND, level)?;
+            let (growth, level) = caster_in(view, zone.team, ability);
+            let radius = units(&growth, ability, &OF_GROUND, level)?;
             Some((zone.team, zone.at, radius, false))
         });
         let lit = struck.chain(flying).chain(covered);
@@ -240,14 +240,15 @@ fn catch_light(now: Moment<'_>, ability: AbilityId, catch: &UnitView) -> Option<
         .iter()
         .filter(|unit| level_of(unit, ability).is_some());
     let thrower = throwers.find(|unit| unit.team != catch.team)?;
+    let growth = Growth::of(now.view, thrower.id);
     let level = level_of(thrower, ability);
     Some(Light {
         team: thrower.team,
         ability,
         is_aim: false,
         at: catch.pos,
-        radius: units(ability, &OF_STRIKE, level)?,
-        until: now.after(millis(ability, &FOR_STRIKE, level)?),
+        radius: units(&growth, ability, &OF_STRIKE, level)?,
+        until: now.after(millis(&growth, ability, &FOR_STRIKE, level)?),
     })
 }
 
@@ -256,8 +257,8 @@ fn cast_lights(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Vec<L
     let Some(light) = cast_light(now, events, cast) else {
         return Vec::new();
     };
-    let level = level_in(now.view, light.team, light.ability);
-    let is_from_struck = units(light.ability, &[FROM_THE_STRUCK], level).is_some();
+    let (growth, level) = caster_in(now.view, light.team, light.ability);
+    let is_from_struck = units(&growth, light.ability, &[FROM_THE_STRUCK], level).is_some();
     let is_aimed = !matches!(
         cast,
         EventKind::AbilityCast {
@@ -335,16 +336,17 @@ fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option
         None if is_point_only_act(own) => return None,
         None => caster.pos,
     };
+    let growth = Growth::of(view, caster.id);
     let level = level.or_else(|| level_of(caster, *ability));
-    let radius = units(*ability, &OF_STRIKE, level);
-    let lasts = millis(*ability, &FOR_STRIKE, level)?;
-    let delay = millis(*ability, &["delay"], level).unwrap_or(0);
+    let radius = units(&growth, *ability, &OF_STRIKE, level);
+    let lasts = millis(&growth, *ability, &FOR_STRIKE, level)?;
+    let delay = millis(&growth, *ability, &["delay"], level).unwrap_or(0);
     Some(Light {
         team: caster.team,
         ability: *ability,
         is_aim: true,
         at,
-        radius: radius.or_else(|| units(*ability, &["radius"], level))?,
+        radius: radius.or_else(|| units(&growth, *ability, &["radius"], level))?,
         until: now.after(delay + lasts),
     })
 }
@@ -354,9 +356,9 @@ fn trail_light(now: Moment<'_>, missile: &mut Missile) -> Option<Light> {
     let Missile {
         ability, team, at, ..
     } = *missile;
-    let level = level_in(now.view, team, ability);
-    let radius = units(ability, &OF_FLIGHT, level).filter(|_| missile.is_wave)?;
-    let lasts = millis(ability, &FOR_STRIKE, level)?;
+    let (growth, level) = caster_in(now.view, team, ability);
+    let radius = units(&growth, ability, &OF_FLIGHT, level).filter(|_| missile.is_wave)?;
+    let lasts = millis(&growth, ability, &FOR_STRIKE, level)?;
     let step = Fixed::from_int(radius / 4);
     if missile.lit.is_some_and(|lit| at.within(lit, step)) {
         return None;
@@ -376,8 +378,8 @@ fn landing_light(now: Moment<'_>, missile: Missile) -> Option<Light> {
     let Missile {
         ability, team, at, ..
     } = missile;
-    let level = level_in(now.view, team, ability);
-    let is_wider = units(ability, &[SEES_MORE_AT_ITS_END], level).is_some();
+    let (growth, level) = caster_in(now.view, team, ability);
+    let is_wider = units(&growth, ability, &[SEES_MORE_AT_ITS_END], level).is_some();
     let (far, long): (&[&str], &[&str]) = if is_wider {
         (&["radius"], &["duration"])
     } else {
@@ -388,28 +390,30 @@ fn landing_light(now: Moment<'_>, missile: Missile) -> Option<Light> {
         ability,
         is_aim: false,
         at,
-        radius: units(ability, far, level)?,
-        until: now.after(millis(ability, long, level)?),
+        radius: units(&growth, ability, far, level)?,
+        until: now.after(millis(&growth, ability, long, level)?),
     })
 }
 
 /// The first of these values that a script has for a spell and that is not nothing, in thousandths.
-fn value(ability: AbilityId, names: &[&str], level: Option<u8>) -> Option<i32> {
-    let script = dotaoss_core::ability_data(ability.key()?)?;
-    let at = usize::from(level.unwrap_or(1).max(1) - 1);
-    let mut values = names.iter().filter_map(|name| {
-        let levels = script.find(name)?.levels;
-        levels.get(at).or(levels.last()).map(|value| value.0)
-    });
-    values.find(|value| *value > 0)
+fn value(growth: &Growth, ability: AbilityId, names: &[&str], level: Option<u8>) -> Option<i32> {
+    let of = Inflictor::Ability(ability);
+    names
+        .iter()
+        .filter_map(|name| growth.value(of, name, level).map(|dec| dec.0))
+        .find(|&val| val > 0)
 }
 
-fn units(ability: AbilityId, names: &[&str], level: Option<u8>) -> Option<i32> {
-    value(ability, names, level).map(|value| value / 1000)
+fn units(growth: &Growth, ability: AbilityId, names: &[&str], level: Option<u8>) -> Option<i32> {
+    let of = Inflictor::Ability(ability);
+    names
+        .iter()
+        .filter_map(|name| growth.width(of, name, level).map(Fixed::to_int))
+        .find(|&val| val > 0)
 }
 
-fn millis(ability: AbilityId, names: &[&str], level: Option<u8>) -> Option<u32> {
-    value(ability, names, level).map(i32::unsigned_abs)
+fn millis(growth: &Growth, ability: AbilityId, names: &[&str], level: Option<u8>) -> Option<u32> {
+    value(growth, ability, names, level).map(i32::unsigned_abs)
 }
 
 fn level_of(unit: &UnitView, ability: AbilityId) -> Option<u8> {
@@ -417,9 +421,16 @@ fn level_of(unit: &UnitView, ability: AbilityId) -> Option<u8> {
     own.and_then(|own| own.level)
 }
 
-fn level_in(view: &WorldView, team: Team, ability: AbilityId) -> Option<u8> {
+fn caster_in(view: &WorldView, team: Team, ability: AbilityId) -> (Growth, Option<u8>) {
     let mut own = view.units.iter().filter(|unit| unit.team == team);
-    own.find_map(|unit| level_of(unit, ability))
+    let unit = own
+        .clone()
+        .find(|unit| level_of(unit, ability).is_some())
+        .or_else(|| own.find(|unit| unit.abilities.iter().any(|a| a.id == ability)));
+    let Some(unit) = unit else {
+        return (Growth::default(), None);
+    };
+    (Growth::of(view, unit.id), level_of(unit, ability))
 }
 
 #[cfg(all(test, feature = "snapshot"))]
@@ -453,8 +464,10 @@ mod tests {
 
     /// A spell whose missile sees as it flies, and leaves light where it lands.
     fn seeing_spell() -> AbilityId {
+        let base = Growth::default();
         let sees = |&spell: &AbilityId| {
-            units(spell, &OF_FLIGHT, None).is_some() && millis(spell, &FOR_STRIKE, None).is_some()
+            units(&base, spell, &OF_FLIGHT, None).is_some()
+                && millis(&base, spell, &FOR_STRIKE, None).is_some()
         };
         let mut spells = (0..dotaoss_core::ABILITY_COUNT as u16).map(AbilityId);
         spells.find(sees).expect("the game has some")

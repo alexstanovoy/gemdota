@@ -1,6 +1,7 @@
 //! Units that hold on to another one, as a phantom or a beetle does. A match has such a unit where
 //! its host is, and the game in front of the host, looking back at it. `data/latches.tsv` says
 //! how far in front, and how its model runs there.
+use crate::values::Growth;
 use alloc::{format, vec::Vec};
 use dotaoss_proto::{AbilityId, Angle, Fixed, Inflictor, UnitView, Vec2, WorldView};
 use gemdota_assets::tsv::TsvError;
@@ -26,9 +27,15 @@ pub struct LatchedRun {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Distance {
+    Units(Fixed),
+    Value(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
     ability: AbilityId,
-    distance: Fixed,
+    distance: Distance,
     run: Option<LatchedRun>,
 }
 
@@ -60,12 +67,11 @@ impl LatchTable {
                             format!("invalid distance {distance:?}"),
                         )
                     })?;
-                    Fixed::from_int(units)
+                    Distance::Units(Fixed::from_int(units))
                 }
                 Some(name) => {
-                    let value = dotaoss_core::ability_data(key)
-                        .and_then(|data| data.find(name))
-                        .and_then(|special| special.levels.first())
+                    Growth::default()
+                        .value(Inflictor::Ability(ability), name, None)
                         .ok_or_else(|| {
                             TsvError::new(
                                 "latches.tsv",
@@ -73,7 +79,7 @@ impl LatchTable {
                                 format!("missing ability value {key}.{name}"),
                             )
                         })?;
-                    Fixed::from_ratio(value.0, 1_000)
+                    Distance::Value(name)
                 }
             };
             let run = if modifier == "-" && percent == "-" {
@@ -106,7 +112,7 @@ impl LatchTable {
         Ok(Self(entries))
     }
 
-    fn row_of(&self, with: Inflictor) -> Option<(Fixed, Option<LatchedRun>)> {
+    fn row_of(&self, with: Inflictor) -> Option<(Distance, Option<LatchedRun>)> {
         let Inflictor::Ability(ability) = with else {
             return None;
         };
@@ -118,8 +124,24 @@ impl LatchTable {
 }
 
 pub(super) fn held(table: &LatchTable, view: &WorldView, unit: &UnitView) -> Option<Hold> {
-    let (distance, run) = table.row_of(unit.summoned_by?)?;
+    let with = unit.summoned_by?;
+    let (distance, run) = table.row_of(with)?;
     let host = host_of(view, unit)?;
+    let distance = match distance {
+        Distance::Units(units) => units,
+        Distance::Value(name) => {
+            let caster = unit
+                .owner
+                .and_then(|slot| view.player(slot)?.unit)
+                .and_then(|id| view.unit(id));
+            let growth = caster.map_or_else(Growth::default, |u| Growth::of(view, u.id));
+            let level = caster.and_then(|u| match with {
+                Inflictor::Ability(id) => u.abilities.iter().find(|a| a.id == id)?.level,
+                _ => None,
+            });
+            growth.width(with, name, level)?
+        }
+    };
     Some(Hold {
         place: dotaoss_core::point_ahead(host.pos, host.facing, distance),
         facing: Angle {

@@ -136,11 +136,18 @@ fn fan(radius: i32, millidegrees: i64) -> [i32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::HeroBonusContext;
-    use dotaoss_core::ability_data;
-    use dotaoss_proto::Fixed;
+    use crate::values::Growth;
+    use dotaoss_proto::{AbilityId, Fixed, Inflictor};
 
     const FROM: [i32; 2] = [4_000, 4_000];
+
+    fn inflictor_of(key: &str) -> Inflictor {
+        if key.starts_with("item_") {
+            Inflictor::Item(dotaoss_core::item_by_key(key).expect(key))
+        } else {
+            Inflictor::Ability(AbilityId::from_key(key).expect(key))
+        }
+    }
 
     /// What is shown for an ability at its highest level with the cursor so far to the east.
     fn shown(key: &str, range: i32, cursor: i32) -> Vec<AimShape> {
@@ -149,19 +156,13 @@ mod tests {
 
     /// With `more` than each value of its script says.
     fn shown_with(more: i32, key: &str, range: i32, cursor: i32) -> Vec<AimShape> {
-        let bonuses = HeroBonusContext::default();
-        let ability = ability_data(key);
-        let item = dotaoss_core::item_by_key(key).and_then(dotaoss_core::item_def);
-        assert!(ability.is_some() || item.is_some(), "{key}");
+        let growth = Growth::default();
+        let of = inflictor_of(key);
         let figures = Figures {
             range,
             attack: 625,
             value: |name: &str| {
-                let value = if let Some(data) = ability {
-                    bonuses.value(data.find(name)?, 3)
-                } else {
-                    *item?.value(name)?.first()?
-                };
+                let value = growth.value(of, name, Some(4))?;
                 Some(Dec(value.0 + more * DEC_ONE as i32))
             },
         };
@@ -179,12 +180,12 @@ mod tests {
     #[test]
     fn a_cast_without_a_range_reaches_as_far_as_its_lines_go() {
         let length = |key: &str| {
-            let data = ability_data(key).expect(key);
-            let bonuses = HeroBonusContext::default();
+            let of = inflictor_of(key);
+            let growth = Growth::default();
             let figures = Figures {
                 range: 0,
                 attack: 0,
-                value: |name: &str| Some(bonuses.value(data.find(name)?, 3)),
+                value: |name: &str| growth.value(of, name, Some(4)),
             };
             figures.length(key)
         };
@@ -243,16 +244,17 @@ mod tests {
     /// Build 7029 shows it 260 to each side and 2,200 long.
     #[test]
     fn a_cast_that_scepter_makes_a_wave_shows_it_with_scepter_alone() {
-        let data = ability_data("tidehunter_gush").expect("the ability");
+        let key = "tidehunter_gush";
+        let of = inflictor_of(key);
         let shapes = |has_scepter| {
-            let bonuses = HeroBonusContext {
+            let growth = Growth {
                 has_scepter,
-                ..HeroBonusContext::default()
+                ..Growth::default()
             };
             let figures = Figures {
                 range: 700,
                 attack: 0,
-                value: |name: &str| Some(bonuses.value(data.find(name)?, 3)),
+                value: |name: &str| growth.value(of, name, Some(4)),
             };
             let [x, y] = FROM;
             let hand = Hand {
@@ -261,7 +263,7 @@ mod tests {
                 cursor: Vec2::from_ints(x + 800, y),
                 unit: None,
             };
-            figures.shapes(data.key, hand)
+            figures.shapes(key, hand)
         };
         assert_eq!(shapes(false), []);
         assert_eq!(shapes(true), [line(2_200, [260; 2])]);

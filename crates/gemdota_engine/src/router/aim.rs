@@ -5,10 +5,10 @@ use super::{
     Vec2, WorldFrame,
     preview::{Figures, Hand},
 };
-use crate::{input::item_at, ui::HeroBonusContext};
+use crate::{input::item_at, values::Growth};
 use alloc::{vec, vec::Vec};
-use dotaoss_core::{AbilityData, Dec, ItemDef, ability_data, clamp_to_map, item_def};
-use dotaoss_proto::{EntityId, Fixed};
+use dotaoss_core::{AoeBonus, Dec, clamp_to_map, item_def};
+use dotaoss_proto::{EntityId, Fixed, Inflictor};
 
 /// A drag that aims a cast, from the press on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,30 +234,33 @@ impl InputRouter {
             return None;
         };
         let actor = frame.unit(binding.actor)?.observation();
-        let (key, source, range) = match binding.slot {
+        let (key, of, level, range) = match binding.slot {
             CastSlot::Ability(slot) => {
                 let ability = actor.abilities.get(usize::from(slot.index()))?;
                 let key = dotaoss_core::ability_def(ability.id)?.key;
-                let source = AimedSource::Ability {
-                    data: ability_data(key)?,
-                    level: usize::from(ability.level?.max(1) - 1),
-                    bonuses: HeroBonusContext::of_unit(frame, actor),
-                };
-                (key, source, ability.range().unwrap_or_default())
+                (
+                    key,
+                    Inflictor::Ability(ability.id),
+                    Some(ability.level?.max(1)),
+                    ability.range().unwrap_or_default(),
+                )
             }
             CastSlot::Item(slot) => {
                 let item = item_at(actor, binding.seat, slot)?;
                 let data = item_def(item.id)?;
                 (
                     data.key,
-                    AimedSource::Item(data),
+                    Inflictor::Item(item.id),
+                    Some(item.level.max(1)),
                     item.range().unwrap_or_default(),
                 )
             }
         };
         let aimed = Aimed {
             key,
-            source,
+            of,
+            level,
+            growth: frame.growth(actor.id),
             range,
             attack: actor.attack_range.to_int(),
         };
@@ -316,35 +319,31 @@ impl InputRouter {
     }
 }
 
-enum AimedSource {
-    Ability {
-        data: &'static AbilityData,
-        level: usize,
-        bonuses: HeroBonusContext,
-    },
-    Item(&'static ItemDef),
-}
-
 /// What an ability or item that waits for its aim has by its script and its caster.
 struct Aimed {
     key: &'static str,
-    source: AimedSource,
+    of: Inflictor,
+    level: Option<u8>,
+    growth: Growth,
     range: i32,
     attack: i32,
 }
 
 impl Aimed {
     fn figures(&self) -> Figures<impl Fn(&str) -> Option<Dec>> {
+        let (of, level, growth) = (self.of, self.level, self.growth);
         Figures {
             range: self.range,
             attack: self.attack,
-            value: move |key: &str| match &self.source {
-                AimedSource::Ability {
-                    data,
-                    level,
-                    bonuses,
-                } => Some(bonuses.value(data.find(key)?, *level)),
-                AimedSource::Item(data) => data.value(key)?.first().copied(),
+            value: move |key: &str| {
+                if Growth::is_area(of, key) && growth.aoe != AoeBonus::default() {
+                    let wide = growth.width(of, key, level)?;
+                    Some(Dec(
+                        ((i64::from(wide.raw) * DEC_ONE) >> Fixed::FRAC_BITS) as i32
+                    ))
+                } else {
+                    growth.value(of, key, level)
+                }
             },
         }
     }
@@ -353,15 +352,15 @@ impl Aimed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dotaoss_proto::AbilitySlot;
+    use dotaoss_proto::{AbilityId, AbilitySlot};
 
     fn sizes(key: &str, range: i32, scepter: bool) -> Sizes {
-        let data = ability_data(key).expect(key);
-        let bonuses = HeroBonusContext {
+        let of = Inflictor::Ability(AbilityId::from_key(key).expect(key));
+        let growth = Growth {
             has_scepter: scepter,
-            ..HeroBonusContext::default()
+            ..Growth::default()
         };
-        Sizes::new(range, |key| Some(bonuses.value(data.find(key)?, 0)))
+        Sizes::new(range, |name| growth.value(of, name, Some(1)))
     }
 
     #[test]

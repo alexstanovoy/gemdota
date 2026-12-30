@@ -353,3 +353,146 @@ fn a_ground_targeted_item_shows_its_blue_circle_on_flat_and_sloped_ground() {
         [45.0, 135.0, 225.0, 315.0],
     );
 }
+
+fn peak_blue_gain(before: &[u8], after: &[u8], [px, py]: [u32; 2], reach: u32) -> i32 {
+    let mut best = i32::MIN;
+    for row in py.saturating_sub(reach)..(py + reach + 1).min(SIZE[1]) {
+        for col in px.saturating_sub(reach)..(px + reach + 1).min(SIZE[0]) {
+            let first = ((row * SIZE[0] + col) * 4) as usize;
+            best = best.max(i32::from(after[first + 2]) - i32::from(before[first + 2]));
+        }
+    }
+    best
+}
+
+fn ring_pixel(screen: &Screen, center: Vec2, dist: f32, angle: f32) -> [u32; 2] {
+    let [dx, dy] = [
+        (angle.to_radians().cos() * dist).round() as i32,
+        (angle.to_radians().sin() * dist).round() as i32,
+    ];
+    pixel(screen, center + Vec2::from_ints(dx, dy), 0)
+}
+
+fn mean_blue_gain(before: &[u8], after: &[u8], [px, py]: [u32; 2], reach: u32) -> i32 {
+    let (mut sum, mut count) = (0_i32, 0_i32);
+    for row in py.saturating_sub(reach)..(py + reach + 1).min(SIZE[1]) {
+        for col in px.saturating_sub(reach)..(px + reach + 1).min(SIZE[0]) {
+            let first = ((row * SIZE[0] + col) * 4) as usize;
+            sum += i32::from(after[first + 2]) - i32::from(before[first + 2]);
+            count += 1;
+        }
+    }
+    sum / count.max(1)
+}
+
+fn aim_eclipse_pair(screen: &mut Screen, center: Vec2) -> (Vec<u8>, Vec<u8>) {
+    let settle_pic = |screen: &mut Screen| {
+        for _ in 0..30 {
+            screen.settle();
+        }
+        screen.picture()
+    };
+    screen.hand(Gesture::Move, ASIDE);
+    let before = settle_pic(screen);
+    press(screen, "KeyR");
+    screen.hand(Gesture::Move, pixel(screen, center, 0));
+    let aimed = settle_pic(screen);
+    press(screen, "Escape");
+    (before, aimed)
+}
+
+fn eclipse_ring_matches(
+    screen: &Screen,
+    pair: &(Vec<u8>, Vec<u8>),
+    center: Vec2,
+    radius: f32,
+    angles: &[f32],
+    present: bool,
+) -> bool {
+    angles.iter().all(|&angle| {
+        let px = ring_pixel(screen, center, radius, angle);
+        if present {
+            peak_blue_gain(&pair.0, &pair.1, px, 8) > 25
+        } else {
+            mean_blue_gain(&pair.0, &pair.1, px, 3).abs() < 8
+        }
+    })
+}
+
+#[test]
+fn aoe_bonus_widens_sanity_eclipse_aim_circle_to_match_growth() {
+    let _gpu = gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_obsidian_destroyer");
+    let gungir = dotaoss_core::item_by_key("item_gungir").expect("item_gungir");
+    let bonus = dotaoss_core::item_def(gungir)
+        .expect("def")
+        .carried
+        .aoe_bonus;
+    let [_, caster] = aim_places();
+    let [x, y] = AIMED_AT[0];
+    let center = caster + Vec2::from_ints(x, y);
+    let ring_angles = [150.0, 180.0, 210.0];
+    let widened_radius = 550 + bonus;
+
+    let base = aim_eclipse_pair(&mut screen, center);
+    let base_at_550 = eclipse_ring_matches(&screen, &base, center, 550.0, &ring_angles, true);
+    let base_plain_at_wide = eclipse_ring_matches(
+        &screen,
+        &base,
+        center,
+        widened_radius as f32,
+        &ring_angles,
+        false,
+    );
+
+    screen.act(Action::Setup(Cheat::Item { item: gungir }));
+    let wide = aim_eclipse_pair(&mut screen, center);
+    let snap = screen.presenter.match_snapshot(at(screen.now));
+    let frame = snap.frame.as_ref().expect("match frame");
+    let od = frame
+        .units()
+        .find(|u| u.observation().hero == Some(HeroId::OBSIDIAN_DESTROYER))
+        .expect("obsidian destroyer");
+    let eclipse = dotaoss_proto::AbilityId::from_key("obsidian_destroyer_sanity_eclipse")
+        .expect("sanity eclipse");
+    let growth_radius = frame
+        .growth(od.observation().id)
+        .width(
+            dotaoss_proto::Inflictor::Ability(eclipse),
+            "radius",
+            Some(3),
+        )
+        .expect("eclipse radius")
+        .to_int();
+
+    let widened_ring = eclipse_ring_matches(
+        &screen,
+        &wide,
+        center,
+        widened_radius as f32,
+        &ring_angles,
+        true,
+    );
+    let outside_plain = eclipse_ring_matches(
+        &screen,
+        &wide,
+        center,
+        (widened_radius + 150) as f32,
+        &[150.0, 210.0],
+        false,
+    );
+    expect(
+        (
+            bonus > 0,
+            growth_radius,
+            base_at_550,
+            base_plain_at_wide,
+            widened_ring,
+            outside_plain,
+        ),
+        Expected::contract(
+            "carried AoE bonus widens Growth radius and moves the rendered Sanity's Eclipse aim circle out to match",
+            (true, widened_radius, true, true, true, true),
+        ),
+    );
+}
