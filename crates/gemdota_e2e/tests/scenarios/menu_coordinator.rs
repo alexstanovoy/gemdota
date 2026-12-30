@@ -1890,3 +1890,826 @@ fn a_host_or_connection_error_in_a_queue_leaves_menu_and_service_in_agreement() 
         ),
     );
 }
+
+fn panel_visible(client: &PresentationClient, path: &[&str]) -> bool {
+    let ui = client.active_ui().expect("active ui");
+    let mut node = ui.root();
+    for segment in path {
+        node = ui.resolve(node, segment).expect("resolve panel path");
+    }
+    ui.panel(node).expect("panel").geometry.visible
+}
+
+#[test]
+fn ready_check_accept_decline_cooldown_and_profile_logout_work_from_the_dashboard() {
+    let (mut client, mut clock, handle, link) = league_client(7920, MenuCapabilities::default());
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+
+    // 1. Ready-check Accept: Event::Offered surfaces centered ReadyCheckDialog with live countdown
+    //    and Accept/Decline buttons; a second Event::Offered for the same offer id updates the
+    //    acceptance count without resetting the countdown; clicking AcceptMatchButton submits
+    //    Command::Answer(true).
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(77),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 4,
+        of: 10,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer1")
+        .expect("deliver offer 1");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    let offer_status_initial = panel_text(&client, &["MatchOfferStatus"]);
+    expect(
+        (
+            panel_visible(&client, &["ReadyCheckDialog"]),
+            panel_visible(&client, &["AcceptMatchButton"]),
+            panel_visible(&client, &["DeclineMatchButton"]),
+            offer_status_initial
+                .iter()
+                .any(|line| line == "4/10 ready — 30s"),
+            offer_status_initial
+                .iter()
+                .any(|line| line.starts_with("Match ready")),
+            client.clamped_frames(),
+        ),
+        Expected::contract(
+            "MatchOffer renders centered stock ReadyCheckDialog, Accept/Decline buttons, concise ratio/countdown without duplicate title prefix, and 0 clamped frames",
+            (true, true, true, true, false, 0),
+        ),
+    );
+
+    // Advancing the manual clock ticks down the ready-check countdown live.
+    step_frame(&mut client, &mut clock, 5_000_000_000);
+    let offer_status_after = panel_text(&client, &["MatchOfferStatus"]);
+    expect(
+        offer_status_after.iter().any(|line| line.contains("25s")),
+        Expected::contract("ready-check countdown ticks down over manual clock", true),
+    );
+
+    // Another player accepts: a second Event::Offered for the same offer id repeating the
+    // original 30s answer_within MUST update accepted/of without resetting the countdown!
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(77),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 5,
+        of: 10,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer1_update")
+        .expect("deliver offer 1 update");
+    step_frame(&mut client, &mut clock, 2_000_000_000);
+    let offer_status_updated = panel_text(&client, &["MatchOfferStatus"]);
+    expect(
+        (
+            offer_status_updated
+                .iter()
+                .any(|line| line.contains("5/10") && line.contains("23s")),
+            offer_status_updated.iter().any(|line| line.contains("30s")),
+        ),
+        Expected::contract(
+            "subsequent Event::Offered for the same offer id preserves original arrival time and keeps counting down",
+            (true, false),
+        ),
+    );
+
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel_path(&mut client, &mut clock, &["AcceptMatchButton"], 2);
+    let told_accept = recorded_commands(&handle);
+    expect(
+        told_accept,
+        Expected::contract(
+            "clicking AcceptMatchButton submits Command::Answer { accepts: true }",
+            vec![CoordinatorCommand::Answer {
+                offer: OfferId(77),
+                accepts: true,
+            }],
+        ),
+    );
+
+    // 2. Ready-check Decline + Matchmaking Cooldown: clicking DeclineMatchButton submits
+    //    Command::Answer(false); SearchEnded { cooldown: Some(15s) } hides the dock, renders
+    //    a live countdown notice, and clears it automatically once expired.
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(88),
+        queue,
+        answer_within: Duration::from_secs(20),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer2")
+        .expect("deliver offer 2");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel_path(&mut client, &mut clock, &["DeclineMatchButton"], 2);
+    let told_decline = recorded_commands(&handle);
+    expect(
+        (told_decline, client.pending_offer().is_none()),
+        Expected::contract(
+            "clicking DeclineMatchButton submits Command::Answer { accepts: false } and closes modal immediately",
+            (
+                vec![CoordinatorCommand::Answer {
+                    offer: OfferId(88),
+                    accepts: false,
+                }],
+                true,
+            ),
+        ),
+    );
+
+    handle.push_event(Event::SearchEnded {
+        cooldown: Duration::from_secs(15),
+    });
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"cooldown")
+        .expect("deliver cooldown");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let cooldown_15 = client.menu_status_message().map(str::to_owned);
+    step_frame(&mut client, &mut clock, 5_000_000_000);
+    let cooldown_10 = client.menu_status_message().map(str::to_owned);
+    step_frame(&mut client, &mut clock, 11_000_000_000);
+    let cooldown_done = client.menu_status_message().map(str::to_owned);
+    expect(
+        (
+            panel_visible(&client, &["ActiveMatchDock"]),
+            cooldown_15.as_deref(),
+            cooldown_10.as_deref(),
+            cooldown_done.as_deref(),
+        ),
+        Expected::contract(
+            "SearchEnded with cooldown hides dock, displays ticking cooldown notice, and clears at expiry",
+            (
+                false,
+                Some("Matchmaking cooldown: 15s"),
+                Some("Matchmaking cooldown: 10s"),
+                None,
+            ),
+        ),
+    );
+
+    // 3. Profile Log Out: visible when signed in; clicking LogOutAccount submits Command::LogOut,
+    //    clears coordinator_me(), emits KeepSessions(None), and hides LogOutAccount.
+    open_profile_tab(
+        &mut client,
+        &mut clock,
+        gemdota_ui::menu::ProfileTab::Accounts,
+    );
+    expect(
+        (
+            client.coordinator_me().is_some(),
+            panel_visible(&client, &["LogOutAccount"]),
+        ),
+        Expected::contract(
+            "signed-in profile displays LogOutAccount button in Accounts tab",
+            (true, true),
+        ),
+    );
+
+    drop(client.drain_host_commands());
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel_path(&mut client, &mut clock, &["LogOutAccount"], 4);
+    let told_logout = recorded_commands(&handle);
+    let cleared_sessions = client
+        .drain_host_commands()
+        .iter()
+        .any(|cmd| matches!(cmd, HostCommand::KeepSessions(None)));
+    expect(
+        (
+            told_logout,
+            client.coordinator_me().is_none(),
+            cleared_sessions,
+            panel_visible(&client, &["LogOutAccount"]),
+        ),
+        Expected::contract(
+            "clicking LogOutAccount submits LogOut, clears session and persisted tokens, and hides button",
+            (vec![CoordinatorCommand::LogOut], true, true, false),
+        ),
+    );
+}
+
+#[test]
+fn ready_check_offer_arriving_during_hero_demo_is_visible_and_clickable() {
+    let (mut client, mut clock, handle, link) = league_client(7940, MenuCapabilities::default());
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+
+    // 1. Start a matchmaking search and launch Hero Demo while waiting.
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch hero demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    expect(
+        (
+            client.phase(),
+            client.is_menu_searching(),
+            client.is_presenting_match_hud(),
+        ),
+        Expected::contract(
+            "Hero Demo runs with Match HUD active while coordinator queue continues",
+            (Phase::Playing, true, true),
+        ),
+    );
+
+    // 2. Receive Event::Offered while actively playing Hero Demo: centered ReadyCheck modal
+    //    MUST appear over the Hero Demo HUD with visible countdown and Accept/Decline buttons.
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(91),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"demo_offer")
+        .expect("deliver offer during demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    let status_initial = panel_text(&client, &["MatchOfferStatus"]);
+    expect(
+        (
+            client.phase(),
+            client.is_presenting_match_hud(),
+            client.wants_cursor_confine(),
+            panel_visible(&client, &["ReadyCheckDialog"]),
+            panel_visible(&client, &["AcceptMatchButton"]),
+            panel_visible(&client, &["DeclineMatchButton"]),
+            status_initial
+                .iter()
+                .any(|line| line.contains("1/2") && line.contains("30s")),
+            client.clamped_frames(),
+        ),
+        Expected::contract(
+            "offer arriving during Hero Demo overlays visible ReadyCheck modal over HUD with unlocked cursor",
+            (Phase::Playing, true, false, true, true, true, true, 0),
+        ),
+    );
+
+    // 3. Advance clock + deliver peer accept update -> countdown keeps counting down, then click
+    //    AcceptMatchButton directly from inside Hero Demo.
+    step_frame(&mut client, &mut clock, 6_000_000_000);
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(91),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 2,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"demo_offer_update")
+        .expect("deliver offer update during demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let status_updated = panel_text(&client, &["MatchOfferStatus"]);
+    expect(
+        status_updated
+            .iter()
+            .any(|line| line.contains("2/2") && line.contains("24s")),
+        Expected::contract(
+            "ready-check update during Hero Demo updates ratio and keeps original countdown",
+            true,
+        ),
+    );
+
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel_path(&mut client, &mut clock, &["AcceptMatchButton"], 2);
+    expect(
+        recorded_commands(&handle),
+        Expected::contract(
+            "clicking AcceptMatchButton from inside Hero Demo submits Command::Answer(true)",
+            vec![CoordinatorCommand::Answer {
+                offer: OfferId(91),
+                accepts: true,
+            }],
+        ),
+    );
+
+    // 4. If the offer fails and returns the player to queue, the modal closes cleanly back to Hero Demo.
+    handle.push_event(Event::OfferFailed {
+        offer: OfferId(91),
+        still_searching: true,
+    });
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"demo_offer_failed")
+        .expect("deliver offer failed");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    expect(
+        (
+            client.pending_offer().is_none(),
+            client.phase(),
+            client.is_menu_searching(),
+            client.wants_cursor_confine(),
+        ),
+        Expected::contract(
+            "OfferFailed closes ReadyCheck modal and restores live Hero Demo input",
+            (true, Phase::Playing, true, true),
+        ),
+    );
+}
+
+#[test]
+fn recovered_active_match_fills_reconnect_dock_unless_just_accepted() {
+    // 1. Offline player who did NOT just accept a ready check receives Event::ActiveMatch on resume:
+    //    must populate held_seat + Reconnect/Abandon dock without auto-connecting.
+    let (mut client, mut clock, handle, link) = league_client(7960, MenuCapabilities::default());
+    drop(client.drain_host_commands());
+
+    handle.push_event(Event::ActiveMatch(dual_endpoint_assignment()));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"recovered_handoff")
+        .expect("deliver recovered handoff");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    let cmds = client.drain_host_commands();
+    let connects = cmds
+        .iter()
+        .filter(|c| matches!(c, HostCommand::Connect { .. }))
+        .count();
+    let kept_seat = cmds
+        .iter()
+        .any(|c| matches!(c, HostCommand::KeepSeat(Some(_))));
+    expect(
+        (
+            client.phase(),
+            connects,
+            kept_seat,
+            client.held_seat().is_some(),
+            panel_visible(&client, &["ActiveMatchDock"]),
+            panel_visible(&client, &["ReconnectButton"]),
+            panel_visible(&client, &["AbandonButton"]),
+        ),
+        Expected::contract(
+            "Event::ActiveMatch populates Reconnect/Abandon dock without auto-connecting",
+            (Phase::Offline, 0, true, true, true, true, true),
+        ),
+    );
+
+    // 2. Player who accepted a ready check right before a transient coordinator drop DOES
+    //    auto-connect when Event::ActiveMatch arrives on reconnect/resume.
+    let (mut client2, mut clock2, handle2, link2) =
+        league_client(7970, MenuCapabilities::default());
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+    handle2.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client2, &mut clock2, "QueueAction3");
+    drop(handle2.take_recorded());
+    handle2.push_event(Event::Offered(Offer {
+        offer: OfferId(95),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock2, 1_000_000);
+    client2
+        .on_coordinator_message(at, link2, b"offer_pre_drop")
+        .expect("deliver offer before drop");
+    step_frame(&mut client2, &mut clock2, 16_000_000);
+    handle2.queue_reply(Ok(Answer::Done));
+    click_panel_path(&mut client2, &mut clock2, &["AcceptMatchButton"], 2);
+    drop(client2.drain_host_commands());
+
+    // Simulate transient link drop + reconnect -> resume -> MyMatches -> Event::ActiveMatch.
+    let at = tick(&mut clock2, 1_000_000);
+    client2
+        .on_coordinator_closed(at, link2, LinkEnd::Closed)
+        .expect("transient drop");
+    let new_link = loop {
+        step_frame(&mut client2, &mut clock2, 500_000_000);
+        if let Some(id) = client2.drain_host_commands().into_iter().find_map(|cmd| {
+            if let HostCommand::Dial { link, .. } = cmd {
+                Some(link)
+            } else {
+                None
+            }
+        }) {
+            break id;
+        }
+    };
+    handle2.push_event(Event::Welcome {
+        name: "League".into(),
+        queues: vec![queue],
+    });
+    handle2.push_event(Event::LoggedIn {
+        me: gemdota_coordinator::Me {
+            player: gemdota_coordinator::PlayerId(1),
+            login: "midnight_01".into(),
+            nickname: "Midnight".into(),
+        },
+        session: Secret::new("resumed-tok".into()),
+    });
+    handle2.push_event(Event::ActiveMatch(dual_endpoint_assignment()));
+    let at = tick(&mut clock2, 1_000_000);
+    client2
+        .on_coordinator_message(at, new_link, b"resumed_accepted_match")
+        .expect("deliver recovered accepted handoff");
+    let connects_after_accept = client2
+        .drain_host_commands()
+        .iter()
+        .filter(|c| matches!(c, HostCommand::Connect { .. }))
+        .count();
+    expect(
+        (client2.phase(), connects_after_accept),
+        Expected::contract(
+            "Event::ActiveMatch auto-connects when player accepted an offer right before coordinator drop",
+            (Phase::Connecting, 1),
+        ),
+    );
+
+    // 3. Even when the coordinator link drops BEFORE the Answer reply arrives (e.g. while in
+    //    Hero Demo), awaiting_match_start stays set so resumed Event::ActiveMatch joins the match.
+    let (mut client3, mut clock3, handle3, link3) =
+        league_client(7975, MenuCapabilities::default());
+    handle3.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client3, &mut clock3, "QueueAction3");
+    drop(handle3.take_recorded());
+    let at = tick(&mut clock3, 16_000_000);
+    client3
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch demo before accept drop");
+    step_frame(&mut client3, &mut clock3, 16_000_000);
+
+    handle3.push_event(Event::Offered(Offer {
+        offer: OfferId(96),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock3, 1_000_000);
+    client3
+        .on_coordinator_message(at, link3, b"offer_reply_lost")
+        .expect("deliver offer");
+    step_frame(&mut client3, &mut clock3, 16_000_000);
+    // Defer reply so Answer is still in-flight when the link drops.
+    handle3.queue_reaction(Reaction::Hold);
+    click_panel_path(&mut client3, &mut clock3, &["AcceptMatchButton"], 1);
+    drop(client3.drain_host_commands());
+
+    let at = tick(&mut clock3, 1_000_000);
+    client3
+        .on_coordinator_closed(at, link3, LinkEnd::Closed)
+        .expect("drop while Answer in flight");
+    let link3_resumed = loop {
+        step_frame(&mut client3, &mut clock3, 500_000_000);
+        if let Some(id) = client3.drain_host_commands().into_iter().find_map(|cmd| {
+            if let HostCommand::Dial { link, .. } = cmd {
+                Some(link)
+            } else {
+                None
+            }
+        }) {
+            break id;
+        }
+    };
+    handle3.push_event(Event::Welcome {
+        name: "League".into(),
+        queues: vec![queue],
+    });
+    handle3.push_event(Event::LoggedIn {
+        me: midnight_me(),
+        session: Secret::new("resumed-tok-3".into()),
+    });
+    handle3.push_event(Event::ActiveMatch(dual_endpoint_assignment()));
+    let at = tick(&mut clock3, 1_000_000);
+    client3
+        .on_coordinator_message(at, link3_resumed, b"resumed_after_lost_reply")
+        .expect("deliver recovered handoff after lost Answer reply");
+    let connects_after_lost_reply = client3
+        .drain_host_commands()
+        .iter()
+        .filter(|c| matches!(c, HostCommand::Connect { .. }))
+        .count();
+    expect(
+        (client3.phase(), connects_after_lost_reply),
+        Expected::contract(
+            "Accept whose reply was lost in a transient coordinator drop still auto-joins Event::ActiveMatch from Hero Demo",
+            (Phase::Connecting, 1),
+        ),
+    );
+}
+
+fn mount_stock_settings(client: &mut PresentationClient, doc_id: u32) {
+    let data = gemdota_testkit::panorama::install();
+    let stock = data.mount(
+        gemdota_ui::DocumentId::new(doc_id).expect("doc id"),
+        gemdota_ui::Viewport::new(1280, 720).expect("viewport"),
+        gemdota_ui::UiTime::ZERO,
+    );
+    let caps = MenuCapabilities::default();
+    let settings = gemdota_ui::menu::Settings::mount(stock, |k| {
+        gemdota_client::menu::accept_setting_key(k, &caps)
+    })
+    .expect("mount stock Settings");
+    client
+        .mount_settings(settings, std::collections::BTreeMap::new())
+        .expect("attach Settings");
+}
+
+fn send_key(client: &mut PresentationClient, clock: &mut Clock<Manual>, code: &str, down: bool) {
+    let at = tick(clock, 1_000_000);
+    client
+        .on_event(
+            at,
+            HostEvent::Key {
+                code,
+                modifiers: Modifiers::default(),
+                down,
+                repeat: false,
+            },
+        )
+        .expect("key event");
+}
+
+#[test]
+fn ready_check_decline_closes_immediately_even_when_service_stays_silent() {
+    let (mut client, mut clock, handle, link) = league_client(7980, MenuCapabilities::default());
+    mount_stock_settings(&mut client, 7996);
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch hero demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(101),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer_decline_silent")
+        .expect("deliver offer");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    expect(
+        (
+            panel_visible(&client, &["ReadyCheckDialog"]),
+            client.wants_cursor_confine(),
+        ),
+        Expected::contract(
+            "offer opens ReadyCheckDialog over Hero Demo and releases cursor confine",
+            (true, false),
+        ),
+    );
+
+    // Service confirms Decline and stays completely silent afterwards (no OfferFailed/SearchEnded).
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel_path(&mut client, &mut clock, &["DeclineMatchButton"], 1);
+    let declined_cmd = recorded_commands(&handle);
+
+    // Even after 10 minutes of silence and a late duplicate update for the declined offer, the
+    // modal stays closed and gameplay + Escape input work normally.
+    step_frame(&mut client, &mut clock, 600_000_000_000);
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(101),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 2,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"late_update_for_declined")
+        .expect("late update ignored");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    send_key(&mut client, &mut clock, "Escape", true);
+    send_key(&mut client, &mut clock, "Escape", false);
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let settings_opened = client.settings_open();
+    send_key(&mut client, &mut clock, "Escape", true);
+    send_key(&mut client, &mut clock, "Escape", false);
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let settings_closed = !client.settings_open();
+
+    let before_pan = client.camera().focus_at(clock.now().expect("now")).x;
+    send_key(&mut client, &mut clock, "ArrowRight", true);
+    for _ in 0..10 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    send_key(&mut client, &mut clock, "ArrowRight", false);
+    let after_pan = client.camera().focus_at(clock.now().expect("now")).x;
+
+    expect(
+        (
+            declined_cmd,
+            client.pending_offer().is_none(),
+            client.wants_cursor_confine(),
+            settings_opened,
+            settings_closed,
+            after_pan > before_pan,
+        ),
+        Expected::contract(
+            "Declining an offer closes modal immediately even if service stays silent, and restores Escape and gameplay keys",
+            (
+                vec![CoordinatorCommand::Answer {
+                    offer: OfferId(101),
+                    accepts: false,
+                }],
+                true,
+                true,
+                true,
+                true,
+                true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn ready_check_expires_automatically_after_deadline_plus_grace_with_silent_service() {
+    let (mut client, mut clock, handle, link) = league_client(7985, MenuCapabilities::default());
+    mount_stock_settings(&mut client, 7997);
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch hero demo");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    // 1. Unanswered offer with silent service stays open during grace (32s) and auto-closes once
+    //    answer_within (30s) + grace (5s) elapses.
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(102),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer_timeout")
+        .expect("deliver offer");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    step_frame(&mut client, &mut clock, 32_000_000_000);
+    let open_during_grace = client.pending_offer().is_some() && !client.wants_cursor_confine();
+
+    step_frame(&mut client, &mut clock, 4_000_000_000);
+    let closed_after_grace = client.pending_offer().is_none() && client.wants_cursor_confine();
+
+    send_key(&mut client, &mut clock, "Escape", true);
+    send_key(&mut client, &mut clock, "Escape", false);
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let escape_works = client.settings_open();
+    send_key(&mut client, &mut clock, "Escape", true);
+    send_key(&mut client, &mut clock, "Escape", false);
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    // 2. Accepted offer whose service stalls afterwards also auto-closes at answer_within + grace.
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(103),
+        queue,
+        answer_within: Duration::from_secs(20),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer_accept_stalled")
+        .expect("deliver second offer");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel_path(&mut client, &mut clock, &["AcceptMatchButton"], 1);
+    step_frame(&mut client, &mut clock, 26_000_000_000);
+
+    expect(
+        (
+            open_during_grace,
+            closed_after_grace,
+            escape_works,
+            client.pending_offer().is_none(),
+            client.wants_cursor_confine(),
+        ),
+        Expected::contract(
+            "stalled ready-check modal expires automatically after answer_within + grace and restores input",
+            (true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn ready_check_releases_held_pan_and_scoreboard_keys_in_hero_demo() {
+    let (mut client, mut clock, handle, link) = league_client(7990, MenuCapabilities::default());
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch hero demo");
+    for _ in 0..4 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+
+    // Hold Right Arrow and Scoreboard (`) in Hero Demo and confirm camera pans & scoreboard opens.
+    let focus_start = client.camera().focus_at(clock.now().expect("now"));
+    send_key(&mut client, &mut clock, "ArrowRight", true);
+    send_key(&mut client, &mut clock, "Backquote", true);
+    for _ in 0..12 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    let focus_while_panning = client.camera().focus_at(clock.now().expect("now"));
+    let scores_before_offer = client.scores_open();
+
+    // Offer arrives while both keys are still held down.
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(104),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer_while_held")
+        .expect("deliver offer while keys held");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let modal_shown = panel_visible(&client, &["ReadyCheckDialog"]);
+    let scores_during_offer = client.scores_open();
+
+    // Release both keys while the ready-check modal is visible, then close the offer.
+    send_key(&mut client, &mut clock, "ArrowRight", false);
+    send_key(&mut client, &mut clock, "Backquote", false);
+    handle.push_event(Event::OfferFailed {
+        offer: OfferId(104),
+        still_searching: true,
+    });
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer_failed_after_release")
+        .expect("deliver offer failed");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    // Advance 0.5 s with no keys held: camera MUST NOT keep panning and scoreboard MUST stay closed.
+    let focus_after_close = client.camera().focus_at(clock.now().expect("now"));
+    for _ in 0..32 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+    let focus_half_second_later = client.camera().focus_at(clock.now().expect("now"));
+
+    expect(
+        (
+            focus_while_panning.x > focus_start.x,
+            scores_before_offer,
+            modal_shown,
+            scores_during_offer,
+            client.pending_offer().is_none(),
+            focus_half_second_later == focus_after_close,
+            client.scores_open(),
+        ),
+        Expected::contract(
+            "ready-check modal releases held pan and scoreboard keys so camera stops panning and scoreboard stays closed",
+            (true, true, true, false, true, true, false),
+        ),
+    );
+}

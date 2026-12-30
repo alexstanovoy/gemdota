@@ -1278,6 +1278,7 @@ dependencies = [
  "gemdota_native",
  "gemdota_particles",
  "gemdota_present",
+ "gemdota_radovid",
  "gemdota_render",
  "gemdota_scratch",
  "gemdota_testkit",
@@ -1287,6 +1288,7 @@ dependencies = [
  "heatel",
  "libm",
  "pollster",
+ "tungstenite",
  "wgpu",
 ]
 

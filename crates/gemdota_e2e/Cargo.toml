@@ -24,7 +24,9 @@ heatel = { workspace = true, features = ["world", "panorama", "particle", "talke
 gemdota_feed.workspace = true
 gemdota_native.workspace = true
 gemdota_present = { workspace = true, features = ["snapshot"] }
+gemdota_radovid = { workspace = true, features = ["fixture"] }
 gemdota_web.workspace = true
+tungstenite = { workspace = true, features = ["handshake"] }
 dotaoss_core.workspace = true
 dotaoss_proto.workspace = true
 dotaoss_replay = { workspace = true, features = ["reader"] }

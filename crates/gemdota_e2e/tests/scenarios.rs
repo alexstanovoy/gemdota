@@ -122,6 +122,7 @@ mod scenarios {
     mod portraits_and_states;
     mod presentation_streams;
     mod queue;
+    mod radovid_e2e;
     #[cfg(unix)]
     mod reconnect;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
