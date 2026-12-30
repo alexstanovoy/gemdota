@@ -72,6 +72,7 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 gemdota_engine = { path = "crates/gemdota_engine", default-features = false }
 gemdota_coordinator = { path = "crates/gemdota_coordinator", default-features = false }
+radovid_proto = { path = "../radovid_proto", default-features = false }
 gemdota_draw = { path = "crates/gemdota_draw", default-features = false }
 gemdota_client = { path = "crates/gemdota_client", default-features = false }
 gemdota_present = { path = "crates/gemdota_present", default-features = false }

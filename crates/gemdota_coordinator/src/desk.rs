@@ -238,9 +238,11 @@ impl Slot {
             | Event::OfferFailed { .. }
             | Event::AwaitingServer { .. }
             | Event::Assigned(_)
+            | Event::ActiveMatch(_)
             | Event::MatchOver(_)
             | Event::Lobby(_)
-            | Event::LobbyLeft(_) => {}
+            | Event::LobbyLeft(_)
+            | Event::Notice(_) => {}
         }
         out
     }

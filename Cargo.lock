@@ -1379,6 +1379,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota_radovid"
+version = "0.1.0"
+dependencies = [
+ "gemdota_coordinator",
+ "radovid_proto",
+]
+
+[[package]]
 name = "gemdota_render"
 version = "0.1.0"
 dependencies = [
@@ -2718,6 +2726,14 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "radovid_proto"
+version = "0.27.0"
+dependencies = [
+ "postcard",
+ "serde",
+]
 
 [[package]]
 name = "rand"

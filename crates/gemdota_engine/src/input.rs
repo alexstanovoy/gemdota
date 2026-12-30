@@ -4,13 +4,13 @@ use dotaoss_core::rules::INVENTORY_SLOTS;
 use dotaoss_core::{
     AllyUse, AlternateAction, ability_visible, item_def, item_view_alternate_action,
 };
-#[cfg(feature = "snapshot")]
-use dotaoss_proto::{ArtifactIndex, EnchantmentIndex};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, AttackTarget, EntityId, ItemId, ItemSlot, ItemView, MapId, MapPos,
     NavTarget, Order, PlayerView, PutTarget, QueueMode, RecordedOrder, RejectReason, SeatOrder,
     SlotId, StashSlot, TalentSlot, Target, UnitView, UpgradeKind, Vec2,
 };
+#[cfg(feature = "snapshot")]
+use dotaoss_proto::{ArtifactIndex, EnchantmentIndex};
 
 /// A displayed revision, never reconstructed from the latest receipt.
 /// The hit test and the command must refer to this same frame.

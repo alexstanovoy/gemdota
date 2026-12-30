@@ -632,7 +632,7 @@ impl MenuStage {
         let mut outcome = DashboardOutcome::None;
         while let Some(DeskEvent { event, .. }) = self.desk.next_event() {
             match event {
-                Event::Assigned(assignment) => {
+                Event::Assigned(assignment) | Event::ActiveMatch(assignment) => {
                     let next = self.apply_assignment(assignment);
                     if !matches!(next, DashboardOutcome::None) {
                         outcome = next;
@@ -665,6 +665,11 @@ impl MenuStage {
                     self.searching = None;
                     self.search_request = None;
                     self.bump_dashboard_revision();
+                }
+                Event::Notice(fault) => {
+                    self.searching = None;
+                    self.search_request = None;
+                    self.set_notice_of(fault_notice_token(fault.kind));
                 }
                 Event::Ended(fault) => {
                     if self.searching.take().is_some() {

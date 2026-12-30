@@ -81,9 +81,18 @@ impl GameEndpoint {
         if !transport.is_encrypted() && !(coordinator_is_local && host.is_loopback()) {
             return None;
         }
+        // Canonicalize the URL scheme to lowercase so downstream endpoint parsers
+        // (`dotaoss_client_sdk::Endpoint::parse`) always recognize `wss://`, `ws://`, etc.
+        let first_delim = url.find(['/', '?', '#']).unwrap_or(url.len());
+        let canonical = match url.find("://") {
+            Some(pos) if pos < first_delim => {
+                format!("{}{}", url[..pos].to_ascii_lowercase(), &url[pos..])
+            }
+            _ => url.to_owned(),
+        };
         Some(Self {
             transport,
-            url: url.to_owned(),
+            url: canonical,
         })
     }
 
@@ -641,6 +650,39 @@ mod tests {
             "://127.0.0.1",
         ] {
             assert!(!is_loopback_address(odd), "{odd:?} is taken for loopback");
+        }
+    }
+
+    #[test]
+    fn validated_endpoints_canonicalize_uppercase_schemes_to_lowercase() {
+        for (transport, raw, local, expected) in [
+            (
+                GameTransport::Wss,
+                "WSS://game.example.org:7421/MatchA",
+                false,
+                "wss://game.example.org:7421/MatchA",
+            ),
+            (
+                GameTransport::Ws,
+                "Ws://127.0.0.1:7421/m",
+                true,
+                "ws://127.0.0.1:7421/m",
+            ),
+            (
+                GameTransport::Tcp,
+                "TCP://127.0.0.1:7420",
+                true,
+                "tcp://127.0.0.1:7420",
+            ),
+            (
+                GameTransport::TlsTcp,
+                "TLS://game.example.org:7420",
+                false,
+                "tls://game.example.org:7420",
+            ),
+        ] {
+            let ep = GameEndpoint::told_by(transport, raw, local).expect("valid endpoint");
+            assert_eq!(ep.url(), expected);
         }
     }
 }

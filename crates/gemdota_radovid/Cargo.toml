@@ -1,0 +1,17 @@
+[package]
+name = "gemdota_radovid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+fixture = []
+
+[dependencies]
+gemdota_coordinator.workspace = true
+radovid_proto.workspace = true

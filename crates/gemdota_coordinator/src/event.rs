@@ -38,9 +38,14 @@ pub enum Event {
         ahead: u32,
     },
     Assigned(Assignment),
+    /// Ongoing match handoff reported on login or session resume (fills Reconnect/Abandon dock
+    /// unless the client was actively waiting for a just-accepted match to start).
+    ActiveMatch(Assignment),
     MatchOver(MatchOver),
     Lobby(LobbyView),
     LobbyLeft(LobbyId),
+    /// Non-fatal fault (such as a rejected match handoff) that keeps the session alive.
+    Notice(Fault),
     Ended(Fault),
 }
 
