@@ -1096,6 +1096,11 @@ impl Presenter {
         Ok(self.client.on_coordinator_closed(at, link, why)?)
     }
 
+    /// Advances coordinator reconnect timers and polls active coordinator sessions at `at`.
+    pub fn step_coordinator(&mut self, at: Instant) -> Result<(), PresentError> {
+        Ok(self.client.step_coordinator(at)?)
+    }
+
     /// Pulls the next outgoing binary frame queued for host-managed coordinator socket `link`.
     pub fn next_coordinator_outgoing(
         &mut self,

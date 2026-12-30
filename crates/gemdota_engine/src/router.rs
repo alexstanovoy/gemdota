@@ -236,6 +236,12 @@ impl InputRouter {
         self.pending.is_some() || self.learn
     }
 
+    /// Whether a pointer button is currently captured by a HUD control or world drag.
+    #[must_use]
+    pub fn has_captured_pointer(&self) -> bool {
+        self.captured.is_some()
+    }
+
     /// The actor and cast slot currently armed for targeting, if any.
     #[must_use]
     pub fn pending_slot(&self) -> Option<(Option<EntityId>, CastSlot)> {

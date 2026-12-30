@@ -364,9 +364,13 @@ impl WebClient {
     }
 
     /// Whether it is time to dial again. The client has a greeting for the new socket then. A page
-    /// asks once a frame, so that one which nobody sees does not dial until it is seen again.
+    /// asks once a frame, and again when returning to visibility, so that one which nobody sees
+    /// does not dial until it is seen again.
     pub fn redials(&mut self, micros: u64) -> Result<bool, String> {
         let at = self.stamp(micros)?;
+        self.presenter
+            .step_coordinator(at)
+            .map_err(|e| e.to_string())?;
         let is_due = self.redial_at.is_some_and(|due| due <= at);
         if is_due {
             self.redial_at = None;
@@ -1270,3 +1274,59 @@ mod log;
     feature = "deterministic-render"
 ))]
 mod capture;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_tab_skips_coordinator_redial_until_visibility_return_calls_redials() {
+        let mut client = WebClient::open_menu(1_000_000).expect("open menu");
+        let accounts = "gemdota accounts 1\n\
+            service\tdotaoss\tLocal server\t127.0.0.1:7420\n\
+            service\tradovid\tArena\twss://arena.example.org\n\
+            profile\t0\tPlayer\t\n\
+            profile\t1\tAlice\talice_0\n\
+            active\t1\n";
+        let sessions =
+            "gemdota sessions 1\nradovid\twss://arena.example.org\talice_0\ttok_alice_hidden\n";
+        assert!(client.as_mut().restore_sessions(sessions));
+        assert!(client.restore_accounts(accounts));
+
+        // Initial step opens link 1; hostless coordinator transport queues immediate disconnect.
+        assert!(!client.redials(1_016_000).expect("initial step"));
+        let _ = client.take_host_commands();
+        // Next command pump delivers the closed notification into Desk, scheduling backoff.
+        let _ = client.take_host_commands();
+
+        // While the tab is hidden, animation frames stop so `redials` is never invoked; calling
+        // `take_host_commands` on wakeups emits zero new Dial errands.
+        for _ in 0..3 {
+            let _ = client.take_host_commands();
+            let dials: Vec<_> = client
+                .as_mut()
+                .drain_host_commands()
+                .into_iter()
+                .filter(|cmd| matches!(cmd, HostCommand::Dial { .. }))
+                .collect();
+            assert!(
+                dials.is_empty(),
+                "hidden tab must not redial without wakeup"
+            );
+        }
+
+        // Returning to visibility invokes `redials(later)` past backoff, immediately queuing Dial.
+        assert!(!client.redials(6_000_000).expect("visibility return redial"));
+        let woken_dials: Vec<_> = client
+            .as_mut()
+            .drain_host_commands()
+            .into_iter()
+            .filter(|cmd| matches!(cmd, HostCommand::Dial { .. }))
+            .collect();
+        assert_eq!(
+            woken_dials.len(),
+            1,
+            "returning to visibility must immediately redial coordinator"
+        );
+    }
+}

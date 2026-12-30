@@ -3508,6 +3508,13 @@ impl Client {
         self.apply_dashboard_outcome(at, outcome)
     }
 
+    /// Advances coordinator reconnect timers and polls active coordinator sessions at `at`.
+    pub fn step_coordinator(&mut self, at: Instant) -> Result<(), ClientError> {
+        let in_network = self.is_in_active_network_match();
+        let outcome = self.menu.step_coordinator(at, self.phase(), in_network);
+        self.apply_dashboard_outcome(at, outcome)
+    }
+
     /// Pulls the next outgoing binary frame queued for host-managed coordinator socket `link`.
     pub fn next_coordinator_outgoing(&mut self, link: LinkId) -> Option<Vec<u8>> {
         self.menu.next_coordinator_outgoing(link)
@@ -6058,7 +6065,8 @@ impl Client {
                 || self.pan_keys != [false; 4]
                 || self.held_hero_key.is_some()
                 || self.hud.scores_open()
-                || self.router.has_pending_or_learn())
+                || self.router.has_pending_or_learn()
+                || self.router.has_captured_pointer())
         {
             self.let_go_of_match(at);
         }

@@ -51,6 +51,9 @@ pub const MAX_HOST_COMMANDS: usize = 64;
 const MAX_NAV_HISTORY: usize = 32;
 /// How long after a window has begun to leave the game brings what is behind it back into focus.
 const SHARPENS_AFTER_MICROS: u64 = 80_000;
+/// Maximum ready-check countdown accepted from a coordinator so a hostile or misconfigured
+/// service cannot keep the blocking modal open indefinitely.
+const MAX_READY_CHECK_DEADLINE: StdDuration = StdDuration::from_secs(120);
 /// Client-side grace past `Offer::answer_within` before expiring a stalled ready-check offer.
 const OFFER_CLIENT_GRACE: StdDuration = StdDuration::from_secs(5);
 
@@ -842,6 +845,8 @@ impl MenuStage {
     fn pump_coordinator(&mut self, at: Instant) -> DashboardOutcome {
         self.drain_coordinator_errands();
         let mut outcome = DashboardOutcome::None;
+        let mut saw_assigned = false;
+        let mut recovered_matches: Vec<Assignment> = Vec::new();
         while let Some(DeskEvent { target, event }) = self.desk.next_event() {
             let is_primary = target.as_ref().is_some_and(|t| {
                 self.active_target.as_ref().is_some_and(|cur| {
@@ -865,6 +870,8 @@ impl MenuStage {
                     self.bump_dashboard_revision();
                 }
                 Event::Assigned(assignment) => {
+                    saw_assigned = true;
+                    recovered_matches.clear();
                     self.pending_offer = None;
                     self.offer_request = None;
                     self.dismissed_offer = None;
@@ -883,10 +890,8 @@ impl MenuStage {
                         self.awaiting_match_start = false;
                         continue;
                     }
-                    let auto_join = std::mem::take(&mut self.awaiting_match_start);
-                    let next = self.apply_assignment(assignment, auto_join);
-                    if !matches!(next, DashboardOutcome::None) {
-                        outcome = next;
+                    if is_primary && !saw_assigned {
+                        recovered_matches.push(assignment);
                     }
                 }
                 Event::Answered { request, result } => {
@@ -984,7 +989,8 @@ impl MenuStage {
                     }
                     self.bump_dashboard_revision();
                 }
-                Event::Offered(offer) => {
+                Event::Offered(mut offer) => {
+                    offer.answer_within = offer.answer_within.min(MAX_READY_CHECK_DEADLINE);
                     if is_primary
                         && !self.in_network_match
                         && self.dismissed_offer != Some(offer.offer)
@@ -1104,8 +1110,31 @@ impl MenuStage {
                 }
             }
         }
+        if !saw_assigned && let Some(assignment) = self.select_recovered_match(recovered_matches) {
+            let auto_join = std::mem::take(&mut self.awaiting_match_start);
+            let next = self.apply_assignment(assignment, auto_join);
+            if !matches!(next, DashboardOutcome::None) {
+                outcome = next;
+            }
+        }
         self.drain_coordinator_errands();
         outcome
+    }
+
+    /// Deterministically chooses one active match to recover when a coordinator reports multiple
+    /// ongoing matches (for example when `games_per_account > 1`): prefers assignments with a
+    /// compatible transport endpoint and the highest `MatchId` (breaking ties by latest arrival).
+    fn select_recovered_match(&self, matches: Vec<Assignment>) -> Option<Assignment> {
+        let transports = self.capabilities.game_transports();
+        matches
+            .into_iter()
+            .enumerate()
+            .max_by_key(|(order, assignment)| {
+                let compatible = assignment.address.preferred(transports).is_some();
+                let match_id = assignment.match_id.map_or(0, |id| id.0);
+                (compatible, assignment.match_id.is_some(), match_id, *order)
+            })
+            .map(|(_, assignment)| assignment)
     }
 
     fn start_queue_cooldown(&mut self, at: Instant, duration: StdDuration) {
@@ -1177,9 +1206,6 @@ impl MenuStage {
                 self.searching = None;
                 self.search_request = None;
                 self.search_prior_wait = StdDuration::ZERO;
-                if self.in_network_match {
-                    return DashboardOutcome::None;
-                }
                 let same_held = self.held_seat.as_ref().is_some_and(|held| {
                     held.address() == seat.address() && held.key() == seat.key()
                 });
@@ -1194,11 +1220,6 @@ impl MenuStage {
                 seat,
                 replaces_seat: true,
             }
-        } else if !auto_join {
-            self.searching = None;
-            self.search_request = None;
-            self.search_prior_wait = StdDuration::ZERO;
-            DashboardOutcome::None
         } else {
             DashboardOutcome::ResetAndConnect {
                 address,
@@ -1218,6 +1239,7 @@ fn offer_expired(at: Instant, pending: &PendingOffer) -> bool {
     let limit = pending
         .offer
         .answer_within
+        .min(MAX_READY_CHECK_DEADLINE)
         .saturating_add(OFFER_CLIENT_GRACE);
     let limit_ns = limit.as_nanos().min(u128::from(u64::MAX)) as u64;
     elapsed_ns >= limit_ns
@@ -4437,5 +4459,90 @@ mod tests {
             Some(QueueCard::AllPickRanked)
         );
         assert_eq!(stage.search_prior_wait, StdDuration::from_secs(14));
+    }
+
+    #[test]
+    fn excessive_offer_answer_within_is_clamped_to_max_ready_check_deadline() {
+        let (mut stage, handle, link) = scripted_league_stage();
+        let queue = CoordinatorQueue {
+            mode: CoordinatorMode::AllPick,
+            is_ranked: true,
+        };
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        stage.searching = Some(Search {
+            card: QueueCard::AllPickRanked,
+            allows_bots: true,
+            since: t2,
+        });
+        handle.push_event(Event::Offered(Offer {
+            offer: OfferId(55),
+            queue,
+            answer_within: StdDuration::from_millis(u64::from(u32::MAX)),
+            accepted: 1,
+            of: 2,
+        }));
+        let _ = stage.on_coordinator_message(t2, link, b"huge_deadline", false);
+        assert_eq!(
+            stage.pending_offer().map(|o| o.answer_within),
+            Some(MAX_READY_CHECK_DEADLINE)
+        );
+
+        // Still open at 124 s (inside 120 s cap + 5 s grace), expired at 125 s.
+        let t_before = gemdota_engine::api::Manual::instant(126_000_000_000);
+        let _ = stage.step_coordinator(t_before, Phase::Playing, false);
+        assert!(stage.pending_offer().is_some());
+
+        let t_after = gemdota_engine::api::Manual::instant(127_000_000_000);
+        let _ = stage.step_coordinator(t_after, Phase::Playing, false);
+        assert!(stage.pending_offer().is_none());
+    }
+
+    #[test]
+    fn multiple_recovered_active_matches_deterministically_select_newest_match_id() {
+        use gemdota_coordinator::{MatchId, SeatKey as CoordinatorSeatKey};
+
+        let make_assignment = |id: u64, byte: u8| Assignment {
+            match_id: Some(MatchId(id)),
+            address: GameAddress::told_by(&format!("wss://game.example.org:7421/m{id}"), false)
+                .expect("valid"),
+            nickname: "Alice".into(),
+            key: Some(CoordinatorSeatKey([byte; 32])),
+        };
+
+        // Regardless of wire order ([older, newer] or [newer, older]), auto-join picks match 205.
+        for order in [
+            [make_assignment(100, 0x11), make_assignment(205, 0x22)],
+            [make_assignment(205, 0x22), make_assignment(100, 0x11)],
+        ] {
+            let (mut stage, handle, link) = scripted_league_stage();
+            stage.awaiting_match_start = true;
+            for assignment in order {
+                handle.push_event(Event::ActiveMatch(assignment));
+            }
+            let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+            let outcome = stage.on_coordinator_message(t2, link, b"multi_handoffs", false);
+            match outcome {
+                DashboardOutcome::Rejoin {
+                    seat,
+                    replaces_seat: true,
+                } => {
+                    assert_eq!(seat.address(), "wss://game.example.org:7421/m205");
+                    assert_eq!(seat.key(), SeatKey([0x22; 32]));
+                }
+                other => panic!("expected Rejoin for newest match 205, got {other:?}"),
+            }
+        }
+
+        // Without awaiting_match_start, held_seat deterministically records newest match 309.
+        let (mut stage, handle, link) = scripted_league_stage();
+        handle.push_event(Event::ActiveMatch(make_assignment(150, 0x33)));
+        handle.push_event(Event::ActiveMatch(make_assignment(309, 0x44)));
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        let outcome = stage.on_coordinator_message(t2, link, b"multi_dock", false);
+        assert!(matches!(outcome, DashboardOutcome::None));
+        assert_eq!(
+            stage.held_seat().map(HeldSeat::address),
+            Some("wss://game.example.org:7421/m309")
+        );
     }
 }

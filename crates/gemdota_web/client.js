@@ -1070,6 +1070,7 @@ export function bindWebClient({
     document.addEventListener("visibilitychange", event => {
         if (document.hidden) clearEdgePan(event.timeStamp);
         else {
+            redialIfDue(event.timeStamp);
             processHostCommands(event.timeStamp);
             flush();
         }
