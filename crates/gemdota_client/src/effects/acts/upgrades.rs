@@ -1,24 +1,8 @@
 //! Permanent Scepter/Shard upgrade tracking (`Trigger::Bought`) and Shard ownership queries.
 
 use super::{EffectStage, Parties, is_copy};
-use crate::effects::{
-    book::{AbilityLevels, Subject},
-    missile::Figures,
-};
-use dotaoss_proto::{PlayerView, UnitView};
+use crate::effects::{book::Subject, missile::Figures};
 use gemdota_assets::Trigger;
-
-/// Whether `caster`'s owning player seat currently holds Aghanim's Shard.
-pub(super) fn has_shard_for(players: &[PlayerView], caster: Option<&UnitView>) -> bool {
-    let Some(owner) = caster.and_then(|u| u.owner) else {
-        return false;
-    };
-    players
-        .iter()
-        .find(|p| p.slot == owner)
-        .and_then(|p| p.upgrades())
-        .is_some_and(|u| u.shard)
-}
 
 impl EffectStage {
     /// Fires `Trigger::Bought` cues once per seat when a hero first acquires Aghanim's Scepter
@@ -57,15 +41,13 @@ impl EffectStage {
                 acquired.push((unit_id, dotaoss_core::SHARD_ITEM));
             }
         }
-        let players = figures.around.frame.players();
         for (unit_id, item) in acquired {
             let unit = figures.unit(Some(unit_id));
             let parties = Parties {
                 caster: Some(unit_id),
                 bearer: Some(unit_id),
                 is_copy: unit.is_some_and(is_copy),
-                levels: AbilityLevels::of_unit(unit),
-                has_shard: has_shard_for(players, unit),
+                growth: figures.around.frame.growth(unit_id),
                 ..Parties::default()
             };
             self.start_cues(

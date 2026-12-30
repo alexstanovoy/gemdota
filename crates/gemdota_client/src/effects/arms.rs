@@ -12,7 +12,7 @@ use dotaoss_proto::{
     UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota_assets::Trigger;
-use gemdota_engine::api::{TickContext, is_attack_ability, orb_launch_attackers};
+use gemdota_engine::api::{Growth, TickContext, is_attack_ability, orb_launch_attackers};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// More missiles of attacks than are in the air at once.
@@ -216,6 +216,7 @@ impl Arms {
                 bearer: Some(*target),
                 foes: true,
                 level: level_of(view.unit(shot.source), Some(shot.orb)),
+                growth: Growth::of(view, shot.source),
                 ..Parties::default()
             };
             is_hit.then_some((Subject::of(shot.orb)?, parties))
@@ -260,6 +261,7 @@ impl Arms {
                     bearer: Some(*target),
                     foes: true,
                     level: level_of(Some(unit), Some(by)),
+                    growth: Growth::of(view, *source),
                     ..Parties::default()
                 };
                 for other in ctx.facts() {
@@ -308,6 +310,7 @@ impl Arms {
             let parties = Parties {
                 caster: Some(laid.owner),
                 level: level_of(view.unit(laid.owner), Some(laid.by)),
+                growth: Growth::of(view, laid.owner),
                 ..Parties::default()
             };
             Some((Subject::of(laid.by)?, laid.at, parties))

@@ -182,6 +182,15 @@ impl Duel {
         self.wait(4);
     }
 
+    /// Unified progression and bonus state of seat 0's hero on the current frame.
+    pub(super) fn caster_growth(&mut self) -> gemdota_engine::api::Growth {
+        let frame = self.clients[0].frame();
+        let hero = frame
+            .hero(SlotId::of::<0>())
+            .expect("seat 0 hero is in view");
+        frame.growth(hero.observation().id)
+    }
+
     /// Leave, so that the match ends and its recording is whole.
     pub(super) fn finish(mut self) {
         let [left, right] = &mut self.clients;

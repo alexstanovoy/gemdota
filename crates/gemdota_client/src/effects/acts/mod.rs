@@ -10,12 +10,11 @@ mod upgrades;
 
 pub(super) use repeats::PendingRepeat;
 pub(super) use spreads::{PendingFanOut, PendingSpread};
-use upgrades::has_shard_for;
 
 use super::{
     ControlPoints, CpIndex, EffectBinding, EffectStage, FxAction, FxEffectId, FxStart, FxVec3,
     LiveEffect, Quat, Run, arms,
-    book::{self, AbilityLevels, Book, Entries, Entry, Subject},
+    book::{self, Book, Entries, Entry, Subject},
     facing_quat,
     missile::{Figures, Stance},
     view::MapView,
@@ -34,7 +33,7 @@ use gemdota_assets::{
     Until, Who, constants::HIT_ATTACHMENT,
 };
 use gemdota_engine::api::{
-    GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint, is_point_only_act,
+    GameTime, Growth, TerrainGrid, TickContext, UnitSample, WorldPoint, is_point_only_act,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -197,10 +196,8 @@ pub(super) struct Parties {
     pub duration: Option<f32>,
     /// How far the ground that is covered reaches.
     pub radius: Option<f32>,
-    /// Learned ability ranks carried on the caster's ability bar.
-    pub levels: AbilityLevels,
-    /// Whether the caster's seat owns Aghanim's Shard.
-    pub has_shard: bool,
+    /// Caster progression and bonus state driving unified value evaluation.
+    pub growth: Growth,
     /// Initial angular phase (radians) for an orbiting instance spawned by `Source::Orbit`.
     pub orbit_phase: Option<f32>,
     /// Start timestamp in match microseconds (for deterministic orbit evaluation).
@@ -434,7 +431,7 @@ impl EffectStage {
         [began, now]: [i64; 2],
     ) {
         if let Some(spread) = &entry.cue.spread {
-            if !spread.shard || parties.has_shard {
+            if !spread.shard || parties.growth.has_shard {
                 self.pending_spreads.push(PendingSpread {
                     entry,
                     parties,
@@ -485,7 +482,7 @@ impl EffectStage {
             Until::Arrival(speed) => {
                 let most = entry
                     .of
-                    .and_then(|of| book::value(of, "range", parties.level, parties.levels));
+                    .and_then(|of| book::value(of, "range", parties.level, parties.growth));
                 let way = parties.way.unwrap_or_default().length();
                 seconds(speed).map(|speed| way.min(most.unwrap_or(f32::MAX)) / speed.max(1.0))
             }
@@ -939,7 +936,9 @@ impl Seen<'_> {
         let aimed = || aim(Some(unit.id)).and_then(|aim| aim.target).or(partner);
         let seconds = |ticks: Ticks| (i64::from(ticks.count()) * self.tick) as f32 / 1_000_000.0;
         let caster = self.figures.unit(worn.caster);
-        let players = self.figures.around.frame.players();
+        let growth = worn
+            .caster
+            .map_or_else(Growth::default, |id| self.figures.around.frame.growth(id));
         let parties = Parties {
             caster: worn.caster,
             target: worn.caster.filter(|id| *id != unit.id).or_else(aimed),
@@ -955,8 +954,7 @@ impl Seen<'_> {
             of,
             marks_illusion: dotaoss_core::disclosure::shown_illusion(std::slice::from_ref(worn)),
             duration: worn.time.map(|t| seconds(t.total)),
-            levels: AbilityLevels::of_unit(caster),
-            has_shard: has_shard_for(players, caster),
+            growth,
             ..Parties::default()
         };
         let since = worn
@@ -1054,6 +1052,15 @@ impl Seen<'_> {
             ability,
             radius,
         };
+        let caster = self
+            .figures
+            .around
+            .frame
+            .units()
+            .map(|u| u.observation())
+            .find(|u| u.team == zone.team && u.abilities.iter().any(|a| a.id == ability));
+        let growth =
+            caster.map_or_else(Growth::default, |u| self.figures.around.frame.growth(u.id));
         let parties = Parties {
             point: Some(start),
             wall_end,
@@ -1061,6 +1068,8 @@ impl Seen<'_> {
             on_dire_ground: is_dire_ground(self.figures, zone.at),
             // Ground that only shows where something waits has none.
             radius: (radius > 0).then_some(radius as f32),
+            level: level_of(caster, Some(zone.inflictor)),
+            growth,
             ..Parties::default()
         };
         let since = self.some_time_ago(Trigger::Cast, Subject::Ability(ability));
@@ -1081,8 +1090,7 @@ fn acting(figures: Figures<'_>, unit: &UnitView, ability: AbilityId, aims: &Aims
         point: aim.point,
         way: aim.way,
         level: level_of(Some(unit), Some(of)),
-        levels: AbilityLevels::of_unit(Some(unit)),
-        has_shard: has_shard_for(figures.around.frame.players(), Some(unit)),
+        growth: figures.around.frame.growth(unit.id),
         ..Parties::default()
     }
 }
@@ -1824,8 +1832,7 @@ fn act_of(
                 way: way(*caster, target, *point),
                 is_copy: caster_unit.is_some_and(is_copy),
                 level: level.or_else(|| level_of(caster_unit, Some(inflictor))),
-                levels: AbilityLevels::of_unit(caster_unit),
-                has_shard: has_shard_for(&view.players, caster_unit),
+                growth: Growth::of(view, *caster),
                 ..Parties::default()
             };
             Some((Trigger::Cast, inflictor, parties))
@@ -1846,8 +1853,7 @@ fn act_of(
                 foes,
                 point: at.map(ground),
                 way: caster.and_then(|caster| way(caster, *target, *at)),
-                levels: AbilityLevels::of_unit(caster_unit),
-                has_shard: has_shard_for(&view.players, caster_unit),
+                growth: caster.map_or_else(Growth::default, |id| Growth::of(view, id)),
                 ..Parties::default()
             };
             Some((Trigger::Cast, Inflictor::Item(*item), parties))
@@ -1864,8 +1870,7 @@ fn act_of(
                 target: Some(*target),
                 bearer: Some(*target),
                 level: level_of(source_unit, Some(*inflictor)),
-                levels: AbilityLevels::of_unit(source_unit),
-                has_shard: has_shard_for(&view.players, source_unit),
+                growth: source.map_or_else(Growth::default, |id| Growth::of(view, id)),
                 ..Parties::default()
             };
             Some((Trigger::Hit, *inflictor, parties))
@@ -1890,8 +1895,7 @@ fn act_of(
                 bearer: caught,
                 point: Some(ground(*at)),
                 level: level_of(caster_unit, Some(*inflictor)),
-                levels: AbilityLevels::of_unit(caster_unit),
-                has_shard: has_shard_for(&view.players, caster_unit),
+                growth: caster.map_or_else(Growth::default, |id| Growth::of(view, id)),
                 ..Parties::default()
             };
             Some((Trigger::Hit, *inflictor, parties))
@@ -1940,8 +1944,8 @@ pub(crate) fn level_of(caster: Option<&UnitView>, inflictor: Option<Inflictor>) 
 
 /// By how many levels a Scepter of its caster raises what an ability does.
 pub(crate) fn levels_by_scepter(inflictor: Option<Inflictor>) -> u8 {
-    let levels = inflictor
-        .and_then(|of| book::value(of, "scepter_bonus_levels", None, AbilityLevels::default()));
+    let levels =
+        inflictor.and_then(|of| book::value(of, "scepter_bonus_levels", None, Growth::default()));
     levels.map_or(0, |levels| levels as u8)
 }
 
@@ -1974,9 +1978,15 @@ fn numbers_of(numbers: &Numbers, of: Option<Inflictor>, parties: &Parties) -> Fx
 }
 
 /// Gives the missile of an ability the numbers its system reads beside its flight.
-pub(super) fn set_numbers(entry: &Entry, level: Option<u8>, points: &mut ControlPoints) {
+pub(super) fn set_numbers(
+    entry: &Entry,
+    level: Option<u8>,
+    growth: Growth,
+    points: &mut ControlPoints,
+) {
     let parties = Parties {
         level,
+        growth,
         ..Parties::default()
     };
     for point in &entry.cue.points {
@@ -1999,20 +2009,20 @@ pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Partie
         // An act has no modifier to ask, and is told for how long it will last.
         Amount::Duration => parties.duration.or_else(|| own_duration(of?, parties)),
         Amount::Quotient(Quotient { of: name, by }) => {
-            let value = |name| book::value(of?, name, parties.level, parties.levels);
+            let value = |name| book::value(of?, name, parties.level, parties.growth);
             Some(value(name)? / value(by).filter(|by| *by != 0.0)?)
         }
         Amount::Value(name) => {
             let of = of?;
             let radius = parties.radius.filter(|_| book::is_area(of, name));
-            radius.or_else(|| book::value(of, name, parties.level, parties.levels))
+            radius.or_else(|| book::width(of, name, parties.level, parties.growth))
         }
         Amount::Scaled(Scaled { name, factor }) => {
             let of = of?;
             let base = parties
                 .radius
                 .filter(|_| book::is_area(of, name))
-                .or_else(|| book::value(of, name, parties.level, parties.levels))?;
+                .or_else(|| book::width(of, name, parties.level, parties.growth))?;
             Some(base * factor)
         }
         Amount::Sum(parts) => {
@@ -2023,12 +2033,12 @@ pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Partie
                     Term::Value(name) => {
                         let of = of?;
                         let radius = parties.radius.filter(|_| book::is_area(of, name));
-                        radius.or_else(|| book::value(of, name, parties.level, parties.levels))?
+                        radius.or_else(|| book::width(of, name, parties.level, parties.growth))?
                     }
                     Term::Quotient(Quotient { of: top, by }) => {
                         let of = of?;
-                        let top = book::value(of, top, parties.level, parties.levels)?;
-                        let by = book::value(of, by, parties.level, parties.levels)?;
+                        let top = book::value(of, top, parties.level, parties.growth)?;
+                        let by = book::value(of, by, parties.level, parties.growth)?;
                         if by <= 0.0 {
                             return None;
                         }
@@ -2039,7 +2049,7 @@ pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Partie
                         let base = parties
                             .radius
                             .filter(|_| book::is_area(of, name))
-                            .or_else(|| book::value(of, name, parties.level, parties.levels))?;
+                            .or_else(|| book::width(of, name, parties.level, parties.growth))?;
                         base * factor
                     }
                 };
@@ -2058,14 +2068,14 @@ fn stacks_of(bearer: &UnitView, effect: EffectId) -> u32 {
 
 /// How long what an ability does lasts, in seconds, by its own values.
 fn own_duration(of: Inflictor, parties: &Parties) -> Option<f32> {
-    let value = |name| book::value(of, name, parties.level, parties.levels);
+    let value = |name| book::value(of, name, parties.level, parties.growth);
     value("duration").or_else(|| value("AbilityDuration"))
 }
 
 /// How long an ability covers ground when nothing tells of the ground itself.
 fn zone_seconds(of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
     let of = of?;
-    let channelled = || book::value(of, "AbilityChannelTime", parties.level, parties.levels);
+    let channelled = || book::value(of, "AbilityChannelTime", parties.level, parties.growth);
     let said = own_duration(of, parties).or_else(channelled);
     said.filter(|seconds| *seconds > 0.0)
 }
@@ -2279,7 +2289,10 @@ mod tests {
         ]);
         let wex = AbilityId::from_key("invoker_wex").expect("wex ability");
         let at_wex_1 = Parties {
-            levels: AbilityLevels::from_pairs(&[(wex, 1)]),
+            growth: Growth {
+                orbs: [Some((wex, 1)), None, None],
+                ..Growth::default()
+            },
             ..Parties::default()
         };
         let total = amount_of(&sum, meteor, &at_wex_1).expect("meteor land + roll");

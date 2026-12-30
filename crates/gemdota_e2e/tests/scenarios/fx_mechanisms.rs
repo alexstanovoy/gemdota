@@ -2445,13 +2445,6 @@ fn fx_mechanisms_match_build_7029_changes() {
             &[("underlord_firestorm/02_1600ms", within(1.75, 80.0, 26.0))],
         ),
         (
-            "2600ms Split Earth frame includes bright blue-white stun swirl and damage floater over Axe",
-            &[(
-                "leshrac_split_earth_shard/02_2600ms",
-                within(1.67, 60.0, 30.0),
-            )],
-        ),
-        (
             "entry portal golden glow is slightly warmer than build 7029 while position and size match",
             &[("underlord_fiends_gate/01_1600ms", within(1.67, 65.0, 32.0))],
         ),
@@ -2475,6 +2468,171 @@ fn fx_mechanisms_match_build_7029_changes() {
         ),
     ];
     expect_alike(&ours, &game, KNOWN);
+}
+
+fn axe_call_tooltip_and_width(caster: &mut Client) -> (String, i32) {
+    let frame = caster.frame();
+    let axe = frame
+        .units()
+        .find(|u| u.observation().hero == Some(dotaoss_proto::HeroId::AXE))
+        .expect("axe unit");
+    let growth = frame.growth(axe.observation().id);
+    let call_id =
+        dotaoss_proto::AbilityId::from_key("axe_berserkers_call").expect("berserkers call id");
+    let width_units = growth
+        .width(
+            dotaoss_proto::Inflictor::Ability(call_id),
+            "radius",
+            Some(4),
+        )
+        .expect("radius width")
+        .to_int();
+    let bonus_ctx = gemdota_engine::api::HeroBonusContext {
+        hero: growth.hero,
+        hero_level: growth.hero_level,
+        learned_talents: growth.learned_talents,
+        has_scepter: growth.has_scepter,
+        has_shard: growth.has_shard,
+        scepter_option: growth.scepter_option,
+        shard_option: growth.shard_option,
+        cast_rates: None,
+    };
+    let tooltip_radius = gemdota_engine::api::ability_specials_from_core(
+        "axe_berserkers_call",
+        &bonus_ctx,
+        &[],
+        &[],
+    )
+    .into_iter()
+    .find(|s| s.name.eq_ignore_ascii_case("radius"))
+    .and_then(|s| s.levels.last().map(|v| v.to_string()))
+    .expect("radius tooltip special");
+    (tooltip_radius, width_units)
+}
+
+fn record_axe_berserkers_call(id: &str, with_aoe_talent: bool) -> (Recorded, String, i32) {
+    let scratch = Scratch::new(&format!("fxm_{id}"));
+    let path = scratch.join("match.drp");
+    let server = Server::solo_cheats_recording(path.clone());
+    let mut players = server.playing([hero_id("npc_dota_hero_axe"), hero_id("npc_dota_hero_sven")]);
+    let [caster, victim] = &mut players;
+    setup(caster, Cheat::StartGame);
+    setup(caster, Cheat::AllVision { on: true });
+    setup(caster, Cheat::CreepSpawning { on: false });
+    setup(caster, Cheat::TimeOfDay { night: false });
+    setup(caster, Cheat::Levels { count: 29 });
+    setup(victim, Cheat::Levels { count: 24 });
+    setup(caster, Cheat::MaxAbilities);
+    setup(victim, Cheat::MaxAbilities);
+    settle(caster, victim);
+    setup(
+        caster,
+        Cheat::Teleport {
+            at: vec2_stage([0, 0]),
+        },
+    );
+    setup(
+        victim,
+        Cheat::Teleport {
+            at: vec2_stage([340, 0]),
+        },
+    );
+    order(caster, Action::Stop);
+    order(victim, Action::Stop);
+    settle(caster, victim);
+    if with_aoe_talent {
+        order(
+            caster,
+            Action::LearnTalent(dotaoss_proto::TalentSlot::of::<7>()),
+        );
+        settle(caster, victim);
+    }
+    let (tooltip_radius, width_units) = axe_call_tooltip_and_width(caster);
+    let slot = slot_of(
+        unit_by_key(caster, "npc_dota_hero_axe"),
+        "axe_berserkers_call",
+    );
+    order(caster, Action::Cast(slot, Target::None));
+    let ordered = caster.frame().header().tick + 1;
+    for _ in 0..45 {
+        Client::step(caster, victim);
+    }
+    caster.act(Input::Leave);
+    victim.act(Input::EndTurn);
+    caster.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    drop(players);
+    drop(server);
+    let replay = fs::read(&path).expect("read recorded match");
+    (Recorded { replay, ordered }, tooltip_radius, width_units)
+}
+
+#[test]
+fn talent_radius_upgrade_updates_tooltip_and_rendered_fx_identically() {
+    let native = native_harness();
+    let (base_rec, base_tip, base_width) = record_axe_berserkers_call("axe_call_base", false);
+    let (tal_rec, tal_tip, tal_width) = record_axe_berserkers_call("axe_call_talent", true);
+
+    expect(
+        (base_tip.as_str(), base_width, tal_tip.as_str(), tal_width),
+        Expected::contract(
+            "Berserker's Call talent updates tooltip and Growth width from 315 to 385 identically",
+            ("315", 315, "385", 385),
+        ),
+    );
+
+    let _gpu = super::gpu_permit();
+    let (before_base, shots_base) = film_moments(native, "axe_call_base", &base_rec, &[450]);
+    let (_before_tal, shots_tal) = film_moments(native, "axe_call_talent", &tal_rec, &[450]);
+
+    let base_fx = shots_base[0]
+        .effects_named("axe_beserkers_call_owner")
+        .into_iter()
+        .next()
+        .expect("base Berserker's Call FX active");
+    let tal_fx = shots_tal[0]
+        .effects_named("axe_beserkers_call_owner")
+        .into_iter()
+        .next()
+        .expect("talented Berserker's Call FX active");
+    let base_particles: u32 = base_fx.draws.iter().map(|d| d.count).sum();
+    let tal_particles: u32 = tal_fx.draws.iter().map(|d| d.count).sum();
+    expect(
+        (
+            base_fx.points[2],
+            tal_fx.points[2],
+            base_particles > 0,
+            tal_particles > 0,
+        ),
+        Expected::contract(
+            "rendered Berserker's Call FX CP2 matches tooltip radius before (315) and after (385) talent",
+            ([315.0; 3], [385.0; 3], true, true),
+        ),
+    );
+
+    let changed_squares = |a: &Picture, b: &Picture| -> usize {
+        a.iter()
+            .zip(b)
+            .filter(|(p, q)| {
+                (p[0] - q[0])
+                    .abs()
+                    .max((p[1] - q[1]).abs())
+                    .max((p[2] - q[2]).abs())
+                    > 8.0
+            })
+            .count()
+    };
+    let pic_before = of_pixels(VIEWPORT, &before_base.pixels);
+    let pic_base = of_pixels(VIEWPORT, &shots_base[0].pixels);
+    let pic_tal = of_pixels(VIEWPORT, &shots_tal[0].pixels);
+    let base_diff = changed_squares(&pic_before, &pic_base);
+    let upgrade_diff = changed_squares(&pic_base, &pic_tal);
+    expect(
+        (base_diff > 0, upgrade_diff > 0),
+        Expected::contract(
+            "talent radius upgrade produces visibly distinct GPU-rendered FX pixels",
+            (true, true),
+        ),
+    );
 }
 
 /// These start a browser. Gates find them by the name of this module.

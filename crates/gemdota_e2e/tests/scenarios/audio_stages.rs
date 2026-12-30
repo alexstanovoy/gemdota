@@ -614,6 +614,58 @@ fn each_stomp_is_heard_as_it_strikes_by_either_side_and_with_the_talent_for_more
 }
 
 #[test]
+fn talent_upgrade_updates_tooltip_and_audio_sequel_identically() {
+    let orders = [(1, "largo_frogstomp", Aim::Ground)];
+    let inspect = |duel: &mut Duel| {
+        let growth = duel.caster_growth();
+        let ctx = gemdota_engine::api::HeroBonusContext {
+            hero: growth.hero,
+            hero_level: growth.hero_level,
+            learned_talents: growth.learned_talents,
+            has_scepter: growth.has_scepter,
+            has_shard: growth.has_shard,
+            scepter_option: growth.scepter_option,
+            shard_option: growth.shard_option,
+            cast_rates: None,
+        };
+        let specials =
+            gemdota_engine::api::ability_specials_from_core("largo_frogstomp", &ctx, &[], &[]);
+        let val = |key: &str| {
+            specials
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(key))
+                .and_then(|s| s.levels.last().map(|v| v.to_string()))
+                .expect("frogstomp special")
+        };
+        (val("total_ticks"), val("stomp_interval"))
+    };
+
+    let mut base = Duel::new(HeroId::LARGO, &keys(&orders));
+    let (base_ticks, base_step) = inspect(&mut base);
+    let base_audio = account_of(&mut base, CASTER, 330, &orders);
+
+    let mut talented = Duel::new(HeroId::LARGO, &keys(&orders));
+    talented.learn(MORE_STOMPS);
+    let (tal_ticks, tal_step) = inspect(&mut talented);
+    let tal_audio = account_of(&mut talented, CASTER, 330, &orders);
+
+    expect(
+        (
+            base_ticks.as_str(),
+            base_step.as_str(),
+            base_audio.times("Hero_Largo.Frogstomp.Stomp"),
+            tal_ticks.as_str(),
+            tal_step.as_str(),
+            tal_audio.times("Hero_Largo.Frogstomp.Stomp"),
+        ),
+        Expected::contract(
+            "Frogstomp talent doubles stomp count and halves interval identically in tooltip and audio",
+            ("7", "1", 7, "14", "0.5", 14),
+        ),
+    );
+}
+
+#[test]
 fn a_stomp_that_is_called_off_is_not_heard() {
     let stomp = "centaur_hoof_stomp";
     let orders = [(6, STOP, Aim::Nobody), (1, stomp, Aim::Nobody)];

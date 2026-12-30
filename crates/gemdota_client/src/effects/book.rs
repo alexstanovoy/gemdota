@@ -1,11 +1,11 @@
 //! Which systems each fact of a match starts, by the ids that facts have.
 
 use crate::hydrate::{self, Hydrated, ParticleTree};
-use dotaoss_core::Dec;
-use dotaoss_proto::{AbilityId, EffectId, Inflictor, ItemId, UnitTemplateId, UnitView};
+use dotaoss_proto::{AbilityId, EffectId, Fixed, Inflictor, ItemId, UnitTemplateId};
 use gemdota_assets::{
     Assets, Cue, MatchDescriptor, Pack, ParticleBinding, Source, Trigger, Who, texture::Class,
 };
+use gemdota_engine::api::Growth;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
@@ -250,107 +250,25 @@ impl Book {
     }
 }
 
-/// Learned ability ranks carried on a unit's ability bar, used to resolve script values
-/// whose [`LevelKey`] indexes a sibling ability rather than the cast ability's own rank.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct AbilityLevels {
-    entries: [Option<(AbilityId, u8)>; 16],
-    len: u8,
+/// The value `name` of an ability or item at 1-based `level`, evaluated via [`Growth`].
+pub(super) fn value(of: Inflictor, name: &str, level: Option<u8>, growth: Growth) -> Option<f32> {
+    let dec = growth.value(of, name, level)?;
+    Some(dec.0 as f32 / 1_000.0)
 }
 
-impl AbilityLevels {
-    pub fn of_unit(unit: Option<&UnitView>) -> Self {
-        let mut out = Self::default();
-        let Some(unit) = unit else {
-            return out;
-        };
-        for held in &unit.abilities {
-            let Some(level) = held.level else {
-                continue;
-            };
-            let idx = usize::from(out.len);
-            if idx >= out.entries.len() {
-                break;
-            }
-            out.entries[idx] = Some((held.id, level));
-            out.len += 1;
-        }
-        out
-    }
-
-    pub fn level_of(self, ability: AbilityId) -> Option<u8> {
-        self.entries[..usize::from(self.len)]
-            .iter()
-            .flatten()
-            .find(|(id, _)| *id == ability)
-            .map(|&(_, level)| level)
-    }
-
-    #[cfg(test)]
-    pub fn from_pairs(pairs: &[(AbilityId, u8)]) -> Self {
-        let mut out = Self::default();
-        for &(id, level) in pairs.iter().take(out.entries.len()) {
-            let idx = usize::from(out.len);
-            out.entries[idx] = Some((id, level));
-            out.len += 1;
-        }
-        out
-    }
-}
-
-/// The value `name` of an ability or item at a level, which counts from one.
-/// Values whose [`LevelKey`] references a sibling ability read that ability's rank from `levels`.
-pub(super) fn value(
-    of: Inflictor,
-    name: &str,
-    level: Option<u8>,
-    levels: AbilityLevels,
-) -> Option<f32> {
-    let pick_at = |lv: Option<u8>, len: usize| {
-        let last = len.checked_sub(1)?;
-        Some(usize::from(lv.unwrap_or(1).max(1) - 1).min(last))
-    };
-    let pick = |values: &[Dec], lv: Option<u8>| values.get(pick_at(lv, values.len())?).copied();
-    let time = |values: &[dotaoss_core::Ms]| {
-        let time = values.get(pick_at(level, values.len())?)?;
-        Some(time.0 as f32 / 1000.0)
-    };
-    let number = |dec: Dec| dec.0 as f32 / 1000.0;
-    match of {
-        Inflictor::Ability(ability) => {
-            let data = dotaoss_core::ability_data(ability.key()?)?;
-            match name {
-                "AbilityCastRange" => {
-                    let range = data.cast_range;
-                    let range = range.get(pick_at(level, range.len())?)?;
-                    Some(*range as f32)
-                }
-                "AbilityCastPoint" => time(data.cast_point),
-                "AbilityChannelTime" => time(data.channel),
-                _ => {
-                    let val = data.find(name)?;
-                    let keyed = dotaoss_core::heroes::invoker::orb_of(val.level_key)
-                        .and_then(|id| levels.level_of(id));
-                    pick(val.levels, keyed.or(level)).map(number)
-                }
-            }
-        }
-        Inflictor::Item(item) => {
-            let item = dotaoss_core::item_def(item)?;
-            pick(item.value(name)?, level).map(number)
-        }
-        Inflictor::MapRule(_) => None,
+/// The world-space width `name` of an ability or item at 1-based `level`, widened by
+/// [`Growth::width`] when the script marks the value as an area.
+pub(super) fn width(of: Inflictor, name: &str, level: Option<u8>, growth: Growth) -> Option<f32> {
+    if Growth::is_area(of, name) {
+        growth.width(of, name, level).map(Fixed::to_f32)
+    } else {
+        value(of, name, level, growth)
     }
 }
 
 /// Whether a value is a width that grows with what widens areas.
 pub(super) fn is_area(of: Inflictor, name: &str) -> bool {
-    let Inflictor::Ability(ability) = of else {
-        return false;
-    };
-    let data = ability.key().and_then(dotaoss_core::ability_data);
-    data.and_then(|data| data.find(name))
-        .is_some_and(|value| value.aoe)
+    Growth::is_area(of, name)
 }
 
 /// Stable causal seed keys for `bindings`, derived solely from each binding's causal identity
@@ -434,27 +352,27 @@ mod tests {
     fn orb_keyed_ability_values_read_matching_orb_rank() {
         let meteor = Inflictor::Ability(AbilityId::from_key("invoker_chaos_meteor").unwrap());
         let ice_wall = Inflictor::Ability(AbilityId::from_key("invoker_ice_wall").unwrap());
-        let quas = AbilityId::from_key("invoker_quas").unwrap();
-        let wex = AbilityId::from_key("invoker_wex").unwrap();
-        let exort = AbilityId::from_key("invoker_exort").unwrap();
-        let levels_of =
-            |q: u8, w: u8, e: u8| AbilityLevels::from_pairs(&[(quas, q), (wex, w), (exort, e)]);
+        let [quas, wex, exort] = dotaoss_core::heroes::invoker::ORBS;
+        let growth_of = |q: u8, w: u8, e: u8| Growth {
+            orbs: [Some((quas, q)), Some((wex, w)), Some((exort, e))],
+            ..Growth::default()
+        };
         // Wex rank 1 -> 465, rank 7 -> 1410.
         assert_eq!(
-            value(meteor, "travel_distance", Some(1), levels_of(1, 1, 1)),
+            value(meteor, "travel_distance", Some(1), growth_of(1, 1, 1)),
             Some(465.0)
         );
         assert_eq!(
-            value(meteor, "travel_distance", Some(1), levels_of(1, 7, 1)),
+            value(meteor, "travel_distance", Some(1), growth_of(1, 7, 1)),
             Some(1410.0)
         );
         // Quas rank 1 -> 3s, rank 7 -> 9s.
         assert_eq!(
-            value(ice_wall, "duration", Some(1), levels_of(1, 1, 1)),
+            value(ice_wall, "duration", Some(1), growth_of(1, 1, 1)),
             Some(3.0)
         );
         assert_eq!(
-            value(ice_wall, "duration", Some(1), levels_of(7, 1, 1)),
+            value(ice_wall, "duration", Some(1), growth_of(7, 1, 1)),
             Some(9.0)
         );
     }
@@ -524,6 +442,53 @@ mod tests {
         assert!(
             collisions >= 5,
             "expected colliding item_/ability keys in the registry, found {collisions}"
+        );
+    }
+
+    #[test]
+    fn growth_updates_talent_scepter_shard_and_aoe_fx_values() {
+        let axe = dotaoss_core::HEROES
+            .iter()
+            .find(|h| h.key.ends_with("_axe"))
+            .expect("axe")
+            .id;
+        let call = Inflictor::Ability(AbilityId::from_key("axe_berserkers_call").expect("call"));
+        let base_axe = Growth::of_hero(axe);
+        assert_eq!(value(call, "radius", Some(4), base_axe), Some(315.0));
+        assert_eq!(width(call, "radius", Some(4), base_axe), Some(315.0));
+
+        let talented_axe = Growth {
+            learned_talents: dotaoss_proto::Talents { bits: 1 << 7 },
+            ..base_axe
+        };
+        assert_eq!(value(call, "radius", Some(4), talented_axe), Some(385.0));
+        assert_eq!(width(call, "radius", Some(4), talented_axe), Some(385.0));
+
+        let widened_axe = Growth {
+            aoe: dotaoss_core::AoeBonus {
+                units: 75,
+                fraction: Fixed::ZERO,
+                pct: 0,
+            },
+            ..talented_axe
+        };
+        assert_eq!(width(call, "radius", Some(4), widened_axe), Some(460.0));
+
+        let pudge = dotaoss_core::HEROES
+            .iter()
+            .find(|h| h.key.ends_with("_pudge"))
+            .expect("pudge")
+            .id;
+        let rot = Inflictor::Ability(AbilityId::from_key("pudge_rot").expect("rot"));
+        let base_pudge = Growth::of_hero(pudge);
+        let scepter_pudge = Growth {
+            has_scepter: true,
+            ..base_pudge
+        };
+        assert_eq!(value(rot, "rot_radius", Some(4), base_pudge), Some(250.0));
+        assert_eq!(
+            value(rot, "rot_radius", Some(4), scepter_pudge),
+            Some(450.0)
         );
     }
 }

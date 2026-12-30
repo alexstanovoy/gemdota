@@ -17,7 +17,7 @@ use gemdota_assets::{
     Trigger, UnitCombatMeta,
     constants::{ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT},
 };
-use gemdota_engine::api::{GameTime, UnitSample, WorldFrame, is_attack_ability};
+use gemdota_engine::api::{GameTime, Growth, UnitSample, WorldFrame, is_attack_ability};
 use glam::Vec2;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -418,7 +418,11 @@ impl Missile<'_> {
         self.figures.tie(&homing, &mut launch);
         match drawn {
             Some(Drawn { entry, level }) => {
-                set_numbers(entry, level, &mut launch);
+                let growth = self
+                    .missile
+                    .source
+                    .map_or_else(Growth::default, |id| self.figures.around.frame.growth(id));
+                set_numbers(entry, level, growth, &mut launch);
                 if entry.cue.on == Trigger::Orb {
                     launch.complete();
                 }
@@ -442,7 +446,11 @@ impl Missile<'_> {
         let place = self.sets_out(lift);
         let mut points = ControlPoints::default();
         place_unguided(place, velocity, &mut points);
-        set_numbers(entry, level, &mut points);
+        let growth = self
+            .missile
+            .source
+            .map_or_else(Growth::default, |id| self.figures.around.frame.growth(id));
+        set_numbers(entry, level, growth, &mut points);
         Some(Launched {
             path: Path::Straight { place, lift },
             launch: None,
