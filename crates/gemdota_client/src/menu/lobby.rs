@@ -214,7 +214,7 @@ impl MenuStage {
     /// Shows a ladder as if a service had told of it.
     #[cfg(feature = "snapshot")]
     pub(crate) fn list_ladder(&mut self, rows: Vec<gemdota_ui::menu::LadderRow>) {
-        self.ladder_rows = rows;
+        self.ladder.set_fixture(rows);
         self.bump_dashboard_revision();
     }
 
@@ -259,7 +259,7 @@ impl MenuStage {
     pub(super) fn typed_text(&mut self, field: &str) -> Option<(&mut String, usize)> {
         match field {
             "ServerAddress" => Some((self.direct_address.as_mut()?, MAX_ADDRESS)),
-            "LadderSearch" => Some((&mut self.ladder_search, MAX_LOBBY_TEXT)),
+            "LadderSearch" => Some((&mut self.ladder.search, MAX_LOBBY_TEXT)),
             _ if self.lobbies.has_field(field) => {
                 Some((self.lobbies.field(field)?, MAX_LOBBY_TEXT))
             }

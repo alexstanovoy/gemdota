@@ -1299,9 +1299,21 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         wins: 17,
         losses: 7,
     }];
+    let own_row = LadderRow {
+        rank: 142,
+        player: PlayerText::new("SelfPlayer").unwrap(),
+        rating: 1420,
+        confidence: 75,
+        games: 15,
+        wins: 8,
+        losses: 7,
+    };
     let mut s_ladder = base_state(MenuPage::Ladder);
     s_ladder.ladder_rows = &ladder;
+    s_ladder.ladder_own = Some(&own_row);
+    s_ladder.ladder_connected = true;
     screen.bind(at(2_200_000), &s_ladder, 6).unwrap();
+    screen.ui.present(at(2_500_000)).unwrap();
     let ladder_row = screen.ui.resolve(screen.ui.root(), "LadderRow0").unwrap();
     assert_eq!(
         screen
@@ -1311,6 +1323,23 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             .text
             .as_deref(),
         Some("1850")
+    );
+    let own_section = screen
+        .ui
+        .resolve(screen.ui.root(), "LadderOwnSection")
+        .unwrap();
+    let own_geom = screen.ui.panel(own_section).unwrap().geometry;
+    assert!(own_geom.visible);
+    assert!(own_geom.rect.size[1].raw() > 0);
+    let own_panel = screen.ui.resolve(screen.ui.root(), "LadderOwnRow").unwrap();
+    assert_eq!(
+        screen
+            .ui
+            .panel(screen.ui.resolve(own_panel, "Rank").unwrap())
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("#142")
     );
 }
 

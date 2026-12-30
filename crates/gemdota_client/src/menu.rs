@@ -2,6 +2,7 @@
 //! 4-tab Modal Settings, and Hero Pick / Captains Mode SelectionScreen).
 pub mod accounts;
 pub mod avatar;
+mod ladder;
 pub(crate) mod lobby;
 pub mod profile;
 pub mod sessions;
@@ -31,10 +32,9 @@ use gemdota_ui::{
     Viewport,
     menu::{
         ActiveMatchDock, Amount, BootLoading, Dashboard, DashboardState, DemoMap, DemoMenu,
-        DirectConnect, FieldKind, HeroFilter, LadderFilter, LadderRow, LoadingProgress,
-        MAX_LADDER_ROWS, MAX_RECORDINGS, MatchOffer, MenuAction, MenuPage, ProfileTab, QueueCard,
-        ReadyCheck, ReadyCheckAction, RecordingRow, ResetScope, SettingAction, SettingValue,
-        Settings,
+        DirectConnect, FieldKind, HeroFilter, LoadingProgress, MAX_RECORDINGS, MatchOffer,
+        MenuAction, MenuPage, ProfileTab, QueueCard, ReadyCheck, ReadyCheckAction, RecordingRow,
+        ResetScope, SettingAction, SettingValue, Settings,
     },
 };
 use std::{
@@ -424,10 +424,7 @@ pub struct MenuStage {
     status_message: Option<String>,
     status_is_error: bool,
     lobbies: lobby::Lobbies,
-    ladder_mode_all_pick: bool,
-    ladder_filter: LadderFilter,
-    ladder_search: String,
-    ladder_rows: Vec<LadderRow>,
+    ladder: ladder::LadderState,
     hero_count: usize,
     demo_menu: DemoMenu,
     hero_search: String,
@@ -508,10 +505,7 @@ impl MenuStage {
             status_message: None,
             status_is_error: false,
             lobbies: lobby::Lobbies::default(),
-            ladder_mode_all_pick: false,
-            ladder_filter: LadderFilter::Humans,
-            ladder_search: String::new(),
-            ladder_rows: Vec::new(),
+            ladder: ladder::LadderState::default(),
             hero_count: 0,
             demo_menu: DemoMenu::default(),
             hero_search: String::new(),
@@ -663,6 +657,7 @@ impl MenuStage {
         self.in_network_match = in_network_match;
         self.expire_pending_offer(at);
         let mut outcome = self.sync_primary_target(at, phase);
+        self.flush_ladder_query(at);
         self.desk.step(at_duration(at));
         let next = self.pump_coordinator(at);
         if !matches!(next, DashboardOutcome::None) {
@@ -819,9 +814,11 @@ impl MenuStage {
             self.awaiting_match_start = false;
             self.search_prior_wait = StdDuration::ZERO;
             self.queue_cooldown = None;
-            if self.showing_cooldown_notice {
+            if self.showing_cooldown_notice || self.ladder.showing_notice {
                 self.clear_notice();
             }
+            self.ladder
+                .on_service_change(self.view == DashboardView::Ladder);
             self.desk.turn_to(at_duration(at), wanted, stored_session);
             let next = self.pump_coordinator(at);
             if !matches!(next, DashboardOutcome::None) {
@@ -857,6 +854,9 @@ impl MenuStage {
                 Event::LoggedIn { me, session } => {
                     if is_primary {
                         self.logged_in_me = Some(me.clone());
+                        if self.view == DashboardView::Ladder {
+                            self.request_ladder(at);
+                        }
                     }
                     if let Some(target) = &target {
                         let login = target.login.as_deref().unwrap_or(me.login.as_str());
@@ -934,6 +934,7 @@ impl MenuStage {
                         self.forms.set_notice(fault_notice_token(fault.kind));
                         self.bump_dashboard_revision();
                     }
+                    let _ = self.on_ladder_answered(request, &result);
                     match &result {
                         Ok(_) if ended_session => {
                             if is_primary {
@@ -944,9 +945,11 @@ impl MenuStage {
                                 self.awaiting_match_start = false;
                                 self.search_prior_wait = StdDuration::ZERO;
                                 self.queue_cooldown = None;
-                                if self.showing_cooldown_notice {
+                                if self.showing_cooldown_notice || self.ladder.showing_notice {
                                     self.clear_notice();
                                 }
+                                self.ladder
+                                    .on_service_change(self.view == DashboardView::Ladder);
                             }
                             if let Some(target) = &target
                                 && let Some(login) = target.login.as_deref()
@@ -964,6 +967,8 @@ impl MenuStage {
                         {
                             if is_primary {
                                 self.logged_in_me = None;
+                                self.ladder
+                                    .on_service_change(self.view == DashboardView::Ladder);
                             }
                             if let Some(target) = &target
                                 && let Some(login) = target.login.as_deref()
@@ -1156,6 +1161,7 @@ impl MenuStage {
         self.status_message = Some(self.format_cooldown_notice(seconds));
         self.status_is_error = true;
         self.showing_cooldown_notice = true;
+        self.ladder.showing_notice = false;
         self.bump_dashboard_revision();
     }
 
@@ -1603,6 +1609,7 @@ impl MenuStage {
         self.status_message = None;
         self.status_is_error = false;
         self.showing_cooldown_notice = false;
+        self.ladder.showing_notice = false;
         self.bump_dashboard_revision();
     }
 
@@ -1617,6 +1624,7 @@ impl MenuStage {
         self.status_message = Some(notice.into());
         self.status_is_error = is_error;
         self.showing_cooldown_notice = false;
+        self.ladder.showing_notice = false;
         self.bump_dashboard_revision();
     }
 
@@ -1772,6 +1780,11 @@ impl MenuStage {
         self.demo_menu.is_open = false;
         self.direct_address = None;
         self.forms = profile::Forms::default();
+        if view == DashboardView::Ladder {
+            self.ladder.needs_refresh = true;
+        } else if self.ladder.showing_notice {
+            self.clear_notice();
+        }
         if let Some((dash, _)) = &mut self.dashboard {
             dash.set_hero_fullscreen(false);
         }
@@ -2633,6 +2646,7 @@ impl MenuStage {
     ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
         let blurs = self.blurs_dashboard();
         let active_match = self.active_match(phase);
+        let ladder_connected = self.can_query_ladder();
         let cooldown_secs = if let Some((started, duration)) = self.queue_cooldown {
             let rem = remaining_seconds(at, started, duration);
             if rem == 0 {
@@ -2668,13 +2682,7 @@ impl MenuStage {
                 })
             })
             .collect();
-        let looked_for = self.ladder_search.trim().to_lowercase();
-        let has_name = |row: &&LadderRow| {
-            let name = row.player.as_str().to_lowercase();
-            looked_for.is_empty() || name.contains(&looked_for)
-        };
-        let ladder_rows = self.ladder_rows.iter().filter(has_name);
-        let ladder_rows: Vec<LadderRow> = ladder_rows.take(MAX_LADDER_ROWS).cloned().collect();
+        let ladder_rows = self.ladder.displayed_rows();
         let shown_accounts = profile::Shown::new(
             &self.accounts,
             self.desk.descriptors(),
@@ -2754,10 +2762,12 @@ impl MenuStage {
             ),
             recordings: &recording_rows,
             recordings_on_disk: self.recordings.on_disk,
-            ladder_mode_all_pick: self.ladder_mode_all_pick,
-            ladder_filter: self.ladder_filter,
-            ladder_search: &self.ladder_search,
+            ladder_mode_all_pick: self.ladder.mode_all_pick,
+            ladder_filter: self.ladder.filter,
+            ladder_search: &self.ladder.search,
             ladder_rows: &ladder_rows,
+            ladder_own: self.ladder.own.as_ref(),
+            ladder_connected,
             selected_hero: self.view.hero().map(usize::from),
             demo_menu: self.demo_menu,
             hero_search: &self.hero_search,
@@ -3245,7 +3255,13 @@ impl MenuStage {
     }
 
     /// Type into the text entry that has the focus, if one has.
-    fn type_text(&mut self, code: &str, modifiers: crate::Modifiers, down: bool) -> bool {
+    fn type_text(
+        &mut self,
+        at: Instant,
+        code: &str,
+        modifiers: crate::Modifiers,
+        down: bool,
+    ) -> bool {
         let Some((dash, _)) = &self.dashboard else {
             return false;
         };
@@ -3259,8 +3275,13 @@ impl MenuStage {
         if !down {
             return true;
         }
+        let mut ladder_changed = false;
+        let mut ladder_submit = false;
         match code {
             "Escape" | "Enter" | "NumpadEnter" => {
+                if name == "LadderSearch" && code != "Escape" {
+                    ladder_submit = true;
+                }
                 if let Some((dash, _)) = &mut self.dashboard {
                     let cleared = dash.ui.set_focus(None);
                     debug_assert!(cleared.is_ok(), "clearing dashboard focus cannot fail");
@@ -3268,12 +3289,21 @@ impl MenuStage {
                 }
             }
             "Backspace" => {
-                text.pop();
+                ladder_changed = text.pop().is_some() && name == "LadderSearch";
             }
             _ => match crate::w3c_printable_char(code, modifiers) {
-                Some(letter) if text.chars().count() < capacity => text.push(letter),
+                Some(letter) if text.chars().count() < capacity => {
+                    text.push(letter);
+                    ladder_changed = name == "LadderSearch";
+                }
                 _ => return true,
             },
+        }
+        if ladder_submit {
+            self.request_ladder(at);
+            let _ = self.pump_coordinator(at);
+        } else if ladder_changed {
+            self.schedule_ladder_search(at);
         }
         self.bump_dashboard_revision();
         true
@@ -3283,6 +3313,7 @@ impl MenuStage {
     /// stock `DOTAHeroGridNew` type-to-search / `DOTAHeroPageNewV2` Escape navigation.
     pub fn on_dashboard_key(
         &mut self,
+        at: Instant,
         phase: Phase,
         code: &str,
         modifiers: crate::Modifiers,
@@ -3291,7 +3322,7 @@ impl MenuStage {
         if !self.shows_dashboard(phase) {
             return false;
         }
-        if self.type_text(code, modifiers, down)
+        if self.type_text(at, code, modifiers, down)
             || self.on_lobby_key(phase, code, down)
             || self.on_account_key(code, down)
         {
@@ -3425,9 +3456,19 @@ impl MenuStage {
                     MenuPage::Watch => DashboardView::Watch,
                     MenuPage::Profile => DashboardView::Profile(ProfileTab::History),
                 });
+                self.flush_ladder_query(at);
+                return Ok(self.pump_coordinator(at));
             }
-            MenuAction::Back => self.navigate_back(),
-            MenuAction::Forward => self.navigate_forward(),
+            MenuAction::Back => {
+                self.navigate_back();
+                self.flush_ladder_query(at);
+                return Ok(self.pump_coordinator(at));
+            }
+            MenuAction::Forward => {
+                self.navigate_forward();
+                self.flush_ladder_query(at);
+                return Ok(self.pump_coordinator(at));
+            }
             MenuAction::Settings => {
                 if self.settings.is_some() {
                     self.open_settings(true);
@@ -3613,12 +3654,16 @@ impl MenuStage {
                 }
             }
             MenuAction::LadderMode(all_pick) => {
-                self.ladder_mode_all_pick = all_pick;
+                self.ladder.mode_all_pick = all_pick;
+                self.request_ladder(at);
                 self.bump_dashboard_revision();
+                return Ok(self.pump_coordinator(at));
             }
             MenuAction::LadderFilter(filter) => {
-                self.ladder_filter = filter;
+                self.ladder.filter = filter;
+                self.request_ladder(at);
                 self.bump_dashboard_revision();
+                return Ok(self.pump_coordinator(at));
             }
             MenuAction::Leave | MenuAction::DisconnectMatch | MenuAction::AbandonMatch => {
                 let _ = self.stop_searching(at);
@@ -4544,5 +4589,133 @@ mod tests {
             stage.held_seat().map(HeldSeat::address),
             Some("wss://game.example.org:7421/m309")
         );
+    }
+
+    #[test]
+    fn ladder_queries_on_open_login_filters_debounce_drops_stale_and_preserves_rows_on_fault() {
+        use gemdota_coordinator::{
+            Answer, Group, LadderPage, LadderRow as CoordRow, Mode, PlayerId,
+        };
+        use gemdota_ui::menu::LadderFilter;
+
+        let (mut stage, handle, link) = scripted_league_stage();
+        let row = |id: u64, rank: u32, nick: &str, rating: i32| CoordRow {
+            player: PlayerId(id),
+            rank,
+            nickname: nick.into(),
+            rating,
+            deviation: 45,
+            games: 20,
+            wins: 12,
+            losses: 8,
+        };
+
+        // 1. Opening Ladder while logged in issues Command::Ladder (SoloMid / Humans / "").
+        stage.set_dashboard_view(DashboardView::Ladder);
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        let _ = stage.step_coordinator(t2, Phase::Offline, false);
+        let recorded = handle.take_recorded();
+        assert_eq!(recorded.len(), 1);
+        let req1 = recorded[0].request;
+        assert_eq!(
+            recorded[0].command,
+            Command::Ladder {
+                mode: Mode::SoloMid,
+                group: Group::Humans,
+                prefix: String::new(),
+            }
+        );
+
+        // 2. Switching to AllPick + Bots before req1 replies supersedes req1 with req2.
+        stage.ladder.mode_all_pick = true;
+        stage.ladder.filter = LadderFilter::Bots;
+        stage.request_ladder(t2);
+        let recorded2 = handle.take_recorded();
+        assert_eq!(recorded2.len(), 1);
+        let req2 = recorded2[0].request;
+        assert_eq!(
+            recorded2[0].command,
+            Command::Ladder {
+                mode: Mode::AllPick,
+                group: Group::Bots,
+                prefix: String::new(),
+            }
+        );
+
+        // Deliver req2 first, then stale req1 out of order: req1 MUST be dropped!
+        handle.push_event(Event::Answered {
+            request: req2,
+            result: Ok(Answer::Ladder(LadderPage {
+                mode: Mode::AllPick,
+                group: Group::Bots,
+                prefix: String::new(),
+                rows: vec![row(20, 1, "BotPrime", 2200)],
+                own: Some(row(1, 77, "Alice", 1540)),
+            })),
+        });
+        handle.push_event(Event::Answered {
+            request: req1,
+            result: Ok(Answer::Ladder(LadderPage {
+                mode: Mode::SoloMid,
+                group: Group::Humans,
+                prefix: String::new(),
+                rows: vec![row(99, 1, "StaleHuman", 3000)],
+                own: None,
+            })),
+        });
+        let t3 = gemdota_engine::api::Manual::instant(2_016_000_000);
+        let _ = stage.on_coordinator_message(t3, link, b"out_of_order_ladder", false);
+        assert_eq!(stage.ladder.rows.len(), 1);
+        assert_eq!(stage.ladder.rows[0].player.as_str(), "BotPrime");
+        assert_eq!(stage.ladder.players, vec![PlayerId(20)]);
+        assert_eq!(stage.ladder.own.as_ref().map(|r| r.rank), Some(77));
+        assert_eq!(stage.ladder.own_player, Some(PlayerId(1)));
+
+        // 3. Typing a prefix schedules a debounce that fires only once elapsed.
+        stage.ladder.search = "Bo".into();
+        stage.schedule_ladder_search(t3);
+        let t_too_early = gemdota_engine::api::Manual::instant(2_100_000_000);
+        let _ = stage.step_coordinator(t_too_early, Phase::Offline, false);
+        assert!(handle.take_recorded().is_empty());
+
+        let t_due = gemdota_engine::api::Manual::instant(2_200_000_000);
+        let _ = stage.step_coordinator(t_due, Phase::Offline, false);
+        let recorded3 = handle.take_recorded();
+        assert_eq!(recorded3.len(), 1);
+        let req3 = recorded3[0].request;
+        assert_eq!(
+            recorded3[0].command,
+            Command::Ladder {
+                mode: Mode::AllPick,
+                group: Group::Bots,
+                prefix: "Bo".into(),
+            }
+        );
+
+        // 4. Coordinator Fault keeps previous valid rows intact instead of wiping them.
+        handle.push_event(Event::Answered {
+            request: req3,
+            result: Err(FaultKind::Busy.into()),
+        });
+        let t4 = gemdota_engine::api::Manual::instant(2_216_000_000);
+        let _ = stage.on_coordinator_message(t4, link, b"ladder_fault", false);
+        assert_eq!(stage.ladder.rows.len(), 1);
+        assert_eq!(stage.ladder.rows[0].player.as_str(), "BotPrime");
+        assert!(stage.ladder.showing_notice);
+
+        // 5. Logging in while already on Ladder triggers an immediate Command::Ladder.
+        handle.push_event(Event::LoggedIn {
+            me: Me {
+                player: PlayerId(1),
+                login: "alice_0".into(),
+                nickname: "Alice".into(),
+            },
+            session: Secret::new("tok_b".into()),
+        });
+        let t5 = gemdota_engine::api::Manual::instant(2_300_000_000);
+        let _ = stage.on_coordinator_message(t5, link, b"relogin_on_ladder", false);
+        let recorded4 = handle.take_recorded();
+        assert_eq!(recorded4.len(), 1);
+        assert!(matches!(recorded4[0].command, Command::Ladder { .. }));
     }
 }

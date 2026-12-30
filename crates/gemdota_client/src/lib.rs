@@ -4748,7 +4748,7 @@ impl Client {
             .set_in_network_match(self.is_in_active_network_match());
         if self
             .menu
-            .on_dashboard_key(self.phase(), code, modifiers, down)
+            .on_dashboard_key(at, self.phase(), code, modifiers, down)
         {
             if asked_server && !self.menu.asks_typed_server(self.phase()) {
                 self.reset_network(at);

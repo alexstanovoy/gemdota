@@ -240,6 +240,14 @@
 .TableRow.Alternate {
     background-color: #161c20;
 }
+.OwnRankSection {
+    margin-top: 12px;
+}
+.TableRow.OwnRow {
+    background-color: #1c2c30;
+    border-top: 1px solid #597273;
+    border-bottom: 1px solid #597273;
+}
 .TableHeader Label {
     color: #a5b0ab;
     font-size: 13px;

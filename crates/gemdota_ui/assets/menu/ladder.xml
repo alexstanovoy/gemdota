@@ -39,6 +39,9 @@
                 <Label class="RecordCell" text="#DotaOSS_Ladder_Col_Record" />
             </Panel>
             <Panel id="LadderRows" class="Column TableBody" />
+            <Panel id="LadderOwnSection" class="Column OwnRankSection">
+                <Label class="Caption Inset" text="#DotaOSS_Ladder_YourRank" />
+            </Panel>
         </Panel>
     </Panel>
 </root>

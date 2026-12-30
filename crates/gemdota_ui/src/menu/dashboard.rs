@@ -224,6 +224,10 @@ pub struct DashboardState<'a> {
     pub ladder_search: &'a str,
     /// Those of the ladder with such a name.
     pub ladder_rows: &'a [LadderRow],
+    /// Signed-in player's own standing pinned below the ladder table, even if outside the page.
+    pub ladder_own: Option<&'a LadderRow>,
+    /// Whether a ladder-capable coordinator session is connected.
+    pub ladder_connected: bool,
     pub selected_hero: Option<usize>,
     pub demo_menu: DemoMenu,
     pub hero_search: &'a str,
@@ -399,6 +403,8 @@ pub struct Dashboard {
     profile: ProfilePanels,
     watch: WatchPanels,
     ladder_rows: Vec<LadderRowPanels>,
+    ladder_own_section: PanelId,
+    ladder_own_row: LadderRowPanels,
     revision: Option<u64>,
 }
 
@@ -536,6 +542,10 @@ fn build_ladder_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
         row.classes.push("Alternate".into());
     }
     element(page, "LadderRows")?.children = rows;
+    let mut own_row = template;
+    own_row.id = Some("LadderOwnRow".into());
+    own_row.classes.push("OwnRow".into());
+    element(page, "LadderOwnSection")?.children.push(own_row);
     let root_xml = layout.root.take().ok_or(Error::NoRoot)?;
     Ok((layout.styles, root_xml))
 }
@@ -1142,10 +1152,9 @@ impl Dashboard {
         let profile_page = pages[MenuPage::Profile as usize];
         let profile = ProfilePanels::find(&mut ui, &mut controls, profile_page)?;
         let watch = WatchPanels::find(&mut ui, &mut controls, pages[MenuPage::Watch as usize])?;
-        let mut ladder_rows = Vec::with_capacity(MAX_LADDER_ROWS);
-        for i in 0..MAX_LADDER_ROWS {
-            let row = ui.named(&format!("LadderRow{i}"))?;
-            ladder_rows.push(LadderRowPanels {
+        let find_ladder_row = |ui: &Ui, name: &str| -> Result<LadderRowPanels, Error> {
+            let row = ui.named(name)?;
+            Ok(LadderRowPanels {
                 row,
                 rank: ui.resolve(row, "Rank")?,
                 player: ui.resolve(row, "Player")?,
@@ -1153,8 +1162,14 @@ impl Dashboard {
                 confidence: ui.resolve(row, "Confidence")?,
                 games: ui.resolve(row, "Games")?,
                 record: ui.resolve(row, "Record")?,
-            });
+            })
+        };
+        let mut ladder_rows = Vec::with_capacity(MAX_LADDER_ROWS);
+        for i in 0..MAX_LADDER_ROWS {
+            ladder_rows.push(find_ladder_row(&ui, &format!("LadderRow{i}"))?);
         }
+        let ladder_own_section = ui.named("LadderOwnSection")?;
+        let ladder_own_row = find_ladder_row(&ui, "LadderOwnRow")?;
 
         // Bind static chrome & page controls.
         for (id, action) in [
@@ -1290,6 +1305,8 @@ impl Dashboard {
             profile,
             watch,
             ladder_rows,
+            ladder_own_section,
+            ladder_own_row,
             revision: None,
         };
         let initial_state = DashboardState {
@@ -1749,16 +1766,18 @@ impl Dashboard {
         let search = self.ui.named("LadderSearch")?;
         type_in(&mut self.ui, search, state.ladder_search)?;
         let notice = self.ui.named("LadderNotice")?;
-        let why_empty = if state.ladder_search.trim().is_empty() {
-            "DotaOSS_Ladder_Empty"
-        } else {
+        let why_empty = if !state.ladder_search.trim().is_empty() {
             "DotaOSS_Ladder_NotFound"
+        } else if state.ladder_connected {
+            "DotaOSS_Ladder_NoPlayers"
+        } else {
+            "DotaOSS_Ladder_Empty"
         };
         let why_empty = self.ui.token(why_empty)?;
         self.ui.set_visible(notice, state.ladder_rows.is_empty())?;
         self.ui
             .native_text(notice, Some(UiText::Token(why_empty)))?;
-        self.bind_ladder(state.ladder_rows)?;
+        self.bind_ladder(state.ladder_rows, state.ladder_own)?;
         Ok(())
     }
 
@@ -2037,32 +2056,46 @@ impl Dashboard {
         Ok(())
     }
 
-    fn bind_ladder(&mut self, rows: &[LadderRow]) -> Result<(), Error> {
-        for (i, slot) in self.ladder_rows.iter().enumerate() {
+    fn bind_ladder(&mut self, rows: &[LadderRow], own: Option<&LadderRow>) -> Result<(), Error> {
+        for i in 0..self.ladder_rows.len() {
+            let slot_row = self.ladder_rows[i].row;
             let Some(entry) = rows.get(i) else {
-                self.ui.set_visible(slot.row, false)?;
+                self.ui.set_visible(slot_row, false)?;
                 continue;
             };
-            self.ui.set_visible(slot.row, true)?;
-            if let Ok(pt) = PlayerText::new(&format!("#{}", entry.rank)) {
-                self.ui.native_text(slot.rank, Some(UiText::Player(pt)))?;
-            }
-            self.ui
-                .native_text(slot.player, Some(UiText::Player(entry.player.clone())))?;
-            if let Ok(pt) = PlayerText::new(&entry.rating.to_string()) {
-                self.ui.native_text(slot.rating, Some(UiText::Player(pt)))?;
-            }
-            if let Ok(pt) = PlayerText::new(&format!("±{}", entry.confidence)) {
-                self.ui
-                    .native_text(slot.confidence, Some(UiText::Player(pt)))?;
-            }
-            if let Ok(pt) = PlayerText::new(&entry.games.to_string()) {
-                self.ui.native_text(slot.games, Some(UiText::Player(pt)))?;
-            }
-            if let Ok(pt) = PlayerText::new(&format!("{}-{}", entry.wins, entry.losses)) {
-                self.ui.native_text(slot.record, Some(UiText::Player(pt)))?;
-            }
+            self.ui.set_visible(slot_row, true)?;
+            bind_ladder_row_cells(&mut self.ui, &self.ladder_rows[i], entry)?;
+        }
+        self.ui
+            .set_visible(self.ladder_own_section, own.is_some())?;
+        if let Some(entry) = own {
+            self.ui.set_visible(self.ladder_own_row.row, true)?;
+            bind_ladder_row_cells(&mut self.ui, &self.ladder_own_row, entry)?;
         }
         Ok(())
     }
+}
+
+fn bind_ladder_row_cells(
+    ui: &mut Ui,
+    slot: &LadderRowPanels,
+    entry: &LadderRow,
+) -> Result<(), Error> {
+    if let Ok(pt) = PlayerText::new(&format!("#{}", entry.rank)) {
+        ui.native_text(slot.rank, Some(UiText::Player(pt)))?;
+    }
+    ui.native_text(slot.player, Some(UiText::Player(entry.player.clone())))?;
+    if let Ok(pt) = PlayerText::new(&entry.rating.to_string()) {
+        ui.native_text(slot.rating, Some(UiText::Player(pt)))?;
+    }
+    if let Ok(pt) = PlayerText::new(&format!("±{}", entry.confidence)) {
+        ui.native_text(slot.confidence, Some(UiText::Player(pt)))?;
+    }
+    if let Ok(pt) = PlayerText::new(&entry.games.to_string()) {
+        ui.native_text(slot.games, Some(UiText::Player(pt)))?;
+    }
+    if let Ok(pt) = PlayerText::new(&format!("{}-{}", entry.wins, entry.losses)) {
+        ui.native_text(slot.record, Some(UiText::Player(pt)))?;
+    }
+    Ok(())
 }
