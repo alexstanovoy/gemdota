@@ -77,7 +77,7 @@ fn step_frame(client: &mut PresentationClient, clock: &mut Clock<Manual>, delta_
     drop(client.build_draw_frame(at).expect("build draw frame"));
 }
 
-fn click_panel_path(
+pub(super) fn click_panel_path(
     client: &mut PresentationClient,
     clock: &mut Clock<Manual>,
     path: &[&str],
@@ -119,7 +119,7 @@ fn click_panel_path(
     }
 }
 
-fn panel_text(client: &PresentationClient, path: &[&str]) -> Vec<String> {
+pub(super) fn panel_text(client: &PresentationClient, path: &[&str]) -> Vec<String> {
     let ui = client.active_ui().expect("active ui");
     let mut node = ui.root();
     for segment in path {
@@ -136,7 +136,12 @@ fn panel_text(client: &PresentationClient, path: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn type_into(client: &mut PresentationClient, clock: &mut Clock<Manual>, id: &str, text: &str) {
+pub(super) fn type_into(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    id: &str,
+    text: &str,
+) {
     click_panel_path(client, clock, &[id], 2);
     for _ in 0..24 {
         for down in [true, false] {
@@ -1891,7 +1896,7 @@ fn a_host_or_connection_error_in_a_queue_leaves_menu_and_service_in_agreement() 
     );
 }
 
-fn panel_visible(client: &PresentationClient, path: &[&str]) -> bool {
+pub(super) fn panel_visible(client: &PresentationClient, path: &[&str]) -> bool {
     let ui = client.active_ui().expect("active ui");
     let mut node = ui.root();
     for segment in path {
@@ -2433,7 +2438,12 @@ fn mount_stock_settings(client: &mut PresentationClient, doc_id: u32) {
         .expect("attach Settings");
 }
 
-fn send_key(client: &mut PresentationClient, clock: &mut Clock<Manual>, code: &str, down: bool) {
+pub(super) fn send_key(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    code: &str,
+    down: bool,
+) {
     let at = tick(clock, 1_000_000);
     client
         .on_event(
@@ -2710,6 +2720,603 @@ fn ready_check_releases_held_pan_and_scoreboard_keys_in_hero_demo() {
         Expected::contract(
             "ready-check modal releases held pan and scoreboard keys so camera stops panning and scoreboard stays closed",
             (true, true, true, false, true, true, false),
+        ),
+    );
+}
+
+/// Pure-Rust CRC-32 used to assemble valid `256x256` indexed wire PNG fixtures without external crates.
+fn png_crc32(bytes: &[u8]) -> u32 {
+    /// Exponents of the IEEE 802.3 / PNG CRC-32 generator polynomial.
+    const POWERS: [u32; 14] = [0, 1, 2, 4, 5, 7, 8, 10, 11, 12, 16, 22, 23, 26];
+    let poly = POWERS.iter().fold(0u32, |sum, p| sum | (1 << (31 - p)));
+    let bit = |sum: u32, _| (sum >> 1) ^ (poly & (sum & 1).wrapping_neg());
+    let byte = |sum: u32, b: &u8| (0..8).fold(sum ^ u32::from(*b), bit);
+    !bytes.iter().fold(!0u32, byte)
+}
+
+pub(super) fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(4 + data.len());
+    body.extend_from_slice(kind);
+    body.extend_from_slice(data);
+    let mut out = Vec::with_capacity(12 + data.len());
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&png_crc32(&body).to_be_bytes());
+    out
+}
+
+/// Encodes a valid `256x256` 8-bit indexed solid-color PNG accepted by `Avatar::from_wire`.
+pub(super) fn solid_wire_avatar_png(rgb: [u8; 3]) -> gemdota_coordinator::AvatarBytes {
+    /// Standard 8-byte PNG signature.
+    const PNG_SIG: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+    /// Valid zlib stream expanding to exactly `256 * (1 + 256) = 65,792` zero bytes (all palette index 0).
+    const ZERO_SCANLINES_ZLIB: [u8; 84] = [
+        120, 218, 237, 193, 1, 1, 0, 0, 0, 128, 144, 254, 175, 238, 8, 10, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 1, 15, 0, 1,
+    ];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&256u32.to_be_bytes());
+    ihdr.extend_from_slice(&256u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 3, 0, 0, 0]);
+    let mut out = PNG_SIG.to_vec();
+    out.extend(png_chunk(b"IHDR", &ihdr));
+    out.extend(png_chunk(b"PLTE", &rgb));
+    out.extend(png_chunk(b"IDAT", &ZERO_SCANLINES_ZLIB));
+    out.extend(png_chunk(b"IEND", &[]));
+    gemdota_coordinator::AvatarBytes::new(out).expect("valid bounded solid PNG")
+}
+
+pub(super) fn panel_avatar_bound(client: &PresentationClient, path: &[&str]) -> bool {
+    let ui = client.active_ui().expect("active ui");
+    let mut node = ui.root();
+    for segment in path {
+        node = ui.resolve(node, segment).expect("resolve panel path");
+    }
+    ui.descendants(node)
+        .expect("descendants")
+        .iter()
+        .find(|p| p.kind == "Image" && p.name.as_deref() == Some("AvatarImage"))
+        .is_some_and(|p| {
+            matches!(
+                p.image.as_ref().map(gemdota_ui::Image::source),
+                Some(gemdota_ui::ImageSource::Live(name)) if name.as_ref() == "avatars"
+            )
+        })
+}
+
+fn pointer_event(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    gesture: Gesture,
+    pixel: [u32; 2],
+) {
+    let at = tick(clock, 1_000_000);
+    client
+        .on_event(
+            at,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture,
+                pixel,
+                shift: false,
+            },
+        )
+        .expect("pointer event");
+    step_frame(client, clock, 16_000_000);
+}
+
+#[test]
+fn ready_check_opening_releases_hud_minimap_drag_capture() {
+    let (mut client, mut clock, handle, link) = league_client(8010, MenuCapabilities::default());
+    let data = gemdota_testkit::panorama::install();
+    let hud_stock = data.mount(
+        gemdota_ui::DocumentId::new(8019).expect("doc id"),
+        gemdota_ui::Viewport::new(1280, 720).expect("viewport"),
+        gemdota_ui::UiTime::ZERO,
+    );
+    let mut match_hud = gemdota_engine::api::MatchHud::new(
+        gemdota_ui::hud::Hud::with_history(hud_stock, 6, &[], 8).expect("hud"),
+    );
+    match_hud.set_minimap(None, Some([-8192, -8192, 16384, 16384]));
+    client
+        .mount_hud(match_hud, Vec::new(), std::collections::BTreeMap::new())
+        .expect("mount hud with minimap bounds");
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+
+    let at = tick(&mut clock, 16_000_000);
+    client
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch hero demo");
+    for _ in 0..4 {
+        step_frame(&mut client, &mut clock, 16_000_000);
+    }
+
+    let ui = client.active_ui().expect("hud ui");
+    let map_id = ui.resolve(ui.root(), "minimap").expect("minimap panel");
+    let bounds = ui.panel(map_id).expect("minimap").geometry.bounds();
+    let phys = ui.viewport().physical(bounds);
+    let corner_a = [
+        ((i64::from(phys[0].raw()) + i64::from(phys[2].raw()) / 4) / 64).max(0) as u32,
+        ((i64::from(phys[1].raw()) + i64::from(phys[3].raw()) / 4) / 64).max(0) as u32,
+    ];
+    let corner_b = [
+        ((i64::from(phys[0].raw()) + i64::from(phys[2].raw()) * 3 / 4) / 64).max(0) as u32,
+        ((i64::from(phys[1].raw()) + i64::from(phys[3].raw()) * 3 / 4) / 64).max(0) as u32,
+    ];
+
+    // Press and hold mouse on the minimap so the HUD router captures the pointer for camera drag.
+    let focus_start = client.camera().focus_at(clock.now().expect("now"));
+    pointer_event(&mut client, &mut clock, Gesture::Move, corner_a);
+    pointer_event(&mut client, &mut clock, Gesture::Down, corner_a);
+    let focus_after_down = client.camera().focus_at(clock.now().expect("now"));
+
+    // Ready-check modal opens while mouse button is still held down on minimap.
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(201),
+        queue,
+        answer_within: Duration::from_secs(30),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer_during_minimap_drag")
+        .expect("deliver offer");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let modal_visible = panel_visible(&client, &["ReadyCheckDialog"]);
+
+    // Release button while modal is up, then close modal.
+    pointer_event(&mut client, &mut clock, Gesture::Up, corner_a);
+    handle.push_event(Event::OfferFailed {
+        offer: OfferId(201),
+        still_searching: true,
+    });
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"offer_failed_after_minimap")
+        .expect("close offer");
+    step_frame(&mut client, &mut clock, 16_000_000);
+
+    // Moving mouse across minimap with no button held MUST NOT drag the camera.
+    let focus_before_hover = client.camera().focus_at(clock.now().expect("now"));
+    pointer_event(&mut client, &mut clock, Gesture::Move, corner_b);
+    let focus_after_hover = client.camera().focus_at(clock.now().expect("now"));
+
+    expect(
+        (
+            focus_after_down != focus_start,
+            modal_visible,
+            focus_after_down == focus_before_hover,
+            focus_after_hover == focus_before_hover,
+        ),
+        Expected::contract(
+            "ready-check opening releases HUD minimap drag capture so later hover does not drag camera",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn excessive_ready_check_offer_deadline_is_capped_and_expires() {
+    let (mut client, mut clock, handle, link) = league_client(8020, MenuCapabilities::default());
+    let queue = Queue {
+        mode: Mode::AllPick,
+        is_ranked: true,
+    };
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+
+    handle.push_event(Event::Offered(Offer {
+        offer: OfferId(202),
+        queue,
+        answer_within: Duration::from_millis(u64::from(u32::MAX)),
+        accepted: 1,
+        of: 2,
+    }));
+    let at = tick(&mut clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"huge_deadline_offer")
+        .expect("deliver huge offer");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let opened = panel_visible(&client, &["ReadyCheckDialog"]);
+    let capped_deadline = client
+        .pending_offer()
+        .is_some_and(|offer| offer.answer_within <= Duration::from_secs(120));
+
+    // Advance 121s: still inside 120s + 5s grace. Advance another 5s: modal expires cleanly.
+    step_frame(&mut client, &mut clock, 121_000_000_000);
+    let still_open_in_grace = client.pending_offer().is_some();
+    step_frame(&mut client, &mut clock, 5_000_000_000);
+
+    expect(
+        (
+            opened,
+            capped_deadline,
+            still_open_in_grace,
+            client.pending_offer().is_none(),
+        ),
+        Expected::contract(
+            "u32::MAX ms ready-check deadline is clamped to 120s and expires cleanly after grace",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn multi_recovered_active_matches_deterministically_select_newest_match_id() {
+    let make_match = |id: u64, key: u8| {
+        let url = format!("wss://game.example.org:7421/m{id}");
+        Assignment {
+            match_id: Some(MatchId(id)),
+            address: GameAddress::told_endpoints([(GameTransport::Wss, url.as_str())], false)
+                .expect("valid endpoint"),
+            nickname: "Midnight".into(),
+            key: Some(SeatKey([key; 32])),
+        }
+    };
+
+    let mut chosen = Vec::new();
+    for (doc, order) in [(8030, [10u64, 42u64]), (8035, [42u64, 10u64])] {
+        let (mut client, mut clock, handle, link) = league_client(doc, MenuCapabilities::default());
+        handle.push_event(Event::ActiveMatch(make_match(order[0], 0x11)));
+        handle.push_event(Event::ActiveMatch(make_match(order[1], 0x22)));
+        let at = tick(&mut clock, 1_000_000);
+        client
+            .on_coordinator_message(at, link, b"multi_active_matches")
+            .expect("deliver active matches");
+        step_frame(&mut client, &mut clock, 16_000_000);
+        chosen.push(client.held_seat().map(|seat| seat.address().to_owned()));
+    }
+
+    expect(
+        chosen,
+        Expected::contract(
+            "both wire arrival orders deterministically pick newest MatchId 42",
+            vec![
+                Some("wss://game.example.org:7421/m42".to_owned()),
+                Some("wss://game.example.org:7421/m42".to_owned()),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn hidden_tab_web_client_defers_coordinator_redial_until_focus_return() {
+    let mut web = WebClient::open_menu(1_000_000).expect("open web client");
+    expect(
+        (
+            web.as_mut().restore_sessions(LEGACY_SESSIONS),
+            web.restore_accounts(LEGACY_ACCOUNTS),
+        ),
+        Expected::contract("restore web accounts and session", (true, true)),
+    );
+    let _ = web.redials(1_016_000).expect("initial step");
+    // Drain initial Dial (which closes cleanly in hostless test env) and resulting close event.
+    let _ = web.take_host_commands();
+    let _ = web.take_host_commands();
+
+    // While hidden, no frame/redials calls occur: zero premature Dial commands are emitted.
+    let mut hidden_dials = 0usize;
+    for _ in 0..3 {
+        let _ = web.take_host_commands();
+        hidden_dials += web
+            .as_mut()
+            .drain_host_commands()
+            .into_iter()
+            .filter(|cmd| matches!(cmd, HostCommand::Dial { .. }))
+            .count();
+    }
+
+    // Returning to visibility invokes `redials` past backoff and immediately redials.
+    let _ = web.redials(6_000_000).expect("focus return redials");
+    let woken_dials: Vec<String> = web
+        .as_mut()
+        .drain_host_commands()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            HostCommand::Dial { dial, .. } => Some(dial.url),
+            _ => None,
+        })
+        .collect();
+    expect(
+        (hidden_dials, woken_dials.len()),
+        Expected::contract(
+            "zero coordinator redials while tab hidden; immediate redial on visibility return",
+            (0, 1),
+        ),
+    );
+}
+
+fn scripted_ladder_row(
+    id: u64,
+    rank: u32,
+    nick: &str,
+    rating: i32,
+) -> gemdota_coordinator::LadderRow {
+    gemdota_coordinator::LadderRow {
+        player: PlayerId(id),
+        rank,
+        nickname: nick.into(),
+        rating,
+        deviation: 52,
+        games: 30,
+        wins: 21,
+        losses: 9,
+    }
+}
+
+fn deliver_ladder_and_check_avatars(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+    page: gemdota_coordinator::LadderPage,
+) -> Vec<gemdota_coordinator::RequestId> {
+    let ladder_reqs = handle.take_recorded();
+    let ladder_req = ladder_reqs
+        .iter()
+        .rev()
+        .find(|r| matches!(r.command, CoordinatorCommand::Ladder { .. }))
+        .expect("ladder request")
+        .request;
+    handle.push_event(Event::Answered {
+        request: ladder_req,
+        result: Ok(Answer::Ladder(page)),
+    });
+    let at = tick(clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"ladder_page")
+        .expect("deliver ladder page");
+    step_frame(client, clock, 16_000_000);
+    handle
+        .take_recorded()
+        .into_iter()
+        .map(|r| r.request)
+        .collect()
+}
+
+fn deliver_msg(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    link: LinkId,
+    tag: &[u8],
+) {
+    let at = tick(clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, tag)
+        .expect("deliver scripted message");
+    step_frame(client, clock, 16_000_000);
+}
+
+fn verify_player_card_and_peer_removal(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+    peer_v2: gemdota_coordinator::AvatarVersion,
+) -> (bool, bool, bool, bool, bool, bool) {
+    use gemdota_coordinator::{AvatarDelta, Group, LadderPage, PlayerCard};
+    click_panel_path(client, clock, &["LadderRow0"], 2);
+    let card_req = handle.take_recorded()[0].request;
+    handle.push_event(Event::Answered {
+        request: card_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(10),
+            nickname: "AlphaPrime".into(),
+            avatar: Some(peer_v2),
+            ratings: vec![
+                (
+                    Mode::SoloMid,
+                    scripted_ladder_row(10, 1, "AlphaPrime", 2420),
+                ),
+                (
+                    Mode::AllPick,
+                    scripted_ladder_row(10, 1, "AlphaPrime", 2610),
+                ),
+            ],
+        })),
+    });
+    deliver_msg(client, clock, link, b"card_reply");
+    let card_open = panel_visible(client, &["PlayerCardHost"]);
+    let card_has_avatar = panel_avatar_bound(client, &["PlayerCardHost"]);
+    let card_text = panel_text(client, &["PlayerCardHost"]);
+    let card_has_ratings =
+        card_text.iter().any(|s| s == "2610") && card_text.iter().any(|s| s == "2420");
+    send_key(client, clock, "Escape", true);
+    send_key(client, clock, "Escape", false);
+    step_frame(client, clock, 16_000_000);
+    let card_closed = !panel_visible(client, &["PlayerCardHost"]);
+
+    // Peer removes avatar -> placeholder restored on revisit.
+    click_panel_path(client, clock, &["LadderMode0"], 1);
+    let rm_reqs = deliver_ladder_and_check_avatars(
+        client,
+        clock,
+        handle,
+        link,
+        LadderPage {
+            mode: Mode::SoloMid,
+            group: Group::Bots,
+            prefix: "Alpha".into(),
+            rows: vec![scripted_ladder_row(10, 1, "AlphaPrime", 2420)],
+            own: Some(scripted_ladder_row(1, 38, "Midnight", 1680)),
+        },
+    );
+    handle.push_event(Event::Answered {
+        request: rm_reqs[0],
+        result: Ok(Answer::Avatars(vec![AvatarDelta {
+            player: PlayerId(10),
+            avatar: None,
+        }])),
+    });
+    deliver_msg(client, clock, link, b"peer_av_removed");
+    let peer_placeholder_restored = !panel_avatar_bound(client, &["LadderRow0"]);
+
+    // Own RemoveAvatar clears own avatar placeholder cleanly.
+    let at = tick(clock, 1_000_000);
+    let own_rm_req = client
+        .coordinator_ask(at, CoordinatorCommand::RemoveAvatar)
+        .expect("ask remove avatar");
+    drop(handle.take_recorded());
+    handle.push_event(Event::Answered {
+        request: own_rm_req,
+        result: Ok(Answer::Done),
+    });
+    deliver_msg(client, clock, link, b"own_av_removed");
+    let own_placeholder_restored = !panel_avatar_bound(client, &["LadderOwnRow"]);
+    (
+        card_open,
+        card_has_avatar,
+        card_has_ratings,
+        card_closed,
+        peer_placeholder_restored,
+        own_placeholder_restored,
+    )
+}
+
+#[test]
+fn scripted_ladder_profile_card_and_remote_avatars_roundtrip() {
+    use gemdota_coordinator::{
+        AvatarData, AvatarDelta, AvatarQuery, AvatarVersion, Group, LadderPage,
+    };
+    let (mut client, mut clock, handle, link) = league_client(8040, MenuCapabilities::default());
+    let (peer_v1, peer_v2, own_v1) = (
+        AvatarVersion([0x31; 32]),
+        AvatarVersion([0x32; 32]),
+        AvatarVersion([0x41; 32]),
+    );
+
+    click_panel_path(&mut client, &mut clock, &["TopBarLearn"], 20);
+    let av_reqs = deliver_ladder_and_check_avatars(
+        &mut client,
+        &mut clock,
+        &handle,
+        link,
+        LadderPage {
+            mode: Mode::SoloMid,
+            group: Group::Humans,
+            prefix: String::new(),
+            rows: vec![
+                scripted_ladder_row(10, 1, "Valkyrie", 2420),
+                scripted_ladder_row(11, 2, "Obsidian", 2290),
+            ],
+            own: Some(scripted_ladder_row(1, 38, "Midnight", 1680)),
+        },
+    );
+    handle.push_event(Event::Answered {
+        request: av_reqs[0],
+        result: Ok(Answer::Avatars(vec![
+            AvatarDelta {
+                player: PlayerId(10),
+                avatar: Some(AvatarData {
+                    version: peer_v1,
+                    bytes: solid_wire_avatar_png([210, 60, 50]),
+                }),
+            },
+            AvatarDelta {
+                player: PlayerId(1),
+                avatar: Some(AvatarData {
+                    version: own_v1,
+                    bytes: solid_wire_avatar_png([40, 140, 220]),
+                }),
+            },
+        ])),
+    });
+    deliver_msg(&mut client, &mut clock, link, b"avatars_v1");
+    let row0_avatar_loaded = panel_avatar_bound(&client, &["LadderRow0"]);
+    let own_avatar_loaded = panel_avatar_bound(&client, &["LadderOwnRow"]);
+    let own_rank_shown = panel_text(&client, &["LadderOwnRow"]).first().cloned();
+
+    // Switch mode/group, search prefix, and drop an out-of-order stale Ladder reply.
+    click_panel_path(&mut client, &mut clock, &["LadderMode1"], 1);
+    let stale_req = handle.take_recorded()[0].request;
+    click_panel_path(&mut client, &mut clock, &["BotsTab"], 1);
+    type_into(&mut client, &mut clock, "LadderSearch", "Alpha");
+    step_frame(&mut client, &mut clock, 200_000_000);
+    let latest_req = handle
+        .take_recorded()
+        .into_iter()
+        .rev()
+        .find(|r| matches!(r.command, CoordinatorCommand::Ladder { .. }))
+        .expect("latest prefix ladder req")
+        .request;
+    handle.push_event(Event::Answered {
+        request: latest_req,
+        result: Ok(Answer::Ladder(LadderPage {
+            mode: Mode::AllPick,
+            group: Group::Bots,
+            prefix: "Alpha".into(),
+            rows: vec![scripted_ladder_row(10, 1, "AlphaPrime", 2610)],
+            own: Some(scripted_ladder_row(1, 38, "Midnight", 1680)),
+        })),
+    });
+    handle.push_event(Event::Answered {
+        request: stale_req,
+        result: Ok(Answer::Ladder(LadderPage {
+            mode: Mode::AllPick,
+            group: Group::Humans,
+            prefix: String::new(),
+            rows: vec![scripted_ladder_row(99, 1, "StaleGhost", 9999)],
+            own: None,
+        })),
+    });
+    deliver_msg(&mut client, &mut clock, link, b"stale_drop");
+    let row0_after_stale = panel_text(&client, &["LadderRow0"])
+        .get(1)
+        .cloned()
+        .unwrap_or_default();
+
+    let revisit_reqs = handle.take_recorded();
+    let sent_cached = revisit_reqs.iter().any(|r| {
+        matches!(
+            &r.command,
+            CoordinatorCommand::Avatars(qs) if qs.contains(&AvatarQuery {
+                player: PlayerId(10),
+                cached: Some(peer_v1),
+            })
+        )
+    });
+    handle.push_event(Event::Answered {
+        request: revisit_reqs[0].request,
+        result: Ok(Answer::Avatars(vec![AvatarDelta {
+            player: PlayerId(10),
+            avatar: Some(AvatarData {
+                version: peer_v2,
+                bytes: solid_wire_avatar_png([50, 200, 90]),
+            }),
+        }])),
+    });
+    deliver_msg(&mut client, &mut clock, link, b"peer_av_v2");
+
+    let card_and_rm =
+        verify_player_card_and_peer_removal(&mut client, &mut clock, &handle, link, peer_v2);
+    expect(
+        (
+            row0_avatar_loaded,
+            own_avatar_loaded,
+            own_rank_shown.as_deref(),
+            row0_after_stale.as_str(),
+            sent_cached,
+            card_and_rm,
+        ),
+        Expected::contract(
+            "scripted ladder, own rank, stale drop, player card, conditional cached avatar fetch, update and removals all work",
+            (
+                true,
+                true,
+                Some("#38"),
+                "AlphaPrime",
+                true,
+                (true, true, true, true, true, true),
+            ),
         ),
     );
 }

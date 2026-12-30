@@ -205,3 +205,314 @@ fn a_ladder_that_nobody_told_of_says_so() {
         ),
     );
 }
+
+/// Generates a stylized `256x256` RGBA emblem avatar PNG (border + gradient + center diamond)
+/// encoded cleanly through `save_png` and `Avatar::from_picture` for visual GPU verification.
+fn emblem_avatar_png(
+    scratch: &gemdota_scratch::Scratch,
+    name: &str,
+    bg: [u8; 3],
+    fg: [u8; 3],
+) -> gemdota_coordinator::AvatarBytes {
+    /// Required square side length of coordinator avatar PNGs in pixels.
+    const SIDE: usize = gemdota_coordinator::AVATAR_SIDE as usize;
+    let mut pixels = vec![0u8; SIDE * SIDE * 4];
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let idx = (y * SIDE + x) * 4;
+            let border = !(14..SIDE - 14).contains(&x) || !(14..SIDE - 14).contains(&y);
+            let dist = x.abs_diff(SIDE / 2) + y.abs_diff(SIDE / 2);
+            let inner = dist < 76 && dist > 26;
+            let core = dist <= 26;
+            let [r, g, b] = if border || inner {
+                fg
+            } else if core {
+                [
+                    fg[0].saturating_add(45),
+                    fg[1].saturating_add(45),
+                    fg[2].saturating_add(45),
+                ]
+            } else {
+                let shade = ((SIDE - y) / 6) as u8;
+                [
+                    bg[0].saturating_add(shade),
+                    bg[1].saturating_add(shade),
+                    bg[2].saturating_add(shade),
+                ]
+            };
+            pixels[idx..idx + 4].copy_from_slice(&[r, g, b, 255]);
+        }
+    }
+    let path = scratch.join(format!("{name}.png"));
+    gemdota_testkit::capture::save_png(&path, SIDE as u32, SIDE as u32, &pixels)
+        .expect("save emblem png");
+    let raw = std::fs::read(&path).expect("read emblem png");
+    let clean = gemdota_client::Avatar::from_picture(&raw).expect("valid avatar png");
+    gemdota_coordinator::AvatarBytes::new(clean.png().to_vec()).expect("bounded avatar bytes")
+}
+
+fn gpu_ladder_entries() -> (
+    Vec<gemdota_coordinator::LadderRow>,
+    gemdota_coordinator::LadderRow,
+) {
+    let entries = [
+        (10, 1, "Valkyrie", 2580, 42, 62, 45, 17),
+        (11, 2, "Sovereign", 2495, 44, 58, 40, 18),
+        (12, 3, "Ironclad", 2410, 48, 51, 34, 17),
+        (13, 4, "Tempest", 2345, 50, 47, 30, 17),
+        (14, 5, "Aegis", 2280, 52, 44, 28, 16),
+        (15, 6, "Obsidian", 2215, 54, 40, 24, 16),
+        (16, 7, "Zephyr", 2160, 55, 38, 22, 16),
+        (17, 8, "Crimson", 2105, 57, 35, 20, 15),
+        (18, 9, "Solstice", 2040, 59, 32, 18, 14),
+        (19, 10, "Meridian", 1985, 61, 29, 16, 13),
+        (20, 11, "Cinder", 1930, 62, 26, 14, 12),
+        (21, 12, "Bastion", 1875, 64, 24, 13, 11),
+    ];
+    let rows = entries
+        .into_iter()
+        .map(
+            |(id, rank, nick, rating, dev, games, wins, losses)| gemdota_coordinator::LadderRow {
+                player: gemdota_coordinator::PlayerId(id),
+                rank,
+                nickname: nick.into(),
+                rating,
+                deviation: dev,
+                games,
+                wins,
+                losses,
+            },
+        )
+        .collect();
+    let own = gemdota_coordinator::LadderRow {
+        player: gemdota_coordinator::PlayerId(1),
+        rank: 42,
+        nickname: "Midnight".into(),
+        rating: 1685,
+        deviation: 68,
+        games: 19,
+        wins: 11,
+        losses: 8,
+    };
+    (rows, own)
+}
+
+fn build_gpu_avatar_deltas(
+    scratch: &gemdota_scratch::Scratch,
+) -> Vec<gemdota_coordinator::AvatarDelta> {
+    use gemdota_coordinator::{AvatarData, AvatarDelta, AvatarVersion, PlayerId};
+    let palettes: [(u64, &str, [u8; 3], [u8; 3]); 13] = [
+        (10, "av10", [110, 24, 32], [235, 175, 60]),
+        (11, "av11", [24, 52, 118], [130, 210, 250]),
+        (12, "av12", [26, 86, 52], [140, 230, 150]),
+        (13, "av13", [78, 34, 112], [225, 145, 245]),
+        (14, "av14", [118, 64, 20], [248, 204, 96]),
+        (15, "av15", [36, 44, 54], [180, 196, 214]),
+        (16, "av16", [20, 88, 96], [116, 236, 230]),
+        (17, "av17", [128, 22, 48], [245, 120, 140]),
+        (18, "av18", [96, 78, 18], [244, 222, 112]),
+        (19, "av19", [28, 68, 108], [156, 206, 248]),
+        (20, "av20", [124, 46, 22], [246, 154, 88]),
+        (21, "av21", [48, 68, 42], [182, 220, 148]),
+        (1, "av_own", [22, 74, 88], [92, 224, 214]),
+    ];
+    palettes
+        .into_iter()
+        .map(|(id, name, bg, fg)| {
+            let mut tag = [0u8; 32];
+            tag[0] = id as u8;
+            AvatarDelta {
+                player: PlayerId(id),
+                avatar: Some(AvatarData {
+                    version: AvatarVersion(tag),
+                    bytes: emblem_avatar_png(scratch, name, bg, fg),
+                }),
+            }
+        })
+        .collect()
+}
+
+fn has_bright_emblem_pixel(screen: &Screen, path: &[&str], min_channel: u8) -> bool {
+    let rect = place(screen.ui(), path);
+    screen
+        .colours(rect)
+        .iter()
+        .any(|px| px[0] >= min_channel || px[1] >= min_channel || px[2] >= min_channel)
+}
+
+fn open_signed_in_gpu_ladder() -> (
+    Box<Screen>,
+    gemdota_coordinator::fixture::ScriptHandle,
+    gemdota_coordinator::LinkId,
+) {
+    use gemdota_client::{HostCommand, account_service_descriptor, plain_server};
+    use gemdota_coordinator::{Descriptor, Dial, Event, Me, PlayerId, Secret, fixture::Scripted};
+    static LEAGUE: Descriptor = account_service_descriptor("league");
+    /// Saved accounts text pointing the active profile at the scripted league service.
+    const ACCOUNTS: &str = "gemdota accounts 1
+service\tdotaoss\tLocal server\t127.0.0.1:7420
+service\tleague\tArena League\tplay.example.org:7070
+profile\t0\tPlayer\t
+profile\t1\tMidnight\tmidnight_01
+active\t1
+";
+    /// Saved session token for the scripted league profile.
+    const SESSIONS: &str =
+        "gemdota sessions 1\nleague\tplay.example.org:7070\tmidnight_01\ttok_midnight\n";
+
+    let (scripted, handle) = Scripted::new(&LEAGUE);
+    let scripted = scripted.with_dial(Dial {
+        url: "wss://play.example.org:7070/control".into(),
+        max_message_bytes: 65_536,
+    });
+    let mut screen = Box::new(Screen::with_coordinators(
+        menu_pack_dir(native_harness()),
+        SCREEN,
+        vec![plain_server(), Box::new(scripted)],
+    ));
+    screen.presenter.restore_sessions(SESSIONS);
+    screen.presenter.restore_accounts(ACCOUNTS);
+    screen.settle();
+    let link = screen
+        .presenter
+        .drain_host_commands()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            HostCommand::Dial { link, .. } => Some(link),
+            _ => None,
+        })
+        .expect("coordinator dial link");
+    handle.push_event(Event::Welcome {
+        name: "Arena League".into(),
+        queues: vec![],
+    });
+    handle.push_event(Event::LoggedIn {
+        me: Me {
+            player: PlayerId(1),
+            login: "midnight_01".into(),
+            nickname: "Midnight".into(),
+        },
+        session: Secret::new("tok_midnight".into()),
+    });
+    screen
+        .presenter
+        .client_mut()
+        .on_coordinator_message(super::screen::at(screen.now), link, b"logged_in")
+        .expect("deliver login");
+    drop(handle.take_recorded());
+    screen.click(&["TopBarLearn"], 30);
+    (screen, handle, link)
+}
+
+fn deliver_gpu_player_card(
+    screen: &mut Screen,
+    handle: &gemdota_coordinator::fixture::ScriptHandle,
+    link: gemdota_coordinator::LinkId,
+    top_row: &gemdota_coordinator::LadderRow,
+) -> (bool, bool, bool) {
+    use gemdota_coordinator::{Answer, AvatarVersion, Command, Event, Mode, PlayerCard, PlayerId};
+    screen.click(&["LadderRow0"], 5);
+    let card_req = handle
+        .take_recorded()
+        .into_iter()
+        .rev()
+        .find(|r| matches!(r.command, Command::Player(_)))
+        .expect("player card query")
+        .request;
+    let mut valk_tag = [0u8; 32];
+    valk_tag[0] = 10;
+    let mut solo_row = top_row.clone();
+    (solo_row.rank, solo_row.rating, solo_row.deviation) = (2, 2415, 46);
+    (solo_row.games, solo_row.wins, solo_row.losses) = (48, 34, 14);
+    handle.push_event(Event::Answered {
+        request: card_req,
+        result: Ok(Answer::Player(PlayerCard {
+            player: PlayerId(10),
+            nickname: "Valkyrie".into(),
+            avatar: Some(AvatarVersion(valk_tag)),
+            ratings: vec![(Mode::AllPick, top_row.clone()), (Mode::SoloMid, solo_row)],
+        })),
+    });
+    screen
+        .presenter
+        .client_mut()
+        .on_coordinator_message(super::screen::at(screen.now), link, b"player_card")
+        .expect("deliver player card");
+    rest(screen);
+    screen.save("player-profile-card");
+    let card_avatar_rendered = has_bright_emblem_pixel(screen, &["PlayerCardAvatar"], 200);
+    let card_words = screen.says(&["PlayerCardHost"]);
+    let card_has_stats =
+        card_words.iter().any(|w| w == "Valkyrie") && card_words.iter().any(|w| w == "2580");
+    screen.key("Escape", gemdota_present::Modifiers::default(), true);
+    screen.key("Escape", gemdota_present::Modifiers::default(), false);
+    rest(screen);
+    let card_closed = !screen
+        .ui()
+        .panel(panel(screen.ui(), &["PlayerCardHost"]))
+        .unwrap()
+        .geometry
+        .visible;
+    (card_avatar_rendered, card_has_stats, card_closed)
+}
+
+#[test]
+fn live_ladder_and_player_profile_card_render_decoded_remote_avatars() {
+    use gemdota_coordinator::{Answer, Command, Event, Group, LadderPage, Mode};
+    let _gpu = super::gpu_permit();
+    let scratch = gemdota_scratch::Scratch::new("ladder_gpu_avatars");
+    let (mut screen, handle, link) = open_signed_in_gpu_ladder();
+
+    let (rows, own) = gpu_ladder_entries();
+    let ladder_req = handle
+        .take_recorded()
+        .into_iter()
+        .rev()
+        .find(|r| matches!(r.command, Command::Ladder { .. }))
+        .expect("ladder query")
+        .request;
+    handle.push_event(Event::Answered {
+        request: ladder_req,
+        result: Ok(Answer::Ladder(LadderPage {
+            mode: Mode::AllPick,
+            group: Group::Humans,
+            prefix: String::new(),
+            rows: rows.clone(),
+            own: Some(own),
+        })),
+    });
+    screen
+        .presenter
+        .client_mut()
+        .on_coordinator_message(super::screen::at(screen.now), link, b"ladder_page")
+        .expect("deliver ladder page");
+    let av_req = handle
+        .take_recorded()
+        .into_iter()
+        .rev()
+        .find(|r| matches!(r.command, Command::Avatars(_)))
+        .expect("avatars query")
+        .request;
+    handle.push_event(Event::Answered {
+        request: av_req,
+        result: Ok(Answer::Avatars(build_gpu_avatar_deltas(&scratch))),
+    });
+    screen
+        .presenter
+        .client_mut()
+        .on_coordinator_message(super::screen::at(screen.now), link, b"avatars_page")
+        .expect("deliver avatars");
+    rest(&mut screen);
+    screen.save("ladder-with-avatars");
+    let row0_rendered = has_bright_emblem_pixel(&screen, &["LadderRow0", "Avatar"], 200);
+    let own_rendered = has_bright_emblem_pixel(&screen, &["LadderOwnRow", "Avatar"], 200);
+    let card = deliver_gpu_player_card(&mut screen, &handle, link, &rows[0]);
+
+    expect(
+        (row0_rendered, own_rendered, card),
+        Expected::contract(
+            "GPU-rendered ladder rows, own rank, and player profile card display decoded remote emblem avatars and Escape closes card",
+            (true, true, (true, true, true)),
+        ),
+    );
+}

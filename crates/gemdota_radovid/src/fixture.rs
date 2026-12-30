@@ -3,13 +3,15 @@
 
 use gemdota_coordinator::GameTransport;
 use radovid_proto::{
-    AccountGameLimit, AccountId, AccountInfo, AccountKind, Activities, Audience, Avatar,
-    AvatarChange, AvatarVersion, ClientFrame, ClientMsg, Error as WireError, Event as WireEvent,
-    GameEndpoint as WireEndpoint, GameTransport as WireTransport, Handoff, MatchId, PROTO_VERSION,
-    Proposal, ProposalId, QueueEntry, QueueEntryId, QueueLeftReason, RatingWindow, Reply,
-    RulesetId, RulesetInfo, SeatInfo, ServerMsg, SessionToken, Ticket, decode_request,
-    encode_message, valid_login, valid_nickname, valid_password,
+    AccountGameLimit, AccountInfo, Activities, Audience, Avatar, AvatarChange, AvatarQuery,
+    ClientFrame, ClientMsg, Error as WireError, Event as WireEvent, GameEndpoint as WireEndpoint,
+    GameTransport as WireTransport, Handoff, LadderRow, LeaderboardPage, MAX_LEADERBOARD_ROWS,
+    MatchId, PROTO_VERSION, Proposal, ProposalId, PublicAccount, QueueEntry, QueueEntryId,
+    QueueLeftReason, Rating, RatingSummary, RatingWindow, Reply, RulesetId, RulesetInfo, SeatInfo,
+    ServerMsg, SessionToken, Ticket, decode_request, encode_message, valid_login, valid_nickname,
+    valid_nickname_prefix, valid_password,
 };
+pub use radovid_proto::{AccountId, AccountKind, AvatarVersion};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Opaque client connection identifier managed by [`TestCoordinator`].
@@ -25,6 +27,16 @@ pub enum ServerAction {
     Close,
 }
 
+/// Seeded rated standing for one account in one ruleset inside [`TestCoordinator`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeedRating {
+    pub rating: f64,
+    pub deviation: f64,
+    pub games: u32,
+    pub wins: u32,
+    pub losses: u32,
+}
+
 /// Configured game-server endpoint advertised in test match handoffs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FixtureEndpoint {
@@ -38,8 +50,10 @@ struct AccountRecord {
     login: String,
     nickname: String,
     password: String,
+    kind: AccountKind,
     banned: bool,
     avatar: Option<Avatar>,
+    ratings: BTreeMap<RulesetId, RatingSummary>,
     cooldown_ms: u32,
 }
 
@@ -124,6 +138,8 @@ pub struct TestCoordinator {
     queues: Vec<ActiveQueue>,
     proposals: BTreeMap<ProposalId, ActiveProposal>,
     active_matches: BTreeMap<AccountId, Vec<Handoff>>,
+    recorded_avatar_queries: Vec<Vec<AvatarQuery>>,
+    max_avatars_per_page: Option<usize>,
 }
 
 impl TestCoordinator {
@@ -191,7 +207,107 @@ impl TestCoordinator {
             queues: Vec::new(),
             proposals: BTreeMap::new(),
             active_matches: BTreeMap::new(),
+            recorded_avatar_queries: Vec::new(),
+            max_avatars_per_page: None,
         }
+    }
+
+    /// Seeds a human or bot account directly for leaderboard, profile, and avatar scenarios.
+    pub fn seed_account(
+        &mut self,
+        login: &str,
+        nickname: &str,
+        password: &str,
+        kind: AccountKind,
+    ) -> AccountId {
+        if let Some(&existing) = self.accounts_by_login.get(login) {
+            return existing;
+        }
+        let id = AccountId(self.next_account);
+        self.next_account += 1;
+        let record = AccountRecord {
+            id,
+            login: login.to_owned(),
+            nickname: nickname.to_owned(),
+            password: password.to_owned(),
+            kind,
+            banned: false,
+            avatar: None,
+            ratings: BTreeMap::new(),
+            cooldown_ms: 0,
+        };
+        self.accounts_by_login.insert(login.to_owned(), id);
+        self.accounts_by_id.insert(id, record);
+        id
+    }
+
+    /// Looks up a registered or seeded account identifier by login name.
+    #[must_use]
+    pub fn account_id_by_login(&self, login: &str) -> Option<AccountId> {
+        self.accounts_by_login.get(login).copied()
+    }
+
+    /// Sets a rated standing for `account` in `ruleset` (e.g. `"solo_mid_ranked"` or
+    /// `"all_pick_ranked"`).
+    pub fn set_rating(&mut self, account: AccountId, ruleset: &str, standing: SeedRating) {
+        if let Some(record) = self.accounts_by_id.get_mut(&account) {
+            record.ratings.insert(
+                RulesetId(ruleset.to_owned()),
+                RatingSummary {
+                    rating: Rating {
+                        rating: standing.rating,
+                        deviation: standing.deviation,
+                    },
+                    games: standing.games,
+                    wins: standing.wins,
+                    draws: 0,
+                    losses: standing.losses,
+                    rank: None,
+                },
+            );
+        }
+    }
+
+    /// Stores raw bounded avatar bytes (including hostile bytes for client resilience tests)
+    /// and returns the derived wire [`AvatarVersion`].
+    pub fn set_raw_avatar(&mut self, account: AccountId, bytes: Vec<u8>) -> AvatarVersion {
+        let version = deterministic_hash(&bytes);
+        if let Some(record) = self.accounts_by_id.get_mut(&account) {
+            record.avatar = Some(Avatar {
+                version,
+                data: bytes,
+            });
+        }
+        version
+    }
+
+    /// Clears any stored avatar for `account`.
+    pub fn clear_avatar(&mut self, account: AccountId) {
+        if let Some(record) = self.accounts_by_id.get_mut(&account) {
+            record.avatar = None;
+        }
+    }
+
+    /// Caps how many accounts each `Reply::Avatars` page answers to exercise pagination.
+    pub fn set_max_avatars_per_page(&mut self, max_per_page: Option<usize>) {
+        self.max_avatars_per_page = max_per_page;
+    }
+
+    /// Drains all recorded `ClientMsg::GetAvatars` query batches received by the fixture.
+    pub fn take_avatar_queries(&mut self) -> Vec<Vec<(AccountId, Option<AvatarVersion>)>> {
+        std::mem::take(&mut self.recorded_avatar_queries)
+            .into_iter()
+            .map(|batch| batch.into_iter().map(|q| (q.account, q.version)).collect())
+            .collect()
+    }
+
+    /// Inspects all recorded `ClientMsg::GetAvatars` query batches without clearing them.
+    #[must_use]
+    pub fn peek_avatar_queries(&self) -> Vec<Vec<(AccountId, Option<AvatarVersion>)>> {
+        self.recorded_avatar_queries
+            .iter()
+            .map(|batch| batch.iter().map(|q| (q.account, q.version)).collect())
+            .collect()
     }
 
     /// Configures the game-server endpoints advertised in subsequent `MatchFound` handoffs.
@@ -380,8 +496,10 @@ impl TestCoordinator {
                     login: login.clone(),
                     nickname: login.clone(),
                     password: password.0,
+                    kind: AccountKind::Human,
                     banned: false,
                     avatar: None,
+                    ratings: BTreeMap::new(),
                     cooldown_ms: 0,
                 };
                 self.accounts_by_login.insert(login, id);
@@ -574,16 +692,23 @@ impl TestCoordinator {
                     self.push_refused(out, conn, seq, WireError::NotLoggedIn);
                     return;
                 }
+                self.recorded_avatar_queries.push(accounts.clone());
+                let page_limit = self
+                    .max_avatars_per_page
+                    .unwrap_or(accounts.len())
+                    .max(1)
+                    .min(accounts.len());
                 let mut changes = Vec::new();
-                for query in &accounts {
+                for query in &accounts[..page_limit] {
                     let stored = self
                         .accounts_by_id
                         .get(&query.account)
                         .and_then(|r| r.avatar.clone());
-                    let unchanged = stored
-                        .as_ref()
-                        .zip(query.version)
-                        .is_some_and(|(a, cached)| a.version == cached);
+                    let unchanged = match (&stored, query.version) {
+                        (Some(a), Some(cached)) => a.version == cached,
+                        (None, None) => true,
+                        _ => false,
+                    };
                     if !unchanged {
                         changes.push(AvatarChange {
                             account: query.account,
@@ -597,9 +722,19 @@ impl TestCoordinator {
                     seq,
                     Reply::Avatars {
                         changes,
-                        answered: accounts.len().min(u8::MAX as usize) as u8,
+                        answered: page_limit.min(u8::MAX as usize) as u8,
                     },
                 );
+            }
+            ClientMsg::Leaderboard {
+                ruleset,
+                kind,
+                prefix,
+            } => {
+                self.handle_leaderboard((conn, seq, state.account), &ruleset, kind, &prefix, out);
+            }
+            ClientMsg::Account { account } => {
+                self.handle_account(conn, seq, state.account, account, out);
             }
             ClientMsg::QueueJoin { ruleset, audiences } => {
                 let Some(account_id) = state.account else {
@@ -790,6 +925,146 @@ impl TestCoordinator {
                 self.push_refused(out, conn, seq, WireError::Forbidden);
             }
         }
+    }
+
+    fn ranked_rows(&self, ruleset: &RulesetId, kind: AccountKind) -> Vec<LadderRow> {
+        let mut entries: Vec<(&AccountRecord, RatingSummary)> = self
+            .accounts_by_id
+            .values()
+            .filter(|rec| rec.kind == kind)
+            .filter_map(|rec| rec.ratings.get(ruleset).copied().map(|sum| (rec, sum)))
+            .collect();
+        entries.sort_by(|(a_rec, a_sum), (b_rec, b_sum)| {
+            b_sum
+                .rating
+                .rating
+                .total_cmp(&a_sum.rating.rating)
+                .then_with(|| a_rec.id.0.cmp(&b_rec.id.0))
+        });
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (rec, sum))| LadderRow {
+                rank: (idx + 1) as u32,
+                account: rec.id,
+                nickname: rec.nickname.clone(),
+                kind: rec.kind,
+                rating: sum.rating,
+                games: sum.games,
+                wins: sum.wins,
+                draws: sum.draws,
+                losses: sum.losses,
+                last_played: None,
+                avatar: rec.avatar.as_ref().map(|a| a.version),
+                version: None,
+            })
+            .collect()
+    }
+
+    fn handle_leaderboard(
+        &self,
+        req: (ConnId, u32, Option<AccountId>),
+        ruleset: &RulesetId,
+        kind: AccountKind,
+        prefix: &str,
+        out: &mut Vec<(ConnId, ServerAction)>,
+    ) {
+        let (conn, seq, caller) = req;
+        let Some(caller_id) = caller else {
+            self.push_refused(out, conn, seq, WireError::NotLoggedIn);
+            return;
+        };
+        if !self.rulesets.iter().any(|r| r.id == *ruleset && r.rated) {
+            self.push_refused(out, conn, seq, WireError::UnknownRuleset);
+            return;
+        }
+        if !valid_nickname_prefix(prefix) {
+            self.push_refused(out, conn, seq, WireError::BadLeaderboardSearch);
+            return;
+        }
+        let all_kind = self.ranked_rows(ruleset, kind);
+        let lower_prefix = prefix.to_ascii_lowercase();
+        let matched: Vec<LadderRow> = all_kind
+            .into_iter()
+            .filter(|row| {
+                lower_prefix.is_empty()
+                    || row.nickname.to_ascii_lowercase().starts_with(&lower_prefix)
+            })
+            .collect();
+        let total = matched.len() as u32;
+        let rows: Vec<LadderRow> = matched
+            .into_iter()
+            .take(usize::from(MAX_LEADERBOARD_ROWS))
+            .collect();
+        let own = self.accounts_by_id.get(&caller_id).and_then(|rec| {
+            self.ranked_rows(ruleset, rec.kind)
+                .into_iter()
+                .find(|row| row.account == caller_id)
+        });
+        self.push_reply(
+            out,
+            conn,
+            seq,
+            Reply::LeaderboardPage {
+                page: LeaderboardPage {
+                    ruleset: ruleset.clone(),
+                    kind,
+                    prefix: prefix.to_owned(),
+                    limit: MAX_LEADERBOARD_ROWS,
+                    total,
+                    rows,
+                    own,
+                },
+            },
+        );
+    }
+
+    fn handle_account(
+        &self,
+        conn: ConnId,
+        seq: u32,
+        caller: Option<AccountId>,
+        account: AccountId,
+        out: &mut Vec<(ConnId, ServerAction)>,
+    ) {
+        if caller.is_none() {
+            self.push_refused(out, conn, seq, WireError::NotLoggedIn);
+            return;
+        }
+        let Some(rec) = self.accounts_by_id.get(&account) else {
+            self.push_refused(out, conn, seq, WireError::UnknownAccount);
+            return;
+        };
+        let online = self.conns.values().any(|c| c.account == Some(account));
+        let ratings = rec
+            .ratings
+            .iter()
+            .map(|(ruleset, &sum)| {
+                let rank = self
+                    .ranked_rows(ruleset, rec.kind)
+                    .into_iter()
+                    .find(|row| row.account == account)
+                    .map(|row| row.rank);
+                (ruleset.clone(), RatingSummary { rank, ..sum })
+            })
+            .collect();
+        self.push_reply(
+            out,
+            conn,
+            seq,
+            Reply::Account {
+                account: PublicAccount {
+                    id: rec.id,
+                    nickname: rec.nickname.clone(),
+                    kind: rec.kind,
+                    online,
+                    ratings,
+                    avatar: rec.avatar.as_ref().map(|a| a.version),
+                    version: None,
+                    main_account: None,
+                },
+            },
+        );
     }
 
     fn issue_login(

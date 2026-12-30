@@ -46,5 +46,6 @@ thiserror = { workspace = true, features = ["std"] }
 tracing = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+gemdota_coordinator = { workspace = true, features = ["fixture"] }
 gemdota_feed = { workspace = true, features = ["snapshot"] }
 png.workspace = true

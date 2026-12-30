@@ -81,6 +81,7 @@ pub(super) struct LadderState {
 }
 
 impl LadderState {
+    #[cfg(feature = "snapshot")]
     pub fn set_fixture(&mut self, rows: Vec<LadderRow>) {
         self.rows = rows;
         self.players.clear();

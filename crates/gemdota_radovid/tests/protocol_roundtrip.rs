@@ -1743,3 +1743,174 @@ fn unsolicited_match_proposed_when_not_searching_is_dropped() {
         "cooldown must still surface when unsolicited proposal is dropped: {events:?}"
     );
 }
+
+#[test]
+fn avatars_reply_rejects_excess_unsolicited_and_duplicate_changes() {
+    let cases = [
+        ("answered exceeds remaining count", vec![], 5u8),
+        (
+            "unsolicited account outside queried page",
+            vec![AvatarChange {
+                account: AccountId(99),
+                avatar: None,
+            }],
+            1u8,
+        ),
+        (
+            "duplicate account in same reply page",
+            vec![
+                AvatarChange {
+                    account: AccountId(1),
+                    avatar: None,
+                },
+                AvatarChange {
+                    account: AccountId(1),
+                    avatar: None,
+                },
+            ],
+            2u8,
+        ),
+    ];
+    for (label, changes, answered) in cases {
+        let mut session = open_and_login("wss://arena.example.org", FP);
+        session
+            .submit(
+                RequestId(70),
+                Command::Avatars(vec![
+                    AvatarQuery {
+                        player: PlayerId(1),
+                        cached: None,
+                    },
+                    AvatarQuery {
+                        player: PlayerId(2),
+                        cached: None,
+                    },
+                ]),
+            )
+            .expect("submit avatars");
+        let req = decode_request(&session.next_outgoing().expect("avatars frame")).expect("decode");
+        let reply = encode_message(&ServerMsg::Reply {
+            seq: req.seq,
+            reply: Reply::Avatars { changes, answered },
+        })
+        .expect("encode avatars reply");
+        let err = session.receive(&reply).expect_err(label);
+        assert_eq!(err.kind, FaultKind::ServiceFault, "{label}");
+    }
+}
+
+#[test]
+fn leaderboard_account_deduplication_and_fixture_roundtrip() {
+    use gemdota_coordinator::Group;
+    use gemdota_radovid::fixture::{SeedRating, ServerAction, TestCoordinator};
+    let mut coord = TestCoordinator::new(FP);
+    let alice = coord.seed_account("alice_ld", "Alice", "password123", AccountKind::Human);
+    let bob = coord.seed_account("bob_ld", "BobPro", "password123", AccountKind::Human);
+    let bot = coord.seed_account("bot_ld", "BotAlpha", "password123", AccountKind::Bot);
+    let standing = |rating, deviation, games, wins, losses| SeedRating {
+        rating,
+        deviation,
+        games,
+        wins,
+        losses,
+    };
+    coord.set_rating(alice, "all_pick_ranked", standing(1620.0, 58.0, 12, 7, 5));
+    coord.set_rating(bob, "all_pick_ranked", standing(2050.0, 44.0, 40, 31, 9));
+    coord.set_rating(bob, "solo_mid_ranked", standing(1910.0, 50.0, 18, 12, 6));
+    coord.set_rating(bot, "all_pick_ranked", standing(2300.0, 35.0, 90, 75, 15));
+    let bob_ver = coord.set_raw_avatar(bob, vec![1, 2, 3, 4]);
+    coord.set_max_avatars_per_page(Some(1));
+
+    let conn = coord.connect();
+    let connector = RadovidConnector::new(FP);
+    let mut session = connector
+        .open("ws://127.0.0.1:4460", "Alice")
+        .expect("open")
+        .session;
+    let pump = |session: &mut Box<dyn Coordinator>, coord: &mut TestCoordinator| {
+        let mut events = Vec::new();
+        while let Some(frame) = session.next_outgoing() {
+            for (_, action) in coord.handle_frame(conn, &frame) {
+                if let ServerAction::Send(bytes) = action {
+                    session.receive(&bytes).expect("receive reply");
+                }
+            }
+            while let Some(ev) = session.next_event() {
+                events.push(ev);
+            }
+        }
+        events
+    };
+    let _ = pump(&mut session, &mut coord);
+    session
+        .submit(
+            RequestId(1),
+            Command::LogIn {
+                login: "alice_ld".into(),
+                password: Secret::new("password123".into()),
+            },
+        )
+        .expect("login");
+    let _ = pump(&mut session, &mut coord);
+
+    session
+        .submit(
+            RequestId(2),
+            Command::Ladder {
+                mode: Mode::AllPick,
+                group: Group::Humans,
+                prefix: "Bo".into(),
+            },
+        )
+        .expect("ladder");
+    let ladder_events = pump(&mut session, &mut coord);
+    assert!(ladder_events.iter().any(|ev| matches!(
+        ev,
+        Event::Answered {
+            request: RequestId(2),
+            result: Ok(Answer::Ladder(page)),
+        } if page.rows.len() == 1
+            && page.rows[0].nickname == "BobPro"
+            && page.rows[0].rank == 1
+            && page.own.as_ref().is_some_and(|o| o.nickname == "Alice" && o.rank == 2)
+    )));
+
+    session
+        .submit(RequestId(3), Command::Player(PlayerId(bob.0)))
+        .expect("player");
+    let player_events = pump(&mut session, &mut coord);
+    assert!(player_events.iter().any(|ev| matches!(
+        ev,
+        Event::Answered {
+            request: RequestId(3),
+            result: Ok(Answer::Player(card)),
+        } if card.nickname == "BobPro"
+            && card.ratings.len() == 2
+            && card.avatar.is_some_and(|v| v.0 == bob_ver.0)
+    )));
+
+    session
+        .submit(
+            RequestId(4),
+            Command::Avatars(vec![
+                AvatarQuery {
+                    player: PlayerId(bob.0),
+                    cached: None,
+                },
+                AvatarQuery {
+                    player: PlayerId(alice.0),
+                    cached: None,
+                },
+            ]),
+        )
+        .expect("avatars");
+    let avatar_events = pump(&mut session, &mut coord);
+    assert!(avatar_events.iter().any(|ev| matches!(
+        ev,
+        Event::Answered {
+            request: RequestId(4),
+            result: Ok(Answer::Avatars(deltas)),
+        } if deltas.len() == 1 && deltas[0].player == PlayerId(bob.0)
+    )));
+    assert_eq!(coord.take_avatar_queries().len(), 2);
+}

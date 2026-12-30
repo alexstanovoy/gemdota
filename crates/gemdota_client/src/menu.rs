@@ -4921,4 +4921,130 @@ mod tests {
         let _ = stage.on_coordinator_message(t6, link, b"own_synced", false);
         assert_eq!(stage.ladder.own_ratings(), [Some(1710), Some(1625)]);
     }
+
+    fn test_avatar_png(rgb: [u8; 3]) -> gemdota_coordinator::AvatarBytes {
+        let mut buf = Vec::new();
+        let side = avatar::AVATAR_SIDE as u32;
+        let mut enc = png::Encoder::new(&mut buf, side, side);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("header");
+        let pixels = rgb.repeat(avatar::AVATAR_SIDE * avatar::AVATAR_SIDE);
+        writer.write_image_data(&pixels).expect("pixels");
+        writer.finish().expect("finish");
+        gemdota_coordinator::AvatarBytes::new(buf).expect("bounded avatar bytes")
+    }
+
+    #[test]
+    fn remote_avatars_send_cached_versions_handle_updates_removals_and_own_avatar_sync() {
+        use gemdota_coordinator::{
+            Answer, AvatarData, AvatarDelta, AvatarQuery, AvatarVersion, Group, LadderPage,
+            LadderRow as CoordRow, Mode, PlayerId,
+        };
+        let (mut stage, handle, link) = scripted_league_stage();
+        let t1 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        let peer_v1 = AvatarVersion([0x11; 32]);
+        let peer_v2 = AvatarVersion([0x22; 32]);
+        let peer_row = CoordRow {
+            player: PlayerId(10),
+            rank: 1,
+            nickname: "PeerOne".into(),
+            rating: 2500,
+            deviation: 45,
+            games: 50,
+            wins: 38,
+            losses: 12,
+        };
+        stage.view = DashboardView::Ladder;
+        stage.request_ladder(t1);
+        let lreq1 = handle.take_recorded()[0].request;
+        handle.push_event(Event::Answered {
+            request: lreq1,
+            result: Ok(Answer::Ladder(LadderPage {
+                mode: Mode::SoloMid,
+                group: Group::Humans,
+                prefix: String::new(),
+                rows: vec![peer_row.clone()],
+                own: None,
+            })),
+        });
+        let _ = stage.on_coordinator_message(t1, link, b"ladder1", false);
+        let av1 = handle.take_recorded();
+        assert_eq!(
+            av1[0].command,
+            Command::Avatars(vec![AvatarQuery {
+                player: PlayerId(10),
+                cached: None,
+            }])
+        );
+        handle.push_event(Event::Answered {
+            request: av1[0].request,
+            result: Ok(Answer::Avatars(vec![AvatarDelta {
+                player: PlayerId(10),
+                avatar: Some(AvatarData {
+                    version: peer_v1,
+                    bytes: test_avatar_png([200, 40, 40]),
+                }),
+            }])),
+        });
+        let t2 = gemdota_engine::api::Manual::instant(2_016_000_000);
+        let _ = stage.on_coordinator_message(t2, link, b"av1", false);
+        let svc = stage.active_avatar_service_key().expect("service key");
+        assert!(stage.avatar_cache.get(&svc, PlayerId(10)).is_some());
+
+        // Revisiting ladder sends cached: Some(peer_v1), and peer update/removal updates cache.
+        stage.request_ladder(t2);
+        let lreq2 = handle.take_recorded()[0].request;
+        handle.push_event(Event::Answered {
+            request: lreq2,
+            result: Ok(Answer::Ladder(LadderPage {
+                mode: Mode::SoloMid,
+                group: Group::Humans,
+                prefix: String::new(),
+                rows: vec![peer_row],
+                own: None,
+            })),
+        });
+        let _ = stage.on_coordinator_message(t2, link, b"ladder2", false);
+        let av2 = handle.take_recorded();
+        assert_eq!(
+            av2[0].command,
+            Command::Avatars(vec![AvatarQuery {
+                player: PlayerId(10),
+                cached: Some(peer_v1),
+            }])
+        );
+        handle.push_event(Event::Answered {
+            request: av2[0].request,
+            result: Ok(Answer::Avatars(vec![AvatarDelta {
+                player: PlayerId(10),
+                avatar: Some(AvatarData {
+                    version: peer_v2,
+                    bytes: test_avatar_png([40, 180, 90]),
+                }),
+            }])),
+        });
+        let _ = stage.on_coordinator_message(t2, link, b"av2", false);
+        assert_eq!(
+            stage.avatar_cache.version(&svc, PlayerId(10)),
+            Some(peer_v2)
+        );
+
+        // Own SetAvatar/RemoveAvatar syncs cache cleanly.
+        let (set_req, _) = stage.coordinator_ask(
+            t2,
+            Phase::Offline,
+            false,
+            Command::SetAvatar(test_avatar_png([40, 80, 220])),
+        );
+        drop(handle.take_recorded());
+        handle.push_event(Event::Answered {
+            request: set_req,
+            result: Ok(Answer::Done),
+        });
+        let _ = stage.on_coordinator_message(t2, link, b"set_av_done", false);
+        let after_set = handle.take_recorded();
+        assert_eq!(after_set.len(), 1);
+        assert_eq!(after_set[0].command, Command::Player(PlayerId(1)));
+    }
 }

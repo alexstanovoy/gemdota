@@ -356,6 +356,15 @@ impl NativeHostHarness {
             clock.port_mut().nanos += 1;
             clock.now().expect("clock")
         });
+        if self.presenter.client().active_ui().is_some() {
+            let at = self.tick(1);
+            drop(
+                self.presenter
+                    .client_mut()
+                    .build_draw_frame(at)
+                    .expect("build draw frame"),
+            );
+        }
         for command in self.presenter.drain_host_commands() {
             let at = self.tick(1);
             match command {
@@ -1287,4 +1296,290 @@ fn radovid_rejects_missing_seat_key_non_loopback_ws_and_malformed_wire_frames() 
             ),
         );
     }
+}
+
+fn seed_radovid_ladder_server() -> (
+    LocalRadovidServer,
+    gemdota_radovid::fixture::AccountId,
+    gemdota_radovid::fixture::AccountId,
+    gemdota_radovid::fixture::AvatarVersion,
+    gemdota_radovid::fixture::AvatarVersion,
+) {
+    use gemdota_radovid::fixture::{AccountKind, SeedRating};
+    let mut coord = TestCoordinator::new(BUILD_FINGERPRINT);
+    let standing = |rating, deviation, games, wins, losses| SeedRating {
+        rating,
+        deviation,
+        games,
+        wins,
+        losses,
+    };
+    let alice = coord.seed_account("alice_ld", "Alice", "password123", AccountKind::Human);
+    let valk = coord.seed_account("valk_ld", "Valkyrie", "password123", AccountKind::Human);
+    let glitch = coord.seed_account("glitch_ld", "Glitcher", "password123", AccountKind::Human);
+    let bot = coord.seed_account("bot_ld", "AlphaBot", "password123", AccountKind::Bot);
+    coord.set_rating(valk, "solo_mid_ranked", standing(2380.0, 48.0, 36, 26, 10));
+    coord.set_rating(valk, "all_pick_ranked", standing(2520.0, 41.0, 52, 39, 13));
+    coord.set_rating(glitch, "solo_mid_ranked", standing(2110.0, 55.0, 22, 13, 9));
+    coord.set_rating(alice, "solo_mid_ranked", standing(1640.0, 64.0, 14, 8, 6));
+    coord.set_rating(alice, "all_pick_ranked", standing(1715.0, 58.0, 20, 12, 8));
+    coord.set_rating(bot, "all_pick_ranked", standing(2640.0, 32.0, 110, 92, 18));
+
+    let valk_v1 = coord.set_raw_avatar(
+        valk,
+        super::menu_coordinator::solid_wire_avatar_png([40, 185, 110]).into_bytes(),
+    );
+    // Hostile SVG payload under Glitcher: valid wire bytes (<= 48 KiB) but hostile image data.
+    let glitch_bad = coord.set_raw_avatar(
+        glitch,
+        b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".to_vec(),
+    );
+    let _ = coord.set_raw_avatar(
+        bot,
+        super::menu_coordinator::solid_wire_avatar_png([70, 130, 235]).into_bytes(),
+    );
+    (
+        LocalRadovidServer::start(coord),
+        valk,
+        glitch,
+        valk_v1,
+        glitch_bad,
+    )
+}
+
+fn click_radovid_panel(host: &mut NativeHostHarness, path: &[&str], frames: usize) {
+    super::menu_coordinator::click_panel_path(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        path,
+        frames,
+    );
+    host.step();
+}
+
+fn switch_radovid_ladder_roundtrip(host: &mut NativeHostHarness) {
+    use super::menu_coordinator::panel_text;
+    click_radovid_panel(host, &["LadderMode1"], 1);
+    host.wait_until("all pick humans ladder arrives", |h| {
+        panel_text(h.presenter.client(), &["LadderRow0"])
+            .iter()
+            .any(|s| s == "2520")
+    });
+    click_radovid_panel(host, &["LadderMode0"], 1);
+    host.wait_until("solo mid humans ladder arrives", |h| {
+        panel_text(h.presenter.client(), &["LadderRow0"])
+            .iter()
+            .any(|s| s == "2380")
+    });
+}
+
+fn verify_radovid_avatar_updates_and_own_avatar(
+    server: &LocalRadovidServer,
+    host: &mut NativeHostHarness,
+    valk: gemdota_radovid::fixture::AccountId,
+    glitch: gemdota_radovid::fixture::AccountId,
+    valk_v1: gemdota_radovid::fixture::AvatarVersion,
+) -> bool {
+    use super::menu_coordinator::{panel_avatar_bound, solid_wire_avatar_png};
+    let mut bad_trailing = solid_wire_avatar_png([220, 40, 40]).into_bytes();
+    bad_trailing.extend_from_slice(b"TRAILING_JUNK");
+    let valk_v2 = {
+        let mut hub = server.hub.lock().expect("hub");
+        let _ = hub.coordinator.set_raw_avatar(glitch, bad_trailing);
+        hub.coordinator
+            .set_raw_avatar(valk, solid_wire_avatar_png([220, 160, 40]).into_bytes())
+    };
+    switch_radovid_ladder_roundtrip(host);
+    host.wait_until(
+        "revisit queries updated avatar with prior valk_v1 version",
+        |_| {
+            server
+                .hub
+                .lock()
+                .expect("hub")
+                .coordinator
+                .peek_avatar_queries()
+                .iter()
+                .any(|batch| batch.contains(&(valk, Some(valk_v1))))
+        },
+    );
+    // Wait until a subsequent revisit sends valk_v2, proving the updated avatar reply was applied.
+    drop(
+        server
+            .hub
+            .lock()
+            .expect("hub")
+            .coordinator
+            .take_avatar_queries(),
+    );
+    switch_radovid_ladder_roundtrip(host);
+    host.wait_until("subsequent revisit sends updated valk_v2 version", |_| {
+        server
+            .hub
+            .lock()
+            .expect("hub")
+            .coordinator
+            .peek_avatar_queries()
+            .iter()
+            .any(|batch| batch.contains(&(valk, Some(valk_v2))))
+    });
+    let trailing_garbage_placeholder =
+        !panel_avatar_bound(host.presenter.client(), &["LadderRow1"]);
+
+    server
+        .hub
+        .lock()
+        .expect("hub")
+        .coordinator
+        .clear_avatar(valk);
+    switch_radovid_ladder_roundtrip(host);
+    host.wait_until("removed peer avatar restores placeholder", |h| {
+        !panel_avatar_bound(h.presenter.client(), &["LadderRow0"])
+    });
+
+    let own_set = host.ask(CoordinatorCommand::SetAvatar(solid_wire_avatar_png([
+        55, 190, 210,
+    ])));
+    host.wait_until(
+        "own SetAvatar succeeds and displays own avatar on ladder",
+        |h| {
+            h.presenter.last_coordinator_answer() == Some((own_set, Ok(())))
+                && panel_avatar_bound(h.presenter.client(), &["LadderOwnRow"])
+        },
+    );
+    let own_rm = host.ask(CoordinatorCommand::RemoveAvatar);
+    host.wait_until("own RemoveAvatar clears own avatar cleanly", |h| {
+        h.presenter.last_coordinator_answer() == Some((own_rm, Ok(())))
+            && !panel_avatar_bound(h.presenter.client(), &["LadderOwnRow"])
+    });
+    trailing_garbage_placeholder
+}
+
+#[test]
+fn radovid_ladder_profile_card_remote_avatars_and_hostile_payload_resilience() {
+    use super::menu_coordinator::{
+        panel_avatar_bound, panel_text, panel_visible, send_key, type_into,
+    };
+    let (server, valk, glitch, valk_v1, glitch_bad) = seed_radovid_ladder_server();
+    let scratch = Scratch::new("radovid_ladder_avatars");
+    let accounts = accounts_doc(&server.ws_url(), "Alice", "alice_ld");
+    let mut host = NativeHostHarness::open(
+        scratch.join("accounts"),
+        scratch.join("sessions"),
+        MenuCapabilities::default(),
+        Some(&accounts),
+    );
+    mount_stock_menu_and_hud(
+        host.presenter.client_mut(),
+        MenuCapabilities::default(),
+        8140,
+    );
+    let login = host.ask(CoordinatorCommand::LogIn {
+        login: "alice_ld".into(),
+        password: Secret::new("password123".into()),
+    });
+    host.wait_until("logged into live radovid ladder server", |h| {
+        h.presenter.last_coordinator_answer() == Some((login, Ok(())))
+            && h.presenter.coordinator_me().is_some()
+    });
+
+    click_radovid_panel(&mut host, &["TopBarLearn"], 20);
+    host.wait_until("solo mid humans rows and valid avatar arrive", |h| {
+        panel_text(h.presenter.client(), &["LadderRow0"])
+            .get(1)
+            .is_some_and(|name| name == "Valkyrie")
+            && panel_avatar_bound(h.presenter.client(), &["LadderRow0"])
+    });
+    let hostile_placeholder = !panel_avatar_bound(host.presenter.client(), &["LadderRow1"]);
+    let own_rank = panel_text(host.presenter.client(), &["LadderOwnRow"])
+        .first()
+        .cloned();
+    drop(
+        server
+            .hub
+            .lock()
+            .expect("hub")
+            .coordinator
+            .take_avatar_queries(),
+    );
+
+    click_radovid_panel(&mut host, &["LadderRow0"], 2);
+    host.wait_until("player card shows both rated modes", |h| {
+        let text = panel_text(h.presenter.client(), &["PlayerCardHost"]);
+        panel_visible(h.presenter.client(), &["PlayerCardHost"])
+            && text.iter().any(|s| s == "2520")
+            && text.iter().any(|s| s == "2380")
+    });
+    let card_avatar = panel_avatar_bound(host.presenter.client(), &["PlayerCardHost"]);
+    send_key(host.presenter.client_mut(), &mut host.clock, "Escape", true);
+    send_key(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        "Escape",
+        false,
+    );
+    host.step();
+    let card_closed = !panel_visible(host.presenter.client(), &["PlayerCardHost"]);
+
+    click_radovid_panel(&mut host, &["LadderMode1"], 1);
+    click_radovid_panel(&mut host, &["BotsTab"], 1);
+    type_into(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        "LadderSearch",
+        "Alpha",
+    );
+    let _ = host.tick(200_000_000);
+    host.wait_until("bot leaderboard filtered by prefix", |h| {
+        panel_text(h.presenter.client(), &["LadderRow0"])
+            .get(1)
+            .is_some_and(|name| name == "AlphaBot")
+    });
+    type_into(
+        host.presenter.client_mut(),
+        &mut host.clock,
+        "LadderSearch",
+        "",
+    );
+    click_radovid_panel(&mut host, &["HumansTab"], 1);
+    click_radovid_panel(&mut host, &["LadderMode0"], 1);
+    host.wait_until(
+        "revisit sends conditional cached versions for valid and hostile peers",
+        |_| {
+            let qs = server
+                .hub
+                .lock()
+                .expect("hub")
+                .coordinator
+                .peek_avatar_queries();
+            qs.iter().any(|batch| {
+                batch.contains(&(valk, Some(valk_v1)))
+                    && batch.contains(&(glitch, Some(glitch_bad)))
+            })
+        },
+    );
+    drop(
+        server
+            .hub
+            .lock()
+            .expect("hub")
+            .coordinator
+            .take_avatar_queries(),
+    );
+
+    let trailing_garbage_placeholder =
+        verify_radovid_avatar_updates_and_own_avatar(&server, &mut host, valk, glitch, valk_v1);
+    expect(
+        (
+            hostile_placeholder,
+            own_rank.as_deref(),
+            card_avatar,
+            card_closed,
+            trailing_garbage_placeholder,
+        ),
+        Expected::contract(
+            "real radovid v27 ladder, player card, conditional avatars, peer update/remove, hostile resilience, and own avatar roundtrip succeed",
+            (true, Some("#3"), true, true, true),
+        ),
+    );
 }
