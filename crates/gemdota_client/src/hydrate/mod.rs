@@ -191,12 +191,14 @@ pub struct Hydrated {
     pub hud_images_all_resolved: bool,
     pub boot_loading_hydrated: bool,
     pub dashboard_hydrated: bool,
+    pub ready_check_hydrated: bool,
     pub settings_hydrated: bool,
     pub selection_hydrated: bool,
     pub hud_attempt_version: Option<u64>,
     pub world_bars_attempt_version: Option<u64>,
     pub boot_loading_attempt_version: Option<u64>,
     pub dashboard_attempt_version: Option<u64>,
+    pub ready_check_attempt_version: Option<u64>,
     pub settings_attempt_version: Option<u64>,
     pub selection_attempt_version: Option<u64>,
     pub audio_hydrated: bool,
@@ -1735,6 +1737,13 @@ pub struct BuiltSettings {
     pub image_links: BTreeMap<String, Link<Texture>>,
 }
 
+/// Mounted Panorama `ReadyCheck` modal plus its resolved stock image links.
+pub struct BuiltReadyCheck {
+    pub ready_check: gemdota_ui::menu::ReadyCheck,
+    pub locale: Arc<Locale>,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
 /// Mounted Panorama `SelectionScreen` plus its resolved portrait and stock image links.
 pub struct BuiltSelection {
     pub selection: SelectionScreen,
@@ -2305,6 +2314,73 @@ pub fn build_settings_with_shared(
     );
     Some(Some(BuiltSettings {
         settings,
+        locale: Arc::clone(&shared.locale),
+        image_links,
+    }))
+}
+
+/// Mount stock `ReadyCheck` modal reusing pre-parsed `PanoramaShared`.
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
+/// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
+pub fn build_ready_check_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    shared: &PanoramaShared,
+    viewport: [u32; 2],
+    at: Instant,
+    errors: &mut HydrationErrors,
+) -> Option<Option<BuiltReadyCheck>> {
+    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
+    let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    if shared.index.path("PopupLobbyPassword").is_err() {
+        return Some(None);
+    }
+    let saw_pending = Cell::new(false);
+    let stock = Stock::new(
+        DocumentId::new(6).expect("nonzero doc id"),
+        vp,
+        ui_time,
+        &shared.index,
+        Arc::clone(&shared.fonts),
+        Arc::clone(&shared.locale),
+        |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
+    )
+    .with_cache(&shared.stock_cache);
+    let mut ready_check = match gemdota_ui::menu::ReadyCheck::mount(stock) {
+        Ok(rc) => rc,
+        Err(_) => {
+            if saw_pending.get() {
+                return None;
+            }
+            errors.menu_layout = errors.menu_layout.saturating_add(1);
+            return Some(None);
+        }
+    };
+    if saw_pending.get() {
+        return None;
+    }
+    let list = ready_check.ui.draw_list();
+    if draw_list_has_pending_stock_images(pack, assets, &list, Some(shared)) {
+        return None;
+    }
+    let sizes_changed =
+        register_ui_stock_image_sizes(pack, assets, &mut ready_check.ui, Some(shared));
+    let list = if sizes_changed {
+        ready_check.ui.draw_list()
+    } else {
+        list
+    };
+    let mut image_links = BTreeMap::new();
+    collect_stock_image_links(
+        pack,
+        assets,
+        &list,
+        &mut image_links,
+        Some(&mut ready_check.ui),
+        Some(shared),
+    );
+    Some(Some(BuiltReadyCheck {
+        ready_check,
         locale: Arc::clone(&shared.locale),
         image_links,
     }))

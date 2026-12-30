@@ -5,6 +5,7 @@ mod launch;
 use dotaoss_client_sdk::{DEFAULT_IO_TIMEOUT, Link, Redial, Transport};
 use gemdota_native::{
     NativeDevice,
+    coordinator::CoordinatorSockets,
     file_dialog::{Asked, FileDialog},
     link::{Farewells, ServerLink},
     loader::{
@@ -12,14 +13,14 @@ use gemdota_native::{
         spawn_picture_read, spawn_recordings_scan,
     },
     recording::RecordingLoad,
-    seat_file::{AccountsFile, KeptAccounts, SeatFile},
+    seat_file::{AccountsFile, KeptAccounts, KeptSessions, SeatFile, SessionsFile},
 };
 use gemdota_present::api::{
-    AllyClick, Batching, Clock, Connector, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Descriptor,
-    GameTransport, Gesture, HeldSeat, HeroId, HostCommand, HostEvent, HostTime, Input,
-    Instant as EngineInstant, LinkEnd, LocalMoment, LocalRecordings, Match, MenuCapabilities,
-    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, TransitionState, Unavailable,
-    account_service_descriptor,
+    AllyClick, BUILD_FINGERPRINT, Batching, Clock, Connector, CursorKind,
+    DEFAULT_SHADER_PRECOMPILE_BATCH, GameTransport, Gesture, HeldSeat, HeroId, HostCommand,
+    HostEvent, HostTime, Input, Instant as EngineInstant, LocalMoment, LocalRecordings, Match,
+    MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
+    TransitionState,
     gpu::{self, SurfaceState},
     plain_server, present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
@@ -29,16 +30,38 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::{Arc, mpsc},
+    task::{Wake, Waker},
     time::{Duration, Instant},
 };
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{ModifiersState, PhysicalKey},
     window::{CursorGrabMode, CursorIcon, CustomCursor, Fullscreen, Window, WindowId},
 };
+
+/// User event posted by background coordinator threads so minimised or unfocused windows still
+/// process incoming match offers promptly.
+#[derive(Clone, Copy, Debug)]
+struct CoordinatorWake;
+
+struct CoordinatorWaker(EventLoopProxy<CoordinatorWake>);
+
+impl Wake for CoordinatorWaker {
+    fn wake(self: Arc<Self>) {
+        if let Err(err) = self.0.send_event(CoordinatorWake) {
+            tracing::trace!(%err, "coordinator wake dropped after event loop exit");
+        }
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if let Err(err) = self.0.send_event(CoordinatorWake) {
+            tracing::trace!(%err, "coordinator wake dropped after event loop exit");
+        }
+    }
+}
 
 use launch::{Launch, Opening, WindowOptions};
 
@@ -102,8 +125,10 @@ struct WindowHost {
     clock: Clock<HostTime>,
     presenter: Presenter,
     link: ServerLink,
+    coordinators: CoordinatorSockets,
     seat_file: Option<SeatFile>,
     accounts_file: Option<AccountsFile>,
+    sessions_file: Option<SessionsFile>,
     farewells: Farewells,
     audio: Option<NativeDevice>,
     window: Option<Arc<Window>>,
@@ -173,9 +198,16 @@ impl WindowHost {
         self.link.sync(&mut self.presenter, now);
     }
 
+    fn sync_coordinators(&mut self) {
+        let (origin, clock) = (self.origin, &mut self.clock);
+        let now = || engine_now(origin, clock);
+        self.coordinators.sync(&mut self.presenter, now);
+    }
+
     fn flush_link(&mut self) {
         let at = self.now();
         self.link.flush(&mut self.presenter, at);
+        self.coordinators.flush(&mut self.presenter);
     }
 
     /// Keep the seat of a match that goes on for the next time the game is started.
@@ -525,18 +557,18 @@ impl WindowHost {
                         file.keep(Some(KeptAccounts(text)));
                     }
                 }
-                // No coordinator transport is linked into this build yet.
-                HostCommand::Dial { link, dial } => {
-                    tracing::warn!(%link, url = %dial.url, "no coordinator transport in this build");
-                    let at = self.now();
-                    if let Err(err) =
-                        self.presenter
-                            .on_coordinator_closed(at, link, LinkEnd::Unreachable)
-                    {
-                        tracing::warn!(error = %err, "coordinator closed error");
+                HostCommand::KeepSessions(text) => {
+                    if let Some(file) = &self.sessions_file {
+                        file.keep(text.map(KeptSessions));
                     }
                 }
-                HostCommand::HangUp(_) => {}
+                HostCommand::Dial { link, dial } => {
+                    self.coordinators.dial(link, dial);
+                    self.coordinators.flush(&mut self.presenter);
+                }
+                HostCommand::HangUp(link) => {
+                    self.coordinators.hang_up(link);
+                }
             }
         }
     }
@@ -559,7 +591,16 @@ impl WindowHost {
     }
 }
 
-impl ApplicationHandler for WindowHost {
+impl ApplicationHandler<CoordinatorWake> for WindowHost {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: CoordinatorWake) {
+        self.sync_coordinators();
+        self.process_host_commands(event_loop);
+        self.coordinators.flush(&mut self.presenter);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -780,6 +821,7 @@ impl ApplicationHandler for WindowHost {
                     tracing::warn!(error = %err, "audio forecast error");
                 }
                 self.sync_link();
+                self.sync_coordinators();
                 self.poll_recording();
                 self.poll_pending_recordings_scan();
                 self.poll_file_dialog();
@@ -853,11 +895,17 @@ impl ApplicationHandler for WindowHost {
     }
 }
 
+/// Initialized presenter and persisted state files ready for `WindowHost`.
+struct OpenedPresenter {
+    presenter: Presenter,
+    link: ServerLink,
+    demo_hero: Option<HeroId>,
+    accounts_file: Option<AccountsFile>,
+    sessions_file: Option<SessionsFile>,
+}
+
 /// What a window shows first, before it is there.
-fn open_presenter(
-    options: WindowOptions,
-    start: EngineInstant,
-) -> io::Result<(Presenter, ServerLink, Option<HeroId>, Option<AccountsFile>)> {
+fn open_presenter(options: WindowOptions, start: EngineInstant) -> io::Result<OpenedPresenter> {
     let mut target = options.server.map(|address| (address, None));
     let mut link = ServerLink::default();
     let mut demo_hero = None;
@@ -886,14 +934,17 @@ fn open_presenter(
             session
         }
     };
-    let coordinators: Vec<Box<dyn Connector>> =
-        vec![plain_server(), Box::new(Unavailable(&RADOVID_PLACEHOLDER))];
+    let coordinators: Vec<Box<dyn Connector>> = vec![
+        plain_server(),
+        gemdota_radovid::connector(BUILD_FINGERPRINT),
+    ];
     let mut presenter = Presenter::with_coordinators(session, start, INITIAL_SIZE, coordinators);
     presenter.set_menu_capabilities(MenuCapabilities {
         game_transports: DIALABLE_GAME_TRANSPORTS,
         ..MenuCapabilities::default()
     });
     let accounts_file = open_accounts_file(&mut presenter);
+    let sessions_file = open_sessions_file(&mut presenter);
     // What the command line says goes before what was kept.
     if let Some((address, name)) = target {
         let known = || presenter.client().accounts().profile().nickname.clone();
@@ -905,16 +956,19 @@ fn open_presenter(
             .select_keymap(&template)
             .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
     }
-    Ok((presenter, link, demo_hero, accounts_file))
+    Ok(OpenedPresenter {
+        presenter,
+        link,
+        demo_hero,
+        accounts_file,
+        sessions_file,
+    })
 }
 
-/// Game-server transports currently dialable by `gemdota_native`.
-/// Native `tls://` and `dotaoss_client_sdk/websocket` (`wss://`, `ws://`) support will extend
-/// this list once those transports are linked into the native host.
-const DIALABLE_GAME_TRANSPORTS: &[GameTransport] = &[GameTransport::Tcp];
-
-/// Recognized account-service descriptor backed by [`Unavailable`] until linked.
-static RADOVID_PLACEHOLDER: Descriptor = account_service_descriptor("radovid");
+/// Game-server transports dialable by `gemdota_native` via `dotaoss_client_sdk`
+/// (`transport` + `websocket`: `wss://` for remote matches, `tcp://` and `ws://` for loopback).
+const DIALABLE_GAME_TRANSPORTS: &[GameTransport] =
+    &[GameTransport::Wss, GameTransport::Tcp, GameTransport::Ws];
 
 /// Go on with the services and the profiles that the process before this one kept.
 fn open_accounts_file(presenter: &mut Presenter) -> Option<AccountsFile> {
@@ -925,6 +979,19 @@ fn open_accounts_file(presenter: &mut Presenter) -> Option<AccountsFile> {
         && !presenter.restore_accounts(&text)
     {
         file.set_aside();
+    }
+    Some(file)
+}
+
+/// Restores private `0600` coordinator session tokens kept by the previous process.
+fn open_sessions_file(presenter: &mut Presenter) -> Option<SessionsFile> {
+    let opened = SessionsFile::open(SessionsFile::usual_path()?);
+    let opened = opened.inspect_err(|err| tracing::warn!(error = %err, "sessions are not kept"));
+    let (file, kept) = opened.ok()?;
+    if let Some(KeptSessions(text)) = kept
+        && !presenter.restore_sessions(text.expose())
+    {
+        file.keep(None);
     }
     Some(file)
 }
@@ -970,17 +1037,31 @@ fn run() -> io::Result<()> {
     let recordings_dir = options.recordings_dir.clone();
     let local_server = options.local_server.clone();
     let windowed = options.windowed;
-    let (mut presenter, link, initial_demo_hero, accounts_file) = open_presenter(options, start)?;
+    let OpenedPresenter {
+        mut presenter,
+        link,
+        demo_hero: initial_demo_hero,
+        accounts_file,
+        sessions_file,
+    } = open_presenter(options, start)?;
     presenter.set_local_clock(local_time);
     let seat_file = open_seat_file(&mut presenter);
-    let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
+    let event_loop = EventLoop::<CoordinatorWake>::with_user_event()
+        .build()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut coordinators = CoordinatorSockets::default();
+    coordinators.set_waker(Waker::from(Arc::new(CoordinatorWaker(
+        event_loop.create_proxy(),
+    ))));
     let mut host = WindowHost {
         origin,
         clock,
         presenter,
         link,
+        coordinators,
         seat_file,
         accounts_file,
+        sessions_file,
         farewells: Farewells::default(),
         audio: None,
         window: None,

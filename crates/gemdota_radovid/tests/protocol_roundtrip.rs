@@ -1281,6 +1281,26 @@ fn fixture_drives_accounts_and_two_player_matchmaking_via_desk() {
 
     desk_a.turn_to(at, target_a, None);
     desk_b.turn_to(at, target_b, None);
+    // Unauthenticated account services stay Idle until the first command demands a dial.
+    assert_eq!(desk_a.next_errand(), None);
+    assert_eq!(desk_b.next_errand(), None);
+
+    desk_a.ask(
+        at,
+        Command::Register {
+            login: "alice".into(),
+            password: Secret::new("password123".into()),
+            nickname: "Alice".into(),
+        },
+    );
+    desk_b.ask(
+        at,
+        Command::Register {
+            login: "bob_two".into(),
+            password: Secret::new("password456".into()),
+            nickname: "BobTwo".into(),
+        },
+    );
 
     let link_a = match desk_a.next_errand().expect("dial a") {
         gemdota_coordinator::Errand::Dial { link, .. } => link,
@@ -1356,30 +1376,6 @@ fn fixture_drives_accounts_and_two_player_matchmaking_via_desk() {
         events_b
             .iter()
             .any(|e| matches!(e.event, Event::Welcome { .. }))
-    );
-
-    desk_a.ask(
-        at,
-        Command::Register {
-            login: "alice".into(),
-            password: Secret::new("password123".into()),
-            nickname: "Alice".into(),
-        },
-    );
-    desk_b.ask(
-        at,
-        Command::Register {
-            login: "bob_two".into(),
-            password: Secret::new("password456".into()),
-            nickname: "BobTwo".into(),
-        },
-    );
-    pump(
-        &mut server,
-        &mut desk_a,
-        &mut desk_b,
-        &mut events_a,
-        &mut events_b,
     );
     assert!(
         events_a

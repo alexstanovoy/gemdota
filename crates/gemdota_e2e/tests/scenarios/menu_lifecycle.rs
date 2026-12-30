@@ -21,7 +21,7 @@ use gemdota_testkit::{
 };
 use gemdota_ui::{
     DocumentId, Pointer, PointerEvent, UiTime, Viewport,
-    menu::{Dashboard, Settings},
+    menu::{Dashboard, ReadyCheck, Settings},
 };
 use std::collections::BTreeMap;
 
@@ -91,6 +91,7 @@ pub(super) fn mount_stock_menu_and_hud(
         .expect("mount stock SelectionScreen");
     let hud = gemdota_ui::hud::Hud::with_history(stock(doc_base + 3), 6, &[], 8)
         .expect("mount stock Hud");
+    let ready_check = ReadyCheck::mount(stock(doc_base + 4)).expect("mount stock ReadyCheck");
     client
         .mount_hud(
             gemdota_engine::api::MatchHud::new(hud),
@@ -102,6 +103,9 @@ pub(super) fn mount_stock_menu_and_hud(
     client
         .mount_dashboard(dash, BTreeMap::new())
         .expect("attach Dashboard");
+    client
+        .mount_ready_check(ready_check, BTreeMap::new())
+        .expect("attach ReadyCheck");
     client
         .mount_selection(selection, BTreeMap::new())
         .expect("attach SelectionScreen");

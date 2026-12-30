@@ -34,8 +34,8 @@ pub mod world_overlay;
 pub use gemdota_audio::AudioGains;
 pub use gemdota_coordinator::{
     AccountRules, Command as CoordinatorCommand, Connector, Coordinator, Descriptor, Dial,
-    Features, GameAddress, GameEndpoint, GameTransport, LinkEnd, LinkId, Secret, TextRule,
-    Unavailable,
+    FaultKind, Features, GameAddress, GameEndpoint, GameTransport, LinkEnd, LinkId, Me, Offer,
+    RequestId, Secret, TextRule, Unavailable, is_loopback_address,
 };
 pub use input::{HostEvent, Modifiers, TransportStatus};
 pub use menu::{
@@ -43,6 +43,7 @@ pub use menu::{
     MenuCapabilities, PresentModeSetting, Search,
     accounts::{Accounts, MAX_KEPT_BYTES, PLAIN_SERVER, account_service_descriptor, plain_server},
     avatar::{Avatar, MAX_PICTURE_BYTES},
+    sessions::MAX_SESSIONS_BYTES,
 };
 pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 
@@ -205,6 +206,7 @@ enum ActiveSurface {
     None,
     BootLoading,
     Dashboard,
+    ReadyCheck,
     Settings,
     ModalOverDashboard,
     ModalOverSelection,
@@ -407,6 +409,7 @@ pub struct Client {
     world_overlay: world_overlay::WorldOverlayStage,
     menu: menu::MenuStage,
     modal_surface: Option<hud::UiSurface>,
+    last_modal_is_ready_check: bool,
     last_active_surface: ActiveSurface,
     last_ready_surface: ActiveSurface,
     cast: cast::Cast,
@@ -546,6 +549,7 @@ impl Client {
             world_overlay: world_overlay::WorldOverlayStage::default(),
             menu: menu::MenuStage::new(connectors),
             modal_surface: None,
+            last_modal_is_ready_check: false,
             last_active_surface: ActiveSurface::None,
             last_ready_surface: ActiveSurface::None,
             cast: cast::Cast::default(),
@@ -796,6 +800,7 @@ impl Client {
             self.hydrated.world_bars_attempt_version = None;
             self.hydrated.boot_loading_attempt_version = None;
             self.hydrated.dashboard_attempt_version = None;
+            self.hydrated.ready_check_attempt_version = None;
             self.hydrated.settings_attempt_version = None;
             self.hydrated.selection_attempt_version = None;
             self.invalidate_shard_plan_cache();
@@ -1686,6 +1691,7 @@ impl Client {
         let want_hud = in_match || preparing_hud_ready;
         let want_selection = phase == Phase::Selecting;
         let want_dashboard = self.menu.shows_dashboard(phase);
+        let want_ready_check = want_dashboard || want_hud || self.menu.pending_offer().is_some();
         let want_fx = in_match || preparing_fx_ready;
         let want_fallback_fonts =
             self.hydrated.fallback_fonts_requested && !self.hydrated.fallback_fonts_applied;
@@ -1729,6 +1735,10 @@ impl Client {
             && !self.hydrated.dashboard_hydrated
             && !self.menu.has_dashboard()
             && self.hydrated.dashboard_attempt_version != Some(version);
+        let need_ready_check = want_ready_check
+            && !self.hydrated.ready_check_hydrated
+            && !self.menu.has_ready_check()
+            && self.hydrated.ready_check_attempt_version != Some(version);
         let need_settings = want_settings
             && ((!self.hydrated.settings_hydrated && !self.menu.has_settings())
                 || self.menu.settings_needs_remount())
@@ -1759,6 +1769,7 @@ impl Client {
             && !need_world_overlay
             && !need_boot_loading
             && !need_dashboard
+            && !need_ready_check
             && !need_settings
             && !need_selection
             && !need_compiled_audio
@@ -1849,7 +1860,11 @@ impl Client {
 
         // 2. Stock Panorama screens mounted on demand for the active phase/modal.
         let mut hud_mounted = false;
-        let need_any_menu = need_boot_loading || need_dashboard || need_settings || need_selection;
+        let need_any_menu = need_boot_loading
+            || need_dashboard
+            || need_ready_check
+            || need_settings
+            || need_selection;
         let panorama_shared = if (need_hud
             || need_world_overlay
             || need_any_menu
@@ -1880,6 +1895,9 @@ impl Client {
                                 self.boot_error = Some(msg.clone());
                                 self.menu.report_host_error(msg);
                             }
+                        }
+                        if need_ready_check {
+                            self.hydrated.ready_check_hydrated = true;
                         }
                         if need_settings {
                             self.hydrated.settings_hydrated = true;
@@ -1912,6 +1930,9 @@ impl Client {
                         self.boot_error = Some(msg.clone());
                         self.menu.report_host_error(msg);
                     }
+                }
+                if need_ready_check {
+                    self.hydrated.ready_check_hydrated = true;
                 }
                 if need_settings {
                     self.hydrated.settings_hydrated = true;
@@ -2318,6 +2339,53 @@ impl Client {
                     }
                 }
             }
+            if need_ready_check {
+                match hydrate::build_ready_check_with_shared(
+                    pack,
+                    assets,
+                    shared,
+                    self.viewport,
+                    at,
+                    &mut self.hydrated.errors,
+                ) {
+                    Some(Some(built)) => {
+                        self.hydrated.hud_image_links.extend(built.image_links);
+                        self.hydrated.bump_hud_links_rev();
+                        let (_, regions) = hydrate::register_overlay_textures(
+                            &mut self.overlay_pages,
+                            pack,
+                            assets,
+                            &[],
+                            &self.hydrated.hud_image_links,
+                        );
+                        self.menu.set_locale(built.locale);
+                        if self
+                            .menu
+                            .mount_ready_check(built.ready_check, regions)
+                            .is_ok()
+                        {
+                            menu_mounted = true;
+                            menu_regions_updated = true;
+                        } else {
+                            self.hydrated.errors.menu_layout =
+                                self.hydrated.errors.menu_layout.saturating_add(1);
+                        }
+                        self.hydrated.ready_check_hydrated = true;
+                    }
+                    Some(None) => {
+                        let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                        if !newly_pending && blocking_shards_resolved {
+                            self.hydrated.ready_check_hydrated = true;
+                        } else {
+                            self.hydrated.ready_check_attempt_version = Some(version);
+                        }
+                    }
+                    None => {
+                        let _ = drain_pending_ui(shared, &mut self.hydrated);
+                        self.hydrated.ready_check_attempt_version = Some(version);
+                    }
+                }
+            }
             if need_settings {
                 match hydrate::build_settings_with_shared(
                     pack,
@@ -2635,6 +2703,7 @@ impl Client {
             }
             if !menu_mounted
                 && (self.menu.has_dashboard()
+                    || self.menu.has_ready_check()
                     || self.menu.has_selection()
                     || self.menu.has_settings())
             {
@@ -2859,6 +2928,9 @@ impl Client {
                 .modal_surface
                 .as_ref()
                 .map(|s| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            ActiveSurface::ReadyCheck => self
+                .menu
+                .surface_glyph_atlas_stats(menu::MenuSurfaceKind::ReadyCheck),
             ActiveSurface::Settings => self
                 .menu
                 .surface_glyph_atlas_stats(menu::MenuSurfaceKind::Settings),
@@ -2942,6 +3014,9 @@ impl Client {
             ActiveSurface::ModalOverDashboard
             | ActiveSurface::ModalOverSelection
             | ActiveSurface::ModalOverHud => self.modal_surface.as_ref().map(|s| &s.publication),
+            ActiveSurface::ReadyCheck => self
+                .menu
+                .surface_publication(menu::MenuSurfaceKind::ReadyCheck),
             ActiveSurface::Settings => self
                 .menu
                 .surface_publication(menu::MenuSurfaceKind::Settings),
@@ -2970,6 +3045,9 @@ impl Client {
                 .modal_surface
                 .as_ref()
                 .is_some_and(hud::UiSurface::last_refresh_was_fresh_baseline),
+            ActiveSurface::ReadyCheck => self
+                .menu
+                .surface_fresh_atlas_baseline(menu::MenuSurfaceKind::ReadyCheck),
             ActiveSurface::Settings => self
                 .menu
                 .surface_fresh_atlas_baseline(menu::MenuSurfaceKind::Settings),
@@ -2997,6 +3075,10 @@ impl Client {
                 .modal_surface
                 .as_ref()
                 .map_or(fallback, hud::UiSurface::glyph_atlas_side),
+            ActiveSurface::ReadyCheck => self
+                .menu
+                .surface_glyph_atlas_side(menu::MenuSurfaceKind::ReadyCheck)
+                .unwrap_or(fallback),
             ActiveSurface::Settings => self
                 .menu
                 .surface_glyph_atlas_side(menu::MenuSurfaceKind::Settings)
@@ -3103,7 +3185,7 @@ impl Client {
     /// Underlying base UI behind an open modal overlay (Dashboard, SelectionScreen, or MatchHud).
     #[must_use]
     pub fn base_ui(&self) -> Option<&gemdota_ui::Ui> {
-        if !self.menu.settings_open() {
+        if !self.menu.shows_ready_check() && !self.menu.settings_open() {
             return None;
         }
         let phase = self.phase();
@@ -3304,6 +3386,7 @@ impl Client {
     pub fn leave_to_dashboard(&mut self, at: Instant) {
         self.camera.clear_edge_pan(at);
         self.marquee = None;
+        self.menu.clear_awaiting_match_start();
         self.menu.set_dashboard_over_match(false);
         if self.session.is_network() && self.phase() != Phase::Offline {
             self.menu.hang_up();
@@ -3320,6 +3403,56 @@ impl Client {
     /// Go on with the services and the profiles that were kept, unless the text is damaged.
     pub fn restore_accounts(&mut self, text: &str) -> bool {
         self.menu.restore_accounts(text)
+    }
+
+    /// Restores persisted private coordinator session tokens unless the text is damaged.
+    pub fn restore_sessions(&mut self, text: &str) -> bool {
+        self.menu.restore_sessions(text)
+    }
+
+    /// Returns the currently authenticated coordinator account on the primary target, if any.
+    #[must_use]
+    pub fn coordinator_me(&self) -> Option<&Me> {
+        self.menu.coordinator_me()
+    }
+
+    /// Returns the active match ready-check offer on the primary target, if any.
+    #[must_use]
+    pub fn pending_offer(&self) -> Option<Offer> {
+        self.menu.pending_offer()
+    }
+
+    /// Returns the most recent coordinator request completion `(RequestId, Ok(()) | Err(FaultKind))`.
+    #[must_use]
+    pub fn last_coordinator_answer(&self) -> Option<(RequestId, Result<(), FaultKind>)> {
+        self.menu.last_coordinator_answer()
+    }
+
+    /// Whether a live network match or lobby connection is currently active.
+    fn is_in_active_network_match(&self) -> bool {
+        self.session.is_network()
+            && matches!(
+                self.phase(),
+                Phase::Connecting
+                    | Phase::Lobby
+                    | Phase::Selecting
+                    | Phase::Starting
+                    | Phase::Playing
+            )
+    }
+
+    /// Submits a coordinator command on the active primary target and applies any immediate outcome.
+    pub fn coordinator_ask(
+        &mut self,
+        at: Instant,
+        command: CoordinatorCommand,
+    ) -> Result<RequestId, ClientError> {
+        let in_network = self.is_in_active_network_match();
+        let (request, outcome) = self
+            .menu
+            .coordinator_ask(at, self.phase(), in_network, command);
+        self.apply_dashboard_outcome(at, outcome)?;
+        Ok(request)
     }
 
     #[must_use]
@@ -3356,7 +3489,10 @@ impl Client {
         link: LinkId,
         bytes: &[u8],
     ) -> Result<(), ClientError> {
-        let outcome = self.menu.on_coordinator_message(at, link, bytes);
+        let in_network = self.is_in_active_network_match();
+        let outcome = self
+            .menu
+            .on_coordinator_message(at, link, bytes, in_network);
         self.apply_dashboard_outcome(at, outcome)
     }
 
@@ -3367,7 +3503,8 @@ impl Client {
         link: LinkId,
         why: LinkEnd,
     ) -> Result<(), ClientError> {
-        let outcome = self.menu.on_coordinator_closed(at, link, why);
+        let in_network = self.is_in_active_network_match();
+        let outcome = self.menu.on_coordinator_closed(at, link, why, in_network);
         self.apply_dashboard_outcome(at, outcome)
     }
 
@@ -3423,11 +3560,55 @@ impl Client {
         Ok(self.session.dial_again(at)?)
     }
 
-    /// Let go of what the pointer holds in the match, for a screen that opens over it and has the
-    /// pointer from now on.
+    /// Let go of what the pointer and held match keys hold in the match, for a screen or modal
+    /// that opens over it and takes input from now on.
     fn let_go_of_match(&mut self, at: Instant) {
+        if self.pan_keys != [false; 4] {
+            self.pan_keys = [false; 4];
+            self.camera.set_key_pan(at, [0, 0]);
+        }
+        self.let_go_of_hero(at);
+        if self.hud.scores_open() {
+            self.hud.show_scores(false);
+        }
+        self.router.cancel();
         if self.on_pointer_lost(at, Pointer::Mouse).is_err() {
             self.input_errors = self.input_errors.saturating_add(1);
+        }
+    }
+
+    /// Release any held match camera-pan, hero-follow, or scoreboard state for a key-up event
+    /// received while a blocking modal (such as the match ready check) is open.
+    fn release_match_key_up(&mut self, at: Instant, code: &str, modifiers: Modifiers) {
+        let snap = self.session.snapshot(at);
+        let auth = snap.authority;
+        let pan_slot =
+            input::pan_key_slot(code, modifiers, auth, self.router.keys()).or_else(|| {
+                input::pan_key_slot(code, Modifiers::default(), auth, self.router.keys())
+                    .filter(|&slot| self.pan_keys[slot])
+            });
+        if let Some(slot) = pan_slot {
+            self.pan_keys[slot] = false;
+            let dx = i8::from(self.pan_keys[1]) - i8::from(self.pan_keys[0]);
+            let dy = i8::from(self.pan_keys[2]) - i8::from(self.pan_keys[3]);
+            self.camera.set_key_pan(at, [dx, dy]);
+            return;
+        }
+        if let Some(chord) =
+            Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
+        {
+            if let KeyRoute::Scoreboard(show) = self.router.key_up(chord) {
+                self.hud.show_scores(show);
+            }
+            if self.router.keys().lookup(chord) == Some(gemdota_engine::api::Hotkey::SelectHero)
+                && self.camera.following()
+            {
+                let hero_pos = auth
+                    .seat
+                    .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
+                    .map(|h| h.position());
+                self.camera.set_follow(at, false, hero_pos);
+            }
         }
     }
 
@@ -4049,6 +4230,27 @@ impl Client {
         Ok(())
     }
 
+    pub fn mount_ready_check(
+        &mut self,
+        ready_check: gemdota_ui::menu::ReadyCheck,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        self.menu.mount_ready_check(ready_check, regions)?;
+        self.bump_scene_revision();
+        Ok(())
+    }
+
+    pub fn mount_settings(
+        &mut self,
+        settings: gemdota_ui::menu::Settings,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        self.menu
+            .mount_settings(settings, Vec::new(), Vec::new(), regions)?;
+        self.bump_scene_revision();
+        Ok(())
+    }
+
     pub fn mount_selection(
         &mut self,
         screen: SelectionScreen,
@@ -4320,6 +4522,9 @@ impl Client {
     }
 
     fn wheel(&mut self, at: Instant, steps: i32) -> Result<(), ClientError> {
+        if self.menu.shows_ready_check() {
+            return Ok(());
+        }
         if self.menu.settings_open() {
             if !self.menu.on_settings_wheel(steps)? {
                 self.turn_wheel(at, steps)?;
@@ -4511,6 +4716,12 @@ impl Client {
         if down {
             self.flush_pending_scrub_seek(at)?;
         }
+        if self.menu.shows_ready_check() {
+            if !down {
+                self.release_match_key_up(at, code, modifiers);
+            }
+            return Ok(true);
+        }
         if self.menu.settings_open() && down && repeat && code == "Escape" {
             return Ok(true);
         }
@@ -4526,6 +4737,8 @@ impl Client {
             return Ok(true);
         }
         let asked_server = self.menu.asks_typed_server(self.phase());
+        self.menu
+            .set_in_network_match(self.is_in_active_network_match());
         if self
             .menu
             .on_dashboard_key(self.phase(), code, modifiers, down)
@@ -4941,6 +5154,7 @@ impl Client {
         let phase = self.phase();
         matches!(phase, Phase::Playing | Phase::Ended(_))
             && self.shaders_ready()
+            && !self.menu.shows_ready_check()
             && !self.menu.settings_open()
             && !self.settings_requested
             && !self.menu.shows_dashboard(phase)
@@ -4963,6 +5177,16 @@ impl Client {
         ];
         if self.boot_shader_loading_active() {
             self.camera.clear_edge_pan(at);
+            return Ok(None);
+        }
+        if self.menu.shows_ready_check() {
+            self.camera.clear_edge_pan(at);
+            self.menu
+                .set_in_network_match(self.is_in_active_network_match());
+            let outcome = self
+                .menu
+                .on_ready_check_pointer(at, source, gesture, self.cursor)?;
+            self.apply_dashboard_outcome(at, outcome)?;
             return Ok(None);
         }
         if self.menu.settings_open() {
@@ -5003,6 +5227,8 @@ impl Client {
         }
         if self.menu.shows_dashboard(phase) {
             self.camera.clear_edge_pan(at);
+            self.menu
+                .set_in_network_match(self.is_in_active_network_match());
             let outcome =
                 self.menu
                     .on_dashboard_pointer(at, phase, source, gesture, self.cursor)?;
@@ -5468,7 +5694,8 @@ impl Client {
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
         let _span = tracing::trace_span!("replay").entered();
-        let coordinator_outcome = self.menu.step_coordinator(at, self.phase());
+        let in_network = self.is_in_active_network_match();
+        let coordinator_outcome = self.menu.step_coordinator(at, self.phase(), in_network);
         self.apply_dashboard_outcome(at, coordinator_outcome)?;
         // A frame that drew nothing still sounds, so music plays on behind a loading screen.
         if std::mem::replace(&mut self.unsounded, true) {
@@ -5677,7 +5904,7 @@ impl Client {
                         shared_ref,
                     );
                 }
-                if self.menu.settings_open()
+                if (self.menu.shows_ready_check() || self.menu.settings_open())
                     && let Some(base_ui) = self.menu.base_ui_mut(snap.phase)
                 {
                     scene_refs_added |= hydrate::collect_ui_scene_refs(
@@ -5817,6 +6044,24 @@ impl Client {
         at: Instant,
         outcome: menu::DashboardOutcome,
     ) -> Result<(), ClientError> {
+        if self.menu.pending_offer().is_some() && !self.menu.has_ready_check() {
+            self.hydrate_pack_inner(at);
+        }
+        if self.menu.shows_ready_check()
+            && matches!(
+                self.phase(),
+                Phase::Starting | Phase::Playing | Phase::Ended(_)
+            )
+            && (self.pointer_in_world
+                || self.marquee.is_some()
+                || self.held_portrait.is_some()
+                || self.pan_keys != [false; 4]
+                || self.held_hero_key.is_some()
+                || self.hud.scores_open()
+                || self.router.has_pending_or_learn())
+        {
+            self.let_go_of_match(at);
+        }
         let match_locked = self.menu.dashboard_over_match()
             && matches!(self.phase(), Phase::Starting | Phase::Playing);
         match outcome {
@@ -5847,6 +6092,17 @@ impl Client {
                 seat,
                 replaces_seat,
             } if !match_locked || (replaces_seat && !self.session.is_network()) => {
+                // Coordinator reconnect/resume may re-deliver the active match handoff via
+                // `MyMatches`; ignore it when already connecting to or playing in that exact seat.
+                let active_network_match = self.is_in_active_network_match();
+                if replaces_seat
+                    && active_network_match
+                    && self.menu.held_seat().is_some_and(|held| {
+                        held.address() == seat.address() && held.key() == seat.key()
+                    })
+                {
+                    return Ok(());
+                }
                 if replaces_seat {
                     self.menu.set_dashboard_over_match(false);
                     self.menu.accept_assigned_seat(seat.clone());

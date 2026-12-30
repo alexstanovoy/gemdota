@@ -128,6 +128,7 @@ struct EventOutcome {
     ended_fault: Option<Fault>,
     resume_token: Option<Secret>,
     flush_queued: bool,
+    idle_unauthenticated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +147,8 @@ enum SlotState {
         link: Option<LinkId>,
         opened_at: Duration,
     },
+    /// Account-backed primary slot with no session token; dials on demand on the next command.
+    Idle,
     WaitingReconnect {
         due: Duration,
     },
@@ -173,7 +176,9 @@ impl Slot {
     fn active_link(&self) -> Option<LinkId> {
         match self.state {
             SlotState::Open { link, .. } => link,
-            SlotState::WaitingReconnect { .. } | SlotState::Stopped { .. } => None,
+            SlotState::Idle | SlotState::WaitingReconnect { .. } | SlotState::Stopped { .. } => {
+                None
+            }
         }
     }
 
@@ -197,6 +202,7 @@ impl Slot {
             ended_fault: None,
             resume_token: None,
             flush_queued: false,
+            idle_unauthenticated: false,
         };
         match event {
             Event::Welcome { .. } => {
@@ -258,6 +264,7 @@ impl Slot {
             ended_fault: None,
             resume_token: None,
             flush_queued: false,
+            idle_unauthenticated: false,
         };
         let is_resuming = self.resume_gate == ResumeGate::Resuming(request);
         let is_suppressed = self.suppressed_resume == Some(request);
@@ -290,6 +297,12 @@ impl Slot {
                 Ok(_) => {
                     if kind == Some(PendingKind::EndsSession) {
                         self.session_token = None;
+                        if self.target.kind.account.is_some()
+                            && self.pending.is_empty()
+                            && self.queued.is_empty()
+                        {
+                            out.idle_unauthenticated = true;
+                        }
                     }
                 }
                 Err(fault) => {
@@ -397,7 +410,7 @@ impl Desk {
         }
         self.step_slot(at, SlotRole::Primary);
         if !matches!(command, Command::CancelSearch) {
-            self.reopen_stopped_primary(at);
+            self.ensure_primary_open(at, &command);
         }
         self.submit_on_slot(at, SlotRole::Primary, request, command);
         request
@@ -447,7 +460,9 @@ impl Desk {
             slot.reset_backoff_if_stable(at);
             match &mut slot.state {
                 SlotState::Open { session, .. } => session.receive(bytes),
-                SlotState::WaitingReconnect { .. } | SlotState::Stopped { .. } => return,
+                SlotState::Idle
+                | SlotState::WaitingReconnect { .. }
+                | SlotState::Stopped { .. } => return,
             }
         };
         self.drain_slot_events(at, role);
@@ -481,7 +496,9 @@ impl Desk {
         let slot = self.slot_mut(role).as_mut()?;
         match &mut slot.state {
             SlotState::Open { session, .. } => session.next_outgoing(),
-            SlotState::WaitingReconnect { .. } | SlotState::Stopped { .. } => None,
+            SlotState::Idle | SlotState::WaitingReconnect { .. } | SlotState::Stopped { .. } => {
+                None
+            }
         }
     }
 
@@ -564,12 +581,20 @@ impl Desk {
         session_token: Option<Secret>,
         role: SlotRole,
     ) -> Slot {
-        let (state, resume_gate) = match self.open_session(at, &target) {
-            Ok(state) => {
-                let gate = initial_resume_gate(role, &target, &session_token);
-                (state, gate)
+        let (state, resume_gate) = if role == SlotRole::Primary
+            && target.kind.account.is_some()
+            && session_token.is_none()
+        {
+            // Do not hold or redial an idle unauthenticated connection; dial on demand.
+            (SlotState::Idle, ResumeGate::Ready)
+        } else {
+            match self.open_session(at, &target) {
+                Ok(state) => {
+                    let gate = initial_resume_gate(role, &target, &session_token);
+                    (state, gate)
+                }
+                Err(reason) => (SlotState::Stopped { reason }, ResumeGate::Ready),
             }
-            Err(reason) => (SlotState::Stopped { reason }, ResumeGate::Ready),
         };
         Slot {
             target,
@@ -584,19 +609,32 @@ impl Desk {
         }
     }
 
-    fn reopen_stopped_primary(&mut self, at: Duration) {
+    fn ensure_primary_open(&mut self, at: Duration, command: &Command) {
         let target = match self.primary.as_ref() {
-            Some(slot) if matches!(slot.state, SlotState::Stopped { .. }) => slot.target.clone(),
+            Some(slot)
+                if matches!(
+                    slot.state,
+                    SlotState::Idle
+                        | SlotState::WaitingReconnect { .. }
+                        | SlotState::Stopped { .. }
+                ) =>
+            {
+                slot.target.clone()
+            }
             _ => return,
         };
+        let authenticates = matches!(command, Command::LogIn { .. } | Command::Register { .. });
         match self.open_session(at, &target) {
             Ok(state) => {
                 if let Some(slot) = &mut self.primary {
                     slot.state = state;
                     slot.backoff_attempts = 0;
                     slot.suppressed_resume = None;
-                    slot.resume_gate =
-                        initial_resume_gate(SlotRole::Primary, &slot.target, &slot.session_token);
+                    slot.resume_gate = if authenticates {
+                        ResumeGate::Ready
+                    } else {
+                        initial_resume_gate(SlotRole::Primary, &slot.target, &slot.session_token)
+                    };
                 }
                 self.drain_slot_events(at, SlotRole::Primary);
             }
@@ -707,7 +745,20 @@ impl Desk {
                             }
                         }
                     }
-                    SlotState::WaitingReconnect { .. } => Err(Fault::new(FaultKind::Unreachable)),
+                    SlotState::Idle if matches!(command, Command::CancelSearch) => {
+                        let target = Some(slot.target.clone());
+                        self.push_critical_event(
+                            target,
+                            Event::Answered {
+                                request,
+                                result: Ok(Answer::Done),
+                            },
+                        );
+                        return;
+                    }
+                    SlotState::Idle | SlotState::WaitingReconnect { .. } => {
+                        Err(Fault::new(FaultKind::Unreachable))
+                    }
                     SlotState::Stopped { reason } => Err(reason.clone()),
                 }
             }
@@ -737,7 +788,9 @@ impl Desk {
                 slot.reset_backoff_if_stable(at);
                 match &mut slot.state {
                     SlotState::Open { session, .. } => session.next_event(),
-                    SlotState::WaitingReconnect { .. } | SlotState::Stopped { .. } => return,
+                    SlotState::Idle
+                    | SlotState::WaitingReconnect { .. }
+                    | SlotState::Stopped { .. } => return,
                 }
             };
             let Some(event) = next else {
@@ -776,6 +829,18 @@ impl Desk {
             }
             if let Some(fault) = out.ended_fault {
                 self.handle_slot_failure(at, role, fault, true);
+                return;
+            }
+            if out.idle_unauthenticated && role == SlotRole::Primary {
+                if let Some(slot) = &mut self.primary {
+                    if let Some(link) = slot.active_link() {
+                        self.errands.push_back(Errand::HangUp(link));
+                    }
+                    slot.state = SlotState::Idle;
+                    slot.resume_gate = ResumeGate::Ready;
+                    slot.suppressed_resume = None;
+                    slot.backoff_attempts = 0;
+                }
                 return;
             }
         }
@@ -942,7 +1007,12 @@ const fn pending_kind(command: &Command) -> PendingKind {
 }
 
 fn next_failed_state(at: Duration, slot: &mut Slot, fault: Fault) -> SlotState {
-    if !fault.kind.stops_reconnect() {
+    if fault.kind.stops_reconnect() {
+        SlotState::Stopped { reason: fault }
+    } else if slot.target.kind.account.is_some() && slot.session_token.is_none() {
+        slot.backoff_attempts = 0;
+        SlotState::Idle
+    } else {
         let delay = reconnect_delay(
             slot.backoff_attempts,
             &slot.target.nickname,
@@ -952,8 +1022,6 @@ fn next_failed_state(at: Duration, slot: &mut Slot, fault: Fault) -> SlotState {
         SlotState::WaitingReconnect {
             due: at.saturating_add(delay),
         }
-    } else {
-        SlotState::Stopped { reason: fault }
     }
 }
 
@@ -1232,7 +1300,11 @@ mod tests {
                 }),
                 log: Arc::clone(&log),
             })]);
-            desk.turn_to(Duration::ZERO, target(&SERVICE, "league", "June"), None);
+            desk.turn_to(
+                Duration::ZERO,
+                target(&SERVICE, "league", "June"),
+                Some(Secret::new("tok".into())),
+            );
             let link = match desk.next_errand() {
                 Some(Errand::Dial { link, .. }) => link,
                 other => panic!("{other:?}"),
@@ -1267,11 +1339,33 @@ mod tests {
             }),
             log: Arc::clone(&log),
         })]);
-        desk.turn_to(Duration::ZERO, target(&SERVICE, "league", "June"), None);
+        desk.turn_to(
+            Duration::ZERO,
+            target(&SERVICE, "league", "June"),
+            Some(Secret::new("tok".into())),
+        );
         let link = match desk.next_errand() {
             Some(Errand::Dial { link, .. }) => link,
             other => panic!("{other:?}"),
         };
+        // Complete Welcome -> LoggedIn so commands submit directly instead of queuing behind Resume.
+        {
+            let mut guard = log.lock().expect("lock");
+            guard.events.push_back(Event::Welcome {
+                name: "League".into(),
+                queues: vec![],
+            });
+            guard.events.push_back(Event::LoggedIn {
+                me: Me {
+                    player: PlayerId(1),
+                    login: "june".into(),
+                    nickname: "June".into(),
+                },
+                session: Secret::new("tok".into()),
+            });
+        }
+        desk.message(Duration::ZERO, link, b"ready");
+        while desk.next_event().is_some() {}
 
         // 64 requests accepted, 65th fails immediately with Busy.
         for _ in 0..MAX_PENDING_REQUESTS {

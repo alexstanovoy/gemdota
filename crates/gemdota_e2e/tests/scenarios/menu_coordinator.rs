@@ -29,6 +29,39 @@ profile\t1\tMidnight\tmidnight_01
 active\t1
 ";
 
+const LEGACY_SESSIONS: &str =
+    "gemdota sessions 1\nradovid\tplay.example.org:7070\tmidnight_01\ttok_midnight\n";
+
+fn midnight_me() -> Me {
+    Me {
+        player: PlayerId(1),
+        login: "midnight_01".into(),
+        nickname: "Midnight".into(),
+    }
+}
+
+fn finish_scripted_resume(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+) {
+    handle.push_event(Event::Welcome {
+        name: "League".into(),
+        queues: vec![],
+    });
+    handle.push_event(Event::LoggedIn {
+        me: midnight_me(),
+        session: Secret::new("tok_midnight".into()),
+    });
+    let at = tick(clock, 1_000_000);
+    client
+        .on_coordinator_message(at, link, b"ready")
+        .expect("complete scripted resume");
+    drop(handle.take_recorded());
+    drop(client.drain_host_commands());
+}
+
 static ACCOUNT_DESC: Descriptor = account_service_descriptor("radovid");
 
 const ALL_DESCRIPTORS: [&Descriptor; 2] = [&PLAIN_SERVER, &ACCOUNT_DESC];
@@ -333,6 +366,10 @@ fn scripted_coordinator_selects_native_vs_web_endpoints_and_rejoins_with_seat_ke
         7140,
     );
     expect(
+        native_client.restore_sessions(LEGACY_SESSIONS),
+        Expected::contract("restore session for native scripted test", true),
+    );
+    expect(
         native_client.restore_accounts(LEGACY_ACCOUNTS),
         Expected::contract("restore accounts for native scripted test", true),
     );
@@ -344,7 +381,17 @@ fn scripted_coordinator_selects_native_vs_web_endpoints_and_rejoins_with_seat_ke
         .collect();
     expect(
         dial_cmds.len(),
-        Expected::contract("turning to socket-backed coordinator emits Dial", 1),
+        Expected::contract(
+            "turning to socket-backed coordinator with a saved session emits Dial",
+            1,
+        ),
+    );
+    let native_link = dial_links(&dial_cmds)[0];
+    finish_scripted_resume(
+        &mut native_client,
+        &mut native_clock,
+        &handle_native,
+        native_link,
     );
 
     click_panel(&mut native_client, &mut native_clock, "QueueAction3");
@@ -452,6 +499,10 @@ fn scripted_coordinator_selects_native_vs_web_endpoints_and_rejoins_with_seat_ke
         7160,
     );
     expect(
+        web_client.restore_sessions(LEGACY_SESSIONS),
+        Expected::contract("restore session for web scripted test", true),
+    );
+    expect(
         web_client.restore_accounts(LEGACY_ACCOUNTS),
         Expected::contract("restore accounts for web scripted test", true),
     );
@@ -484,6 +535,10 @@ fn scripted_coordinator_selects_native_vs_web_endpoints_and_rejoins_with_seat_ke
         vec![plain_server(), Box::new(scripted_only_tls)],
         MenuCapabilities::web(),
         7180,
+    );
+    expect(
+        web_reject.restore_sessions(LEGACY_SESSIONS),
+        Expected::contract("restore session for native-only handoff test", true),
     );
     expect(
         web_reject.restore_accounts(LEGACY_ACCOUNTS),
@@ -549,6 +604,10 @@ fn presenter_forwards_coordinator_socket_frames_cancel_and_reconnect_errands() {
     );
     mount_stock_menu_and_hud(presenter.client_mut(), MenuCapabilities::default(), 7200);
     expect(
+        presenter.restore_sessions(LEGACY_SESSIONS),
+        Expected::contract("presenter restores sessions", true),
+    );
+    expect(
         presenter.restore_accounts(LEGACY_ACCOUNTS),
         Expected::contract("presenter restores accounts", true),
     );
@@ -566,6 +625,14 @@ fn presenter_forwards_coordinator_socket_frames_cancel_and_reconnect_errands() {
 
     handle.push_outgoing(b"client-hello".to_vec());
     let outgoing = presenter.next_coordinator_outgoing(first_link);
+    handle.push_event(Event::Welcome {
+        name: "League".into(),
+        queues: vec![],
+    });
+    handle.push_event(Event::LoggedIn {
+        me: midnight_me(),
+        session: Secret::new("tok_midnight".into()),
+    });
     let t2 = tick(&mut clock, 16_000_000);
     presenter
         .on_coordinator_message(t2, first_link, b"server-welcome")
@@ -580,6 +647,7 @@ fn presenter_forwards_coordinator_socket_frames_cancel_and_reconnect_errands() {
             ),
         ),
     );
+    drop(handle.take_recorded());
 
     // Search then cancel before match assignment sends CancelSearch without spurious Disconnect.
     click_panel(presenter.client_mut(), &mut clock, "QueueAction0");
@@ -714,7 +782,7 @@ fn scripted_coordinator_records_account_commands_and_honors_service_rules() {
 fn league_client(
     doc: u32,
     caps: MenuCapabilities,
-) -> (PresentationClient, Clock<Manual>, ScriptHandle) {
+) -> (PresentationClient, Clock<Manual>, ScriptHandle, LinkId) {
     let (scripted, handle) = Scripted::new(&ACCOUNT_DESC);
     let scripted = scripted.with_dial(Dial {
         url: "wss://play.example.org:7070/control".into(),
@@ -722,11 +790,17 @@ fn league_client(
     });
     let (mut client, mut clock) = make_client(vec![plain_server(), Box::new(scripted)], caps, doc);
     expect(
+        client.restore_sessions(LEGACY_SESSIONS),
+        Expected::contract("restore legacy session for league client", true),
+    );
+    expect(
         client.restore_accounts(LEGACY_ACCOUNTS),
         Expected::contract("restore legacy accounts for league client", true),
     );
     step_frame(&mut client, &mut clock, 16_000_000);
-    (client, clock, handle)
+    let link = dial_links(&client.drain_host_commands())[0];
+    finish_scripted_resume(&mut client, &mut clock, &handle, link);
+    (client, clock, handle, link)
 }
 
 fn dial_links(cmds: &[HostCommand]) -> Vec<LinkId> {
@@ -767,20 +841,7 @@ fn simulate_host_connect(client: &mut PresentationClient, at: Instant) {
 
 #[test]
 fn renaming_the_active_profile_keeps_the_logged_in_connection() {
-    let (mut client, mut clock, handle) = league_client(7300, MenuCapabilities::default());
-    let link = dial_links(&client.drain_host_commands())[0];
-    handle.push_event(Event::LoggedIn {
-        me: Me {
-            player: PlayerId(1),
-            login: "midnight_01".into(),
-            nickname: "Midnight".into(),
-        },
-        session: Secret::new("tok".into()),
-    });
-    let at = tick(&mut clock, 1_000_000);
-    client
-        .on_coordinator_message(at, link, b"x")
-        .expect("message");
+    let (mut client, mut clock, handle, _link) = league_client(7300, MenuCapabilities::default());
     click_panel_path(&mut client, &mut clock, &["FriendlistBottom"], 30);
     click_panel_path(&mut client, &mut clock, &["AccountsTab"], 5);
     click_panel_path(&mut client, &mut clock, &["Profile1", "Edit"], 5);
@@ -812,8 +873,7 @@ fn renaming_the_active_profile_keeps_the_logged_in_connection() {
 
 #[test]
 fn an_assignment_during_a_demo_under_the_dashboard_joins_with_the_seat_key() {
-    let (mut client, mut clock, handle) = league_client(7320, MenuCapabilities::default());
-    let link = dial_links(&client.drain_host_commands())[0];
+    let (mut client, mut clock, handle, link) = league_client(7320, MenuCapabilities::default());
     let at = tick(&mut clock, 16_000_000);
     client
         .launch_demo(at, HeroId::SHADOW_FIEND)
@@ -845,7 +905,7 @@ fn an_assignment_during_a_demo_under_the_dashboard_joins_with_the_seat_key() {
 
 #[test]
 fn a_cancel_that_lost_the_race_joins_with_the_seat_key_or_not_at_all() {
-    let (mut client, mut clock, handle) = league_client(7340, MenuCapabilities::default());
+    let (mut client, mut clock, handle, _link) = league_client(7340, MenuCapabilities::default());
     handle.queue_reply(Ok(Answer::Done));
     click_panel(&mut client, &mut clock, "QueueAction3");
     drop(client.drain_host_commands());
@@ -877,7 +937,7 @@ fn joining_another_server_leaves_the_queue() {
         local_server_address: Some("127.0.0.1:7999".to_owned()),
         ..MenuCapabilities::default()
     };
-    let (mut client, mut clock, handle) = league_client(7360, caps);
+    let (mut client, mut clock, handle, _link) = league_client(7360, caps);
     handle.queue_reply(Ok(Answer::Done));
     click_panel(&mut client, &mut clock, "QueueAction3");
     client.set_dashboard_view(DashboardView::Lobbies);
@@ -910,7 +970,8 @@ fn joining_another_server_leaves_the_queue() {
     );
 
     // 2. Direct connect by typed address cancels the coordinator search.
-    let (mut client2, mut clock2, handle2) = league_client(7364, MenuCapabilities::default());
+    let (mut client2, mut clock2, handle2, _link2) =
+        league_client(7364, MenuCapabilities::default());
     handle2.queue_reply(Ok(Answer::Done));
     click_panel(&mut client2, &mut clock2, "QueueAction3");
     client2.set_dashboard_view(DashboardView::Lobbies);
@@ -944,7 +1005,8 @@ fn joining_another_server_leaves_the_queue() {
     );
 
     // 3. Opening Create Lobby while searching cancels the coordinator search.
-    let (mut client3, mut clock3, handle3) = league_client(7368, MenuCapabilities::default());
+    let (mut client3, mut clock3, handle3, _link3) =
+        league_client(7368, MenuCapabilities::default());
     handle3.queue_reply(Ok(Answer::Done));
     click_panel(&mut client3, &mut clock3, "QueueAction3");
     client3.set_dashboard_view(DashboardView::Lobbies);
@@ -971,8 +1033,7 @@ fn joining_another_server_leaves_the_queue() {
 
 #[test]
 fn a_stopped_service_is_dialed_again_when_the_player_asks() {
-    let (mut client, mut clock, _handle) = league_client(7380, MenuCapabilities::default());
-    let link = dial_links(&client.drain_host_commands())[0];
+    let (mut client, mut clock, _handle, link) = league_client(7380, MenuCapabilities::default());
     let at = tick(&mut clock, 1_000_000);
     client
         .on_coordinator_closed(at, link, LinkEnd::NotThisService)
@@ -991,8 +1052,7 @@ fn a_stopped_service_is_dialed_again_when_the_player_asks() {
 #[test]
 fn a_dropped_queue_is_not_shown_as_searching_for_ever() {
     // 1. Transient socket close ends the search with a clear notice instead of hanging forever.
-    let (mut client, mut clock, handle) = league_client(7400, MenuCapabilities::default());
-    let link = dial_links(&client.drain_host_commands())[0];
+    let (mut client, mut clock, handle, link) = league_client(7400, MenuCapabilities::default());
     handle.queue_reply(Ok(Answer::Done));
     click_panel(&mut client, &mut clock, "QueueAction3");
     let at = tick(&mut clock, 1_000_000);
@@ -1027,8 +1087,8 @@ fn a_dropped_queue_is_not_shown_as_searching_for_ever() {
     );
 
     // 2. Flood stop (ServiceFault) also ends searching with a specific service fault notice.
-    let (mut client2, mut clock2, handle2) = league_client(7404, MenuCapabilities::default());
-    let link2 = dial_links(&client2.drain_host_commands())[0];
+    let (mut client2, mut clock2, handle2, link2) =
+        league_client(7404, MenuCapabilities::default());
     handle2.queue_reply(Ok(Answer::Done));
     click_panel(&mut client2, &mut clock2, "QueueAction3");
     for ahead in 0..300 {
@@ -1056,8 +1116,7 @@ fn a_dropped_queue_is_not_shown_as_searching_for_ever() {
 #[test]
 fn every_endpoint_that_validation_admits_can_be_joined() {
     for pad in [400, 488] {
-        let (mut client, mut clock, handle) = league_client(7420, MenuCapabilities::web());
-        let link = dial_links(&client.drain_host_commands())[0];
+        let (mut client, mut clock, handle, link) = league_client(7420, MenuCapabilities::web());
         let long = format!("wss://game.example.org/{}", "m".repeat(pad));
         handle.push_event(Event::Assigned(Assignment {
             match_id: Some(MatchId(1)),
@@ -1097,7 +1156,8 @@ fn distinct_coordinator_faults_surface_specific_notices() {
             "The service requires a newer version of the game.",
         ),
     ] {
-        let (mut client, mut clock, handle) = league_client(7440, MenuCapabilities::default());
+        let (mut client, mut clock, handle, _link) =
+            league_client(7440, MenuCapabilities::default());
         handle.queue_reply(Err(fault.into()));
         click_panel(&mut client, &mut clock, "QueueAction3");
         step_frame(&mut client, &mut clock, 16_000_000);
@@ -1117,8 +1177,7 @@ fn host_supplied_game_transports_filter_match_assignments() {
         game_transports: &[GameTransport::Tcp],
         ..MenuCapabilities::default()
     };
-    let (mut client, mut clock, handle) = league_client(7460, tcp_only_caps);
-    let link = dial_links(&client.drain_host_commands())[0];
+    let (mut client, mut clock, handle, link) = league_client(7460, tcp_only_caps);
     handle.push_event(Event::Assigned(dual_endpoint_assignment()));
     let at = tick(&mut clock, 1_000_000);
     client
@@ -1156,25 +1215,12 @@ active\t1
 ";
 
 fn logged_in_as_midnight(doc: u32) -> (PresentationClient, Clock<Manual>, ScriptHandle, LinkId) {
-    let (mut client, mut clock, handle) = league_client(doc, MenuCapabilities::default());
+    let (mut client, mut clock, handle, link) = league_client(doc, MenuCapabilities::default());
     expect(
         client.restore_accounts(TWO_ACCOUNTS),
         Expected::contract("restore two accounts on the same service", true),
     );
     step_frame(&mut client, &mut clock, 16_000_000);
-    let link = dial_links(&client.drain_host_commands())[0];
-    handle.push_event(Event::LoggedIn {
-        me: Me {
-            player: PlayerId(1),
-            login: "midnight_01".into(),
-            nickname: "Midnight".into(),
-        },
-        session: Secret::new("tok_midnight".into()),
-    });
-    let at = tick(&mut clock, 1_000_000);
-    client
-        .on_coordinator_message(at, link, b"x")
-        .expect("message");
     click_panel_path(&mut client, &mut clock, &["FriendlistBottom"], 30);
     click_panel_path(&mut client, &mut clock, &["AccountsTab"], 5);
     drop(client.drain_host_commands());
@@ -1344,8 +1390,7 @@ fn moving_the_service_in_use_ends_its_search() {
 
 #[test]
 fn a_lost_connection_is_not_called_a_service_that_was_told_nothing() {
-    let (mut client, mut clock, handle) = league_client(7540, MenuCapabilities::default());
-    let link = dial_links(&client.drain_host_commands())[0];
+    let (mut client, mut clock, handle, link) = league_client(7540, MenuCapabilities::default());
     handle.queue_reply(Ok(Answer::Done));
     click_panel(&mut client, &mut clock, "QueueAction3");
     let at = tick(&mut clock, 1_000_000);
@@ -1686,7 +1731,7 @@ fn changing_or_removing_a_plain_server_during_a_direct_search_disconnects_cleanl
 #[test]
 fn a_first_login_reaches_the_service_with_what_was_typed() {
     let text = LEGACY_ACCOUNTS.replace("midnight_01", "");
-    let (mut client, mut clock, handle) = league_client(7640, MenuCapabilities::default());
+    let (mut client, mut clock, handle, _link) = league_client(7640, MenuCapabilities::default());
     expect(
         client.restore_accounts(&text),
         Expected::contract("restore profile without saved login", true),
@@ -1719,7 +1764,7 @@ fn a_first_login_reaches_the_service_with_what_was_typed() {
 
 #[test]
 fn starting_a_demo_in_a_queue_keeps_the_search_visible_and_cancellable() {
-    let (mut client, mut clock, handle) = league_client(7650, MenuCapabilities::default());
+    let (mut client, mut clock, handle, _link) = league_client(7650, MenuCapabilities::default());
     handle.queue_reply(Ok(Answer::Done));
     click_panel(&mut client, &mut clock, "QueueAction3");
     expect(
@@ -1775,7 +1820,7 @@ fn starting_a_demo_in_a_queue_keeps_the_search_visible_and_cancellable() {
 fn a_host_or_connection_error_in_a_queue_leaves_menu_and_service_in_agreement() {
     // 1. A local host error (e.g. refusing to open a recording) must not silently hide an active
     //    coordinator search without sending CancelSearch.
-    let (mut client, mut clock, handle) = league_client(7900, MenuCapabilities::default());
+    let (mut client, mut clock, handle, _link) = league_client(7900, MenuCapabilities::default());
     handle.queue_reply(Ok(Answer::Done));
     click_panel(&mut client, &mut clock, "QueueAction3");
     drop(handle.take_recorded());

@@ -1,9 +1,9 @@
 //! What outlives the process, each in a file of its own: the seat that a player can come back to, and the
 //! services and profiles of the player. The first holds a key and the other names, so nobody but their
 //! owner may read them.
-use gemdota_present::api::{HeldSeat, MAX_KEPT_BYTES};
+use gemdota_present::api::{HeldSeat, MAX_KEPT_BYTES, MAX_SESSIONS_BYTES, Secret};
 use std::{
-    env,
+    env, fmt,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -60,8 +60,33 @@ impl Kept for KeptAccounts {
     }
 }
 
+/// Persisted private coordinator session tokens; redacted in [`fmt::Debug`].
+pub struct KeptSessions(pub Secret);
+
+impl fmt::Debug for KeptSessions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeptSessions(..)")
+    }
+}
+
+impl Kept for KeptSessions {
+    const NAME: &'static str = "sessions";
+    const MAX_TEXT_BYTES: usize = MAX_SESSIONS_BYTES;
+    // Sessions are renewable bearer tokens; a damaged file is replaced cleanly.
+    const IS_REPLACEABLE: bool = true;
+
+    fn to_text(&self) -> String {
+        self.0.expose().to_owned()
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        Some(Self(Secret::new(text.to_owned())))
+    }
+}
+
 pub type SeatFile = KeptFile<HeldSeat>;
 pub type AccountsFile = KeptFile<KeptAccounts>;
+pub type SessionsFile = KeptFile<KeptSessions>;
 
 /// Keeps something in its file. The window waits for no disk: a thread of its own writes, and what it was
 /// told last is written before this is dropped.
@@ -466,5 +491,44 @@ mod tests {
     fn a_directory_in_its_place_is_no_seat() {
         let scratch = Scratch::new("seat_directory");
         assert_eq!(reopen(&scratch.join(".")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sessions_file_enforces_0600_permissions_atomic_updates_and_redacts_debug() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let kept = KeptSessions(Secret::new(
+            "gemdota sessions 1\nradovid\twss://a\talice\tsecret_token\n".into(),
+        ));
+        assert!(!format!("{kept:?}").contains("secret_token"));
+
+        let scratch = Scratch::new("sessions_private");
+        let path = scratch.join("gemdota/sessions");
+        let (file, before) = SessionsFile::open(path.clone()).expect("open sessions");
+        assert!(before.is_none());
+        file.keep(Some(kept));
+        drop(file);
+
+        let dir_mode = fs::metadata(path.parent().expect("dir"))
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(&path).expect("file meta").permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        let (file, restored) = SessionsFile::open(path.clone()).expect("reopen sessions");
+        assert!(
+            restored
+                .expect("restored sessions")
+                .0
+                .expose()
+                .contains("secret_token")
+        );
+        file.keep(None);
+        drop(file);
+        assert!(!path.exists());
     }
 }

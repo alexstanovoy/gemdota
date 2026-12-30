@@ -46,7 +46,14 @@ impl Client {
             _ if self.menu.has_selection() => ActiveSurface::Selection,
             _ => ActiveSurface::None,
         };
-        let modal_surface = if !self.menu.shows_settings() {
+        let shows_ready_check = self.menu.shows_ready_check();
+        let shows_modal = shows_ready_check || self.menu.shows_settings();
+        let modal_kind = if shows_ready_check {
+            menu::MenuSurfaceKind::ReadyCheck
+        } else {
+            menu::MenuSurfaceKind::Settings
+        };
+        let modal_surface = if !shows_modal {
             None
         } else if phase == Phase::Selecting && self.menu.has_selection() {
             Some(ActiveSurface::ModalOverSelection)
@@ -69,6 +76,8 @@ impl Client {
             ActiveSurface::BootLoading
         } else if let Some(modal) = modal_surface {
             modal
+        } else if shows_ready_check {
+            ActiveSurface::ReadyCheck
         } else if self.menu.settings_open() {
             ActiveSurface::Settings
         } else if phase == Phase::Selecting {
@@ -88,11 +97,13 @@ impl Client {
         } else {
             ActiveSurface::None
         };
-        if target_surface != self.last_active_surface {
+        let modal_changed = shows_modal && self.last_modal_is_ready_check != shows_ready_check;
+        if target_surface != self.last_active_surface || modal_changed {
             self.modal_surface = None;
             match target_surface {
                 ActiveSurface::BootLoading => self.menu.invalidate_boot_loading()?,
                 ActiveSurface::Dashboard => self.menu.invalidate_dashboard()?,
+                ActiveSurface::ReadyCheck => self.menu.invalidate_ready_check()?,
                 ActiveSurface::Settings => self.menu.invalidate_settings()?,
                 ActiveSurface::Selection => self.menu.invalidate_selection()?,
                 ActiveSurface::Hud => self.hud.invalidate()?,
@@ -102,6 +113,7 @@ impl Client {
                 | ActiveSurface::None => {}
             }
             self.last_active_surface = target_surface;
+            self.last_modal_is_ready_check = shows_ready_check;
         }
         if matches!(
             target_surface,
@@ -176,6 +188,12 @@ impl Client {
                 phase,
                 snap.lobby,
             )?,
+            ActiveSurface::ReadyCheck => self.menu.bind_surface_for_frame(
+                menu::MenuSurfaceKind::ReadyCheck,
+                at,
+                phase,
+                snap.lobby,
+            )?,
             ActiveSurface::Settings => self.menu.bind_surface_for_frame(
                 menu::MenuSurfaceKind::Settings,
                 at,
@@ -201,12 +219,9 @@ impl Client {
                     phase,
                     snap.lobby,
                 )?;
-                let modal = self.menu.bind_surface_for_frame(
-                    menu::MenuSurfaceKind::Settings,
-                    at,
-                    phase,
-                    snap.lobby,
-                )?;
+                let modal = self
+                    .menu
+                    .bind_surface_for_frame(modal_kind, at, phase, snap.lobby)?;
                 base && modal
             }
             ActiveSurface::ModalOverSelection => {
@@ -216,20 +231,14 @@ impl Client {
                     phase,
                     snap.lobby,
                 )?;
-                let modal = self.menu.bind_surface_for_frame(
-                    menu::MenuSurfaceKind::Settings,
-                    at,
-                    phase,
-                    snap.lobby,
-                )?;
+                let modal = self
+                    .menu
+                    .bind_surface_for_frame(modal_kind, at, phase, snap.lobby)?;
                 base && modal
             }
-            ActiveSurface::ModalOverHud => self.menu.bind_surface_for_frame(
-                menu::MenuSurfaceKind::Settings,
-                at,
-                phase,
-                snap.lobby,
-            )?,
+            ActiveSurface::ModalOverHud => self
+                .menu
+                .bind_surface_for_frame(modal_kind, at, phase, snap.lobby)?,
             ActiveSurface::Hud | ActiveSurface::None => false,
         };
         if menu_bound {
@@ -252,7 +261,7 @@ impl Client {
                         shared_ref,
                     );
                 }
-                if self.menu.settings_open()
+                if (shows_ready_check || self.menu.settings_open())
                     && let Some(base_ui) = self.menu.base_ui_mut(phase)
                 {
                     scene_refs_added |= hydrate::collect_ui_scene_refs(
@@ -298,11 +307,13 @@ impl Client {
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, overlay, detected_offscreen) = match target_surface {
             ActiveSurface::BootLoading
+            | ActiveSurface::ReadyCheck
             | ActiveSurface::Settings
             | ActiveSurface::Selection
             | ActiveSurface::Dashboard => {
                 let kind = match target_surface {
                     ActiveSurface::BootLoading => menu::MenuSurfaceKind::BootLoading,
+                    ActiveSurface::ReadyCheck => menu::MenuSurfaceKind::ReadyCheck,
                     ActiveSurface::Settings => menu::MenuSurfaceKind::Settings,
                     ActiveSurface::Selection => menu::MenuSurfaceKind::Selection,
                     ActiveSurface::Dashboard => menu::MenuSurfaceKind::Dashboard,
@@ -374,11 +385,21 @@ impl Client {
                     }
                     _ => unreachable!(),
                 };
-                if let Some(settings_regions) = self.menu.settings_regions() {
-                    regions.extend(settings_regions.clone());
+                let modal_regions = if shows_ready_check {
+                    self.menu.ready_check_regions()
+                } else {
+                    self.menu.settings_regions()
+                };
+                if let Some(modal_regions) = modal_regions {
+                    regions.extend(modal_regions.clone());
                 }
-                if let Some(settings_ui) = self.menu.present_settings(at)? {
-                    let modal_list = settings_ui.draw_list();
+                let modal_ui = if shows_ready_check {
+                    self.menu.bind_ready_check_for_frame(at)?
+                } else {
+                    self.menu.present_settings(at)?
+                };
+                if let Some(modal_ui) = modal_ui {
+                    let modal_list = modal_ui.draw_list();
                     let composed =
                         gemdota_ui::draw::DrawList::composite_over(&base_list, &modal_list);
                     let (surface, detected) = match &mut self.modal_surface {

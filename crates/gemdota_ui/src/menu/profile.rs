@@ -119,6 +119,8 @@ pub struct ProfileView<'a> {
     pub service_form: Option<ServiceForm<'a>>,
     pub profiles: &'a [ProfileRow],
     pub profile_form: Option<ProfileForm<'a>>,
+    /// Whether the active profile is currently signed in on its account service.
+    pub is_signed_in: bool,
     /// What came of the last thing asked of a service, a line of the language.
     pub notice: Option<&'static str>,
 }
@@ -142,6 +144,7 @@ pub enum AccountsAction {
     SaveProfile,
     CancelProfile,
     LogIn,
+    LogOut,
     Register,
     ChangePassword,
     DeleteAccount,
@@ -389,6 +392,7 @@ impl ProfilePanels {
             ("SaveProfile", AccountsAction::SaveProfile),
             ("CancelProfile", AccountsAction::CancelProfile),
             ("EnterAccount", AccountsAction::LogIn),
+            ("LogOutAccount", AccountsAction::LogOut),
             ("Register", AccountsAction::Register),
             ("ChangePassword", AccountsAction::ChangePassword),
             ("DeleteAccount", AccountsAction::DeleteAccount),
@@ -564,6 +568,8 @@ impl ProfilePanels {
         }
         let add = ui.resolve(self.page, "AddProfile")?;
         ui.set_enabled(add, view.profiles.len() < MAX_PROFILES)?;
+        let log_out = ui.resolve(self.page, "LogOutAccount")?;
+        ui.set_visible(log_out, view.is_signed_in)?;
         let notice = view.notice.map(|line| ui.token(line)).transpose()?;
         ui.set_visible(self.accounts_notice, notice.is_some())?;
         ui.native_text(self.accounts_notice, notice.map(UiText::Token))?;

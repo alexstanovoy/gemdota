@@ -16,11 +16,10 @@ use gemdota_assets::{
     pack::bundle::{FLAT_HEADER_LEN, parse_flat_header},
 };
 use gemdota_present::api::{
-    AllyClick, Clock, Connector, CursorKind, Descriptor, Farewell, Gesture, HeldSeat, HeroId,
-    HostCommand, HostEvent, HostTime, Input, Instant, LinkEnd, Match, MenuCapabilities, Modifiers,
-    PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Redials, Role, SlotId, Unavailable,
-    WEBSOCKET_IDLE_CLOSE, account_service_descriptor, check_recording_size, plain_server,
-    resolve_hero_name,
+    AllyClick, BUILD_FINGERPRINT, Clock, Connector, CursorKind, Farewell, Gesture, HeldSeat,
+    HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match, MenuCapabilities, Modifiers,
+    PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Redials, Role, SlotId,
+    WEBSOCKET_IDLE_CLOSE, check_recording_size, plain_server, resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota_present::api::{
@@ -61,6 +60,7 @@ pub struct WebClient {
     clock: Clock<HostTime>,
     last_micros: u64,
     presenter: Presenter,
+    coordinators: coordinator::CoordinatorSockets,
     pack: Option<WebPackState>,
     next_job_id: u64,
     compression: Compression,
@@ -85,9 +85,6 @@ fn local_time() -> LocalMoment {
     }
 }
 
-/// Recognized account-service descriptor backed by [`Unavailable`] until linked.
-static RADOVID_PLACEHOLDER: Descriptor = account_service_descriptor("radovid");
-
 impl WebClient {
     fn from_session(
         micros: u64,
@@ -97,16 +94,26 @@ impl WebClient {
         log::init();
         let mut clock = Clock::new(HostTime::measured(Duration::from_micros(micros)));
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        let coordinators: Vec<Box<dyn Connector>> =
-            vec![plain_server(), Box::new(Unavailable(&RADOVID_PLACEHOLDER))];
+        let coordinators: Vec<Box<dyn Connector>> = vec![
+            plain_server(),
+            gemdota_radovid::connector(BUILD_FINGERPRINT),
+        ];
         let mut presenter = Presenter::with_coordinators(make(at)?, at, DEFAULT_SIZE, coordinators);
         presenter.set_menu_capabilities(MenuCapabilities::web());
         #[cfg(target_arch = "wasm32")]
-        presenter.set_local_clock(local_time);
+        {
+            presenter.set_local_clock(local_time);
+            if let Some(text) = coordinator::load_sessions()
+                && !presenter.restore_sessions(&text)
+            {
+                coordinator::store_sessions(None);
+            }
+        }
         Ok(WebClient {
             clock,
             last_micros: micros,
             presenter,
+            coordinators: coordinator::CoordinatorSockets::default(),
             pack: None,
             next_job_id: 1,
             compression: Compression {
@@ -417,6 +424,13 @@ impl WebClient {
     /// `["keep_accounts", text, ...]`, `["keep_seat", text, ...]`,
     /// `["forget_seat", ...]` and `["give_up_seat", address, text, ...]`.
     pub fn take_host_commands(&mut self) -> Vec<String> {
+        if let Ok(at) = self.clock.now() {
+            let clock = &mut self.clock;
+            let last_micros = &mut self.last_micros;
+            self.coordinators.pump(&mut self.presenter, at, |micros| {
+                stamped(clock, last_micros, micros)
+            });
+        }
         let cmds = self.presenter.drain_host_commands();
         let mut out = Vec::new();
         for cmd in cmds {
@@ -448,18 +462,19 @@ impl WebClient {
                 HostCommand::KeepAccounts(text) => {
                     out.extend(["keep_accounts".to_owned(), text]);
                 }
-                // No coordinator transport is linked into this build yet.
-                HostCommand::Dial { link, .. } => {
-                    if let Ok(at) = self.clock.now()
-                        && self
-                            .presenter
-                            .on_coordinator_closed(at, link, LinkEnd::Unreachable)
-                            .is_err()
-                    {
-                        self.presenter.on_service_unreachable();
-                    }
+                HostCommand::KeepSessions(text) => {
+                    #[cfg(target_arch = "wasm32")]
+                    coordinator::store_sessions(text.as_ref().map(|s| s.expose()));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    drop(text);
                 }
-                HostCommand::HangUp(_) => {}
+                HostCommand::Dial { link, dial } => {
+                    self.coordinators.dial(link, dial);
+                    self.coordinators.flush(&mut self.presenter);
+                }
+                HostCommand::HangUp(link) => {
+                    self.coordinators.hang_up(link);
+                }
                 HostCommand::KeepSeat(Some(seat)) => {
                     out.extend(["keep_seat".to_owned(), seat.to_text()]);
                 }
@@ -1096,6 +1111,14 @@ impl WebClient {
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
         // The clock goes on whatever fails, for the page counts its retries by it.
         let at = self.stamp(micros)?;
+        {
+            let clock = &mut self.clock;
+            let last_micros = &mut self.last_micros;
+            self.coordinators
+                .pump(&mut self.presenter, at, |event_micros| {
+                    stamped(clock, last_micros, event_micros)
+                });
+        }
         // Then the sound, for the frame may take longer than what the page was given lasts.
         if let Err(err) = self.presenter.forecast_audio() {
             tracing::warn!(error = %err, "audio forecast error");
@@ -1231,6 +1254,8 @@ const _: () = assert!(
     !cfg!(gemdota_product) || PRODUCT_SAFE,
     "DotaOSS product cannot contain test features"
 );
+
+mod coordinator;
 
 #[cfg(target_arch = "wasm32")]
 mod audio;

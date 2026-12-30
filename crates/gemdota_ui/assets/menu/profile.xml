@@ -58,7 +58,10 @@
         <Panel id="ProfileAccounts" class="Row EntryPane">
             <Panel class="Column Grow">
                 <Panel id="ProfileRows" class="Column" />
-                <TextButton id="AddProfile" class="ButtonBevel FormAction Spaced" text="#DotaOSS_Accounts_Add" />
+                <Panel class="Row Spaced">
+                    <TextButton id="AddProfile" class="ButtonBevel FormAction" text="#DotaOSS_Accounts_Add" />
+                    <TextButton id="LogOutAccount" class="ButtonBevel FormAction Inset" text="#DotaOSS_Accounts_LogOut" />
+                </Panel>
                 <Label id="AccountsNotice" class="Hint Spaced" />
             </Panel>
             <Panel id="ProfileForm" class="Column DashboardCard EntryForm Gutter">

@@ -1069,6 +1069,18 @@ export function bindWebClient({
 
     document.addEventListener("visibilitychange", event => {
         if (document.hidden) clearEdgePan(event.timeStamp);
+        else {
+            processHostCommands(event.timeStamp);
+            flush();
+        }
+    }, { signal });
+
+    // Drain coordinator WebSocket messages immediately even while the tab is hidden and
+    // CSS animation frames are paused, preventing inbox overflow during long searches.
+    window.addEventListener("gemdota:coordinator", event => {
+        if (closed) return;
+        processHostCommands(event.timeStamp);
+        flush();
     }, { signal });
 
     canvas.addEventListener("contextmenu", event => event.preventDefault(), { signal });

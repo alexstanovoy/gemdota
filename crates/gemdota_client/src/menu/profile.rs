@@ -161,6 +161,7 @@ impl Shown {
         tab: ProfileTab,
         accounts: &Accounts,
         descriptors: &[&'static Descriptor],
+        is_signed_in: bool,
     ) -> ProfileView<'a> {
         let service_form = forms.service.as_ref().map(|draft| ServiceForm {
             is_new: draft.place.is_none(),
@@ -197,6 +198,7 @@ impl Shown {
             service_form,
             profiles: &self.profiles,
             profile_form,
+            is_signed_in,
             notice: forms.notice,
         }
     }
@@ -243,6 +245,7 @@ impl MenuStage {
         let is_known = known.is_some();
         if let Some(known) = known {
             self.accounts = known;
+            self.prune_sessions();
             self.bump_dashboard_revision();
         }
         is_known
@@ -483,6 +486,12 @@ impl MenuStage {
             }
             AccountsAction::SaveProfile => outcome = self.save_profile(at, phase),
             AccountsAction::CancelProfile => self.forms.profile = None,
+            AccountsAction::LogOut => {
+                if self.logged_in_me.is_some() {
+                    let profile = self.accounts.profile().clone();
+                    outcome = self.ask_service(at, phase, true, &profile, Command::LogOut);
+                }
+            }
             AccountsAction::LogIn
             | AccountsAction::Register
             | AccountsAction::ChangePassword
@@ -546,6 +555,7 @@ impl MenuStage {
             Ok(()) => {
                 self.forms.service = None;
                 self.keep_accounts();
+                self.prune_sessions();
                 self.sync_primary_target(at, phase)
             }
             Err(Refusal::NoRoom) => {
@@ -598,6 +608,7 @@ impl MenuStage {
         let profile = self.accounts.profiles()[place].clone();
         self.forms.profile = None;
         self.keep_accounts();
+        self.prune_sessions();
         let mut outcome = self.sync_primary_target(at, phase);
         // The service has an account of whoever told a login, and is to know what is new.
         let known = before.filter(|before| before.service == profile.service);
@@ -707,6 +718,7 @@ impl MenuStage {
             // The places in the forms are those of the lists before.
             self.forms = Forms::default();
             self.keep_accounts();
+            self.prune_sessions();
             return self.sync_primary_target(at, phase);
         }
         DashboardOutcome::None

@@ -16,6 +16,7 @@ deterministic-render = ["gemdota_present/deterministic-render"]
 [dependencies]
 gemdota_assets.workspace = true
 gemdota_present.workspace = true
+gemdota_radovid.workspace = true
 
 [lib]
 crate-type = ["cdylib","rlib"]
@@ -25,7 +26,7 @@ js-sys.workspace = true
 tracing = { workspace = true, features = ["std"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["HtmlCanvasElement", "console"] }
+web-sys = { workspace = true, features = ["BinaryType", "CloseEvent", "Event", "EventTarget", "HtmlCanvasElement", "MessageEvent", "Storage", "WebSocket", "Window", "console"] }
 wgpu = { workspace = true, features = ["std", "webgpu"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

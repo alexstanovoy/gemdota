@@ -1023,6 +1023,43 @@ impl Presenter {
         self.client.restore_accounts(text)
     }
 
+    /// Restores persisted private coordinator session tokens unless the text is damaged.
+    pub fn restore_sessions(&mut self, text: &str) -> bool {
+        self.client.restore_sessions(text)
+    }
+
+    /// Returns the currently authenticated coordinator account on the primary target, if any.
+    #[must_use]
+    pub fn coordinator_me(&self) -> Option<&gemdota_coordinator::Me> {
+        self.client.coordinator_me()
+    }
+
+    /// Returns the active match ready-check offer on the primary target, if any.
+    #[must_use]
+    pub fn pending_offer(&self) -> Option<gemdota_coordinator::Offer> {
+        self.client.pending_offer()
+    }
+
+    /// Returns the most recent coordinator request completion.
+    #[must_use]
+    pub fn last_coordinator_answer(
+        &self,
+    ) -> Option<(
+        gemdota_coordinator::RequestId,
+        Result<(), gemdota_coordinator::FaultKind>,
+    )> {
+        self.client.last_coordinator_answer()
+    }
+
+    /// Submits a coordinator command on the active primary target and applies any immediate outcome.
+    pub fn coordinator_ask(
+        &mut self,
+        at: Instant,
+        command: gemdota_coordinator::Command,
+    ) -> Result<gemdota_coordinator::RequestId, PresentError> {
+        Ok(self.client.coordinator_ask(at, command)?)
+    }
+
     /// Whether the player is choosing an avatar.
     #[must_use]
     pub fn wants_avatar(&self) -> bool {

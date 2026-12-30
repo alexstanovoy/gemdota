@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod avatar;
 pub(crate) mod lobby;
 pub mod profile;
+pub mod sessions;
 mod store;
 
 use crate::{
@@ -16,8 +17,8 @@ use gemdota_assets::{CursorKind, Link, Texture};
 use gemdota_audio::AudioGains;
 use gemdota_coordinator::{
     Assignment, Command, Connector, Desk, DeskEvent, Dial, Errand, Event, FaultKind, GameTransport,
-    LinkEnd, LinkId, Mode as CoordinatorMode, NATIVE_TRANSPORTS, Queue as CoordinatorQueue,
-    RequestId, Target, WEB_TRANSPORTS,
+    LinkEnd, LinkId, Me, Mode as CoordinatorMode, NATIVE_TRANSPORTS, Offer, OfferId,
+    Queue as CoordinatorQueue, RequestId, Secret, Target, WEB_TRANSPORTS,
 };
 use gemdota_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota_engine::api::{
@@ -31,8 +32,9 @@ use gemdota_ui::{
     menu::{
         ActiveMatchDock, Amount, BootLoading, Dashboard, DashboardState, DemoMap, DemoMenu,
         DirectConnect, FieldKind, HeroFilter, LadderFilter, LadderRow, LoadingProgress,
-        MAX_LADDER_ROWS, MAX_RECORDINGS, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
-        ResetScope, SettingAction, SettingValue, Settings,
+        MAX_LADDER_ROWS, MAX_RECORDINGS, MatchOffer, MenuAction, MenuPage, ProfileTab, QueueCard,
+        ReadyCheck, ReadyCheckAction, RecordingRow, ResetScope, SettingAction, SettingValue,
+        Settings,
     },
 };
 use std::{
@@ -49,6 +51,8 @@ pub const MAX_HOST_COMMANDS: usize = 64;
 const MAX_NAV_HISTORY: usize = 32;
 /// How long after a window has begun to leave the game brings what is behind it back into focus.
 const SHARPENS_AFTER_MICROS: u64 = 80_000;
+/// Client-side grace past `Offer::answer_within` before expiring a stalled ready-check offer.
+const OFFER_CLIENT_GRACE: StdDuration = StdDuration::from_secs(5);
 
 /// Target-neutral presentation mode choice mapped to `wgpu::PresentMode` inside `present`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +213,9 @@ pub enum HostCommand {
     /// Keep the services and the profiles where another process or page finds them, for
     /// [`MenuStage::restore_accounts`].
     KeepAccounts(String),
+    /// Keep private coordinator session tokens (`None` removes any persisted tokens), for
+    /// [`MenuStage::restore_sessions`]. Carried as a redacted [`Secret`].
+    KeepSessions(Option<Secret>),
     /// Open a binary message socket to a coordinator on behalf of [`Desk`].
     Dial {
         link: LinkId,
@@ -348,9 +355,17 @@ impl Default for ToldCursor {
     }
 }
 
+#[derive(Clone, Debug)]
+struct PendingOffer {
+    offer: Offer,
+    received_at: Instant,
+    answered: bool,
+}
+
 pub struct MenuStage {
     boot_loading: Option<(BootLoading, UiSurface)>,
     dashboard: Option<(Dashboard, UiSurface)>,
+    ready_check: Option<(ReadyCheck, UiSurface)>,
     settings: Option<(Settings, UiSurface)>,
     selection: Option<(SelectionScreen, UiSurface)>,
     locale: Option<Arc<Locale>>,
@@ -370,10 +385,24 @@ pub struct MenuStage {
     history_cursor: usize,
     dashboard_revision: u64,
     accounts: accounts::Accounts,
+    sessions: sessions::Sessions,
     desk: Desk,
     active_target: Option<Target>,
+    logged_in_me: Option<Me>,
+    pending_offer: Option<PendingOffer>,
+    offer_request: Option<RequestId>,
+    /// Offer explicitly declined or client-expired so late updates cannot reopen the dialog.
+    dismissed_offer: Option<OfferId>,
+    /// True while a live network match or lobby connection is active.
+    in_network_match: bool,
+    /// True after accepting a match offer until the match starts, fails, or is abandoned.
+    awaiting_match_start: bool,
+    queue_cooldown: Option<(Instant, StdDuration)>,
+    showing_cooldown_notice: bool,
+    last_answer: Option<(RequestId, Result<(), FaultKind>)>,
     search_request: Option<RequestId>,
     account_requests: BTreeSet<RequestId>,
+    session_ending_requests: BTreeSet<RequestId>,
     forms: profile::Forms,
     local_clock: Option<fn() -> LocalMoment>,
     /// The picture of the avatars and the revision that it was made for.
@@ -385,6 +414,8 @@ pub struct MenuStage {
     /// The seat of the player in a match that goes on, with them or without.
     held_seat: Option<HeldSeat>,
     searching: Option<Search>,
+    /// Server-reported elapsed search wait carried across a coordinator reconnect.
+    search_prior_wait: StdDuration,
     /// For each card whether bots may play too.
     allow_bots: [bool; QueueCard::ALL.len()],
     status_message: Option<String>,
@@ -428,6 +459,7 @@ impl MenuStage {
         Self {
             boot_loading: None,
             dashboard: None,
+            ready_check: None,
             settings: None,
             selection: None,
             locale: None,
@@ -446,10 +478,21 @@ impl MenuStage {
             history_cursor: 0,
             dashboard_revision: 1,
             accounts: accounts::Accounts::default(),
+            sessions: sessions::Sessions::default(),
             desk: Desk::new(connectors),
             active_target: None,
+            logged_in_me: None,
+            pending_offer: None,
+            offer_request: None,
+            dismissed_offer: None,
+            in_network_match: false,
+            awaiting_match_start: false,
+            queue_cooldown: None,
+            showing_cooldown_notice: false,
+            last_answer: None,
             search_request: None,
             account_requests: BTreeSet::new(),
+            session_ending_requests: BTreeSet::new(),
             forms: profile::Forms::default(),
             local_clock: None,
             avatar_sheet: (0, None),
@@ -457,6 +500,7 @@ impl MenuStage {
             dialed: None,
             held_seat: None,
             searching: None,
+            search_prior_wait: StdDuration::ZERO,
             allow_bots: [true; QueueCard::ALL.len()],
             status_message: None,
             status_is_error: false,
@@ -479,14 +523,149 @@ impl MenuStage {
         }
     }
 
-    /// Advances coordinator reconnect timers and polls active coordinator sessions.
-    pub(crate) fn step_coordinator(&mut self, at: Instant, phase: Phase) -> DashboardOutcome {
+    /// Restores persisted private coordinator session tokens. Returns `false` if damaged.
+    pub fn restore_sessions(&mut self, text: &str) -> bool {
+        let Some(restored) = sessions::Sessions::from_text(text) else {
+            return false;
+        };
+        self.sessions = restored;
+        if let Some(current) = &self.active_target
+            && let Some(login) = current.login.as_deref()
+            && self
+                .sessions
+                .get(current.kind.id, &current.address, login)
+                .is_some()
+        {
+            self.active_target = None;
+        }
+        true
+    }
+
+    fn keep_sessions(&mut self) {
+        self.push_command(HostCommand::KeepSessions(self.sessions.to_text()));
+    }
+
+    /// Prunes persisted session tokens to the live `(kind, address, login)` profile set and
+    /// updates host storage if any stale tokens were removed.
+    pub(super) fn prune_sessions(&mut self) {
+        let services = self.accounts.services();
+        let profiles = self.accounts.profiles();
+        let pruned = self.sessions.retain(|kind, address, login| {
+            profiles.iter().any(|profile| {
+                !profile.login.is_empty()
+                    && profile.login == login
+                    && services
+                        .get(profile.service)
+                        .is_some_and(|svc| svc.kind.id == kind && svc.address == address)
+            })
+        });
+        if pruned {
+            self.keep_sessions();
+        }
+    }
+
+    /// Returns the currently authenticated coordinator account on the primary target, if any.
+    #[must_use]
+    pub fn coordinator_me(&self) -> Option<&Me> {
+        self.logged_in_me.as_ref()
+    }
+
+    /// Returns the active match ready-check offer on the primary target, if any.
+    #[must_use]
+    pub fn pending_offer(&self) -> Option<Offer> {
+        self.pending_offer
+            .as_ref()
+            .map(|pending| pending.offer.clone())
+    }
+
+    /// Returns the most recent request completion `(RequestId, Ok(()) | Err(FaultKind))`.
+    #[must_use]
+    pub fn last_coordinator_answer(&self) -> Option<(RequestId, Result<(), FaultKind>)> {
+        self.last_answer
+    }
+
+    pub(crate) fn set_in_network_match(&mut self, active: bool) {
+        self.in_network_match = active;
+    }
+
+    fn expire_pending_offer(&mut self, at: Instant) {
+        if let Some(pending) = &self.pending_offer
+            && offer_expired(at, pending)
+        {
+            self.dismissed_offer = Some(pending.offer.offer);
+            self.pending_offer = None;
+            self.offer_request = None;
+            self.awaiting_match_start = false;
+            self.bump_dashboard_revision();
+        }
+    }
+
+    /// Submits a coordinator command on the active primary target and pumps immediate reactions.
+    pub(crate) fn coordinator_ask(
+        &mut self,
+        at: Instant,
+        phase: Phase,
+        in_network_match: bool,
+        command: Command,
+    ) -> (RequestId, DashboardOutcome) {
+        self.in_network_match = in_network_match;
+        self.expire_pending_offer(at);
         let mut outcome = self.sync_primary_target(at, phase);
-        self.desk.step(at_duration(at));
-        let next = self.pump_coordinator();
+        let ends_session = matches!(command, Command::LogOut | Command::DeleteAccount { .. });
+        match &command {
+            Command::Answer { offer, accepts } => {
+                self.awaiting_match_start = *accepts;
+                if !*accepts {
+                    self.dismissed_offer = Some(*offer);
+                    if self
+                        .pending_offer
+                        .as_ref()
+                        .is_some_and(|pending| pending.offer.offer == *offer)
+                    {
+                        self.pending_offer = None;
+                        self.offer_request = None;
+                        self.bump_dashboard_revision();
+                    }
+                }
+            }
+            Command::Search { .. } => {
+                self.awaiting_match_start = false;
+                self.dismissed_offer = None;
+            }
+            Command::CancelSearch | Command::LogOut | Command::DeleteAccount { .. } => {
+                self.awaiting_match_start = false;
+                self.pending_offer = None;
+                self.offer_request = None;
+            }
+            _ => {}
+        }
+        let request = self.desk.ask(at_duration(at), command);
+        if ends_session {
+            self.session_ending_requests.insert(request);
+        }
+        let next = self.pump_coordinator(at);
         if !matches!(next, DashboardOutcome::None) {
             outcome = next;
         }
+        (request, outcome)
+    }
+
+    /// Advances coordinator reconnect timers and polls active coordinator sessions.
+    pub(crate) fn step_coordinator(
+        &mut self,
+        at: Instant,
+        phase: Phase,
+        in_network_match: bool,
+    ) -> DashboardOutcome {
+        self.in_network_match = in_network_match;
+        self.expire_pending_offer(at);
+        let mut outcome = self.sync_primary_target(at, phase);
+        self.desk.step(at_duration(at));
+        let next = self.pump_coordinator(at);
+        if !matches!(next, DashboardOutcome::None) {
+            outcome = next;
+        }
+        self.expire_pending_offer(at);
         outcome
     }
 
@@ -496,9 +675,13 @@ impl MenuStage {
         at: Instant,
         link: LinkId,
         bytes: &[u8],
+        in_network_match: bool,
     ) -> DashboardOutcome {
+        self.in_network_match = in_network_match;
         self.desk.message(at_duration(at), link, bytes);
-        self.pump_coordinator()
+        let outcome = self.pump_coordinator(at);
+        self.expire_pending_offer(at);
+        outcome
     }
 
     /// Reports that a host-managed coordinator socket closed or failed to connect.
@@ -507,9 +690,11 @@ impl MenuStage {
         at: Instant,
         link: LinkId,
         why: LinkEnd,
+        in_network_match: bool,
     ) -> DashboardOutcome {
+        self.in_network_match = in_network_match;
         self.desk.closed(at_duration(at), link, why);
-        self.pump_coordinator()
+        self.pump_coordinator(at)
     }
 
     /// Pulls the next outgoing binary frame queued for a host-managed coordinator socket.
@@ -532,13 +717,17 @@ impl MenuStage {
                     && current.address == target.address
                     && current.login == target.login
             });
+        let ends_session = matches!(command, Command::LogOut | Command::DeleteAccount { .. });
         let request = if matches_primary {
             self.desk.ask(at_duration(at), command)
         } else {
             self.desk.ask_at(at_duration(at), target, command)
         };
         self.account_requests.insert(request);
-        let next = self.pump_coordinator();
+        if ends_session {
+            self.session_ending_requests.insert(request);
+        }
+        let next = self.pump_coordinator(at);
         if !matches!(next, DashboardOutcome::None) {
             outcome = next;
         }
@@ -554,13 +743,17 @@ impl MenuStage {
 
     /// Cancels any active matchmaking search on the coordinator and pumps immediate replies.
     pub(super) fn stop_searching(&mut self, at: Instant) -> DashboardOutcome {
+        self.awaiting_match_start = false;
+        self.pending_offer = None;
+        self.offer_request = None;
+        self.search_prior_wait = StdDuration::ZERO;
         if self.searching.take().is_none() && self.search_request.is_none() {
             return DashboardOutcome::None;
         }
         self.search_request = None;
         self.bump_dashboard_revision();
         let _ = self.desk.ask(at_duration(at), Command::CancelSearch);
-        self.pump_coordinator()
+        self.pump_coordinator(at)
     }
 
     /// Disconnects a non-offline game connection that represented an active search
@@ -582,9 +775,14 @@ impl MenuStage {
     pub(crate) fn accept_assigned_seat(&mut self, seat: HeldSeat) {
         self.searching = None;
         self.search_request = None;
+        self.awaiting_match_start = false;
         self.held_seat = Some(seat.clone());
         self.push_command(HostCommand::KeepSeat(Some(seat)));
         self.bump_dashboard_revision();
+    }
+
+    pub(crate) fn clear_awaiting_match_start(&mut self) {
+        self.awaiting_match_start = false;
     }
 
     pub(super) fn sync_primary_target(&mut self, at: Instant, phase: Phase) -> DashboardOutcome {
@@ -606,9 +804,23 @@ impl MenuStage {
             };
             let was_searching = self.searching.is_some();
             let mut outcome = self.stop_searching(at);
+            let stored_session = wanted
+                .login
+                .as_deref()
+                .and_then(|login| self.sessions.get(wanted.kind.id, &wanted.address, login));
             self.active_target = Some(wanted.clone());
-            self.desk.turn_to(at_duration(at), wanted, None);
-            let next = self.pump_coordinator();
+            self.logged_in_me = None;
+            self.pending_offer = None;
+            self.offer_request = None;
+            self.dismissed_offer = None;
+            self.awaiting_match_start = false;
+            self.search_prior_wait = StdDuration::ZERO;
+            self.queue_cooldown = None;
+            if self.showing_cooldown_notice {
+                self.clear_notice();
+            }
+            self.desk.turn_to(at_duration(at), wanted, stored_session);
+            let next = self.pump_coordinator(at);
             if !matches!(next, DashboardOutcome::None) {
                 outcome = next;
             }
@@ -627,23 +839,88 @@ impl MenuStage {
         DashboardOutcome::None
     }
 
-    fn pump_coordinator(&mut self) -> DashboardOutcome {
+    fn pump_coordinator(&mut self, at: Instant) -> DashboardOutcome {
         self.drain_coordinator_errands();
         let mut outcome = DashboardOutcome::None;
-        while let Some(DeskEvent { event, .. }) = self.desk.next_event() {
+        while let Some(DeskEvent { target, event }) = self.desk.next_event() {
+            let is_primary = target.as_ref().is_some_and(|t| {
+                self.active_target.as_ref().is_some_and(|cur| {
+                    cur.kind.id == t.kind.id && cur.address == t.address && cur.login == t.login
+                })
+            });
             match event {
-                Event::Assigned(assignment) | Event::ActiveMatch(assignment) => {
-                    let next = self.apply_assignment(assignment);
+                Event::LoggedIn { me, session } => {
+                    if is_primary {
+                        self.logged_in_me = Some(me.clone());
+                    }
+                    if let Some(target) = &target {
+                        let login = target.login.as_deref().unwrap_or(me.login.as_str());
+                        if self
+                            .sessions
+                            .set(target.kind.id, &target.address, login, session)
+                        {
+                            self.keep_sessions();
+                        }
+                    }
+                    self.bump_dashboard_revision();
+                }
+                Event::Assigned(assignment) => {
+                    self.pending_offer = None;
+                    self.offer_request = None;
+                    self.dismissed_offer = None;
+                    self.awaiting_match_start = false;
+                    self.search_prior_wait = StdDuration::ZERO;
+                    let next = self.apply_assignment(assignment, true);
+                    if !matches!(next, DashboardOutcome::None) {
+                        outcome = next;
+                    }
+                }
+                Event::ActiveMatch(assignment) => {
+                    self.pending_offer = None;
+                    self.offer_request = None;
+                    self.dismissed_offer = None;
+                    if assignment.key.is_none() || self.in_network_match {
+                        self.awaiting_match_start = false;
+                        continue;
+                    }
+                    let auto_join = std::mem::take(&mut self.awaiting_match_start);
+                    let next = self.apply_assignment(assignment, auto_join);
                     if !matches!(next, DashboardOutcome::None) {
                         outcome = next;
                     }
                 }
                 Event::Answered { request, result } => {
+                    self.last_answer = Some((
+                        request,
+                        match &result {
+                            Ok(_) => Ok(()),
+                            Err(fault) => Err(fault.kind),
+                        },
+                    ));
+                    let ended_session = self.session_ending_requests.remove(&request);
+                    if self.offer_request == Some(request) {
+                        self.offer_request = None;
+                        if let Err(fault) = &result {
+                            self.pending_offer = None;
+                            if fault.kind != FaultKind::Unreachable {
+                                self.awaiting_match_start = false;
+                            }
+                            self.set_notice_of(fault_notice_token(fault.kind));
+                        }
+                    }
                     if self.search_request == Some(request) {
                         self.search_request = None;
                         if let Err(fault) = &result {
                             self.searching = None;
-                            self.set_notice_of(fault_notice_token(fault.kind));
+                            self.search_prior_wait = StdDuration::ZERO;
+                            if fault.kind == FaultKind::Throttled
+                                && let Some(wait) = fault.retry_after
+                                && !wait.is_zero()
+                            {
+                                self.start_queue_cooldown(at, wait);
+                            } else {
+                                self.set_notice_of(fault_notice_token(fault.kind));
+                            }
                         }
                     }
                     if self.account_requests.remove(&request)
@@ -652,41 +929,174 @@ impl MenuStage {
                         self.forms.set_notice(fault_notice_token(fault.kind));
                         self.bump_dashboard_revision();
                     }
+                    match &result {
+                        Ok(_) if ended_session => {
+                            if is_primary {
+                                self.logged_in_me = None;
+                                self.pending_offer = None;
+                                self.offer_request = None;
+                                self.dismissed_offer = None;
+                                self.awaiting_match_start = false;
+                                self.search_prior_wait = StdDuration::ZERO;
+                                self.queue_cooldown = None;
+                                if self.showing_cooldown_notice {
+                                    self.clear_notice();
+                                }
+                            }
+                            if let Some(target) = &target
+                                && let Some(login) = target.login.as_deref()
+                                && self.sessions.remove(target.kind.id, &target.address, login)
+                            {
+                                self.keep_sessions();
+                            }
+                            self.bump_dashboard_revision();
+                        }
+                        Err(fault)
+                            if matches!(
+                                fault.kind,
+                                FaultKind::SessionEnded | FaultKind::Banned
+                            ) =>
+                        {
+                            if is_primary {
+                                self.logged_in_me = None;
+                            }
+                            if let Some(target) = &target
+                                && let Some(login) = target.login.as_deref()
+                                && self.sessions.remove(target.kind.id, &target.address, login)
+                            {
+                                self.keep_sessions();
+                            }
+                            self.bump_dashboard_revision();
+                        }
+                        _ => {}
+                    }
                 }
-                Event::SearchEnded { .. } => {
+                Event::SearchEnded { cooldown } => {
                     self.searching = None;
                     self.search_request = None;
+                    self.search_prior_wait = StdDuration::ZERO;
+                    self.pending_offer = None;
+                    self.offer_request = None;
+                    self.dismissed_offer = None;
+                    self.awaiting_match_start = false;
+                    if !cooldown.is_zero() {
+                        self.start_queue_cooldown(at, cooldown);
+                    }
+                    self.bump_dashboard_revision();
+                }
+                Event::Offered(offer) => {
+                    if is_primary
+                        && !self.in_network_match
+                        && self.dismissed_offer != Some(offer.offer)
+                    {
+                        let updating_active = self
+                            .pending_offer
+                            .as_ref()
+                            .is_some_and(|cur| cur.offer.offer == offer.offer);
+                        if updating_active || self.searching.is_some() {
+                            let (received_at, answered) = match self.pending_offer.as_ref() {
+                                Some(cur) if cur.offer.offer == offer.offer => {
+                                    (cur.received_at, cur.answered)
+                                }
+                                _ => (at, false),
+                            };
+                            self.pending_offer = Some(PendingOffer {
+                                offer,
+                                received_at,
+                                answered,
+                            });
+                            self.queue_cooldown = None;
+                            if self.showing_cooldown_notice {
+                                self.clear_notice();
+                            }
+                        }
+                    }
                     self.bump_dashboard_revision();
                 }
                 Event::OfferFailed {
-                    still_searching: false,
-                    ..
+                    offer,
+                    still_searching,
                 } => {
-                    self.searching = None;
-                    self.search_request = None;
+                    if self.dismissed_offer == Some(offer) {
+                        self.dismissed_offer = None;
+                    }
+                    if self
+                        .pending_offer
+                        .as_ref()
+                        .is_some_and(|o| o.offer.offer == offer)
+                    {
+                        self.pending_offer = None;
+                        self.offer_request = None;
+                    }
+                    self.awaiting_match_start = false;
+                    if !still_searching {
+                        self.searching = None;
+                        self.search_request = None;
+                        self.search_prior_wait = StdDuration::ZERO;
+                    }
+                    self.bump_dashboard_revision();
+                }
+                Event::AwaitingServer { .. } => {
+                    self.pending_offer = None;
+                    self.offer_request = None;
+                    self.awaiting_match_start = true;
                     self.bump_dashboard_revision();
                 }
                 Event::Notice(fault) => {
                     self.searching = None;
                     self.search_request = None;
+                    self.search_prior_wait = StdDuration::ZERO;
+                    self.pending_offer = None;
+                    self.offer_request = None;
+                    self.awaiting_match_start = false;
                     self.set_notice_of(fault_notice_token(fault.kind));
                 }
                 Event::Ended(fault) => {
+                    if is_primary {
+                        self.logged_in_me = None;
+                        self.pending_offer = None;
+                        self.offer_request = None;
+                        self.dismissed_offer = None;
+                        if fault.kind.stops_reconnect() || fault.kind.clears_session() {
+                            self.awaiting_match_start = false;
+                        }
+                    }
+                    if fault.kind.clears_session()
+                        && let Some(target) = &target
+                        && let Some(login) = target.login.as_deref()
+                        && self.sessions.remove(target.kind.id, &target.address, login)
+                    {
+                        self.keep_sessions();
+                    }
                     if self.searching.take().is_some() {
                         self.search_request = None;
+                        self.search_prior_wait = StdDuration::ZERO;
                         self.set_notice_of(ended_notice_token(fault.kind));
                     }
                     self.bump_dashboard_revision();
                 }
-                Event::Welcome { .. }
-                | Event::LoggedIn { .. }
-                | Event::Searching(_)
-                | Event::Offered(_)
-                | Event::OfferFailed {
-                    still_searching: true,
-                    ..
+                Event::Searching(info) => {
+                    if is_primary && !self.in_network_match {
+                        let card = card_of(info.queue);
+                        match &self.searching {
+                            Some(current) if current.card == card => {}
+                            _ => {
+                                self.searching = Some(Search {
+                                    card,
+                                    allows_bots: self.allow_bots[card.index()],
+                                    since: at,
+                                });
+                                self.search_prior_wait = info.waited;
+                                self.queue_cooldown = None;
+                                if self.showing_cooldown_notice {
+                                    self.clear_notice();
+                                }
+                            }
+                        }
+                    }
+                    self.bump_dashboard_revision();
                 }
-                | Event::AwaitingServer { .. }
+                Event::Welcome { .. }
                 | Event::MatchOver(_)
                 | Event::Lobby(_)
                 | Event::LobbyLeft(_) => {
@@ -698,6 +1108,36 @@ impl MenuStage {
         outcome
     }
 
+    fn start_queue_cooldown(&mut self, at: Instant, duration: StdDuration) {
+        self.queue_cooldown = Some((at, duration));
+        let secs = remaining_seconds(at, at, duration);
+        if secs > 0 {
+            self.set_cooldown_notice(secs);
+        }
+    }
+
+    fn format_cooldown_notice(&self, seconds: u32) -> String {
+        let prefix = self
+            .localized_line("DotaOSS_Queue_Cooldown")
+            .unwrap_or_else(|| "Matchmaking cooldown:".to_owned());
+        format!("{prefix} {seconds}s")
+    }
+
+    fn set_cooldown_notice(&mut self, seconds: u32) {
+        self.status_message = Some(self.format_cooldown_notice(seconds));
+        self.status_is_error = true;
+        self.showing_cooldown_notice = true;
+        self.bump_dashboard_revision();
+    }
+
+    fn localized_line(&self, line: &str) -> Option<String> {
+        let menu = self.dashboard.as_ref().map(|(menu, _)| menu.ui.locale());
+        let words = self.locale.as_deref().into_iter().chain(menu);
+        words
+            .filter_map(|words| Some(words.get(&words.token(line).ok()?)?.to_owned()))
+            .next()
+    }
+
     fn drain_coordinator_errands(&mut self) {
         while let Some(errand) = self.desk.next_errand() {
             match errand {
@@ -707,7 +1147,13 @@ impl MenuStage {
         }
     }
 
-    fn apply_assignment(&mut self, assignment: Assignment) -> DashboardOutcome {
+    fn apply_assignment(&mut self, assignment: Assignment, auto_join: bool) -> DashboardOutcome {
+        if !assignment.address.is_direct() && assignment.key.is_none() {
+            self.searching = None;
+            self.search_request = None;
+            self.set_notice_of("DotaOSS_Services_InvalidAssignment");
+            return DashboardOutcome::None;
+        }
         let Some(address) = assignment
             .address
             .preferred(self.capabilities.game_transports())
@@ -727,10 +1173,32 @@ impl MenuStage {
                 self.set_notice_of("DotaOSS_Services_InvalidAssignment");
                 return DashboardOutcome::None;
             };
+            if !auto_join {
+                self.searching = None;
+                self.search_request = None;
+                self.search_prior_wait = StdDuration::ZERO;
+                if self.in_network_match {
+                    return DashboardOutcome::None;
+                }
+                let same_held = self.held_seat.as_ref().is_some_and(|held| {
+                    held.address() == seat.address() && held.key() == seat.key()
+                });
+                if !same_held {
+                    self.held_seat = Some(seat.clone());
+                    self.push_command(HostCommand::KeepSeat(Some(seat)));
+                    self.bump_dashboard_revision();
+                }
+                return DashboardOutcome::None;
+            }
             DashboardOutcome::Rejoin {
                 seat,
                 replaces_seat: true,
             }
+        } else if !auto_join {
+            self.searching = None;
+            self.search_request = None;
+            self.search_prior_wait = StdDuration::ZERO;
+            DashboardOutcome::None
         } else {
             DashboardOutcome::ResetAndConnect {
                 address,
@@ -743,6 +1211,23 @@ impl MenuStage {
 
 fn at_duration(at: Instant) -> StdDuration {
     StdDuration::from_nanos(at.nanos())
+}
+
+fn offer_expired(at: Instant, pending: &PendingOffer) -> bool {
+    let elapsed_ns = at.since(pending.received_at).map_or(0, |d| d.nanos());
+    let limit = pending
+        .offer
+        .answer_within
+        .saturating_add(OFFER_CLIENT_GRACE);
+    let limit_ns = limit.as_nanos().min(u128::from(u64::MAX)) as u64;
+    elapsed_ns >= limit_ns
+}
+
+fn remaining_seconds(at: Instant, started: Instant, duration: StdDuration) -> u32 {
+    let elapsed_ns = at.since(started).map_or(0, |d| d.nanos());
+    let total_ns = duration.as_nanos().min(u128::from(u64::MAX)) as u64;
+    let rem_ns = total_ns.saturating_sub(elapsed_ns);
+    rem_ns.div_ceil(1_000_000_000).min(u64::from(u32::MAX)) as u32
 }
 
 const fn queue_of(card: QueueCard) -> CoordinatorQueue {
@@ -763,6 +1248,15 @@ const fn queue_of(card: QueueCard) -> CoordinatorQueue {
             mode: CoordinatorMode::AllPick,
             is_ranked: true,
         },
+    }
+}
+
+const fn card_of(queue: CoordinatorQueue) -> QueueCard {
+    match (queue.mode, queue.is_ranked) {
+        (CoordinatorMode::SoloMid, false) => QueueCard::SoloMidUnranked,
+        (CoordinatorMode::AllPick, false) => QueueCard::AllPickUnranked,
+        (CoordinatorMode::SoloMid, true) => QueueCard::SoloMidRanked,
+        (CoordinatorMode::AllPick, true) => QueueCard::AllPickRanked,
     }
 }
 
@@ -820,6 +1314,7 @@ impl MenuStage {
     pub fn has_any(&self) -> bool {
         self.boot_loading.is_some()
             || self.dashboard.is_some()
+            || self.ready_check.is_some()
             || self.settings.is_some()
             || self.selection.is_some()
     }
@@ -860,6 +1355,17 @@ impl MenuStage {
 
     pub fn drop_loading(&mut self) {
         self.boot_loading = None;
+    }
+
+    #[must_use]
+    pub fn has_ready_check(&self) -> bool {
+        self.ready_check.is_some()
+    }
+
+    /// Whether the match ready-check modal is mounted and displaying an active offer.
+    #[must_use]
+    pub fn shows_ready_check(&self) -> bool {
+        self.pending_offer.is_some() && self.ready_check.is_some()
     }
 
     #[must_use]
@@ -931,6 +1437,10 @@ impl MenuStage {
                 .as_ref()
                 .is_some_and(|(d, _)| d.ui.has_missing_glyphs())
             || self
+                .ready_check
+                .as_ref()
+                .is_some_and(|(r, _)| r.ui.has_missing_glyphs())
+            || self
                 .settings
                 .as_ref()
                 .is_some_and(|(s, _)| s.ui.has_missing_glyphs())
@@ -946,6 +1456,9 @@ impl MenuStage {
         }
         if let Some((dash, surface)) = &mut self.dashboard {
             surface.apply_fonts(&mut dash.ui, Arc::clone(&fonts))?;
+        }
+        if let Some((rc, surface)) = &mut self.ready_check {
+            surface.apply_fonts(&mut rc.ui, Arc::clone(&fonts))?;
         }
         if let Some((settings, surface)) = &mut self.settings {
             surface.apply_fonts(&mut settings.ui, Arc::clone(&fonts))?;
@@ -1042,6 +1555,7 @@ impl MenuStage {
         };
         self.status_message = Some(formatted);
         self.status_is_error = true;
+        self.showing_cooldown_notice = false;
         self.bump_dashboard_revision();
     }
 
@@ -1059,21 +1573,20 @@ impl MenuStage {
         };
         self.status_message = Some(formatted);
         self.status_is_error = true;
+        self.showing_cooldown_notice = false;
         self.bump_dashboard_revision();
     }
 
     pub(crate) fn clear_notice(&mut self) {
         self.status_message = None;
         self.status_is_error = false;
+        self.showing_cooldown_notice = false;
         self.bump_dashboard_revision();
     }
 
     /// Tell the trouble that this line of the language of the game is about.
     pub(crate) fn set_notice_of(&mut self, line: &str) {
-        let menu = self.dashboard.as_ref().map(|(menu, _)| menu.ui.locale());
-        let words = self.locale.as_deref().into_iter().chain(menu);
-        let found = words.filter_map(|words| Some(words.get(&words.token(line).ok()?)?.to_owned()));
-        if let Some(notice) = found.take(1).next() {
+        if let Some(notice) = self.localized_line(line) {
             self.set_notice(notice, true);
         }
     }
@@ -1081,6 +1594,7 @@ impl MenuStage {
     pub fn set_notice(&mut self, notice: impl Into<String>, is_error: bool) {
         self.status_message = Some(notice.into());
         self.status_is_error = is_error;
+        self.showing_cooldown_notice = false;
         self.bump_dashboard_revision();
     }
 
@@ -1144,6 +1658,7 @@ impl MenuStage {
 
     /// The player has the seat of this key in a match that goes on.
     pub(crate) fn hold_seat(&mut self, key: SeatKey) {
+        self.awaiting_match_start = false;
         if self
             .held_seat
             .as_ref()
@@ -1162,6 +1677,7 @@ impl MenuStage {
 
     /// There is no way back any more to the seat of this key. One of another match stays.
     pub(crate) fn let_go_of_seat(&mut self, key: Option<SeatKey>) -> Option<HeldSeat> {
+        self.awaiting_match_start = false;
         let seat = self.held_seat.take_if(|seat| Some(seat.key()) == key)?;
         self.push_command(HostCommand::KeepSeat(None));
         self.bump_dashboard_revision();
@@ -1495,6 +2011,7 @@ impl MenuStage {
     pub fn clear(&mut self) {
         self.boot_loading = None;
         self.dashboard = None;
+        self.ready_check = None;
         self.settings = None;
         self.selection = None;
         self.locale = None;
@@ -1568,6 +2085,16 @@ impl MenuStage {
         Ok(())
     }
 
+    pub fn mount_ready_check(
+        &mut self,
+        ready_check: ReadyCheck,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        let surface = UiSurface::new(&ready_check.ui, Vec::new(), regions)?;
+        self.ready_check = Some((ready_check, surface));
+        Ok(())
+    }
+
     pub fn mount_settings(
         &mut self,
         mut settings: Settings,
@@ -1629,6 +2156,11 @@ impl MenuStage {
             surface.texture_regions = resolve_tex(&surface.texture_links);
             surface.regions.extend(regions.clone());
             surface.invalidate(&dash.ui)?;
+        }
+        if let Some((rc, surface)) = &mut self.ready_check {
+            surface.texture_regions = resolve_tex(&surface.texture_links);
+            surface.regions.extend(regions.clone());
+            surface.invalidate(&rc.ui)?;
         }
         if let Some((settings, surface)) = &mut self.settings {
             surface.texture_regions = resolve_tex(&surface.texture_links);
@@ -1790,6 +2322,9 @@ impl MenuStage {
         if let Some((dash, _)) = &mut self.dashboard {
             dash.resize(viewport);
         }
+        if let Some((rc, _)) = &mut self.ready_check {
+            rc.resize(viewport);
+        }
         if let Some((settings, _)) = &mut self.settings {
             settings.resize(viewport);
         }
@@ -1804,6 +2339,9 @@ impl MenuStage {
         }
         if let Some((dash, surface)) = &mut self.dashboard {
             surface.invalidate(&dash.ui)?;
+        }
+        if let Some((rc, surface)) = &mut self.ready_check {
+            surface.invalidate(&rc.ui)?;
         }
         if let Some((settings, surface)) = &mut self.settings {
             surface.invalidate(&settings.ui)?;
@@ -1824,6 +2362,13 @@ impl MenuStage {
     pub fn invalidate_dashboard(&mut self) -> Result<(), ClientError> {
         if let Some((dash, surface)) = &mut self.dashboard {
             surface.invalidate(&dash.ui)?;
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_ready_check(&mut self) -> Result<(), ClientError> {
+        if let Some((rc, surface)) = &mut self.ready_check {
+            surface.invalidate(&rc.ui)?;
         }
         Ok(())
     }
@@ -1854,6 +2399,15 @@ impl MenuStage {
 
     pub fn dashboard_ui_mut(&mut self) -> Option<&mut Ui> {
         self.dashboard.as_mut().map(|(d, _)| &mut d.ui)
+    }
+
+    #[must_use]
+    pub fn ready_check_ui(&self) -> Option<&Ui> {
+        self.ready_check.as_ref().map(|(r, _)| &r.ui)
+    }
+
+    pub fn ready_check_ui_mut(&mut self) -> Option<&mut Ui> {
+        self.ready_check.as_mut().map(|(r, _)| &mut r.ui)
     }
 
     #[must_use]
@@ -1889,9 +2443,11 @@ impl MenuStage {
     /// What every mounted menu asks to sound, oldest document first.
     pub fn drain_cues(&mut self) -> Vec<gemdota_ui::Cue> {
         let dashboard = self.dashboard.iter_mut().map(|(d, _)| &mut d.ui);
+        let ready_check = self.ready_check.iter_mut().map(|(r, _)| &mut r.ui);
         let selection = self.selection.iter_mut().map(|(s, _)| s.ui_mut());
         let settings = self.settings.iter_mut().map(|(s, _)| &mut s.ui);
         dashboard
+            .chain(ready_check)
             .chain(selection)
             .chain(settings)
             .flat_map(Ui::drain_cues)
@@ -1904,6 +2460,9 @@ impl MenuStage {
 
     #[must_use]
     pub fn active_ui(&self, phase: Phase) -> Option<&Ui> {
+        if self.shows_ready_check() {
+            return self.ready_check_ui();
+        }
         if self.settings_open() {
             return self.settings_ui();
         }
@@ -1911,6 +2470,9 @@ impl MenuStage {
     }
 
     pub fn active_ui_mut(&mut self, phase: Phase) -> Option<&mut Ui> {
+        if self.shows_ready_check() {
+            return self.ready_check_ui_mut();
+        }
         if self.settings_open() {
             return self.settings_ui_mut();
         }
@@ -1960,6 +2522,12 @@ impl MenuStage {
             surface.invalidate(&dash.ui)?;
             changed = true;
         }
+        if let Some((rc, surface)) = &mut self.ready_check
+            && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut rc.ui, shared)
+        {
+            surface.invalidate(&rc.ui)?;
+            changed = true;
+        }
         if let Some((settings, surface)) = &mut self.settings
             && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut settings.ui, shared)
         {
@@ -1993,6 +2561,28 @@ impl MenuStage {
         Ok(Some(&settings.ui))
     }
 
+    pub fn bind_ready_check_for_frame(&mut self, at: Instant) -> Result<Option<&Ui>, ClientError> {
+        self.expire_pending_offer(at);
+        let Some(pending) = &self.pending_offer else {
+            return Ok(None);
+        };
+        let offer = MatchOffer {
+            accepted: pending.offer.accepted,
+            of: pending.offer.of,
+            remaining_seconds: remaining_seconds(
+                at,
+                pending.received_at,
+                pending.offer.answer_within,
+            ),
+            answered: pending.answered,
+        };
+        let Some((ready_check, _)) = &mut self.ready_check else {
+            return Ok(None);
+        };
+        ready_check.bind(UiTime::from_micros(at.nanos() / 1000), offer)?;
+        Ok(Some(&ready_check.ui))
+    }
+
     pub fn sync_selection_chat(&mut self, chat: &VecDeque<ChatLine>) -> Result<(), ClientError> {
         let Some((screen, _)) = &mut self.selection else {
             return Ok(());
@@ -2021,6 +2611,23 @@ impl MenuStage {
     ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
         let blurs = self.blurs_dashboard();
         let active_match = self.active_match(phase);
+        let cooldown_secs = if let Some((started, duration)) = self.queue_cooldown {
+            let rem = remaining_seconds(at, started, duration);
+            if rem == 0 {
+                self.queue_cooldown = None;
+                if self.showing_cooldown_notice {
+                    self.clear_notice();
+                }
+                None
+            } else {
+                if self.showing_cooldown_notice {
+                    self.status_message = Some(self.format_cooldown_notice(rem));
+                }
+                Some(rem)
+            }
+        } else {
+            None
+        };
         let Some((dash, surface)) = &mut self.dashboard else {
             return Ok(None);
         };
@@ -2065,9 +2672,10 @@ impl MenuStage {
         };
 
         let searching = self.searching.map(|search| {
-            let secs = at
-                .since(search.since)
-                .map_or(0, |d| (d.nanos() / 1_000_000_000) as i32);
+            let elapsed_ns = at.since(search.since).map_or(0, |d| d.nanos());
+            let prior_ns = self.search_prior_wait.as_nanos().min(u128::from(u64::MAX)) as u64;
+            let secs =
+                (elapsed_ns.saturating_add(prior_ns) / 1_000_000_000).min(i32::MAX as u64) as i32;
             (search.card, secs)
         });
         let status_message = self
@@ -2120,6 +2728,7 @@ impl MenuStage {
                 profile_tab,
                 &self.accounts,
                 self.desk.descriptors(),
+                self.logged_in_me.is_some(),
             ),
             recordings: &recording_rows,
             recordings_on_disk: self.recordings.on_disk,
@@ -2131,8 +2740,13 @@ impl MenuStage {
             demo_menu: self.demo_menu,
             hero_search: &self.hero_search,
         };
-        let effective_revision =
-            dashboard_effective_revision(self.dashboard_revision, phase, searching, lobby);
+        let effective_revision = dashboard_effective_revision(
+            self.dashboard_revision,
+            phase,
+            searching,
+            cooldown_secs,
+            lobby,
+        );
         let showcase_tip =
             dash.hovered_showcase_ability()
                 .and_then(|(ui_hero, ui_ability, anchor)| {
@@ -2153,12 +2767,23 @@ impl MenuStage {
     }
 
     #[must_use]
+    pub fn ready_check_regions(&self) -> Option<&BTreeMap<String, PaintRegion>> {
+        self.ready_check.as_ref().map(|(_, s)| &s.regions)
+    }
+
+    #[must_use]
     pub fn settings_regions(&self) -> Option<&BTreeMap<String, PaintRegion>> {
         self.settings.as_ref().map(|(_, s)| &s.regions)
     }
 
     #[must_use]
     pub fn active_texture_links(&self, phase: Phase) -> &[Link<Texture>] {
+        if self.shows_ready_check() {
+            return self
+                .ready_check
+                .as_ref()
+                .map_or(&[], |(_, s)| &s.texture_links);
+        }
         if self.settings_open() {
             return self
                 .settings
@@ -2185,6 +2810,7 @@ impl MenuStage {
         match which {
             MenuSurfaceKind::BootLoading => self.boot_loading.as_ref().map(|(_, s)| &s.publication),
             MenuSurfaceKind::Dashboard => self.dashboard.as_ref().map(|(_, s)| &s.publication),
+            MenuSurfaceKind::ReadyCheck => self.ready_check.as_ref().map(|(_, s)| &s.publication),
             MenuSurfaceKind::Settings => self.settings.as_ref().map(|(_, s)| &s.publication),
             MenuSurfaceKind::Selection => self.selection.as_ref().map(|(_, s)| &s.publication),
         }
@@ -2199,6 +2825,10 @@ impl MenuStage {
                 .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
             MenuSurfaceKind::Dashboard => self
                 .dashboard
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+            MenuSurfaceKind::ReadyCheck => self
+                .ready_check
                 .as_ref()
                 .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
             MenuSurfaceKind::Settings => self
@@ -2222,6 +2852,9 @@ impl MenuStage {
             MenuSurfaceKind::Dashboard => {
                 self.dashboard.as_ref().map(|(_, s)| s.glyph_atlas_side())
             }
+            MenuSurfaceKind::ReadyCheck => {
+                self.ready_check.as_ref().map(|(_, s)| s.glyph_atlas_side())
+            }
             MenuSurfaceKind::Settings => self.settings.as_ref().map(|(_, s)| s.glyph_atlas_side()),
             MenuSurfaceKind::Selection => {
                 self.selection.as_ref().map(|(_, s)| s.glyph_atlas_side())
@@ -2243,6 +2876,10 @@ impl MenuStage {
                 .dashboard
                 .as_ref()
                 .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            MenuSurfaceKind::ReadyCheck => self
+                .ready_check
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
             MenuSurfaceKind::Settings => self
                 .settings
                 .as_ref()
@@ -2255,6 +2892,9 @@ impl MenuStage {
     }
 
     pub fn publication(&self, phase: Phase) -> Option<&Publication> {
+        if self.shows_ready_check() {
+            return self.ready_check.as_ref().map(|(_, s)| &s.publication);
+        }
         if self.settings_open() {
             return self.settings.as_ref().map(|(_, s)| &s.publication);
         }
@@ -2270,6 +2910,10 @@ impl MenuStage {
     #[must_use]
     pub fn clamped_frames(&self) -> u64 {
         self.dashboard.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+            + self
+                .ready_check
+                .as_ref()
+                .map_or(0, |(_, s)| s.clamped_frames)
             + self.settings.as_ref().map_or(0, |(_, s)| s.clamped_frames)
             + self.selection.as_ref().map_or(0, |(_, s)| s.clamped_frames)
     }
@@ -2279,6 +2923,10 @@ impl MenuStage {
         self.dashboard
             .as_ref()
             .map_or(0, |(_, s)| s.complex_clip_fallbacks)
+            + self
+                .ready_check
+                .as_ref()
+                .map_or(0, |(_, s)| s.complex_clip_fallbacks)
             + self
                 .settings
                 .as_ref()
@@ -2781,6 +3429,9 @@ impl MenuStage {
                 }
                 self.status_message = None;
                 self.status_is_error = false;
+                self.awaiting_match_start = false;
+                self.dismissed_offer = None;
+                self.search_prior_wait = StdDuration::ZERO;
                 let sync_out = self.sync_primary_target(at, phase);
                 if !matches!(sync_out, DashboardOutcome::None) {
                     return Ok(sync_out);
@@ -2799,7 +3450,7 @@ impl MenuStage {
                 );
                 self.search_request = Some(request);
                 self.bump_dashboard_revision();
-                return Ok(self.pump_coordinator());
+                return Ok(self.pump_coordinator(at));
             }
             MenuAction::ToggleAllowBots(card) => {
                 self.allow_bots[card.index()] ^= true;
@@ -2985,10 +3636,61 @@ impl MenuStage {
         Ok(DashboardOutcome::None)
     }
 
+    /// Handle pointer input on the centered match ready-check modal overlay.
+    pub fn on_ready_check_pointer(
+        &mut self,
+        at: Instant,
+        source: Pointer,
+        gesture: Gesture,
+        cursor: [u32; 2],
+    ) -> Result<DashboardOutcome, ClientError> {
+        let Some((ready_check, _)) = &mut self.ready_check else {
+            return Ok(DashboardOutcome::None);
+        };
+        let pt = ready_check
+            .ui
+            .viewport()
+            .point(cursor[0] as i32, cursor[1] as i32);
+        let event = match gesture {
+            Gesture::Down => PointerEvent::Down(pt),
+            Gesture::Up => PointerEvent::Up(pt),
+            Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
+        };
+        let result =
+            ready_check
+                .ui
+                .pointer(UiTime::from_micros(at.nanos() / 1000), source, event)?;
+        let Some(action) = result.activate.and_then(|t| ready_check.action(t)) else {
+            return Ok(DashboardOutcome::None);
+        };
+        let accepts = action == ReadyCheckAction::Accept;
+        if let Some(pending) = &mut self.pending_offer
+            && !pending.answered
+        {
+            let offer = pending.offer.offer;
+            self.awaiting_match_start = accepts;
+            let request = self
+                .desk
+                .ask(at_duration(at), Command::Answer { offer, accepts });
+            if accepts {
+                pending.answered = true;
+                self.offer_request = Some(request);
+            } else {
+                self.dismissed_offer = Some(offer);
+                self.pending_offer = None;
+                self.offer_request = None;
+            }
+            self.bump_dashboard_revision();
+            return Ok(self.pump_coordinator(at));
+        }
+        Ok(DashboardOutcome::None)
+    }
+
     /// Have the host connect to a server.
     pub(crate) fn dial(&mut self, address: String, name: String, role: Role) {
         self.status_message = None;
         self.status_is_error = false;
+        self.showing_cooldown_notice = false;
         self.bump_dashboard_revision();
         self.dialed = Some(address.clone());
         self.push_command(HostCommand::Connect {
@@ -3068,6 +3770,7 @@ impl MenuStage {
                     .present(UiTime::from_micros(at.nanos() / 1000))?;
                 Ok(true)
             }
+            MenuSurfaceKind::ReadyCheck => Ok(self.bind_ready_check_for_frame(at)?.is_some()),
             MenuSurfaceKind::Settings => {
                 let Some((settings, _)) = &mut self.settings else {
                     return Ok(false);
@@ -3096,6 +3799,13 @@ impl MenuStage {
                     return Ok(None);
                 };
                 let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+            MenuSurfaceKind::ReadyCheck => {
+                let Some((rc, surface)) = &mut self.ready_check else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(&rc.ui, available)?;
                 Ok(Some((surface.overlay_frame(page_keys), detected)))
             }
             MenuSurfaceKind::Settings => {
@@ -3143,6 +3853,7 @@ impl MenuStage {
 pub enum MenuSurfaceKind {
     BootLoading,
     Dashboard,
+    ReadyCheck,
     Settings,
     Selection,
 }
@@ -3151,6 +3862,7 @@ fn dashboard_effective_revision(
     base: u64,
     phase: Phase,
     searching: Option<(QueueCard, i32)>,
+    cooldown_secs: Option<u32>,
     lobby: LobbyView<'_>,
 ) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -3174,6 +3886,12 @@ fn dashboard_effective_revision(
     mix(&[phase_tag]);
     if let Some((card, secs)) = searching {
         mix(&[1, card.index() as u8]);
+        mix(&secs.to_le_bytes());
+    } else {
+        mix(&[0]);
+    }
+    if let Some(secs) = cooldown_secs {
+        mix(&[1]);
         mix(&secs.to_le_bytes());
     } else {
         mix(&[0]);
@@ -3212,4 +3930,512 @@ fn dashboard_effective_revision(
     };
     mix(&[pick_tag]);
     hash.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gemdota_coordinator::GameAddress;
+
+    #[test]
+    fn apply_assignment_refuses_non_direct_assignment_without_seat_key() {
+        let mut stage = MenuStage::default();
+        let address = GameAddress::told_by("wss://game.example.org:7421", false).expect("valid");
+        let outcome = stage.apply_assignment(
+            Assignment {
+                match_id: None,
+                address,
+                nickname: "Alice".into(),
+                key: None,
+            },
+            true,
+        );
+        assert!(matches!(outcome, DashboardOutcome::None));
+
+        let direct = GameAddress::chosen_by_player("127.0.0.1:7420");
+        let direct_out = stage.apply_assignment(
+            Assignment {
+                match_id: None,
+                address: direct,
+                nickname: "Alice".into(),
+                key: None,
+            },
+            true,
+        );
+        assert!(matches!(
+            direct_out,
+            DashboardOutcome::ResetAndConnect { .. }
+        ));
+    }
+
+    #[test]
+    fn keep_sessions_host_command_redacts_bearer_token_in_debug() {
+        let cmd = HostCommand::KeepSessions(Some(Secret::new(
+            "gemdota sessions 1\nleague\twss://a\talice\tsecret_token_999\n".into(),
+        )));
+        let formatted = format!("{cmd:?}");
+        assert!(!formatted.contains("secret_token_999"));
+        assert!(formatted.contains("Secret"));
+    }
+
+    #[test]
+    fn pruning_sessions_on_profile_removal_and_edits_prevents_cap_exhaustion() {
+        use gemdota_coordinator::{Descriptor, Unavailable};
+        use gemdota_ui::menu::AccountsAction;
+
+        static LEAGUE: Descriptor = accounts::account_service_descriptor("league");
+
+        let t0 = gemdota_engine::api::Manual::instant(0);
+        let mut stage = MenuStage::new(vec![
+            accounts::plain_server(),
+            Box::new(Unavailable(&LEAGUE)),
+        ]);
+        let base_doc = "gemdota accounts 1\n\
+            service\tdotaoss\tLocal server\t127.0.0.1:7420\n\
+            service\tleague\tArena\twss://arena.example.org\n\
+            profile\t0\tPlayer\t\n\
+            profile\t1\tAlice\talice_0\n\
+            active\t1\n";
+        assert!(stage.restore_accounts(base_doc));
+        assert!(stage.sessions.set(
+            "league",
+            "wss://arena.example.org",
+            "alice_0",
+            Secret::new("tok_alice_0".into()),
+        ));
+        stage.commands.clear();
+
+        // 1. Editing the profile's login prunes the old token and emits KeepSessions(None).
+        stage.on_accounts_action(t0, Phase::Offline, AccountsAction::EditProfile(1));
+        if let Some((login, _)) = stage.account_field("LoginEntry") {
+            *login = "alice_renamed".into();
+        }
+        stage.on_accounts_action(t0, Phase::Offline, AccountsAction::SaveProfile);
+        assert_eq!(
+            stage
+                .sessions
+                .get("league", "wss://arena.example.org", "alice_0"),
+            None
+        );
+        assert!(
+            stage
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, HostCommand::KeepSessions(None)))
+        );
+
+        // 2. Removing a profile deletes its token and emits KeepSessions(None).
+        assert!(stage.sessions.set(
+            "league",
+            "wss://arena.example.org",
+            "alice_renamed",
+            Secret::new("tok_renamed".into()),
+        ));
+        stage.commands.clear();
+        stage.on_accounts_action(t0, Phase::Offline, AccountsAction::RemoveProfile(1));
+        stage.on_accounts_action(t0, Phase::Offline, AccountsAction::RemoveProfile(1));
+        assert!(stage.sessions.is_empty());
+        assert!(
+            stage
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, HostCommand::KeepSessions(None)))
+        );
+
+        // 3. Creating, storing a token for, and deleting 10 profiles in sequence never hits the
+        //    8-slot cap or silently drops persistence.
+        for i in 1..=10_u32 {
+            let login = format!("player_{i}");
+            let nick = format!("Player{i}");
+            stage.on_accounts_action(t0, Phase::Offline, AccountsAction::AddProfile);
+            stage.on_accounts_action(t0, Phase::Offline, AccountsAction::ChooseService(1));
+            if let Some((field, _)) = stage.account_field("NicknameEntry") {
+                *field = nick;
+            }
+            if let Some((field, _)) = stage.account_field("LoginEntry") {
+                *field = login.clone();
+            }
+            stage.on_accounts_action(t0, Phase::Offline, AccountsAction::SaveProfile);
+            assert!(
+                stage.sessions.set(
+                    "league",
+                    "wss://arena.example.org",
+                    &login,
+                    Secret::new(format!("token_{i:060x}")),
+                ),
+                "profile cycle {i} must persist its session token"
+            );
+            stage.commands.clear();
+            stage.on_accounts_action(t0, Phase::Offline, AccountsAction::RemoveProfile(1));
+            stage.on_accounts_action(t0, Phase::Offline, AccountsAction::RemoveProfile(1));
+            assert!(stage.sessions.is_empty());
+            assert!(
+                stage
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, HostCommand::KeepSessions(None)))
+            );
+        }
+    }
+
+    fn scripted_league_stage() -> (
+        MenuStage,
+        gemdota_coordinator::fixture::ScriptHandle,
+        LinkId,
+    ) {
+        use gemdota_coordinator::{Descriptor, Dial, Me, PlayerId, fixture::Scripted};
+
+        static LEAGUE: Descriptor = accounts::account_service_descriptor("league");
+
+        let (scripted, handle) = Scripted::new(&LEAGUE);
+        let scripted = scripted.with_dial(Dial {
+            url: "wss://arena.example.org/control".into(),
+            max_message_bytes: 4096,
+        });
+        let mut stage = MenuStage::new(vec![accounts::plain_server(), Box::new(scripted)]);
+        let accounts_doc = "gemdota accounts 1\n\
+            service\tdotaoss\tLocal server\t127.0.0.1:7420\n\
+            service\tleague\tArena\twss://arena.example.org\n\
+            profile\t0\tPlayer\t\n\
+            profile\t1\tAlice\talice_0\n\
+            active\t1\n";
+        let sessions_doc = "gemdota sessions 1\nleague\twss://arena.example.org\talice_0\ttok_a\n";
+        assert!(stage.restore_sessions(sessions_doc));
+        assert!(stage.restore_accounts(accounts_doc));
+
+        let t0 = gemdota_engine::api::Manual::instant(1_000_000_000);
+        let _ = stage.step_coordinator(t0, Phase::Offline, false);
+        let link = stage
+            .drain_commands()
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                HostCommand::Dial { link, .. } => Some(link),
+                _ => None,
+            })
+            .expect("dial link");
+        handle.push_event(Event::Welcome {
+            name: "Arena".into(),
+            queues: vec![],
+        });
+        handle.push_event(Event::LoggedIn {
+            me: Me {
+                player: PlayerId(1),
+                login: "alice_0".into(),
+                nickname: "Alice".into(),
+            },
+            session: Secret::new("tok_a".into()),
+        });
+        let t1 = gemdota_engine::api::Manual::instant(1_016_000_000);
+        let _ = stage.on_coordinator_message(t1, link, b"ready", false);
+        drop(handle.take_recorded());
+        drop(stage.drain_commands());
+        (stage, handle, link)
+    }
+
+    #[test]
+    fn unsolicited_offer_is_dropped_and_decline_or_grace_timeout_clears_offer() {
+        let (mut stage, handle, link) = scripted_league_stage();
+        let queue = CoordinatorQueue {
+            mode: CoordinatorMode::AllPick,
+            is_ranked: true,
+        };
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+
+        // 1. Unsolicited offer while not searching is dropped cleanly.
+        handle.push_event(Event::Offered(Offer {
+            offer: OfferId(10),
+            queue,
+            answer_within: StdDuration::from_secs(30),
+            accepted: 1,
+            of: 2,
+        }));
+        let _ = stage.on_coordinator_message(t2, link, b"unsolicited", false);
+        assert!(stage.pending_offer().is_none());
+
+        // 2. While searching, offers are accepted; declining closes immediately even if the
+        //    service stays silent, and late updates for the declined offer do not reopen it.
+        stage.searching = Some(Search {
+            card: QueueCard::AllPickRanked,
+            allows_bots: true,
+            since: t2,
+        });
+        handle.push_event(Event::Offered(Offer {
+            offer: OfferId(11),
+            queue,
+            answer_within: StdDuration::from_secs(30),
+            accepted: 1,
+            of: 2,
+        }));
+        let _ = stage.on_coordinator_message(t2, link, b"offer11", false);
+        assert_eq!(stage.pending_offer().map(|o| o.offer), Some(OfferId(11)));
+
+        handle.queue_reply(Ok(gemdota_coordinator::Answer::Done));
+        let t3 = gemdota_engine::api::Manual::instant(3_000_000_000);
+        let _ = stage.coordinator_ask(
+            t3,
+            Phase::Playing,
+            false,
+            Command::Answer {
+                offer: OfferId(11),
+                accepts: false,
+            },
+        );
+        assert!(stage.pending_offer().is_none());
+
+        handle.push_event(Event::Offered(Offer {
+            offer: OfferId(11),
+            queue,
+            answer_within: StdDuration::from_secs(30),
+            accepted: 2,
+            of: 2,
+        }));
+        let t4 = gemdota_engine::api::Manual::instant(4_000_000_000);
+        let _ = stage.on_coordinator_message(t4, link, b"late11", false);
+        assert!(stage.pending_offer().is_none());
+
+        // 3. Stalled offer expires automatically after answer_within + OFFER_CLIENT_GRACE.
+        handle.push_event(Event::Offered(Offer {
+            offer: OfferId(12),
+            queue,
+            answer_within: StdDuration::from_secs(20),
+            accepted: 1,
+            of: 2,
+        }));
+        let _ = stage.on_coordinator_message(t4, link, b"offer12", false);
+        assert_eq!(stage.pending_offer().map(|o| o.offer), Some(OfferId(12)));
+        let t_grace = gemdota_engine::api::Manual::instant(28_000_000_000);
+        let _ = stage.step_coordinator(t_grace, Phase::Playing, false);
+        assert!(stage.pending_offer().is_some());
+        let t_expired = gemdota_engine::api::Manual::instant(29_000_000_000);
+        let _ = stage.step_coordinator(t_expired, Phase::Playing, false);
+        assert!(stage.pending_offer().is_none());
+
+        // 4. Offers arriving while an active network match is running are dropped.
+        handle.push_event(Event::Offered(Offer {
+            offer: OfferId(13),
+            queue,
+            answer_within: StdDuration::from_secs(30),
+            accepted: 1,
+            of: 2,
+        }));
+        let _ = stage.on_coordinator_message(t_expired, link, b"offer13", true);
+        assert!(stage.pending_offer().is_none());
+    }
+
+    #[test]
+    fn accept_whose_reply_is_lost_in_link_drop_still_joins_recovered_active_match() {
+        use gemdota_coordinator::{MatchId, Me, PlayerId, SeatKey as CoordinatorSeatKey};
+
+        let (mut stage, handle, link) = scripted_league_stage();
+        let queue = CoordinatorQueue {
+            mode: CoordinatorMode::AllPick,
+            is_ranked: true,
+        };
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        stage.searching = Some(Search {
+            card: QueueCard::AllPickRanked,
+            allows_bots: true,
+            since: t2,
+        });
+        handle.push_event(Event::Offered(Offer {
+            offer: OfferId(21),
+            queue,
+            answer_within: StdDuration::from_secs(30),
+            accepted: 1,
+            of: 2,
+        }));
+        let _ = stage.on_coordinator_message(t2, link, b"offer21", false);
+        assert!(stage.pending_offer().is_some());
+
+        // Accept without an immediate server reply: simulate on_ready_check_pointer setting
+        // offer_request + awaiting_match_start, then drop the link before Reply::Done arrives.
+        let req = stage.desk.ask(
+            at_duration(t2),
+            Command::Answer {
+                offer: OfferId(21),
+                accepts: true,
+            },
+        );
+        stage.offer_request = Some(req);
+        stage.awaiting_match_start = true;
+        let _ = stage.pump_coordinator(t2);
+
+        let t3 = gemdota_engine::api::Manual::instant(2_500_000_000);
+        let _ = stage.on_coordinator_closed(t3, link, LinkEnd::Closed, false);
+        assert!(
+            stage.awaiting_match_start,
+            "link drop during Answer must keep awaiting_match_start true"
+        );
+
+        let t_reconnect = gemdota_engine::api::Manual::instant(5_000_000_000);
+        let _ = stage.step_coordinator(t_reconnect, Phase::Playing, false);
+        let new_link = stage
+            .drain_commands()
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                HostCommand::Dial { link, .. } => Some(link),
+                _ => None,
+            })
+            .expect("reconnect dial");
+
+        let assignment = Assignment {
+            match_id: Some(MatchId(77)),
+            address: GameAddress::told_by("wss://game.example.org:7421/m77", false).expect("valid"),
+            nickname: "Alice".into(),
+            key: Some(CoordinatorSeatKey([0x33; 32])),
+        };
+        handle.push_event(Event::Welcome {
+            name: "Arena".into(),
+            queues: vec![queue],
+        });
+        handle.push_event(Event::LoggedIn {
+            me: Me {
+                player: PlayerId(1),
+                login: "alice_0".into(),
+                nickname: "Alice".into(),
+            },
+            session: Secret::new("tok_a2".into()),
+        });
+        handle.push_event(Event::ActiveMatch(assignment));
+        let t4 = gemdota_engine::api::Manual::instant(5_100_000_000);
+        let outcome = stage.on_coordinator_message(t4, new_link, b"resumed", false);
+        assert!(
+            matches!(
+                outcome,
+                DashboardOutcome::Rejoin {
+                    replaces_seat: true,
+                    ..
+                }
+            ),
+            "resumed ActiveMatch must auto-join after drop lost Answer reply, got {outcome:?}"
+        );
+
+        // Explicit OfferGone refusal still clears awaiting_match_start.
+        let req2 = stage.desk.ask(
+            at_duration(t4),
+            Command::Answer {
+                offer: OfferId(22),
+                accepts: true,
+            },
+        );
+        stage.offer_request = Some(req2);
+        stage.awaiting_match_start = true;
+        handle.push_event(Event::Answered {
+            request: req2,
+            result: Err(FaultKind::OfferGone.into()),
+        });
+        let t5 = gemdota_engine::api::Manual::instant(5_200_000_000);
+        let _ = stage.on_coordinator_message(t5, new_link, b"gone", false);
+        assert!(!stage.awaiting_match_start);
+    }
+
+    #[test]
+    fn active_match_does_not_overwrite_held_seat_in_network_match_and_never_auto_connects_direct_without_key()
+     {
+        use gemdota_coordinator::{MatchId, SeatKey as CoordinatorSeatKey};
+
+        let (mut stage, handle, link) = scripted_league_stage();
+        let seat_a = HeldSeat::new(
+            "wss://game-a.example.org:7421",
+            "Alice",
+            SeatKey([0xaa; 32]),
+        )
+        .expect("seat a");
+        stage.restore_seat(seat_a.clone());
+        drop(stage.drain_commands());
+
+        // While a network match is active, Event::ActiveMatch for another server must not
+        // overwrite held_seat or emit KeepSeat.
+        handle.push_event(Event::ActiveMatch(Assignment {
+            match_id: Some(MatchId(88)),
+            address: GameAddress::told_by("wss://game-b.example.org:7421", false).expect("valid"),
+            nickname: "Alice".into(),
+            key: Some(CoordinatorSeatKey([0xbb; 32])),
+        }));
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        let outcome = stage.on_coordinator_message(t2, link, b"other_match", true);
+        assert!(matches!(outcome, DashboardOutcome::None));
+        assert_eq!(stage.held_seat(), Some(&seat_a));
+        assert!(
+            !stage
+                .drain_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, HostCommand::KeepSeat(_)))
+        );
+
+        // Trim 2: Direct Event::ActiveMatch without a SeatKey never auto-connects (even when
+        // awaiting_match_start was set).
+        stage.awaiting_match_start = true;
+        handle.push_event(Event::ActiveMatch(Assignment {
+            match_id: Some(MatchId(89)),
+            address: GameAddress::chosen_by_player("127.0.0.1:7420"),
+            nickname: "Alice".into(),
+            key: None,
+        }));
+        let t3 = gemdota_engine::api::Manual::instant(3_000_000_000);
+        let direct_outcome = stage.on_coordinator_message(t3, link, b"direct_active", false);
+        assert!(matches!(direct_outcome, DashboardOutcome::None));
+        assert!(!stage.awaiting_match_start);
+    }
+
+    #[test]
+    fn searching_event_restores_menu_search_state_after_reconnect() {
+        use gemdota_coordinator::{Me, PlayerId, Searching};
+
+        let (mut stage, handle, link) = scripted_league_stage();
+        let queue = CoordinatorQueue {
+            mode: CoordinatorMode::AllPick,
+            is_ranked: true,
+        };
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        stage.searching = Some(Search {
+            card: QueueCard::AllPickRanked,
+            allows_bots: true,
+            since: t2,
+        });
+
+        // Transient drop clears local searching state.
+        let t3 = gemdota_engine::api::Manual::instant(3_000_000_000);
+        let _ = stage.on_coordinator_closed(t3, link, LinkEnd::Closed, false);
+        assert!(!stage.is_searching());
+
+        // Reconnect resumes and emits Event::Searching -> menu restores searching state so the
+        // player sees Cancel instead of Find Match.
+        let t4 = gemdota_engine::api::Manual::instant(6_000_000_000);
+        let _ = stage.step_coordinator(t4, Phase::Offline, false);
+        let new_link = stage
+            .drain_commands()
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                HostCommand::Dial { link, .. } => Some(link),
+                _ => None,
+            })
+            .expect("reconnect dial");
+        handle.push_event(Event::Welcome {
+            name: "Arena".into(),
+            queues: vec![queue],
+        });
+        handle.push_event(Event::LoggedIn {
+            me: Me {
+                player: PlayerId(1),
+                login: "alice_0".into(),
+                nickname: "Alice".into(),
+            },
+            session: Secret::new("tok_a3".into()),
+        });
+        handle.push_event(Event::Searching(Searching {
+            queue,
+            waited: StdDuration::from_secs(14),
+            position: 1,
+            waiting: 4,
+            is_overloaded: false,
+        }));
+        let t5 = gemdota_engine::api::Manual::instant(6_100_000_000);
+        let _ = stage.on_coordinator_message(t5, new_link, b"restored_search", false);
+        assert_eq!(
+            stage.search().map(|s| s.card),
+            Some(QueueCard::AllPickRanked)
+        );
+        assert_eq!(stage.search_prior_wait, StdDuration::from_secs(14));
+    }
 }

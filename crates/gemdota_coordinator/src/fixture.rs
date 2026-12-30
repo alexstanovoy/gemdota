@@ -370,7 +370,7 @@ mod tests {
                 login: Some("midnight".into()),
                 nickname: "Midnight".into(),
             },
-            None,
+            Some(crate::Secret::new("session-tok".into())),
         );
         let link = match desk.next_errand() {
             Some(crate::Errand::Dial { link, dial: got }) => {

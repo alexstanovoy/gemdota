@@ -112,8 +112,34 @@ fn search() -> Command {
 fn one(session: Option<Secret>) -> (Desk, ScriptHandle, LinkId) {
     let (connector, handle) = Scripted::new(&A);
     let mut desk = Desk::new(vec![Box::new(connector.with_dial(dial()))]);
+    let has_session = session.is_some();
     desk.turn_to(Duration::ZERO, target(&A), session);
+    if !has_session {
+        // Account services without a session stay Idle until a command demands a dial.
+        handle.queue_reply(Ok(Answer::Done));
+        let _ = desk.ask(
+            Duration::ZERO,
+            Command::LogIn {
+                login: "june".into(),
+                password: Secret::new("pw".into()),
+            },
+        );
+        let link = link(&mut desk);
+        let _ = events(&mut desk);
+        drop(handle.take_recorded());
+        return (desk, handle, link);
+    }
     let link = link(&mut desk);
+    (desk, handle, link)
+}
+
+fn one_signed_in() -> (Desk, ScriptHandle, LinkId) {
+    let (mut desk, handle, link) = one(Some(Secret::new("saved".into())));
+    handle.push_event(welcome());
+    handle.push_event(logged_in());
+    desk.message(Duration::ZERO, link, b"ready");
+    let _ = events(&mut desk);
+    drop(handle.take_recorded());
     (desk, handle, link)
 }
 
@@ -184,19 +210,107 @@ fn successful_logout_and_delete_account_clear_the_session() {
             password: Secret::new("p".into()),
         },
     ] {
-        let (mut desk, handle, l) = one(None);
-        handle.push_event(welcome());
-        handle.push_event(logged_in());
-        desk.message(secs(1), l, b"x");
+        let (mut desk, handle, l) = one_signed_in();
         handle.queue_reply(Ok(Answer::Done));
         let _ = desk.ask(secs(2), cmd);
+        // Desk hangs up the unauthenticated link immediately and stays Idle without redialing.
+        assert_eq!(desk.next_errand(), Some(Errand::HangUp(l)));
         desk.closed(secs(3), l, LinkEnd::Closed);
-        desk.step(secs(10));
+        desk.step(secs(600));
+        assert_eq!(
+            desk.next_errand(),
+            None,
+            "logged-out account slot must not hold or redial an idle unauthenticated link"
+        );
+        // Logging back in 0.5s after logout dials immediately and never sends Resume.
+        let _ = desk.ask(
+            secs(601),
+            Command::LogIn {
+                login: "june".into(),
+                password: Secret::new("p".into()),
+            },
+        );
         let l2 = link(&mut desk);
         handle.push_event(welcome());
-        desk.message(secs(11), l2, b"x");
+        desk.message(secs(602), l2, b"x");
         assert_eq!(resumes(&handle), 0, "cleared session must not resume");
     }
+}
+
+#[test]
+fn unauthenticated_account_stays_idle_and_waiting_reconnect_dials_immediately_on_command() {
+    // 1. Account service without a session stays Idle with 0 dials across 600s.
+    let (connector, handle) = Scripted::new(&A);
+    let mut desk = Desk::new(vec![Box::new(connector.with_dial(dial()))]);
+    desk.turn_to(Duration::ZERO, target(&A), None);
+    for s in 1..=600 {
+        desk.step(secs(s));
+    }
+    assert_eq!(desk.next_errand(), None);
+    assert_eq!(handle.open_count(), 0);
+
+    // 2. Issuing LogIn dials immediately and succeeds cleanly.
+    let login_req = desk.ask(
+        secs(601),
+        Command::LogIn {
+            login: "june".into(),
+            password: Secret::new("password123".into()),
+        },
+    );
+    let l1 = link(&mut desk);
+    handle.push_event(welcome());
+    handle.push_event(logged_in());
+    handle.push_event(Event::Answered {
+        request: login_req,
+        result: Ok(Answer::Done),
+    });
+    desk.message(secs(602), l1, b"login-ok");
+    let _ = events(&mut desk);
+    drop(handle.take_recorded());
+
+    // 3. Transient link drop puts signed-in slot into WaitingReconnect (backoff >= 1s).
+    //    Issuing a command 0.5s later dials IMMEDIATELY instead of returning Err(Unreachable)!
+    desk.closed(secs(603), l1, LinkEnd::Closed);
+    let _ = events(&mut desk);
+    let search_req = desk.ask(Duration::from_millis(603_500), search());
+    let l2 = link(&mut desk);
+    assert_ne!(l2, l1);
+    assert!(
+        events(&mut desk).is_empty(),
+        "command in WaitingReconnect must queue instead of failing with Unreachable"
+    );
+
+    // Welcome triggers Resume first, then queued Search flushes automatically.
+    handle.push_event(welcome());
+    desk.message(secs(604), l2, b"w");
+    let resume_rec = handle.take_recorded();
+    assert_eq!(resume_rec.len(), 1);
+    assert!(matches!(resume_rec[0].command, Command::Resume(_)));
+    handle.push_event(logged_in());
+    handle.queue_reply(Ok(Answer::Done));
+    desk.message(secs(605), l2, b"resumed");
+    assert!(events(&mut desk).contains(&Event::Answered {
+        request: search_req,
+        result: Ok(Answer::Done),
+    }));
+
+    // 4. Explicit LogIn 0.5s after a drop in WaitingReconnect dials immediately without Resume.
+    desk.closed(secs(606), l2, LinkEnd::Closed);
+    let _ = events(&mut desk);
+    drop(handle.take_recorded());
+    let relogin = desk.ask(
+        Duration::from_millis(606_500),
+        Command::LogIn {
+            login: "june".into(),
+            password: Secret::new("password123".into()),
+        },
+    );
+    let l3 = link(&mut desk);
+    assert_ne!(l3, l2);
+    let recorded = handle.take_recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].request, relogin);
+    assert!(matches!(recorded[0].command, Command::LogIn { .. }));
 }
 
 #[test]
@@ -231,7 +345,7 @@ fn a_command_asked_before_welcome_does_not_overtake_resume() {
 
 #[test]
 fn backoff_grows_when_a_service_welcomes_and_then_drops() {
-    let (mut desk, handle, mut l) = one(None);
+    let (mut desk, handle, mut l) = one(Some(Secret::new("saved".into())));
     let mut now = secs(0);
     let mut waits = Vec::new();
     for _ in 0..6 {
@@ -254,7 +368,7 @@ fn backoff_grows_when_a_service_welcomes_and_then_drops() {
 
 #[test]
 fn service_retry_after_is_capped_and_stable_connection_resets_backoff() {
-    let (mut desk, handle, l) = one(None);
+    let (mut desk, handle, l) = one_signed_in();
     handle.push_event(Event::Ended(Fault::with_retry_after(
         FaultKind::Busy,
         Duration::MAX,
@@ -361,7 +475,7 @@ fn a_flood_still_answers_pending_requests() {
 
 #[test]
 fn a_failed_reopen_is_told() {
-    let (mut desk, handle, l) = one(None);
+    let (mut desk, handle, l) = one_signed_in();
     desk.closed(secs(1), l, LinkEnd::Closed);
     let _ = events(&mut desk);
     handle.set_open_fault(Some(Fault::new(FaultKind::BadAddress)));
@@ -375,7 +489,11 @@ fn a_failed_reopen_is_told() {
 fn a_transient_failure_of_a_self_driven_session_is_retried() {
     let (connector, handle) = Scripted::new(&A);
     let mut desk = Desk::new(vec![Box::new(connector)]);
-    desk.turn_to(Duration::ZERO, target(&A), None);
+    desk.turn_to(
+        Duration::ZERO,
+        target(&A),
+        Some(Secret::new("saved".into())),
+    );
     handle.push_event(Event::Ended(FaultKind::Unreachable.into()));
     for s in 1..600 {
         desk.step(secs(s));
@@ -544,9 +662,14 @@ fn same_service_with_different_login_routes_to_side_connection() {
     desk.turn_to(
         Duration::ZERO,
         target_for(&A, Some("midnight_01"), "Midnight"),
-        None,
+        Some(Secret::new("tok".into())),
     );
     let primary = link(&mut desk);
+    handle.push_event(welcome());
+    handle.push_event(logged_in());
+    desk.message(Duration::ZERO, primary, b"ready");
+    let _ = events(&mut desk);
+    drop(handle.take_recorded());
 
     let side_req = desk.ask_at(
         secs(1),
@@ -599,7 +722,11 @@ fn a_session_says_which_service_it_belongs_to() {
     ]);
     let target_a = target_at(&A, "a.example.org");
     let target_b = target_at(&B, "b.example.org");
-    desk.turn_to(Duration::ZERO, target_a.clone(), None);
+    desk.turn_to(
+        Duration::ZERO,
+        target_a.clone(),
+        Some(Secret::new("tok".into())),
+    );
     let primary = link(&mut desk);
 
     ha.push_event(logged_in());
@@ -624,7 +751,11 @@ fn a_session_says_which_service_it_belongs_to() {
     let mut desk2 = Desk::new(vec![Box::new(ca2.with_dial(dial_for("a1.example.org")))]);
     let target_a1 = target_at(&A, "a1.example.org");
     let target_a2 = target_at(&A, "a2.example.org");
-    desk2.turn_to(Duration::ZERO, target_a1.clone(), None);
+    desk2.turn_to(
+        Duration::ZERO,
+        target_a1.clone(),
+        Some(Secret::new("tok".into())),
+    );
     let p2 = link(&mut desk2);
     ha2.push_event(logged_in());
     desk2.message(secs(1), p2, b"x");
@@ -655,7 +786,7 @@ fn a_side_login_is_handed_over_in_either_order() {
             max_message_bytes: 4096,
         })),
     ]);
-    desk.turn_to(Duration::ZERO, target(&A), None);
+    desk.turn_to(Duration::ZERO, target(&A), Some(Secret::new("tok".into())));
     let _primary = link(&mut desk);
     let target_b = Target {
         kind: &B,

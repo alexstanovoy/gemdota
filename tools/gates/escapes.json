@@ -1,6 +1,8 @@
 [
   {"file":"crates/gemdota_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native monotonic clock port"},
   {"file":"crates/gemdota_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native process origin"},
+  {"file":"crates/gemdota_native/src/coordinator.rs","id":"expect:clippy::disallowed_methods","reason":"native coordinator socket I/O deadlines and keepalive"},
+  {"file":"crates/gemdota_native/src/coordinator.rs","id":"expect:deprecated","reason":"rustls ring provider matches dotaoss_wire without aws-lc-rs C build dependencies"},
   {"file":"crates/gemdota_native/examples/transition_frame_time.rs","id":"expect:clippy::disallowed_methods","reason":"headless transition frame-time timing harness"},
   {"file":"crates/gemdota_native/examples/transition_frame_time.rs","id":"expect:clippy::disallowed_methods","reason":"headless transition frame-time timing harness"},
   {"file":"crates/gemdota_native/examples/replay_frame_time.rs","id":"expect:clippy::disallowed_methods","reason":"headless replay phase timing"},
