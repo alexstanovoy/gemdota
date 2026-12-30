@@ -5,6 +5,7 @@ mod dashboard;
 mod lobby;
 pub(crate) mod markup;
 mod pick;
+mod player_card;
 mod profile;
 mod ready_check;
 mod settings;
@@ -24,6 +25,7 @@ pub use pick::{
     Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroFilter, HeroInspectStats,
     HeroPick, HeroRole, PickAction, PickSlot, PickView,
 };
+pub use player_card::{MAX_PLAYER_CARD_RATINGS, PlayerCardView, PlayerRatingRow};
 pub use profile::{
     AccountsAction, MAX_MATCHES, MAX_PROFILES, MAX_SERVICES, MatchRow, ProfileForm, ProfileRow,
     ProfileTab, ProfileView, Removal, ServiceForm, ServiceRow, ServiceTypeRow,

@@ -121,6 +121,8 @@ pub struct ProfileView<'a> {
     pub profile_form: Option<ProfileForm<'a>>,
     /// Whether the active profile is currently signed in on its account service.
     pub is_signed_in: bool,
+    /// Synced rated MMR per mode (`[SoloMid, AllPick]`) for the active signed-in profile.
+    pub own_ratings: [Option<i32>; 2],
     /// What came of the last thing asked of a service, a line of the language.
     pub notice: Option<&'static str>,
 }
@@ -293,12 +295,7 @@ fn set_ratings(page: &mut Xml) -> Result<(), Error> {
             .iter_mut()
             .for_each(|child| child.attributes.clear());
         rating.children = vec![
-            text_panel(
-                "Label",
-                None,
-                &["MMRTBD", "MMRValue"],
-                Some("#ranked_mmr_tbd"),
-            ),
+            text_panel("Label", Some("MMRValue"), &["MMRTBD", "MMRValue"], None),
             text_panel("Label", Some("MMRLabel"), &[], Some(mode)),
         ];
         rating
@@ -326,6 +323,7 @@ pub(super) fn avatar_image(ui: &Ui, scope: PanelId, name: &str) -> Result<PanelI
 pub(super) struct ProfilePanels {
     page: PanelId,
     avatar: PanelId,
+    rating_values: [PanelId; 2],
     tabs: [(ProfileTab, PanelId, PanelId); 3],
     notice: PanelId,
     matches: Vec<PanelId>,
@@ -359,9 +357,14 @@ impl ProfilePanels {
         }
         let profiles = numbered(ui, page, "Profile", MAX_PROFILES)?;
         let avatars = profiles.iter().map(|&row| avatar_image(ui, row, "Avatar"));
+        let rating_values = [
+            ui.resolve(ui.resolve(page, RATINGS[0].0)?, "MMRValue")?,
+            ui.resolve(ui.resolve(page, RATINGS[1].0)?, "MMRValue")?,
+        ];
         let panels = Self {
             page,
             avatar: avatar_image(ui, page, "AvatarImage")?,
+            rating_values,
             profile_avatars: avatars.collect::<Result<_, _>>()?,
             avatar_preview: avatar_image(ui, page, "AvatarPreview")?,
             tabs,
@@ -450,6 +453,15 @@ impl ProfilePanels {
         let name = ui.resolve(self.page, "ProfileName")?;
         ui.native_text(name, Some(UiText::Player(player.clone())))?;
         ui.bind_image(self.avatar, view.avatar.clone())?;
+        let tbd = ui.token("ranked_mmr_tbd")?;
+        for (&panel, rating) in self.rating_values.iter().zip(view.own_ratings) {
+            ui.toggle(panel, "MMRTBD", rating.is_none())?;
+            let text = match rating {
+                Some(value) => PlayerText::new(&value.to_string()).ok().map(UiText::Player),
+                None => Some(UiText::Token(tbd.clone())),
+            };
+            ui.native_text(panel, text)?;
+        }
         self.bind_matches(ui, view.matches, hero)?;
         self.bind_services(ui, view)?;
         self.bind_profiles(ui, view)

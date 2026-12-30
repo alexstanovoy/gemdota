@@ -853,7 +853,12 @@ impl MenuStage {
             match event {
                 Event::LoggedIn { me, session } => {
                     if is_primary {
+                        let is_new_login =
+                            self.logged_in_me.as_ref().map(|prev| prev.player) != Some(me.player);
                         self.logged_in_me = Some(me.clone());
+                        if is_new_login {
+                            self.request_own_profile(at, me.player);
+                        }
                         if self.view == DashboardView::Ladder {
                             self.request_ladder(at);
                         }
@@ -895,13 +900,15 @@ impl MenuStage {
                     }
                 }
                 Event::Answered { request, result } => {
-                    self.last_answer = Some((
-                        request,
-                        match &result {
-                            Ok(_) => Ok(()),
-                            Err(fault) => Err(fault.kind),
-                        },
-                    ));
+                    if !self.ladder.internal_requests.remove(&request) {
+                        self.last_answer = Some((
+                            request,
+                            match &result {
+                                Ok(_) => Ok(()),
+                                Err(fault) => Err(fault.kind),
+                            },
+                        ));
+                    }
                     let ended_session = self.session_ending_requests.remove(&request);
                     if self.offer_request == Some(request) {
                         self.offer_request = None;
@@ -935,6 +942,7 @@ impl MenuStage {
                         self.bump_dashboard_revision();
                     }
                     let _ = self.on_ladder_answered(request, &result);
+                    let _ = self.on_player_answered(request, &result);
                     match &result {
                         Ok(_) if ended_session => {
                             if is_primary {
@@ -1107,10 +1115,18 @@ impl MenuStage {
                     }
                     self.bump_dashboard_revision();
                 }
-                Event::Welcome { .. }
-                | Event::MatchOver(_)
-                | Event::Lobby(_)
-                | Event::LobbyLeft(_) => {
+                Event::MatchOver(_) => {
+                    if is_primary
+                        && let Some(player) = self.logged_in_me.as_ref().map(|me| me.player)
+                    {
+                        self.request_own_profile(at, player);
+                        if self.view == DashboardView::Ladder {
+                            self.request_ladder(at);
+                        }
+                    }
+                    self.bump_dashboard_revision();
+                }
+                Event::Welcome { .. } | Event::Lobby(_) | Event::LobbyLeft(_) => {
                     self.bump_dashboard_revision();
                 }
             }
@@ -1780,6 +1796,7 @@ impl MenuStage {
         self.demo_menu.is_open = false;
         self.direct_address = None;
         self.forms = profile::Forms::default();
+        self.ladder.close_inspected();
         if view == DashboardView::Ladder {
             self.ladder.needs_refresh = true;
         } else if self.ladder.showing_notice {
@@ -2683,6 +2700,9 @@ impl MenuStage {
             })
             .collect();
         let ladder_rows = self.ladder.displayed_rows();
+        let inspected_ratings = self.ladder.inspected_ratings();
+        let player_card = self.ladder.inspected_view(&inspected_ratings, None);
+        let own_ratings = self.ladder.own_ratings();
         let shown_accounts = profile::Shown::new(
             &self.accounts,
             self.desk.descriptors(),
@@ -2759,6 +2779,7 @@ impl MenuStage {
                 &self.accounts,
                 self.desk.descriptors(),
                 self.logged_in_me.is_some(),
+                own_ratings,
             ),
             recordings: &recording_rows,
             recordings_on_disk: self.recordings.on_disk,
@@ -2768,6 +2789,7 @@ impl MenuStage {
             ladder_rows: &ladder_rows,
             ladder_own: self.ladder.own.as_ref(),
             ladder_connected,
+            player_card,
             selected_hero: self.view.hero().map(usize::from),
             demo_menu: self.demo_menu,
             hero_search: &self.hero_search,
@@ -3322,7 +3344,8 @@ impl MenuStage {
         if !self.shows_dashboard(phase) {
             return false;
         }
-        if self.type_text(at, code, modifiers, down)
+        if self.on_player_card_key(code, down)
+            || self.type_text(at, code, modifiers, down)
             || self.on_lobby_key(phase, code, down)
             || self.on_account_key(code, down)
         {
@@ -3664,6 +3687,18 @@ impl MenuStage {
                 self.request_ladder(at);
                 self.bump_dashboard_revision();
                 return Ok(self.pump_coordinator(at));
+            }
+            MenuAction::InspectPlayer(index) => {
+                self.inspect_ladder_row(at, index);
+                return Ok(self.pump_coordinator(at));
+            }
+            MenuAction::InspectOwnPlayer => {
+                self.inspect_own_ladder_row(at);
+                return Ok(self.pump_coordinator(at));
+            }
+            MenuAction::ClosePlayerCard => {
+                self.ladder.close_inspected();
+                self.bump_dashboard_revision();
             }
             MenuAction::Leave | MenuAction::DisconnectMatch | MenuAction::AbandonMatch => {
                 let _ = self.stop_searching(at);
@@ -4717,5 +4752,120 @@ mod tests {
         let recorded4 = handle.take_recorded();
         assert_eq!(recorded4.len(), 1);
         assert!(matches!(recorded4[0].command, Command::Ladder { .. }));
+    }
+
+    #[test]
+    fn player_card_tracks_requests_drops_stale_replies_handles_fault_and_syncs_own_ratings() {
+        use gemdota_coordinator::{
+            Answer, Group, LadderPage, LadderRow as CoordRow, MatchId, MatchOver, Mode, PlayerCard,
+            PlayerId,
+        };
+
+        let (mut stage, handle, link) = scripted_league_stage();
+        let make_row = |id: u64, rank: u32, nick: &str, rating: i32| CoordRow {
+            player: PlayerId(id),
+            rank,
+            nickname: nick.into(),
+            rating,
+            deviation: 40,
+            games: 30,
+            wins: 20,
+            losses: 10,
+        };
+
+        // 1. Seed ladder rows and inspect row 0, then immediately switch to row 1 before row 0 answers.
+        stage.ladder.apply_page(&LadderPage {
+            mode: Mode::AllPick,
+            group: Group::Humans,
+            prefix: String::new(),
+            rows: vec![
+                make_row(10, 1, "TopOne", 2600),
+                make_row(20, 2, "RunnerUp", 2400),
+            ],
+            own: Some(make_row(1, 50, "Alice", 1600)),
+        });
+        let t2 = gemdota_engine::api::Manual::instant(2_000_000_000);
+        stage.inspect_ladder_row(t2, 0);
+        let req_a = handle.take_recorded()[0].request;
+        stage.inspect_ladder_row(t2, 1);
+        let rec_b = handle.take_recorded();
+        assert_eq!(rec_b.len(), 1);
+        assert_eq!(rec_b[0].command, Command::Player(PlayerId(20)));
+        let req_b = rec_b[0].request;
+
+        // Deliver stale req_a first, then req_b: stale req_a must not overwrite row 1's card!
+        handle.push_event(Event::Answered {
+            request: req_a,
+            result: Ok(Answer::Player(PlayerCard {
+                player: PlayerId(10),
+                nickname: "TopOne".into(),
+                avatar: None,
+                ratings: vec![(Mode::AllPick, make_row(10, 1, "TopOne", 2600))],
+            })),
+        });
+        handle.push_event(Event::Answered {
+            request: req_b,
+            result: Ok(Answer::Player(PlayerCard {
+                player: PlayerId(20),
+                nickname: "RunnerUp".into(),
+                avatar: None,
+                ratings: vec![
+                    (Mode::AllPick, make_row(20, 2, "RunnerUp", 2400)),
+                    (Mode::SoloMid, make_row(20, 5, "RunnerUp", 2150)),
+                ],
+            })),
+        });
+        let t3 = gemdota_engine::api::Manual::instant(2_016_000_000);
+        let _ = stage.on_coordinator_message(t3, link, b"player_cards", false);
+        let inspected = stage.ladder.inspected.as_ref().expect("card open");
+        assert_eq!(inspected.player, PlayerId(20));
+        assert_eq!(inspected.nickname, "RunnerUp");
+        assert_eq!(stage.ladder.inspected_ratings().len(), 2);
+
+        // 2. Escape dismisses the card cleanly.
+        assert!(stage.on_player_card_key("Escape", true));
+        assert!(stage.ladder.inspected.is_none());
+
+        // 3. Fault on inspected player surfaces error token cleanly on the modal.
+        stage.inspect_own_ladder_row(t3);
+        let req_own_inspect = handle.take_recorded()[0].request;
+        handle.push_event(Event::Answered {
+            request: req_own_inspect,
+            result: Err(FaultKind::NotAllowed.into()),
+        });
+        let t4 = gemdota_engine::api::Manual::instant(2_032_000_000);
+        let _ = stage.on_coordinator_message(t4, link, b"player_fault", false);
+        assert_eq!(
+            stage.ladder.inspected.as_ref().and_then(|p| p.error),
+            Some("DotaOSS_Services_NotAllowed")
+        );
+
+        // 4. Event::MatchOver triggers Command::Player(me.player) and updates own_ratings().
+        handle.push_event(Event::MatchOver(MatchOver {
+            match_id: MatchId(99),
+            is_won: Some(true),
+            rating: Some([1600, 1625]),
+        }));
+        let t5 = gemdota_engine::api::Manual::instant(2_048_000_000);
+        let _ = stage.on_coordinator_message(t5, link, b"match_over", false);
+        let sync_rec = handle.take_recorded();
+        assert_eq!(sync_rec.len(), 1);
+        assert_eq!(sync_rec[0].command, Command::Player(PlayerId(1)));
+        let sync_req = sync_rec[0].request;
+        handle.push_event(Event::Answered {
+            request: sync_req,
+            result: Ok(Answer::Player(PlayerCard {
+                player: PlayerId(1),
+                nickname: "Alice".into(),
+                avatar: None,
+                ratings: vec![
+                    (Mode::SoloMid, make_row(1, 12, "Alice", 1710)),
+                    (Mode::AllPick, make_row(1, 44, "Alice", 1625)),
+                ],
+            })),
+        });
+        let t6 = gemdota_engine::api::Manual::instant(2_064_000_000);
+        let _ = stage.on_coordinator_message(t6, link, b"own_synced", false);
+        assert_eq!(stage.ladder.own_ratings(), [Some(1710), Some(1625)]);
     }
 }

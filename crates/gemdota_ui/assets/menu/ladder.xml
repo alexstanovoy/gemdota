@@ -6,7 +6,7 @@
     </styles>
     <snippets>
         <snippet name="LadderRow">
-            <Panel class="TableRow">
+            <Panel class="TableRow Clickable">
                 <Label id="Rank" class="Number Rating RankCell" />
                 <Label id="Player" class="Grow" />
                 <Label id="Rating" class="Number Rating RatingCell" />

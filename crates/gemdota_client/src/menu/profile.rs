@@ -162,6 +162,7 @@ impl Shown {
         accounts: &Accounts,
         descriptors: &[&'static Descriptor],
         is_signed_in: bool,
+        own_ratings: [Option<i32>; 2],
     ) -> ProfileView<'a> {
         let service_form = forms.service.as_ref().map(|draft| ServiceForm {
             is_new: draft.place.is_none(),
@@ -199,6 +200,7 @@ impl Shown {
             profiles: &self.profiles,
             profile_form,
             is_signed_in,
+            own_ratings,
             notice: forms.notice,
         }
     }

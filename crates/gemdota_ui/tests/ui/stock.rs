@@ -1341,6 +1341,52 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             .as_deref(),
         Some("#142")
     );
+
+    // Public player profile card binds nickname, per-mode ratings, and Close action cleanly.
+    let card_ratings = [gemdota_ui::menu::PlayerRatingRow {
+        mode_token: "DotaOSS_Mode_AllPick",
+        rank: 1,
+        rating: 1850,
+        confidence: 62,
+        games: 24,
+        wins: 17,
+        losses: 7,
+    }];
+    s_ladder.player_card = Some(gemdota_ui::menu::PlayerCardView {
+        nickname: PlayerText::new("Alex").unwrap(),
+        avatar: None,
+        ratings: &card_ratings,
+        is_loading: false,
+        error: None,
+    });
+    screen.bind(at(2_600_000), &s_ladder, 7).unwrap();
+    let card_host = screen
+        .ui
+        .resolve(screen.ui.root(), "PlayerCardHost")
+        .unwrap();
+    assert!(screen.ui.panel(card_host).unwrap().geometry.visible);
+    let card_name = screen.ui.resolve(card_host, "PlayerCardName").unwrap();
+    assert_eq!(
+        screen.ui.panel(card_name).unwrap().text.as_deref(),
+        Some("Alex")
+    );
+    let close_btn = screen.ui.resolve(card_host, "ClosePlayerCard").unwrap();
+    let close_rect = screen.ui.panel(close_btn).unwrap().geometry.bounds();
+    let close_pt = [
+        close_rect.origin[0] + U::from_raw(close_rect.size[0].raw() / 2),
+        close_rect.origin[1] + U::from_raw(close_rect.size[1].raw() / 2),
+    ];
+    let _ = screen
+        .ui
+        .pointer(at(2_600_001), Pointer::Mouse, PointerEvent::Down(close_pt))
+        .unwrap();
+    let close_hit = screen
+        .ui
+        .pointer(at(2_600_002), Pointer::Mouse, PointerEvent::Up(close_pt))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(screen.action(close_hit), Some(MenuAction::ClosePlayerCard));
 }
 
 #[test]

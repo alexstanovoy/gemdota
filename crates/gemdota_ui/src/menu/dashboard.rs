@@ -11,6 +11,7 @@ use super::{
         self, Attribute, FILTER_BUTTONS, Hero, HeroFilter, HeroInspectStats, HeroRole,
         format_hundredths_trimmed, format_tenths, stats_match_filters, toggle_hero_filter,
     },
+    player_card::{self, PlayerCardPanels, PlayerCardView},
     profile::{self, AccountsAction, ProfilePanels, ProfileTab, ProfileView},
     remove,
     watch::{self, RecordingRow, WatchPanels},
@@ -228,6 +229,8 @@ pub struct DashboardState<'a> {
     pub ladder_own: Option<&'a LadderRow>,
     /// Whether a ladder-capable coordinator session is connected.
     pub ladder_connected: bool,
+    /// Public profile card modal open over the dashboard, if inspecting a player.
+    pub player_card: Option<PlayerCardView<'a>>,
     pub selected_hero: Option<usize>,
     pub demo_menu: DemoMenu,
     pub hero_search: &'a str,
@@ -274,6 +277,9 @@ pub enum MenuAction {
     WatchRecording(u16),
     LadderMode(bool),
     LadderFilter(LadderFilter),
+    InspectPlayer(usize),
+    InspectOwnPlayer,
+    ClosePlayerCard,
     ReturnToGame,
     DisconnectMatch,
     ReconnectMatch,
@@ -405,6 +411,7 @@ pub struct Dashboard {
     ladder_rows: Vec<LadderRowPanels>,
     ladder_own_section: PanelId,
     ladder_own_row: LadderRowPanels,
+    player_card: PlayerCardPanels,
     revision: Option<u64>,
 }
 
@@ -787,8 +794,9 @@ fn build_shell(
     let (dialog, lobby_settings) = lobby::dialog(stock, &mut layout.styles)?;
     let (direct_dialog, direct_connect) = lobby::direct_connect(stock)?;
     let demo_menu = widget(DEMO_MENU, "DemoMapMenu".into());
+    let player_card_host = player_card::host_xml();
     // Beside the menu, so that what blurs and darkens the menu leaves the dialogs alone.
-    let popups = [demo_menu, dialog, direct_dialog];
+    let popups = [demo_menu, dialog, direct_dialog, player_card_host];
     root(&mut layout)?.children.extend(popups);
     let foreground = element(root(&mut layout)?, "DashboardForeground")?;
     // Keep stock DashboardPages + TopBarSecondaryContainer + SocialControls (#FriendlistBottom)
@@ -1166,10 +1174,14 @@ impl Dashboard {
         };
         let mut ladder_rows = Vec::with_capacity(MAX_LADDER_ROWS);
         for i in 0..MAX_LADDER_ROWS {
-            ladder_rows.push(find_ladder_row(&ui, &format!("LadderRow{i}"))?);
+            let panels = find_ladder_row(&ui, &format!("LadderRow{i}"))?;
+            controls.bind(&mut ui, panels.row, MenuAction::InspectPlayer(i), 0)?;
+            ladder_rows.push(panels);
         }
         let ladder_own_section = ui.named("LadderOwnSection")?;
         let ladder_own_row = find_ladder_row(&ui, "LadderOwnRow")?;
+        controls.bind(&mut ui, ladder_own_row.row, MenuAction::InspectOwnPlayer, 0)?;
+        let player_card = PlayerCardPanels::find(&mut ui, &mut controls)?;
 
         // Bind static chrome & page controls.
         for (id, action) in [
@@ -1307,6 +1319,7 @@ impl Dashboard {
             ladder_rows,
             ladder_own_section,
             ladder_own_row,
+            player_card,
             revision: None,
         };
         let initial_state = DashboardState {
@@ -1778,6 +1791,8 @@ impl Dashboard {
         self.ui
             .native_text(notice, Some(UiText::Token(why_empty)))?;
         self.bind_ladder(state.ladder_rows, state.ladder_own)?;
+        self.player_card
+            .bind(&mut self.ui, state.player_card.as_ref())?;
         Ok(())
     }
 
