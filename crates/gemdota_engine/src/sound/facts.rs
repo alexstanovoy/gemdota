@@ -2,7 +2,7 @@
 //! names a hero, an ability or an item: the cooked tables do.
 use super::{
     Part, Soundtrack, change,
-    desk::{Desk, Rank},
+    desk::Desk,
     projection::point,
     scene::{
         CAST_SECONDS, Digest, Loop, Missile, MissileKind, Scene, Sequel, Windup,
@@ -10,6 +10,7 @@ use super::{
     },
 };
 use crate::api::{Fact, TickContext, gold_earned, is_attack_ability};
+use crate::values::Growth;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -504,9 +505,10 @@ impl Tick<'_> {
         origins: Origins,
     ) -> Result<(), Error> {
         let desk = self.desk;
-        let rank = Rank::of(self.view, caster, level);
+        let growth = Growth::of(self.view, caster);
         let stays = desk.sequels(ability).iter().filter(|later| later.stays());
-        let each = stays.flat_map(|later| later.waits(&rank).map(move |wait| (later, wait)));
+        let each =
+            stays.flat_map(|later| later.waits(&growth, level).map(move |wait| (later, wait)));
         for ((later, wait), marker) in each.zip(0..) {
             let frames = u64::try_from(wait).unwrap_or(0) * u64::from(SAMPLE_RATE) / 1000;
             let sequel = Sequel {

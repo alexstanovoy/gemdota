@@ -2,10 +2,10 @@
 //! the viewer sees now. The frame on screen, which is older, only moves them.
 use super::{
     Soundtrack,
-    desk::Rank,
     scene::{Course, Digest, name},
 };
 use crate::api::{TerrainGrid, TickContext, WorldFrame, WorldPoint};
+use crate::values::Growth;
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::{EntityId, EventKind, Fixed, SlotId, UnitView, Vec2, WorldView};
 use gemdota_audio::{Emitter, Error, Follow, Listener, Point, Subject, View};
@@ -209,9 +209,9 @@ impl Soundtrack {
                     y: from.y - stands.y,
                 }
             };
-            let rank = Rank::of(view, cast.caster(), cast.level());
+            let growth = Growth::of(view, cast.caster());
             for (later, row) in desk.sequels(cast.ability()).iter().zip(0..) {
-                let Some([wait, distance, speed]) = later.way(&rank) else {
+                let Some([wait, distance, speed]) = later.way(&growth, cast.level()) else {
                     continue;
                 };
                 let begins = game_tick + wait * second / 1000;
