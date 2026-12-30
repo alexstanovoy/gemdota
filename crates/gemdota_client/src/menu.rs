@@ -1024,9 +1024,11 @@ impl MenuStage {
     }
 
     /// Surface a network connection error (including `BuildMismatch`) into the menu status UI,
-    /// immediately exiting any in-progress search state instead of staying stuck in "Searching".
+    /// exiting any plain-server search state without hiding an active coordinator queue.
     pub fn report_connection_error(&mut self, reason: impl Into<String>) {
-        self.searching = None;
+        if self.is_plain_target() {
+            self.searching = None;
+        }
         let text = reason.into();
         let formatted = if text.starts_with("Disconnected:") {
             text
@@ -1041,7 +1043,6 @@ impl MenuStage {
     /// Surface a non-network host or asset error (boot failure, Blocking shard abort, local
     /// recording error) with a neutral prefix instead of `"Disconnected:"`.
     pub fn report_host_error(&mut self, reason: impl Into<String>) {
-        self.searching = None;
         let text = reason.into();
         let formatted = if text.starts_with("Error:")
             || text.starts_with("Asset load error:")
@@ -1506,7 +1507,9 @@ impl MenuStage {
     }
 
     pub fn on_transport_closed(&mut self, reason: Option<String>) {
-        self.searching = None;
+        if self.is_plain_target() {
+            self.searching = None;
+        }
         if let Some(msg) = reason {
             self.status_message = Some(msg);
             self.status_is_error = true;

@@ -1509,6 +1509,124 @@ fn a_page_takes_no_damaged_text_for_a_seat() {
     expect(taken, Expected::contract("none of them", [false; 4]));
 }
 
+/// Starting a local Hero Demo while searching on a plain server emits `Disconnect` for the old
+/// socket; neither native `ServerLink::disconnect` nor `WebClient::disconnect` may end the local
+/// demo that replaced it.
+#[test]
+fn a_local_match_launched_while_searching_on_a_plain_server_goes_on() {
+    // 1. Native host waiting in a plain-server lobby.
+    let server = Server::solo();
+    let scratch = Scratch::new("demo_while_waiting");
+    let mut host = Host::start(server.address(), &seat_path(&scratch), 7_820);
+    host.click("QueueAction0");
+    host.until("the lobby", |presenter| presenter.phase() == Phase::Lobby);
+    let was_searching_lobby = host.presenter.client_mut().is_menu_searching();
+    let at = host.pass(16_000_000);
+    host.presenter
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch demo from lobby search");
+    let started_lobby = host.presenter.phase();
+    for _ in 0..3 {
+        host.turn();
+    }
+    expect(
+        (
+            was_searching_lobby,
+            started_lobby,
+            host.presenter.phase(),
+            host.link.is_open(),
+            host.presenter.client_mut().is_menu_searching(),
+        ),
+        Expected::contract(
+            "native disconnect closes the old lobby socket while the local demo keeps playing",
+            (true, Phase::Playing, Phase::Playing, false, false),
+        ),
+    );
+
+    // 2. Native host still connecting to a silent server that accepted the socket.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind silent listener");
+    let silent_addr = silent.local_addr().expect("silent listener address");
+    let scratch_silent = Scratch::new("demo_while_connecting");
+    let mut silent_host = Host::start(silent_addr, &seat_path(&scratch_silent), 7_825);
+    silent_host.click("QueueAction0");
+    let was_connecting = (
+        silent_host.presenter.phase(),
+        silent_host.presenter.client_mut().is_menu_searching(),
+        silent_host.link.is_open(),
+    );
+    let at = silent_host.pass(16_000_000);
+    silent_host
+        .presenter
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch demo while connecting");
+    for _ in 0..3 {
+        silent_host.turn();
+    }
+    expect(
+        (
+            was_connecting,
+            silent_host.presenter.phase(),
+            silent_host.link.is_open(),
+            silent_host.presenter.client_mut().is_menu_searching(),
+        ),
+        Expected::contract(
+            "native disconnect closes the unanswered socket while the local demo keeps playing",
+            (
+                (Phase::Connecting, true, true),
+                Phase::Playing,
+                false,
+                false,
+            ),
+        ),
+    );
+
+    // 3. Browser host carrying out the Disconnect emitted by commit_local_match.
+    let mut page = Page::with_screens(7_830);
+    page.client
+        .as_mut()
+        .set_connect_target(silent_addr.to_string(), "left".into());
+    page.click("QueueAction0");
+    let _ = page.client.take_host_commands();
+    page.client
+        .begin_connect(page.micros, "left".into(), 0)
+        .expect("begin browser connect");
+    let at = Clock::new(Manual {
+        nanos: page.micros * 1_000,
+    })
+    .now()
+    .expect("scenario clock");
+    page.client
+        .as_mut()
+        .launch_demo(at, HeroId::SHADOW_FIEND)
+        .expect("launch browser demo");
+    let asked_disconnect = page
+        .client
+        .take_host_commands()
+        .contains(&"disconnect".to_owned());
+    page.micros += 1_000;
+    page.client
+        .disconnect(page.micros)
+        .expect("browser disconnect");
+    // Control: disconnecting an active network connection still returns to Offline.
+    let mut net_page = Page::open();
+    net_page
+        .client
+        .begin_connect(0, "left".into(), 0)
+        .expect("begin network connect");
+    net_page.client.disconnect(1_000).expect("disconnect");
+    expect(
+        (
+            asked_disconnect,
+            page.client.phase(),
+            net_page.client.phase(),
+        ),
+        Expected::contract(
+            "browser disconnect preserves the local demo while still resetting a network session",
+            (true, "Playing".to_owned(), "Offline".to_owned()),
+        ),
+    );
+}
+
 /// The next match counts its epochs and its frames from the beginning too, so that neither tells what is
 /// of which.
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
@@ -1519,6 +1637,7 @@ mod on_a_screen {
         gpu_permit,
         screen::{Screen, at},
     };
+    use gemdota_engine::api::Gesture;
     use gemdota_testkit::hero_card;
 
     #[test]
@@ -1635,6 +1754,119 @@ mod on_a_screen {
             Expected::self_check("the menu has the number of the frame before it", 0),
         );
         expect(rebases, Expected::contract("the scene starts over", 1));
+    }
+
+    fn step_screen_with_link(screen: &mut Screen, link: &mut ServerLink) {
+        screen.settle();
+        let now = at(screen.now);
+        link.sync(&mut screen.presenter, || now);
+        for command in screen.presenter.drain_host_commands() {
+            match command {
+                HostCommand::Connect {
+                    address,
+                    name,
+                    role,
+                } => {
+                    link.connect(&mut screen.presenter, now, &address, name, role);
+                    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+                    link.set_waker(waker);
+                }
+                HostCommand::Disconnect => link.disconnect(&mut screen.presenter, now),
+                _ => {}
+            }
+        }
+    }
+
+    fn click_with_link(screen: &mut Screen, link: &mut ServerLink, path: &[&str], frames: usize) {
+        for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+            let pixel = screen.middle_of(path);
+            screen.hand(gesture, pixel);
+            step_screen_with_link(screen, link);
+        }
+        for _ in 0..frames {
+            step_screen_with_link(screen, link);
+        }
+    }
+
+    fn demo_with_host_link(server: SocketAddr, until: Phase, by_hand: bool) -> (bool, bool, Phase) {
+        let _gpu = gpu_permit();
+        let pack = playable_showcase_pack_dir(native_harness());
+        let mut screen = Screen::with_menu(pack, [1920, 1080]);
+        let mut link = ServerLink::default();
+        screen
+            .presenter
+            .set_connect_target(server.to_string(), "left".into());
+        screen.click(&["QueueAction0"], 1);
+        for _ in 0..PATIENCE {
+            step_screen_with_link(&mut screen, &mut link);
+            if screen.presenter.phase() == until || !link.is_open() {
+                break;
+            }
+            thread::park_timeout(hang_guard());
+        }
+        let is_searching = screen.presenter.client_mut().is_menu_searching();
+        if by_hand {
+            click_with_link(&mut screen, &mut link, &["TopBarHeroes"], 40);
+            click_with_link(
+                &mut screen,
+                &mut link,
+                &["HeroGrid", &hero_card(HeroId::SHADOW_FIEND)],
+                40,
+            );
+            click_with_link(
+                &mut screen,
+                &mut link,
+                &["HeroShowcasePage", "DemoHeroStartButton"],
+                0,
+            );
+        } else {
+            let now = at(screen.now);
+            screen
+                .presenter
+                .launch_demo(now, HeroId::SHADOW_FIEND)
+                .expect("launch demo");
+        }
+        let mut played = 0;
+        for _ in 0..600 {
+            step_screen_with_link(&mut screen, &mut link);
+            played = if screen.presenter.phase() == Phase::Playing {
+                played + 1
+            } else {
+                0
+            };
+            if played > 5 {
+                break;
+            }
+        }
+        (is_searching, link.is_open(), screen.presenter.phase())
+    }
+
+    /// A server accepts the socket and never answers while the player opens Heroes and clicks Demo Hero.
+    #[test]
+    fn a_demo_started_from_the_menu_while_a_server_does_not_answer_goes_on() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind silent listener");
+        let address = silent.local_addr().expect("silent listener address");
+        let outcome = demo_with_host_link(address, Phase::Connecting, true);
+        expect(
+            outcome,
+            Expected::contract(
+                "clicking Demo Hero while a server does not answer closes the socket and plays the demo",
+                (true, false, Phase::Playing),
+            ),
+        );
+    }
+
+    #[test]
+    fn a_demo_launched_with_a_pack_while_waiting_for_an_opponent_goes_on() {
+        let server = Server::solo();
+        let outcome = demo_with_host_link(server.address(), Phase::Lobby, false);
+        expect(
+            outcome,
+            Expected::contract(
+                "launching Demo Hero with a pack while in a plain-server lobby closes the socket and plays the demo",
+                (true, false, Phase::Playing),
+            ),
+        );
     }
 }
 

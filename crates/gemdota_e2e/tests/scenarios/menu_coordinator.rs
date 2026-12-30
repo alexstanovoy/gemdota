@@ -1770,3 +1770,78 @@ fn starting_a_demo_in_a_queue_keeps_the_search_visible_and_cancellable() {
         ),
     );
 }
+
+#[test]
+fn a_host_or_connection_error_in_a_queue_leaves_menu_and_service_in_agreement() {
+    // 1. A local host error (e.g. refusing to open a recording) must not silently hide an active
+    //    coordinator search without sending CancelSearch.
+    let (mut client, mut clock, handle) = league_client(7900, MenuCapabilities::default());
+    handle.queue_reply(Ok(Answer::Done));
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    drop(handle.take_recorded());
+    client.report_host_error("Cannot open recording: leave the match first".to_owned());
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let cancelled = recorded_commands(&handle).contains(&CoordinatorCommand::CancelSearch);
+    expect(
+        (
+            client.is_menu_searching(),
+            cancelled,
+            client.is_menu_searching() != cancelled,
+            client.menu_status_message().map(str::to_owned),
+        ),
+        Expected::contract(
+            "host error surfaces the notice while keeping the active coordinator search visible and queued",
+            (
+                true,
+                false,
+                true,
+                Some("Cannot open recording: leave the match first".to_owned()),
+            ),
+        ),
+    );
+
+    // 2. An unrelated game-server connection error or transport close likewise leaves the
+    //    coordinator queue visible in agreement with the service (which was not told CancelSearch).
+    client.report_connection_error("server closed".to_owned());
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let cancelled_after_conn =
+        recorded_commands(&handle).contains(&CoordinatorCommand::CancelSearch);
+    let notice_after_conn = client.menu_status_message().map(str::to_owned);
+    client.on_transport_closed(Some("Connection closed by server".to_owned()));
+    step_frame(&mut client, &mut clock, 16_000_000);
+    let cancelled_after_close =
+        recorded_commands(&handle).contains(&CoordinatorCommand::CancelSearch);
+    expect(
+        (
+            client.is_menu_searching(),
+            cancelled_after_conn,
+            cancelled_after_close,
+            notice_after_conn,
+            client.menu_status_message().map(str::to_owned),
+        ),
+        Expected::contract(
+            "game-server connection error and transport close keep coordinator search visible until cancelled",
+            (
+                true,
+                false,
+                false,
+                Some("Disconnected: server closed".to_owned()),
+                Some("Connection closed by server".to_owned()),
+            ),
+        ),
+    );
+
+    // 3. The player can still cancel the visible coordinator search cleanly afterwards.
+    click_panel(&mut client, &mut clock, "QueueAction3");
+    step_frame(&mut client, &mut clock, 16_000_000);
+    expect(
+        (
+            client.is_menu_searching(),
+            recorded_commands(&handle).contains(&CoordinatorCommand::CancelSearch),
+        ),
+        Expected::contract(
+            "cancelling after errors still clears the queue and tells the coordinator CancelSearch",
+            (false, true),
+        ),
+    );
+}

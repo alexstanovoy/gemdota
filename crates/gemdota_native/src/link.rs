@@ -87,7 +87,7 @@ impl ServerLink {
     pub fn disconnect(&mut self, presenter: &mut Presenter, at: Instant) {
         self.flush(presenter, at);
         self.net = None;
-        if presenter.phase() != Phase::Offline {
+        if presenter.phase() != Phase::Offline && presenter.client().session().is_network() {
             presenter.reset_network(at);
         }
     }

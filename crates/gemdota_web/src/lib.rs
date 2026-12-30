@@ -528,7 +528,9 @@ impl WebClient {
     pub fn disconnect(&mut self, micros: u64) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.forget_redial();
-        if self.presenter.phase() != Phase::Offline {
+        if self.presenter.phase() != Phase::Offline
+            && self.presenter.client().session().is_network()
+        {
             self.presenter.reset_network(at);
         }
         Ok(())
