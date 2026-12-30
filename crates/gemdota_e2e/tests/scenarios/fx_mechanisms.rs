@@ -105,6 +105,7 @@ struct Recorded {
 struct Captured {
     pixels: Vec<u8>,
     effects: Vec<EffectSnapshot>,
+    cp4: Vec<(String, [f32; 3])>,
     drawn_models: Vec<(String, [f32; 3])>,
     drawn_model_peaks: Vec<(String, f32, bool)>,
 }
@@ -116,6 +117,14 @@ impl Captured {
             .iter()
             .filter(|e| e.root.ends_with(&suffix))
             .collect()
+    }
+
+    fn cp4_named(&self, stem: &str) -> Option<[f32; 3]> {
+        let suffix = format!("/{stem}.vpcf");
+        self.cp4
+            .iter()
+            .find(|(root, _)| root.ends_with(&suffix))
+            .map(|(_, pos)| *pos)
     }
 }
 
@@ -339,7 +348,16 @@ fn film_moments(
     rec: &Recorded,
     moments_ms: &[u32],
 ) -> (Captured, Vec<Captured>) {
-    let pack = fx_pack_dir(native);
+    film_moments_in(native, fx_pack_dir(native), id, rec, moments_ms)
+}
+
+fn film_moments_in(
+    native: &NativeHarness,
+    pack: &Path,
+    id: &str,
+    rec: &Recorded,
+    moments_ms: &[u32],
+) -> (Captured, Vec<Captured>) {
     let before_spec = spec_before(id, rec, pack);
     let mut viewer = Viewer::with_screen(native, &before_spec, STAGE, VIEWPORT);
     viewer.seek(before_spec.play_from_tick.expect("lead tick"));
@@ -350,12 +368,25 @@ fn film_moments(
             save_png(&path, VIEWPORT[0], VIEWPORT[1], pixels).expect("save png");
         }
     };
+    let cp4_of = |viewer: &Viewer| {
+        let idx = gemdota_particles::CpIndex::new(4).expect("cp4");
+        viewer
+            .presenter
+            .client()
+            .live_effects()
+            .map(|e| {
+                let p = e.points[idx].pos;
+                (e.tree.definition.path.to_string(), [p.x, p.y, p.z])
+            })
+            .collect()
+    };
     viewer.film_to(&before_spec, |_| {});
     let before_pixels = viewer.pixels(native);
     save_frame("00_before.png", &before_pixels);
     let before = Captured {
         pixels: before_pixels,
         effects: viewer.presenter.effect_snapshots(),
+        cp4: cp4_of(&viewer),
         drawn_models: viewer.presenter.drawn_particle_model_positions(".vpcf"),
         drawn_model_peaks: viewer.presenter.drawn_particle_model_peaks(".vpcf"),
     };
@@ -368,6 +399,7 @@ fn film_moments(
         shots.push(Captured {
             pixels,
             effects: viewer.presenter.effect_snapshots(),
+            cp4: cp4_of(&viewer),
             drawn_models: viewer.presenter.drawn_particle_model_positions(".vpcf"),
             drawn_model_peaks: viewer.presenter.drawn_particle_model_peaks(".vpcf"),
         });
@@ -2621,6 +2653,196 @@ fn talent_radius_upgrade_updates_tooltip_and_rendered_fx_identically() {
         (base_diff > 0, upgrade_diff > 0),
         Expected::contract(
             "talent radius upgrade produces visibly distinct GPU-rendered FX pixels",
+            (true, true),
+        ),
+    );
+}
+
+fn legion_commander_pack_dir(native: &NativeHarness) -> &'static PathBuf {
+    static PACK: OnceLock<PathBuf> = OnceLock::new();
+    PACK.get_or_init(|| {
+        let heroes = [
+            "npc_dota_hero_legion_commander".to_owned(),
+            "npc_dota_hero_sven".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        let mut options = CookOptions::for_map(
+            resolve_dota_dir(),
+            MapChoice::Dota,
+            HeroSelection::List(heroes),
+        );
+        options.extra_items.insert("item_aghanims_shard".to_owned());
+        options.include_audio = false;
+        options.include_all_units = false;
+        options.tier = native.asset_tier();
+        ensure_dual_pack(&options)
+    })
+}
+
+fn overwhelming_odds_tooltip_and_width(caster: &mut Client) -> (String, i32) {
+    let frame = caster.frame();
+    let lc = frame
+        .units()
+        .find(|u| u.observation().hero == Some(dotaoss_proto::HeroId::LEGION_COMMANDER))
+        .expect("legion commander unit");
+    let growth = frame.growth(lc.observation().id);
+    let odds_id = dotaoss_proto::AbilityId::from_key("legion_commander_overwhelming_odds")
+        .expect("overwhelming odds id");
+    let width_units = growth
+        .width(
+            dotaoss_proto::Inflictor::Ability(odds_id),
+            "radius",
+            Some(4),
+        )
+        .expect("radius width")
+        .to_int();
+    let bonus_ctx = gemdota_engine::api::HeroBonusContext::of_growth(growth);
+    let tooltip_radius = gemdota_engine::api::ability_specials_from_core(
+        "legion_commander_overwhelming_odds",
+        &bonus_ctx,
+        &[],
+        &[],
+    )
+    .into_iter()
+    .find(|s| s.name.eq_ignore_ascii_case("radius"))
+    .and_then(|s| s.levels.last().map(|v| v.to_string()))
+    .expect("radius tooltip special");
+    (tooltip_radius, width_units)
+}
+
+fn record_legion_overwhelming_odds(id: &str, with_shard: bool) -> (Recorded, String, i32) {
+    let scratch = Scratch::new(&format!("fxm_{id}"));
+    let path = scratch.join("match.drp");
+    let server = Server::solo_cheats_recording(path.clone());
+    let mut players = server.playing([
+        hero_id("npc_dota_hero_legion_commander"),
+        hero_id("npc_dota_hero_sven"),
+    ]);
+    let [caster, victim] = &mut players;
+    setup(caster, Cheat::StartGame);
+    setup(caster, Cheat::AllVision { on: true });
+    setup(caster, Cheat::CreepSpawning { on: false });
+    setup(caster, Cheat::TimeOfDay { night: false });
+    setup(caster, Cheat::Levels { count: 24 });
+    setup(victim, Cheat::Levels { count: 24 });
+    setup(caster, Cheat::MaxAbilities);
+    setup(victim, Cheat::MaxAbilities);
+    settle(caster, victim);
+    setup(
+        caster,
+        Cheat::Teleport {
+            at: vec2_stage([0, 0]),
+        },
+    );
+    setup(
+        victim,
+        Cheat::Teleport {
+            at: vec2_stage([340, 0]),
+        },
+    );
+    order(caster, Action::Stop);
+    order(victim, Action::Stop);
+    settle(caster, victim);
+    if with_shard {
+        setup(caster, Cheat::ToggleUpgrade { scepter: false });
+        for _ in 0..35 {
+            Client::step(caster, victim);
+        }
+    }
+    let (tooltip_radius, width_units) = overwhelming_odds_tooltip_and_width(caster);
+    let slot = slot_of(
+        unit_by_key(caster, "npc_dota_hero_legion_commander"),
+        "legion_commander_overwhelming_odds",
+    );
+    order(caster, Action::Cast(slot, Target::None));
+    let ordered = caster.frame().header().tick + 1;
+    for _ in 0..45 {
+        Client::step(caster, victim);
+    }
+    caster.act(Input::Leave);
+    victim.act(Input::EndTurn);
+    caster.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    drop(players);
+    drop(server);
+    let replay = fs::read(&path).expect("read recorded match");
+    (Recorded { replay, ordered }, tooltip_radius, width_units)
+}
+
+#[test]
+fn shard_radius_upgrade_updates_tooltip_and_rendered_fx_identically() {
+    let native = native_harness();
+    let (base_rec, base_tip, base_width) = record_legion_overwhelming_odds("lc_odds_base", false);
+    let (shard_rec, shard_tip, shard_width) =
+        record_legion_overwhelming_odds("lc_odds_shard", true);
+
+    expect(
+        (
+            base_tip.as_str(),
+            base_width,
+            shard_tip.as_str(),
+            shard_width,
+        ),
+        Expected::contract(
+            "Overwhelming Odds Shard updates tooltip and Growth width from 600 to 700 identically",
+            ("600", 600, "700", 700),
+        ),
+    );
+
+    let _gpu = super::gpu_permit();
+    let pack = legion_commander_pack_dir(native);
+    let (before_base, shots_base) =
+        film_moments_in(native, pack, "lc_odds_base", &base_rec, &[450]);
+    let (_before_shard, shots_shard) =
+        film_moments_in(native, pack, "lc_odds_shard", &shard_rec, &[450]);
+
+    let base_fx = shots_base[0]
+        .effects_named("legion_commander_odds")
+        .into_iter()
+        .next()
+        .expect("base Overwhelming Odds FX active");
+    let shard_fx = shots_shard[0]
+        .effects_named("legion_commander_odds")
+        .into_iter()
+        .next()
+        .expect("Shard Overwhelming Odds FX active");
+    let base_cp4 = shots_base[0]
+        .cp4_named("legion_commander_odds")
+        .expect("base Overwhelming Odds CP4");
+    let shard_cp4 = shots_shard[0]
+        .cp4_named("legion_commander_odds")
+        .expect("Shard Overwhelming Odds CP4");
+    let base_particles: u32 = base_fx.draws.iter().map(|d| d.count).sum();
+    let shard_particles: u32 = shard_fx.draws.iter().map(|d| d.count).sum();
+    expect(
+        (base_cp4, shard_cp4, base_particles > 0, shard_particles > 0),
+        Expected::contract(
+            "rendered Overwhelming Odds FX CP4 matches tooltip radius before (600) and after (700) Shard",
+            ([600.0; 3], [700.0; 3], true, true),
+        ),
+    );
+
+    let changed_squares = |a: &Picture, b: &Picture| -> usize {
+        a.iter()
+            .zip(b)
+            .filter(|(p, q)| {
+                (p[0] - q[0])
+                    .abs()
+                    .max((p[1] - q[1]).abs())
+                    .max((p[2] - q[2]).abs())
+                    > 8.0
+            })
+            .count()
+    };
+    let pic_before = of_pixels(VIEWPORT, &before_base.pixels);
+    let pic_base = of_pixels(VIEWPORT, &shots_base[0].pixels);
+    let pic_shard = of_pixels(VIEWPORT, &shots_shard[0].pixels);
+    let base_diff = changed_squares(&pic_before, &pic_base);
+    let upgrade_diff = changed_squares(&pic_base, &pic_shard);
+    expect(
+        (base_diff > 0, upgrade_diff > 0),
+        Expected::contract(
+            "Shard radius upgrade produces visibly distinct GPU-rendered FX pixels",
             (true, true),
         ),
     );

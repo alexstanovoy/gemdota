@@ -385,7 +385,7 @@ fn mean_blue_gain(before: &[u8], after: &[u8], [px, py]: [u32; 2], reach: u32) -
     sum / count.max(1)
 }
 
-fn aim_eclipse_pair(screen: &mut Screen, center: Vec2) -> (Vec<u8>, Vec<u8>) {
+fn aim_key_pair(screen: &mut Screen, key: &str, center: Vec2) -> (Vec<u8>, Vec<u8>) {
     let settle_pic = |screen: &mut Screen| {
         for _ in 0..30 {
             screen.settle();
@@ -394,7 +394,7 @@ fn aim_eclipse_pair(screen: &mut Screen, center: Vec2) -> (Vec<u8>, Vec<u8>) {
     };
     screen.hand(Gesture::Move, ASIDE);
     let before = settle_pic(screen);
-    press(screen, "KeyR");
+    press(screen, key);
     screen.hand(Gesture::Move, pixel(screen, center, 0));
     let aimed = settle_pic(screen);
     press(screen, "Escape");
@@ -434,7 +434,7 @@ fn aoe_bonus_widens_sanity_eclipse_aim_circle_to_match_growth() {
     let ring_angles = [150.0, 180.0, 210.0];
     let widened_radius = 550 + bonus;
 
-    let base = aim_eclipse_pair(&mut screen, center);
+    let base = aim_key_pair(&mut screen, "KeyR", center);
     let base_at_550 = eclipse_ring_matches(&screen, &base, center, 550.0, &ring_angles, true);
     let base_plain_at_wide = eclipse_ring_matches(
         &screen,
@@ -446,7 +446,7 @@ fn aoe_bonus_widens_sanity_eclipse_aim_circle_to_match_growth() {
     );
 
     screen.act(Action::Setup(Cheat::Item { item: gungir }));
-    let wide = aim_eclipse_pair(&mut screen, center);
+    let wide = aim_key_pair(&mut screen, "KeyR", center);
     let snap = screen.presenter.match_snapshot(at(screen.now));
     let frame = snap.frame.as_ref().expect("match frame");
     let od = frame
@@ -492,6 +492,83 @@ fn aoe_bonus_widens_sanity_eclipse_aim_circle_to_match_growth() {
         ),
         Expected::contract(
             "carried AoE bonus widens Growth radius and moves the rendered Sanity's Eclipse aim circle out to match",
+            (true, widened_radius, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn aoe_bonus_widens_gem_aim_circle_to_match_growth() {
+    let _gpu = gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_obsidian_destroyer");
+    let gem = dotaoss_core::item_by_key("item_gem").expect("item_gem");
+    let gungir = dotaoss_core::item_by_key("item_gungir").expect("item_gungir");
+    let bonus = dotaoss_core::item_def(gungir)
+        .expect("def")
+        .carried
+        .aoe_bonus;
+    let [_, caster] = aim_places();
+    let center = caster + Vec2::from_ints(500, 19);
+    let ring_angles = [150.0, 180.0, 210.0];
+    let widened_radius = 300 + bonus;
+
+    screen.act(Action::Setup(Cheat::Item { item: gem }));
+    let base = aim_key_pair(&mut screen, "KeyZ", center);
+    let base_at_300 = eclipse_ring_matches(&screen, &base, center, 300.0, &ring_angles, true);
+    let base_plain_at_wide = eclipse_ring_matches(
+        &screen,
+        &base,
+        center,
+        widened_radius as f32,
+        &ring_angles,
+        false,
+    );
+
+    screen.act(Action::Setup(Cheat::Item { item: gungir }));
+    let wide = aim_key_pair(&mut screen, "KeyZ", center);
+    let snap = screen.presenter.match_snapshot(at(screen.now));
+    let frame = snap.frame.as_ref().expect("match frame");
+    let od = frame
+        .units()
+        .find(|u| u.observation().hero == Some(HeroId::OBSIDIAN_DESTROYER))
+        .expect("obsidian destroyer");
+    let growth_radius = frame
+        .growth(od.observation().id)
+        .width(
+            dotaoss_proto::Inflictor::Item(gem),
+            "active_radius",
+            Some(1),
+        )
+        .expect("gem active_radius")
+        .to_int();
+
+    let widened_ring = eclipse_ring_matches(
+        &screen,
+        &wide,
+        center,
+        widened_radius as f32,
+        &ring_angles,
+        true,
+    );
+    let outside_plain = eclipse_ring_matches(
+        &screen,
+        &wide,
+        center,
+        (widened_radius + 150) as f32,
+        &[150.0, 210.0],
+        false,
+    );
+    expect(
+        (
+            bonus > 0,
+            growth_radius,
+            base_at_300,
+            base_plain_at_wide,
+            widened_ring,
+            outside_plain,
+        ),
+        Expected::contract(
+            "carried AoE bonus widens Growth item width and moves the rendered Gem aim circle out to match",
             (true, widened_radius, true, true, true, true),
         ),
     );
