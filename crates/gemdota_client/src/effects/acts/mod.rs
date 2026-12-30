@@ -33,7 +33,8 @@ use gemdota_assets::{
     Until, Who, constants::HIT_ATTACHMENT,
 };
 use gemdota_engine::api::{
-    GameTime, Growth, TerrainGrid, TickContext, UnitSample, WorldPoint, is_point_only_act,
+    CueSubject, GameTime, Growth, TerrainGrid, TickContext, UnitSample, WorldPoint,
+    is_point_only_act,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -282,13 +283,10 @@ impl EffectStage {
         self.arms.observe_tick(ctx, &self.book, at.micros());
         let damaged_hits: BTreeSet<(Inflictor, EntityId)> = ctx
             .facts()
-            .filter_map(|fact| match fact.event() {
-                EventKind::Damaged {
-                    inflictor: Some(inflictor),
-                    target,
-                    ..
-                } => Some((*inflictor, *target)),
-                _ => None,
+            .filter(|fact| matches!(fact.event(), EventKind::Damaged { .. }))
+            .filter_map(|fact| {
+                let sub = CueSubject::of(fact.event(), view);
+                Some((sub.of?, sub.on?))
             })
             .collect();
         let mut hits = 0;
@@ -1806,102 +1804,48 @@ fn act_of(
     terrain: &TerrainGrid,
     damaged_hits: &BTreeSet<(Inflictor, EntityId)>,
 ) -> Option<(Trigger, Inflictor, Parties)> {
-    let ground = |at: Vec2| world_pos(WorldPoint::at(at, terrain.height_at(at)));
-    let place = |unit| Some(view.unit(unit)?.pos);
-    let way = |caster, target: Option<EntityId>, point: Option<Vec2>| {
-        let way = target.and_then(place).or(point)? - place(caster)?;
-        Some(FxVec3::new(way.x.to_f32(), way.y.to_f32(), 0.0))
-    };
-    match event {
-        EventKind::AbilityCast {
-            caster,
-            ability,
-            point,
-            target,
-            level,
-            ..
-        } => {
-            let inflictor = Inflictor::Ability(*ability);
-            let target = target.as_deref().copied();
-            let caster_unit = view.unit(*caster);
-            let parties = Parties {
-                caster: Some(*caster),
-                target,
-                bearer: Some(*caster),
-                point: point.map(ground),
-                way: way(*caster, target, *point),
-                is_copy: caster_unit.is_some_and(is_copy),
-                level: level.or_else(|| level_of(caster_unit, Some(inflictor))),
-                growth: Growth::of(view, *caster),
-                ..Parties::default()
-            };
-            Some((Trigger::Cast, inflictor, parties))
-        }
-        EventKind::ItemUsed {
-            caster,
-            item,
-            at,
-            target,
-        } => {
-            let caster_unit = caster.and_then(|id| view.unit(id));
-            let target_unit = target.and_then(|id| view.unit(id));
-            let foes = target_unit.is_some_and(|t| are_foes(t, caster_unit));
-            let parties = Parties {
-                caster: *caster,
-                target: *target,
-                bearer: *caster,
-                foes,
-                point: at.map(ground),
-                way: caster.and_then(|caster| way(caster, *target, *at)),
-                growth: caster.map_or_else(Growth::default, |id| Growth::of(view, id)),
-                ..Parties::default()
-            };
-            Some((Trigger::Cast, Inflictor::Item(*item), parties))
-        }
-        EventKind::Damaged {
-            source,
-            target,
-            inflictor: Some(inflictor),
-            ..
-        } => {
-            let source_unit = source.and_then(|unit| view.unit(unit));
-            let parties = Parties {
-                caster: *source,
-                target: Some(*target),
-                bearer: Some(*target),
-                level: level_of(source_unit, Some(*inflictor)),
-                growth: source.map_or_else(Growth::default, |id| Growth::of(view, id)),
-                ..Parties::default()
-            };
-            Some((Trigger::Hit, *inflictor, parties))
-        }
+    let sub = CueSubject::of(event, view);
+    let inflictor = sub.of?;
+    let on = match event {
+        EventKind::AbilityCast { .. } | EventKind::ItemUsed { .. } => Trigger::Cast,
+        EventKind::Damaged { .. } => Trigger::Hit,
         EventKind::Landed {
-            missile: Some(missile_id),
-            inflictor,
-            caster,
-            at,
-        } => {
-            let tether = view.tethers.iter().find(|t| t.id == *missile_id)?;
-            let caught = tether.head.and_then(|h| h.caught);
-            if let Some(caught) = caught
-                && damaged_hits.contains(&(*inflictor, caught))
-            {
-                return None;
-            }
-            let caster_unit = caster.and_then(|unit| view.unit(unit));
-            let parties = Parties {
-                caster: *caster,
-                target: caught,
-                bearer: caught,
-                point: Some(ground(*at)),
-                level: level_of(caster_unit, Some(*inflictor)),
-                growth: caster.map_or_else(Growth::default, |id| Growth::of(view, id)),
-                ..Parties::default()
-            };
-            Some((Trigger::Hit, *inflictor, parties))
+            missile: Some(id), ..
+        } if view.tethers.iter().any(|tether| tether.id == *id)
+            && sub
+                .on
+                .is_none_or(|caught| !damaged_hits.contains(&(inflictor, caught))) =>
+        {
+            Trigger::Hit
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    let ground = |at: Vec2| world_pos(WorldPoint::at(at, terrain.height_at(at)));
+    let caster_unit = sub.by.and_then(|id| view.unit(id));
+    let target_unit = sub.on.and_then(|id| view.unit(id));
+    let is_cast = on == Trigger::Cast;
+    let way = is_cast
+        .then(|| {
+            let delta = target_unit.map(|u| u.pos).or(sub.at)? - caster_unit?.pos;
+            Some(FxVec3::new(delta.x.to_f32(), delta.y.to_f32(), 0.0))
+        })
+        .flatten();
+    let parties = Parties {
+        caster: sub.by,
+        target: sub.on,
+        bearer: if is_cast { sub.by } else { sub.on },
+        foes: matches!(event, EventKind::ItemUsed { .. })
+            && target_unit.is_some_and(|t| are_foes(t, caster_unit)),
+        is_copy: matches!(event, EventKind::AbilityCast { .. }) && caster_unit.is_some_and(is_copy),
+        point: sub.at.map(ground),
+        way,
+        level: sub.level,
+        growth: sub
+            .by
+            .map_or_else(Growth::default, |id| Growth::of(view, id)),
+        ..Parties::default()
+    };
+    Some((on, inflictor, parties))
 }
 
 /// Where a unit was before, and where it landed after, a discontinuity on this tick.

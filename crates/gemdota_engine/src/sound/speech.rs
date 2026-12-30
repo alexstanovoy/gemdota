@@ -5,8 +5,9 @@ use super::{
     scene::{Digest, Seen, weapon},
 };
 use crate::api::{Fact, TickContext};
+use crate::facts::CueSubject;
 use alloc::{collections::BTreeMap, string::String, string::ToString, sync::Arc, vec::Vec};
-use dotaoss_proto::{EntityId, EventKind, WorldView};
+use dotaoss_proto::{EntityId, EventKind, Inflictor, WorldView};
 use gemdota_audio::{
     Audience, AudioEngine, Book, BookId, Error, Key, Request, Source, Talker, VoiceBank, VoiceEvent,
 };
@@ -305,79 +306,69 @@ impl Soundtrack {
     fn line(&mut self, stage: &Scene<'_>, fact: &Fact<'_>) -> Result<(), Error> {
         use VoiceEvent as V;
         let id = fact.occurrence().id();
+        let sub = CueSubject::of(fact.event(), stage.view);
         let now = Moment {
             seconds: seconds(fact),
             ..Moment::default()
         };
         match fact.event() {
             EventKind::Died {
-                unit,
                 credited_hero,
-                killer,
                 denied,
                 ..
-            } => {
-                if stage.digest.heroes.contains_key(unit) {
-                    return self.fall(stage, id, now, *unit, credited_hero.as_deref().copied());
+            } => sub.on.map_or(Ok(()), |unit| {
+                if stage.digest.heroes.contains_key(&unit) {
+                    return self.fall(stage, id, now, unit, credited_hero.as_deref().copied());
                 }
-                let Some(killer) = *killer else {
+                let Some(killer) = sub.by else {
                     return Ok(());
                 };
                 if *denied {
                     self.voice(stage, id, killer, now, V::Deny)
-                } else if stage.digest.rewarded.contains(unit) {
+                } else if stage.digest.rewarded.contains(&unit) {
                     self.voice(stage, id, killer, now, V::LastHit)
                 } else {
                     Ok(())
                 }
-            }
-            EventKind::UnitRespawned { unit, .. } => self.voice(stage, id, *unit, now, V::Respawn),
-            EventKind::LevelUp { unit, .. } => self.voice(stage, id, *unit, now, V::LevelUp),
-            EventKind::AbilityCast {
-                caster,
-                ability,
-                target,
-                level,
-                ..
-            } => {
-                let Some(def) = dotaoss_core::ability_def(*ability) else {
+            }),
+            EventKind::UnitRespawned { .. } => sub
+                .on
+                .map_or(Ok(()), |u| self.voice(stage, id, u, now, V::Respawn)),
+            EventKind::LevelUp { .. } => sub
+                .on
+                .map_or(Ok(()), |u| self.voice(stage, id, u, now, V::LevelUp)),
+            EventKind::AbilityCast { .. } | EventKind::ItemUsed { .. } => {
+                let Some((caster, of)) = sub.by.zip(sub.of) else {
                     return Ok(());
                 };
-                let event = V::AbilityCast {
-                    ability: def.key,
-                    level: *level,
+                let event = match of {
+                    Inflictor::Ability(a) => dotaoss_core::ability_def(a).map(|d| V::AbilityCast {
+                        ability: d.key,
+                        level: sub.level,
+                    }),
+                    Inflictor::Item(i) => dotaoss_core::item_def(i).map(|d| V::ItemUsed(d.key)),
+                    Inflictor::MapRule(_) => None,
                 };
-                let moment = self.cast(stage, now, *caster, target.as_deref().copied());
-                self.voice(stage, id, *caster, moment, event)
+                event.map_or(Ok(()), |ev| {
+                    let moment = self.cast(stage, now, caster, sub.on);
+                    self.voice(stage, id, caster, moment, ev)
+                })
             }
-            EventKind::ItemUsed {
-                caster: Some(caster),
-                item,
-                target,
-                ..
-            } => {
-                let Some(def) = dotaoss_core::item_def(*item) else {
+            EventKind::RuneActivated { kind, .. } => sub.by.map_or(Ok(()), |u| {
+                self.voice(stage, id, u, now, V::RuneActivated(kind.dota_constant()))
+            }),
+            EventKind::RuneBottled { kind, .. } => sub.by.map_or(Ok(()), |u| {
+                self.voice(stage, id, u, now, V::RuneBottled(kind.dota_constant()))
+            }),
+            EventKind::Damaged { amount, .. } if *amount > 0 => sub
+                .on
+                .filter(|t| !stage.digest.fallen.contains(t))
+                .map_or(Ok(()), |t| self.voice(stage, id, t, now, V::Pain)),
+            EventKind::ItemBought { slot, .. } if Some(*slot) == self.seat() => {
+                let Some((hero, Inflictor::Item(item))) = sub.by.zip(sub.of) else {
                     return Ok(());
                 };
-                let moment = self.cast(stage, now, *caster, *target);
-                self.voice(stage, id, *caster, moment, V::ItemUsed(def.key))
-            }
-            EventKind::RuneActivated { unit, kind, .. } => {
-                let event = V::RuneActivated(kind.dota_constant());
-                self.voice(stage, id, *unit, now, event)
-            }
-            EventKind::RuneBottled { unit, kind } => {
-                let event = V::RuneBottled(kind.dota_constant());
-                self.voice(stage, id, *unit, now, event)
-            }
-            EventKind::Damaged { target, amount, .. }
-                if *amount > 0 && !stage.digest.fallen.contains(target) =>
-            {
-                self.voice(stage, id, *target, now, V::Pain)
-            }
-            EventKind::ItemBought { slot, item } if Some(*slot) == self.seat() => {
-                let hero = stage.view.player(*slot).and_then(|p| p.unit);
-                let (Some(hero), Some(def)) = (hero, dotaoss_core::item_def(*item)) else {
+                let Some(def) = dotaoss_core::item_def(item) else {
                     return Ok(());
                 };
                 self.voice(stage, id, hero, now, V::Purchase(def.key))

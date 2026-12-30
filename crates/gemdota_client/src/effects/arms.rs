@@ -12,7 +12,9 @@ use dotaoss_proto::{
     UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota_assets::Trigger;
-use gemdota_engine::api::{Growth, TickContext, is_attack_ability, orb_launch_attackers};
+use gemdota_engine::api::{
+    CueSubject, Growth, TickContext, is_attack_ability, orb_launch_attackers,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// More missiles of attacks than are in the air at once.
@@ -80,51 +82,47 @@ impl Arms {
     }
 
     pub fn observe_tick(&mut self, ctx: &TickContext<'_>, book: &Book, micros: i64) {
+        let Some(view) = ctx.view() else { return };
         let attackers = orb_launch_attackers(ctx);
         for fact in ctx.facts() {
-            self.observe(fact.event(), &attackers, book, micros);
+            self.observe(fact.event(), view, &attackers, book, micros);
         }
     }
 
     fn observe(
         &mut self,
         event: &EventKind,
+        view: &WorldView,
         attackers: &BTreeSet<EntityId>,
         book: &Book,
         micros: i64,
     ) {
+        let sub = CueSubject::of(event, view);
         let begun = match event {
-            EventKind::AbilityCast {
-                caster, ability, ..
-            } => {
-                if is_orb(*ability, book) {
-                    self.by_hand.insert(*caster, (*ability, micros));
+            EventKind::AbilityCast { .. } => {
+                if let (Some(caster), Some(Inflictor::Ability(ability))) = (sub.by, sub.of)
+                    && is_orb(ability, book)
+                {
+                    self.by_hand.insert(caster, (ability, micros));
                 }
-                Some((*caster, Inflictor::Ability(*ability)))
+                sub.by.zip(sub.of)
             }
-            EventKind::Proc {
-                inflictor: Inflictor::Item(item),
-                carrier,
-                ..
-            } => carrier.map(|carrier| (carrier, Inflictor::Item(*item))),
-            EventKind::ProjectileLaunched {
-                missile,
-                source: Some(source),
-                inflictor,
-                ..
-            } => {
-                match inflictor {
-                    Some(orb) if is_attack_ability(*orb) => {
-                        if attackers.contains(source.as_ref()) {
-                            self.record_orb(*missile, **source, *orb);
-                        } else {
-                            self.record_non_attack(*missile);
+            EventKind::Proc { .. } if matches!(sub.of, Some(Inflictor::Item(_))) => {
+                sub.by.zip(sub.of)
+            }
+            EventKind::ProjectileLaunched { missile, .. } => {
+                if let Some(source) = sub.by {
+                    match sub.of {
+                        Some(orb) if is_attack_ability(orb) => {
+                            if attackers.contains(&source) {
+                                self.record_orb(*missile, source, orb);
+                            } else {
+                                self.record_non_attack(*missile);
+                            }
                         }
+                        None => self.launch(*missile, source, micros),
+                        _ => {}
                     }
-                    None => {
-                        self.launch(*missile, **source, micros);
-                    }
-                    _ => {}
                 }
                 None
             }
@@ -196,24 +194,18 @@ impl Arms {
     /// The orbs that have reached whom they were let go at.
     fn bursts(&self, ctx: &TickContext<'_>, view: &WorldView) -> Vec<(Subject, Parties)> {
         let landed = ctx.facts().filter_map(|fact| {
-            let EventKind::ProjectileEnded {
-                missile,
-                target: Some(target),
-                ..
-            } = fact.event()
-            else {
+            let EventKind::ProjectileEnded { missile, .. } = fact.event() else {
                 return None;
             };
+            let target = CueSubject::of(fact.event(), view).on?;
             let shot = self.shot(*missile)?;
             // It is told of the damage of those that do not miss.
-            let is_hit = ctx.facts().any(|fact| {
-                matches!(fact.event(), EventKind::Damaged { source: Some(source), target: struck, inflictor: None, .. }
-                    if *source == shot.source && struck == target)
-            });
+            let is_hit = damaged_subjects(ctx, view)
+                .any(|h| h.by == Some(shot.source) && h.on == Some(target) && h.of.is_none());
             let parties = Parties {
                 caster: Some(shot.source),
-                target: Some(*target),
-                bearer: Some(*target),
+                target: Some(target),
+                bearer: Some(target),
                 foes: true,
                 level: level_of(view.unit(shot.source), Some(shot.orb)),
                 growth: Growth::of(view, shot.source),
@@ -232,55 +224,57 @@ impl Arms {
         book: &Book,
     ) -> Vec<(Subject, Parties)> {
         let is_shot = |unit: EntityId| {
-            ctx.facts().any(|fact| {
-                matches!(fact.event(), EventKind::ProjectileEnded { target, .. } if *target == Some(unit))
+            ctx.facts().any(|f| {
+                matches!(f.event(), EventKind::ProjectileEnded { .. })
+                    && CueSubject::of(f.event(), view).on == Some(unit)
             })
         };
         let mut blows = Vec::new();
         for fact in ctx.facts() {
-            let EventKind::Damaged {
-                source: Some(source),
-                target,
-                kind: DamageKind::Physical,
-                inflictor: None,
+            if !matches!(
+                fact.event(),
+                EventKind::Damaged {
+                    kind: DamageKind::Physical,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            let CueSubject {
+                by: Some(source),
+                on: Some(target),
+                of: None,
                 ..
-            } = fact.event()
+            } = CueSubject::of(fact.event(), view)
             else {
                 continue;
             };
-            let (Some(unit), Some(victim)) = (view.unit(*source), view.unit(*target)) else {
+            let (Some(unit), Some(victim)) = (view.unit(source), view.unit(target)) else {
                 continue;
             };
-            if unit.team == victim.team || !is_swept(victim.kind) || is_shot(*target) {
+            if unit.team == victim.team || !is_swept(victim.kind) || is_shot(target) {
                 continue;
             }
             for by in sweeps_of(unit, book) {
                 let mut parties = Parties {
-                    caster: Some(*source),
-                    target: Some(*target),
-                    bearer: Some(*target),
+                    caster: Some(source),
+                    target: Some(target),
+                    bearer: Some(target),
                     foes: true,
                     level: level_of(Some(unit), Some(by)),
-                    growth: Growth::of(view, *source),
+                    growth: Growth::of(view, source),
                     ..Parties::default()
                 };
-                for other in ctx.facts() {
-                    if let EventKind::Damaged {
-                        source: Some(own),
-                        target: struck,
-                        inflictor: Some(with),
-                        ..
-                    } = other.event()
-                        && own == source
-                        && *with == by
-                    {
-                        parties.struck.add(*struck);
+                for hit in
+                    damaged_subjects(ctx, view).filter(|h| h.by == Some(source) && h.of == Some(by))
+                {
+                    if let Some(struck) = hit.on {
+                        parties.struck.add(struck);
                     }
                 }
-                let Some(subject) = Subject::of(by) else {
-                    continue;
-                };
-                if self.goes_off(unit, by) {
+                if let Some(subject) = Subject::of(by)
+                    && self.goes_off(unit, by)
+                {
                     blows.push((subject, parties));
                 }
             }
@@ -291,15 +285,13 @@ impl Arms {
     /// What went off on a tick, and where: it is gone without a death, and its ability struck.
     pub fn blasts(&self, ctx: &TickContext<'_>, view: &WorldView) -> Vec<(Subject, Vec2, Parties)> {
         let is_dead = |unit: EntityId| {
-            ctx.facts().any(
-                |fact| matches!(fact.event(), EventKind::Died { unit: dead, .. } if *dead == unit),
-            )
+            ctx.facts().any(|f| {
+                matches!(f.event(), EventKind::Died { .. })
+                    && CueSubject::of(f.event(), view).on == Some(unit)
+            })
         };
         let struck = |laid: &Laid| {
-            ctx.facts().any(|fact| {
-                matches!(fact.event(), EventKind::Damaged { source: Some(source), inflictor: Some(with), .. }
-                    if *source == laid.owner && *with == laid.by)
-            })
+            damaged_subjects(ctx, view).any(|h| h.by == Some(laid.owner) && h.of == Some(laid.by))
         };
         let gone = self
             .laid
@@ -376,6 +368,15 @@ impl Arms {
             }
         }
     }
+}
+
+fn damaged_subjects<'a>(
+    ctx: &'a TickContext<'a>,
+    view: &'a WorldView,
+) -> impl Iterator<Item = CueSubject> + 'a {
+    ctx.facts()
+        .filter(|fact| matches!(fact.event(), EventKind::Damaged { .. }))
+        .map(|fact| CueSubject::of(fact.event(), view))
 }
 
 /// Whether a unit has learned an ability and does not have to wait for it.
@@ -495,6 +496,7 @@ mod tests {
                     speed: Fixed::from_int(1100),
                     audience: None,
                 },
+                &WorldView::default(),
                 &attackers,
                 &book,
                 100_000,

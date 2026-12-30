@@ -3,7 +3,7 @@
 //! covered, and casts with their aim. How far and how long is in the scripts of the game, which have
 //! only a few names for it.
 use super::SightCircle;
-use crate::{api::TickRate, values::Growth};
+use crate::{api::TickRate, facts::CueSubject, values::Growth};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -254,28 +254,23 @@ fn catch_light(now: Moment<'_>, ability: AbilityId, catch: &UnitView) -> Option<
 
 /// What a cast lights up at once. One that lets a missile go lights up where that lands.
 fn cast_lights(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Vec<Light> {
-    let Some(light) = cast_light(now, events, cast) else {
+    let sub = CueSubject::of(cast, now.view);
+    let Some(light) = cast_light(now, events, cast, sub) else {
         return Vec::new();
     };
     let (growth, level) = caster_in(now.view, light.team, light.ability);
     let is_from_struck = units(&growth, light.ability, &[FROM_THE_STRUCK], level).is_some();
-    let is_aimed = !matches!(
-        cast,
-        EventKind::AbilityCast {
-            point: None,
-            target: None,
-            ..
-        }
-    );
-    if is_aimed || !is_from_struck {
+    if sub.at.is_some() || sub.on.is_some() || !is_from_struck {
         return [light].into();
     }
-    let struck = events.iter().filter_map(|event| match event {
-        EventKind::Damaged {
-            target, inflictor, ..
-        } if *inflictor == Some(Inflictor::Ability(light.ability)) => now.view.unit(*target),
-        _ => None,
-    });
+    let own = Some(Inflictor::Ability(light.ability));
+    let struck = events
+        .iter()
+        .filter(|event| matches!(event, EventKind::Damaged { .. }))
+        .filter_map(|event| {
+            let hit = CueSubject::of(event, now.view);
+            (hit.of == own).then(|| now.view.unit(hit.on?))?
+        });
     struck
         .map(|unit| Light {
             at: unit.pos,
@@ -305,24 +300,23 @@ pub fn is_point_only_act(of: Option<Inflictor>) -> bool {
 }
 
 /// The same for a single place.
-fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option<Light> {
+fn cast_light(
+    now: Moment<'_>,
+    events: &[EventKind],
+    cast: &EventKind,
+    sub: CueSubject,
+) -> Option<Light> {
+    if !matches!(cast, EventKind::AbilityCast { .. }) {
+        return None;
+    }
     let view = now.view;
-    let EventKind::AbilityCast {
-        caster,
-        ability,
-        point,
-        target,
-        level,
-        ..
-    } = cast
-    else {
+    let (Some(Inflictor::Ability(ability)), Some(caster)) = (sub.of, sub.by) else {
         return None;
     };
-    let caster = view.unit(*caster)?;
-    let own = Some(Inflictor::Ability(*ability));
+    let caster = view.unit(caster)?;
     let lets_go = |event: &EventKind| {
         matches!(event, EventKind::ProjectileLaunched { team, inflictor, .. }
-            if *team == caster.team && *inflictor == own)
+            if *team == caster.team && *inflictor == sub.of)
     };
     // One that is channelled has done nothing yet.
     let is_channelled = |script: &AbilityData| script.channel.iter().any(|time| time.0 > 0);
@@ -330,23 +324,22 @@ fn cast_light(now: Moment<'_>, events: &[EventKind], cast: &EventKind) -> Option
     if script.is_some_and(is_channelled) || events.iter().any(lets_go) {
         return None;
     }
-    let aimed = target.as_deref().and_then(|&target| view.unit(target));
-    let at = match point.or(aimed.map(|unit| unit.pos)) {
+    let aimed = sub.on.and_then(|target| view.unit(target));
+    let at = match sub.at.or(aimed.map(|unit| unit.pos)) {
         Some(at) => at,
-        None if is_point_only_act(own) => return None,
+        None if is_point_only_act(sub.of) => return None,
         None => caster.pos,
     };
     let growth = Growth::of(view, caster.id);
-    let level = level.or_else(|| level_of(caster, *ability));
-    let radius = units(&growth, *ability, &OF_STRIKE, level);
-    let lasts = millis(&growth, *ability, &FOR_STRIKE, level)?;
-    let delay = millis(&growth, *ability, &["delay"], level).unwrap_or(0);
+    let radius = units(&growth, ability, &OF_STRIKE, sub.level);
+    let lasts = millis(&growth, ability, &FOR_STRIKE, sub.level)?;
+    let delay = millis(&growth, ability, &["delay"], sub.level).unwrap_or(0);
     Some(Light {
         team: caster.team,
-        ability: *ability,
+        ability,
         is_aim: true,
         at,
-        radius: radius.or_else(|| units(&growth, *ability, &["radius"], level))?,
+        radius: radius.or_else(|| units(&growth, ability, &["radius"], sub.level))?,
         until: now.after(delay + lasts),
     })
 }

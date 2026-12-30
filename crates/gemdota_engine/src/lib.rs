@@ -9,6 +9,7 @@ mod assets;
 mod camera;
 mod clock;
 mod earnings;
+mod facts;
 mod glyph;
 mod input;
 mod keys;
@@ -34,6 +35,7 @@ pub mod api {
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::camera::{CameraRig, TerrainGrid};
     pub use super::earnings::{Payee, gold_earned};
+    pub use super::facts::CueSubject;
     pub use super::glyph::{GlyphAtlas, GlyphError};
     pub use super::input::{Action, CastSlot, InputError, Presented, RoutedOrder};
     pub use super::keys::{

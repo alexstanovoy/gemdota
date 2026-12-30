@@ -2,6 +2,7 @@
 //! numbers about the match. They come only from what the viewer was told.
 use super::{Part, Soundtrack, scene::Digest};
 use crate::api::{Fact, TickContext};
+use crate::facts::CueSubject;
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -180,11 +181,12 @@ impl Soundtrack {
     ) -> Result<(), Error> {
         let own = self.seat();
         let hero = own.and_then(|seat| view.player(seat)?.unit);
+        let sub = CueSubject::of(fact.event(), view);
         match fact.event() {
-            EventKind::Died { unit, .. } if Some(*unit) == hero => {
+            EventKind::Died { .. } if sub.on == hero => {
                 self.request("state_death_music_request", 1)
             }
-            EventKind::UnitRespawned { unit, .. } if Some(*unit) == hero => {
+            EventKind::UnitRespawned { .. } if sub.on == hero => {
                 // A return that was paid for has a stinger of its own.
                 if own.is_some_and(|seat| digest.returned.contains(&seat)) {
                     return Ok(());
@@ -205,13 +207,10 @@ impl Soundtrack {
                 self.opvar("music_roshan_health_state", 0)?;
                 self.opvar("music_roshan_attack_state", 2)
             }
-            EventKind::Damaged {
-                source: Some(source),
-                target,
-                amount,
-                ..
-            } if *amount > 0 => {
-                self.blow(view, *source, *target, game_tick);
+            EventKind::Damaged { amount, .. } if *amount > 0 => {
+                if let (Some(source), Some(target)) = (sub.by, sub.on) {
+                    self.blow(view, source, target, game_tick);
+                }
                 Ok(())
             }
             _ => Ok(()),

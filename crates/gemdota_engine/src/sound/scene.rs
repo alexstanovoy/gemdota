@@ -1,6 +1,7 @@
 //! What earlier ticks disclosed and later facts refer to. A unit that fell or walked into fog
 //! keeps its last seen template, never a position it moved to unseen.
 use crate::api::{TickContext, has_non_attack_missile, is_attack_ability, orb_launch_attackers};
+use crate::facts::CueSubject;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -572,23 +573,22 @@ impl Digest {
         };
         let mut falls = Vec::new();
         for fact in context.facts() {
+            let sub = CueSubject::of(fact.event(), view);
             match fact.event() {
                 EventKind::Died {
-                    unit,
                     denied,
                     credited_hero,
-                    pose,
                     ..
                 } => {
-                    if let Some(pose) = pose {
-                        out.poses.insert(*unit, pose.at);
-                    }
-                    out.fallen.insert(*unit);
-                    out.denied.extend(denied.then_some(*unit));
-                    falls.push((*unit, credited_hero.is_some()));
+                    let Some(unit) = sub.on else {
+                        continue;
+                    };
+                    out.poses.extend(sub.at.map(|at| (unit, at)));
+                    out.fallen.insert(unit);
+                    out.denied.extend(denied.then_some(unit));
+                    falls.push((unit, credited_hero.is_some()));
                 }
                 EventKind::Paid {
-                    from: Some(victim),
                     payment:
                         Payment::Gold {
                             gross,
@@ -597,43 +597,37 @@ impl Digest {
                         },
                     ..
                 } if *gross > 0 => {
-                    out.rewarded.insert(*victim);
+                    out.rewarded.extend(sub.on);
                 }
-                EventKind::Damaged {
-                    target, inflictor, ..
-                } => {
-                    out.blows.insert(*target, *inflictor);
+                EventKind::Damaged { .. } => {
+                    if let Some(target) = sub.on {
+                        out.blows.insert(target, sub.of);
+                    }
                 }
-                EventKind::Missed {
-                    source: Some(source),
-                    target,
-                } => {
-                    out.evaded.insert((*source, *target));
+                EventKind::Missed { .. } => {
+                    out.evaded.extend(sub.by.zip(sub.on));
                 }
-                EventKind::ProjectileLaunched {
-                    source, inflictor, ..
-                } => {
-                    if launched_as_attack(*inflictor, source.as_deref().copied(), &out.attackers) {
-                        out.throwers.extend(source.as_deref());
-                    } else if let Some(inflictor) = inflictor {
-                        out.launched.insert(*inflictor);
+                EventKind::ProjectileLaunched { .. } => {
+                    if launched_as_attack(sub.of, sub.by, &out.attackers) {
+                        out.throwers.extend(sub.by);
+                    } else {
+                        out.launched.extend(sub.of);
                     }
                 }
                 EventKind::Landed {
-                    inflictor,
                     missile: Some(missile),
                     ..
                 } => {
-                    out.landed_missiles.insert(*missile, *inflictor);
-                    if !scene.missiles.contains_key(missile) {
-                        out.launched.insert(*inflictor);
+                    if let Some(inflictor) = sub.of {
+                        out.landed_missiles.insert(*missile, inflictor);
+                        if !scene.missiles.contains_key(missile) {
+                            out.launched.insert(inflictor);
+                        }
                     }
                 }
-                EventKind::ProjectileEnded {
-                    missile, target, ..
-                } => {
+                EventKind::ProjectileEnded { missile, .. } => {
                     out.ended_missiles.insert(*missile);
-                    if let Some(target) = *target {
+                    if let Some(target) = sub.on {
                         out.ended_targets.insert(*missile, target);
                         if scene.missiles.get(missile).is_some_and(Missile::is_attack) {
                             out.shot.insert(target);
@@ -652,13 +646,9 @@ impl Digest {
                 EventKind::BoughtBack { slot } => {
                     out.returned.insert(*slot);
                 }
-                EventKind::Proc {
-                    inflictor: Inflictor::Item(item),
-                    carrier: Some(carrier),
-                    target: Some(target),
-                    ..
-                } if critical(*item) => {
-                    out.honed.insert((*carrier, *target));
+                EventKind::Proc { .. } if matches!(sub.of, Some(Inflictor::Item(item)) if critical(item)) =>
+                {
+                    out.honed.extend(sub.by.zip(sub.on));
                 }
                 _ => {}
             }

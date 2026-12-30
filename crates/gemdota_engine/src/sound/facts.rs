@@ -10,6 +10,7 @@ use super::{
     },
 };
 use crate::api::{Fact, TickContext, gold_earned, is_attack_ability};
+use crate::facts::CueSubject;
 use crate::values::Growth;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -228,23 +229,21 @@ impl Tick<'_> {
     /// What everyone hears of a fact, which has `paid` the player or has not.
     fn happened(&mut self, fact: &Fact<'_>, paid: bool) -> Result<(), Error> {
         let id = fact.occurrence().id();
+        let sub = CueSubject::of(fact.event(), self.view);
         match fact.event() {
-            EventKind::AbilityCast { .. } => self.cast(id, fact.event()),
-            EventKind::AttackLaunched { attacker, target } => self.launch(id, *attacker, *target),
-            EventKind::ProjectileLaunched {
-                missile,
-                source,
-                inflictor,
-                ..
-            } => {
-                let attacker = source.as_deref().copied();
-                let seen = attacker.and_then(|id| self.scene.seen(self.view, id));
-                let kind = match *inflictor {
-                    Some(by) if !launched_as_attack(Some(by), attacker, &self.digest.attackers) => {
+            EventKind::AbilityCast { .. } => self.cast(id, sub),
+            EventKind::AttackLaunched { .. } => {
+                sub.by.map_or(Ok(()), |who| self.launch(id, who, sub.on))
+            }
+            EventKind::ProjectileLaunched { missile, .. } => {
+                let seen = sub.by.and_then(|who| self.scene.seen(self.view, who));
+                let kind = match sub.of {
+                    Some(by) if !launched_as_attack(Some(by), sub.by, &self.digest.attackers) => {
                         MissileKind::Spell(by)
                     }
                     _ => MissileKind::Attack {
-                        buff: attacker
+                        buff: sub
+                            .by
                             .and_then(|who| self.buff_attack_inflictor(who).map(|(inf, _)| inf)),
                     },
                 };
@@ -256,71 +255,52 @@ impl Tick<'_> {
                     },
                 );
                 if let MissileKind::Spell(by) = kind {
-                    let origins = self.between(attacker, None);
                     let hook = self
                         .desk
                         .hooks
                         .result(Trigger::LAUNCHED_RESULT)
                         .and_then(|role| self.desk.inflictor(by, role));
-                    self.fire(hook, id, Part::Launch, origins)?;
+                    self.fire(hook, id, Part::Launch, self.between(sub.by, None))?;
                 }
                 Ok(())
             }
             EventKind::ProjectileEnded {
                 missile,
-                at,
-                target,
                 reason: FlightEnd::Impact,
                 ..
-            } => self.impact(id, *missile, *at, *target),
+            } => sub
+                .at
+                .map_or(Ok(()), |at| self.impact(id, *missile, at, sub.on)),
             EventKind::ProjectileEnded { missile, .. } => {
                 self.scene.missiles.remove(missile);
                 self.scene.contacted_missiles.remove(missile);
                 Ok(())
             }
-            EventKind::Damaged {
-                source,
-                target,
-                inflictor,
-                critical,
-                ..
-            } => {
+            EventKind::Damaged { critical, .. } => sub.on.map_or(Ok(()), |target| {
                 if *critical {
-                    self.critical(id, *source, *target)?;
+                    self.critical(id, sub.by, target)?;
                 }
-                self.harm(id, *source, *target, *inflictor)
-            }
-            EventKind::Healed {
-                source,
-                target,
-                inflictor: Some(inflictor),
-                ..
-            } => {
-                let origins = self.between(*source, Some(*target));
-                let healed = self.desk.inflictor(*inflictor, Trigger::Healed);
-                self.fire(healed, id, Part::Harm, origins)?;
-                let outcome = self.desk.inflictor(*inflictor, Trigger::ItemOutcome);
-                self.fire(outcome, id, Part::Outcome, origins)
-            }
-            EventKind::Died {
-                unit,
-                killer,
-                denied,
-                ..
-            } => {
+                self.harm(id, sub.by, target, sub.of)
+            }),
+            EventKind::Healed { .. } => sub.of.map_or(Ok(()), |of| {
+                let origins = self.between(sub.by, sub.on);
+                self.fire_of(of, Trigger::Healed, id, Part::Harm, origins)?;
+                self.fire_of(of, Trigger::ItemOutcome, id, Part::Outcome, origins)
+            }),
+            EventKind::Died { denied, .. } => sub.on.map_or(Ok(()), |unit| {
                 // A hero that ends its own life has denied nobody.
-                let own = killer.filter(|killer| killer != unit);
+                let own = sub.by.filter(|killer| *killer != unit);
                 let deny = *denied && own.is_some() && own == self.hero();
-                self.death(id, *unit)?;
+                self.death(id, unit)?;
                 if deny && !paid {
                     self.own(Trigger::Deny, "", id, Part::Purse)?;
                 }
                 Ok(())
-            }
-            EventKind::StructureDestroyed {
-                unit, team, kind, ..
-            } => self.fall(id, *unit, *team, *kind),
-            _ => self.errand(id, fact.event()),
+            }),
+            EventKind::StructureDestroyed { team, kind, .. } => sub
+                .on
+                .map_or(Ok(()), |unit| self.fall(id, unit, *team, *kind)),
+            _ => self.errand(id, fact.event(), sub),
         }
     }
 
@@ -340,107 +320,113 @@ impl Tick<'_> {
     }
 
     /// Items, runes and the places of the map.
-    fn errand(&mut self, id: u64, event: &EventKind) -> Result<(), Error> {
+    fn errand(&mut self, id: u64, event: &EventKind, sub: CueSubject) -> Result<(), Error> {
         match event {
-            EventKind::ItemUsed {
-                caster,
-                item,
-                at,
-                target,
-            } => self.item_used(id, *caster, *item, *at, *target),
-            EventKind::Proc {
-                inflictor: Inflictor::Item(item),
-                carrier,
-                target,
-                ..
-            } => {
-                let origins = self.between(*carrier, *target);
-                let struck = self.desk.item(*item, Trigger::ItemProc);
-                self.fire(struck, id, Part::Outcome, origins)?;
-                let shot = target.is_some_and(|target| self.digest.shot.contains(&target));
-                let reach = Trigger::BLOW_RESULTS[usize::from(shot)];
-                let reach = self.desk.hooks.result(reach);
-                let by_reach = reach.and_then(|role| self.desk.item(*item, role));
+            EventKind::ItemUsed { .. } => self.item_used(id, sub),
+            EventKind::Proc { .. } => {
+                let Some(of @ Inflictor::Item(_)) = sub.of else {
+                    return Ok(());
+                };
+                let origins = self.between(sub.by, sub.on);
+                self.fire_of(of, Trigger::ItemProc, id, Part::Outcome, origins)?;
+                let shot = sub.on.is_some_and(|t| self.digest.shot.contains(&t));
+                let by_reach = self
+                    .desk
+                    .hooks
+                    .result(Trigger::BLOW_RESULTS[usize::from(shot)])
+                    .and_then(|role| self.desk.inflictor(of, role));
                 self.fire(by_reach, id, Part::Side, origins)
             }
-            EventKind::Landed {
-                missile,
-                inflictor,
-                caster,
-                at,
-            } => {
-                let mut origins = self.between(*caster, None);
-                origins.point = self.point(*at);
-                let struck = self.desk.inflictor(*inflictor, Trigger::PointStrike);
-                self.fire(struck, id, Part::Impact, origins)?;
+            EventKind::Landed { missile, .. } => {
+                let (Some(of), Some(at)) = (sub.of, sub.at) else {
+                    return Ok(());
+                };
+                let mut origins = self.between(sub.by, None);
+                origins.point = self.point(at);
+                self.fire_of(of, Trigger::PointStrike, id, Part::Impact, origins)?;
                 if let Some(missile_id) = *missile
                     && !self.digest.ended_missiles.contains(&missile_id)
-                    && let Some(contact) = self.desk.inflictor(*inflictor, Trigger::Contact)
+                    && let Some(contact) = self.desk.inflictor(of, Trigger::Contact)
                 {
-                    let target = self
-                        .view
-                        .tethers
-                        .iter()
-                        .find(|t| t.id == missile_id)
-                        .and_then(|t| t.head.and_then(|h| h.caught));
-                    let mut contact_origins = self.between(None, target);
-                    contact_origins.point = self.point(*at);
+                    let mut contact_origins = self.between(None, sub.on);
+                    contact_origins.point = self.point(at);
                     self.scene.contacted_missiles.insert(missile_id);
                     self.fire(Some(contact), id, Part::Outcome, contact_origins)?;
                 }
                 Ok(())
             }
-            EventKind::UnitSpawned {
-                unit,
-                source,
-                inflictor: Some(inflictor),
-                at,
-                ..
-            } => {
-                let mut origins = self.between(source.as_deref().copied(), Some(*unit));
-                origins.point = self.point(*at);
-                let spawned = self.desk.inflictor(*inflictor, Trigger::Spawned);
-                self.fire(spawned, id, Part::Outcome, origins)
-            }
+            EventKind::UnitSpawned { .. } => sub.of.zip(sub.at).map_or(Ok(()), |(of, at)| {
+                let mut origins = self.between(sub.by, sub.on);
+                origins.point = self.point(at);
+                self.fire_of(of, Trigger::Spawned, id, Part::Outcome, origins)
+            }),
             // Several levels gained at once are one moment to hear.
-            EventKind::LevelUp { unit, .. } if Some(*unit) == self.hero() => {
-                let gained = self.moment(Change::LevelUp as u32);
-                self.own(Trigger::LevelUp, "", gained, Part::Purse)
-            }
+            EventKind::LevelUp { .. } if sub.on == self.hero() => self.own(
+                Trigger::LevelUp,
+                "",
+                self.moment(Change::LevelUp as u32),
+                Part::Purse,
+            ),
             EventKind::ItemBought { slot, .. } if Some(*slot) == self.seat => {
                 self.own(Trigger::Interface, "purchase", id, Part::Purse)
             }
-            EventKind::RuneActivated { unit, kind, .. } => {
+            EventKind::RuneActivated { kind, .. } => sub.by.map_or(Ok(()), |unit| {
                 let hook = self.desk.hooks.lookup(Trigger::RuneActivated, kind.name());
-                let origins = self.at_unit(*unit);
-                self.fire(hook, id, Part::World, origins)
+                self.fire(hook, id, Part::World, self.at_unit(unit))
+            }),
+            EventKind::TreeFelled { .. } | EventKind::TreeGrew { .. } => {
+                let trigger = if matches!(event, EventKind::TreeFelled { .. }) {
+                    Trigger::TreeCut
+                } else {
+                    Trigger::TreeGrew
+                };
+                sub.at.map_or(Ok(()), |at| self.tree(id, trigger, at))
             }
-            EventKind::TreeFelled { at, .. } => self.tree(id, Trigger::TreeCut, *at),
-            EventKind::TreeGrew { at } => self.tree(id, Trigger::TreeGrew, *at),
-            EventKind::Captured { unit, .. } => {
-                let origins = self.at_unit(*unit);
-                self.world("Captured", id, origins)?;
-                self.notice(Trigger::World, "CapturedNotice", id)
+            EventKind::Captured { .. }
+            | EventKind::ShrineActivated { .. }
+            | EventKind::LotusPlucked { .. }
+            | EventKind::GateWarped { .. } => self.world_act(id, event, sub.on),
+            EventKind::Teleported { landed: true, .. } => {
+                sub.by.map_or(Ok(()), |unit| self.teleported(id, unit))
             }
-            EventKind::ShrineActivated { unit, .. } => {
-                let origins = self.at_unit(*unit);
-                self.world("ShrineActivated", id, origins)
-            }
-            EventKind::LotusPlucked { pool, .. } => {
-                let origins = self.at_unit(*pool);
-                self.world("LotusPlucked", id, origins)
-            }
-            EventKind::GateWarped { to, .. } => {
-                let origins = self.at_unit(*to);
-                self.world("GateWarped", id, origins)
-            }
-            EventKind::Teleported { slot, landed: true } => self.teleported(id, *slot),
             EventKind::BossRoared {
                 objective: ObjectiveKind::Roshan,
                 ..
             } => self.notice(Trigger::BossRoared, "Roshan", id),
             _ => Ok(()),
         }
+    }
+
+    fn world_act(
+        &mut self,
+        id: u64,
+        event: &EventKind,
+        unit: Option<EntityId>,
+    ) -> Result<(), Error> {
+        let name = match event {
+            EventKind::Captured { .. } => "Captured",
+            EventKind::ShrineActivated { .. } => "ShrineActivated",
+            EventKind::LotusPlucked { .. } => "LotusPlucked",
+            _ => "GateWarped",
+        };
+        if let Some(unit) = unit {
+            self.world(name, id, self.at_unit(unit))?;
+        }
+        if matches!(event, EventKind::Captured { .. }) {
+            self.notice(Trigger::World, "CapturedNotice", id)?;
+        }
+        Ok(())
+    }
+
+    fn fire_of(
+        &mut self,
+        of: Inflictor,
+        role: Trigger,
+        id: u64,
+        part: Part,
+        origins: Origins,
+    ) -> Result<(), Error> {
+        self.fire(self.desk.inflictor(of, role), id, part, origins)
     }
 
     fn between(&self, caster: Option<EntityId>, target: Option<EntityId>) -> Origins {
@@ -457,33 +443,25 @@ impl Tick<'_> {
         self.fire(hook, id, Part::World, origins)
     }
 
-    fn cast(&mut self, id: u64, event: &EventKind) -> Result<(), Error> {
-        let EventKind::AbilityCast {
-            caster,
-            ability,
-            target,
-            point,
-            level,
-            ..
-        } = event
-        else {
+    fn cast(&mut self, id: u64, sub: CueSubject) -> Result<(), Error> {
+        let (Some(caster), Some(Inflictor::Ability(ability))) = (sub.by, sub.of) else {
             return Ok(());
         };
-        let (user, target) = (Some(*caster), target.as_deref().copied());
-        let mut origins = self.between(user, target);
-        origins.point = self.ground_of(*point, [target, user]);
-        let mut roles = Trigger::ACTIVATION.into_iter();
-        let cast = roles.find_map(|role| self.desk.ability(*ability, role));
+        let mut origins = self.between(sub.by, sub.on);
+        origins.point = self.ground_of(sub.at, [sub.on, sub.by]);
+        let cast = Trigger::ACTIVATION
+            .into_iter()
+            .find_map(|role| self.desk.ability(ability, role));
         self.fire(cast, id, Part::Cast, origins)?;
-        self.qualify(id, Inflictor::Ability(*ability), user, target, origins)?;
+        self.qualify(id, Inflictor::Ability(ability), sub.by, sub.on, origins)?;
         // One cast on its own caster strikes elsewhere, and the aim of an enemy is not told.
-        let aimed = point.is_some() || target.is_some_and(|target| target != *caster);
+        let aimed = sub.at.is_some() || sub.on.is_some_and(|target| target != caster);
         let later = Origins {
             point: origins.point.filter(|_| aimed),
             ..origins
         };
-        self.go_on(id, (*caster, *ability, *level), later)?;
-        let Some(target) = target else {
+        self.go_on(id, (caster, ability, sub.level), later)?;
+        let Some(target) = sub.on else {
             return Ok(());
         };
         let outcome = if self.digest.fallen.contains(&target) {
@@ -491,8 +469,13 @@ impl Tick<'_> {
         } else {
             Trigger::AbilityNoKill
         };
-        let outcome = self.desk.ability(*ability, outcome);
-        self.fire(outcome, id, Part::Outcome, origins)
+        self.fire_of(
+            Inflictor::Ability(ability),
+            outcome,
+            id,
+            Part::Outcome,
+            origins,
+        )
     }
 
     /// What a spell does later, on its caster or where it was aimed. Whoever is not told where that
@@ -845,25 +828,22 @@ impl Tick<'_> {
         self.world(subject, id, origins)
     }
 
-    fn item_used(
-        &mut self,
-        id: u64,
-        caster: Option<EntityId>,
-        item: ItemId,
-        at: Option<Vec2>,
-        target: Option<EntityId>,
-    ) -> Result<(), Error> {
-        let mut origins = self.between(caster, target);
-        origins.point = self.ground_of(at, [target, caster]);
-        let mut roles = Trigger::USE.into_iter();
-        let used = roles.find_map(|role| self.desk.item(item, role));
+    fn item_used(&mut self, id: u64, sub: CueSubject) -> Result<(), Error> {
+        let Some(Inflictor::Item(item)) = sub.of else {
+            return Ok(());
+        };
+        let mut origins = self.between(sub.by, sub.on);
+        origins.point = self.ground_of(sub.at, [sub.on, sub.by]);
+        let used = Trigger::USE
+            .into_iter()
+            .find_map(|role| self.desk.item(item, role));
         self.fire(used, id, Part::Use, origins)?;
         // Something thrown is heard on its target when it arrives.
-        if target.is_some() && !self.digest.launched.contains(&Inflictor::Item(item)) {
+        if sub.on.is_some() && !self.digest.launched.contains(&Inflictor::Item(item)) {
             let outcome = self.desk.item(item, Trigger::ItemOutcome);
             self.fire(outcome, id, Part::Outcome, origins)?;
         }
-        self.qualify(id, Inflictor::Item(item), caster, target, origins)
+        self.qualify(id, Inflictor::Item(item), sub.by, sub.on, origins)
     }
 
     /// Where a layer that stock puts on the ground is heard: at the aimed spot, or where the first
@@ -937,10 +917,7 @@ impl Tick<'_> {
         }
     }
 
-    fn teleported(&mut self, id: u64, slot: SlotId) -> Result<(), Error> {
-        let Some(unit) = self.view.player(slot).and_then(|p| p.unit) else {
-            return Ok(());
-        };
+    fn teleported(&mut self, id: u64, unit: EntityId) -> Result<(), Error> {
         if let Some(before) = self.scene.before(unit).map(|seen| seen.at) {
             let origins = self.spot(before);
             self.world("TeleportFrom", id, origins)?;
