@@ -498,6 +498,46 @@ class Gates(unittest.TestCase):
                 ):
                     gates.graphs()
 
+        # radovid_proto is forbidden in EVERY workspace crate except gemdota_radovid (including
+        # anim, audio, native, web, e2e, cooker, etc.) across all dependency groups and targets.
+        for crate in ("anim", "audio", "particles", "cooker", "native", "web", "e2e", "testkit"):
+            for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+                with (
+                    self.subTest(every_crate_radovid_proto=(crate, group)),
+                    self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on radovid_proto"),
+                ):
+                    gates.direct_layer_deps(crate, {group: {"radovid_proto": {"workspace": True}}})
+                with (
+                    self.subTest(every_crate_windows_radovid_proto=(crate, group)),
+                    self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on radovid_proto"),
+                ):
+                    gates.direct_layer_deps(
+                        crate,
+                        {"target": {"cfg(windows)": {group: {"radovid_proto": {"workspace": True}}}}},
+                    )
+            with (
+                self.subTest(every_crate_alias_radovid_proto=crate),
+                self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on radovid_proto"),
+            ):
+                gates.direct_layer_deps(
+                    crate,
+                    {"target": {"cfg(windows)": {"dependencies": {"rp": {"workspace": True}}}}},
+                    workspace_deps={"rp": {"package": "radovid_proto", "path": "../radovid_proto"}},
+                )
+
+        # gemdota_radovid is allowed only in thin hosts and E2E, and forbidden in all other crates.
+        for consumer in ("native", "web", "e2e"):
+            gates.direct_layer_deps(consumer, {"dependencies": {"gemdota_radovid": {"workspace": True}}})
+        for crate in ("anim", "audio", "particles", "cooker", "testkit", "scratch"):
+            with (
+                self.subTest(non_host_radovid_adapter=crate),
+                self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on gemdota_radovid"),
+            ):
+                gates.direct_layer_deps(
+                    crate,
+                    {"target": {"cfg(windows)": {"dev-dependencies": {"gemdota_radovid": {"workspace": True}}}}},
+                )
+
         # radovid_proto and gemdota_radovid are forbidden from client, present, ui, engine, feed, draw, render, assets
         # across dependencies, dev-dependencies, build-dependencies, target cfg(...) tables, and renamed packages.
         for crate in ("assets", "draw", "client", "present", "render", "ui", "feed", "engine"):

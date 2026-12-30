@@ -1617,6 +1617,10 @@ def portable_math(root_deps, clippy_cfg):
 # Product crates that must never enable test/fixture features in normal dependencies.
 NON_PRODUCT_CRATES = frozenset({"e2e", "testkit", "scratch", "cooker"})
 
+# Crates allowed to depend directly on `gemdota_radovid` (thin hosts and E2E tests).
+# `radovid_proto` itself is permitted strictly inside `gemdota_radovid`.
+RADOVID_ADAPTER_CONSUMERS = frozenset({"radovid", "native", "web", "e2e"})
+
 # Crates whose direct dependencies are strictly allowlisted rather than denylisted (G30).
 STRICT_DIRECT_DEP_ALLOWLIST = {
     "coordinator": frozenset(),
@@ -1650,6 +1654,16 @@ def direct_layer_deps(name, package, workspace_deps=None):
                     resolved = _resolved_dep_name(dep, spec, workspace_deps)
                     if dep not in allowlist or resolved not in allowlist:
                         raise SystemExit(f"G30 {name} directly depends on {resolved}")
+    for section in [package, *package.get("target", {}).values()]:
+        for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for dep, spec in section.get(group, {}).items():
+                resolved = _resolved_dep_name(dep, spec, workspace_deps)
+                if name != "radovid" and (dep == "radovid_proto" or resolved == "radovid_proto"):
+                    raise SystemExit(f"G30 {name} directly depends on radovid_proto")
+                if name not in RADOVID_ADAPTER_CONSUMERS and (
+                    dep == "gemdota_radovid" or resolved == "gemdota_radovid"
+                ):
+                    raise SystemExit(f"G30 {name} directly depends on gemdota_radovid")
     if name not in NON_PRODUCT_CRATES:
         for section in [package, *package.get("target", {}).values()]:
             for group in ("dependencies", "build-dependencies"):
@@ -1664,17 +1678,11 @@ def direct_layer_deps(name, package, workspace_deps=None):
     excluded = DIRECT_LAYER_RULES.get(name)
     if not excluded:
         return
-    forbids_radovid = RADOVID_FORBIDDEN <= excluded
     for section in [package, *package.get("target", {}).values()]:
         for group in ("dependencies", "build-dependencies"):
             for dep, spec in section.get(group, {}).items():
                 resolved = _resolved_dep_name(dep, spec, workspace_deps)
                 if dep in excluded or resolved in excluded:
-                    raise SystemExit(f"G30 {name} directly depends on {resolved}")
-        if forbids_radovid:
-            for dep, spec in section.get("dev-dependencies", {}).items():
-                resolved = _resolved_dep_name(dep, spec, workspace_deps)
-                if dep in RADOVID_FORBIDDEN or resolved in RADOVID_FORBIDDEN:
                     raise SystemExit(f"G30 {name} directly depends on {resolved}")
 
 
