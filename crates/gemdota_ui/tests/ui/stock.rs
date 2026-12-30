@@ -1293,6 +1293,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     let ladder = [LadderRow {
         rank: 1,
         player: PlayerText::new("Alex").unwrap(),
+        avatar: None,
         rating: 1850,
         confidence: 62,
         games: 24,
@@ -1302,6 +1303,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     let own_row = LadderRow {
         rank: 142,
         player: PlayerText::new("SelfPlayer").unwrap(),
+        avatar: None,
         rating: 1420,
         confidence: 75,
         games: 15,

@@ -414,16 +414,28 @@ fn translate_ladder_row(row: &WireLadderRow) -> LadderRow {
     }
 }
 
-/// Translates [`PublicAccount`] into [`PlayerCard`].
+/// Translates [`PublicAccount`] into [`PlayerCard`], deduplicating per-mode entries while
+/// preferring the active rated leaderboard ruleset for each mode.
 #[must_use]
 pub fn translate_player_card(account: &PublicAccount, catalog: &RulesetCatalog) -> PlayerCard {
     let nickname = sanitize_display_text(&account.nickname, MAX_NICKNAME_LEN);
-    let ratings = account
-        .ratings
-        .iter()
-        .filter_map(|(ruleset, summary)| {
-            let mode = catalog.mode_for_ruleset(ruleset)?;
-            Some((
+    let mut by_mode: BTreeMap<u8, (bool, Mode, LadderRow)> = BTreeMap::new();
+    for (ruleset, summary) in &account.ratings {
+        let Some(mode) = catalog.mode_for_ruleset(ruleset) else {
+            continue;
+        };
+        let preferred = catalog.ladder_ruleset(mode) == Some(ruleset);
+        let key = mode_discriminant(mode);
+        if by_mode
+            .get(&key)
+            .is_some_and(|&(prev_preferred, _, _)| prev_preferred || !preferred)
+        {
+            continue;
+        }
+        by_mode.insert(
+            key,
+            (
+                preferred,
                 mode,
                 LadderRow {
                     player: PlayerId(account.id.0),
@@ -435,8 +447,12 @@ pub fn translate_player_card(account: &PublicAccount, catalog: &RulesetCatalog) 
                     wins: summary.wins,
                     losses: summary.losses,
                 },
-            ))
-        })
+            ),
+        );
+    }
+    let ratings = by_mode
+        .into_values()
+        .map(|(_, mode, row)| (mode, row))
         .collect();
     PlayerCard {
         player: PlayerId(account.id.0),

@@ -799,8 +799,17 @@ impl RadovidSession {
                 Reply::Avatars { changes, answered },
             ) => {
                 let answered = usize::from(answered);
-                if answered == 0 || answered > remaining.len() {
+                if answered == 0 || answered > remaining.len() || changes.len() > answered {
                     return Err(Fault::new(FaultKind::ServiceFault));
+                }
+                let mut expected: BTreeSet<AccountId> = remaining[..answered]
+                    .iter()
+                    .map(|query| query.account)
+                    .collect();
+                for change in &changes {
+                    if !expected.remove(&change.account) {
+                        return Err(Fault::new(FaultKind::ServiceFault));
+                    }
                 }
                 let deltas = translate_avatars(changes)?;
                 collected.extend(deltas);

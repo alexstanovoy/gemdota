@@ -410,6 +410,8 @@ pub struct MenuStage {
     local_clock: Option<fn() -> LocalMoment>,
     /// The picture of the avatars and the revision that it was made for.
     avatar_sheet: (u64, Option<gemdota_draw::FilmPicture>),
+    /// Bounded service-scoped LRU cache for decoded and negatively cached remote peer avatars.
+    avatar_cache: avatar::AvatarCache,
     /// What is typed in the dialog that asks for a server while it is up.
     direct_address: Option<String>,
     /// The server that was asked last.
@@ -496,6 +498,7 @@ impl MenuStage {
             forms: profile::Forms::default(),
             local_clock: None,
             avatar_sheet: (0, None),
+            avatar_cache: avatar::AvatarCache::default(),
             direct_address: None,
             dialed: None,
             held_seat: None,
@@ -609,6 +612,8 @@ impl MenuStage {
         self.expire_pending_offer(at);
         let mut outcome = self.sync_primary_target(at, phase);
         let ends_session = matches!(command, Command::LogOut | Command::DeleteAccount { .. });
+        let sets_avatar = matches!(command, Command::SetAvatar(_));
+        let removes_avatar = matches!(command, Command::RemoveAvatar);
         match &command {
             Command::Answer { offer, accepts } => {
                 self.awaiting_match_start = *accepts;
@@ -640,6 +645,12 @@ impl MenuStage {
         if ends_session {
             self.session_ending_requests.insert(request);
         }
+        if sets_avatar {
+            self.ladder.own_avatar_set_requests.insert(request);
+        }
+        if removes_avatar {
+            self.ladder.own_avatar_remove_requests.insert(request);
+        }
         let next = self.pump_coordinator(at);
         if !matches!(next, DashboardOutcome::None) {
             outcome = next;
@@ -658,6 +669,7 @@ impl MenuStage {
         self.expire_pending_offer(at);
         let mut outcome = self.sync_primary_target(at, phase);
         self.flush_ladder_query(at);
+        self.flush_avatar_requests(at);
         self.desk.step(at_duration(at));
         let next = self.pump_coordinator(at);
         if !matches!(next, DashboardOutcome::None) {
@@ -716,6 +728,8 @@ impl MenuStage {
                     && current.login == target.login
             });
         let ends_session = matches!(command, Command::LogOut | Command::DeleteAccount { .. });
+        let sets_avatar = matches_primary && matches!(command, Command::SetAvatar(_));
+        let removes_avatar = matches_primary && matches!(command, Command::RemoveAvatar);
         let request = if matches_primary {
             self.desk.ask(at_duration(at), command)
         } else {
@@ -724,6 +738,12 @@ impl MenuStage {
         self.account_requests.insert(request);
         if ends_session {
             self.session_ending_requests.insert(request);
+        }
+        if sets_avatar {
+            self.ladder.own_avatar_set_requests.insert(request);
+        }
+        if removes_avatar {
+            self.ladder.own_avatar_remove_requests.insert(request);
         }
         let next = self.pump_coordinator(at);
         if !matches!(next, DashboardOutcome::None) {
@@ -941,8 +961,10 @@ impl MenuStage {
                         self.forms.set_notice(fault_notice_token(fault.kind));
                         self.bump_dashboard_revision();
                     }
-                    let _ = self.on_ladder_answered(request, &result);
-                    let _ = self.on_player_answered(request, &result);
+                    let _ = self.on_ladder_answered(at, request, &result);
+                    let _ = self.on_player_answered(at, request, &result);
+                    let _ = self.on_avatars_answered(request, &result);
+                    self.on_own_avatar_answered(at, request, &result);
                     match &result {
                         Ok(_) if ended_session => {
                             if is_primary {
@@ -2664,6 +2686,32 @@ impl MenuStage {
         let blurs = self.blurs_dashboard();
         let active_match = self.active_match(phase);
         let ladder_connected = self.can_query_ladder();
+        if self.view == DashboardView::Ladder
+            && self.ladder.from_service
+            && let Some((dash, _)) = &self.dashboard
+        {
+            let range = dash
+                .visible_ladder_range(self.ladder.rows.len(), avatar::MAX_VISIBLE_LADDER_AVATARS);
+            if self.ladder.update_visible_range(range) {
+                self.bump_dashboard_revision();
+                self.flush_avatar_requests(at);
+                self.drain_coordinator_errands();
+            }
+        }
+        let avatar_service = self.active_avatar_service_key();
+        let own_remote_avatar = self.own_remote_avatar_image();
+        let inspected_avatar = self.inspected_avatar_image();
+        let ladder_rows = self
+            .ladder
+            .displayed_rows_with_avatars(avatar_service.as_ref(), &self.avatar_cache);
+        let ladder_own = self
+            .ladder
+            .own_row_with_avatar(avatar_service.as_ref(), &self.avatar_cache);
+        let inspected_ratings = self.ladder.inspected_ratings();
+        let player_card = self
+            .ladder
+            .inspected_view(&inspected_ratings, inspected_avatar);
+        let own_ratings = self.ladder.own_ratings();
         let cooldown_secs = if let Some((started, duration)) = self.queue_cooldown {
             let rem = remaining_seconds(at, started, duration);
             if rem == 0 {
@@ -2699,15 +2747,12 @@ impl MenuStage {
                 })
             })
             .collect();
-        let ladder_rows = self.ladder.displayed_rows();
-        let inspected_ratings = self.ladder.inspected_ratings();
-        let player_card = self.ladder.inspected_view(&inspected_ratings, None);
-        let own_ratings = self.ladder.own_ratings();
         let shown_accounts = profile::Shown::new(
             &self.accounts,
             self.desk.descriptors(),
             &self.forms,
             dash.ui.locale(),
+            own_remote_avatar,
         )?;
 
         let player_name = PlayerText::new(&self.accounts.profile().nickname)?;
@@ -2787,7 +2832,7 @@ impl MenuStage {
             ladder_filter: self.ladder.filter,
             ladder_search: &self.ladder.search,
             ladder_rows: &ladder_rows,
-            ladder_own: self.ladder.own.as_ref(),
+            ladder_own: ladder_own.as_ref(),
             ladder_connected,
             player_card,
             selected_hero: self.view.hero().map(usize::from),
@@ -4705,6 +4750,14 @@ mod tests {
         assert_eq!(stage.ladder.players, vec![PlayerId(20)]);
         assert_eq!(stage.ladder.own.as_ref().map(|r| r.rank), Some(77));
         assert_eq!(stage.ladder.own_player, Some(PlayerId(1)));
+        let avatar_reqs = handle.take_recorded();
+        assert_eq!(avatar_reqs.len(), 1);
+        assert!(matches!(
+            avatar_reqs[0].command,
+            Command::Avatars(ref qs) if qs.len() == 2
+                && qs[0].player == PlayerId(20)
+                && qs[1].player == PlayerId(1)
+        ));
 
         // 3. Typing a prefix schedules a debounce that fires only once elapsed.
         stage.ladder.search = "Bo".into();

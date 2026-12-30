@@ -147,6 +147,13 @@
     width: 96px;
     height: 96px;
 }
+.LadderAvatar {
+    width: 36px;
+    height: 36px;
+    vertical-align: center;
+    background-color: #1f2830;
+    border: 1px solid #849487;
+}
 
 /* The button that the game has at the end of this row makes it as high. */
 #RecentGames > .HeroStatsHeaderRow {

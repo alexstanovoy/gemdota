@@ -187,6 +187,7 @@ pub enum ActiveMatchDock {
 pub struct LadderRow {
     pub rank: u32,
     pub player: PlayerText,
+    pub avatar: Option<Image>,
     pub rating: i32,
     pub confidence: i32,
     pub games: u32,
@@ -334,6 +335,7 @@ fn build_hero_nav_order(heroes: &[MountedHero]) -> Vec<usize> {
 struct LadderRowPanels {
     row: PanelId,
     rank: PanelId,
+    avatar: PanelId,
     player: PanelId,
     rating: PanelId,
     confidence: PanelId,
@@ -408,6 +410,7 @@ pub struct Dashboard {
     lobby: LobbyPanels,
     profile: ProfilePanels,
     watch: WatchPanels,
+    ladder_rows_body: PanelId,
     ladder_rows: Vec<LadderRowPanels>,
     ladder_own_section: PanelId,
     ladder_own_row: LadderRowPanels,
@@ -1165,6 +1168,7 @@ impl Dashboard {
             Ok(LadderRowPanels {
                 row,
                 rank: ui.resolve(row, "Rank")?,
+                avatar: profile::avatar_image(ui, row, "Avatar")?,
                 player: ui.resolve(row, "Player")?,
                 rating: ui.resolve(row, "Rating")?,
                 confidence: ui.resolve(row, "Confidence")?,
@@ -1172,6 +1176,7 @@ impl Dashboard {
                 record: ui.resolve(row, "Record")?,
             })
         };
+        let ladder_rows_body = ui.named("LadderRows")?;
         let mut ladder_rows = Vec::with_capacity(MAX_LADDER_ROWS);
         for i in 0..MAX_LADDER_ROWS {
             let panels = find_ladder_row(&ui, &format!("LadderRow{i}"))?;
@@ -1316,6 +1321,7 @@ impl Dashboard {
             lobby,
             profile,
             watch,
+            ladder_rows_body,
             ladder_rows,
             ladder_own_section,
             ladder_own_row,
@@ -2071,6 +2077,46 @@ impl Dashboard {
         Ok(())
     }
 
+    /// Returns the index range of ladder rows currently overlapping the `#LadderRows` viewport,
+    /// capped to `max_visible` rows so remote avatars pack into bounded sheet cells cleanly.
+    #[must_use]
+    pub fn visible_ladder_range(&self, count: usize, max_visible: usize) -> std::ops::Range<usize> {
+        let count = count.min(self.ladder_rows.len());
+        if count == 0 || max_visible == 0 {
+            return 0..0;
+        }
+        let Ok(body) = self.ui.panel(self.ladder_rows_body) else {
+            return 0..count.min(max_visible);
+        };
+        let box_bounds = body.geometry.bounds();
+        if box_bounds.size[1] <= LayoutUnit::ZERO {
+            return 0..count.min(max_visible);
+        }
+        let top = box_bounds.origin[1];
+        let bottom = box_bounds.end(1);
+        let mut first = None;
+        let mut last = 0usize;
+        for (idx, slot) in self.ladder_rows.iter().enumerate().take(count) {
+            let Ok(panel) = self.ui.panel(slot.row) else {
+                continue;
+            };
+            if !panel.geometry.visible {
+                continue;
+            }
+            let bounds = panel.geometry.bounds();
+            if bounds.end(1) >= top && bounds.origin[1] <= bottom {
+                if first.is_none() {
+                    first = Some(idx);
+                }
+                last = idx + 1;
+            }
+        }
+        let Some(start) = first else {
+            return 0..count.min(max_visible);
+        };
+        start..last.min(start + max_visible)
+    }
+
     fn bind_ladder(&mut self, rows: &[LadderRow], own: Option<&LadderRow>) -> Result<(), Error> {
         for i in 0..self.ladder_rows.len() {
             let slot_row = self.ladder_rows[i].row;
@@ -2099,6 +2145,7 @@ fn bind_ladder_row_cells(
     if let Ok(pt) = PlayerText::new(&format!("#{}", entry.rank)) {
         ui.native_text(slot.rank, Some(UiText::Player(pt)))?;
     }
+    ui.bind_image(slot.avatar, entry.avatar.clone())?;
     ui.native_text(slot.player, Some(UiText::Player(entry.player.clone())))?;
     if let Ok(pt) = PlayerText::new(&entry.rating.to_string()) {
         ui.native_text(slot.rating, Some(UiText::Player(pt)))?;

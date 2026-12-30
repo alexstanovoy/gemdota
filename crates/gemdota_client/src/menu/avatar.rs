@@ -1,11 +1,12 @@
 //! The pictures of players: what a service takes for one, and how the menu draws them.
+use gemdota_coordinator::{AvatarData, AvatarVersion, PlayerId};
 use gemdota_draw::{FilmPicture, ResidencyKey};
-use gemdota_ui::Image;
+use gemdota_ui::{Image, menu::MAX_PROFILES};
 use miniz_oxide::{
     DataFormat, MZFlush, MZStatus,
     inflate::stream::{InflateState, inflate},
 };
-use std::{fmt, sync::Arc};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 /// How many pixels an avatar is wide and high.
 pub const AVATAR_SIDE: usize = gemdota_coordinator::AVATAR_SIDE as usize;
@@ -13,14 +14,44 @@ pub const AVATAR_SIDE: usize = gemdota_coordinator::AVATAR_SIDE as usize;
 pub const MAX_AVATAR_BYTES: usize = gemdota_coordinator::MAX_AVATAR_BYTES;
 /// The longest file that a player can choose. What is not of the picture in it is left out.
 pub const MAX_PICTURE_BYTES: usize = 4 << 20;
+/// Decoded 8-bit RGBA byte length of one `AVATAR_SIDE` squared avatar (`262,144` bytes).
+pub const MAX_AVATAR_DECODED_RGBA_BYTES: usize = AVATAR_SIDE * AVATAR_SIDE * 4;
+/// Maximum uncompressed scanline byte length for an 8-bit RGBA avatar (`262,400` bytes).
+pub const MAX_AVATAR_SCANLINE_BYTES: usize = AVATAR_SIDE * (1 + AVATAR_SIDE * 4);
+/// Maximum number of decoded or negatively cached remote avatars kept in memory across services.
+pub const MAX_CACHED_AVATARS: usize = 64;
+/// Maximum distinct accounts requested in a single coordinator avatar batch.
+pub const MAX_AVATAR_BATCH: usize = 16;
 
 /// The name under which the menu finds [`sheet`].
 pub(crate) const SHEET: &str = "avatars";
-const CELL: usize = 128;
-const COLUMNS: usize = 4;
-const ROWS: usize = 3;
-/// How many avatars can be on the screen.
+/// Side length in pixels of each downsampled cell inside [`SHEET`] (`512 × 256` total sheet fits
+/// within `gemdota_video::MAX_SIDE` = `512`).
+const CELL: usize = 64;
+/// Number of avatar cells per row in [`SHEET`].
+const COLUMNS: usize = 8;
+/// Number of avatar cell rows in [`SHEET`].
+const ROWS: usize = 4;
+/// How many avatars can be on the screen simultaneously (`32` cells in an `8 × 4` sheet).
 pub(super) const CELLS: usize = COLUMNS * ROWS;
+/// Sheet cell reserved for the active profile form preview (cells `0..MAX_PROFILES` are local profiles).
+pub(super) const FORM_CELL: usize = MAX_PROFILES;
+/// Sheet cell reserved for the signed-in player's synced remote avatar when no local avatar is set.
+pub(super) const OWN_REMOTE_CELL: usize = FORM_CELL + 1;
+/// Sheet cell reserved for the inspected public player profile card modal.
+pub(super) const CARD_CELL: usize = OWN_REMOTE_CELL + 1;
+/// Sheet cell reserved for the pinned "Your rank" row on the Ladder page.
+pub(super) const LADDER_OWN_CELL: usize = CARD_CELL + 1;
+/// First sheet cell reserved for currently visible Ladder rows.
+pub(super) const LADDER_CELL_BASE: usize = LADDER_OWN_CELL + 1;
+/// Maximum visible Ladder rows packed into [`SHEET`] simultaneously (`20` cells).
+pub(super) const MAX_VISIBLE_LADDER_AVATARS: usize = CELLS - LADDER_CELL_BASE;
+
+const _: () = assert!(LADDER_CELL_BASE < CELLS);
+const _: () = assert!(MAX_VISIBLE_LADDER_AVATARS >= 16);
+const _: () = assert!(COLUMNS * CELL <= gemdota_video::MAX_SIDE);
+const _: () = assert!(ROWS * CELL <= gemdota_video::MAX_SIDE);
+const _: () = assert!(AVATAR_SIDE == CELL * 4);
 
 /// A still PNG of [`AVATAR_SIDE`] squared pixels in no more than [`MAX_AVATAR_BYTES`], with nothing in it but the
 /// picture: no text, no profile and no place where it was taken.
@@ -37,13 +68,19 @@ impl fmt::Debug for Avatar {
 }
 
 impl Avatar {
-    /// Makes an avatar of a picture that is of the right size and kind already.
+    /// Makes an avatar of a local file chosen by the player, stripping ancillary metadata chunks
+    /// and trailing bytes after `IEND` before enforcing [`MAX_AVATAR_BYTES`].
     #[must_use]
     pub fn from_picture(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > MAX_PICTURE_BYTES {
+        if bytes.is_empty() || bytes.len() > MAX_PICTURE_BYTES {
             return None;
         }
-        let parts = parts(bytes)?;
+        let mut parts = parse_parts(bytes, false)?;
+        let header = parts.first().filter(|p| p.kind == *b"IHDR")?;
+        let colour = *header.data.get(9)?;
+        if colour != 3 {
+            parts.retain(|part| part.kind != *b"PLTE");
+        }
         let whole = parts.iter().map(|part| part.whole);
         let png = [&SIGNATURE[..]]
             .into_iter()
@@ -59,13 +96,169 @@ impl Avatar {
         })
     }
 
+    /// Defensively decodes untrusted remote avatar bytes received from a coordinator service.
+    ///
+    /// Enforces `1..=MAX_AVATAR_BYTES`, strict chunk allowlist (`IHDR`, indexed-only `PLTE`,
+    /// `tRNS`, `IDAT`, `IEND`), zero trailing bytes after `IEND`, exact `256×256` 8-bit non-interlaced
+    /// dimensions, and hard scanline decompression caps (`<= MAX_AVATAR_SCANLINE_BYTES`).
+    #[must_use]
+    pub fn from_wire(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+            return None;
+        }
+        let parts = parse_parts(bytes, true)?;
+        let rgba = decode(&parts)?;
+        Some(Self {
+            png: Arc::from(bytes),
+            rgba: rgba.into(),
+        })
+    }
+
     /// The file, as services take it.
     #[must_use]
     pub fn png(&self) -> &[u8] {
         &self.png
     }
+
+    /// Decoded `256×256` 8-bit RGBA pixels (`MAX_AVATAR_DECODED_RGBA_BYTES`).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
 }
 
+/// Service identity scoping cached remote avatars so different services never share entries.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ServiceKey {
+    kind: &'static str,
+    address: String,
+}
+
+impl ServiceKey {
+    #[must_use]
+    pub fn new(kind: &'static str, address: &str) -> Self {
+        Self {
+            kind,
+            address: address.to_owned(),
+        }
+    }
+}
+
+struct CacheEntry {
+    version: AvatarVersion,
+    /// `None` records a negative-cached decode failure so hostile payloads are never re-decoded.
+    avatar: Option<Avatar>,
+    last_used: u64,
+}
+
+/// Bounded LRU cache of remote peer avatars scoped by `(ServiceKey, PlayerId)`.
+#[derive(Default)]
+pub(super) struct AvatarCache {
+    entries: BTreeMap<(ServiceKey, PlayerId), CacheEntry>,
+    clock: u64,
+    #[cfg(test)]
+    decode_attempts: usize,
+}
+
+impl AvatarCache {
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
+    }
+
+    #[must_use]
+    pub fn version(&self, service: &ServiceKey, player: PlayerId) -> Option<AvatarVersion> {
+        self.entries
+            .get(&(service.clone(), player))
+            .map(|entry| entry.version)
+    }
+
+    #[must_use]
+    pub fn get(&self, service: &ServiceKey, player: PlayerId) -> Option<&Avatar> {
+        self.entries
+            .get(&(service.clone(), player))
+            .and_then(|entry| entry.avatar.as_ref())
+    }
+
+    pub fn touch(&mut self, service: &ServiceKey, player: PlayerId) {
+        let now = self.tick();
+        if let Some(entry) = self.entries.get_mut(&(service.clone(), player)) {
+            entry.last_used = now;
+        }
+    }
+
+    /// Inserts or updates a remote wire avatar, skipping decode when the cached version already
+    /// matches and negatively caching decode failures to avoid re-decoding hostile bytes.
+    pub fn insert_wire(
+        &mut self,
+        service: ServiceKey,
+        player: PlayerId,
+        data: &AvatarData,
+    ) -> bool {
+        let key = (service, player);
+        let now = self.tick();
+        if let Some(existing) = self.entries.get_mut(&key)
+            && existing.version == data.version
+        {
+            existing.last_used = now;
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.decode_attempts += 1;
+        }
+        let decoded = Avatar::from_wire(data.bytes.as_bytes());
+        let had_avatar = self
+            .entries
+            .get(&key)
+            .is_some_and(|entry| entry.avatar.is_some());
+        let has_avatar = decoded.is_some();
+        self.entries.insert(
+            key,
+            CacheEntry {
+                version: data.version,
+                avatar: decoded,
+                last_used: now,
+            },
+        );
+        self.evict_excess();
+        had_avatar || has_avatar
+    }
+
+    /// Removes any cached avatar for `(service, player)` when cleared remotely or invalidated.
+    pub fn remove(&mut self, service: &ServiceKey, player: PlayerId) -> bool {
+        self.entries.remove(&(service.clone(), player)).is_some()
+    }
+
+    fn evict_excess(&mut self) {
+        while self.entries.len() > MAX_CACHED_AVATARS {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn decode_attempts(&self) -> usize {
+        self.decode_attempts
+    }
+}
+
+/// Exact 8-byte PNG file signature (ISO/IEC 15948).
 const SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
 /// A chunk of a PNG.
@@ -77,9 +270,11 @@ struct Part<'a> {
     whole: &'a [u8],
 }
 
-/// The parts of a still picture that are needed to draw it. Comments, profiles, the place where it was taken
-/// and whatever else a file tells are left out.
-fn parts(bytes: &[u8]) -> Option<Vec<Part<'_>>> {
+/// Parses PNG chunks and verifies CRC32 checksums.
+///
+/// When `strict_wire` is `true`, rejects every ancillary/metadata chunk and any trailing bytes
+/// after `IEND`. When `false` (local user files), strips ancillary chunks and trailing bytes.
+fn parse_parts(bytes: &[u8], strict_wire: bool) -> Option<Vec<Part<'_>>> {
     let mut rest = bytes.strip_prefix(&SIGNATURE)?;
     let mut parts = Vec::new();
     loop {
@@ -91,27 +286,31 @@ fn parts(bytes: &[u8]) -> Option<Vec<Part<'_>>> {
         }
         let (&kind, data) = told.split_first_chunk()?;
         match &kind {
-            // Services take no such part without data, and none with data at the end, which nobody would see.
+            // Services take no such part without data, and none with data at the end.
             b"PLTE" | b"tRNS" if data.is_empty() => return None,
             b"IEND" if !data.is_empty() => return None,
             b"IHDR" | b"PLTE" | b"tRNS" | b"IDAT" | b"IEND" => {
                 parts.push(Part { kind, data, whole })
             }
-            // The picture moves.
+            // Animation chunks are never accepted even in local files.
             b"acTL" => return None,
-            // A small letter says that a picture can be drawn without this part.
-            [first, ..] if first.is_ascii_lowercase() => {}
+            // Ancillary chunks are stripped for local files but strictly rejected on the wire.
+            [first, ..] if !strict_wire && first.is_ascii_lowercase() => {}
             _ => return None,
         }
+        rest = &rest[whole.len()..];
         if kind == *b"IEND" {
+            if strict_wire && !rest.is_empty() {
+                return None;
+            }
             return Some(parts);
         }
-        rest = &rest[whole.len()..];
     }
 }
 
 /// The checksum of a part, whose polynomial is x^32 and the sum of these powers of x.
 fn crc32(bytes: &[u8]) -> u32 {
+    /// Exponents of the standard IEEE 802.3 / PNG CRC-32 generator polynomial.
     const POWERS: [u32; 14] = [0, 1, 2, 4, 5, 7, 8, 10, 11, 12, 16, 22, 23, 26];
     // The lowest power is in the highest bit.
     let polynomial = POWERS.iter().fold(0, |sum, power| sum | 1 << (31 - power));
@@ -134,8 +333,9 @@ fn decode(parts: &[Part<'_>]) -> Option<Vec<u8>> {
     let (header, rest) = take(parts, b"IHDR");
     let (palette, rest) = take(rest, b"PLTE");
     let (clear, rest) = take(rest, b"tRNS");
-    let (_end, pixels) = rest.split_last()?;
-    if pixels.iter().any(|part| part.kind != *b"IDAT") {
+    let (end, pixels) = rest.split_last()?;
+    if end.kind != *b"IEND" || pixels.is_empty() || pixels.iter().any(|part| part.kind != *b"IDAT")
+    {
         return None;
     }
     let (sides, &[8, colour, 0, 0, 0]) = header.split_first_chunk::<8>()? else {
@@ -150,24 +350,25 @@ fn decode(parts: &[Part<'_>]) -> Option<Vec<u8>> {
         0 => (1, palette.is_empty(), matches!(clear, [] | [0, _])),
         2 => (
             3,
-            palette.is_empty() || has_palette,
+            palette.is_empty(),
             matches!(clear, [] | [0, _, 0, _, 0, _]),
         ),
         3 => (1, has_palette, clear.len() <= colours.len()),
         4 => (2, palette.is_empty(), clear.is_empty()),
-        6 => (4, palette.is_empty() || has_palette, clear.is_empty()),
+        6 => (4, palette.is_empty(), clear.is_empty()),
         _ => return None,
     };
     if !is_palette_right || !is_clear_right {
         return None;
     }
+    let scanline_bytes = AVATAR_SIDE * (1 + AVATAR_SIDE * channels);
+    if scanline_bytes > MAX_AVATAR_SCANLINE_BYTES {
+        return None;
+    }
     let packed: Vec<u8> = pixels.iter().flat_map(|part| part.data).copied().collect();
-    let samples = unfilter(
-        &unpack(&packed, AVATAR_SIDE * (1 + AVATAR_SIDE * channels))?,
-        channels,
-    )?;
+    let samples = unfilter(&unpack(&packed, scanline_bytes)?, channels)?;
     let seen = |is_clear: bool| if is_clear { 0 } else { 255 };
-    let mut rgba = Vec::with_capacity(4 * AVATAR_SIDE * AVATAR_SIDE);
+    let mut rgba = Vec::with_capacity(MAX_AVATAR_DECODED_RGBA_BYTES);
     for pixel in samples.chunks_exact(channels) {
         rgba.extend(match *pixel {
             [index] if colour == 3 => {
@@ -182,11 +383,14 @@ fn decode(parts: &[Part<'_>]) -> Option<Vec<u8>> {
             _ => return None,
         });
     }
-    Some(rgba)
+    (rgba.len() == MAX_AVATAR_DECODED_RGBA_BYTES).then_some(rgba)
 }
 
 /// What is packed, if it is one stream that has this length exactly.
 fn unpack(packed: &[u8], length: usize) -> Option<Vec<u8>> {
+    if length > MAX_AVATAR_SCANLINE_BYTES {
+        return None;
+    }
     let mut lines = vec![0; length];
     let mut state = InflateState::new_boxed(DataFormat::Zlib);
     let done = inflate(&mut state, packed, &mut lines, MZFlush::Finish);
@@ -240,7 +444,7 @@ fn nearest(left: u8, above: u8, corner: u8) -> u8 {
     }
 }
 
-/// One picture with every avatar in its cell, half as large as they are.
+/// One picture with every avatar in its cell, quarter-size (`64 × 64`) inside a `512 × 256` sheet.
 pub(super) fn sheet<'a>(avatars: impl Iterator<Item = (usize, &'a Avatar)>) -> FilmPicture {
     let width = COLUMNS * CELL;
     let mut pixels = vec![0; width * ROWS * CELL * 4];
@@ -249,7 +453,7 @@ pub(super) fn sheet<'a>(avatars: impl Iterator<Item = (usize, &'a Avatar)>) -> F
         for place in 0..CELL * CELL {
             let (x, y) = (place % CELL, place / CELL);
             let target = (corner + y * width + x) * 4;
-            let mean = four_to_one(&avatar.rgba, [2 * x, 2 * y]);
+            let mean = sixteen_to_one(&avatar.rgba, [4 * x, 4 * y]);
             pixels[target..target + 4].copy_from_slice(&mean);
         }
     }
@@ -259,6 +463,22 @@ pub(super) fn sheet<'a>(avatars: impl Iterator<Item = (usize, &'a Avatar)>) -> F
         key,
         pixels: pixels.into(),
     }
+}
+
+/// Alpha-weighted mean of a `4 × 4` block of pixels by averaging its four `2 × 2` sub-blocks.
+fn sixteen_to_one(rgba: &[u8], [x, y]: [usize; 2]) -> [u8; 4] {
+    let four = [[0, 0], [2, 0], [0, 2], [2, 2]]
+        .map(|[dx, dy]| four_to_one(rgba, [x + dx, y + dy]).map(u32::from));
+    let seen: u32 = four.iter().map(|pixel| pixel[3]).sum();
+    std::array::from_fn(|channel| {
+        let mean = if channel == 3 {
+            seen / 4
+        } else {
+            let sum: u32 = four.iter().map(|pixel| pixel[channel] * pixel[3]).sum();
+            sum / seen.max(1)
+        };
+        mean as u8
+    })
 }
 
 /// The mean of a pixel, its neighbour and the two below them. A colour counts for as much as can be seen of
@@ -282,6 +502,9 @@ fn four_to_one(rgba: &[u8], [x, y]: [usize; 2]) -> [u8; 4] {
 
 /// A cell of the sheet, for the menu.
 pub(super) fn image(cell: usize) -> Option<Image> {
+    if cell >= CELLS {
+        return None;
+    }
     let place = [cell % COLUMNS, cell / COLUMNS];
     let edge = |place: usize, count: usize| (place * 65536 / count) as u32;
     let ends = |more: usize| [edge(place[0] + more, COLUMNS), edge(place[1] + more, ROWS)];
@@ -471,7 +694,7 @@ mod tests {
         };
         let mut taken = 0;
         for _ in 0..500 {
-            let mut parts = parts(&whole).expect("parts");
+            let mut parts = parse_parts(&whole, false).expect("parts");
             let count = parts.len();
             match draw(3) {
                 0 => parts.swap(draw(count), draw(count)),
@@ -530,5 +753,238 @@ mod tests {
         let mut wanted = vec![0; CELLS];
         (wanted[0], wanted[5], wanted[CELLS - 1]) = (10, 20, 30);
         assert_eq!(seen, wanted);
+        assert!(image(CELLS - 1).is_some());
+        assert!(image(CELLS).is_none());
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(4 + data.len());
+        body.extend_from_slice(kind);
+        body.extend_from_slice(data);
+        let mut out = Vec::with_capacity(12 + data.len());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+        out
+    }
+
+    fn wire_png_with_ihdr_and_idat(
+        width: u32,
+        height: u32,
+        color: u8,
+        interlace: u8,
+        idat: &[u8],
+    ) -> Vec<u8> {
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, color, 0, 0, interlace]);
+        let mut out = SIGNATURE.to_vec();
+        out.extend(png_chunk(b"IHDR", &ihdr));
+        out.extend(png_chunk(b"IDAT", idat));
+        out.extend(png_chunk(b"IEND", &[]));
+        out
+    }
+
+    #[test]
+    fn from_wire_accepts_strict_valid_color_types_and_matches_rgba() {
+        use png::ColorType;
+        for (color, channels) in [
+            (ColorType::Grayscale, 1),
+            (ColorType::Rgb, 3),
+            (ColorType::Indexed, 1),
+            (ColorType::GrayscaleAlpha, 2),
+            (ColorType::Rgba, 4),
+        ] {
+            let encoded = file(AVATAR_SIDE, |encoder| {
+                encoder.set_color(color);
+                if color == ColorType::Indexed {
+                    encoder.set_palette(
+                        (0..=255)
+                            .flat_map(|i| [i, 255 - i, 42])
+                            .collect::<Vec<u8>>(),
+                    );
+                }
+                channels
+            });
+            let decoded = Avatar::from_wire(&encoded).unwrap_or_else(|| panic!("{color:?}"));
+            assert_eq!(decoded.rgba().len(), MAX_AVATAR_DECODED_RGBA_BYTES);
+            assert_eq!(decoded.rgba(), expected(&encoded).as_slice());
+        }
+    }
+
+    #[test]
+    fn from_wire_rejects_hostile_and_non_conforming_payloads() {
+        let valid = plain();
+        let mut with_trailing = valid.clone();
+        with_trailing.extend_from_slice(b"junk");
+        let with_text = file(AVATAR_SIDE, |enc| {
+            enc.add_text_chunk("Comment".into(), "smuggled".into())
+                .expect("text chunk");
+            3
+        });
+        let with_gamma = file(AVATAR_SIDE, |enc| {
+            enc.set_source_gamma(png::ScaledFloat::new(0.45));
+            3
+        });
+        let with_rgb_plte = [
+            &valid[..33],
+            &png_chunk(b"PLTE", &[10, 20, 30]),
+            &valid[33..],
+        ]
+        .concat();
+        let animated = file(AVATAR_SIDE, |enc| {
+            enc.set_animated(1, 0).expect("apng");
+            3
+        });
+        let mut bad_crc = valid.clone();
+        let last = bad_crc.len() - 1;
+        bad_crc[last] ^= 0x01;
+        let bomb_raw = vec![0u8; MAX_AVATAR_SCANLINE_BYTES + 65_536];
+        let bomb_zlib = miniz_oxide::deflate::compress_to_vec_zlib(&bomb_raw, 6);
+        let bomb_png =
+            wire_png_with_ihdr_and_idat(AVATAR_SIDE as u32, AVATAR_SIDE as u32, 6, 0, &bomb_zlib);
+        assert!(bomb_png.len() <= MAX_AVATAR_BYTES);
+        let interlaced = wire_png_with_ihdr_and_idat(
+            AVATAR_SIDE as u32,
+            AVATAR_SIDE as u32,
+            6,
+            1,
+            &miniz_oxide::deflate::compress_to_vec_zlib(&vec![0u8; MAX_AVATAR_SCANLINE_BYTES], 1),
+        );
+        let non_square = file(128, |_| 3);
+        let rect_256x255 = wire_png_with_ihdr_and_idat(256, 255, 2, 0, &[]);
+        let large_512 = file(512, |_| 3);
+        let too_large = vec![0xaa; MAX_AVATAR_BYTES + 1];
+        for (label, payload) in [
+            ("empty", &[][..]),
+            ("over MAX_AVATAR_BYTES", &too_large[..]),
+            ("trailing bytes after IEND", &with_trailing[..]),
+            ("ancillary tEXt chunk", &with_text[..]),
+            ("ancillary gAMA chunk", &with_gamma[..]),
+            ("PLTE on RGB", &with_rgb_plte[..]),
+            ("acTL animated PNG", &animated[..]),
+            ("bad CRC", &bad_crc[..]),
+            ("decompression bomb", &bomb_png[..]),
+            ("interlaced PNG", &interlaced[..]),
+            ("128x128", &non_square[..]),
+            ("256x255", &rect_256x255[..]),
+            ("512x512", &large_512[..]),
+            ("SVG markup", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+            ("HTML script", b"<html><script>alert(1)</script></html>"),
+            ("JSON payload", b"{\"avatar\":true}"),
+        ] {
+            assert_eq!(Avatar::from_wire(payload), None, "{label}");
+        }
+    }
+
+    #[test]
+    fn avatar_cache_negative_caches_skips_matching_versions_and_isolates_services() {
+        use gemdota_coordinator::AvatarBytes;
+        let svc_a = ServiceKey::new("arena", "arena-a.example");
+        let svc_b = ServiceKey::new("arena", "arena-b.example");
+        let valid = AvatarBytes::new(plain()).expect("valid avatar bytes");
+        let hostile = AvatarBytes::new(b"<svg/>".to_vec()).expect("hostile bytes");
+        let mut cache = AvatarCache::default();
+        let (ver1, ver2, bad_ver) = (
+            AvatarVersion([1u8; 32]),
+            AvatarVersion([2u8; 32]),
+            AvatarVersion([9u8; 32]),
+        );
+
+        assert!(cache.insert_wire(
+            svc_a.clone(),
+            PlayerId(1),
+            &AvatarData {
+                version: ver1,
+                bytes: valid.clone()
+            },
+        ));
+        assert!(cache.get(&svc_a, PlayerId(1)).is_some());
+        assert!(cache.get(&svc_b, PlayerId(1)).is_none());
+        assert_eq!(cache.version(&svc_b, PlayerId(1)), None);
+        assert_eq!(cache.decode_attempts(), 1);
+
+        // Matching version skips decode; newer version decodes and replaces.
+        assert!(!cache.insert_wire(
+            svc_a.clone(),
+            PlayerId(1),
+            &AvatarData {
+                version: ver1,
+                bytes: valid.clone()
+            },
+        ));
+        assert_eq!(cache.decode_attempts(), 1);
+        assert!(cache.insert_wire(
+            svc_a.clone(),
+            PlayerId(1),
+            &AvatarData {
+                version: ver2,
+                bytes: valid
+            },
+        ));
+        assert_eq!(cache.decode_attempts(), 2);
+        assert_eq!(cache.version(&svc_a, PlayerId(1)), Some(ver2));
+
+        // Hostile payload is negatively cached and never re-decoded while version stays equal.
+        assert!(!cache.insert_wire(
+            svc_a.clone(),
+            PlayerId(2),
+            &AvatarData {
+                version: bad_ver,
+                bytes: hostile.clone()
+            },
+        ));
+        assert!(cache.get(&svc_a, PlayerId(2)).is_none());
+        assert_eq!(cache.version(&svc_a, PlayerId(2)), Some(bad_ver));
+        assert_eq!(cache.decode_attempts(), 3);
+        assert!(!cache.insert_wire(
+            svc_a.clone(),
+            PlayerId(2),
+            &AvatarData {
+                version: bad_ver,
+                bytes: hostile
+            },
+        ));
+        assert_eq!(cache.decode_attempts(), 3);
+
+        assert!(cache.remove(&svc_a, PlayerId(1)));
+        assert!(cache.get(&svc_a, PlayerId(1)).is_none());
+        assert_eq!(cache.version(&svc_a, PlayerId(1)), None);
+    }
+
+    #[test]
+    fn avatar_cache_enforces_lru_cap() {
+        use gemdota_coordinator::AvatarBytes;
+        let svc = ServiceKey::new("arena", "arena-lru.example");
+        let valid = AvatarBytes::new(plain()).expect("valid avatar bytes");
+        let mut cache = AvatarCache::default();
+        for id in 0..MAX_CACHED_AVATARS as u64 {
+            let mut tag = [0u8; 32];
+            tag[0] = id as u8;
+            let _ = cache.insert_wire(
+                svc.clone(),
+                PlayerId(id),
+                &AvatarData {
+                    version: AvatarVersion(tag),
+                    bytes: valid.clone(),
+                },
+            );
+        }
+        assert_eq!(cache.len(), MAX_CACHED_AVATARS);
+        // Touch oldest player 0 so player 1 becomes the LRU victim when inserting one more.
+        cache.touch(&svc, PlayerId(0));
+        let _ = cache.insert_wire(
+            svc.clone(),
+            PlayerId(999),
+            &AvatarData {
+                version: AvatarVersion([0xfe; 32]),
+                bytes: valid,
+            },
+        );
+        assert_eq!(cache.len(), MAX_CACHED_AVATARS);
+        assert!(cache.get(&svc, PlayerId(0)).is_some());
+        assert!(cache.get(&svc, PlayerId(1)).is_none());
+        assert!(cache.get(&svc, PlayerId(999)).is_some());
     }
 }

@@ -8,7 +8,8 @@
         <snippet name="LadderRow">
             <Panel class="TableRow Clickable">
                 <Label id="Rank" class="Number Rating RankCell" />
-                <Label id="Player" class="Grow" />
+                <DOTAAvatarImage id="Avatar" class="LadderAvatar" />
+                <Label id="Player" class="Grow Inset" />
                 <Label id="Rating" class="Number Rating RatingCell" />
                 <Label id="Confidence" class="Number ConfidenceCell" />
                 <Label id="Games" class="Number GamesCell" />

@@ -16,14 +16,10 @@ use gemdota_ui::{
     Image, LocalMoment, Locale, PlayerText,
     hud::HeroId,
     menu::{
-        AccountsAction, MAX_PROFILES, MatchRow, ProfileForm, ProfileRow, ProfileTab, ProfileView,
-        Removal, ServiceForm, ServiceRow, ServiceTypeRow,
+        AccountsAction, MatchRow, ProfileForm, ProfileRow, ProfileTab, ProfileView, Removal,
+        ServiceForm, ServiceRow, ServiceTypeRow,
     },
 };
-
-/// The cell of the picture that is chosen in the form. Those before it are the profiles'.
-const FORM_CELL: usize = MAX_PROFILES;
-const _: () = assert!(FORM_CELL < avatar::CELLS);
 
 #[derive(Debug)]
 struct ServiceDraft {
@@ -89,6 +85,7 @@ impl Shown {
         descriptors: &[&'static Descriptor],
         forms: &Forms,
         locale: &Locale,
+        own_remote_avatar: Option<Image>,
     ) -> Result<Self, ClientError> {
         let removal = |entry: Entry, can_go: bool| match can_go {
             true if forms.leaving == Some(entry) => Removal::Asked,
@@ -123,12 +120,18 @@ impl Shown {
         let profiles = accounts.profiles().iter().enumerate();
         let profiles = profiles.map(|(place, profile)| {
             let login = (!profile.login.is_empty()).then(|| PlayerText::new(&profile.login));
+            let local_avatar = profile.avatar.as_ref().and_then(|_| avatar::image(place));
+            let is_active = accounts.active() == place;
             Ok(ProfileRow {
                 nickname: PlayerText::new(&profile.nickname)?,
                 login: login.transpose()?,
                 service: PlayerText::new(&accounts.services()[profile.service].name)?,
-                avatar: profile.avatar.as_ref().and_then(|_| avatar::image(place)),
-                is_active: accounts.active() == place,
+                avatar: if is_active {
+                    local_avatar.or_else(|| own_remote_avatar.clone())
+                } else {
+                    local_avatar
+                },
+                is_active,
                 removal: removal(Entry::Profile(place), accounts.can_remove_profile()),
             })
         });
@@ -186,7 +189,7 @@ impl Shown {
                 passwords: account
                     .map(|_| [&draft.password, &draft.new_password].map(Secret::char_count)),
                 has_avatar: account.is_some_and(|rules| rules.has_avatar),
-                avatar: (profile.avatar.as_ref()).and_then(|_| avatar::image(FORM_CELL)),
+                avatar: (profile.avatar.as_ref()).and_then(|_| avatar::image(avatar::FORM_CELL)),
                 problem: draft.problem,
             }
         });
@@ -293,8 +296,10 @@ impl MenuStage {
         let profiles = self.accounts.profiles().iter().enumerate();
         let kept = profiles.filter_map(|(cell, profile)| Some((cell, profile.avatar.as_ref()?)));
         let draft = self.forms.profile.as_ref();
-        let chosen = draft.and_then(|draft| Some((FORM_CELL, draft.profile.avatar.as_ref()?)));
-        let shown: Vec<_> = kept.chain(chosen).collect();
+        let chosen =
+            draft.and_then(|draft| Some((avatar::FORM_CELL, draft.profile.avatar.as_ref()?)));
+        let remote = self.collect_remote_sheet_avatars();
+        let shown: Vec<_> = kept.chain(chosen).chain(remote).collect();
         (!shown.is_empty()).then(|| avatar::sheet(shown.into_iter()))
     }
 

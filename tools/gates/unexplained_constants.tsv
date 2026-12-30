@@ -140,10 +140,6 @@ crates/gemdota_client/src/lib.rs	AGAIN_NANOS
 crates/gemdota_client/src/lib.rs	UI_FX_PREWARM_MICROS
 crates/gemdota_client/src/menu.rs	MAX_NAV_HISTORY
 crates/gemdota_client/src/menu/accounts.rs	MAX_ADDRESS
-crates/gemdota_client/src/menu/avatar.rs	CELL
-crates/gemdota_client/src/menu/avatar.rs	COLUMNS
-crates/gemdota_client/src/menu/avatar.rs	POWERS
-crates/gemdota_client/src/menu/avatar.rs	ROWS
 crates/gemdota_client/src/view.rs	FAR
 crates/gemdota_client/src/view.rs	HUD_PORTRAIT_YAW_DEG
 crates/gemdota_client/src/view.rs	NEAR

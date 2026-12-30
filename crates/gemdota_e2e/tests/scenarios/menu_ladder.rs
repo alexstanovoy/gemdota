@@ -28,6 +28,7 @@ fn ladder(players: u32) -> Screen {
     let rows = (1..=players).map(|rank| LadderRow {
         rank,
         player: PlayerText::new(&format!("Player_{rank:03}")).expect("a name"),
+        avatar: None,
         rating: 3000 - rank as i32,
         confidence: 60,
         games: 100 + rank,
