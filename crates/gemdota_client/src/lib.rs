@@ -4746,13 +4746,14 @@ impl Client {
         let asked_server = self.menu.asks_typed_server(self.phase());
         self.menu
             .set_in_network_match(self.is_in_active_network_match());
-        if self
+        if let Some(outcome) = self
             .menu
             .on_dashboard_key(at, self.phase(), code, modifiers, down)
         {
             if asked_server && !self.menu.asks_typed_server(self.phase()) {
                 self.reset_network(at);
             }
+            self.apply_dashboard_outcome(at, outcome)?;
             return Ok(true);
         }
         if self.menu.dashboard_over_match()

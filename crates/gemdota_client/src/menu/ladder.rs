@@ -6,9 +6,9 @@ use super::{
     fault_notice_token,
 };
 use gemdota_coordinator::{
-    Answer, AvatarQuery, AvatarVersion, Command, Fault, FaultKind, Group as CoordinatorGroup,
-    LadderPage, LadderRow as CoordinatorRow, Mode as CoordinatorMode, PlayerCard, PlayerId,
-    RequestId,
+    Answer, AvatarData, AvatarQuery, AvatarVersion, Command, Fault, FaultKind,
+    Group as CoordinatorGroup, LadderPage, LadderRow as CoordinatorRow, Mode as CoordinatorMode,
+    PlayerCard, PlayerId, RequestId,
 };
 use gemdota_engine::api::{Duration as EngineDuration, Instant};
 use gemdota_ui::{
@@ -28,6 +28,25 @@ const SEARCH_DEBOUNCE_NANOS: u64 = 150_000_000;
 
 /// Maximum concurrent in-flight `Command::Avatars` batches so coordinator queues stay bounded.
 const MAX_CONCURRENT_AVATAR_BATCHES: usize = 4;
+
+/// Maximum untrusted wire avatar PNGs decoded per frame so main-thread UI frames stay smooth.
+pub(super) const MAX_AVATAR_DECODES_PER_FRAME: usize = 2;
+
+/// Minimum time gap between distinct frame decode budgets (1 ms).
+const SAME_FRAME_DECODE_WINDOW_NANOS: u64 = 1_000_000;
+
+/// Fallback backoff when a failed avatar batch omits `retry_after` (1 s).
+const DEFAULT_AVATAR_RETRY_NANOS: u64 = 1_000_000_000;
+
+/// Upper bound on coordinator-supplied avatar retry backoffs (60 s).
+const MAX_AVATAR_RETRY_NANOS: u64 = 60_000_000_000;
+
+/// Wire avatar payload queued for budgeted per-frame PNG decoding.
+pub(super) struct PendingAvatarDecode {
+    pub service: ServiceKey,
+    pub player: PlayerId,
+    pub data: AvatarData,
+}
 
 /// Public player profile currently inspected in the dashboard modal.
 pub(super) struct InspectedPlayer {
@@ -74,6 +93,12 @@ pub(super) struct LadderState {
     pub avatar_requests: BTreeMap<RequestId, (ServiceKey, Vec<PlayerId>)>,
     /// Deduplicated accounts awaiting batched `Command::Avatars` dispatch.
     pub avatar_queue: VecDeque<PlayerId>,
+    /// Earliest monotonic instant at which another `Command::Avatars` batch may be sent after a fault.
+    pub avatar_retry_after: Option<Instant>,
+    /// Wire avatar payloads waiting for budgeted per-frame PNG decoding.
+    pub pending_avatar_decodes: VecDeque<PendingAvatarDecode>,
+    /// Frame timestamp and decode count enforcing [`MAX_AVATAR_DECODES_PER_FRAME`].
+    pub decode_budget: Option<(Instant, usize)>,
     /// In-flight own `Command::SetAvatar` requests to refresh cached version on `Answer::Done`.
     pub own_avatar_set_requests: BTreeSet<RequestId>,
     /// In-flight own `Command::RemoveAvatar` requests to clear cached entry on `Answer::Done`.
@@ -97,6 +122,9 @@ impl LadderState {
         self.avatars_checked.clear();
         self.avatar_requests.clear();
         self.avatar_queue.clear();
+        self.avatar_retry_after = None;
+        self.pending_avatar_decodes.clear();
+        self.decode_budget = None;
     }
 
     pub fn on_service_change(&mut self, on_ladder_page: bool) {
@@ -106,11 +134,13 @@ impl LadderState {
         self.inspected = None;
         self.own_profile_request = None;
         self.own_card = None;
-        self.internal_requests.clear();
         self.visible_range = 0..0;
         self.avatars_checked.clear();
         self.avatar_requests.clear();
         self.avatar_queue.clear();
+        self.avatar_retry_after = None;
+        self.pending_avatar_decodes.clear();
+        self.decode_budget = None;
         self.own_avatar_set_requests.clear();
         self.own_avatar_remove_requests.clear();
         if self.from_service {
@@ -155,18 +185,37 @@ impl LadderState {
         true
     }
 
-    fn is_avatar_pending(&self, player: PlayerId) -> bool {
+    fn is_avatar_pending(&self, service: &ServiceKey, player: PlayerId) -> bool {
         self.avatar_queue.contains(&player)
             || self
                 .avatar_requests
                 .values()
                 .any(|(_, batch)| batch.contains(&player))
+            || self
+                .pending_avatar_decodes
+                .iter()
+                .any(|item| item.service == *service && item.player == player)
     }
 
-    pub fn queue_avatar(&mut self, player: PlayerId) {
-        if !self.is_avatar_pending(player) {
+    pub fn queue_avatar(&mut self, service: &ServiceKey, player: PlayerId) {
+        if !self.is_avatar_pending(service, player) {
             self.avatar_queue.push_back(player);
         }
+    }
+
+    pub fn enqueue_avatar_decode(
+        &mut self,
+        service: ServiceKey,
+        player: PlayerId,
+        data: AvatarData,
+    ) {
+        self.pending_avatar_decodes
+            .retain(|item| !(item.service == service && item.player == player));
+        self.pending_avatar_decodes.push_back(PendingAvatarDecode {
+            service,
+            player,
+            data,
+        });
     }
 
     #[must_use]
@@ -357,43 +406,123 @@ impl MenuStage {
     }
 
     /// Collects all decoded remote avatars to pack into the dynamic avatar sheet for this frame.
-    pub(super) fn collect_remote_sheet_avatars(&self) -> Vec<(usize, &Avatar)> {
-        let Some(service) = self.active_avatar_service_key() else {
+    pub(super) fn collect_remote_sheet_avatars<'a>(
+        service: Option<&ServiceKey>,
+        has_local_own_avatar: bool,
+        me_player: Option<PlayerId>,
+        ladder: &LadderState,
+        cache: &'a AvatarCache,
+    ) -> Vec<(usize, &'a Avatar)> {
+        let Some(service) = service else {
             return Vec::new();
         };
         let mut cells = Vec::new();
-        if self.accounts.profile().avatar.is_none()
-            && let Some(me) = &self.logged_in_me
-            && let Some(av) = self.avatar_cache.get(&service, me.player)
+        if !has_local_own_avatar
+            && let Some(player) = me_player
+            && let Some(av) = cache.get(service, player)
         {
             cells.push((avatar::OWN_REMOTE_CELL, av));
         }
-        if let Some(inspected) = &self.ladder.inspected
-            && let Some(av) = self.avatar_cache.get(&service, inspected.player)
+        if let Some(inspected) = &ladder.inspected
+            && let Some(av) = cache.get(service, inspected.player)
         {
             cells.push((avatar::CARD_CELL, av));
         }
-        if let Some(own_player) = self.ladder.own_player
-            && let Some(av) = self.avatar_cache.get(&service, own_player)
+        if let Some(own_player) = ladder.own_player
+            && let Some(av) = cache.get(service, own_player)
         {
             cells.push((avatar::LADDER_OWN_CELL, av));
         }
-        if self.ladder.from_service {
-            for (offset, row_idx) in self
-                .ladder
+        if ladder.from_service {
+            for (offset, row_idx) in ladder
                 .visible_range
                 .clone()
                 .enumerate()
                 .take(avatar::MAX_VISIBLE_LADDER_AVATARS)
             {
-                if let Some(&player) = self.ladder.players.get(row_idx)
-                    && let Some(av) = self.avatar_cache.get(&service, player)
+                if let Some(&player) = ladder.players.get(row_idx)
+                    && let Some(av) = cache.get(service, player)
                 {
                     cells.push((avatar::LADDER_CELL_BASE + offset, av));
                 }
             }
         }
         cells
+    }
+
+    /// Touches every currently displayed remote avatar in the LRU cache so scrolling or incoming
+    /// batches never evict avatars presently visible on screen.
+    pub(super) fn touch_visible_avatars(&mut self) {
+        let Some(service) = self.active_avatar_service_key() else {
+            return;
+        };
+        if let Some(me) = &self.logged_in_me {
+            self.avatar_cache.touch(&service, me.player);
+        }
+        if let Some(inspected) = &self.ladder.inspected {
+            self.avatar_cache.touch(&service, inspected.player);
+        }
+        if let Some(own_player) = self.ladder.own_player {
+            self.avatar_cache.touch(&service, own_player);
+        }
+        if self.ladder.from_service {
+            for row_idx in self
+                .ladder
+                .visible_range
+                .clone()
+                .take(avatar::MAX_VISIBLE_LADDER_AVATARS)
+            {
+                if let Some(&player) = self.ladder.players.get(row_idx) {
+                    self.avatar_cache.touch(&service, player);
+                }
+            }
+        }
+    }
+
+    /// Decodes at most [`MAX_AVATAR_DECODES_PER_FRAME`] queued wire avatars per frame and clears
+    /// checked marks for any active-service entries evicted from the LRU cache.
+    pub(super) fn pump_avatar_decodes(&mut self, at: Instant) {
+        let Some(active_service) = self.active_avatar_service_key() else {
+            self.ladder.pending_avatar_decodes.clear();
+            return;
+        };
+        let same_frame = self.ladder.decode_budget.is_some_and(|(stamp, _)| {
+            at.since(stamp)
+                .is_ok_and(|d| d.nanos() < SAME_FRAME_DECODE_WINDOW_NANOS)
+        });
+        let (frame_stamp, mut decoded_now) = if same_frame {
+            self.ladder.decode_budget.unwrap_or((at, 0))
+        } else {
+            (at, 0)
+        };
+        let mut changed = false;
+        while decoded_now < MAX_AVATAR_DECODES_PER_FRAME {
+            let Some(next) = self.ladder.pending_avatar_decodes.pop_front() else {
+                break;
+            };
+            if next.service != active_service {
+                continue;
+            }
+            if self.avatar_cache.version(&active_service, next.player) == Some(next.data.version) {
+                self.avatar_cache.touch(&active_service, next.player);
+                continue;
+            }
+            self.touch_visible_avatars();
+            let (entry_changed, evicted) =
+                self.avatar_cache
+                    .insert_wire(next.service, next.player, &next.data);
+            for (evicted_service, evicted_player) in evicted {
+                if evicted_service == active_service {
+                    self.ladder.avatars_checked.remove(&evicted_player);
+                }
+            }
+            changed |= entry_changed;
+            decoded_now += 1;
+        }
+        self.ladder.decode_budget = Some((frame_stamp, decoded_now));
+        if changed {
+            self.bump_dashboard_revision();
+        }
     }
 
     /// Immediately issues `Command::Ladder` for the active mode, group, and prefix when online.
@@ -425,6 +554,10 @@ impl MenuStage {
         let Some(service) = self.active_avatar_service_key() else {
             return;
         };
+        if self.ladder.avatar_retry_after.is_some_and(|due| at < due) {
+            return;
+        }
+        self.ladder.avatar_retry_after = None;
         if self.view == DashboardView::Ladder && self.ladder.from_service {
             if self.ladder.visible_range.is_empty() && !self.ladder.players.is_empty() {
                 let end = self
@@ -443,7 +576,7 @@ impl MenuStage {
                 .collect();
             for player in visible {
                 if self.ladder.avatars_checked.insert(player) {
-                    self.ladder.queue_avatar(player);
+                    self.ladder.queue_avatar(&service, player);
                 }
             }
         }
@@ -488,6 +621,9 @@ impl MenuStage {
         };
         match version {
             None => {
+                self.ladder
+                    .pending_avatar_decodes
+                    .retain(|item| !(item.service == service && item.player == player));
                 if self.avatar_cache.remove(&service, player) {
                     self.bump_dashboard_revision();
                 }
@@ -496,7 +632,7 @@ impl MenuStage {
                 if self.avatar_cache.version(&service, player) == Some(ver) {
                     self.avatar_cache.touch(&service, player);
                 } else {
-                    self.ladder.queue_avatar(player);
+                    self.ladder.queue_avatar(&service, player);
                     self.flush_avatar_requests(at);
                 }
             }
@@ -647,7 +783,9 @@ impl MenuStage {
         }
         if self.ladder.own_profile_request == Some(request) {
             self.ladder.own_profile_request = None;
-            if let Ok(Answer::Player(card)) = result {
+            if let Ok(Answer::Player(card)) = result
+                && self.logged_in_me.as_ref().map(|me| me.player) == Some(card.player)
+            {
                 let (player, version) = (card.player, card.avatar);
                 self.ladder.own_card = Some(card.clone());
                 self.sync_card_avatar_version(at, player, version);
@@ -658,9 +796,11 @@ impl MenuStage {
         matches!(result, Ok(Answer::Player(_)))
     }
 
-    /// Applies a completed `Command::Avatars` batch to the service-scoped bounded LRU cache.
+    /// Applies a completed `Command::Avatars` batch to the service-scoped bounded LRU cache
+    /// (queuing PNG decoding under the per-frame budget) or schedules a retry on fault.
     pub(super) fn on_avatars_answered(
         &mut self,
+        at: Instant,
         request: RequestId,
         result: &Result<Answer, Fault>,
     ) -> bool {
@@ -670,34 +810,90 @@ impl MenuStage {
         if self.active_avatar_service_key().as_ref() != Some(&service) {
             return true;
         }
-        if let Ok(Answer::Avatars(deltas)) = result {
-            let queried_set: BTreeSet<PlayerId> = queried.iter().copied().collect();
-            let mut updated_players = BTreeSet::new();
-            let mut changed = false;
-            for delta in deltas {
-                if !queried_set.contains(&delta.player) {
-                    continue;
-                }
-                updated_players.insert(delta.player);
-                let delta_changed = match &delta.avatar {
-                    Some(data) => {
-                        self.avatar_cache
-                            .insert_wire(service.clone(), delta.player, data)
+        match result {
+            Ok(Answer::Avatars(deltas)) => {
+                let queried_set: BTreeSet<PlayerId> = queried.iter().copied().collect();
+                let mut updated_players = BTreeSet::new();
+                let mut removed_any = false;
+                for delta in deltas {
+                    if !queried_set.contains(&delta.player) {
+                        continue;
                     }
-                    None => self.avatar_cache.remove(&service, delta.player),
-                };
-                changed |= delta_changed;
-            }
-            for player in queried {
-                if !updated_players.contains(&player) {
-                    self.avatar_cache.touch(&service, player);
+                    updated_players.insert(delta.player);
+                    match &delta.avatar {
+                        Some(data) => {
+                            if self.avatar_cache.version(&service, delta.player)
+                                == Some(data.version)
+                            {
+                                self.avatar_cache.touch(&service, delta.player);
+                            } else {
+                                self.ladder.enqueue_avatar_decode(
+                                    service.clone(),
+                                    delta.player,
+                                    data.clone(),
+                                );
+                            }
+                        }
+                        None => {
+                            self.ladder.pending_avatar_decodes.retain(|item| {
+                                !(item.service == service && item.player == delta.player)
+                            });
+                            removed_any |= self.avatar_cache.remove(&service, delta.player);
+                        }
+                    }
                 }
+                for player in queried {
+                    if !updated_players.contains(&player) {
+                        self.avatar_cache.touch(&service, player);
+                    }
+                }
+                if removed_any {
+                    self.bump_dashboard_revision();
+                }
+                self.pump_avatar_decodes(at);
             }
-            if changed {
-                self.bump_dashboard_revision();
+            Err(fault) => {
+                self.on_avatar_batch_fault(at, &service, &queried, fault);
             }
+            _ => {}
         }
         true
+    }
+
+    fn on_avatar_batch_fault(
+        &mut self,
+        at: Instant,
+        service: &ServiceKey,
+        queried: &[PlayerId],
+        fault: &Fault,
+    ) {
+        for &player in queried {
+            self.ladder.avatars_checked.remove(&player);
+        }
+        let wait_nanos = fault
+            .retry_after
+            .map(|d| d.as_nanos().min(u128::from(MAX_AVATAR_RETRY_NANOS)) as u64)
+            .unwrap_or(DEFAULT_AVATAR_RETRY_NANOS)
+            .max(1);
+        if let Ok(due) = at.after(EngineDuration::from_nanos(wait_nanos)) {
+            let next_due = match self.ladder.avatar_retry_after {
+                Some(existing) if existing > due => existing,
+                _ => due,
+            };
+            self.ladder.avatar_retry_after = Some(next_due);
+        }
+        let inspected_player = self.ladder.inspected.as_ref().map(|p| p.player);
+        let own_sync_player = self
+            .ladder
+            .own_card
+            .as_ref()
+            .filter(|c| c.avatar.is_some())
+            .map(|c| c.player);
+        for &player in queried {
+            if inspected_player == Some(player) || own_sync_player == Some(player) {
+                self.ladder.queue_avatar(service, player);
+            }
+        }
     }
 
     /// Synchronizes own cached remote avatar when `SetAvatar` or `RemoveAvatar` completes.

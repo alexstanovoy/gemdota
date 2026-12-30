@@ -283,24 +283,25 @@ impl MenuStage {
         self.local_clock.map(|clock| clock())
     }
 
-    /// Every avatar that the menu shows, in one picture. It is made anew when the menu has changed.
+    /// Every avatar that the menu shows, in one picture. Rebuilt incrementally only when a cell's
+    /// avatar actually changes.
     pub(crate) fn avatars(&mut self) -> Option<FilmPicture> {
-        let revision = self.dashboard_revision;
-        if self.avatar_sheet.0 != revision {
-            self.avatar_sheet = (revision, self.draw_avatars());
-        }
-        self.avatar_sheet.1.clone()
-    }
-
-    fn draw_avatars(&self) -> Option<FilmPicture> {
+        let service = self.active_avatar_service_key();
+        let has_local_own = self.accounts.profile().avatar.is_some();
+        let me_player = self.logged_in_me.as_ref().map(|me| me.player);
         let profiles = self.accounts.profiles().iter().enumerate();
         let kept = profiles.filter_map(|(cell, profile)| Some((cell, profile.avatar.as_ref()?)));
         let draft = self.forms.profile.as_ref();
         let chosen =
             draft.and_then(|draft| Some((avatar::FORM_CELL, draft.profile.avatar.as_ref()?)));
-        let remote = self.collect_remote_sheet_avatars();
-        let shown: Vec<_> = kept.chain(chosen).chain(remote).collect();
-        (!shown.is_empty()).then(|| avatar::sheet(shown.into_iter()))
+        let remote = Self::collect_remote_sheet_avatars(
+            service.as_ref(),
+            has_local_own,
+            me_player,
+            &self.ladder,
+            &self.avatar_cache,
+        );
+        self.avatar_sheet.sync(kept.chain(chosen).chain(remote))
     }
 
     /// Whether a form is open that takes a picture.

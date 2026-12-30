@@ -23,35 +23,46 @@ pub const MAX_CACHED_AVATARS: usize = 64;
 /// Maximum distinct accounts requested in a single coordinator avatar batch.
 pub const MAX_AVATAR_BATCH: usize = 16;
 
-/// The name under which the menu finds [`sheet`].
+/// The name under which the menu finds [`AvatarSheet`].
 pub(crate) const SHEET: &str = "avatars";
-/// Side length in pixels of each downsampled cell inside [`SHEET`] (`512 × 256` total sheet fits
-/// within `gemdota_video::MAX_SIDE` = `512`).
-const CELL: usize = 64;
-/// Number of avatar cells per row in [`SHEET`].
-const COLUMNS: usize = 8;
-/// Number of avatar cell rows in [`SHEET`].
-const ROWS: usize = 4;
-/// How many avatars can be on the screen simultaneously (`32` cells in an `8 × 4` sheet).
-pub(super) const CELLS: usize = COLUMNS * ROWS;
+/// Side length in pixels of the square dynamic avatar sheet (`512 × 512`, matching `gemdota_video::MAX_SIDE`).
+const SHEET_SIDE: usize = 512;
+/// Side length in pixels of high-resolution cells for Profile, Form, Own Dock, and Player Card displays.
+const LARGE_CELL: usize = 128;
+/// Side length in pixels of compact cells for visible Ladder rows and pinned own-rank rows.
+const SMALL_CELL: usize = 64;
+/// Number of high-resolution (`128 × 128`) cells across one row of [`SHEET`].
+const LARGE_COLUMNS: usize = SHEET_SIDE / LARGE_CELL;
+/// Number of compact (`64 × 64`) cells across one row of [`SHEET`].
+const SMALL_COLUMNS: usize = SHEET_SIDE / SMALL_CELL;
+/// Number of compact (`64 × 64`) cells packed into the right-hand quadrant beside the third high-res row.
+const QUADRANT_SMALL_CELLS: usize = 4;
 /// Sheet cell reserved for the active profile form preview (cells `0..MAX_PROFILES` are local profiles).
 pub(super) const FORM_CELL: usize = MAX_PROFILES;
-/// Sheet cell reserved for the signed-in player's synced remote avatar when no local avatar is set.
+/// Sheet cell reserved for the signed-in player's synced remote avatar (Profile header, dock, active row).
 pub(super) const OWN_REMOTE_CELL: usize = FORM_CELL + 1;
 /// Sheet cell reserved for the inspected public player profile card modal.
 pub(super) const CARD_CELL: usize = OWN_REMOTE_CELL + 1;
-/// Sheet cell reserved for the pinned "Your rank" row on the Ladder page.
-pub(super) const LADDER_OWN_CELL: usize = CARD_CELL + 1;
-/// First sheet cell reserved for currently visible Ladder rows.
+/// Number of high-resolution (`128 × 128`) cells in [`SHEET`] (`8` local profiles + Form + Own + Card).
+const LARGE_CELLS: usize = CARD_CELL + 1;
+/// Compact (`64 × 64`) sheet cell reserved for the pinned "Your rank" row on the Ladder page.
+pub(super) const LADDER_OWN_CELL: usize = LARGE_CELLS;
+/// First compact (`64 × 64`) sheet cell reserved for currently visible Ladder rows.
 pub(super) const LADDER_CELL_BASE: usize = LADDER_OWN_CELL + 1;
-/// Maximum visible Ladder rows packed into [`SHEET`] simultaneously (`20` cells).
+/// Total compact (`64 × 64`) cells in the remaining quadrant (`4`) plus bottom `512 × 128` strip (`16`).
+const SMALL_CELLS: usize = QUADRANT_SMALL_CELLS + SMALL_COLUMNS * 2;
+/// How many avatars can be on the screen simultaneously (`11` high-res + `20` compact = `31` cells).
+pub(super) const CELLS: usize = LARGE_CELLS + SMALL_CELLS;
+/// Maximum visible Ladder rows packed into [`SHEET`] simultaneously (`19` compact cells).
 pub(super) const MAX_VISIBLE_LADDER_AVATARS: usize = CELLS - LADDER_CELL_BASE;
 
 const _: () = assert!(LADDER_CELL_BASE < CELLS);
 const _: () = assert!(MAX_VISIBLE_LADDER_AVATARS >= 16);
-const _: () = assert!(COLUMNS * CELL <= gemdota_video::MAX_SIDE);
-const _: () = assert!(ROWS * CELL <= gemdota_video::MAX_SIDE);
-const _: () = assert!(AVATAR_SIDE == CELL * 4);
+const _: () = assert!(SHEET_SIDE <= gemdota_video::MAX_SIDE);
+const _: () = assert!(AVATAR_SIDE == LARGE_CELL * 2);
+const _: () = assert!(AVATAR_SIDE == SMALL_CELL * 4);
+const _: () = assert!(LARGE_CELLS == 11);
+const _: () = assert!(65_536 % SHEET_SIDE == 0);
 
 /// A still PNG of [`AVATAR_SIDE`] squared pixels in no more than [`MAX_AVATAR_BYTES`], with nothing in it but the
 /// picture: no text, no profile and no place where it was taken.
@@ -59,6 +70,7 @@ const _: () = assert!(AVATAR_SIDE == CELL * 4);
 pub struct Avatar {
     png: Arc<[u8]>,
     rgba: Arc<[u8]>,
+    key: ResidencyKey,
 }
 
 impl fmt::Debug for Avatar {
@@ -68,6 +80,11 @@ impl fmt::Debug for Avatar {
 }
 
 impl Avatar {
+    fn from_parts(png: Arc<[u8]>, rgba: Arc<[u8]>) -> Self {
+        let key = ResidencyKey::from_tagged(b"avatar", &rgba);
+        Self { png, rgba, key }
+    }
+
     /// Makes an avatar of a local file chosen by the player, stripping ancillary metadata chunks
     /// and trailing bytes after `IEND` before enforcing [`MAX_AVATAR_BYTES`].
     #[must_use]
@@ -90,10 +107,7 @@ impl Avatar {
         if png.len() > MAX_AVATAR_BYTES {
             return None;
         }
-        Some(Self {
-            png: png.into(),
-            rgba: decode(&parts)?.into(),
-        })
+        Some(Self::from_parts(png.into(), decode(&parts)?.into()))
     }
 
     /// Defensively decodes untrusted remote avatar bytes received from a coordinator service.
@@ -108,16 +122,18 @@ impl Avatar {
         }
         let parts = parse_parts(bytes, true)?;
         let rgba = decode(&parts)?;
-        Some(Self {
-            png: Arc::from(bytes),
-            rgba: rgba.into(),
-        })
+        Some(Self::from_parts(Arc::from(bytes), rgba.into()))
     }
 
     /// The file, as services take it.
     #[must_use]
     pub fn png(&self) -> &[u8] {
         &self.png
+    }
+
+    /// Content-addressed key for dirty-checking individual cells inside [`AvatarSheet`].
+    pub(super) fn key(&self) -> ResidencyKey {
+        self.key
     }
 
     /// Decoded `256×256` 8-bit RGBA pixels (`MAX_AVATAR_DECODED_RGBA_BYTES`).
@@ -190,19 +206,22 @@ impl AvatarCache {
 
     /// Inserts or updates a remote wire avatar, skipping decode when the cached version already
     /// matches and negatively caching decode failures to avoid re-decoding hostile bytes.
+    ///
+    /// Returns `(changed, evicted)` where `evicted` lists any LRU entries removed to stay within
+    /// [`MAX_CACHED_AVATARS`].
     pub fn insert_wire(
         &mut self,
         service: ServiceKey,
         player: PlayerId,
         data: &AvatarData,
-    ) -> bool {
+    ) -> (bool, Vec<(ServiceKey, PlayerId)>) {
         let key = (service, player);
         let now = self.tick();
         if let Some(existing) = self.entries.get_mut(&key)
             && existing.version == data.version
         {
             existing.last_used = now;
-            return false;
+            return (false, Vec::new());
         }
         #[cfg(test)]
         {
@@ -222,8 +241,8 @@ impl AvatarCache {
                 last_used: now,
             },
         );
-        self.evict_excess();
-        had_avatar || has_avatar
+        let evicted = self.evict_excess();
+        (had_avatar || has_avatar, evicted)
     }
 
     /// Removes any cached avatar for `(service, player)` when cleared remotely or invalidated.
@@ -231,7 +250,8 @@ impl AvatarCache {
         self.entries.remove(&(service.clone(), player)).is_some()
     }
 
-    fn evict_excess(&mut self) {
+    fn evict_excess(&mut self) -> Vec<(ServiceKey, PlayerId)> {
+        let mut evicted = Vec::new();
         while self.entries.len() > MAX_CACHED_AVATARS {
             let oldest = self
                 .entries
@@ -242,7 +262,9 @@ impl AvatarCache {
                 break;
             };
             self.entries.remove(&oldest);
+            evicted.push(oldest);
         }
+        evicted
     }
 
     #[cfg(test)]
@@ -444,24 +466,143 @@ fn nearest(left: u8, above: u8, corner: u8) -> u8 {
     }
 }
 
-/// One picture with every avatar in its cell, quarter-size (`64 × 64`) inside a `512 × 256` sheet.
-pub(super) fn sheet<'a>(avatars: impl Iterator<Item = (usize, &'a Avatar)>) -> FilmPicture {
-    let width = COLUMNS * CELL;
-    let mut pixels = vec![0; width * ROWS * CELL * 4];
-    for (cell, avatar) in avatars.filter(|(cell, _)| *cell < CELLS) {
-        let corner = (cell / COLUMNS * width + cell % COLUMNS) * CELL;
-        for place in 0..CELL * CELL {
-            let (x, y) = (place % CELL, place / CELL);
-            let target = (corner + y * width + x) * 4;
-            let mean = sixteen_to_one(&avatar.rgba, [4 * x, 4 * y]);
+/// Pixel `(x, y, side)` rectangle of `cell` inside the `512 × 512` two-tier avatar sheet.
+const fn cell_rect(cell: usize) -> Option<(usize, usize, usize)> {
+    if cell < LARGE_CELLS {
+        let x = (cell % LARGE_COLUMNS) * LARGE_CELL;
+        let y = (cell / LARGE_COLUMNS) * LARGE_CELL;
+        return Some((x, y, LARGE_CELL));
+    }
+    if cell < CELLS {
+        let small = cell - LARGE_CELLS;
+        if small < QUADRANT_SMALL_CELLS {
+            let x = (LARGE_COLUMNS - 1) * LARGE_CELL + (small % 2) * SMALL_CELL;
+            let y = 2 * LARGE_CELL + (small / 2) * SMALL_CELL;
+            return Some((x, y, SMALL_CELL));
+        }
+        let strip = small - QUADRANT_SMALL_CELLS;
+        let x = (strip % SMALL_COLUMNS) * SMALL_CELL;
+        let y = 3 * LARGE_CELL + (strip / SMALL_COLUMNS) * SMALL_CELL;
+        return Some((x, y, SMALL_CELL));
+    }
+    None
+}
+
+fn blit_cell(pixels: &mut [u8], cx: usize, cy: usize, side: usize, rgba: &[u8]) {
+    for y in 0..side {
+        let row_offset = (cy + y) * SHEET_SIDE + cx;
+        for x in 0..side {
+            let target = (row_offset + x) * 4;
+            let mean = if side == LARGE_CELL {
+                four_to_one(rgba, [2 * x, 2 * y])
+            } else {
+                sixteen_to_one(rgba, [4 * x, 4 * y])
+            };
             pixels[target..target + 4].copy_from_slice(&mean);
         }
     }
-    let key = ResidencyKey::from_tagged(SHEET.as_bytes(), &pixels);
-    FilmPicture {
-        size: [width as u32, (ROWS * CELL) as u32],
-        key,
-        pixels: pixels.into(),
+}
+
+fn clear_cell(pixels: &mut [u8], cx: usize, cy: usize, side: usize) {
+    for y in 0..side {
+        let start = ((cy + y) * SHEET_SIDE + cx) * 4;
+        pixels[start..start + side * 4].fill(0);
+    }
+}
+
+fn sheet_residency_key(slots: &[Option<ResidencyKey>; CELLS]) -> ResidencyKey {
+    let mut encoded = [0u8; CELLS * 33];
+    for (idx, slot) in slots.iter().enumerate() {
+        let base = idx * 33;
+        if let Some(key) = slot {
+            encoded[base] = 1;
+            encoded[base + 1..base + 33].copy_from_slice(key.as_bytes());
+        }
+    }
+    ResidencyKey::from_tagged(SHEET.as_bytes(), &encoded)
+}
+
+/// Dirty-tracked `512 × 512` avatar sheet compositor that rebuilds only changed cells when an
+/// avatar or slot assignment actually changes (never on unrelated dashboard revisions).
+pub(super) struct AvatarSheet {
+    slots: [Option<ResidencyKey>; CELLS],
+    pixels: Vec<u8>,
+    picture: Option<FilmPicture>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+impl Default for AvatarSheet {
+    fn default() -> Self {
+        Self {
+            slots: [None; CELLS],
+            pixels: Vec::new(),
+            picture: None,
+            #[cfg(test)]
+            rebuilds: 0,
+        }
+    }
+}
+
+impl AvatarSheet {
+    /// Synchronizes the dynamic avatar sheet with `avatars`, returning a cached [`FilmPicture`]
+    /// without work when every slot matches the previous frame.
+    pub(super) fn sync<'a>(
+        &mut self,
+        avatars: impl IntoIterator<Item = (usize, &'a Avatar)>,
+    ) -> Option<FilmPicture> {
+        let mut next_keys = [None; CELLS];
+        let mut next_refs: [Option<&'a Avatar>; CELLS] = [None; CELLS];
+        for (cell, avatar) in avatars {
+            if cell < CELLS {
+                next_keys[cell] = Some(avatar.key());
+                next_refs[cell] = Some(avatar);
+            }
+        }
+        if next_keys == self.slots {
+            return self.picture.clone();
+        }
+        if next_keys.iter().all(Option::is_none) {
+            self.slots = next_keys;
+            self.pixels.clear();
+            self.picture = None;
+            return None;
+        }
+        let byte_len = SHEET_SIDE * SHEET_SIDE * 4;
+        if self.pixels.len() != byte_len {
+            self.pixels.resize(byte_len, 0);
+        }
+        for cell in 0..CELLS {
+            if next_keys[cell] == self.slots[cell] {
+                continue;
+            }
+            let Some((cx, cy, side)) = cell_rect(cell) else {
+                continue;
+            };
+            match next_refs[cell] {
+                Some(avatar) => blit_cell(&mut self.pixels, cx, cy, side, &avatar.rgba),
+                None => clear_cell(&mut self.pixels, cx, cy, side),
+            }
+        }
+        self.slots = next_keys;
+        let key = sheet_residency_key(&self.slots);
+        let picture = FilmPicture {
+            size: [SHEET_SIDE as u32; 2],
+            key,
+            pixels: self.pixels.clone().into(),
+        };
+        self.picture = Some(picture.clone());
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
+        Some(picture)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn rebuilds(&self) -> usize {
+        self.rebuilds
     }
 }
 
@@ -502,14 +643,15 @@ fn four_to_one(rgba: &[u8], [x, y]: [usize; 2]) -> [u8; 4] {
 
 /// A cell of the sheet, for the menu.
 pub(super) fn image(cell: usize) -> Option<Image> {
-    if cell >= CELLS {
-        return None;
-    }
-    let place = [cell % COLUMNS, cell / COLUMNS];
-    let edge = |place: usize, count: usize| (place * 65536 / count) as u32;
-    let ends = |more: usize| [edge(place[0] + more, COLUMNS), edge(place[1] + more, ROWS)];
-    let ([left, top], [right, bottom]) = (ends(0), ends(1));
-    Image::live(SHEET, [CELL as u16; 2], [left, top, right, bottom])
+    let (x, y, side) = cell_rect(cell)?;
+    let unit = 65_536 / SHEET_SIDE;
+    let uv = [
+        (x * unit) as u32,
+        (y * unit) as u32,
+        ((x + side) * unit) as u32,
+        ((y + side) * unit) as u32,
+    ];
+    Image::live(SHEET, [side as u16; 2], uv)
 }
 
 #[cfg(test)]
@@ -738,20 +880,58 @@ mod tests {
 
     #[test]
     fn every_avatar_has_a_cell_of_its_own_in_the_sheet() {
-        let solid = |value: u8| Avatar {
-            png: Arc::from([]),
-            rgba: vec![value; 4 * AVATAR_SIDE * AVATAR_SIDE].into(),
+        let solid = |value: u8| {
+            Avatar::from_parts(
+                Arc::from([]),
+                vec![value; 4 * AVATAR_SIDE * AVATAR_SIDE].into(),
+            )
         };
-        let avatars = [(0, solid(10)), (5, solid(20)), (CELLS - 1, solid(30))];
-        let sheet = sheet(avatars.iter().map(|(cell, avatar)| (*cell, avatar)));
-        let width = sheet.size[0] as usize;
+        // Every cell is disjoint and strictly within the 512x512 sheet.
+        for a in 0..CELLS {
+            let (ax, ay, as_) = cell_rect(a).expect("valid cell a");
+            assert!(ax + as_ <= SHEET_SIDE && ay + as_ <= SHEET_SIDE);
+            for b in (a + 1)..CELLS {
+                let (bx, by, bs) = cell_rect(b).expect("valid cell b");
+                let disjoint = ax + as_ <= bx || bx + bs <= ax || ay + as_ <= by || by + bs <= ay;
+                assert!(disjoint, "cells {a} and {b} overlap");
+            }
+        }
+        assert_eq!(image(CARD_CELL).unwrap().dimensions(), Some([128, 128]));
+        assert_eq!(
+            image(OWN_REMOTE_CELL).unwrap().dimensions(),
+            Some([128, 128])
+        );
+        assert_eq!(image(FORM_CELL).unwrap().dimensions(), Some([128, 128]));
+        assert_eq!(
+            image(LADDER_CELL_BASE).unwrap().dimensions(),
+            Some([64, 64])
+        );
+
+        let avatars = [
+            (0, solid(10)),
+            (CARD_CELL, solid(20)),
+            (CELLS - 1, solid(30)),
+        ];
+        let mut sheet = AvatarSheet::default();
+        let pic = sheet
+            .sync(avatars.iter().map(|(cell, avatar)| (*cell, avatar)))
+            .expect("sheet picture");
+        assert_eq!(sheet.rebuilds(), 1);
+        // Repeating the identical cell set skips rebuild completely.
+        let pic_again = sheet
+            .sync(avatars.iter().map(|(cell, avatar)| (*cell, avatar)))
+            .expect("cached sheet picture");
+        assert_eq!(sheet.rebuilds(), 1);
+        assert_eq!(pic.key, pic_again.key);
+
+        let width = pic.size[0] as usize;
         let value_at = |cell: usize| {
-            let [x, y] = [cell % COLUMNS, cell / COLUMNS].map(|place| place * CELL + CELL / 2);
-            sheet.pixels[(y * width + x) * 4]
+            let (x, y, side) = cell_rect(cell).expect("valid cell");
+            pic.pixels[((y + side / 2) * width + (x + side / 2)) * 4]
         };
         let seen: Vec<u8> = (0..CELLS).map(value_at).collect();
         let mut wanted = vec![0; CELLS];
-        (wanted[0], wanted[5], wanted[CELLS - 1]) = (10, 20, 30);
+        (wanted[0], wanted[CARD_CELL], wanted[CELLS - 1]) = (10, 20, 30);
         assert_eq!(seen, wanted);
         assert!(image(CELLS - 1).is_some());
         assert!(image(CELLS).is_none());
@@ -892,60 +1072,80 @@ mod tests {
             AvatarVersion([9u8; 32]),
         );
 
-        assert!(cache.insert_wire(
-            svc_a.clone(),
-            PlayerId(1),
-            &AvatarData {
-                version: ver1,
-                bytes: valid.clone()
-            },
-        ));
+        assert!(
+            cache
+                .insert_wire(
+                    svc_a.clone(),
+                    PlayerId(1),
+                    &AvatarData {
+                        version: ver1,
+                        bytes: valid.clone()
+                    },
+                )
+                .0
+        );
         assert!(cache.get(&svc_a, PlayerId(1)).is_some());
         assert!(cache.get(&svc_b, PlayerId(1)).is_none());
         assert_eq!(cache.version(&svc_b, PlayerId(1)), None);
         assert_eq!(cache.decode_attempts(), 1);
 
         // Matching version skips decode; newer version decodes and replaces.
-        assert!(!cache.insert_wire(
-            svc_a.clone(),
-            PlayerId(1),
-            &AvatarData {
-                version: ver1,
-                bytes: valid.clone()
-            },
-        ));
+        assert!(
+            !cache
+                .insert_wire(
+                    svc_a.clone(),
+                    PlayerId(1),
+                    &AvatarData {
+                        version: ver1,
+                        bytes: valid.clone()
+                    },
+                )
+                .0
+        );
         assert_eq!(cache.decode_attempts(), 1);
-        assert!(cache.insert_wire(
-            svc_a.clone(),
-            PlayerId(1),
-            &AvatarData {
-                version: ver2,
-                bytes: valid
-            },
-        ));
+        assert!(
+            cache
+                .insert_wire(
+                    svc_a.clone(),
+                    PlayerId(1),
+                    &AvatarData {
+                        version: ver2,
+                        bytes: valid
+                    },
+                )
+                .0
+        );
         assert_eq!(cache.decode_attempts(), 2);
         assert_eq!(cache.version(&svc_a, PlayerId(1)), Some(ver2));
 
         // Hostile payload is negatively cached and never re-decoded while version stays equal.
-        assert!(!cache.insert_wire(
-            svc_a.clone(),
-            PlayerId(2),
-            &AvatarData {
-                version: bad_ver,
-                bytes: hostile.clone()
-            },
-        ));
+        assert!(
+            !cache
+                .insert_wire(
+                    svc_a.clone(),
+                    PlayerId(2),
+                    &AvatarData {
+                        version: bad_ver,
+                        bytes: hostile.clone()
+                    },
+                )
+                .0
+        );
         assert!(cache.get(&svc_a, PlayerId(2)).is_none());
         assert_eq!(cache.version(&svc_a, PlayerId(2)), Some(bad_ver));
         assert_eq!(cache.decode_attempts(), 3);
-        assert!(!cache.insert_wire(
-            svc_a.clone(),
-            PlayerId(2),
-            &AvatarData {
-                version: bad_ver,
-                bytes: hostile
-            },
-        ));
+        assert!(
+            !cache
+                .insert_wire(
+                    svc_a.clone(),
+                    PlayerId(2),
+                    &AvatarData {
+                        version: bad_ver,
+                        bytes: hostile
+                    },
+                )
+                .0
+        );
         assert_eq!(cache.decode_attempts(), 3);
 
         assert!(cache.remove(&svc_a, PlayerId(1)));
@@ -974,7 +1174,7 @@ mod tests {
         assert_eq!(cache.len(), MAX_CACHED_AVATARS);
         // Touch oldest player 0 so player 1 becomes the LRU victim when inserting one more.
         cache.touch(&svc, PlayerId(0));
-        let _ = cache.insert_wire(
+        let (_, evicted) = cache.insert_wire(
             svc.clone(),
             PlayerId(999),
             &AvatarData {
@@ -982,6 +1182,7 @@ mod tests {
                 bytes: valid,
             },
         );
+        assert_eq!(evicted, vec![(svc.clone(), PlayerId(1))]);
         assert_eq!(cache.len(), MAX_CACHED_AVATARS);
         assert!(cache.get(&svc, PlayerId(0)).is_some());
         assert!(cache.get(&svc, PlayerId(1)).is_none());

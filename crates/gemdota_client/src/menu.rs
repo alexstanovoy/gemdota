@@ -408,8 +408,8 @@ pub struct MenuStage {
     session_ending_requests: BTreeSet<RequestId>,
     forms: profile::Forms,
     local_clock: Option<fn() -> LocalMoment>,
-    /// The picture of the avatars and the revision that it was made for.
-    avatar_sheet: (u64, Option<gemdota_draw::FilmPicture>),
+    /// Dirty-tracked dynamic avatar sheet compositor.
+    avatar_sheet: avatar::AvatarSheet,
     /// Bounded service-scoped LRU cache for decoded and negatively cached remote peer avatars.
     avatar_cache: avatar::AvatarCache,
     /// What is typed in the dialog that asks for a server while it is up.
@@ -497,7 +497,7 @@ impl MenuStage {
             session_ending_requests: BTreeSet::new(),
             forms: profile::Forms::default(),
             local_clock: None,
-            avatar_sheet: (0, None),
+            avatar_sheet: avatar::AvatarSheet::default(),
             avatar_cache: avatar::AvatarCache::default(),
             direct_address: None,
             dialed: None,
@@ -670,6 +670,7 @@ impl MenuStage {
         let mut outcome = self.sync_primary_target(at, phase);
         self.flush_ladder_query(at);
         self.flush_avatar_requests(at);
+        self.pump_avatar_decodes(at);
         self.desk.step(at_duration(at));
         let next = self.pump_coordinator(at);
         if !matches!(next, DashboardOutcome::None) {
@@ -837,10 +838,15 @@ impl MenuStage {
             if self.showing_cooldown_notice || self.ladder.showing_notice {
                 self.clear_notice();
             }
+            let stale_internal: Vec<RequestId> =
+                self.ladder.internal_requests.iter().copied().collect();
             self.ladder
                 .on_service_change(self.view == DashboardView::Ladder);
             self.desk.turn_to(at_duration(at), wanted, stored_session);
             let next = self.pump_coordinator(at);
+            for req in stale_internal {
+                self.ladder.internal_requests.remove(&req);
+            }
             if !matches!(next, DashboardOutcome::None) {
                 outcome = next;
             }
@@ -963,7 +969,7 @@ impl MenuStage {
                     }
                     let _ = self.on_ladder_answered(at, request, &result);
                     let _ = self.on_player_answered(at, request, &result);
-                    let _ = self.on_avatars_answered(request, &result);
+                    let _ = self.on_avatars_answered(at, request, &result);
                     self.on_own_avatar_answered(at, request, &result);
                     match &result {
                         Ok(_) if ended_session => {
@@ -2693,6 +2699,7 @@ impl MenuStage {
             let range = dash
                 .visible_ladder_range(self.ladder.rows.len(), avatar::MAX_VISIBLE_LADDER_AVATARS);
             if self.ladder.update_visible_range(range) {
+                self.touch_visible_avatars();
                 self.bump_dashboard_revision();
                 self.flush_avatar_requests(at);
                 self.drain_coordinator_errands();
@@ -3328,19 +3335,15 @@ impl MenuStage {
         code: &str,
         modifiers: crate::Modifiers,
         down: bool,
-    ) -> bool {
+    ) -> Option<DashboardOutcome> {
         let Some((dash, _)) = &self.dashboard else {
-            return false;
+            return None;
         };
         let focused = dash.ui.focused().and_then(|id| dash.ui.panel(id).ok());
-        let Some(name) = focused.and_then(|panel| panel.name.clone()) else {
-            return false;
-        };
-        let Some((text, capacity)) = self.typed_text(&name) else {
-            return false;
-        };
+        let name = focused.and_then(|panel| panel.name.clone())?;
+        let (text, capacity) = self.typed_text(&name)?;
         if !down {
-            return true;
+            return Some(DashboardOutcome::None);
         }
         let mut ladder_changed = false;
         let mut ladder_submit = false;
@@ -3363,17 +3366,53 @@ impl MenuStage {
                     text.push(letter);
                     ladder_changed = name == "LadderSearch";
                 }
-                _ => return true,
+                _ => return Some(DashboardOutcome::None),
             },
         }
+        let mut outcome = DashboardOutcome::None;
         if ladder_submit {
             self.request_ladder(at);
-            let _ = self.pump_coordinator(at);
+            outcome = self.pump_coordinator(at);
         } else if ladder_changed {
             self.schedule_ladder_search(at);
         }
         self.bump_dashboard_revision();
-        true
+        Some(outcome)
+    }
+
+    fn on_heroes_search_key(
+        &mut self,
+        code: &str,
+        modifiers: crate::Modifiers,
+        down: bool,
+    ) -> Option<DashboardOutcome> {
+        match code {
+            "Escape" if !self.hero_search.is_empty() => {
+                if down {
+                    self.hero_search.clear();
+                    self.bump_dashboard_revision();
+                }
+                Some(DashboardOutcome::None)
+            }
+            "Backspace" if !self.hero_search.is_empty() => {
+                if down {
+                    self.hero_search.pop();
+                    self.bump_dashboard_revision();
+                }
+                Some(DashboardOutcome::None)
+            }
+            _ => {
+                let ch = crate::w3c_printable_char(code, modifiers)?;
+                if !(ch.is_ascii_alphanumeric() || ch == ' ' || ch == '-') {
+                    return None;
+                }
+                if down && self.hero_search.chars().count() < 32 {
+                    self.hero_search.push(ch);
+                    self.bump_dashboard_revision();
+                }
+                Some(DashboardOutcome::None)
+            }
+        }
     }
 
     /// Handle keyboard input on focused Dashboard text entries and
@@ -3385,26 +3424,28 @@ impl MenuStage {
         code: &str,
         modifiers: crate::Modifiers,
         down: bool,
-    ) -> bool {
+    ) -> Option<DashboardOutcome> {
         if !self.shows_dashboard(phase) {
-            return false;
+            return None;
         }
-        if self.on_player_card_key(code, down)
-            || self.type_text(at, code, modifiers, down)
-            || self.on_lobby_key(phase, code, down)
-            || self.on_account_key(code, down)
-        {
-            return true;
+        if self.on_player_card_key(code, down) {
+            return Some(DashboardOutcome::None);
+        }
+        if let Some(outcome) = self.type_text(at, code, modifiers, down) {
+            return Some(outcome);
+        }
+        if self.on_lobby_key(phase, code, down) || self.on_account_key(code, down) {
+            return Some(DashboardOutcome::None);
         }
         let Some((dash, _)) = &mut self.dashboard else {
-            return false;
+            return None;
         };
         if let Some(above) = self.view.above() {
             if code != "Escape" {
-                return false;
+                return None;
             }
             if !down {
-                return true;
+                return Some(DashboardOutcome::None);
             }
             if self.demo_menu.is_open {
                 self.demo_menu.is_open = false;
@@ -3415,40 +3456,12 @@ impl MenuStage {
             } else {
                 self.navigate_up(above);
             }
-            return true;
+            return Some(DashboardOutcome::None);
         }
         if self.view != DashboardView::Heroes {
-            return false;
+            return None;
         }
-        // Stock DOTAHeroGridNew type-to-search on the Heroes grid page.
-        match code {
-            "Escape" if !self.hero_search.is_empty() => {
-                if down {
-                    self.hero_search.clear();
-                    self.bump_dashboard_revision();
-                }
-                true
-            }
-            "Backspace" if !self.hero_search.is_empty() => {
-                if down {
-                    self.hero_search.pop();
-                    self.bump_dashboard_revision();
-                }
-                true
-            }
-            _ => {
-                if let Some(ch) = crate::w3c_printable_char(code, modifiers)
-                    && (ch.is_ascii_alphanumeric() || ch == ' ' || ch == '-')
-                {
-                    if down && self.hero_search.chars().count() < 32 {
-                        self.hero_search.push(ch);
-                        self.bump_dashboard_revision();
-                    }
-                    return true;
-                }
-                false
-            }
-        }
+        self.on_heroes_search_key(code, modifiers, down)
     }
 
     /// Handle pointer input on the 5-page custom Panorama Dashboard.
@@ -5046,5 +5059,150 @@ mod tests {
         let after_set = handle.take_recorded();
         assert_eq!(after_set.len(), 1);
         assert_eq!(after_set[0].command, Command::Player(PlayerId(1)));
+    }
+
+    fn deliver_avatar_batch(
+        stage: &mut MenuStage,
+        handle: &gemdota_coordinator::fixture::ScriptHandle,
+        link: LinkId,
+        count: u64,
+        t: &mut u64,
+    ) {
+        use gemdota_coordinator::{
+            Answer, AvatarData, AvatarDelta, AvatarVersion, Group, LadderPage,
+            LadderRow as CoordRow, Mode, PlayerId,
+        };
+        let rows: Vec<CoordRow> = (0..count)
+            .map(|i| CoordRow {
+                player: PlayerId(100 + i),
+                rank: (i + 1) as u32,
+                nickname: format!("Peer_{i:02}"),
+                rating: 2500 - i as i32,
+                deviation: 45,
+                games: 20,
+                wins: 12,
+                losses: 8,
+            })
+            .collect();
+        stage.view = DashboardView::Ladder;
+        stage.request_ladder(gemdota_engine::api::Manual::instant(*t));
+        let lreq = handle.take_recorded()[0].request;
+        handle.push_event(Event::Answered {
+            request: lreq,
+            result: Ok(Answer::Ladder(LadderPage {
+                mode: Mode::SoloMid,
+                group: Group::Humans,
+                prefix: String::new(),
+                rows,
+                own: None,
+            })),
+        });
+        let _ = stage.on_coordinator_message(
+            gemdota_engine::api::Manual::instant(*t),
+            link,
+            b"l",
+            false,
+        );
+        let av_req = handle.take_recorded()[0].request;
+        let deltas: Vec<AvatarDelta> = (0..count)
+            .map(|i| {
+                let mut tag = [0u8; 32];
+                tag[0] = (i + 1) as u8;
+                AvatarDelta {
+                    player: PlayerId(100 + i),
+                    avatar: Some(AvatarData {
+                        version: AvatarVersion(tag),
+                        bytes: test_avatar_png([(i * 15) as u8, 120, 200]),
+                    }),
+                }
+            })
+            .collect();
+        handle.push_event(Event::Answered {
+            request: av_req,
+            result: Ok(Answer::Avatars(deltas)),
+        });
+        *t += 16_000_000;
+        let _ = stage.on_coordinator_message(
+            gemdota_engine::api::Manual::instant(*t),
+            link,
+            b"av16",
+            false,
+        );
+    }
+
+    #[test]
+    fn avatar_decodes_are_budgeted_per_frame_and_sheet_skips_unrelated_dashboard_revisions() {
+        let (mut stage, handle, link) = scripted_league_stage();
+        let mut t = 2_000_000_000u64;
+        deliver_avatar_batch(&mut stage, &handle, link, 16, &mut t);
+        assert_eq!(
+            stage.avatar_cache.decode_attempts(),
+            ladder::MAX_AVATAR_DECODES_PER_FRAME
+        );
+        assert_eq!(
+            stage.ladder.pending_avatar_decodes.len(),
+            16 - ladder::MAX_AVATAR_DECODES_PER_FRAME
+        );
+        for _ in 0..10 {
+            t += 16_000_000;
+            let _ = stage.step_coordinator(
+                gemdota_engine::api::Manual::instant(t),
+                Phase::Offline,
+                false,
+            );
+        }
+        assert_eq!(stage.avatar_cache.decode_attempts(), 16);
+        assert!(stage.ladder.pending_avatar_decodes.is_empty());
+
+        assert!(stage.avatars().is_some());
+        let rebuilds_before = stage.avatar_sheet.rebuilds();
+        for _ in 0..10 {
+            stage.bump_dashboard_revision();
+            assert!(stage.avatars().is_some());
+        }
+        assert_eq!(stage.avatar_sheet.rebuilds(), rebuilds_before);
+    }
+
+    #[test]
+    fn service_change_keeps_last_answer_intact_and_own_profile_rejects_mismatched_player() {
+        use gemdota_coordinator::{Answer, PlayerCard, PlayerId};
+        let (mut stage, handle, link) = scripted_league_stage();
+        let t1 = gemdota_engine::api::Manual::instant(2_000_000_000);
+
+        // 1. Own profile reply for a different player ID must be ignored.
+        stage.request_own_profile(t1, PlayerId(1));
+        let own_req = handle.take_recorded()[0].request;
+        handle.push_event(Event::Answered {
+            request: own_req,
+            result: Ok(Answer::Player(PlayerCard {
+                player: PlayerId(999),
+                nickname: "Impostor".into(),
+                avatar: None,
+                ratings: vec![],
+            })),
+        });
+        let _ = stage.on_coordinator_message(t1, link, b"wrong_own", false);
+        assert!(stage.ladder.own_card.is_none());
+
+        // 2. Record a real user answer, then queue an internal ladder request and switch service:
+        //    the failed internal request from turn_to must NOT overwrite last_coordinator_answer.
+        let (user_req, _) = stage.coordinator_ask(t1, Phase::Offline, false, Command::CancelSearch);
+        drop(handle.take_recorded());
+        handle.push_event(Event::Answered {
+            request: user_req,
+            result: Ok(Answer::Done),
+        });
+        let t2 = gemdota_engine::api::Manual::instant(2_016_000_000);
+        let _ = stage.on_coordinator_message(t2, link, b"user_done", false);
+        assert_eq!(stage.last_coordinator_answer(), Some((user_req, Ok(()))));
+
+        stage.view = DashboardView::Ladder;
+        stage.request_ladder(t2);
+        drop(handle.take_recorded());
+        assert!(stage.accounts.use_profile(0));
+        let t3 = gemdota_engine::api::Manual::instant(2_032_000_000);
+        let _ = stage.step_coordinator(t3, Phase::Offline, false);
+        assert_eq!(stage.last_coordinator_answer(), Some((user_req, Ok(()))));
+        assert!(stage.ladder.internal_requests.is_empty());
     }
 }
