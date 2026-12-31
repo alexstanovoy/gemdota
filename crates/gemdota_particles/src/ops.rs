@@ -4460,7 +4460,7 @@ impl Operator {
                 // takes no time, as the first one, has nobody go anywhere.
                 let travel = pool.pos[index] - pool.prev_pos[index];
                 let reach = max * pool.step_time[index];
-                if reach > 0.0 && travel.length() > reach {
+                if reach > 0.0 && crate::math::radial_length(travel) > reach {
                     pool.pos[index] =
                         pool.prev_pos[index] + crate::math::radial_normal(travel) * reach;
                 }
