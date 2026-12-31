@@ -356,6 +356,12 @@ impl Soundtrack {
         self.engine.decode_failed(self.epoch, clip)
     }
 
+    /// There is no room for a clip yet. What waits for it goes on waiting, unless it would be over
+    /// by now.
+    pub fn expire_waiting(&mut self, clip: audio::ClipId, outline: &audio::Clip) {
+        self.engine.expire_waiting(clip, outline);
+    }
+
     #[must_use]
     pub fn counts(&self) -> audio::Counts {
         self.engine.counts()

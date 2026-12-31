@@ -44,6 +44,8 @@ pub struct Ear {
     pub peak: f32,
     /// Whether a face moved on the last frame, in the world and on the portrait.
     pub lips: [bool; 2],
+    /// The most bytes of sound samples that one frame has unpacked.
+    pub unpacked: u64,
 }
 
 impl Ear {
@@ -90,6 +92,7 @@ impl Ear {
             heard: Vec::new(),
             peak: 0.,
             lips: [false; 2],
+            unpacked: 0,
         }
     }
 
@@ -129,7 +132,10 @@ impl Ear {
         }
         self.clock.port_mut().nanos = end;
         let at = self.now();
+        let before = self.client.unpacked_sound_bytes();
         let drawn = self.client.prepare_frame(at).expect("prepare a frame");
+        let unpacked = self.client.unpacked_sound_bytes().saturating_sub(before);
+        self.unpacked = self.unpacked.max(unpacked);
         self.lips = drawn.map_or([false; 2], |frame| lips(&frame.draw));
         self.block.resize(frames * FRAME_SAMPLES * 2, 0.);
         self.device.fill(&mut self.block);

@@ -2,7 +2,7 @@
 //! them ahead of their first cue and decodes each one when it is due.
 use crate::hydrate::{self, Voice};
 use gemdota_assets::{Assets, BucketId, Epoch, Link, Pack, SoundBank, SourceSound};
-use gemdota_audio::{ANNOUNCER, AudioError, Clip, ClipId, Media};
+use gemdota_audio::{ANNOUNCER, AudioError, Clip, ClipId, Media, Room};
 use gemdota_engine::api::Soundtrack;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -28,6 +28,14 @@ pub(crate) enum Turn {
     Rest,
     /// What other heroes may say.
     Later,
+}
+
+/// What came of a clip that was to be put at hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    AtHand,
+    /// All the room is taken by what plays or is needed sooner. Some of that ends, and then it fits.
+    NoRoomYet,
 }
 
 #[derive(Default)]
@@ -185,38 +193,43 @@ impl Library {
         self.recent.push_back(clip);
     }
 
-    /// Register a clip, dropping the ones not needed for longest until it fits.
+    /// Register a clip, dropping the ones not needed for longest until it fits. Nothing that plays
+    /// or that is needed `sooner` gives way.
     pub fn admit(
         &mut self,
         media: &mut Media,
         clip: ClipId,
         bytes: &[u8],
-    ) -> Result<(), AudioError> {
+        sooner: &[ClipId],
+    ) -> Result<Admission, AudioError> {
         loop {
-            let error = match media.decode(clip, bytes) {
+            match media.decode(clip, bytes) {
                 Ok(()) => {
                     self.touch(clip);
-                    return Ok(());
+                    return Ok(Admission::AtHand);
                 }
-                Err(error) => error,
-            };
-            let freed = match error {
-                AudioError::LimitExceeded(_) => self.drop_oldest(media, Clip::streamed),
-                AudioError::BudgetExceeded(_) => self.drop_oldest(media, |_| true),
-                _ => false,
-            };
-            if !freed {
-                return Err(error);
+                Err(AudioError::NoRoom(room)) => {
+                    let helps = |held: &Clip| room == Room::Samples || held.streamed();
+                    if !self.drop_oldest(media, sooner, helps) {
+                        return Ok(Admission::NoRoomYet);
+                    }
+                }
+                Err(error) => return Err(error),
             }
         }
     }
 
-    /// Drop the oldest clip of a kind that no voice is still playing.
-    fn drop_oldest(&mut self, media: &mut Media, kind: impl Fn(&Clip) -> bool) -> bool {
-        let oldest = self
-            .recent
-            .iter()
-            .position(|&clip| media.get(clip).is_some_and(|c| kind(c)) && media.evict(clip));
+    /// Drop the oldest clip of a kind that no voice is still playing and that is not `kept`.
+    fn drop_oldest(
+        &mut self,
+        media: &mut Media,
+        kept: &[ClipId],
+        kind: impl Fn(&Clip) -> bool,
+    ) -> bool {
+        let oldest = self.recent.iter().position(|clip| {
+            let is_kind = media.get(*clip).is_some_and(|held| kind(held));
+            is_kind && !kept.contains(clip) && media.evict(*clip)
+        });
         oldest.and_then(|at| self.recent.remove(at)).is_some()
     }
 }

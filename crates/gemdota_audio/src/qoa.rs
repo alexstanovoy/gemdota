@@ -220,10 +220,13 @@ pub fn is_cooked_audio(bytes: &[u8]) -> bool {
     bytes.starts_with(COOKED_PREFIX)
 }
 
-/// Preflight decoded f32 PCM byte footprint for `Media::decode` budget checks without decoding.
-pub(crate) fn header_pcm_bytes(bytes: &[u8]) -> Result<u64, AudioError> {
+/// A cooked clip as its header describes it, without its samples and the movements of lips.
+pub(crate) fn outline(bytes: &[u8]) -> Result<Clip, AudioError> {
     let hdr = parse_header(bytes)?;
-    Ok(u64::from(hdr.frames) * u64::from(hdr.channels) * size_of::<f32>() as u64)
+    with_loop(
+        Clip::streaming(hdr.sample_rate, hdr.channels, hdr.frames),
+        hdr,
+    )
 }
 
 /// Encode interleaved 16-bit PCM samples into raw QOA frames (no container header).
@@ -548,13 +551,18 @@ pub(crate) fn stream_cooked(bytes: &[u8]) -> Result<(Clip, Frames), AudioError> 
     Ok((with_metadata(clip, hdr, bytes)?, frames))
 }
 
-/// Give a clip the loop and the lip movements of the container it came in.
-fn with_metadata(mut clip: Clip, hdr: Header, bytes: &[u8]) -> Result<Clip, AudioError> {
-    if hdr.flags & FLAG_HAS_LOOP != 0 {
-        clip = clip
-            .with_loop(hdr.loop_start..hdr.loop_end)
-            .map_err(AudioError::InvalidFormat)?;
+/// Give a clip the loop of the container it came in.
+fn with_loop(clip: Clip, hdr: Header) -> Result<Clip, AudioError> {
+    if hdr.flags & FLAG_HAS_LOOP == 0 {
+        return Ok(clip);
     }
+    clip.with_loop(hdr.loop_start..hdr.loop_end)
+        .map_err(AudioError::InvalidFormat)
+}
+
+/// Give a clip the loop and the lip movements of the container it came in.
+fn with_metadata(clip: Clip, hdr: Header, bytes: &[u8]) -> Result<Clip, AudioError> {
+    let mut clip = with_loop(clip, hdr)?;
     if hdr.flags & FLAG_HAS_LIPSYNC != 0 {
         let lips = &bytes[HEADER_BYTES..HEADER_BYTES + hdr.lipsync_len as usize];
         let lips = decode_lipsync(lips)?;
@@ -646,10 +654,10 @@ pub fn transcode_vsnd_wav(vsnd_bytes: &[u8]) -> Result<Option<Vec<u8>>, AudioErr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn pack_test_container(
+    pub(crate) fn pack_test_container(
         rate: u32,
         channels: u16,
         pcm16: &[i16],

@@ -91,8 +91,6 @@ crates/gemdota_audio/src/qoa.rs	QOA_SLICES_PER_FRAME
 crates/gemdota_audio/src/qoa.rs	QOA_SLICE_LEN
 crates/gemdota_audio/src/qoa.rs	QUANT_TAB
 crates/gemdota_audio/src/qoa.rs	RECIPROCAL_TAB
-crates/gemdota_audio/src/stream.rs	MAX_STREAMS
-crates/gemdota_audio/src/stream.rs	PAGES
 crates/gemdota_audio/src/time.rs	PAUSED
 crates/gemdota_audio/src/time.rs	UNIT
 crates/gemdota_audio/src/voice.rs	MAX_BOOKS
@@ -105,7 +103,6 @@ crates/gemdota_client/src/alt_overlay.rs	IS_ENEMY
 crates/gemdota_client/src/alt_overlay.rs	PLACE
 crates/gemdota_client/src/alt_overlay.rs	RADIUS
 crates/gemdota_client/src/audio.rs	AUDIO_BLOCK_FRAMES
-crates/gemdota_client/src/audio.rs	MAX_LAZY_DECODE_BYTES_PER_PUMP
 crates/gemdota_client/src/audio/library.rs	ENCODED_BYTES
 crates/gemdota_client/src/cast.rs	CONSTANT_OVERLAY_SLOT
 crates/gemdota_client/src/cast.rs	GESTURE_SLOT_ABSOLUTE

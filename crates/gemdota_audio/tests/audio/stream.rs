@@ -313,7 +313,7 @@ fn a_long_sound_started_again_and_again_loses_some_voices_and_never_the_mix() {
 
 #[test]
 #[ignore = "requires original build 7029 archives"]
-fn a_cooked_sound_of_a_few_seconds_decodes_whole_and_a_long_one_as_it_plays() {
+fn a_cooked_sound_decodes_whole_if_that_takes_a_megabyte_at_most_and_else_as_it_plays() {
     let src = Install::open();
     let names = [
         "General.Coins",
@@ -330,11 +330,36 @@ fn a_cooked_sound_of_a_few_seconds_decodes_whole_and_a_long_one_as_it_plays() {
         media.decode(id, &bytes).unwrap();
         media.get(id).unwrap().streamed()
     });
-    assert_eq!(streamed, [false, false, true]);
+    assert_eq!(streamed, [false, true, true]);
     // Without room for compressed tracks everything is decoded whole.
     let mut whole = Media::new(64 << 20);
     let track = clip(names[2]);
     let bytes = packed(src.read(bank.path(track)).unwrap());
     whole.decode(track, &bytes).unwrap();
     assert!(!whole.get(track).unwrap().streamed());
+}
+
+/// What waits for room is given up only once nothing of it would be left to hear.
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn a_sound_that_waits_for_room_is_let_go_once_it_would_be_over_and_a_loop_never() {
+    let src = Install::open();
+    let name = "Hero_Puck.Dream_Coil";
+    let bank = catalog(&src, &["puck"], [name]);
+    let event = bank.event(name).unwrap();
+    let id = bank.files(event).next().unwrap();
+    let bytes = packed(src.read(bank.path(id)).unwrap());
+    let once = Media::mobile().footprint(&bytes).unwrap().outline;
+    let looped = once.clone().with_loop(0..once.frames()).unwrap();
+    let over = u64::from(once.frames()) * u64::from(SAMPLE_RATE) / u64::from(once.rate());
+    let waits = |outline: &Clip, until: u64| {
+        let mut e = engine(&bank);
+        e.submit(start(event, 1, Sample(0))).unwrap();
+        e.advance(Sample(until), &Media::new(0)).unwrap();
+        e.expire_waiting(id, outline);
+        (e.waiting_clips().count(), e.counts().expired)
+    };
+    assert_eq!(waits(&once, over / 2), (1, 0));
+    assert_eq!(waits(&once, over + 48), (0, 1));
+    assert_eq!(waits(&looped, over + 48), (1, 0));
 }

@@ -4017,6 +4017,12 @@ impl Client {
         self.audio.decoded()
     }
 
+    /// Bytes of sound samples that were unpacked so far.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub fn unpacked_sound_bytes(&self) -> u64 {
+        self.audio.media.unpacked_bytes()
+    }
+
     /// Every sound the mixer turned down or could not play in full since the last call, once
     /// [`Self::take_sounded`] has begun to listen.
     #[cfg(any(test, feature = "snapshot"))]

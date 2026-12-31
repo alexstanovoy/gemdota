@@ -4,7 +4,7 @@
 pub const SAMPLE_RATE: u32 = 48_000;
 
 mod error;
-pub use error::AudioError;
+pub use error::{AudioError, Room};
 
 mod time;
 pub use time::{AudioTime, Clock, Rate, Sample, Time};
@@ -13,6 +13,7 @@ mod clip;
 pub mod qoa;
 mod stream;
 pub use clip::{Clip, Media};
+pub use stream::{Footprint, MAX_STREAMS};
 
 mod command;
 pub use command::*;

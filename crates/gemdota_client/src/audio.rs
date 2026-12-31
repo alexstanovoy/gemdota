@@ -15,7 +15,7 @@ use gemdota_engine::api::{
     GameTime, Instant, Perspective, Soundtrack, Speed, TerrainGrid, TickContext, TickRate,
     WorldFrame,
 };
-use library::Library;
+use library::{Admission, Library};
 pub(crate) use library::{Turn, media, sound_links};
 use std::sync::Arc;
 
@@ -36,7 +36,10 @@ const AUDIO_PERIOD_FRAMES: u64 = 4 * AUDIO_BLOCK_FRAMES;
 const MAX_AUDIO_BLOCKS_PER_FRAME: u64 = 8;
 /// Bounded per-frame lazy `.vsnd_c` decode budget to prevent frame hitching during teamfight spikes.
 const MAX_LAZY_CLIPS_PER_PUMP: usize = 8;
-const MAX_LAZY_DECODE_BYTES_PER_PUMP: usize = 2 << 20;
+/// Bytes of samples that a frame unpacks before it leaves every other clip to the next one. In a
+/// browser that takes some 1.2 ms of the 4.2 that a frame has at 240 Hz. The pages of what plays
+/// already count as well, but nothing that plays has to wait for them.
+const MAX_UNPACKED_PER_PUMP: u64 = 1 << 20;
 /// Sound this far from the frame on screen is moved back to it. A cue of an animation that comes
 /// later than the mixer has reached loses as much of its attack.
 const MAX_DRIFT_MICROS: i64 = 10_000;
@@ -442,7 +445,7 @@ impl AudioStage {
 
     /// Settle what sounds up to `target`, and mix it.
     fn mix(&mut self, target: AudioSample) -> Result<(), ClientError> {
-        let mut budget = LazyDecodeBudget::default();
+        let mut budget = LazyDecodeBudget::of(&self.media);
         self.mix_with_decode(target, None, None, &mut budget)
     }
 
@@ -557,7 +560,7 @@ impl AudioStage {
             );
             track.defer_unstarted(floor);
         }
-        let mut budget = LazyDecodeBudget::default();
+        let mut budget = LazyDecodeBudget::of(&self.media);
         let more = target > self.committed;
         if more {
             self.decode_needed(false, pack, assets, &mut budget);
@@ -584,41 +587,42 @@ impl AudioStage {
             return false;
         };
         let mut progressed = false;
-        for clip in track.needed_clips(guess) {
+        let needed = track.needed_clips(guess);
+        for (index, &clip) in needed.iter().enumerate() {
             if self.media.get(clip).is_some() {
                 self.library.touch(clip);
                 continue;
             }
-            let mut broken = self.library.failed(clip);
-            if !broken {
-                if budget.clips >= MAX_LAZY_CLIPS_PER_PUMP
-                    || (budget.clips > 0 && budget.bytes >= MAX_LAZY_DECODE_BYTES_PER_PUMP)
-                {
-                    break;
-                }
-                let before = self.media.pcm_bytes();
-                match hydrate::audio_clip_bytes(pack, assets, track.catalog().path(clip)) {
+            if !self.library.failed(clip) {
+                let stored = hydrate::audio_clip_bytes(pack, assets, track.catalog().path(clip));
+                let measured = match stored {
                     Ok(None) => continue,
-                    Ok(Some(bytes)) => {
-                        broken = self.library.admit(&mut self.media, clip, bytes).is_err();
-                        if !broken {
+                    Ok(Some(bytes)) => self.media.footprint(bytes).ok().zip(Some(bytes)),
+                    Err(_) => None,
+                };
+                if let Some((size, bytes)) = measured {
+                    if !budget.allows(&self.media, size.unpacked) {
+                        break;
+                    }
+                    let sooner = &needed[..index];
+                    let admitted = self.library.admit(&mut self.media, clip, bytes, sooner);
+                    if let Ok(admission) = admitted {
+                        if admission == Admission::NoRoomYet {
+                            // It is asked for again in the next frame.
+                            track.expire_waiting(clip, &size.outline);
+                        } else {
+                            budget.clips += 1;
                             progressed = true;
                         }
+                        continue;
                     }
-                    Err(_) => broken = true,
                 }
-                budget.clips += 1;
-                budget.bytes += self.media.pcm_bytes().saturating_sub(before);
-                if broken {
-                    self.library.fail(clip);
-                    self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
-                }
+                self.library.fail(clip);
+                self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
             }
-            if broken {
-                progressed = true;
-                if track.decode_failed(clip).is_err() {
-                    self.commit_errors = self.commit_errors.saturating_add(1);
-                }
+            progressed = true;
+            if track.decode_failed(clip).is_err() {
+                self.commit_errors = self.commit_errors.saturating_add(1);
             }
         }
         progressed
@@ -681,10 +685,29 @@ impl Slack {
     }
 }
 
-#[derive(Default)]
+/// What one frame may unpack.
 struct LazyDecodeBudget {
     clips: usize,
-    bytes: usize,
+    /// How much had been unpacked before this frame.
+    before: u64,
+}
+
+impl LazyDecodeBudget {
+    fn of(media: &Media) -> Self {
+        Self {
+            clips: 0,
+            before: media.unpacked_bytes(),
+        }
+    }
+
+    /// Whether the frame has time for so many more bytes. A clip that no frame has time for gets one
+    /// of its own.
+    fn allows(&self, media: &Media, bytes: usize) -> bool {
+        let spent = media.unpacked_bytes() - self.before;
+        let fits = spent + bytes as u64 <= MAX_UNPACKED_PER_PUMP;
+        let alone = self.clips == 0 && bytes as u64 > MAX_UNPACKED_PER_PUMP;
+        self.clips < MAX_LAZY_CLIPS_PER_PUMP && (fits || alone)
+    }
 }
 
 #[must_use]

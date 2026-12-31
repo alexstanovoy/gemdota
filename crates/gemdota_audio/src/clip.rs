@@ -98,24 +98,27 @@ impl Clip {
         sound: &Sound<'_>,
         budget: &mut Budget,
     ) -> Result<Self, AudioError> {
-        let mut clip = self;
-        if let Some(start) = sound.loop_start() {
-            let end = match sound.loop_end() {
-                Some(end) => end
-                    .checked_add(1)
-                    .ok_or(AudioError::InvalidFormat("loop end overflow"))?,
-                None => clip.frames(),
-            };
-            clip = clip
-                .with_loop(start..end)
-                .map_err(AudioError::InvalidFormat)?;
-        }
+        let mut clip = self.looped(sound)?;
         let lips =
             Lipsync::parse(bytes, budget).map_err(|e| AudioError::Resource(e.to_string()))?;
         if !lips.is_empty() {
             clip.lips = Some(Arc::new(lips));
         }
         Ok(clip)
+    }
+    /// The same clip with the loop that its resource names, if there is one.
+    pub(crate) fn looped(self, sound: &Sound<'_>) -> Result<Self, AudioError> {
+        let Some(start) = sound.loop_start() else {
+            return Ok(self);
+        };
+        let end = match sound.loop_end() {
+            Some(end) => end
+                .checked_add(1)
+                .ok_or(AudioError::InvalidFormat("loop end overflow"))?,
+            None => self.frames(),
+        };
+        self.with_loop(start..end)
+            .map_err(AudioError::InvalidFormat)
     }
     /// All ranges are in source frames and exclude their end.
     pub fn with_loop(mut self, range: Range<u32>) -> Result<Self, &'static str> {
@@ -221,6 +224,8 @@ pub struct Media {
     pub(crate) encoded: usize,
     pub(crate) limit: usize,
     pub(crate) used: usize,
+    /// Bytes of samples that were ever unpacked here.
+    pub(crate) unpacked: u64,
 }
 impl Media {
     pub fn new(limit_bytes: usize) -> Self {
@@ -234,6 +239,7 @@ impl Media {
             encoded_limit,
             limit: limit_bytes,
             used: 0,
+            unpacked: 0,
         }
     }
     pub fn pcm_bytes(&self) -> usize {
@@ -292,7 +298,7 @@ impl Media {
     fn release(&mut self, id: crate::ClipId, clip: &Clip) {
         if let Some(stream) = self.streams.remove(&id) {
             self.encoded -= stream.encoded;
-            self.used -= size_of_val(&*stream.pcm);
+            self.used -= stream.pcm_bytes();
         }
         self.used -= size_of_val(clip.samples());
     }

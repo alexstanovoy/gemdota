@@ -1,5 +1,16 @@
 use thiserror::Error;
 
+/// What clips at hand share, and may run out of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum Room {
+    #[error("another streaming decoder")]
+    Streams,
+    #[error("the samples of a clip")]
+    Samples,
+    #[error("a compressed clip")]
+    Encoded,
+}
+
 /// Typed errors produced when cooking, encoding, decoding, validating, or streaming audio assets.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum AudioError {
@@ -25,8 +36,9 @@ pub enum AudioError {
     UnsupportedFormat(&'static str),
     #[error("duplicate clip registration")]
     DuplicateClip,
-    #[error("{0}")]
-    BudgetExceeded(&'static str),
+    /// All of it is in use. The clip fits once something else goes.
+    #[error("no room left for {0}")]
+    NoRoom(Room),
     #[error("{0}")]
     Validation(String),
 }

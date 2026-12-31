@@ -468,6 +468,32 @@ impl AudioEngine {
         })
     }
 
+    /// There is no room for `clip` yet, so what waits for it goes on waiting. But whatever would be
+    /// over by now, by the length that `outline` tells, is not heard any more, and its speaker is
+    /// free again.
+    pub fn expire_waiting(&mut self, clip: ClipId, outline: &Clip) {
+        if outline.frames() == 0 {
+            return;
+        }
+        let outline = Arc::new(outline.clone());
+        let mut over = Vec::new();
+        for (index, pending) in self.pending.iter().enumerate() {
+            let voice = pending.prepared.as_ref().and_then(|p| p.0.voice.as_ref());
+            let Some((voice, due)) = voice.zip(pending.job.due) else {
+                continue;
+            };
+            let skipped = self.now.0.saturating_sub(due.0);
+            let playing = || self.prepare(&pending.job, VoiceId(0), voice, &outline, skipped);
+            if pending.waiting == Some(clip) && playing().is_none() {
+                over.push(index);
+            }
+        }
+        for index in over.into_iter().rev() {
+            let pending = self.pending.remove(index);
+            self.report(&pending.job, Decision::Expired);
+        }
+    }
+
     /// Do what a sound that `began` then does to others.
     fn effects(
         &mut self,
