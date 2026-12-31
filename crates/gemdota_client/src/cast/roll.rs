@@ -143,6 +143,23 @@ mod tests {
         assert!(turns[0].dot(turns[1]) >= 0.0);
     }
 
+    /// Of a way without an end only every other spot is kept, over and over.
+    #[test]
+    fn a_ball_on_a_winding_way_is_turned_much_the_same_by_fewer_spots() {
+        let spot = |tick: u16| {
+            let turned = f32::from(tick) / 90.0;
+            at(Quat::from_rotation_z(turned) * Vec3::X * 1_600.0)
+        };
+        let turn = |every: usize| {
+            let way: Vec<_> = (0..=960).step_by(every).map(spot).collect();
+            Rolled::along(&way, RADIUS).expect("a way").turn
+        };
+        for every in [2, 4, 8] {
+            let apart = turn(every).angle_between(turn(1)).to_degrees();
+            assert!(apart < 5.0, "every {every}: {apart}");
+        }
+    }
+
     #[test]
     fn a_ball_that_has_not_moved_is_turned_as_it_faces() {
         let still = place(Vec3::X, 1 << 13);

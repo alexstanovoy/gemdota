@@ -2,7 +2,8 @@ use super::*;
 use crate::world::tests::test_unit;
 use alloc::vec;
 use dotaoss_proto::{
-    AbilityId, Angle, Fixed, ForcedPhase, ForcedView, SlotId, Team, Tick, Ticks, UnitKind,
+    AbilityId, ActionPhase, Angle, Beat, CooldownView, Fixed, ForcedPhase, ForcedView, SlotId,
+    Team, Tick, Ticks, UnitActionView, UnitKind,
 };
 
 const TICK_MICROS: i64 = 100_000;
@@ -178,12 +179,19 @@ fn the_way_of_a_unit_begins_once_it_is_up_and_goes_on_as_it_moves() {
 }
 
 #[test]
-fn a_way_without_an_end_leaves_out_how_it_began() {
+fn a_way_without_an_end_is_told_from_where_it_began_with_ever_fewer_spots() {
     let last = MAX_WAY as i32 * 3;
     let ticks: Vec<_> = (0..=last).map(|x| (x, true)).collect();
     let way = way(&ticks);
     assert!(way.len() <= MAX_WAY);
-    assert_eq!(way.last().map(|&(x, _)| x), Some(last));
+    let ends = [way.first(), way.last()].map(|spot| spot.map(|&(x, _)| x));
+    assert_eq!(ends, [Some(0), Some(last)]);
+    let steps: Vec<_> = way
+        .windows(2)
+        .map(|spots| spots[1].0 - spots[0].0)
+        .collect();
+    assert!(steps.is_sorted_by(|old, new| old >= new), "{steps:?}");
+    assert!(steps[0] <= 32, "no part of it is left out: {steps:?}");
 }
 
 #[test]
@@ -336,4 +344,41 @@ fn a_moment_is_kept_for_two_seconds() {
         own.len()
     };
     assert_eq!([after(20), after(21)], [1, 0]);
+}
+
+/// Every frame holds on to what was known on its tick.
+#[test]
+fn a_tick_on_which_nothing_happens_copies_nothing() {
+    let view = |tick, x| {
+        let mut unit = UnitView {
+            effects: vec![effect(1, None, Some([tick, 90]))],
+            ..unit(1)
+        };
+        unit.pos.x = Fixed { raw: x };
+        WorldView {
+            tick: Tick::new(tick),
+            units: vec![unit],
+            ..WorldView::default()
+        }
+    };
+    let rate = TickRate::new(10).expect("a rate");
+    let mut moments = Moments::default();
+    let mut step = |[before, now]: [(u32, i32); 2], events: &[EventKind]| {
+        let last = moments.clone();
+        let [before, view] = [before, now].map(|(tick, x)| view(tick, x));
+        let at = i64::from(now.0) * TICK_MICROS;
+        moments.record(Some(&before), &view, events, at, rate);
+        moments.follow(&view, |_| true);
+        [
+            Arc::ptr_eq(&last.log, &moments.log),
+            Arc::ptr_eq(&last.ways, &moments.ways),
+        ]
+    };
+    assert_eq!(step([(0, 5), (1, 5)], &[]), [true, false], "it is up");
+    assert_eq!(step([(1, 5), (2, 5)], &[]), [true, true]);
+    assert_eq!(step([(2, 5), (3, 5)], &[cast(1)]), [false, true]);
+    assert_eq!(step([(3, 5), (4, 6)], &[]), [true, false], "it moves");
+    assert_eq!(step([(4, 6), (23, 6)], &[]), [true, true]);
+    let forgets = step([(23, 6), (24, 6)], &[]);
+    assert_eq!(forgets, [false, true], "the cast is two seconds ago");
 }

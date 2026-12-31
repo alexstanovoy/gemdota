@@ -404,7 +404,7 @@ struct Record {
     sights: Arc<Sights>,
     recent_casts: Arc<RecentCasts>,
     unit_lifts: Arc<UnitLifts>,
-    moments: Arc<Moments>,
+    moments: Moments,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -433,7 +433,7 @@ pub struct World {
     sights: Arc<Sights>,
     recent_casts: Arc<RecentCasts>,
     unit_lifts: Arc<UnitLifts>,
-    moments: Arc<Moments>,
+    moments: Moments,
     visual_lifts: Arc<[(EffectId, i32, LiftProfile)]>,
     latches: Arc<latch::LatchTable>,
     playout: Playout,
@@ -477,7 +477,7 @@ impl World {
             sights: Arc::default(),
             recent_casts: Arc::default(),
             unit_lifts: Arc::default(),
-            moments: Arc::default(),
+            moments: Moments::default(),
             visual_lifts: parse_visual_lifts().into(),
             latches: Arc::new(latch::LatchTable::parse()),
             playout,
@@ -563,7 +563,7 @@ impl World {
         self.records.clear();
         self.visible_since.clear();
         self.recent_casts = Arc::default();
-        self.moments = Arc::default();
+        self.moments = Moments::default();
         self.unit_lifts = Arc::default();
         Ok(())
     }
@@ -778,9 +778,9 @@ impl World {
             );
         }
         let before = self.records.back().map(|record| &*record.view);
-        let moments = Arc::make_mut(&mut self.moments);
-        moments.record(before, &view, events, now_us, self.rate);
-        moments.follow(&view, |unit| {
+        self.moments
+            .record(before, &view, events, now_us, self.rate);
+        self.moments.follow(&view, |unit| {
             self.unit_lifts.is_all_up(unit, &self.visual_lifts)
         });
         self.bosses.record(view.game_tick(pregame).index(), events);
@@ -846,7 +846,7 @@ impl World {
             sights: Arc::clone(&self.sights),
             recent_casts: Arc::clone(&self.recent_casts),
             unit_lifts: Arc::clone(&self.unit_lifts),
-            moments: Arc::clone(&self.moments),
+            moments: self.moments.clone(),
             playout,
             sequence,
             view,
