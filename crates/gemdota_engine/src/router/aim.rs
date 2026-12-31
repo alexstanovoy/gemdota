@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{input::item_at, values::Growth};
 use alloc::{vec, vec::Vec};
-use dotaoss_core::{AoeBonus, Dec, clamp_to_map, item_def};
-use dotaoss_proto::{EntityId, Fixed, Inflictor};
+use dotaoss_core::{AoeBonus, Dec, OBSERVER_WARDS, SENTRY_WARDS, clamp_to_map, item_def};
+use dotaoss_proto::{EntityId, Fixed, Inflictor, ItemId, ItemView};
 
 /// A drag that aims a cast, from the press on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +210,16 @@ pub(super) fn along(way: Vec2, length: i32) -> Vec2 {
     }
 }
 
+/// The item whose circle is shown for one: for a dispenser, that of the ward that is next.
+fn put_down(item: &ItemView) -> ItemId {
+    let wards = match item.dispenser {
+        Some(held) if held.sentry_active => &SENTRY_WARDS,
+        Some(_) => &OBSERVER_WARDS,
+        None => return item.id,
+    };
+    wards[0].source_item()
+}
+
 impl InputRouter {
     /// What the cast that waits for its aim would cover with the cursor of `ray`.
     #[must_use]
@@ -247,10 +257,11 @@ impl InputRouter {
             }
             CastSlot::Item(slot) => {
                 let item = item_at(actor, binding.seat, slot)?;
-                let data = item_def(item.id)?;
+                let id = put_down(&item);
+                let data = item_def(id)?;
                 (
                     data.key,
-                    Inflictor::Item(item.id),
+                    Inflictor::Item(id),
                     Some(item.level.max(1)),
                     item.range().unwrap_or_default(),
                 )

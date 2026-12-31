@@ -57,7 +57,6 @@ area	item_meteor_hammer	$impact_radius
 area	item_roshans_banner	$radius
 area	item_seeds_of_serenity	$radius
 area	item_starforge	$impact_radius
-area	item_ward_dispenser	$true_sight_range
 area	item_ward_observer	$vision_range_tooltip
 area	item_ward_sentry	$true_sight_range
 area	juggernaut_healing_ward	$healing_ward_aura_radius
@@ -200,6 +199,7 @@ none	furion_teleportation	The client draws nothing for it at all.
 none	grimstroke_dark_artistry	The client draws its range alone until a drag bends its way.
 none	item_disperser	The client draws its range alone: it goes to one unit.
 none	item_essence_distiller	The client draws nothing for it at all.
+none	item_ward_dispenser	The client draws the circle of the ward that is next in it, which has a row of its own.
 none	meepo_poof	The client draws its range alone, with every upgrade.
 none	ogre_magi_ignite	The client draws its range alone, with every upgrade.
 none	phoenix_icarus_dive	The client draws its range alone, with every upgrade.

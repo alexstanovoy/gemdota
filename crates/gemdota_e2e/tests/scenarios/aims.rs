@@ -7,7 +7,7 @@ use super::{
     looks::looks_pack_dir,
     screen::{Screen, at},
 };
-use dotaoss_proto::{Cheat, HeroId, Vec2};
+use dotaoss_proto::{Cheat, HeroId, ItemSlot, Vec2};
 use gemdota_engine::api::{Action, Gesture};
 use gemdota_present::Modifiers;
 use gemdota_testkit::{
@@ -622,8 +622,9 @@ fn carried_gleipnir_aim_circle_matches_strike_radius_without_double_bonus() {
 
 /// How much its splash covers around whoever the spell is aimed at.
 const FINGER_SPLASH: f32 = 325.0;
-/// How far a pair of wards lets one see what is unseen.
-const DISPENSER_REACH: f32 = 1050.0;
+/// How far an Observer Ward sees, and how far a Sentry Ward sees what is unseen.
+const OBSERVER_REACH: f32 = 1600.0;
+const SENTRY_REACH: f32 = 1050.0;
 
 #[test]
 fn a_spell_that_splashes_shows_its_circle_around_whom_it_is_aimed_at() {
@@ -665,7 +666,7 @@ fn a_spell_that_splashes_shows_its_circle_around_whom_it_is_aimed_at() {
 }
 
 #[test]
-fn a_pair_of_wards_shows_how_far_a_sentry_sees() {
+fn a_pair_of_wards_shows_how_far_the_one_that_is_next_sees() {
     let _gpu = gpu_permit();
     let mut screen = demo_of("npc_dota_hero_lion");
     for key in ["item_ward_observer", "item_ward_sentry"] {
@@ -673,23 +674,30 @@ fn a_pair_of_wards_shows_how_far_a_sentry_sees() {
         screen.act(Action::Setup(Cheat::Item { item }));
     }
     let [_, caster] = aim_places();
-    let center = caster + Vec2::from_ints(300, 0);
-    let aimed = aim_key_pair(&mut screen, "KeyZ", center);
-    press(&mut screen, "KeyZ");
-    screen.save("aim_item_ward_dispenser");
-    // Trees and the panel of the demo stand over the rest of it.
-    let angles = [352.0, 344.0, 336.0];
-    let ring = eclipse_ring_matches(&screen, &aimed, center, DISPENSER_REACH, &angles, true);
-    let beyond = eclipse_ring_matches(
-        &screen,
-        &aimed,
-        center,
-        DISPENSER_REACH + 120.0,
-        &angles,
-        false,
-    );
+    let center = caster + Vec2::from_ints(-450, 0);
+    // Trees and the panel of the demo stand over the rest of both.
+    let [far, near] = [[8.0, 16.0, 24.0], [352.0, 344.0, 336.0]];
+    let [observer, sentry] = ["observer", "sentry"].map(|kind| {
+        let aimed = aim_key_pair(&mut screen, "KeyZ", center);
+        press(&mut screen, "KeyZ");
+        screen.save(&format!("aim_item_ward_dispenser_{kind}"));
+        press(&mut screen, "Escape");
+        screen.act(Action::SwitchWard(ItemSlot::of::<0>()));
+        aimed
+    });
+    let ring = |aimed, reach, angles: [f32; 3], present| {
+        eclipse_ring_matches(&screen, aimed, center, reach, &angles, present)
+    };
+    // The larger ring has fainter ones within it, one of them where the smaller would be.
     expect(
-        (ring, beyond),
-        Expected::contract("a ring at the reach of a sentry", (true, true)),
+        [
+            ring(&observer, OBSERVER_REACH, far, true),
+            ring(&sentry, OBSERVER_REACH, far, false),
+            ring(&sentry, SENTRY_REACH, near, true),
+        ],
+        Expected::contract(
+            "a ring at 1600 for an Observer Ward, and none there but one at 1050 for a Sentry Ward",
+            [true; 3],
+        ),
     );
 }

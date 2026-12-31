@@ -4,8 +4,8 @@ use dotaoss_proto::{
     RejectReason, SlotId, Target, Team, Ticks, UnitView, Vec2, WorldView,
 };
 use gemdota_engine::api::{
-    AbilityKeybind, Action, Camera, CastPreferences, CastSlot, Chord, ClientApp, Duration, Hotkey,
-    Input, InputError, InputRouter, Instant, KeyRoute, Keys,
+    AbilityKeybind, Action, AimShape, Camera, CastPreferences, CastSlot, Chord, ClientApp,
+    Duration, Hotkey, Input, InputError, InputRouter, Instant, KeyRoute, Keys,
 };
 use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
 use gemdota_testkit::{Expected, Server, expect};
@@ -570,6 +570,40 @@ fn a_ward_dispenser_switches_on_a_double_tap_even_when_the_first_kind_is_out() {
                 Told::Given(Order::SwitchWard { slot }),
                 Told::Given(Order::SwitchWard { slot }),
             ],
+        ),
+    );
+}
+
+#[test]
+fn a_ward_dispenser_covers_what_the_ward_that_is_next_will_see() {
+    let slot = ItemSlot::of::<4>();
+    let [first, second] = [false, true].map(|sentry_active| {
+        let mut bench = Bench::new();
+        let mut wards = item("ward_dispenser");
+        wards.dispenser = Some(DispenserView {
+            observers: 1,
+            sentries: 1,
+            sentry_active,
+        });
+        bench.put(slot, wards);
+        let _ = bench.press("B");
+        let at = bench.hero_mut().pos;
+        let camera = super::super::input::overhead(at);
+        let snap = bench.app.snapshot(bench.at);
+        let frame = snap.frame.as_ref().expect("a match in view");
+        let ray = frame.picker(&camera, [960, 540], Fixed::from_int(512));
+        let aims = bench.router.cast_aims(&ray.expect("a ray to the ground"));
+        let radii = aims.into_iter().map(|aim| match aim.shape {
+            AimShape::Area { radius, .. } => radius,
+            other => panic!("not a circle: {other:?}"),
+        });
+        radii.collect::<Vec<_>>()
+    });
+    expect(
+        [first, second],
+        Expected::contract(
+            "how far an Observer Ward sees, and how far a Sentry Ward sees the unseen",
+            [vec![1600], vec![1050]],
         ),
     );
 }
