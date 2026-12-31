@@ -27,16 +27,16 @@ pub struct Duel {
     pub lina: EntityId,
 }
 
-/// Both seats of the duel while it is played.
-struct Play {
-    left: Seat,
-    right: Seat,
-    told: Vec<(u32, EventKind)>,
+/// Both seats of a duel while it is played.
+pub struct Play {
+    pub left: Seat,
+    pub right: Seat,
+    pub told: Vec<(u32, EventKind)>,
     chapters: Vec<(&'static str, u32)>,
 }
 
 impl Play {
-    fn begin(server: &Server) -> Self {
+    pub fn begin(server: &Server) -> Self {
         let mut left = server.connect("left");
         left.record_network();
         left.until("seated", |app| app.lobby().slot == Some(SlotId::of::<0>()));
@@ -63,7 +63,7 @@ impl Play {
         }
     }
 
-    fn steps(&mut self, count: usize) {
+    pub fn steps(&mut self, count: usize) {
         for _ in 0..count {
             let told = &mut self.told;
             Seat::step_observing(&mut self.left, &mut self.right, |tick| {
@@ -77,11 +77,11 @@ impl Play {
         self.chapters.push((name, tick));
     }
 
-    fn left(&mut self, action: Action) {
+    pub fn left(&mut self, action: Action) {
         Self::give(&mut self.left, &self.chapters, action);
     }
 
-    fn right(&mut self, action: Action) {
+    pub fn right(&mut self, action: Action) {
         Self::give(&mut self.right, &self.chapters, action);
     }
 
@@ -102,14 +102,14 @@ impl Play {
         Target::Unit(Self::unit(&mut self.left, wanted).id)
     }
 
-    fn unit(seat: &mut Seat, wanted: impl Fn(&UnitView) -> bool) -> UnitView {
+    pub fn unit(seat: &mut Seat, wanted: impl Fn(&UnitView) -> bool) -> UnitView {
         let view = seat.frame().snapshot().clone();
         let found = view.units.into_iter().find(|unit| wanted(unit));
         found.expect("the unit the script needs is in sight")
     }
 }
 
-fn set(cheat: Cheat) -> Action {
+pub fn set(cheat: Cheat) -> Action {
     Action::Setup(cheat)
 }
 
@@ -131,7 +131,7 @@ fn buy(seat: &mut Seat, item: ItemId) {
 }
 
 /// The outermost tower of the middle lane.
-fn middle(team: Team) -> impl Fn(&UnitView) -> bool {
+pub fn middle(team: Team) -> impl Fn(&UnitView) -> bool {
     let tower = match team {
         Team::Radiant => "npc_dota_goodguys_tower1_mid",
         _ => "npc_dota_badguys_tower1_mid",

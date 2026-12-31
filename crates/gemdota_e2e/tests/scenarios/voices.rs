@@ -3,7 +3,7 @@
 use super::audio::spoken;
 use dotaoss_proto::{
     AbilityId, DamageKind, EffectId, EffectView, EntityId, EventKind, Fixed, HeroId, Inflictor,
-    Kit, PlayerView, RulePreset, SlotId, Team, Tick, Ticks, UnitView, Vec2, WorldView,
+    PlayerView, RulePreset, SlotId, Team, Tick, Ticks, UnitView, Vec2, WorldView,
 };
 use gemdota_audio::{
     Action, Audience, Catalog, Clip, Cooker, Epoch, Error, Listener, Media, Perspective, Point,
@@ -454,48 +454,6 @@ fn a_hero_with_a_line_for_the_level_it_reaches_says_that() {
                 owned(&["tidehunter_LevelUpIsLevel_6IsNotShark"]),
                 owned(&["tidehunter_LevelUp"]),
             ],
-        ),
-    );
-}
-
-#[test]
-fn a_hero_that_will_stand_up_again_has_other_last_words_for_its_own_side_alone() {
-    // The hero that falls is on the side of the player or against it, and comes back by itself or
-    // does not.
-    let last_words = |fallen: usize, reincarnating: bool| {
-        let mut stage = Stage::with(&[AXE, AXE], 60);
-        stage.speech.clear();
-        let blow = stage.fell(1 - fallen, fallen, None);
-        let kit = Kit {
-            reincarnating,
-            abilities: Vec::new(),
-            items: Vec::new(),
-            town_portal: None,
-            sellable_slots: 0,
-            neutral: None,
-            max_hp: 1000,
-            max_mana: 1000,
-            recap: None,
-        };
-        let own = &mut stage.view.players[PLAYER].own;
-        let own = own.as_mut().expect("what the player is told of their seat");
-        own.kit = (fallen == PLAYER).then_some(kit);
-        stage.view.players[1].own = None;
-        stage.tell(blow).unwrap();
-        stage.tell([]).unwrap();
-        let mut rules = stage.rules(fallen);
-        rules.retain(|rule| rule.contains("_Death"));
-        rules
-    };
-    expect(
-        [
-            last_words(PLAYER, true),
-            last_words(PLAYER, false),
-            last_words(1, true),
-        ],
-        Expected::contract(
-            "nobody is told that an enemy will be back",
-            ["axe_DeathIsReincarnating", "axe_Death", "axe_Death"].map(|rule| owned(&[rule])),
         ),
     );
 }

@@ -16,6 +16,7 @@ mod scenarios {
     mod audio_casts;
     mod audio_draft;
     mod audio_effects;
+    mod audio_last_words;
     mod audio_loops;
     mod audio_sessions;
     mod audio_stages;

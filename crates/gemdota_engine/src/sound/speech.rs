@@ -41,7 +41,7 @@ struct Moment {
     first_blood: bool,
     /// How many heroes the speaker has just felled in quick succession.
     kills: Option<u32>,
-    /// Whether a hero that falls will stand up again by itself. Only its own side knows.
+    /// Whether a hero that falls will stand up again by itself.
     reincarnating: Option<bool>,
 }
 
@@ -262,6 +262,9 @@ impl Soundtrack {
             }
             self.line(&stage, &fact)?;
         }
+        for &hero in &digest.laid_down {
+            self.lie_down(&stage, now, hero)?;
+        }
         self.greet(&stage, now)?;
         if context.is_hero_demo() {
             // Stock calls for no cry in a custom game, which a demo is.
@@ -359,7 +362,7 @@ impl Soundtrack {
             }),
             EventKind::Damaged { amount, .. } if *amount > 0 => sub
                 .on
-                .filter(|t| !stage.digest.fallen.contains(t))
+                .filter(|t| !stage.digest.fallen.contains(t) && !stage.digest.laid_down.contains(t))
                 .map_or(Ok(()), |t| self.voice(stage, id, t, now, V::Pain)),
             EventKind::ItemBought { slot, .. } if Some(*slot) == self.seat() => {
                 let Some((hero, Inflictor::Item(item))) = sub.by.zip(sub.of) else {
@@ -383,14 +386,14 @@ impl Soundtrack {
         fallen: EntityId,
         by: Option<EntityId>,
     ) -> Result<(), Error> {
-        let blow = stage.digest.blows.get(&fallen).copied().flatten();
         let fatal = Moment {
             target: self.about(stage, by),
-            weapon: blow.and_then(weapon),
+            weapon: stage.weapon(fallen),
             ..now
         };
+        // The server tells of no death that will be undone.
         let last_words = Moment {
-            reincarnating: self.reincarnates(stage, fallen),
+            reincarnating: Some(false),
             ..fatal
         };
         self.voice(stage, occurrence, fallen, last_words, VoiceEvent::Death)?;
@@ -408,11 +411,16 @@ impl Soundtrack {
         self.voice(stage, occurrence, killer, felled, VoiceEvent::Kill)
     }
 
-    /// Whether a hero that fell will stand up again by itself, as far as the viewer is told.
-    fn reincarnates(&self, stage: &Scene<'_>, fallen: EntityId) -> Option<bool> {
-        let (seat, _) = self.scene.seat_of(stage.view, fallen)?;
-        let own = stage.view.player(seat)?.own.as_ref()?;
-        Some(own.kit.as_ref()?.reincarnating)
+    /// What a hero has to say as it falls and will stand up again by itself.
+    fn lie_down(&mut self, stage: &Scene<'_>, now: i64, hero: EntityId) -> Result<(), Error> {
+        let moment = Moment {
+            seconds: now.div_euclid(i64::from(self.hz.get())),
+            weapon: stage.weapon(hero),
+            reincarnating: Some(true),
+            ..Moment::default()
+        };
+        let occurrence = change(stage.view.tick, hero.index());
+        self.voice(stage, occurrence, hero, moment, VoiceEvent::Death)
     }
 
     /// The moment of a spell or an item, which may be cast on a unit.
@@ -483,6 +491,18 @@ struct Scene<'a> {
     digest: &'a Digest,
     base: Request,
     attachment: u16,
+}
+
+impl Scene<'_> {
+    /// The ability or the item that dealt the last blow of this tick to a unit.
+    fn weapon(&self, struck: EntityId) -> Option<&'static str> {
+        self.digest
+            .blows
+            .get(&struck)
+            .copied()
+            .flatten()
+            .and_then(weapon)
+    }
 }
 
 /// Whole seconds of game time at a fact.

@@ -296,6 +296,12 @@ struct Standing {
     kills: u16,
     deaths: u16,
     fallen: bool,
+    /// Whether its hero lies where it fell and will stand up again by itself.
+    reincarnating: bool,
+}
+
+fn is_reincarnating(player: &PlayerView) -> bool {
+    player.kit().is_some_and(|kit| kit.reincarnating)
 }
 
 /// The heroes whose lines depend on an effect they bear: the fact that the stock rules ask for, and
@@ -496,6 +502,19 @@ impl Scene {
         alone.then_some((scorer.slot, scorer.team))
     }
 
+    /// The heroes that fell since the last tick and will stand up again by themselves, and where each
+    /// was seen last. No fact tells of such a fall, and only its own side is told that it will be back.
+    fn laid_down(&self, view: &WorldView) -> impl Iterator<Item = (EntityId, Vec2)> {
+        let falls = view.players.iter().filter(|p| {
+            let stood = self
+                .board
+                .get(&p.slot)
+                .is_some_and(|seat| !seat.reincarnating);
+            stood && is_reincarnating(p)
+        });
+        falls.filter_map(|p| Some((p.unit?, self.before(p.unit?)?.at)))
+    }
+
     /// Whether the fallen hero of a seat stands again since the last tick, seen or not.
     pub fn rose(&self, view: &WorldView, slot: SlotId) -> bool {
         let fallen = self.board.get(&slot).is_some_and(|seat| seat.fallen);
@@ -551,6 +570,7 @@ impl Scene {
             kills: p.kills,
             deaths: p.deaths,
             fallen: !p.respawn_left.is_zero(),
+            reincarnating: is_reincarnating(p),
         };
         let board = view.players.iter().map(|p| (p.slot, standing(p)));
         self.board = board.collect();
@@ -569,6 +589,8 @@ pub(super) struct Digest {
     /// Where a dying body was seen.
     pub poses: BTreeMap<EntityId, Vec2>,
     pub fallen: BTreeSet<EntityId>,
+    /// Heroes that fell and will stand up again by themselves.
+    pub laid_down: BTreeSet<EntityId>,
     /// The ability or item that dealt the last blow to each unit that was hurt, none for an attack.
     pub blows: BTreeMap<EntityId, Option<Inflictor>>,
     /// The seats that lost their hero, by its body.
@@ -695,6 +717,10 @@ impl Digest {
             {
                 out.launched.insert(inflictor);
             }
+        }
+        for (hero, at) in scene.laid_down(view) {
+            out.laid_down.insert(hero);
+            out.poses.insert(hero, at);
         }
         out.heroes = scene.casualties(view, &falls);
         out
