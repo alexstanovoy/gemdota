@@ -237,7 +237,7 @@ impl Client {
             return None;
         };
         let snap = self.session.snapshot(at);
-        let unit = snap.frame.as_ref()?.unit(snap.selected_unit?)?;
+        let unit = snap.frame.as_ref()?.unit(snap.squad.active()?)?;
         let unit = unit.observation();
         let order = match *action {
             Action::Learn(_) | Action::LearnTalent(_) | Action::LearnAttributeBonus => {

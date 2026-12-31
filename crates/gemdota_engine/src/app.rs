@@ -1324,15 +1324,10 @@ impl<S: SessionPort> ClientApp<S> {
                 if self.outbox.len() + routed_orders.len() > OUTBOX {
                     return Err(AppError::Backpressure);
                 }
-                // An order to units brings the interface back to them. A cheat or a glyph does not.
-                let is_to_units = |routed: &RoutedOrder| {
-                    matches!(routed.order, dotaoss_proto::RecordedOrder::Unit { .. })
-                };
-                if routed_orders.iter().any(is_to_units) {
-                    self.squad.come_back();
-                }
                 let outbox = &mut self.outbox;
                 for routed in routed_orders {
+                    let is_to_unit =
+                        matches!(routed.order, dotaoss_proto::RecordedOrder::Unit { .. });
                     self.session
                         .issue(routed, |outgoing| {
                             if outbox.len() >= OUTBOX {
@@ -1345,6 +1340,11 @@ impl<S: SessionPort> ClientApp<S> {
                             Ok(())
                         })
                         .map_err(AppError::Session)??;
+                    // An order that a unit takes brings the interface back to those in hand. One
+                    // that is turned down does not, and neither does a cheat or a glyph.
+                    if is_to_unit {
+                        self.squad.come_back();
+                    }
                 }
                 return Ok(());
             }

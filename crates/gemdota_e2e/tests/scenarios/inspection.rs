@@ -1,7 +1,7 @@
 //! Whom a player looks at without a say over them. The units in hand stay there meanwhile: they take
 //! the next order, and the HUD goes back to them with it. The same panels for whoever only watches.
 use super::{
-    hud_demo::wait,
+    hud_demo::{item, wait},
     hud_facts::Seated,
     hud_gameplay::{beside, find, pixel},
     hud_heroes::{self, demo_pack_dir, expect_that, panel},
@@ -10,12 +10,13 @@ use super::{
     screen::{Screen, at},
     sounds::ear::Ear,
     squads::{
-        BARE, CTRL, call_double, count, demo_of, distance, give, hand, named, own_hero, row,
-        take_all, tap,
+        BARE, CTRL, call_double, count, demo_of, distance, give, hand, looked_at, named, own_hero,
+        row, take_all, tap,
     },
 };
 use dotaoss_proto::{
-    AbilitySlot, Cheat, EntityId, HeroId, Role, SlotId, Team, UnitKind, UnitView, Vec2,
+    AbilitySlot, AbilityView, Cheat, EntityId, HeroId, Role, SlotId, StatusFlags, Target, Team,
+    UnitKind, UnitView, Vec2,
 };
 use gemdota_engine::api::{Action, AllyClick, Duration, Gesture, Input, Phase, WorldFrame};
 use gemdota_testkit::{Client, Expected, Server, expect};
@@ -315,6 +316,59 @@ fn the_key_of_the_tree_opens_none_for_a_tower_and_none_for_the_hero_after_it() {
     );
 }
 
+#[test]
+fn a_group_without_anyone_looks_at_those_in_hand_and_not_at_the_tower() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_juggernaut");
+    let own = own_hero(&screen);
+    let tower = click_on_a_tower(&mut screen);
+    let [home, away] = [own, tower].map(|unit| place_of_unit(&screen, unit));
+    let at_first = looked_at(&screen);
+    for _ in 0..2 {
+        tap(&mut screen, "Digit5", BARE);
+    }
+    wait(&mut screen, 10);
+    let seen = looked_at(&screen);
+    expect_that(
+        [home, away, at_first, seen],
+        distance(at_first, away) < 400 && distance(seen, home) < 400,
+        "the camera goes from the tower to the hero in hand",
+    );
+}
+
+/// The flags on the ground, which wait for those who are to come to them.
+fn flags(screen: &Screen) -> usize {
+    let shown = screen.presenter.effect_snapshots().into_iter();
+    let flags = shown.filter(|effect| effect.root.ends_with("/waypoint_flag.vpcf"));
+    flags.count()
+}
+
+/// The hero stays where it is, and would have its flag taken down at once.
+#[test]
+fn a_flag_put_up_while_a_tower_is_looked_at_waits_for_those_in_hand() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_meepo");
+    let own = own_hero(&screen);
+    let mut clones = named(&screen, "meepo");
+    clones.retain(|&id| id != own);
+    let home = place_of_unit(&screen, own);
+    look_at(&mut screen, clones[0]);
+    screen.act(Action::Move(beside(home, 3_000)));
+    let (tower, _) = find(&screen, is_enemy_tower).expect("a tower of the enemy");
+    look_at(&mut screen, tower);
+    let stamp = with_frame(&screen, |frame| frame.presented());
+    let later = Action::Move(beside(home, 300));
+    give(&mut screen, Input::QueueOrder(stamp, later));
+    let seen = [20, 150].map(|frames| {
+        wait(&mut screen, frames);
+        flags(&screen)
+    });
+    expect(
+        seen,
+        Expected::contract("it stands for as long as the clone is on its way", [1, 1]),
+    );
+}
+
 /// The panels of whoever only watches: a tower, one hero and the other, each with its own name, and
 /// the talents of the one that is looked at.
 fn expect_to_watch_each(screen: &mut Screen, what: &'static str) {
@@ -458,19 +512,49 @@ fn another_hero_of_the_player_has_no_rows_of_the_bodies_of_the_one_before() {
 }
 
 #[test]
-fn a_spell_that_is_not_ready_says_so_while_a_tower_is_looked_at() {
+fn what_is_not_ready_says_so_while_a_tower_is_looked_at_and_leaves_it_looked_at() {
     let _gpu = super::gpu_permit();
     let mut screen = hud_heroes::demo_of(HeroId::AXE);
     screen.act(Action::Setup(Cheat::Levels { count: 5 }));
     screen.act(Action::Learn(AbilitySlot::of::<0>()));
-    press_key(&mut screen, "KeyQ", 30);
+    screen.act(Action::Setup(Cheat::Item {
+        item: item("item_phase_boots"),
+    }));
+    for key in ["KeyQ", "KeyZ"] {
+        press_key(&mut screen, key, 30);
+    }
+    let own = own_hero(&screen);
     let (tower, _) = find(&screen, is_enemy_tower).expect("a tower of the enemy");
     look_at(&mut screen, tower);
     screen.hand(Gesture::Move, [960, 500]);
     let before = at_cursor(&screen);
+    let looked_at = |screen: &Screen| (hand(screen).1, name(screen));
+    let at_first = looked_at(&screen);
+    expect(
+        at_first.0,
+        Expected::contract("the tower is looked at", Some(tower)),
+    );
     expect_refused(&mut screen, "KeyQ", "OnCooldown");
+    wait(&mut screen, 10);
     screen.save("inspected_tower_and_not_ready");
     let left = at_cursor(&screen);
+    let after_spell = looked_at(&screen);
+    expect_refused(&mut screen, "KeyZ", "OnCooldown");
+    wait(&mut screen, 10);
+    expect(
+        [after_spell, looked_at(&screen)],
+        Expected::contract(
+            "neither a spell nor an item that is turned down takes the HUD off the tower",
+            [at_first.clone(), at_first],
+        ),
+    );
+    // One that is carried out does.
+    tap(&mut screen, "KeyS", BARE);
+    wait(&mut screen, 10);
+    expect(
+        hand(&screen).1,
+        Expected::contract("an order that is given goes back to the hand", Some(own)),
+    );
     let seconds = left.as_deref().and_then(|left| left.parse::<f32>().ok());
     expect_that(
         (&before, &left),
@@ -479,24 +563,22 @@ fn a_spell_that_is_not_ready_says_so_while_a_tower_is_looked_at() {
     );
 }
 
-#[test]
-fn whoever_obeys_answers_an_order_given_while_a_tower_is_looked_at() {
+/// Whose voices are heard after an order to go, with the first unit like this looked at.
+fn voices_with(ear: &mut Ear, is_one: impl Fn(&UnitView) -> bool) -> Vec<String> {
     /// The role that the engine knows a voice by.
     const SPEECH: u16 = 13;
-    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
-    // The greeting is over.
-    ear.seconds(12);
     let at = ear.now();
-    let tower = {
+    let look = {
         let seen = ear.client.match_snapshot(at);
         let frame = seen.frame.as_ref().expect("a match is on");
         let mut units = frame.units();
-        let tower = units.find(|unit| is_enemy_tower(unit.observation()));
-        let tower = tower.expect("a tower of the enemy").observation().id;
-        Input::Select(frame.presented(), tower)
+        let unit = units.find(|unit| is_one(unit.observation()));
+        let unit = unit.expect("the unit is in sight").observation().id;
+        Input::Select(frame.presented(), unit)
     };
-    ear.client.input(at, tower).expect("look at the tower");
-    ear.frames(5);
+    ear.client.input(at, look).expect("look at the unit");
+    // A hero that is looked at may say so.
+    ear.seconds(4);
     ear.forget();
     let home = ear.hero().pos;
     ear.order(Action::Move(beside(home, -300)));
@@ -504,8 +586,54 @@ fn whoever_obeys_answers_an_order_given_while_a_tower_is_looked_at() {
     let spoken = ear.heard.iter();
     let spoken = spoken.filter(|(_, sound)| sound.key.role == SPEECH);
     let voices = spoken.map(|(_, sound)| sound.event.split('_').next().unwrap_or_default());
+    voices.map(str::to_owned).collect()
+}
+
+#[test]
+fn whoever_obeys_answers_an_order_given_while_a_tower_is_looked_at() {
+    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    // The greeting is over.
+    ear.seconds(12);
+    let voices = voices_with(&mut ear, is_enemy_tower);
     expect(
-        voices.collect::<Vec<_>>(),
-        Expected::contract("the hero in hand answers", vec!["nevermore"]),
+        voices,
+        Expected::contract("the hero in hand answers", vec!["nevermore".to_owned()]),
+    );
+}
+
+/// The settings keep the order from a hero that channels, and so the HUD stays with the enemy.
+#[test]
+fn an_enemy_who_is_looked_at_never_answers_an_order_that_a_channel_holds_back() {
+    let mut ear = Ear::in_demo(HeroId::CRYSTAL_MAIDEN);
+    ear.seconds(12);
+    ear.client
+        .choose_setting("dota_player_channels_require_stop", "1");
+    ear.cheat(Cheat::Levels { count: 29 });
+    ear.cheat(Cheat::MaxAbilities);
+    let at = beside(ear.hero().pos, 1_200);
+    ear.cheat(Cheat::CreateHero {
+        hero: HeroId::LINA,
+        enemy: true,
+        at,
+    });
+    let is_channel = |ability: &AbilityView| {
+        let key = dotaoss_core::ability_def(ability.id).map(|def| def.key);
+        key == Some("crystal_maiden_freezing_field")
+    };
+    let slot = ear.hero().abilities.iter().position(is_channel);
+    let slot = AbilitySlot::new(slot.expect("the channel") as u8).expect("a slot");
+    ear.order(Action::Cast(slot, Target::None));
+    ear.seconds(1);
+    let is_lina = |unit: &UnitView| unit.hero == Some(HeroId::LINA);
+    let voices = voices_with(&mut ear, is_lina);
+    let is_channelling = ear.hero().statuses.bits & StatusFlags::CHANNELLING != 0;
+    expect(
+        is_channelling,
+        Expected::self_check("the channel goes on after the order", true),
+    );
+    expect_that(
+        &voices,
+        voices.iter().all(|voice| voice != "lina"),
+        "the enemy says nothing",
     );
 }

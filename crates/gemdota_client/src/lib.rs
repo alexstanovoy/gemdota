@@ -4438,7 +4438,6 @@ impl Client {
             self.ordered.push(asked);
         }
         match &given {
-            // By now the interface tells of the unit that obeys, whoever was looked at before.
             Ok(()) => {
                 let spoken = given_order.and_then(|order| self.spoken(at, &order));
                 if let Some(spoken) = spoken {
@@ -4716,7 +4715,7 @@ impl Client {
         let hero = snap.authority.seat.and_then(|seat| frame?.hero(seat));
         let selected = match key {
             SelectKey::Unit(id) => Some(id),
-            SelectKey::Group(_) => snap.selected_unit,
+            SelectKey::Group(_) => snap.squad.active(),
         };
         let unit = selected.and_then(|id| frame?.unit(id));
         if let Some(place) = unit.or(hero).map(|unit| unit.position()) {
