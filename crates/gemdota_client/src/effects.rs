@@ -52,6 +52,9 @@ mod every_cue_fires;
 mod flight;
 mod missile;
 mod news;
+#[cfg(test)]
+#[path = "effects/tests/points.rs"]
+mod points;
 mod rest;
 mod view;
 mod windup;

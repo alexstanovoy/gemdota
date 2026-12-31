@@ -9,7 +9,7 @@ use super::{
 use crate::{
     cast::{ActorPoses, Cast},
     fog::FogGrid,
-    hydrate::synthetic_particle_tree,
+    hydrate::{ParticleTree, synthetic_particle_tree},
 };
 use dotaoss_core::{Behavior, TargetTeam};
 use dotaoss_proto::{
@@ -48,6 +48,15 @@ impl TableRow {
             self.parsed.system.clone(),
         )
     }
+}
+
+/// Has a stage start `tree` by a row of the table.
+pub(super) fn bind(stage: &mut EffectStage, number: u64, row: &[&str], tree: ParticleTree) {
+    let row = parse_cue_row(row).expect("a row of the table");
+    let bound = stage
+        .book
+        .insert_test_binding(number, &row.ability, row.cue, tree);
+    bound.expect("something of the match");
 }
 
 fn load_table_into_book(book: &mut Book) -> Vec<TableRow> {

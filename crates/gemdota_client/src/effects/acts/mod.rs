@@ -258,9 +258,9 @@ pub(super) struct Tie {
     /// When it is over at the latest.
     end: Option<i64>,
     pub(super) placed: bool,
-    /// Where its caster stood and which way they faced when it was put in its place. What lies on
-    /// the ground does not turn with them after.
-    stood: FxVec3,
+    /// Where its caster stood and which way they faced when it was put in its place, if they were
+    /// seen then. What lies on the ground does not turn with them after.
+    stood: Option<FxVec3>,
     faced: Quat,
     /// Set when a live ground/wall zone's geometry shifted while keeping the same `zone.id`.
     geometry_dirty: bool,
@@ -540,7 +540,7 @@ impl EffectStage {
                     cause,
                     end,
                     placed: false,
-                    stood: FxVec3::ZERO,
+                    stood: None,
                     faced: Quat::IDENTITY,
                     geometry_dirty: false,
                     wall_sample_frac: None,
@@ -1216,8 +1216,8 @@ impl Tie {
             return false;
         }
         self.tell_modifier(figures, micros);
-        if is_first && let Some(pose) = self.caster_pose(figures) {
-            (self.stood, self.faced) = pose;
+        if is_first && let Some((place, rotation)) = self.caster_pose(figures) {
+            (self.stood, self.faced) = (Some(place), rotation);
         }
         let cue = &self.entry.cue;
         let usual = self.default_place();
@@ -1232,17 +1232,10 @@ impl Tie {
             .find(|point| point.index == 0)
             .or_else(|| cue.points.iter().find(|point| point.index == 0))
             .map(|point| self.source(point));
-        let origin = explicit_origin.unwrap_or(&usual);
-        if is_first || geometry_changed {
-            let placed = self.put(CpIndex::ORIGIN, origin, points, figures, micros)
-                || self.put_where_it_stood(CpIndex::ORIGIN, origin, points)
-                || (explicit_origin.is_some()
-                    && !needs_point(origin)
-                    && (self.put(CpIndex::ORIGIN, &usual, points, figures, micros)
-                        || self.put_where_it_stood(CpIndex::ORIGIN, &usual, points)));
-            if is_first && !placed {
-                return false;
-            }
+        let is_placed = !(is_first || geometry_changed)
+            || self.place_origin([explicit_origin, Some(&usual)], points, figures, micros);
+        if is_first && !is_placed {
+            return false;
         }
         let fallback = explicit_origin
             .filter(|source| matches!(source, Source::Place(_) | Source::Ahead(_)))
@@ -1261,14 +1254,15 @@ impl Tie {
             }
             let source = self.source(point);
             let is_due = is_new || follows(source, cue.repeat.is_some());
-            if is_due
-                && !self.put(index, source, points, figures, micros)
-                && is_first
-                && !self.put_where_it_stood(index, source, points)
-                && !needs_point(source)
-            {
-                // Whom it names is out of sight: together with the rest, not across the map.
-                self.put(index, fallback, points, figures, micros);
+            if !is_due || self.put(index, source, points, figures, micros) {
+                continue;
+            }
+            // Whom it names is out of sight: together with the rest, not across the map.
+            let is_there = !is_first
+                || self.put_where_it_stood(index, source, points)
+                || !needs_point(source) && self.put(index, fallback, points, figures, micros);
+            if is_there {
+                points.set_velocity(index, FxVec3::ZERO);
             }
         }
         if is_first {
@@ -1276,6 +1270,29 @@ impl Tie {
             points.complete();
         }
         true
+    }
+
+    /// Puts the middle of it where the table has it, or else where it usually is. False if neither can
+    /// be told.
+    fn place_origin(
+        &self,
+        [told, usual]: [Option<&Source>; 2],
+        points: &mut ControlPoints,
+        figures: Figures<'_>,
+        micros: i64,
+    ) -> bool {
+        // What is on its way from nobody knows where does not stand anywhere else instead.
+        let is_bound = |told| needs_point(told) || matches!(told, Source::Flown(_));
+        let usual = usual.filter(|_| !told.is_some_and(is_bound));
+        let is_placed = [told, usual].into_iter().flatten().any(|source| {
+            self.put(CpIndex::ORIGIN, source, points, figures, micros)
+                || self.put_where_it_stood(CpIndex::ORIGIN, source, points)
+        });
+        let comes_anew = self.entry.cue.repeat.is_some();
+        if is_placed && !told.is_some_and(|told| follows(told, comes_anew)) {
+            points.set_velocity(CpIndex::ORIGIN, FxVec3::ZERO);
+        }
+        is_placed
     }
 
     /// Has the numbers told of a modifier and its bearer be those of the frame, for as long as they
@@ -1381,7 +1398,9 @@ impl Tie {
             Source::Orbit(orbit) => {
                 return self.put_orbiting(index, orbit, points, figures, micros);
             }
-            Source::Flown(flown) => self.put_flown(index, flown, points, figures, micros),
+            Source::Flown(flown) => {
+                return self.put_flown(index, flown, points, figures, micros);
+            }
             Source::Facing => {
                 let Some((_, rotation)) = self.caster_pose(figures) else {
                     return false;
@@ -1501,7 +1520,8 @@ impl Tie {
         true
     }
 
-    /// Puts a point where what the caster let go has flown to by now, over the ground there.
+    /// Puts a point where what the caster let go has flown to by now, over the ground there. False if
+    /// nobody saw where it set out or which way.
     fn put_flown(
         &self,
         index: CpIndex,
@@ -1509,15 +1529,19 @@ impl Tie {
         points: &mut ControlPoints,
         figures: Figures<'_>,
         micros: i64,
-    ) {
+    ) -> bool {
         let since = (micros - self.parties.started_at).max(0) as f32 / 1_000_000.0;
         let aimed = self.parties.way.and_then(FxVec3::try_normalize);
-        let way = aimed.unwrap_or(self.faced * FxVec3::X);
+        let faced = self.stood.map(|_| self.faced * FxVec3::X);
+        let (Some(from), Some(way)) = (self.stood.or(self.parties.left), aimed.or(faced)) else {
+            return false;
+        };
         let speed = self.amount(&flown.speed).unwrap_or(0.0);
-        let place = self.stood + way * speed * since;
+        let place = from + way * speed * since;
         let height = figures.ground_under(place) + flown.lift;
         let facing = super::turn_about(FxVec3::Z, libm::atan2f(way.y, way.x));
         points.set_transform(index, place.truncate().extend(height), facing);
+        true
     }
 
     /// A unit out of sight leaves its point where it is, which is told by false.
@@ -1576,7 +1600,13 @@ impl Tie {
                 body,
                 points,
             );
-            points.set_velocity(index, super::missile::pace_of(unit, figures.around.frame));
+            // Where a unit was does not go anywhere.
+            let pace = if place.follows {
+                super::missile::pace_of(unit, figures.around.frame)
+            } else {
+                FxVec3::ZERO
+            };
+            points.set_velocity(index, pace);
         } else if let Some(point) = self.parties.point.filter(|_| id.is_none()) {
             points.set_transform(index, point + lift, self.faced);
         } else {
