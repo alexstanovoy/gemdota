@@ -3,7 +3,7 @@
 use crate::hydrate::{self, Voice};
 use gemdota_assets::{Assets, BucketId, Epoch, Link, Pack, SoundBank, SourceSound};
 use gemdota_audio::{ANNOUNCER, AudioError, Clip, ClipId, Media, Room};
-use gemdota_engine::api::Soundtrack;
+use gemdota_engine::api::{SoundStage, Soundtrack};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Decoded samples, and the long tracks that stay compressed and decode as they play.
@@ -42,6 +42,8 @@ pub(crate) enum Admission {
 pub(crate) struct Library {
     /// Speakers the match calls for, and whether the player here hears one all the time.
     speakers: BTreeMap<String, bool>,
+    /// Grows whenever they change.
+    cast: u64,
     /// Those this pack has no usable bank of.
     mute: BTreeSet<String>,
     /// The clips a cue may start with soon, and the bundles they are in.
@@ -50,7 +52,7 @@ pub(crate) struct Library {
     /// Every bundle worth having, for the clips and speakers seen so far.
     wanted: BTreeMap<BucketId, Turn>,
     /// The state of the forecast and of the cast when both were last resolved.
-    expected: Option<(u64, usize, usize)>,
+    expected: Option<(u64, u64)>,
     revision: u64,
     /// Decoded clips, least recently needed first.
     recent: VecDeque<ClipId>,
@@ -89,25 +91,30 @@ impl Library {
         self.revision += 1;
     }
 
-    /// Call for the announcer, the player's own hero and every hero of `others`.
+    /// Call for the announcer, the player's own hero and every hero of `others`, and for nobody else.
     pub fn cast<'a>(&mut self, own: Option<&'a str>, others: impl Iterator<Item = &'a str>) {
-        let often = std::iter::once(ANNOUNCER).chain(own);
-        let often = often.map(|name| (name, true));
-        for (name, often) in often.chain(others.map(|name| (name, false))) {
-            if let Some(known) = self.speakers.get_mut(name) {
-                *known |= often;
-            } else {
-                self.speakers.insert(name.to_owned(), often);
-            }
+        let mut cast: BTreeMap<&str, bool> = others.map(|name| (name, false)).collect();
+        cast.extend([ANNOUNCER].into_iter().chain(own).map(|name| (name, true)));
+        let known = self.speakers.iter();
+        let known = known.map(|(name, often)| (name.as_str(), often));
+        if known.eq(cast.iter().map(|(&name, often)| (name, often))) {
+            return;
         }
+        let cast = cast.into_iter();
+        self.speakers = cast.map(|(name, often)| (name.to_owned(), often)).collect();
+        self.cast += 1;
     }
 
-    /// Resolve newly expected clips and speakers to the buckets that hold them.
+    /// Resolve newly expected clips and speakers to the buckets that hold them. What was expected
+    /// before stays, except in a draft, which a hero may leave again.
     pub fn resolve(&mut self, track: &Soundtrack, pack: &Pack) {
-        let often = self.speakers.values().filter(|&&often| often).count();
-        let expected = (track.expected_revision(), self.speakers.len(), often);
+        let expected = (track.expected_revision(), self.cast);
         if self.expected.replace(expected) == Some(expected) {
             return;
+        }
+        if track.stage() == SoundStage::Draft {
+            self.clips.clear();
+            self.cues.clear();
         }
         let catalog = track.catalog();
         for clip in track.expected_clips() {
@@ -371,6 +378,28 @@ pub(crate) mod tests {
         assert_eq!(frame(1), Admission::NoRoomYet);
         // The first of the two gave way, and that is enough.
         assert_eq!(frame(2), Admission::AtHand);
+    }
+
+    #[test]
+    fn whoever_leaves_the_cast_is_wanted_no_more_and_whoever_leaves_the_seat_waits_like_others() {
+        let pack = pack(&["announcer", "axe", "bane", "lina"]);
+        let cast = |library: &mut Library, own, others: [&'static str; 2]| {
+            library.cast(Some(own), others.into_iter());
+            library.gather(&pack, u64::MAX)
+        };
+        let mut library = Library::default();
+        for (own, others) in [
+            ("axe", ["axe", "bane"]),
+            ("bane", ["axe", "bane"]),
+            ("lina", ["lina", "bane"]),
+        ] {
+            let before = library.cast;
+            let wanted = cast(&mut library, own, others);
+            let afresh = cast(&mut Library::default(), own, others);
+            assert_eq!(wanted, afresh, "{own} of {others:?}");
+            cast(&mut library, own, others);
+            assert_eq!(library.cast, before + 1, "the same cast again is no change");
+        }
     }
 
     #[test]

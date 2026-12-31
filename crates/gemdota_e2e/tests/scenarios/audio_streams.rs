@@ -21,7 +21,7 @@ use std::{
 const MIB: u64 = 1 << 20;
 
 /// A pack with these heroes and hardly anything besides what is heard.
-fn pack_of(heroes: &[HeroId]) -> (Cache, Arc<Pack>) {
+pub(super) fn pack_of(heroes: &[HeroId]) -> (Cache, Arc<Pack>) {
     let names = heroes.iter().map(|hero| {
         let hero = dotaoss_core::hero_def(*hero).expect("a hero of the game");
         hero.key.to_owned()

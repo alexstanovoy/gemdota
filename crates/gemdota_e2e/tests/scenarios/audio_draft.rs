@@ -1,12 +1,14 @@
 //! What a draft has fetched, so that the match after it misses no sound from its first tick on.
 use super::{
+    audio_streams::pack_of,
     deterministic_capture::{native_harness, playable_showcase_pack_dir},
     sounds::{
-        duel::{chapter, duel, live},
+        duel::{chapter, duel, live, message},
         ear::{Ear, Heard},
     },
 };
-use gemdota_assets::{BucketRole, Cache, Pack};
+use dotaoss_proto::{HeroId, PickPhase, ServerMsg};
+use gemdota_assets::{BucketId, BucketRole, Cache, Pack};
 use gemdota_engine::api::Duration;
 use gemdota_testkit::{Expected, expect};
 use std::{ops::Range, sync::Arc};
@@ -82,5 +84,129 @@ fn the_first_spells_and_words_of_a_match_are_heard_with_only_what_its_draft_has_
     expect(
         [speaks("nevermore_nev_"), speaks("lina_lina_")],
         Expected::contract("both heroes speak in the match", [true; 2]),
+    );
+}
+
+/// What the Radiant seat of the duel was sent before anybody chose a hero, and what it was sent of
+/// the first second of the match. The first ends with the lobby whose clock begins to run.
+fn told() -> [Vec<Vec<u8>>; 2] {
+    let packets = duel().seat.deliveries(|_| Duration::from_nanos(0));
+    let told: Vec<Vec<u8>> = packets.map(|(_, packet)| packet.to_vec()).collect();
+    let first = |wanted: &dyn Fn(ServerMsg) -> bool| {
+        let mut told = told.iter();
+        told.position(|packet| message(packet).is_some_and(wanted))
+    };
+    let runs = |pick: &PickPhase| matches!(pick, PickPhase::Selecting { .. });
+    let lobby = first(&|told| matches!(told, ServerMsg::LobbyState { pick, .. } if runs(&pick)));
+    let start = first(&|told| matches!(told, ServerMsg::MatchStart { .. }));
+    let (lobby, start) = lobby.zip(start).expect("a draft and a match");
+    [told[..=lobby].to_vec(), told[start..start + 30].to_vec()]
+}
+
+/// Who is chosen for the player's seat and for the other one, and whether each is locked in.
+type Choice = [(HeroId, bool); 2];
+
+struct Draft {
+    ear: Ear,
+    cache: Cache,
+    pack: Arc<Pack>,
+}
+
+impl Draft {
+    /// The player's client in a draft in which nobody has chosen yet.
+    fn open() -> Self {
+        let (cache, pack) = pack_of(&[HeroId::AXE, HeroId::SHADOW_FIEND, HeroId::LINA]);
+        let mut ear = Ear::before(Arc::clone(&pack));
+        ear.greet();
+        let mut draft = Self { ear, cache, pack };
+        let [lobby, _] = told();
+        lobby.into_iter().for_each(|packet| draft.receive(packet));
+        draft
+    }
+
+    fn receive(&mut self, packet: Vec<u8>) {
+        let due = self.ear.now().nanos() + 1;
+        self.ear.wire.push_back((due, packet));
+        self.ear.frame();
+    }
+
+    /// The bundles of sound that the client asks for once this is chosen, the most urgent first.
+    fn asks_for(&mut self, choice: Choice) -> Vec<BucketId> {
+        let [lobby, _] = told();
+        let lobby = lobby.last().and_then(|packet| message(packet));
+        let mut lobby = lobby.expect("a lobby");
+        if let ServerMsg::LobbyState { slots, .. } = &mut lobby {
+            for (row, (hero, is_locked)) in slots.iter_mut().zip(choice) {
+                (row.hero, row.ready) = (Some(hero), is_locked);
+            }
+        }
+        self.ear.receive(&lobby);
+        self.settle()
+    }
+
+    /// The same once the match has begun.
+    fn asks_for_in_match(&mut self) -> Vec<BucketId> {
+        let [_, opening] = told();
+        for packet in opening {
+            self.receive(packet);
+            self.ear.fetch(&self.cache, &self.pack);
+        }
+        let begun = Expected::self_check("the match begins", true);
+        expect(self.ear.tick() > 0, begun);
+        self.settle()
+    }
+
+    /// Have all that sounds now be over.
+    fn settle(&mut self) -> Vec<BucketId> {
+        self.ear.fetch(&self.cache, &self.pack);
+        self.ear.seconds(8);
+        self.ear.asks()
+    }
+}
+
+#[test]
+fn a_hero_that_leaves_the_draft_or_the_seat_costs_neither_the_draft_nor_the_match_after_it() {
+    use HeroId as H;
+    let afresh = |choice| Draft::open().asks_for(choice);
+    let mut draft = Draft::open();
+    let nobody = draft.settle();
+    let chosen = draft.asks_for([(H::SHADOW_FIEND, false), (H::AXE, false)]);
+    let locked = [(H::AXE, true), (H::LINA, true)];
+    let exchanged = [(H::SHADOW_FIEND, true), (H::AXE, true)];
+    let settled = [(H::SHADOW_FIEND, true), (H::LINA, true)];
+    let asked = [locked, exchanged, settled].map(|choice| draft.asks_for(choice));
+    let of_axe: Vec<BucketId> = asked[1]
+        .iter()
+        .copied()
+        .filter(|id| !asked[2].contains(id))
+        .collect();
+    expect(
+        (of_axe.len() > 2, asked[0] != asked[1]),
+        Expected::self_check("a hero that is locked in is asked for", (true, true)),
+    );
+    expect(
+        chosen,
+        Expected::contract("nobody is asked for who may yet be exchanged", nobody),
+    );
+    expect(
+        asked,
+        Expected::contract(
+            "the same, and in the same order, as by a client that saw nothing before it",
+            [locked, exchanged, settled].map(afresh),
+        ),
+    );
+    let mut other = Draft::open();
+    other.asks_for(settled);
+    let match_begun = draft.asks_for_in_match();
+    expect(
+        match_begun.iter().filter(|id| of_axe.contains(id)).count(),
+        Expected::contract("nothing of the hero that left", 0),
+    );
+    expect(
+        match_begun,
+        Expected::contract(
+            "as in a match with no change before it",
+            other.asks_for_in_match(),
+        ),
     );
 }

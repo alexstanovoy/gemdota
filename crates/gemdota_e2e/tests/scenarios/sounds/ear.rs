@@ -202,6 +202,11 @@ impl Ear {
 
     /// The sound bundles the client asks for once it holds none.
     pub fn wants(&mut self) -> BTreeSet<BucketId> {
+        self.asks().into_iter().collect()
+    }
+
+    /// The same, the most urgent first.
+    pub fn asks(&mut self) -> Vec<BucketId> {
         let at = self.now();
         let pack = self.client.session().app().pack().expect("a mounted pack");
         let buckets = pack.buckets().iter().zip(0..);

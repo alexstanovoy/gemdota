@@ -90,7 +90,7 @@ impl AudioStage {
         }
     }
 
-    /// Call for the announcer, and for the voice of each hero as soon as it is picked.
+    /// Call for the announcer, and for the voice of each hero as soon as its place is settled.
     fn cast_draft(&mut self, lobby: LobbyView<'_>) {
         let Some(track) = &self.soundtrack else {
             return;
@@ -100,8 +100,11 @@ impl AudioStage {
             .seats
             .iter()
             .find(|seat| Some(seat.slot) == lobby.slot);
-        let own = mine.and_then(|seat| seat.hero).and_then(name);
-        self.library.cast(own, track.picked().filter_map(name));
+        let own = mine.and_then(|seat| seat.hero);
+        let own = own.filter(|hero| track.settled().contains(hero));
+        let others = track.settled().iter().copied();
+        self.library
+            .cast(own.and_then(name), others.filter_map(name));
     }
 
     fn follow_input(&mut self, busy: Busy) {

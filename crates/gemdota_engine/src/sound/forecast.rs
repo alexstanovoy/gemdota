@@ -17,6 +17,13 @@ enum Subject {
     Item(ItemId),
 }
 
+impl Subject {
+    /// Whether it sounds whoever plays.
+    fn is_of_the_screen(&self) -> bool {
+        matches!(self, Self::Interface | Self::Track(_) | Self::Match)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Forecast {
     subjects: BTreeSet<Subject>,
@@ -77,15 +84,22 @@ impl Soundtrack {
         }
     }
 
-    /// What a hero and its spells can start. The match it is picked for has not begun yet, and its
-    /// first cast is as good as any other.
-    pub(super) fn expect_hero(&mut self, hero: HeroId) {
-        let Some(def) = dotaoss_core::hero_def(hero) else {
-            return;
-        };
-        self.expect(Subject::Unit(def.key));
-        for &ability in def.abilities.iter().chain(&def.innate) {
-            self.expect(Subject::Ability(ability));
+    /// What the heroes of a draft and their spells can start, and nothing of any hero that has left it.
+    /// The match they are picked for has not begun yet, and its first cast is as good as any other.
+    pub(super) fn expect_cast(&mut self, heroes: &BTreeSet<HeroId>) {
+        let mut subjects = core::mem::take(&mut self.forecast.subjects);
+        subjects.retain(|subject| subject.is_of_the_screen());
+        for def in heroes
+            .iter()
+            .filter_map(|&hero| dotaoss_core::hero_def(hero))
+        {
+            subjects.insert(Subject::Unit(def.key));
+            let abilities = def.abilities.iter().chain(&def.innate);
+            subjects.extend(abilities.map(|&ability| Subject::Ability(ability)));
+        }
+        self.forecast.forget();
+        for subject in subjects {
+            self.expect(subject);
         }
     }
 

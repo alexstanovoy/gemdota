@@ -27,7 +27,8 @@ pub(super) struct Heard {
     seconds: Option<u32>,
     turn: Option<Turn>,
     shown: Option<HeroId>,
-    picked: BTreeSet<HeroId>,
+    /// The heroes that are to play the match for certain.
+    settled: BTreeSet<HeroId>,
     taken: BTreeSet<HeroId>,
     banned: BTreeSet<HeroId>,
     /// What the announcer still has to say.
@@ -77,10 +78,14 @@ fn banned(lobby: LobbyView<'_>) -> BTreeSet<HeroId> {
     }
 }
 
-/// Every hero that is to play the match, as far as the draft has come.
-fn picked(lobby: LobbyView<'_>) -> BTreeSet<HeroId> {
-    let seated = lobby.seats.iter().filter_map(|seat| seat.hero);
-    seated.chain(taken(lobby)).collect()
+/// The heroes that nobody can exchange for others any more. In an ability draft that is each hero from
+/// the moment it is chosen, and its seat is ready only once it has all of its abilities.
+fn settled(lobby: LobbyView<'_>) -> BTreeSet<HeroId> {
+    let mut heroes = taken(lobby);
+    if matches!(lobby.pick, PickPhase::AbilityDraft(_)) {
+        heroes.extend(lobby.seats.iter().filter_map(|seat| seat.hero));
+    }
+    heroes
 }
 
 impl Heard {
@@ -109,9 +114,10 @@ impl Soundtrack {
         lobby: LobbyView<'_>,
         shown: Option<HeroId>,
     ) -> Result<(), Error> {
-        self.draft.picked = picked(lobby);
-        for hero in self.draft.picked.clone() {
-            self.expect_hero(hero);
+        let settled = settled(lobby);
+        if settled != self.draft.settled {
+            self.expect_cast(&settled);
+            self.draft.settled = settled;
         }
         let opened = core::mem::replace(&mut self.draft.opened, true);
         let taken = core::mem::replace(&mut self.draft.taken, taken(lobby));
@@ -161,9 +167,10 @@ impl Soundtrack {
         Ok(())
     }
 
-    /// The heroes that the draft told of when it was last followed.
-    pub fn picked(&self) -> impl Iterator<Item = HeroId> + '_ {
-        self.draft.picked.iter().copied()
+    /// The heroes that are to play the match for certain, as the draft was last followed.
+    #[must_use]
+    pub fn settled(&self) -> &BTreeSet<HeroId> {
+        &self.draft.settled
     }
 
     /// A hero whose page was opened says what it says when picked.
