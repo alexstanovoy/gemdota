@@ -1,7 +1,7 @@
 //! What goes on far from the view. A match is full of it, and none of it would be seen, so it rests:
 //! it is followed as all the rest is, but nothing of it is worked out until the view comes near.
 use super::{
-    EffectBinding, LiveEffect,
+    EffectBinding, FLAG_RISES_MICROS, LiveEffect,
     acts::MOST_MISSED_MICROS,
     flight::{BODY, LANDING, place_unguided, velocity_of},
     missile::Path,
@@ -69,12 +69,23 @@ impl LiveEffect {
             EffectBinding::Projectile { .. } => true,
             _ => false,
         };
-        let earliest = micros - if flies { 0 } else { MOST_MISSED_MICROS };
+        let most_missed = if flies {
+            0
+        } else if self.is_flag() {
+            // It stands as it did.
+            FLAG_RISES_MICROS
+        } else {
+            MOST_MISSED_MICROS
+        };
+        let earliest = micros - most_missed;
         if self.start.at.micros() >= earliest {
             return;
         }
         self.start.at = GameTime::from_micros(earliest);
         self.launch = None;
+        if std::mem::take(&mut self.run.is_frozen) {
+            self.run.freeze(micros);
+        }
         if let EffectBinding::Projectile {
             path: Path::Straight { place, .. },
             ..

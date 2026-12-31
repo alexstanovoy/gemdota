@@ -67,7 +67,7 @@ use book::Book;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_reach;
 pub(crate) use clicks::ClickFlash;
-use clicks::{ClickFlashKind, ClickScene};
+use clicks::{ClickFlashKind, ClickScene, FLAG_RISES_MICROS};
 use missile::{Figures, Homing, Path, Stance};
 pub use news::HeardPing;
 pub(crate) use news::{Fallen, Hitters};
@@ -88,6 +88,8 @@ const MAX_FOLLOWED_LASTING_EFFECTS: usize = 1024;
 const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
 const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
+/// One for every order that may wait. They stand for long and take no room from the rings.
+const MAX_ACTIVE_FLAGS: usize = dotaoss_core::rules::MAX_QUEUED_ORDERS;
 /// More than the towers and camps of a map.
 const MAX_ACTIVE_MARKERS: usize = 64;
 /// Bounded simultaneous ambient particles for visible runes, dropped ground items, and Lotus Pools.
@@ -216,6 +218,8 @@ struct Run {
     rests: bool,
     /// It has been told to end, once and for all, and what is left of it fades.
     is_let_go: bool,
+    /// It stands as it is, and no time goes by for it.
+    is_frozen: bool,
     /// The microsecond of the match since which what it goes on with is gone. A frame may be drawn
     /// long after that, as when the window was covered meanwhile.
     over_since: Option<i64>,
@@ -233,7 +237,16 @@ impl Run {
     fn let_go(&mut self, actions: [FxAction; 2], micros: i64) {
         let micros = self.ended_by(micros);
         if !std::mem::replace(&mut self.is_let_go, true) {
+            let thaw = std::mem::take(&mut self.is_frozen).then_some(FxAction::Freeze(false));
+            let actions = thaw.into_iter().chain(actions);
             self.actions.extend(actions.map(|action| (action, micros)));
+        }
+    }
+
+    /// Has the effect stand as it is at `micros`, unless it does or is to end.
+    fn freeze(&mut self, micros: i64) {
+        if !self.is_let_go && !std::mem::replace(&mut self.is_frozen, true) {
+            self.actions.push((FxAction::Freeze(true), micros));
         }
     }
 }
@@ -796,11 +809,16 @@ impl EffectStage {
                 item.is_windup() && !item.run.rests
             }),
             EffectBinding::Worn(_) => (MAX_ACTIVE_WORN, LiveEffect::is_worn),
+            EffectBinding::GroundFlash(ClickFlashKind::Waypoint(_)) => {
+                (MAX_ACTIVE_FLAGS, LiveEffect::is_flag)
+            }
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
             | EffectBinding::GroundFlash(_)
             | EffectBinding::CastRange(_)
-            | EffectBinding::Aim => (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection),
+            | EffectBinding::Aim => (MAX_ACTIVE_SELECTION_EFFECTS, |item| {
+                item.is_selection() && !item.is_flag()
+            }),
             EffectBinding::Marker { .. } => (MAX_ACTIVE_MARKERS, LiveEffect::is_marker),
             EffectBinding::WorldProp { .. } => (MAX_ACTIVE_WORLD_PROPS, LiveEffect::is_world_prop),
             EffectBinding::Ambient { .. } => (MAX_ACTIVE_AMBIENT, LiveEffect::is_ambient),
@@ -1010,7 +1028,7 @@ impl EffectStage {
                 selection: &selection,
                 micros: game_micros,
             };
-            self.start_click_flashes(&click_flashes, scene);
+            self.answer_clicks(&click_flashes, scene);
         }
 
         let live_markers = self.sync_markers(&markers, marked_at);

@@ -4,8 +4,8 @@ use super::{
     gpu_permit,
     screen::{Screen, at},
 };
-use dotaoss_proto::{Fixed, Vec2};
-use gemdota_engine::api::{AllyClick, Gesture, Input};
+use dotaoss_proto::{AbilitySlot, Cheat, EntityId, Fixed, ItemSlot, Target, Vec2};
+use gemdota_engine::api::{Action, AllyClick, Gesture};
 use gemdota_present::{HostEvent, Modifiers, capture::EffectSnapshot};
 use gemdota_testkit::{Expected, capture::looks::aim_places, expect};
 use gemdota_ui::Pointer;
@@ -20,6 +20,8 @@ const RED: [f32; 3] = [255.0, 0.0, 0.0];
 const SPOTS: [[i32; 2]; 3] = [[260, 40], [120, -260], [420, -200]];
 /// How far around a mark the screen is looked at, in pixels.
 const REACH: u32 = 70;
+/// Two and a half seconds, after which the game has any mark gone.
+const LONG: usize = 150;
 
 /// A player whose camera stays where it is.
 struct Player {
@@ -63,6 +65,34 @@ impl Player {
             let taken = self.screen.presenter.on_event(at(self.screen.now), event);
             taken.expect("a movement of the hand");
         }
+    }
+
+    /// Sends the hero on a way that takes longer than any of these tests, and has orders wait for the
+    /// end of it that lead to both of the other spots.
+    fn plan_ahead(&mut self) {
+        self.screen.order(Action::Move(Vec2::ZERO));
+        self.wait(4);
+        for spot in [1, 2] {
+            self.right_click(spot, true);
+            self.wait(4);
+        }
+    }
+
+    /// Whether a flag can be seen on both of them. It covers sixty pixels.
+    fn flags_seen(&self) -> [bool; 2] {
+        [1, 2].map(|spot| self.tints(spot).green > 40)
+    }
+
+    fn flags(&self) -> usize {
+        let systems = self.systems().into_iter();
+        systems.filter(|system| *system == FLAG).count()
+    }
+
+    fn hero(&self) -> EntityId {
+        let snapshot = self.screen.presenter.match_snapshot(at(self.screen.now));
+        let frame = snapshot.frame.as_ref().expect("a match is on");
+        let hero = frame.units().find(|unit| unit.observation().hero.is_some());
+        hero.expect("a hero").observation().id
     }
 
     fn wait(&mut self, frames: usize) {
@@ -245,18 +275,136 @@ fn an_order_at_a_unit_takes_the_arrow_away() {
     player.right_click(0, false);
     player.wait(4);
     let first = player.systems();
-    let now = at(player.screen.now);
-    let snapshot = player.screen.presenter.match_snapshot(now);
-    let frame = snapshot.frame.as_ref().expect("a match is on");
-    let hero = frame.units().find(|unit| unit.observation().hero.is_some());
-    let hero = hero.expect("a hero").observation().id;
-    let follow = gemdota_engine::api::Action::Follow(hero);
-    let input = Input::Play(frame.presented(), follow);
-    let given = player.screen.presenter.input(now, input);
-    given.expect("an order");
+    let hero = player.hero();
+    player.screen.order(Action::Follow(hero));
     player.wait(4);
     expect(
         (first, player.systems()),
         Expected::contract("no arrow is left", (vec![MOVE], vec![])),
+    );
+}
+
+/// The game has a flag fade after two seconds, though its order still waits. Here it tells where the
+/// way leads for as long as there is any, also to who looked elsewhere meanwhile.
+#[test]
+fn a_flag_stands_for_as_long_as_its_order_waits_whether_it_is_looked_at_or_not() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    player.plan_ahead();
+    player.wait(LONG);
+    let watched = player.flags_seen();
+    player.screen.save("order_flags_watched");
+    let [middle, _] = aim_places();
+    let away = middle + Vec2::from_ints(0, 6000);
+    let now = at(player.screen.now);
+    player.screen.presenter.focus_point(now, away);
+    player.wait(LONG);
+    let unseen = player.flags();
+    let now = at(player.screen.now);
+    player.screen.presenter.focus_point(now, middle);
+    player.wait(4);
+    let seen_again = player.flags_seen();
+    player.screen.save("order_flags_seen_again");
+    player.wait(LONG);
+    let still = player.flags_seen();
+    expect(
+        (watched, unseen, seen_again, still),
+        Expected::contract(
+            "both flags stand after seconds on the screen, off it and on it again",
+            ([true; 2], 0, [true; 2], [true; 2]),
+        ),
+    );
+}
+
+#[test]
+fn whatever_empties_the_queue_takes_its_flags_and_the_arrow_away() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    let call = AbilitySlot::new(0).expect("a slot");
+    let hero = player.hero();
+    let left = [
+        Action::Stop,
+        Action::Hold,
+        Action::Cast(call, Target::None),
+        Action::Follow(hero),
+    ]
+    .map(|action| {
+        player.plan_ahead();
+        player.wait(60);
+        player.right_click(2, true);
+        player.wait(4);
+        let has_arrow = |player: &Player| player.systems().contains(&MOVE);
+        let before = (has_arrow(&player), player.flags_seen());
+        player.screen.order(action);
+        player.wait(1);
+        let is_arrow_left = has_arrow(&player);
+        player.wait(60);
+        let is_bare = [1, 2].map(|spot| player.tints(spot).green < 20);
+        (before, is_arrow_left, is_bare)
+    });
+    expect(
+        left,
+        Expected::contract(
+            "of an arrow and two flags the arrow is gone at once and the flags soon",
+            [((true, [true; 2]), false, [true; 2]); 4],
+        ),
+    );
+}
+
+/// It goes off beside the way, which leads on to where it did.
+#[test]
+fn an_item_that_is_used_at_once_leaves_the_flags_where_they_are() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    let item = dotaoss_core::item_by_key("item_black_king_bar").expect("an item");
+    player.screen.act(Action::Setup(Cheat::Item { item }));
+    player.plan_ahead();
+    player.wait(60);
+    let bar = ItemSlot::new(0).expect("a slot");
+    player.screen.order(Action::Use(bar, Target::None));
+    player.wait(LONG);
+    let tints = player.flags_seen();
+    player.screen.save("order_flags_after_an_item");
+    expect(
+        (player.flags(), tints),
+        Expected::contract("both flags stand", (2, [true; 2])),
+    );
+}
+
+#[test]
+fn an_order_to_attack_on_the_way_that_waits_leaves_a_red_arrow_and_a_green_flag() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    player.screen.order(Action::Move(Vec2::ZERO));
+    player.wait(4);
+    press(&mut player.screen, "KeyA");
+    let place = pixel(&player.screen, Player::spot(1), 0);
+    player.screen.click_with_shift(place);
+    player.wait(4);
+    let marks = player.marks();
+    player.screen.save("order_attack_queued");
+    let has = |system: &str, colour| {
+        let mut marks = marks.iter();
+        marks.any(|(own, mark)| *own == system && stands(mark, 1, colour))
+    };
+    expect(
+        (marks.len(), has(ATTACK, RED), has(FLAG, GREEN)),
+        Expected::contract("the colours of the game", (2, true, true)),
+    );
+}
+
+#[test]
+fn a_flag_goes_once_its_order_is_carried_out() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    player.right_click(0, false);
+    player.wait(4);
+    player.right_click(1, true);
+    player.wait(90);
+    let on_the_way = player.flags();
+    player.wait(3 * LONG);
+    expect(
+        (on_the_way, player.flags()),
+        Expected::contract("a flag on the way, and none after it", (1, 0)),
     );
 }
