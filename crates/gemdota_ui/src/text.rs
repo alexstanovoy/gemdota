@@ -624,12 +624,19 @@ impl<'a> Setting<'a> {
     fn shaper(&self, lowered: U) -> (Shaper<'a>, Spacing) {
         let (style, grid) = (self.style, self.grid);
         let [x, y] = self.scale;
-        let declared = [x.apply(style.size), y.apply(style.size)];
-        let em = declared.map(|em| (em - lowered).max(grid.step()));
+        let [wide, high] = [x, y].map(|scale| scale.apply(style.size));
+        let em = (high - lowered).max(grid.step());
+        let is_lowered = lowered > U::ZERO && high > U::ZERO;
+        // Letters that are drawn wider than high stay as much wider.
+        let in_proportion = |size: U| match is_lowered {
+            true => size.scaled(em.raw(), high.raw()),
+            false => size,
+        };
+        let em = [in_proportion(wide).max(grid.step()), em];
         // Words of another size get smaller in the same proportion.
-        let lower = |size: U, axis: usize| match declared[axis].raw() {
-            whole @ 1.. if lowered > U::ZERO => grid.nearest(size.scaled(em[axis].raw(), whole)),
-            _ => size,
+        let lower = |size: U| match is_lowered {
+            true => grid.nearest(in_proportion(size)),
+            false => size,
         };
         let order = self.fonts.priority(style);
         let face = &self.fonts.0[usize::from(order[0].0)];
@@ -649,10 +656,7 @@ impl<'a> Setting<'a> {
         let runs = self.runs.iter().map(|run| ShapingRun {
             run,
             order: self.fonts.priority(&run.style),
-            em: [
-                lower(x.apply(run.style.size), 0),
-                lower(y.apply(run.style.size), 1),
-            ],
+            em: [x, y].map(|scale| lower(scale.apply(run.style.size))),
             spacing: x.apply(run.style.spacing),
         });
         // The spacing of paragraphs is the size of the text that an empty line between them would have.
@@ -734,12 +738,25 @@ impl<'a> Setting<'a> {
         // A label that is only too low for its text stays as wide as that would have been.
         let wide = whole.size[0].min(room[0]);
         let step = self.grid.step();
-        let sizes = whole.em[1].raw() / step.raw().max(1);
-        let mut out = whole;
-        for lowered in 1..sizes {
-            out = self.set(width, step.scaled(lowered, 1));
-            if out.fits(room) {
+        let smallest = whole.em[1].raw() / step.raw().max(1) - 1;
+        let lowered = |steps: i32| self.set(width, step.scaled(steps, 1));
+        // Most texts fit a pixel or two lower, so the steps start small and double. What is between
+        // the last two of them is halved until the largest that fits is left.
+        let (mut too_large, mut steps, mut out) = (0, 1, whole);
+        while steps <= smallest {
+            out = lowered(steps);
+            if out.fits(room) || steps == smallest {
                 break;
+            }
+            (too_large, steps) = (steps, (2 * steps).min(smallest));
+        }
+        while steps - too_large > 1 && out.fits(room) {
+            let middle = too_large.midpoint(steps);
+            let label = lowered(middle);
+            if label.fits(room) {
+                (steps, out) = (middle, label);
+            } else {
+                too_large = middle;
             }
         }
         out.size[0] = out.size[0].max(wide);

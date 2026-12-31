@@ -761,6 +761,60 @@ fn a_text_gets_smaller_when_its_box_gets_lower_and_larger_again_with_it() {
     assert_eq!(size(&[true, false]), high, "it was low before");
 }
 
+/// The size of the letters of `text` and of the text itself, in a box this wide and high.
+fn set_in([width, height]: [i32; 2], text: &str, style: &str) -> ([U; 2], [U; 2]) {
+    let mut root = Panel {
+        kind: "Panel".into(),
+        attributes: vec![attribute(
+            "style",
+            &format!("width: {width}px; height: {height}px;"),
+        )],
+        ..Panel::default()
+    };
+    let style = format!("height: 100%; font-family: Radiance; {style}");
+    root.children = vec![label_panel(text, &style)];
+    let mut ui = document(root);
+    let mut fonts = Fonts::default();
+    fonts.add_opentype(font("radiance-regular")).unwrap();
+    ui.set_fonts(Arc::new(fonts));
+    ui.flush();
+    let label = ui.panels()[1].label.as_ref().unwrap();
+    (label.em, label.size)
+}
+
+#[test]
+fn a_text_in_a_small_box_is_as_large_as_it_can_be_there() {
+    let text = "UPGRADE THE COURIER";
+    let long = "Upgrade the courier to let it fly over trees and cliffs";
+    for room in [[60, 12], [200, 40], [300, 90]] {
+        for (text, size) in [text, long]
+            .iter()
+            .flat_map(|text| [40, 77, 900].map(|size| (text, size)))
+        {
+            let shrinking = format!("font-size: {size}px; text-overflow: shrink;");
+            let ([_, em], _) = set_in(room, text, &shrinking);
+            assert!(em < U::px(size), "{size} for {text} in {room:?} is {em:?}");
+            let is_whole = |em: U| {
+                let style = format!("font-size: {}px;", em.raw() / U::px(1).raw());
+                let (_, size) = set_in(room, text, &style);
+                (0..2).all(|axis| size[axis] <= U::px(room[axis]))
+            };
+            let sizes = [is_whole(em), is_whole(em + U::px(1))];
+            assert_eq!(sizes, [true, false], "{em:?} for {size} in {room:?}");
+        }
+    }
+}
+
+#[test]
+fn letters_that_are_drawn_wider_stay_as_much_wider_when_they_get_smaller() {
+    for shrink in ["", "text-overflow: shrink;"] {
+        let style = format!("font-size: 40px; ui-scale-x: 200%; {shrink}");
+        let ([wide, high], _) = set_in([120, 30], "UPGRADE", &style);
+        assert_eq!(wide, high + high, "{style}");
+        assert_eq!(high < U::px(40), !shrink.is_empty(), "{style}");
+    }
+}
+
 /// The description of an ability has `paragraph-spacing: 12px`. In the game (build 7029) the lines on
 /// both sides of a `<br>` are 18 pixels apart as any others, and an empty line adds 14 pixels.
 #[test]
