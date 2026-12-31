@@ -202,6 +202,7 @@ impl Library {
         bytes: &[u8],
         sooner: &[ClipId],
     ) -> Result<Admission, AudioError> {
+        let before = media.unpacked_bytes();
         loop {
             match media.decode(clip, bytes) {
                 Ok(()) => {
@@ -210,7 +211,10 @@ impl Library {
                 }
                 Err(AudioError::NoRoom(room)) => {
                     let helps = |held: &Clip| room == Room::Samples || held.streamed();
-                    if !self.drop_oldest(media, sooner, helps) {
+                    // One that is longer than its header tells was unpacked for nothing, and that is
+                    // enough for a frame.
+                    let is_spent = media.unpacked_bytes() != before;
+                    if !self.drop_oldest(media, sooner, helps) || is_spent {
                         return Ok(Admission::NoRoomYet);
                     }
                 }
@@ -253,11 +257,12 @@ pub(crate) fn sound_links<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gemdota_assets::{
         BucketRole, BucketSpec, Identity, PartitionLayout, Tier, Writer, pack::compress_frame_lz4,
     };
+    use gemdota_audio::{Catalog, Cooker, Routing};
 
     const CLIP: usize = 1000;
 
@@ -301,6 +306,71 @@ mod tests {
         };
         let store = writer.finish_partitioned(layout, compress_frame_lz4);
         Pack::open_manifest(&store.unwrap().manifest, None, None).unwrap()
+    }
+
+    /// A compiled resource with one block of data, and what follows it.
+    fn resource(data: &[u8], audio: &[u8]) -> Vec<u8> {
+        let length = data.len() as u32;
+        let kind = u32::from_le_bytes(*b"DATA");
+        let head = [28 + length, 12 | 4 << 16, 8, 1, kind, 8, length];
+        let head = head.into_iter().flat_map(u32::to_le_bytes);
+        head.chain(data.iter().chain(audio).copied()).collect()
+    }
+
+    /// Names for three clips. Only a catalogue gives them out.
+    pub fn clips() -> [ClipId; 3] {
+        let mut cook = Cooker::default();
+        let mut read = |path: &str| {
+            Ok::<_, String>(match path {
+                "a.vsndstck_c" => resource(b"<!-- kv3 -->{ any = {} }", &[]),
+                _ => resource(
+                    br#"<!-- kv3 -->{ any = {
+                        type = "any" vsnd_files = ["a.vsnd", "b.vsnd", "c.vsnd"]
+                    } }"#,
+                    &[],
+                ),
+            })
+        };
+        for path in ["a.vsndstck", "a.vsndevts"] {
+            cook.load(&mut read, path).unwrap();
+        }
+        let catalog = Catalog::compile(&cook.graph, Routing::default(), ["any"]).unwrap();
+        catalog.clips().collect::<Vec<_>>().try_into().unwrap()
+    }
+
+    /// An original sound of so many samples in mono, whose header tells of `told`.
+    pub fn sound(told: u32, samples: usize) -> Vec<u8> {
+        let format = 48_000 | 1 << 24;
+        let size = 2 * samples as u32;
+        let header = [format, u32::MAX, told, 0, 0, 0, 0, size, 0, 0, 0, u32::MAX];
+        let header: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+        resource(&header, &vec![1; 2 * samples])
+    }
+
+    #[test]
+    fn a_sound_longer_than_its_header_tells_is_unpacked_once_a_frame_until_it_fits() {
+        let mut library = Library::default();
+        let mut media = Media::with_budgets(14_000, 0);
+        let mut admit = |media: &mut Media, clip, bytes: &[u8]| {
+            let admission = library.admit(media, clip, bytes, &[]);
+            admission.expect("a readable sound")
+        };
+        let [first, second, last] = clips();
+        for clip in [first, second] {
+            let admission = admit(&mut media, clip, &sound(1000, 1000));
+            assert_eq!(admission, Admission::AtHand);
+        }
+        let long = sound(10, 2000);
+        let mut frame = |held| {
+            let before = media.unpacked_bytes();
+            let admission = admit(&mut media, last, &long);
+            assert_eq!(media.unpacked_bytes() - before, 8000);
+            assert_eq!(media.clips().count(), held);
+            admission
+        };
+        assert_eq!(frame(1), Admission::NoRoomYet);
+        // The first of the two gave way, and that is enough.
+        assert_eq!(frame(2), Admission::AtHand);
     }
 
     #[test]

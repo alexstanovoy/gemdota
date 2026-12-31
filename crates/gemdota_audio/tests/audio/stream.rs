@@ -312,7 +312,7 @@ fn a_long_sound_started_again_and_again_loses_some_voices_and_never_the_mix() {
 }
 
 #[test]
-#[ignore = "requires original build 7029 archives"]
+#[ignore = "requires the installed game"]
 fn a_cooked_sound_decodes_whole_if_that_takes_a_megabyte_at_most_and_else_as_it_plays() {
     let src = Install::open();
     let names = [
@@ -341,7 +341,7 @@ fn a_cooked_sound_decodes_whole_if_that_takes_a_megabyte_at_most_and_else_as_it_
 
 /// What waits for room is given up only once nothing of it would be left to hear.
 #[test]
-#[ignore = "requires original build 7029 archives"]
+#[ignore = "requires the installed game"]
 fn a_sound_that_waits_for_room_is_let_go_once_it_would_be_over_and_a_loop_never() {
     let src = Install::open();
     let name = "Hero_Puck.Dream_Coil";

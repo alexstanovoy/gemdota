@@ -4,6 +4,7 @@
 use crate::{
     Action, AudioError, Clip, ClipId, Command, Cursor as Phase, MAX_VOICES, Media, Mixer, Rate,
     Room, Sample, Start, Time,
+    clip::{MAX_ENCODED_BYTES, MAX_PCM_BYTES, check_format, no_samples},
     qoa::{self, Frames},
 };
 use heatel::{
@@ -30,6 +31,15 @@ const WHOLE_MP3_BYTES: usize = 512 << 10;
 /// Cooked samples decode several times as fast, at about 1.2 ms for this much in a browser. More at
 /// once would hold up a frame.
 const WHOLE_COOKED_BYTES: usize = 1 << 20;
+
+/// What the header of a clip tells.
+struct Shape {
+    outline: Clip,
+    /// Samples of each channel in a page of its stream. None for one that only decodes whole.
+    page: Option<u32>,
+    /// Whether it takes too long to decode whole.
+    is_long: bool,
+}
 
 /// What it takes to have a clip at hand, as its header tells.
 #[derive(Clone, Debug)]
@@ -113,6 +123,7 @@ pub(crate) struct Stream {
     source: Source,
     pub(crate) encoded: usize,
     pages: Vec<Page>,
+    page_bytes: usize,
     channels: usize,
     frames: u32,
     /// The block that is being prepared, by its number.
@@ -131,16 +142,12 @@ impl std::fmt::Debug for Stream {
 impl Stream {
     /// Bytes of unpacked samples it holds.
     pub(crate) fn pcm_bytes(&self) -> usize {
-        self.pages.len() * self.page_bytes()
-    }
-
-    fn page_bytes(&self) -> usize {
-        page_bytes(self.source.page(), self.channels)
+        self.pages.len() * self.page_bytes
     }
 
     /// One more page, if there is `room` for it.
     fn grow(&mut self, room: &mut usize) -> Option<usize> {
-        let bytes = self.page_bytes();
+        let bytes = self.page_bytes;
         if self.pages.len() >= self.source.most_pages() || *room < bytes {
             return None;
         }
@@ -233,8 +240,46 @@ impl Stream {
     }
 }
 
-fn page_bytes(frames: u32, channels: usize) -> usize {
-    frames as usize * channels * size_of::<f32>()
+/// Bytes of so many samples of each channel. A header may name more than an address has bits for.
+fn pcm_bytes(frames: u32, channels: u16) -> u64 {
+    u64::from(frames) * u64::from(channels) * size_of::<f32>() as u64
+}
+
+/// The same for what is to be unpacked at once.
+fn resident_bytes(frames: u32, channels: u16) -> Result<usize, AudioError> {
+    usize::try_from(pcm_bytes(frames, channels))
+        .ok()
+        .filter(|&bytes| bytes <= MAX_PCM_BYTES)
+        .ok_or(AudioError::LimitExceeded("decoded clip too large"))
+}
+
+impl Shape {
+    fn read(bytes: &[u8]) -> Result<Self, AudioError> {
+        if bytes.len() > MAX_ENCODED_BYTES {
+            return Err(AudioError::LimitExceeded("encoded clip too large"));
+        }
+        let length = |clip: &Clip| pcm_bytes(clip.frames(), clip.channels());
+        if qoa::is_cooked_audio(bytes) {
+            let outline = qoa::outline(bytes)?;
+            return Ok(Self {
+                is_long: length(&outline) > WHOLE_COOKED_BYTES as u64,
+                page: Some(Frames::LEN),
+                outline,
+            });
+        }
+        let mut budget = Budget::new(16 << 20);
+        let sound =
+            Sound::parse(bytes, &mut budget).map_err(|e| AudioError::Resource(e.to_string()))?;
+        let outline = outline(&sound)?;
+        let is_mp3 = sound.format() == SoundFormat::Mp3;
+        // Some do not tell how long an MP3 is.
+        let needed = length(&outline);
+        Ok(Self {
+            is_long: is_mp3 && (needed == 0 || needed > WHOLE_MP3_BYTES as u64),
+            page: is_mp3.then_some(MP3_PAGE),
+            outline,
+        })
+    }
 }
 
 impl Media {
@@ -253,30 +298,16 @@ impl Media {
 
     /// What [`Self::decode`] would do with a clip, without unpacking a sample of it.
     pub fn footprint(&self, bytes: &[u8]) -> Result<Footprint, AudioError> {
-        if bytes.len() > crate::clip::MAX_ENCODED_BYTES {
-            return Err(AudioError::LimitExceeded("encoded clip too large"));
-        }
-        let (outline, page, whole) = if qoa::is_cooked_audio(bytes) {
-            (qoa::outline(bytes)?, Frames::LEN, WHOLE_COOKED_BYTES)
-        } else {
-            let mut budget = Budget::new(16 << 20);
-            let sound = Sound::parse(bytes, &mut budget)
-                .map_err(|e| AudioError::Resource(e.to_string()))?;
-            let is_mp3 = sound.format() == SoundFormat::Mp3;
-            let whole = if is_mp3 { WHOLE_MP3_BYTES } else { usize::MAX };
-            (outline(&sound)?, MP3_PAGE, whole)
-        };
-        let channels = usize::from(outline.channels());
-        let needed = page_bytes(outline.frames(), channels);
-        let is_long = needed > whole || needed == 0;
-        let is_streamed = is_long && self.encoded_limit != 0;
+        let Shape {
+            outline,
+            page,
+            is_long,
+        } = Shape::read(bytes)?;
+        let page = page.filter(|_| is_long && self.encoded_limit != 0);
+        let frames = page.unwrap_or(outline.frames());
         Ok(Footprint {
-            unpacked: if is_streamed {
-                page_bytes(page, channels)
-            } else {
-                needed
-            },
-            is_streamed,
+            unpacked: resident_bytes(frames, outline.channels())?,
+            is_streamed: page.is_some(),
             outline,
         })
     }
@@ -290,44 +321,56 @@ impl Media {
             ..
         } = self.footprint(bytes)?;
         if is_streamed {
-            return self.stream(id, bytes);
+            return self.open(id, bytes, unpacked);
         }
         self.take_room(unpacked, 0)?;
-        self.insert(id, Clip::decode(bytes)?)
-            .map_err(AudioError::InvalidFormat)?;
+        let clip = Clip::decode(bytes)?;
+        // There may be more in it than its header tells.
+        let unpacked = size_of_val(clip.samples());
         self.unpacked += unpacked as u64;
-        Ok(())
+        self.take_room(unpacked, 0)?;
+        self.insert(id, clip).map_err(AudioError::InvalidFormat)
     }
 
     /// Whether so many more bytes fit, of samples and of compressed clips. What would not even fit
     /// alone never will.
     fn take_room(&self, pcm: usize, encoded: usize) -> Result<(), AudioError> {
+        if encoded > self.encoded_limit {
+            return Err(AudioError::LimitExceeded("clip exceeds the encoded budget"));
+        }
         if pcm > self.limit {
             return Err(AudioError::LimitExceeded("clip exceeds the PCM budget"));
         }
-        if encoded > self.encoded_limit {
-            return Err(AudioError::LimitExceeded("clip exceeds the encoded budget"));
+        // A stream that gives way frees both.
+        if encoded > self.encoded_limit - self.encoded {
+            return Err(AudioError::NoRoom(Room::Encoded));
         }
         if pcm > self.limit - self.used {
             return Err(AudioError::NoRoom(Room::Samples));
         }
-        if encoded > self.encoded_limit - self.encoded {
-            return Err(AudioError::NoRoom(Room::Encoded));
-        }
         Ok(())
     }
+
     /// Register one clip without materializing its full decoded body.
     pub fn stream(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), AudioError> {
+        let Shape { outline, page, .. } = Shape::read(bytes)?;
+        let page = page.ok_or(AudioError::UnsupportedFormat(
+            "streaming requires an MP3 VSND",
+        ))?;
+        self.open(id, bytes, resident_bytes(page, outline.channels())?)
+    }
+
+    /// Open the stream of a clip whose header is sound, with pages of so many bytes.
+    fn open(&mut self, id: ClipId, bytes: &[u8], page_bytes: usize) -> Result<(), AudioError> {
         if self.clips.contains_key(&id) {
             return Err(AudioError::DuplicateClip);
         }
         if self.streams.len() >= MAX_STREAMS {
             return Err(AudioError::NoRoom(Room::Streams));
         }
-        if bytes.len() > crate::clip::MAX_ENCODED_BYTES {
-            return Err(AudioError::LimitExceeded("encoded clip too large"));
-        }
-        self.take_room(0, bytes.len())?;
+        // Reading the file takes long, and a caller asks again for every clip that makes room.
+        let window = PAGES * page_bytes;
+        self.take_room(window, bytes.len())?;
         let (clip, source, encoded) = if qoa::is_cooked_audio(bytes) {
             let (clip, frames) = qoa::stream_cooked(bytes)?;
             let encoded = frames.bytes();
@@ -335,14 +378,12 @@ impl Media {
         } else {
             open_mp3(bytes)?
         };
-        let channels = usize::from(clip.channels());
-        let window = PAGES * page_bytes(source.page(), channels);
-        self.take_room(window, 0)?;
         let mut stream = Stream {
             source,
             encoded,
             pages: Vec::with_capacity(PAGES),
-            channels,
+            page_bytes,
+            channels: usize::from(clip.channels()),
             frames: clip.frames(),
             block: 0,
         };
@@ -442,15 +483,18 @@ fn unpack_block(
     Ok(unpacked)
 }
 
-/// An original VSND as its header describes it.
+/// An original VSND as its header describes it. One that cannot be played has no outline.
 fn outline(sound: &Sound<'_>) -> Result<Clip, AudioError> {
+    let (SoundFormat::Wav | SoundFormat::Mp3) = sound.format() else {
+        return Err(no_samples(sound.format()));
+    };
+    let (rate, channels) = (sound.sample_rate(), sound.channels());
+    check_format(rate, channels).map_err(AudioError::InvalidFormat)?;
     let frames = u32::try_from(sound.samples())
         .map_err(|_| AudioError::LimitExceeded("decoded clip too large"))?;
-    let clip = Clip::streaming(sound.sample_rate(), sound.channels(), frames);
-    if frames == 0 {
-        return Ok(clip);
-    }
-    clip.looped(sound)
+    let clip = Clip::streaming(rate, channels, frames);
+    // A loop past the end that the header tells may still be within the samples.
+    Ok(clip.clone().looped(sound).unwrap_or(clip))
 }
 
 /// An original MP3 VSND as a clip without samples, what decodes them, and the size of its file.
@@ -534,6 +578,129 @@ mod tests {
         let refused = small.decode(ClipId(0), &cooked(1000));
         let reason = "clip exceeds the PCM budget";
         assert_eq!(refused, Err(AudioError::LimitExceeded(reason)));
+    }
+
+    /// A compiled resource of one block, and what follows it.
+    fn resource(kind: &[u8; 4], block: &[u8], audio: &[u8]) -> Vec<u8> {
+        let mut bytes = (28 + block.len() as u32).to_le_bytes().to_vec();
+        bytes.extend([12, 0, 4, 0]);
+        bytes.extend([8_u32, 1].into_iter().flat_map(u32::to_le_bytes));
+        bytes.extend(kind);
+        bytes.extend(
+            [8, block.len() as u32]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        bytes.extend(block);
+        bytes.extend(audio);
+        bytes
+    }
+
+    const PCM16: u32 = 0;
+    const MP3: u32 = 2;
+
+    /// An original sound at 48 kHz whose header tells of so many `samples`, whatever is in it.
+    fn original(format: u32, channels: u32, samples: u32, audio: &[u8]) -> Vec<u8> {
+        let format = 48_000 | format << 16 | channels << 24;
+        let size = audio.len() as u32;
+        let words = [
+            format,
+            u32::MAX,
+            samples,
+            0,
+            0,
+            0,
+            0,
+            size,
+            0,
+            0,
+            0,
+            u32::MAX,
+        ];
+        let block: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        resource(b"DATA", &block, audio)
+    }
+
+    /// The first frame of an MP3 in mono, and nothing that would decode after it.
+    fn torn_mp3() -> Vec<u8> {
+        let mut audio = vec![0; 4096];
+        audio[..4].copy_from_slice(&[0xFF, 0xFB, 0x94, 0xC0]);
+        audio
+    }
+
+    #[test]
+    fn a_header_that_names_more_than_memory_has_is_refused_or_streams_a_page_at_a_time() {
+        let media = Media::with_budgets(64 << 20, 40 << 20);
+        for (channels, samples) in [(2, 0x2000_0000), (1, 0x4000_0000), (2, u32::MAX)] {
+            let refused = media.footprint(&original(PCM16, channels, samples, &[0; 16]));
+            let reason = "decoded clip too large";
+            assert_eq!(
+                refused.expect_err("too long to decode"),
+                AudioError::LimitExceeded(reason)
+            );
+            let endless = original(MP3, channels, samples, &torn_mp3());
+            let size = media.footprint(&endless).expect("a readable header");
+            assert_eq!((size.is_streamed, size.unpacked), (true, 4096 * 4));
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_played_is_refused_for_good_even_while_every_decoder_is_busy() {
+        let mut media = Media::with_budgets(64 << 20, 40 << 20);
+        let long = cooked(MEGABYTE + 1);
+        for id in 0..MAX_STREAMS as u32 {
+            media.decode(ClipId(id), &long).expect("a free decoder");
+        }
+        let graph = br#"<!-- kv3 -->{ _class = "CVoiceContainerSwitch" m_soundsToPlay = [] }"#;
+        let graph = resource(b"CTRL", graph, &[]);
+        let [three, eight] = [3, 8].map(|channels| original(PCM16, channels, 1, &[0; 48]));
+        let refused = [graph, three, eight].map(|bytes| {
+            let error = media.decode(ClipId(99), &bytes);
+            error.expect_err("nothing that can be played")
+        });
+        let format = AudioError::InvalidFormat("unsupported PCM format");
+        let graph = AudioError::UnsupportedFormat("VSND contains a graph program");
+        assert_eq!(refused, [graph, format.clone(), format]);
+    }
+
+    #[test]
+    fn a_sound_longer_than_its_header_tells_takes_the_room_and_the_time_of_what_is_in_it() {
+        // Two thousand samples, which take four times as many bytes once they are unpacked.
+        let audio = [1; 4000];
+        for told in [0, 10] {
+            let bytes = original(PCM16, 1, told, &audio);
+            let mut media = Media::with_budgets(10_000, 40 << 20);
+            assert!(!media.footprint(&bytes).expect("its header").is_streamed);
+            let other = Clip::pcm(48_000, 1, vec![0.5; 1000]).expect("a clip");
+            media.insert(ClipId(0), other).expect("room for it");
+            let refused = media.decode(ClipId(1), &bytes);
+            assert_eq!(refused, Err(AudioError::NoRoom(Room::Samples)));
+            assert!(media.evict(ClipId(0)));
+            assert_eq!(media.decode(ClipId(1), &bytes), Ok(()));
+            let held = media.get(ClipId(1)).expect("the clip");
+            assert_eq!((held.frames(), held.streamed()), (2000, false));
+            // It was unpacked twice, and once for nothing.
+            assert_eq!((media.pcm_bytes(), media.unpacked_bytes()), (8000, 16_000));
+            let mut small = Media::new(4000);
+            let reason = "clip exceeds the PCM budget";
+            let refused = small.decode(ClipId(1), &bytes);
+            assert_eq!(refused, Err(AudioError::LimitExceeded(reason)));
+        }
+    }
+
+    #[test]
+    fn a_long_sound_that_lacks_room_is_not_read_beyond_its_header() {
+        let torn = original(MP3, 1, 0, &torn_mp3());
+        // Room for the pages of one stream in mono, and for no more than a second clip.
+        let mut media = Media::with_budgets(8 * 4096 * 4 + 1000, 40 << 20);
+        let other = Clip::pcm(48_000, 1, vec![0.5; 1000]).expect("a clip");
+        media.insert(ClipId(0), other).expect("room for it");
+        let refused = media.decode(ClipId(1), &torn);
+        assert_eq!(refused, Err(AudioError::NoRoom(Room::Samples)));
+        assert!(media.evict(ClipId(0)));
+        let refused = media.decode(ClipId(1), &torn).expect_err("a torn file");
+        assert!(matches!(refused, AudioError::InvalidFormat(_)), "{refused}");
+        assert_eq!((media.pcm_bytes(), media.encoded_bytes()), (0, 0));
     }
 
     fn start(voice: u64, frame: u32) -> Command {

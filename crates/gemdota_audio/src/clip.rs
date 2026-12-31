@@ -6,7 +6,7 @@ use heatel::{
 };
 use std::{ops::Range, sync::Arc};
 
-const MAX_PCM_BYTES: usize = 96 << 20;
+pub(crate) const MAX_PCM_BYTES: usize = 96 << 20;
 pub(crate) const MAX_ENCODED_BYTES: usize = 16 << 20;
 
 #[derive(Clone, Debug)]
@@ -22,9 +22,7 @@ pub struct Clip {
 
 impl Clip {
     pub fn pcm(rate: u32, channels: u16, data: Vec<f32>) -> Result<Self, &'static str> {
-        if rate == 0 || rate > 384_000 || !matches!(channels, 1 | 2) {
-            return Err("unsupported PCM format");
-        }
+        check_format(rate, channels)?;
         if data.is_empty() || !data.len().is_multiple_of(usize::from(channels)) {
             return Err("incomplete PCM frame");
         }
@@ -67,14 +65,7 @@ impl Clip {
             }
             SoundFormat::Mp3 => mp3(&sound.file(), sound.channels(), sound.sample_rate())
                 .map_err(AudioError::InvalidFormat)?,
-            SoundFormat::Container => {
-                return Err(AudioError::UnsupportedFormat(
-                    "VSND contains a graph program",
-                ));
-            }
-            _ => {
-                return Err(AudioError::UnsupportedFormat("unsupported VSND encoding"));
-            }
+            other => return Err(no_samples(other)),
         };
         Self::pcm(sound.sample_rate(), sound.channels(), data)
             .map_err(AudioError::InvalidFormat)?
@@ -157,6 +148,22 @@ impl Clip {
     pub fn lips(&self) -> Option<&Lipsync> {
         self.lips.as_deref()
     }
+}
+
+/// Whether samples of this kind can be mixed.
+pub(crate) fn check_format(rate: u32, channels: u16) -> Result<(), &'static str> {
+    if !(1..=384_000).contains(&rate) || !matches!(channels, 1 | 2) {
+        return Err("unsupported PCM format");
+    }
+    Ok(())
+}
+
+/// Why a resource of this format has no samples to play.
+pub(crate) fn no_samples(format: SoundFormat) -> AudioError {
+    AudioError::UnsupportedFormat(match format {
+        SoundFormat::Container => "VSND contains a graph program",
+        _ => "unsupported VSND encoding",
+    })
 }
 
 fn mp3(file: &[u8], channels: u16, rate: u32) -> Result<Vec<f32>, &'static str> {

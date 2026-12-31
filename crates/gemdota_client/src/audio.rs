@@ -700,13 +700,12 @@ impl LazyDecodeBudget {
         }
     }
 
-    /// Whether the frame has time for so many more bytes. A clip that no frame has time for gets one
-    /// of its own.
+    /// Whether the frame has time for so many more bytes. A clip that no frame has time for waits for
+    /// one in which nothing else was unpacked.
     fn allows(&self, media: &Media, bytes: usize) -> bool {
         let spent = media.unpacked_bytes() - self.before;
         let fits = spent + bytes as u64 <= MAX_UNPACKED_PER_PUMP;
-        let alone = self.clips == 0 && bytes as u64 > MAX_UNPACKED_PER_PUMP;
-        self.clips < MAX_LAZY_CLIPS_PER_PUMP && (fits || alone)
+        self.clips < MAX_LAZY_CLIPS_PER_PUMP && (fits || spent == 0)
     }
 }
 
@@ -753,5 +752,26 @@ pub(crate) fn audio_identity(
             },
             AudioAudience::Spectators,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        library::tests::{clips, sound},
+        *,
+    };
+
+    #[test]
+    fn a_sound_too_large_for_any_frame_gets_one_in_which_nothing_else_was_unpacked() {
+        let mut media = Media::new(64 << 20);
+        let huge = MAX_UNPACKED_PER_PUMP as usize + 1;
+        let frame = LazyDecodeBudget::of(&media);
+        assert!(frame.allows(&media, huge));
+        let [clip, ..] = clips();
+        media.decode(clip, &sound(100, 100)).expect("a sound");
+        assert!(!frame.allows(&media, huge));
+        assert!(frame.allows(&media, huge - 1000));
+        assert!(LazyDecodeBudget::of(&media).allows(&media, huge));
     }
 }
