@@ -15,7 +15,7 @@ use gemdota_engine::api::{
 };
 use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
 use gemdota_particles::{ControlPoint, CpIndex, Vec3 as FxVec3};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 const ABILITY: &str = "lina_dragon_slave";
 const CASTER: EntityId = EntityId::new(10, 0);
@@ -208,4 +208,32 @@ fn what_flies_sets_out_from_its_caster_and_from_nowhere_if_nobody_saw_them() {
     let left = flight(true, false);
     assert!(is_at(&left, -166.7), "{left:?}");
     assert_eq!(flight(false, false), []);
+}
+
+/// The game has emptied dozens of systems that it starts all the same.
+#[test]
+fn a_system_of_which_nothing_can_be_seen_is_followed_while_it_lasts_and_never_evaluated() {
+    let blank = || {
+        let mut tree = synthetic_particle_tree(0, 4);
+        let definition = Arc::get_mut(&mut tree.definition).expect("a tree of its own");
+        definition.renderers.clear();
+        tree
+    };
+    // How many go on and how many of them are drawn, on the cast and after a tenth of a second.
+    let effects = |tree: &dyn Fn() -> ParticleTree, end: &str| {
+        let mut world = Rehearsal::playing(tree, &[[end, "0=caster"]]);
+        world.tick(Some(0), vec![cast_at(Vec2::from_ints(900, 500))]);
+        for _ in 0..4 {
+            world.tick(Some(0), Vec::new());
+        }
+        [1, 4].map(|tick| {
+            let live = world.points_at(tick).len();
+            (live, world.stage.effects_to_draw().count())
+        })
+    };
+    let full = || synthetic_particle_tree(0, 4);
+    assert_eq!(effects(&full, "out"), [(1, 1); 2]);
+    assert_eq!(effects(&full, "after:0.05"), [(1, 1); 2]);
+    assert_eq!(effects(&blank, "out"), [(0, 0); 2]);
+    assert_eq!(effects(&blank, "after:0.05"), [(1, 0), (0, 0)]);
 }

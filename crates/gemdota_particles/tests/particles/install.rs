@@ -26,6 +26,32 @@ fn authored_trees_include_repeated_delayed_and_end_cap_declarations() {
     }
 }
 
+/// The game puts these on heroes though nothing is left of them. Another has nothing but systems
+/// below it.
+#[test]
+fn a_system_draws_if_anything_below_it_does() {
+    let archive = install();
+    let draws = |name: &str| {
+        let effect = bridge::compile(&archive.hero(name), archive).unwrap();
+        effect.definition.draws()
+    };
+    for name in [
+        "alchemist_chemical_rage_hero_effect",
+        "axe_beserkers_call_hero_effect",
+        "axe_culling_blade_hero_effect",
+        "earthshaker_totem_hero_effect",
+        "sven_gods_strength_hero_effect",
+        "ursa_enrage_hero_effect",
+        "wyvern_arctic_burn_hero_effect",
+    ] {
+        assert!(!draws(name), "{name}");
+    }
+    let effect = bridge::compile(&archive.hero("axe_culling_blade_kill"), archive).unwrap();
+    assert!(effect.definition.renderers.is_empty());
+    assert!(draws("axe_culling_blade_kill"));
+    assert!(draws("pudge_meathook"));
+}
+
 struct WithMissing<'a> {
     archive: &'a crate::support::Install,
     unavailable: String,

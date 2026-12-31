@@ -642,9 +642,16 @@ impl EffectStage {
         self.active.len()
     }
 
-    /// The effects to evaluate and draw: all but those that rest out of view.
+    /// The effects that go on: all but those that rest out of view.
     pub fn live_effects(&self) -> impl Iterator<Item = &LiveEffect> {
         self.active.iter().filter(|effect| !effect.run.rests)
+    }
+
+    /// Those of the live effects to evaluate and draw. The game has emptied dozens of systems that it
+    /// starts all the same.
+    pub fn effects_to_draw(&self) -> impl Iterator<Item = &LiveEffect> {
+        let effects = self.live_effects();
+        effects.filter(|effect| effect.tree.definition.draws())
     }
 
     /// Drain queued lifecycle actions (`EndCap`, `Release`, etc.) for effects whose start time
@@ -783,6 +790,10 @@ impl EffectStage {
     }
 
     fn push_live_effect(&mut self, mut effect: LiveEffect) {
+        // Nobody has to be told when it is over, and nobody will have seen it.
+        if !effect.start.held && !effect.tree.definition.draws() {
+            return;
+        }
         effect.points.set_visibility(Arc::new(InTheOpen));
         effect.points.set_map_origin(self.map_origin);
         if let Some(launch) = &mut effect.launch {
@@ -1135,7 +1146,7 @@ impl EffectStage {
             self.active
                 .retain_mut(|item| item.follow_view(view, game_micros));
             self.keep_newest(MAX_ACTIVE_LASTING_EFFECTS, |item| {
-                item.is_lasting() && !item.run.rests
+                item.is_lasting() && !item.run.rests && item.tree.definition.draws()
             });
         }
         let live_effects_digest = hash_live_effects(self.live_effects(), game_micros);

@@ -345,7 +345,7 @@ impl GpuScene {
     ) -> Result<LiveDispatchOutcome, PresentError> {
         let mut actions = std::mem::take(&mut self.untold);
         actions.extend(client.take_effect_actions_at(time.micros()));
-        let effects = client.live_effects();
+        let effects = client.effects_to_draw();
         let started: Vec<_> = effects
             .filter(|effect| effect.start.at.micros() <= time.micros())
             .map(|effect| (effect, self.resident_sprites(effect)))

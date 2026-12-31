@@ -225,6 +225,14 @@ impl SystemDefinition {
         let mut children = self.children.iter();
         born || held || children.any(|child| child.definition.covers_model(point))
     }
+
+    /// Whether anything of it, or of the systems below it, can be seen. The game has many that were
+    /// emptied and are started all the same.
+    #[must_use]
+    pub fn draws(&self) -> bool {
+        let mut children = self.children.iter();
+        !self.renderers.is_empty() || children.any(|child| child.definition.draws())
+    }
 }
 
 #[derive(Debug)]

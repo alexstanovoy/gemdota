@@ -4116,6 +4116,11 @@ impl Client {
         self.effects.live_effects()
     }
 
+    /// Those of the live effects to evaluate and draw.
+    pub fn effects_to_draw(&self) -> impl Iterator<Item = &effects::LiveEffect> {
+        self.effects.effects_to_draw()
+    }
+
     /// Drain queued GPU particle lifecycle actions (`EndCap`, `Release`) for effects started
     /// at or before `game_micros`.
     pub fn take_effect_actions_at(&mut self, game_micros: i64) -> Vec<FxCue> {

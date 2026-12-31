@@ -3621,12 +3621,14 @@ pub(crate) fn synthetic_particle_tree(on_model_cp: u32, emit_count: i64) -> Part
         ("m_HitboxSetName", Value::from("default")),
     ]
     .into();
+    let sprites: Object = [("_class", Value::from("C_OP_RenderSprites"))].into();
     let root: Object = [
         ("m_flConstantLifespan", Value::Float(10.0)),
         ("m_flMaximumTimeStep", Value::Float(10.0)),
         ("m_nBehaviorVersion", Value::Int(12)),
         ("m_Emitters", Value::Array(vec![emitter.into()])),
         ("m_Initializers", Value::Array(vec![on_model.into()])),
+        ("m_Renderers", Value::Array(vec![sprites.into()])),
     ]
     .into();
     let compiled =

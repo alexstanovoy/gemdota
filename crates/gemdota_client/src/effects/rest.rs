@@ -18,6 +18,10 @@ impl LiveEffect {
         if self.last_sync_micros.is_none() {
             return true;
         }
+        // Of one that is not evaluated there is nothing left to fade.
+        if self.run.is_let_go && !self.tree.definition.draws() {
+            return false;
+        }
         let rests = !self.is_near(view);
         let rested = std::mem::replace(&mut self.run.rests, rests);
         if !rested && !rests {
