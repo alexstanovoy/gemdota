@@ -120,6 +120,37 @@ pub(crate) struct DisplayedHud {
     pub command_seat: Option<SlotId>,
 }
 
+/// Whose talent tree the interface shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TalentsOf {
+    hero: HeroId,
+    /// Whose hero it is. Nothing tells what a hero without a player has learned.
+    seat: Option<SlotId>,
+}
+
+impl TalentsOf {
+    /// The tree of `unit`, which is of `owner`, or that of `owner` alone while its hero is dead.
+    fn shown(
+        frame: &WorldFrame<'_>,
+        unit: Option<&UnitView>,
+        owner: Option<&PlayerView>,
+    ) -> Option<Self> {
+        let of_player = |player: &PlayerView| Self {
+            hero: player.hero,
+            seat: Some(player.slot),
+        };
+        let Some(unit) = unit else {
+            return owner.map(of_player);
+        };
+        let hero = unit.hero?;
+        let mut players = frame.players().iter();
+        let player = players.find(|player| player.unit == Some(unit.id));
+        // An illusion has what its hero has learned.
+        let player = player.or(owner.filter(|owner| owner.hero == hero));
+        Some(player.map_or(Self { hero, seat: None }, of_player))
+    }
+}
+
 pub enum HudPress {
     Scan(Presented, dotaoss_proto::SlotId),
     Ability(AbilityPress),
@@ -271,6 +302,8 @@ pub struct MatchHud {
     top_slots: [Option<SlotId>; 10],
     top_revision: u64,
     talent_open: bool,
+    /// Whose tree was shown last. The open tree closes once the interface tells of another.
+    talents_of: Option<TalentsOf>,
     talent_revision: u64,
     /// What each key of the open tree learns, by the number of its [`TalentPick`].
     talent_picks: [Option<Action>; 3],
@@ -361,6 +394,7 @@ impl MatchHud {
             top_slots: [None; 10],
             top_revision: 0,
             talent_open: false,
+            talents_of: None,
             talent_revision: 1,
             pending_slot: None,
             colorblind: false,
@@ -1113,7 +1147,23 @@ impl MatchHud {
             self.hotkeys_dirty = false;
             self.last_hotkey_commandable = Some(can_command);
         }
-        let mut talents = self.build_talents(frame, player, can_command);
+        let talents_of = TalentsOf::shown(frame, unit, unit_player);
+        if self.talents_of != talents_of {
+            // One that was opened ahead of the first hero there is stays open for it.
+            if self.talents_of.is_some() {
+                self.talent_open = false;
+                self.talent_offers = false;
+            }
+            self.talents_of = talents_of;
+        }
+        // One's own hero learns while it is dead as well.
+        let is_own = talents_of.is_some_and(|of| of.seat.is_some() && of.seat == local_seat);
+        let can_learn = if is_own {
+            can_command
+        } else {
+            unit_can_command
+        };
+        let mut talents = self.build_talents(frame, talents_of, can_learn);
         self.talent_picks = talent_picks(&talents);
         for (key, pick) in talents.pick_keys.iter_mut().zip(&self.talent_picks) {
             *key = key.take().filter(|_| pick.is_some());
@@ -1544,21 +1594,22 @@ impl MatchHud {
     fn build_talents(
         &self,
         frame: &WorldFrame<'_>,
-        player: Option<&PlayerView>,
+        of: Option<TalentsOf>,
         can_command: bool,
     ) -> hud::TalentTreeView {
-        let Some(p) = player else {
+        let Some(of) = of else {
             return hud::TalentTreeView::default();
         };
         let talent_keys: [&'static str; 8] =
-            if let Some(keys) = dotaoss_core::hero_talent_keys(p.hero) {
+            if let Some(keys) = dotaoss_core::hero_talent_keys(of.hero) {
                 *keys
-            } else if let Some(tree) = dotaoss_core::hero_def(p.hero).and_then(|d| d.talents) {
+            } else if let Some(tree) = dotaoss_core::hero_def(of.hero).and_then(|d| d.talents) {
                 core::array::from_fn(|i| tree[i].key())
             } else {
                 return hud::TalentTreeView::default();
             };
-        let tv = frame.shop_view().talents.iter().find(|t| t.slot == p.slot);
+        let mut told = frame.shop_view().talents.iter();
+        let tv = told.find(|told| Some(told.slot) == of.seat);
         let learned = tv.map_or(Default::default(), |t| t.learned);
         let may_learn = tv.and_then(|t| t.may_learn).unwrap_or_default();
         let attr_level = tv.map_or(0, |t| t.attribute_bonus);
@@ -1584,7 +1635,7 @@ impl MatchHud {
             let key = talent_keys[usize::from(slot_idx)];
             let token_key = format!("DOTA_Tooltip_ability_{key}");
             let name = self.hud.ui.token(&token_key).ok();
-            let specials = tooltip::talent_specials_from_core(p.hero, key);
+            let specials = tooltip::talent_specials_from_core(of.hero, key);
             let is_learned = learned.has(slot);
             let is_learnable = may_learn.has(slot);
             let action = (can_command && is_learnable).then(|| {
@@ -1617,7 +1668,9 @@ impl MatchHud {
             },
         ];
         // Build 7029 fills the trunk from the first level to the last that opens a talent.
-        let risen = p.level.min(TRUNK_TOP_LEVEL).saturating_sub(1);
+        let level = frame.players().iter().find(|p| Some(p.slot) == of.seat);
+        let level = level.map_or(1, |player| player.level);
+        let risen = level.min(TRUNK_TOP_LEVEL).saturating_sub(1);
         let progress = Ratio::fraction(u32::from(risen), u32::from(TRUNK_TOP_LEVEL - 1));
         let hotkey = can_command
             .then(|| {

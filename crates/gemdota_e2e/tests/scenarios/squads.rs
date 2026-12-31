@@ -186,7 +186,7 @@ pub(super) fn call_double(screen: &mut Screen) {
     cast(screen, "arc_warden_tempest_double", beside);
 }
 
-fn row(screen: &Screen, at: usize) -> PanelId {
+pub(super) fn row(screen: &Screen, at: usize) -> PanelId {
     let hud = screen.presenter.client().match_hud().unwrap();
     hud.hud().body_row(at).expect("a row")
 }
@@ -197,7 +197,7 @@ fn cell(screen: &Screen, at: usize) -> PanelId {
 }
 
 /// How many rows or cells are shown.
-fn count(screen: &Screen, of: fn(&Screen, usize) -> PanelId, most: usize) -> usize {
+pub(super) fn count(screen: &Screen, of: fn(&Screen, usize) -> PanelId, most: usize) -> usize {
     let is_shown = |&at: &usize| {
         let row = screen.ui().panel(of(screen, at)).unwrap();
         row.geometry.visible && !row.classes.iter().any(|class| class == "Hidden")

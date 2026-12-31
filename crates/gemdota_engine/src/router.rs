@@ -384,7 +384,7 @@ impl InputRouter {
             return Ok(KeyRoute::Ignored);
         };
         let route =
-            self.route_seated_key(key, shift, frame, seat, snap.selected_unit, Some(snap.at));
+            self.route_seated_key(key, shift, frame, seat, snap.squad.active(), Some(snap.at));
         if let Ok(KeyRoute::Quick(aim)) = route {
             let waits = aim != Aim::Vector && !self.preferences.quick_on_press;
             if waits || aim == Aim::Vector {
@@ -494,7 +494,7 @@ impl InputRouter {
         shift: bool,
         frame: &WorldFrame<'_>,
         seat: SlotId,
-        selected_unit: Option<EntityId>,
+        active_unit: Option<EntityId>,
         at: Option<Instant>,
     ) -> Result<KeyRoute, InputError> {
         match key {
@@ -572,7 +572,7 @@ impl InputRouter {
             }
             _ => {}
         }
-        let Some(actor) = selected_unit
+        let Some(actor) = active_unit
             .and_then(|id| frame.unit(id))
             .filter(|u| frame.unit_controllable_by(u.observation(), seat))
             .or_else(|| frame.hero(seat))

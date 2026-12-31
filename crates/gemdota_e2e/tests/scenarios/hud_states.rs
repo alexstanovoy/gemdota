@@ -15,7 +15,7 @@ const NOWHERE: [u32; 2] = [960, 500];
 /// The keys of the slots of the bag.
 const SLOT_KEYS: [&str; 6] = ["KeyZ", "KeyX", "KeyC", "KeyV", "KeyB", "KeyN"];
 
-fn press_key(screen: &mut Screen, code: &str, frames: usize) {
+pub(super) fn press_key(screen: &mut Screen, code: &str, frames: usize) {
     for down in [true, false] {
         screen.key(code, Modifiers::default(), down);
         screen.settle();
@@ -353,7 +353,7 @@ fn tranquil_boots_have_another_picture_while_they_are_broken() {
 const CURSOR: &str = "CursorCooldown";
 
 /// The number at the cursor, if it is there.
-fn at_cursor(screen: &Screen) -> Option<String> {
+pub(super) fn at_cursor(screen: &Screen) -> Option<String> {
     let ui = screen.ui();
     let is_there = ui.panel(panel(ui, &[CURSOR])).unwrap().geometry.visible;
     is_there.then(|| texts(ui, &[CURSOR]).concat())
@@ -366,7 +366,7 @@ fn told(ticks: u32) -> [String; 3] {
 }
 
 /// Presses a key whose order is refused for `reason`. A host is told so, and goes on.
-fn expect_refused(screen: &mut Screen, key: &str, reason: &str) {
+pub(super) fn expect_refused(screen: &mut Screen, key: &str, reason: &str) {
     for down in [true, false] {
         let event = HostEvent::Key {
             code: key,

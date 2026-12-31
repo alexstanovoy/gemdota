@@ -4406,15 +4406,22 @@ impl Client {
             Input::Leave => self.floaters.clear(),
             _ => {}
         }
-        let spoken = self.spoken(at, &input);
-        let order = match &input {
-            Input::Play(_, action) | Input::PlayByAll(_, action) | Input::QueueOrder(_, action) => {
-                Some(action.slot())
-            }
+        let given_order = match &input {
+            Input::Play(seen, action)
+            | Input::PlayByAll(seen, action)
+            | Input::QueueOrder(seen, action) => Some(Input::Play(*seen, *action)),
+            _ => None,
+        };
+        let order = match &given_order {
+            Some(Input::Play(_, action)) => Some(action.slot()),
             _ => None,
         };
         let rules = self.session.app().rules();
-        let click = effects::ClickFlash::order(&input, &self.session.snapshot(at), rules);
+        // Those in hand obey, whoever is looked at.
+        let mut hand = self.session.snapshot(at);
+        hand.selected_unit = hand.squad.active();
+        hand.selected_units = hand.squad.units();
+        let click = effects::ClickFlash::order(&input, &hand, rules);
         if let Some(Some(slot)) = order {
             self.asked = Some(slot);
         }
@@ -4430,10 +4437,15 @@ impl Client {
         if given.is_ok() && self.ordered.len() < 256 {
             self.ordered.push(asked);
         }
-        match (&given, spoken) {
-            (Ok(()), Some(spoken)) => self.audio.answer(&spoken),
-            (Err(error), _) => self.deny(at, order.flatten(), error),
-            _ => {}
+        match &given {
+            // By now the interface tells of the unit that obeys, whoever was looked at before.
+            Ok(()) => {
+                let spoken = given_order.and_then(|order| self.spoken(at, &order));
+                if let Some(spoken) = spoken {
+                    self.audio.answer(&spoken);
+                }
+            }
+            Err(error) => self.deny(at, order.flatten(), error),
         }
         given?;
         self.sync_epoch_and_audio(at)
@@ -5192,7 +5204,7 @@ impl Client {
         let Ok(mut picker) = frame.picker(&cam, self.cursor, depth) else {
             return Err(InputError::InvalidTarget);
         };
-        picker.set_active_unit(snap.selected_unit);
+        picker.set_active_unit(snap.squad.active());
         self.cast
             .consider_posed_units(&mut picker, &frame, &self.terrain, &self.unit_combat_meta);
         act(&mut self.router, &picker)
@@ -5322,7 +5334,7 @@ impl Client {
             let Ok(mut picker) = frame.picker(&cam, self.cursor, depth) else {
                 return Ok(None);
             };
-            picker.set_active_unit(snap.selected_unit);
+            picker.set_active_unit(snap.squad.active());
             self.cast.consider_posed_units(
                 &mut picker,
                 frame,
@@ -5473,7 +5485,7 @@ impl Client {
                                         if let Some(seat) = snap.authority.seat =>
                                     {
                                         if shift {
-                                            let kept = snap.selected_units.iter().copied();
+                                            let kept = snap.squad.units().iter().copied();
                                             ids.extend(kept.filter(|&id| {
                                                 frame.unit(id).is_some_and(|unit| {
                                                     let unit = unit.observation();

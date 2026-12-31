@@ -64,7 +64,7 @@ impl Client {
         let snap = self.session.snapshot(at);
         let hero = crate::audio::own_hero(&snap);
         let frame = snap.frame.as_ref();
-        let unit = frame.and_then(|frame| frame.unit(snap.selected_unit.or(hero)?));
+        let unit = frame.and_then(|frame| frame.unit(snap.squad.active().or(hero)?));
         let observed = unit.map(|unit| unit.observation());
         let statuses = observed.map_or(StatusFlags::default(), |unit| unit.statuses);
         let is_unready = matches!(

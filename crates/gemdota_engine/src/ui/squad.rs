@@ -39,8 +39,9 @@ impl SquadPanels {
             name: find(id).and_then(unit_name),
             place: find(id).map(|unit| unit.pos),
         };
-        let hand = squad.units();
-        let active = squad.active();
+        // The strip gives way to the portrait of whoever is looked at.
+        let hand = squad.shown_units();
+        let active = squad.shown();
         let changed = |old: &[Shown], new: &[EntityId]| {
             old.len() != new.len() || old.iter().zip(new).any(|(old, &new)| old.id != new)
         };
@@ -58,7 +59,7 @@ impl SquadPanels {
         self.bodies = bodies.iter().copied().map(shown).collect();
 
         let action = |base: u32, at: usize| ActionId::new(base + at as u32, self.revision);
-        let hold = |id: EntityId| match (Some(id) == active, hand.contains(&id)) {
+        let hold = |id: EntityId| match (Some(id) == active, squad.units().contains(&id)) {
             (true, _) => hud::Hold::Active,
             (_, true) => hud::Hold::InHand,
             _ => hud::Hold::Out,

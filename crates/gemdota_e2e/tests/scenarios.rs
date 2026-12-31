@@ -94,6 +94,8 @@ mod scenarios {
     mod hud_watchers;
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod inspection;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;
     mod keys;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]

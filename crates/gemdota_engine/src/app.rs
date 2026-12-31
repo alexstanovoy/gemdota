@@ -358,7 +358,9 @@ pub struct MatchSnapshot<'a> {
     pub viewpoint: Viewpoint,
     pub lobby: LobbyView<'a>,
     pub frame: Option<WorldFrame<'a>>,
+    /// Whom the interface tells of: whoever is looked at, or else the active unit in hand.
     pub selected_unit: Option<EntityId>,
+    /// Whoever is looked at alone, or else all in hand. `squad` tells who takes the orders.
     pub selected_units: &'a [EntityId],
     pub squad: &'a Squad,
     pub chat: &'a VecDeque<ChatLine>,
@@ -389,6 +391,18 @@ pub enum Update {
     End(Outcome),
     Ping,
     Other,
+}
+
+/// Whether an order is to the whole side or match, and not to a unit.
+fn is_global(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Glyph
+            | Action::Scan(_)
+            | Action::Buyback
+            | Action::DropFromStash(_)
+            | Action::Cheat(_)
+    )
 }
 
 /// Only the seat adapter implements this port. It has no clock or transport.
@@ -823,11 +837,11 @@ impl<S: SessionPort> ClientApp<S> {
     }
 
     pub fn selected(&self) -> Option<EntityId> {
-        self.squad.active()
+        self.squad.shown()
     }
 
     pub fn selected_units(&self) -> &[EntityId] {
-        self.squad.units()
+        self.squad.shown_units()
     }
 
     /// What the settings of the player say, as it was told last.
@@ -913,7 +927,7 @@ impl<S: SessionPort> ClientApp<S> {
             lobby: self.session.lobby(),
             frame,
             selected_unit: self.selected(),
-            selected_units: self.squad.units(),
+            selected_units: self.selected_units(),
             squad: &self.squad,
             chat: &self.chat,
             kills: &self.kills,
@@ -1225,64 +1239,8 @@ impl<S: SessionPort> ClientApp<S> {
                 let queued = matches!(input, Input::QueueOrder(..));
                 let by_all = matches!(input, Input::PlayByAll(..));
                 let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
-                let is_global = matches!(
-                    action,
-                    Action::Glyph
-                        | Action::Scan(_)
-                        | Action::Buyback
-                        | Action::DropFromStash(_)
-                        | Action::Cheat(_)
-                );
-                let is_group_order = action.is_for_group();
-                let skip_own_hero = matches!(
-                    action,
-                    Action::UnitCheat {
-                        skip_own_hero: true,
-                        ..
-                    }
-                );
                 let own_hero = world.hero_entity(slot);
-                let mut targets: Vec<Option<EntityId>> = if is_global {
-                    alloc::vec![None]
-                } else if by_all && is_group_order {
-                    // Measured on live Dota 7029 (`dota_player_multipler_orders 1` in Hero Demo):
-                    // Ctrl+order moves all living owned non-courier units PLUS any controllable
-                    // units currently in hand (e.g. a directly selected or boxed Demo enemy/ally).
-                    let selected = self.squad.units();
-                    let own = world.own_units(slot, &[]);
-                    let own = own.iter().filter(|unit| {
-                        unit.is_alive
-                            && ((unit.is_owned && !unit.is_courier) || selected.contains(&unit.id))
-                    });
-                    own.map(|unit| Some(unit.id)).collect()
-                } else if skip_own_hero {
-                    self.squad
-                        .units()
-                        .iter()
-                        .copied()
-                        .filter(|&id| Some(id) != own_hero && world.is_unit_controllable(id, slot))
-                        .map(Some)
-                        .collect()
-                } else if is_group_order {
-                    let owned: Vec<Option<EntityId>> = self
-                        .squad
-                        .units()
-                        .iter()
-                        .copied()
-                        .filter(|&id| world.is_unit_controllable(id, slot))
-                        .map(Some)
-                        .collect();
-                    if owned.is_empty() {
-                        alloc::vec![None]
-                    } else {
-                        owned
-                    }
-                } else {
-                    match self.selected() {
-                        Some(id) if world.is_unit_controllable(id, slot) => alloc::vec![Some(id)],
-                        _ => alloc::vec![None],
-                    }
-                };
+                let mut targets = self.targets_of(world, slot, action, by_all);
                 if !queued {
                     let is_held_back = |id| world.is_held_back(id, action, self.rules);
                     targets.retain(|&id| !id.or(own_hero).is_some_and(is_held_back));
@@ -1319,6 +1277,13 @@ impl<S: SessionPort> ClientApp<S> {
                 }
                 if self.outbox.len() + routed_orders.len() > OUTBOX {
                     return Err(AppError::Backpressure);
+                }
+                // An order to units brings the interface back to them. A cheat or a glyph does not.
+                let is_to_units = |routed: &RoutedOrder| {
+                    matches!(routed.order, dotaoss_proto::RecordedOrder::Unit { .. })
+                };
+                if routed_orders.iter().any(is_to_units) {
+                    self.squad.come_back();
                 }
                 let outbox = &mut self.outbox;
                 for routed in routed_orders {
@@ -1384,6 +1349,12 @@ impl<S: SessionPort> ClientApp<S> {
             }
             Input::Focus(slot) if self.world.is_some() => {
                 self.viewpoint.focus = slot;
+                // Who only watches sees the player they turn to, and not whom they looked at before.
+                let hero = slot.zip(self.world.as_ref());
+                let hero = hero.and_then(|(slot, world)| world.hero_entity(slot));
+                if auth.seat.is_none() && self.squad.shown() != hero {
+                    self.squad.come_back();
+                }
                 return Ok(());
             }
             Input::Leave if playing || lobby => {
@@ -1395,6 +1366,50 @@ impl<S: SessionPort> ClientApp<S> {
             _ => return Err(InputError::WrongPhase.into()),
         };
         self.emit(at, egress)
+    }
+
+    /// The units that an order goes to, each by itself: those in hand, whoever is looked at. An order
+    /// that names nobody is for the hero of the seat.
+    fn targets_of(
+        &self,
+        world: &World,
+        slot: SlotId,
+        action: Action,
+        by_all: bool,
+    ) -> Vec<Option<EntityId>> {
+        let obeys = |id: EntityId| world.is_unit_controllable(id, slot);
+        let hand = self.squad.units();
+        if is_global(action) {
+            return alloc::vec![None];
+        }
+        if by_all && action.is_for_group() {
+            // Measured on live Dota (`dota_player_multipler_orders 1` in Hero Demo): Ctrl+order
+            // moves all living owned non-courier units PLUS any controllable units currently in
+            // hand (e.g. a directly selected or boxed Demo enemy/ally).
+            let own = world.own_units(slot, &[]);
+            let own = own.iter().filter(|unit| {
+                unit.is_alive && ((unit.is_owned && !unit.is_courier) || hand.contains(&unit.id))
+            });
+            return own.map(|unit| Some(unit.id)).collect();
+        }
+        if !action.is_for_group() {
+            return alloc::vec![self.squad.active().filter(|&id| obeys(id))];
+        }
+        let skips_own_hero = matches!(
+            action,
+            Action::UnitCheat {
+                skip_own_hero: true,
+                ..
+            }
+        );
+        let own_hero = world.hero_entity(slot).filter(|_| skips_own_hero);
+        let hand = hand.iter().copied();
+        let hand = hand.filter(|&id| Some(id) != own_hero && obeys(id));
+        let hand: Vec<_> = hand.map(Some).collect();
+        if hand.is_empty() && !skips_own_hero {
+            return alloc::vec![None];
+        }
+        hand
     }
 
     fn route_transport(

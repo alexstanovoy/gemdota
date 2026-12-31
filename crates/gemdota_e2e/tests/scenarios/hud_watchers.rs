@@ -12,15 +12,15 @@ use gemdota_feed::Match;
 use gemdota_present::Modifiers;
 use gemdota_scratch::Scratch;
 use gemdota_testkit::{Client, Expected, Install, Server, expect};
-use std::io::Cursor;
+use std::{io::Cursor, path::Path};
 
 /// The icon of a Radiance in the shop.
 const RADIANCE: [u8; 3] = [221, 175, 39];
 /// Longer than the time between two keyframes of a recording.
 const LONG: usize = 1080;
 
-/// The first of two players of a demo, both of them Axe.
-struct Play {
+/// The first of two players of a demo.
+pub(super) struct Play {
     own: Client,
     other: Client,
 }
@@ -40,7 +40,7 @@ impl Play {
         self.act(Action::Use(ItemSlot::of::<0>(), Target::None));
     }
 
-    fn pass(&mut self, ticks: usize) {
+    pub(super) fn pass(&mut self, ticks: usize) {
         for _ in 0..ticks {
             Client::step(&mut self.own, &mut self.other);
         }
@@ -75,13 +75,22 @@ impl Play {
     }
 }
 
-/// The recording of what is played, and what `play` tells of it.
+/// The recording of what two players of Axe play, and what `play` tells of it.
 fn record<T>(name: &str, play: impl FnOnce(&mut Play) -> T) -> (Vec<u8>, T) {
+    record_of(name, [HeroId::AXE, HeroId::AXE], play)
+}
+
+/// The same with a hero for each of the two.
+pub(super) fn record_of<T>(
+    name: &str,
+    heroes: [HeroId; 2],
+    play: impl FnOnce(&mut Play) -> T,
+) -> (Vec<u8>, T) {
     let scratch = Scratch::new(name);
     let path = scratch.join("match.drp");
     let told = {
         let server = Server::demo_recording(path.clone());
-        let [own, other] = server.playing([HeroId::AXE, HeroId::AXE]);
+        let [own, other] = server.playing(heroes);
         let mut played = Play { own, other };
         let told = play(&mut played);
         let Play { mut own, mut other } = played;
@@ -137,8 +146,13 @@ fn spoil(stretch: &mut [u8]) {
 }
 
 /// A recording that stands still, with the first hero on the HUD.
-fn watch(bytes: Vec<u8>) -> Screen {
-    let mut screen = Screen::with_menu(demo_pack_dir(), [1920, 1080]);
+pub(super) fn watch(bytes: Vec<u8>) -> Screen {
+    watch_on(demo_pack_dir(), bytes)
+}
+
+/// The same with the pack that has what is in the recording.
+pub(super) fn watch_on(pack_dir: &Path, bytes: Vec<u8>) -> Screen {
+    let mut screen = Screen::with_menu(pack_dir, [1920, 1080]);
     let now = at(screen.now);
     let session = Match::recording(bytes, now, Perspective::Spectator).expect("a recording");
     screen.presenter.install_recording_session(now, session);
@@ -154,7 +168,7 @@ fn watch(bytes: Vec<u8>) -> Screen {
     screen
 }
 
-fn tell(screen: &mut Screen, input: Input, frames: usize) {
+pub(super) fn tell(screen: &mut Screen, input: Input, frames: usize) {
     let taken = screen.presenter.input(at(screen.now), input);
     taken.expect("something a watcher may do");
     wait(screen, frames);

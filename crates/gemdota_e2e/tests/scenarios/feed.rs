@@ -757,10 +757,10 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     );
     // Select & Focus & Perspective -> allowed (Perspective emits ViewAs)
     observer
-        .push_input(at, Input::Select(obs_stamp, hero_id))
+        .push_input(at, Input::Focus(Some(SlotId::of::<1>())))
         .unwrap();
     observer
-        .push_input(at, Input::Focus(Some(SlotId::of::<1>())))
+        .push_input(at, Input::Select(obs_stamp, hero_id))
         .unwrap();
     observer
         .push_input(at, Input::Perspective(Perspective::Team(Team::Dire)))

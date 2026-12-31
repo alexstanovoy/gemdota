@@ -1,4 +1,5 @@
-//! Which units a player has in hand, the ten groups they keep, and the bodies of their hero.
+//! Which units a player has in hand, whom they look at besides, the ten groups they keep, and the
+//! bodies of their hero.
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use dotaoss_proto::{EntityId, HeroId, UnitTemplateId};
@@ -74,13 +75,18 @@ enum Member {
 
 #[derive(Clone, Debug, Default)]
 pub struct Squad {
-    /// In hand, in the order the interface shows them.
+    /// In hand, in the order the interface shows them. They take the orders.
     units: Vec<EntityId>,
+    /// A unit that takes no orders of the player's and is looked at. The hand stays as it is
+    /// meanwhile, and an order or a key that selects goes back to it.
+    inspected: Option<EntityId>,
     /// Those of `units` that a script puts in one selection group, by the same index.
     kinds: Vec<Option<String>>,
     active: usize,
     groups: [Vec<Member>; GROUPS],
     bodies: Vec<(EntityId, BodyKind)>,
+    /// The hero that `bodies` are of.
+    bodies_of: Option<HeroId>,
     /// The player's units of the last look, and nothing before the first.
     known: Option<Vec<EntityId>>,
     match_id: Option<u64>,
@@ -93,9 +99,34 @@ impl Squad {
         &self.units
     }
 
+    /// The one in hand that casts, and that an order to one unit alone goes to.
     #[must_use]
     pub fn active(&self) -> Option<EntityId> {
         self.units.get(self.active).copied()
+    }
+
+    /// Whom the interface tells of: who is looked at, or else the active unit.
+    #[must_use]
+    pub fn shown(&self) -> Option<EntityId> {
+        self.inspected.or_else(|| self.active())
+    }
+
+    /// Those that are marked as selected: who is looked at alone, or else all in hand.
+    #[must_use]
+    pub fn shown_units(&self) -> &[EntityId] {
+        match &self.inspected {
+            Some(id) => core::slice::from_ref(id),
+            None => &self.units,
+        }
+    }
+
+    pub(crate) fn inspect(&mut self, id: EntityId) {
+        self.inspected = Some(id);
+    }
+
+    /// Looks at what is in hand again.
+    pub(crate) fn come_back(&mut self) {
+        self.inspected = None;
     }
 
     /// The active unit and those in hand that act with it.
@@ -134,32 +165,39 @@ impl Squad {
         if self.match_id.replace(match_id) != Some(match_id) {
             self.groups = Default::default();
             self.bodies.clear();
+            self.bodies_of = None;
         }
     }
 
     /// Take nothing in hand, and keep the groups: the match is the same after a break.
     pub(crate) fn put_down(&mut self) {
         self.units.clear();
+        self.come_back();
         self.kinds.clear();
         self.active = 0;
         self.known = None;
     }
 
-    /// Any one unit, be it the player's or not.
+    /// Takes one unit of the player's in hand, or looks at any other.
     pub(crate) fn select(&mut self, id: EntityId, own: &[Own<'_>]) {
-        self.take([id], own);
+        if own.iter().any(|unit| unit.id == id) {
+            self.take([id], own);
+        } else {
+            self.inspect(id);
+        }
     }
 
-    /// Takes a unit of the player's into the hand, or out of it. Others stay out, unless what is in
-    /// hand is not the player's either.
+    /// Takes a unit of the player's into the hand, or out of it. Others never join it, and are
+    /// looked at only in place of another one of them or of nothing.
     pub(crate) fn toggle(&mut self, id: EntityId, own: &[Own<'_>]) {
         let is_own = |id: EntityId| own.iter().any(|unit| unit.id == id && unit.is_alive);
         if !is_own(id) {
-            if !self.units.iter().any(|&id| is_own(id)) {
+            if self.inspected.is_some() || !self.units.iter().any(|&id| is_own(id)) {
                 self.select(id, own);
             }
             return;
         }
+        self.come_back();
         let mut units = self.units.clone();
         units.retain(|&id| is_own(id));
         if let Some(at) = units.iter().position(|&unit| unit == id) {
@@ -205,6 +243,7 @@ impl Squad {
             let at = self.cell_at(self.active);
             let at = cells.iter().position(|&(_, cell)| Some(cell) == at);
             self.active = cells[next(at, cells.len())].0;
+            self.come_back();
             return;
         }
         let everyone: Vec<Own<'_>> = ready(own).copied().collect();
@@ -269,9 +308,9 @@ impl Squad {
         }
     }
 
-    /// Goes on with a new look at the world: what is gone leaves the hand, what came back as a new
-    /// unit takes the place of the old one, and new summons join when the settings say so. With
-    /// nothing left the hero is in hand, a dead one too.
+    /// Goes on with a new look at the world: what is gone or obeys no more leaves the hand, what came
+    /// back as a new unit takes the place of the old one, and new summons join when the settings say
+    /// so. With nothing left the hero is in hand, a dead one too.
     pub(crate) fn watch(
         &mut self,
         own: &[Own<'_>],
@@ -279,8 +318,9 @@ impl Squad {
         is_seen: impl Fn(EntityId) -> bool,
     ) {
         self.watch_bodies(own, hero);
+        self.watch_inspected(own, hero, &is_seen);
         let mut units = self.units.clone();
-        units.retain(|&id| is_seen(id));
+        units.retain(|&id| is_seen(id) && obeys(id, own, hero));
         if self.rules.adds_summoned
             && let Some(known) = &self.known
             && units
@@ -303,11 +343,39 @@ impl Squad {
         if self.units.is_empty()
             && let Some(hero) = hero
         {
-            self.select(hero, own);
+            self.hold([hero], own);
+        }
+    }
+
+    /// Who is out of sight is not looked at any more. A unit that begins to obey while it is looked at
+    /// comes into the hand, and the active one that ceases to is looked at from then on.
+    fn watch_inspected(
+        &mut self,
+        own: &[Own<'_>],
+        hero: Option<EntityId>,
+        is_seen: impl Fn(EntityId) -> bool,
+    ) {
+        self.inspected = self.inspected.filter(|&id| is_seen(id));
+        match self.inspected {
+            Some(id) if own.iter().any(|unit| unit.id == id && unit.is_alive) => {
+                self.take([id], own);
+            }
+            None => {
+                let lost = |&id: &EntityId| is_seen(id) && !obeys(id, own, hero);
+                self.inspected = self.active().filter(lost);
+            }
+            Some(_) => {}
         }
     }
 
     fn watch_bodies(&mut self, own: &[Own<'_>], hero: Option<EntityId>) {
+        // Another hero has none of the bodies of the one before, not even as rows of the dead.
+        let own_hero = own.iter().find(|unit| unit.is_own_hero);
+        if let Some(own_hero) = own_hero.and_then(|unit| unit.body?.hero)
+            && self.bodies_of.replace(own_hero) != Some(own_hero)
+        {
+            self.bodies.clear();
+        }
         for unit in own {
             let Some(kind) = unit.body else {
                 continue;
@@ -338,8 +406,14 @@ impl Squad {
         }
     }
 
-    /// Puts `units` in hand and makes the first the active one.
+    /// Puts `units` in hand, makes the first the active one, and looks at them.
     fn take(&mut self, units: impl IntoIterator<Item = EntityId>, own: &[Own<'_>]) {
+        self.come_back();
+        self.hold(units, own);
+    }
+
+    /// The same, whoever is looked at.
+    fn hold(&mut self, units: impl IntoIterator<Item = EntityId>, own: &[Own<'_>]) {
         self.active = 0;
         self.units.clear();
         self.keep(units.into_iter().collect(), own);
@@ -392,6 +466,11 @@ impl SquadRules {
         kind.filter(|_| self.by_kind)
             .map_or(Cell::Unit(id), Cell::Kind)
     }
+}
+
+/// Whether a unit takes the player's orders, or will when it lives again.
+fn obeys(id: EntityId, own: &[Own<'_>], hero: Option<EntityId>) -> bool {
+    Some(id) == hero || own.iter().any(|unit| unit.id == id)
 }
 
 /// The player's own units that a key steps to: those owned by the player that live and are no couriers.
@@ -485,5 +564,240 @@ mod tests {
         squad.select(eid(1), &all);
         squad.group(1, GroupAct::Select, &all);
         assert_eq!(squad.units(), &[eid(10)]);
+    }
+
+    /// Not the player's: a tower, an enemy, a creep.
+    const OTHER: u32 = 90;
+    const ANOTHER: u32 = 91;
+
+    fn hero_of(id: u32, hero: HeroId) -> Own<'static> {
+        let body = BodyKind {
+            hero: Some(hero),
+            template: None,
+        };
+        own_unit(id, true, true, None, Some(body))
+    }
+
+    fn summon(id: u32) -> Own<'static> {
+        own_unit(id, true, false, None, None)
+    }
+
+    /// A hero and three summons, all in hand, and the second one active.
+    fn group() -> (Squad, [Own<'static>; 4]) {
+        let own = [hero_of(1, HeroId::AXE), summon(2), summon(3), summon(4)];
+        let mut squad = Squad::default();
+        squad.enter(1);
+        squad.watch(&own, Some(eid(1)), |_| true);
+        squad.take_all(&own, true);
+        squad.step(&own, true);
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(2)));
+        (squad, own)
+    }
+
+    /// Those in hand, the active one and the one that the interface tells of.
+    fn told(squad: &Squad) -> (Vec<u32>, Option<u32>, Option<u32>) {
+        let number = |id: EntityId| {
+            (0..100)
+                .find(|&n| eid(n) == id)
+                .expect("a unit of the test")
+        };
+        let hand = squad.units().iter().copied().map(number).collect();
+        (hand, squad.active().map(number), squad.shown().map(number))
+    }
+
+    /// What a player does with units.
+    type Act = fn(&mut Squad, &[Own<'_>]);
+
+    #[test]
+    fn a_unit_that_does_not_obey_is_looked_at_and_the_hand_stays() {
+        let (mut squad, own) = group();
+        squad.select(eid(OTHER), &own);
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(OTHER)));
+        assert_eq!(squad.shown_units(), &[eid(OTHER)]);
+        squad.select(eid(ANOTHER), &own);
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(ANOTHER)));
+        squad.watch(&own, Some(eid(1)), |_| true);
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(ANOTHER)));
+        squad.come_back();
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(2)));
+        assert_eq!(squad.shown_units(), squad.units());
+    }
+
+    #[test]
+    fn whatever_takes_units_in_hand_looks_at_them_again() {
+        let acts: [(&str, Act, Vec<u32>, u32); 7] = [
+            ("select", |squad, own| squad.select(eid(3), own), vec![3], 3),
+            (
+                "box",
+                |squad, own| squad.take_own(&[eid(3), eid(4)], own),
+                vec![3, 4],
+                3,
+            ),
+            (
+                "all",
+                |squad, own| squad.take_all(own, true),
+                vec![1, 2, 3, 4],
+                1,
+            ),
+            (
+                "all others",
+                |squad, own| squad.take_all(own, false),
+                vec![2, 3, 4],
+                2,
+            ),
+            (
+                "step",
+                |squad, own| squad.step(own, true),
+                vec![1, 2, 3, 4],
+                3,
+            ),
+            (
+                "step back",
+                |squad, own| squad.step(own, false),
+                vec![1, 2, 3, 4],
+                1,
+            ),
+            (
+                "drop one",
+                |squad, own| squad.toggle(eid(4), own),
+                vec![1, 2, 3],
+                2,
+            ),
+        ];
+        for (what, act, hand, active) in acts {
+            let (mut squad, own) = group();
+            squad.select(eid(OTHER), &own);
+            act(&mut squad, &own);
+            let active = Some(active);
+            assert_eq!(told(&squad), (hand, active, active), "{what}");
+        }
+    }
+
+    #[test]
+    fn what_takes_nobody_leaves_the_one_that_is_looked_at() {
+        let acts: [(&str, Act); 4] = [
+            ("an empty box", |squad, own| {
+                squad.take_own(&[eid(OTHER)], own)
+            }),
+            ("an empty group", |squad, own| {
+                squad.group(5, GroupAct::Select, own);
+            }),
+            ("to keep a group", |squad, own| {
+                squad.group(5, GroupAct::Assign, own);
+            }),
+            ("to add to a group", |squad, own| {
+                squad.group(5, GroupAct::Add, own);
+            }),
+        ];
+        for (what, act) in acts {
+            let (mut squad, own) = group();
+            squad.select(eid(OTHER), &own);
+            act(&mut squad, &own);
+            let seen = told(&squad);
+            assert_eq!(seen, (vec![1, 2, 3, 4], Some(2), Some(OTHER)), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_group_that_is_kept_while_another_is_looked_at_is_of_those_in_hand() {
+        let (mut squad, own) = group();
+        squad.select(eid(OTHER), &own);
+        squad.group(0, GroupAct::Assign, &own);
+        squad.select(eid(1), &own);
+        squad.group(0, GroupAct::Select, &own);
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(1), Some(1)));
+    }
+
+    #[test]
+    fn a_unit_of_others_never_joins_the_hand_with_shift() {
+        let (mut squad, own) = group();
+        squad.toggle(eid(OTHER), &own);
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(2)));
+        squad.select(eid(OTHER), &own);
+        squad.toggle(eid(ANOTHER), &own);
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(ANOTHER)));
+    }
+
+    #[test]
+    fn who_goes_out_of_sight_is_not_looked_at_any_more() {
+        let (mut squad, own) = group();
+        squad.select(eid(OTHER), &own);
+        squad.watch(&own, Some(eid(1)), |id| id != eid(OTHER));
+        assert_eq!(told(&squad), (vec![1, 2, 3, 4], Some(2), Some(2)));
+    }
+
+    #[test]
+    fn a_unit_that_begins_to_obey_while_it_is_looked_at_comes_into_the_hand() {
+        let (mut squad, own) = group();
+        squad.select(eid(OTHER), &own);
+        let mut with_other = own.to_vec();
+        with_other.push(own_unit(OTHER, false, false, None, None));
+        squad.watch(&with_other, Some(eid(1)), |_| true);
+        assert_eq!(told(&squad), (vec![OTHER], Some(OTHER), Some(OTHER)));
+        // And once it does not any more, the interface still tells of it, and the hero is in hand.
+        squad.watch(&own, Some(eid(1)), |_| true);
+        assert_eq!(told(&squad), (vec![1], Some(1), Some(OTHER)));
+    }
+
+    #[test]
+    fn one_of_many_that_obeys_no_more_leaves_the_hand() {
+        let (mut squad, own) = group();
+        squad.watch(&own[..3], Some(eid(1)), |_| true);
+        assert_eq!(told(&squad), (vec![1, 2, 3], Some(2), Some(2)));
+    }
+
+    #[test]
+    fn the_dead_hero_is_in_hand_while_an_ally_is_looked_at() {
+        let hero = hero_of(1, HeroId::AXE);
+        let mut squad = Squad::default();
+        squad.enter(1);
+        squad.watch(&[hero], Some(eid(1)), |_| true);
+        squad.select(eid(OTHER), &[hero]);
+        for _ in 0..2 {
+            squad.watch(&[], Some(eid(1)), |id| id != eid(1));
+            assert_eq!(told(&squad), (vec![1], Some(1), Some(OTHER)));
+        }
+    }
+
+    #[test]
+    fn who_only_watches_looks_at_any_unit_and_has_none_in_hand() {
+        let mut squad = Squad::default();
+        squad.enter(1);
+        squad.watch(&[], None, |_| true);
+        assert_eq!(told(&squad), (vec![], None, None));
+        squad.select(eid(OTHER), &[]);
+        squad.watch(&[], None, |_| true);
+        assert_eq!(told(&squad), (vec![], None, Some(OTHER)));
+        squad.toggle(eid(ANOTHER), &[]);
+        assert_eq!(told(&squad), (vec![], None, Some(ANOTHER)));
+        squad.put_down();
+        assert_eq!(told(&squad), (vec![], None, None));
+    }
+
+    #[test]
+    fn another_hero_has_no_rows_of_the_bodies_of_the_one_before() {
+        let bodies = |squad: &Squad| squad.bodies().collect::<Vec<_>>();
+        let double = |id: u32, hero| Own {
+            is_own_hero: false,
+            ..hero_of(id, hero)
+        };
+        let warden = hero_of(1, HeroId::ARC_WARDEN);
+        let mut squad = Squad::default();
+        squad.enter(1);
+        let with_double = [warden, double(2, HeroId::ARC_WARDEN)];
+        squad.watch(&with_double, Some(eid(1)), |_| true);
+        // The row of a double stays after the double is gone, and the next one takes it.
+        squad.watch(&[warden], Some(eid(1)), |id| id != eid(2));
+        assert_eq!(bodies(&squad), vec![eid(1), eid(2)]);
+        squad.watch(
+            &[warden, double(3, HeroId::ARC_WARDEN)],
+            Some(eid(1)),
+            |_| true,
+        );
+        assert_eq!(bodies(&squad), vec![eid(1), eid(3)]);
+
+        squad.watch(&[hero_of(4, HeroId::AXE)], Some(eid(4)), |id| id == eid(4));
+        assert_eq!(bodies(&squad), vec![eid(4)]);
+        assert_eq!(told(&squad), (vec![4], Some(4), Some(4)));
     }
 }

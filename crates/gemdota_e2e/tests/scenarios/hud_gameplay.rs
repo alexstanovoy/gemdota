@@ -34,7 +34,7 @@ fn selected(screen: &Screen) -> Vec<EntityId> {
 }
 
 /// The first unit that `wanted` picks, and the pixel its body is drawn at.
-fn find(
+pub(super) fn find(
     screen: &Screen,
     wanted: impl Fn(&dotaoss_proto::UnitView) -> bool,
 ) -> Option<(EntityId, Vec2)> {
@@ -44,7 +44,7 @@ fn find(
     Some((unit.observation().id, unit.position()))
 }
 
-fn pixel(screen: &Screen, place: Vec2, lift: i32) -> [u32; 2] {
+pub(super) fn pixel(screen: &Screen, place: Vec2, lift: i32) -> [u32; 2] {
     let client = screen.presenter.client();
     let hero = Some(own_place(screen));
     let camera = client
@@ -73,7 +73,7 @@ fn drag(screen: &mut Screen, from: [u32; 2], to: [u32; 2]) {
     screen.settle();
 }
 
-fn beside(place: Vec2, across: i32) -> Vec2 {
+pub(super) fn beside(place: Vec2, across: i32) -> Vec2 {
     Vec2 {
         x: dotaoss_proto::Fixed {
             raw: place.x.raw + (across << 16),

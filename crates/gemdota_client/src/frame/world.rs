@@ -118,7 +118,7 @@ impl Client {
                 && let Ok(depth) = self.terrain.ray_depth(&camera, self.cursor)
                 && let Ok(mut picker) = frame.picker(&camera, self.cursor, depth)
             {
-                picker.set_active_unit(snap.selected_unit);
+                picker.set_active_unit(snap.squad.active());
                 self.cast.consider_posed_units(
                     &mut picker,
                     frame,

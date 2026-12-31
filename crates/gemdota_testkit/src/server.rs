@@ -132,6 +132,17 @@ impl Server {
         })
     }
 
+    pub fn demo_with_spectators() -> Self {
+        Self::start(ServerOpts {
+            map: dotaoss_core::DEMO_ID,
+            rules: RulePreset::HeroDemo,
+            cheats: true,
+            spectators: Spectators::Open,
+            max_connections: Some(4),
+            ..solo_options()
+        })
+    }
+
     pub fn address(&self) -> SocketAddr {
         self.address
     }
