@@ -70,6 +70,7 @@ impl Neighbor {
     }
 
     /// The attribute it writes.
+    #[cfg(any(test, feature = "compute"))]
     pub(crate) fn writes(&self) -> Attribute {
         match self {
             Self::Read { into, .. } => *into,

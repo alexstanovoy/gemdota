@@ -198,6 +198,7 @@ impl Leash {
     }
 
     /// The attributes that say where on the path a particle belongs.
+    #[cfg(any(test, feature = "compute"))]
     pub(crate) fn fields(&self) -> impl Iterator<Item = ScalarField> {
         self.scale.into_iter().chain(self.share)
     }
@@ -330,6 +331,7 @@ impl Constraint {
     }
 
     /// Whether it holds a particle between two distances from a place.
+    #[cfg(any(test, feature = "compute"))]
     pub(crate) fn is_shell(&self) -> bool {
         matches!(self, Self::Distance { .. } | Self::Path(_))
     }
