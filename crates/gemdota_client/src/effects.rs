@@ -14,11 +14,10 @@ use dotaoss_proto::{
 use gemdota_assets::{
     AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, Trigger, UnitCombatMeta,
     constants::{
-        SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA,
-        SELECTION_RING_CP2_HERO_FLAG, SELECTION_RING_CP2_NON_HERO_FLAG,
-        SELECTION_RING_HIT_PARTICLE, SELECTION_RING_HOVER_ALLY_CP1, SELECTION_RING_HOVER_ENEMY_CP1,
-        SELECTION_RING_HOVER_SELECTED_CP1, SELECTION_RING_SECONDARY_CP1,
-        SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE,
+        SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
+        SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
+        SELECTION_RING_HOVER_ENEMY_CP1, SELECTION_RING_HOVER_SELECTED_CP1,
+        SELECTION_RING_SECONDARY_CP1, SELECTION_SELECTED_RING_PARTICLE,
     },
     texture::Class,
 };
@@ -46,6 +45,7 @@ mod ambient;
 mod arms;
 mod book;
 mod cast_range;
+mod clicks;
 #[cfg(test)]
 #[path = "effects/tests/every_cue_fires.rs"]
 mod every_cue_fires;
@@ -66,6 +66,8 @@ use arms::Arms;
 use book::Book;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_reach;
+pub(crate) use clicks::ClickFlash;
+use clicks::{ClickFlashKind, ClickScene};
 use missile::{Figures, Homing, Path, Stance};
 pub use news::HeardPing;
 pub(crate) use news::{Fallen, Hitters};
@@ -124,6 +126,8 @@ enum EffectBinding {
     SelectionFlash {
         unit_id: EntityId,
     },
+    /// Of a click on the ground.
+    GroundFlash(ClickFlashKind),
     CastRange(CastRange),
     /// What a cast that is aimed by a drag covers.
     Aim,
@@ -273,6 +277,7 @@ impl LiveEffect {
             self.binding,
             EffectBinding::Selection { .. }
                 | EffectBinding::SelectionFlash { .. }
+                | EffectBinding::GroundFlash(_)
                 | EffectBinding::CastRange(_)
                 | EffectBinding::Aim
         )
@@ -428,15 +433,6 @@ impl FxTerrain for TerrainGridTrace {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClickFlashKind {
-    /// Left-click unit selection (`select_unit.vpcf`).
-    Select,
-    /// Unit-targeted order (`clicked_unit_select.vpcf` + `selected_ring_hit.vpcf`): move-to-target,
-    /// attack, cast-on-target, use-item-on-target, or give-item.
-    UnitOrder,
-}
-
 /// Pure-CPU effect and particle control-point stage feeding the GPU `Evaluator`.
 #[derive(Default)]
 pub struct EffectStage {
@@ -474,7 +470,7 @@ pub struct EffectStage {
     terrain_handle: Option<Arc<dyn FxTerrain>>,
     /// Where the origin of the game's map is in a match.
     map_origin: FxVec3,
-    pending_selection_flashes: Vec<(EntityId, ClickFlashKind)>,
+    pending_click_flashes: Vec<ClickFlash>,
     active: VecDeque<LiveEffect>,
     next_act_id: u64,
     next_worn_id: u64,
@@ -551,27 +547,9 @@ impl EffectStage {
         self.terrain_handle = Some(handle);
     }
 
-    /// Queue a one-shot stock `select_unit.vpcf` click flash for `unit_id` on explicit selection.
-    pub fn queue_selection_flash(&mut self, unit_id: EntityId) {
-        let entry = (unit_id, ClickFlashKind::Select);
-        if !self.pending_selection_flashes.contains(&entry) {
-            self.pending_selection_flashes.push(entry);
-        }
-    }
-
-    /// Queue stock `clicked_unit_select.vpcf` + `selected_ring_hit.vpcf` confirmation rings for
-    /// `unit_id` on a unit-targeted order (move-to-target/follow, attack, cast-on-target,
-    /// use-item-on-target, or give-item), matching build 7029 client order feedback.
-    pub fn queue_unit_order_flash(&mut self, unit_id: EntityId) {
-        let entry = (unit_id, ClickFlashKind::UnitOrder);
-        if !self.pending_selection_flashes.contains(&entry) {
-            self.pending_selection_flashes.push(entry);
-        }
-    }
-
     /// Forgets everything that was going on, as when the match is left or cut to another time.
     pub fn clear_active(&mut self) {
-        self.pending_selection_flashes.clear();
+        self.pending_click_flashes.clear();
         self.active.clear();
         self.causes = None;
         self.ground_parties.clear();
@@ -820,6 +798,7 @@ impl EffectStage {
             EffectBinding::Worn(_) => (MAX_ACTIVE_WORN, LiveEffect::is_worn),
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
+            | EffectBinding::GroundFlash(_)
             | EffectBinding::CastRange(_)
             | EffectBinding::Aim => (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection),
             EffectBinding::Marker { .. } => (MAX_ACTIVE_MARKERS, LiveEffect::is_marker),
@@ -916,7 +895,7 @@ impl EffectStage {
         // 1b. Spawn / update stock Dota 7029 steady selection & hover rings (`selected_ring.vpcf`)
         //     plus one-shot click flashes (`select_unit.vpcf`) on explicit selection clicks.
         let mut live_selections: BTreeSet<EntityId> = BTreeSet::new();
-        let pending_flashes = core::mem::take(&mut self.pending_selection_flashes);
+        let click_flashes = core::mem::take(&mut self.pending_click_flashes);
         if let Some(frame) = frame
             && !self.selection_defs.is_empty()
         {
@@ -1025,92 +1004,13 @@ impl EffectStage {
                 }
             }
 
-            // One-shot click rings: `select_unit.vpcf` for selection clicks, and stock
-            // `clicked_unit_select.vpcf` + `selected_ring_hit.vpcf` for unit-targeted orders.
-            if !pending_flashes.is_empty() {
-                for (uid, kind) in pending_flashes {
-                    let Some(unit) = frame.unit(uid) else {
-                        continue;
-                    };
-                    let obs = unit.observation();
-                    if obs.hp <= 0 || !crate::cast::has_body(obs) {
-                        continue;
-                    }
-                    let ring_radius = world_overlay::unit_ring_radius(obs, combat_meta);
-                    let AttachmentPose { position, rotation } = root_of(&unit, terrain);
-                    let friendly =
-                        is_unit_friendly(frame, obs, selection.seat, selection.viewer_team);
-                    let flash_rgb = if friendly {
-                        SELECTION_RING_HOVER_ALLY_CP1
-                    } else {
-                        SELECTION_RING_HOVER_ENEMY_CP1
-                    };
-                    let templates: &[&'static str] = match kind {
-                        ClickFlashKind::Select => &[SELECTION_UNIT_PARTICLE],
-                        ClickFlashKind::UnitOrder => {
-                            &[SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_HIT_PARTICLE]
-                        }
-                    };
-                    for &template in templates {
-                        let Some(flash) = self.selection_defs.get(template).cloned() else {
-                            continue;
-                        };
-                        self.next_selection_id = self.next_selection_id.saturating_add(1);
-                        let raw_id = (1_u64 << 61) | self.next_selection_id;
-                        if let Some(id) = FxEffectId::new(raw_id) {
-                            let start = FxStart {
-                                at: GameTime::from_micros(game_micros),
-                                id,
-                                variation: (1_u64 << 63)
-                                    | (u64::from(uid.generation()) << 32)
-                                    | u64::from(uid.index()),
-                                held: false,
-                            };
-                            let mut points = ControlPoints::default();
-                            points.set_transform(CpIndex::ORIGIN, position, rotation);
-                            if let Some(cp1) = CpIndex::new(1) {
-                                points.set(
-                                    cp1,
-                                    ControlPoint {
-                                        pos: FxVec3::from_array(flash_rgb),
-                                        ..ControlPoint::default()
-                                    },
-                                );
-                            }
-                            if let Some(cp2) = CpIndex::new(2) {
-                                points.set(
-                                    cp2,
-                                    ControlPoint {
-                                        pos: FxVec3::new(
-                                            ring_radius,
-                                            SELECTION_RING_CP2_ALPHA,
-                                            SELECTION_RING_CP2_NON_HERO_FLAG,
-                                        ),
-                                        ..ControlPoint::default()
-                                    },
-                                );
-                            }
-                            // `clicked_unit_select_b.vpcf` aligns sprite normal to CP4 on spawn.
-                            if template == SELECTION_CLICKED_UNIT_PARTICLE
-                                && let Some(cp4) = CpIndex::new(4)
-                            {
-                                points.set_transform(cp4, position, rotation);
-                            }
-                            self.push_live_effect(LiveEffect {
-                                ability: None,
-                                template: Some(template),
-                                start,
-                                tree: flash,
-                                launch: None,
-                                points,
-                                binding: EffectBinding::SelectionFlash { unit_id: uid },
-                                last_sync_micros: Some(game_micros),
-                                run: Run::default(),
-                            });
-                        }
-                    }
-                }
-            }
+            let scene = ClickScene {
+                frame,
+                terrain,
+                selection: &selection,
+                micros: game_micros,
+            };
+            self.start_click_flashes(&click_flashes, scene);
         }
 
         let live_markers = self.sync_markers(&markers, marked_at);
@@ -1191,7 +1091,9 @@ impl EffectStage {
                         item.run.let_go(FADE, game_micros);
                     }
                 }
-                EffectBinding::Ambient { .. } | EffectBinding::Burst => {}
+                EffectBinding::Ambient { .. }
+                | EffectBinding::Burst
+                | EffectBinding::GroundFlash(_) => {}
                 EffectBinding::SelectionFlash { unit_id } => {
                     if let Some(frame) = frame
                         && let Some(unit) = frame.unit(*unit_id)

@@ -46,7 +46,9 @@ impl LiveEffect {
                         Path::Straight { place, .. } => is_near(*place),
                     }
             }
-            EffectBinding::Windup(_) | EffectBinding::Burst => is_there(CpIndex::ORIGIN),
+            EffectBinding::Windup(_) | EffectBinding::Burst | EffectBinding::GroundFlash(_) => {
+                is_there(CpIndex::ORIGIN)
+            }
             EffectBinding::Worn(worn) => worn.places().any(is_there),
             // These are asked for by who looks, or have a rule of their own.
             EffectBinding::Selection { .. }

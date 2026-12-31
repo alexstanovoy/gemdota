@@ -51,8 +51,7 @@ pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 pub const BUILD_FINGERPRINT: u64 = dotaoss_core::BUILD_FINGERPRINT;
 
 use dotaoss_proto::{
-    Aim, ClientMsg, EntityId, EventKind, Inflictor, SeatKey, ServerMsg, SlotId, Target,
-    UpgradeKind, Vec2,
+    Aim, ClientMsg, EntityId, EventKind, Inflictor, SeatKey, ServerMsg, SlotId, UpgradeKind, Vec2,
 };
 use gemdota_anim::{
     Age, AnimIntent, Animator, BoneMatrices, DrawKey as AnimDrawKey, InstanceId as AnimInstanceId,
@@ -76,12 +75,12 @@ use gemdota_draw::{
     Transform as DrawTransform, overlay::Publication,
 };
 use gemdota_engine::api::{
-    Action, AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control,
-    CourierCommand, DOUBLE_PRESS_NANOS, FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input,
-    InputError, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot,
-    PaintRegion, PanoramaError, Phase, PickError, Picker, PointerError, PointerInput,
-    SelectionScreen, Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WHEEL_DOWN,
-    WHEEL_UP, WorldError, WorldFrame,
+    AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, CourierCommand,
+    DOUBLE_PRESS_NANOS, FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input, InputError,
+    InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion,
+    PanoramaError, Phase, PickError, Picker, PointerError, PointerInput, SelectionScreen,
+    Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WHEEL_DOWN, WHEEL_UP, WorldError,
+    WorldFrame,
 };
 use gemdota_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -4347,10 +4346,13 @@ impl Client {
 
     pub fn input(&mut self, at: Instant, input: Input) -> Result<(), ClientError> {
         match &input {
-            Input::Select(_, id) => self.effects.queue_selection_flash(*id),
+            Input::Select(_, id) => self
+                .effects
+                .queue_click_flash(effects::ClickFlash::selection(*id)),
             Input::SelectGroup(_, ids) => {
                 for &id in ids {
-                    self.effects.queue_selection_flash(id);
+                    self.effects
+                        .queue_click_flash(effects::ClickFlash::selection(id));
                 }
             }
             Input::Leave => self.floaters.clear(),
@@ -4363,21 +4365,7 @@ impl Client {
             }
             _ => None,
         };
-        let order_target = match &input {
-            Input::Play(_, action) | Input::PlayByAll(_, action) | Input::QueueOrder(_, action) => {
-                match action {
-                    Action::Attack(Target::Unit(id) | Target::VectorUnit { unit: id, .. })
-                    | Action::Follow(id)
-                    | Action::Cast(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. })
-                    | Action::Use(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. })
-                    | Action::Put(_, Target::Unit(id) | Target::VectorUnit { unit: id, .. }) => {
-                        Some(*id)
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
+        let click = effects::ClickFlash::order(&input);
         if let Some(Some(slot)) = order {
             self.asked = Some(slot);
         }
@@ -4385,9 +4373,9 @@ impl Client {
         let asked = format!("{input:?}");
         let given = self.observe_session(|session, obs| session.input_with(at, input, obs));
         if given.is_ok()
-            && let Some(id) = order_target
+            && let Some(click) = click
         {
-            self.effects.queue_unit_order_flash(id);
+            self.effects.queue_click_flash(click);
         }
         #[cfg(feature = "snapshot")]
         if given.is_ok() && self.ordered.len() < 256 {

@@ -3,7 +3,7 @@
 #   status:  bound | unbound_needed | unbound_open | deprecated | seasonal
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
 # tracked_systems: 2622
-# max_unbound_needed: 503
+# max_unbound_needed: 499
 # max_unbound_open: 186
 # max_deprecated: 128
 # max_seasonal: 26
@@ -609,9 +609,9 @@ particles/status_fx/status_effect_wyvern_curse_buff.vpcf	bound	playable	effects:
 particles/status_fx/status_effect_wyvern_curse_target.vpcf	bound	playable	effects: modifier_winter_wyvern_winters_curse effect
 particles/ui_mouseactions/bounding_area_view.vpcf	bound	playable	client_constant
 particles/ui_mouseactions/clicked_basemove.vpcf	unbound_open	playable	client_order legacy_non_occluded_click
-particles/ui_mouseactions/clicked_moveto.vpcf	unbound_needed	playable	client_order move_direction
-particles/ui_mouseactions/clicked_occlusion_basemove.vpcf	unbound_needed	playable	client_order move_click
-particles/ui_mouseactions/clicked_occlusion_basemove_attack.vpcf	unbound_needed	playable	client_order attack_click
+particles/ui_mouseactions/clicked_moveto.vpcf	bound	playable	client_constant
+particles/ui_mouseactions/clicked_occlusion_basemove.vpcf	bound	playable	client_constant
+particles/ui_mouseactions/clicked_occlusion_basemove_attack.vpcf	bound	playable	client_constant
 particles/ui_mouseactions/clicked_unit_select.vpcf	bound	playable	client_constant
 particles/ui_mouseactions/range_display.vpcf	bound	playable	client_constant
 particles/ui_mouseactions/range_finder_aoe.vpcf	bound	playable	client_constant
@@ -625,7 +625,7 @@ particles/ui_mouseactions/select_unit.vpcf	bound	playable	client_constant
 particles/ui_mouseactions/selected_ring.vpcf	bound	missing_ops:C_OP_SetChildControlPoints,Instantaneous@strength,SetFloat	client_constant
 particles/ui_mouseactions/selected_ring_hit.vpcf	bound	playable	client_constant
 particles/ui_mouseactions/tower_range_indicator_alt.vpcf	bound	playable	client_constant
-particles/ui_mouseactions/waypoint_flag.vpcf	unbound_needed	playable	client_order shift_waypoint
+particles/ui_mouseactions/waypoint_flag.vpcf	bound	playable	client_constant
 particles/units/heroes/hero_abaddon/abaddon_aphotic_shield.vpcf	bound	playable	effects: modifier_abaddon_aphotic_shield effect
 particles/units/heroes/hero_abaddon/abaddon_aphotic_shield_hit.vpcf	unbound_open	playable	abyssal_underlord_abyssal_horde ?
 particles/units/heroes/hero_abaddon/abaddon_borrowed_time.vpcf	bound	playable	effects: modifier_abaddon_borrowed_time effect

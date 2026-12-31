@@ -184,6 +184,29 @@ pub const SELECTION_CLICKED_UNIT_PARTICLE: &str =
 /// Stock unit-targeted order hit flash ring particle (children `_b`, `_c`). [source: vpk:particles/ui_mouseactions/selected_ring_hit.vpcf_c]
 pub const SELECTION_RING_HIT_PARTICLE: &str = "particles/ui_mouseactions/selected_ring_hit.vpcf";
 
+/// Stock arrow of an order to go somewhere on the ground: CP0 is where, and CP1 its colour. What the world hides of it is drawn in another. [source: vpk:particles/ui_mouseactions/clicked_occlusion_basemove.vpcf_c]
+pub const CLICK_MOVE_PARTICLE: &str = "particles/ui_mouseactions/clicked_occlusion_basemove.vpcf";
+
+/// The same of an order to attack on the way. [source: vpk:particles/ui_mouseactions/clicked_occlusion_basemove_attack.vpcf_c]
+pub const CLICK_ATTACK_PARTICLE: &str =
+    "particles/ui_mouseactions/clicked_occlusion_basemove_attack.vpcf";
+
+/// The same of an order to go straight there, around nothing. [source: vpk:particles/ui_mouseactions/clicked_moveto.vpcf_c]
+pub const CLICK_DIRECTION_PARTICLE: &str = "particles/ui_mouseactions/clicked_moveto.vpcf";
+
+/// Stock flag where an order that waits for others leads: CP0 is where, and CP1 its colour. [source: vpk:particles/ui_mouseactions/waypoint_flag.vpcf_c]
+pub const CLICK_WAYPOINT_PARTICLE: &str = "particles/ui_mouseactions/waypoint_flag.vpcf";
+
+/// CP1 of the marks that orders leave on the ground, but for those to attack. [source: binary:particles/ui_mouseactions/clicked_occlusion_basemove.vpcf]
+pub const CLICK_MOVE_CP1: [f32; 3] = [0.0, 255.0, 0.0];
+
+/// CP1 of the arrow of an order to attack. [source: binary:particles/ui_mouseactions/clicked_occlusion_basemove_attack.vpcf]
+pub const CLICK_ATTACK_CP1: [f32; 3] = [255.0, 0.0, 0.0];
+
+/// How far on the arrow of an order is when it is first seen. [source: binary:particles/ui_mouseactions/clicked_occlusion_basemove.vpcf]
+pub const CLICK_HEAD_START: core::time::Duration =
+    core::time::Duration::from_nanos(1_000_000_000 / 60);
+
 /// Stock ring of a range: CP0 is its middle and CP1.x its radius. [source: vpk:particles/ui_mouseactions/range_display.vpcf_c]
 pub const CAST_RANGE_PARTICLE: &str = "particles/ui_mouseactions/range_display.vpcf";
 
@@ -218,12 +241,16 @@ pub const AIM_CONE_CP4: [f32; 3] = [0.0, 255.0, 0.0];
 /// CP15 of the previews that are two lines: the colour they are authored with. [source: vpk:particles/ui_mouseactions/range_finder_linear_pointer_source.vpcf_c]
 pub const AIM_LINE_CP15: [f32; 3] = [0.0, 1.0, 0.0];
 
-/// Stock unit selection, hover, attack-order click, cast range & aim `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE, SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_HIT_PARTICLE, CAST_RANGE_PARTICLE, AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE, AIM_LANDING_PARTICLE, AIM_LINE_PARTICLE, AIM_AREA_PARTICLE and AIM_TARGET_PARTICLE]
-pub const SELECTION_PARTICLE_PATHS: [&str; 12] = [
+/// Stock unit selection, hover, order click, cast range & aim `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE, SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_HIT_PARTICLE, CLICK_MOVE_PARTICLE, CLICK_ATTACK_PARTICLE, CLICK_DIRECTION_PARTICLE, CLICK_WAYPOINT_PARTICLE, CAST_RANGE_PARTICLE, AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE, AIM_LANDING_PARTICLE, AIM_LINE_PARTICLE, AIM_AREA_PARTICLE and AIM_TARGET_PARTICLE]
+pub const SELECTION_PARTICLE_PATHS: [&str; 16] = [
     SELECTION_SELECTED_RING_PARTICLE,
     SELECTION_UNIT_PARTICLE,
     SELECTION_CLICKED_UNIT_PARTICLE,
     SELECTION_RING_HIT_PARTICLE,
+    CLICK_MOVE_PARTICLE,
+    CLICK_ATTACK_PARTICLE,
+    CLICK_DIRECTION_PARTICLE,
+    CLICK_WAYPOINT_PARTICLE,
     CAST_RANGE_PARTICLE,
     AIM_CONE_PARTICLE,
     AIM_CONE_LONG_PARTICLE,
