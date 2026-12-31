@@ -19,6 +19,8 @@ const CONFIG: &str = "preview";
 /// How long the effects of a portrait that was there all along have played when it is first seen, which
 /// is longer than any of them takes to settle.
 const HEAD_START_MICROS: i64 = 1_500_000;
+/// How many frames after a cut in time the interface may take to have all panels up that belong there.
+const FRAMES_TO_LAY_OUT: u32 = 4;
 
 /// The moment that is shown, and what of time it belongs to.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +52,14 @@ pub(crate) struct Plays<'a> {
     pub anchors: Option<Arc<[Anchor]>>,
 }
 
+/// A cut in time to where a match was going on already.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    micros: i64,
+    /// Frames since then.
+    frames: u32,
+}
+
 /// Whose body a panel shows, and since when each system has played on it.
 #[derive(Debug, Default)]
 struct Shown {
@@ -72,8 +82,7 @@ pub(crate) struct PortraitEffects {
     /// By panel.
     shown: BTreeMap<u32, Shown>,
     timeline: Option<u64>,
-    /// When time was last cut to where a match was going on already.
-    cut_at: Option<i64>,
+    cut: Option<Cut>,
     pub draws_dropped: u64,
     /// Whether bodies are drawn alone.
     #[cfg(feature = "snapshot")]
@@ -92,20 +101,32 @@ impl PortraitEffects {
         self.played.clear();
     }
 
-    /// Goes on to a moment. After a cut in time every portrait begins anew.
+    /// Goes on to the moment of the next frame. After a cut in time every portrait begins anew.
     pub fn turn_to(&mut self, moment: Moment) {
         let before = std::mem::replace(&mut self.timeline, moment.timeline);
         if before != moment.timeline {
             self.played.clear();
             self.shown.clear();
-            self.cut_at = moment.is_amid.then_some(moment.micros);
+            let cut = Cut {
+                micros: moment.micros,
+                frames: 0,
+            };
+            self.cut = moment.is_amid.then_some(cut);
+        } else if let Some(cut) = &mut self.cut {
+            cut.frames = cut.frames.saturating_add(1);
         }
+    }
+
+    /// Whether what comes up now is what time was cut to, rather than what came to be after.
+    fn is_cut_to(&self, now_micros: i64) -> bool {
+        self.cut
+            .is_some_and(|cut| cut.micros == now_micros || cut.frames <= FRAMES_TO_LAY_OUT)
     }
 
     /// Notes what has begun to play on a body, and lets go of what does no more. All plays from its
     /// start once it is seen, but what a cut in time leads to has played all along.
     fn note(&mut self, effects: &[Plays<'_>], body: &Body<'_>, now_micros: i64) {
-        let missed = if self.cut_at == Some(now_micros) {
+        let missed = if self.is_cut_to(now_micros) {
             HEAD_START_MICROS
         } else {
             0

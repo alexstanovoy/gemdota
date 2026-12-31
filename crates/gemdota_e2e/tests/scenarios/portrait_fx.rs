@@ -259,3 +259,20 @@ fn a_portrait_that_comes_up_begins_to_play_and_one_that_time_is_cut_to_has_long_
         seen,
     );
 }
+
+/// The interface may lay itself out a frame or two after the match has gone elsewhere.
+#[test]
+fn a_portrait_that_is_up_a_frame_after_a_cut_in_time_has_played_all_along_as_well() {
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+    let settled = pieces(native, CHEN, 20, 75).len();
+    let mut viewer = viewer(native, true);
+    let cut_to = recording().began + 60;
+    viewer.seek(cut_to);
+    viewer.play_to(cut_to, false);
+    viewer.watch(CHEN);
+    viewer.play_to(cut_to + 1, false);
+    let late = viewer.portrait().rows.len();
+    let seen = (settled, late);
+    hold("all of it is there", late * 4 > settled * 3, seen);
+}
