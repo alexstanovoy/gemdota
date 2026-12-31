@@ -1,6 +1,6 @@
 //! How long a flag stands where an order leads that waits for others.
 use super::{
-    EffectStage,
+    EffectStage, FxAction,
     clicks::ClickScene,
     rehearsal::{HERO, Rehearsal, looks_on},
 };
@@ -205,4 +205,36 @@ fn a_flag_of_many_stands_until_the_last_of_them_is_there_or_told_something_else(
     assert!(way.stands(), "one was told something else");
     way.world.stage.call_off(&[WOLF], 2_100_000);
     assert!(!way.stands(), "both were");
+}
+
+/// What evaluates effects forgets those that nobody looks at, and all once the device is lost.
+#[test]
+fn a_flag_that_is_evaluated_anew_is_told_to_stand_still_even_if_no_time_has_passed() {
+    let units = vec![waits(walks(unit(HERO, FAR)))];
+    let mut way = Way::begin(units.clone(), &[HERO]);
+    way.go_on(60, &units);
+    way.play(4, &units, true);
+    let Rehearsal { ticks, .. } = way.world;
+    let mut show = |focus| {
+        let micros = way.world.show(ticks - 1, focus);
+        let stage = &mut way.world.stage;
+        let told = stage.take_pending_actions_at(micros);
+        let stops = told
+            .iter()
+            .filter(|cue| cue.action == FxAction::Freeze(true));
+        (stage.live_effects().count(), stops.count())
+    };
+    let here = Vec2::ZERO;
+    let away = Vec2::from_ints(9000, 0);
+    // What is left to be told from before.
+    show(here);
+    assert_eq!(
+        [here, away, here, away, here].map(&mut show),
+        [(1, 0), (0, 0), (1, 1), (0, 0), (1, 1),]
+    );
+    way.world.stage.evaluate_anew();
+    way.world.show(ticks - 1, here);
+    let told = way.world.stage.take_pending_actions_at(i64::MAX);
+    let told: Vec<_> = told.into_iter().map(|cue| cue.action).collect();
+    assert_eq!(told, [FxAction::Freeze(true)]);
 }

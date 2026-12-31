@@ -6015,6 +6015,7 @@ impl Client {
         self.reset_ui_surfaces()?;
         self.ui_particle_sims.clear();
         self.portrait_effects.work_out_anew();
+        self.effects.evaluate_anew();
         Ok(())
     }
 

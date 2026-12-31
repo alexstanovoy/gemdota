@@ -1,7 +1,7 @@
 //! What goes on far from the view. A match is full of it, and none of it would be seen, so it rests:
 //! it is followed as all the rest is, but nothing of it is worked out until the view comes near.
 use super::{
-    EffectBinding, LiveEffect,
+    EffectBinding, EffectStage, LiveEffect,
     acts::MOST_MISSED_MICROS,
     flags::RISES_MICROS,
     flight::{BODY, LANDING, place_unguided, velocity_of},
@@ -10,6 +10,16 @@ use super::{
 };
 use gemdota_engine::api::GameTime;
 use gemdota_particles::CpIndex;
+
+impl EffectStage {
+    /// What evaluates effects is gone, with all that it was told of them. Those that stand still go on
+    /// as if they had been out of view.
+    pub(crate) fn evaluate_anew(&mut self) {
+        for effect in &mut self.active {
+            effect.run.rests |= effect.run.is_frozen;
+        }
+    }
+}
 
 impl LiveEffect {
     /// Has it rest or go on. False for one that is over and that nobody looks at: started once more
@@ -83,15 +93,16 @@ impl LiveEffect {
         } else {
             MOST_MISSED_MICROS
         };
+        // What evaluates it has forgotten it meanwhile, and that it stands still.
+        if std::mem::take(&mut self.run.is_frozen) {
+            self.run.freeze(micros);
+        }
         let earliest = micros - most_missed;
         if self.start.at.micros() >= earliest {
             return;
         }
         self.start.at = GameTime::from_micros(earliest);
         self.launch = None;
-        if std::mem::take(&mut self.run.is_frozen) {
-            self.run.freeze(micros);
-        }
         if let EffectBinding::Projectile {
             path: Path::Straight { place, .. },
             ..
