@@ -21,6 +21,7 @@ mod error;
 pub mod face;
 pub mod gpu;
 mod graph;
+mod motion;
 mod sample;
 mod skeleton;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use cloth::*;
 pub use draw::*;
 pub use error::DecodeError;
 pub use graph::*;
+pub use motion::*;
 pub use sample::*;
 pub use skeleton::*;
 pub use time::*;

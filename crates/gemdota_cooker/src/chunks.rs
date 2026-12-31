@@ -37,7 +37,7 @@ use gemdota_assets::{
     },
 };
 
-const INV_65536: f64 = 1.0 / 65536.0;
+pub(super) const INV_65536: f64 = 1.0 / 65536.0;
 const INV_4096: f64 = 1.0 / 4096.0;
 const INV_8192: f64 = 1.0 / 8192.0;
 const INV_3: f64 = 1.0 / 3.0;
@@ -65,8 +65,8 @@ impl MaterialClass {
     }
 }
 
-struct CachedModel {
-    model: Model,
+pub(super) struct CachedModel {
+    pub model: Model,
     mat_paths: BTreeMap<Link<Material>, String>,
 }
 
@@ -153,7 +153,7 @@ struct InstKey {
     skin: Option<String>,
 }
 
-type RigidPose = ([i32; 3], [f32; 4], f32);
+pub(super) type RigidPose = ([i32; 3], [f32; 4], f32);
 
 struct RawTerrainVertex {
     pos: [f64; 3],
@@ -988,7 +988,7 @@ fn wide_clamp(value: f64) -> i32 {
     }
 }
 
-fn decode_model(install: &Install, compiled_path: &str) -> Result<CachedModel> {
+pub(super) fn decode_model(install: &Install, compiled_path: &str) -> Result<CachedModel> {
     let mut scratch = Plan::new(gemdota_assets::Tier::Bc, 0);
     let model = install.resource(compiled_path, |resource| {
         super::models::read(install, resource, None, Class::World, None, &mut scratch)
@@ -1034,7 +1034,7 @@ fn classify_material(
     Ok(class)
 }
 
-fn resolve_skin(model: &Model, skin: Option<&str>) -> usize {
+pub(super) fn resolve_skin(model: &Model, skin: Option<&str>) -> usize {
     let Some(name) = skin else {
         return 0;
     };
@@ -1115,7 +1115,7 @@ fn normal_matrix(m: [[f32; 4]; 3]) -> Option<([[f64; 3]; 3], bool)> {
     Some((cof, det < 0.0))
 }
 
-fn rigid_transform(m: [[f32; 4]; 3]) -> Option<RigidPose> {
+pub(super) fn rigid_transform(m: [[f32; 4]; 3]) -> Option<RigidPose> {
     let c0 = [f64::from(m[0][0]), f64::from(m[1][0]), f64::from(m[2][0])];
     let c1 = [f64::from(m[0][1]), f64::from(m[1][1]), f64::from(m[2][1])];
     let c2 = [f64::from(m[0][2]), f64::from(m[1][2]), f64::from(m[2][2])];

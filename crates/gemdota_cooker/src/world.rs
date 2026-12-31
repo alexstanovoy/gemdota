@@ -15,7 +15,7 @@ use super::{
 };
 use crate::Result;
 use gemdota_assets::{
-    HeightField, Link, NamedParticle, ParticleSet, Texture, Tier,
+    AmbientProp, HeightField, Link, NamedParticle, ParticleSet, Texture, Tier,
     texture::{Class, Role},
     world::{
         Emitter, FowBlocker, LightZone, MapFrame, Point, PointLight, World, WorldLighting,
@@ -107,6 +107,7 @@ struct WorldExtras<'a> {
     dropped_unknown_lut_ops: u32,
     map_frame: Option<MapFrame>,
     heightfield: Option<HeightField>,
+    ambient: Vec<AmbientProp>,
 }
 
 /// The entities a map places, with every key this cooker reads by name.
@@ -149,13 +150,16 @@ impl Plan {
     /// Import a map world with its full pre-linearized lighting zones, tonemap exposure,
     /// bloom scale, color-correction 3D LUT, cloud shadows, height fog, deferred point lights,
     /// FoW blockers, trees, camps of neutrals, cooked `MapFrame`, cooked fixed-point `HeightField`,
-    /// and entity bodygroup selectors. Units drawn as units are left out.
+    /// and entity bodygroup selectors. On a map that is played, units drawn as units are left out,
+    /// and what moves by itself is apart from the rest.
     pub fn place_world(&mut self, install: &Install, path: &str) -> Result<World> {
         let mut data = install.world(path)?;
         let lumps = entity_lumps(install, path)?;
+        let mut ambient = Vec::new();
         if let Some(units) = self.units_on(path) {
             let placements = &mut data.geometry.placements;
             placements.retain(|placed| Placed::at(&lumps, placed.source, units) != Placed::Unit);
+            ambient = self.take_ambient(install, &lumps, placements)?;
         }
         let env = DotaEnvironment::from_lumps(&lumps)?;
         let (lighting, dropped_unknown_lut_ops) = self.cook_lighting(install, &env, &lumps)?;
@@ -174,6 +178,7 @@ impl Plan {
             dropped_unknown_lut_ops,
             map_frame,
             heightfield,
+            ambient,
         };
         self.place_with(install, &data, &lumps, extras)
     }
@@ -250,6 +255,7 @@ impl Plan {
             dropped_unknown_lut_ops,
             map_frame,
             heightfield,
+            ambient,
         } = extras;
         let mut cooked_chunks = super::chunks::cook_world_chunks(install, self, data, lumps)?;
         cooked_chunks.stats.dropped_unknown_lut_ops = dropped_unknown_lut_ops;
@@ -298,6 +304,7 @@ impl Plan {
             trees: cooked_chunks.trees,
             planted_tree,
             tree_fall,
+            ambient,
             camps,
             map_frame,
             heightfield,
@@ -655,7 +662,7 @@ fn entity_f64(entity: &Kv3Value, key: &str) -> Option<f64> {
     }
 }
 
-fn entity_bool(entity: &Kv3Value, key: &str) -> Option<bool> {
+pub(super) fn entity_bool(entity: &Kv3Value, key: &str) -> Option<bool> {
     match entity.get(key)?.unflagged() {
         Kv3Value::String(text) => match text.trim() {
             "true" => Some(true),

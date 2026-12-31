@@ -120,6 +120,7 @@ fn world_reaches_map_models_material_overrides_and_grass() {
         trees: Vec::new(),
         planted_tree: Vec::new(),
         tree_fall: None,
+        ambient: Vec::new(),
         camps: world.camps.clone(),
         map_frame: world.map_frame,
         heightfield: world.heightfield.clone(),

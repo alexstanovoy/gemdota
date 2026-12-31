@@ -1,6 +1,7 @@
 //! Units a map stands on itself: its towers and other buildings. A match simulates them, so they
 //! are drawn as units, the way their map has them, and the cooked map has no copy of its own.
 use super::{
+    ambient::Rest,
     catalog::brads,
     fields::{Fields, fixed},
     world::entity_vec3,
@@ -104,6 +105,8 @@ pub(super) enum Placed {
     Tree,
     /// Simulated by a match, which draws it itself.
     Unit,
+    /// Plays something of its own the whole match long. What that does not move is drawn as scenery.
+    Ambient,
 }
 
 impl Placed {
@@ -121,6 +124,8 @@ impl Placed {
             Self::Unit
         } else if text("classname") == Some(TREE_CLASS) {
             Self::Tree
+        } else if entity.and_then(Rest::of).is_some() {
+            Self::Ambient
         } else {
             Self::Scenery
         }

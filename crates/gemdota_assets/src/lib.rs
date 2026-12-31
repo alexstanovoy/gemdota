@@ -3,6 +3,7 @@
 //! Offline cooking of installed game data lives in `gemdota_cooker`.
 #![forbid(unsafe_code)]
 pub mod aligned;
+mod ambient;
 pub mod appearance;
 mod assets;
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
@@ -23,6 +24,7 @@ mod schema;
 mod template;
 pub mod texture;
 pub mod world;
+pub use ambient::{AMBIENT_PHASES, AmbientProp, MAX_AMBIENT_PROPS};
 pub use gemdota_wire::{panorama_tags, tsv};
 pub use world::World;
 mod wire;

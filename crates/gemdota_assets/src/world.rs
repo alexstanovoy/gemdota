@@ -1,7 +1,7 @@
 //! Author order and placement-specific draw selection survive batching.
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
-    Error, Link, Material, NamedParticle, Result, Texture, Tier,
+    AmbientProp, Error, Link, Material, NamedParticle, Result, Texture, Tier,
     aligned::{BulkSlice, bundle_wire},
     schema::Id,
     wire::wire,
@@ -234,6 +234,23 @@ wire!(StaticPropInstance {
     tint
 });
 
+impl StaticPropInstance {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let turns = self.rotation.iter().any(|part| part.is_normal());
+        if !turns
+            || !finite(&self.rotation)
+            || !finite(&self.tint)
+            || !self.scale.is_finite()
+            || self.scale <= 0.0
+            || self.radius == 0
+            || self.radius > 32767
+        {
+            return Err(Error::Invalid("world prop instance"));
+        }
+        Ok(())
+    }
+}
+
 /// Repeated rigid static prop cooked into compact 32 B local-space `WorldChunk` parts
 /// plus hardware-instanced transforms.
 #[derive(Clone, Debug, PartialEq)]
@@ -252,18 +269,9 @@ impl StaticPropGroup {
         {
             return Err(Error::Invalid("world prop group"));
         }
-        for instance in &self.instances {
-            if !finite(&instance.rotation)
-                || !finite(&instance.tint)
-                || !instance.scale.is_finite()
-                || instance.scale <= 0.0
-                || instance.radius == 0
-                || instance.radius > 32767
-            {
-                return Err(Error::Invalid("world prop instance"));
-            }
-        }
-        Ok(())
+        self.instances
+            .iter()
+            .try_for_each(StaticPropInstance::validate)
     }
 }
 
@@ -572,6 +580,7 @@ pub struct World {
     pub planted_tree: Vec<Link<WorldChunk>>,
     /// The effect that trees without one of their own, such as those put up, fall apart with.
     pub tree_fall: Option<NamedParticle>,
+    pub ambient: Vec<AmbientProp>,
     pub camps: Vec<CampBox>,
     pub map_frame: Option<MapFrame>,
     pub heightfield: Option<HeightField>,
@@ -590,6 +599,7 @@ wire!(World {
     trees,
     planted_tree,
     tree_fall,
+    ambient,
     camps,
     map_frame,
     heightfield
@@ -880,6 +890,7 @@ impl World {
         }
         refs.extend(self.planted_tree.iter().map(|part| part.id()));
         refs.extend(self.tree_fall.as_ref().map(|fall| fall.set.id()));
+        refs.extend(AmbientProp::validate_all(&self.ambient)?);
         refs.extend(self.particles.iter().map(|v| v.effect.set.id()));
         Ok(refs)
     }

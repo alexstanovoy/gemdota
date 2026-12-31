@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 //! Native, offline transformations of installed Dota 2 data into runtime packs.
 
+mod ambient;
 mod audio;
 mod buffers;
 mod cache;
