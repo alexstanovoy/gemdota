@@ -3186,7 +3186,8 @@ pub enum Operator {
         output: [f32; 2],
     },
     /// The speed held between two bounds (`C_OP_MaxVelocity`); a bound of 0 is none. A bound may
-    /// be a control point's component: a missile's speed is the second point's first.
+    /// be a control point's component: a missile's speed is the second point's first. The upper one
+    /// holds the way of a step as well, so that a particle goes no faster along a path.
     MaxVelocity {
         min: ScalarInput,
         max: ScalarInput,
@@ -4451,16 +4452,17 @@ impl Operator {
                 let speed = crate::math::radial_length(pool.vel[index]);
                 if max > 0.0 && speed > max {
                     pool.vel[index] = crate::math::radial_normal(pool.vel[index]) * max;
-                    // The game's velocity is the particle's travel in the step, which a force
-                    // that has already moved it past the bound must not keep.
-                    let travel = pool.pos[index] - pool.prev_pos[index];
-                    let reach = max * pool.step_time[index];
-                    if travel.length() > reach {
-                        pool.pos[index] =
-                            pool.prev_pos[index] + crate::math::radial_normal(travel) * reach;
-                    }
                 } else if speed > 0.0 && speed < min {
                     pool.vel[index] = crate::math::radial_normal(pool.vel[index]) * min;
+                }
+                // The game's velocity is the particle's travel in the step, whatever moved it: also
+                // a constraint, of which the velocity that is kept here knows nothing. A step that
+                // takes no time, as the first one, has nobody go anywhere.
+                let travel = pool.pos[index] - pool.prev_pos[index];
+                let reach = max * pool.step_time[index];
+                if reach > 0.0 && travel.length() > reach {
+                    pool.pos[index] =
+                        pool.prev_pos[index] + crate::math::radial_normal(travel) * reach;
                 }
             }
             Self::VectorNoise {

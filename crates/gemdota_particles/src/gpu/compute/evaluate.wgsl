@@ -574,13 +574,13 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                 let speed=root(squared(p.velocity));
                 if op.b>0. && speed>op.b {
                     p.velocity=scale(normalized(p.velocity),op.b);
-                    let travel=add3(p.position,-p.previous);
-                    let reach=product(op.b,op.c);
-                    if root(squared(travel))>reach {
-                        p.position=add3(p.previous,scale(normalized(travel),reach));
-                    }
                 }else if speed>0. && speed<op.a {
                     p.velocity=scale(normalized(p.velocity),op.a);
+                }
+                let travel=add3(p.position,-p.previous);
+                let reach=product(op.b,op.c);
+                if reach>0. && root(squared(travel))>reach {
+                    p.position=add3(p.previous,scale(normalized(travel),reach));
                 }
             }
             case 28u:{

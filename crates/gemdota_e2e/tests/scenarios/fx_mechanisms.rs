@@ -28,8 +28,8 @@ use std::{
     sync::OnceLock,
 };
 
-const VIEWPORT: [u32; 2] = [1920, 1080];
-const VICTIM: &str = "npc_dota_hero_axe";
+pub(super) const VIEWPORT: [u32; 2] = [1920, 1080];
+pub(super) const VICTIM: &str = "npc_dota_hero_axe";
 const AWAY: [i32; 2] = [-6200, -5600];
 const LEAD_TICKS: u32 = 10;
 const TICKS_A_SECOND: u32 = 30;
@@ -97,7 +97,7 @@ fn fx_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     })
 }
 
-struct Recorded {
+pub(super) struct Recorded {
     replay: Vec<u8>,
     ordered: u32,
 }
@@ -133,7 +133,7 @@ use gemdota_testkit::stage::{
     settle_brief as settle, setup, unit_by_key, vec2_stage,
 };
 
-fn ally_by_key<'a>(player: &'a mut Client, key: &str, caster_key: &str) -> &'a UnitView {
+pub(super) fn ally_by_key<'a>(player: &'a mut Client, key: &str, caster_key: &str) -> &'a UnitView {
     let snap = player.frame().snapshot();
     let team = snap
         .units
@@ -175,16 +175,16 @@ fn invoke_invoker_orbs(caster: &mut Client, victim: &mut Client, orbs: [&str; 3]
     settle(caster, victim);
 }
 
-struct RecordSetup<'a> {
-    id: &'a str,
-    caster_key: &'a str,
-    caster_pos: [i32; 2],
-    victim_pos: Option<[i32; 2]>,
-    all_vision: bool,
-    recorded_ticks: u32,
+pub(super) struct RecordSetup<'a> {
+    pub id: &'a str,
+    pub caster_key: &'a str,
+    pub caster_pos: [i32; 2],
+    pub victim_pos: Option<[i32; 2]>,
+    pub all_vision: bool,
+    pub recorded_ticks: u32,
 }
 
-fn record_custom(
+pub(super) fn record_custom(
     cfg: RecordSetup<'_>,
     prepare: impl FnOnce(&mut Client, &mut Client),
     act: impl FnOnce(&mut Client, &mut Client),
@@ -290,7 +290,7 @@ fn record_custom_levels(
     Recorded { replay, ordered }
 }
 
-fn spec_for(
+pub(super) fn spec_for(
     id: &str,
     rec: &Recorded,
     pack: &Path,
@@ -320,7 +320,7 @@ fn spec_for(
     }
 }
 
-fn spec_before(id: &str, rec: &Recorded, pack: &Path) -> FrameSpec {
+pub(super) fn spec_before(id: &str, rec: &Recorded, pack: &Path) -> FrameSpec {
     FrameSpec {
         id: format!("fxm_{id}_before"),
         scene: CaptureScene::Playback {

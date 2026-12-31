@@ -3132,3 +3132,104 @@ fn smoke_initiation_model_propagates_center_offset_and_treant_trails_compiles() 
         treant.coverage.unsupported
     );
 }
+
+/// Points for systems whose speed is held at 1300: some read it off CP1 and others off CP2, where
+/// what they fly along a path to is 600 away.
+fn points_at_speed() -> ControlPoints {
+    let mut points = ControlPoints::default();
+    points.set_terrain(Arc::new(Ground));
+    let given = [
+        (1, Vec3::new(600., 0., 0.)),
+        (2, Vec3::new(1300., 0., 0.)),
+        (4, Vec3::new(20., 1., 0.)),
+    ];
+    for (index, value) in given {
+        points.set_transform(CpIndex::new(index).unwrap(), value, Quat::IDENTITY);
+    }
+    points.complete();
+    points
+}
+
+/// The way of `abaddon_death_coil.vpcf` has it at its end within a tenth of a second. Its speed is all
+/// that keeps it from being there at once.
+#[test]
+fn a_coil_flies_along_its_way_no_faster_than_its_speed() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("abaddon_death_coil"), archive).unwrap();
+    let points = points_at_speed();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(7).unwrap(),
+        variation: 3,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    let flown = (0..=60).map(|frame| {
+        let micros = frame * 16_667;
+        sim.advance(GameTime::from_micros(micros), &points).unwrap();
+        (micros, sim.root().particles().pos()[0].x)
+    });
+    let flown: Vec<_> = flown.collect();
+    for steps in flown.windows(2) {
+        let [(before, from), (after, to)] = [steps[0], steps[1]];
+        let most = 1300. * (after - before) as f32 / 1e6;
+        assert!(to - from <= most + 0.1, "{from} to {to} by {after}");
+    }
+    let arrives = flown.iter().find(|(_, x)| *x > 595.);
+    let arrives = arrives.expect("it gets there").0;
+    assert!((440_000..=510_000).contains(&arrives), "{arrives}");
+}
+
+/// Six beetles are put 48 around the middle of a swarm the moment it sets out. That takes no time,
+/// so that their greatest speed does not hold them back.
+#[test]
+fn beetles_set_out_from_where_they_are_put_around_their_swarm() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("weaver_swarm_projectile"), archive).unwrap();
+    let points = points_at_speed();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(7).unwrap(),
+        variation: 3,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    sim.advance(GameTime::from_micros(0), &points).unwrap();
+    let middle = sim.root().particles().pos()[0];
+    let beetles = sim.root().children()[1].particles().pos().iter();
+    let far: Vec<_> = beetles.map(|at| at.distance(middle)).collect();
+    assert_eq!(far.len(), 6);
+    assert!(far.iter().all(|far| *far > 44.), "{far:?}");
+}
+
+/// Coils, rings and spirits that a path or a circle drags along faster than they may go.
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[test]
+fn what_is_dragged_at_the_most_speed_goes_alike_on_the_cpu_and_the_gpu() {
+    let _gpu = crate::gpu_permit();
+    let trees = [
+        "abaddon_death_coil",
+        "razor_plasmafield",
+        "void_spirit_pulse",
+        "nevermore_souls",
+        "enchantress_shard_overhead",
+        "witchdoctor_ward_skull",
+        "stormspirit_moving_remnant",
+    ];
+    let trees = trees.map(|name| install().hero(name));
+    let instants: Vec<_> = (0..45).map(|frame| frame * 33_333).collect();
+    let bearer = |us: i64| Vec3::new(us as f32 * 0.0002, us as f32 * -0.0001, 0.);
+    match_devices(
+        &trees,
+        &points_at_speed(),
+        &instants,
+        |us| match us {
+            999_990 => (1..=3)
+                .map(|id| (EffectId::new(id).unwrap(), Action::EndCap))
+                .collect(),
+            _ => Vec::new(),
+        },
+        |us, inputs| inputs.set_transform(CpIndex::ORIGIN, bearer(us), Quat::IDENTITY),
+        |_, _| {},
+    );
+}

@@ -51,6 +51,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod fx_mechanisms;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod fx_rows;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod glyphs;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod gpu_scene;
