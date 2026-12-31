@@ -263,6 +263,8 @@ pub struct Work {
     pub shaped: usize,
     pub measured: usize,
     pub arranged: usize,
+    /// Searches of all panels for the one under the pointer.
+    pub hit_tested: usize,
     pub changed: usize,
 }
 
@@ -293,6 +295,8 @@ pub struct Ui {
     tooltip_anchor: Option<(PanelId, PanelId, PanelId, hud::Edge)>,
     dropdowns: Vec<document::DropDownState>,
     turntables: Vec<usize>,
+    /// The panels that show a scene or an effect of the game.
+    scenes: Vec<usize>,
     cues: Vec<Cue>,
     revision: u64,
     order_revision: u64,
@@ -358,6 +362,7 @@ impl Ui {
             tooltip_anchor: None,
             dropdowns: Vec::new(),
             turntables: Vec::new(),
+            scenes: Vec::new(),
             cues: Vec::new(),
             revision: 0,
             order_revision: 0,
@@ -379,6 +384,11 @@ impl Ui {
 
     pub fn panels(&self) -> &[Panel] {
         &self.rows
+    }
+
+    /// The panels that show a scene or an effect of the game, in the order of the document.
+    pub fn scenes(&self) -> impl Iterator<Item = &Panel> {
+        self.scenes.iter().map(|&i| &self.rows[i])
     }
 
     /// True when `id` and every ancestor panel are visible (`visibility: visible` with non-zero
@@ -649,7 +659,7 @@ impl Ui {
         self.resolve_dirty(&mut work);
         let mut activate = None;
         if event.is_some() || !self.changed.is_empty() {
-            activate = self.route(event);
+            activate = self.route(event, &mut work);
             if !self.dirty.is_empty() || !self.dirty_text.is_empty() {
                 self.resolve_dirty(&mut work);
             }
@@ -755,6 +765,7 @@ impl Ui {
                         self.nodes[i].shape_key = None;
                     }
                     self.order_dirty |= old.z_index != style.z_index;
+                    self.input.is_hit_stale |= old.layout.overflow != style.layout.overflow;
                     let layout_changed = old.layout != style.layout
                         || old.text != style.text
                         || old.scale != style.scale;

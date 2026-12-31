@@ -105,6 +105,25 @@ impl Geometry {
         self.transform.bounds(self.rect)
     }
 
+    /// All that `Ui::hit_test` asks of a panel: whether the panel itself takes the point, whether it
+    /// lets its contents take it, and what else has to let them.
+    fn catch(self, point: Pair, overflow: [Overflow; 2]) -> (bool, bool, Option<PanelId>) {
+        (
+            self.takes(point),
+            self.lets(point, overflow),
+            self.clip_parent,
+        )
+    }
+
+    fn takes(self, point: Pair) -> bool {
+        self.hittable && self.clip.contains(point) && self.contains(point, [true; 2])
+    }
+
+    fn lets(self, point: Pair, overflow: [Overflow; 2]) -> bool {
+        let is_rounded = self.radii != [U::ZERO; 4];
+        self.contains(point, clip_axes(overflow, is_rounded))
+    }
+
     fn contains(self, point: Pair, axes: [bool; 2]) -> bool {
         let Some(local) = self.transform.unmap(point) else {
             return false;
@@ -195,18 +214,14 @@ impl Ui {
 
     pub fn hit_test(&self, point: Pair) -> Option<PanelId> {
         self.order.iter().rev().copied().find(|id| {
-            let g = self.rows[id.index()].geometry;
-            if !g.hittable || !g.clip.contains(point) || !g.contains(point, [true; 2]) {
+            let geometry = self.rows[id.index()].geometry;
+            if !geometry.takes(point) {
                 return false;
             }
-            let mut next = g.clip_parent;
+            let mut next = geometry.clip_parent;
             while let Some(parent) = next {
                 let row = &self.rows[parent.index()];
-                let rounded = row.geometry.radii != [U::ZERO; 4];
-                if !row
-                    .geometry
-                    .contains(point, clip_axes(row.style.layout.overflow, rounded))
-                {
+                if !row.geometry.lets(point, row.style.layout.overflow) {
                     return false;
                 }
                 next = row.geometry.clip_parent;
@@ -278,6 +293,7 @@ impl Ui {
                 stack.extend(keyed.iter().map(|&(_, _, j)| j));
             }
             self.order_dirty = false;
+            self.input.is_hit_stale = true;
             self.order_revision = self.order_revision.wrapping_add(1);
         }
         if self.nodes[0].cache.arranged.is_some() {
@@ -782,9 +798,16 @@ impl Ui {
     }
 
     fn publish_geometry(&mut self, i: usize, geometry: Geometry) {
-        if self.rows[i].geometry != geometry {
-            self.rows[i].geometry = geometry;
-            self.changed.push(self.rows[i].id);
+        let old = std::mem::replace(&mut self.rows[i].geometry, geometry);
+        if old == geometry {
+            return;
+        }
+        self.changed.push(self.rows[i].id);
+        if let Some(point) = self.pointer_pos()
+            && !self.input.is_hit_stale
+        {
+            let overflow = self.rows[i].style.layout.overflow;
+            self.input.is_hit_stale = old.catch(point, overflow) != geometry.catch(point, overflow);
         }
     }
 

@@ -78,6 +78,8 @@ pub(crate) struct Input {
     content_drag: Option<ContentDrag>,
     scene_hold: Option<Hold>,
     last_dropdown_pick: Option<PanelId>,
+    /// What is under the pointer may be another panel since `hover` was found.
+    pub(crate) is_hit_stale: bool,
 }
 
 impl Ui {
@@ -279,6 +281,17 @@ impl Ui {
         }
     }
 
+    /// Finds what is under the pointer again, if that can be another panel by now.
+    fn follow_hover(&mut self, work: &mut Work) {
+        let find = |ui: &Self| ui.pointer_pos().and_then(|point| ui.hit_test(point));
+        if std::mem::take(&mut self.input.is_hit_stale) {
+            work.hit_tested += 1;
+            let hit = find(self);
+            self.hover(hit);
+        }
+        debug_assert_eq!(self.input.hover, find(self), "a stale panel is hovered");
+    }
+
     fn hover(&mut self, hit: Option<PanelId>) {
         if self.input.hover != hit {
             self.input.hover_since = Some(self.time);
@@ -473,7 +486,11 @@ impl Ui {
         let _ = self.set_scroll(drag.container, next).ok();
     }
 
-    pub(crate) fn route(&mut self, event: Option<(Pointer, PointerEvent)>) -> Option<Target> {
+    pub(crate) fn route(
+        &mut self,
+        event: Option<(Pointer, PointerEvent)>,
+        work: &mut Work,
+    ) -> Option<Target> {
         self.input.last_dropdown_pick = None;
         if self.input.focus.is_some_and(|id| {
             let p = &self.rows[id.index()];
@@ -490,6 +507,7 @@ impl Ui {
         }
         let event =
             event.filter(|(id, _)| self.input.capture.is_none_or(|(owner, _)| *id == owner));
+        self.input.is_hit_stale |= event.is_some();
         let mut activated = None;
         if let Some((pointer, event)) = event {
             match event {
@@ -631,8 +649,7 @@ impl Ui {
                 }
             }
         }
-        let hit = self.input.pointer.and_then(|(_, p)| self.hit_test(p));
-        self.hover(hit);
+        self.follow_hover(work);
         activated
     }
 }

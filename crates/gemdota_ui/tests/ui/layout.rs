@@ -257,6 +257,102 @@ fn stationary_pointer_follows_the_visible_target_and_rebinding_cancels_press() {
     assert_eq!(ui.panel(a).unwrap().style.opacity.raw(), 16384);
 }
 
+/// Rows in a window that scrolls, under a panel that comes and goes and one that is turned.
+fn moving_panels() -> Ui {
+    let rows = (0..6).map(|n| node(&format!("Row{n}"), vec![]));
+    scene(
+        node(
+            "Root",
+            vec![
+                node("Window", vec![node("Rows", rows.collect())]),
+                node("Turned", vec![node("Inside", vec![])]),
+                node("Cover", vec![]),
+            ],
+        ),
+        "#Root{width:400px;height:400px;}
+         #Window{width:200px;height:120px;border-radius:30px;overflow:squish scroll;}
+         #Window.Wide{overflow:noclip;border-radius:0px;} #Window.Low{margin-top:60px;}
+         #Rows{flow-children:down;width:100%;} #Rows > Panel{width:100%;height:50px;}
+         #Rows > Panel.High{height:90px;} #Rows > Panel.Lit{background-color:#abcdef;opacity:0.5;}
+         #Turned{width:120px;height:60px;overflow:clip;position:60px 30px 0px;z-index:-1;}
+         #Turned.Over{z-index:3;} #Turned.Round{transform:rotateZ(90deg);}
+         #Inside{width:300px;height:300px;}
+         #Cover{width:90px;height:90px;visibility:collapse;} #Cover.Shown{visibility:visible;}",
+    )
+}
+
+#[test]
+fn whatever_moves_the_panel_that_is_hovered_is_the_one_under_the_pointer() {
+    use gemdota_ui::{Pointer, PointerEvent, UiTime};
+    let changes = [
+        ("Window", "Low"),
+        ("Row1", "High"),
+        ("Turned", "Over"),
+        ("Cover", "Shown"),
+        ("Window", "Wide"),
+        ("Turned", "Round"),
+        ("Row2", "Lit"),
+        ("Row0", "High"),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for (x, y) in [(20, 20), (4, 4), (100, 100), (150, 45), (190, 175)] {
+        let mut ui = moving_panels();
+        let point = [U::px(x), U::px(y)];
+        ui.pointer(UiTime::ZERO, Pointer::Mouse, PointerEvent::Move(point))
+            .unwrap();
+        let window = ui.resolve(ui.root(), "Window").unwrap();
+        // Every order in which the changes come and go.
+        for step in 0..changes.len() * changes.len() * 2 {
+            let (id, class) = changes[(step * 3 + step / changes.len()) % changes.len()];
+            let panel = ui.resolve(ui.root(), id).unwrap();
+            let is_on = ui.panel(panel).unwrap().classes.iter().any(|c| c == class);
+            let class = ui.class(class).unwrap();
+            ui.set_class(panel, &class, !is_on).unwrap();
+            if step % 5 == 0 {
+                let down = i32::try_from(step % 7).unwrap() * 25;
+                ui.set_scroll(window, [U::ZERO, U::px(down)]).unwrap();
+            }
+            ui.flush();
+            assert_eq!(ui.hovered(), ui.hit_test(point), "{x} {y}, step {step}");
+            seen.insert(ui.hovered());
+        }
+    }
+    assert!(
+        seen.len() >= 8,
+        "the pointer was over {} panels",
+        seen.len()
+    );
+}
+
+#[test]
+fn a_pointer_that_rests_is_not_looked_under_until_something_moves_there() {
+    use gemdota_ui::{Pointer, PointerEvent, UiTime};
+    let mut ui = moving_panels();
+    let point = [U::px(20), U::px(20)];
+    ui.pointer(UiTime::ZERO, Pointer::Mouse, PointerEvent::Move(point))
+        .unwrap();
+    let hit_tested = |ui: &mut Ui, id: &str, class: &str| {
+        let panel = ui.resolve(ui.root(), id).unwrap();
+        let class = ui.class(class).unwrap();
+        ui.set_class(panel, &class, true).unwrap();
+        let work = ui.flush();
+        assert!(work.changed > 0);
+        work.hit_tested
+    };
+    assert_eq!(
+        hit_tested(&mut ui, "Row0", "Lit"),
+        0,
+        "only its looks change"
+    );
+    assert_eq!(
+        hit_tested(&mut ui, "Row2", "High"),
+        0,
+        "far from the pointer"
+    );
+    assert_eq!(hit_tested(&mut ui, "Cover", "Shown"), 1);
+    assert_eq!(ui.hovered(), Some(ui.resolve(ui.root(), "Cover").unwrap()));
+}
+
 #[test]
 fn lost_touch_clears_active_state_and_only_a_fresh_click_can_invoke_the_parent() {
     use gemdota_ui::{ActionId, Pointer, PointerEvent, UiTime};

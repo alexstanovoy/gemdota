@@ -12,6 +12,7 @@ mod bodies;
 pub mod capture;
 pub mod gpu;
 mod particles;
+mod pictures;
 mod refusals;
 
 pub use gemdota_client::{
@@ -59,6 +60,7 @@ use particles::{
     BlobKey, BlobPool, DrawnModel, ParticleModelKey, ParticleModelPool, blob_bodies,
     particle_bodies, particle_textures_of,
 };
+use pictures::EagerPictures;
 use refusals::{MORE_ROOM, Refusals};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -258,6 +260,7 @@ pub struct Presenter {
     gpu: Option<GpuTarget>,
     gpu_max_bytes: u64,
     scene: Option<GpuScene>,
+    eager_pictures: EagerPictures,
     scene_rebuilds: u64,
     scene_rebases: u64,
     overlay_upload_fallbacks: u64,
@@ -309,6 +312,7 @@ impl Presenter {
             gpu: None,
             gpu_max_bytes: DEFAULT_GPU_MAX_BYTES,
             scene: None,
+            eager_pictures: EagerPictures::default(),
             scene_rebuilds: 0,
             scene_rebases: 0,
             overlay_upload_fallbacks: 0,
@@ -2575,8 +2579,6 @@ impl Presenter {
     }
 
     fn drain_deferred_match_overlays(&mut self) -> usize {
-        use gemdota_assets::BucketRole;
-
         let Some(scene) = self.scene.as_mut().filter(|s| s.has_overlay) else {
             return 0;
         };
@@ -2584,35 +2586,21 @@ impl Presenter {
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return 0;
         };
+        self.eager_pictures.follow(
+            pack,
+            self.client.overlay_page_generation(),
+            self.client.overlay_page_entries(),
+        );
         let mut flush_slots: Vec<usize> = Vec::new();
         let mut pending = 0usize;
-        let base = OVERLAY_STATIC_PAGE_BASE as usize;
-        for (idx, entry) in self
-            .client
-            .overlay_page_entries()
-            .iter()
-            .enumerate()
-            .skip(base)
-        {
-            if scene.is_slot_settled(idx) {
+        for &(slot, bucket) in self.eager_pictures.found() {
+            if scene.is_slot_settled(slot) || !assets.is_bucket_ready(bucket) {
                 continue;
             }
-            if let OverlayPageSource::Pack(link) = entry
-                && let Some(slot) = pack.lookup(link.id())
-                && let Some(bid) = pack.entry_bucket(slot)
-                && assets.is_bucket_ready(bid)
-                && pack.buckets().get(bid.index()).is_some_and(|b| {
-                    matches!(
-                        b.role,
-                        BucketRole::Menu | BucketRole::Scene | BucketRole::MatchCore
-                    )
-                })
-            {
-                if flush_slots.len() < 64 {
-                    flush_slots.push(idx);
-                } else {
-                    pending += 1;
-                }
+            if flush_slots.len() < 64 {
+                flush_slots.push(slot);
+            } else {
+                pending += 1;
             }
         }
         if !flush_slots.is_empty() {

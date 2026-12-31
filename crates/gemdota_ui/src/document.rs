@@ -98,6 +98,10 @@ pub(crate) fn is_text_leaf_kind(kind: &str) -> bool {
     kind == "Label" || is_text_entry_kind(kind)
 }
 
+fn is_scene_kind(kind: &str) -> bool {
+    matches!(kind, "DOTAScenePanel" | "DOTAParticleScenePanel")
+}
+
 fn is_dropdown_kind(kind: &str) -> bool {
     matches!(kind, "DropDown" | "DOTASettingsEnumDropDown")
 }
@@ -285,6 +289,9 @@ impl Ui {
         let is_turned = flag("allowrotation", false);
         if is_turned {
             self.turntables.push(slot);
+        }
+        if is_scene_kind(&xml.kind) {
+            self.scenes.push(slot);
         }
         self.rows.push(Panel {
             id,

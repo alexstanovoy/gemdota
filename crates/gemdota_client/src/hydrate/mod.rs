@@ -989,10 +989,7 @@ pub fn collect_ui_scene_refs(
     ui_particles: &mut BTreeSet<String>,
 ) -> bool {
     let mut changed = false;
-    for panel in ui.panels() {
-        if panel.kind != "DOTAScenePanel" && panel.kind != "DOTAParticleScenePanel" {
-            continue;
-        }
+    for panel in ui.scenes() {
         if !ui.is_panel_shown(panel.id) {
             continue;
         }
