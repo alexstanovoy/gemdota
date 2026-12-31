@@ -73,6 +73,18 @@ pub enum FaultKind {
     NoSuchLobby,
     LobbyFull,
     BadLobbyPassword,
+    BadLobbyName,
+    LobbyNameTaken,
+    NotLobbyOwner,
+    /// Fewer players have a seat than the rules of the lobby need, or its owner has none.
+    TooFewPlayers,
+    /// Somebody who has a seat is not ready.
+    NotAllReady,
+    /// The countdown runs, and nothing but its cancellation is taken.
+    LobbyStarting,
+    SeatTaken,
+    /// The rules of the lobby have no cheats to turn on.
+    NoCheats,
     NotAllowed,
     NotOffered,
     ServiceFault,

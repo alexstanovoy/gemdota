@@ -51,8 +51,8 @@ pub use desk::{
 };
 pub use direct::{Direct, Unavailable};
 pub use event::{
-    Answer, Assignment, AvatarData, AvatarDelta, Event, LadderPage, LadderRow, LobbyMember,
-    LobbyRow, LobbyView, MatchOver, Me, Offer, PlayerCard, Searching,
+    Answer, Assignment, AvatarData, AvatarDelta, Event, LadderPage, LadderRow, LobbyEnd,
+    LobbyMember, LobbyRow, LobbyView, MatchOver, Me, Offer, PlayerCard, Searching,
 };
 pub use fault::{Fault, FaultKind};
 

@@ -1,15 +1,16 @@
 //! Deterministic, socket-free protocol-v27 test coordinator state machine for
 //! unit and integration tests.
+mod lobby;
 
 use gemdota_coordinator::GameTransport;
 use radovid_proto::{
     AccountGameLimit, AccountInfo, Activities, Audience, Avatar, AvatarChange, AvatarQuery,
     ClientFrame, ClientMsg, Error as WireError, Event as WireEvent, GameEndpoint as WireEndpoint,
-    GameTransport as WireTransport, Handoff, LadderRow, LeaderboardPage, MAX_LEADERBOARD_ROWS,
-    MatchId, PROTO_VERSION, Proposal, ProposalId, PublicAccount, QueueEntry, QueueEntryId,
-    QueueLeftReason, Rating, RatingSummary, RatingWindow, Reply, RulesetId, RulesetInfo, SeatInfo,
-    ServerMsg, SessionToken, Ticket, decode_request, encode_message, valid_login, valid_nickname,
-    valid_nickname_prefix, valid_password,
+    GameTransport as WireTransport, Handoff, LadderRow, LeaderboardPage, LobbyId,
+    MAX_LEADERBOARD_ROWS, MatchId, PROTO_VERSION, Proposal, ProposalId, PublicAccount, QueueEntry,
+    QueueEntryId, QueueLeftReason, Rating, RatingSummary, RatingWindow, Reply, RulesetId,
+    RulesetInfo, SeatInfo, ServerMsg, SessionToken, Ticket, decode_request, encode_message,
+    valid_login, valid_nickname, valid_nickname_prefix, valid_password,
 };
 pub use radovid_proto::{AccountId, AccountKind, AvatarVersion};
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,6 +115,12 @@ const FIRST_QUEUE_ID: u32 = 1;
 /// First assigned proposal identifier.
 const FIRST_PROPOSAL_ID: u32 = 1;
 
+/// First assigned custom lobby identifier.
+const FIRST_LOBBY_ID: u32 = 1;
+
+/// Seats of the two teams of every custom lobby, whatever its ruleset.
+const LOBBY_TEAMS: [u8; 2] = [5, 5];
+
 /// Pure in-memory protocol-v27 coordinator server for deterministic testing.
 #[derive(Debug)]
 pub struct TestCoordinator {
@@ -138,6 +145,10 @@ pub struct TestCoordinator {
     queues: Vec<ActiveQueue>,
     proposals: BTreeMap<ProposalId, ActiveProposal>,
     active_matches: BTreeMap<AccountId, Vec<Handoff>>,
+    lobbies: BTreeMap<LobbyId, lobby::Lobby>,
+    next_lobby: u32,
+    lobby_teams: Vec<u8>,
+    has_lobby_cheats: bool,
     recorded_avatar_queries: Vec<Vec<AvatarQuery>>,
     max_avatars_per_page: Option<usize>,
 }
@@ -207,6 +218,10 @@ impl TestCoordinator {
             queues: Vec::new(),
             proposals: BTreeMap::new(),
             active_matches: BTreeMap::new(),
+            lobbies: BTreeMap::new(),
+            next_lobby: FIRST_LOBBY_ID,
+            lobby_teams: LOBBY_TEAMS.to_vec(),
+            has_lobby_cheats: true,
             recorded_avatar_queries: Vec::new(),
             max_avatars_per_page: None,
         }
@@ -353,7 +368,8 @@ impl TestCoordinator {
     }
 
     /// Advances the deterministic server clock by `delta_ms`, silently closing any connection
-    /// that remains unauthenticated past [`AUTH_DEADLINE_MS`] (10 s) like the real service.
+    /// that remains unauthenticated past [`AUTH_DEADLINE_MS`] (10 s) like the real service, and
+    /// starting the matches of the lobbies whose countdown ends.
     pub fn advance(&mut self, delta_ms: u64) -> Vec<(ConnId, ServerAction)> {
         self.now_ms = self.now_ms.saturating_add(delta_ms);
         let expired: Vec<ConnId> = self
@@ -368,8 +384,9 @@ impl TestCoordinator {
         let mut out = Vec::new();
         for conn in expired {
             out.push((conn, ServerAction::Close));
-            self.disconnect(conn);
+            out.extend(self.disconnect(conn));
         }
+        self.start_due_lobbies(&mut out);
         out
     }
 
@@ -389,10 +406,17 @@ impl TestCoordinator {
         id
     }
 
-    /// Removes a disconnected client connection and cancels its queue entries.
-    pub fn disconnect(&mut self, conn: ConnId) {
-        self.conns.remove(&conn);
+    /// Removes a disconnected client connection, cancels its queue entries, and takes a player
+    /// whose last one it was out of their lobbies. Returns what the others in those are told.
+    pub fn disconnect(&mut self, conn: ConnId) -> Vec<(ConnId, ServerAction)> {
+        let account = self.conns.remove(&conn).and_then(|state| state.account);
         self.queues.retain(|q| q.conn != conn);
+        let mut out = Vec::new();
+        let is_gone = !self.conns.values().any(|state| state.account == account);
+        if let Some(account) = account.filter(|_| is_gone) {
+            self.leave_all_lobbies(account, &mut out);
+        }
+        out
     }
 
     /// Encodes a malformed wire frame suitable for testing client frame rejection.
@@ -921,9 +945,10 @@ impl TestCoordinator {
                     None => self.push_refused(out, conn, seq, WireError::NotInMatch),
                 }
             }
-            _ => {
-                self.push_refused(out, conn, seq, WireError::Forbidden);
-            }
+            msg => match state.account {
+                Some(account) => self.handle_lobby_msg(conn, seq, account, msg, out),
+                None => self.push_refused(out, conn, seq, WireError::NotLoggedIn),
+            },
         }
     }
 
@@ -1103,6 +1128,7 @@ impl TestCoordinator {
             .map(|list| list.iter().map(|handoff| handoff.match_id).collect())
             .unwrap_or_default();
         Activities {
+            lobbies: self.lobbies_of(account_id),
             matches,
             cooldown_ms,
             ..Activities::default()
@@ -1177,26 +1203,51 @@ impl TestCoordinator {
         proposal: ActiveProposal,
         out: &mut Vec<(ConnId, ServerAction)>,
     ) {
+        for &(target, _, entry) in &proposal.entries {
+            let left = WireEvent::QueueLeft {
+                entry,
+                reason: QueueLeftReason::Matched,
+                cooldown_ms: 0,
+            };
+            self.push_msg(out, target, &ServerMsg::Event(left));
+        }
+        let seats: Vec<(AccountId, u8)> = (0u8..)
+            .zip(&proposal.entries)
+            .map(|(slot, &(_, account, _))| (account, slot % 2))
+            .collect();
+        self.launch_match(&proposal.ruleset, &seats, out);
+    }
+
+    fn seat_ticket(&self, slot: u8) -> Ticket {
+        if self.inject_zero_ticket {
+            return Ticket([0u8; 32]);
+        }
+        let ticket = self.seat_tickets.get(usize::from(slot)).copied();
+        Ticket(ticket.unwrap_or([slot.saturating_add(1); 32]))
+    }
+
+    /// Forms a match of players, each with their team, and tells all of them where it is.
+    fn launch_match(
+        &mut self,
+        ruleset: &RulesetId,
+        players: &[(AccountId, u8)],
+        out: &mut Vec<(ConnId, ServerAction)>,
+    ) {
         let match_id = MatchId(self.next_match);
         self.next_match += 1;
-        let seats: Vec<SeatInfo> = proposal
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(slot, &(_, account, _))| {
-                let nickname = self
+        let seats: Vec<SeatInfo> = (0u8..)
+            .zip(players)
+            .map(|(slot, &(account, team))| SeatInfo {
+                slot,
+                team,
+                account,
+                nickname: self
                     .accounts_by_id
                     .get(&account)
-                    .map_or_else(|| format!("seat{slot}"), |r| r.nickname.clone());
-                SeatInfo {
-                    slot: slot as u8,
-                    team: (slot % 2) as u8,
-                    account,
-                    nickname,
-                    kind: AccountKind::Human,
-                    rating: None,
-                    version: None,
-                }
+                    .map_or_else(|| format!("seat{slot}"), |r| r.nickname.clone()),
+                kind: AccountKind::Human,
+                rating: None,
+                version: None,
             })
             .collect();
         let endpoints = if self.handoff_endpoints.is_empty() {
@@ -1207,57 +1258,33 @@ impl TestCoordinator {
         } else {
             self.handoff_endpoints.clone()
         };
-        let fingerprint = self
+        let game_fingerprint = self
             .handoff_fingerprint_override
             .unwrap_or(self.game_fingerprint);
-        for (slot, &(target, account_id, entry)) in proposal.entries.iter().enumerate() {
-            self.push_msg(
-                out,
-                target,
-                &ServerMsg::Event(WireEvent::QueueLeft {
-                    entry,
-                    reason: QueueLeftReason::Matched,
-                    cooldown_ms: 0,
-                }),
-            );
-            self.push_msg(
-                out,
-                target,
-                &ServerMsg::Event(WireEvent::MatchQueued {
-                    match_id,
-                    ahead: 0,
-                    overloaded: false,
-                }),
-            );
-            let raw_ticket = if self.inject_zero_ticket {
-                [0u8; 32]
-            } else {
-                self.seat_tickets
-                    .get(slot)
-                    .copied()
-                    .unwrap_or([(slot as u8).saturating_add(1); 32])
-            };
+        for seat in &seats {
             let handoff = Handoff {
                 match_id,
-                ruleset: proposal.ruleset.clone(),
+                ruleset: ruleset.clone(),
                 rated: false,
                 game: "dotaoss".into(),
                 endpoints: endpoints.clone(),
-                ticket: Ticket(raw_ticket),
-                slot: slot as u8,
-                team: (slot % 2) as u8,
+                ticket: self.seat_ticket(seat.slot),
+                slot: seat.slot,
+                team: seat.team,
                 seats: seats.clone(),
-                game_fingerprint: fingerprint,
+                game_fingerprint,
             };
             self.active_matches
-                .entry(account_id)
+                .entry(seat.account)
                 .or_default()
                 .push(handoff.clone());
-            self.push_msg(
-                out,
-                target,
-                &ServerMsg::Event(WireEvent::MatchFound { handoff }),
-            );
+            let queued = WireEvent::MatchQueued {
+                match_id,
+                ahead: 0,
+                overloaded: false,
+            };
+            self.notify(seat.account, &queued, out);
+            self.notify(seat.account, &WireEvent::MatchFound { handoff }, out);
         }
     }
 

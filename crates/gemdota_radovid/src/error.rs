@@ -20,15 +20,12 @@ pub fn map_error(error: &WireError) -> Fault {
         WireError::AlreadyLoggedIn
         | WireError::Forbidden
         | WireError::AudienceMismatch
-        | WireError::NotLobbyOwner
-        | WireError::LobbyNotFull
-        | WireError::NotAllReady
-        | WireError::Starting
         | WireError::VersionRequired
         | WireError::VersionNotAllowed
         | WireError::VersionLimit => Fault::new(FaultKind::NotAllowed),
         WireError::TooManySessions
         | WireError::ServerStopping
+        | WireError::TooManyLobbies
         | WireError::CustomMatchCapacity { .. }
         | WireError::LookupTooExpensive => Fault::new(FaultKind::Busy),
         WireError::QueueFull { retry_after_ms } => Fault::with_retry_after(
@@ -48,8 +45,6 @@ pub fn map_error(error: &WireError) -> Fault {
         WireError::BadLogin
         | WireError::BadNickname
         | WireError::WeakPassword
-        | WireError::BadLobbyName
-        | WireError::LobbyNameTaken
         | WireError::BadLeaderboardSearch
         | WireError::BadVersion => Fault::new(FaultKind::BadText),
         WireError::BadAvatar | WireError::BadAvatarBatch => Fault::new(FaultKind::BadAvatar),
@@ -61,9 +56,15 @@ pub fn map_error(error: &WireError) -> Fault {
         WireError::UnknownLobby | WireError::NotInLobby { .. } => {
             Fault::new(FaultKind::NoSuchLobby)
         }
-        WireError::LobbyFull | WireError::SlotTaken | WireError::TooManyLobbies => {
-            Fault::new(FaultKind::LobbyFull)
-        }
+        WireError::LobbyFull => Fault::new(FaultKind::LobbyFull),
+        WireError::SlotTaken => Fault::new(FaultKind::SeatTaken),
+        WireError::BadLobbyName => Fault::new(FaultKind::BadLobbyName),
+        WireError::LobbyNameTaken => Fault::new(FaultKind::LobbyNameTaken),
+        WireError::NotLobbyOwner => Fault::new(FaultKind::NotLobbyOwner),
+        WireError::LobbyNotFull => Fault::new(FaultKind::TooFewPlayers),
+        WireError::NotAllReady => Fault::new(FaultKind::NotAllReady),
+        WireError::Starting => Fault::new(FaultKind::LobbyStarting),
+        WireError::NoCheats => Fault::new(FaultKind::NoCheats),
         WireError::BadLobbyPassword | WireError::LobbyPasswordRequired => {
             Fault::new(FaultKind::BadLobbyPassword)
         }
@@ -78,7 +79,6 @@ pub fn map_error(error: &WireError) -> Fault {
         | WireError::NoArtifact
         | WireError::ArtifactsNotKept
         | WireError::NoSoloStart
-        | WireError::NoCheats
         | WireError::NoSuchSlot => Fault::new(FaultKind::NotOffered),
     }
 }
@@ -159,5 +159,30 @@ mod tests {
             map_error(&WireError::Malformed),
             Fault::new(FaultKind::ServiceFault)
         );
+    }
+
+    #[test]
+    fn every_refusal_about_a_lobby_has_a_reason_of_its_own() {
+        for (error, kind) in [
+            (WireError::UnknownLobby, FaultKind::NoSuchLobby),
+            (WireError::LobbyFull, FaultKind::LobbyFull),
+            (WireError::BadLobbyPassword, FaultKind::BadLobbyPassword),
+            (
+                WireError::LobbyPasswordRequired,
+                FaultKind::BadLobbyPassword,
+            ),
+            (WireError::BadLobbyName, FaultKind::BadLobbyName),
+            (WireError::LobbyNameTaken, FaultKind::LobbyNameTaken),
+            (WireError::NotLobbyOwner, FaultKind::NotLobbyOwner),
+            (WireError::LobbyNotFull, FaultKind::TooFewPlayers),
+            (WireError::NotAllReady, FaultKind::NotAllReady),
+            (WireError::Starting, FaultKind::LobbyStarting),
+            (WireError::SlotTaken, FaultKind::SeatTaken),
+            (WireError::NoCheats, FaultKind::NoCheats),
+            (WireError::TooManyLobbies, FaultKind::Busy),
+            (WireError::AudienceMismatch, FaultKind::NotAllowed),
+        ] {
+            assert_eq!(map_error(&error), Fault::new(kind), "{error:?}");
+        }
     }
 }

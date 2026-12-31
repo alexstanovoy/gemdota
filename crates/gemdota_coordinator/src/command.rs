@@ -207,13 +207,22 @@ pub enum Command {
     Lobbies {
         search: String,
     },
+    /// Opens a lobby and takes a seat in it.
     CreateLobby(LobbyTerms),
+    /// Replaces all terms of the own lobby but its name, which stays. No password opens it to
+    /// everybody, and everybody has to get ready again.
     ChangeLobby(LobbyTerms),
+    /// Turns the cheats of the own lobby on or off, and leaves its other terms as they are, also a
+    /// password that is not known here. Everybody has to get ready again.
+    SetCheats(bool),
     JoinLobby {
         lobby: LobbyId,
         password: Option<Secret>,
     },
+    /// Takes a free seat, or gets up and stays in the lobby without one.
     TakeSlot(Option<u8>),
+    /// Tells the others whether the player is ready. The owner who is starts the countdown, and
+    /// one who is not any more ends it.
     SetReady(bool),
     Kick(PlayerId),
     LeaveLobby,

@@ -247,7 +247,7 @@ impl Slot {
             | Event::ActiveMatch(_)
             | Event::MatchOver(_)
             | Event::Lobby(_)
-            | Event::LobbyLeft(_)
+            | Event::LobbyLeft(..)
             | Event::Notice(_) => {}
         }
         out

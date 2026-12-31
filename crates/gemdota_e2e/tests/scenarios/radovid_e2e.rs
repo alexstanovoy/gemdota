@@ -80,6 +80,16 @@ struct ServerHub {
     malformed_next: bool,
 }
 
+impl ServerHub {
+    fn deliver(&self, actions: Vec<(ConnId, ServerAction)>) {
+        for (dest, action) in actions {
+            if let Some(peer) = self.peers.get(&dest) {
+                drop(peer.send(action));
+            }
+        }
+    }
+}
+
 /// Lightweight local loopback WebSocket server driving [`TestCoordinator`].
 /// Uses purely blocking socket I/O guarded by `hang_guard()` with zero sleeps or short polls.
 struct LocalRadovidServer {
@@ -221,11 +231,7 @@ fn serve_connection(tcp: TcpStream, hub: Arc<Mutex<ServerHub>>, stop: Arc<Atomic
                     continue;
                 }
                 let actions = locked.coordinator.handle_frame(conn, &bytes);
-                for (dest, action) in actions {
-                    if let Some(peer) = locked.peers.get(&dest) {
-                        drop(peer.send(action));
-                    }
-                }
+                locked.deliver(actions);
             }
             Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
             Ok(Message::Close(_) | Message::Text(_)) | Err(_) => break,
@@ -235,7 +241,8 @@ fn serve_connection(tcp: TcpStream, hub: Arc<Mutex<ServerHub>>, stop: Arc<Atomic
     {
         let mut locked = hub.lock().expect("hub lock");
         locked.peers.remove(&conn);
-        locked.coordinator.disconnect(conn);
+        let actions = locked.coordinator.disconnect(conn);
+        locked.deliver(actions);
     }
     drop(writer.join());
 }

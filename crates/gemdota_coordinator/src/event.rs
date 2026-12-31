@@ -42,8 +42,9 @@ pub enum Event {
     /// unless the client was actively waiting for a just-accepted match to start).
     ActiveMatch(Assignment),
     MatchOver(MatchOver),
+    /// The lobby that the player is in, whenever anything of it changes.
     Lobby(LobbyView),
-    LobbyLeft(LobbyId),
+    LobbyLeft(LobbyId, LobbyEnd),
     /// Non-fatal fault (such as a rejected match handoff) that keeps the session alive.
     Notice(Fault),
     Ended(Fault),
@@ -182,7 +183,29 @@ pub struct LobbyMember {
 pub struct LobbyView {
     pub lobby: LobbyId,
     pub owner: PlayerId,
+    /// Its terms. A password is never told, only that there is one: see [`Self::is_locked`].
     pub terms: LobbyTerms,
+    pub is_locked: bool,
+    /// Whether its rules have cheats that the owner can turn on.
+    pub has_cheat_option: bool,
+    /// How many seats each team has. Slots count through the teams in this order.
+    pub teams: Vec<u8>,
+    /// How many players need a seat before the owner can start.
+    pub min_players: u8,
     pub members: Vec<LobbyMember>,
+    /// How long until the match starts, once the countdown runs.
     pub starts_in: Option<Duration>,
+}
+
+/// Why the player is in a lobby no longer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LobbyEnd {
+    /// The player left it.
+    Left,
+    /// Its owner removed the player.
+    Kicked,
+    /// It is gone, for example because its owner left.
+    Closed,
+    /// Its countdown has ended, and the match that it becomes waits for a server.
+    Started,
 }

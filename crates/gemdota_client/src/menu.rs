@@ -1154,7 +1154,7 @@ impl MenuStage {
                     }
                     self.bump_dashboard_revision();
                 }
-                Event::Welcome { .. } | Event::Lobby(_) | Event::LobbyLeft(_) => {
+                Event::Welcome { .. } | Event::Lobby(_) | Event::LobbyLeft(..) => {
                     self.bump_dashboard_revision();
                 }
             }
@@ -1364,6 +1364,14 @@ const fn fault_notice_token(kind: FaultKind) -> &'static str {
         FaultKind::NoSuchLobby => "DotaOSS_Services_NoSuchLobby",
         FaultKind::LobbyFull => "DotaOSS_Services_LobbyFull",
         FaultKind::BadLobbyPassword => "DotaOSS_Services_BadLobbyPassword",
+        FaultKind::BadLobbyName => "DotaOSS_Services_BadLobbyName",
+        FaultKind::LobbyNameTaken => "DotaOSS_Services_LobbyNameTaken",
+        FaultKind::NotLobbyOwner => "DotaOSS_Services_NotLobbyOwner",
+        FaultKind::TooFewPlayers => "DotaOSS_Services_TooFewPlayers",
+        FaultKind::NotAllReady => "DotaOSS_Services_NotAllReady",
+        FaultKind::LobbyStarting => "DotaOSS_Services_LobbyStarting",
+        FaultKind::SeatTaken => "DotaOSS_Services_SeatTaken",
+        FaultKind::NoCheats => "DotaOSS_Services_NoCheats",
         FaultKind::NotAllowed => "DotaOSS_Services_NotAllowed",
         FaultKind::NotOffered => "DotaOSS_Services_NotOffered",
         FaultKind::ServiceFault => "DotaOSS_Services_Fault",

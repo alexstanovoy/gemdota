@@ -132,6 +132,8 @@ pub struct RulesetCatalog {
     lobby_by_mode: BTreeMap<u8, (RulesetId, bool, bool)>,
     ruleset_to_queue: BTreeMap<RulesetId, Queue>,
     ruleset_to_mode: BTreeMap<RulesetId, Mode>,
+    /// How many players need a seat before a lobby of the ruleset can start.
+    lobby_minimum: BTreeMap<RulesetId, u8>,
 }
 
 impl RulesetCatalog {
@@ -160,6 +162,10 @@ impl RulesetCatalog {
                     .ruleset_to_mode
                     .entry(ruleset.id.clone())
                     .or_insert(mode);
+                catalog
+                    .lobby_minimum
+                    .entry(ruleset.id.clone())
+                    .or_insert(ruleset.lobby_min_players);
                 let queue = Queue {
                     mode,
                     is_ranked: ruleset.rated,
@@ -520,6 +526,15 @@ pub fn translate_lobby_view(state: &WireLobbyState, catalog: &RulesetCatalog) ->
             has_bots: matches!(state.audience, Audience::Everyone | Audience::BotsOnly),
             has_cheats: state.cheats.unwrap_or(false),
         },
+        is_locked: state.locked,
+        has_cheat_option: state.cheats.is_some(),
+        teams: state.teams.clone(),
+        // The service refuses to start too early in any case.
+        min_players: catalog
+            .lobby_minimum
+            .get(&state.ruleset)
+            .copied()
+            .unwrap_or_default(),
         members: state.members.iter().map(translate_lobby_member).collect(),
         starts_in: state
             .starting_in_ms

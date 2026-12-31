@@ -1,25 +1,25 @@
 //! Deterministic protocol-v27 [`Coordinator`] state machine.
+mod lobby;
 
+use self::lobby::LobbyOp;
 use crate::{
     error::map_error,
     translate::{
         RulesetCatalog, decode_session_token, encode_session_token, sanitize_display_text,
-        translate_avatars, translate_handoff, translate_leaderboard, translate_lobby_row,
-        translate_lobby_view, translate_match_result, translate_me, translate_player_card,
-        translate_proposal, translate_queue_entry,
+        translate_avatars, translate_handoff, translate_leaderboard, translate_match_result,
+        translate_me, translate_player_card, translate_proposal, translate_queue_entry,
     },
 };
 use gemdota_coordinator::{
-    Answer, AvatarDelta, Command, Coordinator, Event, Fault, FaultKind, Group, LobbyId,
+    Answer, AvatarDelta, Command, Coordinator, Event, Fault, FaultKind, Group, LobbyEnd, LobbyView,
     MAX_PENDING_REQUESTS, Me, Mode, Offer, OfferId, Queue, RequestId, Secret,
 };
 use radovid_proto::{
     AccountId, AccountInfo, AccountKind, Activities, Audience, AvatarQuery as WireAvatarQuery,
     AvatarVersion as WireAvatarVersion, ClientFrame, ClientInfo, ClientMsg, Event as WireEvent,
-    LOBBY_NO_SLOT, LobbyId as WireLobbyId, MAX_AVATAR_BATCH, MAX_SERVER_NAME_LEN,
-    MatchId as WireMatchId, PROTO_VERSION, ProposalId, QueueEntryId, QueueLeftReason, Reply,
-    Secret as WireSecret, ServerMsg, SessionToken, decode_message, encode_request,
-    valid_lobby_name, valid_lobby_password, valid_nickname, valid_nickname_prefix,
+    MAX_AVATAR_BATCH, MAX_SERVER_NAME_LEN, MatchId as WireMatchId, PROTO_VERSION, ProposalId,
+    QueueEntryId, QueueLeftReason, Reply, Secret as WireSecret, ServerMsg, SessionToken,
+    decode_message, encode_request, valid_nickname, valid_nickname_prefix,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -105,18 +105,11 @@ enum PendingOp {
         remaining: Vec<WireAvatarQuery>,
         collected: Vec<AvatarDelta>,
     },
-    Lobbies {
+    Lobby {
         request: RequestId,
+        op: LobbyOp,
     },
-    LobbyState {
-        request: RequestId,
-    },
-    LeaveLobby {
-        request: RequestId,
-    },
-    SimpleDone {
-        request: RequestId,
-    },
+    RecoverLobby,
 }
 
 /// Pure frame-level protocol-v27 session implementing [`Coordinator`].
@@ -136,7 +129,8 @@ pub struct RadovidSession {
     active_queue: Option<Queue>,
     pending_cooldown_ms: u32,
     known_proposals: BTreeMap<ProposalId, (Queue, u32)>,
-    current_lobby: Option<WireLobbyId>,
+    /// The custom lobby that the player is in, as last told.
+    lobby: Option<LobbyView>,
     outgoing: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
 }
@@ -161,7 +155,7 @@ impl RadovidSession {
             active_queue: None,
             pending_cooldown_ms: 0,
             known_proposals: BTreeMap::new(),
-            current_lobby: None,
+            lobby: None,
             outgoing: VecDeque::new(),
             events: VecDeque::new(),
         };
@@ -474,114 +468,15 @@ impl RadovidSession {
                     },
                 );
             }
-            Command::Lobbies { search } => {
-                let msg = if search.is_empty() {
-                    ClientMsg::LobbyList
-                } else {
-                    ClientMsg::LobbySearch { query: search }
-                };
-                self.send_request(request, msg, PendingOp::Lobbies { request });
-            }
-            Command::CreateLobby(terms) => {
-                if !valid_lobby_name(&terms.name) {
-                    self.answer_err(request, Fault::new(FaultKind::BadText));
-                    return;
-                }
-                if terms
-                    .password
-                    .as_ref()
-                    .is_some_and(|p| !valid_lobby_password(p.expose()))
-                {
-                    self.answer_err(request, Fault::new(FaultKind::BadLobbyPassword));
-                    return;
-                }
-                let Some(ruleset) = self.catalog.lobby_ruleset(terms.mode).cloned() else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchQueue));
-                    return;
-                };
-                let msg = ClientMsg::LobbyCreate {
-                    ruleset,
-                    name: terms.name,
-                    audience: if terms.has_bots {
-                        Audience::Everyone
-                    } else {
-                        Audience::HumansOnly
-                    },
-                    password: terms.password.map(|p| WireSecret(p.expose().to_owned())),
-                };
-                self.send_request(request, msg, PendingOp::LobbyState { request });
-            }
-            Command::ChangeLobby(terms) => {
-                let Some(lobby) = self.current_lobby else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchLobby));
-                    return;
-                };
-                let Some(ruleset) = self.catalog.lobby_ruleset(terms.mode).cloned() else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchQueue));
-                    return;
-                };
-                let msg = ClientMsg::LobbyConfigure {
-                    lobby,
-                    ruleset,
-                    audience: if terms.has_bots {
-                        Audience::Everyone
-                    } else {
-                        Audience::HumansOnly
-                    },
-                    password: terms.password.map(|p| WireSecret(p.expose().to_owned())),
-                };
-                self.send_request(request, msg, PendingOp::SimpleDone { request });
-            }
-            Command::JoinLobby { lobby, password } => {
-                let Ok(raw_id) = u32::try_from(lobby.0) else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchLobby));
-                    return;
-                };
-                let msg = ClientMsg::LobbyJoin {
-                    lobby: WireLobbyId(raw_id),
-                    password: password.map(|p| WireSecret(p.expose().to_owned())),
-                };
-                self.send_request(request, msg, PendingOp::LobbyState { request });
-            }
-            Command::TakeSlot(slot) => {
-                let Some(lobby) = self.current_lobby else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchLobby));
-                    return;
-                };
-                let msg = ClientMsg::LobbySlot {
-                    lobby,
-                    account: None,
-                    slot: slot.unwrap_or(LOBBY_NO_SLOT),
-                };
-                self.send_request(request, msg, PendingOp::SimpleDone { request });
-            }
-            Command::SetReady(ready) => {
-                let Some(lobby) = self.current_lobby else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchLobby));
-                    return;
-                };
-                let msg = ClientMsg::LobbyReady { lobby, ready };
-                self.send_request(request, msg, PendingOp::SimpleDone { request });
-            }
-            Command::Kick(player) => {
-                let Some(lobby) = self.current_lobby else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchLobby));
-                    return;
-                };
-                let msg = ClientMsg::LobbyKick {
-                    lobby,
-                    account: AccountId(player.0),
-                };
-                self.send_request(request, msg, PendingOp::SimpleDone { request });
-            }
-            Command::LeaveLobby => {
-                let Some(lobby) = self.current_lobby else {
-                    self.answer_err(request, Fault::new(FaultKind::NoSuchLobby));
-                    return;
-                };
-                let msg = ClientMsg::LobbyLeave { lobby };
-                self.send_request(request, msg, PendingOp::LeaveLobby { request });
-            }
+            Command::Lobbies { .. }
+            | Command::CreateLobby(_)
+            | Command::ChangeLobby(_)
+            | Command::SetCheats(_)
+            | Command::JoinLobby { .. }
+            | Command::TakeSlot(_)
+            | Command::SetReady(_)
+            | Command::Kick(_)
+            | Command::LeaveLobby => self.dispatch_lobby_command(request, command),
         }
     }
 
@@ -696,9 +591,7 @@ impl RadovidSession {
                 Ok(())
             }
             (
-                PendingOp::ChangePassword { request }
-                | PendingOp::AnswerOffer { request }
-                | PendingOp::SimpleDone { request },
+                PendingOp::ChangePassword { request } | PendingOp::AnswerOffer { request },
                 Reply::Done,
             ) => {
                 self.answer_ok(request, Answer::Done);
@@ -830,27 +723,11 @@ impl RadovidSession {
                 }
                 Ok(())
             }
-            (PendingOp::Lobbies { request }, Reply::Lobbies { list }) => {
-                let rows = list
-                    .iter()
-                    .filter_map(|summary| translate_lobby_row(summary, &self.catalog))
-                    .collect();
-                self.answer_ok(request, Answer::Lobbies(rows));
-                Ok(())
+            (PendingOp::Lobby { request, op }, reply) => {
+                self.handle_lobby_reply(request, op, reply)
             }
-            (PendingOp::LobbyState { request }, Reply::Lobby { state }) => {
-                self.current_lobby = Some(state.id);
-                let view = translate_lobby_view(&state, &self.catalog);
-                self.events.push_back(Event::Lobby(view));
-                self.answer_ok(request, Answer::Done);
-                Ok(())
-            }
-            (PendingOp::LeaveLobby { request }, Reply::Done) => {
-                if let Some(lobby) = self.current_lobby.take() {
-                    self.events
-                        .push_back(Event::LobbyLeft(LobbyId(u64::from(lobby.0))));
-                }
-                self.answer_ok(request, Answer::Done);
+            (PendingOp::RecoverLobby, Reply::Lobby { state }) => {
+                self.enter_lobby(&state);
                 Ok(())
             }
             _ => Err(Fault::new(FaultKind::ServiceFault)),
@@ -881,7 +758,13 @@ impl RadovidSession {
                 self.answer_err(request, fault);
                 Ok(())
             }
-            PendingOp::InternalCancel | PendingOp::InternalHandoffs => Ok(()),
+            PendingOp::Lobby { request, op } => {
+                self.handle_lobby_refusal(request, op, error, fault);
+                Ok(())
+            }
+            PendingOp::InternalCancel | PendingOp::InternalHandoffs | PendingOp::RecoverLobby => {
+                Ok(())
+            }
             PendingOp::Register { request, .. }
             | PendingOp::Authenticate { request }
             | PendingOp::LogOut { request }
@@ -895,11 +778,7 @@ impl RadovidSession {
             | PendingOp::ReturnTo { request }
             | PendingOp::Ladder { request, .. }
             | PendingOp::Player { request }
-            | PendingOp::Avatars { request, .. }
-            | PendingOp::Lobbies { request }
-            | PendingOp::LobbyState { request }
-            | PendingOp::LeaveLobby { request }
-            | PendingOp::SimpleDone { request } => {
+            | PendingOp::Avatars { request, .. } => {
                 self.answer_err(request, fault);
                 Ok(())
             }
@@ -1026,6 +905,7 @@ impl RadovidSession {
                 self.active_queue = None;
                 self.known_proposals.clear();
                 self.pending_cooldown_ms = 0;
+                self.on_match_formed();
                 self.events.push_back(Event::AwaitingServer { ahead });
                 Ok(())
             }
@@ -1036,6 +916,7 @@ impl RadovidSession {
                 self.active_queue = None;
                 self.known_proposals.clear();
                 self.pending_cooldown_ms = 0;
+                self.on_match_formed();
                 let fallback = self.me.as_ref().map_or("", |me| me.nickname.as_str());
                 match translate_handoff(&handoff, self.game_fingerprint, self.is_local, fallback) {
                     Ok(assignment) => self.events.push_back(Event::Assigned(assignment)),
@@ -1050,18 +931,19 @@ impl RadovidSession {
                 Ok(())
             }
             WireEvent::LobbyState { state } => {
-                self.current_lobby = Some(state.id);
-                let view = translate_lobby_view(&state, &self.catalog);
-                self.events.push_back(Event::Lobby(view));
+                self.on_lobby_state(&state);
                 Ok(())
             }
-            WireEvent::LobbyStarting { .. } => Ok(()),
-            WireEvent::LobbyKicked { lobby } | WireEvent::LobbyClosed { lobby } => {
-                if self.current_lobby == Some(lobby) {
-                    self.current_lobby = None;
-                }
-                self.events
-                    .push_back(Event::LobbyLeft(LobbyId(u64::from(lobby.0))));
+            WireEvent::LobbyStarting { lobby, in_ms } => {
+                self.on_lobby_starting(lobby, in_ms);
+                Ok(())
+            }
+            WireEvent::LobbyKicked { lobby } => {
+                self.on_lobby_ended(lobby, LobbyEnd::Kicked);
+                Ok(())
+            }
+            WireEvent::LobbyClosed { lobby } => {
+                self.on_lobby_ended(lobby, LobbyEnd::Closed);
                 Ok(())
             }
             WireEvent::Bye { .. } => unreachable!("handled above"),
@@ -1126,6 +1008,7 @@ impl RadovidSession {
         if !activities.matches.is_empty() {
             drop(self.send_wire(ClientMsg::MyMatches, PendingOp::InternalHandoffs));
         }
+        self.recover_lobby(activities);
         secret
     }
 
@@ -1137,7 +1020,7 @@ impl RadovidSession {
         self.active_queue = None;
         self.pending_cooldown_ms = 0;
         self.known_proposals.clear();
-        self.current_lobby = None;
+        self.lobby = None;
     }
 }
 
