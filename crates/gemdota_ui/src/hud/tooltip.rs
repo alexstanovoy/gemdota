@@ -65,9 +65,20 @@ pub struct Details {
     pub available_main_shop: bool,
     pub available_secret_shop: bool,
     pub gold_deficit: Option<i32>,
+    /// What the shop has left of an item that it does not always have.
+    pub stock: Option<StockLeft>,
+    /// What stands under the name of an item that has something in it.
+    pub subtitle: Option<PlayerText>,
     pub specials: Vec<SpecialValue>,
     /// What an item of Aghanim does for the hero that would buy it.
     pub upgrades: Vec<Upgrade>,
+}
+
+/// How many the shop has left, and how long it takes until it gets another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StockLeft {
+    pub amount: u16,
+    pub restock_seconds: i32,
 }
 
 /// The ability that a hero is born with, as its badge tells of it.
@@ -495,6 +506,18 @@ pub(crate) struct Tooltips {
     current: Option<Tooltip>,
 }
 
+fn bind_stock(ui: &mut Ui, id: PanelId, stock: Option<StockLeft>) -> Result<(), Error> {
+    let is_out = stock.is_some_and(|stock| stock.amount == 0);
+    // Both have the same place.
+    ui.toggle(id, "ShowStockAmount", stock.is_some() && !is_out)?;
+    ui.toggle(id, "OutOfStock", is_out)?;
+    let Some(stock) = stock else {
+        return Ok(());
+    };
+    ui.number(id, "stock_amount", i32::from(stock.amount))?;
+    ui.string(id, "restock_time", UiText::Clock(stock.restock_seconds))
+}
+
 impl Tooltips {
     pub fn new(ui: &mut Ui) -> Result<Self, Error> {
         let manager = ui.named("Tooltips")?;
@@ -876,6 +899,7 @@ impl Tooltips {
         ui.toggle(window, "HasManaCost", item && !d.mana.is_empty())?;
         ui.toggle(id, "AvailableAtMainShop", item && d.available_main_shop)?;
         ui.toggle(id, "AvailableAtSecretShop", item && d.available_secret_shop)?;
+        bind_stock(ui, id, d.stock.filter(|_| item))?;
         let deficit = d
             .gold_deficit
             .filter(|&v| item && v > 0 && d.cost.is_some());
@@ -891,6 +915,9 @@ impl Tooltips {
             .as_ref()
             .ok_or(Error::InvalidBinding("missing tooltip title"))?;
         ui.string(id, "name", UiText::Token(name.clone()))?;
+        let subtitle = d.subtitle.clone().map(UiText::Player);
+        ui.toggle(id, "ShowItemSubtitle", subtitle.is_some())?;
+        ui.optional(id, "item_subtitle", subtitle)?;
         let level = ui.resolve(id, "AbilityLevel")?;
         let show_level = d.level.filter(|&n| !item || n > 1);
         ui.set_visible(level, show_level.is_some())?;

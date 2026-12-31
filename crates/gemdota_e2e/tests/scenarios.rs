@@ -75,6 +75,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_demo;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_facts;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_gameplay;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_hands;

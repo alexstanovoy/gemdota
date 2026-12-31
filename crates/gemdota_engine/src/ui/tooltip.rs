@@ -13,8 +13,8 @@ use dotaoss_core::{
     effect_source, hero_data, rules, upgrade_option,
 };
 use dotaoss_proto::{
-    AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
-    NeutralEquipmentView, PlayerView, UnitView,
+    AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId, ItemView,
+    NeutralEquipmentView, PlayerView, RuneKind, UnitView,
 };
 use gemdota_assets::{Aghanim, HeroScriptMeta};
 use gemdota_ui::{Image, LocKey, Locale, PanelId, PlayerText, SpecialValue, Target, Ui, hud};
@@ -77,6 +77,8 @@ impl HeroBonusContext {
 pub(super) struct TooltipArt<'a> {
     pub ability_icons: &'a BTreeMap<AbilityId, Image>,
     pub item_icons: &'a BTreeMap<ItemId, Image>,
+    /// The icons of what the unit carries, as each item is now.
+    pub carried: super::ItemArt<'a>,
     pub hero_faces: &'a BTreeMap<HeroId, Image>,
     pub ability_hosts: &'a [PanelId],
     pub ability_buttons: &'a [PanelId],
@@ -199,30 +201,18 @@ pub(super) fn resolve(
                     )?)),
                 });
             }
-            let (item_id, level, mana_cost, aim) = if index < 9 {
-                let item = actor.items.get(index)?.as_ref()?;
-                (
-                    item.id,
-                    Some(u16::from(item.level)),
-                    Some(item.mana_cost()),
-                    item.aim,
-                )
+            let item = if index < 9 {
+                actor.items.get(index)?.as_ref()?
             } else {
-                let item = actor.town_portal.as_ref()?;
-                (
-                    item.id,
-                    Some(u16::from(item.level)),
-                    Some(item.mana_cost()),
-                    item.aim,
-                )
+                actor.town_portal.as_ref()?
             };
-            let details = item_details(
+            let mut details = item_details(
                 ui,
                 ItemQuery {
-                    id: item_id,
-                    level,
-                    current_mana: mana_cost,
-                    aim,
+                    id: item.id,
+                    level: Some(u16::from(item.level)),
+                    current_mana: Some(item.mana_cost()),
+                    aim: item.aim,
                     player_gold: None,
                     from_shop: false,
                     cast_rates: actor.cast_rates(),
@@ -230,6 +220,8 @@ pub(super) fn resolve(
                 rate,
                 art,
             )?;
+            details.icon = art.carried.icon_of(item).cloned();
+            tell_rune(ui, &mut details, item, rate);
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
                 side: edge(ui, cursor, anchor, hud::Edge::Right),
@@ -272,6 +264,7 @@ pub(super) fn resolve(
             {
                 details.upgrades = art.upgrades(ui, rate).for_buyer(buyer.hero, aghanim);
             }
+            details.stock = stock_left(frame, player, raw_id);
             if let Some(cost) = art.shop.offer_cost(raw_id) {
                 details.cost = Some(cost as i32);
                 details.gold_deficit =
@@ -1299,6 +1292,8 @@ fn ability_details(
         available_main_shop: false,
         available_secret_shop: false,
         gold_deficit: None,
+        stock: None,
+        subtitle: None,
         specials,
         upgrades: Vec::new(),
     })
@@ -1517,6 +1512,48 @@ fn neutral_product(
     })
 }
 
+/// Has the tooltip of an item tell which rune it keeps in place of its price, and for how long until
+/// it is used by itself. The game leaves out the time.
+fn tell_rune(ui: &Ui, details: &mut hud::Details, item: &ItemView, rate: TickRate) {
+    let name = match item.rune {
+        Some(RuneKind::AmplifyDamage) => "double_damage",
+        Some(RuneKind::Haste) => "haste",
+        Some(RuneKind::Illusion) => "illusion",
+        Some(RuneKind::Invisibility) => "invisible",
+        Some(RuneKind::Regeneration) => "regeneration",
+        Some(RuneKind::Arcane) => "arcane",
+        Some(RuneKind::Water) => "water",
+        Some(RuneKind::Bounty) => "bounty",
+        Some(RuneKind::Shield) => "shield",
+        None => return,
+    };
+    let name = opt_token(ui, &format!("DOTA_Tooltip_Ability_item_bottle_{name}"));
+    let Some(name) = name.and_then(|name| ui.locale().get(&name)) else {
+        return;
+    };
+    let left = item.rune_left().map(|left| {
+        let seconds = ticks_to_secs(left.count(), rate);
+        format!(" ( {}:{:02} )", seconds / 60, seconds % 60)
+    });
+    details.subtitle = PlayerText::new(&format!("{name}{}", left.unwrap_or_default())).ok();
+    details.cost = None;
+}
+
+/// What the shop of a player has left of an item that it does not always have.
+fn stock_left(
+    frame: &WorldFrame<'_>,
+    player: Option<&PlayerView>,
+    item: ItemId,
+) -> Option<hud::StockLeft> {
+    let team = player?.team;
+    let mut rows = frame.shop_view().stock.iter();
+    let row = rows.find(|row| row.team == team && row.item == item)?;
+    Some(hud::StockLeft {
+        amount: u16::from(row.left),
+        restock_seconds: i32::from(ticks_to_secs(row.restock_left.count(), frame.rate())),
+    })
+}
+
 struct ItemQuery {
     id: ItemId,
     level: Option<u16>,
@@ -1691,6 +1728,8 @@ fn item_details(
         available_main_shop: q.from_shop && cost.is_some() && !def.secret_shop,
         available_secret_shop: q.from_shop && cost.is_some() && def.secret_shop,
         gold_deficit,
+        stock: None,
+        subtitle: None,
         specials,
         upgrades: Vec::new(),
     })

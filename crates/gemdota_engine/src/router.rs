@@ -55,6 +55,8 @@ pub enum KeyRoute {
     /// What was pressed cannot be used now, wherever it would be aimed. There is no slot if the
     /// unit that would use it is gone.
     Refused(Option<CastSlot>, RejectReason),
+    /// The other side paused the match, and it is too early to go on without it.
+    StillPaused,
     Issue(Input),
     IssueBatch(alloc::vec::Vec<Input>),
 }
@@ -408,6 +410,7 @@ impl InputRouter {
                 };
                 KeyRoute::Issue(Input::Transport(ctl))
             }
+            PauseRight::Request if is_held_by_the_other_side(snap) => KeyRoute::StillPaused,
             PauseRight::Request => {
                 let ctl = if snap.pause.is_some() {
                     Control::Resume
@@ -816,6 +819,22 @@ impl InputRouter {
         self.tap = None;
         Ok(Some(order(stamp, action, pending.shift)))
     }
+}
+
+/// Whether the side that did not pause the match has to wait before it may go on with it.
+fn is_held_by_the_other_side(snap: &MatchSnapshot<'_>) -> bool {
+    let Some((pause, frame)) = snap.pause.zip(snap.frame.as_ref()) else {
+        return false;
+    };
+    let side = |seat: Option<SlotId>| {
+        let player = frame
+            .players()
+            .iter()
+            .find(|player| Some(player.slot) == seat);
+        player.map(|player| player.team)
+    };
+    let theirs = side(pause.paused_by);
+    !pause.unpause_lock.is_zero() && theirs.is_some() && theirs != side(snap.authority.seat)
 }
 
 fn order(stamp: Presented, action: Action, shift: bool) -> Input {

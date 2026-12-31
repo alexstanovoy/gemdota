@@ -400,9 +400,11 @@ fn expect_numbers(frames: &[FrameCapture]) {
             ),
         ),
     );
-    let faults = moments()
+    // The banner of a pause lies over the numbers, as in the game.
+    let clear = moments()
         .into_iter()
-        .filter(|(id, _)| !written(frame(frames, id)));
+        .filter(|(id, _)| *id != "dagon_called_off_in_a_pause");
+    let faults = clear.filter(|(id, _)| !written(frame(frames, id)));
     expect(
         faults.map(|(id, _)| id).collect::<Vec<_>>(),
         Expected::owner(

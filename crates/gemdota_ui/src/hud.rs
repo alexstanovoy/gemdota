@@ -30,6 +30,7 @@ pub use hero_demo::{
 };
 mod neutrals;
 mod notice;
+mod paused;
 mod shop;
 mod shop_search;
 mod spell_card;
@@ -46,6 +47,7 @@ pub use upgrade_picker::{PickerOption, UpgradeItem, UpgradePicker};
 mod slots;
 pub use feed::{Kill, LineValue, News, NewsLook, Participant, Side};
 pub use floaters::{Floater, FloaterKind, MAX_FLOATERS};
+pub use paused::Paused;
 pub use shop::{
     CombineNode, CombineTree, MAX_COMBINE_PARTS, MAX_COMBINE_UPGRADES, MAX_QUICKBUY_SLOTS, Offer,
     Product, QuickBuyBuyback, QuickBuySlot, QuickBuyView, ShopTab, ShopView,
@@ -81,7 +83,8 @@ pub use status::{
 };
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{
-    Boss, Details, Edge, Innate, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody, UnitDamageArmor,
+    Boss, Details, Edge, Innate, StockLeft, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody,
+    UnitDamageArmor,
 };
 pub use transport::{TRANSPORT_SPEED_QUARTERS, TransportPerspective, TransportView};
 
@@ -114,6 +117,7 @@ pub struct HudFacts<'a> {
     /// Visible events, oldest first.
     pub kills: &'a [Kill],
     pub news: &'a [News],
+    pub paused: Option<Paused>,
     pub abilities: &'a [AbilitySlot],
     pub inventory: Inventory,
     /// What the hand does with items.
@@ -166,6 +170,7 @@ pub struct Hud {
     items: items::Items,
     feed: feed::Feed,
     notices: notice::Notices,
+    paused: paused::Banner,
     cursor_cooldown: cursor_cooldown::CursorCooldown,
     channel_bar: channel_bar::ChannelBarHud,
     upgrade_picker: upgrade_picker::Picker,
@@ -242,6 +247,7 @@ impl Hud {
         let shop = shop::Shop::new(&mut ui, catalog)?;
         let feed = feed::Feed::new(&mut ui)?;
         let notices = notice::Notices::new(&ui)?;
+        let paused = paused::Banner::new(&mut ui)?;
         let cursor_cooldown = cursor_cooldown::CursorCooldown::new(&mut ui)?;
         let channel_bar = channel_bar::ChannelBarHud::new(&ui)?;
         let upgrade_picker = upgrade_picker::Picker::new(&mut ui)?;
@@ -263,6 +269,7 @@ impl Hud {
             items,
             feed,
             notices,
+            paused,
             cursor_cooldown,
             channel_bar,
             upgrade_picker,
@@ -465,6 +472,7 @@ impl Hud {
         self.shop.bind(&mut self.ui, &facts.shop)?;
         self.feed.bind(&mut self.ui, at, facts.kills, facts.news)?;
         self.notices.bind(&mut self.ui, at, facts.notice)?;
+        self.paused.bind(&mut self.ui, facts.paused)?;
         self.cursor_cooldown.bind(&mut self.ui, facts.unready)?;
         self.channel_bar
             .bind(&mut self.ui, facts.channel_bar.as_ref())?;

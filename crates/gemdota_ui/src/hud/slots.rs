@@ -58,6 +58,10 @@ pub struct Slot<T> {
     pub automatic: Option<(Automatic, bool)>,
     /// Whether an item waits to be used for good.
     pub waits_for_use: bool,
+    /// An item that has just left the backpack, and does nothing for as long as its `cooldown` runs.
+    pub muted: bool,
+    /// An item in the backpack, which does nothing there.
+    pub inactive: bool,
     /// What shows the card of the spells that the ability mixes.
     pub spell_card: Option<ActionId>,
 }
@@ -85,6 +89,8 @@ impl<T> Default for Slot<T> {
             selected: false,
             automatic: None,
             waits_for_use: false,
+            muted: false,
+            inactive: false,
             spell_card: None,
         }
     }
@@ -303,6 +309,11 @@ impl<T: Clone + Eq> Cell<T> {
         ui.bind_action(self.spell_card, card)?;
         ui.toggle(id, "insufficient_mana", value.insufficient_mana)?;
         ui.toggle(id, "in_cooldown", cooldown.is_some())?;
+        if self.item {
+            ui.toggle(id, "muted", value.muted)?;
+            ui.toggle(id, "ability_muted", value.muted)?;
+            ui.toggle(id, "inactive_item", value.inactive)?;
+        }
         ui.toggle(id, "no_mana_cost", value.mana_cost == 0)?;
         ui.toggle(id, "no_health_cost", true)?;
         ui.toggle(id, "no_gold_cost", true)?;

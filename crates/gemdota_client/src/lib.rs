@@ -5145,6 +5145,7 @@ impl Client {
             }
             KeyRoute::Quick(_) if auth.seat.is_some() => self.quick_cast(at)?,
             KeyRoute::Refused(slot, reason) => self.refuse(at, slot, reason),
+            KeyRoute::StillPaused => self.notify(at, "DOTA_Chat_CantUnpauseTeam"),
             KeyRoute::ChooseUpgrade(upgrade) => self.choose_upgrade(at, upgrade)?,
             KeyRoute::Quick(_)
             | KeyRoute::Ignored

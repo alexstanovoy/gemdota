@@ -5,6 +5,8 @@ mod real;
 mod cascade;
 #[path = "ui/draw.rs"]
 mod draw;
+#[path = "ui/facts.rs"]
+mod facts;
 #[path = "ui/geometry.rs"]
 mod geometry;
 #[path = "ui/install.rs"]

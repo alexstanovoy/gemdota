@@ -1155,6 +1155,7 @@ impl MatchHud {
             },
             kills: &self.kills,
             news: &self.news,
+            paused: paused(snap),
             map,
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {
@@ -1430,6 +1431,7 @@ impl MatchHud {
         let art = tooltip::TooltipArt {
             ability_icons: &self.ability_icons,
             item_icons: &self.item_icons,
+            carried: self.item_art(unit),
             hero_faces: &self.hero_portraits,
             ability_hosts: &self.ability_hosts,
             ability_buttons: &self.ability_buttons,
@@ -1924,6 +1926,8 @@ impl MatchHud {
                     selected: (a.on && automatic.is_none()) || aiming,
                     automatic: automatic.map(|kind| (kind, a.on)),
                     waits_for_use: false,
+                    muted: false,
+                    inactive: false,
                     spell_card: spell_card::has_recipes(a.id).then(spell_card::toggle_action),
                 });
             }
@@ -2407,6 +2411,19 @@ impl MatchHud {
     }
 }
 
+/// What the banner over a match that stands still tells.
+fn paused(snap: &MatchSnapshot<'_>) -> Option<hud::Paused> {
+    let left = snap.pause?.resume_countdown.count();
+    let rate = snap.frame.as_ref()?.rate().per_second();
+    Some(if left > 0 {
+        hud::Paused::Resuming(left.div_ceil(u32::from(rate)))
+    } else if snap.authority.seat.is_some() {
+        hud::Paused::ForPlayers
+    } else {
+        hud::Paused::ForSpectators
+    })
+}
+
 /// The slot an item is used from by its place among the item buttons: two rows, the backpack that
 /// nothing is used from, the scroll and the neutral item.
 fn item_place(index: usize) -> Option<ItemSlot> {
@@ -2499,6 +2516,20 @@ fn cooldown_view(
     }))
 }
 
+/// How long an item cannot be used yet, and whether that is because it has just left the backpack.
+fn item_wait(value: &ItemView, rate: TickRate) -> Result<(Option<hud::Cooldown>, bool), Error> {
+    let cooldown = cooldown_view(value.cooldown(), rate)?;
+    let mute = value.mute_left();
+    let left = value
+        .cooldown()
+        .map_or(dotaoss_proto::Ticks::ZERO, |cooldown| cooldown.left);
+    if left >= mute {
+        return Ok((cooldown, !mute.is_zero()));
+    }
+    let whole = dotaoss_core::rules::BACKPACK_MUTE_TICKS;
+    recharge(mute.count(), whole, rate).map(|wait| (Some(wait), true))
+}
+
 /// An item as its slot shows it, for a unit with so much mana.
 fn item_slot(
     value: &ItemView,
@@ -2507,10 +2538,12 @@ fn item_slot(
     art: ItemArt<'_>,
 ) -> Result<hud::ItemSlot, Error> {
     let mana_cost = value.mana_cost();
+    let (cooldown, muted) = item_wait(value, rate)?;
     Ok(hud::ItemSlot {
         content: hud::ItemId::new(u32::from(value.id.0) + 1),
         icon: art.icon_of(value).cloned(),
-        cooldown: cooldown_view(value.cooldown(), rate)?,
+        cooldown,
+        muted,
         charges: value.charges.map(u16::from),
         other_charges: value.dispenser.map(|wards| {
             u16::from(match wards.sentry_active {
@@ -2539,9 +2572,10 @@ fn inventory(
 ) -> Result<hud::Inventory, Error> {
     let mut slots = hud::Inventory::default();
     let item = |value: &ItemView| item_slot(value, unit_mana, rate, art);
-    for (slot, value) in slots.items.iter_mut().zip(items) {
+    for (index, (slot, value)) in slots.items.iter_mut().zip(items).enumerate() {
         if let Some(value) = value {
             *slot = item(value)?;
+            slot.inactive = index >= dotaoss_core::rules::INVENTORY_SLOTS;
         }
     }
     if let Some(scroll) = town_portal {
@@ -2880,6 +2914,7 @@ pub(crate) fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
         let enemy = viewer.is_some_and(|vt| vt != player.team);
         slot.hero = Some(crate::selection::hero_key(player.hero));
         slot.enemy = enemy;
+        slot.disconnected = !player.connected;
         if !player.respawn_left.is_zero() {
             let seconds = player.respawn_left.count().div_ceil(hz);
             slot.respawn_seconds = Some(seconds.try_into().map_err(|_| Error::Limit("respawn"))?);
